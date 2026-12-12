@@ -22,12 +22,14 @@ const HOST: &str = "gate@192.168.2.164";
 const SSH_STUB: &str = r#"
 echo "ARGV $*" >> "$SSH_LOG"
 while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -n) shift ;; *) break ;; esac; done
+dest=$1
 shift
 cmd="$*"
 echo "$cmd" >> "$SSH_LOG"
 case "$cmd" in
 git-receive-pack*)
-    if [ "${PUSH_RC:-0}" != 0 ]; then echo "ssh: connect to host stub port 22: Connection refused" >&2; exit "$PUSH_RC"; fi
+    # TLS-322: PUSH_HOST limits PUSH_RC to one destination.
+    if [ "${PUSH_RC:-0}" != 0 ] && [ "${PUSH_HOST:-$dest}" = "$dest" ]; then echo "ssh: connect to host stub port 22: Connection refused" >&2; exit "$PUSH_RC"; fi
     if [ -n "${PUSH_GARBAGE:-}" ]; then echo "not a pack line"; exit 0; fi
     if [ -n "${PUSH_HANG:-}" ]; then exec sleep 30; fi
     exec git receive-pack "$BARE" ;;
@@ -35,7 +37,7 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
     set -- $cmd
     # TLS-294, TLS-297: gate-cmd runs `ci-steps untimed` or `task` for run-task, whose
     # verdict comes last.
-    verdict="" heads=""
+    verdict="${TEST_VERDICT-ci-steps: PASS (1 step)}" heads=""
     if [ "$1" = run-task ]; then
         shift
         case "$1" in
@@ -60,6 +62,9 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
         fail) echo "FAIL [1.0s] al-sem::tooling broken"; echo "TESTED $sha $tree"; exit 1 ;;
         busy) echo "gate-cmd: no image for rust-toolchain channel 1.97.0"; exit 75 ;;
         refused) echo "gate-cmd: refused"; exit 64 ;;
+        # TLS-322: a process killed for memory; a red that is delivered after the cap.
+        oom) echo "gate-cmd: OUT OF MEMORY"; echo "TESTED $sha $tree"; exit 70 ;;
+        late) trap '' TERM; sleep 4; echo "TESTED $sha $tree"; exit 137 ;;
         drop) echo "Timeout, server stub not responding." >&2; exit 255 ;;
         hang) exec sleep 30 ;;
         # TLS-291 item 5: queued behind another run (it waits up to 20 min); its pid kept.
@@ -436,7 +441,8 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     // push's before git's own).
     let opts = "-F /dev/null -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes \
                 -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts \
-                -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o BatchMode=yes \
+                -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=none \
+                -o HostKeyAlias=192.168.2.164 -o ConnectTimeout=10 -o BatchMode=yes \
                 -o ServerAliveInterval=30 -o ServerAliveCountMax=4";
     assert!(
         r.ssh.contains(&format!(
@@ -580,6 +586,9 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
         ("MODE", "blank"),
         ("MODE", "cr"),
         ("TEE_FAIL", "1"),
+        // ⟨TLS-322⟩ No PASS line before TESTED, and another command's.
+        ("TEST_VERDICT", ""),
+        ("TEST_VERDICT", "ci-steps: PASS (7 steps)"),
     ] {
         let r = f.run(&["ci-steps", "test"], &[REMOTE, (k, v)]);
         assert_eq!(r.code, Some(1), "{v}: {}", r.text);
@@ -587,6 +596,105 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
         assert!(!r.local, "{v}: fell back: {}", r.text);
         assert_eq!(r.stamp, None, "{v}: stamped: {}", r.text);
     }
+}
+
+/// ⟨TLS-322⟩ The laptop's second address: only for the push, only when the first push's
+/// ssh ended with 255, one try; the run goes once, to the address whose push worked, and
+/// its 255 is not tried elsewhere. Every call carries the one pinned key's options.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
+#[test]
+fn remote_gate_tries_the_second_address_only_for_an_unreachable_push() {
+    let f = Fixture::new();
+    let sha = f.git(&["rev-parse", "HEAD"]);
+    // "<kind> <destination>" of each call, in order.
+    let calls = |ssh: &str| -> Vec<String> {
+        ssh.lines()
+            .filter_map(|l| l.strip_prefix("ARGV "))
+            // git's own look at which ssh it has (`-G`): it connects nowhere.
+            .filter(|l| !l.contains(" -G "))
+            .map(|l| {
+                assert!(
+                    l.contains(" -o GlobalKnownHostsFile=none -o HostKeyAlias=192.168.2.164 "),
+                    "{l}"
+                );
+                let to = l.split(' ').find(|w| w.starts_with("gate@")).unwrap();
+                let kind = if l.contains("git-receive-pack") {
+                    "push"
+                } else {
+                    "run"
+                };
+                format!("{kind} {to}")
+            })
+            .collect()
+    };
+    let (first, second) = (HOST, "gate@172.17.0.1");
+    let all = [
+        format!("push {first}"),
+        format!("push {second}"),
+        format!("run {second}"),
+    ];
+
+    let only_second = [REMOTE, ("PUSH_RC", "255"), ("PUSH_HOST", first)];
+    let r = f.run(&["ci-steps", "test"], &only_second);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(!r.local && r.stamp.is_some(), "{}", r.text);
+    assert_eq!(calls(&r.ssh), all, "{}", r.text);
+    assert_eq!(f.bare_refs(), format!("{sha} refs/gate/{sha}"));
+
+    // The run's session is lost: one request, then the local run.
+    let mut env = only_second.to_vec();
+    env.push(("MODE", "drop"));
+    let r = f.run(&["ci-steps", "test"], &env);
+    assert!(r.local && r.code == Some(0), "{}", r.text);
+    assert_eq!(calls(&r.ssh), all, "{}", r.text);
+
+    // Neither address answers: one try each, then the local run.
+    let r = f.run(&["ci-steps", "test"], &[REMOTE, ("PUSH_RC", "255")]);
+    assert!(r.local && r.code == Some(0), "{}", r.text);
+    assert_eq!(calls(&r.ssh), all[..2], "{}", r.text);
+
+    // A push that fails any other way goes to the first address only, and is red.
+    for rc in ["1", "64"] {
+        let env = [REMOTE, ("PUSH_RC", rc), ("PUSH_HOST", first)];
+        let r = f.run(&["ci-steps", "test"], &env);
+        assert!(r.code.is_some_and(|c| c != 0) && !r.local, "{}", r.text);
+        assert_eq!(calls(&r.ssh), all[..1], "{rc}: {}", r.text);
+    }
+}
+
+/// ⟨TLS-322⟩ A red delivered at the time cap (its last line is gate-cmd's TESTED) is red,
+/// not "ran out of time"; and gate-cmd's 70 (a process killed for memory) is red and says
+/// to run it again.
+#[test]
+fn remote_gate_keeps_a_delivered_red_and_names_a_memory_kill() {
+    let f = Fixture::new();
+    let r = f.run(
+        &["ci-steps", "test"],
+        &[
+            REMOTE,
+            ("MODE", "late"),
+            ("ALSEM_REMOTE_GATE_TIMEOUT_S", "2"),
+        ],
+    );
+    assert!(
+        r.code.is_some_and(|c| c != 0) && !r.local && r.stamp.is_none(),
+        "{:?}: {}",
+        r.code,
+        r.text
+    );
+    assert!(r.text.contains("the laptop's run failed"), "{}", r.text);
+
+    let r = f.run(&["ci-steps", "test"], &[REMOTE, ("MODE", "oom")]);
+    assert_eq!(r.code, Some(70), "{}", r.text);
+    assert!(!r.local && r.stamp.is_none(), "{}", r.text);
+    assert!(
+        r.text.contains(
+            "remote-gate: a process was killed for memory: re-run; this is not a test failure"
+        ),
+        "{}",
+        r.text
+    );
 }
 
 /// ⟨r1 item 5⟩ A staged and an unstaged change (the usual stage-then-gate flow):
@@ -738,12 +846,34 @@ fn remote_gate_pushes_one_ref_only() {
 
 /// ⟨r2 item 2⟩ The destination is pinned: a git URL rewrite (`insteadOf`,
 /// `pushInsteadOf`) of the laptop's URL runs the suite locally, said why, and
-/// pushes nothing.
+/// pushes nothing. ⟨TLS-322⟩ So does one of the second address, with a space in its base
+/// too, and a config git cannot read (a stub `git` whose rewrite read exits 3).
 #[test]
 fn remote_gate_refuses_a_rewritten_url() {
-    for key in ["insteadOf", "pushInsteadOf"] {
+    let f = Fixture::new();
+    exe(
+        &f.root.join("bin/git"),
+        &format!(
+            r#"case " $* " in *insteadof*) exit 3 ;; esac; exec {:?} "$@""#,
+            real("git")
+        ),
+    );
+    let r = f.run(&["ci-steps", "test"], &[REMOTE]);
+    assert!(
+        r.text
+            .contains("cannot read git's URL rewrites (git config exit 3), running locally"),
+        "{}",
+        r.text
+    );
+    assert!(r.local && r.ssh.is_empty(), "{}", r.text);
+
+    for (base, key, host) in [
+        ("evil@example:", "insteadOf", HOST),
+        ("evil@example:", "pushInsteadOf", HOST),
+        ("evil@example:a b", "pushInsteadOf", "gate@172.17.0.1"),
+    ] {
         let f = Fixture::new();
-        f.git(&["config", &format!("url.evil@example:.{key}"), HOST]);
+        f.git(&["config", &format!("url.{base}.{key}"), host]);
         let r = f.run(&["ci-steps", "test"], &[REMOTE]);
         assert!(
             r.text.contains("git config rewrites the laptop's URL"),
