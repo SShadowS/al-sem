@@ -1292,19 +1292,21 @@ esac
 # ⟨TLS-87⟩ The pre-submit record: a passing `--only` run records its phases
 # under the tree it ran on, so `scripts/land` can see that a branch had its
 # pre-submit CDO subset (twice a branch was landed without it, and the landing
-# gate failed after 23-25 min on what the subset would have caught). As
-# ci-steps' gate-passed record: a file named after the tree hash, in the git
-# directory every worktree shares (`<common dir>/cdo-presubmit/<tree>`), one
-# phase a line (the union of every passing run on that tree), and written only
-# when the work tree was CLEAN before and after the run (no tracked change, no
-# untracked file outside .gitignore), no tracked file was modified during it
-# (presubmit_touched), no tracked file or non-ignored folder changed during it
-# by ctime (TLS-318's psub_walk: a `cp -p` restore and a file added and removed
-# are caught), and no tracked file was assume-unchanged or skip-worktree at
-# either end. A full gate's pass records its phases too.
+# gate failed after 23-25 min on what the subset would have caught). A file
+# named after the tree hash, in the git directory every worktree shares
+# (`<common dir>/cdo-presubmit/<tree>`), one phase a line (the union of every
+# passing run on that tree). It is written only when the work tree was CLEAN
+# before and after the run (no tracked change, no untracked file outside
+# .gitignore), no tracked file was modified during it (presubmit_touched), and
+# no tracked file was assume-unchanged or skip-worktree, nor a submodule, at
+# either end. ⟨TLS-318⟩ A changed watched path also suppresses publication:
+# psub_walk watches the ctime of every tracked file and non-ignored folder, so
+# a `cp -p` restore or a checkout of another commit and back is seen through
+# the file or folder it changed. A full gate's pass records its phases too.
 # ⟨TLS-318⟩ What the record means: "a presubmit passed on a clean tree with
-# these phases". It is an admission reminder for land, not evidence: land
-# re-runs or re-proves every CDO phase in its designated worktree. It speaks
+# these phases". It is a best-effort admission reminder for land, not
+# evidence: land re-runs or re-proves every CDO phase in its designated
+# worktree. It speaks
 # for the tracked tree only: ignored in-tree inputs (the nested grammar clone),
 # an outside grammar or a symlink's target, target/'s artifacts, the CDO
 # workspace, cargo config and the scripts read before the stamp are not part
@@ -1373,7 +1375,15 @@ psub_walk() {
     git -C "$repo" ls-files -z -o -i --directory --exclude-standard >"$d/ignored" ||
         { echo "git ls-files failed"; return; }
     while IFS= read -r -d '' e; do
-        [[ "$e" != */ ]] || prune+=(-o -path "./${e%/}")
+        [[ "$e" == */ ]] || continue
+        # `-path` reads a glob: escape it, or an ignored `[ab]/` would prune `b/`.
+        e=${e%/}
+        e=${e//\\/\\\\}
+        e=${e//\*/\\*}
+        e=${e//\?/\\?}
+        e=${e//\[/\\[}
+        e=${e//\]/\\]}
+        prune+=(-o -path "./$e")
     done <"$d/ignored"
     git -C "$repo" ls-files -z >"$d/tracked" || { echo "git ls-files failed"; return; }
     if ! (cd "$repo" &&
@@ -1414,7 +1424,8 @@ record_presubmit() { # <phase>...
         echo "cdo-gate: no pre-submit record: tracked files were modified during the run: $(head -n 5 <<<"$touched" | paste -sd ' ')"
         return 0
     fi
-    why=$(psub_walk)
+    # Its status too: a walk file it cannot read prints nothing and fails.
+    why=$(psub_walk) || why="the ctime walk failed${why:+: $why}"
     [[ -z "$why" ]] || { echo "cdo-gate: no pre-submit record: $why"; return 0; }
     # CDO_PRESUBMIT_DIR: tests only (a stubbed run must not record a pass).
     dir="${CDO_PRESUBMIT_DIR:-$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/cdo-presubmit}"
@@ -1489,7 +1500,16 @@ else
 fi
 # ⟨TLS-87⟩ The tree this run tests, for the pre-submit record, and the moment
 # it began (presubmit_touched). ⟨TLS-318⟩ First the change check's stamp, then
-# the hidden-entry check, both before the clean-status read.
+# the hidden-entry check, both before the clean-status read. The harness's
+# compiler audit creates the ignored de-anonymization map on its first run in a
+# worktree, which would move its watched folder's ctime and refuse every new
+# worktree's first record; merge_deanon_map reads `{}` as an empty map and
+# rewrites it in place, so it is made here, before the stamp.
+psub_map="$repo/tests/goldens/semantic-edges/cdo-deanon-map.json"
+if [[ ! -e "$psub_map" && -d "${psub_map%/*}" ]] &&
+    git -C "$repo" check-ignore -q -- "${psub_map#"$repo"/}" 2>/dev/null; then
+    echo '{}' >"$psub_map" 2>/dev/null || :
+fi
 psub_start
 psub_start_why=$(pass_flagged "$repo")
 presubmit_tree=$(presubmit_clean_tree) || presubmit_tree=""

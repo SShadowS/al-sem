@@ -634,18 +634,45 @@ fn presubmit_record_refuses_an_a_b_a_checkout() {
 
 /// ⟨TLS-318⟩ T2b (E2): an empty untracked `tests/fixtures/b/` before the run
 /// (git status never lists it); a phase adds and removes `b/x.al` and leaves
-/// `b/`, so only `b/`'s own ctime moves: no record. Proof: proofs.md "R1
-/// untracked dirs".
+/// `b/`, so only `b/`'s own ctime moves: no record. Review r1 (sol, Fable): the
+/// same beside a literally named, ignored `tests/fixtures/[ab]/`, whose prune
+/// must not read as the glob that matches `b/`. Proofs: proofs.md "R1
+/// untracked dirs", "r1 literal prune".
 #[cfg(unix)]
 #[test]
 fn presubmit_record_refuses_an_entry_added_and_removed_in_an_untracked_folder() {
-    let fx = Psub::new(&[("tests/fixtures/a.al", "a\n")]);
+    for glob in [false, true] {
+        let mut files = vec![("tests/fixtures/a.al", "a\n")];
+        if glob {
+            files.push((".gitignore", "/tests/fixtures/\\[ab\\]/\n"));
+        }
+        let fx = Psub::new(&files);
+        if glob {
+            let ab = fx.repo().join("tests/fixtures/[ab]");
+            std::fs::create_dir(&ab).unwrap();
+            std::fs::write(ab.join("x"), "x\n").unwrap();
+            let ignored = String::from_utf8(
+                crate::git::run(
+                    &fx.repo(),
+                    &["ls-files", "-o", "-i", "--directory", "--exclude-standard"],
+                )
+                .stdout,
+            )
+            .unwrap();
+            assert_eq!(ignored, "tests/fixtures/[ab]/\n", "precondition: ignored");
+        }
+        presubmit_untracked_folder_case(&fx, glob);
+    }
+}
+
+#[cfg(unix)]
+fn presubmit_untracked_folder_case(fx: &Psub, glob: bool) {
     let b = fx.repo().join("tests/fixtures/b");
     std::fs::create_dir(&b).unwrap();
     assert_eq!(
         fx.status(),
         "",
-        "precondition: the empty folder reads clean"
+        "precondition ({glob}): the empty folder reads clean"
     );
     let act = format!(
         "echo b > '{0}/x.al'; [ -e '{0}/x.al' ] && echo 'saw B' >> \"$OUT/aba\"; rm '{0}/x.al'",
@@ -655,14 +682,14 @@ fn presubmit_record_refuses_an_entry_added_and_removed_in_an_untracked_folder() 
     assert_eq!(
         std::fs::read_to_string(fx.out().join("aba")).unwrap_or_default(),
         "saw B\n",
-        "{text}"
+        "({glob}) {text}"
     );
     assert!(b.is_dir(), "b/ is left in place");
     assert!(
         text.contains("no pre-submit record: tests/fixtures/b changed during the run (ctime)"),
-        "{text}"
+        "({glob}) {text}"
     );
-    assert_eq!(fx.record(), None, "{text}");
+    assert_eq!(fx.record(), None, "({glob}) {text}");
 }
 
 /// ⟨TLS-318⟩ T3 (E3), flag-only on a byte-clean tracked file, so only the guard
@@ -775,10 +802,20 @@ fn presubmit_record_stamps_before_the_start_read() {
 /// `target/`, an ignored in-tree `CARGO_TARGET_DIR` (`target2/`, where the
 /// stamp lives), straight into `.claude/` (not wholly ignored: its tracked
 /// `commands/`), and an in-place rewrite of the ignored de-anonymization map:
-/// the record is written. Proof: proofs.md "R1 ignored pruned".
+/// the record is written. Review r1 (Fable I1), the cold twin: no map before
+/// the run (a new worktree's first harness run creates it); cdo-gate makes
+/// `{}` before its stamp, so the phase's write is in place and the record is
+/// written. Proofs: proofs.md "R1 ignored pruned", "r1 deanon map".
 #[cfg(unix)]
 #[test]
 fn presubmit_record_ignores_build_output_and_local_state() {
+    for cold in [false, true] {
+        presubmit_local_state_case(cold);
+    }
+}
+
+#[cfg(unix)]
+fn presubmit_local_state_case(cold: bool) {
     let fx = Psub::new(&[
         (
             ".gitignore",
@@ -792,7 +829,9 @@ fn presubmit_record_ignores_build_output_and_local_state() {
         std::fs::create_dir_all(repo.join(d)).unwrap();
     }
     let map = repo.join("tests/goldens/semantic-edges/cdo-deanon-map.json");
-    std::fs::write(&map, "{}\n").unwrap();
+    if !cold {
+        std::fs::write(&map, "{}\n").unwrap();
+    }
     assert_eq!(fx.status(), "", "precondition: clean");
     let act = format!(
         "echo y > '{0}/target/new'; echo y > '{0}/target2/new'; echo y > '{0}/.claude/new'; echo '{{\"a\":1}}' > '{1}'",
@@ -805,21 +844,31 @@ fn presubmit_record_ignores_build_output_and_local_state() {
         ("CARGO_TARGET_DIR", target2.to_str().unwrap()),
     ]);
     assert!(repo.join(".claude/new").exists(), "the stub ran: {text}");
-    assert!(text.contains("pre-submit record for tree"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(&map).unwrap(),
+        "{\"a\":1}\n",
+        "(cold {cold}) the phase wrote the map"
+    );
+    assert!(
+        text.contains("pre-submit record for tree"),
+        "(cold {cold}) {text}"
+    );
     assert_eq!(
         fx.record().as_deref(),
         Some("l4_summary_differential\nprogram_resolve_harness\n"),
-        "{text}"
+        "(cold {cold}) {text}"
     );
 }
 
 /// ⟨TLS-318⟩ T6: the start's probe fails, (a) `find` never reports it newer,
-/// (b) `find` prints it but exits 1: the run passes and records nothing.
+/// (b) `find` prints it (always, even in the stamp's own tick) but exits 1:
+/// the run passes and records nothing. Case (a) runs all 2,000 probe rounds
+/// (cdo-gate has no knob for the count, and a test hook would be a new seam).
 /// Proofs: proofs.md "R3 probe" (a), "R3 exit codes" (b).
 #[cfg(unix)]
 #[test]
 fn presubmit_record_needs_a_successful_probe() {
-    for (case, act) in [("a", "exit 0"), ("b", "\"$REAL\" \"$@\"; exit 1")] {
+    for (case, act) in [("a", "exit 0"), ("b", "echo \"$1\"; exit 1")] {
         let fx = Psub::new(&[]);
         fx.wrap(
             "find",
@@ -837,21 +886,54 @@ fn presubmit_record_needs_a_successful_probe() {
     }
 }
 
+/// ⟨TLS-318⟩ Review r1 (sol, Fable M1): the walk's `find` runs succeed, then a
+/// wrapper removes the walk file (its stdout), so psub_walk cannot read it and
+/// fails with no output: no record. Proof: proofs.md "r1 walk status".
+#[cfg(unix)]
+#[test]
+fn presubmit_record_refuses_an_unreadable_walk() {
+    let fx = Psub::new(&[]);
+    fx.wrap(
+        "find",
+        "sh",
+        "case \"$*\" in *'-type d'*'-printf N %D %p'*)\n\
+           \"$REAL\" \"$@\"; rc=$?; w=$(readlink /proc/$$/fd/1); rm -f \"$w\" && echo \"$w\" > \"$OUT/removed\"; exit $rc ;;\n\
+         esac\n\
+         exec \"$REAL\" \"$@\"\n",
+    );
+    let text = fx.gate(&[]);
+    let removed = std::fs::read_to_string(fx.out().join("removed")).unwrap_or_default();
+    assert!(
+        removed.trim_end().ends_with("/psub/walk"),
+        "the wrapper removed the walk file: {removed:?} {text}"
+    );
+    assert!(
+        text.contains("no pre-submit record: the ctime walk failed"),
+        "{text}"
+    );
+    assert_eq!(fx.record(), None, "{text}");
+}
+
 /// ⟨TLS-318⟩ T6b: a `find` wrapper reports another device for one tracked
 /// file in the walk: no record, "another filesystem". Proof: proofs.md "R3
 /// device".
 #[cfg(unix)]
 #[test]
 fn presubmit_record_refuses_another_filesystem() {
+    use std::os::unix::fs::MetadataExt;
     let fx = Psub::new(&[]);
+    // A device number the checkout is not on.
+    let other = std::fs::metadata(fx.repo()).unwrap().dev() + 1;
     fx.wrap(
         "find",
         "bash",
-        "set -o pipefail\n\
-         case \"$*\" in *'-printf N %D %p'*)\n\
-           \"$REAL\" \"$@\" | sed -z 's#^\\([NO]\\) [0-9]* \\(scripts/require-rttime\\)$#\\1 999999 \\2#'; exit ;;\n\
-         esac\n\
-         exec \"$REAL\" \"$@\"\n",
+        &format!(
+            "set -o pipefail\n\
+             case \"$*\" in *'-printf N %D %p'*)\n\
+               \"$REAL\" \"$@\" | sed -z 's#^\\([NO]\\) [0-9]* \\(scripts/require-rttime\\)$#\\1 {other} \\2#'; exit ;;\n\
+             esac\n\
+             exec \"$REAL\" \"$@\"\n"
+        ),
     );
     let text = fx.gate(&[]);
     assert!(

@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed (TLS-318: what the CDO pre-submit record means, and when cdo-gate writes it)
 
 **The record's meaning.** `<git common dir>/cdo-presubmit/<tree>` says "a presubmit passed
-on a clean tree with these phases". It is an admission reminder for `scripts/land`, not
-evidence: land re-runs or re-proves every CDO phase in its designated worktree, so a wrong
+on a clean tree with these phases". It is a best-effort admission reminder for
+`scripts/land`, not evidence: land re-runs or re-proves every CDO phase in its designated worktree, so a wrong
 record can cost a landing time but cannot land wrong code. The record speaks for the
 tracked tree only. Ignored in-tree inputs (the nested grammar clone), an outside grammar or
 a symlink's target, `target/`'s artifacts, the CDO workspace, cargo config and the scripts
@@ -20,21 +20,28 @@ change stay valid. land and `LAND_REQUIRE_PRESUBMIT` are unchanged.
 
 **When cdo-gate writes it** (`record_presubmit`), on top of TLS-87's rules (a passing run
 on a committed, clean tree, from that checkout, with no tracked file's mtime moved):
-- **No tracked file and no non-ignored folder changed during the run, by ctime** (ctime:
-  the time a file's metadata last changed, which a restore cannot set back). A new walk
-  (`psub_walk`) checks every tracked file and every folder except `.git`, `.claude` and
-  ignored folders. So a file restored with `cp -p` (old mtime kept), and a checkout of
-  another commit and back (an A-B-A), whose added file is gone at the end, both leave no
-  record.
-- **No assume-unchanged or skip-worktree entry at either end.** Such a file can differ
-  from HEAD while `git status` reads clean. The check runs before each clean-status read.
+- **A changed watched path suppresses publication.** The watched paths are every tracked
+  file and every folder except `.git`, `.claude` and ignored folders (ignored folder names
+  are matched literally). A new walk (`psub_walk`) compares their ctime (the time a file's
+  metadata last changed, which a restore cannot set back) with the run's stamp. A file
+  restored with `cp -p` (old mtime kept) changes its own ctime; a checkout of another
+  commit and back (an A-B-A) changes the folder its added file was in. Both leave no
+  record. A walk that fails, or whose output cannot be read, leaves none either.
+- **No assume-unchanged or skip-worktree entry, and no submodule, at either end.** Such a
+  file can differ from HEAD while `git status` reads clean. The check runs before each
+  clean-status read.
 - **The walk's stamp comes first**, before the start's tree read, and a probe must show
   that the clock moved past it. Every `touch`, `find` and `stat` in it must exit 0, and
   every walked path must be on the stamp's filesystem (a nested mount means no record).
+- **The de-anonymization map is made before the stamp.** The harness creates the ignored
+  `tests/goldens/semantic-edges/cdo-deanon-map.json` on its first run in a worktree, which
+  would change that watched folder and suppress every new worktree's first record.
+  cdo-gate writes `{}` there when it is absent (the harness reads that as an empty map
+  and rewrites the file in place).
 
 The walk has its own state. TLS-232's pass records (`--skip-proven`) keep their own end
 check: a refusal here only skips the pre-submit record, never fails a run or touches a
-pass record. Tests: `gate_scripts::presubmit_record_*` (T1-T6b) and
+pass record. Tests: `gate_scripts::presubmit_record_*` (T1-T6b, the unreadable walk) and
 `skip_proven::presubmit_change_check_leaves_pass_records_alone` (T7), one discrimination
 proof per rule (design /work/.al-sem/tools-notes/tls318/design.md).
 
