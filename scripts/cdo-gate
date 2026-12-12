@@ -1506,9 +1506,10 @@ fi
 # worktree's first record; merge_deanon_map reads `{}` as an empty map and
 # rewrites it in place, so it is made here, before the stamp.
 psub_map="$repo/tests/goldens/semantic-edges/cdo-deanon-map.json"
-if [[ ! -e "$psub_map" && -d "${psub_map%/*}" ]] &&
+if [[ ! -e "$psub_map" && ! -L "$psub_map" && -d "${psub_map%/*}" ]] &&
     git -C "$repo" check-ignore -q -- "${psub_map#"$repo"/}" 2>/dev/null; then
-    echo '{}' >"$psub_map" 2>/dev/null || :
+    # noclobber: create only, never truncate a map a peer made meanwhile (r2, sol)
+    (set -C; echo '{}' >"$psub_map") 2>/dev/null || :
 fi
 psub_start
 psub_start_why=$(pass_flagged "$repo")

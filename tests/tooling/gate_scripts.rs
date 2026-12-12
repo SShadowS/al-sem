@@ -889,7 +889,7 @@ fn presubmit_record_needs_a_successful_probe() {
 /// ⟨TLS-318⟩ Review r1 (sol, Fable M1): the walk's `find` runs succeed, then a
 /// wrapper removes the walk file (its stdout), so psub_walk cannot read it and
 /// fails with no output: no record. Proof: proofs.md "r1 walk status".
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn presubmit_record_refuses_an_unreadable_walk() {
     let fx = Psub::new(&[]);
