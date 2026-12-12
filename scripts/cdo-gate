@@ -362,7 +362,7 @@ product_paths() {
     while IFS= read -r -d "$d" f || [[ -n "$f" ]]; do
         [[ -z "$f" ]] && continue
         case "$f" in
-            scripts/cdo-speed | scripts/suspend_log.py) printf '%s\n' "$f"; found=0 ;; # TLS-190: the speed judge's reader
+            scripts/cdo-speed | scripts/suspend_log.py | scripts/target_heal.py) printf '%s\n' "$f"; found=0 ;; # TLS-190: the speed judge's reader; TLS-308: its build folders and cache
             tests/* | docs/* | scripts/* | .config/nextest.toml | CHANGELOG.md) ;;
             *) printf '%s\n' "$f"; found=0 ;;
         esac
@@ -432,7 +432,7 @@ pass_fail=""
 # Every other file under scripts/ is inert for content (its name is still
 # keyed). `skip_proven::script_map_is_complete` checks that every script these
 # run or source is listed; scripts/gate-inert reads the three lists.
-pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py)
+pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py scripts/target_heal.py)
 pass_scripts_output=(scripts/ir-cache-report-check)
 # Ends before the first test phase starts: keyed for no phase.
 pass_scripts_none=(scripts/cdo-speed)
@@ -1553,6 +1553,13 @@ if [[ "$speed" -eq 1 ]]; then
         echo "$speed_skipped" > "$logs/speed-skipped"
     fi
 fi
+# ⟨TLS-308⟩ The cdo folder is checked (and reset after a new boot or on an empty
+# output: scripts/target_heal.py) before the test build, inside the slot hold, and
+# held shared for the whole run, so no peer resets it under a later phase. The
+# speed phase checks its own folders. Its head record is bound to this run by a
+# token of its own: a record another run left in `--out` never counts.
+heal_target cdo-gate cdo || exit 1
+speed_token=$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')
 if [[ -n "$only" ]]; then
     echo "cdo-gate: SUBSET --only $only: ${only_phases[*]} only (no speed, no impact ratchets): a pre-submit check, not a landing gate"
 elif [[ "$speed" -eq 0 ]]; then
@@ -1570,7 +1577,7 @@ else
     # orphaned base build would hold the cache lock for minutes.
     set -m
     run_phase speed_build "$(dirname "$0")/cdo-speed" "$ws" --build-only \
-        --out "$logs/speed" &
+        --out "$logs/speed" --run-token "$speed_token" &
     speed_build=$!
     set +m
     stop_speed_build() { kill -- -"$speed_build" 2>/dev/null; }
@@ -1607,7 +1614,8 @@ fi
 # ---------------------------------------------------------------------------
 if [[ "$speed" -eq 1 ]]; then
     if wait "$speed_build"; then
-        run_phase speed "$(dirname "$0")/cdo-speed" "$ws" --no-build --out "$logs/speed"
+        run_phase speed "$(dirname "$0")/cdo-speed" "$ws" --no-build --out "$logs/speed" \
+            --run-token "$speed_token"
     else
         # No timing without both binaries: the phase fails with the build.
         # ⟨TLS-190⟩ A build that failed in a suspend window is the speed
@@ -1937,5 +1945,6 @@ if [[ "$rc" == 0 ]]; then
         record_presubmit program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo
         pass_record "${pass_phases[@]}"
     fi
+    heal_done
 fi
 exit "$rc"
