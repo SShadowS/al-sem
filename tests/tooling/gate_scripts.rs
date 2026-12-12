@@ -5925,7 +5925,8 @@ fn ci_steps_all_runs_and_judges_the_gate_env_check() {
     );
     // TLS-190: the suspend windows. `--window-start` hands out tokens 1, 2, ...
     // in call order (fmt 1, clippy 2, clippy-windows 3, gen-syntax 4, locale 5,
-    // gate-env 6, gate-inert 7, the background build 8, test 9, perf-bounds' own 10); `--window-check` says
+    // gate-env 6, gate-inert 7, test 8 (the tests' build in it, TLS-322), the
+    // background build 9, perf-bounds' own 10); `--window-check` says
     // VOID for the tokens VOID_WINDOWS lists, clear for the rest. Every other
     // mode prints `stub` as before.
     exe(
@@ -5958,7 +5959,7 @@ esac"#,
             // (EDIT_AT=clippy: before the test step) or `cargo nextest run`
             // (EDIT_AT=nextest: during it), and undone at `cargo nextest run`
             // (UNDO_AT=nextest) or perf-bounds' `--no-run` (UNDO_AT=no-run).
-            r#"if [ -n "${{EDIT_MARK:-}}" ]; then case "$UNDO_AT|$*" in "nextest|nextest run "* | "no-run|"*" --no-run"*) rm -f "$EDIT_MARK" ;; esac; case "$EDIT_AT|$*" in "clippy|clippy "* | "nextest|nextest run "*) touch "$EDIT_MARK" ;; esac; fi; echo "$*" >> "$CARGO_ARGS_LOG"; case " $* " in *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; " build "*) exit "${{BUILD_RC:-0}}" ;; esac; exit 0"#,
+            r#"if [ -n "${{EDIT_MARK:-}}" ]; then case "$UNDO_AT|$*" in "nextest|nextest run "* | "no-run|"*" --no-run"*) rm -f "$EDIT_MARK" ;; esac; case "$EDIT_AT|$*" in "clippy|clippy "* | "nextest|nextest run "*) touch "$EDIT_MARK" ;; esac; fi; echo "$*" >> "$CARGO_ARGS_LOG"; case " $* " in " nextest run "*" --no-run ") exit "${{PREBUILD_RC:-0}}" ;; *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; " build "*) exit "${{BUILD_RC:-0}}" ;; esac; exit 0"#,
             perf.display()
         ),
     );
@@ -6070,13 +6071,13 @@ esac"#,
     // anchored `ci-steps: VOID at 'perf-bounds'`. The same VOID beside a real
     // failure (gate-env red, its window clear): exit 1, the failure not hidden.
     // A failed step whose own window a suspend overlapped (gate-env, window 6;
-    // the background build, window 8) is VOID, not FAILED: exit 66. The same
+    // the background build, window 9) is VOID, not FAILED: exit 66. The same
     // build failure with its window clear: FAILED, 1.
     // Planned proofs: `all_step` treating every non-zero as FAILED -> the
     // gate-env and build VOID cases exit 1 (red); the VOID exit taken even
     // when `rc` is 1 -> the mixed case exits 66 (red); the build's window token
     // taken after its join -> (the stub hands out tokens in order) the build
-    // case's token is no longer 8 and it exits 1 (red).
+    // case's token is no longer 9 and it exits 1 (red).
     // ⟨TLS-261 r2⟩ One pipe: the VOID or FAILED verdict is the last line and
     // the only verdict line (the nested perf-bounds step says none of its own).
     let only = |text: &str, line: &str| {
@@ -6094,7 +6095,11 @@ esac"#,
     assert_eq!(code, Some(66), "{text}");
     assert!(!text.contains("FAILED at"), "{text}");
     only(&text, "ci-steps: VOID at 'gate-env'");
-    let (code, text) = run_with("0", &[("VOID_WINDOWS", "8"), ("BUILD_RC", "1")]);
+    // ⟨TLS-322⟩ The tests' build is in the test step's window.
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "8"), ("PREBUILD_RC", "1")]);
+    assert_eq!(code, Some(66), "{text}");
+    only(&text, "ci-steps: VOID at 'test'");
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "9"), ("BUILD_RC", "1")]);
     assert_eq!(code, Some(66), "{text}");
     only(&text, "ci-steps: VOID at 'build'");
     let (code, text) = run_with("0", &[("BUILD_RC", "1")]);

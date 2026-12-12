@@ -159,10 +159,18 @@ impl Fixture {
         // descriptor, and (TLS-307) its own CARGO_TARGET_DIR (`td=`). NO_RUN_EXE:
         // `--no-run` names that test binary (perf-bounds' build). TLS-299: GEN_NEW makes
         // `cargo run` (gen-syntax) add a new generated file; RECEIPT_PROBE logs any
-        // receipt temp in TMPDIR while the local suite runs.
+        // receipt temp in TMPDIR while the local suite runs. TLS-322: ORDER_LOG gets the
+        // start of the tests' build (which takes a second there), its end, the suite's
+        // start and the release build's, each with what cargo was given; PREBUILD_RC is
+        // the tests' build's exit.
         exe(
             &bin.join("cargo"),
-            r#"[ "$1" = metadata ] && [ -n "${META_TD:-}" ] && { echo "{\"target_directory\":\"$META_TD\"}"; exit 0; }
+            r#"if [ -n "${ORDER_LOG:-}" ]; then given="$* | td=${CARGO_TARGET_DIR:-} cdo=${CDO_WS-unset}"
+case "$1 $2 $*" in
+"nextest run "*" --no-run") echo "start $given" >> "$ORDER_LOG"; sleep 1; echo "end $given" >> "$ORDER_LOG"; exit "${PREBUILD_RC:-0}" ;;
+"nextest run "* | "build "*) echo "start $given" >> "$ORDER_LOG" ;;
+esac; fi
+[ "$1" = metadata ] && [ -n "${META_TD:-}" ] && { echo "{\"target_directory\":\"$META_TD\"}"; exit 0; }
 if [ -n "${LOCK_DIR:-}" ] && { [ "$1" = build ] || [[ " $* " == *" --no-run "* ]]; }; then
 { echo "cargo $1 $(date +%s%N)"; flock -n -E 75 "$LOCK_DIR/.cdo-speed-build.lock" true; case $? in 0) echo lock-free ;; 75) echo lock-held ;; *) echo lock-error ;; esac
 ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited; echo "td=$CARGO_TARGET_DIR"; } >> "$BUILD_LOG"
@@ -1243,6 +1251,79 @@ exit "$rc""#,
         ""
     );
     assert_eq!(f.git(&["write-tree"]), merged_tree, "the index follows");
+}
+
+/// ⟨TLS-322⟩ `untimed` and `all` build the tests before the release build starts (the
+/// two at once need too much memory), with exactly what the suite's own call is given,
+/// so it finds them built. A failed build of the tests is a failed `test` step: no test
+/// runs, the release build still runs and reports, and the steps count as before.
+#[test]
+fn ci_steps_builds_the_tests_before_the_release_build() {
+    let f = Fixture::new();
+    let log = f.root.join("order.log");
+    let order = |step: &str, prebuild_rc: &str| {
+        let _ = std::fs::remove_file(&log);
+        let r = f.run(
+            &["ci-steps", step],
+            &[
+                ("ORDER_LOG", log.to_str().unwrap()),
+                ("PREBUILD_RC", prebuild_rc),
+                ("CDO_WS", "/nowhere"),
+                (
+                    "NO_RUN_EXE",
+                    f.root.join("perf-bounds-bin").to_str().unwrap(),
+                ),
+            ],
+        );
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        (r, calls)
+    };
+    for (step, pass, fail) in [
+        (
+            "untimed",
+            "ci-steps: PASS (untimed, 8 steps)",
+            "ci-steps: FAILED (untimed, 1 of 8 steps: test)",
+        ),
+        (
+            "all",
+            "ci-steps: PASS (10 steps)",
+            "ci-steps: FAILED (1 of 10 steps: test)",
+        ),
+    ] {
+        let (r, calls) = order(step, "0");
+        assert_eq!(r.code, Some(0), "{step}: {}", r.text);
+        assert_eq!(last_line(&r.text), pass, "{}", r.text);
+        let lines: Vec<&str> = calls.lines().collect();
+        assert!(
+            lines.len() == 4
+                && lines[0].starts_with("start nextest run --workspace --no-run |")
+                && lines[1].starts_with("end nextest run --workspace --no-run |"),
+            "{step}: the tests' build runs alone, first: {calls}"
+        );
+        let suite = lines[0].replace(" --no-run", "");
+        assert!(suite.ends_with(" cdo=unset"), "{calls}");
+        assert!(
+            lines[2..].contains(&suite.as_str()),
+            "{step}: the suite is given what its build was: {calls}"
+        );
+        assert!(
+            lines[2..]
+                .iter()
+                .any(|l| l.starts_with("start build --profile release-fast |")),
+            "{step}: {calls}"
+        );
+
+        let (r, calls) = order(step, "101");
+        assert_eq!(r.code, Some(1), "{step}: {}", r.text);
+        assert_eq!(last_line(&r.text), fail, "{}", r.text);
+        assert!(r.text.contains("ci-steps: FAILED at 'test'"), "{}", r.text);
+        assert!(!r.local, "{step}: a test ran: {}", r.text);
+        let lines: Vec<&str> = calls.lines().collect();
+        assert!(
+            lines.len() == 3 && lines[2].starts_with("start build --profile release-fast |"),
+            "{step}: the release build still runs, after: {calls}"
+        );
+    }
 }
 
 /// ⟨TLS-294⟩ `ci-steps untimed`: `all` without clippy-windows and perf-bounds. Its
