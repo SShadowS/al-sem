@@ -1663,6 +1663,11 @@ if [[ "$speed" -eq 1 ]]; then
         echo "$speed_skipped" > "$logs/speed-skipped"
     fi
 fi
+# ⟨TLS-322⟩ Off x86-64 no timed run until TLS-323: stop before anything is built.
+if [[ "$speed" -eq 1 && "$(uname -m)" != x86_64 ]]; then
+    echo "cdo-gate: FAIL: the speed phase can't run on this host ($(uname -m)) until TLS-323; if this change has no product code, give --no-speed (with land: --no-speed=<reason>)"
+    exit 1
+fi
 # ⟨TLS-308⟩ The cdo folder is checked (and reset after a new boot or on an empty
 # output: scripts/target_heal.py) before the test build, inside the slot hold, and
 # held shared for the whole run, so no peer resets it under a later phase. The

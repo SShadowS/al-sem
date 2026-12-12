@@ -218,6 +218,9 @@ impl Repo {
         for (k, v) in env {
             cmd.env(k, v);
         }
+        // ⟨TLS-322⟩ On x86-64: the local path and product landings are refused
+        // elsewhere (a test of that puts `aarch64` in front).
+        crate::on_host(&mut cmd, "x86_64");
         cmd
     }
     /// `scripts/cdo-slot <args>` on this repo's slot, as Claude session
@@ -227,7 +230,7 @@ impl Repo {
         cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-slot"))
             .args(args);
         clean_env(&mut cmd);
-        let out = crate::cdo_slot::owned(&mut cmd)
+        let out = crate::on_host(crate::cdo_slot::owned(&mut cmd), "x86_64")
             .env("CDO_SLOT_DIR", self.root.join("slot"))
             .env("CDO_SLOT_MEM_MIN_GB", "0")
             // A timed acquire waits for no build of this host (TLS-267's tests).
@@ -3244,6 +3247,154 @@ fn land_gh_ci_refuses_a_landing_that_changes_ci_yml() {
         r.gh_calls()
     );
     assert!(r.remote_branches().is_empty());
+}
+
+/// ⟨TLS-322⟩ `land <args>` with the stub gh, on an arm64 host.
+fn arm_land(r: &Repo, args: &[&str]) -> (Option<i32>, String) {
+    r.gh_answers(GH_LIST, &[GH_GREEN]);
+    let env = r.gh_env(&[]);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut cmd = r.land_cmd(Path::new(LAND), args, &env);
+    crate::on_host(&mut cmd, "aarch64");
+    run_out(cmd)
+}
+
+/// ⟨TLS-322⟩ Off x86-64 land needs `--gh-ci` (`ci-steps all` can't run there), the dry
+/// run too: exit 2 before the land lock, the logs or a gate. With it, a landing that
+/// changes ci.yml is sent to the owner, not to a local path that isn't there.
+///
+/// Proofs: /work/.al-sem/tools-notes/tls322/proofs.md.
+#[test]
+fn land_off_x86_64_needs_gh_ci() {
+    let r = repo();
+    for args in [&["tools/tls-58-x"][..], &["--dry-run", "tools/tls-58-x"]] {
+        let (code, text) = arm_land(&r, args);
+        assert_eq!(code, Some(2), "{args:?}: {text}");
+        assert!(
+            text.contains(
+                "this host (aarch64) can't run 'ci-steps all': land with --gh-ci (CI's checks run on GitHub)"
+            ),
+            "{args:?}: {text}"
+        );
+    }
+    assert!(!r.root.join("logs").exists() && !r.root.join("slot").exists());
+    assert!(r.calls().is_empty(), "{:?}", r.calls());
+
+    git::run(&r.main, &["push", "-q", "origin", "master"]);
+    r.branch(
+        "tools/tls-62-ci",
+        &[(".github/workflows/ci.yml", b"name: x\n")],
+    );
+    for args in [
+        &["--gh-ci", "--dry-run", "tools/tls-62-ci"][..],
+        &["--gh-ci", "tools/tls-62-ci"],
+    ] {
+        let (code, text) = arm_land(&r, args);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(
+            text.contains("the owner merges it through a GitHub pull request (TLS-324)")
+                && !text.contains("without --gh-ci"),
+            "{args:?}: {text}"
+        );
+    }
+}
+
+/// ⟨TLS-322⟩ Off x86-64 a landing that would publish product code is refused, in the dry
+/// run and before the landing branch, any push, dispatch or slot, whatever `--no-speed`
+/// says. Judged on the merged tree against origin's master as it is now, so a commit only
+/// local master has counts, and not being able to read it refuses too. Docs, scripts and
+/// tests land.
+#[test]
+fn land_off_x86_64_refuses_product_code() {
+    let r = repo();
+    git::run(&r.main, &["push", "-q", "origin", "master"]);
+    r.branch(
+        "tools/tls-61-docs",
+        &[
+            ("docs/n.md", b"x\n"),
+            ("scripts/y", b"y"),
+            ("tests/z.rs", b"z"),
+        ],
+    );
+    git::run(&r.main, &["switch", "-qc", "tools/tls-64-mv", "master"]);
+    git::run(&r.main, &["mv", "a.txt", "docs-a.md"]);
+    git::run(
+        &r.main,
+        &["commit", "-qm", "a product file made a document"],
+    );
+    git::run(&r.main, &["switch", "-q", "master"]);
+
+    let refused = |branch: &str, why: &str| {
+        for extra in [&["--dry-run"][..], &[], &["--no-speed=docs only"]] {
+            let before = r.refs();
+            let mut args = vec!["--gh-ci"];
+            args.extend_from_slice(extra);
+            args.push(branch);
+            let (code, text) = arm_land(&r, &args);
+            assert_eq!(code, Some(1), "{args:?}: {text}");
+            assert!(text.contains(why), "{args:?}: {text}");
+            assert_eq!(r.refs(), before, "{args:?}: no branch made, no ref moved");
+            assert_eq!(r.git(&r.gate, &["status", "--porcelain"]), "");
+            assert!(
+                r.gh_calls().iter().all(|c| !c.contains("workflow run")),
+                "{:?}",
+                r.gh_calls()
+            );
+            assert!(r.calls().is_empty(), "{:?}", r.calls());
+            assert!(!r.root.join("slot").exists(), "{args:?}: it took the slot");
+        }
+        assert!(
+            r.remote_branches().iter().all(|b| b == "master"),
+            "{:?}",
+            r.remote_branches()
+        );
+    };
+    let product = |path: &str| {
+        format!(
+            "refused: {path} is product code, and product landings need a speed check, which this host (aarch64) can't give until TLS-323 lands"
+        )
+    };
+    refused("tools/tls-58-x", &product("f58.txt"));
+    refused("tools/tls-64-mv", &product("a.txt"));
+
+    let docs = ["--gh-ci", "--dry-run", "tools/tls-61-docs"];
+    let (code, text) = arm_land(&r, &docs);
+    assert_eq!(code, Some(0), "{text}");
+
+    // A product commit only local master has (a failed push left it there).
+    std::fs::write(r.main.join("a.txt"), "unpublished\n").unwrap();
+    git::run(&r.main, &["commit", "-qam", "unpublished"]);
+    refused("tools/tls-61-docs", &product("a.txt"));
+    git::run(&r.main, &["push", "-q", "origin", "master"]);
+
+    // origin is ahead by a commit this repository has not got: fetched to compare, and
+    // no ref moves.
+    let other = r.root.join("other");
+    git::run(
+        &r.root,
+        &["clone", "-q", "-b", "master", "origin.git", "other"],
+    );
+    std::fs::write(other.join("a.txt"), "elsewhere\n").unwrap();
+    git::run(&other, &["commit", "-qam", "elsewhere"]);
+    git::run(&other, &["push", "-q", "origin", "master"]);
+    refused("tools/tls-61-docs", &product("a.txt"));
+    git::run(&r.main, &["push", "-qf", "origin", "master"]);
+
+    let (code, text) = arm_land(&r, &["--gh-ci", "tools/tls-61-docs"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(r.landing_branches(), ["landing/tls61"]);
+
+    // No master at origin: nothing to compare with.
+    git::run(
+        &r.root.join("origin.git"),
+        &["update-ref", "-d", "refs/heads/master"],
+    );
+    let (code, text) = arm_land(&r, &docs);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("refused: cannot compare the landing with origin's master"),
+        "{text}"
+    );
 }
 
 /// ⟨TLS-228⟩ Only a run for exactly the landing commit counts: a run for

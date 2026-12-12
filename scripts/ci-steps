@@ -31,6 +31,8 @@
 #   untimed — `all` without its timed step (perf-bounds) and its x86 Windows cross-lint
 #             (clippy-windows), for the owner's arm64 laptop (TLS-294): fmt, clippy,
 #             gen-syntax, locale, gate-env, gate-inert, then test with build beside it
+# ⟨TLS-322⟩ Off x86-64 (`uname -m`) `all` and `perf-bounds` refuse (exit 2) before they
+#   do anything, with ALSEM_REMOTE_GATE=1 too: GitHub CI runs the x86 steps there.
 # ALSEM_REMOTE_GATE=1: `test` runs on the owner's laptop through scripts/remote-gate
 #   (TLS-290); `untimed` and `task` run there whole (TLS-294, TLS-297); `all` runs
 #   `untimed` there and only the steps untimed leaves out (clippy-windows, build,
@@ -1326,6 +1328,19 @@ claim_holds() { # <tree>
 # ⟨TLS-236⟩ The path map alone: paths on stdin, the nextest filter (or ALL) out.
 # For tests (gate_scripts.rs). It builds nothing, so it takes no build entry.
 if [ "$step" = affected-filter ]; then affected_filter; exit; fi
+
+# ⟨TLS-322⟩ Not on this machine type: refused before any step, claim, stamp or build.
+arch="$(uname -m)"
+if [[ "$arch" != x86_64 ]]; then
+    case "$step" in
+        all)
+            echo "ci-steps: 'all' needs an x86-64 host (this is $arch): clippy-windows, build and perf-bounds run in GitHub CI there. Run 'untimed' here; land with --gh-ci." >&2
+            exit 2 ;;
+        perf-bounds)
+            echo "ci-steps: 'perf-bounds' needs an x86-64 host (this is $arch): no timed run here; it runs in GitHub CI." >&2
+            exit 2 ;;
+    esac
+fi
 
 # ⟨TLS-261 r1⟩ From here every top-level run ends with a verdict line (see the header).
 trap exit_verdict EXIT

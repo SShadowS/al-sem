@@ -33,6 +33,10 @@
 #             is in does it create `landing/<name>` (`-2`, `-3`, ... when
 #             taken), so a refused or interrupted merge leaves nothing behind
 #             (the worktree is then on a clean, detached master).
+#             ⟨TLS-322⟩ Off x86-64 a landing that would publish product code
+#             (the merged tree against origin's master, read afresh) is refused
+#             here, before landing/<name>, any push and the slot: it needs a speed
+#             check, which such a host can't give until TLS-323.
 #   ci        `bash scripts/ci-steps all` (stops here on a failure: cdo-gate
 #             never runs after a red ci).
 #   mem-wait  MemAvailable >= 35 GB (polls 15 s, gives up after 30 min); no
@@ -84,6 +88,8 @@
 #
 # ⟨TLS-228⟩ --gh-ci: CI's checks on GitHub instead of a local `ci-steps all`
 # (server1 is short of cores; GitHub's ci.yml runs the same ci-steps steps).
+# ⟨TLS-322⟩ Off x86-64 (`uname -m`) it is required, --dry-run included: `ci-steps
+# all` can't run there.
 # check also needs gh logged in and origin, and takes a name origin does not
 # have either; the CDO slot is taken later. After the merge, in place of ci:
 #   ci-yml    a landing that changes .github/workflows/ci.yml is refused (a
@@ -256,6 +262,13 @@ while (($#)); do
 done
 ((${#branches[@]})) || bad_usage "no branch given"
 ((push && dry_run)) && bad_usage "--push and --dry-run exclude each other"
+# ⟨TLS-322⟩ Named, never switched on silently: --gh-ci pushes a branch to GitHub.
+arch=$(uname -m)
+[[ "$arch" == x86_64 ]] || ((gh_ci)) \
+    || bad_usage "this host ($arch) can't run 'ci-steps all': land with --gh-ci (CI's checks run on GitHub)"
+# How a landing that changes ci.yml, which --gh-ci refuses, gets in.
+ci_yml_way="land it without --gh-ci"
+[[ "$arch" == x86_64 ]] || ci_yml_way="the owner merges it through a GitHub pull request (TLS-324)"
 # ⟨TLS-113⟩ The skip goes on cdo-gate's command line only (see `cdo` above).
 [[ -z "${CDO_GATE_NO_SPEED+set}" ]] \
     || bad_usage "CDO_GATE_NO_SPEED is set: it would reach every step; unset it and give --no-speed=<reason>"
@@ -705,6 +718,24 @@ done
 if ((${#presubmit_missing[@]})) && [[ "${LAND_REQUIRE_PRESUBMIT:-}" == 1 ]]; then
     die "LAND_REQUIRE_PRESUBMIT=1: no pre-submit CDO record for ${presubmit_missing[*]}"
 fi
+# ⟨TLS-322⟩ product_refusal <merged commit>: off x86-64, prints why the landing is
+# refused when it would publish product code (nothing when it may go on). Judged on what
+# would be published, the merged tree against origin's master read now, not on each
+# branch: local master can hold a commit a failed push left there. Product code is the
+# presubmit loop's first rule (all of tests/ left out: it cannot change speed). Not
+# knowing is a refusal. No ref moves (the dry run uses it too). TLS-323 deletes it.
+product_refusal() {
+    [[ "$arch" != x86_64 ]] || return 0
+    local pub paths path
+    pub=$(timeout -k 5 "$call_s" git -C "$worktree" ls-remote --exit-code origin refs/heads/master 7>&- 8>&- 9>&- | cut -f 1) \
+        && [[ "$pub" =~ ^[0-9a-f]{40}$ ]] \
+        && { G cat-file -e "$pub^{commit}" 2>/dev/null \
+            || timeout -k 5 "$call_s" git -C "$worktree" fetch --quiet --no-write-fetch-head --refmap= origin refs/heads/master 7>&- 8>&- 9>&-; } \
+        && paths=$(G diff -z --no-renames --ignore-submodules=none --name-only "$pub" "$1" | tr '\n\0' '\001\n') \
+        || { echo "refused: cannot compare the landing with origin's master, so whether it holds product code is not known"; return 0; }
+    path=$(grep -m 1 -vE "$presubmit_exempt|^tests/|^\$" <<<"$paths") || return 0
+    echo "refused: $path is product code, and product landings need a speed check, which this host ($arch) can't give until TLS-323 lands"
+}
 # Test hook: a command run right after the checks (a branch moving now must not
 # change what is merged).
 [[ -z "${LAND_TEST_AFTER_CHECK:-}" ]] || bash -c "$LAND_TEST_AFTER_CHECK"
@@ -760,7 +791,11 @@ if ((dry_run)); then
             "cdo-gate ${cdo_flags[*]}${cdo_flags[*]:+ }$cdo_ws beside the GitHub run; merge-and-push $landing" \
             "only with --push"
         if ((!refuse)) && ! G diff --quiet "$master" "$prev" -- .github/workflows/ci.yml; then
-            echo "land:   REFUSE (--gh-ci): the landing changes .github/workflows/ci.yml; land it without --gh-ci"
+            echo "land:   REFUSE (--gh-ci): the landing changes .github/workflows/ci.yml; $ci_yml_way"
+            refuse=1
+        fi
+        if ((!refuse)) && why=$(product_refusal "$prev") && [[ -n "$why" ]]; then
+            echo "land:   REFUSE: $why"
             refuse=1
         fi
     else
@@ -899,6 +934,8 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
     echo "land:   ${ids[i]}: merged (CHANGELOG.md: both sides' entries kept)"
 done
 landed=$(G rev-parse HEAD) || merge_failed "cannot read the merged commit"
+why=$(product_refusal "$landed") || merge_failed "refused: the product check failed"
+[[ -z "$why" ]] || merge_failed "$why"
 # The branch only now, with no hook in between (`switch -c` runs post-checkout
 # after it made the branch); the cleanup stays armed until the worktree is on it.
 G branch "$landing" "$landed" >>"$run/merge.log" 2>&1 || merge_failed "cannot create $landing"
@@ -1238,7 +1275,7 @@ if ((gh_ci)); then
     # A dispatch runs the BRANCH's ci.yml: a landing that edits it would judge
     # itself by its own workflow (Fable P2-1).
     G diff --quiet "$master" "$landed" -- .github/workflows/ci.yml \
-        || fail ci-yml "the landing changes .github/workflows/ci.yml, and a dispatch runs the branch's own workflow: land it without --gh-ci"
+        || fail ci-yml "the landing changes .github/workflows/ci.yml, and a dispatch runs the branch's own workflow: $ci_yml_way"
 
     # push-landing (never --force: a branch already there refuses)
     start=$SECONDS

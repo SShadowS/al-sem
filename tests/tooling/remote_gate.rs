@@ -338,6 +338,8 @@ echo "PERF ran"; exit "${PERF_RC:-0}""#,
         for (k, v) in env {
             cmd.env(k, v);
         }
+        // ⟨TLS-322⟩ On x86-64: `all` and perf-bounds are refused elsewhere.
+        crate::on_host(&mut cmd, "x86_64");
         cmd
     }
 }
@@ -3659,4 +3661,61 @@ fn check_goldens_never_skips_on_a_stamp() {
         ran && !said.contains("already verified"),
         "the goldens were skipped: {said}"
     );
+}
+
+/// ⟨TLS-322⟩ Off x86-64 `ci-steps all` (with ALSEM_REMOTE_GATE=1 and as a multi-step
+/// run's part too) and `perf-bounds` by name refuse, exit 2, having done nothing: no
+/// step, laptop call or local suite, the stamp kept, no result file, no slot folder.
+/// `fmt` still runs there.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
+#[test]
+fn ci_steps_refuses_the_x86_steps_off_x86_64() {
+    let f = Fixture::new();
+    let (slot, result) = (f.root.join("slot-322"), f.root.join("result-322"));
+    let on_arm = |argv: &[&str], remote: &str| {
+        let mut cmd = f.command(
+            argv,
+            &[
+                ("ALSEM_REMOTE_GATE", remote),
+                ("CDO_SLOT_DIR", slot.to_str().unwrap()),
+                ("CI_STEPS_RESULT", result.to_str().unwrap()),
+            ],
+        );
+        crate::on_host(&mut cmd, "aarch64");
+        std::fs::write(f.stamp_file(), "kept\n").unwrap();
+        let out = cmd.output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    for (argv, why) in [
+        (&["ci-steps", "all"][..], "land with --gh-ci."),
+        (&["ci-steps", "all", "--in-run"], "land with --gh-ci."),
+        (&["ci-steps", "perf-bounds"], "no timed run here"),
+    ] {
+        for remote in ["", "1"] {
+            let (code, text) = on_arm(argv, remote);
+            assert_eq!(code, Some(2), "{argv:?} {remote:?}: {text}");
+            assert!(
+                text.contains("needs an x86-64 host (this is aarch64)") && text.contains(why),
+                "{argv:?}: {text}"
+            );
+            assert_eq!(text.lines().count(), 1, "{argv:?}: it went on: {text}");
+            assert_eq!(std::fs::read_to_string(f.stamp_file()).unwrap(), "kept\n");
+            for left in [
+                &slot,
+                &result,
+                &f.root.join("ssh.log"),
+                &f.root.join("local.log"),
+            ] {
+                assert!(!left.exists(), "{argv:?}: {} was made", left.display());
+            }
+        }
+    }
+    let mut fmt = f.command(&["ci-steps", "fmt"], &[]);
+    let out = crate::on_host(&mut fmt, "aarch64").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
 }

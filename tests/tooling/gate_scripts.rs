@@ -12,7 +12,8 @@ fn private_slot<'a>(
     dir: &std::path::Path,
 ) -> &'a mut std::process::Command {
     // TLS-135: its own process group, ended with the test (cdo_slot::owned).
-    crate::cdo_slot::owned(cmd)
+    // ⟨TLS-322⟩ On x86-64: a timed slot is refused elsewhere.
+    crate::on_host(crate::cdo_slot::owned(cmd), "x86_64")
         .env("CDO_SLOT_DIR", dir.join("slot"))
         .env("CDO_SLOT_MEM_MIN_GB", "0")
         .env("CDO_SLOT_POLL_S", "1")
@@ -1341,11 +1342,12 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     std::fs::create_dir_all(repo.path().join("src")).unwrap();
     std::fs::write(repo.path().join("src/x.rs"), "").unwrap();
     let full_with = |speed: &str, build: &str| {
-        let out = crate::clean_env::command("bash")
+        let mut cmd = crate::clean_env::command("bash");
+        // ⟨TLS-322⟩ On x86-64: the speed phase is refused elsewhere.
+        let out = crate::on_host(cmd.env("PATH", &path), "x86_64")
             .current_dir(here)
             .arg(scripts.join("cdo-gate"))
             .arg(ws.path())
-            .env("PATH", &path)
             .env("HOME", stub.path())
             .env("CARGO_TARGET_DIR", target.path())
             .env("CDO_SLOT_DIR", target.path().join("slot"))
@@ -1414,6 +1416,53 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
         !row(&text, "speed").contains("FAILED") && tok.exists(),
         "{text}"
     );
+}
+
+/// ⟨TLS-322⟩ Off x86-64 a full gate with its speed phase stops before it builds anything
+/// (no cargo call): the phase can't run there until TLS-323. `--no-speed` gets past that.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
+#[cfg(unix)]
+#[test]
+fn cdo_gate_with_speed_stops_before_its_build_off_x86_64() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (cargo, calls) = (dir.path().join("cargo"), dir.path().join("calls"));
+    let stub = format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display());
+    std::fs::write(&cargo, stub).unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    for no_speed in [false, true] {
+        let mut cmd = crate::clean_env::command("bash");
+        private_slot(&mut cmd, dir.path())
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .args(no_speed.then_some("--no-speed"))
+            .arg(dir.path())
+            .env("PATH", &path)
+            .env("HOME", dir.path())
+            .env("CARGO_TARGET_DIR", dir.path().join("target"))
+            .env("CDO_PRESUBMIT_DIR", dir.path().join("presubmit"))
+            .env("CDO_PASS_DIR", dir.path().join("pass"));
+        let out = crate::on_host(&mut cmd, "aarch64").output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        assert_eq!(
+            text.contains(
+                "cdo-gate: FAIL: the speed phase can't run on this host (aarch64) until TLS-323"
+            ),
+            !no_speed,
+            "{text}"
+        );
+        assert_eq!(calls.exists(), no_speed, "{text}");
+    }
 }
 
 /// TLS-58 review r1: a real `--only harness,l4,lsp,output` run, with a stub
@@ -1721,7 +1770,7 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
         .spawn()
         .unwrap();
     let tpid = timer.id().to_string();
-    let take = crate::clean_env::command("bash")
+    let take = crate::on_host(&mut crate::clean_env::command("bash"), "x86_64")
         .args([
             slot, "acquire", "lane", "a timing", "--bind", &tpid, "--timed",
         ])
@@ -2782,6 +2831,8 @@ impl Throwaway {
         for (k, v) in extra {
             cmd.env(k, v);
         }
+        // ⟨TLS-322⟩ On x86-64: a timed slot is refused elsewhere.
+        crate::on_host(&mut cmd, "x86_64");
         cmd
     }
 
@@ -3779,6 +3830,7 @@ impl Admit {
             .env("CLAUDE_CODE_SESSION_ID", session)
             .stdout(f.try_clone().unwrap())
             .stderr(f);
+        crate::on_host(&mut cmd, "x86_64");
         crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap())
     }
 
@@ -4800,7 +4852,7 @@ fn speed_tests_see_no_host_timing() {
     );
     let tpid = timer.0.id().to_string();
     // The copies' default folder, named (a removed CDO_SLOT_DIR is the tripwire's).
-    let take = crate::clean_env::command("bash")
+    let take = crate::on_host(&mut crate::clean_env::command("bash"), "x86_64")
         .arg(&slot)
         .args([
             "acquire",
@@ -5879,7 +5931,9 @@ esac"#,
         for (k, v) in extra {
             cmd.env(k, v);
         }
-        let out = cmd.output().expect("spawn bash scripts/ci-steps all");
+        let out = crate::on_host(&mut cmd, "x86_64")
+            .output()
+            .expect("spawn bash scripts/ci-steps all");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         (out.status.code(), text)
     };
@@ -15591,7 +15645,8 @@ impl T199CiSteps {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        t199_output(&mut cmd)
+        // ⟨TLS-322⟩ On x86-64: `all` and perf-bounds are refused elsewhere.
+        t199_output(crate::on_host(&mut cmd, "x86_64"))
     }
 }
 

@@ -426,6 +426,8 @@ impl Slot {
         for (k, v) in BASE_ENV.iter().chain(env) {
             cmd.env(k, v);
         }
+        // ⟨TLS-322⟩ On x86-64: a timed slot is refused elsewhere.
+        crate::on_host(&mut cmd, "x86_64");
         cmd
     }
     /// Wait (up to 20 s) until a test pause hook's `paused.<pid>` file appears,
@@ -5416,6 +5418,48 @@ fn cdo_slot_decides_from_locks_alone() {
     drop(bound);
 }
 
+/// ⟨TLS-322⟩ Off x86-64 `acquire --timed` and `run --timed` are refused (exit 6) before
+/// any ticket, lock or hold; the command never runs. An untimed run goes as before.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
+#[test]
+fn cdo_slot_timed_is_refused_off_x86_64() {
+    let s = Slot::new();
+    let ran = s.0.path().join("ran");
+    let run = ["run", "lane", "t", "--", "touch", ran.to_str().unwrap()];
+    let on_arm = |args: &[&str]| {
+        let mut cmd = s.cmd("A", args, &[]);
+        let out = crate::on_host(&mut cmd, "aarch64").output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let bound = sleeper();
+    let bpid = bound.id().to_string();
+    let mut timed_run = run.to_vec();
+    timed_run.insert(3, "--timed");
+    for args in [
+        &timed_run[..],
+        &["acquire", "lane", "t", "--bind", &bpid, "--timed"],
+        &["acquire", "lane", "t", "--wait", "--bind", &bpid, "--timed"],
+    ] {
+        let (code, text) = on_arm(args);
+        assert_eq!(code, Some(6), "{args:?}: {text}");
+        assert!(
+            text.contains("--timed refused: no timed run on this host (aarch64) until TLS-323"),
+            "{args:?}: {text}"
+        );
+        let queued = std::fs::read_dir(s.dir().join("queue")).map_or(0, Iterator::count);
+        assert_eq!(queued, 0, "{args:?}: a ticket is left");
+        assert_eq!(s.probe(), "held=0 own=0 timed=0", "{args:?}");
+        assert!(!ran.exists(), "{args:?}: the command ran");
+    }
+    let (code, text) = on_arm(&run);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(ran.exists(), "{text}");
+}
+
 /// ⟨TLS-89⟩ A timing never starts beside a build: `run --timed` takes the timing
 /// lock, waits for the build processes already running, and starts once they
 /// end; still running at `CDO_SLOT_TIMED_WAIT_S` it refuses (exit 6, naming
@@ -5524,7 +5568,7 @@ fn cdo_slot_timed_waits_for_builds_and_refuses_beside_one() {
     for (k, v) in BASE_ENV {
         under.env(k, v);
     }
-    let out = under
+    let out = crate::on_host(&mut under, "x86_64")
         .env("CDO_SLOT_BUILD_NAMES", &fake_name)
         .env("CDO_SLOT_TIMED_WAIT_S", "2")
         .output()
@@ -7006,6 +7050,8 @@ fn gate_cmd(
     for (k, v) in BASE_ENV.iter().chain(env) {
         cmd.env(k, v);
     }
+    // ⟨TLS-322⟩ On x86-64: `all`, perf-bounds and a timed slot are refused elsewhere.
+    crate::on_host(&mut cmd, "x86_64");
     cmd
 }
 

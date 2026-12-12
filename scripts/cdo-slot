@@ -50,6 +50,7 @@
 #       published under one gate (`timing-gate.lock`), and is refused at once
 #       (exit 6) while a timing outside its own line runs (its own: one whose
 #       process, or whose `run` command, is this process or an ancestor).
+#       ⟨TLS-322⟩ Off x86-64 (`uname -m`) every --timed is refused, exit 6, until TLS-323.
 #   release
 #       Give the slot back: end its keeper. Only its holder may (its session or
 #       token). A hold taken by `run` ends with that run, never by `release`.
@@ -2121,6 +2122,12 @@ case "$cmd" in
             esac
             shift
         done
+        # ⟨TLS-322⟩ Every timed run goes through here: none off x86-64, refused before
+        # any ticket or lock.
+        if ((timed)) && [[ "$(uname -m)" != x86_64 ]]; then
+            echo "cdo-slot: --timed refused: no timed run on this host ($(uname -m)) until TLS-323 (heat limits, and holding the gate still)" >&2
+            exit 6
+        fi
         # Every acquire may give a keeper its go; a run waits with a deadline
         # only with --timed or --timeout.
         if [[ "$cmd" == acquire ]] || ((timed)) || [[ -n "$timeout" ]]; then
