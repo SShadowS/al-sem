@@ -37,7 +37,8 @@
 # `ci-steps test` takes its suite here, `untimed` and `task` run here whole, and `all`
 # runs `untimed` here (its x86 steps stay on server1) when ALSEM_REMOTE_GATE=1; the
 # stamp, the gate-passed record and their run claim (TLS-261, TLS-269) stay ci-steps'
-# own, so a green remote run records the tree through the same code a local run does.
+# own. ⟨TLS-299⟩ ci-steps writes them only from this script's receipt (below), never
+# for a local or fallback run, which writes its gate-local diagnostic only.
 # `land` unsets ALSEM_REMOTE_GATE: a landing's tests stay on server1. ⟨TLS-299⟩
 # merge-and-push runs no ci-steps: with no trusted record it sends its merge commit
 # here (`--commit`) and takes only that run's receipt.

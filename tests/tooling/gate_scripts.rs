@@ -14408,7 +14408,7 @@ fn pre_commit_reads_a_top_level_ending_in_lf() {
 /// Makes this checkout's golden folders (empty) under `root/tests`, so
 /// `check-goldens --verify-coverage` run there passes.
 #[cfg(unix)]
-fn make_golden_dirs(root: &std::path::Path) {
+pub(crate) fn make_golden_dirs(root: &std::path::Path) {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     for e in std::fs::read_dir(manifest.join("tests")).unwrap() {
         let name = e.unwrap().file_name().into_string().unwrap();

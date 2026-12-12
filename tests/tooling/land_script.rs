@@ -288,10 +288,15 @@ fn repo() -> Repo {
         git::run(&grammar, &["tag", v]);
     }
     git::run(&main, &["init", "-q", "-b", "master"]);
-    for (stub, var) in [
-        ("ci-steps", "CI_STEPS"),
-        ("cdo-gate", "CDO_GATE"),
-        ("merge-and-push", "MERGE_AND_PUSH"),
+    // ⟨TLS-299 r1⟩ A passing `ci-steps all` stub writes ci-steps' own pass file
+    // (`gate-local/<tree>`), as the real one does, unless STUB_CI_NO_OWN is set.
+    let ci_own = "if [ \"$1\" = all ] && [ \"${STUB_CI_STEPS_RC:-0}\" = 0 ] && [ -z \"$STUB_CI_NO_OWN\" ]; then \
+                  d=$(git rev-parse --path-format=absolute --git-common-dir)/gate-local; mkdir -p \"$d\"; \
+                  echo \"all $(date -Iseconds) local run=stub\" > \"$d/$(git rev-parse HEAD^{tree})\"; fi\n";
+    for (stub, var, extra) in [
+        ("ci-steps", "CI_STEPS", ci_own),
+        ("cdo-gate", "CDO_GATE", ""),
+        ("merge-and-push", "MERGE_AND_PUSH", ""),
     ] {
         let path = main.join("scripts").join(stub);
         std::fs::write(
@@ -299,12 +304,15 @@ fn repo() -> Repo {
             format!(
                 "#!/bin/sh\necho \"{stub} $*\" >> \"$STUB_LOG\"\n\
                  [ -z \"$STUB_{var}_HOOK\" ] || eval \"$STUB_{var}_HOOK\"\n\
-                 exit ${{STUB_{var}_RC:-0}}\n"
+                 {extra}exit ${{STUB_{var}_RC:-0}}\n"
             ),
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // ⟨TLS-299 r1⟩ land runs only as the main checkout's own copy: here a link to
+    // the real one (land compares real paths).
+    std::os::unix::fs::symlink(LAND, main.join("scripts/land")).unwrap();
     // ⟨TLS-246⟩ land reclaims with the main checkout's prune-worktrees: here the
     // real one, run with an empty PRUNE_WORKTREES_TEST_PIDS, so the scan reads
     // no process of the host (a GitHub runner's root daemons are unreadable,
@@ -382,6 +390,15 @@ fn repo() -> Repo {
     // merge-and-push reads the grammar at `<main>/tree-sitter-al` (ignored there).
     std::os::unix::fs::symlink(r.grammar(), r.main.join("tree-sitter-al")).unwrap();
     std::fs::write(r.main.join(".git/info/exclude"), "tree-sitter-al\n").unwrap();
+    // ⟨TLS-299 r1⟩ The operator's hook step: the absolute core.hooksPath.
+    git::run(
+        &r.main,
+        &[
+            "config",
+            "core.hooksPath",
+            real.join("main/scripts/git-hooks").to_str().unwrap(),
+        ],
+    );
     std::fs::create_dir_all(r.gh_dir()).unwrap();
     let bin = r.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -1128,7 +1145,12 @@ fn land_push_reclaims_the_landed_worktrees_target() {
     let r = repo();
     // target/ is ignored build output, as in the real repo (reclaim skips a
     // target/ git sees as changed); every worktree shares this exclude file.
-    std::fs::write(r.main.join(".git/info/exclude"), "/target/\n").unwrap();
+    // (Still excluding the fixture's `tree-sitter-al` link, TLS-299.)
+    std::fs::write(
+        r.main.join(".git/info/exclude"),
+        "/target/\ntree-sitter-al\n",
+    )
+    .unwrap();
     let add_wt = |name: &str, branch: &str| {
         let wt = r.root.join(name);
         git::run(
@@ -1837,7 +1859,10 @@ fn merge_and_push_lands_only_what_the_gates_saw() {
     let of_it = r.git(&r.main, &["commit-tree", &merged, "-m", "x"]);
     std::fs::write(
         r.main.join(".git/gate-passed").join(&merged),
-        format!("gh-ci 2026-12-10T00:00:00+00:00 run=1 attempt=1 sha={of_it} grammar=x\n"),
+        format!(
+            "gh-ci 2026-12-10T00:00:00+00:00 run=1 attempt=1 sha={of_it} grammar={}\n",
+            rev(&r.grammar(), "HEAD")
+        ),
     )
     .unwrap();
     let (code, text) = push("tools/tls-65-plain", "", "");
@@ -2429,6 +2454,269 @@ fn land_runs_only_in_the_designated_paths_with_no_process_in_them() {
     );
     assert_eq!(reader_step(&r, &record, &tree, &v2), "all", "{record:?}");
     assert_eq!(gate_passed_temps(&r), Vec::<String>::new());
+
+    // ⟨TLS-299 r1⟩ A process in land's grammar checkout (there now) refuses too.
+    let sitter = Owned(
+        std::process::Command::new("sleep")
+            .arg("600")
+            .current_dir(r.land_grammar())
+            .spawn()
+            .unwrap(),
+    );
+    std::fs::write(&busy, sitter.0.id().to_string()).unwrap();
+    r.reset_calls();
+    let (code, text) = r.land(&["tools/tls-59-x"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(&format!("busy: pid {} holds a path inside", sitter.0.id())),
+        "{text}"
+    );
+    assert!(r.calls().is_empty(), "a gate ran: {text}");
+}
+
+/// ⟨TLS-299 r1⟩ The drain runs again after the slot wait, just before the first
+/// refresh: a process that enters the gate worktree while land waits for the CDO slot
+/// refuses the landing before anything is touched. The grammar merge-and-push will
+/// require is read again there too.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
+#[test]
+fn land_drains_again_after_the_slot_wait() {
+    let r = repo();
+    let gate_head = r.git(&r.gate, &["rev-parse", "HEAD"]);
+    struct Owned(std::process::Child);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let sitter = Owned(
+        std::process::Command::new("sleep")
+            .arg("600")
+            .current_dir(&r.gate)
+            .spawn()
+            .unwrap(),
+    );
+    // The process "enters" while land acquires the slot: only then does the drain's
+    // pid list name it.
+    let land = wrapped_land(
+        &r,
+        &format!(
+            "[ \"$1\" != acquire ] || echo {} > '{}'",
+            sitter.0.id(),
+            r.root.join("busy-pids").display()
+        ),
+    );
+    let (code, text) = run_out(r.land_cmd(&land, &["tools/tls-58-x"], &[]));
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(&format!("busy: pid {} holds a path inside", sitter.0.id())),
+        "{text}"
+    );
+    assert_eq!(r.git(&r.gate, &["rev-parse", "HEAD"]), gate_head);
+    assert!(!r.land_grammar().exists(), "{text}");
+    assert!(r.calls().is_empty(), "a gate ran: {text}");
+
+    // So does merge-and-push's grammar: re-pointed at v1 during the wait, the grammar
+    // read after it (v2) is refused before anything is touched.
+    let r = repo();
+    let v1 = r.root.join("grammar-v1");
+    git::run(
+        &r.root,
+        &[
+            "clone",
+            "-q",
+            r.grammar().to_str().unwrap(),
+            v1.to_str().unwrap(),
+        ],
+    );
+    git::run(&v1, &["checkout", "-q", "v1"]);
+    let land = wrapped_land(
+        &r,
+        &format!(
+            "[ \"$1\" != acquire ] || ln -sfn '{}' '{}'",
+            v1.display(),
+            r.main.join("tree-sitter-al").display()
+        ),
+    );
+    let (code, text) = run_out(r.land_cmd(&land, &["tools/tls-58-x"], &[]));
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(
+            "tree-sitter-al's HEAD, which merge-and-push requires: refused (nothing was touched)"
+        ),
+        "{text}"
+    );
+    assert!(!r.land_grammar().exists(), "{text}");
+    assert!(r.calls().is_empty(), "a gate ran: {text}");
+}
+
+/// ⟨TLS-299 r1⟩ What land checks before it trusts its own gate:
+/// - an assume-unchanged or skip-worktree entry in the gate worktree or land's grammar
+///   checkout refuses at the start, and one set during `ci-steps all` fails the
+///   recheck: no `all ... land` record either way;
+/// - a passing `ci-steps all` that wrote no pass of its own (gate-local/<tree>) lands
+///   but publishes no record;
+/// - a lane's copy of land, a relative core.hooksPath, a grammar that is not
+///   `<main>/tree-sitter-al`'s HEAD, and a prune-worktrees without `--busy` refuse
+///   before any gate.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
+#[test]
+fn land_publishes_only_what_ci_steps_itself_would_record() {
+    let r = repo();
+    let gp = r.main.join(".git/gate-passed");
+    let records = || -> Vec<String> {
+        std::fs::read_dir(&gp)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .filter(|n| !n.starts_with('.'))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let no_gate = |what: &str, args: &[&str], env: &[(&str, &str)], why: &str| {
+        r.reset_calls();
+        let (code, text) = r.land(args, env);
+        assert_eq!(code, Some(1), "{what}: {text}");
+        assert!(text.contains(why), "{what}: want {why:?}: {text}");
+        assert!(r.calls().is_empty(), "{what}: a gate ran: {text}");
+        assert!(records().is_empty(), "{what}: a record: {text}");
+    };
+    // A hidden entry in the gate worktree.
+    git::run(&r.gate, &["update-index", "--assume-unchanged", "a.txt"]);
+    no_gate(
+        "assume-unchanged",
+        &["tools/tls-58-x"],
+        &[],
+        "has an assume-unchanged or skip-worktree entry (h a.txt)",
+    );
+    git::run(&r.gate, &["update-index", "--no-assume-unchanged", "a.txt"]);
+    // One set during ci-steps all: the recheck fails, nothing recorded.
+    r.reset_calls();
+    let (code, text) = r.land(
+        &["tools/tls-58-x"],
+        &[(
+            "STUB_CI_STEPS_HOOK",
+            "git update-index --skip-worktree CHANGELOG.md",
+        )],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(
+            "the gate worktree has an assume-unchanged or skip-worktree entry (S CHANGELOG.md)"
+        ),
+        "{text}"
+    );
+    assert!(records().is_empty(), "{text}");
+    git::run(
+        &r.gate,
+        &["update-index", "--no-skip-worktree", "CHANGELOG.md"],
+    );
+    // A hidden entry in land's grammar checkout (made by the run above).
+    git::run(
+        &r.land_grammar(),
+        &["update-index", "--skip-worktree", "src/parser.c"],
+    );
+    no_gate(
+        "skip-worktree in land's grammar",
+        &["tools/tls-58-x"],
+        &[],
+        "has an assume-unchanged or skip-worktree entry (S src/parser.c)",
+    );
+    git::run(
+        &r.land_grammar(),
+        &["update-index", "--no-skip-worktree", "src/parser.c"],
+    );
+
+    // A lane's copy of land.
+    let copy = r.root.join("lane-land");
+    std::fs::create_dir_all(&copy).unwrap();
+    for f in [
+        "land",
+        "cdo-slot",
+        "changelog-merge",
+        "awake-clock",
+        "gate-env",
+    ] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scripts")
+            .join(f);
+        if f == "land" {
+            std::fs::copy(&from, copy.join(f)).unwrap();
+        } else {
+            std::os::unix::fs::symlink(&from, copy.join(f)).unwrap();
+        }
+    }
+    r.reset_calls();
+    let (code, text) = run_out(r.land_cmd(&copy.join("land"), &["tools/tls-58-x"], &[]));
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("not the designated main checkout's land"),
+        "{text}"
+    );
+    assert!(r.calls().is_empty(), "{text}");
+    // A relative core.hooksPath.
+    let hooks = r.git(&r.main, &["config", "--get", "core.hooksPath"]);
+    git::run(&r.main, &["config", "core.hooksPath", "scripts/git-hooks"]);
+    no_gate(
+        "relative hooksPath",
+        &["tools/tls-58-x"],
+        &[],
+        "core.hooksPath is not",
+    );
+    git::run(&r.main, &["config", "core.hooksPath", &hooks]);
+    // merge-and-push's grammar (<main>/tree-sitter-al) at v1, the gates' at v2.
+    let v1 = r.root.join("grammar-v1");
+    git::run(
+        &r.root,
+        &[
+            "clone",
+            "-q",
+            r.grammar().to_str().unwrap(),
+            v1.to_str().unwrap(),
+        ],
+    );
+    git::run(&v1, &["checkout", "-q", "v1"]);
+    let link = r.main.join("tree-sitter-al");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&v1, &link).unwrap();
+    no_gate(
+        "another grammar",
+        &["tools/tls-58-x"],
+        &[],
+        // The check at the start (before the lock and the slot wait).
+        "/grammar is not at ",
+    );
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(r.grammar(), &link).unwrap();
+    // A prune-worktrees from before TLS-299 (no --busy mode).
+    let pw = r.main.join("scripts/prune-worktrees");
+    let saved = std::fs::read(&pw).unwrap();
+    std::fs::write(
+        &pw,
+        "import argparse\nargparse.ArgumentParser().parse_args()\n",
+    )
+    .unwrap();
+    no_gate("no --busy", &["tools/tls-58-x"], &[], "has no --busy mode");
+    std::fs::write(&pw, saved).unwrap();
+
+    // ci-steps all passes but records nothing of its own: it lands, with no record.
+    r.reset_calls();
+    let (code, text) = r.land(&["tools/tls-58-x"], &[("STUB_CI_NO_OWN", "1")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("ci-steps all recorded no pass of its own"),
+        "{text}"
+    );
+    assert!(records().is_empty(), "{text}");
+    assert!(
+        r.verdict()
+            .contains("gate-passed none: ci-steps all recorded no pass of its own"),
+        "{}",
+        r.verdict()
+    );
 }
 
 fn flow_ends(r: &Repo, phase: &str) -> Vec<String> {

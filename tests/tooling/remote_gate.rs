@@ -965,14 +965,66 @@ exit "$rc""#,
     std::fs::remove_file(&designation).unwrap();
     refused("feat", &[], "no designation file");
     std::fs::write(&designation, &saved).unwrap();
+    // ⟨TLS-299 r1⟩ A relative core.hooksPath (each worktree's own hook), and a
+    // checkout not on master (nothing switches it).
+    let hooks = f.git(&["config", "--get", "core.hooksPath"]);
+    f.git(&["config", "core.hooksPath", "scripts/git-hooks"]);
+    refused("feat", &[], "core.hooksPath is not");
+    f.git(&["config", "core.hooksPath", &hooks]);
+    f.git(&["switch", "-q", "--detach", "master"]);
+    refused("feat", &[], "is not on master; switch it there first");
+    f.git(&["switch", "-q", "master"]);
+    // The checkout switched to another branch at master's commit during the laptop's
+    // wait: nothing moves, that branch neither.
+    let switch = format!("git -C '{}' switch -q -c other", f.repo.display());
+    refused(
+        "feat",
+        &[("SSH_DURING", &switch)],
+        "the checkout left master meanwhile",
+    );
+    assert_eq!(
+        f.git(&["rev-parse", "other"]),
+        master(),
+        "the other branch moved"
+    );
+    f.git(&["switch", "-q", "master"]);
+    f.git(&["branch", "-q", "-D", "other"]);
+    // Master itself moved during the wait (a commit made there): the compare-and-swap
+    // refuses; master keeps that commit, origin is untouched.
+    let (m0, o0) = (master(), remote());
+    let commit = format!(
+        "git -C '{}' commit -q --allow-empty -m moved",
+        f.repo.display()
+    );
+    let r = f.run(
+        &["merge-and-push", "feat"],
+        &[("TMPDIR", tmp.as_str()), ("SSH_DURING", &commit)],
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains("master moved from"), "{}", r.text);
+    let m1 = master();
+    assert!(m1 != m0, "the commit was not made");
+    assert_eq!(
+        f.git(&["rev-parse", "master^"]),
+        m0,
+        "master is not the moved one"
+    );
+    assert_eq!(remote(), o0, "{}", r.text);
+    f.git(&["reset", "-q", "--keep", &m0]);
 
     // The control: the laptop passes task on the merge commit; master moves to it and
-    // it is pushed.
+    // it is pushed; the checkout is on it, its files with it.
     let text = f.merge("feat");
     assert!(text.contains("running the laptop's task gate"), "{text}");
     assert!(text.contains("the laptop's task gate passed on"), "{text}");
     assert_eq!(f.git(&["rev-parse", "master^{tree}"]), merged_tree);
     assert!(remote().starts_with(&master()), "{text}");
+    assert_eq!(f.git(&["symbolic-ref", "HEAD"]), "refs/heads/master");
+    assert_eq!(
+        f.git(&["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
+    assert_eq!(f.git(&["write-tree"]), merged_tree, "the index follows");
 }
 
 /// ⟨TLS-294⟩ `ci-steps untimed`: `all` without clippy-windows and perf-bounds. Its
@@ -1278,10 +1330,7 @@ exit 0"#,
             "already passed 'ci-steps all' in scripts/land",
         ),
         (
-            format!(
-                "gh-ci {when} run=7 attempt=1 sha=@SHA@ grammar={}\n",
-                "b".repeat(40)
-            ),
+            format!("gh-ci {when} run=7 attempt=1 sha=@SHA@ grammar=@G@\n"),
             "already passed GitHub CI (land --gh-ci)",
         ),
     ]
@@ -1335,8 +1384,16 @@ exit 0"#,
             "its grammar cccccccc is not",
         ),
         (
-            format!("gh-ci {when} run=7 attempt=1 sha=@OLD@ grammar=x\n"),
+            format!("gh-ci {when} run=7 attempt=1 sha=@OLD@ grammar=@G@\n"),
             "its commit is not of the merged tree",
+        ),
+        // ⟨TLS-299 r1⟩ gh-ci with another grammar.
+        (
+            format!(
+                "gh-ci {when} run=7 attempt=1 sha=@SHA@ grammar={}\n",
+                "c".repeat(40)
+            ),
+            "its grammar cccccccc is not",
         ),
         (format!("gh-ci {when}\n"), NONE),
         // Not one whole line.
@@ -1515,6 +1572,13 @@ impl Fixture {
         self.git(&["branch", "master"]);
         // ⟨TLS-299⟩ origin was named at the start (the receipts carry its URL).
         self.git(&["push", "-q", "origin", "master"]);
+        // ⟨TLS-299 r1⟩ The operator steps merge-and-push checks: the absolute
+        // core.hooksPath, and the checkout on master.
+        let hooks = std::fs::canonicalize(&self.repo)
+            .unwrap()
+            .join("scripts/git-hooks");
+        self.git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        self.git(&["switch", "-q", "master"]);
     }
 
     /// A new branch <name> off the current commit with one new file; its tree.
@@ -1528,14 +1592,18 @@ impl Fixture {
 
     /// merge-and-push <branch>; its text.
     fn merge(&self, branch: &str) -> String {
+        // ⟨TLS-299 r1⟩ merge-and-push runs only on master; it switches nothing.
+        self.git(&["switch", "-q", "master"]);
         let tmp = self.root.to_str().unwrap().to_string();
         let r = self.run(&["merge-and-push", branch], &[("TMPDIR", &tmp)]);
         assert_eq!(r.code, Some(0), "{branch}: {}", r.text);
         r.text
     }
 
-    /// ⟨TLS-299⟩ The real pre-commit hook at `scripts/git-hooks/pre-commit`, and a
-    /// `scripts/check-goldens` stub that logs its calls to `<root>/hook.log`; committed.
+    /// ⟨TLS-299⟩ The real pre-commit hook at `scripts/git-hooks/pre-commit` and the
+    /// REAL `scripts/check-goldens` (its golden folders made, empty, so its coverage
+    /// check holds); committed. Its goldens reach the fixture's cargo stub, whose
+    /// `nextest run` writes `ran` to LOCAL_LOG.
     fn with_hook(&self) {
         let hooks = self.repo.join("scripts/git-hooks");
         std::fs::create_dir_all(&hooks).unwrap();
@@ -1544,31 +1612,50 @@ impl Fixture {
             hooks.join("pre-commit"),
         )
         .unwrap();
-        exe(
-            &self.repo.join("scripts/check-goldens"),
-            &format!(
-                "echo \"check-goldens $*\" >> {:?}",
-                self.root.join("hook.log")
-            ),
-        );
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/check-goldens"),
+            self.repo.join("scripts/check-goldens"),
+        )
+        .unwrap();
+        crate::gate_scripts::make_golden_dirs(&self.repo);
         self.git(&["add", "scripts"]);
         self.git(&["commit", "-qm", "the hook"]);
     }
 
-    /// ⟨TLS-299⟩ The hook on what is staged, the stamp left as it is: (exit, text,
-    /// whether it ran the goldens).
-    fn hook(&self, env: &[(&str, &str)]) -> (Option<i32>, String, bool) {
+    /// ⟨TLS-299⟩ The hook in <dir> on what is staged there, the stamp left as it is:
+    /// (exit, text, whether the real check-goldens ran its goldens). A
+    /// `("TREE_SITTER_AL_PATH", "")` in <env> unsets that variable.
+    fn hook_in(&self, dir: &Path, env: &[(&str, &str)]) -> (Option<i32>, String, bool) {
+        self.script_in(&self.repo.join("scripts/git-hooks/pre-commit"), dir, env)
+    }
+
+    /// [`Self::hook_in`] for any script (`scripts/check-goldens` run alone).
+    fn script_in(
+        &self,
+        script: &Path,
+        dir: &Path,
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String, bool) {
         let log = self.root.join("hook.log");
         let _ = std::fs::remove_file(&log);
         let mut cmd = crate::clean_env::command("bash");
-        cmd.arg(self.repo.join("scripts/git-hooks/pre-commit"))
-            .current_dir(&self.repo)
+        cmd.arg(script)
+            .current_dir(dir)
+            .env_remove("CHECK_GOLDENS_FORCE")
             .env("PATH", &self.path)
+            .env("HOME", &self.root)
             .env("TREE_SITTER_AL_PATH", self.root.join("grammar"))
+            .env("CARGO_TARGET_DIR", self.root.join("target"))
+            .env("CDO_SLOT_DIR", "/proc/no-slot-here")
+            .env("LOCAL_LOG", &log)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1");
         for (k, v) in env {
-            cmd.env(k, v);
+            if *k == "TREE_SITTER_AL_PATH" && v.is_empty() {
+                cmd.env_remove(k);
+            } else {
+                cmd.env(k, v);
+            }
         }
         let out = cmd.output().expect("spawn the hook");
         let text = format!(
@@ -1579,16 +1666,22 @@ impl Fixture {
         let ran = std::fs::read_to_string(&log)
             .unwrap_or_default()
             .lines()
-            .any(|l| l == "check-goldens ");
+            .any(|l| l == "ran");
         (out.status.code(), text, ran)
+    }
+
+    fn hook(&self, env: &[(&str, &str)]) -> (Option<i32>, String, bool) {
+        self.hook_in(&self.repo, env)
     }
 }
 
 /// ⟨TLS-297⟩ `ci-steps task` under ALSEM_REMOTE_GATE=1: one `run-task task <sha>
-/// <grammar>`, nothing run here, the verdict names the laptop, and the record is the
-/// same `task` record a local run writes, for that clean tree only. The laptop's PASS
-/// line must be `ci-steps: PASS (<m> steps)` with <m> server1's own count. A fallback
-/// runs every step here. merge-and-push takes the remote record for exactly that tree.
+/// <grammar>`, nothing run here, the verdict names the laptop, and (TLS-299) the
+/// record is the laptop `task` record built from the receipt, for that clean tree
+/// only. The laptop's PASS line must be `ci-steps: PASS (<m> steps)` with <m>
+/// server1's own count. A fallback runs every step here and records nothing (its
+/// gate-local diagnostic only). merge-and-push takes the laptop record for exactly
+/// that tree.
 ///
 /// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls297/proofs.md.
 #[test]
@@ -1897,6 +1990,88 @@ fn an_a_b_a_switch_records_nothing() {
     assert_eq!(r.code, Some(0), "{}", r.text);
     assert!(f.gate_local(&tree).is_some(), "the control: {}", r.text);
     assert_eq!(f.record(&tree), None, "{}", r.text);
+}
+
+/// ⟨TLS-299 r1⟩ ci-steps takes a green laptop run's receipt only for its own request
+/// and the tree it claimed: a receipt naming another request (`task` for a `test`
+/// run) or another tree writes no stamp, and says why. The control stamps.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
+#[test]
+fn a_receipt_for_another_request_or_tree_stamps_nothing() {
+    let f = Fixture::new();
+    let scripts = f.repo.join("scripts");
+    std::fs::copy(
+        scripts.join("remote-gate"),
+        scripts.join("remote-gate.real"),
+    )
+    .unwrap();
+    exe(
+        &scripts.join("remote-gate"),
+        r#"bash "$(dirname "$0")/remote-gate.real" "$@"; rc=$?
+if [ "$rc" = 0 ] && [ -n "${FORGE_FROM:-}" ]; then r=$(cat "$3"); printf '%s\n' "${r/"$FORGE_FROM"/"$FORGE_TO"}" > "$3"; fi
+exit "$rc""#,
+    );
+    // The control first: it stamps, and its stamp names the tree the receipt carries.
+    let r = f.run(&["ci-steps", "test"], &[REMOTE]);
+    let stamp = r.stamp.unwrap_or_else(|| panic!("the control: {}", r.text));
+    let tree = stamp.split_whitespace().next().unwrap().to_string();
+    let (real, other) = (format!("tree={tree}"), format!("tree={}", "0".repeat(40)));
+    for (from, to) in [
+        ("request=run-test", "request=task"),
+        (real.as_str(), other.as_str()),
+    ] {
+        let r = f.run(
+            &["ci-steps", "test"],
+            &[REMOTE, ("FORGE_FROM", from), ("FORGE_TO", to)],
+        );
+        assert_eq!(r.code, Some(0), "{from}: {}", r.text);
+        assert_eq!(r.stamp, None, "{from}: {}", r.text);
+        assert!(
+            r.text
+                .contains("its receipt is not remote-gate's for 'run-test'"),
+            "{from}: {}",
+            r.text
+        );
+    }
+}
+
+/// ⟨TLS-299 r1⟩ An A-B-A wholly inside ONE local step after a fallback (the laptop
+/// busy, 75, or the connection lost, 255): the test step's `nextest run` writes B
+/// and then A again, so both its tree readings see A and the run passes. A local run
+/// cannot see that, which is why it is never trusted: no stamp, no record (its
+/// gate-local diagnostic only), and the hook runs the goldens.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
+#[test]
+fn an_a_b_a_inside_one_local_step_is_never_trusted() {
+    for mode in ["busy", "drop"] {
+        let f = Fixture::new();
+        f.with_hook();
+        // A change the hook gates (under src/), staged as TB1 does.
+        std::fs::create_dir_all(f.repo.join("src")).unwrap();
+        std::fs::write(f.repo.join("src/x.txt"), "x\n").unwrap();
+        f.git(&["add", "src/x.txt"]);
+        let tree = f.git(&["write-tree"]);
+        let r = f.run(
+            &["ci-steps", "test"],
+            &[
+                REMOTE,
+                ("MODE", mode),
+                ("EDIT_B_ON", "run"),
+                ("EDIT_A_ON", "run"),
+            ],
+        );
+        assert_eq!(r.code, Some(0), "{mode}: {}", r.text);
+        assert!(r.local, "{mode}: no fallback: {}", r.text);
+        assert_eq!(f.git(&["diff", "--name-only"]), "", "{mode}: ends on A");
+        assert_eq!(r.stamp, None, "{mode}: {}", r.text);
+        assert_eq!(f.record(&tree), None, "{mode}: {}", r.text);
+        assert!(f.gate_local(&tree).is_some(), "{mode}: {}", r.text);
+        let (code, said, ran) = f.hook(&[]);
+        assert_eq!(code, Some(0), "{mode}: {said}");
+        assert!(ran, "{mode}: the goldens were skipped: {said}");
+    }
 }
 
 /// ⟨TLS-291 item 2, in TLS-297; r1⟩ An assume-unchanged or skip-worktree entry, in the
@@ -2538,8 +2713,65 @@ fn the_hook_skips_its_goldens_only_on_a_laptop_stamp_of_the_staged_tree() {
     let (_, text, ran) = f.hook(&[("TREE_SITTER_AL_PATH", "")]);
     assert!(
         !ran && text.contains(trusted),
-        "the designated grammar: {text}"
+        "the checkout's own tree-sitter-al: {text}"
     );
+    // ⟨TLS-299 r1⟩ The grammar the build would use: TREE_SITTER_AL_PATH unset, a lane
+    // worktree with no tree-sitter-al of its own builds none (the main checkout's
+    // clone is not it), so the same stamp there is not trusted.
+    let lane = f.root.join("lane-g");
+    f.git(&["worktree", "add", "-q", "--detach", lane.to_str().unwrap()]);
+    crate::gate_scripts::make_golden_dirs(&lane);
+    std::fs::create_dir_all(lane.join("src")).unwrap();
+    std::fs::write(lane.join("src/x.txt"), "x\n").unwrap();
+    crate::git::run(&lane, &["add", "src/x.txt"]);
+    let lane_stamp = self::text(crate::git::run(
+        &lane,
+        &["rev-parse", "--git-path", "gate-stamp"],
+    ));
+    std::fs::write(lane.join(lane_stamp), &stamp).unwrap();
+    let (_, said, ran) = f.hook_in(&lane, &[("TREE_SITTER_AL_PATH", "")]);
+    assert!(
+        ran && said.contains(&format!(
+            "the grammar clone {}/tree-sitter-al",
+            lane.display()
+        )),
+        "{said}"
+    );
+    let (_, said, ran) = f.hook_in(&lane, &[]);
+    assert!(
+        !ran && said.contains(trusted),
+        "TREE_SITTER_AL_PATH set: {said}"
+    );
+    // A grammar clone at the right HEAD with a tracked edit, or a hidden entry.
+    let parser = f.root.join("grammar/src/node-types.json");
+    let was = std::fs::read(&parser).unwrap();
+    std::fs::write(&parser, b"edited").unwrap();
+    let (_, said, ran) = f.hook(&[]);
+    assert!(
+        ran && said.contains("has changes or hidden entries"),
+        "{said}"
+    );
+    std::fs::write(&parser, &was).unwrap();
+    let grammar = f.root.join("grammar");
+    crate::git::run(
+        &grammar,
+        &["update-index", "--assume-unchanged", "src/node-types.json"],
+    );
+    let (_, said, ran) = f.hook(&[]);
+    assert!(
+        ran && said.contains("has changes or hidden entries"),
+        "{said}"
+    );
+    crate::git::run(
+        &grammar,
+        &[
+            "update-index",
+            "--no-assume-unchanged",
+            "src/node-types.json",
+        ],
+    );
+    let (_, said, ran) = f.hook(&[]);
+    assert!(!ran && said.contains(trusted), "{said}");
 
     // TB3: each changed stamp.
     let sha = stamp
@@ -2645,6 +2877,13 @@ fn the_stamp_names_what_was_sent_not_what_is_there_after() {
         .unwrap()
         .to_string();
     assert_eq!(f.git(&["rev-parse", &format!("{sha}^")]), head0, "{stamp}");
+    // ⟨TLS-299 r1⟩ Exactly the commit and grammar the ssh request named (a moved
+    // HEAD is also a child of head0, so the parent check alone cannot tell them apart).
+    assert!(
+        r.ssh.contains(&format!(" run-test {sha} {g0}")) && sha != head1,
+        "{stamp} {}",
+        r.ssh
+    );
     assert!(stamp.contains(&format!(" grammar={g0} ")), "{stamp}");
     let (_, text, ran) = f.hook(&[]);
     assert!(ran, "{text}");
@@ -2719,7 +2958,9 @@ fn a_lane_with_the_old_hook_still_runs_the_goldens() {
         "lane",
         lane.to_str().unwrap(),
     ]);
-    // The old hook: a bare-tree stamp of the staged tree skips the goldens.
+    crate::gate_scripts::make_golden_dirs(&lane);
+    // The old hook: a bare-tree stamp of the staged tree skips the goldens; else it
+    // runs the lane's check-goldens unforced.
     std::fs::write(
         lane.join("scripts/git-hooks/pre-commit"),
         "#!/usr/bin/env bash\n\
@@ -2727,9 +2968,24 @@ fn a_lane_with_the_old_hook_still_runs_the_goldens() {
          exec scripts/check-goldens\n",
     )
     .unwrap();
-    // (No hook yet: core.hooksPath is set below.)
-    crate::git::run(&lane, &["commit", "-qam", "the old hook"]);
+    // The old check-goldens: its stamp skip (before TLS-299; never for
+    // --verify-coverage or --regen) unless forced, then the real script.
+    std::fs::rename(
+        lane.join("scripts/check-goldens"),
+        lane.join("scripts/check-goldens.real"),
+    )
+    .unwrap();
+    exe(
+        &lane.join("scripts/check-goldens"),
+        r#"s=$(git rev-parse --git-path gate-stamp)
+if [ $# -eq 0 ] && [ "${CHECK_GOLDENS_FORCE:-}" != 1 ] && [ -f "$s" ] && [ "$(cat "$s")" = "$("$(dirname "$0")/tree-stamp")" ]; then echo "check-goldens: goldens already verified"; exit 0; fi
+exec bash "$(dirname "$0")/check-goldens.real" "$@""#,
+    );
+    crate::git::run(&lane, &["add", "-A", "scripts"]);
     let main_hooks = f.repo.canonicalize().unwrap().join("scripts/git-hooks");
+    // (The old hook in the lane would run now: commit it before core.hooksPath moves.)
+    f.git(&["config", "--unset", "core.hooksPath"]);
+    crate::git::run(&lane, &["commit", "-qm", "the old hook and check-goldens"]);
     f.git(&["config", "core.hooksPath", main_hooks.to_str().unwrap()]);
     std::fs::create_dir_all(lane.join("src")).unwrap();
     std::fs::write(lane.join("src/y.txt"), "y\n").unwrap();
@@ -2744,14 +3000,20 @@ fn a_lane_with_the_old_hook_still_runs_the_goldens() {
     let out = crate::git::scratch(&lane)
         .args(["commit", "-qm", "y"])
         .env("PATH", &f.path)
+        .env("HOME", &f.root)
+        .env("TREE_SITTER_AL_PATH", f.root.join("grammar"))
+        .env("CARGO_TARGET_DIR", f.root.join("target"))
+        .env("CDO_SLOT_DIR", "/proc/no-slot-here")
+        .env("LOCAL_LOG", &log)
         .output()
         .unwrap();
     let said =
         String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{said}");
+    // The lane's old check-goldens ran its goldens (the cargo stub's `ran`).
     let calls = std::fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        calls.lines().any(|l| l == "check-goldens "),
+        calls.lines().any(|l| l == "ran") && !said.contains("goldens already verified"),
         "the goldens were skipped: {calls:?} {said}"
     );
     assert!(said.contains("the gate stamp is not trusted"), "{said}");
@@ -2775,4 +3037,31 @@ fn a_lane_with_the_old_hook_still_runs_the_goldens() {
     assert!(said.contains("not the designated checkout"), "{said}");
     assert_eq!(f.git(&["rev-parse", "master"]), m);
     assert_eq!(f.git(&["ls-remote", "origin", "refs/heads/master"]), o);
+}
+
+/// ⟨TLS-299 r1⟩ `scripts/check-goldens` itself never skips on a stamp: run alone,
+/// unforced, with a bare-tree stamp of exactly this tree (the form its 2026-10-20
+/// skip trusted), it runs the goldens. Only the hook's laptop-stamp check may skip.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
+#[test]
+fn check_goldens_never_skips_on_a_stamp() {
+    let f = Fixture::new();
+    f.with_hook();
+    let stamp = f.git(&["rev-parse", "--git-path", "gate-stamp"]);
+    let tree = text(
+        crate::clean_env::command("bash")
+            .arg(f.repo.join("scripts/tree-stamp"))
+            .current_dir(&f.repo)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(tree.len(), 40, "{tree:?}");
+    std::fs::write(f.repo.join(stamp), format!("{tree}\n")).unwrap();
+    let (code, said, ran) = f.script_in(&f.repo.join("scripts/check-goldens"), &f.repo, &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        ran && !said.contains("already verified"),
+        "the goldens were skipped: {said}"
+    );
 }

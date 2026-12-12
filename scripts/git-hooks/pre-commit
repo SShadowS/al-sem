@@ -183,9 +183,12 @@ fi
 # whole line `<tree> laptop repo=<url> sha=<sha> grammar=<gsha>
 # request=<run-test|task|untimed> run=<id>`, with every one of these true: <tree> is
 # the staged tree; <sha>'s tree is <tree>; <url> is this repository's origin; <gsha>
-# is the HEAD of the effective grammar clone (TREE_SITTER_AL_PATH, else the designated
-# main checkout's tree-sitter-al). Anything else (a bare-tree stamp of a local run, a
-# gate-passed record copied here, no designation file) runs the goldens. This hook is
+# is the HEAD of the grammar clone the goldens' build would compile (crates/al-syntax/
+# build.rs: TREE_SITTER_AL_PATH when set, else this checkout's tree-sitter-al), and that
+# clone has no tracked change and no hidden (assume-unchanged, skip-worktree) entry.
+# Anything else (a bare-tree stamp of a local run, a gate-passed record copied here, no
+# designation file) runs the goldens, with CHECK_GOLDENS_FORCE=1 so that a lane's older
+# check-goldens, which still skips on a bare stamp, runs them too. This hook is
 # the main checkout's copy only when core.hooksPath is the absolute
 # `<main>/scripts/git-hooks` (an operator step); the designation file
 # `<git common dir>/alsem-designated` (`main=<path>`) is the operator's too.
@@ -199,7 +202,7 @@ designated() { # <key>: its absolute, existing path from the designation file
 }
 stamp_why="" # why a stamp that is there is not trusted
 stamp_trusted() {
-    local f line main g
+    local f line g st
     f="$(git rev-parse --git-path gate-stamp)" || return 1
     [ -s "$f" ] || return 1
     if ! IFS= read -r line <"$f" || [[ "$(cat "$f"; echo .)" != "$line"$'\n.' ]]; then
@@ -223,13 +226,24 @@ stamp_trusted() {
         stamp_why="it names another repository ($repo)"
         return 1
     fi
-    if ! main="$(designated main)"; then
+    if ! designated main >/dev/null; then
         stamp_why="no designation file names the main checkout (<git common dir>/alsem-designated, main=)"
         return 1
     fi
-    g="${TREE_SITTER_AL_PATH:-$main/tree-sitter-al}"
+    # The build's own rule: set (even empty) wins, else <this checkout>/tree-sitter-al.
+    g="${TREE_SITTER_AL_PATH-$repo_root/tree-sitter-al}"
+    if [[ "$g" != /* ]]; then
+        # (A relative path is the build's own, from crates/al-syntax: not checked here.)
+        stamp_why="TREE_SITTER_AL_PATH '$g' is not an absolute path"
+        return 1
+    fi
     if [[ "$(run_clean git -C "$g" rev-parse --verify -q HEAD)" != "$grammar" ]]; then
         stamp_why="the grammar clone $g is not on its grammar ${grammar:0:8}"
+        return 1
+    fi
+    if ! st="$(run_clean git -C "$g" status --porcelain --untracked-files=no)" || [[ -n "$st" ]] \
+        || ! st="$(run_clean git -C "$g" ls-files -v)" || grep -qE '^([a-z]|S) ' <<<"$st"; then
+        stamp_why="the grammar clone $g has changes or hidden entries git may not see"
         return 1
     fi
 }
@@ -240,7 +254,7 @@ fi
 [ -z "$stamp_why" ] || echo "pre-commit: the gate stamp is not trusted ($stamp_why)"
 
 echo "pre-commit: engine/fixture/golden change staged — verifying goldens..."
-if ! run_clean "$repo_root/scripts/check-goldens"; then
+if ! CHECK_GOLDENS_FORCE=1 run_clean "$repo_root/scripts/check-goldens"; then
     echo "pre-commit: golden verification FAILED. Regenerate + inspect:" >&2
     echo "  scripts/check-goldens --regen   # then review the diff and re-stage" >&2
     exit 1

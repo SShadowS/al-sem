@@ -9,6 +9,8 @@
 #     checkout: `<main>/scripts/merge-and-push` with its checkout's top `<main>`, where
 #     <main> is `main=` in the operator's designation file `<git common
 #     dir>/alsem-designated`. No file, or another copy or checkout: refused;
+#   - ⟨TLS-299 r1⟩ core.hooksPath must be the absolute `<main>/scripts/git-hooks`,
+#     and the checkout must already be on master (it switches nothing);
 #   - the work tree must be clean (tracked files; untracked ones are ignored);
 #   - <branch> must exist and must not be master;
 #   - master must be a fast-forward of origin/master (fetched first), so the
@@ -23,10 +25,11 @@
 #       all <date> land sha=<sha> tree=<tree> grammar=<gsha>
 #              scripts/land's record: `ci-steps all` passed on that tree in the
 #              designated gate worktree, with that grammar (not cdo-gate)
-#       gh-ci <date> run=N attempt=N sha=<sha> grammar=<x>
+#       gh-ci <date> run=N attempt=N sha=<sha> grammar=<gsha>
 #              land --gh-ci's: GitHub CI's jobs (`ci-steps all`'s steps, TLS-230)
-#     and, for each, <sha>'s tree is the merged tree; for `task` and `all` <gsha> is
-#     the HEAD of `<main>/tree-sitter-al`, and a `task` record's <url> is origin's.
+#     and, for each, <sha>'s tree is the merged tree and <gsha> is the HEAD of
+#     `<main>/tree-sitter-al` (⟨TLS-299 r1⟩ gh-ci's too); a `task` record's <url> is
+#     origin's (`all` and `gh-ci` carry no origin).
 #     Nothing else counts: no local or split record, no `untimed` or `test` receipt,
 #     no tree stamp, nothing under gate-local/.
 #     With no trusted record it runs the laptop's `task` on the merge commit itself
@@ -34,7 +37,8 @@
 #     run's receipt for that commit and tree. The laptop unavailable (75, 255):
 #     refused, land it instead (scripts/land). It never runs a gate on server1.
 #   - master then only fast-forwards to the merge commit, and only from the master
-#     read at the start.
+#     read at the start: a compare-and-swap of refs/heads/master, with the checkout
+#     still on master; then the checkout's files follow (`git read-tree -m -u`).
 # Then `git push origin master` (a plain fast-forward; never --force).
 #
 # It merges the branch's commit (refs/heads/<branch>, read once: a tag of the
@@ -71,15 +75,22 @@ main=${main#main=}
 [[ "$self" == "$main/scripts/merge-and-push" && "$(realpath -e -- "$root")" == "$main" ]] \
     || die "not the designated checkout: run $main/scripts/merge-and-push from $main (this is $self in $root): refused"
 
+# ⟨TLS-299 r1⟩ The operator's hook step, checked rather than remembered: a relative
+# core.hooksPath runs each worktree's own, maybe older, hook.
+[[ "$(git config --get core.hooksPath)" == "$main/scripts/git-hooks" ]] \
+    || die "core.hooksPath is not $main/scripts/git-hooks (the TLS-299 operator step, design §7a): refused"
+
 src=$(git rev-parse --verify --quiet "refs/heads/$branch^{commit}") || die "no local branch '$branch'"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "the work tree has uncommitted changes"
+# ⟨TLS-299 r1⟩ The checkout must already be on master: nothing here switches it.
+[ "$(git symbolic-ref -q HEAD)" = refs/heads/master ] \
+    || die "the checkout $main is not on master; switch it there first: refused"
 
 git fetch --quiet origin master || die "git fetch origin master failed"
-git switch --quiet master || die "cannot switch to master"
 git merge-base --is-ancestor origin/master master \
     || die "local master is not a fast-forward of origin/master; resolve that by hand"
 # Master is read once; every check below and the merge use this commit.
-before=$(git rev-parse HEAD) || die "cannot read master"
+before=$(git rev-parse --verify -q refs/heads/master) || die "cannot read master"
 # ⟨TLS-59⟩ scripts/land gated <branch> as built on one exact master and says
 # which; a master that moved since would merge into a tree no gate saw.
 if [ -n "${MERGE_EXPECT_MASTER:-}" ] && [ "$before" != "$MERGE_EXPECT_MASTER" ]; then
@@ -147,10 +158,15 @@ judge_record() { # <file>
         else
             kind=all trusted="'ci-steps all' in scripts/land"
         fi
-    elif [[ "$line" =~ ^gh-ci\ $iso\ run=[0-9]+\ attempt=[0-9]+\ sha=($h)\ grammar=[^\ ]+$ ]]; then
+    elif [[ "$line" =~ ^gh-ci\ $iso\ run=[0-9]+\ attempt=[0-9]+\ sha=($h)\ grammar=([^\ ]+)$ ]]; then
         # ⟨TLS-228⟩ `scripts/land --gh-ci`: GitHub CI's jobs on this exact tree.
+        # ⟨TLS-299 r1⟩ With land's grammar, as `all`; it carries no origin (CI ran on
+        # origin's own landing branch).
+        r_grammar=${BASH_REMATCH[3]}
         if [[ "$(git rev-parse --verify -q "${BASH_REMATCH[2]}^{tree}")" != "$tree" ]]; then
             why="its commit is not of the merged tree"
+        elif [[ -z "$grammar" || "$r_grammar" != "$grammar" ]]; then
+            why="its grammar ${r_grammar:0:8} is not $main/tree-sitter-al's HEAD"
         else
             kind=gh-ci trusted="GitHub CI (land --gh-ci)"
         fi
@@ -177,6 +193,8 @@ else
         die "the laptop is unavailable (see $log): land it instead (scripts/land), or run the laptop's task gate on this exact tree; master unchanged at ${before:0:8}, nothing pushed"
     fi
     ((rc == 0)) || die "the laptop's task gate failed (exit $rc, see $log); master unchanged at ${before:0:8}, nothing pushed"
+    # The step list of today's `ci-steps task`, repeated here: a branch that changes
+    # task's steps cannot pass this direct path (it fails closed; land it instead).
     want_heads=$(printf '=== ci-steps: %s ===\n' fmt clippy-dev gen-syntax locale gate-env gate-inert test)
     line=$(cat "$receipt") || line=""
     if [[ "$(head -n 1 "$count")" != 7 || "$(tail -n +2 "$count")" != "$want_heads" ]]; then
@@ -189,11 +207,18 @@ else
 fi
 
 # ⟨TLS-299⟩ Only now does master move, and only from the master read at the start.
+# ⟨TLS-299 r1⟩ refs/heads/master itself, compare-and-swap; the checkout must still be
+# on master (a switch during the laptop's wait would otherwise move another branch).
 if [ "$merged" != "$before" ]; then
-    [ "$(git rev-parse HEAD)" = "$before" ] \
-        || die "master moved from ${before:0:8} meanwhile; nothing merged"
-    git merge --ff-only --quiet "$merged" \
-        || die "cannot fast-forward master to the merge of '$branch' (master moved, or a file in the checkout is in the way); nothing merged"
+    [ "$(git symbolic-ref -q HEAD)" = refs/heads/master ] \
+        || die "the checkout left master meanwhile; nothing merged, nothing pushed"
+    [ -z "$(git status --porcelain --untracked-files=no)" ] \
+        || die "the work tree has uncommitted changes now; nothing merged, nothing pushed"
+    git update-ref -m "merge-and-push: $branch" refs/heads/master "$merged" "$before" \
+        || die "master moved from ${before:0:8} meanwhile; nothing merged, nothing pushed"
+    # The checkout's index and files from master's old tree to the merged one.
+    git read-tree -m -u "$before" "$merged" \
+        || die "master is merged at ${merged:0:8} but the checkout's files were not updated (git read-tree failed); nothing pushed: fix the checkout, then push"
 fi
 
 # The exact merge commit, not whatever master is by now: a merge another process
