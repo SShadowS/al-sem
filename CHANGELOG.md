@@ -45,6 +45,41 @@ pass record. Tests: `gate_scripts::presubmit_record_*` (T1-T6b, the unreadable w
 `skip_proven::presubmit_change_check_leaves_pass_records_alone` (T7), one discrimination
 proof per rule (design /work/.al-sem/tools-notes/tls318/design.md).
 
+### Fixed (TLS-316: gaps TLS-307 and TLS-308 left in the build-folder checks)
+
+- **A GitHub runner is exempt from the local checks only when GitHub hosts it.**
+  `GITHUB_ACTIONS=true` alone turned off the CDO slot checks (ci-steps, check-goldens,
+  cdo-gate, perf-bounds) and the rule that resets build folders after a new boot. Set by
+  accident on server1, it let a build run beside a timing and trusted folders a crash may
+  have damaged. Both exemptions now also need `RUNNER_ENVIRONMENT=github-hosted`, which
+  GitHub sets on its own machines (`self-hosted` on others). With `GITHUB_ACTIONS` alone
+  a run is checked like any local run. This guards against an accident; it is not
+  authentication: exporting both variables by hand still selects the hosted mode.
+- **cdo-speed has no GitHub exemption any more.** No workflow runs it, so it checks in to
+  the CDO slot whatever those variables say (TLS-307 had kept the skip).
+- **cdo-speed and cdo-before-after resolve cargo's target folder.** With
+  `CARGO_TARGET_DIR` unset they guessed `<repo>/target`. They now ask
+  `target_heal.resolve`, as ci-steps does, so with a target folder set in cargo's config
+  a run by hand uses ci-steps' folder and its build lock. When cargo gives no
+  answer, the run refuses (exit 2) instead of guessing. `CARGO_TARGET_DIR` works as
+  before.
+- **cdo-speed looks in its cache again after it waited for the build lock.** When another
+  run kept a binary for the same source tree in the meantime (for example from another
+  worktree), that binary is used and nothing is built. The digest and key checks are the
+  same as in the first lookup. The second lookup never waits for the cache's lock,
+  because it runs while the build lock is held: a busy cache counts as a miss. The run
+  that held this build lock keeps its own binary only after it lets the lock go, so right
+  after such a run the lookup usually misses, and cargo then finds its files up to date.
+- **A killed perf-bounds step no longer leaves its private binary behind for good.** Its
+  temporary folder is now named `alsem-perf-bounds.<pid>.<start time>.<random>`, and the
+  next perf-bounds step removes each such folder of the same user whose process is gone.
+- Tests for two refusals that had none: a gate step with no `python3` on the machine, and
+  a perf-bounds step that cannot read its test binary's identity (`target_heal.py stat`).
+
+TLS-316's other items moved: the gap before the first `stat` to TLS-317, and the counted
+heal waits, a `cargo nextest` run by hand and the scripts that build without the folder
+check to TLS-320. Discrimination proofs: /work/.al-sem/tools-notes/tls316/proofs.md.
+
 ### Fixed (TLS-307: build-lock gaps cdo-speed and the gate builds left)
 
 TLS-298 made ci-steps' optimized builds and cdo-speed share `.cdo-speed-build.lock`.
