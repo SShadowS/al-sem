@@ -677,14 +677,31 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - A watched block at or above `CDO_SPEED_COOL_C` labels the run `HOT` ("acpitz reached ... C
   during ..."); a bound that is not 80 C is on the label. What the watch could not see is said
   per kind, never hidden: `(heat not watched: package: no x86_pkg_temp zone readable)`, a block
-  with no reading of a kind, a watch read that did not return within 5 s (that thread stays the
-  one stuck thread; later blocks say they are not watched). Each block's watch record is in
-  speed.json (`cool_waits[].during`), with the watch's own CPU seconds (`watch_cpu_s`).
+  with no reading of a kind inside it (the admission read is no coverage), a watch read that did
+  not return within 5 s (that thread stays the one stuck thread; later blocks say they are not
+  watched), and `partly watched`: a gap over twice the period between a kind's readings, or a
+  watch thread that died. Each reading is kept as soon as it is read, so a later read that hangs
+  cannot hide it. Each block's watch record is in speed.json (`cool_waits[].during`: maxima,
+  spells, counts, `partial`, `block_s` = E - S, `stop_s`), with the watch's own CPU seconds
+  (`watch_cpu_s`); the settings are `heat_watch`.
+- Each round now takes an admission read too (as the warm-up passes did since TLS-311), so a
+  round can be HOT "before round N"; its fresh values are `admit_fresh_c` and `admit_pkg_c` in
+  `cool_waits`. An admission read already at the VOID level stops the run at once (VOID 66,
+  "the run cannot count"), rather than timing a run that cannot count.
+- A "cannot run" stop prints its `CANNOT RUN` line when it ran hot or a watch note is set; a
+  non-default bound alone (no heat read) prints none. The `HOT ... before` label cuts its
+  readings to one decimal, never rounds them up (99.999 C reads 99.9 C).
 - The hooks a test uses (`CDO_SPEED_HEAT_WATCH`, `CDO_SPEED_HEAT_SAMPLE_S`,
   `CDO_SPEED_PKG_VOID_S`, `CDO_SPEED_THERMAL_READ_HANG`, `CDO_SPEED_TEST_BARRIERS`) are
   refused outside a test and are declared test hooks, so land refuses them too.
 - `--aa-heat-watch on|off` runs the watch's A/A (one binary on both sides, fixed calls); it
-  judges nothing: `A/A (not a gate verdict): watch on, would be PASS ...`, exit 0.
+  judges nothing: `A/A (not a gate verdict): watch on, would be PASS ...`, exit 0. An attempt
+  where an extra warm-up pair would run is rejected (exit 2); a failed call says `call failed`,
+  never `FAIL`. speed.json's `aa` holds the end reads, taken as the timed work ends (before the
+  untimed IR fill and the verdict), and each block's `block_s` (E - S, the CPU-cost
+  denominator).
+- A test barrier that is not released fails the run (exit 2); it never goes on with the real
+  clock.
 - cdo-gate's summary and land no longer say a VOID was a host suspend: they quote the step's
   own VOID line.
 - The heat wait before each round, and the round watch's start and stop, are outside the

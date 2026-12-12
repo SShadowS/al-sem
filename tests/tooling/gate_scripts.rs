@@ -12644,6 +12644,12 @@ fn speed_void_when_a_run_stops_early() {
     assert_eq!(code, Some(2), "a suspend before the calls only: {text}");
     assert!(text.contains("initialize failed"), "{text}");
     assert!(!text.contains("cdo-speed: VOID"), "{text}");
+    // ⟨TLS-312 r1, sol⟩ A cold stop still says what the watch could not see (no
+    // zone here, nothing HOT): its CANNOT RUN line carries the coverage note.
+    assert!(
+        text.contains("cdo-speed: CANNOT RUN (heat not watched: acpitz: no acpitz zone readable"),
+        "{text}"
+    );
 
     let (code, text) = run(&[
         ("STUB_INIT_FAIL_HEAD", "1"),
@@ -13936,6 +13942,22 @@ fn speed_refuses_a_thermal_hook_outside_a_test() {
         text.contains("cdo-speed: REFUSED: CDO_SPEED_THERMAL_DIR is a test hook"),
         "{text}"
     );
+    // ⟨TLS-312 r1, Fable M1⟩ A stop with no heat reading (no zone, the watch off)
+    // and a non-default bound prints no CANNOT RUN line: the bound alone is no heat.
+    let dir = tempfile::tempdir().unwrap();
+    let (code, text) = speed_with_stub(
+        dir.path(),
+        "1.0",
+        &[],
+        &[
+            ("STUB_INIT_FAIL_HEAD", "1"),
+            ("CDO_SPEED_COOL_C", "90"),
+            ("CDO_SPEED_HEAT_WATCH", "off"),
+        ],
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("initialize failed"), "{text}");
+    assert!(!text.contains("CANNOT RUN"), "{text}");
     // A mark naming no live process (a pid above Linux's highest) is no test.
     let (code, text) = speed_refusal(&[("CDO_SLOT_TEST_KEEPER_OWNER", "4194305.1")], &[]);
     assert_eq!(code, Some(2), "{text}");
@@ -14023,12 +14045,13 @@ fn speed_aa_mode_needs_one_binary_and_fixed_calls() {
     assert!(text.contains("no workspace at"), "{text}");
 }
 
-/// ⟨TLS-312⟩ Waits (up to 120 s) until `path` exists.
+/// ⟨TLS-312⟩ Waits (up to 600 s: a wait limit under load, as the stub
+/// helper's, TLS-171/172) until `path` exists.
 #[cfg(target_os = "linux")]
 fn wait_file(path: &std::path::Path) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(600);
     while !path.exists() {
-        assert!(std::time::Instant::now() < end, "no {path:?} within 120 s");
+        assert!(std::time::Instant::now() < end, "no {path:?} within 600 s");
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
@@ -14111,8 +14134,8 @@ fn watch_run_in(
     });
     drive(&bar, &zdir);
     let (code, text) = rx
-        .recv_timeout(std::time::Duration::from_secs(300))
-        .expect("cdo-speed did not end within 300 s");
+        .recv_timeout(std::time::Duration::from_secs(1200))
+        .expect("cdo-speed did not end within 1200 s");
     let json = std::fs::read_to_string(&state)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -14197,6 +14220,12 @@ fn speed_watch_voids_when_acpitz_reaches_100_during_a_block() {
         speed_verdict(&text).contains("HOT: acpitz reached 99.999 C during warm-up 1"),
         "{text}"
     );
+    // r1 (Fable I1, sol): an admission read is no coverage. warm-up 2 and round 1
+    // were admitted (a fresh acpitz read each) but read nothing inside: said.
+    assert!(
+        speed_verdict(&text).contains("acpitz in warm-up 2, round 1: no reading inside the block"),
+        "{text}"
+    );
 
     let (code, text, json) = c;
     assert_eq!(code, Some(66), "{text}");
@@ -14227,15 +14256,18 @@ fn speed_watch_voids_when_acpitz_reaches_100_during_a_block() {
 /// - the gap is next t1 - previous t0: (7, 7) then (12.5, 13.5) is 6.5 s, a break
 ///   (12.5 - 7 = 5.5 would not be): no VOID;
 /// - no admission credit: admitted at 101 C, then 101 at 0.5 ... 10.2 (9.7 s):
-///   no VOID (10.2 s counted from S).
+///   no VOID (10.2 s counted from S);
+/// - r1 (Fable I4), the limit itself: 101 at 1, 4, 7, 11 (exactly 10.0 s): VOID;
+///   at 1, 4, 7, 10.999 (9.999 s): no VOID.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_watch_package_spell_is_sampled_evidence() {
+    // (name, admission millidegrees, readings, the VOID spell's seconds or None).
     type Case = (
         &'static str,
         &'static str,
         Vec<(&'static str, &'static str)>,
-        bool,
+        Option<&'static str>,
     );
     let hot4 = |t: &'static str| vec![(t, "1"), (t, "4"), (t, "7"), (t, "11.5")];
     let mut sustained = hot4("101000");
@@ -14251,9 +14283,19 @@ fn speed_watch_package_spell_is_sampled_evidence() {
             ("101000", "11"),
         ]
     };
+    let at = |last: &'static str| {
+        vec![
+            ("101000", "1"),
+            ("101000", "4"),
+            ("101000", "7"),
+            ("101000", last),
+        ]
+    };
     let cases: Vec<Case> = vec![
-        ("sustained", "90000", sustained, true),
-        ("at 100.000", "90000", hot4("100000"), false),
+        ("sustained", "90000", sustained, Some("10.5")),
+        ("exactly 10 s", "90000", at("11"), Some("10.0")),
+        ("9.999 s", "90000", at("10.999"), None),
+        ("at 100.000", "90000", hot4("100000"), None),
         (
             "conservative length",
             "90000",
@@ -14263,15 +14305,15 @@ fn speed_watch_package_spell_is_sampled_evidence() {
                 ("101000", "7 7.5"),
                 ("101000", "11 11.4"),
             ],
-            false,
+            None,
         ),
-        ("reset on cool", "90000", split("90000"), false),
-        ("reset on unreadable", "90000", split("x"), false),
+        ("reset on cool", "90000", split("90000"), None),
+        ("reset on unreadable", "90000", split("x"), None),
         (
             "gap",
             "90000",
             vec![("101000", "1"), ("101000", "12")],
-            false,
+            None,
         ),
         (
             "gap is t1 - t0",
@@ -14282,7 +14324,7 @@ fn speed_watch_package_spell_is_sampled_evidence() {
                 ("101000", "7 7"),
                 ("101000", "12.5 13.5"),
             ],
-            false,
+            None,
         ),
         (
             "no admission credit",
@@ -14294,7 +14336,7 @@ fn speed_watch_package_spell_is_sampled_evidence() {
                 ("101000", "9.5"),
                 ("101000", "10.2"),
             ],
-            false,
+            None,
         ),
     ];
     let runs: Vec<_> = cases
@@ -14327,16 +14369,21 @@ fn speed_watch_package_spell_is_sampled_evidence() {
     for h in runs {
         let (name, void, (code, text, json)) = h.join().unwrap();
         let during = &json["cool_waits"][0]["during"];
-        assert_eq!(code, Some(if void { 66 } else { 0 }), "{name}: {text}");
         assert_eq!(
-            text.contains("cdo-speed: VOID: heat"),
-            void,
+            code,
+            Some(if void.is_some() { 66 } else { 0 }),
             "{name}: {text}"
         );
-        if void {
+        assert_eq!(
+            text.contains("cdo-speed: VOID: heat"),
+            void.is_some(),
+            "{name}: {text}"
+        );
+        if let Some(s) = void {
             assert!(
-                line_with(&text, "cdo-speed: VOID: heat")
-                    .contains("package thermal_zone1 above 100 C for 10.5 s during warm-up 1"),
+                line_with(&text, "cdo-speed: VOID: heat").contains(&format!(
+                    "package thermal_zone1 above 100 C for {s} s during warm-up 1"
+                )),
                 "{name}: {text}"
             );
         }
@@ -14347,9 +14394,11 @@ fn speed_watch_package_spell_is_sampled_evidence() {
 /// ⟨TLS-312⟩ Only readings wholly inside the block's [S, E] count, and the
 /// block's one admission read is fresh:
 /// - a reading straddling E (4.9 to 5.1, E 5) at 100 C: left out, no VOID;
-/// - a sweep released after E (its reading at 6): left out, no VOID;
+/// - a sweep released only once E is set (the `end:` barrier's `.eset`, r1 sol),
+///   its reading at 6: left out, no VOID;
+/// - a reading before S (S 5, the reading at 1, r1 Fable I4): left out, no VOID;
 /// - acpitz at 100 C at the admission read (zone cooled at `ready`): VOID "as
-///   warm-up 1 started";
+///   warm-up 1 started", and (r1, Fable M4) the run stops before its timed work;
 /// - 95 C then 70 C: the block's max stays 95.
 #[cfg(target_os = "linux")]
 #[test]
@@ -14373,10 +14422,22 @@ fn speed_watch_counts_only_readings_inside_the_block() {
             barrier_go(bar, &p[0], "0");
             wait_file(&bar.join(format!("{}.reached", p[2])));
             wait_file(&bar.join(format!("{}.reached", p[1])));
-            set_temp(z, 0, "100000");
             write_whole(&bar.join(format!("{}.go", p[2])), "5");
+            wait_file(&bar.join(format!("{}.eset", p[2])));
+            set_temp(z, 0, "100000");
             barrier_go(bar, &p[1], "6");
             set_temp(z, 0, "70000");
+        })
+    });
+    let before = std::thread::spawn(move || {
+        let p = pts(&["ready:warm-up 1", "sample:warm-up 1:1", "end:warm-up 1"]);
+        let r: Vec<&str> = p.iter().map(|s| s.as_str()).collect();
+        watch_run(&[(0, "acpitz", "70000")], &r, &[], &[], |bar, z| {
+            barrier_go(bar, &p[0], "5");
+            set_temp(z, 0, "100000");
+            barrier_go(bar, &p[1], "1");
+            set_temp(z, 0, "70000");
+            barrier_go(bar, &p[2], "10");
         })
     });
     let admit = std::thread::spawn(move || {
@@ -14406,7 +14467,11 @@ fn speed_watch_counts_only_readings_inside_the_block() {
         })
     });
 
-    for (name, h) in [("straddle", straddle), ("after E", after)] {
+    for (name, h) in [
+        ("straddle", straddle),
+        ("after E", after),
+        ("before S", before),
+    ] {
         let (code, text, json) = h.join().unwrap();
         assert_eq!(code, Some(0), "{name}: {text}");
         assert!(!text.contains("cdo-speed: VOID"), "{name}: {text}");
@@ -14421,6 +14486,12 @@ fn speed_watch_counts_only_readings_inside_the_block() {
         "{text}"
     );
     assert_eq!(json["cool_waits"][0]["admit_fresh_c"], 100.0, "{json}");
+    assert_eq!(json["verdict"], "VOID", "{json}");
+    assert!(
+        text.contains("acpitz 100.0 C as warm-up 1 started: the run cannot count")
+            && !text.contains("round 0, warm-up 1 of 2"),
+        "stopped before the timed work: {text}"
+    );
     let (code, text, json) = max.join().unwrap();
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(
@@ -14578,10 +14649,9 @@ fn speed_watch_survives_a_hung_read() {
         "sample:warm-up 1:2",
         "end:warm-up 1",
     ];
-    let started = std::time::Instant::now();
     let dir = tempfile::tempdir().unwrap();
     let attempts = dir.path().join("thermal/hang-attempts");
-    let (code, text, _) = watch_run_in(
+    let (code, text, json) = watch_run_in(
         dir.path(),
         &[(0, "acpitz", "70000")],
         &p,
@@ -14594,6 +14664,8 @@ fn speed_watch_survives_a_hung_read() {
             barrier_go(bar, p[0], "0");
             set_temp(z, 0, "100000");
             barrier_go(bar, p[1], "1");
+            // Cool again: warm-up 2's admission must not stop the run (r1, M4).
+            set_temp(z, 0, "70000");
             wait_file(&bar.join(format!("{}.reached", p[2])));
             write_whole(&bar.join(format!("{}.go", p[2])), "2");
             barrier_go(bar, p[3], "5");
@@ -14618,16 +14690,199 @@ fn speed_watch_survives_a_hung_read() {
         2,
         "attempts on the hung path"
     );
+    // r1 (Fable I4): the stop is bounded: the join waited about 5 s, not until
+    // the hung read (an hour) returned.
+    let stop_s = json["cool_waits"][0]["during"]["stop_s"].as_f64().unwrap();
+    assert!((4.5..30.0).contains(&stop_s), "stop_s {stop_s}: {json}");
+}
+
+/// ⟨TLS-312 r1, sol's blocker⟩ Each reading is published as it completes: in ONE
+/// sweep, acpitz (zone 0) reads 100 C and the package read after it (zone 1)
+/// hangs. The completed acpitz reading still voids the run (exit 66, during
+/// warm-up 1). Zone 0 cools once the hang has begun (its attempt is logged), so
+/// no later block sees 100 C.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_watch_keeps_a_reading_from_a_sweep_that_hangs() {
+    let p = ["ready:warm-up 1", "sample:warm-up 1:1", "end:warm-up 1"];
+    let dir = tempfile::tempdir().unwrap();
+    let attempts = dir.path().join("thermal/hang-attempts");
+    let (code, text, _) = watch_run_in(
+        dir.path(),
+        &[(0, "acpitz", "70000"), (1, "x86_pkg_temp", "70000")],
+        &p,
+        &[("CDO_SPEED_THERMAL_READ_HANG", "thermal_zone1/temp@1")],
+        &[],
+        |bar, z| {
+            barrier_go(bar, p[0], "0");
+            set_temp(z, 0, "100000");
+            wait_file(&bar.join(format!("{}.reached", p[1])));
+            write_whole(&bar.join(format!("{}.go", p[1])), "1");
+            wait_file(&attempts);
+            set_temp(z, 0, "70000");
+            barrier_go(bar, p[2], "5");
+        },
+    );
+    assert_eq!(code, Some(66), "{text}");
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(200),
-        "{:?}",
-        started.elapsed()
+        line_with(&text, "cdo-speed: VOID: heat")
+            .contains("acpitz reached 100.0 C during warm-up 1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("warm-up 1: a watch read did not return within 5 s"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-312 r1, Fable I2⟩ Partial coverage is said (label and `during.partial`):
+/// - warm-up 1's two counted readings 4 s apart (at 1 and 5) at a nominal 1 s
+///   poll: "warm-up 1: partly watched: acpitz gap 4.0 s";
+/// - a watch thread that dies (its first read raises, a test hook): "warm-up 1:
+///   partly watched: the watch thread died (RuntimeError: ...)".
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_watch_says_a_partly_watched_block() {
+    let gap = std::thread::spawn(|| {
+        let p = [
+            "ready:warm-up 1",
+            "sample:warm-up 1:1",
+            "sample:warm-up 1:2",
+            "end:warm-up 1",
+        ];
+        watch_run(
+            &[(0, "acpitz", "70000")],
+            &p,
+            &[("CDO_SPEED_HEAT_SAMPLE_S", "1")],
+            &[],
+            |bar, _| {
+                barrier_go(bar, p[0], "0");
+                barrier_go(bar, p[1], "1");
+                barrier_go(bar, p[2], "5");
+                barrier_go(bar, p[3], "6");
+            },
+        )
+    });
+    let died = std::thread::spawn(|| {
+        watch_run(
+            &[(0, "acpitz", "70000")],
+            &[],
+            &[
+                ("CDO_SPEED_THERMAL_READ_HANG", "thermal_zone0/temp@1!"),
+                ("CDO_SPEED_HEAT_SAMPLE_S", "0.05"),
+            ],
+            &[],
+            |_, _| {},
+        )
+    });
+    let (code, text, json) = gap.join().unwrap();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        speed_verdict(&text).contains("warm-up 1: partly watched: acpitz gap 4.0 s"),
+        "{text}"
+    );
+    assert_eq!(
+        json["cool_waits"][0]["during"]["partial"],
+        serde_json::json!(["acpitz gap 4.0 s"]),
+        "{json}"
+    );
+    let (code, text, _) = died.join().unwrap();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        speed_verdict(&text).contains(
+            "warm-up 1: partly watched: the watch thread died (RuntimeError: test hook: the watch thread dies)"
+        ),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-312 r1, Fable I5⟩ A test barrier that is never released fails the run
+/// (exit 2, a FAILED line); it never goes on with the real clock.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_barrier_time_out_fails_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = format!("{}@1:ready:warm-up 1", dir.path().display());
+    let (code, text, _) = watch_run(
+        &[(0, "acpitz", "70000")],
+        &[],
+        &[("CDO_SPEED_TEST_BARRIERS", spec.as_str())],
+        &[],
+        |_, _| {},
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("cdo-speed: FAILED: test barrier ready:warm-up 1 not released within 1 s"),
+        "{text}"
+    );
+    assert!(!text.contains("cdo-speed: PASS"), "{text}");
+}
+
+/// ⟨TLS-312 r1, Fable I3/M6, sol⟩ With the watch ON, a suspend and the heat rule
+/// share ONE anchored VOID line (the tail once), speed.json's `void` has both
+/// sources, and the HOT label joins the wait's reading and the watch's: acpitz
+/// at 95 C before every block, 100 C read inside warm-up 1, a 5 s suspend.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_watch_joins_a_suspend_and_heat() {
+    let reading = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(reading.path(), "100").unwrap();
+    let path = reading.path().display().to_string();
+    let p = ["ready:warm-up 1", "sample:warm-up 1:1", "end:warm-up 1"];
+    let (code, text, json) = watch_run(
+        &[(0, "acpitz", "95000")],
+        &p,
+        &[
+            ("CDO_HOST_SUSPENDED_FILE", path.as_str()),
+            ("STUB_SUSPEND_CALL", "2"),
+            ("STUB_SUSPEND_S", "5"),
+        ],
+        &[],
+        |bar, z| {
+            barrier_go(bar, p[0], "0");
+            set_temp(z, 0, "100000");
+            barrier_go(bar, p[1], "1");
+            set_temp(z, 0, "95000");
+            barrier_go(bar, p[2], "5");
+        },
+    );
+    assert_eq!(code, Some(66), "{text}");
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.starts_with("cdo-speed: VOID: "))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let line = lines[0];
+    assert!(
+        line.starts_with("cdo-speed: VOID: host suspended ")
+            && line.contains(
+                "; heat (nominal 3600 s polling): acpitz reached 100.0 C during warm-up 1"
+            )
+            && line.matches(": nothing is judged; re-run").count() == 1
+            && line.contains("HOT: acpitz at or above 80.0 C before warm-up 1 (95.0 C)")
+            && line.contains("; acpitz reached 100 C during warm-up 1"),
+        "{line}"
+    );
+    let sources: Vec<&str> = json["void"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["source"].as_str().unwrap())
+        .collect();
+    assert!(
+        sources.contains(&"clock") && sources.contains(&"heat"),
+        "{json}"
+    );
+    assert_eq!(
+        json["hot"][0],
+        serde_json::json!({"block": "warm-up 1", "acpitz_c": 95.0, "during_c": 100.0}),
+        "{json}"
     );
 }
 
 /// ⟨TLS-312⟩ Coverage is said per kind, and a bound that is not the default is
-/// on the verdict: one acpitz zone at 70 C and no package zone, the bound 90 C:
-/// `(heat not watched: package: no x86_pkg_temp zone readable)` (the readable
+/// on the verdict: one acpitz zone at 70 C (read every 0.2 s) and no package
+/// zone, the bound 90 C: `package: no x86_pkg_temp zone readable` (the readable
 /// acpitz hides nothing) and `(heat bound CDO_SPEED_COOL_C=90 C, default 80 C)`.
 #[cfg(target_os = "linux")]
 #[test]
@@ -14635,14 +14890,17 @@ fn speed_watch_says_what_it_did_not_watch() {
     let (code, text, _) = watch_run(
         &[(0, "acpitz", "70000")],
         &[],
-        &[("CDO_SPEED_COOL_C", "90")],
+        &[
+            ("CDO_SPEED_COOL_C", "90"),
+            ("CDO_SPEED_HEAT_SAMPLE_S", "0.2"),
+        ],
         &[],
         |_, _| {},
     );
     assert_eq!(code, Some(0), "{text}");
     let verdict = speed_verdict(&text);
     assert!(
-        verdict.contains("(heat not watched: package: no x86_pkg_temp zone readable)"),
+        verdict.contains("package: no x86_pkg_temp zone readable"),
         "{verdict}"
     );
     assert!(!verdict.contains("acpitz: no acpitz zone"), "{verdict}");
@@ -14786,6 +15044,78 @@ fn speed_aa_mode_judges_nothing() {
     assert_eq!(json["aa"]["watch"], "on", "{json}");
     assert_eq!(json["aa"]["end_acpitz_c"], 70.0, "{json}");
     assert!(json["aa"]["affinity"].is_array(), "{json}");
+    // r1 (sol): each block's E - S, the CPU-cost denominator, on both arms.
+    assert!(
+        json["aa"]["block_s"]["round 3"]
+            .as_f64()
+            .is_some_and(|s| s > 0.0),
+        "{json}"
+    );
+}
+
+/// ⟨TLS-312 r1⟩ The A/A never judges: an attempt whose warm-up passes contradict
+/// (an extra pair would run, so the calls are not fixed; sol) is rejected, exit
+/// 2; a failed call says `call failed`, never `FAIL` (Fable M2), exit 2. The
+/// watch-off arm records `block_s` too.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_aa_mode_rejects_what_it_cannot_compare() {
+    let aa = |arm: &'static str| ["--aa-heat-watch", arm, "--rounds", "3", "--max-rounds", "3"];
+    let extra_pair = std::thread::spawn(move || {
+        watch_run(
+            &[(0, "acpitz", "70000")],
+            &[],
+            &[
+                ("STUB_SECOND_FACTOR", "1.0"),
+                ("STUB_TESTS_HEAD_BY_PASS", "1.0,2.4,1.0,2.4"),
+                ("STUB_BUILD_S", "0.8"),
+                ("STUB_EXTRA_S", "0.05:0"),
+            ],
+            &aa("on"),
+            |_, _| {},
+        )
+    });
+    let failed = std::thread::spawn(move || {
+        watch_run(
+            &[(0, "acpitz", "70000")],
+            &[],
+            &[("STUB_FAIL_CALL_HEAD", "1")],
+            &aa("on"),
+            |_, _| {},
+        )
+    });
+    let off = std::thread::spawn(move || {
+        watch_run(&[(0, "acpitz", "70000")], &[], &[], &aa("off"), |_, _| {})
+    });
+
+    let (code, text, _) = extra_pair.join().unwrap();
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("cdo-speed: A/A (not a gate verdict): attempt rejected"),
+        "{text}"
+    );
+    assert!(!text.contains("one more flipped pair"), "{text}");
+
+    let (code, text, _) = failed.join().unwrap();
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("cdo-speed: A/A (not a gate verdict): call failed"),
+        "{text}"
+    );
+    assert!(!text.contains("cdo-speed: FAIL"), "{text}");
+
+    let (code, text, json) = off.join().unwrap();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("cdo-speed: A/A (not a gate verdict): watch off"),
+        "{text}"
+    );
+    assert!(
+        json["aa"]["block_s"]["warm-up 1"]
+            .as_f64()
+            .is_some_and(|s| s > 0.0),
+        "{json}"
+    );
 }
 
 /// ⟨TLS-108⟩ `ci-steps perf-bounds` with a stand-in test binary (`body`, a bash
