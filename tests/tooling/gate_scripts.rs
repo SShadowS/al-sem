@@ -1918,6 +1918,12 @@ fn speed_tests_never_use_the_real_cache() {
 const CARGO_V_OUT: &str = "cargo 1.96.0 (stub)\n";
 #[cfg(target_os = "linux")]
 const CARGO_V: &str = "[ \"$1\" = -V ] && { echo 'cargo 1.96.0 (stub)'; exit 0; }\n";
+/// ⟨TLS-307⟩ A stub cargo's build probe: with `BUILD_LOG` set it logs `start <ns>
+/// <its CARGO_TARGET_DIR>` and whether `.cdo-speed-build.lock` there is held by
+/// another open (`lock-held`, `lock-free`); with `BUILD_GO` set it then waits for
+/// that file.
+#[cfg(target_os = "linux")]
+const CARGO_PROBE: &str = "[ -n \"$BUILD_LOG\" ] && { echo \"start $(date +%s%N) $CARGO_TARGET_DIR\"; flock -n -E 75 \"$CARGO_TARGET_DIR/.cdo-speed-build.lock\" true; case $? in 0) echo lock-free ;; 75) echo lock-held ;; *) echo lock-error ;; esac; } >> \"$BUILD_LOG\"\n[ -n \"$BUILD_GO\" ] && timeout 300 sh -c 'until [ -e \"$0\" ]; do sleep 0.05; done' \"$BUILD_GO\"\n";
 /// ⟨TLS-198⟩ The throwaway repo's `rust-toolchain.toml`.
 #[cfg(target_os = "linux")]
 const TOOLCHAIN_FILE: &str = "[toolchain]\nchannel = \"1.96.0\"\n";
@@ -1976,10 +1982,11 @@ impl Throwaway {
         // TLS-190: cdo-speed imports the suspend reader from its own folder.
         // ⟨TLS-267⟩ `--warm` asks the cdo-slot beside it (`enter`; clean_env's
         // throwaway slot folder).
-        // ⟨TLS-289 r1⟩ The copies of cdo-speed and cdo-slot default to this
-        // checkout's `default-slot` folder, not the host's real slot: a run that
-        // loses its CDO_SLOT_DIR (the 2026-12-10 incident) lands there, where
-        // `speed_tests_see_no_host_timing` watches.
+        // ⟨TLS-289 r1⟩ The copy of cdo-slot defaults to this checkout's
+        // `default-slot` folder, not the host's real slot: a run that loses its
+        // CDO_SLOT_DIR (the 2026-12-10 incident) lands there, where
+        // `speed_tests_see_no_host_timing` watches. ⟨TLS-307⟩ cdo-speed names no
+        // slot folder of its own any more: it only runs the cdo-slot beside it.
         let real_default = "/work/.al-sem/cdo-slot";
         let own_default = t.path("default-slot").display().to_string();
         for f in [
@@ -1994,7 +2001,7 @@ impl Throwaway {
             let text =
                 std::fs::read_to_string(format!("{}/scripts/{f}", env!("CARGO_MANIFEST_DIR")))
                     .unwrap();
-            if matches!(f, "cdo-speed" | "cdo-slot") {
+            if f == "cdo-slot" {
                 assert!(text.contains(real_default), "{f} names no default slot");
             }
             let dest = t.path(&format!("repo/scripts/{f}"));
@@ -2019,7 +2026,8 @@ impl Throwaway {
             // moving under a build). `SEEN`: where the build records the
             // grammar folder it was given. ⟨TLS-308⟩ The edit is a TOML comment:
             // a Cargo config it edits still parses for target_heal's layout check.
-            format!("#!/bin/sh\n{CARGO_V}[ -n \"$EDIT_DURING_BUILD\" ] && echo '# edit' >>\"$EDIT_DURING_BUILD\"\n[ -n \"$SEEN\" ] && echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\n{}", build_built()),
+            // ⟨TLS-307⟩ `BUILD_LOG`, `BUILD_GO`: [`CARGO_PROBE`].
+            format!("#!/bin/sh\n{CARGO_V}{CARGO_PROBE}[ -n \"$EDIT_DURING_BUILD\" ] && echo '# edit' >>\"$EDIT_DURING_BUILD\"\n[ -n \"$SEEN\" ] && echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\n{}", build_built()),
         )
         .unwrap();
         std::fs::write(
@@ -2170,11 +2178,43 @@ impl Throwaway {
 
     fn run(
         &self,
-        mut cmd: std::process::Command,
+        cmd: std::process::Command,
         cache: &std::path::Path,
         ok: bool,
         extra: &[(&str, &str)],
     ) -> (Option<i32>, String) {
+        let run = self
+            .prepare(cmd, cache, ok, extra)
+            .output()
+            .expect("spawn python3 cdo-speed");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        (run.status.code(), text)
+    }
+
+    /// ⟨TLS-307⟩ `speed`'s command, not started (a test that spawns it).
+    fn speed_cmd(
+        &self,
+        args: &[&str],
+        cache: &std::path::Path,
+        ok: bool,
+        extra: &[(&str, &str)],
+    ) -> std::process::Command {
+        let mut cmd = Self::python3();
+        cmd.arg(self.path("repo/scripts/cdo-speed")).args(args);
+        self.prepare(cmd, cache, ok, extra)
+    }
+
+    fn prepare(
+        &self,
+        mut cmd: std::process::Command,
+        cache: &std::path::Path,
+        ok: bool,
+        extra: &[(&str, &str)],
+    ) -> std::process::Command {
         let stub = self.path(if ok { "bin-ok" } else { "bin-fail" });
         // A clean environment: an inherited build override (RUSTFLAGS, a
         // profile override, CFLAGS) would make every key `None` (review r2, sol).
@@ -2207,13 +2247,7 @@ impl Throwaway {
         for (k, v) in extra {
             cmd.env(k, v);
         }
-        let run = cmd.output().expect("spawn python3 cdo-speed");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&run.stdout),
-            String::from_utf8_lossy(&run.stderr)
-        );
-        (run.status.code(), text)
+        cmd
     }
 
     /// The working tree's build (`--build-only`); whether it kept a binary
@@ -2934,9 +2968,10 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
 /// builds (⟨TLS-308⟩ `--no-build` takes no build lock: it never reads gate-release),
 /// it REFUSES (r1, the orchestrator's yes): exit 2, its own last line `cdo-speed:
 /// REFUSED: ...` naming the holder, speed.json `verdict: REFUSED`, and nothing done
-/// in gate-release or the cache (no cache hit, build, copy, stamp change or kept
-/// binary). A bad bound and a lock that cannot be opened refuse too. The control:
-/// with the lock free the same run takes the cached binary.
+/// in gate-release or the cache (no build, copy, stamp change or kept binary). A bad
+/// bound and a lock that cannot be opened refuse too. ⟨TLS-307⟩ A cache hit reads no
+/// gate-release and takes no build lock (it is looked up before it): a holder does
+/// not stop it.
 ///
 /// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls298/proofs.md.
 #[cfg(target_os = "linux")]
@@ -3013,15 +3048,19 @@ fn speed_refuses_without_its_build_lock() {
                 .unwrap();
         j["verdict"].as_str().unwrap_or_default().to_string()
     };
-    // The control: the lock free, the cached binary, no build.
+    // ⟨TLS-307⟩ A cache hit, the lock held: the cached binary, no build lock, no build.
+    let holder = hold();
     let (code, text) = run("--build-only", &cache, "1");
+    end(holder);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(HIT), "{text}");
+    assert!(!text.contains("waiting for the build lock"), "{text}");
 
-    // Held past the bound, every mode: REFUSED (its own last line, speed.json),
-    // exit 2; nothing read from the cache, built, kept, copied or unstamped.
+    // Held past the bound, a build to make: REFUSED (its own last line, speed.json),
+    // exit 2; nothing built, kept, copied or unstamped.
     let fresh = t.path("cache-fresh");
-    for (mode, cache) in [("--build-only", &cache), ("--build-only", &fresh)] {
+    {
+        let (mode, cache) = ("--build-only", &fresh);
         let _ = std::fs::remove_dir_all(&out);
         let holder = hold();
         let holder_pid = holder.id();
@@ -3072,7 +3111,7 @@ fn speed_refuses_without_its_build_lock() {
     );
 
     // A bound that is no number of seconds, or a lock that cannot be opened.
-    let (code, text) = run("--build-only", &cache, "soon");
+    let (code, text) = run("--build-only", &fresh, "soon");
     assert_eq!(code, Some(2), "{text}");
     assert!(
         text.contains("cdo-speed: REFUSED: CDO_SPEED_BUILD_LOCK_WAIT_S ('soon')"),
@@ -3080,7 +3119,7 @@ fn speed_refuses_without_its_build_lock() {
     );
     std::fs::remove_file(&lock).unwrap();
     std::fs::create_dir(&lock).unwrap();
-    let (code, text) = run("--build-only", &cache, "1");
+    let (code, text) = run("--build-only", &fresh, "1");
     std::fs::remove_dir(&lock).unwrap();
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("cannot be opened"), "{text}");
@@ -3091,7 +3130,7 @@ fn speed_refuses_without_its_build_lock() {
     std::fs::remove_file(out.join("speed.json")).unwrap();
     std::fs::create_dir(out.join("speed.json")).unwrap();
     let holder = hold();
-    let (code, text) = run("--build-only", &cache, "1");
+    let (code, text) = run("--build-only", &fresh, "1");
     end(holder);
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("speed.json not written"), "{text}");
@@ -3103,6 +3142,777 @@ fn speed_refuses_without_its_build_lock() {
             .starts_with("cdo-speed: REFUSED: build lock busy"),
         "{text}"
     );
+}
+
+/// ⟨TLS-307⟩ The admission tests' world: a [`Throwaway`] with a CDO slot folder of
+/// its own (`slot`), its stub cargo logging each build to `builds.log` and waiting
+/// for `build-go` ([`CARGO_PROBE`]; made here, so a build does not wait), and the
+/// timings these tests start: each a separate `cdo-slot acquire --bind <a live
+/// sleeper> --timed` of another owner. Host builds are never counted
+/// (`CDO_SLOT_BUILD_NAMES`); every child leads a process group its `Reap` kills.
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls307/proofs.md.
+#[cfg(target_os = "linux")]
+struct Admit {
+    t: Throwaway,
+}
+
+#[cfg(target_os = "linux")]
+impl Admit {
+    fn new() -> Admit {
+        let t = Throwaway::new();
+        std::fs::write(t.path("build-go"), "").unwrap();
+        Admit { t }
+    }
+
+    fn env(&self) -> Vec<(&'static str, String)> {
+        let p = |r: &str| self.t.path(r).display().to_string();
+        vec![
+            ("CDO_SLOT_DIR", p("slot")),
+            ("CDO_SLOT_MEM_MIN_GB", "0".into()),
+            ("CDO_SLOT_POLL_S", "1".into()),
+            ("CDO_SLOT_TIMED_GRACE_S", "0".into()),
+            ("CDO_SLOT_TIMED_WAIT_S", "60".into()),
+            ("CDO_SLOT_BUILD_NAMES", "tls89-none".into()),
+            ("CDO_SLOT_BUILD_SCRIPTS", "tls89-none".into()),
+            (
+                "CDO_SLOT_TEST_KEEPER_OWNER",
+                crate::clean_env::test_process_mark().into(),
+            ),
+            ("BUILD_LOG", p("builds.log")),
+            ("BUILD_GO", p("build-go")),
+            ("CDO_SPEED_INSTR", "0".into()),
+            ("CDO_SPEED_CALM_WAIT_S", "0".into()),
+            ("CDO_SPEED_HOST_PRESSURE_FILE", "/dev/null".into()),
+            ("CDO_SPEED_PRESSURE_FILE", "/dev/null".into()),
+        ]
+    }
+
+    /// `--build-only` of the working tree with `cache`, the base a given binary.
+    fn build_only(&self) -> Vec<String> {
+        [
+            self.t.path("ws"),
+            "--build-only".into(),
+            "--base-exe".into(),
+            self.t.path("base-alsem"),
+            "--out".into(),
+            self.t.path("out"),
+        ]
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect()
+    }
+
+    /// cdo-speed `args` with `cache` and `extra` env, its output in `<log>`, started.
+    fn spawn(
+        &self,
+        args: &[String],
+        cache: &std::path::Path,
+        extra: &[(&'static str, String)],
+        log: &str,
+    ) -> crate::cdo_slot::Reap {
+        let mut env = self.env();
+        env.extend_from_slice(extra);
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let f = std::fs::File::create(self.t.path(log)).unwrap();
+        let mut cmd = self.t.speed_cmd(&args, cache, true, &env);
+        cmd.env("CLAUDE_CODE_SESSION_ID", "speed")
+            .stdout(f.try_clone().unwrap())
+            .stderr(f);
+        crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap())
+    }
+
+    /// The same, run to its end: (exit, output).
+    fn run(
+        &self,
+        args: &[String],
+        cache: &std::path::Path,
+        extra: &[(&'static str, String)],
+    ) -> (Option<i32>, String) {
+        let mut c = self.spawn(args, cache, extra, "run.log");
+        let code = c.wait().unwrap().code();
+        (code, self.read("run.log"))
+    }
+
+    /// `cdo-slot <args>` as session `session`, its output in `<log>`, started.
+    fn slot(&self, session: &str, args: &[&str], log: &str) -> crate::cdo_slot::Reap {
+        let f = std::fs::File::create(self.t.path(log)).unwrap();
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.arg(self.t.path("repo/scripts/cdo-slot"))
+            .args(args)
+            .envs(self.env())
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .stdout(f.try_clone().unwrap())
+            .stderr(f);
+        crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap())
+    }
+
+    /// A live sleeper, to bind a hold or a timing to.
+    fn sleeper(&self) -> crate::cdo_slot::Reap {
+        let mut cmd = crate::clean_env::command("sleep");
+        cmd.arg("600");
+        crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap())
+    }
+
+    /// Another owner's timing, started; (its sleeper: drop it to end the timing,
+    /// the acquire: it exits 0 once the timing is live; output in `timing.log`).
+    fn timing(&self) -> (crate::cdo_slot::Reap, crate::cdo_slot::Reap) {
+        let sleeper = self.sleeper();
+        let pid = sleeper.id().to_string();
+        let acq = self.slot(
+            "timer",
+            &[
+                "acquire", "lane", "a timing", "--wait", "--bind", &pid, "--timed",
+            ],
+            "timing.log",
+        );
+        (sleeper, acq)
+    }
+
+    fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.t.path(rel)).unwrap_or_default()
+    }
+
+    fn builds(&self) -> String {
+        self.read("builds.log")
+    }
+
+    /// Whether `pid` is in the quiet state (`slot/quiet/<pid>.<start>`).
+    fn quiet(&self, pid: u32) -> bool {
+        std::fs::read_dir(self.t.path("slot/quiet")).is_ok_and(|d| {
+            d.flatten().any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{pid}."))
+            })
+        })
+    }
+
+    /// `pid` parked quiet on a lock: quiet now and still a second later.
+    fn parked(&self, pid: u32) {
+        until(60, "the run never went quiet on a lock", || self.quiet(pid));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(self.quiet(pid), "the run left the quiet state");
+    }
+
+    /// `lock` held by another process until `<go>` exists.
+    fn hold(&self, lock: &std::path::Path, go: &str) -> crate::cdo_slot::Reap {
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let go = self.t.path(go);
+        let mut cmd = crate::clean_env::command("flock");
+        cmd.arg("-o").arg(lock).args([
+            "-c",
+            &format!(
+                "timeout 300 sh -c \"until [ -e '{}' ]; do sleep 0.05; done\"",
+                go.display()
+            ),
+        ]);
+        let h = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+        until(10, "the holder never took the lock", || !lock_free(lock));
+        h
+    }
+
+    fn build_lock(&self) -> std::path::PathBuf {
+        self.t.path("target/gate-release/.cdo-speed-build.lock")
+    }
+}
+
+/// Wait up to `secs` seconds for `f`, else fail with `what`.
+#[cfg(target_os = "linux")]
+fn until(secs: u64, what: &str, mut f: impl FnMut() -> bool) {
+    let t0 = std::time::Instant::now();
+    while !f() {
+        assert!(t0.elapsed().as_secs() < secs, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Whether another open can take `lock` now (`flock -n`).
+#[cfg(target_os = "linux")]
+fn lock_free(lock: &std::path::Path) -> bool {
+    crate::clean_env::command("flock")
+        .arg("-n")
+        .arg(lock)
+        .arg("true")
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// An acquire that ends within `secs` seconds; its exit.
+#[cfg(target_os = "linux")]
+fn ends_within(c: &mut crate::cdo_slot::Reap, secs: u64, what: &str) -> Option<i32> {
+    let mut code = None;
+    until(secs, what, || {
+        code = c.try_wait().unwrap().map(|s| s.code());
+        code.is_some()
+    });
+    code.unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn now_ns() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}
+
+/// The `<ns>` of `builds.log`'s first `start <ns> ...` line.
+#[cfg(target_os = "linux")]
+fn build_start(builds: &str) -> u128 {
+    builds
+        .lines()
+        .find_map(|l| l.strip_prefix("start "))
+        .and_then(|r| r.split(' ').next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no build: {builds}"))
+}
+
+/// ⟨TLS-307⟩ (T1) cdo-speed checks in to the CDO slot (`enter`, `enter --wait`)
+/// before it takes the build lock: while another owner's timing runs, it waits
+/// there not holding it, and no cargo starts; it builds once the timing ends. (The
+/// cache lock: [`speed_checks_in_before_the_cache_lock`].)
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_checks_in_before_any_lock() {
+    let a = Admit::new();
+    let cache = a.t.path("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let (sleeper, mut acq) = a.timing();
+    assert_eq!(
+        ends_within(&mut acq, 30, "the timing never started"),
+        Some(0),
+        "{}",
+        a.read("timing.log")
+    );
+    let mut speed = a.spawn(&a.build_only(), &cache, &[], "speed.log");
+    until(60, "cdo-speed never waited for the timing", || {
+        a.read("speed.log")
+            .contains("cdo-speed: waiting for the CDO timing to end")
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(
+        lock_free(&a.build_lock()),
+        "it waited holding the build lock"
+    );
+    assert_eq!(a.builds(), "", "cargo started under the timing");
+    drop(sleeper);
+    let status = speed.wait().unwrap();
+    let text = a.read("speed.log");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(a.builds().starts_with("start "), "{text}");
+}
+
+/// ⟨TLS-307 r1, sol / Fable I4⟩ (T1c) The same before the speed cache's lock, on
+/// both paths that really take it: the head lookup with a head entry present
+/// (`--build-only`), and `cached_binary` (`--warm`). While another owner's timing
+/// runs, the run waits in `enter --wait` with the cache lock free.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_checks_in_before_the_cache_lock() {
+    let a = Admit::new();
+    let cache = a.t.path("cache");
+    assert!(a.t.build_keeps(&cache, &[]), "precondition: a head entry");
+    let head = a.t.git("repo", &["rev-parse", "HEAD"]);
+    for (args, name) in [
+        (a.build_only(), "cdo-speed"),
+        (vec!["--warm".to_string(), head], "cdo-speed-warm"),
+    ] {
+        let (sleeper, mut acq) = a.timing();
+        assert_eq!(
+            ends_within(&mut acq, 30, "the timing never started"),
+            Some(0),
+            "{}",
+            a.read("timing.log")
+        );
+        let mut speed = a.spawn(&args, &cache, &[], "speed.log");
+        let line = format!("{name}: waiting for the CDO timing to end");
+        until(60, "cdo-speed never waited for the timing", || {
+            a.read("speed.log").contains(&line)
+        });
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(
+            lock_free(&cache.join("lock")),
+            "{name}: it waited holding the cache lock: {}",
+            a.read("speed.log")
+        );
+        drop(sleeper);
+        let status = speed.wait().unwrap();
+        assert_eq!(status.code(), Some(0), "{name}: {}", a.read("speed.log"));
+    }
+}
+
+/// ⟨TLS-307 r1, sol blocker / Fable I1⟩ The compilers deciding gate-release's reset
+/// are read under the build lock, after its wait: the folder is stamped with the
+/// old compilers, `cc` changes while the run waits for the lock, and the run resets
+/// the folder (a read from before the wait would match the stamp and reuse the old
+/// compilers' objects).
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_reads_the_compilers_under_the_build_lock() {
+    let a = Admit::new();
+    let holder = a.hold(&a.build_lock(), "holder-go");
+    let mut speed = a.spawn(&a.build_only(), &a.t.path("cache"), &[], "speed.log");
+    until(60, "cdo-speed never waited for the build lock", || {
+        a.read("speed.log").contains("waiting for the build lock")
+    });
+    std::fs::write(a.t.path("tools/cc.txt"), "cc (stub) 15\n").unwrap();
+    std::fs::write(a.t.path("holder-go"), "").unwrap();
+    let status = speed.wait().unwrap();
+    drop(holder);
+    let text = a.read("speed.log");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(
+        text.contains(&format!(
+            "the compilers now {}: resetting its release-fast folder",
+            a.t.rid()
+        )),
+        "no reset for the new compilers: {text}"
+    );
+}
+
+/// ⟨TLS-307⟩ (T2) A wait for the build lock is quiet, so a timing starts meanwhile
+/// (its drain does not count the parked run); once the lock is free the run takes
+/// it, is admitted again, sees the timing, lets the lock go and waits for the
+/// timing holding no lock (probed while it waits there); its cargo starts only
+/// after the timing.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_waits_for_the_build_lock_quiet_and_lets_it_go_for_a_timing() {
+    let a = Admit::new();
+    let cache = a.t.path("cache");
+    let lock = a.build_lock();
+    let holder = a.hold(&lock, "holder-go");
+    let mut speed = a.spawn(&a.build_only(), &cache, &[], "speed.log");
+    until(60, "cdo-speed never waited for the build lock", || {
+        a.read("speed.log").contains("waiting for the build lock")
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let (sleeper, mut acq) = a.timing();
+    assert_eq!(
+        ends_within(
+            &mut acq,
+            90,
+            "the timing waited on a run parked on the build lock"
+        ),
+        Some(0),
+        "{}",
+        a.read("timing.log")
+    );
+    std::fs::write(a.t.path("holder-go"), "").unwrap();
+    until(
+        30,
+        "cdo-speed never waited for the timing after the lock",
+        || {
+            a.read("speed.log")
+                .contains("cdo-speed: waiting for the CDO timing to end")
+        },
+    );
+    assert!(
+        lock_free(&lock),
+        "it kept the build lock while it waited for the timing: {}",
+        a.read("speed.log")
+    );
+    assert_eq!(a.builds(), "", "cargo started under the timing");
+    let ended = now_ns();
+    drop(sleeper);
+    let status = speed.wait().unwrap();
+    drop(holder);
+    let text = a.read("speed.log");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(
+        build_start(&a.builds()) > ended,
+        "cargo started inside the timing: {text}"
+    );
+}
+
+/// ⟨TLS-307, sol r4⟩ (T2w) The same for the cache lock on `cached_binary`'s path,
+/// the one `--warm` takes: parked quiet on the cache lock while a timing starts;
+/// after the lock is free, it lets it go and waits for the timing holding no lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_warm_lets_the_cache_lock_go_for_a_timing() {
+    let a = Admit::new();
+    let cache = a.t.path("cache");
+    let lock = cache.join("lock");
+    let holder = a.hold(&lock, "holder-go");
+    let head = a.t.git("repo", &["rev-parse", "HEAD"]);
+    let mut speed = a.spawn(&["--warm".into(), head], &cache, &[], "speed.log");
+    a.parked(speed.id());
+    let (sleeper, mut acq) = a.timing();
+    assert_eq!(
+        ends_within(
+            &mut acq,
+            90,
+            "the timing waited on a run parked on the cache lock"
+        ),
+        Some(0),
+        "{}",
+        a.read("timing.log")
+    );
+    std::fs::write(a.t.path("holder-go"), "").unwrap();
+    until(
+        30,
+        "the warm never waited for the timing after the lock",
+        || {
+            a.read("speed.log")
+                .contains("cdo-speed-warm: waiting for the CDO timing to end")
+        },
+    );
+    assert!(
+        lock_free(&lock),
+        "it kept the cache lock while it waited for the timing: {}",
+        a.read("speed.log")
+    );
+    assert_eq!(a.builds(), "", "cargo started under the timing");
+    drop(sleeper);
+    let status = speed.wait().unwrap();
+    drop(holder);
+    let text = a.read("speed.log");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(a.builds().starts_with("start "), "{text}");
+}
+
+/// ⟨TLS-307⟩ (T2c) The head's cache lookup waits for the cache lock outside the
+/// build lock: parked there (the test holds the cache lock), the build lock is
+/// free and a timing starts.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_head_lookup_waits_outside_the_build_lock() {
+    let a = Admit::new();
+    let cache = a.t.path("cache");
+    assert!(a.t.build_keeps(&cache, &[]), "precondition: a kept binary");
+    let holder = a.hold(&cache.join("lock"), "holder-go");
+    let mut speed = a.spawn(&a.build_only(), &cache, &[], "speed.log");
+    a.parked(speed.id());
+    assert!(
+        lock_free(&a.build_lock()),
+        "the lookup waited under the build lock: {}",
+        a.read("speed.log")
+    );
+    let (sleeper, mut acq) = a.timing();
+    assert_eq!(
+        ends_within(&mut acq, 90, "the timing waited on the parked lookup"),
+        Some(0),
+        "{}",
+        a.read("timing.log")
+    );
+    drop(sleeper);
+    std::fs::write(a.t.path("holder-go"), "").unwrap();
+    let status = speed.wait().unwrap();
+    drop(holder);
+    let text = a.read("speed.log");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("head: the working tree's binary from the cache"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-307⟩ (T2p) A built head is kept (published to `trees/`) after the build
+/// lock is let go: parked on the cache lock to publish, the build lock is free.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_keeps_its_binary_outside_the_build_lock() {
+    let a = Admit::new();
+    let cache = a.t.path("cache");
+    let holder = a.hold(&cache.join("lock"), "holder-go");
+    let mut speed = a.spawn(&a.build_only(), &cache, &[], "speed.log");
+    until(60, "no build", || !a.builds().is_empty());
+    a.parked(speed.id());
+    assert!(
+        lock_free(&a.build_lock()),
+        "it waited to publish under the build lock: {}",
+        a.read("speed.log")
+    );
+    std::fs::write(a.t.path("holder-go"), "").unwrap();
+    let status = speed.wait().unwrap();
+    drop(holder);
+    let text = a.read("speed.log");
+    assert_eq!(status.code(), Some(0), "{text}");
+    assert!(text.contains("kept the working tree's binary"), "{text}");
+}
+
+/// ⟨TLS-307⟩ (T3) An admitted cdo-speed counts as a build while its cargo runs: a
+/// timing names its PID as an entry and starts only after the build ends.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_counts_as_a_build_while_it_builds() {
+    let a = Admit::new();
+    std::fs::remove_file(a.t.path("build-go")).unwrap();
+    let mut speed = a.spawn(&a.build_only(), &a.t.path("cache"), &[], "speed.log");
+    until(60, "no build", || !a.builds().is_empty());
+    let (sleeper, mut acq) = a.timing();
+    let entry = format!("PID {} (entry)", speed.id());
+    until(30, "the timing never named the run as a build", || {
+        a.read("timing.log").contains(&entry)
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(
+        acq.try_wait().unwrap().is_none(),
+        "the timing started beside the build: {}",
+        a.read("timing.log")
+    );
+    std::fs::write(a.t.path("build-go"), "").unwrap();
+    assert_eq!(
+        ends_within(&mut acq, 30, "the timing never started"),
+        Some(0),
+        "{}",
+        a.read("timing.log")
+    );
+    // Built, it waits (holding no lock) for this timing before it keeps its binary.
+    drop(sleeper);
+    let status = speed.wait().unwrap();
+    assert_eq!(status.code(), Some(0), "{}", a.read("speed.log"));
+}
+
+/// ⟨TLS-307⟩ (T4) Built, cdo-speed is quiet while it queues for its timed hold: the
+/// holder's own timing is not refused as a cycle (exit 6) on the queued run; it
+/// starts (exit 4: the hold is already the holder's), and the ticket stays queued.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_is_quiet_while_it_queues_for_its_timed_hold() {
+    let a = Admit::new();
+    let hs = a.sleeper();
+    let pid = hs.id().to_string();
+    // A hand hold (unbound): the holder's session shares it with its timing.
+    let mut hold = a.slot("holder", &["acquire", "holder", "a hold"], "hold.log");
+    assert_eq!(
+        ends_within(&mut hold, 30, "no hold"),
+        Some(0),
+        "{}",
+        a.read("hold.log")
+    );
+    let base = a.t.path("base-alsem").display().to_string();
+    let args: Vec<String> = vec![
+        a.t.path("ws").display().to_string(),
+        "--base-exe".into(),
+        base.clone(),
+        "--head-exe".into(),
+        base,
+        "--out".into(),
+        a.t.path("out").display().to_string(),
+    ];
+    let _speed = a.spawn(&args, &a.t.path("cache"), &[], "speed.log");
+    let queue = a.t.path("slot/queue");
+    until(60, "cdo-speed never queued for the slot", || {
+        std::fs::read_dir(&queue).is_ok_and(|d| d.count() > 0)
+    });
+    let mut timed = a.slot(
+        "holder",
+        &["acquire", "holder", "a timing", "--bind", &pid, "--timed"],
+        "timed.log",
+    );
+    let t0 = std::time::Instant::now();
+    let code = loop {
+        if let Some(s) = timed.try_wait().unwrap() {
+            break s.code();
+        }
+        assert!(
+            t0.elapsed().as_secs() < 60,
+            "the holder's timing never ended its wait: {}\n{}",
+            a.read("timed.log"),
+            a.read("speed.log")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(code, Some(4), "{}", a.read("timed.log"));
+    let mut status = a.slot("holder", &["status"], "status.log");
+    status.wait().unwrap();
+    assert!(
+        a.read("status.log").contains("timed by"),
+        "{}",
+        a.read("status.log")
+    );
+    assert!(
+        std::fs::read_dir(&queue).is_ok_and(|d| d.count() > 0),
+        "the ticket left the queue: {}",
+        a.read("speed.log")
+    );
+}
+
+/// ⟨TLS-307⟩ (T5a/b/c) A quiet state that cannot be set or cleared stops the run
+/// (exit 2, a `REFUSED:` line, speed.json `verdict: REFUSED`) at that point: (a) the
+/// first `quiet on`, before the build lock: no cargo; (b) the first `quiet off`: no
+/// cargo; (c) the `quiet on` before the timed hold (once the head's `trees/` entry
+/// exists): no timed acquire. (d, r1 M1) A refused quiet before the publish's
+/// cache-lock wait only warns: keeping is optional (exit 0, nothing kept). A wrapper
+/// `scripts/cdo-slot` fails the chosen call and logs every call.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_stops_when_its_quiet_state_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let a = Admit::new();
+    let scripts = a.t.path("repo/scripts");
+    std::fs::rename(scripts.join("cdo-slot"), scripts.join("cdo-slot.real")).unwrap();
+    std::fs::write(
+        scripts.join("cdo-slot"),
+        "#!/usr/bin/env bash\necho \"$*\" >> \"$SLOT_LOG\"\n\
+         if [ \"$1\" = quiet ]; then case \"$FAIL_QUIET\" in\n\
+         on-first) [ \"$2\" = on ] && [ ! -e \"$SLOT_LOG.done\" ] && { : > \"$SLOT_LOG.done\"; exit 5; } ;;\n\
+         off-first) [ \"$2\" = off ] && [ ! -e \"$SLOT_LOG.done\" ] && { : > \"$SLOT_LOG.done\"; exit 5; } ;;\n\
+         on-after-entry) [ \"$2\" = on ] && [ -e \"$HEAD_ENTRY\" ] && exit 5 ;;\n\
+         on-publish) [ \"$2\" = on ] && [ -s \"$BUILD_LOG\" ] && exit 5 ;;\n\
+         esac; fi\nexec bash \"$(dirname \"$0\")/cdo-slot.real\" \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        scripts.join("cdo-slot"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    // Committed: a clean tree has a key, so (c) keeps its binary in `trees/`.
+    a.t.commit("repo");
+    let slot_log = a.t.path("slot-calls.log");
+    let full: Vec<String> = a
+        .build_only()
+        .into_iter()
+        .filter(|s| s != "--build-only")
+        .collect();
+    for (phase, args) in [
+        ("on-first", a.build_only()),
+        ("off-first", a.build_only()),
+        ("on-after-entry", full),
+        ("on-publish", a.build_only()),
+    ] {
+        let cache = a.t.path(&format!("cache-{phase}"));
+        let entry = cache.join("trees").join(a.t.key()).join("alsem");
+        let _ = std::fs::remove_file(a.t.path("builds.log"));
+        let _ = std::fs::remove_file(&slot_log);
+        let _ = std::fs::remove_file(a.t.path("slot-calls.log.done"));
+        let _ = std::fs::remove_file(a.t.path("out/speed.json"));
+        let (code, text) = a.run(
+            &args,
+            &cache,
+            &[
+                ("SLOT_LOG", slot_log.display().to_string()),
+                ("FAIL_QUIET", phase.into()),
+                ("HEAD_ENTRY", entry.display().to_string()),
+            ],
+        );
+        let calls = std::fs::read_to_string(&slot_log).unwrap_or_default();
+        if phase == "on-publish" {
+            // ⟨r1, Fable M1⟩ Keeping is optional: a refused cache-lock wait only warns.
+            assert_eq!(code, Some(0), "{phase}: {text}\n{calls}");
+            assert!(
+                text.contains("the working tree's binary was not kept"),
+                "{phase}: {text}"
+            );
+            assert!(!entry.exists(), "{phase}: kept anyway: {text}");
+            continue;
+        }
+        assert_eq!(code, Some(2), "{phase}: {text}\n{calls}");
+        // ⟨r1, Fable M2⟩ A REFUSED line and verdict.
+        assert!(
+            text.contains("cdo-speed: REFUSED: could not set the CDO slot's quiet state"),
+            "{phase}: {text}"
+        );
+        let verdict: serde_json::Value =
+            serde_json::from_str(&a.read("out/speed.json")).unwrap_or_default();
+        assert_eq!(verdict["verdict"], "REFUSED", "{phase}: {text}");
+        if phase == "on-after-entry" {
+            assert!(entry.exists(), "precondition: built and kept: {text}");
+            assert!(!calls.contains("--timed"), "a timed acquire: {calls}");
+        } else {
+            assert_eq!(a.builds(), "", "{phase}: cargo ran: {text}");
+        }
+    }
+}
+
+/// ⟨TLS-307⟩ (T6) With no `flock` on PATH cdo-slot cannot admit the run: exit 2,
+/// no cargo (no skip builds unchecked). PATH: the stubs, then links to every
+/// program on this process's PATH but `flock`.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_without_flock_builds_nothing() {
+    let a = Admit::new();
+    let farm = a.t.path("farm");
+    std::fs::create_dir_all(&farm).unwrap();
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let to = farm.join(e.file_name());
+            if e.file_name() != "flock" && !to.exists() && e.path().is_file() {
+                let _ = std::os::unix::fs::symlink(e.path(), &to);
+            }
+        }
+    }
+    assert!(!farm.join("flock").exists() && farm.join("python3").exists());
+    let path = format!(
+        "{}:{}:{}",
+        a.t.path("bin-ok").display(),
+        a.t.path("tools").display(),
+        farm.display()
+    );
+    let (code, text) = a.run(&a.build_only(), &a.t.path("cache"), &[("PATH", path)]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("cdo-speed: REFUSED: not admitted"), "{text}");
+    assert_eq!(a.builds(), "", "cargo ran unchecked: {text}");
+}
+
+/// ⟨TLS-307⟩ (1b, T7) A profile folder aliased below the target root would be built
+/// under two build locks: cdo-speed refuses it (exit 2, no cargo), for another
+/// root's profile (A's `gate-release/release-fast` -> B's) and for another profile
+/// of its own root (`gate-release/release-fast` -> `target/cdo`).
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_refuses_an_aliased_profile() {
+    let a = Admit::new();
+    let (ra, rb) = (a.t.path("A"), a.t.path("B"));
+    std::fs::create_dir_all(ra.join("gate-release")).unwrap();
+    std::fs::create_dir_all(rb.join("gate-release/release-fast")).unwrap();
+    std::os::unix::fs::symlink(
+        rb.join("gate-release/release-fast"),
+        ra.join("gate-release/release-fast"),
+    )
+    .unwrap();
+    let (code, text) = a.run(
+        &a.build_only(),
+        &a.t.path("cache"),
+        &[("CARGO_TARGET_DIR", ra.display().to_string())],
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("aliased below the target dir"), "{text}");
+    assert_eq!(a.builds(), "", "cargo ran: {text}");
+
+    std::fs::create_dir_all(a.t.path("target/cdo")).unwrap();
+    std::os::unix::fs::symlink(
+        a.t.path("target/cdo"),
+        a.t.path("target/gate-release/release-fast"),
+    )
+    .unwrap();
+    let (code, text) = a.run(&a.build_only(), &a.t.path("cache"), &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("aliased below the target dir"), "{text}");
+    assert_eq!(a.builds(), "", "cargo ran: {text}");
+}
+
+/// ⟨TLS-307⟩ (1a) A relative CARGO_TARGET_DIR names the repo's folder, as cargo
+/// (run in the repo) reads it, not the caller's cwd's: cdo-speed run from outside
+/// the repo builds in `<repo>/rel/gate-release` and holds the build lock there.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_relative_target_is_the_repos() {
+    let a = Admit::new();
+    let (code, text) = a.run(
+        &a.build_only(),
+        &a.t.path("cache"),
+        &[("CARGO_TARGET_DIR", "rel".into())],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let b = a.builds();
+    let want = a.t.path("repo/rel/gate-release");
+    assert!(
+        b.lines()
+            .next()
+            .is_some_and(|l| l.ends_with(&format!(" {}", want.display()))),
+        "{b}\n{text}"
+    );
+    assert!(b.contains("lock-held"), "{b}");
+    assert!(!a.t.path("rel").exists(), "a folder under the cwd: {text}");
 }
 
 /// ⟨TLS-298 r1⟩ `cdo-gate --summary=<run>` on a speed phase whose cdo-speed

@@ -144,15 +144,14 @@ impl Fixture {
         // TLS-298: with LOCK_DIR set, `cargo build` and `--no-run` log to BUILD_LOG
         // their start (ns), whether cdo-speed's build lock in LOCK_DIR is held (by
         // another open: `flock -n`), whether this cargo inherited the lock's
-        // descriptor, and whether the head-cached mark is still there. NO_RUN_EXE:
+        // descriptor, and (TLS-307) its own CARGO_TARGET_DIR (`td=`). NO_RUN_EXE:
         // `--no-run` names that test binary (perf-bounds' build).
         exe(
             &bin.join("cargo"),
             r#"[ "$1" = metadata ] && [ -n "${META_TD:-}" ] && { echo "{\"target_directory\":\"$META_TD\"}"; exit 0; }
 if [ -n "${LOCK_DIR:-}" ] && { [ "$1" = build ] || [[ " $* " == *" --no-run "* ]]; }; then
 { echo "cargo $1 $(date +%s%N)"; flock -n -E 75 "$LOCK_DIR/.cdo-speed-build.lock" true; case $? in 0) echo lock-free ;; 75) echo lock-held ;; *) echo lock-error ;; esac
-ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited
-[ -e "$LOCK_DIR/.cdo-speed-head-cached" ] && echo mark-present; } >> "$BUILD_LOG"
+ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited; echo "td=$CARGO_TARGET_DIR"; } >> "$BUILD_LOG"
 [ "$1" = build ] && [ -n "${BUILD_RC:-}" ] && exit "$BUILD_RC"; fi
 [ -n "${NO_RUN_EXE:-}" ] && [[ " $* " == *" --no-run "* ]] && { echo "{\"profile\":{\"test\":true},\"target\":{\"name\":\"perf_bounds\"},\"executable\":\"$NO_RUN_EXE\"}"; exit 0; }
 [ -n "${EDIT_B_ON:-}" ] && [[ " $* " == *" $EDIT_B_ON "* ]] && printf 'B\n' > "$EDIT_FILE"
@@ -1845,20 +1844,19 @@ fn end(holder: crate::cdo_slot::Reap) {
 }
 
 /// ⟨TLS-298⟩ `ci-steps build` runs cargo only while it holds cdo-speed's build lock
-/// in its target folder, never passes the lock to cargo, and never touches
-/// cdo-speed's `.cdo-speed-head-cached` mark (sol r2). A holder makes it wait (one line says why; the holder lets go only
-/// after that line) and cargo starts only after the holder let go. The wait is bounded and
-/// fails closed: past CI_STEPS_BUILD_LOCK_WAIT_S, or with a lock it cannot open,
-/// the step fails, runs no cargo build and leaves the mark.
+/// in its target folder and never passes the lock to cargo. A holder makes it wait (one
+/// line says why; the holder lets go only after that line) and cargo starts only after
+/// the holder let go. The wait is bounded and fails closed: past
+/// CI_STEPS_BUILD_LOCK_WAIT_S, or with a lock it cannot open, the step fails and runs
+/// no cargo build.
 ///
 /// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls298/proofs.md.
 #[test]
 fn gate_build_holds_cdo_speeds_build_lock() {
     let f = Fixture::new();
     let target = f.root.join("target");
-    let (lock, mark, log) = (
+    let (lock, log) = (
         target.join(".cdo-speed-build.lock"),
-        target.join(".cdo-speed-head-cached"),
         f.root.join("build.log"),
     );
     let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
@@ -1879,7 +1877,6 @@ fn gate_build_holds_cdo_speeds_build_lock() {
 
     // A failed build: the step fails.
     std::fs::create_dir_all(&target).unwrap();
-    std::fs::write(&mark, "{}").unwrap();
     let r = run(&[("BUILD_RC", "1".into())]);
     assert_eq!(r.code, Some(1), "{}", r.text);
     assert!(
@@ -1887,9 +1884,7 @@ fn gate_build_holds_cdo_speeds_build_lock() {
         "precondition: cargo ran"
     );
 
-    // Free: cargo runs under the lock, without its descriptor. ci-steps never
-    // touches cdo-speed's mark (sol r2: a shared target would let one tree's build
-    // clear another tree's guard).
+    // Free: cargo runs under the lock, without its descriptor.
     // ⟨TLS-308⟩ A use pin: an empty rlib planted in the gate's profile is gone
     // (the folder was reset by target_heal) before this cargo ran.
     let planted = target.join("release-fast/deps/libz-1.rlib");
@@ -1906,7 +1901,6 @@ fn gate_build_holds_cdo_speeds_build_lock() {
     assert!(l.starts_with("cargo build "), "{l}");
     assert!(l.contains("lock-held"), "cargo ran without the lock: {l}");
     assert!(!l.contains("fd-inherited"), "cargo got the lock: {l}");
-    assert!(mark.exists(), "ci-steps removed cdo-speed's mark: {l}");
     assert!(!r.text.contains("waiting for"), "{}", r.text);
 
     // Held: it waits and says why; the holder lets go only once that line is out
@@ -1960,8 +1954,7 @@ fn gate_build_holds_cdo_speeds_build_lock() {
         "cargo started before the holder let go: {l}"
     );
 
-    // Not free within the bound: FAILED, no cargo build, the mark kept.
-    std::fs::write(&mark, "{}").unwrap();
+    // Not free within the bound: FAILED, no cargo build.
     let holder = hold_build_lock(&lock, "sleep 30");
     let r = run(&[("CI_STEPS_BUILD_LOCK_WAIT_S", "1".into())]);
     end(holder);
@@ -1973,7 +1966,6 @@ fn gate_build_holds_cdo_speeds_build_lock() {
         r.text
     );
     assert_eq!(read_log(), "", "cargo ran without the lock");
-    assert!(mark.exists(), "the mark went without the lock");
 
     // A lock that cannot be opened (a folder): FAILED, no cargo build.
     let other = f.root.join("other-target");
@@ -2097,6 +2089,79 @@ fn all_puts_gate_release_under_the_resolved_target() {
         "{l}"
     );
     assert!(!f.repo.join("target/gate-release").exists());
+}
+
+/// ⟨TLS-307⟩ A standalone `ci-steps build` with CARGO_TARGET_DIR unset (cargo's
+/// configured target, answered by `cargo metadata`): its cargo is given that folder
+/// and builds while the build lock there is held. A use pin of build-entry's resolved
+/// target (closed by TLS-308).
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls307/proofs.md.
+#[test]
+fn gate_build_locks_the_resolved_target() {
+    let f = Fixture::new();
+    let td = f.root.join("configured-target");
+    let log = f.root.join("build.log");
+    let r = f
+        .command(
+            &["ci-steps", "build"],
+            &[
+                ("META_TD", td.to_str().unwrap()),
+                ("LOCK_DIR", td.to_str().unwrap()),
+                ("BUILD_LOG", log.to_str().unwrap()),
+            ],
+        )
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&r.stdout);
+    assert_eq!(r.status.code(), Some(0), "{text}");
+    let l = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(l.starts_with("cargo build "), "{l}");
+    assert!(
+        l.lines().any(|x| x == format!("td={}", td.display())),
+        "{l}"
+    );
+    assert!(l.contains("lock-held"), "{l}");
+}
+
+/// ⟨TLS-307⟩ A profile aliased into another target root (A's
+/// `gate-release/release-fast` -> B's) would be built under A's lock while B's
+/// builds take B's: `ci-steps build` refuses it and runs no cargo build.
+///
+/// Linux only: elsewhere target_heal checks nothing (`unchecked`, TLS-315).
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls307/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn aliased_profile_is_refused() {
+    let f = Fixture::new();
+    let (a, b) = (f.root.join("A/gate-release"), f.root.join("B/gate-release"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(b.join("release-fast")).unwrap();
+    std::os::unix::fs::symlink(b.join("release-fast"), a.join("release-fast")).unwrap();
+    let log = f.root.join("build.log");
+    let r = f.run(
+        &["ci-steps", "build"],
+        &[
+            ("CARGO_TARGET_DIR", a.to_str().unwrap()),
+            ("LOCK_DIR", a.to_str().unwrap()),
+            ("BUILD_LOG", log.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        r.text.contains("aliased below the target dir"),
+        "{}",
+        r.text
+    );
+    assert!(
+        !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("cargo build"),
+        "{}",
+        r.text
+    );
 }
 
 /// ⟨TLS-298 r1, sol 4b⟩ No `flock` on PATH: only a Windows shell (MINGW, MSYS,

@@ -1478,3 +1478,84 @@ fn no_script_deletes_a_cargo_target_whole() {
     }
     assert!(hits.is_empty(), "{}", hits.join("\n"));
 }
+
+/// ⟨TLS-307⟩ (T7r) A profile folder aliased below its target root is refused by
+/// `hold` (failed 5), as cdo-gate's heal of `cdo` runs it: `target/cdo` ->
+/// `target/gate-release/release-fast` (one profile under two build locks). A
+/// symlink at the target root itself is fine: every path goes through it.
+/// ⟨r1, Fable M4⟩ A dangling link is refused the same way (no traceback), and a live
+/// one makes no folder in the other root (the check runs before `makedirs`).
+///
+/// Proofs (with Edit, reverted): /work/.al-sem/tools-notes/tls307/proofs.md.
+#[test]
+fn hold_refuses_an_aliased_profile() {
+    use std::io::BufRead;
+    let dir = tempfile::tempdir().unwrap();
+    let td = dir.path().join("target");
+    std::fs::create_dir_all(td.join("gate-release/release-fast")).unwrap();
+    std::os::unix::fs::symlink(td.join("gate-release/release-fast"), td.join("cdo")).unwrap();
+    // `hold --target-dir <td> [--target <t>] <profile>`, owned by its own sleeper, kept
+    // alive until hold's first line is read (r1 I3), then ended: (exit, all output).
+    let hold = |td: &Path, triple: Option<&str>, profile: &str| -> Run {
+        let mut owner = crate::clean_env::command("sleep")
+            .arg("600")
+            .spawn()
+            .unwrap();
+        let mut cmd = crate::clean_env::command("python3");
+        cmd.arg(SCRIPT)
+            .args(["hold", "--target-dir"])
+            .arg(td)
+            .args(["--owner", &owner.id().to_string()]);
+        if let Some(t) = triple {
+            cmd.args(["--target", t]);
+        }
+        let mut child = cmd
+            .arg(profile)
+            .env("TARGET_HEAL_TEST", "1")
+            .env("TARGET_HEAL_BOOT_ID", BOOT)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut first)
+            .unwrap();
+        let _ = owner.kill();
+        let _ = owner.wait();
+        let out = child.wait_with_output().unwrap();
+        Run {
+            code: out.status.code(),
+            text: format!("{first}{}", String::from_utf8_lossy(&out.stderr)),
+        }
+    };
+    let r = hold(&td, None, "cdo");
+    assert_eq!(r.code, Some(5), "{}", r.text);
+    assert!(r.text.contains("failed 5"), "{}", r.text);
+    assert!(
+        r.text.contains("aliased below the target dir"),
+        "{}",
+        r.text
+    );
+    // A dangling link: the same refusal.
+    std::os::unix::fs::symlink(dir.path().join("gone"), td.join("debug")).unwrap();
+    let r = hold(&td, None, "dev");
+    assert_eq!(r.code, Some(5), "{}", r.text);
+    assert!(!r.text.contains("Traceback"), "{}", r.text);
+    // A live link at the triple level: refused, and no folder made in the other root.
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::os::unix::fs::symlink(&other, td.join("x86")).unwrap();
+    let r = hold(&td, Some("x86"), "release-fast");
+    assert_eq!(r.code, Some(5), "{}", r.text);
+    assert!(
+        !other.join("release-fast").exists(),
+        "a folder made through the link: {}",
+        r.text
+    );
+    // The control: the root a link (B's folders reached through A), no profile link.
+    let link: PathBuf = dir.path().join("A");
+    std::os::unix::fs::symlink(td.join("gate-release"), &link).unwrap();
+    let r = hold(&link, None, "release-fast");
+    assert!(r.text.starts_with("held"), "{}", r.text);
+}
