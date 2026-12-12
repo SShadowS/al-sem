@@ -1019,28 +1019,84 @@ def git(repo, *args):
                           text=True).stdout.strip()
 
 
-def warm_entry(repo):
-    """⟨TLS-267⟩ `--warm` as a build entry (scripts/build-entry's `build_entry`, in
-    Python: `cdo-slot enter` records its caller, and this process lives for the whole
-    build): no cargo starts while another owner's CDO timing runs; it waits for it
-    (`enter --wait`). Where no slot can be held (a GitHub runner, no flock, no slot
-    folder) nothing is checked; where one can, a check that fails is no admission.
-    True: build."""
-    slot_dir = os.environ.get("CDO_SLOT_DIR", "/work/.al-sem/cdo-slot")
-    if os.environ.get("GITHUB_ACTIONS") == "true" or shutil.which("flock") is None:
-        return True
-    try:
-        os.makedirs(slot_dir, exist_ok=True)
-    except OSError:
-        return True
-    slot = os.path.join(repo, "scripts", "cdo-slot")
-    rc = subprocess.run(["bash", slot, "enter", "cdo-speed-warm"]).returncode
+# ⟨TLS-307⟩ The `cdo-slot enter` name this run was admitted under (`slot_enter`), or
+# None: not an entry (a GitHub runner, or cdo-before-after calling in as a module).
+ADMITTED = [None]
+
+
+def slot(repo, *args):
+    """`scripts/cdo-slot <args>` for this process (its caller is this process); the exit."""
+    return subprocess.run(["bash", os.path.join(repo, "scripts", "cdo-slot"), *args]).returncode
+
+
+def slot_enter(repo, name):
+    """⟨TLS-307⟩ Check in as a build entry (scripts/build-entry's `build_entry`, in
+    Python: `cdo-slot enter` records its caller, this process, which lives for the
+    whole run) BEFORE any lock is taken: no cargo starts while another owner's CDO
+    timing runs; it waits for it (`enter --wait`) holding no lock. Checking in after
+    taking the build lock deadlocks (card TLS-307 item 3). On a GitHub runner nothing
+    is checked (card TLS-316); elsewhere cdo-slot alone decides (no flock, no slot
+    folder: it refuses). The exit of the last `enter`; 0 admitted."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        return 0
+    rc = slot(repo, "enter", name)
     if rc == 3:
-        rc = subprocess.run(["bash", slot, "enter", "--wait", "cdo-speed-warm"]).returncode
+        rc = slot(repo, "enter", "--wait", name)
+    if rc == 0:
+        ADMITTED[0] = name
+    return rc
+
+
+def quiet(repo, state, why):
+    """⟨TLS-307⟩ `cdo-slot quiet <state>` for an admitted run; a failure stops the run
+    (exit 2): it must never wait counted, nor work on uncounted."""
+    if ADMITTED[0] and slot(repo, "quiet", state) != 0:
+        log(f"could not set the CDO slot's quiet state {state} {why}: stopping")
+        sys.exit(2)
+
+
+def admitted_wait(repo, take, release):
+    """⟨TLS-307⟩ Take a lock (`take()`, which blocks) with no timing ever waiting on
+    this run meanwhile. An admitted run waits quiet (a timing's drain does not count
+    it), then is admitted again without waiting (`enter`); a timing that started
+    meanwhile gets the lock back first (`release()`), and the run waits for it in
+    `enter --wait`, holding no lock, then takes the lock again. A run that is not
+    admitted only takes it. Heal waits under a held lock stay counted (bounded; card
+    TLS-316)."""
+    while True:
+        quiet(repo, "on", "before a lock wait")
+        take()
+        quiet(repo, "off", "after a lock wait")
+        if not ADMITTED[0]:
+            return
+        rc = slot(repo, "enter", ADMITTED[0])
+        if rc == 0:
+            return
+        release()
+        if rc == 3:
+            rc = slot(repo, "enter", "--wait", ADMITTED[0])
+        if rc != 0:
+            log(f"not admitted again after a lock wait (scripts/cdo-slot enter, exit {rc}): "
+                "stopping")
+            sys.exit(2)
+
+
+def take_cache_lock(repo, lock):
+    """⟨TLS-307⟩ The speed cache's lock (open as `lock`), exclusive, by `admitted_wait`.
+    Never taken under the build lock (cached_binary builds only in cache targets)."""
+    admitted_wait(repo, lambda: fcntl.flock(lock, fcntl.LOCK_EX),
+                  lambda: fcntl.flock(lock, fcntl.LOCK_UN))
+
+
+def warm_entry(repo):
+    """⟨TLS-267⟩ `--warm` as a build entry (`slot_enter`): a check that fails is no
+    admission. True: build."""
+    rc = slot_enter(repo, "cdo-speed-warm")
     if rc != 0:
         log(f"warm: not built: the CDO timing check refused it (scripts/cdo-slot enter, exit {rc})")
         return False
-    WARM_ADMITTED[0] = True  # an entry: its waits on a heal lock run quiet (TLS-308)
+    # An entry: its waits on a heal lock run quiet (TLS-308).
+    WARM_ADMITTED[0] = ADMITTED[0] is not None
     return True
 
 
@@ -1085,7 +1141,11 @@ def child_env(extra=None):
 # ---------------------------------------------------------------------------
 
 def target_dir(repo):
-    return os.environ.get("CARGO_TARGET_DIR") or os.path.join(repo, "target")
+    """⟨TLS-307⟩ Cargo's target folder as cargo (run with cwd=repo) reads it: a
+    relative CARGO_TARGET_DIR is the repo's, never this process's cwd's, so the
+    lock, the snapshot and cargo name one folder."""
+    t = os.environ.get("CARGO_TARGET_DIR")
+    return os.path.join(repo, t) if t else os.path.join(repo, "target")
 
 
 def gate_release_dir(repo):
@@ -1579,7 +1639,7 @@ def record_tree_binary(repo, built, key_before, digest):
     hand into that folder is refused by the guard hook. Limits: a ci-steps build with
     other compilers that ends cleanly under the lock leaves a binary the next run keeps
     under the current compilers' key (the lock closes the window, not the sequence;
-    card TLS-307).
+    card TLS-317).
 
     ⟨TLS-198⟩ The key after the build is read in full (`working_tree_key`: build
     overrides and Cargo config files, rustup overrides, compilers, the grammar clone),
@@ -1630,7 +1690,7 @@ def _keep_tree_binary(repo, built, key_before, digest):
         return
     dst = os.path.join(trees, key, "alsem")
     with open(os.path.join(root, "lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        take_cache_lock(repo, lock)
         cutoff = time.time() - TREE_ENTRY_DAYS * 86400
         for name in os.listdir(trees):
             path = os.path.join(trees, name)
@@ -1672,7 +1732,7 @@ def cached_tree_binary(repo, toolchain, dst):
         return None
     try:
         with open(os.path.join(root, "lock"), "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            take_cache_lock(repo, lock)
             if not os.path.exists(src):
                 return None
             digest = take_cached(src, dst)
@@ -1921,7 +1981,7 @@ def cached_binary(repo, rev, logf, extra=()):
     os.makedirs(root, exist_ok=True)
     # One build at a time per cache (two gates may want the same commit).
     with open(os.path.join(root, "lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        take_cache_lock(repo, lock)
         grammar_commit, toolchain, suffix = commit_inputs(repo, sha)
         private = suffix is None
         d = None if private else os.path.join(root, "bin", sha + suffix)
@@ -3244,6 +3304,12 @@ def main():
         for name in (HEAD_CACHED, "head-alsem"):
             if os.path.exists(os.path.join(outdir, name)):
                 os.remove(os.path.join(outdir, name))
+    # ⟨TLS-307⟩ A build entry before any lock (slot_enter's doc).
+    rc = slot_enter(repo, "cdo-speed")
+    if rc != 0:
+        log(f"not admitted: the CDO timing check refused this run (scripts/cdo-slot enter, "
+            f"exit {rc}): built and timed nothing")
+        return 2
 
     t_start = time.monotonic()
     with open(os.path.join(outdir, "build.log"), "a") as logf:
@@ -3315,26 +3381,29 @@ def main():
                 log(f"head: the {source} binary --build-only recorded (key {key}): timed from "
                     f"its checked copy {private}")
             else:
-                os.makedirs(gate_release_dir(repo), exist_ok=True)
-                lock_path = os.path.join(gate_release_dir(repo), ".cdo-speed-build.lock")
-                try:
-                    build_lock = open(lock_path, "w")
-                except OSError as e:
-                    refuse_unlocked(outdir, f"build lock {lock_path} cannot be opened ({e!r})")
                 head_exe = os.path.join(tempfile.mkdtemp(dir=outdir, prefix=".head-"), "alsem")
-                with build_lock:
-                    take_build_lock(build_lock, lock_path, outdir)
-                    # ⟨TLS-198⟩ A folder built with other compilers is reset first;
-                    # ⟨TLS-302⟩ the clean rebuild's binary is kept. One compilers read
-                    # names the stamp and the key (review r3, sol).
-                    toolchain = toolchain_id(repo)
-                    # ⟨TLS-293⟩ A binary kept for this exact key: no build.
-                    cached = cached_tree_binary(repo, toolchain, head_exe)
-                    if cached:
-                        key, _, digest = cached
-                        head_binary = dict(source="cache", path=cached[1], key=key,
-                                           sha256=digest)
-                    else:
+                # ⟨TLS-198⟩ A folder built with other compilers is reset first;
+                # ⟨TLS-302⟩ the clean rebuild's binary is kept. One compilers read
+                # names the stamp and the key (review r3, sol).
+                toolchain = toolchain_id(repo)
+                # ⟨TLS-293⟩ A binary kept for this exact key: no build. ⟨TLS-307⟩ Looked
+                # up (and, after a build, kept) outside the build lock: a wait for the
+                # cache lock never happens under it.
+                cached = cached_tree_binary(repo, toolchain, head_exe)
+                if cached:
+                    key, _, digest = cached
+                    head_binary = dict(source="cache", path=cached[1], key=key,
+                                       sha256=digest)
+                else:
+                    os.makedirs(gate_release_dir(repo), exist_ok=True)
+                    lock_path = os.path.join(gate_release_dir(repo), ".cdo-speed-build.lock")
+                    try:
+                        build_lock = open(lock_path, "w")
+                    except OSError as e:
+                        refuse_unlocked(outdir, f"build lock {lock_path} cannot be opened ({e!r})")
+                    with build_lock:
+                        admitted_wait(repo, lambda: take_build_lock(build_lock, lock_path, outdir),
+                                      lambda: fcntl.flock(build_lock, fcntl.LOCK_UN))
                         fresh, heal_fds = gate_release_toolchain(repo, toolchain)
                         try:
                             key_before = working_tree_key(repo, toolchain) if fresh else None
@@ -3354,10 +3423,11 @@ def main():
                             key_before = None
                         elif fresh:
                             stamp_gate_release(repo, toolchain)
-                        record_tree_binary(repo, head_exe, key_before, digest)
-                        key = key_before
-                        head_binary = dict(source="built", path=head_exe, key=key,
-                                           sha256=digest)
+                    # Its private, digest-checked copy; the key is read again there.
+                    record_tree_binary(repo, head_exe, key_before, digest)
+                    key = key_before
+                    head_binary = dict(source="built", path=head_exe, key=key,
+                                       sha256=digest)
                 if args.build_only:
                     publish_head(head_exe, handoff, digest)
                     write_json_atomic(record, dict(token=args.run_token, key=key,
@@ -3373,6 +3443,9 @@ def main():
     # first timed call, which then runs cold.
     global SUSPENDS
     SUSPENDS = Suspends()
+    # ⟨TLS-307⟩ Built: quiet for the rest of the run, else a holder's drain counts this
+    # entry while it queues for the slot below, and refuses (exit 6) as a cycle.
+    quiet(repo, "on", "before the timed hold")
     timed_hold(repo)
     global INSTR_EVENTS, INSTR_WHY
     INSTR_EVENTS, INSTR_WHY = instr_probe()

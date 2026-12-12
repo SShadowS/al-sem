@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-307: build-lock gaps cdo-speed and the gate builds left)
+
+TLS-298 made ci-steps' optimized builds and cdo-speed share `.cdo-speed-build.lock`.
+Its reviews left these gaps:
+- **A cdo-speed waiting for a lock was invisible to a timing.** It was a Python process
+  blocked in flock, not a build process, so a timed drain did not count it. If it got
+  the lock just as a timing began, its cargo ran inside that timing. Now every
+  cdo-speed run checks in to the CDO slot (`cdo-slot enter`, then `enter --wait`)
+  BEFORE it takes any lock. It never parks in `enter --wait` holding a lock. While it
+  waits for the build lock or the speed cache's lock it is "quiet" (`cdo-slot quiet
+  on`: a drain does not count it). After it gets the lock it checks in again; if a
+  timing started meanwhile, it lets the lock go and waits for the timing. It goes quiet
+  for good before its timed hold, so a holder's drain never refuses (exit 6) because
+  cdo-speed waits in the slot queue. A quiet or check-in call that fails stops the run
+  (exit 2). The head's cache lookup now runs before the build lock and the publish of a
+  built head after it, so no cache-lock wait happens under the build lock. A cache hit
+  therefore takes no build lock at all.
+- Checking in AFTER taking the build lock was rejected: it deadlocks with a waiting
+  ci-steps build and a draining timing.
+- **`--warm` lost its skips** for a missing `flock` program or slot folder: cdo-slot
+  alone decides, and refuses there. The GitHub runner skip stays (card TLS-316).
+- **A relative `CARGO_TARGET_DIR`** named one folder for cdo-speed's lock and snapshot
+  (the caller's cwd) and another for cargo (the repo). It is now the repo's.
+- **A profile folder aliased below its target root** (a symlink such as
+  `A/gate-release/release-fast` -> `B/gate-release/release-fast`, or `target/cdo` ->
+  `target/gate-release/release-fast`) was built under two build locks. target_heal
+  now refuses it (exit 5) for every caller: ci-steps' steps, cdo-speed, cdo-gate and
+  cdo-before-after. A symlink at the target root itself is still fine.
+- ci-steps' comment and the remote-gate tests no longer mention cdo-speed's
+  `.cdo-speed-head-cached` mark (ci-steps never touches it).
+
+Left for later: a cdo-speed waiting for a heal lock while it holds another lock still
+counts as a build. That wait is bounded, so a timing whose drain deadline is shorter
+can refuse (exit 6) before cargo starts: a bounded refusal, not a deadlock (card
+TLS-316, with the GitHub skip and the first-stat race). The build-inputs stamp a
+ci-steps build should leave in gate-release (item 2 of the card) moved to TLS-317.
+Discrimination proofs: /work/.al-sem/tools-notes/tls307/proofs.md.
+
 ### Fixed (TLS-308: a crash leaves zero-size build outputs that later builds trust)
 
 **The incident.** On 2026-12-11 server1 crashed. It left zero-size `.o` files in a
