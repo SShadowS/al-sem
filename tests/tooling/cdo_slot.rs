@@ -1351,7 +1351,55 @@ fn cdo_slot_frees_itself() {
         &[("CDO_SLOT_MEM_MIN_GB", "999999")],
     );
     assert_eq!(code, Some(1), "{text}");
-    assert!(text.contains("MemAvailable below 999999 GB"), "{text}");
+    assert!(text.contains("free memory below 999999 GB"), "{text}");
+}
+
+/// ⟨TLS-322⟩ The slot is taken only with the floor free on the host AND in the
+/// container (scripts/mem-floor), the default floor included; an explicit 0 asks for
+/// nothing.
+#[test]
+fn cdo_slot_memory_floor_counts_host_and_container() {
+    let s = Slot::new();
+    let dir = tempfile::tempdir().unwrap();
+    let acquire = |host_gib: u64, container_gib: u64, floor: &str| {
+        let at = |f: &str| dir.path().join(f);
+        std::fs::write(
+            at("meminfo"),
+            format!("MemAvailable: {} kB\n", host_gib << 20),
+        )
+        .unwrap();
+        std::fs::write(at("memory.max"), format!("{}\n", 48u64 << 30)).unwrap();
+        std::fs::write(
+            at("memory.stat"),
+            format!("anon {}\nshmem 0\nkernel 0\n", (48 - container_gib) << 30),
+        )
+        .unwrap();
+        s.run(
+            "A",
+            &["acquire", "tools", "m"],
+            &[
+                ("CDO_SLOT_MEM_MIN_GB", floor),
+                ("CDO_GATE_MEMINFO", at("meminfo").to_str().unwrap()),
+                ("CDO_GATE_CGROUP", dir.path().to_str().unwrap()),
+            ],
+        )
+    };
+    // Empty: the default, 20 in a 48 GiB container.
+    for (host, container, floor, said) in [
+        (19, 48, "", "free memory below 20 GB (MemAvailable 19 GB, "),
+        (60, 19, "", "container free 19 GB)"),
+        (60, 29, "30", "free memory below 30 GB"),
+    ] {
+        let (code, text) = acquire(host, container, floor);
+        assert_eq!(code, Some(1), "{host} {container} {floor:?}: {text}");
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    for (host, container, floor) in [(20, 20, ""), (1, 1, "0")] {
+        let (code, text) = acquire(host, container, floor);
+        assert_eq!(code, Some(0), "{host} {container} {floor:?}: {text}");
+        assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+        assert!(s.wait_free());
+    }
 }
 
 /// ⟨TLS-89⟩ A `run`'s hold and timing are its command's too (owner decision

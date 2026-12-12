@@ -402,6 +402,8 @@ fn copy_gate_scripts(repo: &std::path::Path) {
         "cdo-slot",
         // cdo-slot sources it (TLS-105).
         "awake-clock",
+        // TLS-322: cdo-gate sources it.
+        "mem-floor",
         "require-rttime",
         "cdo-speed",
         "host-suspended",
@@ -2211,23 +2213,18 @@ fn cdo_gate_summary_names_each_phases_peak_memory() {
 
 /// TLS-32: the test phases' layout (`cdo-gate --layout` prints what
 /// `plan_layout` decides, the decision the gate makes after `output_cdo`).
-/// Lane 2 runs beside the impact phase at the most threads (4 down to 1) whose
-/// need (impact's own worst 16,100 + lane 2's worst: lib_cdo's own at that count,
-/// 17,900, 13,600 or 9,100 since TLS-35, but never under the 8,400 of the phases
-/// before it + 4,096 MiB) fits BOTH the host's MemAvailable and the
-/// container's free memory (`memory.max` minus what cannot be reclaimed);
-/// otherwise lane 2 runs after it; `CDO_GATE_SERIAL=1` wins over all. The host
+/// Lane 2 runs beside the impact phase when their need (impact's own worst 16,100 +
+/// lib_cdo's 9,100 at its 2 threads (TLS-322) + 4,096 MiB) fits BOTH the host's
+/// MemAvailable and the container's free memory (`memory.max` minus what cannot be
+/// reclaimed); otherwise lane 2 runs after it; `CDO_GATE_SERIAL=1` wins over all. The host
 /// is a hand-written meminfo (`CDO_GATE_MEMINFO`) and the container a
 /// hand-written cgroup folder (`CDO_GATE_CGROUP`).
 ///
 /// Mutations (2026-11-13): `plan_layout`'s container test dropped (host only)
-/// -> the busy container is called parallel at 2 threads; an unreadable
+/// -> the busy container is called parallel; an unreadable
 /// container reported `unlimited` instead of `unknown` (fail open) -> "no
 /// memory.stat" is called parallel; `container_free_mib` without its numeric
-/// check -> `anon garbage` reads as 0 and is called parallel at 2 threads.
-/// TLS-35 (2026-11-15): the thread loop back at `2 1` -> the free container
-/// is called parallel at 2 threads, not 4; lane 2's 8,400 floor dropped (the
-/// need from lib_cdo alone) -> 27,500 free MiB is called parallel at 1 thread.
+/// check -> `anon garbage` reads as 0 and is called parallel.
 #[cfg(unix)]
 #[test]
 fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
@@ -2278,17 +2275,14 @@ fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
             "host {host} MiB, container use {used:?} MiB, serial {serial}: want {want:?}, got {got}"
         );
     };
-    let at = |n: u32| format!("parallel: lane 2 beside the impact phase, lib_cdo at {n} thread(s)");
-    // Needs: 4 threads 38,096 MiB, 3 33,796, 2 29,296, 1 28,596 (lane 2's
-    // phases before lib_cdo, 8,400, outweigh lib_cdo at 1 thread).
-    check(60_000, Some(2_000), false, &at(4)); // container free 47,152
-    check(60_000, Some(12_000), false, &at(3)); // container free 37,152
-    check(60_000, Some(18_000), false, &at(2)); // container free 31,152
-    check(60_000, Some(20_200), false, &at(1)); // container free 28,952
-    check(60_000, Some(21_652), false, "sequential:"); // container free 27,500
-    check(31_000, Some(2_000), false, &at(2)); // the host is short for 3
-    check(20_000, Some(2_000), false, "sequential:"); // the host is short for 1
-    check(60_000, None, false, &at(4)); // no container limit: the host decides
+    // Exactly the need is enough, one MiB short is not: in the container, then
+    // on the host.
+    let parallel = "parallel: lane 2 beside the impact phase";
+    check(60_000, Some(49_152 - 29_296), false, parallel);
+    check(60_000, Some(49_152 - 29_296 + 1), false, "sequential:");
+    check(29_296, Some(2_000), false, parallel);
+    check(29_295, Some(2_000), false, "sequential:");
+    check(60_000, None, false, parallel); // no container limit: the host decides
     check(60_000, Some(2_000), true, "serial:");
     // An unknown container is no room (review r2, sol: fail closed): a
     // `memory.stat` that cannot be read, or a `memory.max` that is no number.
@@ -2327,11 +2321,93 @@ fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
             "memory.stat {stat:?}: {got}"
         );
     }
-    // Exactly at the need is enough; one MiB short is not.
-    check(60_000, Some(49_152 - 38_096), false, &at(4));
-    check(60_000, Some(49_152 - 38_096 + 1), false, &at(3));
-    check(38_096, Some(2_000), false, &at(4));
-    check(38_095, Some(2_000), false, &at(3));
+}
+
+/// ⟨TLS-322⟩ The one memory rule (`scripts/mem-floor`) land, cdo-slot and cdo-gate's
+/// layout share: free memory is the host's MemAvailable AND the container's, the
+/// default floor the smaller of 20 GB and the container's limit - 4 GB, 20 when the
+/// limit cannot be read; no `memory.max` at all is no limit. Amounts are whole MiB,
+/// never bytes: some awks print a large number with an exponent.
+#[cfg(unix)]
+#[test]
+fn mem_floor_judges_host_and_container() {
+    const GIB: u64 = 1 << 30;
+    let dir = tempfile::tempdir().unwrap();
+    let cg = dir.path().join("cg");
+    std::fs::create_dir_all(&cg).unwrap();
+    // An awk that prints 10 digits or more with an exponent.
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let awk = bin.join("awk");
+    std::fs::write(
+        &awk,
+        "#!/bin/sh\nPATH=${PATH#*:}\nout=$(awk \"$@\") || exit\n[ -n \"$out\" ] || exit 0\n\
+         [ ${#out} -lt 10 ] || out=$(printf '%.5e' \"$out\")\necho \"$out\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&awk, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // `<floor GB> <fits that floor> <container limit> <container free>`.
+    let rule = |host_gib: u64, max: Option<&str>, anon: Option<u64>| {
+        std::fs::write(
+            dir.path().join("meminfo"),
+            format!("MemAvailable: {} kB\n", host_gib << 20),
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(cg.join("memory.max"));
+        let _ = std::fs::remove_file(cg.join("memory.stat"));
+        if let Some(max) = max {
+            std::fs::write(cg.join("memory.max"), format!("{max}\n")).unwrap();
+        }
+        if let Some(anon) = anon {
+            std::fs::write(
+                cg.join("memory.stat"),
+                format!("anon {anon}\nshmem 0\nkernel 0\nslab_reclaimable 0\n"),
+            )
+            .unwrap();
+        }
+        let out = crate::clean_env::command("bash")
+            .args([
+                "-c",
+                "source \"$1\"; f=$(mem_floor_gb); if mem_fits $((f * 1024)); then y=fits; \
+                 else y=short; fi; echo \"$f $y $(container_limit_mib) $mem_container\"",
+                "_",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/mem-floor"),
+            ])
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("CDO_GATE_MEMINFO", dir.path().join("meminfo"))
+            .env("CDO_GATE_CGROUP", &cg)
+            .output()
+            .expect("spawn bash");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    };
+    let limit = |gib: u64| (gib * GIB).to_string();
+    // A large container: 20 GB, from the host and from the container.
+    let l48 = limit(48);
+    assert_eq!(rule(20, Some(&l48), Some(28 * GIB)), "20 fits 49152 20480");
+    assert_eq!(rule(19, Some(&l48), Some(0)), "20 short 49152 49152");
+    let used = Some(28 * GIB + 1);
+    assert_eq!(rule(60, Some(&l48), used), "20 short 49152 20479");
+    // A small one: its limit - 4, never below 1.
+    let l12 = limit(12);
+    assert_eq!(rule(60, Some(&l12), Some(4 * GIB)), "8 fits 12288 8192");
+    let used = Some(4 * GIB + 1);
+    assert_eq!(rule(60, Some(&l12), used), "8 short 12288 8191");
+    assert_eq!(rule(60, Some(&limit(3)), Some(0)), "1 fits 3072 3072");
+    // No limit, said or by no file: the host alone.
+    assert_eq!(rule(20, Some("max"), None), "20 fits unlimited unlimited");
+    assert_eq!(rule(20, None, None), "20 fits unlimited unlimited");
+    // Unreadable: the floor stays 20 and nothing fits.
+    let unknown = "20 short unknown unknown";
+    assert_eq!(rule(60, Some("garbage"), Some(0)), unknown);
+    assert_eq!(rule(60, Some(""), Some(0)), unknown);
+    assert_eq!(rule(60, Some(&l48), None), "20 short 49152 unknown");
 }
 
 /// TLS-32 review r3-r4 (sol): a TERM sent to the gate's PID alone, during its
@@ -7425,6 +7501,7 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             "host-suspended",
             "suspend_log.py",
             "awake-clock",
+            "mem-floor",
             // TLS-199: the full gate sources it for clear_rewrite_switches.
             "build-entry",
             // TLS-308: the full gate's heal_target runs it.

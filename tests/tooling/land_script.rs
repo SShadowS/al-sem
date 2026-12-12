@@ -908,6 +908,7 @@ fn land_mem_wait_across_a_suspend(delay_s: u64, naps_s: &[u64], gave_up_s: u64) 
             "changelog-merge",
             "cdo-slot",
             "awake-clock",
+            "mem-floor",
             "gate-env",
         ],
     );
@@ -1021,7 +1022,16 @@ fn link_scripts(r: &Repo, with: &[&str]) -> PathBuf {
 #[test]
 fn land_without_its_clock_helper_still_helps_and_predicts() {
     let r = repo();
-    let bin = link_scripts(&r, &["land", "changelog-merge", "cdo-slot", "gate-env"]);
+    let bin = link_scripts(
+        &r,
+        &[
+            "land",
+            "changelog-merge",
+            "cdo-slot",
+            "mem-floor",
+            "gate-env",
+        ],
+    );
     let land = bin.join("land");
     let (code, text) = run_out(r.land_cmd(&land, &["--help"], &[]));
     assert_eq!(code, Some(0), "{text}");
@@ -1037,6 +1047,61 @@ fn land_without_its_clock_helper_still_helps_and_predicts() {
         r.landing_branches()
     );
     assert!(r.calls().is_empty(), "{:?}", r.calls());
+}
+
+/// ⟨TLS-322⟩ land's mem-wait, on the local and on the GitHub path, needs the floor
+/// free on the host AND in the container, at the default floor too: short in either,
+/// cdo-gate never runs; with both at the floor the landing passes. `mem-floor` here
+/// is the real one with the machine's files replaced (land refuses the test hooks).
+#[test]
+fn land_mem_wait_counts_host_and_container() {
+    for gh in [false, true] {
+        for (host_gib, container_gib, short) in [(20, 20, false), (19, 48, true), (60, 19, true)] {
+            let r = repo();
+            let w = r.root.join("wbin");
+            std::fs::create_dir_all(&w).unwrap();
+            let at = |f: &str| w.join(f);
+            std::fs::write(
+                at("meminfo"),
+                format!("MemAvailable: {} kB\n", host_gib << 20),
+            )
+            .unwrap();
+            std::fs::write(at("memory.max"), format!("{}\n", 48u64 << 30)).unwrap();
+            std::fs::write(
+                at("memory.stat"),
+                format!(
+                    "anon {}\nshmem 0\nkernel 0\n",
+                    (48u64 - container_gib) << 30
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                at("mem-floor"),
+                format!(
+                    "source '{}/scripts/mem-floor'\ncgroup_dir='{w}'\n\
+                     CDO_GATE_MEMINFO='{w}/meminfo'\n",
+                    env!("CARGO_MANIFEST_DIR"),
+                    w = w.display()
+                ),
+            )
+            .unwrap();
+            let land = wrapped_land(&r, "");
+            let mem = [("LAND_MEM_MIN_GB", ""), ("LAND_MEM_TIMEOUT_S", "0")];
+            let (code, text) = if gh {
+                r.gh_answers(GH_LIST, &[GH_GREEN]);
+                let env = r.gh_env(&mem);
+                let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+                run_out(r.land_cmd(&land, &["--gh-ci", "tools/tls-58-x"], &env))
+            } else {
+                run_out(r.land_cmd(&land, &["tools/tls-58-x"], &mem))
+            };
+            let case = format!("gh {gh}, host {host_gib}, container {container_gib}: {text}");
+            assert_eq!(code, Some(i32::from(short)), "{case}");
+            assert_eq!(text.contains("FAIL at mem-wait"), short, "{case}");
+            let gated = r.calls().iter().any(|c| c.starts_with("cdo-gate"));
+            assert_eq!(gated, !short, "{case} {:?}", r.calls());
+        }
+    }
 }
 
 /// A command's (exit, stdout + stderr).
@@ -2632,6 +2697,7 @@ fn land_publishes_only_what_ci_steps_itself_would_record() {
         "cdo-slot",
         "changelog-merge",
         "awake-clock",
+        "mem-floor",
         "gate-env",
     ] {
         let from = Path::new(env!("CARGO_MANIFEST_DIR"))

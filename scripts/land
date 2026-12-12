@@ -39,7 +39,8 @@
 #             check, which such a host can't give until TLS-323.
 #   ci        `bash scripts/ci-steps all` (stops here on a failure: cdo-gate
 #             never runs after a red ci).
-#   mem-wait  MemAvailable >= 35 GB (polls 15 s, gives up after 30 min); no
+#   mem-wait  LAND_MEM_MIN_GB free on the host and in the container
+#             (scripts/mem-floor; polls 15 s, gives up after 30 min); no
 #             other gate can run meanwhile, since land holds the CDO slot.
 #   cdo       `bash scripts/cdo-gate --skip-proven <CDO_WS>` (⟨TLS-232⟩ a phase
 #             a recorded passing run proves, identical binaries and inputs, is
@@ -159,7 +160,8 @@
 #
 # Environment: LAND_WORKTREE (default /work/alsem-wt/orchestrator-gate), CDO_WS
 # (default /work/src/cdo-baseline/Cloud), LAND_LOGS, FLOW_LOG, LAND_MEM_MIN_GB
-# (default 35; 0 skips the whole wait, for tests), LAND_MEM_TIMEOUT_S (1800 s
+# (default: the smaller of 20 and the container's limit - 4, scripts/mem-floor; 0
+# skips the whole wait, for tests), LAND_MEM_TIMEOUT_S (1800 s
 # of awake time: a host suspend does not count, scripts/awake-clock, TLS-105),
 # LAND_SLOT_TIMEOUT_S (how long to wait for the land lock, and then for the CDO
 # slot; default: no limit), TREE_SITTER_AL_PATH (the shared grammar clone;
@@ -308,7 +310,10 @@ grammar_shared="${TREE_SITTER_AL_PATH:-$worktree/tree-sitter-al}"
 land_grammar="${LAND_GRAMMAR:-/work/.al-sem/land-grammar}"
 logs_root="${LAND_LOGS:-/work/.al-sem/land}"
 flow_log="${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}"
-mem_min_gb="${LAND_MEM_MIN_GB:-35}"
+# ⟨TLS-322⟩ One memory rule with cdo-slot: host and container both.
+# shellcheck source=mem-floor
+source "$(dirname "$0")/mem-floor" || die "$(dirname "$0")/mem-floor is missing: the mem-wait needs it; nothing was done"
+mem_min_gb="${LAND_MEM_MIN_GB:-$(mem_floor_gb)}"
 mem_timeout="${LAND_MEM_TIMEOUT_S:-1800}"
 # A non-number would make `((...))` false with only a warning: no wait at all.
 # A leading zero would read as octal (`08` is no number, `035` is 29).
@@ -1337,9 +1342,8 @@ if ((gh_ci)); then
                 ;;
             mem)
                 # As the local path's mem-wait: LAND_MEM_TIMEOUT_S of awake time.
-                avail_kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
-                if ((mem_min_gb == 0 || avail_kb >= mem_min_gb * 1048576)); then
-                    echo "MemAvailable $((avail_kb >> 20)) GB" >>"$run/mem-wait.log"
+                if mem_fits $((mem_min_gb * 1024)) || ((mem_min_gb == 0)); then
+                    mem_free_said >>"$run/mem-wait.log"
                     verdict mem-wait 0 "$start_mem"
                     recheck "the mem-wait"
                     start_cdo=$SECONDS
@@ -1359,11 +1363,11 @@ if ((gh_ci)); then
                     cdo_sid=$(pid_from "$run/cdo.pid") || fail cdo "cdo-gate did not start"
                     local_state=cdo
                 elif ((awake_us - mem_from >= mem_timeout * 1000000)); then
-                    echo "gave up after $((awake_us - mem_from)) us of awake time: MemAvailable $((avail_kb >> 20)) GB (need $mem_min_gb)" >>"$run/mem-wait.log"
+                    echo "gave up after $((awake_us - mem_from)) us of awake time: $(mem_free_said) (need $mem_min_gb)" >>"$run/mem-wait.log"
                     verdict mem-wait 1 "$start_mem"
-                    fail mem-wait "MemAvailable $((avail_kb >> 20)) GB, $mem_min_gb GB needed; cdo-gate not run"
+                    fail mem-wait "$(mem_free_said), $mem_min_gb GB needed; cdo-gate not run"
                 elif ((!mem_said)); then
-                    echo "land: mem-wait: MemAvailable $((avail_kb >> 20)) GB, waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
+                    echo "land: mem-wait: $(mem_free_said), waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
                     mem_said=1
                 fi
                 ;;
@@ -1563,24 +1567,23 @@ else
         awake_start
         said=0
         while :; do
-            avail_kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
             # No other gate can run: land holds the CDO slot, and cdo-gate takes it
             # (a gate queued behind this landing is no reason to wait: it waits for
             # us, review r1, sol).
-            if ((avail_kb >= mem_min_gb * 1048576)); then
-                echo "MemAvailable $((avail_kb >> 20)) GB" >>"$run/mem-wait.log"
+            if mem_fits $((mem_min_gb * 1024)); then
+                mem_free_said >>"$run/mem-wait.log"
                 break
             fi
             awake_read
             [[ -z "$awake_msg" ]] || echo "land: mem-wait: $awake_msg" | tee -a "$run/mem-wait.log"
             left_us=$((mem_timeout * 1000000 - awake_us))
             if ((left_us <= 0)); then
-                echo "gave up after $awake_us us of awake time: MemAvailable $((avail_kb >> 20)) GB (need $mem_min_gb)" >>"$run/mem-wait.log"
+                echo "gave up after $awake_us us of awake time: $(mem_free_said) (need $mem_min_gb)" >>"$run/mem-wait.log"
                 rc=1
                 break
             fi
             if ((!said)); then
-                echo "land: mem-wait: MemAvailable $((avail_kb >> 20)) GB, waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
+                echo "land: mem-wait: $(mem_free_said), waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
                 said=1
             fi
             awake_nap $((left_us < 15000000 ? left_us : 15000000))

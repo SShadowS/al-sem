@@ -127,64 +127,33 @@ dry_run=0
 #
 # The gate's own memory (its process tree's RSS, `memory.timeline`'s third
 # column; 12 gates, 2026-11-12/13): the impact phase at most 16,076 MiB.
-# lib_cdo's tests alone (TLS-32's census, `cdo` profile, one test per process):
-# the four largest 4,552, 4,501, 4,499 and 4,252 MiB (`retained_emission_equals_
-# a_composition_on_cdo` was 18,628 until TLS-35 dropped its fold before the cold
-# side: 4,444-4,501 on 2026-11-15; the census note's TLS-35 addendum). So lib_cdo
-# at n threads is about the n largest summed, rounded up (single runs; the 4 GiB
-# headroom covers their spread): ~4,600, 9,100, 13,600, 17,900 MiB for 1-4; the
-# harness, lsp and l4 (≤ ~8,400 own) run before it, one at a time.
+# lib_cdo runs its tests at 2 threads in every layout (⟨TLS-322⟩; 4 before): its
+# peak is about its two largest tests summed (4,552 and 4,501 MiB, TLS-32's census,
+# one test per process), 9,100 MiB rounded up; its five long tests measured 8,386 at
+# 2 threads. At 4 it was the gate's highest peak, for 12 s less on those five tests
+# (one run each, 2026-12-12). The harness, lsp and l4 (≤ ~8,400 own) run before it,
+# one at a time.
 #
-# Beside the impact phase, the most threads (4 down to 1) whose need fits both
-# bounds, read once when the section starts (after `output_cdo`, whose memory
-# is then freed, and before either part allocates):
-#   need = impact's own worst + lane 2's worst (lib_cdo's own worst at that
-#          count, or the harness/lsp/l4 phases' 8,400 before it, whichever is
-#          larger; review TLS-35, sol) + 4 GiB;
-#   - the container (`memory.max` minus what cannot be reclaimed now, which
+# Lane 2 runs beside the impact phase when the need fits both bounds, read once when
+# the section starts (after `output_cdo`, whose memory is then freed, and before
+# either part allocates):
+#   need = impact's own worst + lane 2's worst (lib_cdo's) + 4 GiB;
+#   - the container (its limit minus what cannot be reclaimed now, which
 #     counts every agent in it): the owner's 4 GiB headroom rule;
-#   - the host (MemAvailable): the gate starts at >= 35 GB, sized for a serial
-#     gate, and must not push the host into swap.
-# Neither fits: lane 2 after the impact phase. Review r1 (sol and Opus): the
+#   - the host (MemAvailable): the gate's start floor is sized for a serial
+#     gate, which must not push the host into swap.
+# One doesn't fit: lane 2 after the impact phase. Review r1 (sol and Opus): the
 # host alone said `parallel` while the container had ~42.7 GB free.
 impact_own_mib=16100
-lib_own_mib=(0 4600 9100 13600 17900)
-lane2_before_lib_mib=8400
+lib_own_mib=9100
 headroom_mib=4096
-lib_threads=4
+lib_threads=2
 lane2_beside=0
 # Hand-written stand-ins for the machine's files, for tests (a real gate sets none):
-# test-hooks: CDO_GATE_CGROUP CDO_GATE_MEMINFO CDO_GATE_PROC_STATUS CDO_GATE_SYS_CPU
-cgroup_dir="${CDO_GATE_CGROUP:-/sys/fs/cgroup}"
-host_available_mib() {
-    awk '/^MemAvailable:/ { print int($2 / 1024) }' "${CDO_GATE_MEMINFO:-/proc/meminfo}"
-}
-# The container's free memory now, in MiB; `unlimited` when its `memory.max`
-# says `max`; `unknown` when either file cannot be read or parsed. Unknown
-# counts as no room (review r2, sol: it must not fail open).
-container_free_mib() {
-    local max used
-    max=$(cat "$cgroup_dir/memory.max" 2>/dev/null)
-    if [[ "$max" == max ]]; then
-        echo unlimited
-        return
-    fi
-    # What cannot be reclaimed, as the sampler counts it (`unreclaimable_bytes`).
-    # Every counted field must be there and be a number; a malformed or partial
-    # file is unknown (review r3, sol: awk would read garbage as 0).
-    used=$(awk '$1 == "anon" || $1 == "shmem" || $1 == "kernel" || $1 == "slab_reclaimable" {
-                    if ($2 !~ /^[0-9]+$/) { bad = 1 }
-                    seen[$1] = 1
-                    n += ($1 == "slab_reclaimable" ? -$2 : $2)
-                }
-                END { if (!bad && seen["anon"] && seen["shmem"] && seen["kernel"]) print n }' \
-        "$cgroup_dir/memory.stat" 2>/dev/null)
-    if [[ "$max" =~ ^[0-9]+$ && "$used" =~ ^-?[0-9]+$ ]]; then
-        echo $(((max - used) >> 20))
-    else
-        echo unknown
-    fi
-}
+# test-hooks: CDO_GATE_PROC_STATUS CDO_GATE_SYS_CPU
+# ⟨TLS-322⟩ The free memory of host and container, shared with land and cdo-slot.
+# shellcheck source=mem-floor
+source "$(dirname "$0")/mem-floor" || exit 1
 # ⟨TLS-36⟩ The CPUs lane 2 is pinned to beside the impact phase, as a
 # `taskset -c` list; nothing (no pin) when `CDO_GATE_LANE2_CPUS` is 0, without
 # `taskset`, or when the pin would leave the impact phase fewer than 8 CPUs.
@@ -259,8 +228,7 @@ lane2_cpus() {
             print out
         }'
 }
-# Decide the layout: sets `layout_line`, `lane2_beside`, `lib_threads` and
-# `lane2_pin`.
+# Decide the layout: sets `layout_line`, `lane2_beside` and `lane2_pin`.
 plan_layout() {
     if [[ "${CDO_GATE_SERIAL:-}" == "1" ]]; then
         layout_line="serial: every phase one after another (CDO_GATE_SERIAL=1)"
@@ -275,28 +243,15 @@ plan_layout() {
         layout_line="sequential: lane 2 after the impact phase (the default; CDO_GATE_LAYOUT=parallel asks for lane 2 beside it)"
         return
     fi
-    local avail free t need
-    avail=$(host_available_mib)
-    free=$(container_free_mib)
-    lane2_need() { # <lib threads>: lane 2's own worst
-        local lib=${lib_own_mib[$1]}
-        echo $((lib > lane2_before_lib_mib ? lib : lane2_before_lib_mib))
-    }
-    for t in 4 3 2 1; do
-        need=$((impact_own_mib + $(lane2_need "$t") + headroom_mib))
-        if [[ "$avail" =~ ^[0-9]+$ ]] && ((avail >= need)) &&
-            { [[ "$free" == unlimited ]] || { [[ "$free" =~ ^[0-9]+$ ]] && ((free >= need)); }; }; then
-            lane2_beside=1
-            lib_threads=$t
-            local cpus
-            cpus=$(lane2_cpus)
-            [[ -n "$cpus" ]] && lane2_pin=(taskset -c "$cpus")
-            layout_line="parallel: lane 2 beside the impact phase, lib_cdo at $t thread(s), lane 2 on CPUs ${cpus:-any} (need $need MiB; host MemAvailable $avail, container free $free)"
-            return
-        fi
-    done
-    need=$((impact_own_mib + $(lane2_need 1) + headroom_mib))
-    layout_line="sequential: lane 2 after the impact phase (host MemAvailable ${avail:-unknown}, container free $free; 1 thread beside it needs $need MiB)"
+    local cpus need=$((impact_own_mib + lib_own_mib + headroom_mib))
+    if mem_fits "$need"; then
+        lane2_beside=1
+        cpus=$(lane2_cpus)
+        [[ -n "$cpus" ]] && lane2_pin=(taskset -c "$cpus")
+        layout_line="parallel: lane 2 beside the impact phase, lane 2 on CPUs ${cpus:-any} (need $need MiB; host MemAvailable $mem_host, container free $mem_container)"
+    else
+        layout_line="sequential: lane 2 after the impact phase (host MemAvailable $mem_host, container free $mem_container; beside it needs $need MiB)"
+    fi
 }
 usage() {
     echo "usage: scripts/cdo-gate [--no-speed] [--skip-proven] <path-to-cdo-workspace>   (or: CDO_WS=<path> scripts/cdo-gate)" >&2
@@ -432,7 +387,7 @@ pass_fail=""
 # Every other file under scripts/ is inert for content (its name is still
 # keyed). `skip_proven::script_map_is_complete` checks that every script these
 # run or source is listed; scripts/gate-inert reads the three lists.
-pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py scripts/target_heal.py)
+pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/mem-floor scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py scripts/target_heal.py)
 pass_scripts_output=(scripts/ir-cache-report-check)
 # Ends before the first test phase starts: keyed for no phase.
 pass_scripts_none=(scripts/cdo-speed)
@@ -675,15 +630,13 @@ pass_parts() {
     grep -E "^(bin:[^ ]+|$role) " "$logs/pass/bins"
 }
 # The effective command (section 6): the phase's argv without the lane-2
-# `nice`/`taskset`, the logs folder and checkout written as <logs> and <repo>;
-# lib_cdo's thread count is decided after plan_layout, so it is added.
+# `nice`/`taskset`, the logs folder and checkout written as <logs> and <repo>.
 pass_cmd_of() { # <phase> <argv>...
-    local name=$1 c
+    local c
     shift
     [[ "${1:-}" != nice ]] || shift 3
     [[ "${1:-}" != taskset ]] || shift 3
     c="$*"
-    [[ "$name" != lib_cdo ]] || c+=" threads=$lib_threads"
     c=${c//"$logs"/<logs>}
     printf '%s\n' "${c//"$repo"/<repo>}"
 }
@@ -1855,12 +1808,10 @@ phase_l4() {
 # test outside that filter cannot hide: the shared gate (`crate::cdo::
 # cdo_ws_or_enforce`) panics in the task gate for any test the filter misses,
 # and `cdo_ws_is_read_only_through_the_gate` refuses a test that reads CDO_WS
-# around it. Threads: 4 when it runs alone; 4 down to 1 beside the impact phase
-# (`plan_layout`, TLS-32/TLS-35). The CDO tests each build their own model; measured
-# alone (TLS-32's census, 2026-11-13, cdo profile, one test per process):
-# `retained_emission_equals_a_composition_on_cdo` 18,628 MiB and 105 s (~4,500 MiB
-# and 87-105 s since TLS-35), every other test at most 4,552 MiB, 507 s summed
-# (note `2026-11-13-lib-cdo-census.md`).
+# around it. Threads: 2 in every layout (`lib_threads` says why). The CDO tests each
+# build their own model; measured alone (TLS-32's census, 2026-11-13, cdo profile, one
+# test per process): at most 4,552 MiB each (since TLS-35), 507 s summed (note
+# `2026-11-13-lib-cdo-census.md`).
 #
 # ⟨TLS-36⟩ Longest first: libtest starts tests in name order, so the longest
 # (`retained_emission`, ~105 s alone) started last and left a tail. The phase
@@ -2000,9 +1951,8 @@ sampler=$!
 # start: after `output_cdo`, whose memory is then freed.
 if [[ -n "$only" ]]; then
     # ⟨TLS-58⟩ The subset: its phases one after another, each as the full
-    # gate runs it alone (no nice, no pin, lib_cdo at 4 threads).
+    # gate runs it alone (no nice, no pin).
     lane2_nice=()
-    lib_threads=4
     echo "subset (--only $only): ${only_phases[*]}, one after another" > "$logs/layout"
     for phase in "${only_phases[@]}"; do
         case "$phase" in
@@ -2030,7 +1980,6 @@ else
         phase_output_cdo_impact
         wait "$lane2_pid"
     else
-        lib_threads=4
         phase_output_cdo_impact
         lane2
     fi

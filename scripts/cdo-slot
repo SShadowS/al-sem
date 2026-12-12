@@ -12,8 +12,9 @@
 #
 #   acquire <owner> <reason> [--wait] [--timeout S] [--bind PID] [--timed]
 #       Take the slot. It is taken when nobody holds it, no timing runs,
-#       MemAvailable >= 35 GB (CDO_SLOT_MEM_MIN_GB), and no earlier waiter that
-#       can run now is waiting (see the queue below). Without --wait it refuses at
+#       host and container both have CDO_SLOT_MEM_MIN_GB free (default: the smaller
+#       of 20 and the container's limit - 4; scripts/mem-floor), and no earlier waiter
+#       that can run now is waiting (see the queue below). Without --wait it refuses at
 #       once (exit 1, naming the holder); with --wait it polls every 15 s, prints
 #       the holder about every 60 s, and gives up after --timeout seconds of
 #       awake time (TLS-105: a host suspend does not count; default: never) or
@@ -111,7 +112,7 @@ set -euo pipefail
 
 usage() {
     sed -n '/^#   acquire/,/^#       hold and just runs/p' "$0" | sed 's/^# \{0,1\}//'
-    echo "Environment: CDO_SLOT_DIR, CDO_SLOT_MEM_MIN_GB (35), CDO_SLOT_POLL_S (15),"
+    echo "Environment: CDO_SLOT_DIR, CDO_SLOT_MEM_MIN_GB (min(20, container limit - 4)), CDO_SLOT_POLL_S (15),"
     echo "CDO_SLOT_TIMED_WAIT_S (1800), CDO_SLOT_TIMED_GRACE_S (3), CDO_SLOT_LOCK_WAIT_S (30), CDO_SLOT_ENTRY_WAIT_S (3600),"
     echo "CDO_SLOT_BUILD_NAMES (cargo cargo-nextest rustc rustdoc), CDO_SLOT_BUILD_SCRIPTS (ci-steps check-goldens)."
 }
@@ -132,7 +133,7 @@ tdir="$dir/timings"
 timed_lock="$dir/timed.lock"
 status_file="$dir/status"
 publish_lock="$dir/publish.lock"
-mem_min="${CDO_SLOT_MEM_MIN_GB:-35}"
+mem_min="${CDO_SLOT_MEM_MIN_GB:-}" # empty: scripts/mem-floor's (load_mem)
 poll="${CDO_SLOT_POLL_S:-15}"
 timed_wait="${CDO_SLOT_TIMED_WAIT_S:-1800}"
 timed_grace="${CDO_SLOT_TIMED_GRACE_S:-3}"
@@ -152,7 +153,7 @@ parked_dir="$dir/parked"
 quiet_dir="$dir/quiet"
 build_names="${CDO_SLOT_BUILD_NAMES:-cargo cargo-nextest rustc rustdoc}"
 build_scripts="${CDO_SLOT_BUILD_SCRIPTS:-ci-steps check-goldens}"
-[[ "$mem_min" =~ ^(0|[1-9][0-9]{0,5})$ ]] || die "CDO_SLOT_MEM_MIN_GB '$mem_min': whole GB, no leading zero"
+[[ "$mem_min" =~ ^(|0|[1-9][0-9]{0,5})$ ]] || die "CDO_SLOT_MEM_MIN_GB '$mem_min': whole GB, no leading zero"
 [[ "$poll" =~ ^[1-9][0-9]{0,3}$ ]] || die "CDO_SLOT_POLL_S '$poll': whole seconds"
 [[ "$timed_wait" =~ ^(0|[1-9][0-9]{0,6})$ ]] || die "CDO_SLOT_TIMED_WAIT_S '$timed_wait': whole seconds"
 [[ "$timed_grace" =~ ^(0|[1-9][0-9]?)$ ]] || die "CDO_SLOT_TIMED_GRACE_S '$timed_grace': whole seconds, at most 99"
@@ -545,6 +546,14 @@ load_awake() {
     [[ -r "$lib" ]] || die "$lib is missing: a wait with a deadline needs it; nothing was taken"
     # shellcheck source=awake-clock
     source "$lib"
+}
+# ⟨TLS-322⟩ The memory rule (scripts/mem-floor), loaded as load_awake's: only for an
+# acquire or run with a floor.
+load_mem() {
+    [[ "$mem_min" != 0 ]] || return 0
+    # shellcheck source=mem-floor
+    source "$(dirname "$0")/mem-floor" || die "scripts/mem-floor is missing: the memory rule needs it; nothing was taken"
+    mem_min=${mem_min:-$(mem_floor_gb)}
 }
 # At least 2 s: the readings are whole seconds (one that crossed a second
 # boundary moves by 1; review, sol), and a real suspend lasts far longer.
@@ -1874,7 +1883,7 @@ timed_start_now() {
 # goes behind an earlier waiter (before: whoever polled first won). A ticket is
 # `$queue/<ns since epoch>.<pid>`, holding "<pid> <start time>"; one of a dead
 # process (or a reused PID) is dropped by whoever reads the queue. A waiter that
-# cannot run now (MemAvailable below its floor) marks its ticket `mem` and steps
+# cannot run now (free memory below its floor) marks its ticket `mem` and steps
 # aside, so it does not hold up a waiter that can run (land acquires with no
 # floor); it clears the mark when memory is back and keeps its place. The queue
 # decides only the order, never whether the slot is held: a wrong order costs
@@ -1923,10 +1932,7 @@ ahead() {
     echo "$n $first"
 }
 mem_ok() {
-    ((mem_min == 0)) && return 0
-    local kb
-    kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
-    ((kb >= mem_min * 1048576))
+    ((mem_min == 0)) || mem_fits $((mem_min * 1024))
 }
 
 # acquire <owner> <reason> <wait 0|1> <timeout or ""> <here 0|1>: 0 taken (in
@@ -2006,7 +2012,7 @@ acquire() {
                 elif ((line[0] > 0)); then
                     why="free, but ${line[0]} waiter(s) came first (the oldest is PID ${line[1]})"
                 elif ! mem_ok; then
-                    why="MemAvailable below $mem_min GB"
+                    why="free memory below $mem_min GB ($(mem_free_said))"
                 elif ((here)) && take_hold "$owner" "$reason" "$token" run; then
                     dequeue
                     trap - EXIT
@@ -2133,6 +2139,7 @@ case "$cmd" in
         if [[ "$cmd" == acquire ]] || ((timed)) || [[ -n "$timeout" ]]; then
             load_awake
         fi
+        load_mem
         if [[ "$cmd" == acquire ]]; then
             (($# == 0)) || { echo "cdo-slot: acquire takes no command" >&2; exit 2; }
             ((!timed)) || [[ -n "$bind" ]] || { echo "cdo-slot: --timed needs --bind PID (the timing process)" >&2; exit 2; }
