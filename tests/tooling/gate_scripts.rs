@@ -14395,10 +14395,12 @@ fn speed_watch_package_spell_is_sampled_evidence() {
 /// block's one admission read is fresh:
 /// - a reading straddling E (4.9 to 5.1, E 5) at 100 C: left out, no VOID;
 /// - a sweep released only once E is set (the `end:` barrier's `.eset`, r1 sol),
-///   its reading at 6: left out, no VOID;
+///   its reading at 6, published before the join (the `join:` barrier, r2 sol):
+///   left out, no VOID;
 /// - a reading before S (S 5, the reading at 1, r1 Fable I4): left out, no VOID;
 /// - acpitz at 100 C at the admission read (zone cooled at `ready`): VOID "as
 ///   warm-up 1 started", and (r1, Fable M4) the run stops before its timed work;
+///   with the watch off too (r2, sol: VOID 66, not 2);
 /// - 95 C then 70 C: the block's max stays 95.
 #[cfg(target_os = "linux")]
 #[test]
@@ -14416,7 +14418,12 @@ fn speed_watch_counts_only_readings_inside_the_block() {
         })
     });
     let after = std::thread::spawn(move || {
-        let p = pts(&["ready:warm-up 1", "sample:warm-up 1:1", "end:warm-up 1"]);
+        let p = pts(&[
+            "ready:warm-up 1",
+            "sample:warm-up 1:1",
+            "end:warm-up 1",
+            "join:warm-up 1",
+        ]);
         let r: Vec<&str> = p.iter().map(|s| s.as_str()).collect();
         watch_run(&[(0, "acpitz", "70000")], &r, &[], &[], |bar, z| {
             barrier_go(bar, &p[0], "0");
@@ -14427,6 +14434,9 @@ fn speed_watch_counts_only_readings_inside_the_block() {
             set_temp(z, 0, "100000");
             barrier_go(bar, &p[1], "6");
             set_temp(z, 0, "70000");
+            // r2 (sol): the join waits here until the reading is published, so
+            // the 5 s join bound plays no part.
+            barrier_go(bar, &p[3], "");
         })
     });
     let before = std::thread::spawn(move || {
@@ -14448,6 +14458,17 @@ fn speed_watch_counts_only_readings_inside_the_block() {
             set_temp(z, 0, "70000");
             barrier_go(bar, &p[0], "0");
         })
+    });
+    // r2 (sol): with the watch off (no DURING record), the hot admission's early
+    // stop is still VOID 66, never 2.
+    let admit_off = std::thread::spawn(move || {
+        watch_run(
+            &[(0, "acpitz", "100000")],
+            &[],
+            &[("CDO_SPEED_HEAT_WATCH", "off")],
+            &[],
+            |_, _| {},
+        )
     });
     let max = std::thread::spawn(move || {
         let p = pts(&[
@@ -14492,6 +14513,13 @@ fn speed_watch_counts_only_readings_inside_the_block() {
             && !text.contains("round 0, warm-up 1 of 2"),
         "stopped before the timed work: {text}"
     );
+    let (code, text, json) = admit_off.join().unwrap();
+    assert_eq!(code, Some(66), "watch off: {text}");
+    assert!(
+        line_with(&text, "cdo-speed: VOID: heat").contains("acpitz 100.0 C as warm-up 1 started"),
+        "watch off: {text}"
+    );
+    assert_eq!(json["verdict"], "VOID", "watch off: {json}");
     let (code, text, json) = max.join().unwrap();
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(
@@ -14737,12 +14765,43 @@ fn speed_watch_keeps_a_reading_from_a_sweep_that_hangs() {
 
 /// ⟨TLS-312 r1, Fable I2⟩ Partial coverage is said (label and `during.partial`):
 /// - warm-up 1's two counted readings 4 s apart (at 1 and 5) at a nominal 1 s
-///   poll: "warm-up 1: partly watched: acpitz gap 4.0 s";
-/// - a watch thread that dies (its first read raises, a test hook): "warm-up 1:
-///   partly watched: the watch thread died (RuntimeError: ...)".
+///   poll: "warm-up 1: partly watched: acpitz thermal_zone0 gap 4.0 s";
+/// - (r2, sol) the block's end counts, per zone: at a 4 s poll, acpitz read at 1,
+///   5 and 9 (E 12: no gap over 8 s), the package read at 1 and unreadable at 5
+///   and 9: "warm-up 1: partly watched: package thermal_zone1 gap 11.0 s" (1 to E),
+///   though package zone 2 is read all through, and nothing said of acpitz;
+/// - a watch thread that dies (its first read raises, a test hook, at a released
+///   barrier, r2): "warm-up 1: partly watched: the watch thread died (RuntimeError: ...)".
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_watch_says_a_partly_watched_block() {
+    let ends = std::thread::spawn(|| {
+        let p = [
+            "ready:warm-up 1",
+            "sample:warm-up 1:1",
+            "sample:warm-up 1:2",
+            "sample:warm-up 1:3",
+            "end:warm-up 1",
+        ];
+        watch_run(
+            &[
+                (0, "acpitz", "70000"),
+                (1, "x86_pkg_temp", "70000"),
+                (2, "x86_pkg_temp", "70000"),
+            ],
+            &p,
+            &[("CDO_SPEED_HEAT_SAMPLE_S", "4")],
+            &[],
+            |bar, z| {
+                barrier_go(bar, p[0], "0");
+                barrier_go(bar, p[1], "1");
+                set_temp(z, 1, "x");
+                barrier_go(bar, p[2], "5");
+                barrier_go(bar, p[3], "9");
+                barrier_go(bar, p[4], "12");
+            },
+        )
+    });
     let gap = std::thread::spawn(|| {
         let p = [
             "ready:warm-up 1",
@@ -14764,26 +14823,42 @@ fn speed_watch_says_a_partly_watched_block() {
         )
     });
     let died = std::thread::spawn(|| {
+        // The read raises in the released sweep; its `.done` (written on the
+        // thread's death, r2) is the rendezvous, never a poll interval.
+        let p = ["ready:warm-up 1", "sample:warm-up 1:1", "end:warm-up 1"];
         watch_run(
             &[(0, "acpitz", "70000")],
+            &p,
+            &[("CDO_SPEED_THERMAL_READ_HANG", "thermal_zone0/temp@1!")],
             &[],
-            &[
-                ("CDO_SPEED_THERMAL_READ_HANG", "thermal_zone0/temp@1!"),
-                ("CDO_SPEED_HEAT_SAMPLE_S", "0.05"),
-            ],
-            &[],
-            |_, _| {},
+            |bar, _| {
+                barrier_go(bar, p[0], "0");
+                barrier_go(bar, p[1], "1");
+                barrier_go(bar, p[2], "2");
+            },
         )
     });
     let (code, text, json) = gap.join().unwrap();
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        speed_verdict(&text).contains("warm-up 1: partly watched: acpitz gap 4.0 s"),
+        speed_verdict(&text).contains("warm-up 1: partly watched: acpitz thermal_zone0 gap 4.0 s"),
         "{text}"
     );
     assert_eq!(
         json["cool_waits"][0]["during"]["partial"],
-        serde_json::json!(["acpitz gap 4.0 s"]),
+        serde_json::json!(["acpitz thermal_zone0 gap 4.0 s"]),
+        "{json}"
+    );
+    let (code, text, json) = ends.join().unwrap();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        speed_verdict(&text)
+            .contains("warm-up 1: partly watched: package thermal_zone1 gap 11.0 s"),
+        "{text}"
+    );
+    assert_eq!(
+        json["cool_waits"][0]["during"]["partial"],
+        serde_json::json!(["package thermal_zone1 gap 11.0 s"]),
         "{json}"
     );
     let (code, text, _) = died.join().unwrap();

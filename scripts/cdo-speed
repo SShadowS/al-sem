@@ -715,6 +715,9 @@ HANG = None
 WORKER = threading.local()
 AA_MODE = None  # ⟨TLS-312⟩ "on"/"off": the A/A mode (judges nothing)
 BLOCK_S = {}  # ⟨TLS-312 r1⟩ block -> E - S, seconds (the A/A's CPU-cost denominator)
+# ⟨TLS-312 r2, sol⟩ [(block, why)]: a VOID admission read of a block with the watch
+# off (no DURING record), so the early stop still exits 66.
+ADMIT_VOID = []
 
 
 def stop_if_void_at_admission(block):
@@ -781,6 +784,7 @@ class HeatWatch:
         self.block, self.samples, self.cpu_ns, self.notes = block, [], 0, []
         self.lock, self.stop, self.go = threading.Lock(), threading.Event(), threading.Event()
         self.thread, self.gap, self.E, self.died, self.stop_s = None, None, None, None, 0.0
+        self.end_read = None
         if not WATCH_ON:
             self.S = time.monotonic()
             return
@@ -801,7 +805,7 @@ class HeatWatch:
         WORKER.on = True
         ready.set()  # before any I/O
         self.go.wait()
-        k, clock = 0, None
+        k, clock, point = 0, None, None
 
         def publish(kind, zone, reading):
             # Each reading as it completes (review r1, sol), at the injected clock if any.
@@ -831,6 +835,8 @@ class HeatWatch:
                     open(os.path.join(BARRIERS[0], point + ".done"), "w").close()
         except Exception as e:  # said as a partly watched block (review r1, Fable I2)
             self.died = f"{type(e).__name__}: {e}"
+            if BARRIERS and point in BARRIERS[1]:  # the sweep is over (r2, sol)
+                open(os.path.join(BARRIERS[0], point + ".done"), "w").close()
 
     def end(self):
         """E: the block's work has ended (call first in its `finally`). Under a
@@ -845,9 +851,18 @@ class HeatWatch:
         if self.E is None:
             self.end()
         BLOCK_S[self.block] = round(self.E - self.S, 3)  # watch on or off (the A/A's arms)
+        rec = next((r for b, r in reversed(HEAT) if b == self.block), None) or {}
+        if AA_MODE:
+            # ⟨TLS-312 r2, sol⟩ The A/A's end read right at E, before the join, on
+            # both arms alike (the last block's is the one kept).
+            self.end_read = acpitz_c(with_pkg=True)
         if not WATCH_ON:
+            admit = rec.get("admit_fresh_c")
+            if admit is not None and admit >= ACPITZ_VOID_C:
+                ADMIT_VOID.append((self.block, f"acpitz {admit:.1f} C as {self.block} started"))
             return
         if self.thread is not None:
+            barrier(f"join:{self.block}")  # a test's rendezvous before the join (r2, sol)
             self.stop.set()
             t = time.monotonic()
             self.thread.join(WATCH_STOP_S)
@@ -857,7 +872,6 @@ class HeatWatch:
                 self.gap = f"a watch read did not return within {WATCH_STOP_S:g} s"
         with self.lock:
             samples, cpu_ns, notes = list(self.samples), self.cpu_ns, list(self.notes)
-        rec = next((r for b, r in reversed(HEAT) if b == self.block), None) or {}
         DURING[self.block] = heat_during(self.block, self.S, self.E, samples, rec,
                                          self.gap, cpu_ns, notes)
         DURING[self.block].update(stop_s=round(self.stop_s, 3))
@@ -876,8 +890,9 @@ def heat_during(block, S, E, samples, rec, gap, cpu_ns, notes):
       t0) over 2 x HEAT_SAMPLE_S; its length is last t0 - first t1 (what the
       readings cover; the admission read gives no time); PKG_VOID_S voids.
     Coverage (review r1): a kind is `missing` with no counted readable reading in
-    the block (the admission is no coverage), and `partial` lists each kind whose
-    counted readings leave a gap over 2 x HEAT_SAMPLE_S."""
+    the block (the admission is no coverage), and `partial` lists each zone whose
+    counted readable readings, with S and E as the ends (r2), leave a gap over
+    2 x HEAT_SAMPLE_S."""
     counted = {k: {} for k in WATCH_KINDS}
     filtered = 0
     seen = set()
@@ -923,10 +938,14 @@ def heat_during(block, S, E, samples, rec, gap, cpu_ns, notes):
     missing = [name for name, ok in (("acpitz", acpitz), ("package", pkg_n)) if not ok]
     partial = []
     for name, kind in (("acpitz", "acpitz"), ("package", "x86_pkg_temp")):
-        rs = sorted((t0, t1) for zs in counted[kind].values() for v, t0, t1 in zs if v is not None)
-        g = max((b[1] - a[0] for a, b in zip(rs, rs[1:])), default=0.0)
-        if g > 2 * HEAT_SAMPLE_S:
-            partial.append(f"{name} gap {g:.1f} s")
+        # ⟨r2, sol⟩ Per zone (a healthy zone never masks a blind one), and the
+        # block's ends count: S -> the first readable reading, the last -> E. A
+        # zone read in the block with no readable reading has a gap of E - S.
+        for zone, zs in sorted(counted[kind].items()):
+            rs = [(S, S)] + sorted((t0, t1) for v, t0, t1 in zs if v is not None) + [(E, E)]
+            g = max(b[1] - a[0] for a, b in zip(rs, rs[1:]))
+            if g > 2 * HEAT_SAMPLE_S:
+                partial.append(f"{name} {os.path.basename(zone)} gap {g:.1f} s")
     return dict(acpitz_max_c=max(acpitz, default=None), pkg_max_c=pkg_max,
                 block_s=round(E - S, 3), partial=partial,
                 pkg_spell_s=spells,
@@ -991,7 +1010,7 @@ def heat_settings(args):
 
 def heat_void():
     """⟨TLS-312⟩ [(block, why)]: the watched blocks the owner's heat rule voids."""
-    return [(b, why) for b, d in DURING.items() for why in d["void"]]
+    return [(b, why) for b, d in DURING.items() for why in d["void"]] + ADMIT_VOID
 
 
 def void_now(calls_only=False):
@@ -4147,8 +4166,9 @@ def main():
             cur = None
         if AA_MODE:
             # ⟨TLS-312 r1, sol⟩ The A/A's end reads as the timed work ends, before the
-            # untimed IR fill, its builds and the verdict (both arms alike).
-            aa_end = acpitz_c(with_pkg=True)
+            # untimed IR fill, its builds and the verdict. ⟨r2, sol⟩ Taken in the last
+            # block's finish() right at E, before the watch's join (both arms alike).
+            aa_end = watch.end_read
         for side in servers:
             peaks[side] = max(peaks[side], servers[side].peak_mib())
     except CallFailed as e:
