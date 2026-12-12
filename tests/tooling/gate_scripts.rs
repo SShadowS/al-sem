@@ -1353,6 +1353,58 @@ fn speed_build_uses_the_gate_release_folder() {
     assert!(!planted.exists(), "built on an empty output: {text}");
 }
 
+/// ⟨TLS-308 r2, sol⟩ The working tree's fresh build keeps only an ELF file, as the
+/// archive path does: a non-empty executable script left as `alsem` is never
+/// copied or timed (exit 2).
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_build_keeps_only_an_elf_working_tree_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    let target = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let stub = tempfile::tempdir().unwrap();
+    let cargo = stub.path().join("cargo");
+    std::fs::write(
+        &cargo,
+        format!(
+            "#!/bin/sh\n{CARGO_V}mkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf '#!/bin/sh\\nexit 0\\n' > \"$CARGO_TARGET_DIR/release-fast/alsem\" && chmod +x \"$CARGO_TARGET_DIR/release-fast/alsem\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let base = stub.path().join("base-alsem");
+    std::fs::write(&base, b"placeholder").unwrap();
+    let run = crate::clean_env::command("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .arg(ws.path())
+        .args(["--build-only", "--base-exe"])
+        .arg(&base)
+        .arg("--out")
+        .arg(target.path().join("out"))
+        .env("CARGO_TARGET_DIR", target.path())
+        .env("ALSEM_SPEED_CACHE", target.path().join("speed-cache"))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                stub.path().display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("HOME", stub.path())
+        .output()
+        .expect("spawn python3 scripts/cdo-speed");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.status.code(), Some(2), "{text}");
+    assert!(text.contains("is not an ELF file"), "{text}");
+}
+
 /// TLS-77: `scripts/profile` builds the `profiling` profile and records it with
 /// samply, and a profile of a failed command is not reported as a result.
 /// - `--dry-run`: the exact build and record commands, arguments quoted;
@@ -5483,6 +5535,33 @@ fn seed_target_copies_all_or_nothing() {
     let text = String::from_utf8_lossy(&out.stderr).to_string();
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(!dst.exists(), "a failed seed left {dst:?}: {text}");
+}
+
+/// ⟨TLS-308 r2, sol⟩ No default source (a git checkout with no `target/`) is a cold
+/// build like no qualifying profile: it says so and exits 0, publishing nothing;
+/// a missing `--from` folder is still a refusal (exit 1).
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md.
+#[cfg(unix)]
+#[test]
+fn seed_target_with_no_default_source_is_a_cold_build() {
+    let wt = tempfile::tempdir().unwrap();
+    crate::git::run(wt.path(), &["init", "-q"]);
+    let out = crate::clean_env::command("bash")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/seed-target"))
+        .arg(wt.path())
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("nothing seeded: no current-boot clean source; the first build is cold"),
+        "{text}"
+    );
+    assert!(!wt.path().join("target").exists(), "{text}");
+    let out = seed_target(wt.path(), &wt.path().join("no-such-target"));
+    assert_eq!(out.status.code(), Some(1));
 }
 
 /// `cdo-gate --product-paths` (the rule alone): the changed paths that can

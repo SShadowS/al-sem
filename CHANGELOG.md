@@ -78,7 +78,14 @@ heal_release stops it. Its descriptors are close-on-exec, so no cargo, nextest, 
 binary or alsem the entry starts, or leaks, inherits a heal lock. Before any wait for
 a timed slot the entry lets every target lock go (the holder, and ci-steps' build lock
 `.cdo-speed-build.lock` for `build` and `perf-bounds`), then takes them again and
-checks again.
+checks again. The holder is a lease (review r2):
+- it watches its owner while it waits for the locks too, and fails (exit 4) as soon
+  as the owner ends;
+- once it is gone after `held`, the entry stops with exit 2 at its next check (after
+  the check, before each cdo-gate phase and check-goldens run, and at the end), and
+  keeps its in-flight record, so the next check resets the folders;
+- heal_release sends TERM, waits up to 5 s, then KILLs and reaps it: a stopped holder
+  no longer hangs the entry.
 
 **One target dir per entry.** `target_heal.py resolve` names cargo's target dir once
 per entry: CARGO_TARGET_DIR when set, else `cargo metadata`'s (which honours
@@ -87,6 +94,9 @@ entry exports it as CARGO_TARGET_DIR, so its cargo builds in exactly the folder
 checked. `hold`, `heal` and `done` act only on a dir they are given (exit 2 without
 one). Under `TARGET_HEAL_TEST=1` `resolve` never falls back to cargo, and the test
 helper `clean_env` gives every script a test starts a throwaway CARGO_TARGET_DIR.
+`ci-steps all`/`untimed` put `gate-release` under the same resolved dir (review r2;
+it was the Git root's `target/`, which split the release build from the later speed
+build under a configured target dir).
 
 **`--target T` (clippy-windows).** The triple's profile and the host profile are one
 set, because cargo locks both in one run.
@@ -107,13 +117,16 @@ legitimate. The scan was read-only; it changed nothing.
   These are legitimate; 25 empty `.dwo` files are reported once per check and left.
   With these rules the scan of 26 real profiles found 0 damage.
 
-**On a GitHub runner** the boot rule is off (the other rules hold). ci.yml's
+**On a Linux GitHub runner** the boot rule is off (the other rules hold). ci.yml's
 rust-cache steps save only after a successful job: they have no `cache-on-failure`,
 and the action's `post-if` is `success() || env.CACHE_ON_FAILURE == 'true'`. A
 tripwire test pins this.
 
-**Windows and macOS** (outside CI) are report-only. This is an approved exclusion,
-carded as TLS-315.
+**Windows and macOS** are report-only, on a GitHub runner too (review r2: the macOS
+lint job's `hold` needed /proc and refused before `clippy-shipped`). This is an
+approved exclusion, carded as TLS-315. The tooling tests that build ELF stubs
+(`before_after`, as `elf_stub`) compile on Linux only; Windows compiled neither
+before.
 
 **Gates copy out only the file cargo left.** ci-steps' `perf-bounds` times a private
 copy of its test binary. cdo-speed keeps and times a private copy of its head, and
@@ -122,14 +135,27 @@ snapshot`) is taken while holding cargo's own lock files of that profile exclusi
 (`.cargo-artifact-lock` and `.cargo-build-lock`, which cargo holds while it builds or
 relinks, and `.cargo-lock`), without waiting: a cargo there refuses the copy. The
 source must be a regular, executable, non-empty file with the same inode, mtime and
-size as when cargo returned, before and after the copy; the cache's copies must also
-be ELF files (and the copy too). The copy's sha256 is taken under those locks and
+size as when cargo returned, before and after the copy; the cache's copies and
+cdo-speed's freshly built working-tree head (review r2) must also be ELF files (and
+the copy too). The copy's sha256 is taken under those locks and
 carried on: nothing hashes the live path later. ci-steps reads the key with
 `target_heal.py stat`, in integer nanoseconds (coreutils' `stat -c %.9Y` loses the
 last digits, so every copy compared with it was refused). A relinked, changed, empty
 or non-executable file stops the run instead of being timed: perf-bounds refuses
 (exit 1; a failed stat refuses too, the live binary is never timed), cdo-speed exits
 2. All locks are let go before the slot wait.
+
+**What this guarantees about a snapshot's provenance, and what it does not.** From
+the copy on, the bytes are fixed: a private copy, its digest carried. Before the copy
+there is a gap: cargo lets its locks go when it returns, before the caller's first
+`stat`, so a second cargo in the same profile can relink the file in between, and the
+snapshot then copies that binary under the first build's key. TLS-308 excludes the
+managed writers: every gate entry builds in gate-release only under ci-steps' build
+lock (`.cdo-speed-build.lock`). A cargo run by hand, an inherited target or any other
+caller is kept out only by the guard hook, which is advisory. Closing the gap
+(isolated publishing builds, and a test that swaps the binary before the first stat)
+is carded as TLS-316, with the earlier gaps: the missing-python3 and perf-bounds
+stat-refusal tests, and Fable's M3, M7, M12 and M14.
 
 **cdo-speed's cache (`bin/`, `trees/`).**
 - Every entry carries a digest file, `<binary>.sha256`. It is taken from a staged copy
@@ -179,14 +205,17 @@ against builds while it is copied. The copy leaves out lock files, markers and
 `incremental/`, and is staged beside the worktree. It is published in one
 `renameat2(RENAME_NOREPLACE)` rename, which never replaces a folder. When no profile
 qualifies (right after a reboot) it says "nothing seeded: no current-boot clean
-source; the first build is cold" and exits 0. A stage a killed seed left is removed.
+source; the first build is cold" and exits 0; so does a missing default source
+(review r2; a missing `--from` folder is still refused). A stage a killed seed left
+is removed.
 Cost: up to 30 s of waiting per busy source profile, then about 1 s for the copy.
 
 **The guard hook is tightened.** cdo-slot-guard now refuses a cargo build into
 `gate-release` or cdo-speed's cache (`al-sem/cdo-speed`), whatever the slot's state.
 It reads only cargo's own target arguments: a `--target-dir` value or a
 `CARGO_TARGET_DIR=` assignment on the line (`cargo build && ls target/gate-release`
-passes). It is a guard on typed commands, not the exclusion: the artifact lock is.
+passes). It is a guard on typed commands, advisory, not the exclusion (see the
+provenance paragraph above).
 
 **Test hooks.** `TARGET_HEAL_BOOT_ID` and `TARGET_HEAL_TEST_POINT` (a kill or a pause
 at a named step of a check) are honoured only with `TARGET_HEAL_TEST=1`. All three

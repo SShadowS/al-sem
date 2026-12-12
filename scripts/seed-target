@@ -29,8 +29,8 @@
 #
 # Usage: scripts/seed-target <new-worktree> [--from <warm target folder>]
 #        (default source: the main checkout's target/)
-# Exit: 0 seeded, or nothing to seed (cold build); 1 refused or failed (cold build,
-# nothing changed).
+# Exit: 0 seeded, or nothing to seed (cold build; no default source counts too); 1
+# refused or failed, or a --from folder that is missing (cold build, nothing changed).
 set -uo pipefail
 
 die() {
@@ -50,8 +50,14 @@ if [[ -z "$src" ]]; then
     common=$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir) || die "$wt is not a git checkout"
     src="$(dirname "$common")/target"
 fi
-[[ -d "$src" ]] || die "no warm target folder at $src; the first build is cold"
 dst="$wt/target"
+if [[ ! -d "$src" ]]; then
+    # ⟨TLS-308 r2⟩ No default source is a cold build, as no qualifying profile is (exit 0);
+    # a named --from that is missing is a mistake (exit 1).
+    [[ "${2:-}" == "--from" ]] && die "no warm target folder at $src; the first build is cold"
+    echo "seed-target: nothing seeded: no current-boot clean source; the first build is cold"
+    exit 0
+fi
 [[ -e "$dst" ]] && die "$dst exists; nothing changed"
 
 python3 "$(dirname "${BASH_SOURCE[0]}")/target_heal.py" seed "$src" "$dst" \

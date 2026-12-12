@@ -1458,6 +1458,8 @@ gate_susp_last=""
 run_phase() {
     local name="$1"
     shift
+    # ⟨TLS-308 r2⟩ No phase runs once the build folders' holder is gone (exit 2).
+    heal_lease "cdo-gate phase $name"
     # ⟨TLS-232⟩ A test phase's key, at its own start (after plan_layout); with
     # --skip-proven a recorded pass on equal inputs skips it.
     if pass_is_phase "$name" && pass_phase "$name" "$@"; then

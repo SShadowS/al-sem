@@ -62,11 +62,12 @@ own that keeps the lock until the entry's shell ends or it is stopped. Its descr
 are close-on-exec, so no cargo, test binary or alsem the entry starts (or leaks)
 inherits them. The entry stops it before any wait for a timed slot.
 
-Under GITHUB_ACTIONS=true the boot rule is off (the other rules hold): ci.yml's
-rust-cache steps save only after a successful job (no `cache-on-failure`; the
-action's `post-if` is `success() || env.CACHE_ON_FAILURE == 'true'`), so a restored
-target never holds a crash-cut output. Windows and macOS (outside CI): report-only,
-an approved exclusion, card TLS-315.
+Under GITHUB_ACTIONS=true on Linux the boot rule is off (the other rules hold):
+ci.yml's rust-cache steps save only after a successful job (no `cache-on-failure`;
+the action's `post-if` is `success() || env.CACHE_ON_FAILURE == 'true'`), so a
+restored target never holds a crash-cut output. Windows and macOS, in CI too (the
+in-flight records and the holder's owner watch read /proc): report-only, an approved
+exclusion, card TLS-315.
 
 Usage:
   target_heal.py resolve [--target-dir D]     (the target dir cargo uses from here)
@@ -195,12 +196,11 @@ def boot_id():
 
 
 def mode():
-    """full (Linux), ci (a GitHub runner: no boot rule), off (TLS-315)."""
-    if fcntl is None:
+    """full (Linux), ci (a Linux GitHub runner: no boot rule), off (TLS-315: Windows
+    and macOS, a macOS runner too, r2: the in-flight records need /proc)."""
+    if fcntl is None or not sys.platform.startswith("linux"):
         return "off"
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        return "ci"
-    return "full" if sys.platform.startswith("linux") else "off"
+    return "ci" if os.environ.get("GITHUB_ACTIONS") == "true" else "full"
 
 
 def config_files(cwd):
@@ -485,11 +485,18 @@ def holders(paths):
     return ", ".join(dict.fromkeys(found)) or "none seen"
 
 
+# `hold`'s owner (pid, start), watched by every lock wait (poll_all); None elsewhere.
+OWNER = [None]
+
+
 def poll_all(fds, how, deadline, what, paths):
     """Take `how` on all `fds` by `deadline`; a wait says so once, a timeout names the
     holders. False on a timeout."""
     said = False
     while not try_all(fds, how):
+        if OWNER[0] is not None and not alive(*OWNER[0]):
+            # ⟨r2, sol⟩ `hold`'s owner ended while this waited: nothing is left to hold for.
+            raise HealError(4, f"the owner {OWNER[0][0]} ended while waiting for {what}")
         left = deadline - time.monotonic()
         if left <= 0:
             say(f"gave up waiting for {what}; held by {holders(paths)}")
@@ -684,6 +691,9 @@ def hold(dirs, owner, force, wait_s):
     status, sys.stdout = sys.stdout, sys.stderr
     try:
         start = proc_start(owner)
+        if start is None:
+            raise HealError(4, f"the owner {owner} is not running")
+        OWNER[0] = (owner, start)
         fds = heal(dirs, owner=owner, force=force, wait_s=wait_s)
         point("checked")
     except HealError as e:

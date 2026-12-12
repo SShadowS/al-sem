@@ -1211,7 +1211,8 @@ def build_working_tree(repo, logf, dst):
     if rc != 0:
         raise SystemExit(f"cdo-speed: the working tree's build failed (log: {logf.name})")
     try:
-        digest = target_heal.snapshot(built, dst, target_heal.stat_key(os.stat(built)))
+        # ⟨TLS-308 r2⟩ An ELF file, as the archive path asks (a non-ELF copy is never timed).
+        digest = target_heal.snapshot(built, dst, target_heal.stat_key(os.stat(built)), elf=True)
     except (OSError, target_heal.HealError) as e:
         log(f"no private copy of the working tree's binary ({e}): timed nothing")
         sys.exit(2)

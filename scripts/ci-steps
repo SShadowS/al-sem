@@ -1361,7 +1361,14 @@ case "$step" in
                 rc=1
             fi
         }
-        gate_release="${CARGO_TARGET_DIR:-$(git rev-parse --show-toplevel)/target}/gate-release"
+        # ⟨TLS-308 r2⟩ Under cargo's own target dir, resolved as every heal resolves it
+        # (CARGO_TARGET_DIR, cargo's config, a non-root workspace), never a guess.
+        gate_base=$(python3 "$heal_py" resolve) || gate_base=""
+        if [[ -z "$gate_base" ]]; then
+            echo "ci-steps: cargo's target dir cannot be resolved (target_heal.py resolve): not building" >&2
+            exit 1
+        fi
+        gate_release="$gate_base/gate-release"
         if [[ -n "$on_laptop" ]]; then
             for s in clippy-windows build perf-bounds; do
                 cur_step="$s"

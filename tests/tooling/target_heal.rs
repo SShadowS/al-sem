@@ -1028,6 +1028,206 @@ fn an_entrys_children_inherit_no_heal_lock() {
     assert!(freed, "the leaked child holds the heal lock");
 }
 
+/// `source build-entry`, then `body`, in bash under the boot hook with `td` as
+/// cargo's target dir; killed after `limit_s`. (exit code, stderr, seconds taken).
+fn entry_run(td: &Path, body: &str, limit_s: u64) -> (Option<i32>, String, f64) {
+    use std::os::unix::process::CommandExt;
+    let script = format!(
+        "source {be}\n{body}",
+        be = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/build-entry")
+    );
+    let mut child = crate::clean_env::command("bash")
+        .args(["-c", &script])
+        .env("TARGET_HEAL_TEST", "1")
+        .env("TARGET_HEAL_BOOT_ID", BOOT)
+        .env("CARGO_TARGET_DIR", td)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() && t0.elapsed().as_secs() < limit_s {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let took = t0.elapsed().as_secs_f64();
+    if child.try_wait().unwrap().is_none() {
+        // The whole group: the entry and a holder it left stopped.
+        let _ = crate::clean_env::command("kill")
+            .args(["-KILL", "--", &format!("-{}", child.id())])
+            .status();
+    }
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        took,
+    )
+}
+
+/// ⟨r2, sol⟩ The holder is a lease: once it is gone (killed after `held`) the entry
+/// stops at its next lease check (heal_done here) with exit 2, and keeps its
+/// in-flight record, so the next check resets the folder.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md.
+#[test]
+fn an_entry_whose_holder_dies_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let td = dir.path().join("t");
+    profile(&td.join("debug"));
+    let (code, text, _) = entry_run(
+        &td,
+        "heal_target t debug || exit 1\n[ -n \"$heal_holder\" ] || exit 7\n\
+         kill -KILL \"$heal_holder\"; sleep 0.3\nheal_done\nexit 0\n",
+        30,
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("ended: the folders were not held"), "{text}");
+    let records = std::fs::read_dir(td.join("debug/.heal-inflight"))
+        .unwrap()
+        .count();
+    assert_eq!(records, 1, "the in-flight record went: {text}");
+}
+
+/// ⟨r2, sol⟩ heal_release is bounded: a holder that does not end on TERM (it
+/// ignores it) is KILLed after the 5 s wait and reaped, so the entry goes on. And a
+/// STOPPED holder ends too, its lock free (bash's `wait` continues a stopped child
+/// when job control is off, so TERM then ends it; the KILL is the backstop).
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md.
+#[test]
+fn heal_release_ends_a_stopped_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, text, took) = entry_run(
+        dir.path(),
+        "( trap '' TERM; exec sleep 60 ) & heal_holder=$!\nsleep 0.3\nheal_release\nexit 0\n",
+        20,
+    );
+    assert_eq!(code, Some(0), "took {took:.1} s: {text}");
+    assert!(took < 15.0, "took {took:.1} s");
+    let dir = tempfile::tempdir().unwrap();
+    let td = dir.path().join("t");
+    profile(&td.join("debug"));
+    let (code, text, took) = entry_run(
+        &td,
+        "heal_target t debug || exit 1\n[ -n \"$heal_holder\" ] || exit 7\n\
+         kill -STOP \"$heal_holder\"\nheal_release\nexit 0\n",
+        30,
+    );
+    assert_eq!(code, Some(0), "took {took:.1} s: {text}");
+    assert!(took < 20.0, "took {took:.1} s");
+    assert!(free(&td.join(".heal-debug.lock")), "{text}");
+}
+
+/// ⟨r2, sol⟩ `hold` watches its owner while it waits for the locks too: the owner
+/// ends during the wait (a reset waits for the heal lock exclusive, held by a peer)
+/// and the holder fails at once (exit 4), not at the end of its 60 s wait.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md.
+#[test]
+fn hold_ends_when_its_owner_ends_during_the_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let td = dir.path().join("t");
+    profile(&td.join("debug"));
+    // No marker: the check must reset, so it waits for the lock exclusive.
+    // A peer holding it shared: flock and its sleep in a group of their own, ended
+    // together below (killing flock alone leaves the sleep with the test's output).
+    let lock = td.join(".heal-debug.lock");
+    let mut peer = {
+        use std::os::unix::process::CommandExt;
+        crate::clean_env::command("flock")
+            .args(["-s", lock.to_str().unwrap(), "sleep", "30"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+    let t0 = std::time::Instant::now();
+    while free(&lock) {
+        assert!(t0.elapsed().as_secs() < 10, "the peer never locked");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let mut owner = crate::clean_env::command("sleep")
+        .arg("30")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut holder = crate::clean_env::command("python3")
+        .arg(SCRIPT)
+        .args(["hold", "--wait", "60", "--target-dir"])
+        .arg(&td)
+        .args(["--owner", &owner.id().to_string(), "dev"])
+        .env("TARGET_HEAL_TEST", "1")
+        .env("TARGET_HEAL_BOOT_ID", BOOT)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    let t0 = std::time::Instant::now();
+    while holder.try_wait().unwrap().is_none() && t0.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let took = t0.elapsed().as_secs_f64();
+    let _ = holder.kill();
+    let out = holder.wait_with_output().unwrap();
+    let _ = crate::clean_env::command("kill")
+        .args(["-KILL", "--", &format!("-{}", peer.id())])
+        .status();
+    let _ = peer.wait();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(took < 10.0, "took {took:.1} s: {text}");
+    assert_eq!(out.status.code(), Some(4), "{text}");
+    assert!(
+        text.contains("failed 4") && text.contains("ended while waiting"),
+        "{text}"
+    );
+}
+
+/// ⟨r2, sol⟩ macOS is report-only even on a GitHub runner (GITHUB_ACTIONS=true):
+/// `hold` answers `unchecked` and reads nothing under /proc (any /proc read fails
+/// loudly here). Run in-process with `sys.platform` set to darwin.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md.
+#[test]
+fn macos_ci_is_report_only_and_needs_no_proc() {
+    let dir = tempfile::tempdir().unwrap();
+    let td = dir.path().join("t");
+    profile(&td.join("release"));
+    let code = format!(
+        "import builtins, os, sys\n\
+         sys.path.insert(0, {s:?})\n\
+         import target_heal as th\n\
+         real = builtins.open\n\
+         def guarded(p, *a, **k):\n    \
+             if str(p).startswith('/proc'):\n        raise AssertionError('read ' + str(p))\n    \
+             return real(p, *a, **k)\n\
+         builtins.open = guarded\n\
+         sys.platform = 'darwin'\n\
+         sys.exit(th.main(['hold', '--target-dir', {td:?}, '--owner', str(os.getppid()), 'release']))\n",
+        s = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts"),
+        td = td.to_str().unwrap()
+    );
+    let out = crate::clean_env::command("python3")
+        .args(["-c", &code])
+        .env("GITHUB_ACTIONS", "true")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let text = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert_eq!(stdout.lines().next(), Some("unchecked"), "{text}");
+    assert!(text.contains("not checked on this host"), "{text}");
+}
+
 /// seed-target's copy (`seed`): only profiles checked this boot, with no empty
 /// output and no unfinished build, are copied; the copy has fresh markers and no
 /// lock files, and is published in one rename that never replaces a folder.

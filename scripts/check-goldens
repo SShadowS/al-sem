@@ -252,6 +252,7 @@ fi
 
 build_entry check-goldens || exit 1
 [ -n "$heal_holder" ] || heal_target check-goldens debug || exit 1
+heal_lease check-goldens # ⟨TLS-308 r2⟩ the regen's holder still holds them (else exit 2)
 # ⟨TLS-308⟩ Ended normally (any exit code): this entry's in-flight record goes.
 rc=0
 cargo nextest run --profile goldens "${targets[@]}" || rc=$?
