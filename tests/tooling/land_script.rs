@@ -2595,21 +2595,16 @@ fn land_publishes_only_what_ci_steps_itself_would_record() {
         &["tools/tls-58-x"],
         &[(
             "STUB_CI_STEPS_HOOK",
-            "git update-index --skip-worktree CHANGELOG.md",
+            "git update-index --skip-worktree a.txt",
         )],
     );
     assert_eq!(code, Some(1), "{text}");
     assert!(
-        text.contains(
-            "the gate worktree has an assume-unchanged or skip-worktree entry (S CHANGELOG.md)"
-        ),
+        text.contains("the gate worktree has an assume-unchanged or skip-worktree entry (S a.txt)"),
         "{text}"
     );
     assert!(records().is_empty(), "{text}");
-    git::run(
-        &r.gate,
-        &["update-index", "--no-skip-worktree", "CHANGELOG.md"],
-    );
+    git::run(&r.gate, &["update-index", "--no-skip-worktree", "a.txt"]);
     // A hidden entry in land's grammar checkout (made by the run above).
     git::run(
         &r.land_grammar(),
