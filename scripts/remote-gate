@@ -212,7 +212,12 @@ for i in 0 1; do
 done
 if ((prc != 0)); then
     # ssh's own line comes first; git's "fatal: Could not read ..." after it.
-    [[ "$src" != 75 && "$src" != 255 ]] || unavailable "$src" "$(grep -m 1 -v '^[[:space:]]*$' "$out" | tr -d '\r')"
+    if [[ "$src" == 75 || "$src" == 255 ]]; then
+        why="$(grep -m 1 -v '^[[:space:]]*$' "$out" | tr -d '\r')"
+        # The second address was tried: the first one's reason too.
+        ((i == 0)) || why="${hosts[0]}: $(grep -m 1 -v '^[[:space:]]*$' "$tmp/push0" | tr -d '\r'); $host: $why"
+        unavailable "$src" "$why"
+    fi
     say "push of $sha failed (git exit $prc, ssh exit ${src:-none}); no fallback"
     # Never 0 (ssh can exit 0 while git's push fails) and never 75/255 (no fallback).
     [[ "$src" =~ ^[1-9][0-9]*$ ]] && exit "$src"
@@ -237,8 +242,8 @@ if ((rc != 0)); then
     say "the laptop's run failed (rc $rc); no fallback"
     # ⟨TLS-297 r1⟩ 64 is gate-cmd's refusal: a request or a commit it does not take.
     ((rc != 64)) || say "gate-cmd refused '$request $sha': check that its gate-cmd takes '$request' (TLS-294, TLS-297), or unset ALSEM_REMOTE_GATE to run it on server1"
-    # ⟨TLS-322⟩ 70 is gate-cmd's memory kill.
-    ((rc != 70)) || say "a process was killed for memory: re-run; this is not a test failure"
+    # ⟨TLS-322⟩ 70: gate-cmd could not judge the run (a memory kill, or another reason).
+    ((rc != 70)) || say "gate-cmd could not judge this run; its own line above says why (a process killed for memory, for one): re-run; this is not a test failure"
     exit "$rc"
 fi
 if ((st[1] != 0)); then

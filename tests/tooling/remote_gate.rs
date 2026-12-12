@@ -548,9 +548,17 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     );
     assert!(r.local && r.code == Some(0), "{}", r.text);
 
-    // 255 on the push (git itself exits 128): the same fallback, no run-test.
+    // 255 on the push (git itself exits 128): the same fallback, no run-test, and each
+    // address's own reason.
     let r = f.run(&["ci-steps", "test"], &[REMOTE, ("PUSH_RC", "255")]);
-    assert!(r.text.contains("laptop unavailable (rc 255) (ssh: connect to host stub port 22: Connection refused), running locally"), "{}", r.text);
+    let why = "ssh: connect to host stub port 22: Connection refused";
+    assert!(
+        r.text.contains(&format!(
+            "laptop unavailable (rc 255) ({HOST}: {why}; gate@172.17.0.1: {why}), running locally"
+        )),
+        "{}",
+        r.text
+    );
     assert!(r.local && !r.ssh.contains("run-test"), "{}", r.text);
 
     // A push the laptop refuses (64), and one git fails while its ssh exits 0:
@@ -700,7 +708,7 @@ fn remote_gate_keeps_a_delivered_red_and_names_a_memory_kill() {
     assert!(!r.local && r.stamp.is_none(), "{}", r.text);
     assert!(
         r.text.contains(
-            "remote-gate: a process was killed for memory: re-run; this is not a test failure"
+            "remote-gate: gate-cmd could not judge this run; its own line above says why"
         ),
         "{}",
         r.text

@@ -1218,19 +1218,49 @@ fn command_is_keyed_at_its_phase() {
 /// ⟨TLS-322⟩ A process killed for memory in the container during the run fails it, with
 /// every phase green: the count is first read before the build and last read after the
 /// end check (the run's last cargo call). A count that is gone or lower at the end fails
-/// it too, and one missing at the start stops it before the build. No record of either
-/// kind is written. The log file only serves `--summary=`: one that cannot be written
-/// hides nothing. On a failed build a kill beats the host suspend's VOID.
+/// it too, and one missing at the start stops it before the build; a failed read is no
+/// count, whatever it printed, and a failed `uname -s` is not "another system". No record
+/// of either kind is written. The log file only serves `--summary=`: one that cannot be
+/// written hides nothing, and a run with no final count never replays as a pass. On a
+/// failed build a kill beats the host suspend's VOID.
+#[cfg(target_os = "linux")] // other systems have no count: the gate says so and goes on
 #[test]
 fn a_memory_kill_fails_the_run() {
     const KILLS: &str = "cdo-gate: FAIL: OUT OF MEMORY: 2 process(es) in this container were \
         killed for memory during this run. Re-run it. This is not a test failure; never score \
         it as one.";
     const UNJUDGED: &str = "cdo-gate: FAIL: this container's count of memory kills can't be judged";
-    let run = |at: &str, act: &str| {
+    const NO_COUNT: &str =
+        "cdo-gate: FAIL: this run has no final count of memory kills: not judged.";
+    // A `cat` that prints memory.events whole and then fails while `<it>.fail` exists.
+    let fixture = || {
         let fx = Fx::new();
+        write(&fx.root.join("cg/memory.events"), "oom 9\noom_kill 3\n");
+        let bin = fx.root.join("stub/bin");
+        let cat = real("cat", &bin);
+        exe(
+            &bin.join("cat"),
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in */cg/memory.events) '{0}' \"$1\" && [ ! -e \"$1.fail\" ]; exit ;; esac\n\
+                 exec '{0}' \"$@\"\n",
+                cat.display()
+            ),
+        );
+        fx
+    };
+    let replay = |fx: &Fx, r: &Run| {
+        let out = crate::clean_env::command("bash")
+            .arg(fx.repo().join("scripts/cdo-gate"))
+            .arg(format!("--summary={}", r.logs().display()))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        text
+    };
+    let run = |at: &str, act: &str| {
+        let fx = fixture();
         let events = fx.root.join("cg/memory.events");
-        write(&events, "oom 9\noom_kill 3\n");
         let act = act.replace("EVENTS", events.to_str().unwrap());
         let sleep = fx.root.join("sleep.jsonl");
         write(&sleep, "");
@@ -1264,9 +1294,15 @@ fn a_memory_kill_fails_the_run() {
             UNJUDGED,
         ),
         (
+            "a read that fails after it printed",
+            "STUB_AT_RECHECK",
+            ": > 'EVENTS.fail'",
+            UNJUDGED,
+        ),
+        (
             "a log file that cannot be written",
             "STUB_AT_RECHECK",
-            "for d in \"$PWD\"/target/cdo-gate-logs/*/; do mkdir \"$d/memory-kill\"; done; echo 'oom_kill 5' > 'EVENTS'",
+            "for d in \"$PWD\"/target/cdo-gate-logs/*/; do rm \"$d/memory-kill\"; mkdir \"$d/memory-kill\"; done; echo 'oom_kill 5' > 'EVENTS'",
             KILLS,
         ),
     ] {
@@ -1285,17 +1321,26 @@ fn a_memory_kill_fails_the_run() {
         );
         assert_eq!(fx.records(), [], "{what}: {}", r.text);
         assert!(!fx.root.join("presubmit").exists(), "{what}: {}", r.text);
-        if what == "a kill in the end check" {
-            let replay = crate::clean_env::command("bash")
-                .arg(fx.repo().join("scripts/cdo-gate"))
-                .arg(format!("--summary={}", r.logs().display()))
-                .output()
-                .unwrap();
-            let replayed = String::from_utf8_lossy(&replay.stdout);
-            assert_eq!(replay.status.code(), Some(1), "{replayed}");
-            assert!(replayed.contains(said), "{replayed}");
-        }
+        let again = if what.starts_with("a log file") {
+            NO_COUNT
+        } else {
+            said
+        };
+        let text = replay(&fx, &r);
+        assert!(text.contains(again), "{what}: {text}");
     }
+    // Every phase green, then the run ends before its last count (its build folders'
+    // holder dies): the replay is no pass.
+    let (fx, r) = run(
+        "STUB_AT_RECHECK",
+        "pkill -KILL -f \"hold --target-dir $PWD/target\"",
+    );
+    assert_eq!(r.code, Some(2), "{}", r.text);
+    let text = replay(&fx, &r);
+    assert!(
+        text.contains(NO_COUNT) && !text.contains(" FAILED "),
+        "{text}"
+    );
     // A failed build in a window a host suspend overlapped: VOID, and with a kill FAIL.
     let suspend = "t=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{\"suspended\":\"%s\",\"resumed\":\
         \"%s\",\"seconds\":0,\"kind\":\"suspend\"}\\n' \"$t\" \"$t\" >> \"$CDO_SLEEP_LOG\"";
@@ -1305,13 +1350,29 @@ fn a_memory_kill_fails_the_run() {
     assert_eq!(r.code, Some(1), "{}", r.text);
     assert!(r.text.contains(KILLS), "{}", r.text);
     assert!(!r.text.contains("cdo-gate: VOID\n"), "{}", r.text);
-    // No count at the start: nothing is built.
-    if cfg!(target_os = "linux") {
-        let fx = Fx::new();
-        let r = fx.gate(&[], &[("CDO_GATE_CGROUP", fx.root.to_str().unwrap())]);
-        assert_eq!(r.code, Some(1), "{}", r.text);
-        assert!(r.text.contains("nothing was built"), "{}", r.text);
-        assert_eq!(fx.calls(), "", "{}", r.text);
+    // No count at the start, or no answer to what system this is: nothing is built.
+    for what in ["no file", "a failed read", "a failed uname"] {
+        let fx = fixture();
+        let cg = fx.root.join("cg");
+        match what {
+            "no file" => std::fs::remove_file(cg.join("memory.events")).unwrap(),
+            "a failed read" => write(&cg.join("memory.events.fail"), ""),
+            _ => {
+                let bin = fx.root.join("stub/bin");
+                let uname = real("uname", &bin);
+                exe(
+                    &bin.join("uname"),
+                    &format!(
+                        "#!/bin/sh\n[ \"$1\" != -s ] || exit 1\nexec '{}' \"$@\"\n",
+                        uname.display()
+                    ),
+                );
+            }
+        }
+        let r = fx.gate(&[], &[("CDO_GATE_CGROUP", cg.to_str().unwrap())]);
+        assert_eq!(r.code, Some(1), "{what}: {}", r.text);
+        assert!(r.text.contains("nothing was built"), "{what}: {}", r.text);
+        assert_eq!(fx.calls(), "", "{what}: {}", r.text);
     }
 }
 

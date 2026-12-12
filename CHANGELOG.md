@@ -10,8 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed (TLS-322: the scripts are ready for the arm64 laptop)
 
 The development container moves from server1 (x86-64) to an arm64 laptop. The scripts now
-work on both. "Off x86-64" below means `uname -m` does not say `x86_64`. On server1 only the
-memory rules, the build order and the stricter remote answers change.
+work on both. "Off x86-64" below means `uname -m` does not say `x86_64`. On server1 this changes:
+the memory floor, `lib_cdo`'s 2 threads, the tests built before the release build, `cdo-gate`'s
+failure on a memory kill, `remote-gate`'s second push address and stricter answers, and
+`land --gh-ci`'s `ci.yml` check.
 
 **The image** (`.kraken/Dockerfile`) builds on arm64 as well: cargo-nextest, tree-sitter,
 actionlint and shellcheck pick their download by machine type, and the arm64 actionlint and
@@ -25,27 +27,36 @@ shellcheck archives have their own sha256 pins.
 - Both addresses are checked for git URL rewrites first, and a git config that cannot be read
   stops the run.
 - `run-test` needs its exact PASS line, as `run-task` did. A failure the gate did deliver is
-  red even when it arrives at the time limit. Exit 70, a process killed for memory, is red and
-  says to run again.
+  red even when it arrives at the time limit. Exit 70, a run the gate could not judge (a process
+  killed for memory, for one), is red, points to the gate's own line and says to run again.
+- When neither address answers, the message gives both reasons.
 
-**What refuses off x86-64**, before anything is built or taken:
+**What refuses off x86-64**, before it builds anything or takes the CDO slot:
 - `ci-steps all` and `ci-steps perf-bounds` (exit 2). `untimed`, `task` and `test` work.
 - `land` without `--gh-ci` (exit 2).
 - `land` with product code (exit 1): it needs a speed check. The merged tree is compared with
   `origin/master`, read fresh, so a product commit that sits only on the local master counts
   too. A landing that changes `ci.yml` goes through a GitHub pull request (TLS-324).
-- `cdo-slot --timed` (exit 6), and so `cdo-speed` and `cdo-before-after`, and a `cdo-gate` whose
-  speed phase would run (exit 1). TLS-323 brings timed runs, and with them product landings, to
-  the laptop.
+- `land` without `--no-speed=<reason>` when `cdo-gate` would run its speed phase (exit 1), before
+  any push: a change to `.claude/` or to `cdo-speed` itself, for example.
+- A `cdo-gate` whose speed phase would run (exit 1), `cdo-speed` (exit 2, `--warm` too),
+  `cdo-before-after` (exit 1, `--dry-run` too) and `cdo-slot --timed` (exit 6). A script of your
+  own that builds first and then asks for a timed slot has still built. TLS-323 brings timed runs,
+  and with them product landings, to the laptop.
+
+**`land --gh-ci` compares `ci.yml` with `origin/master`**, read fresh, on every host and in the dry
+run. GitHub runs the landing's own `ci.yml`, so a landing that changes it would judge itself. Before,
+it was compared with the local master, which can hold a change a failed push left there. When
+`origin/master` cannot be read, the landing is refused.
 
 **One memory rule** (`scripts/mem-floor`) for `land`, `cdo-slot` and `cdo-gate`'s parallel
 layout. Free memory is what the host AND the container have left; before, `land` and `cdo-slot`
 read only the host. The default floor is the smaller of 20 GB and the container's limit less 4
 (it was 35 GB); 20 when the limit cannot be read. On the laptop the gate container gets 10 GB
 and the development container 17 GB, so the floor there is 13 GB. The floor decides only who may
-start; TLS-325 keeps lanes from building there while another session holds the slot.
-`LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB`
-still override it, and 0 asks for nothing.
+start: a lane can still build there while another session holds the slot, until a later card,
+TLS-325, stops that. `LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB` still override the floor, and 0
+asks for nothing.
 
 **`cdo-gate` runs `lib_cdo` at 2 threads** in every layout and in `--only lib` (4 before, 4 down
 to 1 beside the impact phase). One run each, five long tests, server1, cores 8-11:
@@ -66,19 +77,22 @@ sampled once a second: the tests' debug build 7.5 GiB, the release-fast build 6.
 | Build order | Jobs | Peak | Time |
 |---|---|---|---|
 | both at once (an earlier commit, `056bdde43`) | 12 | 15.55 GiB | 15 min 4 s |
-| both at once (the same commit) | 4 | 11.37 GiB | 16 min 14 s |
-| the tests' build first | 4 | 7.87 GiB | 16 min 25 s |
-| the tests' build first, container limited to 10 GB | 4 | not measured; passed | 17 min 8 s |
+| both at once (`056bdde43`) | 4 | 11.37 GiB | 16 min 14 s |
+| the tests' build first (`f533b0d35`) | 4 | 7.87 GiB | 16 min 25 s |
+| the tests' build first (`f533b0d35`), container limited to 10 GB | 4 | 7.85 GiB | 17 min 8 s |
 
-When the tests' build fails, the run ends FAILED at `test`, no test runs, and the release build still
-runs and reports. Step counts, headers and verdict lines are unchanged.
+In the last run the container's total reached its 10 GB limit, because file cache filled the rest;
+no process was killed.
+
+When the tests' build fails, the run ends FAILED at `test` (VOID when a host suspend overlapped it),
+no test runs, and the release build still runs and reports. Step counts, headers and verdict lines are unchanged.
 
 **`cdo-gate` fails when a process was killed for memory** in its container during the run, also
 when every test passed: `FAIL: OUT OF MEMORY`, with no pass record and no pre-submit record. The
 kernel's count is first read before the build and last read after the gate's own last work; a
 count that is missing or lower at the end fails too, and one that cannot be read at the start
-stops the gate before it builds. It beats a host suspend's VOID. Run it again: it is not a test
-failure.
+stops the gate before it builds. `--summary` of a run that ended before its last count says FAIL,
+not judged. A kill beats a host suspend's VOID. Run it again: it is not a test failure.
 
 Tests give their scripts a stand-in `uname` and a stand-in memory count, so the suite runs the
 same on both machines. One proof per rule: /work/.al-sem/tools-notes/tls322/proofs.md.

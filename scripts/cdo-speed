@@ -1123,6 +1123,13 @@ def warm_entry(repo):
     return True
 
 
+def no_timed_host():
+    """⟨TLS-322⟩ Why this host can't time anything (cdo-before-after asks too), or None.
+    Every mode, --warm too: its binary would wait unused until TLS-323."""
+    arch = subprocess.run(["uname", "-m"], capture_output=True, text=True).stdout.strip()
+    return None if arch == "x86_64" else f"no timed run on this host ({arch}) until TLS-323"
+
+
 def timed_hold(repo):
     """⟨TLS-89⟩ Mark the CDO slot's hold timed for the rest of this run (after its
     builds, before the first timed call), so no build runs beside the timing: the
@@ -3293,6 +3300,9 @@ def main():
 
     if not sys.platform.startswith("linux"):
         log("this gate reads /proc: Linux only")
+        return 2
+    if why := no_timed_host():
+        log(f"REFUSED: {why}: built and timed nothing")
         return 2
     # ⟨TLS-311⟩ A stand-in zone folder only under a test (defence in depth: an
     # older land, whose hook list lacks it, must not pass one through to a gate).

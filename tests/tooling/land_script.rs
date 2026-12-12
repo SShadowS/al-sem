@@ -67,13 +67,14 @@ impl Repo {
             .map(str::to_string)
             .collect()
     }
-    /// The branches origin has.
+    /// The branches origin has beside master.
     fn remote_branches(&self) -> Vec<String> {
         self.git(
             &self.root.join("origin.git"),
             &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
         )
         .lines()
+        .filter(|b| *b != "master")
         .map(str::to_string)
         .collect()
     }
@@ -382,6 +383,8 @@ fn repo() -> Repo {
         &r.main,
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
+    // ⟨TLS-322⟩ --gh-ci compares a landing with origin's master.
+    git::run(&r.main, &["push", "-q", "origin", "master"]);
     // ⟨TLS-299⟩ The operator's designation file: this main checkout, gate worktree
     // and land grammar checkout (real paths).
     let real = std::fs::canonicalize(&r.root).unwrap();
@@ -3317,6 +3320,50 @@ fn land_gh_ci_refuses_a_landing_that_changes_ci_yml() {
     assert!(r.remote_branches().is_empty());
 }
 
+/// ⟨TLS-322⟩ What a dispatch would run is judged against origin's master, on every host:
+/// a docs landing on a local master with an unpublished ci.yml change (a failed push left
+/// it there) is refused, and so is one when origin's master can't be read. The dry run
+/// predicts it; nothing is pushed or dispatched, and no slot is taken.
+#[test]
+fn land_gh_ci_refuses_an_unpublished_ci_yml_change() {
+    let r = repo();
+    let workflow = r.main.join(".github/workflows/ci.yml");
+    std::fs::create_dir_all(workflow.parent().unwrap()).unwrap();
+    std::fs::write(&workflow, "name: x\n").unwrap();
+    git::run(&r.main, &["add", ".github"]);
+    git::run(&r.main, &["commit", "-qm", "unpublished"]);
+    r.branch("tools/tls-61-docs", &[("docs/n.md", b"x\n")]);
+    let x86 = |args: &[&str]| r.gh_land(&args[1..], GH_LIST, &[GH_GREEN], &[]);
+    let arm = |args: &[&str]| arm_land(&r, args);
+    let hosts: [&dyn Fn(&[&str]) -> (Option<i32>, String); 2] = [&x86, &arm];
+    let refused = |why: &str| {
+        for land in hosts {
+            for args in [
+                &["--gh-ci", "--dry-run", "tools/tls-61-docs"][..],
+                &["--gh-ci", "tools/tls-61-docs"],
+            ] {
+                let (code, text) = land(args);
+                assert_eq!(code, Some(1), "{args:?}: {text}");
+                assert!(text.contains(why), "{args:?}: {text}");
+                assert!(
+                    r.gh_calls().iter().all(|c| !c.contains("workflow run")),
+                    "{:?}",
+                    r.gh_calls()
+                );
+                assert!(r.remote_branches().is_empty(), "{:?}", r.remote_branches());
+                assert!(r.calls().is_empty(), "{:?}", r.calls());
+                assert!(!r.root.join("slot").exists(), "{args:?}: it took the slot");
+            }
+        }
+    };
+    refused("the landing changes .github/workflows/ci.yml");
+    git::run(
+        &r.root.join("origin.git"),
+        &["update-ref", "-d", "refs/heads/master"],
+    );
+    refused("cannot compare the landing with origin's master");
+}
+
 /// ⟨TLS-322⟩ `land <args>` with the stub gh, on an arm64 host.
 fn arm_land(r: &Repo, args: &[&str]) -> (Option<i32>, String) {
     r.gh_answers(GH_LIST, &[GH_GREEN]);
@@ -3348,7 +3395,6 @@ fn land_off_x86_64_needs_gh_ci() {
     assert!(!r.root.join("logs").exists() && !r.root.join("slot").exists());
     assert!(r.calls().is_empty(), "{:?}", r.calls());
 
-    git::run(&r.main, &["push", "-q", "origin", "master"]);
     r.branch(
         "tools/tls-62-ci",
         &[(".github/workflows/ci.yml", b"name: x\n")],
@@ -3371,11 +3417,13 @@ fn land_off_x86_64_needs_gh_ci() {
 /// run and before the landing branch, any push, dispatch or slot, whatever `--no-speed`
 /// says. Judged on the merged tree against origin's master as it is now, so a commit only
 /// local master has counts, and not being able to read it refuses too. Docs, scripts and
-/// tests land.
+/// tests land. So is one whose cdo-gate would run its speed phase, by cdo-gate's own rule
+/// (an agents' file, the speed check itself), until `--no-speed` is given.
 #[test]
 fn land_off_x86_64_refuses_product_code() {
     let r = repo();
-    git::run(&r.main, &["push", "-q", "origin", "master"]);
+    r.branch("tools/tls-65-agents", &[(".claude/x", b"x\n")]);
+    r.branch("tools/tls-66-speed", &[("scripts/cdo-speed", b"x\n")]);
     r.branch(
         "tools/tls-61-docs",
         &[
@@ -3392,8 +3440,8 @@ fn land_off_x86_64_refuses_product_code() {
     );
     git::run(&r.main, &["switch", "-q", "master"]);
 
-    let refused = |branch: &str, why: &str| {
-        for extra in [&["--dry-run"][..], &[], &["--no-speed=docs only"]] {
+    let refused_with = |extras: &[&[&str]], branch: &str, why: &str| {
+        for extra in extras {
             let before = r.refs();
             let mut args = vec!["--gh-ci"];
             args.extend_from_slice(extra);
@@ -3411,19 +3459,36 @@ fn land_off_x86_64_refuses_product_code() {
             assert!(r.calls().is_empty(), "{:?}", r.calls());
             assert!(!r.root.join("slot").exists(), "{args:?}: it took the slot");
         }
-        assert!(
-            r.remote_branches().iter().all(|b| b == "master"),
-            "{:?}",
-            r.remote_branches()
+        assert!(r.remote_branches().is_empty(), "{:?}", r.remote_branches());
+    };
+    let refused = |branch: &str, why: &str| {
+        refused_with(
+            &[&["--dry-run"], &[], &["--no-speed=docs only"]],
+            branch,
+            why,
         );
     };
     let product = |path: &str| {
         format!(
-            "refused: {path} is product code, and product landings need a speed check, which this host (aarch64) can't give until TLS-323 lands"
+            "refused: {path} is product code (or local master is behind origin), and product landings need a speed check, which this host (aarch64) can't give until TLS-323 lands"
         )
     };
     refused("tools/tls-58-x", &product("f58.txt"));
     refused("tools/tls-64-mv", &product("a.txt"));
+    for (branch, path) in [
+        ("tools/tls-65-agents", ".claude/x"),
+        ("tools/tls-66-speed", "scripts/cdo-speed"),
+    ] {
+        refused_with(
+            &[&["--dry-run"], &[]],
+            branch,
+            &format!(
+                "refused: cdo-gate would run its speed phase (for {path}), which this host (aarch64) can't until TLS-323 lands: give --no-speed=<reason>"
+            ),
+        );
+        let (code, text) = arm_land(&r, &["--gh-ci", "--dry-run", "--no-speed=no alsem", branch]);
+        assert_eq!(code, Some(0), "{text}");
+    }
 
     let docs = ["--gh-ci", "--dry-run", "tools/tls-61-docs"];
     let (code, text) = arm_land(&r, &docs);
@@ -3435,8 +3500,8 @@ fn land_off_x86_64_refuses_product_code() {
     refused("tools/tls-61-docs", &product("a.txt"));
     git::run(&r.main, &["push", "-q", "origin", "master"]);
 
-    // origin is ahead by a commit this repository has not got: fetched to compare, and
-    // no ref moves.
+    // origin is ahead by a commit this repository has not got, tagged: fetched to
+    // compare, and no ref moves or appears.
     let other = r.root.join("other");
     git::run(
         &r.root,
@@ -3444,7 +3509,8 @@ fn land_off_x86_64_refuses_product_code() {
     );
     std::fs::write(other.join("a.txt"), "elsewhere\n").unwrap();
     git::run(&other, &["commit", "-qam", "elsewhere"]);
-    git::run(&other, &["push", "-q", "origin", "master"]);
+    git::run(&other, &["tag", "v9"]);
+    git::run(&other, &["push", "-q", "origin", "master", "v9"]);
     refused("tools/tls-61-docs", &product("a.txt"));
     git::run(&r.main, &["push", "-qf", "origin", "master"]);
 
@@ -3460,7 +3526,7 @@ fn land_off_x86_64_refuses_product_code() {
     let (code, text) = arm_land(&r, &docs);
     assert_eq!(code, Some(1), "{text}");
     assert!(
-        text.contains("refused: cannot compare the landing with origin's master"),
+        text.contains("cannot compare the landing with origin's master"),
         "{text}"
     );
 }

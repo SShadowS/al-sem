@@ -117,7 +117,9 @@ fn speed_gate_times_nothing_beside_a_build() {
         .env("CDO_SLOT_TOKEN", "tok-speed")
         .output()
         .unwrap();
-    let run = crate::cdo_slot::owned(&mut crate::clean_env::command("python3"))
+    // ⟨TLS-322⟩ On x86-64: elsewhere it refuses with the same exit before any drain.
+    let mut speed = crate::clean_env::command("python3");
+    let run = crate::on_host(crate::cdo_slot::owned(&mut speed), "x86_64")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .arg(ws.path())
         .args(["--base-exe", exe, "--head-exe", exe, "--out"])
@@ -133,6 +135,7 @@ fn speed_gate_times_nothing_beside_a_build() {
         .env("CDO_SLOT_TIMED_WAIT_S", "1")
         .output()
         .expect("spawn python3 scripts/cdo-speed");
+    let build_pid = build.0.id().to_string();
     drop(build);
     drop(holder);
     assert!(held.status.success(), "{held:?}");
@@ -143,6 +146,11 @@ fn speed_gate_times_nothing_beside_a_build() {
     );
     assert_eq!(run.status.code(), Some(2), "{text}");
     assert!(text.contains("timed nothing"), "{text}");
+    let drain = text
+        .lines()
+        .find(|l| l.contains("--timed refused: build processes still running after 1 s: "))
+        .unwrap_or_else(|| panic!("no drain refusal: {text}"));
+    assert!(drain.contains(&build_pid), "{build_pid}: {drain}");
     assert!(!text.contains("round 0"), "{text}");
 }
 
@@ -1420,15 +1428,31 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     );
 }
 
-/// ⟨TLS-322⟩ Off x86-64 a full gate with its speed phase stops before it builds anything
-/// (no cargo call): the phase can't run there until TLS-323. `--no-speed` gets past that.
+/// ⟨TLS-322⟩ Off x86-64 a gate whose speed phase would run stops before it takes the slot
+/// or builds anything (no cargo call): the phase can't run there until TLS-323.
+/// `--no-speed`, or a diff with no product code, gets past that. cdo-speed (`--warm`
+/// too) and cdo-before-after (`--dry-run` too) stop the same way. In a checkout of its
+/// own: the rule reads the checkout's diff.
 ///
-/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
+/// Proofs (with Edit, reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
 #[cfg(unix)]
 #[test]
-fn cdo_gate_with_speed_stops_before_its_build_off_x86_64() {
+fn timed_scripts_stop_before_slot_and_build_off_x86_64() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    copy_gate_scripts(&repo);
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-before-after"),
+        repo.join("scripts/cdo-before-after"),
+    )
+    .unwrap();
+    std::fs::create_dir(repo.join("tests")).unwrap();
+    std::fs::write(repo.join("tests/x.rs"), "one\n").unwrap();
+    crate::git::run(&repo, &["init", "-q", "-b", "master"]);
+    crate::git::run(&repo, &["add", "-A"]);
+    crate::git::run(&repo, &["commit", "-qm", "base"]);
+    std::fs::write(repo.join("tests/x.rs"), "two\n").unwrap();
     let (cargo, calls) = (dir.path().join("cargo"), dir.path().join("calls"));
     let stub = format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display());
     std::fs::write(&cargo, stub).unwrap();
@@ -1438,14 +1462,15 @@ fn cdo_gate_with_speed_stops_before_its_build_off_x86_64() {
         dir.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    for no_speed in [false, true] {
-        let mut cmd = crate::clean_env::command("bash");
+    let run = |program: &str, script: &str, args: &[&str]| {
+        let mut cmd = crate::clean_env::command(program);
         private_slot(&mut cmd, dir.path())
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
-            .args(no_speed.then_some("--no-speed"))
-            .arg(dir.path())
+            .arg(repo.join("scripts").join(script))
+            .args(args)
+            .current_dir(&repo)
             .env("PATH", &path)
             .env("HOME", dir.path())
+            .env("ALSEM_SPEED_CACHE", dir.path().join("cache"))
             .env("CARGO_TARGET_DIR", dir.path().join("target"))
             .env("CDO_PRESUBMIT_DIR", dir.path().join("presubmit"))
             .env("CDO_PASS_DIR", dir.path().join("pass"));
@@ -1455,16 +1480,52 @@ fn cdo_gate_with_speed_stops_before_its_build_off_x86_64() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(out.status.code(), Some(1), "{text}");
-        assert_eq!(
-            text.contains(
-                "cdo-gate: FAIL: the speed phase can't run on this host (aarch64) until TLS-323"
-            ),
-            !no_speed,
-            "{text}"
+        (out.status.code(), text)
+    };
+    let ws = repo.to_str().unwrap();
+    let no_phase = "cdo-gate: FAIL: the speed phase can't run on this host (aarch64) until TLS-323";
+    std::fs::create_dir(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/x.rs"), "fn x() {}\n").unwrap();
+    let no_timing = "no timed run on this host (aarch64) until TLS-323: built and";
+    for (program, script, args, exit, why) in [
+        ("bash", "cdo-gate", &[ws][..], 1, no_phase),
+        ("python3", "cdo-speed", &[ws], 2, no_timing),
+        ("python3", "cdo-speed", &[ws, "--build-only"], 2, no_timing),
+        ("python3", "cdo-speed", &["--warm", "HEAD"], 2, no_timing),
+        (
+            "python3",
+            "cdo-before-after",
+            &["--ws", ws, "HEAD"],
+            1,
+            no_timing,
+        ),
+        (
+            "python3",
+            "cdo-before-after",
+            &["--ws", ws, "--dry-run", "HEAD"],
+            1,
+            no_timing,
+        ),
+    ] {
+        let (code, text) = run(program, script, args);
+        assert_eq!(code, Some(exit), "{script} {args:?}: {text}");
+        assert!(text.contains(why), "{script} {args:?}: {text}");
+        assert!(!calls.exists(), "{script} {args:?} built: {text}");
+        assert!(
+            !dir.path().join("slot").exists(),
+            "{script} {args:?} went to the slot: {text}"
         );
-        assert_eq!(calls.exists(), no_speed, "{text}");
     }
+    let reaches_its_build = |args: &[&str]| {
+        let (code, text) = run("bash", "cdo-gate", args);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(!text.contains(no_phase), "{args:?}: {text}");
+        std::fs::remove_file(&calls).unwrap_or_else(|_| panic!("{args:?} never built: {text}"));
+    };
+    reaches_its_build(&["--no-speed", ws]);
+    // Only tests/ changed: no speed phase.
+    std::fs::remove_dir_all(repo.join("src")).unwrap();
+    reaches_its_build(&[ws]);
 }
 
 /// TLS-58 review r1: a real `--only harness,l4,lsp,output` run, with a stub

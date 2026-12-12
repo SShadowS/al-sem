@@ -621,8 +621,10 @@ test_ready() {
     check_tested_tree # ⟨TLS-269⟩ the tree these tests see is the one claimed
 }
 # ⟨TLS-322⟩ `test`'s own nextest command, build only: the first half of `all`'s and
-# `untimed`'s test step, before their release build starts. Change the two together, or
-# the tests build again beside the release build.
+# `untimed`'s test step, before their release build starts. Internal (step `test-build`):
+# only those two call it. Change the two commands together, or the tests build again
+# beside the release build. The order is what's guaranteed, not that nothing compiles
+# later: `test` heals its folder again, and a reset then builds beside the release build.
 run_test_build() {
     require_grammar || return 1
     test_ready || return 1
