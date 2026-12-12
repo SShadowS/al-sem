@@ -5867,6 +5867,8 @@ esac"#,
             .env("HOME", dir.path())
             .env("TREE_SITTER_AL_PATH", &grammar)
             .env("CARGO_TARGET_DIR", dir.path().join("target"))
+            // ⟨TLS-316⟩ perf-bounds sweeps and fills it: never the host's.
+            .env("TMPDIR", dir.path())
             .env("GE_LOG", &log)
             .env("GE_RC", rc)
             .env("WIN_COUNT", &count)

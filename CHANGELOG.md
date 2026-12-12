@@ -79,6 +79,10 @@ proof per rule (design /work/.al-sem/tools-notes/tls318/design.md).
   the step and the test binary it runs keep locked (`flock`) until both are gone. The next
   perf-bounds step that builds its test binary, run by the same user with the same
   `TMPDIR`, removes such folders whose lock is free, before it takes the build lock.
+  Making a folder and removing old ones take one more lock, the file
+  `alsem-perf-bounds-<uid>.lock` beside them, so a removal never meets a folder that is
+  just being made. Each waits at most 60 s for it: without it nothing is removed, and a
+  step that cannot make its folder refuses (exit 1) and times nothing.
   Folders an older ci-steps left have other names and are not removed.
 - Tests for three refusals that had none: a gate step with no `python3` on the machine, a
   perf-bounds step that cannot read its test binary's identity (`target_heal.py stat`),
