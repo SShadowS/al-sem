@@ -1,33 +1,46 @@
 #!/usr/bin/env bash
 # cdo-slot-guard: build cdo
-# scripts/merge-and-push — land one branch on master: merge, gate, push.
+# scripts/merge-and-push — land one branch on master: merge, check its evidence, push.
 #
 # The one command an agent session runs to land work, so the owner approves
 # it once instead of a different git command line each time. It refuses
 # anything unexpected rather than improvising around it:
+#   - ⟨TLS-299⟩ it runs only as the designated main checkout's own copy, from that
+#     checkout: `<main>/scripts/merge-and-push` with its checkout's top `<main>`, where
+#     <main> is `main=` in the operator's designation file `<git common
+#     dir>/alsem-designated`. No file, or another copy or checkout: refused;
+#   - ⟨TLS-299 r1⟩ core.hooksPath must be the absolute `<main>/scripts/git-hooks`,
+#     and the checkout must already be on master (it switches nothing);
 #   - the work tree must be clean (tracked files; untracked ones are ignored);
 #   - <branch> must exist and must not be master;
 #   - master must be a fast-forward of origin/master (fetched first), so the
 #     push never rewrites or races the remote;
-#   - a merge conflict aborts the merge and stops, leaving master as it was;
-#   - the task gate (`scripts/ci-steps task`) must pass on the merged master,
-#     else master is reset back to where it was and nothing is pushed. It is
-#     skipped only when a whole `ci-steps task` or `ci-steps all` already passed
-#     on a clean work tree with EXACTLY the merged tree (the record
-#     `ci-steps` writes under `<git common dir>/gate-passed/<tree hash>`), which
-#     is the usual case after the branch gate when master has not moved.
-#     What each trusted record proves, on exactly that tree (TLS-297):
-#       task   fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test: all
-#              on server1, or all on the owner's arm64 laptop (ALSEM_REMOTE_GATE=1)
-#       all    CI's steps: fmt, clippy, clippy-windows, gen-syntax, locale, gate-env,
-#              gate-inert, test, build, perf-bounds; all on server1, or `untimed`
-#              (all but clippy-windows and perf-bounds) on the laptop plus
-#              clippy-windows, build and perf-bounds on server1, in one run's claim
-#       gh-ci  GitHub CI's jobs (`ci-steps all`'s steps, TLS-230), from land --gh-ci
-#     Nothing weaker: an `untimed` pass, a `test` pass or a part of `all` writes none.
-#     A record is trusted only whole: `task <date>[ laptop]`, `all <date>[ laptop+x86]`
-#     (the third word: where it ran) or land's `gh-ci <date> run=N attempt=N sha=<sha>
-#     grammar=<x>`, as the file's one line.
+#   - ⟨TLS-299⟩ the merge is computed with no ref moved (`git merge-tree`); a
+#     conflict stops, master as it was;
+#   - ⟨TLS-299⟩ the merged tree must have TRUSTED evidence before master moves. The
+#     record `<git common dir>/gate-passed/<tree>` is trusted only as one whole line
+#     of one of these forms, for exactly the merged tree:
+#       task <date> laptop repo=<url> sha=<sha> tree=<tree> grammar=<gsha> request=task run=<id>
+#              ci-steps' record of a `task` run whole on the laptop, from its receipt
+#       all <date> land sha=<sha> tree=<tree> grammar=<gsha>
+#              scripts/land's record: `ci-steps all` passed on that tree in the
+#              designated gate worktree, with that grammar (not cdo-gate)
+#       gh-ci <date> run=N attempt=N sha=<sha> grammar=<gsha>
+#              land --gh-ci's: GitHub CI's jobs (`ci-steps all`'s steps, TLS-230)
+#     and, for each, <sha>'s tree is the merged tree and <gsha> is the HEAD of
+#     `<main>/tree-sitter-al` (⟨TLS-299 r1⟩ gh-ci's too); a `task` record's <url> is
+#     origin's (`all` and `gh-ci` carry no origin).
+#     Nothing else counts: no local or split record, no `untimed` or `test` receipt,
+#     no tree stamp, nothing under gate-local/.
+#     With no trusted record it runs the laptop's `task` on the merge commit itself
+#     (`scripts/remote-gate --commit`, before any ref moves) and takes only THAT
+#     run's receipt for that commit and tree. The laptop unavailable (75, 255):
+#     refused, land it instead (scripts/land). It never runs a gate on server1.
+#   - master then only fast-forwards to the merge commit, and only from the master
+#     read at the start: a compare-and-swap of refs/heads/master, with the checkout
+#     still on master; then the checkout's files follow (`git read-tree -m -u`). The
+#     two are not one transaction: a failure after the swap (the checkout left master,
+#     a file in the way) says so loudly, with the recovery command, and pushes nothing.
 # Then `git push origin master` (a plain fast-forward; never --force).
 #
 # It merges the branch's commit (refs/heads/<branch>, read once: a tag of the
@@ -35,14 +48,16 @@
 # exact merge commit. ⟨TLS-59⟩ scripts/land also sets MERGE_EXPECT_MASTER and
 # MERGE_EXPECT_SOURCE (the master and the landing commit its gates saw): then it
 # refuses unless master and the branch are exactly those, and unless the merge
-# gives the gated landing tree (checked before master moves; master then only
-# fast-forwards to the merge commit).
+# gives the gated landing tree.
+#
+# Test hook: MERGE_AND_PUSH_TEST_AFTER_CAS (a shell step between the swap and the
+# symref re-read). Set, it prints a `TEST HOOK:` line, and the run REFUSES on the real
+# repository (common git folder /work/alsem/.git); scripts/land refuses to start with it.
 #
 # Usage: scripts/merge-and-push <branch>
 # Exit: 0 pushed; 1 refused or failed (the message says which step).
+# test-hooks: MERGE_AND_PUSH_TEST_AFTER_CAS
 set -uo pipefail
-# ⟨TLS-290⟩ The task gate below runs on server1, never on the laptop (scripts/remote-gate).
-unset ALSEM_REMOTE_GATE
 
 die() {
     echo "merge-and-push: $*" >&2
@@ -53,18 +68,41 @@ die() {
 branch=$1
 [ "$branch" != master ] || die "the branch to merge must not be master"
 
+self=$(realpath -e -- "$0") || die "cannot resolve $0"
 root=$(git rev-parse --show-toplevel) || die "not in a git checkout"
 cd "$root" || die "cannot enter $root"
+if [ -n "${MERGE_AND_PUSH_TEST_AFTER_CAS+set}" ]; then
+    echo "merge-and-push: TEST HOOK: MERGE_AND_PUSH_TEST_AFTER_CAS=$MERGE_AND_PUSH_TEST_AFTER_CAS"
+    [ "$(realpath -m -- "$(git rev-parse --path-format=absolute --git-common-dir)")" != /work/alsem/.git ] \
+        || die "a test hook is set and this is the real repository: refused, nothing changed"
+fi
+
+# ⟨TLS-299⟩ The trust decision is the designated main checkout's code, run there.
+designation="$(git rev-parse --path-format=absolute --git-common-dir)/alsem-designated"
+main=$(grep -m 1 '^main=' "$designation" 2>/dev/null) \
+    || die "no designation file $designation naming main= (an operator step; see TLS-299): refused"
+main=${main#main=}
+[[ "$main" == /* ]] && main=$(realpath -e -- "$main") \
+    || die "the designation file's main= is not an absolute, existing path: refused"
+[[ "$self" == "$main/scripts/merge-and-push" && "$(realpath -e -- "$root")" == "$main" ]] \
+    || die "not the designated checkout: run $main/scripts/merge-and-push from $main (this is $self in $root): refused"
+
+# ⟨TLS-299 r1⟩ The operator's hook step, checked rather than remembered: a relative
+# core.hooksPath runs each worktree's own, maybe older, hook.
+[[ "$(git config --get core.hooksPath)" == "$main/scripts/git-hooks" ]] \
+    || die "core.hooksPath is not $main/scripts/git-hooks (the TLS-299 operator step, design §7a): refused"
 
 src=$(git rev-parse --verify --quiet "refs/heads/$branch^{commit}") || die "no local branch '$branch'"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "the work tree has uncommitted changes"
+# ⟨TLS-299 r1⟩ The checkout must already be on master: nothing here switches it.
+[ "$(git symbolic-ref -q HEAD)" = refs/heads/master ] \
+    || die "the checkout $main is not on master; switch it there first: refused"
 
 git fetch --quiet origin master || die "git fetch origin master failed"
-git switch --quiet master || die "cannot switch to master"
 git merge-base --is-ancestor origin/master master \
     || die "local master is not a fast-forward of origin/master; resolve that by hand"
 # Master is read once; every check below and the merge use this commit.
-before=$(git rev-parse HEAD) || die "cannot read master"
+before=$(git rev-parse --verify -q refs/heads/master) || die "cannot read master"
 # ⟨TLS-59⟩ scripts/land gated <branch> as built on one exact master and says
 # which; a master that moved since would merge into a tree no gate saw.
 if [ -n "${MERGE_EXPECT_MASTER:-}" ] && [ "$before" != "$MERGE_EXPECT_MASTER" ]; then
@@ -74,89 +112,133 @@ if [ -n "${MERGE_EXPECT_SOURCE:-}" ] && [ "$src" != "$MERGE_EXPECT_SOURCE" ]; th
     die "'$branch' is at ${src:0:8}, not ${MERGE_EXPECT_SOURCE:0:8} as the gates expected; nothing merged: land again"
 fi
 
+# ⟨TLS-299⟩ The merge, computed with no ref moved: `merged` is a commit no ref names
+# until the evidence for its tree is checked.
 if git merge-base --is-ancestor "$src" "$before"; then
     # A landing commit the gates just built is never in the master they expected.
     [ -z "${MERGE_EXPECT_MASTER:-}" ] \
         || die "'$branch' (${src:0:8}) is already in master ${before:0:8}, which the gates did not expect; nothing merged"
     echo "merge-and-push: '$branch' is already in master; nothing to merge"
     merged=$before
-elif [ -n "${MERGE_EXPECT_MASTER:-}" ]; then
-    # ⟨TLS-59⟩ The landing branch was built on the expected master, so the merge
-    # must give exactly its tree (anything else was never gated). Checked before
-    # master is touched; the merge commit is then made from the known parents and
-    # master only fast-forwards to it, so a writer that moved master meanwhile
-    # makes this refuse instead of losing its commit.
-    gated_tree=$(git rev-parse "$src^{tree}") || die "cannot read the tree of '$branch'"
-    merge_tree=$(git merge-tree --write-tree "$before" "$src" 2>/dev/null | head -n 1)
-    [ "$merge_tree" = "$gated_tree" ] \
-        || die "merging '$branch' into master is not the gated tree (not built on ${before:0:8}?); nothing merged"
-    merged=$(git commit-tree "$gated_tree" -p "$before" -p "$src" -m "Merge branch '$branch'" \
+else
+    # Exit 1 on a conflict (it still prints a tree, with conflict markers in it).
+    tree=$(git merge-tree --write-tree "$before" "$src" 2>/dev/null) \
+        || die "merging '$branch' conflicts; master unchanged at ${before:0:8}"
+    tree=${tree%%$'\n'*}
+    [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || die "git merge-tree printed no tree for '$branch'; master unchanged at ${before:0:8}"
+    if [ -n "${MERGE_EXPECT_MASTER:-}" ]; then
+        # ⟨TLS-59⟩ The landing branch was built on the expected master, so the merge
+        # must give exactly its tree (anything else was never gated).
+        [ "$tree" = "$(git rev-parse "$src^{tree}")" ] \
+            || die "merging '$branch' into master is not the gated tree (not built on ${before:0:8}?); nothing merged"
+    fi
+    merged=$(git commit-tree "$tree" -p "$before" -p "$src" -m "Merge branch '$branch'" \
         -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>") || die "cannot make the merge commit"
-    git merge --ff-only --quiet "$merged" \
-        || die "cannot fast-forward master to the merge of '$branch' (master moved, or a file in the checkout is in the way); nothing merged"
-else
-    if ! git merge --no-ff --quiet "$src" -m "Merge branch '$branch'
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"; then
-        git merge --abort 2>/dev/null
-        die "merging '$branch' conflicts; aborted, master unchanged at ${before:0:8}"
-    fi
-    merged=$(git rev-parse HEAD) || die "cannot read the merge"
 fi
-
 tree=$(git rev-parse "$merged^{tree}") || die "cannot read the merged tree"
-pass="$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed/$tree"
-pass_step="" pass_when=""
-# ⟨TLS-294 r2⟩ A record is one whole line (its writers end it with a newline): an
-# empty or cut-off one is not trusted.
-pass_line=""
-if [ -f "$pass" ] && ! IFS= read -r pass_line <"$pass"; then
-    echo "merge-and-push: the gate-passed record for ${tree:0:8} is not one whole line: not trusted"
-    pass_line=""
-fi
-read -r pass_step pass_when pass_where _ <<<"$pass_line"
-# ⟨TLS-294⟩ Only the writers' own steps count: an `untimed` pass is never an `all`
-# pass, so any other step name (one ci-steps never records) runs the task gate.
-case "$pass_step" in task | all | gh-ci) ;; *)
-    [ -z "$pass_step" ] || echo "merge-and-push: the gate-passed record for ${tree:0:8} names '${pass_step}', not task, all or gh-ci: not trusted"
-    pass_step="" ;;
-esac
-# ⟨TLS-297 r1⟩ And only the whole record as its writer writes it (ci-steps'
-# record_gate_pass, land's gh-ci line): a step name alone is no record.
-iso='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)'
-case "$pass_step" in
-    task) form="^task $iso( laptop)?\$" ;;
-    all) form="^all $iso( laptop\\+x86)?\$" ;;
-    # ⟨r2⟩ land always writes the details.
-    gh-ci) form="^gh-ci $iso run=[0-9]+ attempt=[0-9]+ sha=[0-9a-f]{40} grammar=[^ ]+\$" ;;
-esac
-if [ -n "$pass_step" ] && [[ ! "$pass_line" =~ $form ]]; then
-    echo "merge-and-push: the gate-passed record for ${tree:0:8} is not '<step> <date>[ <where>]' as its writer writes it: not trusted"
-    pass_step=""
-fi
-# ⟨TLS-297 r2⟩ And that line is the whole file: no writer adds a second line.
-if [ -n "$pass_step" ] && [[ "$(cat "$pass"; echo .)" != "$pass_line"$'\n.' ]]; then
-    echo "merge-and-push: the gate-passed record for ${tree:0:8} holds more than its one line: not trusted"
-    pass_step=""
-fi
-if [ -n "$pass_step" ]; then
-    # ⟨TLS-228⟩ `scripts/land --gh-ci` records `gh-ci`: GitHub CI's jobs on
-    # this exact tree, which are `ci-steps all`'s steps (TLS-230).
-    what="'ci-steps ${pass_step}'"
-    [ "$pass_step" != gh-ci ] || what="GitHub CI (land --gh-ci)"
-    # ⟨TLS-297 r1⟩ Where it ran (see the header for what each proves).
-    case "$pass_where" in
-        laptop) what+=" on the laptop" ;;
-        laptop+x86) what+=" (untimed on the laptop, clippy-windows, build and perf-bounds on server1)" ;;
-    esac
-    echo "merge-and-push: the merged tree ${tree:0:8} already passed ${what} (${pass_when}) on a clean work tree; not running the task gate again"
-else
-    log=$(mktemp -t merge-and-push-gate.XXXXXX.log)
-    echo "merge-and-push: running the task gate on $(git rev-parse --short HEAD) (log: $log)"
-    if ! scripts/ci-steps task >"$log" 2>&1; then
-        git reset --quiet --hard "$before"
-        die "the task gate failed (see $log); master reset to ${before:0:8}, nothing pushed"
+grammar=$(git -C "$main/tree-sitter-al" rev-parse --verify -q HEAD 2>/dev/null) || grammar=""
+origin_url=$(git config --get remote.origin.url) || origin_url=""
+
+# ⟨TLS-299⟩ The record <file> for the merged tree ($tree), trusted only in the forms
+# above, against $grammar (<main>/tree-sitter-al's HEAD) and $origin_url. Sets kind
+# (task, all, gh-ci; empty when not trusted), trusted (its words) and why (the refusal).
+judge_record() { # <file>
+    local iso='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)'
+    local h='[0-9a-f]{40}' line="" r_repo r_sha r_tree r_grammar
+    kind="" trusted="" why=""
+    [ -f "$1" ] || return 0
+    if ! IFS= read -r line <"$1" || [[ "$(cat "$1"; echo .)" != "$line"$'\n.' ]]; then
+        why="it is not one whole line"
+    elif [[ "$line" =~ ^task\ $iso\ laptop\ repo=([^[:space:]]+)\ sha=($h)\ tree=($h)\ grammar=($h)\ request=task\ run=[^[:space:]]+$ ]]; then
+        # (Group 1 is the date's zone.)
+        r_repo=${BASH_REMATCH[2]} r_sha=${BASH_REMATCH[3]} r_tree=${BASH_REMATCH[4]} r_grammar=${BASH_REMATCH[5]}
+        if [[ "$r_tree" != "$tree" || "$(git rev-parse --verify -q "$r_sha^{tree}")" != "$tree" ]]; then
+            why="its commit or tree is not the merged tree"
+        elif [[ -z "$origin_url" || "$r_repo" != "$origin_url" ]]; then
+            why="it names another repository ($r_repo)"
+        elif [[ -z "$grammar" || "$r_grammar" != "$grammar" ]]; then
+            why="its grammar ${r_grammar:0:8} is not $main/tree-sitter-al's HEAD"
+        else
+            kind=task trusted="'ci-steps task' on the laptop"
+        fi
+    elif [[ "$line" =~ ^all\ $iso\ land\ sha=($h)\ tree=($h)\ grammar=($h)$ ]]; then
+        r_sha=${BASH_REMATCH[2]} r_tree=${BASH_REMATCH[3]} r_grammar=${BASH_REMATCH[4]}
+        if [[ "$r_tree" != "$tree" || "$(git rev-parse --verify -q "$r_sha^{tree}")" != "$tree" ]]; then
+            why="its commit or tree is not the merged tree"
+        elif [[ -z "$grammar" || "$r_grammar" != "$grammar" ]]; then
+            why="its grammar ${r_grammar:0:8} is not $main/tree-sitter-al's HEAD"
+        else
+            kind=all trusted="'ci-steps all' in scripts/land"
+        fi
+    elif [[ "$line" =~ ^gh-ci\ $iso\ run=[0-9]+\ attempt=[0-9]+\ sha=($h)\ grammar=([^\ ]+)$ ]]; then
+        # ⟨TLS-228⟩ `scripts/land --gh-ci`: GitHub CI's jobs on this exact tree.
+        # ⟨TLS-299 r1⟩ With land's grammar, as `all`; it carries no origin (CI ran on
+        # origin's own landing branch).
+        r_grammar=${BASH_REMATCH[3]}
+        if [[ "$(git rev-parse --verify -q "${BASH_REMATCH[2]}^{tree}")" != "$tree" ]]; then
+            why="its commit is not of the merged tree"
+        elif [[ -z "$grammar" || "$r_grammar" != "$grammar" ]]; then
+            why="its grammar ${r_grammar:0:8} is not $main/tree-sitter-al's HEAD"
+        else
+            kind=gh-ci trusted="GitHub CI (land --gh-ci)"
+        fi
+    else
+        why="it is none of the trusted forms (a laptop task, land's all, gh-ci)"
     fi
+}
+judge_record "$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed/$tree"
+[ -z "$why" ] || echo "merge-and-push: the gate-passed record for ${tree:0:8} is not trusted: $why"
+
+if [ -n "$trusted" ]; then
+    echo "merge-and-push: the merged tree ${tree:0:8} already passed ${trusted}; not gating it again"
+else
+    # ⟨TLS-299⟩ The laptop's task on the merge commit itself; only this run's receipt.
+    log=$(mktemp -t merge-and-push-gate.XXXXXX.log) || die "no temp file for the gate's log"
+    receipt=$(mktemp -t merge-and-push-receipt.XXXXXX) || die "no temp file for the laptop's receipt"
+    count=$(mktemp -t merge-and-push-count.XXXXXX) || die "no temp file for the laptop's step count"
+    trap 'rm -f "$receipt" "$count"' EXIT
+    echo "merge-and-push: no trusted record for ${tree:0:8}: running the laptop's task gate on ${merged:0:8} (log: $log)"
+    rc=0
+    TREE_SITTER_AL_PATH="$main/tree-sitter-al" "$main/scripts/remote-gate" --commit "$merged" "$receipt" "$count" \
+        >"$log" 2>&1 || rc=$?
+    if ((rc == 75 || rc == 255)); then
+        die "the laptop is unavailable (see $log): land it instead (scripts/land), or run the laptop's task gate on this exact tree; master unchanged at ${before:0:8}, nothing pushed"
+    fi
+    ((rc == 0)) || die "the laptop's task gate failed (exit $rc, see $log); master unchanged at ${before:0:8}, nothing pushed"
+    # The step list of today's `ci-steps task`, repeated here: a branch that changes
+    # task's steps cannot pass this direct path (it fails closed; land it instead).
+    want_heads=$(printf '=== ci-steps: %s ===\n' fmt clippy-dev gen-syntax locale gate-env gate-inert test)
+    line=$(cat "$receipt") || line=""
+    if [[ "$(head -n 1 "$count")" != 7 || "$(tail -n +2 "$count")" != "$want_heads" ]]; then
+        die "the laptop's run is not 'ci-steps task' (its step count and headers; see $log); master unchanged at ${before:0:8}, nothing pushed"
+    fi
+    [[ -n "$origin_url" && -n "$grammar" \
+        && "$line" == "repo=$origin_url sha=$merged tree=$tree grammar=$grammar request=task" ]] \
+        || die "the laptop's receipt is not for task on ${merged:0:8} (tree ${tree:0:8}, grammar ${grammar:0:8}, origin): '$line'; master unchanged at ${before:0:8}, nothing pushed"
+    echo "merge-and-push: the laptop's task gate passed on ${merged:0:8} (tree ${tree:0:8})"
+fi
+
+# ⟨TLS-299⟩ Only now does master move, and only from the master read at the start.
+# ⟨TLS-299 r1⟩ refs/heads/master itself, compare-and-swap; the checkout must still be
+# on master (a switch during the laptop's wait would otherwise move another branch).
+if [ "$merged" != "$before" ]; then
+    [ "$(git symbolic-ref -q HEAD)" = refs/heads/master ] \
+        || die "the checkout left master meanwhile; nothing merged, nothing pushed"
+    [ -z "$(git status --porcelain --untracked-files=no)" ] \
+        || die "the work tree has uncommitted changes now; nothing merged, nothing pushed"
+    git update-ref -m "merge-and-push: $branch" refs/heads/master "$merged" "$before" \
+        || die "master moved from ${before:0:8} meanwhile; nothing merged, nothing pushed"
+    # ⟨TLS-299 r2⟩ The ref and the checkout are two steps, not one transaction (git
+    # cannot verify HEAD's symref and move its referent together). So HEAD is read
+    # again right after the swap, and any failure from here on says how to recover and
+    # pushes nothing.
+    recover="git -C $main switch master && git -C $main read-tree -m -u ${before} ${merged}"
+    [ -z "${MERGE_AND_PUSH_TEST_AFTER_CAS:-}" ] || eval "$MERGE_AND_PUSH_TEST_AFTER_CAS"
+    [ "$(git symbolic-ref -q HEAD)" = refs/heads/master ] \
+        || die "LOCAL MASTER MOVED, CHECKOUT NOT UPDATED: master is now ${merged:0:8}, but the checkout left master meanwhile; nothing pushed. Recover: $recover (or undo: git -C $main update-ref refs/heads/master ${before} ${merged})"
+    # The checkout's index and files from master's old tree to the merged one.
+    git read-tree -m -u "$before" "$merged" \
+        || die "LOCAL MASTER MOVED, CHECKOUT NOT UPDATED: master is now ${merged:0:8}, but git read-tree failed (above: e.g. an untracked file in the way); nothing pushed. Move the obstruction, then: git -C $main read-tree -m -u ${before} ${merged} (or git -C $main reset --keep ${merged}), then run $main/scripts/merge-and-push $branch again"
 fi
 
 # The exact merge commit, not whatever master is by now: a merge another process

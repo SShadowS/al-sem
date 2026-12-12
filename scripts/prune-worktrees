@@ -5,6 +5,13 @@ __doc__ = """scripts/prune-worktrees: remove finished worktrees, or reclaim a la
 
     prune-worktrees [--apply] [--allow-ignored] [--repo DIR] [--coord DIR] [--protect DIR]...
     prune-worktrees --reclaim-targets [--apply] [--repo DIR] [--protect DIR]... <branch>...
+    prune-worktrees --busy DIR...
+
+⟨TLS-299⟩ --busy changes nothing: it reads every live process as check 10 below does
+(its own ancestors aside: they are its caller) and exits 0 when none holds a path
+inside any DIR, 1 when one does or a pid cannot be read (pid 1 aside), naming the
+pids. scripts/land runs it on its gate worktree and grammar checkout before it
+touches either.
 
 Both modes are a DRY RUN unless given --apply: they print what they would do and
 the space it would free, and change nothing. Every check FAILS CLOSED: what it
@@ -211,14 +218,19 @@ UNREADABLE_RETRIES = 5
 UNREADABLE_WAIT_S = 0.02
 
 
-def live_paths():
+def live_paths(skip=()):
     """Every path a live thread holds (cwd, root, exe, open and mapped files),
     and the pids that could not be read (any part, while /proc/<pid> exists)."""
+    return live_paths_by_pid(skip)[:2]
+
+
+def live_paths_by_pid(skip=()):
+    """live_paths, and each readable pid's own paths; the pids in `skip` are not read."""
     proc = TEST_PROC or "/proc"
-    paths, unreadable = set(), []
+    paths, unreadable, by_pid = set(), [], {}
     me = str(os.getpid())
     for pid in TEST_PIDS.split(",") if TEST_PIDS is not None else os.listdir(proc):
-        if not pid.isdigit() or pid == me:
+        if not pid.isdigit() or pid == me or pid in skip:
             continue
         base = f"{proc}/{pid}"
         for attempt in range(UNREADABLE_RETRIES + 1):
@@ -234,8 +246,37 @@ def live_paths():
             unreadable.append(pid)
             continue
         # A deleted file reads "<path> (deleted)": it was still under that folder.
-        paths.update(p.removesuffix(" (deleted)") for p in got)
-    return paths, unreadable
+        by_pid[pid] = {p.removesuffix(" (deleted)") for p in got}
+        paths.update(by_pid[pid])
+    return paths, unreadable, by_pid
+
+
+def ancestors():
+    """This process's ancestors (real /proc), pid 1 aside: the caller (scripts/land)
+    and its shells sit where they were started, and no orphan is ever an ancestor."""
+    out, pid = set(), os.getppid()
+    while pid > 1 and str(pid) not in out:
+        out.add(str(pid))
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                pid = int(f.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return out
+
+
+def busy(dirs):
+    """⟨TLS-299⟩ `--busy DIR...`: 0 when no live process (its ancestors aside) holds a
+    path inside any DIR; 1 when one does or a pid cannot be read (pid 1 aside), the
+    pids named. The same /proc reading as check 10, nothing removed."""
+    roots = [os.path.realpath(d).rstrip("/") for d in dirs]
+    _, unreadable, by_pid = live_paths_by_pid(ancestors())
+    held = sorted((p for p, got in by_pid.items() if any(inside(x, r) for x in got for r in roots)), key=int)
+    for p in held:
+        print(f"prune-worktrees: busy: pid {p} holds a path inside {' or '.join(roots)}")
+    if blocking(unreadable):
+        print(f"prune-worktrees: busy: cannot read /proc of pids {' '.join(blocking(unreadable))}")
+    return 1 if held or blocking(unreadable) else 0
 
 
 def blocking(unreadable):
@@ -435,6 +476,11 @@ def shown(notes):
 
 
 def main(argv):
+    if argv[:1] == ["--busy"]:
+        if len(argv) < 2:
+            print("usage: scripts/prune-worktrees --busy DIR...", file=sys.stderr)
+            return 2
+        return busy(argv[1:])
     ap = argparse.ArgumentParser(prog="scripts/prune-worktrees", add_help=True)
     ap.add_argument("--apply", action="store_true", help="act; without it, a dry run")
     ap.add_argument("--allow-ignored", action="store_true",

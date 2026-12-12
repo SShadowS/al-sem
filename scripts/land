@@ -60,9 +60,21 @@
 #             clean on the grammar commit: otherwise the gated tree is not the one
 #             merge-and-push would land, and it stops. Nothing but scripts/land
 #             writes the gate worktree or LAND_GRAMMAR (CLAUDE.md).
+#   record    ⟨TLS-299⟩ after ci's PASS and its recheck (local path): the gate-passed
+#             record `all <date> land sha=<landed> tree=<tree> grammar=<sha>` for the
+#             landed tree, as the GitHub path writes `gh-ci ...` (a clean tree only).
+#             It proves `ci-steps all` on that tree with that grammar, not cdo-gate.
 #   push      only with --push: `scripts/merge-and-push landing/<name>` from the
-#             main checkout (it finds ci's gate-passed record, so it does not run
-#             the task gate again). Without --push it prints that command.
+#             main checkout (it trusts that record, so it gates nothing again).
+#             Without --push it prints that command.
+#
+# ⟨TLS-299⟩ A real run (not --dry-run) refuses at start unless the gate worktree,
+# LAND_GRAMMAR and the main checkout are the ones the operator's designation file
+# `<git common dir>/alsem-designated` names (land-worktree=, land-grammar=, main=;
+# real paths), and, under the land lock before it touches either folder, while any
+# process of this container sits in the gate worktree or LAND_GRAMMAR or cannot be
+# read (`<main>/scripts/prune-worktrees --busy`; its own callers aside): stop such
+# processes (orphans of a killed landing) first.
 #   reclaim   ⟨TLS-229⟩ only after a successful push: `scripts/prune-worktrees
 #             --apply --reclaim-targets <branches>` deletes the target/ of each
 #             landed branch's worktree (never one with a live process inside,
@@ -103,9 +115,9 @@
 #             timing; at most LAND_SLOT_TIMEOUT_S of awake time when set, then
 #             it stops). A `cdo-slot probe` that keeps failing (or prints no
 #             `held=.. own=.. timed=..` first line) for LAND_GH_ERR_S of awake
-#             time stops it too: never a blind push. merge-and-push's own builds check for a
-#             timing themselves (its task gate, and `cdo-speed --warm`, which
-#             is a build entry since TLS-267).
+#             time stops it too: never a blind push. merge-and-push builds nothing
+#             here (TLS-299: no task gate on server1); its `cdo-speed --warm`
+#             checks for a timing itself (a build entry since TLS-267).
 #   then the recheck, a gate-passed record `gh-ci ...` for the landed tree
 #             (GitHub's jobs are `ci-steps all`), and push as on
 #             the local path.
@@ -121,8 +133,8 @@
 #
 # It never force-pushes, and never resets or deletes a local branch itself (the
 # one remote branch it deletes is the landing/<name> it pushed, above)
-# (merge-and-push resets master back to where it was when its own task gate
-# fails).
+# (⟨TLS-299⟩ merge-and-push moves master only after the evidence is checked, by
+# compare-and-swap, so it never has to reset it).
 #
 # Logs: one per step in `${LAND_LOGS:-/work/.al-sem/land}/<UTC time>-<name>-<pid>/`
 # (outside the worktree, so the gate records see a clean tree), plus `verdict`
@@ -194,8 +206,10 @@ unset $(git rev-parse --local-env-vars)
 # (one setting CDO_GATE_NO_SPEED, or exiting 0, would change a verdict after
 # every check here; review r1, sol). land's own bash has run it already.
 unset BASH_ENV ENV
-# ⟨TLS-290⟩ A landing's tests run on server1, never on the laptop (scripts/remote-gate),
-# whatever the lane's environment says: its ci-steps and merge-and-push's included.
+# ⟨TLS-290⟩ A landing's own gates run on server1, never on the laptop
+# (scripts/remote-gate), whatever the lane's environment says. ⟨TLS-299⟩ merge-and-push
+# runs no ci-steps; with no trusted record (land wrote none, or another grammar) it
+# sends the merge commit to the laptop (`remote-gate --commit`), which this does not stop.
 unset ALSEM_REMOTE_GATE
 
 push=0 dry_run=0 name="" no_speed="" no_speed_given=0 gh_ci=0 full_cdo=0
@@ -348,6 +362,51 @@ union_changelog() {
 # ---- check ---------------------------------------------------------------
 [[ -d "$worktree" ]] || die "no gate worktree at $worktree"
 G rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$worktree is not a git worktree"
+# ⟨TLS-299⟩ land's `all ... land` record is trusted by merge-and-push, so a real run
+# uses only the operator's designated paths (`<git common dir>/alsem-designated`:
+# main=, land-worktree=, land-grammar=), compared as real paths. A caller-set
+# --worktree, LAND_WORKTREE or LAND_GRAMMAR elsewhere is refused (a dry run is not).
+if ((!dry_run)); then
+    designation="$(G rev-parse --path-format=absolute --git-common-dir)/alsem-designated"
+    designated() { # <key>: its absolute path, real (it may not exist yet)
+        local v
+        v=$(grep -m 1 "^$1=" "$designation" 2>/dev/null) || return 1
+        v=${v#*=}
+        [[ "$v" == /* ]] && realpath -m -- "$v"
+    }
+    d_main=$(designated main) && d_worktree=$(designated land-worktree) && d_grammar=$(designated land-grammar) \
+        || die "no designation file $designation naming main=, land-worktree= and land-grammar= (an operator step, TLS-299): refused"
+    [[ "$(realpath -m -- "$worktree")" == "$d_worktree" ]] \
+        || die "the gate worktree $worktree is not the designated one ($d_worktree): refused"
+    [[ "$(realpath -m -- "$land_grammar")" == "$d_grammar" ]] \
+        || die "LAND_GRAMMAR $land_grammar is not the designated one ($d_grammar): refused"
+    # ⟨TLS-299 r1⟩ The designated main checkout's own copy of land (a lane's copy
+    # could publish the trusted record), as merge-and-push checks its own.
+    [[ "$(realpath -e -- "$0" 2>/dev/null)" == "$(realpath -e -- "$d_main/scripts/land" 2>/dev/null)" ]] \
+        || die "not the designated main checkout's land: run $d_main/scripts/land (this is $0): refused"
+    # The operator's hook step, checked rather than remembered (design §7a).
+    [[ "$(G config --get core.hooksPath)" == "$d_main/scripts/git-hooks" ]] \
+        || die "core.hooksPath is not $d_main/scripts/git-hooks (the TLS-299 operator step, design §7a): refused"
+    # The grammar merge-and-push will require (<main>/tree-sitter-al's HEAD) must be
+    # the one the gates build, or a passed landing ends at a refusal (or the laptop).
+    g_main=$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-) || g_main=""
+    [[ -n "$g_main" && "$(git -C "$grammar_shared" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$g_main" ]] \
+        || die "the grammar clone $grammar_shared is not at $d_main/tree-sitter-al's HEAD (${g_main:0:8}), which merge-and-push requires: refused"
+    # The drain uses the main checkout's (land's own tree's) prune-worktrees; one
+    # without --busy (from before TLS-299) is refused here, not read as "busy".
+    # (`--busy` with no folder prints its own usage line; an older one has no such mode.)
+    busy_usage=$(python3 "$d_main/scripts/prune-worktrees" --busy 2>&1 7>&- 8>&- 9>&-) || true
+    grep -q '^usage: scripts/prune-worktrees --busy DIR' <<<"$busy_usage" \
+        || die "$d_main/scripts/prune-worktrees has no --busy mode (older than TLS-299; design §7a): refused"
+fi
+# ⟨TLS-299 r1⟩ The first assume-unchanged (lowercase tag) or skip-worktree (`S`) entry
+# in <dir>: git status cannot see such an entry's edits, so a gate there may test files
+# no tree names (ci-steps' hidden_flags). Also prints when git cannot list them.
+hidden_entry() { # <dir>
+    local out
+    out=$(git -C "$1" ls-files -v 2>/dev/null 7>&- 8>&- 9>&-) || { echo "(git ls-files failed in $1)"; return 0; }
+    grep -m 1 -E '^([a-z]|S) ' <<<"$out"
+}
 if ((no_speed_given)) && G show-ref --verify -q "refs/heads/$no_speed"; then
     bad_usage "--no-speed=<reason>: '$no_speed' names a branch, not a reason"
 fi
@@ -365,6 +424,21 @@ if ((!dry_run)); then
         flock ${LAND_SLOT_TIMEOUT_S:+-w "$LAND_SLOT_TIMEOUT_S"} 9 \
             || die "the land lock $lock was not taken: another land still runs"
     fi
+    # ⟨TLS-299⟩ Under the lock, before anything touches them: no live process (an
+    # orphan of a killed landing, a lane's shell) may sit in the gate worktree or land's
+    # grammar checkout, and none may be unreadable. The designated main checkout's
+    # prune-worktrees reads /proc (this container's processes only). Only land's own
+    # ancestors are exempt (its shell, the session that started it): any other process
+    # with its cwd or an open file there refuses, so run land from the main checkout,
+    # with no session, `tail` or `tee` sitting in the gate worktree (design §7a).
+    # ⟨TLS-299 r1⟩ Checked here and again after the slot wait, just before the first
+    # refresh (the grammar checkout): a process may enter during a long wait.
+    drain() {
+        busy_out=$(python3 "$d_main/scripts/prune-worktrees" --busy "$worktree" "$land_grammar" 2>&1 7>&- 8>&- 9>&-) \
+            || die "a process sits in the gate worktree or land's grammar checkout, or cannot be read; stop it first (nothing was touched):
+$busy_out"
+    }
+    drain
     # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot): on the local path from here to
     # the end, on the GitHub path (TLS-228) from the step `slot` until cdo-gate
     # passed (TLS-267). No second land and no lane's gate or CDO run (the
@@ -428,9 +502,15 @@ else
     echo "land: master ${master:0:8} (no origin/master ref)"
 fi
 main=$(G worktree list --porcelain | sed -n '1s/^worktree //p')
+# ⟨TLS-299⟩ merge-and-push runs only as the designated main checkout's copy.
+((dry_run)) || [[ "$(realpath -m -- "$main")" == "$d_main" ]] \
+    || die "the main checkout $main is not the designated one ($d_main): refused"
 if ((push)); then
     main_dirty=$(git -C "$main" status --porcelain --untracked-files=no) || die "git status failed in $main"
     [[ -z "$main_dirty" ]] || die "the main checkout $main has uncommitted changes; merge-and-push would refuse after the gates"
+    # ⟨TLS-299 r2⟩ merge-and-push switches nothing: it refuses a checkout off master.
+    [[ "$(git -C "$main" symbolic-ref -q HEAD 7>&- 8>&- 9>&-)" == refs/heads/master ]] \
+        || die "the main checkout $main is not on master; merge-and-push would refuse after the gates: switch it to master first"
 fi
 
 # ⟨TLS-228⟩ The grammar: its commit from the shared clone, read once; the gates
@@ -448,6 +528,10 @@ gstatus=$(GS status --porcelain --untracked-files=no) || die "git status failed 
 $gstatus"
 echo "land: grammar ${grammar:0:8} (from $grammar_shared)"
 if ((!dry_run)); then
+    # ⟨TLS-299 r1⟩ Read again after the slot wait: still merge-and-push's grammar.
+    [[ "$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$grammar" ]] \
+        || die "the grammar ${grammar:0:8} is not $d_main/tree-sitter-al's HEAD, which merge-and-push requires: refused (nothing was touched)"
+    drain
     LG() { git -C "$land_grammar" "$@" 7>&- 8>&- 9>&-; }
     gcommon=$(GS rev-parse --path-format=absolute --git-common-dir) || die "cannot read $grammar_shared's git directory"
     lg_ok=0
@@ -476,6 +560,13 @@ if ((!dry_run)); then
     fi
     # Every gate builds that checkout (cdo-speed keys its binaries on its commit).
     export TREE_SITTER_AL_PATH="$land_grammar"
+    # ⟨TLS-299 r1⟩ No hidden entry in either checkout the gates read (again in recheck,
+    # before any record is published).
+    for d in "$worktree" "$land_grammar"; do
+        if h=$(hidden_entry "$d"); then
+            die "$d has an assume-unchanged or skip-worktree entry ($h): git cannot see its edits; clear it (git update-index --no-assume-unchanged / --no-skip-worktree) first: refused"
+        fi
+    done
 fi
 
 ids=() parts=() tips=()
@@ -833,6 +924,10 @@ recheck() {
         why="land's grammar checkout $land_grammar moved off ${grammar:0:8}"
     elif ! now=$(LG status --porcelain) || [[ -n "$now" ]]; then
         why="land's grammar checkout $land_grammar is no longer clean"
+    elif now=$(hidden_entry "$worktree"); then
+        why="the gate worktree has an assume-unchanged or skip-worktree entry ($now)"
+    elif now=$(hidden_entry "$land_grammar"); then
+        why="land's grammar checkout has an assume-unchanged or skip-worktree entry ($now)"
     fi
     if [[ -n "$why" ]]; then
         echo "recheck after $1: $why" >>"$run/verdict"
@@ -860,6 +955,67 @@ cdo_proven() {
     names=$(awk '{ print $2 }' <<<"$lines" | paste -sd, -)
     echo "cdo skipped-as-proven: $names" >>"$run/verdict"
     proven_note=" (cdo-gate skipped as proven: ${names//,/, })"
+}
+
+# ⟨TLS-228, TLS-299⟩ A gate-passed record for the landed tree, a clean tree only:
+# `gh-ci ...` (the GitHub path) or `all ... land` (the local path, TLS-299).
+# ⟨TLS-313⟩ The record is shared by every checkout (git common dir), so it is
+# never written in place: each producer is checked, the line is staged in a
+# sibling temp (0644), its bytes read back and checked against merge-and-push's
+# form, then renamed onto the record. Any failure removes only the temp and writes
+# no record; merge-and-push then judges whatever record is there (an older valid
+# one for this tree is trusted; with none it runs the laptop's task gate or
+# refuses). The landing goes on.
+iso='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)'
+gh_tmp=""
+gp_fail() { # <why>: drop this run's temp (gh_tmp), say why
+    gp_why=$1
+    if [[ -n "$gh_tmp" ]]; then
+        rm -f -- "$gh_tmp" || gp_why+="; and the temp $gh_tmp could not be removed"
+        gh_tmp=""
+    fi
+    return 1
+}
+land_record() { # <kind> <line, @WHEN@ for the date> <merge-and-push's form>
+    local gp tree when line f
+    gp=$(G rev-parse --path-format=absolute --git-common-dir) || gp_fail "git cannot name the common dir" || return 1
+    gp+=/gate-passed
+    mkdir -p "$gp" || gp_fail "cannot create $gp" || return 1
+    # Temps an earlier land left (a SIGKILL runs no trap). Only land writes
+    # `.gh-ci.*` (ci-steps' are `.<tree>.<run>`), and the land lock is held.
+    # Regular files only: a symlink is never broken.
+    for f in "$gp"/.gh-ci.*; do
+        [[ -f "$f" && ! -L "$f" ]] || continue
+        rm -f -- "$f" || echo "land: could not remove the old temp $f"
+    done
+    tree=$(G rev-parse "$landed^{tree}") || gp_fail "git cannot read the landed tree" || return 1
+    when=$(date -Iseconds) || gp_fail "date failed" || return 1
+    line=${2/@WHEN@/$when}
+    gh_tmp=$(mktemp "$gp/.gh-ci.XXXXXX") || gp_fail "cannot create a temp file in $gp" || return 1
+    printf '%s\n' "$line" >"$gh_tmp" || gp_fail "cannot write $gh_tmp" || return 1
+    chmod 0644 -- "$gh_tmp" || gp_fail "cannot chmod $gh_tmp" || return 1
+    # Byte for byte (a command substitution would drop NULs).
+    printf '%s\n' "$line" | cmp -s -- - "$gh_tmp" \
+        || gp_fail "the staged file is not the line plus one newline" || return 1
+    [[ "$line" =~ $3 ]] || gp_fail "the line is not merge-and-push's $1 form: $line" || return 1
+    # A rename only: no copy fallback, never into a directory. An mv without
+    # --no-copy (an older coreutils, MSYS) refuses it: no record is written.
+    mv -T -f --no-copy -- "$gh_tmp" "$gp/$tree" \
+        || gp_fail "cannot rename $gh_tmp to $gp/$tree (mv -T --no-copy)" || return 1
+    gh_tmp=""
+}
+publish_record() { # <kind> <line> <form>: land_record, or why not, said and in the verdict
+    local gp_status
+    gp_why=""
+    gp_status=$(G status --porcelain --untracked-files=normal) || gp_why="git status failed in the gate worktree"
+    if [[ -z "$gp_why" && -n "$gp_status" ]]; then
+        echo "land: the gate worktree has untracked files: no gate-passed record (merge-and-push then needs the laptop)"
+        echo "gate-passed none: untracked files in the gate worktree (merge-and-push then needs the laptop)" >>"$run/verdict" \
+            || echo "land: could not append to $run/verdict"
+    elif [[ -n "$gp_why" ]] || ! land_record "$@"; then
+        echo "land: no gate-passed record written ($gp_why); an existing one is left as it was"
+        echo "gate-passed none: $gp_why" >>"$run/verdict" || echo "land: could not append to $run/verdict"
+    fi
 }
 
 if ((gh_ci)); then
@@ -1256,8 +1412,8 @@ if ((gh_ci)); then
         awake_nap 1000000
     done
     # ⟨TLS-267⟩ timing-wait: after the release another owner may hold the slot
-    # TIMED. merge-and-push's builds check for themselves (its task gate and the
-    # speed-check warm-up are build entries); this courtesy wait keeps the push
+    # TIMED. merge-and-push's one build checks for itself (the speed-check warm-up
+    # is a build entry; TLS-299: it runs no task gate here); this courtesy wait keeps the push
     # itself out of the timing too. It never takes the slot again. A probe that
     # fails (or hangs past LAND_GH_CALL_S, sol r1) is no "not timed": retried,
     # and after LAND_GH_ERR_S of failures the landing stops (never a blind push).
@@ -1311,63 +1467,9 @@ if ((gh_ci)); then
     # The last check before the push: after every wait (sol r1).
     recheck "the gates"
     # ⟨TLS-228, TLS-230⟩ GitHub's `test` and `release` jobs passed on this tree:
-    # exactly `ci-steps all`'s steps. Recorded as ci-steps
-    # records (a clean tree only), so merge-and-push does not run its task gate.
-    # ⟨TLS-313⟩ The record is shared by every checkout (git common dir), so it is
-    # never written in place: each producer is checked, the line is staged in a
-    # sibling temp (0644, as ci-steps' records), its bytes read back and checked
-    # against merge-and-push's gh-ci form, then renamed onto the record. Any
-    # failure removes only the temp and writes no record; merge-and-push then
-    # judges whatever record is there (an older valid one for this tree is
-    # trusted; with none it runs its task gate). The landing goes on.
-    gp_fail() { # <why>: drop this run's temp (gh_tmp), say why
-        gp_why=$1
-        if [[ -n "$gh_tmp" ]]; then
-            rm -f -- "$gh_tmp" || gp_why+="; and the temp $gh_tmp could not be removed"
-            gh_tmp=""
-        fi
-        return 1
-    }
-    gh_ci_record() {
-        local gp tree when line f
-        local iso='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)'
-        gp=$(G rev-parse --path-format=absolute --git-common-dir) || gp_fail "git cannot name the common dir" || return 1
-        gp+=/gate-passed
-        mkdir -p "$gp" || gp_fail "cannot create $gp" || return 1
-        # Temps an earlier land left (a SIGKILL runs no trap). Only land writes
-        # `.gh-ci.*` (ci-steps' are `.<tree>.<run>`), and the land lock is held.
-        # Regular files only: a symlink is never broken.
-        for f in "$gp"/.gh-ci.*; do
-            [[ -f "$f" && ! -L "$f" ]] || continue
-            rm -f -- "$f" || echo "land: could not remove the old temp $f"
-        done
-        tree=$(G rev-parse "$landed^{tree}") || gp_fail "git cannot read the landed tree" || return 1
-        when=$(date -Iseconds) || gp_fail "date failed" || return 1
-        line="gh-ci $when run=$gh_run attempt=$gh_attempt sha=$landed grammar=$grammar"
-        gh_tmp=$(mktemp "$gp/.gh-ci.XXXXXX") || gp_fail "cannot create a temp file in $gp" || return 1
-        printf '%s\n' "$line" >"$gh_tmp" || gp_fail "cannot write $gh_tmp" || return 1
-        chmod 0644 -- "$gh_tmp" || gp_fail "cannot chmod $gh_tmp" || return 1
-        # Byte for byte (a command substitution would drop NULs).
-        printf '%s\n' "$line" | cmp -s -- - "$gh_tmp" \
-            || gp_fail "the staged file is not the line plus one newline" || return 1
-        [[ "$line" =~ ^gh-ci\ $iso\ run=[0-9]+\ attempt=[0-9]+\ sha=[0-9a-f]{40}\ grammar=[0-9a-f]{40}$ ]] \
-            || gp_fail "the line is not merge-and-push's gh-ci form: $line" || return 1
-        # A rename only: no copy fallback, never into a directory. An mv without
-        # --no-copy (an older coreutils, MSYS) refuses it: no record is written.
-        mv -T -f --no-copy -- "$gh_tmp" "$gp/$tree" \
-            || gp_fail "cannot rename $gh_tmp to $gp/$tree (mv -T --no-copy)" || return 1
-        gh_tmp=""
-    }
-    gp_why=""
-    gp_status=$(G status --porcelain --untracked-files=normal) || gp_why="git status failed in the gate worktree"
-    if [[ -z "$gp_why" && -n "$gp_status" ]]; then
-        echo "land: the gate worktree has untracked files: no gate-passed record (merge-and-push runs its task gate)"
-        echo "gate-passed none: untracked files in the gate worktree (merge-and-push runs its task gate)" >>"$run/verdict" \
-            || echo "land: could not append to $run/verdict"
-    elif [[ -n "$gp_why" ]] || ! gh_ci_record; then
-        echo "land: no gate-passed record written ($gp_why); an existing one is left as it was"
-        echo "gate-passed none: $gp_why" >>"$run/verdict" || echo "land: could not append to $run/verdict"
-    fi
+    # exactly `ci-steps all`'s steps (publish_record).
+    publish_record gh-ci "gh-ci @WHEN@ run=$gh_run attempt=$gh_attempt sha=$landed grammar=$grammar" \
+        "^gh-ci $iso run=[0-9]+ attempt=[0-9]+ sha=[0-9a-f]{40} grammar=[0-9a-f]{40}\$"
     ci_note="; ci: GitHub run $gh_run attempt $gh_attempt"
 else
     echo "ci-path local" >>"$run/verdict"
@@ -1377,11 +1479,38 @@ else
     mark ci start
     rc=0
     cpu_timer ci
-    (cd "$worktree" && "${cpu_t[@]}" bash scripts/ci-steps all) >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+    # ⟨TLS-299 r2⟩ The handoff: a fresh file of this run's own (mktemp in its log folder,
+    # 0600) and a token made here. ci-steps writes `all <date> local tree=<tree>
+    # token=<token> run=<id>` there only when it would itself record the pass (none on a
+    # hidden entry, a moved tree or a lost claim). land trusts that file alone, for
+    # $landed's tree and this token; the shared gate-local/ is never read.
+    landed_tree=$(G rev-parse "$landed^{tree}") || die "git cannot read the landed tree"
+    ci_own=$(mktemp "$run/ci-result.XXXXXX") || die "cannot create the ci handoff file in $run"
+    ci_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') && [[ ${#ci_token} -eq 32 ]] \
+        || die "cannot make the ci handoff token"
+    (cd "$worktree" && CI_STEPS_RESULT="$ci_own" CI_STEPS_TOKEN="$ci_token" "${cpu_t[@]}" bash scripts/ci-steps all) \
+        >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
     verdict ci "$rc" "$start"
     ((rc == 0)) || ! step_void ci "$rc" || void_stop ci "cdo-gate not run, nothing pushed"
     ((rc == 0)) || die "FAIL at ci: cdo-gate not run, nothing pushed ($landing kept)"
     recheck ci
+    # ⟨TLS-299⟩ After the PASS and `recheck ci`, under the land lock, in the designated
+    # worktree with land's grammar: `ci-steps all` passed on exactly $landed's tree.
+    # It proves that only (not cdo-gate, not the landing); merge-and-push trusts it.
+    ci_line=""
+    # (A claim lost mid-run removes the file: no "No such file" noise, just no line.)
+    if ! { IFS= read -r ci_line <"$ci_own"; } 2>/dev/null || [[ "$(cat "$ci_own"; echo .)" != "$ci_line"$'\n.' ]]; then
+        ci_line="" # not one whole line
+    fi
+    if [[ "$ci_line" =~ ^all\ $iso\ local\ tree=([0-9a-f]{40})\ token=([0-9a-f]{32})\ run=[^[:space:]]+$ ]] \
+        && [[ "${BASH_REMATCH[2]}" == "$landed_tree" && "${BASH_REMATCH[3]}" == "$ci_token" ]]; then
+        publish_record "land all" "all @WHEN@ land sha=$landed tree=$landed_tree grammar=$grammar" \
+            "^all $iso land sha=[0-9a-f]{40} tree=[0-9a-f]{40} grammar=[0-9a-f]{40}\$"
+    else
+        echo "land: ci-steps all recorded no pass of its own for ${landed_tree:0:8}: no gate-passed record (merge-and-push then needs the laptop)"
+        echo "gate-passed none: ci-steps all recorded no pass of its own (merge-and-push then needs the laptop)" >>"$run/verdict" \
+            || echo "land: could not append to $run/verdict"
+    fi
 
     # mem-wait
     start=$SECONDS
@@ -1444,6 +1573,11 @@ if ((!push)); then
 fi
 
 # push
+# ⟨TLS-299 r2⟩ merge-and-push requires <main>/tree-sitter-al's HEAD as the record's
+# grammar: a bump there during the gates would turn this green landing into a laptop
+# gate or a refusal. Checked right before the push; refused here instead, said plainly.
+[[ "$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$grammar" ]] \
+    || die "FAIL before push: $d_main/tree-sitter-al moved off ${grammar:0:8} (the grammar the gates built) during the gates; nothing pushed ($landing kept): land again on the new grammar"
 start=$SECONDS
 mark push start
 rc=0
