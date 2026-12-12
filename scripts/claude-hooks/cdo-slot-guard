@@ -255,6 +255,14 @@ def build_hz(code):
     return [hz("build", code)]
 
 
+# ⟨TLS-308⟩ The target folders whose binaries a gate copies out and times or caches:
+# ci-steps' `gate-release` and cdo-speed's cache (`~/.cache/al-sem/cdo-speed`: its
+# `build/target-r*` and `private-target`). Their writers cooperate (one build lock,
+# a check of the file cargo left before the copy); a cargo typed by hand into one
+# would relink a binary under them, so it is refused whatever the slot's state.
+PUBLISHING = re.compile(r"(?:^|[/=\s\"'])(?:gate-release|al-sem/cdo-speed)(?=$|[/\s\"';&|)])")
+
+
 def cdo_hz(code):
     return [hz("cdo", code, None, True)]
 
@@ -1966,7 +1974,9 @@ def guarded_segment(words, line, stdin=(), sudo=True):
             return line_unknown("xargs", XARGS, line) if xargs else []
         if rest[j] in CARGO_SUBS:
             # A build naming CDO is both (sol r1: inside `run --` the cdo alone queues).
-            return build_hz("cargo") + (cdo_hz("cargo-cdo") if names_cdo(line) else [])
+            return (build_hz("cargo") + (cdo_hz("cargo-cdo") if names_cdo(line) else [])
+                    + ([hz("publish", "cargo-publishing-target")] if PUBLISHING.search(line)
+                       else []))
         # ⟨TLS-251⟩ An alias (`cargo --config 'alias.x="test"' x`, one in a
         # .cargo/config.toml) or a subcommand it does not know may build.
         return [] if rest[j] in CARGO_NO_BUILD else line_unknown("cargo-alias", UNKNOWN_SUB, line)
@@ -3499,6 +3509,14 @@ def decide(data, limit, start):
             hazards = file_unknown("internal", f"the guard failed reading this command ({e!r})")
         if not hazards:
             return 0
+        if any(h.kind == "publish" for h in hazards):
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            log_refusal("any", "publish", "cargo-publishing-target")
+            print("cdo-slot-guard: Not run: a cargo build into a folder whose binaries the"
+                  " gates time or cache (`<target>/gate-release`, cdo-speed's cache). Only"
+                  " ci-steps and cdo-speed build there (TLS-308); build into target/ or your"
+                  " own CARGO_TARGET_DIR.", file=sys.stderr)
+            return 2
         # No session id: no hold is this session's (a timing and another's hold still count).
         session = data.get("session_id") or ""
         left = limit - (time.monotonic() - start)

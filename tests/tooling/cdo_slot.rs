@@ -6909,6 +6909,8 @@ fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
         // TLS-190: host-suspended's window modes (ci-steps perf-bounds, all).
         "suspend_log.py",
         "build-entry",
+        // TLS-308: build-entry's heal_target runs it.
+        "target_heal.py",
         "check-goldens",
         "require-rttime",
     ] {
@@ -10848,4 +10850,30 @@ fn cdo_slot_a_nested_timed_start_runs_under_its_runs_timing() {
         })
         .count();
     assert_eq!(second, 0, "a second timing was taken");
+}
+
+/// ⟨TLS-308⟩ A cargo build typed into a folder whose binaries the gates time or
+/// cache (`<target>/gate-release`, cdo-speed's cache `al-sem/cdo-speed`) is
+/// refused with the slot free; the same build elsewhere, and a read of the folder,
+/// pass. Only ci-steps and cdo-speed build there (their writers cooperate).
+#[test]
+fn cdo_slot_guard_refuses_a_build_into_a_publishing_target() {
+    let s = Slot::new();
+    for c in [
+        "CARGO_TARGET_DIR=target/gate-release cargo build --profile release-fast",
+        "cargo build --target-dir /home/x/.cache/al-sem/cdo-speed/build/target-r1",
+        "cd /tmp && CARGO_TARGET_DIR=\"$HOME/.cache/al-sem/cdo-speed/private-target\" cargo test",
+    ] {
+        let (code, text) = s.guard("B", c);
+        assert_eq!(code, Some(2), "{c}: {text}");
+        assert!(text.contains("TLS-308"), "{c}: {text}");
+    }
+    for c in [
+        "cargo build",
+        "CARGO_TARGET_DIR=/tmp/gate-releases cargo build",
+        "ls target/gate-release",
+    ] {
+        let (code, text) = s.guard("B", c);
+        assert_eq!(code, Some(0), "{c}: {text}");
+    }
 }

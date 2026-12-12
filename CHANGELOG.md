@@ -7,6 +7,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-308: a crash leaves zero-size build outputs that later builds trust)
+
+**The incident.** On 2026-12-11 server1 crashed. It left zero-size `.o` files in a
+gate's `target/cdo`. Cargo's fingerprints still called those units fresh, so the next
+landing failed at the link. A crash can also leave a file that is cut short but not
+empty. Nothing can tell that file from a good one.
+
+**The new script.** `scripts/target_heal.py` checks a build folder before every gate
+entry builds in it. The entries are:
+- ci-steps' building steps: `test` after its laptop turn, `build` and `perf-bounds`
+  inside their build lock, the clippy steps, `gen-syntax`, `task-affected-tests`;
+- check-goldens;
+- cdo-gate (the `cdo` profile, inside its slot hold);
+- cdo-speed (gate-release and its cache's build folders);
+- cdo-before-after (its head build and its census build);
+- land, through these.
+
+The entry point is `heal_target` in scripts/build-entry. A "profile" folder here means
+one of cargo's output folders (`target/debug`, `target/cdo`,
+`target/gate-release/release-fast`, and so on).
+
+**When it resets a folder:**
+- **After a new or unknown boot.** Each folder keeps a marker, `.target-heal-boot`,
+  holding the boot id from `/proc/sys/kernel/random/boot_id`. When the marker is
+  missing or names another boot, the folder is untrusted and is reset once, on its
+  first use by a gate entry. No clean-shutdown evidence can be seen from the
+  container, so every boot counts.
+- **At any time, on a zero-size output that is never legitimately empty.** These are:
+  - `deps/*.rlib`, `deps/*.a`, `deps/*.so`;
+  - a lib unit's `.rmeta`;
+  - an empty executable;
+  - a build script's `out/**` object;
+  - any other `deps/*.o`;
+  - `incremental/**`, except `*.lock`.
+
+**How a reset works.** It runs under the folder's heal lock and cargo's own three
+lock files, so it never runs beside a cargo. In order:
+1. The markers are unlinked.
+2. `.fingerprint/` and every other child except cargo's lock files are moved aside.
+   The lock files keep their inodes.
+3. The markers are written last.
+4. Only this reset's aside folders are deleted.
+
+A killed reset leaves no marker, so the next entry resets again. After the check, the
+entry keeps the heal lock shared for its whole run. It never holds the lock while it
+waits for a timed slot, and its wait for the lock is quiet, so a timing never waits
+on it. A check takes the lock exclusive first, so two gate entries on the same
+profile of one target folder (two ci-steps runs in one worktree) take turns: the
+second waits for the first to end (up to 900 s). Entries in different worktrees use
+different target folders and never wait on each other.
+
+**`--target T` (clippy-windows).** The triple's profile and the host profile are one
+set, because cargo locks both in one run.
+
+**Layouts it refuses.** It cannot lock these as cargo does, so it refuses them:
+- `CARGO_BUILD_TARGET` or `CARGO_BUILD_BUILD_DIR` is set;
+- a config file sets `build.target` or `build.build-dir`;
+- the build dir is apart from the target dir.
+
+**Design r3a: what the real targets showed.** These empty files turned out to be
+legitimate. The scan was read-only; it changed nothing.
+- Empty `.fingerprint/*` files: 27 in eng-143's `debug`, from 2026-12-11 20:43. Cargo
+  empties a unit's fingerprint before it compiles the unit.
+- Empty `deps/*.rcgu.o`: rustc's link temporaries.
+  - lane-engine: 11-23 ×3, 11-27 ×19, 11-28 ×2, 12-06 ×3;
+  - eng-143: 12-11 ×6.
+
+  These are only reported, as are 25 empty `.dwo` files. With these rules the scan of
+  26 real profiles found 0 damage.
+
+**On a GitHub runner** only the zero-size check runs, with a reset on a hit. ci.yml's
+rust-cache steps save only after a successful job: they have no `cache-on-failure`,
+and the action's `post-if` is `success() || env.CACHE_ON_FAILURE == 'true'`. A
+tripwire test pins this.
+
+**Windows and macOS** (outside CI) are report-only. This is an approved exclusion,
+carded as TLS-315.
+
+**Gates copy out only the file cargo left.** ci-steps' `perf-bounds` times a private
+copy of its test binary. cdo-speed keeps and times a private copy of its head, and
+cdo-before-after copies its binaries the same way. Each copy (`target_heal.py
+snapshot`) is taken under cargo's locks. The file must have the same inode, mtime and
+size as when cargo returned, both before and after the copy. ci-steps reads that key
+with `target_heal.py stat`, in integer nanoseconds. coreutils' `stat -c %.9Y` loses
+the last digits, so every copy compared with it was refused. A relinked, changed or
+empty file stops the run (exit 2) instead of being timed. All locks are let go
+before the slot wait.
+
+**cdo-speed's cache (`bin/`, `trees/`).**
+- Every entry carries a digest file, `<binary>.sha256`. It is taken from a staged copy
+  and published under the cache lock: the old digest is removed first, then the
+  binary is replaced, then the new digest is written.
+- Every reader copies the entry into its own run folder and checks the copy against
+  the digest. A missing, malformed or different digest is a miss: the entry is
+  removed and rebuilt, never timed.
+- Entries made before this change have no digest, so they are rebuilt once.
+
+**cdo-speed's head handoff.**
+- cdo-gate passes one run token per run (`--run-token`) to cdo-speed's `--build-only`
+  and its `--no-build`.
+- `--build-only` first removes any old head record and head copy in `--out`. It then
+  writes a record of `{token, key, source, sha256}` for a cached or a built head.
+- `--no-build` times only a head whose record has its token, whose key (if any; a
+  cached head always has one) still matches, and whose private copy has the recorded
+  sha256.
+- It never reads gate-release. TLS-293's fallback to gate-release is removed, and so
+  is its `.cdo-speed-head-cached` mark.
+
+**Deletes replaced by the reset.** Each of these unlinked cargo's lock files under a
+waiting cargo:
+- TLS-302's compiler-change `rmtree` of gate-release's `release-fast`;
+- TLS-198's `drop_target` and its killed-build cleanup;
+- prune-worktrees' `reclaim` of `target/`. The folder itself now stays, emptied.
+
+A tripwire test fails if any script but target_heal.py deletes a cargo target whole.
+
+**seed-target** now copies only profiles it can trust: checked this boot, with no
+empty output and no unfinished build (`.heal-inflight`). The source profile is held
+against builds while it is copied. The copy leaves out lock files, markers and
+`incremental/`, and is staged beside the worktree. It is published in one
+`renameat2(RENAME_NOREPLACE)` rename, which never replaces a folder.
+
+**The guard hook is tightened.** cdo-slot-guard now refuses a cargo build typed into
+`gate-release` or cdo-speed's cache (`al-sem/cdo-speed`), whatever the slot's state.
+Only ci-steps and cdo-speed build there.
+
+**Test hooks.** `TARGET_HEAL_BOOT_ID` is honoured only with `TARGET_HEAL_TEST=1`. Both
+are declared test hooks, so land refuses them.
+
+**Cost (accepted).** After each boot, every profile a gate uses builds cold once.
+
+Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::*`,
+`seed_target_*` and `before_after::*` tests. Proofs:
+/work/.al-sem/tools-notes/tls308/proofs.md.
+
 ### Fixed (TLS-313: land stages and checks its gh-ci gate record before replacing it)
 
 - `scripts/land --gh-ci` wrote its `gh-ci` gate-passed record in place (`printf ... > record`).
