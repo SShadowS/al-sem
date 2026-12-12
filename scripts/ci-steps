@@ -997,7 +997,7 @@ perf_bounds_stale() { # <variable>...
 }
 
 # ⟨TLS-316⟩ Remove the private snapshot folders (run_perf_bounds) killed steps left:
-# only this user's real folders of exactly that name, whose `lock` is there and free.
+# only this user's real folders of exactly that name, whose `lock` is free or missing.
 # The step and its children (the timed binary too) hold that lock by an inherited
 # descriptor, so the kernel says when the last of them is gone; a PID would not (review
 # r1, sol: another pid namespace can share TMPDIR). Anything in doubt stays. All of it
@@ -1008,7 +1008,14 @@ perf_bounds_collect() {
     perf_bounds_spool_lock "old snapshot folders not removed" || return 0
     for d in "${TMPDIR:-/tmp}"/alsem-perf-bounds.*; do
         [[ "${d##*/}" =~ ^alsem-perf-bounds\.[A-Za-z0-9]{6}$ ]] || continue
-        [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && [ -f "$d/lock" ] || continue
+        [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue
+        # No lock file: its step was killed while making it, or while removing it. A live
+        # step makes both under the spool lock.
+        if [ ! -e "$d/lock" ] && [ ! -L "$d/lock" ]; then
+            rm -rf -- "$d"
+            continue
+        fi
+        [ -f "$d/lock" ] || continue
         # Read-only: a missing lock is never made.
         { exec {lock}<"$d/lock"; } 2>/dev/null || continue
         ! flock -n "$lock" || rm -rf -- "$d"

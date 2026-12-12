@@ -2641,8 +2641,8 @@ fn perf_bounds_refuses_when_its_stat_fails() {
 /// ⟨TLS-316⟩ A perf-bounds step killed during its timing (SIGKILL: no cleanup runs)
 /// leaves its private snapshot folder. The next steps keep it while the step or its
 /// orphaned test binary lives (they hold its lock), then remove it, never under the
-/// build lock. A folder without a lock file (a step killed between its mktemp and its
-/// flock), a symlink and a name of another shape always stay.
+/// build lock. A folder without a lock file (a step killed while making or removing it)
+/// goes at the next step. A symlink and a name of another shape always stay.
 ///
 /// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
 #[cfg(target_os = "linux")]
@@ -2713,23 +2713,28 @@ esac; exec {:?} "$@""#,
 
     // Both with a free lock file, so only the name or the link keeps them.
     let (link, other) = ("alsem-perf-bounds.symlnk", "alsem-perf-bounds.notes");
-    let no_lock = "alsem-perf-bounds.nolock";
+    let no_lock = tmp.join("alsem-perf-bounds.nolock");
     let elsewhere = f.root.join("elsewhere");
-    for d in [&elsewhere, &tmp.join(other), &tmp.join(no_lock)] {
+    for d in [&elsewhere, &tmp.join(other), &no_lock] {
         std::fs::create_dir(d).unwrap();
     }
+    std::fs::write(no_lock.join("perf_bounds"), "").unwrap();
     for d in [&elsewhere, &tmp.join(other)] {
         std::fs::write(d.join("lock"), "").unwrap();
     }
     std::os::unix::fs::symlink(&elsewhere, tmp.join(link)).unwrap();
-    let mut planted = vec![link.to_string(), other.into(), no_lock.into()];
+    let mut planted = vec![link.to_string(), other.into()];
     planted.sort();
     let mut all = planted.clone();
     all.extend(left);
     all.sort();
 
     whole_step("beside the live step");
-    assert_eq!(folders(), all, "a live step's folder");
+    assert_eq!(
+        folders(),
+        all,
+        "the live step's folder stays, the one without a lock goes"
+    );
     first.kill().unwrap();
     ends_within(&mut first, 30, "the killed step never ended");
     whole_step("beside the orphan");
@@ -2739,10 +2744,10 @@ esac; exec {:?} "$@""#,
     whole_step("after the orphan");
     assert_eq!(folders(), planted, "the killed step's folder goes");
     assert!(elsewhere.join("lock").exists(), "the link was followed");
-    // Each step's own folder (3) and the swept one.
+    // Each step's own folder (3) and the two swept ones.
     assert_eq!(
         std::fs::read_to_string(&removals).unwrap(),
-        "free\n".repeat(4)
+        "free\n".repeat(5)
     );
 }
 
