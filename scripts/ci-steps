@@ -527,6 +527,8 @@ run_test() {
     fi
     require_nextest || return 1
     require_rttime || return 1
+    # ⟨TLS-308⟩ Here, after the laptop's turn: only a local run builds here.
+    heal_target "ci-steps test" debug || return 1
     check_tested_tree # ⟨TLS-269⟩ the tree these tests see is the one claimed
     env -u CDO_WS -u ENFORCE_CDO_WS cargo nextest run --workspace || return 1
     # ⟨TLS-11⟩ A warning only: a long test with no nextest priority (the run's JUnit report).
@@ -692,6 +694,7 @@ gate_cargo() {
 run_build() {
     require_grammar || return 1
     gate_build_lock || return 1
+    heal_target "ci-steps build" "$GATE_PROFILE" || { gate_build_unlock; return 1; }
     local brc=0
     gate_cargo build --profile "$GATE_PROFILE" || brc=$?
     gate_build_done "$brc" || return 1
@@ -921,18 +924,38 @@ perf_bounds_stale() { # <variable>...
 
 run_perf_bounds() {
     local bin="${CI_STEPS_PERF_BOUNDS_BIN:-}"
+    pb_private=""
     if [ -z "$bin" ]; then
         require_grammar || return 1
         require_rttime || return 1
         # ⟨TLS-298⟩ The build only: released before the timed hold below, which
         # would otherwise keep a cdo-speed parked on the lock out of its build.
         gate_build_lock || return 1
-        local brc=0
+        heal_target "ci-steps perf-bounds" "$GATE_PROFILE" || { gate_build_unlock; return 1; }
+        local brc=0 at_exit=""
         bin="$(gate_cargo test --profile "$GATE_PROFILE" --test perf_bounds --no-run \
             --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true and .target.name == "perf_bounds") | .executable' \
             | tail -n 1)" || brc=$?
-        gate_build_done "$brc" || return 1
+        [ ! -x "$bin" ] || at_exit="$(python3 "$heal_py" stat "$bin")" || at_exit=""
+        # ⟨TLS-308⟩ The timed binary is a private copy of exactly the file cargo
+        # left (target_heal.py snapshot: under the build lock, the heal lock and
+        # cargo's own locks, the same inode, mtime and size at cargo's return and
+        # around the copy), taken before the slot wait: nothing that relinks the
+        # target later reaches the timing. The locks all go before the wait.
+        if ((brc == 0)) && [ -n "$at_exit" ] && ((${#heal_fds[@]} > 0)); then
+            pb_private="$(mktemp -d)" || { gate_build_done 1; heal_release; return 1; }
+            if ! python3 "$heal_py" snapshot --stat "$at_exit" "$bin" "$pb_private/perf_bounds" >/dev/null; then
+                echo "ci-steps: perf-bounds: no private copy of the test binary: timed nothing" >&2
+                rm -rf "$pb_private"
+                gate_build_done 1
+                heal_release
+                return 1
+            fi
+            bin="$pb_private/perf_bounds"
+        fi
+        gate_build_done "$brc" || { heal_release; return 1; }
+        heal_release
         if [ ! -x "$bin" ]; then
             echo "ci-steps: perf-bounds: the test binary was not built" >&2
             return 1
@@ -942,6 +965,7 @@ run_perf_bounds() {
     incomplete="$(perf_bounds_incomplete "$bin")"
     if [ -n "$incomplete" ]; then
         echo "ci-steps: perf-bounds: the timing tests would not run: ${incomplete}" >&2
+        [ -z "${pb_private:-}" ] || rm -rf "$pb_private"
         return 1
     fi
     # ⟨TLS-149⟩ Checked before the slot is taken: a bad knob holds nothing.
@@ -981,7 +1005,7 @@ run_perf_bounds() {
         esac
         # Refused: nothing is left to do, so it ends at once, with no fresh
         # admission behind the timing that refused it (review r7, sol).
-        [[ "$rc" == 0 || "$rc" == 4 ]] || build_quiet_stop "perf-bounds' acquire"
+        [[ "$rc" == 0 || "$rc" == 4 ]] || { [ -z "${pb_private:-}" ] || rm -rf "$pb_private"; build_quiet_stop "perf-bounds' acquire"; }
         build_quiet_end "perf-bounds' acquire"
     fi
     local calm_outcome=no-slot calm_clock=""
@@ -1011,6 +1035,7 @@ run_perf_bounds() {
     # From the repository's top, as `cargo test` runs a test binary.
     (cd "$(git rev-parse --show-toplevel)" && "$bin") || prc=$?
     t1=${EPOCHREALTIME//[!0-9]/}
+    [ -z "${pb_private:-}" ] || rm -rf "$pb_private"
     perf_bounds_clock c3
     susp1="$awake_s"
     hstall1="$(psi_some "$host" total)"
@@ -1191,6 +1216,18 @@ build_entry "ci-steps${step:+ $step}" || exit 1
 # ⟨TLS-199⟩ No step runs a test that may rewrite its expected result (it
 # refuses when a Cargo or nextest config would set a switch).
 clear_rewrite_switches ci-steps || exit 1
+
+# ⟨TLS-308⟩ The profile folders each building step uses are checked (and reset
+# after a new boot or on an empty output) before its cargo: scripts/build-entry's
+# heal_target. `build` and `perf-bounds` check theirs inside the build lock
+# (gate_build_lock, then the heal lock: one order everywhere); `test` after its
+# remote turn (run_test).
+case "$step" in
+    task-affected-tests | clippy-dev | clippy-dev-all | gen-syntax)
+        heal_target "ci-steps $step" debug || exit 1 ;;
+    clippy | clippy-shipped) heal_target "ci-steps $step" release || exit 1 ;;
+    clippy-windows) heal_target "ci-steps $step" --target "$WINDOWS_TARGET" release || exit 1 ;;
+esac
 
 rc=0 cur_step="$step"
 case "$step" in
@@ -1402,6 +1439,7 @@ case "$step" in
         exit 2
         ;;
 esac
+((rc != 0)) || heal_done
 # A single step: its own verdict, unless a multi-step run started it.
 if [[ "$in_run" != --in-run ]]; then
     if ((rc == 0)); then finish 1; else finish 1 "$step"; fi

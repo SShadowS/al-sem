@@ -130,6 +130,96 @@ build_quiet_stop() {
     exit 1
 }
 
+# ⟨TLS-308⟩ heal_target <who> [--target T] <profile>...: before this entry builds,
+# check the profile folders it builds in (cargo's target dir, `--target`'s triple
+# profile and the host profile as one set) and reset any a crash may have damaged
+# (scripts/target_heal.py, read its doc): after a new boot, or when an output that
+# is never empty is. The heal locks stay held SHARED in this shell (heal_fds) for
+# the rest of the run, so no peer's heal resets the folder under it; heal_release
+# lets them go (before any wait for a timed slot). The wait for the locks runs
+# quiet (build_quiet_begin), so a timing never waits on an entry parked there.
+# A check that fails or times out stops the entry: never a build on suspect bytes.
+# heal_done after a successful run removes this entry's in-flight record.
+heal_fds=()
+heal_args=()
+heal_py="$(dirname "${BASH_SOURCE[0]}")/target_heal.py"
+heal_target() {
+    local who=$1 paths p fd rc=0 list
+    shift
+    heal_release
+    heal_args=("$@")
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "$who: no python3: build outputs not checked (TLS-308)"
+        return 0
+    fi
+    paths=$(python3 "$heal_py" lock-paths "$@") || {
+        echo "$who: the build folders cannot be resolved (target_heal.py lock-paths): not building" >&2
+        return 1
+    }
+    while :; do
+        while IFS= read -r p; do
+            [ -n "$p" ] || continue
+            if ! exec {fd}>>"$p"; then
+                echo "$who: cannot open the heal lock $p: not building" >&2
+                heal_release
+                return 1
+            fi
+            heal_fds+=("$fd")
+        done <<<"$paths"
+        # No lock: a host whose outputs are not checked; heal says so (TLS-315).
+        ((${#heal_fds[@]} > 0)) || { python3 "$heal_py" heal "$@"; return 0; }
+        list=$(IFS=,; echo "${heal_fds[*]}")
+        # Quiet while it may wait for a peer's check: a timing never waits on it.
+        build_quiet_begin "$who: build folder check"
+        rc=0
+        python3 "$heal_py" heal --fds "$list" --owner "$BASHPID" "$@" || rc=$?
+        if ((rc != 0)); then
+            build_quiet_end "$who: build folder check"
+            echo "$who: the build folders could not be checked or repaired (target_heal.py exit $rc): not building" >&2
+            heal_release
+            return 1
+        fi
+        heal_readmit && return 0
+        # A timing started while it was quiet: it waits for it holding no heal lock
+        # (a peer may reset the folders meanwhile), then checks them again.
+        heal_release
+        build_entry_admitted=""
+        build_entry "$build_entry_name" || {
+            echo "$who: not admitted again after the build folder check; stopping" >&2
+            exit 1
+        }
+    done
+}
+# Leave the quiet state and be admitted again without waiting: 0 admitted (or no
+# slot here), 1 a timing runs (the caller lets its heal locks go, then waits).
+heal_readmit() {
+    [ "${build_entry_admitted:-}" = "$BASHPID" ] || return 0
+    local rc=0
+    if ! bash "$build_entry_slot" quiet off; then
+        echo "build_step: could not leave the quiet state after the build folder check; stopping" >&2
+        exit 1
+    fi
+    bash "$build_entry_slot" enter "$build_entry_name" || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        3) return 1 ;;
+        *) echo "build_step: not admitted again after the build folder check (cdo-slot enter, exit $rc); stopping" >&2
+           exit 1 ;;
+    esac
+}
+heal_release() {
+    local fd
+    for fd in ${heal_fds[@]+"${heal_fds[@]}"}; do
+        exec {fd}>&-
+    done
+    heal_fds=()
+}
+heal_done() {
+    ((${#heal_args[@]} > 0)) || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    python3 "$heal_py" done --owner "$BASHPID" "${heal_args[@]}" || true
+}
+
 # ⟨TLS-199⟩ clear_rewrite_switches <name>: unset every rewrite switch in this
 # shell, one line each. A rewrite switch is any exported REGEN_* or REMINT_*
 # name: a test that sees one writes its expected result instead of comparing

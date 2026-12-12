@@ -116,6 +116,8 @@ impl Fixture {
         for s in [
             "ci-steps",
             "build-entry",
+            // TLS-308: build-entry's heal_target runs it.
+            "target_heal.py",
             "remote-gate",
             "tree-stamp",
             "awake-clock",
@@ -1887,8 +1889,18 @@ fn gate_build_holds_cdo_speeds_build_lock() {
     // Free: cargo runs under the lock, without its descriptor. ci-steps never
     // touches cdo-speed's mark (sol r2: a shared target would let one tree's build
     // clear another tree's guard).
+    // ⟨TLS-308⟩ A use pin: an empty rlib planted in the gate's profile is gone
+    // (the folder was reset by target_heal) before this cargo ran.
+    let planted = target.join("release-fast/deps/libz-1.rlib");
+    std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    std::fs::write(&planted, b"").unwrap();
     let r = run(&[]);
     assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        !planted.exists(),
+        "ci-steps build ran on an empty output: {}",
+        r.text
+    );
     let l = read_log();
     assert!(l.starts_with("cargo build "), "{l}");
     assert!(l.contains("lock-held"), "cargo ran without the lock: {l}");

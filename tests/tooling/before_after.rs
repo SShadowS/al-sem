@@ -8,13 +8,15 @@
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-// cdo-slot sources awake-clock (TLS-105); cdo-speed imports suspend_log (TLS-190).
-const SCRIPTS: [&str; 5] = [
+// cdo-slot sources awake-clock (TLS-105); cdo-speed imports suspend_log (TLS-190)
+// and target_heal (TLS-308).
+const SCRIPTS: [&str; 6] = [
     "cdo-before-after",
     "cdo-speed",
     "cdo-slot",
     "awake-clock",
     "suspend_log.py",
+    "target_heal.py",
 ];
 
 /// A stub cargo. `build`: one stub per `--bin`, with the source's `side.txt`

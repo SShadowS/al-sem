@@ -48,3 +48,5 @@ mod skip_proven;
 #[cfg(unix)]
 mod sleep_log_isolation;
 mod suspend_log;
+#[cfg(target_os = "linux")]
+mod target_heal;

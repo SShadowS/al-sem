@@ -1150,7 +1150,8 @@ fn land_push_reclaims_the_landed_worktrees_target() {
         text.contains("land: reclaim: prune-worktrees: 1 will be reclaimed"),
         "{text}\nreclaim.log:\n{reclaim}"
     );
-    assert!(!wt59.join("target").exists(), "{text}");
+    // ⟨TLS-308⟩ The output goes; target/ itself stays (a reset, never a delete).
+    assert!(!wt59.join("target/debug").exists(), "{text}");
     assert!(wt59.join("f59.txt").exists(), "sources kept");
 
     r.branch("tools/tls-61-y", &[("f61.txt", b"61")]);

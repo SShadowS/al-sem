@@ -29,11 +29,12 @@ const NOT_OUTPUT: [&str; 4] = [
     "lib_cdo",
 ];
 /// cdo-gate and what it runs (copied into each throwaway repository).
-const SCRIPTS: [&str; 9] = [
+const SCRIPTS: [&str; 10] = [
     "cdo-gate",
     "cdo-slot",
     "awake-clock",
     "build-entry",
+    "target_heal.py",
     "require-rttime",
     "cdo-speed",
     "host-suspended",

@@ -229,6 +229,8 @@ fi
 if [[ "${1:-}" == "--regen" ]]; then
     echo "check-goldens: regenerating (REGEN_TEMP_GOLDENS=1) — INSPECT the diff before committing"
     build_entry check-goldens || exit 1
+    # ⟨TLS-308⟩ The debug folder checked before the build; held for both runs.
+    heal_target check-goldens debug || exit 1
     REGEN_TEMP_GOLDENS=1 cargo nextest run --profile goldens "${targets[@]}" || exit 1
     echo "check-goldens: re-running WITHOUT regen to confirm green"
 elif [[ "${CHECK_GOLDENS_FORCE:-}" != "1" ]]; then
@@ -249,4 +251,5 @@ elif [[ "${CHECK_GOLDENS_FORCE:-}" != "1" ]]; then
 fi
 
 build_entry check-goldens || exit 1
-cargo nextest run --profile goldens "${targets[@]}"
+((${#heal_fds[@]} > 0)) || heal_target check-goldens debug || exit 1
+cargo nextest run --profile goldens "${targets[@]}" && heal_done
