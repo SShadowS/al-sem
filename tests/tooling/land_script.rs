@@ -308,13 +308,18 @@ fn repo() -> Repo {
     // ⟨TLS-246⟩ land reclaims with the main checkout's prune-worktrees: here the
     // real one, run with an empty PRUNE_WORKTREES_TEST_PIDS, so the scan reads
     // no process of the host (a GitHub runner's root daemons are unreadable,
-    // and the real scan rightly refuses on them).
+    // and the real scan rightly refuses on them). ⟨TLS-299⟩ A test names the pids
+    // its `--busy` drain reads in `<root>/busy-pids`, and a stand-in /proc in
+    // `<root>/busy-pids-proc` (land refuses the hooks themselves).
     std::fs::write(
         main.join("scripts/prune-worktrees"),
         format!(
             "import os, sys\n\
-             os.environ['PRUNE_WORKTREES_TEST_PIDS'] = ''\n\
+             b = {:?}\n\
+             os.environ['PRUNE_WORKTREES_TEST_PIDS'] = open(b).read().strip() if os.path.exists(b) else ''\n\
+             if os.path.exists(b + '-proc'): os.environ['PRUNE_WORKTREES_TEST_PROC'] = b + '-proc'\n\
              os.execvp('python3', ['python3', {:?}, *sys.argv[1:]])\n",
+            root.join("busy-pids"),
             concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/prune-worktrees")
         ),
     )
@@ -361,6 +366,22 @@ fn repo() -> Repo {
         &r.main,
         &["remote", "add", "origin", origin.to_str().unwrap()],
     );
+    // ⟨TLS-299⟩ The operator's designation file: this main checkout, gate worktree
+    // and land grammar checkout (real paths).
+    let real = std::fs::canonicalize(&r.root).unwrap();
+    std::fs::write(
+        r.main.join(".git/alsem-designated"),
+        format!(
+            "main={}\nland-worktree={}\nland-grammar={}\n",
+            real.join("main").display(),
+            real.join("gate").display(),
+            real.join("land-grammar").display()
+        ),
+    )
+    .unwrap();
+    // merge-and-push reads the grammar at `<main>/tree-sitter-al` (ignored there).
+    std::os::unix::fs::symlink(r.grammar(), r.main.join("tree-sitter-al")).unwrap();
+    std::fs::write(r.main.join(".git/info/exclude"), "tree-sitter-al\n").unwrap();
     std::fs::create_dir_all(r.gh_dir()).unwrap();
     let bin = r.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -1039,6 +1060,11 @@ fn land_pushes_only_the_tree_its_gates_saw() {
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("moved off the landing commit"), "{text}");
     assert_eq!(r.calls(), ["ci-steps all"], "nothing after the move");
+    // ⟨TLS-299 TB4⟩ No `all ... land` record: it is written only after `recheck ci`.
+    let records: Vec<_> = std::fs::read_dir(r.main.join(".git/gate-passed"))
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(records.is_empty(), "a record after the move: {records:?}");
 
     let r = repo();
     // Another session holds the CDO slot (TLS-60): land waits for it, and with
@@ -1706,6 +1732,14 @@ fn land_skips_proven_unless_full_cdo() {
 #[test]
 fn merge_and_push_lands_only_what_the_gates_saw() {
     let r = repo();
+    // ⟨TLS-299⟩ It runs only as the designated main checkout's own copy: master
+    // gets the real one in place of the stub.
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/merge-and-push"),
+        r.main.join("scripts/merge-and-push"),
+    )
+    .unwrap();
+    git::run(&r.main, &["commit", "-qam", "the real merge-and-push"]);
     // origin (repo() makes it, empty) gets master.
     let origin = r.root.join("origin.git");
     git::run(&r.main, &["push", "-q", "origin", "master"]);
@@ -1714,12 +1748,9 @@ fn merge_and_push_lands_only_what_the_gates_saw() {
     std::fs::create_dir_all(&tmp).unwrap();
     let push = |branch: &str, master: &str, source: &str| {
         let mut cmd = std::process::Command::new("bash");
-        cmd.arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/scripts/merge-and-push"
-        ))
-        .arg(branch)
-        .current_dir(&r.main);
+        cmd.arg(r.main.join("scripts/merge-and-push"))
+            .arg(branch)
+            .current_dir(&r.main);
         clean_env(&mut cmd);
         let out = crate::cdo_slot::owned(&mut cmd)
             .env("STUB_LOG", r.root.join("calls"))
@@ -1777,6 +1808,11 @@ fn merge_and_push_lands_only_what_the_gates_saw() {
     git::run(&r.main, &["tag", "landing/tls58-2", &m1]);
     let (code, text) = push("landing/tls58-2", &m2, &src2);
     assert_eq!(code, Some(0), "{text}");
+    // ⟨TLS-299⟩ On land's own `all ... land` record of the landing tree.
+    assert!(
+        text.contains("already passed 'ci-steps all' in scripts/land"),
+        "{text}"
+    );
     let pushed = rev(&origin, "master");
     assert_eq!(pushed, rev(&r.main, "master"));
     assert_eq!(rev(&r.main, "master^1"), m2);
@@ -1795,6 +1831,15 @@ fn merge_and_push_lands_only_what_the_gates_saw() {
     r.branch("tools/tls-65-plain", &[("f65.txt", b"65".as_slice())]);
     let plain = rev(&r.main, "tools/tls-65-plain");
     git::run(&r.main, &["tag", "tools/tls-65-plain", &m1]);
+    // ⟨TLS-299⟩ Its evidence, hand-written: a gh-ci record naming a commit of the
+    // merged tree (the precondition stated, not produced).
+    let merged = r.git(&r.main, &["merge-tree", "--write-tree", &m3, &plain]);
+    let of_it = r.git(&r.main, &["commit-tree", &merged, "-m", "x"]);
+    std::fs::write(
+        r.main.join(".git/gate-passed").join(&merged),
+        format!("gh-ci 2026-12-10T00:00:00+00:00 run=1 attempt=1 sha={of_it} grammar=x\n"),
+    )
+    .unwrap();
     let (code, text) = push("tools/tls-65-plain", "", "");
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(rev(&r.main, "master^1"), m3);
@@ -2277,6 +2322,115 @@ const GH_CANCELLED: &str = r#"{"headSha":"@SHA@","displayTitle":"@TITLE@","statu
 const GH_NO_RELEASE: &str = r#"{"headSha":"@SHA@","displayTitle":"@TITLE@","status":"completed","conclusion":"success","url":"https://gh/7","attempt":1,"jobs":[{"name":"test","conclusion":"success"}]}"#;
 
 /// The flow-timings lines of phase `phase`, event `end`.
+/// ⟨TLS-299 TB4⟩ land's `all ... land` record is trusted by merge-and-push, so land
+/// runs only in the operator's designated paths, and only with no process in them:
+/// no designation file, a gate worktree or LAND_GRAMMAR the file does not name, a
+/// process with its cwd in the gate worktree, or a pid the drain cannot read: each
+/// refuses before anything is touched (the gate worktree's HEAD, no land grammar
+/// checkout, no gate, no landing branch). The control lands and writes the record,
+/// which merge-and-push's own reader trusts as `all`.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
+#[test]
+fn land_runs_only_in_the_designated_paths_with_no_process_in_them() {
+    let r = repo();
+    let gate_head = r.git(&r.gate, &["rev-parse", "HEAD"]);
+    let refused = |what: &str, env: &[(&str, &str)], why: &str| {
+        let (code, text) = r.land(&["tools/tls-58-x"], env);
+        assert_eq!(code, Some(1), "{what}: {text}");
+        assert!(text.contains(why), "{what}: want {why:?}: {text}");
+        assert_eq!(
+            r.git(&r.gate, &["rev-parse", "HEAD"]),
+            gate_head,
+            "{what}: {text}"
+        );
+        assert!(!r.land_grammar().exists(), "{what}: {text}");
+        assert!(r.calls().is_empty(), "{what}: a gate ran: {text}");
+        assert!(r.landing_branches().is_empty(), "{what}: {text}");
+    };
+    let designation = r.main.join(".git/alsem-designated");
+    let saved = std::fs::read_to_string(&designation).unwrap();
+    std::fs::remove_file(&designation).unwrap();
+    refused("no designation", &[], "no designation file");
+    let elsewhere = r.root.join("elsewhere");
+    std::fs::write(
+        &designation,
+        saved.replace(
+            &format!("land-worktree={}", r.gate.canonicalize().unwrap().display()),
+            &format!("land-worktree={}", elsewhere.display()),
+        ),
+    )
+    .unwrap();
+    refused("another worktree", &[], "is not the designated one");
+    std::fs::write(&designation, &saved).unwrap();
+    let other = elsewhere.join("grammar");
+    refused(
+        "another LAND_GRAMMAR",
+        &[("LAND_GRAMMAR", other.to_str().unwrap())],
+        "is not the designated one",
+    );
+
+    // A process sitting in the gate worktree (an orphan of a killed landing).
+    struct Owned(std::process::Child);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let sitter = Owned(
+        std::process::Command::new("sleep")
+            .arg("600")
+            .current_dir(&r.gate)
+            .spawn()
+            .unwrap(),
+    );
+    let busy = r.root.join("busy-pids");
+    std::fs::write(&busy, sitter.0.id().to_string()).unwrap();
+    refused(
+        "a process in the gate worktree",
+        &[],
+        &format!("busy: pid {} holds a path inside", sitter.0.id()),
+    );
+    drop(sitter);
+    // A pid the drain cannot read: in a stand-in /proc, pid 88 whose task list
+    // cannot be listed while the pid is there.
+    let proc = r.root.join("busy-pids-proc");
+    std::fs::create_dir_all(proc.join("88/task")).unwrap();
+    std::fs::set_permissions(
+        proc.join("88/task"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o000),
+    )
+    .unwrap();
+    std::fs::write(&busy, "88").unwrap();
+    refused("an unreadable pid", &[], "cannot read /proc of pids 88");
+    std::fs::set_permissions(
+        proc.join("88/task"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(&proc).unwrap();
+    std::fs::remove_file(&busy).unwrap();
+
+    // The control: it lands, and the record names the landing commit, its tree and
+    // the grammar; merge-and-push's reader trusts it.
+    let (code, text) = r.land(&["tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let (landed, tree) = (
+        r.git(&r.gate, &["rev-parse", "HEAD"]),
+        r.git(&r.gate, &["rev-parse", "HEAD^{tree}"]),
+    );
+    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
+    let record = std::fs::read_to_string(r.main.join(".git/gate-passed").join(&tree)).unwrap();
+    assert!(
+        record.starts_with("all ")
+            && record.ends_with(&format!(" land sha={landed} tree={tree} grammar={v2}\n")),
+        "{record:?}"
+    );
+    assert_eq!(reader_step(&r, &record, &tree, &v2), "all", "{record:?}");
+    assert_eq!(gate_passed_temps(&r), Vec::<String>::new());
+}
+
 fn flow_ends(r: &Repo, phase: &str) -> Vec<String> {
     std::fs::read_to_string(r.root.join("flow.jsonl"))
         .unwrap_or_default()
@@ -2361,9 +2515,13 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
             && record.ends_with(&format!(" run=7 attempt=1 sha={landed} grammar={v2}\n")),
         "{record:?}"
     );
-    assert_eq!(reader_step(&r.root, &record), "gh-ci", "{record:?}");
+    assert_eq!(reader_step(&r, &record, &tree, &v2), "gh-ci", "{record:?}");
     // The control: the same line cut before its newline is refused.
-    assert_eq!(reader_step(&r.root, record.trim_end()), "", "{record:?}");
+    assert_eq!(
+        reader_step(&r, record.trim_end(), &tree, &v2),
+        "",
+        "{record:?}"
+    );
     let mode = std::os::unix::fs::PermissionsExt::mode(
         &std::fs::metadata(r.main.join(".git/gate-passed").join(&tree))
             .unwrap()
@@ -2399,40 +2557,42 @@ fn gate_passed_temps(r: &Repo) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// ⟨TLS-313⟩ The step merge-and-push's own record reader (its code, cut from
-/// `scripts/merge-and-push`) trusts in a record holding `record`; "" for none.
-fn reader_step(scratch: &Path, record: &str) -> String {
+/// ⟨TLS-313, TLS-299⟩ The kind merge-and-push's own record reader (`judge_record`,
+/// cut from `scripts/merge-and-push`) trusts in a record holding `record` for the
+/// merged tree `tree` with the grammar `grammar`, read in the repository `repo`; ""
+/// for none.
+fn reader_step(r: &Repo, record: &str, tree: &str, grammar: &str) -> String {
     let script = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/scripts/merge-and-push"
     ))
     .unwrap();
-    let start = script
-        .find("pass_step=\"\" pass_when=\"\"\n")
-        .expect("the reader's start");
-    let len = script[start..]
-        .find("\nif [ -n \"$pass_step\" ]; then\n")
-        .expect("the reader's end");
-    let path = scratch.join("reader-record");
+    let start = script.find("judge_record() {").expect("the reader's start");
+    let len = script[start..].find("\n}\n").expect("the reader's end") + 3;
+    let path = r.root.join("reader-record");
     std::fs::write(&path, record).unwrap();
     let out = crate::clean_env::command("bash")
         .args([
             "-c",
             &format!(
-                "set -u; pass=$1; tree=0123456789abcdef\n{}\necho \"step=$pass_step\"",
+                "set -u; tree=$2 grammar=$3 main=/main origin_url=$(git config --get remote.origin.url)\n{}\njudge_record \"$1\"\necho \"kind=$kind\"",
                 &script[start..start + len]
             ),
             "bash",
         ])
         .arg(&path)
+        .args([tree, grammar])
+        .current_dir(&r.main)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success(), "{text}");
     text.lines()
         .last()
-        .and_then(|l| l.strip_prefix("step="))
-        .expect("the reader's step")
+        .and_then(|l| l.strip_prefix("kind="))
+        .expect("the reader's kind")
         .to_string()
 }
 
