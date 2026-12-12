@@ -434,6 +434,8 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
         "ir-cache-report-check",
         // TLS-199: cdo-gate sources it for clear_rewrite_switches.
         "build-entry",
+        // TLS-308: cdo-gate's heal_target and cdo-speed run it.
+        "target_heal.py",
     ] {
         let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("scripts")
@@ -465,6 +467,7 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
            if [ -n \"$STUB_BUILD_FAIL\" ]; then [ -z \"$STUB_SLEEP_LINE\" ] || sleep_line; echo 'error: could not compile'; exit 101; fi ;; *)\n\
            if [ -n \"$STUB_SUSPEND\" ]; then echo \"$STUB_SUSPEND\" > \"$CDO_HOST_SUSPENDED_FILE\"; fi\n\
            if [ -n \"$STUB_SLEEP_LINE\" ]; then sleep_line; fi\n\
+           if [ -n \"$KILL_HOLDER\" ]; then pkill -KILL -f \"hold --target-dir $CARGO_TARGET_DIR \"; fi\n\
            if [ -n \"$STUB_FAIL\" ]; then\n\
              echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101\n\
            fi\n\
@@ -529,6 +532,13 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     let here = repo.path();
     let records = repo.path().join(".git/cdo-presubmit");
     let record = records.join(&tree);
+
+    // ⟨TLS-308 fix check⟩ The build folders' holder dies during the one phase: the
+    // gate stops (exit 2) before any record. Proof (proofs.md F1): the heal_lease
+    // before summarize removed -> a record is written (red).
+    let text = gate("l4", here, &[("KILL_HOLDER", "1")], 2);
+    assert!(text.contains("the folders were not held"), "{text}");
+    assert!(!record.exists(), "a run with no holder recorded a pass");
 
     // Not clean (an untracked file): no record.
     std::fs::write(repo.path().join("scratch.txt"), "x").unwrap();
@@ -851,6 +861,26 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     assert!(row(&text, "speed").contains("VOID (1)"), "{text}");
     let (_, text) = full_with("exit 0", "echo 'error: could not compile'; exit 1");
     assert!(row(&text, "speed").contains("FAILED (1)"), "{text}");
+
+    // ⟨TLS-308⟩ A use pin: the speed build and the timed run get one token, this
+    // run's own (16 hex digits), so the timed run takes only this run's head record.
+    // Proofs (Edit, reverted; proofs.md): `speed_token=` removed, or the timed run's
+    // `--run-token` dropped -> the speed row FAILED (red).
+    let tok = target.path().join("speed-token");
+    let record = format!(
+        "while [ $# -gt 0 ]; do [ \"$1\" = --run-token ] && printf '%s' \"$2\" > '{t}'; shift; done",
+        t = tok.display()
+    );
+    let check = format!(
+        "t=$(cat '{t}'); printf '%s' \"$t\" | grep -Eqx '[0-9a-f]{{16}}' || {{ echo 'no token'; exit 1; }}; \
+         case \" $* \" in *\" --run-token $t \"*) exit 0 ;; esac; echo 'another token'; exit 1",
+        t = tok.display()
+    );
+    let (_, text) = full_with(&check, &record);
+    assert!(
+        !row(&text, "speed").contains("FAILED") && tok.exists(),
+        "{text}"
+    );
 }
 
 /// TLS-58 review r1: a real `--only harness,l4,lsp,output` run, with a stub
@@ -1042,7 +1072,9 @@ fn speed_warm_reads_the_gates_own_cache_entry() {
         .join("bin")
         .join(format!("{head}-g{}{r}", &g.trim()[..12]));
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("alsem"), b"placeholder").unwrap();
+    write_elf(&bin.join("alsem"), "placeholder");
+    // ⟨TLS-308⟩ An entry is used only with the digest it was published with.
+    keep_digest(&bin.join("alsem"));
     let stub = tempfile::tempdir().unwrap();
     for (tool, script) in [
         ("cargo", format!("#!/bin/sh\n{CARGO_V}exit 1\n")),
@@ -1242,6 +1274,23 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
     );
 }
 
+/// ⟨TLS-308⟩ A stub cargo's shell lines that "build" `alsem` in
+/// `$CARGO_TARGET_DIR/release-fast`: an ELF stub (cdo-speed keeps only ELF files)
+/// whose script is `built` ([`built`] gives its bytes).
+#[cfg(target_os = "linux")]
+fn build_built() -> String {
+    format!(
+        "{}mkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf built | elf_stub_to \"$CARGO_TARGET_DIR/release-fast/alsem\"\n",
+        crate::elf_stub::shell_fn()
+    )
+}
+
+/// The bytes [`build_built`] writes.
+#[cfg(target_os = "linux")]
+fn built() -> Vec<u8> {
+    crate::elf_stub::stub("built")
+}
+
 /// TLS-33: the speed check builds the working tree in ci-steps' optimized
 /// build folder (`<target>/gate-release`), where `ci-steps all` already built
 /// the same tree, not in the main target folder (where it rebuilt al-sem). A
@@ -1264,9 +1313,9 @@ fn speed_build_uses_the_gate_release_folder() {
         &cargo,
         format!(
             // TLS-198: `-V` (the keep key's compilers) records nothing.
-            "#!/bin/sh\n{CARGO_V}printf '%s' \"$CARGO_TARGET_DIR\" > '{}'\n\
-             mkdir -p \"$CARGO_TARGET_DIR/release-fast\" && : > \"$CARGO_TARGET_DIR/release-fast/alsem\"\n",
-            record.display()
+            "#!/bin/sh\n{CARGO_V}printf '%s' \"$CARGO_TARGET_DIR\" > '{}'\n{}",
+            record.display(),
+            build_built()
         ),
     )
     .unwrap();
@@ -1278,6 +1327,13 @@ fn speed_build_uses_the_gate_release_folder() {
         stub.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
+    // ⟨TLS-308⟩ A use pin: an empty rlib planted in gate-release's profile is gone
+    // (target_heal reset the folder before the build).
+    let planted = target
+        .path()
+        .join("gate-release/release-fast/deps/libz-1.rlib");
+    std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    std::fs::write(&planted, b"").unwrap();
     let run = crate::clean_env::command("python3")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .arg(ws.path())
@@ -1302,6 +1358,59 @@ fn speed_build_uses_the_gate_release_folder() {
         target.path().join("gate-release").display().to_string(),
         "the working tree is built in ci-steps' folder: {text}"
     );
+    assert!(!planted.exists(), "built on an empty output: {text}");
+}
+
+/// ⟨TLS-308 r2, sol⟩ The working tree's fresh build keeps only an ELF file, as the
+/// archive path does: a non-empty executable script left as `alsem` is never
+/// copied or timed (exit 2).
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_build_keeps_only_an_elf_working_tree_binary() {
+    use std::os::unix::fs::PermissionsExt;
+    let target = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let stub = tempfile::tempdir().unwrap();
+    let cargo = stub.path().join("cargo");
+    std::fs::write(
+        &cargo,
+        format!(
+            "#!/bin/sh\n{CARGO_V}mkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf '#!/bin/sh\\nexit 0\\n' > \"$CARGO_TARGET_DIR/release-fast/alsem\" && chmod +x \"$CARGO_TARGET_DIR/release-fast/alsem\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let base = stub.path().join("base-alsem");
+    std::fs::write(&base, b"placeholder").unwrap();
+    let run = crate::clean_env::command("python3")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .arg(ws.path())
+        .args(["--build-only", "--base-exe"])
+        .arg(&base)
+        .arg("--out")
+        .arg(target.path().join("out"))
+        .env("CARGO_TARGET_DIR", target.path())
+        .env("ALSEM_SPEED_CACHE", target.path().join("speed-cache"))
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                stub.path().display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("HOME", stub.path())
+        .output()
+        .expect("spawn python3 scripts/cdo-speed");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.status.code(), Some(2), "{text}");
+    assert!(text.contains("is not an ELF file"), "{text}");
 }
 
 /// TLS-77: `scripts/profile` builds the `profiling` profile and records it with
@@ -1876,6 +1985,8 @@ impl Throwaway {
         for f in [
             "cdo-speed",
             "suspend_log.py",
+            // TLS-308: cdo-speed imports it.
+            "target_heal.py",
             "cdo-slot",
             "awake-clock",
             "host-suspended",
@@ -1906,15 +2017,16 @@ impl Throwaway {
             t.path("bin-ok/cargo"),
             // `EDIT_DURING_BUILD`: a file the "build" changes (the sources
             // moving under a build). `SEEN`: where the build records the
-            // grammar folder it was given.
-            format!("#!/bin/sh\n{CARGO_V}[ -n \"$EDIT_DURING_BUILD\" ] && echo edit >> \"$EDIT_DURING_BUILD\"\n[ -n \"$SEEN\" ] && echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\nmkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf built > \"$CARGO_TARGET_DIR/release-fast/alsem\"\n"),
+            // grammar folder it was given. ⟨TLS-308⟩ The edit is a TOML comment:
+            // a Cargo config it edits still parses for target_heal's layout check.
+            format!("#!/bin/sh\n{CARGO_V}[ -n \"$EDIT_DURING_BUILD\" ] && echo '# edit' >>\"$EDIT_DURING_BUILD\"\n[ -n \"$SEEN\" ] && echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\n{}", build_built()),
         )
         .unwrap();
         std::fs::write(
             t.path("bin-fail/cargo"),
             // ⟨TLS-198⟩ It leaves a target folder, as a real failed build does.
             format!(
-                "#!/bin/sh\n{CARGO_V}[ -n \"$EDIT_DURING_BUILD\" ] && echo edit >> \"$EDIT_DURING_BUILD\"\n[ -n \"$CARGO_TARGET_DIR\" ] && mkdir -p \"$CARGO_TARGET_DIR/release-fast\"\nexit 1\n"
+                "#!/bin/sh\n{CARGO_V}[ -n \"$EDIT_DURING_BUILD\" ] && echo '# edit' >>\"$EDIT_DURING_BUILD\"\n[ -n \"$CARGO_TARGET_DIR\" ] && mkdir -p \"$CARGO_TARGET_DIR/release-fast\"\nexit 1\n"
             ),
         )
         .unwrap();
@@ -2162,7 +2274,7 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
     );
     assert_eq!(
         std::fs::read(cache("clean").join("trees").join(t.key()).join("alsem")).unwrap(),
-        b"built"
+        built()
     );
     // A tracked change.
     std::fs::write(t.path("repo/a.txt"), "two\n").unwrap();
@@ -2342,27 +2454,44 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
             "the landing-shaped run did not take the head from the cache ({old:?}): {text}"
         );
     }
-    // ⟨TLS-302⟩ A release-fast that cannot be removed (a symlink: rmtree refuses
-    // it) may still hold older compilers' artifacts: nothing is kept, and the
-    // folder is left unstamped, so a second run on it keeps nothing either (r1,
-    // sol and Fable).
+    // ⟨TLS-308⟩ A release-fast that cannot be reset (its parent read-only: no
+    // aside can be made) stops the run (exit 2): nothing is built, kept or
+    // stamped, and no marker is left, so the next run resets it again. (TLS-302
+    // built on in a folder it could not remove, keeping nothing.)
     std::fs::write(t.stamp_file(), "-rold\n").unwrap();
-    let real = t.path("target/gate-release/release-fast-real");
-    std::fs::remove_dir_all(t.path("target/gate-release/release-fast")).unwrap();
-    std::fs::create_dir_all(&real).unwrap();
-    std::os::unix::fs::symlink(&real, t.path("target/gate-release/release-fast")).unwrap();
-    for run in ["first", "second"] {
-        assert!(
-            !t.build_keeps(&cache("uncleaned"), &[]),
-            "a build in a folder that could not be cleaned kept a binary ({run} run)"
-        );
-        assert!(
-            !t.stamp_file().exists(),
-            "a folder that could not be cleaned was stamped ({run} run)"
-        );
-    }
-    std::fs::remove_file(t.path("target/gate-release/release-fast")).unwrap();
-    std::fs::remove_dir_all(&real).unwrap();
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, "x").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let parent = t.path("target/gate-release");
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (code, text) = t.speed(
+        &[
+            ws.to_str().unwrap(),
+            "--build-only",
+            "--base-exe",
+            base.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &cache("unreset"),
+        true,
+        &[],
+    );
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        code,
+        Some(2),
+        "a folder that could not be reset was built: {text}"
+    );
+    assert!(!text.contains("building the working tree"), "{text}");
+    assert!(!cache("unreset").join("trees").exists(), "{text}");
+    assert!(
+        !t.path("target/gate-release/release-fast/.target-heal-boot")
+            .exists(),
+        "{text}"
+    );
+    // A clean run marks the folder again (the refused reset left no marker).
+    assert!(t.build_keeps(&cache("remarked"), &[]), "a clean tree keeps");
     // ⟨TLS-302⟩ Compilers that cannot be run (`toolchain_id` None): nothing is
     // removed and nothing is kept.
     std::fs::write(t.stamp_file(), "-rold\n").unwrap();
@@ -2409,10 +2538,7 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     let (code, text) = t.speed(&["--warm", &head], &cache, false, &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("seeded from a gate's build"), "{text}");
-    assert_eq!(
-        std::fs::read(t.bin(&cache).join("alsem")).unwrap(),
-        b"built"
-    );
+    assert_eq!(std::fs::read(t.bin(&cache).join("alsem")).unwrap(), built());
     // The grammar moved: the kept binary is not this build's.
     let t2 = Throwaway::new();
     let cache2 = t2.path("cache");
@@ -2425,19 +2551,44 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     assert!(text.contains("building alsem (once per commit)"), "{text}");
 }
 
+/// ⟨TLS-308⟩ Write the digest a cache entry is published with (`<entry>.sha256`),
+/// for an entry a test wrote by hand.
+#[cfg(target_os = "linux")]
+fn keep_digest(entry: &std::path::Path) {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(std::fs::read(entry).unwrap());
+    let hex: String = d.iter().map(|b| format!("{b:02x}")).collect();
+    let mut name = entry.as_os_str().to_owned();
+    name.push(".sha256");
+    std::fs::write(name, format!("{hex}\n")).unwrap();
+}
+
+/// ⟨TLS-308⟩ Write an executable ELF stub that runs `script` at `path` (the shape
+/// cdo-speed's cache holds).
+#[cfg(target_os = "linux")]
+fn write_elf(path: &std::path::Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, crate::elf_stub::stub(script)).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 /// TLS-293: the working tree's head takes the binary a run kept for its exact
 /// key (`trees/<key>/alsem`) and builds nothing; another key, or no key (a
 /// dirty tree, an assume-unchanged or skip-worktree entry), builds. The stub
 /// cargo fails here after the first build, so a run that builds exits
-/// non-zero. `--build-only` leaves `head-cached.json` (key, sha256); the
-/// `--no-build` run after it, run as cdo-gate runs it (`--no-build --out X`,
-/// timing a stub base), executes exactly the kept bytes, and refuses (exit 2)
-/// a swapped copy, a damaged marker, a moved tree, or another `--out` while
-/// gate-release does not hold the head (review r1, sol and Fable). The kept
-/// binary, the stub cargo's build and gate-release's binary have distinct
-/// bytes; the kept and gate-release ones are scripts that say they ran.
+/// non-zero. `--build-only` leaves `head-cached.json`; the `--no-build` run after
+/// it, run as cdo-gate runs it (`--no-build --out X --run-token T`, timing a stub
+/// base), executes exactly the kept bytes, and refuses (exit 2) a swapped copy, a
+/// damaged record, a moved tree, an `--out` with no record, or a record of
+/// another run's token (review r1, sol and Fable). The kept binary and the stub
+/// cargo's build have distinct bytes; the kept one is a script that says it ran.
+/// ⟨TLS-308⟩ A kept entry is used only with its digest (`<entry>.sha256`): one
+/// whose digest no longer matches (an old digest left beside a replaced binary)
+/// is a miss, removed and rebuilt. `--no-build` never reads gate-release: a built
+/// head is recorded too (source `built`), with this run's token.
 ///
-/// Discrimination proofs: /work/.al-sem/tools-notes/tls293/proofs.md.
+/// Discrimination proofs: /work/.al-sem/tools-notes/tls293/proofs.md,
+/// /work/.al-sem/tools-notes/tls308/proofs.md.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_head_reuses_the_binary_kept_for_its_key() {
@@ -2458,6 +2609,8 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
             base.to_str().unwrap(),
             "--out",
             out.to_str().unwrap(),
+            "--run-token",
+            "tok",
         ];
         args.extend_from_slice(more);
         t.speed(&args, &cache, false, &[])
@@ -2467,13 +2620,46 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
         "precondition: a run kept its binary"
     );
     let kept = cache.join("trees").join(t.key()).join("alsem");
-    let gate = t.path("target/gate-release/release-fast/alsem");
     let which = t.path("which");
     let script = |name: &str| format!("#!/bin/sh\necho {name} >> '{}'\nexit 1\n", which.display());
-    for (path, name) in [(&kept, "kept"), (&gate, "gate")] {
-        std::fs::write(path, script(name)).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // ⟨TLS-308⟩ A binary replaced under its old digest: a miss, removed, built.
+    write_elf(&kept, &script("kept"));
+    let (code, text) = head_build(&[]);
+    assert_ne!(
+        code,
+        Some(0),
+        "a binary with another's digest was used: {text}"
+    );
+    assert!(text.contains("removed (a miss"), "{text}");
+    assert!(text.contains("building the working tree"), "{text}");
+    assert!(!kept.exists(), "the bad entry was kept: {text}");
+    // ⟨r1, item 7⟩ Shape: a shell script under its own digest (no ELF file) is a
+    // miss, and so is a non-executable ELF entry (the reader never chmods a source
+    // into shape). Proof (Edit, reverted; proofs.md): take_cached's
+    // `cache_shaped(entry)` check removed -> red at the second case (the copy is
+    // made executable, so only the source check sees it).
+    for (what, elf, mode) in [("a script", false, 0o755), ("not executable", true, 0o644)] {
+        if elf {
+            write_elf(&kept, &script("kept"));
+        } else {
+            std::fs::write(&kept, script("kept")).unwrap();
+        }
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(mode)).unwrap();
+        keep_digest(&kept);
+        let (code, text) = head_build(&[]);
+        assert_ne!(code, Some(0), "{what} was used: {text}");
+        assert!(text.contains("removed (a miss"), "{what}: {text}");
+        assert!(!kept.exists(), "{what} was kept: {text}");
     }
+    // An interrupted replacement (publish_cached removes the digest first): an ELF
+    // entry with no digest is a miss.
+    write_elf(&kept, &script("kept"));
+    let (code, text) = head_build(&[]);
+    assert_ne!(code, Some(0), "an entry with no digest was used: {text}");
+    assert!(text.contains("no digest"), "{text}");
+    assert!(!kept.exists(), "{text}");
+    write_elf(&kept, &script("kept"));
+    keep_digest(&kept);
     // The base: a stub server, so the head's server is started after it.
     std::fs::write(t.path("stub-base"), SPEED_STUB).unwrap();
     std::fs::set_permissions(t.path("stub-base"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2522,6 +2708,8 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
                 "1",
                 "--out",
                 dir.to_str().unwrap(),
+                "--run-token",
+                "tok",
             ],
             &cache,
             false,
@@ -2530,7 +2718,6 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     };
     let no_build = |dir: &std::path::Path| no_build_with(dir, &t.path("stub-base"));
     let marker = out.join("head-cached.json");
-    let mark = t.path("target/gate-release/.cdo-speed-head-cached");
     // 1. The same key: no build (the failing cargo is never run).
     let (code, text) = head_build(&[]);
     assert_eq!(code, Some(0), "{text}");
@@ -2545,17 +2732,16 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     assert!(!text.contains("building the working tree"), "{text}");
     assert_eq!(
         std::fs::read(out.join("head-alsem")).unwrap(),
-        script("kept").as_bytes()
+        crate::elf_stub::stub(&script("kept"))
     );
     assert!(marker.exists(), "{text}");
     // The `--no-build` run after it executes exactly the kept bytes.
     let (_, text) = no_build(&out);
     assert!(
         text.contains(&format!(
-            "head binary: cache, {} (key {})",
-            kept.display(),
-            t.key()
-        )),
+            "head binary: cache, {}/.head-timed-",
+            out.display()
+        )) && text.contains(&format!("(key {})", t.key())),
         "{text}"
     );
     assert_eq!(
@@ -2565,7 +2751,7 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     );
     // A swap of head-alsem AFTER the check (the base server, started after it,
     // swaps it; review r2, sol): the checked private copy is still what runs.
-    std::fs::write(t.path("swapped-alsem"), script("swapped")).unwrap();
+    write_elf(&t.path("swapped-alsem"), &script("swapped"));
     std::fs::write(
         t.path("swapping-base"),
         format!(
@@ -2584,7 +2770,7 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     let (_, text) = no_build_with(&out, &t.path("swapping-base"));
     assert_eq!(
         std::fs::read(out.join("head-alsem")).unwrap(),
-        script("swapped").as_bytes(),
+        crate::elf_stub::stub(&script("swapped")),
         "precondition: the base swapped head-alsem: {text}"
     );
     assert_eq!(
@@ -2615,11 +2801,29 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("has no build key"), "{text}");
     std::fs::remove_file(t.path("repo/new.txt")).unwrap();
-    // Another `--out` (no marker there) while gate-release lacks the head.
+    // Another `--out` (no record there): refused, never gate-release's binary.
     assert_eq!(head_build(&[]).0, Some(0));
     let (code, text) = no_build(&other);
     assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("does not hold the head"), "{text}");
+    assert!(text.contains("cannot be read"), "{text}");
+    // ⟨TLS-308⟩ A record another run left in a reused `--out` (its token).
+    let (code, text) = t.speed(
+        &[
+            ws.to_str().unwrap(),
+            "--no-build",
+            "--base-exe",
+            t.path("stub-base").to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+            "--run-token",
+            "another",
+        ],
+        &cache,
+        false,
+        &timed_env,
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("left by another run"), "{text}");
     // The tree moved since the `--build-only`: a dirty tree has no key; a new
     // commit has another key.
     std::fs::write(t.path("repo/a.txt"), "two\n").unwrap();
@@ -2679,33 +2883,27 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
         t.git(clone, &["update-index", &undo, "a.txt"]);
         t.git(clone, &["checkout", "-q", "--", "a.txt"]);
     }
-    // The marks cannot be written (gate-release's mark path is a folder): logged,
-    // no marker left, and the head is built; never a traceback (review r2, Fable).
-    if mark.exists() {
-        std::fs::remove_file(&mark).unwrap();
-    }
-    std::fs::create_dir_all(mark.join("x")).unwrap();
-    let (code, text) = head_build(&[]);
-    assert_ne!(code, Some(0), "{text}");
-    assert!(text.contains("could not be written"), "{text}");
-    assert!(text.contains("building the working tree"), "{text}");
-    assert!(!text.contains("Traceback"), "{text}");
-    assert!(!marker.exists(), "{text}");
-    std::fs::remove_dir_all(&mark).unwrap();
-    // The mark outlives a failed build and goes with a successful one (review
-    // r2, sol and Fable): a hit sets it, another key (a new commit) builds.
+    // Another key (a new commit) builds; a failed build leaves no record and no
+    // head (⟨TLS-308⟩ `--build-only` drops both first: a killed one too).
     assert_eq!(head_build(&[]).0, Some(0));
-    assert!(mark.exists(), "precondition: a hit marks gate-release");
+    assert!(marker.exists(), "precondition: a hit leaves a record");
     std::fs::write(t.path("repo/a.txt"), "next\n").unwrap();
     t.commit("repo");
     let (code, text) = head_build(&[]);
     assert_ne!(code, Some(0), "another key took the cached binary: {text}");
     assert!(text.contains("building the working tree"), "{text}");
-    assert!(mark.exists(), "a failed build removed the mark: {text}");
+    assert!(
+        !marker.exists() && !out.join("head-alsem").exists(),
+        "{text}"
+    );
+    let (code, text) = no_build(&out);
+    assert_eq!(code, Some(2), "a failed build's --out was timed: {text}");
     assert!(
         kept.exists(),
         "precondition: the old key's binary is still kept"
     );
+    // A successful build records its head with this run's token: the `--no-build`
+    // times exactly the bytes built (the stub cargo's), from the record.
     let (code, text) = t.speed(
         &[
             ws.to_str().unwrap(),
@@ -2714,25 +2912,27 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
             base.to_str().unwrap(),
             "--out",
             out.to_str().unwrap(),
+            "--run-token",
+            "tok",
         ],
         &cache,
         true,
         &[],
     );
     assert_eq!(code, Some(0), "{text}");
-    assert!(!mark.exists(), "a successful build left the mark: {text}");
-    let (_, text) = no_build(&other);
-    assert!(!text.contains("does not hold the head"), "{text}");
-    assert!(
-        text.contains("head binary: gate-release (not built by this run)"),
-        "{text}"
-    );
+    let rec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&marker).unwrap()).unwrap();
+    assert_eq!(rec["source"], "built", "{rec}");
+    assert_eq!(rec["token"], "tok", "{rec}");
+    let (_, text) = no_build(&out);
+    assert!(text.contains("head binary: built, "), "{text}");
 }
 
 /// ⟨TLS-298⟩ cdo-speed's wait for its build lock is bounded
 /// (CDO_SPEED_BUILD_LOCK_WAIT_S): a holder that does not let go (here a `flock -o`
-/// holding gate-release's lock) never hangs it. Past the bound, in every mode, it
-/// REFUSES (r1, the orchestrator's yes): exit 2, its own last line `cdo-speed:
+/// holding gate-release's lock) never hangs it. Past the bound, in every mode that
+/// builds (⟨TLS-308⟩ `--no-build` takes no build lock: it never reads gate-release),
+/// it REFUSES (r1, the orchestrator's yes): exit 2, its own last line `cdo-speed:
 /// REFUSED: ...` naming the holder, speed.json `verdict: REFUSED`, and nothing done
 /// in gate-release or the cache (no cache hit, build, copy, stamp change or kept
 /// binary). A bad bound and a lock that cannot be opened refuse too. The control:
@@ -2756,12 +2956,14 @@ fn speed_refuses_without_its_build_lock() {
                 base.to_str().unwrap(),
                 "--out",
                 out.to_str().unwrap(),
+                "--run-token",
+                "tok",
             ],
             cache,
             true,
-            // The slot settings: a `--no-build` that went on to its timing (a
-            // broken refusal) fails at once on the placeholder base instead of
-            // waiting for the host's builds.
+            // The slot settings: a `--no-build` that went on to its timing fails
+            // at once on the placeholder base instead of waiting for the host's
+            // builds.
             &[
                 ("CDO_SPEED_BUILD_LOCK_WAIT_S", wait),
                 ("CDO_SLOT_MEM_MIN_GB", "0"),
@@ -2819,11 +3021,7 @@ fn speed_refuses_without_its_build_lock() {
     // Held past the bound, every mode: REFUSED (its own last line, speed.json),
     // exit 2; nothing read from the cache, built, kept, copied or unstamped.
     let fresh = t.path("cache-fresh");
-    for (mode, cache) in [
-        ("--build-only", &cache),
-        ("--build-only", &fresh),
-        ("--no-build", &cache),
-    ] {
+    for (mode, cache) in [("--build-only", &cache), ("--build-only", &fresh)] {
         let _ = std::fs::remove_dir_all(&out);
         let holder = hold();
         let holder_pid = holder.id();
@@ -2855,7 +3053,8 @@ fn speed_refuses_without_its_build_lock() {
         );
     }
 
-    // `--no-build` with a head marker: refused too.
+    // ⟨TLS-308⟩ `--no-build` reads only its record and private copy, never
+    // gate-release, so it takes no build lock: a holder does not stop it.
     let _ = std::fs::remove_dir_all(&out);
     let (code, text) = run("--build-only", &cache, "1");
     assert_eq!(code, Some(0), "{text}");
@@ -2864,14 +3063,13 @@ fn speed_refuses_without_its_build_lock() {
         "precondition: {text}"
     );
     let holder = hold();
-    let (code, text) = run("--no-build", &cache, "1");
+    let (_, text) = run("--no-build", &cache, "1");
     end(holder);
-    assert_eq!(code, Some(2), "{text}");
+    assert!(!text.contains("waiting for the build lock"), "{text}");
     assert!(
-        text.contains("cdo-speed: REFUSED: build lock busy"),
+        text.contains("head: the cache binary --build-only recorded"),
         "{text}"
     );
-    assert_eq!(verdict(), "REFUSED");
 
     // A bound that is no number of seconds, or a lock that cannot be opened.
     let (code, text) = run("--build-only", &cache, "soon");
@@ -3209,7 +3407,7 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
     let c = t.path("cache-normal");
     let (code, text) = base_build(&c, true, &[]);
     assert_eq!(code, Some(0), "{text}");
-    assert_eq!(std::fs::read(t.bin(&c).join("alsem")).unwrap(), b"built");
+    assert_eq!(std::fs::read(t.bin(&c).join("alsem")).unwrap(), built());
     let (code, text) = base_build(&c, false, &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("cached binary"), "{text}");
@@ -3358,11 +3556,11 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
     );
     assert_eq!(
         std::fs::read_to_string(&a).unwrap(),
-        "one\nedit\n",
+        "one\n# edit\n",
         "precondition: the clone was edited during the build"
     );
     t.git("grammar", &["checkout", "-q", "--", "a.txt"]);
-    assert_eq!(std::fs::read(t.bin(&c).join("alsem")).unwrap(), b"built");
+    assert_eq!(std::fs::read(t.bin(&c).join("alsem")).unwrap(), built());
 
     // 15. Never mix: alsem cached, aldump built while the compilers changed ->
     // the run stops, nothing is added to the folder.
@@ -3375,9 +3573,14 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
     write("tools/rustc.txt", "rustc 1.96.0 (stub)\n");
     assert!(t.bin(&c).join("alsem").exists(), "{text}");
     assert!(!t.bin(&c).join("aldump").exists(), "{text}");
+    // ⟨TLS-308⟩ Reset, not deleted: its outputs gone, cargo's lock files kept.
+    let rf = c
+        .join("build")
+        .join(format!("target{}", t.rid()))
+        .join("release-fast");
     assert!(
-        !c.join("build").join(format!("target{}", t.rid())).exists(),
-        "the never-mix stop kept its target folder: {text}"
+        !rf.join("alsem").exists() && rf.join(".cargo-lock").exists(),
+        "the never-mix stop kept its target folder's outputs: {text}"
     );
 
     // 16. `private/`'s prune takes folders older than a day, never a newer one.
@@ -3458,9 +3661,14 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         "{text}"
     );
     assert_eq!(entries(&c, "bin"), 0, "{text}");
+    // ⟨TLS-308⟩ Reset, not deleted: its outputs gone, cargo's lock files kept.
+    let rf = c
+        .join("build")
+        .join(format!("target{r}"))
+        .join("release-fast");
     assert!(
-        !c.join("build").join(format!("target{r}")).exists(),
-        "a rejected build kept its target folder: {text}"
+        !rf.join("alsem").exists() && rf.join(".cargo-lock").exists(),
+        "a rejected build kept its target folder's outputs: {text}"
     );
 
     // 21. A failed keyed build (the failing stub cargo leaves a target folder, as
@@ -3479,12 +3687,16 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         !target.join(".cdo-speed-building").exists(),
         "a handled failure left the marker: {text}"
     );
+    // ⟨TLS-308⟩ The folder is reset, not deleted: an output in it is gone, cargo's
+    // lock files stay.
+    let old = target.join("release-fast/old.o");
+    std::fs::write(&old, "x").unwrap();
     let (code, text) = base_build(&c, false, &[("EDIT_DURING_BUILD", cc.to_str().unwrap())]);
     write("tools/cc.txt", "cc (stub) 14\n");
     assert_ne!(code, Some(0), "{text}");
     assert!(
-        !target.exists(),
-        "a failed build whose cc changed kept its target folder: {text}"
+        !old.exists() && target.join("release-fast/.cargo-lock").exists(),
+        "a failed build whose cc changed kept its target folder's outputs: {text}"
     );
 
     // 21b. A building marker left by a killed run: the folder is dropped before
@@ -3493,6 +3705,9 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
     let target = c.join("build").join(format!("target{}", t.rid()));
     std::fs::create_dir_all(target.join("release-fast")).unwrap();
     std::fs::write(target.join("release-fast/old.o"), "x").unwrap();
+    // ⟨TLS-308⟩ Marked this boot, so only the killed-build marker resets it.
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    std::fs::write(target.join("release-fast/.target-heal-boot"), &boot).unwrap();
     std::fs::write(target.join(".cdo-speed-building"), "").unwrap();
     let (code, text) = base_build(&c, true, &[]);
     assert_eq!(code, Some(0), "{text}");
@@ -3501,7 +3716,20 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         "a killed build's folder was reused: {text}"
     );
     assert!(!target.join(".cdo-speed-building").exists(), "{text}");
-    assert_eq!(std::fs::read(t.bin(&c).join("alsem")).unwrap(), b"built");
+    assert_eq!(std::fs::read(t.bin(&c).join("alsem")).unwrap(), built());
+
+    // 21c. ⟨TLS-308⟩ A use pin: a keyed folder marked this boot with an empty rlib
+    // in it (a crash's output) is reset before the base build. Proof (Edit,
+    // reverted; proofs.md): `cached_binary`'s `heal_folder` call removed -> red.
+    let c = t.path("cache-empty-output");
+    let target = c.join("build").join(format!("target{}", t.rid()));
+    let rlib = target.join("release-fast/deps/libz-1.rlib");
+    std::fs::create_dir_all(rlib.parent().unwrap()).unwrap();
+    std::fs::write(&rlib, b"").unwrap();
+    std::fs::write(target.join("release-fast/.target-heal-boot"), &boot).unwrap();
+    let (code, text) = base_build(&c, true, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!rlib.exists(), "built on an empty output: {text}");
 
     // 22. A rustup directory override on the build folder that appears during
     // the build: private, target folder removed.
@@ -3520,8 +3748,13 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         "{text}"
     );
     assert_eq!(entries(&c, "bin"), 0, "{text}");
+    // ⟨TLS-308⟩ Reset, not deleted.
+    let rf = c
+        .join("build")
+        .join(format!("target{}", t.rid()))
+        .join("release-fast");
     assert!(
-        !c.join("build").join(format!("target{}", t.rid())).exists(),
+        !rf.join("alsem").exists() && rf.join(".cargo-lock").exists(),
         "{text}"
     );
 
@@ -3535,7 +3768,8 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         let key = t.key();
         let seed = c.join("trees").join(&key);
         std::fs::create_dir_all(&seed).unwrap();
-        std::fs::write(seed.join("alsem"), format!("seed-{v}")).unwrap();
+        write_elf(&seed.join("alsem"), &format!("seed-{v}"));
+        keep_digest(&seed.join("alsem"));
         seeds.push(t.bin(&c));
     }
     write(
@@ -3547,8 +3781,8 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("seeded from a gate's build"), "{text}");
     assert_eq!(
-        std::fs::read_to_string(seeds[0].join("alsem")).unwrap(),
-        "seed-A",
+        std::fs::read(seeds[0].join("alsem")).unwrap(),
+        crate::elf_stub::stub("seed-A"),
         "the seed was looked up under a second read of the inputs: {text}"
     );
 }
@@ -3938,6 +4172,12 @@ fn ci_steps_all_runs_and_judges_the_gate_env_check() {
     std::fs::copy(
         concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/build-entry"),
         repo.join("scripts/build-entry"),
+    )
+    .unwrap();
+    // ⟨TLS-308⟩ build-entry's heal_target runs it on the scratch target folder.
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/target_heal.py"),
+        repo.join("scripts/target_heal.py"),
     )
     .unwrap();
     // TLS-149: `perf-bounds` sources awake-clock. Its host-suspended is a stub
@@ -4347,7 +4587,7 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(grammar.join("src")).unwrap();
     std::fs::write(grammar.join("src/node-types.json"), "[]").unwrap();
-    for s in ["ci-steps", "build-entry"] {
+    for s in ["ci-steps", "build-entry", "target_heal.py"] {
         std::fs::copy(
             format!("{}/scripts/{s}", env!("CARGO_MANIFEST_DIR")),
             repo.join("scripts").join(s),
@@ -4392,7 +4632,12 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     crate::git::run(&repo, &["init", "-q"]);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     // `ci-steps <step>` with its environment, stdout and stderr on one pipe.
+    // ⟨TLS-308⟩ Each run builds in a target folder of its own: runs on one target
+    // take turns at its heal lock (each holds it shared to its end), and the runs
+    // below overlap on purpose. The stamp and claim are per checkout, not per target.
+    let runs = std::cell::Cell::new(0u32);
     let command = |step: &str, extra: &[(&str, std::path::PathBuf)]| {
+        runs.set(runs.get() + 1);
         let mut cmd = crate::clean_env::command("bash");
         cmd.args(["-c", r#"exec bash "$0" "$1" 2>&1"#])
             .arg(repo.join("scripts/ci-steps"))
@@ -4400,7 +4645,10 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
             .current_dir(&repo)
             .env("PATH", &path)
             .env("TREE_SITTER_AL_PATH", &grammar)
-            .env("CARGO_TARGET_DIR", dir.path().join("target"))
+            .env(
+                "CARGO_TARGET_DIR",
+                dir.path().join(format!("target-{}", runs.get())),
+            )
             .env("CDO_SLOT_DIR", "/proc/no-slot-here");
         for (k, v) in extra {
             cmd.env(k, v);
@@ -5215,11 +5463,21 @@ fn gate_env_scans_sourced_files_and_reads_before_an_assignment() {
     }
 }
 
-/// A warm build folder written by hand: one dependency, plus the two folders
-/// `scripts/seed-target` leaves out.
+/// ⟨TLS-308⟩ The boot id `seed_target` runs under (target_heal's test hook).
+const SEED_BOOT: &str = "00000000-0000-4000-8000-000000000308";
+
+/// A warm build folder written by hand: one dependency in a profile checked this
+/// boot (TLS-308: its `.fingerprint/` and a current marker), plus the two
+/// folders `scripts/seed-target` leaves out.
 fn warm_target(src: &tempfile::TempDir) {
     std::fs::create_dir_all(src.path().join("debug/deps")).unwrap();
+    std::fs::create_dir_all(src.path().join("debug/.fingerprint")).unwrap();
     std::fs::write(src.path().join("debug/deps/a.rlib"), b"x").unwrap();
+    std::fs::write(
+        src.path().join("debug/.target-heal-boot"),
+        format!("{SEED_BOOT}\n"),
+    )
+    .unwrap();
     std::fs::create_dir_all(src.path().join("flycheck0")).unwrap();
     std::fs::create_dir_all(src.path().join("tmp")).unwrap();
 }
@@ -5230,6 +5488,8 @@ fn seed_target(wt: &std::path::Path, src: &std::path::Path) -> std::process::Out
         .arg(wt)
         .arg("--from")
         .arg(src)
+        .env("TARGET_HEAL_TEST", "1")
+        .env("TARGET_HEAL_BOOT_ID", SEED_BOOT)
         .output()
         .expect("spawn bash scripts/seed-target")
 }
@@ -5246,7 +5506,9 @@ fn seed_target(wt: &std::path::Path, src: &std::path::Path) -> std::process::Out
 /// Mutation (2026-11-11): drop the `rm -rf "$dst"` on a failed copy -> the
 /// `/dev/shm` case leaves an empty `target/` and fails. (The first version of
 /// this test had only the same-folder case; that break passed it, because
-/// this machine's `/tmp` has reflinks.)
+/// this machine's `/tmp` has reflinks.) ⟨TLS-308⟩ The copy is staged beside the
+/// worktree and published in one rename since (target_heal.py `seed`); its
+/// trust rules are pinned in `target_heal::seed_*`.
 #[cfg(unix)]
 #[test]
 fn seed_target_copies_all_or_nothing() {
@@ -5281,6 +5543,33 @@ fn seed_target_copies_all_or_nothing() {
     let text = String::from_utf8_lossy(&out.stderr).to_string();
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(!dst.exists(), "a failed seed left {dst:?}: {text}");
+}
+
+/// ⟨TLS-308 r2, sol⟩ No default source (a git checkout with no `target/`) is a cold
+/// build like no qualifying profile: it says so and exits 0, publishing nothing;
+/// a missing `--from` folder is still a refusal (exit 1).
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md.
+#[cfg(unix)]
+#[test]
+fn seed_target_with_no_default_source_is_a_cold_build() {
+    let wt = tempfile::tempdir().unwrap();
+    crate::git::run(wt.path(), &["init", "-q"]);
+    let out = crate::clean_env::command("bash")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/seed-target"))
+        .arg(wt.path())
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("nothing seeded: no current-boot clean source; the first build is cold"),
+        "{text}"
+    );
+    assert!(!wt.path().join("target").exists(), "{text}");
+    let out = seed_target(wt.path(), &wt.path().join("no-such-target"));
+    assert_eq!(out.status.code(), Some(1));
 }
 
 /// `cdo-gate --product-paths` (the rule alone): the changed paths that can
@@ -5469,6 +5758,8 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             "awake-clock",
             // TLS-199: the full gate sources it for clear_rewrite_switches.
             "build-entry",
+            // TLS-308: the full gate's heal_target runs it.
+            "target_heal.py",
         ] {
             std::fs::copy(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -13367,7 +13658,13 @@ fn run_pre_commit(repo_name: &str, real_check_goldens: bool, stage: impl FnOnce(
         stub(repo.join("scripts/require-rttime"), "require-rttime");
         // ⟨TLS-135⟩ check-goldens' entry check (scripts/build-entry) and
         // what it runs, against a private slot folder (CDO_SLOT_DIR below).
-        for f in ["build-entry", "cdo-slot", "awake-clock", "host-suspended"] {
+        for f in [
+            "build-entry",
+            "target_heal.py",
+            "cdo-slot",
+            "awake-clock",
+            "host-suspended",
+        ] {
             std::fs::copy(
                 manifest.join("scripts").join(f),
                 repo.join("scripts").join(f),
@@ -13477,7 +13774,10 @@ const T199_SWITCHES: [&str; 2] = [
 ];
 
 /// A stub `cargo` in `bin`: it appends `<args> |<each REGEN_/REMINT_ variable it
-/// sees, sorted>` to `log` and prints a passing libtest line.
+/// sees, sorted>` to `log` and prints a passing libtest line. ⟨TLS-308⟩ Each path in
+/// `T199_PLANT` that still exists when it runs is logged to `<log>.planted` (a build
+/// on a folder no check reset first); `--version` and `fmt`, which build nothing,
+/// are not checked.
 #[cfg(unix)]
 fn t199_switch_logging_cargo(bin: &std::path::Path, log: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -13486,14 +13786,46 @@ fn t199_switch_logging_cargo(bin: &std::path::Path, log: &std::path::Path) {
         bin.join("cargo"),
         format!(
             r#"#!/bin/sh
-echo "$* |$(env | grep -E '^(REGEN|REMINT)_' | sort | tr '\n' ' ')" >> '{}'
+echo "$* |$(env | grep -E '^(REGEN|REMINT)_' | sort | tr '\n' ' ')" >> '{log}'
+case " $* " in *' --version '* | ' fmt '*) ;; *)
+  for f in $T199_PLANT; do [ -e "$f" ] && echo "$* <- $f" >> '{log}.planted'; done ;; esac
+[ -n "$KILL_HOLDER" ] && pkill -KILL -f "hold --target-dir $CARGO_TARGET_DIR "
 echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'
 "#,
-            log.display()
+            log = log.display()
         ),
     )
     .unwrap();
     std::fs::set_permissions(bin.join("cargo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// ⟨TLS-308⟩ An empty rlib planted in each of `profiles` (under `target`); their
+/// paths, as `T199_PLANT` takes them.
+#[cfg(unix)]
+fn t199_plant(target: &std::path::Path, profiles: &[&str]) -> String {
+    let mut paths = Vec::new();
+    for p in profiles {
+        let f = target.join(p).join("deps/libz-planted.rlib");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, b"").unwrap();
+        paths.push(f.display().to_string());
+    }
+    paths.join(" ")
+}
+
+/// ⟨TLS-308⟩ No cargo call ran while a planted rlib was there, and none is left.
+#[cfg(unix)]
+fn t199_healed(what: &str, plant: &str, log: &std::path::Path, text: &str) {
+    let mut seen = log.as_os_str().to_owned();
+    seen.push(".planted");
+    let seen = std::fs::read_to_string(&seen).unwrap_or_default();
+    assert_eq!(seen, "", "{what}: cargo ran on an unchecked folder: {text}");
+    for f in plant.split(' ') {
+        assert!(
+            !std::path::Path::new(f).exists(),
+            "{what}: {f} left: {text}"
+        );
+    }
 }
 
 /// The run's exit code and its stdout and stderr, joined.
@@ -13596,6 +13928,16 @@ impl T199CiSteps {
     /// The same, run from `cwd` (bash's `$PWD` spelled as given, so a symlink
     /// stays a symlink), with `CARGO_HOME` the scratch folder's `cargo-home`.
     fn run_from(&self, step: &str, cwd: &std::path::Path) -> (Option<i32>, String) {
+        self.run_env(step, cwd, &[])
+    }
+
+    /// [`T199CiSteps::run_from`] with `env` on top.
+    fn run_env(
+        &self,
+        step: &str,
+        cwd: &std::path::Path,
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String) {
         let _ = std::fs::remove_file(&self.log);
         let d = self.dir.path();
         let path = format!(
@@ -13618,8 +13960,55 @@ impl T199CiSteps {
         for s in T199_SWITCHES {
             cmd.env(s, "1");
         }
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
         t199_output(&mut cmd)
     }
+}
+
+/// ⟨TLS-308⟩ Use pins: every building step of `ci-steps` checks its profile
+/// folders before its cargo. Per step, an empty rlib is planted in each profile it
+/// builds in (`test` and the debug steps: debug; `clippy`, `clippy-shipped`:
+/// release; `clippy-windows`: the Windows triple's release and the host's); no
+/// cargo call sees it and none is left.
+///
+/// Proofs (with Edit, reverted; proofs.md): `heal_target "ci-steps test"` (:531)
+/// removed -> red at `test`; the per-step case's debug, release and Windows lines
+/// each removed -> red at their steps.
+#[cfg(unix)]
+#[test]
+fn ci_steps_checks_its_build_folders_before_each_build() {
+    let s = T199CiSteps::new();
+    let target = s.dir.path().join("target");
+    let win = "x86_64-pc-windows-gnu/release";
+    for (step, profiles) in [
+        ("test", &["debug"][..]),
+        ("task-affected-tests", &["debug"][..]),
+        ("clippy-dev", &["debug"][..]),
+        ("clippy-dev-all", &["debug"][..]),
+        ("gen-syntax", &["debug"][..]),
+        ("clippy", &["release"][..]),
+        ("clippy-shipped", &["release"][..]),
+        ("clippy-windows", &[win, "release"][..]),
+    ] {
+        let plant = t199_plant(&target, profiles);
+        let (_, text) = s.run_env(step, &s.repo, &[("T199_PLANT", plant.as_str())]);
+        t199_healed(step, &plant, &s.log, &text);
+    }
+}
+
+/// ⟨TLS-308 fix check⟩ perf-bounds: a holder that dies during the build is
+/// reported (exit 2), not hidden by the release after it.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md (F3).
+#[cfg(unix)]
+#[test]
+fn perf_bounds_stops_when_its_holder_dies() {
+    let s = T199CiSteps::new();
+    let (code, text) = s.run_env("perf-bounds", &s.repo, &[("KILL_HOLDER", "1")]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("the folders were not held"), "{text}");
 }
 
 /// TLS-199 (T5): a gate REFUSES when a file would hand the tests a switch after
@@ -13911,14 +14300,22 @@ fn check_goldens_verifies_under_no_rewrite_switch() {
     let log = dir.path().join("cargo.log");
     t199_switch_logging_cargo(&bin, &log);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    // ⟨TLS-308⟩ Use pins: an empty rlib planted in the debug profile before each
+    // run is reset before any cargo call (the plain run: check-goldens' second
+    // heal_target; --regen: its first, before the regen run). Proofs (Edit,
+    // reverted; proofs.md): either call removed -> red (`<log>.planted` names it).
     let run = |args: &[&str]| {
         let _ = std::fs::remove_file(&log);
+        let plant = t199_plant(&dir.path().join("target"), &["debug"]);
         let mut cmd = crate::clean_env::command("bash");
         crate::cdo_slot::owned(&mut cmd)
             .arg(repo.join("scripts/check-goldens"))
             .args(args)
             .current_dir(&repo)
             .env("PATH", &path)
+            // ⟨TLS-308⟩ No git repo here, so name the target (no cargo metadata).
+            .env("CARGO_TARGET_DIR", dir.path().join("target"))
+            .env("T199_PLANT", &plant)
             .env("CHECK_GOLDENS_FORCE", "1")
             .env("CDO_SLOT_DIR", "/proc/no-slot-here");
         for s in T199_SWITCHES {
@@ -13926,6 +14323,7 @@ fn check_goldens_verifies_under_no_rewrite_switch() {
         }
         let (code, text) = t199_output(&mut cmd);
         assert_eq!(code, Some(0), "{args:?}: {text}");
+        t199_healed(&format!("{args:?}"), &plant, &log, &text);
         text
     };
     let text = run(&[]);
@@ -13996,6 +14394,10 @@ fn cdo_gate_runs_no_phase_under_a_rewrite_switch() {
     let log = dir.path().join("cargo.log");
     t199_switch_logging_cargo(&bin, &log);
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    // ⟨TLS-308⟩ A use pin: an empty rlib planted in the cdo profile is reset before
+    // the gate's first cargo call. Proof (Edit, reverted; proofs.md): cdo-gate's
+    // `heal_target cdo-gate cdo` removed -> red.
+    let plant = t199_plant(&target, &["cdo"]);
     let mut cmd = crate::clean_env::command("bash");
     crate::cdo_slot::owned(&mut cmd)
         .arg(repo.join("scripts/cdo-gate"))
@@ -14004,6 +14406,7 @@ fn cdo_gate_runs_no_phase_under_a_rewrite_switch() {
         .current_dir(&repo)
         .env("PATH", path)
         .env("HOME", dir.path())
+        .env("T199_PLANT", &plant)
         .env("CARGO_TARGET_DIR", &target)
         .env("CDO_SLOT_DIR", target.join("slot"))
         .env("CDO_SLOT_MEM_MIN_GB", "0")
@@ -14020,6 +14423,7 @@ fn cdo_gate_runs_no_phase_under_a_rewrite_switch() {
             .any(|c| c.starts_with("test --profile cdo --test program_resolve_harness ")),
         "the phase ran: {calls:?}"
     );
+    t199_healed("cdo-gate", &plant, &log, &text);
 }
 
 /// ⟨TLS-294⟩ `check-parse-path-locale` allows libgcc's outlined atomics

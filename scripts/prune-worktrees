@@ -87,6 +87,10 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+import target_heal  # noqa: E402  (TLS-308: scripts/, beside this file)
+
 DEFAULT_GATE = "/work/alsem-wt/orchestrator-gate"
 ALWAYS_PROTECTED = ("/work/bench",)
 REAL_MAIN, REAL_COMMON = "/work/alsem", "/work/alsem/.git"
@@ -409,12 +413,18 @@ def open_dir_nofollow(path):
 
 
 def reclaim(path):
+    """⟨TLS-308⟩ target_heal's reclaim, never a delete of target/ (that unlinked the
+    build's lock files under a waiting build, which then wrote a folder no lock guarded).
+    Reached through the worktree's descriptor: no symlink on the way is followed."""
     fd = open_dir_nofollow(path)
     try:
         st = os.lstat("target", dir_fd=fd)
         if not stat.S_ISDIR(st.st_mode):
             raise RuntimeError("target/ is no longer a real folder")
-        shutil.rmtree("target", dir_fd=fd)
+        try:
+            target_heal.reclaim(f"/proc/self/fd/{fd}/target")
+        except target_heal.HealError as e:
+            raise RuntimeError(f"target/ was not reclaimed: {e}")
     finally:
         os.close(fd)
 

@@ -145,7 +145,10 @@ def build_side(repo, side, logf, out):
     """The folder holding this side's alsem and aldump. A revision's are the cache's
     (never rewritten once there); the working tree's are copied into `out/head-bin`
     under a lock on its target, so a second run that rebuilds that target while this
-    one waits for the slot cannot swap them (review r1, sol)."""
+    one waits for the slot cannot swap them (review r1, sol). ⟨TLS-308⟩ A revision's
+    are this run's verified copies (cdo-speed's `cached_binary`); the working tree's
+    target is checked first (`heal`) and its binaries copied only as cargo left them
+    (target_heal.snapshot)."""
     if side["rev"] != ".":
         exe, _ = speed.cached_binary(repo, side["sha"], logf, extra=("aldump",))
         return os.path.dirname(exe)
@@ -156,15 +159,51 @@ def build_side(repo, side, logf, out):
     os.makedirs(head_target(repo), exist_ok=True)
     with open(os.path.join(head_target(repo), ".before-after.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        rc = subprocess.run(["cargo", "build", "--profile", "release-fast", "--bin", "alsem",
-                             "--bin", "aldump"], cwd=repo, env=env, stdout=logf,
-                            stderr=subprocess.STDOUT).returncode
-        if rc != 0:
-            fail(f"the working tree's build failed (log: {logf.name})")
-        os.makedirs(kept, exist_ok=True)
-        for b in ("alsem", "aldump"):
-            shutil.copy2(os.path.join(built, b), os.path.join(kept, b))
+        dirs, fds = heal(head_target(repo), "release-fast", repo)
+        try:
+            rc = subprocess.run(["cargo", "build", "--profile", "release-fast", "--bin",
+                                 "alsem", "--bin", "aldump"], cwd=repo, env=env, stdout=logf,
+                                stderr=subprocess.STDOUT).returncode
+            at_exit = {b: stat_or_none(os.path.join(built, b)) for b in ("alsem", "aldump")}
+            if rc != 0:
+                fail(f"the working tree's build failed (log: {logf.name})")
+            for b in ("alsem", "aldump"):
+                snapshot(os.path.join(built, b), os.path.join(kept, b), at_exit[b])
+        finally:
+            # Ended normally (cargo returned): this run's in-flight record goes.
+            speed.target_heal.inflight_end(dirs, os.getpid())
+            speed.target_heal.release(fds)
     return kept
+
+
+def heal(target, profile, cwd):
+    """⟨TLS-308⟩ Check (and reset after a new boot or on an empty output) `profile` of
+    the target folder `target` before a build there (scripts/target_heal.py). Returns
+    (the profile folders, the heal lock fds, held shared); refuses on a layout it cannot
+    lock as cargo does, a lock not taken in time or a failed reset."""
+    th = speed.target_heal
+    why = th.layout_refusal(cwd)
+    if why:
+        fail(f"the build folder {target} cannot be checked ({why})")
+    dirs = th.profile_set(target, [profile])
+    try:
+        return dirs, th.heal(dirs, owner=os.getpid())
+    except th.HealError as e:
+        fail(f"the build folder {target} could not be checked or repaired ({e})")
+
+
+def stat_or_none(path):
+    try:
+        return speed.target_heal.stat_key(os.stat(path))
+    except OSError:
+        return None
+
+
+def snapshot(src, dst, at_exit):
+    try:
+        speed.target_heal.snapshot(src, dst, at_exit, elf=True)  # every copy is an ELF file
+    except speed.target_heal.HealError as e:
+        fail(str(e))
 
 
 def census_src(repo, side):
@@ -207,29 +246,47 @@ def build_census(name, src, repo, logf, out):
     log(f"{name}: building the census test in {src}")
     # Build and copy under one lock on the target (review r3, sol): another run
     # rebuilding it between this build and the copy would swap the executable.
-    target = env.get("CARGO_TARGET_DIR") or speed.target_dir(repo)
+    # ⟨TLS-308⟩ Cargo's own target dir from `src` (target_heal.resolve), resolved once
+    # and given to cargo, so the folder checked is the folder built.
+    try:
+        target = speed.target_heal.resolve(src, env.get("CARGO_TARGET_DIR"))
+    except speed.target_heal.HealError as e:
+        fail(f"{name}: cargo's target dir cannot be resolved ({e})")
+    env["CARGO_TARGET_DIR"] = target
     os.makedirs(target, exist_ok=True)
     with open(os.path.join(target, ".before-after-census.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        r = subprocess.run(["cargo", "test", "--profile", "cdo", "-p", "al-sem", "--lib",
-                            "--no-run", "--message-format=json"], cwd=src, env=env,
-                           stdout=subprocess.PIPE, stderr=logf, text=True)
-        exes = []
-        for line in r.stdout.splitlines():
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if (msg.get("reason") == "compiler-artifact" and msg.get("executable")
-                    and msg.get("profile", {}).get("test")
-                    and "lib" in msg.get("target", {}).get("kind", [])):
-                exes.append(msg["executable"])
-        if r.returncode != 0 or len(exes) != 1:
-            fail(f"{name}: the census test's build failed (exit {r.returncode}, "
-                 f"{len(exes)} lib test executables; log: {logf.name})")
-        kept = os.path.join(out, "census-bin", name)
-        os.makedirs(os.path.dirname(kept), exist_ok=True)
-        shutil.copy2(exes[0], kept)
+        # ⟨TLS-308⟩ The cdo profile checked first; the executable copied as cargo left it.
+        dirs, fds = heal(target, "cdo", src)
+        try:
+            kept = _census_build(name, src, env, logf, out)
+        finally:
+            # Ended normally (cargo returned): this run's in-flight record goes.
+            speed.target_heal.inflight_end(dirs, os.getpid())
+            speed.target_heal.release(fds)
+    return kept
+
+
+def _census_build(name, src, env, logf, out):
+    """`build_census`'s cargo run and copy, under its lock and the heal lock."""
+    r = subprocess.run(["cargo", "test", "--profile", "cdo", "-p", "al-sem", "--lib",
+                        "--no-run", "--message-format=json"], cwd=src, env=env,
+                       stdout=subprocess.PIPE, stderr=logf, text=True)
+    exes = []
+    for line in r.stdout.splitlines():
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if (msg.get("reason") == "compiler-artifact" and msg.get("executable")
+                and msg.get("profile", {}).get("test")
+                and "lib" in msg.get("target", {}).get("kind", [])):
+            exes.append(msg["executable"])
+    if r.returncode != 0 or len(exes) != 1:
+        fail(f"{name}: the census test's build failed (exit {r.returncode}, "
+             f"{len(exes)} lib test executables; log: {logf.name})")
+    kept = os.path.join(out, "census-bin", name)
+    snapshot(exes[0], kept, stat_or_none(exes[0]))
     return kept
 
 

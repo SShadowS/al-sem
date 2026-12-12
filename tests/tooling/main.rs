@@ -20,12 +20,16 @@ mod copy_dir_file;
 #[cfg(unix)] // its one caller, in gate_scripts, is unix-only
 pub(crate) use copy_dir_file::copy_dir;
 
-#[cfg(unix)]
+// ⟨TLS-308 r2⟩ Linux only: every test builds ELF stubs (`elf_stub`, Linux only), and
+// cdo-before-after runs cdo-speed, which reads /proc.
+#[cfg(target_os = "linux")]
 mod before_after;
 #[cfg(unix)]
 mod cdo_slot;
 #[cfg(unix)]
 mod changelog_merge;
+#[cfg(target_os = "linux")]
+mod elf_stub;
 mod gate_scripts;
 #[cfg(target_os = "linux")]
 mod instr_count;
@@ -48,3 +52,5 @@ mod skip_proven;
 #[cfg(unix)]
 mod sleep_log_isolation;
 mod suspend_log;
+#[cfg(target_os = "linux")]
+mod target_heal;

@@ -110,6 +110,9 @@ impl Fixture {
             }
         }
         write(&p.join("target/debug/big"), &vec![1u8; 2 << 20]);
+        // ⟨TLS-308⟩ A cargo profile's shape: reclaim resets profiles only.
+        write(&p.join("target/debug/.fingerprint/dep-1/dep"), b"x");
+        write(&p.join("target/debug/.cargo-lock"), b"");
     }
     fn task(&self, id: &str, state: Option<&str>) {
         let d = self.coord.join(id);
@@ -306,7 +309,8 @@ fn prune_apply_removes_only_the_candidates() {
         "{text}"
     );
     assert!(!exists(&f.wt("acc")) && !exists(&f.wt("drop")), "{text}");
-    assert!(!exists(&f.wt("ign").join("target")), "{text}");
+    // ⟨TLS-308⟩ Its build output goes, target/ itself stays (target_heal's reclaim).
+    assert!(!exists(&f.wt("ign").join("target/debug/big")), "{text}");
     assert!(exists(&f.wt("ign").join(".agent/notes.md")) && exists(&f.wt("ign").join("ign.txt")));
     for wt in KEPT {
         assert!(
@@ -516,7 +520,12 @@ fn reclaim_targets_deletes_only_target() {
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }
-    assert!(!exists(&f.wt("open").join("target")), "{text}");
+    // The profile's build output goes; the folder and cargo's lock files stay.
+    assert!(!exists(&f.wt("open").join("target/debug/big")), "{text}");
+    assert!(
+        exists(&f.wt("open").join("target/debug/.cargo-lock")),
+        "{text}"
+    );
     assert!(exists(&f.wt("open").join("open.txt")), "source kept");
     assert!(exists(&f.wt("unmerged").join("target/debug/big")));
     assert!(exists(&f.wt("live").join("target/debug/big")));
@@ -589,7 +598,7 @@ fn an_unreadable_process_refuses_apply() {
     std::fs::remove_dir_all(proc.join("99")).unwrap();
     let (code, text) = f.run_env(&["--apply", args[0], args[1]], &env);
     assert_eq!(code, Some(0), "{text}");
-    assert!(!exists(&f.wt("open").join("target")), "{text}");
+    assert!(!exists(&f.wt("open").join("target/debug/big")), "{text}");
 }
 
 /// Every thread counts: a process whose main thread is a zombie while a worker

@@ -185,6 +185,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import select
 import shutil
 import statistics
@@ -407,6 +408,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # checkout whose .gitignore does not cover the folder would then never be clean.
 sys.dont_write_bytecode = True
 import suspend_log  # noqa: E402  (scripts/, beside this file)
+import target_heal  # noqa: E402  (TLS-308: the build folders a crash may have damaged)
 
 
 def host_suspended():
@@ -1038,6 +1040,7 @@ def warm_entry(repo):
     if rc != 0:
         log(f"warm: not built: the CDO timing check refused it (scripts/cdo-slot enter, exit {rc})")
         return False
+    WARM_ADMITTED[0] = True  # an entry: its waits on a heal lock run quiet (TLS-308)
     return True
 
 
@@ -1185,25 +1188,85 @@ def take_build_lock(f, path, outdir):
         time.sleep(min(1.0, left))
 
 
-def build_working_tree(repo, logf):
-    """Build the working tree's alsem (release-fast) in ci-steps' optimized build folder;
-    return its path. ⟨TLS-33⟩ A landing gate runs `ci-steps all` first, which builds the
-    same profile and features there, so cargo finds every artifact fresh and builds nothing
-    (in the main target it rebuilt al-sem: 255 s on cdo-gate's critical path). An edit
-    since is rebuilt by cargo's own freshness check; with no ci-steps build first (a
-    scheduled run) it builds as before, in that folder. ⟨TLS-298⟩ ci-steps' builds there
-    and this one take `.cdo-speed-build.lock` (`take_build_lock`), so they never run at
-    once."""
+def build_working_tree(repo, logf, dst):
+    """Build the working tree's alsem (release-fast) in ci-steps' optimized build folder,
+    copy it to the private `dst` and return the copy's sha256. ⟨TLS-33⟩ A landing gate
+    runs `ci-steps all` first, which builds the same profile and features there, so cargo
+    finds every artifact fresh and builds nothing (in the main target it rebuilt al-sem:
+    255 s on cdo-gate's critical path). An edit since is rebuilt by cargo's own freshness
+    check; with no ci-steps build first (a scheduled run) it builds as before, in that
+    folder. ⟨TLS-298⟩ ci-steps' builds there and this one take `.cdo-speed-build.lock`
+    (`take_build_lock`), so they never run at once. ⟨TLS-308⟩ The copy is of exactly
+    the file cargo left (target_heal.snapshot: under cargo's own locks, the same inode,
+    mtime and size at cargo's return and around the copy); a cargo run by hand there is
+    refused by the guard hook, and one that slips through makes this run stop (exit 2):
+    nothing it relinked is ever kept or timed."""
     log("building the working tree (release-fast, alsem)")
     t0 = time.monotonic()
     env = dict(os.environ)
     env["CARGO_TARGET_DIR"] = gate_release_dir(repo)
     rc = subprocess.run(["cargo", "build", "--profile", "release-fast", "--bin", "alsem"],
                         cwd=repo, env=env, stdout=logf, stderr=subprocess.STDOUT).returncode
+    built = os.path.join(gate_release_dir(repo), "release-fast", "alsem")
     if rc != 0:
         raise SystemExit(f"cdo-speed: the working tree's build failed (log: {logf.name})")
+    try:
+        # ⟨TLS-308 r2⟩ An ELF file, as the archive path asks (a non-ELF copy is never timed).
+        digest = target_heal.snapshot(built, dst, target_heal.stat_key(os.stat(built)), elf=True)
+    except (OSError, target_heal.HealError) as e:
+        log(f"no private copy of the working tree's binary ({e}): timed nothing")
+        sys.exit(2)
     log(f"  built in {time.monotonic() - t0:.0f} s")
-    return os.path.join(gate_release_dir(repo), "release-fast", "alsem")
+    return digest
+
+
+# ⟨TLS-308⟩ Set while `--warm` is an admitted build entry (warm_entry): a wait for a
+# heal lock then runs quiet, so a timing never waits on this entry parked there.
+WARM_ADMITTED = [False]
+
+
+def heal_folder(target, cwd, repo, force=False):
+    """⟨TLS-308⟩ Check the release-fast profile of the target folder `target`, and reset
+    it after a new boot, on an empty output, or when `force` (scripts/target_heal.py, read
+    its doc). The heal lock comes back held SHARED; `target_heal.release` lets it go,
+    always before a timed wait. A layout target_heal cannot lock as cargo does, a lock
+    not taken in time or a failed reset stops this run (exit 2): never a build on suspect
+    bytes."""
+    why = target_heal.layout_refusal(cwd)
+    if why:
+        log(f"the build folder {target} cannot be checked ({why}): not building")
+        sys.exit(2)
+    slot = os.path.join(repo, "scripts", "cdo-slot")
+    if WARM_ADMITTED[0] and subprocess.run(["bash", slot, "quiet", "on"]).returncode != 0:
+        log("warm: could not go quiet before the build folder check: not built")
+        sys.exit(1)
+    try:
+        fds = target_heal.heal(target_heal.profile_set(target, ["release-fast"]), force=force,
+                               owner=os.getpid())
+    except target_heal.HealError as e:
+        log(f"the build folder {target} could not be checked or repaired ({e}): not building")
+        sys.exit(2)
+    finally:
+        if WARM_ADMITTED[0] and subprocess.run(["bash", slot, "quiet", "off"]).returncode != 0:
+            log("warm: could not leave the quiet state after the build folder check: not built")
+            sys.exit(1)
+    if WARM_ADMITTED[0]:
+        # Admitted again without waiting: a warm-up never waits for a timing holding
+        # a heal lock (or the cache lock); one that started meanwhile wins.
+        rc = subprocess.run(["bash", slot, "enter", "cdo-speed-warm"]).returncode
+        if rc != 0:
+            target_heal.release(fds)
+            log(f"warm: not built: a CDO timing started during the build folder check "
+                f"(scripts/cdo-slot enter, exit {rc})")
+            sys.exit(0 if rc == 3 else 1)
+    return fds
+
+
+def heal_end(target):
+    """⟨TLS-308⟩ After a build in `target` ended normally (cargo returned, whatever its
+    exit): this run's in-flight record goes. A killed run leaves it, and the next check
+    resets the folder (target_heal: an abandoned record)."""
+    target_heal.inflight_end(target_heal.profile_set(target, ["release-fast"]), os.getpid())
 
 
 # ⟨TLS-198⟩ The compilers (`toolchain_id`) the release-fast build in ci-steps' folder
@@ -1215,41 +1278,36 @@ def gate_release_toolchain(repo, current):
     """⟨TLS-198⟩ Whether the build that follows in ci-steps' build folder is made only
     with `current` compilers (`toolchain_id(repo)`, read once by the caller before the
     working tree's build and also given to `working_tree_key`, so the stamp and the key
-    name one identity; review r3, sol), so its binary may be kept in `trees/`. Cargo
-    and cc-rs do not rebuild C code when `cc` changes (review r2, sol), so the folder
-    may hold a grammar library of older compilers. True when the stamp
-    (`TOOLCHAIN_STAMP`) names `current`. When it is missing or differs, `release-fast`
+    name one identity; review r3, sol), so its binary may be kept in `trees/`; and the
+    folder's heal lock, held shared (TLS-308). Cargo and cc-rs do not rebuild C code when
+    `cc` changes (review r2, sol), so the folder may hold a grammar library of older
+    compilers. When the stamp (`TOOLCHAIN_STAMP`) is missing or differs, `release-fast`
     there (every artifact the build reuses: cargo's `deps`, `build`, `.fingerprint`,
-    `incremental`) is removed, so this build compiles everything with the current
-    compilers (once per compiler change, i.e. per image rebuild); ⟨TLS-302⟩ True then
-    too, unless the folder could not be removed (False: nothing kept, and the caller
-    leaves the folder unstamped, so the next run cleans it again; r1, sol and Fable).
-    The caller then deletes the stamp before building (a failed or killed build leaves
-    none; review r4, sol), and after the build reads the compilers again: unchanged, it
-    writes the stamp (`stamp_gate_release`); changed, it leaves no stamp (the next run
-    cleans the folder). A binary built while the compilers changed is kept out by
+    `incremental`) is reset, so this build compiles everything with the current
+    compilers (once per compiler change, i.e. per image rebuild). ⟨TLS-308⟩ The reset is
+    target_heal's (heal_folder), never a delete of the folder (TLS-302's rmtree
+    unlinked cargo's lock files under a waiting cargo); a reset that fails stops the
+    run. The folder is checked for a new boot and empty outputs too. Returns (True
+    unless `current` is None, the heal lock fds). The caller then deletes the stamp
+    before building (a failed or killed build leaves none; review r4, sol), and after
+    the build reads the compilers again: unchanged, it writes the stamp
+    (`stamp_gate_release`); changed, it leaves no stamp (the next run resets the
+    folder). A binary built while the compilers changed is kept out by
     `_keep_tree_binary`'s second key read, which reads them again. Compilers that cannot
-    be run remove nothing and give False (the tree has no key then anyway). Called
-    under `.cdo-speed-build.lock`."""
+    be run reset nothing for the stamp and give False (the tree has no key then
+    anyway). Called under `.cdo-speed-build.lock`."""
     try:
         with open(os.path.join(gate_release_dir(repo), TOOLCHAIN_STAMP)) as f:
             stamped = f.read().strip()
     except OSError:
         stamped = None
-    if current is None:
-        return False
-    if stamped == current:
-        return True
-    log(f"the build folder's compilers stamp is {stamped or 'missing'}, the compilers "
-        f"now {current}: removing its release-fast folder (a full rebuild with these "
-        "compilers, once per compiler change)")
-    release_fast = os.path.join(gate_release_dir(repo), "release-fast")
-    shutil.rmtree(release_fast, ignore_errors=True)
-    if os.path.lexists(release_fast):
-        log(f"{release_fast} could not be removed: this run's binary is not kept for a "
-            "later base, and the folder gets no compilers stamp (the next run cleans it)")
-        return False
-    return True
+    force = current is not None and stamped != current
+    if force:
+        log(f"the build folder's compilers stamp is {stamped or 'missing'}, the compilers "
+            f"now {current}: resetting its release-fast folder (a full rebuild with these "
+            "compilers, once per compiler change)")
+    fds = heal_folder(gate_release_dir(repo), repo, repo, force=force)
+    return current is not None, fds
 
 
 def stamp_gate_release(repo, current):
@@ -1499,7 +1557,7 @@ def working_tree_key(repo, toolchain):
     return suffix and git(repo, "rev-parse", "HEAD^{tree}") + suffix
 
 
-def record_tree_binary(repo, built, key_before):
+def record_tree_binary(repo, built, key_before, digest):
     """⟨TLS-34⟩ Keep the working tree's release-fast binary in the cache under its
     build key, so `cached_binary` can seed a commit with that tree (and grammar)
     instead of building it. Only when the key taken before the build is the key
@@ -1513,11 +1571,12 @@ def record_tree_binary(repo, built, key_before):
     the caller holds `.cdo-speed-build.lock` in that folder from the first key through
     this snapshot, so no other cdo-speed builds there in between (review r2-r3, sol).
     ⟨TLS-298⟩ ci-steps' `build` and `perf-bounds` hold the same lock for their cargo
-    runs there (they never touch `GATE_NOT_HEAD`: a mark they leave fails safe), so no
-    gate build relinks the binary in between either, and none runs during TLS-302's cleanup of
-    `release-fast` (which unlinks cargo's `.cargo-lock`; it runs under the lock). A run
-    that cannot take the lock within its bound refuses (`take_build_lock`). Limits: a
-    hand-run cargo with that folder as its target takes no lock; a ci-steps build with
+    runs there, so no gate build relinks the binary in between either, and none runs
+    during the compilers reset of `release-fast` (TLS-302, a target_heal reset since
+    TLS-308; it runs under the lock). A run that cannot take the lock within its bound
+    refuses (`take_build_lock`). ⟨TLS-308⟩ `built` is the run's private snapshot of
+    what cargo left (build_working_tree), never the folder's live file; a cargo run by
+    hand into that folder is refused by the guard hook. Limits: a ci-steps build with
     other compilers that ends cleanly under the lock leaves a binary the next run keeps
     under the current compilers' key (the lock closes the window, not the sequence;
     card TLS-307).
@@ -1543,12 +1602,12 @@ def record_tree_binary(repo, built, key_before):
             "its binary is not kept for a later base")
         return
     try:
-        _keep_tree_binary(repo, built, key_before)
+        _keep_tree_binary(repo, built, key_before, digest)
     except (OSError, subprocess.CalledProcessError) as e:
         log(f"the working tree's binary was not kept (it only saves a later build): {e}")
 
 
-def _keep_tree_binary(repo, built, key_before):
+def _keep_tree_binary(repo, built, key_before, digest):
     root = cache_root()
     trees = os.path.join(root, "trees")
     os.makedirs(trees, exist_ok=True)
@@ -1556,6 +1615,14 @@ def _keep_tree_binary(repo, built, key_before):
     fd, snapshot = tempfile.mkstemp(dir=trees, prefix=".incoming-")
     os.close(fd)
     shutil.copy2(built, snapshot)
+    # ⟨TLS-308 r1⟩ The digest is the one taken under cargo's locks (snapshot); this
+    # copy must match it and be an ELF file, else nothing is kept (never a rehash
+    # that would certify whatever the path holds now).
+    if file_sha256(snapshot) != digest or not cache_shaped(snapshot):
+        os.remove(snapshot)
+        log("the working tree's binary changed since its snapshot, or is no ELF file: "
+            "not kept for a later base")
+        return
     key = working_tree_key(repo, toolchain_id(repo))
     if key != key_before:
         os.remove(snapshot)
@@ -1573,11 +1640,9 @@ def _keep_tree_binary(repo, built, key_before):
                     os.remove(path)
             elif os.path.getmtime(path) < cutoff:
                 shutil.rmtree(path, ignore_errors=True)
-        if os.path.exists(dst):
-            os.remove(snapshot)
-        else:
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            os.replace(snapshot, dst)
+        # ⟨TLS-308⟩ Always published with its digest (an entry already there may be
+        # one with no digest, or a bad one: replaced, never kept as it is).
+        publish_cached(snapshot, dst, digest)
     log(f"kept the working tree's binary for {key[:10]}…{key[-13:]} (a later base of that "
         f"tree and grammar builds nothing)")
 
@@ -1594,9 +1659,10 @@ def cached_tree_binary(repo, toolchain, dst):
     overrides; `toolchain` is the caller's one read) means no reuse; the copy is taken
     under the cache lock (a prune cannot remove it midway); the key read again after the
     copy must be the key before it, else the copy goes and the caller builds.
-    ⟨TLS-293 r1⟩ The marker (`HEAD_CACHED`, written atomically) holds the sha256 of
-    exactly the bytes copied (a temp name of this run's own), and gate-release gets
-    `GATE_NOT_HEAD`. Returns (key, the cached path, sha256) or None."""
+    ⟨TLS-308⟩ The copy is verified against the digest kept with the entry
+    (`take_cached`); an entry with none, or a bad one, is a miss and is removed.
+    Returns (key, the cached path, the copy's sha256) or None; the caller writes the
+    head record (`HEAD_CACHED`)."""
     key = working_tree_key(repo, toolchain)
     if key is None:
         return None
@@ -1604,47 +1670,134 @@ def cached_tree_binary(repo, toolchain, dst):
     src = os.path.join(root, "trees", key, "alsem")
     if not os.path.exists(src):
         return None
-    tmp = None
     try:
         with open(os.path.join(root, "lock"), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not os.path.exists(src):
                 return None
-            # Two runs sharing an `--out` must not pair one's key with the other's
-            # binary (review r1, sol): `--no-build` checks this digest.
-            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".head-alsem-")
-            os.close(fd)
-            shutil.copy2(src, tmp)
-            digest = file_sha256(tmp)
-            os.replace(tmp, dst)
+            digest = take_cached(src, dst)
     except OSError as e:
-        # ⟨TLS-293 r2, Fable⟩ No binary-sized leftover in `--out`.
-        if tmp is not None and os.path.exists(tmp):
-            os.remove(tmp)
         log(f"the head's cached binary could not be copied ({e}): building it")
+        return None
+    if digest is None:
         return None
     if working_tree_key(repo, toolchain_id(repo)) != key:
         os.remove(dst)
         log("the sources changed while the head's cached binary was copied: building it")
         return None
-    marker = os.path.join(os.path.dirname(dst), HEAD_CACHED)
-    try:
-        # ⟨TLS-293 r1-r2⟩ gate-release does not hold this head: a `--no-build` with
-        # no marker in its `--out` refuses; a successful cdo-speed build there removes
-        # it. Written before the marker, so a kill between the two fails closed.
-        write_json_atomic(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD), dict(key=key))
-        write_json_atomic(marker, dict(key=key, path=src, sha256=digest))
-    except OSError as e:
-        if os.path.exists(marker):
-            os.remove(marker)
-        log(f"the head's cache marks could not be written ({e}): building it")
-        return None
     log(f"head: the working tree's binary from the cache, {src} (key {key}): no build")
     return key, src, digest
 
 
-# ⟨TLS-293 r1⟩ In gate-release: its binary is not the head a run took from the cache.
-GATE_NOT_HEAD = ".cdo-speed-head-cached"
+# ⟨TLS-308⟩ The cache's binaries (`bin/`, `trees/`) each carry `<binary>.sha256`,
+# the digest of the bytes published. A crash can leave a binary cut short, which
+# hashing it later would only certify: so the digest is taken from a staged copy of
+# trusted bytes, published binary-then-digest under the cache lock (the old digest
+# goes first), and every reader copies the entry into its own folder and checks the
+# copy against it. A missing, malformed or different digest is a miss: the entry is
+# removed and rebuilt, never timed. Entries kept before TLS-308 have no digest:
+# misses, rebuilt once.
+DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def read_digest(entry):
+    try:
+        with open(entry + ".sha256") as f:
+            text = f.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if DIGEST.fullmatch(text) else None
+
+
+def cache_shaped(path):
+    """⟨TLS-308 r1⟩ The shape every cached binary has: a regular, executable, non-empty
+    ELF file (a crash's zero-filled or cut-to-nothing file is not)."""
+    try:
+        st = os.lstat(path)
+        return (stat.S_ISREG(st.st_mode) and bool(st.st_mode & 0o111) and st.st_size > 0
+                and target_heal.is_elf(path))
+    except OSError:
+        return False
+
+
+def publish_head(src, dst, digest):
+    """⟨TLS-308 r1⟩ `--build-only`'s hand-off: this run's private head copy `src`
+    published as `dst` (`head-alsem`): copied, checked against `digest` (taken under
+    cargo's locks or from the cache's digest), renamed in. Exit 2 on a mismatch."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".handoff-")
+    os.close(fd)
+    try:
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, 0o755)
+        if file_sha256(tmp) != digest:
+            log(f"the head copy {src} is not the binary snapshotted (sha256 differs): "
+                "nothing recorded")
+            sys.exit(2)
+        os.replace(tmp, dst)
+        tmp = None
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def publish_cached(staged, dst, digest):
+    """⟨TLS-308⟩ Publish the staged file `staged` (its sha256 `digest`, taken from these
+    bytes) as the cache entry `dst`: the old digest is removed, the binary replaced, the
+    new digest written atomically. Called under the cache lock. ⟨r1⟩ Only an ELF file
+    (`cache_shaped`) is published (an OSError otherwise). An interrupted replacement
+    leaves an entry with no digest: a miss for every reader (`take_cached`)."""
+    if not cache_shaped(staged):
+        raise OSError(f"{staged} is not a non-empty executable ELF file: not cached")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    try:
+        os.remove(dst + ".sha256")
+    except FileNotFoundError:
+        pass
+    os.replace(staged, dst)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".digest-")
+    with os.fdopen(fd, "w") as f:
+        f.write(digest + "\n")
+    os.replace(tmp, dst + ".sha256")
+
+
+def drop_cached(entry, why):
+    log(f"cache entry {entry}: {why}: removed (a miss; rebuilt, never timed)")
+    for p in (entry, entry + ".sha256"):
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
+
+
+def take_cached(entry, dst):
+    """⟨TLS-308⟩ Copy the cache entry `entry` to `dst` (a folder of this run's own) and
+    check the copy: not empty, and its sha256 the entry's digest. ⟨r1⟩ The entry itself
+    and the copy must be cache-shaped (`cache_shaped`). Returns the digest, or None (a
+    miss: the entry is removed). Called under the cache lock."""
+    want = read_digest(entry)
+    if want is None:
+        drop_cached(entry, "no digest, or an unreadable one")
+        return None
+    if not cache_shaped(entry):
+        drop_cached(entry, "not a non-empty executable ELF file")
+        return None
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(dst)), prefix=".take-")
+    os.close(fd)
+    try:
+        shutil.copyfile(entry, tmp)
+        os.chmod(tmp, 0o755)
+        got = file_sha256(tmp) if cache_shaped(tmp) else None
+        if got != want:
+            os.remove(tmp)
+            drop_cached(entry, "empty, no ELF file, or its bytes are not its digest's")
+            return None
+        os.replace(tmp, dst)
+    except OSError:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    return want
 
 
 def file_sha256(path):
@@ -1748,12 +1901,20 @@ def cached_binary(repo, rev, logf, extra=()):
     (`grammar_snapshot`) and builds in a target folder of its compilers
     (`build/target-r<compilers>`); the overrides, Cargo config files and compilers are
     read again after the build, and a change keeps the binary out of the cache. A
-    keyed build whose inputs changed (failed or not) removes its target folder; an
+    keyed build whose inputs changed (failed or not) resets its target folder; an
     ordinary failure keeps it warm. A marker in that folder while cargo runs lets the
-    next run drop a folder a killed build left.
+    next run reset a folder a killed build left.
     ⟨TLS-61⟩ `extra` names more binaries of the same build (`aldump` for
     scripts/cdo-before-after), kept beside alsem in the same commit folder; only
-    the missing ones are built."""
+    the missing ones are built.
+    ⟨TLS-308⟩ The returned `alsem` (and the `extra` beside it) is this run's own
+    verified copy in a fresh private folder, never the cache entry: every entry is
+    checked against its digest (`take_cached`; a bad or digest-less one is a miss,
+    removed and rebuilt), a built binary is snapshotted from cargo's output under
+    cargo's locks (target_heal.snapshot) and published with its digest
+    (`publish_cached`). The target folder is checked (target_heal) before each build,
+    and a reset replaces TLS-198's delete of it (which could unlink cargo's locks
+    under a waiting cargo)."""
     sha = git(repo, "rev-parse", "--verify", f"{rev}^{{commit}}")
     root = cache_root()
     src = archive_src(root)
@@ -1764,20 +1925,26 @@ def cached_binary(repo, rev, logf, extra=()):
         grammar_commit, toolchain, suffix = commit_inputs(repo, sha)
         private = suffix is None
         d = None if private else os.path.join(root, "bin", sha + suffix)
+        # This run's copies (pruned with `private/` after PRIVATE_DAYS).
+        run_dir = private_bin_dir(root, sha)
         if private:
             why = (", ".join(build_overrides(src))
                    or "a relative, modified or non-root grammar clone "
                    f"({grammar_dir(repo, archive=True)}), a rustup directory override, or "
                    "a compiler that could not be run")
-            d = private_bin_dir(root, sha)
+            d = run_dir
             log(f"{rev} = {sha[:10]}: not cached, its build has more inputs than the commit "
                 f"and grammar ({why}): building for this run only in {d}")
-        exe = os.path.join(d, "alsem")
-        missing = [b for b in ("alsem", *extra)
-                   if not os.path.exists(os.path.join(os.path.dirname(exe), b))]
+        exe = os.path.join(run_dir, "alsem")
+        missing = []
+        for b in ("alsem", *extra):
+            entry = os.path.join(d, b)
+            if private or not os.path.exists(entry) or take_cached(entry, os.path.join(run_dir, b)) is None:
+                missing.append(b)
         if not missing:
-            log(f"{rev} = {sha[:10]}: cached binary {exe}"
-                + (f" (and {', '.join(extra)} beside it)" if extra else ""))
+            log(f"{rev} = {sha[:10]}: cached binary {os.path.join(d, 'alsem')}"
+                + (f" (and {', '.join(extra)} beside it)" if extra else "")
+                + f", copied to {run_dir}")
             return exe, sha
         # ⟨TLS-34⟩ A gate that timed this commit's exact tree left its binary
         # (`record_tree_binary`): a landing's merge commit has the tree its gate
@@ -1786,15 +1953,21 @@ def cached_binary(repo, rev, logf, extra=()):
         key = not private and git(repo, "rev-parse", "--verify", f"{sha}^{{tree}}") + suffix
         seeded = key and os.path.join(root, "trees", key, "alsem")
         if "alsem" in missing and seeded and os.path.exists(seeded):
-            os.makedirs(os.path.dirname(exe), exist_ok=True)
-            tmp = exe + ".tmp"
-            shutil.copy2(seeded, tmp)
-            os.replace(tmp, exe)
-            log(f"{rev} = {sha[:10]}: seeded from a gate's build of its tree ({key[:10]}…) "
-                f"(no build) at {exe}")
-            missing.remove("alsem")
-            if not missing:
-                return exe, sha
+            digest = take_cached(seeded, exe)
+            if digest is not None:
+                fd, staged = tempfile.mkstemp(dir=run_dir, prefix=".stage-")
+                os.close(fd)
+                shutil.copyfile(exe, staged)
+                os.chmod(staged, 0o755)
+                if file_sha256(staged) == digest:
+                    publish_cached(staged, os.path.join(d, "alsem"), digest)
+                else:
+                    os.remove(staged)
+                log(f"{rev} = {sha[:10]}: seeded from a gate's build of its tree ({key[:10]}…) "
+                    f"(no build) at {os.path.join(d, 'alsem')}")
+                missing.remove("alsem")
+                if not missing:
+                    return exe, sha
         log(f"{rev} = {sha[:10]}: building {', '.join(missing)} "
             f"({'for this run only' if private else 'once per commit'}) in {src}")
         shutil.rmtree(src, ignore_errors=True)
@@ -1820,65 +1993,100 @@ def cached_binary(repo, rev, logf, extra=()):
         env["TREE_SITTER_AL_PATH"] = (grammar_dir(repo, archive=True) if private else
                                       grammar_snapshot(root, grammar_dir(repo, archive=True),
                                                        grammar_commit))
+        target = env["CARGO_TARGET_DIR"]
+
         # ⟨TLS-198⟩ A keyed build whose inputs changed during it (rejected, below) may
-        # have left C code of other compilers in its target folder: removed, so a later
-        # run of that key starts clean (review r3, sol).
-        drop_target = (lambda: None) if private else (
-            lambda: shutil.rmtree(env["CARGO_TARGET_DIR"], ignore_errors=True))
+        # have left C code of other compilers in its target folder: reset (TLS-308:
+        # target_heal, never a delete), so a later run of that key starts clean
+        # (review r3, sol).
+        def drop_target():
+            if not private:
+                # This run's own shared hold first: the reset takes the lock exclusive.
+                target_heal.release(heal_fds)
+                heal_fds.clear()
+                target_heal.release(heal_folder(target, src, repo, force=True))
         # ⟨TLS-198⟩ A marker in the keyed target folder while cargo runs: one found
         # here means a run was killed mid-build (no recheck ran), so the folder is
-        # dropped first (review r3, Fable). Under the cache lock.
-        marker = os.path.join(env["CARGO_TARGET_DIR"], ".cdo-speed-building")
-        if not private:
-            if os.path.exists(marker):
-                log(f"a killed build left {env['CARGO_TARGET_DIR']}: removing it (a clean "
-                    "rebuild)")
-                drop_target()
-            os.makedirs(env["CARGO_TARGET_DIR"], exist_ok=True)
-            with open(marker, "w"):
-                pass
-        t0 = time.monotonic()
-        bins = [a for b in missing for a in ("--bin", b)]
-        rc = subprocess.run(["cargo", "build", "--profile", "release-fast", *bins],
-                            cwd=src, env=env, stdout=logf, stderr=subprocess.STDOUT).returncode
-        if not private:
-            os.remove(marker)
-        # ⟨TLS-198⟩ Every input read again (review r2, sol): build overrides and Cargo
-        # config files (in `$CARGO_HOME`, above the build folder), rustup directory
-        # overrides and the compilers. One that appeared or changed during the build:
-        # not this key's binary. The grammar needs no second read: the build read its
-        # commit's snapshot.
-        rejected = not private and (build_overrides(src) or rustup_overrides(src) != []
-                                    or toolchain_id(src) != toolchain)
-        if rc != 0:
-            # An ordinary failure (a grammar mismatch) keeps the warm folder (review
-            # r3, Fable); one whose inputs changed drops it.
-            if rejected:
-                drop_target()
-            raise SystemExit(
-                f"cdo-speed: building {rev} ({sha[:10]}) failed (log: {logf.name}). A grammar "
-                "change since that commit stops its build (node-types.sha256); then pass a "
-                "--base that builds against the current grammar, or skip the speed check.")
-        if rejected:
-            if len(missing) <= len(extra):
+        # reset first (review r3, Fable). Under the cache lock.
+        marker = os.path.join(target, ".cdo-speed-building")
+        killed = not private and os.path.exists(marker)
+        if killed:
+            log(f"a killed build left {target}: resetting it (a clean rebuild)")
+        # ⟨TLS-308⟩ Checked (a new boot, an empty output) before every build; held
+        # shared until the binaries are copied out.
+        heal_fds = heal_folder(target, src, repo, force=killed)
+        try:
+            if not private:
+                with open(marker, "w"):
+                    pass
+            t0 = time.monotonic()
+            bins = [a for b in missing for a in ("--bin", b)]
+            rc = subprocess.run(["cargo", "build", "--profile", "release-fast", *bins],
+                                cwd=src, env=env, stdout=logf,
+                                stderr=subprocess.STDOUT).returncode
+            at_exit = {}
+            for b in missing:
+                try:
+                    at_exit[b] = target_heal.stat_key(
+                        os.stat(os.path.join(target, "release-fast", b)))
+                except OSError:
+                    pass
+            if not private:
+                os.remove(marker)
+            # ⟨TLS-198⟩ Every input read again (review r2, sol): build overrides and
+            # Cargo config files (in `$CARGO_HOME`, above the build folder), rustup
+            # directory overrides and the compilers. One that appeared or changed during
+            # the build: not this key's binary. The grammar needs no second read: the
+            # build read its commit's snapshot.
+            rejected = not private and (build_overrides(src) or rustup_overrides(src) != []
+                                        or toolchain_id(src) != toolchain)
+            if rc != 0:
+                # An ordinary failure (a grammar mismatch) keeps the warm folder (review
+                # r3, Fable); one whose inputs changed resets it.
+                if rejected:
+                    drop_target()
+                raise SystemExit(
+                    f"cdo-speed: building {rev} ({sha[:10]}) failed (log: {logf.name}). A "
+                    "grammar change since that commit stops its build (node-types.sha256); "
+                    "then pass a --base that builds against the current grammar, or skip the "
+                    "speed check.")
+            if rejected and len(missing) <= len(extra):
                 # Some binaries came from the cache under the old inputs: never mix.
                 drop_target()
                 raise SystemExit(f"cdo-speed: the build's inputs changed while {rev} "
                                  f"({sha[:10]}) was built; run again")
-            d = private_bin_dir(root, sha)
-            exe = os.path.join(d, "alsem")
-            log(f"the build's inputs changed during the build: not cached, kept for this "
-                f"run only in {d}")
-        os.makedirs(os.path.dirname(exe), exist_ok=True)
-        for b in missing:
-            dst = os.path.join(os.path.dirname(exe), b)
-            tmp = dst + ".tmp"
-            shutil.copy2(os.path.join(env["CARGO_TARGET_DIR"], "release-fast", b), tmp)
-            os.replace(tmp, dst)
-        if rejected:
-            drop_target()
-        log(f"  built in {time.monotonic() - t0:.0f} s")
-        return exe, sha
+            # ⟨TLS-308⟩ This run's copies, of exactly what cargo left; then published
+            # with their digests (a keyed build whose inputs held).
+            for b in missing:
+                built = os.path.join(target, "release-fast", b)
+                # Exit 2, never 1 ("slower"), when no trusted copy can be made (M4).
+                try:
+                    digest = target_heal.snapshot(built, os.path.join(run_dir, b),
+                                                  at_exit.get(b), elf=True)
+                except target_heal.HealError as e:
+                    log(f"{rev} ({sha[:10]}): {e}")
+                    sys.exit(2)
+                if private or rejected:
+                    continue
+                fd, staged = tempfile.mkstemp(dir=run_dir, prefix=".stage-")
+                os.close(fd)
+                shutil.copyfile(os.path.join(run_dir, b), staged)
+                os.chmod(staged, 0o755)
+                if file_sha256(staged) != digest:
+                    os.remove(staged)
+                    log(f"the copy of {b} for the cache changed; run again")
+                    sys.exit(2)
+                publish_cached(staged, os.path.join(d, b), digest)
+            if rejected:
+                log(f"the build's inputs changed during the build: not cached, kept for this "
+                    f"run only in {run_dir}")
+                drop_target()
+            log(f"  built in {time.monotonic() - t0:.0f} s")
+            return exe, sha
+        finally:
+            # Ended normally (cargo returned, or never started): the record goes.
+            heal_end(target)
+            target_heal.release(heal_fds)
 
 
 # ---------------------------------------------------------------------------
@@ -2947,11 +3155,12 @@ def main():
                     help="ENG-110: also report a model build on a fresh IR cache folder per side "
                          "(reported only)")
     ap.add_argument("--no-build", action="store_true",
-                    help="time the head a --build-only with the same --out prepared: the "
-                         "cached binary it copied there (head-cached.json; key and sha256 "
-                         "checked), else the release-fast alsem it built in "
-                         "<target>/gate-release (refused when a cache hit left that "
-                         "folder without this head)")
+                    help="time the head a --build-only with the same --out and --run-token "
+                         "prepared: the copy it left there (head-cached.json: its token, key "
+                         "and sha256 checked); never the build folder")
+    ap.add_argument("--run-token", metavar="T",
+                    help="binds a --build-only's head record to the --no-build that times "
+                         "it (cdo-gate passes one per run); required by --no-build")
     ap.add_argument("--warm-samples", type=int, default=WARM_SAMPLES, choices=[1, 2],
                     help="warm-up passes on fresh servers, the second flipped (default 2; "
                          "1 = one pass, base built first: a quick look, biased under load)")
@@ -3025,10 +3234,16 @@ def main():
     global OUTDIR
     OUTDIR = outdir
     log(f"outputs in {outdir}")
-    # ⟨TLS-293 r1⟩ Only `--no-build` reads the marker; every other run first drops
+    # ⟨TLS-293 r1⟩ Only `--no-build` reads the record; every other run first drops
     # one an earlier run left, so it never describes this run's `head-alsem`.
-    if not args.no_build and os.path.exists(os.path.join(outdir, HEAD_CACHED)):
-        os.remove(os.path.join(outdir, HEAD_CACHED))
+    # ⟨TLS-308⟩ The head copy too: a run killed before its record leaves neither.
+    if args.no_build and not args.run_token and not (args.head or args.head_exe):
+        log("--no-build needs the --run-token of the --build-only that prepared --out")
+        return 2
+    if not args.no_build:
+        for name in (HEAD_CACHED, "head-alsem"):
+            if os.path.exists(os.path.join(outdir, name)):
+                os.remove(os.path.join(outdir, name))
 
     t_start = time.monotonic()
     with open(os.path.join(outdir, "build.log"), "a") as logf:
@@ -3049,104 +3264,104 @@ def main():
             # One cdo-speed at a time builds into this folder, snapshots what it
             # built and copies its timed head (review r3-r4, sol: two concurrent
             # runs could swap the binary between one's build and its copies).
-            os.makedirs(gate_release_dir(repo), exist_ok=True)
-            # A copy: a later build into the target folder cannot swap it mid-run.
-            head_exe = os.path.join(outdir, "head-alsem")
-            marker = os.path.join(outdir, HEAD_CACHED)
-            cached = None
-            lock_path = os.path.join(gate_release_dir(repo), ".cdo-speed-build.lock")
-            try:
-                build_lock = open(lock_path, "w")
-            except OSError as e:
-                refuse_unlocked(outdir, f"build lock {lock_path} cannot be opened ({e!r})")
-            with build_lock:
-                take_build_lock(build_lock, lock_path, outdir)
-                if args.no_build and os.path.exists(marker):
-                    # ⟨TLS-293⟩ `--build-only` took the head from the cache: the
-                    # key now must still be the key it was taken under, and the
-                    # copy in `--out` the bytes it copied (r1). Exit 2, never 1
-                    # ("slower"), on any doubt.
-                    # ⟨TLS-293 r2, sol⟩ The bytes hashed are the bytes timed: a private
-                    # copy of head-alsem (a swap of head-alsem after this check cannot
-                    # reach the timing).
-                    try:
-                        with open(marker) as f:
-                            m = json.load(f)
-                        cached = (m["key"], m["path"], m["sha256"])
-                        fd, private = tempfile.mkstemp(dir=outdir, prefix=".head-timed-")
-                        os.close(fd)
-                        shutil.copyfile(head_exe, private)
-                        os.chmod(private, 0o700)
-                        copy_sha = file_sha256(private)
-                    except (OSError, ValueError, KeyError, TypeError) as e:
-                        raise SystemExit(f"cdo-speed: {marker} or the head-alsem beside it "
-                                         f"cannot be read ({e!r}); run --build-only again")
-                    # ⟨TLS-293 r2, sol⟩ A real key on both sides: a marker key that is
-                    # not a string, or no key now, never matches.
+            # ⟨TLS-308⟩ The head is always this run's own verified copy in `--out`
+            # (`head-alsem`): taken from the cache (`take_cached`) or snapshotted from
+            # cargo's output (build_working_tree). `--build-only` then writes the head
+            # record (`HEAD_CACHED`: run token, key or null, source, sha256) for either;
+            # `--no-build` times only a head whose record names its token, whose key
+            # (when there is one) is still the working tree's, and whose private copy
+            # has the recorded sha256. It never reads the build folder (the TLS-293
+            # fallback to gate-release, and its `.cdo-speed-head-cached` mark, are gone:
+            # a crash or a hand-run cargo could leave anything there).
+            # ⟨TLS-308 r1⟩ This run's copy lands in a folder of its own (two runs
+            # sharing `--out` never swap each other's head); `--build-only` then
+            # publishes it as `head-alsem` (`publish_head`), with its digest.
+            handoff = os.path.join(outdir, "head-alsem")
+            head_exe = handoff
+            record = os.path.join(outdir, HEAD_CACHED)
+            if args.no_build:
+                # Exit 2, never 1 ("slower"), on any doubt.
+                try:
+                    with open(record) as f:
+                        m = json.load(f)
+                    token, key, source, digest = m["token"], m["key"], m["source"], m["sha256"]
+                    fd, private = tempfile.mkstemp(dir=outdir, prefix=".head-timed-")
+                    os.close(fd)
+                    shutil.copyfile(head_exe, private)
+                    os.chmod(private, 0o700)
+                    copy_sha = file_sha256(private)
+                except (OSError, ValueError, KeyError, TypeError) as e:
+                    raise SystemExit(f"cdo-speed: {record} or the head-alsem beside it cannot "
+                                     f"be read ({e!r}); run --build-only again")
+                if token != args.run_token:
+                    raise SystemExit(f"cdo-speed: {record} was left by another run (its token "
+                                     "is not this run's); run --build-only again")
+                if key is not None or source == "cache":
+                    # ⟨TLS-293 r2, sol⟩ A real key on both sides (a cached head always
+                    # has one; a built head of a dirty tree has none, its sha256 binds it).
                     now = working_tree_key(repo, toolchain_id(repo))
-                    if not isinstance(cached[0], str) or not cached[0] or now is None:
-                        raise SystemExit("cdo-speed: the marker or the working tree has no build "
-                                         "key (a damaged marker, or a dirty tree); run "
+                    if not isinstance(key, str) or not key or now is None:
+                        raise SystemExit("cdo-speed: the record or the working tree has no build "
+                                         "key (a damaged record, or a dirty tree); run "
                                          "--build-only again")
-                    if now != cached[0]:
+                    if now != key:
                         raise SystemExit("cdo-speed: the working tree changed since --build-only "
-                                         "took its binary from the cache; run again")
-                    if copy_sha != cached[2]:
-                        raise SystemExit(f"cdo-speed: {head_exe} is not the binary --build-only "
-                                         "copied from the cache (sha256 differs); run again")
-                    head_exe = private
-                    log(f"head: the working tree's binary from the cache, {cached[1]} "
-                        f"(key {cached[0]}): no build; timed from its checked copy {private}")
-                elif args.no_build:
-                    # ⟨TLS-293 r1⟩ A cache hit left gate-release without this head.
-                    if os.path.exists(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD)):
-                        raise SystemExit(
-                            f"cdo-speed: {gate_release_dir(repo)} does not hold the head (a "
-                            f"--build-only took it from the cache, and {outdir} has no "
-                            f"{HEAD_CACHED}): give --no-build the --out of that --build-only, "
-                            "or run --build-only again")
-                    key_before = None
-                    built = os.path.join(gate_release_dir(repo), "release-fast", "alsem")
-                else:
-                    # ⟨TLS-198⟩ A folder built with other compilers is cleaned first;
+                                         "prepared its head; run again")
+                if copy_sha != digest:
+                    raise SystemExit(f"cdo-speed: {head_exe} is not the binary --build-only "
+                                     "recorded (sha256 differs); run again")
+                head_exe = private
+                head_binary = dict(source=source, path=head_exe, key=key, sha256=digest)
+                log(f"head: the {source} binary --build-only recorded (key {key}): timed from "
+                    f"its checked copy {private}")
+            else:
+                os.makedirs(gate_release_dir(repo), exist_ok=True)
+                lock_path = os.path.join(gate_release_dir(repo), ".cdo-speed-build.lock")
+                try:
+                    build_lock = open(lock_path, "w")
+                except OSError as e:
+                    refuse_unlocked(outdir, f"build lock {lock_path} cannot be opened ({e!r})")
+                head_exe = os.path.join(tempfile.mkdtemp(dir=outdir, prefix=".head-"), "alsem")
+                with build_lock:
+                    take_build_lock(build_lock, lock_path, outdir)
+                    # ⟨TLS-198⟩ A folder built with other compilers is reset first;
                     # ⟨TLS-302⟩ the clean rebuild's binary is kept. One compilers read
                     # names the stamp and the key (review r3, sol).
                     toolchain = toolchain_id(repo)
                     # ⟨TLS-293⟩ A binary kept for this exact key: no build.
                     cached = cached_tree_binary(repo, toolchain, head_exe)
-                if not cached and not args.no_build:
-                    fresh = gate_release_toolchain(repo, toolchain)
-                    key_before = working_tree_key(repo, toolchain) if fresh else None
-                    # No stamp while the folder is being built: a failed or killed
-                    # build leaves none, so the next run cleans it (review r4, sol).
-                    stamp_gate_release(repo, None)
-                    built = build_working_tree(repo, logf)
-                    # ⟨TLS-293 r1-r2⟩ Only a successful build makes gate-release the
-                    # head again (a failed one raised above and keeps the mark).
-                    if os.path.exists(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD)):
-                        os.remove(os.path.join(gate_release_dir(repo), GATE_NOT_HEAD))
-                    if toolchain_id(repo) != toolchain:
-                        log("the compilers changed during the working tree's build: its "
-                            "binary is not kept, and the build folder gets no compilers "
-                            "stamp (the next run cleans it)")
-                        key_before = None
-                    elif fresh:
-                        # ⟨TLS-302 r1, sol, Fable⟩ Not after a failed cleanup: the
-                        # folder stays unstamped, so the next run cleans it again.
-                        stamp_gate_release(repo, toolchain)
-                if cached:
-                    head_binary = dict(source="cache", path=cached[1], key=cached[0],
-                                       sha256=cached[2])
-                else:
-                    if not os.path.exists(built):
-                        log(f"no binary at {built}")
-                        return 2
-                    if not args.no_build:
-                        record_tree_binary(repo, built, key_before)
-                    if not args.build_only:
-                        shutil.copy2(built, head_exe)
-                    head_binary = dict(source="gate-release (not built by this run)"
-                                       if args.no_build else "built", path=built, key=None)
+                    if cached:
+                        key, _, digest = cached
+                        head_binary = dict(source="cache", path=cached[1], key=key,
+                                           sha256=digest)
+                    else:
+                        fresh, heal_fds = gate_release_toolchain(repo, toolchain)
+                        try:
+                            key_before = working_tree_key(repo, toolchain) if fresh else None
+                            # No stamp while the folder is being built: a failed or
+                            # killed build leaves none, so the next run resets it
+                            # (review r4, sol).
+                            stamp_gate_release(repo, None)
+                            digest = build_working_tree(repo, logf, head_exe)
+                        finally:
+                            # Ended normally (cargo returned): the record goes.
+                            heal_end(gate_release_dir(repo))
+                            target_heal.release(heal_fds)
+                        if toolchain_id(repo) != toolchain:
+                            log("the compilers changed during the working tree's build: its "
+                                "binary is not kept, and the build folder gets no compilers "
+                                "stamp (the next run resets it)")
+                            key_before = None
+                        elif fresh:
+                            stamp_gate_release(repo, toolchain)
+                        record_tree_binary(repo, head_exe, key_before, digest)
+                        key = key_before
+                        head_binary = dict(source="built", path=head_exe, key=key,
+                                           sha256=digest)
+                if args.build_only:
+                    publish_head(head_exe, handoff, digest)
+                    write_json_atomic(record, dict(token=args.run_token, key=key,
+                                                   source=head_binary["source"], sha256=digest))
             dirty = git(repo, "status", "--porcelain", "--untracked-files=no")
             head_label = git(repo, "rev-parse", "--short=10", "HEAD") + (" + edits" if dirty else "")
     t_built = time.monotonic()

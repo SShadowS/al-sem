@@ -151,9 +151,11 @@ def declared_test_hooks() -> tuple[str, ...]:
 # deadline (CS_PUB_DEADLINE(_WALL), TLS-127; CS_COMMIT, CS_TIMED_FDS, TLS-135). An inherited one would make a
 # keeper keep a foreign hold, wait for a foreign commit or keep descriptors it does not own. Until TLS-144 the scan
 # saw only the four read with `${...:-}`: the `CS_X="..." exec ...` prefix in spawn_keeper hid the rest.
+# TARGET_HEAL_ (TLS-308): target_heal.py's declared test hooks (a stand-in boot id, honoured only with
+# TARGET_HEAL_TEST=1); land refuses to start with one set.
 GATE_ENV_PREFIXES = ("ALSEM_IR_CACHE", "ALSEM_REMOTE_GATE", "ALSEM_SPEED_", "ALSEM_TEST_", "CDO_", "CHECK_GOLDENS_", "CI_STEPS_", "CS_",
                      "INSTR_COUNT_", "LAND_", "MERGE_EXPECT_", "PERF_PROBE_", "PRUNE_WORKTREES_", "REGEN_",
-                     "REMINT_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
+                     "REMINT_", "TARGET_HEAL_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
 # MERGE_WARM_GRAMMAR (TLS-228): the grammar clone scripts/land names for merge-and-push's background warm build.
 # CDO_SPEED_BUILD_LOCK_WAIT_S, CI_STEPS_BUILD_LOCK_WAIT_S (TLS-298): the bounded waits for cdo-speed's build
 # lock (their prefixes classify them too; named for the record). Not test hooks, so land refuses neither: a

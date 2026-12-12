@@ -29,11 +29,12 @@ const NOT_OUTPUT: [&str; 4] = [
     "lib_cdo",
 ];
 /// cdo-gate and what it runs (copied into each throwaway repository).
-const SCRIPTS: [&str; 9] = [
+const SCRIPTS: [&str; 10] = [
     "cdo-gate",
     "cdo-slot",
     "awake-clock",
     "build-entry",
+    "target_heal.py",
     "require-rttime",
     "cdo-speed",
     "host-suspended",
@@ -72,6 +73,8 @@ const EXES: [(&str, &str, &str); 8] = [
 /// is logged with its entry count, and the call adds an entry.
 const CARGO: &str = r#"#!/bin/sh
 fx="$STUB_FX"
+# TLS-308: the build folder check asks cargo for its target dir: the checkout's own.
+case " $* " in *' metadata '*) printf '{"target_directory":"%s/target"}\n' "$PWD"; exit 0 ;; esac
 echo "$*" >> "$fx/calls"
 case " $* " in
 *' --message-format=json '*)
@@ -307,7 +310,10 @@ impl Fx {
             .env("CDO_PRESUBMIT_DIR", self.root.join("presubmit"))
             .env("CDO_SLOT_DIR", self.root.join("slot"))
             .env("CDO_SLOT_MEM_MIN_GB", "0")
-            .env("STUB_FX", &self.root);
+            .env("STUB_FX", &self.root)
+            // ⟨TLS-308⟩ No CARGO_TARGET_DIR (cdo-gate records no pass under
+            // one): its target is the checkout's own, which the stub names.
+            .env_remove("CARGO_TARGET_DIR");
         for (k, v) in env {
             cmd.env(k, v);
         }
