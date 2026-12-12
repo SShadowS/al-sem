@@ -55,8 +55,7 @@ test)
     sed "s/^/echo 'ENG14-CENSUS /; s/\$/'/" census.txt
     printf '[ -f "$F/census-panic" ] && { echo "panicked: something else" >&2; exit 101; }\n'
     printf 'echo "untrusted routines per app moved: explain the change, then re-pin" >&2\nexit 101\n'
-  } > "$exe"
-  chmod +x "$exe"
+  } | if [ -f "$BA_FIX/$side/census-script" ]; then cat > "$exe"; chmod +x "$exe"; else elf_stub_to "$exe"; fi
   echo '{"reason":"compiler-artifact","target":{"kind":["bin"]},"profile":{"test":true},"executable":"/nonexistent"}'
   printf '{"reason":"compiler-artifact","target":{"kind":["lib"]},"profile":{"test":true},"executable":"%s"}\n' "$exe"
   echo '{"reason":"build-finished","success":true}' ;;
@@ -631,6 +630,13 @@ fn before_after_refuses_what_it_cannot_compare() {
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("head: the census did not finish"), "{text}");
     std::fs::remove_file(t.path("fix/B/census-panic")).unwrap();
+    // ⟨TLS-308 fix check⟩ A census test binary that is no ELF file (a script) is
+    // never copied or run. Proof (proofs.md F5): `elf=True` off -> it runs.
+    std::fs::write(t.path("fix/A/census-script"), "").unwrap();
+    let (code, text) = t.run(&["--census", "--out", &out, &t.c1, &t.c2], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("is not an ELF file"), "{text}");
+    std::fs::remove_file(t.path("fix/A/census-script")).unwrap();
 
     // A histogram with a section missing is no comparison.
     let stats = t.path("fix/B/stats.json");

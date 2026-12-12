@@ -467,6 +467,7 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
            if [ -n \"$STUB_BUILD_FAIL\" ]; then [ -z \"$STUB_SLEEP_LINE\" ] || sleep_line; echo 'error: could not compile'; exit 101; fi ;; *)\n\
            if [ -n \"$STUB_SUSPEND\" ]; then echo \"$STUB_SUSPEND\" > \"$CDO_HOST_SUSPENDED_FILE\"; fi\n\
            if [ -n \"$STUB_SLEEP_LINE\" ]; then sleep_line; fi\n\
+           if [ -n \"$KILL_HOLDER\" ]; then pkill -KILL -f \"hold --target-dir $CARGO_TARGET_DIR \"; fi\n\
            if [ -n \"$STUB_FAIL\" ]; then\n\
              echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101\n\
            fi\n\
@@ -531,6 +532,13 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     let here = repo.path();
     let records = repo.path().join(".git/cdo-presubmit");
     let record = records.join(&tree);
+
+    // ⟨TLS-308 fix check⟩ The build folders' holder dies during the one phase: the
+    // gate stops (exit 2) before any record. Proof (proofs.md F1): the heal_lease
+    // before summarize removed -> a record is written (red).
+    let text = gate("l4", here, &[("KILL_HOLDER", "1")], 2);
+    assert!(text.contains("the folders were not held"), "{text}");
+    assert!(!record.exists(), "a run with no holder recorded a pass");
 
     // Not clean (an untracked file): no record.
     std::fs::write(repo.path().join("scratch.txt"), "x").unwrap();
@@ -13781,6 +13789,7 @@ fn t199_switch_logging_cargo(bin: &std::path::Path, log: &std::path::Path) {
 echo "$* |$(env | grep -E '^(REGEN|REMINT)_' | sort | tr '\n' ' ')" >> '{log}'
 case " $* " in *' --version '* | ' fmt '*) ;; *)
   for f in $T199_PLANT; do [ -e "$f" ] && echo "$* <- $f" >> '{log}.planted'; done ;; esac
+[ -n "$KILL_HOLDER" ] && pkill -KILL -f "hold --target-dir $CARGO_TARGET_DIR "
 echo 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'
 "#,
             log = log.display()
@@ -13987,6 +13996,19 @@ fn ci_steps_checks_its_build_folders_before_each_build() {
         let (_, text) = s.run_env(step, &s.repo, &[("T199_PLANT", plant.as_str())]);
         t199_healed(step, &plant, &s.log, &text);
     }
+}
+
+/// ⟨TLS-308 fix check⟩ perf-bounds: a holder that dies during the build is
+/// reported (exit 2), not hidden by the release after it.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md (F3).
+#[cfg(unix)]
+#[test]
+fn perf_bounds_stops_when_its_holder_dies() {
+    let s = T199CiSteps::new();
+    let (code, text) = s.run_env("perf-bounds", &s.repo, &[("KILL_HOLDER", "1")]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("the folders were not held"), "{text}");
 }
 
 /// TLS-199 (T5): a gate REFUSES when a file would hand the tests a switch after

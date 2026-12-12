@@ -1089,6 +1089,24 @@ fn an_entry_whose_holder_dies_stops() {
     assert_eq!(records, 1, "the in-flight record went: {text}");
 }
 
+/// ⟨fix check, Fable⟩ The lease names the holder by PID and start time: a live
+/// process on the holder's PID that started at another time (a reused PID) is not
+/// the holder, and the entry stops (exit 2). The process is not the entry's child.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls308/proofs.md (F4).
+#[test]
+fn a_reused_holder_pid_is_no_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, text, _) = entry_run(
+        dir.path(),
+        "p=$(sh -c 'sleep 30 >/dev/null 2>&1 & echo $!')\n\
+         heal_holder=$p heal_holder_start=1\nheal_lease t; rc=$?\nkill \"$p\"; exit $rc\n",
+        20,
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("the folders were not held"), "{text}");
+}
+
 /// ⟨r2, sol⟩ heal_release is bounded: a holder that does not end on TERM (it
 /// ignores it) is KILLed after the 5 s wait and reaped, so the entry goes on. And a
 /// STOPPED holder ends too, its lock free (bash's `wait` continues a stopped child
@@ -1154,6 +1172,7 @@ fn hold_ends_when_its_owner_ends_during_the_wait() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    let err = dir.path().join("holder.err");
     let mut holder = crate::clean_env::command("python3")
         .arg(SCRIPT)
         .args(["hold", "--wait", "60", "--target-dir"])
@@ -1162,10 +1181,22 @@ fn hold_ends_when_its_owner_ends_during_the_wait() {
         .env("TARGET_HEAL_TEST", "1")
         .env("TARGET_HEAL_BOOT_ID", BOOT)
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(&err).unwrap())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // The owner ends only once the holder says it waits for the lock.
+    let t0 = std::time::Instant::now();
+    while !std::fs::read_to_string(&err)
+        .unwrap_or_default()
+        .contains("waiting up to")
+    {
+        assert!(
+            t0.elapsed().as_secs() < 20 && holder.try_wait().unwrap().is_none(),
+            "the holder never waited: {}",
+            std::fs::read_to_string(&err).unwrap_or_default()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     owner.kill().unwrap();
     owner.wait().unwrap();
     let t0 = std::time::Instant::now();
@@ -1182,7 +1213,7 @@ fn hold_ends_when_its_owner_ends_during_the_wait() {
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        std::fs::read_to_string(&err).unwrap_or_default()
     );
     assert!(took < 10.0, "took {took:.1} s: {text}");
     assert_eq!(out.status.code(), Some(4), "{text}");

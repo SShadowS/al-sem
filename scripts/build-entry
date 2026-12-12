@@ -151,6 +151,7 @@ build_quiet_stop() {
 # lease: once it is gone the entry stops (heal_lease, exit 2), and the holder ends
 # its wait for the locks as soon as its owner ends.
 heal_holder=""
+heal_holder_start=""
 heal_td=""
 heal_args=()
 heal_py="$(dirname "${BASH_SOURCE[0]}")/target_heal.py"
@@ -185,6 +186,7 @@ heal_target() {
         build_quiet_begin "$who: build folder check"
         exec {rfd}< <(exec python3 "$heal_py" hold --target-dir "$heal_td" --owner "$owner" "$@")
         heal_holder=$!
+        heal_holder_start=$(heal_pstart "$heal_holder") || heal_holder_start=""
         line=""
         IFS= read -r line <&"$rfd" || line=""
         exec {rfd}<&-
@@ -233,13 +235,22 @@ heal_readmit() {
            exit 1 ;;
     esac
 }
-# heal_alive <pid>: the process runs (a zombie, ended but not reaped, does not).
-heal_alive() {
-    local s
-    [ -d /proc/self ] || { kill -0 "$1" 2>/dev/null; return; }
+# heal_pstart <pid>: its start time (/proc stat field 22), printed; fails when it
+# is gone or a zombie (ended but not reaped).
+heal_pstart() {
+    local s f
     s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
-    s=${s##*) }
-    case "${s%% *}" in Z | X | "") return 1 ;; esac
+    read -ra f <<<"${s##*) }"
+    case "${f[0]:-}" in Z | X | "") return 1 ;; esac
+    echo "${f[19]}"
+}
+# heal_alive <pid> [start]: the process runs, and (given) is the one that started
+# then: a reused PID is not it (as target_heal.py checks owners).
+heal_alive() {
+    local st
+    [ -d /proc/self ] || { kill -0 "$1" 2>/dev/null; return; }
+    st=$(heal_pstart "$1") || return 1
+    [ -z "${2:-}" ] || [ "$st" = "$2" ]
 }
 # Stop the holder and reap it: its locks are gone when this returns. Bounded (r2,
 # sol): TERM, up to 5 s, then KILL (a stopped holder never acts on TERM).
@@ -248,12 +259,12 @@ heal_release() {
     local i
     kill -TERM "$heal_holder" 2>/dev/null
     for ((i = 0; i < 50; i++)); do
-        heal_alive "$heal_holder" || break
+        heal_alive "$heal_holder" "$heal_holder_start" || break
         sleep 0.1
     done
-    heal_alive "$heal_holder" && kill -KILL "$heal_holder" 2>/dev/null
+    heal_alive "$heal_holder" "$heal_holder_start" && kill -KILL "$heal_holder" 2>/dev/null
     wait "$heal_holder" 2>/dev/null
-    heal_holder=""
+    heal_holder="" heal_holder_start=""
 }
 # heal_lease <who>: the holder still holds this entry's heal locks, or the entry
 # stops (exit 2, r2 sol): a peer may have reset the folders since. Its in-flight
@@ -261,10 +272,10 @@ heal_release() {
 # cdo-gate phase and check-goldens run, and at the end (heal_done).
 heal_lease() {
     [ -n "$heal_holder" ] || return 0
-    heal_alive "$heal_holder" && return 0
+    heal_alive "$heal_holder" "$heal_holder_start" && return 0
     wait "$heal_holder" 2>/dev/null
     echo "$1: the build folder check's holder (pid $heal_holder) ended: the folders were not held; stopping" >&2
-    heal_holder=""
+    heal_holder="" heal_holder_start=""
     exit 2
 }
 heal_done() {

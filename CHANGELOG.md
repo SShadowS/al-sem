@@ -81,9 +81,12 @@ a timed slot the entry lets every target lock go (the holder, and ci-steps' buil
 checks again. The holder is a lease (review r2):
 - it watches its owner while it waits for the locks too, and fails (exit 4) as soon
   as the owner ends;
-- once it is gone after `held`, the entry stops with exit 2 at its next check (after
-  the check, before each cdo-gate phase and check-goldens run, and at the end), and
-  keeps its in-flight record, so the next check resets the folders;
+- once it is gone after `held` (checked by PID and start time, so a reused PID is
+  not it), the entry stops with exit 2 at its next check and keeps its in-flight
+  record, so the next check resets the folders. The checks: after the folder check,
+  after perf-bounds' build (before its snapshot and release), before each cdo-gate
+  phase and before cdo-gate writes any pass or pre-submit record, before
+  check-goldens' run, and at the end (heal_done);
 - heal_release sends TERM, waits up to 5 s, then KILLs and reaps it: a stopped holder
   no longer hangs the entry.
 
@@ -135,9 +138,9 @@ snapshot`) is taken while holding cargo's own lock files of that profile exclusi
 (`.cargo-artifact-lock` and `.cargo-build-lock`, which cargo holds while it builds or
 relinks, and `.cargo-lock`), without waiting: a cargo there refuses the copy. The
 source must be a regular, executable, non-empty file with the same inode, mtime and
-size as when cargo returned, before and after the copy; the cache's copies and
-cdo-speed's freshly built working-tree head (review r2) must also be ELF files (and
-the copy too). The copy's sha256 is taken under those locks and
+size as when cargo returned, before and after the copy; the cache's copies,
+cdo-speed's freshly built working-tree head (review r2) and every cdo-before-after
+copy (its binaries and census test binary) must also be ELF files (and the copy too). The copy's sha256 is taken under those locks and
 carried on: nothing hashes the live path later. ci-steps reads the key with
 `target_heal.py stat`, in integer nanoseconds (coreutils' `stat -c %.9Y` loses the
 last digits, so every copy compared with it was refused). A relinked, changed, empty
@@ -155,7 +158,8 @@ lock (`.cdo-speed-build.lock`). A cargo run by hand, an inherited target or any 
 caller is kept out only by the guard hook, which is advisory. Closing the gap
 (isolated publishing builds, and a test that swaps the binary before the first stat)
 is carded as TLS-316, with the earlier gaps: the missing-python3 and perf-bounds
-stat-refusal tests, and Fable's M3, M7, M12 and M14.
+stat-refusal tests, Fable's M3, M7, M12 and M14, and standalone
+cdo-speed/cdo-before-after still guessing the target dir without CARGO_TARGET_DIR.
 
 **cdo-speed's cache (`bin/`, `trees/`).**
 - Every entry carries a digest file, `<binary>.sha256`. It is taken from a staged copy

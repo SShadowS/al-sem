@@ -935,6 +935,9 @@ run_perf_bounds() {
             --message-format=json-render-diagnostics \
             | jq -r 'select(.profile.test == true and .target.name == "perf_bounds") | .executable' \
             | tail -n 1)" || brc=$?
+        # ⟨TLS-308⟩ A holder lost during the build stops the step (exit 2), not hidden
+        # by the release below.
+        heal_lease "ci-steps perf-bounds"
         # ⟨TLS-308⟩ The timed binary is a private copy of exactly the file cargo
         # left (target_heal.py snapshot: under the build lock, the heal lock and
         # cargo's own locks, the same inode, mtime and size at cargo's return and

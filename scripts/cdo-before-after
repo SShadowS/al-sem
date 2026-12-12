@@ -201,7 +201,7 @@ def stat_or_none(path):
 
 def snapshot(src, dst, at_exit):
     try:
-        speed.target_heal.snapshot(src, dst, at_exit)
+        speed.target_heal.snapshot(src, dst, at_exit, elf=True)  # every copy is an ELF file
     except speed.target_heal.HealError as e:
         fail(str(e))
 

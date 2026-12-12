@@ -1936,6 +1936,8 @@ if [[ -z "$pass_off" ]]; then
     fi
 fi
 
+# ⟨TLS-308⟩ A lost holder stops here (exit 2): no pass record for phases run unheld.
+heal_lease "cdo-gate"
 rc=0
 summarize || rc=$?
 if [[ "$rc" == 0 ]]; then
