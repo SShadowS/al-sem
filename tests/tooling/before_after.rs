@@ -247,6 +247,11 @@ impl Ba {
 
     /// `cdo-before-after --ws <ws> <args>` in the throwaway: (exit, output).
     fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> (Option<i32>, String) {
+        self.run_in("repo", args, extra)
+    }
+
+    /// The same, started in `dir`.
+    fn run_in(&self, dir: &str, args: &[&str], extra: &[(&str, &str)]) -> (Option<i32>, String) {
         // ⟨TLS-178⟩ Through clean_env (it cleared the environment itself
         // before): the keeper hook then comes from the one place that sets
         // it, and `owned` marks it for the sentinel.
@@ -256,7 +261,7 @@ impl Ba {
             .arg("--ws")
             .arg(self.path("ws"))
             .args(args)
-            .current_dir(self.path("repo"))
+            .current_dir(self.path(dir))
             .env("HOME", self.path("home"))
             // ⟨TLS-198⟩ No user Cargo config: the cache key has no `-c` part.
             .env("CARGO_HOME", self.path("home/.cargo"))
@@ -560,6 +565,47 @@ fn before_after_default_out_under_a_relative_target() {
     assert_eq!(runs.len(), 1);
     let run = runs[0].as_ref().unwrap().path();
     assert!(run.join("report.md").exists(), "{}", run.display());
+}
+
+/// ⟨TLS-316⟩ Started outside the checkout, the working tree's census builds under the
+/// repo's relative `CARGO_TARGET_DIR` (where cargo runs), like its binaries; and with
+/// the variable unset and no answer from cargo, the run refuses (exit 2) and builds
+/// nothing.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[test]
+fn before_after_resolves_cargos_target() {
+    let t = Ba::new();
+    std::fs::write(t.path("repo/side.txt"), "A\n").unwrap();
+    let (code, text) = t.run_in(
+        "",
+        &["--census", &t.c2],
+        &[("CARGO_TARGET_DIR", "rel-target")],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let census = format!(
+        "| {} | {}",
+        t.path("repo/rel-target").display(),
+        t.path("repo").display()
+    );
+    assert!(
+        t.log()
+            .lines()
+            .any(|l| l.starts_with("cargo test ") && l.ends_with(&census)),
+        "{}",
+        t.log()
+    );
+    assert!(!t.path("rel-target").exists(), "{text}");
+
+    t.clear_log();
+    // Empty reads as unset; the stub answers `metadata` with nothing.
+    let (code, text) = t.run(&[&t.c1, &t.c2], &[("CARGO_TARGET_DIR", "")]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("REFUSED: cargo's target dir cannot be resolved"),
+        "{text}"
+    );
+    assert!(!t.log().contains("cargo build"), "{}", t.log());
 }
 
 /// Every refusal exits non-zero and says why: the same tree (2); binaries that

@@ -2560,8 +2560,9 @@ impl Throwaway {
             // grammar folder it was given. ⟨TLS-308⟩ The edit is a TOML comment:
             // a Cargo config it edits still parses for target_heal's layout check.
             // ⟨TLS-307⟩ `BUILD_LOG`, `BUILD_GO`: [`CARGO_PROBE`]. ⟨TLS-316⟩ `META_TD`:
-            // the target dir `cargo metadata` answers (unset or empty: no answer).
-            format!("#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && {{ [ -z \"$META_TD\" ] || echo \"{{\\\"target_directory\\\":\\\"$META_TD\\\"}}\"; exit 0; }}\n{CARGO_PROBE}[ -n \"$EDIT_DURING_BUILD\" ] && echo '# edit' >>\"$EDIT_DURING_BUILD\"\n[ -n \"$SEEN\" ] && echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\n{}", build_built()),
+            // the target dir `cargo metadata` answers (unset or empty: no answer);
+            // `META_LOG` gets the folder each such call ran in.
+            format!("#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && {{ [ -z \"$META_LOG\" ] || pwd -P >> \"$META_LOG\"; [ -z \"$META_TD\" ] || echo \"{{\\\"target_directory\\\":\\\"$META_TD\\\"}}\"; exit 0; }}\n{CARGO_PROBE}[ -n \"$EDIT_DURING_BUILD\" ] && echo '# edit' >>\"$EDIT_DURING_BUILD\"\n[ -n \"$SEEN\" ] && echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\n{}", build_built()),
         )
         .unwrap();
         std::fs::write(
@@ -3853,7 +3854,7 @@ impl Admit {
 
 /// Wait up to `secs` seconds for `f`, else fail with `what`.
 #[cfg(target_os = "linux")]
-fn until(secs: u64, what: &str, mut f: impl FnMut() -> bool) {
+pub(crate) fn until(secs: u64, what: &str, mut f: impl FnMut() -> bool) {
     let t0 = std::time::Instant::now();
     while !f() {
         assert!(t0.elapsed().as_secs() < secs, "{what}");
@@ -3863,7 +3864,7 @@ fn until(secs: u64, what: &str, mut f: impl FnMut() -> bool) {
 
 /// Whether another open can take `lock` now (`flock -n`).
 #[cfg(target_os = "linux")]
-fn lock_free(lock: &std::path::Path) -> bool {
+pub(crate) fn lock_free(lock: &std::path::Path) -> bool {
     crate::clean_env::command("flock")
         .arg("-n")
         .arg(lock)
@@ -3875,7 +3876,7 @@ fn lock_free(lock: &std::path::Path) -> bool {
 
 /// An acquire that ends within `secs` seconds; its exit.
 #[cfg(target_os = "linux")]
-fn ends_within(c: &mut crate::cdo_slot::Reap, secs: u64, what: &str) -> Option<i32> {
+pub(crate) fn ends_within(c: &mut crate::cdo_slot::Reap, secs: u64, what: &str) -> Option<i32> {
     let mut code = None;
     until(secs, what, || {
         code = c.try_wait().unwrap().map(|s| s.code());
@@ -4457,8 +4458,8 @@ fn speed_relative_target_is_the_repos() {
 
 /// ⟨TLS-316⟩ With CARGO_TARGET_DIR unset, cdo-speed builds (and takes the build lock)
 /// under the target dir cargo resolves (here a configured one, answered by `cargo
-/// metadata`), as ci-steps does, not under `<repo>/target`; when cargo gives none, it
-/// refuses (exit 2) and builds nothing.
+/// metadata`, asked once, in the repo), as ci-steps does, not under `<repo>/target`;
+/// when cargo gives none, it refuses (exit 2) and builds nothing.
 ///
 /// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
 #[cfg(target_os = "linux")]
@@ -4469,6 +4470,9 @@ fn speed_resolves_cargos_target() {
     let run = |meta: &str| {
         let mut env = a.env();
         env.push(("META_TD", meta.into()));
+        let asked = a.t.path("metadata.log");
+        let _ = std::fs::remove_file(&asked);
+        env.push(("META_LOG", asked.display().to_string()));
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let args = a.build_only();
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -4503,6 +4507,56 @@ fn speed_resolves_cargos_target() {
     );
     assert!(b.contains("lock-held"), "{b}");
     assert!(!a.t.path("repo/target").exists(), "{text}");
+    let repo = a.t.path("repo").canonicalize().unwrap();
+    assert_eq!(
+        a.read("metadata.log"),
+        format!("{}\n", repo.display()),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-316⟩ With neither `--out` nor CARGO_TARGET_DIR, the default output folder needs
+/// cargo's target dir: during another owner's timing cdo-speed waits first and runs no
+/// cargo, `cargo metadata` included.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_asks_cargo_nothing_before_it_is_admitted() {
+    let a = Admit::new();
+    let (_sleeper, mut acq) = a.timing();
+    assert_eq!(
+        ends_within(&mut acq, 30, "the timing never started"),
+        Some(0),
+        "{}",
+        a.read("timing.log")
+    );
+    let asked = a.t.path("metadata.log");
+    let mut args = a.build_only();
+    let out = args.iter().position(|s| s == "--out").unwrap();
+    args.drain(out..out + 2);
+    let env = [
+        // Empty reads as unset.
+        ("CARGO_TARGET_DIR", String::new()),
+        (
+            "META_TD",
+            a.t.path("configured-target").display().to_string(),
+        ),
+        ("META_LOG", asked.display().to_string()),
+    ];
+    let _speed = a.spawn(&args, &a.t.path("cache"), &env, "speed.log");
+    until(60, "cdo-speed neither waited nor ran cargo", || {
+        asked.exists()
+            || a.read("speed.log")
+                .contains("cdo-speed: waiting for the CDO timing to end")
+    });
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(
+        a.read("metadata.log") + &a.builds(),
+        "",
+        "cargo ran under the timing: {}",
+        a.read("speed.log")
+    );
 }
 
 /// ⟨TLS-316⟩ The world of the two tests below: a binary kept for the working tree's key
@@ -4570,17 +4624,14 @@ fn speed_never_waits_for_the_cache_under_the_build_lock() {
     let code = ends_within(&mut speed, 120, "cdo-speed never ended");
     let text = a.read("speed.log");
     assert_eq!(code, Some(0), "{text}");
-    assert!(
-        text.contains("the head's cached binary could not be copied"),
-        "{text}"
-    );
+    assert!(text.contains("the head cache is busy"), "{text}");
 }
 
 /// ⟨TLS-316⟩ The variables a GitHub runner sets, as this crate's tests give them to the
-/// scripts: GitHub's own machine, GITHUB_ACTIONS alone (an accidental export), and a
+/// scripts: GitHub's own machine, either variable alone (an accidental export), and a
 /// self-hosted runner. Only the first is exempt from a local run's checks.
 #[cfg(target_os = "linux")]
-const RUNNERS: [(&str, &[(&str, &str)]); 3] = [
+const RUNNERS: [(&str, &[(&str, &str)]); 4] = [
     (
         "hosted",
         &[
@@ -4589,6 +4640,10 @@ const RUNNERS: [(&str, &[(&str, &str)]); 3] = [
         ],
     ),
     ("alone", &[("GITHUB_ACTIONS", "true")]),
+    (
+        "no GITHUB_ACTIONS",
+        &[("RUNNER_ENVIRONMENT", "github-hosted")],
+    ),
     (
         "self-hosted",
         &[
@@ -15485,6 +15540,7 @@ impl T199CiSteps {
         let log = dir.path().join("cargo.log");
         t199_switch_logging_cargo(&dir.path().join("bin"), &log);
         crate::git::run(&repo, &["init", "-q"]);
+        std::fs::create_dir(dir.path().join("tmp")).unwrap();
         T199CiSteps { dir, repo, log }
     }
 
@@ -15523,6 +15579,8 @@ impl T199CiSteps {
             .env("PATH", path)
             .env("TREE_SITTER_AL_PATH", d.join("grammar"))
             .env("CARGO_TARGET_DIR", d.join("target"))
+            // ⟨TLS-316⟩ perf-bounds sweeps and fills it: never the host's.
+            .env("TMPDIR", d.join("tmp"))
             // No slot here: build_entry checks nothing.
             .env("CDO_SLOT_DIR", "/proc/no-slot-here");
         for s in T199_SWITCHES {

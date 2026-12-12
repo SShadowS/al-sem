@@ -374,15 +374,16 @@ const HOSTED: [(&str, &str); 2] = [
 ];
 
 /// ⟨TLS-316⟩ Only a GitHub-hosted runner skips the boot rule: a profile checked under
-/// another boot is kept there, and reset with GITHUB_ACTIONS alone (an accidental
+/// another boot is kept there, and reset with either variable alone (an accidental
 /// export) or on a self-hosted runner.
 ///
-/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls316/proofs.md.
 #[test]
 fn only_a_hosted_runner_drops_the_boot_rule() {
     for (env, kept) in [
         (&HOSTED[..], true),
         (&HOSTED[..1], false),
+        (&HOSTED[1..], false),
         (
             &[HOSTED[0], ("RUNNER_ENVIRONMENT", "self-hosted")][..],
             false,

@@ -996,15 +996,17 @@ perf_bounds_stale() { # <variable>...
     echo "${out% }"
 }
 
-# ⟨TLS-316⟩ Remove the private snapshot folders (run_perf_bounds) a killed step left:
-# only this user's real folders of exactly that name, and only when the process the
-# name gives (PID and start time) is gone: a live one's binary may be in use.
+# ⟨TLS-316⟩ Remove the private snapshot folders (run_perf_bounds) killed steps left:
+# only this user's real folders of exactly that name, whose `lock` is there and free.
+# The step and its children (the timed binary too) hold that lock by an inherited
+# descriptor, so the kernel says when the last of them is gone; a PID would not (review
+# r1, sol: another pid namespace can share TMPDIR). Anything in doubt stays.
 perf_bounds_collect() {
     local d
     for d in "${TMPDIR:-/tmp}"/alsem-perf-bounds.*; do
-        [[ "${d##*/}" =~ ^alsem-perf-bounds\.([0-9]+)\.([0-9]+)\.[A-Za-z0-9]{6}$ ]] || continue
-        [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] || continue
-        heal_alive "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" || rm -rf -- "$d"
+        [[ "${d##*/}" =~ ^alsem-perf-bounds\.[A-Za-z0-9]{6}$ ]] || continue
+        [ -d "$d" ] && [ ! -L "$d" ] && [ -O "$d" ] && [ -f "$d/lock" ] || continue
+        flock -n "$d/lock" rm -rf -- "$d"
     done
 }
 
@@ -1014,6 +1016,8 @@ run_perf_bounds() {
     if [ -z "$bin" ]; then
         require_grammar || return 1
         require_rttime || return 1
+        # Before the build lock: a slow removal delays no other build.
+        perf_bounds_collect
         # ⟨TLS-298⟩ The build only: released before the timed hold below, which
         # would otherwise keep a cdo-speed parked on the lock out of its build.
         heal_target --build-lock "ci-steps perf-bounds" "$GATE_PROFILE" || return 1
@@ -1033,11 +1037,14 @@ run_perf_bounds() {
         # host whose folders are checked (a holder runs) a stat or copy that fails
         # refuses the step: the live binary is never timed.
         if ((brc == 0)) && [ -n "$heal_holder" ]; then
-            perf_bounds_collect
-            # $BASHPID read here: inside $(...) it would name the subshell.
-            local me=$BASHPID started
-            if ! at_exit="$(python3 "$heal_py" stat "$bin")" || ! started="$(heal_pstart "$me")" \
-                || ! pb_private="$(mktemp -d "${TMPDIR:-/tmp}/alsem-perf-bounds.$me.$started.XXXXXX")" \
+            # ⟨TLS-316⟩ The folder's lock (perf_bounds_collect) gets its name only once it
+            # is held; $pb_lock stays open, here and in the timed binary, to their ends
+            # (cdo-slot's keeper closes what it inherits).
+            local pb_lock
+            if ! at_exit="$(python3 "$heal_py" stat "$bin")" \
+                || ! pb_private="$(mktemp -d "${TMPDIR:-/tmp}/alsem-perf-bounds.XXXXXX")" \
+                || ! exec {pb_lock}>"$pb_private/lock.new" || ! flock -n "$pb_lock" \
+                || ! mv "$pb_private/lock.new" "$pb_private/lock" \
                 || ! python3 "$heal_py" snapshot --stat "$at_exit" "$bin" "$pb_private/perf_bounds" >/dev/null; then
                 echo "ci-steps: perf-bounds: no private copy of the test binary: timed nothing" >&2
                 [ -z "$pb_private" ] || rm -rf "$pb_private"

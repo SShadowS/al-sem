@@ -247,9 +247,11 @@ def build_census(name, src, repo, logf, out):
     # Build and copy under one lock on the target (review r3, sol): another run
     # rebuilding it between this build and the copy would swap the executable.
     # ⟨TLS-308⟩ Cargo's own target dir from `src` (target_heal.resolve), resolved once
-    # and given to cargo, so the folder checked is the folder built.
+    # and given to cargo, so the folder checked is the folder built. ⟨TLS-316⟩ A
+    # relative one is `src`'s, where cargo runs, not this process's cwd's.
+    given = env.get("CARGO_TARGET_DIR")
     try:
-        target = speed.target_heal.resolve(src, env.get("CARGO_TARGET_DIR"))
+        target = speed.target_heal.resolve(src, given and os.path.join(src, given))
     except speed.target_heal.HealError as e:
         fail(f"{name}: cargo's target dir cannot be resolved ({e})")
     env["CARGO_TARGET_DIR"] = target

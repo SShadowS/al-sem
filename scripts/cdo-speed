@@ -1102,7 +1102,8 @@ def admitted_wait(repo, take, release):
 
 def take_cache_lock(repo, lock):
     """⟨TLS-307⟩ The speed cache's lock (open as `lock`), exclusive, by `admitted_wait`.
-    Never taken under the build lock (cached_binary builds only in cache targets)."""
+    Never waited for under the build lock (cached_binary builds only in cache targets;
+    the lookup there tries the lock once, itself: cached_tree_binary, `wait=False`)."""
     admitted_wait(repo, lambda: fcntl.flock(lock, fcntl.LOCK_EX),
                   lambda: fcntl.flock(lock, fcntl.LOCK_UN))
 
@@ -1766,8 +1767,11 @@ def cached_tree_binary(repo, toolchain, dst, wait=True):
             if wait:
                 take_cache_lock(repo, lock)
             else:
-                # Busy raises BlockingIOError, an OSError: the miss below.
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    log("the head cache is busy: building it")
+                    return None
             if not os.path.exists(src):
                 return None
             digest = take_cached(src, dst)
@@ -3323,27 +3327,35 @@ def main():
     if not os.path.isdir(ws):
         log(f"no workspace at {ws}")
         return 2
-    outdir = os.path.abspath(args.out or os.path.join(
-        target_dir(repo), "cdo-speed-runs", time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"))
-    os.makedirs(outdir, exist_ok=True)
-    global OUTDIR
-    OUTDIR = outdir
-    log(f"outputs in {outdir}")
+
+    def open_out(path):
+        global OUTDIR
+        OUTDIR = os.path.abspath(path)
+        os.makedirs(OUTDIR, exist_ok=True)
+        log(f"outputs in {OUTDIR}")
+
+    if args.out:
+        open_out(args.out)
     # ⟨TLS-293 r1⟩ Only `--no-build` reads the record; every other run first drops
     # one an earlier run left, so it never describes this run's `head-alsem`.
     # ⟨TLS-308⟩ The head copy too: a run killed before its record leaves neither.
     if args.no_build and not args.run_token and not (args.head or args.head_exe):
         log("--no-build needs the --run-token of the --build-only that prepared --out")
         return 2
-    if not args.no_build:
+    if args.out and not args.no_build:
         for name in (HEAD_CACHED, "head-alsem"):
-            if os.path.exists(os.path.join(outdir, name)):
-                os.remove(os.path.join(outdir, name))
+            if os.path.exists(os.path.join(OUTDIR, name)):
+                os.remove(os.path.join(OUTDIR, name))
     # ⟨TLS-307⟩ A build entry before any lock (slot_enter's doc).
     rc = slot_enter(repo, "cdo-speed")
     if rc != 0:
         refuse(f"not admitted: the CDO timing check refused this run (scripts/cdo-slot "
                f"enter, exit {rc}): built and timed nothing")
+    # ⟨TLS-316⟩ The default folder (always a new one) only now: target_dir may run cargo.
+    if not args.out:
+        open_out(os.path.join(target_dir(repo), "cdo-speed-runs",
+                              time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"))
+    outdir = OUTDIR
 
     t_start = time.monotonic()
     with open(os.path.join(outdir, "build.log"), "a") as logf:
