@@ -85,8 +85,9 @@ or a stamp by hand (out of scope, design §0).
 - **The hook** skips its goldens only on a laptop stamp whose tree is the staged tree,
   whose commit is of that tree, whose repository is origin and whose grammar is the
   HEAD of the clone the goldens' build would compile (`TREE_SITTER_AL_PATH`, else the
-  committing checkout's `tree-sitter-al`), with no tracked change and no hidden entry
-  in that clone. Otherwise it runs check-goldens with `CHECK_GOLDENS_FORCE=1`, so a
+  committing checkout's `tree-sitter-al`). That path must be the clone's root, with no
+  tracked change, no hidden entry, and no untracked or ignored file under `src/` (the
+  build compiles a stray `src/scanner.cc`). Otherwise it runs check-goldens with `CHECK_GOLDENS_FORCE=1`, so a
   lane's older check-goldens runs them too.
 - **check-goldens** no longer skips on a tree stamp at all (it trusted a local run's
   bare-tree stamp): only the hook's laptop-stamp check may skip the goldens.
@@ -100,10 +101,19 @@ or a stamp by hand (out of scope, design §0).
   `scripts/land`; master is unchanged. It never runs a gate on server1. It requires
   the checkout to be on master already (it switches nothing), and moves
   `refs/heads/master` by compare-and-swap from the master it read at the start, with
-  the checkout still on master; then the checkout's files follow.
+  the checkout still on master; then the checkout's files follow (`git read-tree -m
+  -u`). The ref and the checkout are not one atomic step: if the checkout left master
+  or `read-tree` fails after the swap (a file in the way), it says so loudly, prints
+  the recovery command (`git -C <main> read-tree -m -u <old> <new>`, or `reset
+  --keep`), exits 1 and pushes nothing.
 - **land** writes the `all ... land` record after `ci-steps all` passed and its
-  recheck, in the designated gate worktree, and only when that `ci-steps all` run
-  wrote its own pass (it writes none on a hidden entry, a moved tree or a lost claim).
+  recheck, in the designated gate worktree, and only on that run's own handoff: a
+  fresh file in land's run folder (`CI_STEPS_RESULT`) that `ci-steps all` writes,
+  naming the tree and a token land made (`CI_STEPS_TOKEN`), only when it would itself
+  record the pass (none on a hidden entry, a moved tree or a lost claim). The shared
+  `gate-local/` is never read for trust. With `--push` land also refuses at start
+  when the main checkout is off master, and right before the push when
+  `<main>/tree-sitter-al` moved during the gates.
   It refuses an assume-unchanged or skip-worktree entry in the gate worktree or its
   grammar checkout at the start, and fails its recheck on one before any record.
 - **Designation.** merge-and-push runs only as `<main>/scripts/merge-and-push` from
@@ -127,8 +137,10 @@ or a stamp by hand (out of scope, design §0).
 - Land TLS-299 with master's `scripts/land --gh-ci`, alone; never with its own land
   first. The operator steps (absolute hooksPath, designation file, the CLAUDE.md
   hooksPath edit) follow right after.
-- Old gate-passed records (except `gh-ci`) and old tree stamps stop counting. The
-  first commits after the cutover rerun the goldens.
+- Old gate-passed records (except `gh-ci`) and old tree stamps stop counting for the
+  new hook and merge-and-push. Until the operator sets the absolute `core.hooksPath`,
+  a lane whose branch predates TLS-299 runs its own old hook, which still trusts its
+  old bare-tree stamps. After that step the first commits rerun the goldens.
 - Open branches need fresh laptop evidence (or a land).
 - land refuses paths the designation file does not name, and refuses to start while
   processes sit in its folders.

@@ -241,9 +241,21 @@ stamp_trusted() {
         stamp_why="the grammar clone $g is not on its grammar ${grammar:0:8}"
         return 1
     fi
+    # ⟨TLS-299 r2⟩ The path must be the clone's own root (a subfolder of another
+    # checkout is not "that commit"), and its build inputs exactly the tracked ones:
+    # build.rs compiles src/ (parser.c, any scanner.c or scanner.cc, headers under it),
+    # so no untracked or ignored file may sit under src/.
+    if [[ "$(run_clean git -C "$g" rev-parse --show-toplevel 2>/dev/null)" != "$(realpath -e -- "$g" 2>/dev/null)" ]]; then
+        stamp_why="the grammar path $g is not the root of its git checkout"
+        return 1
+    fi
     if ! st="$(run_clean git -C "$g" status --porcelain --untracked-files=no)" || [[ -n "$st" ]] \
         || ! st="$(run_clean git -C "$g" ls-files -v)" || grep -qE '^([a-z]|S) ' <<<"$st"; then
         stamp_why="the grammar clone $g has changes or hidden entries git may not see"
+        return 1
+    fi
+    if ! st="$(run_clean git -C "$g" status --porcelain --ignored --untracked-files=all -- src)" || [[ -n "$st" ]]; then
+        stamp_why="the grammar clone $g has untracked or ignored files under src/ (build inputs no commit names)"
         return 1
     fi
 }

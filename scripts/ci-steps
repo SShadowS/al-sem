@@ -275,6 +275,14 @@ finish() { # <steps run> [<failed step>...]
     local f
     # ⟨TLS-299⟩ No laptop receipt: a diagnostic only, never a stamp or record.
     if [[ -z "$receipt" ]]; then
+        # ⟨TLS-299 r2⟩ scripts/land's handoff: a local `all` that passed whole also
+        # writes CI_STEPS_RESULT, a fresh file land made for this one run, naming the
+        # tree and land's token (CI_STEPS_TOKEN). land reads only that file, never the
+        # shared gate-local/ below, so another checkout's pass cannot stand in for it.
+        if [[ "$step" == all && -n "${CI_STEPS_RESULT:-}" && -n "${CI_STEPS_TOKEN:-}" ]]; then
+            write_claimed "$stamp_start" "$CI_STEPS_RESULT" \
+                "all @WHEN@ local tree=$stamp_start token=$CI_STEPS_TOKEN run=$run_id"
+        fi
         f="$(local_file "$stamp_start")" || return 0
         write_claimed "$stamp_start" "$f" "$step @WHEN@ local run=$run_id"
         return 0

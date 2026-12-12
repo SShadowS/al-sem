@@ -158,7 +158,7 @@ if [ -n "${LOCK_DIR:-}" ] && { [ "$1" = build ] || [[ " $* " == *" --no-run "* ]
 ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited; echo "td=$CARGO_TARGET_DIR"; } >> "$BUILD_LOG"
 [ "$1" = build ] && [ -n "${BUILD_RC:-}" ] && exit "$BUILD_RC"; fi
 [ -n "${NO_RUN_EXE:-}" ] && [[ " $* " == *" --no-run "* ]] && { echo "{\"profile\":{\"test\":true},\"target\":{\"name\":\"perf_bounds\"},\"executable\":\"$NO_RUN_EXE\"}"; exit 0; }
-[ -n "${EDIT_B_ON:-}" ] && [[ " $* " == *" $EDIT_B_ON "* ]] && printf 'B\n' > "$EDIT_FILE"
+[ -n "${EDIT_B_ON:-}" ] && [[ " $* " == *" $EDIT_B_ON "* ]] && printf 'B\n' > "$EDIT_FILE" && [ "$(cat "$EDIT_FILE")" = B ] && [ -n "$(git -C "${EDIT_FILE%/*}" status --porcelain -- "$EDIT_FILE")" ] && echo "saw B" >> "$LOCAL_LOG.aba"
 [ -n "${EDIT_A_ON:-}" ] && [[ " $* " == *" $EDIT_A_ON "* ]] && printf 'one\n' > "$EDIT_FILE"
 [ -n "${UNHIDE_FILE:-}" ] && { [ "$1 $2" = "nextest run" -a -z "${UNHIDE_ON:-}" ] || [ "$1" = "${UNHIDE_ON:-}" ]; } && git update-index --no-assume-unchanged "$UNHIDE_FILE" && git checkout -q -- "$UNHIDE_FILE"
 [ "$1" = run ] && [ -n "${GEN_NEW:-}" ] && { mkdir -p crates/al-syntax/src/raw/generated && echo new > crates/al-syntax/src/raw/generated/new.rs; }
@@ -1010,6 +1010,42 @@ exit "$rc""#,
         "master is not the moved one"
     );
     assert_eq!(remote(), o0, "{}", r.text);
+    f.git(&["reset", "-q", "--keep", &m0]);
+    // ⟨TLS-299 r2⟩ A failure AFTER the compare-and-swap: an untracked `feat.txt` (the
+    // file the merge adds) put in the way during the wait. Master has moved locally,
+    // so the run says so loudly with the recovery, exits 1 and pushes nothing.
+    let obstruct = format!("echo mine > '{}'", f.repo.join("feat.txt").display());
+    let r = f.run(
+        &["merge-and-push", "feat"],
+        &[("TMPDIR", tmp.as_str()), ("SSH_DURING", &obstruct)],
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        r.text.contains("LOCAL MASTER MOVED, CHECKOUT NOT UPDATED")
+            && r.text.contains("read-tree -m -u")
+            && r.text.contains("nothing pushed"),
+        "{}",
+        r.text
+    );
+    assert_eq!(f.git(&["rev-parse", "master^{tree}"]), merged_tree);
+    assert_eq!(
+        remote(),
+        o0,
+        "pushed after a failed checkout update: {}",
+        r.text
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("feat.txt")).unwrap(),
+        "mine\n",
+        "the obstruction was overwritten"
+    );
+    // The stated recovery works.
+    std::fs::remove_file(f.repo.join("feat.txt")).unwrap();
+    f.git(&["read-tree", "-m", "-u", &m0, "master"]);
+    assert_eq!(
+        f.git(&["status", "--porcelain", "--untracked-files=no"]),
+        ""
+    );
     f.git(&["reset", "-q", "--keep", &m0]);
 
     // The control: the laptop passes task on the merge commit; master moves to it and
@@ -1961,6 +1997,38 @@ fn all_is_the_laptops_untimed_plus_the_x86_steps_here_on_one_tree() {
     );
     assert_eq!(f.record(&t), None, "{}", r.text);
     assert!(f.gate_local(&t).is_some_and(|s| s.starts_with("all ")));
+
+    // ⟨TLS-299 r2⟩ land's handoff: a local `all` pass writes CI_STEPS_RESULT with
+    // land's token and the tree; a `task` pass, or no token, writes nothing there.
+    let result = f.root.join("ci-result");
+    let token = "ab".repeat(16);
+    for (step, tok, writes) in [
+        ("all", token.as_str(), true),
+        ("task", token.as_str(), false),
+        ("all", "", false),
+    ] {
+        std::fs::write(&result, "").unwrap();
+        let r = f.run(
+            &["ci-steps", step],
+            &[
+                ("CI_STEPS_RESULT", result.to_str().unwrap()),
+                ("CI_STEPS_TOKEN", tok),
+            ],
+        );
+        assert_eq!(r.code, Some(0), "{step}: {}", r.text);
+        let got = std::fs::read_to_string(&result).unwrap();
+        if writes {
+            assert!(
+                got.starts_with("all ")
+                    && got.contains(&format!(" local tree={t} token={token} run="))
+                    && got.ends_with('\n')
+                    && got.lines().count() == 1,
+                "{got:?}"
+            );
+        } else {
+            assert_eq!(got, "", "{step} {tok:?}");
+        }
+    }
 }
 
 /// ⟨TLS-291 item 1, in TLS-297⟩ A-B-A: a local `task` starts on A, the tree is B
@@ -2053,17 +2121,29 @@ fn an_a_b_a_inside_one_local_step_is_never_trusted() {
         std::fs::write(f.repo.join("src/x.txt"), "x\n").unwrap();
         f.git(&["add", "src/x.txt"]);
         let tree = f.git(&["write-tree"]);
+        // ⟨TLS-299 r2⟩ The stub logs "saw B" only when the file read B and git saw it
+        // changed, before it writes A back: the B really happened.
+        let aba = f.root.join("local.log.aba");
         let r = f.run(
             &["ci-steps", "test"],
             &[
                 REMOTE,
                 ("MODE", mode),
-                ("EDIT_B_ON", "run"),
-                ("EDIT_A_ON", "run"),
+                ("EDIT_B_ON", "--workspace"),
+                ("EDIT_A_ON", "--workspace"),
             ],
         );
         assert_eq!(r.code, Some(0), "{mode}: {}", r.text);
         assert!(r.local, "{mode}: no fallback: {}", r.text);
+        // (The test step's `nextest run --workspace` and its `test --workspace --doc`
+        // each do one B-then-A.)
+        let seen = std::fs::read_to_string(&aba).unwrap_or_default();
+        assert!(
+            !seen.is_empty() && seen.lines().all(|l| l == "saw B"),
+            "{mode}: B was never seen ({seen:?}): {}",
+            r.text
+        );
+        std::fs::remove_file(&aba).unwrap();
         assert_eq!(f.git(&["diff", "--name-only"]), "", "{mode}: ends on A");
         assert_eq!(r.stamp, None, "{mode}: {}", r.text);
         assert_eq!(f.record(&tree), None, "{mode}: {}", r.text);
@@ -2769,6 +2849,25 @@ fn the_hook_skips_its_goldens_only_on_a_laptop_stamp_of_the_staged_tree() {
             "--no-assume-unchanged",
             "src/node-types.json",
         ],
+    );
+    let (_, said, ran) = f.hook(&[]);
+    assert!(!ran && said.contains(trusted), "{said}");
+    // ⟨TLS-299 r2⟩ An extra build input at the matching HEAD: an untracked
+    // src/scanner.cc (build.rs compiles it when present), and the same file ignored.
+    let scanner = grammar.join("src/scanner.cc");
+    std::fs::write(&scanner, "// leftover\n").unwrap();
+    let extra = "has untracked or ignored files under src/";
+    let (_, said, ran) = f.hook(&[]);
+    assert!(ran && said.contains(extra), "untracked scanner: {said}");
+    std::fs::write(grammar.join(".git/info/exclude"), "src/scanner.cc\n").unwrap();
+    let (_, said, ran) = f.hook(&[]);
+    assert!(ran && said.contains(extra), "ignored scanner: {said}");
+    std::fs::remove_file(&scanner).unwrap();
+    // A path inside the clone that is not its root.
+    let (_, said, ran) = f.hook(&[("TREE_SITTER_AL_PATH", grammar.join("src").to_str().unwrap())]);
+    assert!(
+        ran && said.contains("is not the root of its git checkout"),
+        "{said}"
     );
     let (_, said, ran) = f.hook(&[]);
     assert!(!ran && said.contains(trusted), "{said}");

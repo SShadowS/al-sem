@@ -508,6 +508,9 @@ main=$(G worktree list --porcelain | sed -n '1s/^worktree //p')
 if ((push)); then
     main_dirty=$(git -C "$main" status --porcelain --untracked-files=no) || die "git status failed in $main"
     [[ -z "$main_dirty" ]] || die "the main checkout $main has uncommitted changes; merge-and-push would refuse after the gates"
+    # ⟨TLS-299 r2⟩ merge-and-push switches nothing: it refuses a checkout off master.
+    [[ "$(git -C "$main" symbolic-ref -q HEAD 7>&- 8>&- 9>&-)" == refs/heads/master ]] \
+        || die "the main checkout $main is not on master; merge-and-push would refuse after the gates: switch it to master first"
 fi
 
 # ⟨TLS-228⟩ The grammar: its commit from the shared clone, read once; the gates
@@ -1476,15 +1479,17 @@ else
     mark ci start
     rc=0
     cpu_timer ci
-    # ⟨TLS-299 r1⟩ ci-steps' own pass file for this tree (gate-local/<tree>, a
-    # diagnostic no consumer reads) is removed first: land publishes only when this
-    # run of ci-steps wrote it, i.e. when ci-steps itself would have recorded the pass
-    # (it writes nothing on a hidden entry, a moved tree or a lost claim).
+    # ⟨TLS-299 r2⟩ The handoff: a fresh file of this run's own (mktemp in its log folder,
+    # 0600) and a token made here. ci-steps writes `all <date> local tree=<tree>
+    # token=<token> run=<id>` there only when it would itself record the pass (none on a
+    # hidden entry, a moved tree or a lost claim). land trusts that file alone, for
+    # $landed's tree and this token; the shared gate-local/ is never read.
     landed_tree=$(G rev-parse "$landed^{tree}") || die "git cannot read the landed tree"
-    ci_own="$(G rev-parse --path-format=absolute --git-common-dir)/gate-local/$landed_tree" \
-        || die "git cannot name the common dir"
-    rm -f -- "$ci_own" || die "cannot remove $ci_own"
-    (cd "$worktree" && "${cpu_t[@]}" bash scripts/ci-steps all) >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+    ci_own=$(mktemp "$run/ci-result.XXXXXX") || die "cannot create the ci handoff file in $run"
+    ci_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n') && [[ ${#ci_token} -eq 32 ]] \
+        || die "cannot make the ci handoff token"
+    (cd "$worktree" && CI_STEPS_RESULT="$ci_own" CI_STEPS_TOKEN="$ci_token" "${cpu_t[@]}" bash scripts/ci-steps all) \
+        >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
     verdict ci "$rc" "$start"
     ((rc == 0)) || ! step_void ci "$rc" || void_stop ci "cdo-gate not run, nothing pushed"
     ((rc == 0)) || die "FAIL at ci: cdo-gate not run, nothing pushed ($landing kept)"
@@ -1493,8 +1498,11 @@ else
     # worktree with land's grammar: `ci-steps all` passed on exactly $landed's tree.
     # It proves that only (not cdo-gate, not the landing); merge-and-push trusts it.
     ci_line=""
-    [[ ! -f "$ci_own" ]] || IFS= read -r ci_line <"$ci_own" || ci_line=""
-    if [[ "$ci_line" =~ ^all\ $iso\ local\ run=[^[:space:]]+$ ]]; then
+    if ! IFS= read -r ci_line <"$ci_own" || [[ "$(cat "$ci_own"; echo .)" != "$ci_line"$'\n.' ]]; then
+        ci_line="" # not one whole line
+    fi
+    if [[ "$ci_line" =~ ^all\ $iso\ local\ tree=([0-9a-f]{40})\ token=([0-9a-f]{32})\ run=[^[:space:]]+$ ]] \
+        && [[ "${BASH_REMATCH[2]}" == "$landed_tree" && "${BASH_REMATCH[3]}" == "$ci_token" ]]; then
         publish_record "land all" "all @WHEN@ land sha=$landed tree=$landed_tree grammar=$grammar" \
             "^all $iso land sha=[0-9a-f]{40} tree=[0-9a-f]{40} grammar=[0-9a-f]{40}\$"
     else
@@ -1564,6 +1572,11 @@ if ((!push)); then
 fi
 
 # push
+# ⟨TLS-299 r2⟩ merge-and-push requires <main>/tree-sitter-al's HEAD as the record's
+# grammar: a bump there during the gates would turn this green landing into a laptop
+# gate or a refusal. Checked right before the push; refused here instead, said plainly.
+[[ "$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$grammar" ]] \
+    || die "FAIL before push: $d_main/tree-sitter-al moved off ${grammar:0:8} (the grammar the gates built) during the gates; nothing pushed ($landing kept): land again on the new grammar"
 start=$SECONDS
 mark push start
 rc=0

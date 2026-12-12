@@ -288,11 +288,12 @@ fn repo() -> Repo {
         git::run(&grammar, &["tag", v]);
     }
     git::run(&main, &["init", "-q", "-b", "master"]);
-    // ⟨TLS-299 r1⟩ A passing `ci-steps all` stub writes ci-steps' own pass file
-    // (`gate-local/<tree>`), as the real one does, unless STUB_CI_NO_OWN is set.
+    // ⟨TLS-299 r2⟩ A passing `ci-steps all` stub writes land's handoff file
+    // (CI_STEPS_RESULT, with land's CI_STEPS_TOKEN and the tree), as the real one does,
+    // unless STUB_CI_NO_OWN is set; STUB_CI_OWN_TOKEN / STUB_CI_OWN_TREE replace them.
     let ci_own = "if [ \"$1\" = all ] && [ \"${STUB_CI_STEPS_RC:-0}\" = 0 ] && [ -z \"$STUB_CI_NO_OWN\" ]; then \
-                  d=$(git rev-parse --path-format=absolute --git-common-dir)/gate-local; mkdir -p \"$d\"; \
-                  echo \"all $(date -Iseconds) local run=stub\" > \"$d/$(git rev-parse HEAD^{tree})\"; fi\n";
+                  echo \"all $(date -Iseconds) local tree=${STUB_CI_OWN_TREE:-$(git rev-parse HEAD^{tree})} \
+                  token=${STUB_CI_OWN_TOKEN:-$CI_STEPS_TOKEN} run=stub\" > \"$CI_STEPS_RESULT\"; fi\n";
     for (stub, var, extra) in [
         ("ci-steps", "CI_STEPS", ci_own),
         ("cdo-gate", "CDO_GATE", ""),
@@ -2420,20 +2421,13 @@ fn land_runs_only_in_the_designated_paths_with_no_process_in_them() {
     drop(sitter);
     // A pid the drain cannot read: in a stand-in /proc, pid 88 whose task list
     // cannot be listed while the pid is there.
+    // ⟨TLS-299 r2⟩ `88/task` is a regular file, not a folder: listing it fails for
+    // root too (a chmod 000 folder does not stop root).
     let proc = r.root.join("busy-pids-proc");
-    std::fs::create_dir_all(proc.join("88/task")).unwrap();
-    std::fs::set_permissions(
-        proc.join("88/task"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o000),
-    )
-    .unwrap();
+    std::fs::create_dir_all(proc.join("88")).unwrap();
+    std::fs::write(proc.join("88/task"), "not a folder").unwrap();
     std::fs::write(&busy, "88").unwrap();
     refused("an unreadable pid", &[], "cannot read /proc of pids 88");
-    std::fs::set_permissions(
-        proc.join("88/task"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
     std::fs::remove_dir_all(&proc).unwrap();
     std::fs::remove_file(&busy).unwrap();
 
@@ -2702,20 +2696,89 @@ fn land_publishes_only_what_ci_steps_itself_would_record() {
     no_gate("no --busy", &["tools/tls-58-x"], &[], "has no --busy mode");
     std::fs::write(&pw, saved).unwrap();
 
-    // ci-steps all passes but records nothing of its own: it lands, with no record.
+    // ⟨TLS-299 r2⟩ ci-steps all passes but writes no handoff of its own, while a peer
+    // checkout's pass writes the shared gate-local diagnostic for this very tree: it
+    // lands, with no record (gate-local is never read for trust).
+    let peer = "d=$(git rev-parse --path-format=absolute --git-common-dir)/gate-local; \
+                mkdir -p \"$d\"; echo \"all $(date -Iseconds) local run=peer\" > \"$d/$(git rev-parse HEAD^{tree})\"";
+    let none = "ci-steps all recorded no pass of its own";
     r.reset_calls();
-    let (code, text) = r.land(&["tools/tls-58-x"], &[("STUB_CI_NO_OWN", "1")]);
-    assert_eq!(code, Some(0), "{text}");
-    assert!(
-        text.contains("ci-steps all recorded no pass of its own"),
-        "{text}"
+    let (code, text) = r.land(
+        &["tools/tls-58-x"],
+        &[("STUB_CI_NO_OWN", "1"), ("STUB_CI_STEPS_HOOK", peer)],
     );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(none), "{text}");
     assert!(records().is_empty(), "{text}");
     assert!(
-        r.verdict()
-            .contains("gate-passed none: ci-steps all recorded no pass of its own"),
+        r.verdict().contains(&format!("gate-passed none: {none}")),
         "{}",
         r.verdict()
+    );
+    // A handoff with another token, or another tree: no record either.
+    for (k, v) in [
+        ("STUB_CI_OWN_TOKEN", "0".repeat(32)),
+        ("STUB_CI_OWN_TREE", "0".repeat(40)),
+    ] {
+        r.reset_calls();
+        let (code, text) = r.land(&["tools/tls-58-x"], &[(k, v.as_str())]);
+        assert_eq!(code, Some(0), "{k}: {text}");
+        assert!(text.contains(none), "{k}: {text}");
+        assert!(records().is_empty(), "{k}: {text}");
+    }
+    // The control: the handoff as ci-steps writes it, a record.
+    r.reset_calls();
+    let (code, text) = r.land(&["tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(records().len(), 1, "{text}");
+}
+
+/// ⟨TLS-299 r2⟩ `--push` preflights: a main checkout off master refuses before any
+/// gate (merge-and-push would refuse after them), and a grammar bump in
+/// `<main>/tree-sitter-al` during the gates refuses right before the push, with
+/// merge-and-push never called.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
+#[test]
+fn land_push_preflights_the_main_branch_and_grammar() {
+    let r = repo();
+    git::run(&r.main, &["switch", "-q", "--detach", "master"]);
+    let (code, text) = r.land(&["--push", "tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("is not on master"), "{text}");
+    assert!(r.calls().is_empty(), "a gate ran: {text}");
+    git::run(&r.main, &["switch", "-q", "master"]);
+
+    // main's grammar re-pointed at v1 while cdo-gate runs.
+    let v1 = r.root.join("grammar-v1");
+    git::run(
+        &r.root,
+        &[
+            "clone",
+            "-q",
+            r.grammar().to_str().unwrap(),
+            v1.to_str().unwrap(),
+        ],
+    );
+    git::run(&v1, &["checkout", "-q", "v1"]);
+    let bump = format!(
+        "ln -sfn '{}' '{}'",
+        v1.display(),
+        r.main.join("tree-sitter-al").display()
+    );
+    let (code, text) = r.land(
+        &["--push", "tools/tls-58-x"],
+        &[("STUB_CDO_GATE_HOOK", bump.as_str())],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("FAIL before push") && text.contains("moved off"),
+        "{text}"
+    );
+    assert!(
+        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        "{:?}",
+        r.calls()
     );
 }
 

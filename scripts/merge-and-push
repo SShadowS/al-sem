@@ -38,7 +38,9 @@
 #     refused, land it instead (scripts/land). It never runs a gate on server1.
 #   - master then only fast-forwards to the merge commit, and only from the master
 #     read at the start: a compare-and-swap of refs/heads/master, with the checkout
-#     still on master; then the checkout's files follow (`git read-tree -m -u`).
+#     still on master; then the checkout's files follow (`git read-tree -m -u`). The
+#     two are not one transaction: a failure after the swap (the checkout left master,
+#     a file in the way) says so loudly, with the recovery command, and pushes nothing.
 # Then `git push origin master` (a plain fast-forward; never --force).
 #
 # It merges the branch's commit (refs/heads/<branch>, read once: a tag of the
@@ -216,9 +218,16 @@ if [ "$merged" != "$before" ]; then
         || die "the work tree has uncommitted changes now; nothing merged, nothing pushed"
     git update-ref -m "merge-and-push: $branch" refs/heads/master "$merged" "$before" \
         || die "master moved from ${before:0:8} meanwhile; nothing merged, nothing pushed"
+    # ⟨TLS-299 r2⟩ The ref and the checkout are two steps, not one transaction (git
+    # cannot verify HEAD's symref and move its referent together). So HEAD is read
+    # again right after the swap, and any failure from here on says how to recover and
+    # pushes nothing.
+    recover="git -C $main switch master && git -C $main read-tree -m -u ${before} ${merged}"
+    [ "$(git symbolic-ref -q HEAD)" = refs/heads/master ] \
+        || die "LOCAL MASTER MOVED, CHECKOUT NOT UPDATED: master is now ${merged:0:8}, but the checkout left master meanwhile; nothing pushed. Recover: $recover (or undo: git -C $main update-ref refs/heads/master ${before} ${merged})"
     # The checkout's index and files from master's old tree to the merged one.
     git read-tree -m -u "$before" "$merged" \
-        || die "master is merged at ${merged:0:8} but the checkout's files were not updated (git read-tree failed); nothing pushed: fix the checkout, then push"
+        || die "LOCAL MASTER MOVED, CHECKOUT NOT UPDATED: master is now ${merged:0:8}, but git read-tree failed (above: e.g. an untracked file in the way); nothing pushed. Move the obstruction, then: git -C $main read-tree -m -u ${before} ${merged} (or git -C $main reset --keep ${merged}), then push"
 fi
 
 # The exact merge commit, not whatever master is by now: a merge another process
