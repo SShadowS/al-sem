@@ -1431,8 +1431,9 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
 /// ⟨TLS-322⟩ Off x86-64 a gate whose speed phase would run stops before it takes the slot
 /// or builds anything (no cargo call): the phase can't run there until TLS-323.
 /// `--no-speed`, or a diff with no product code, gets past that. cdo-speed (`--warm`
-/// too) and cdo-before-after (`--dry-run` too) stop the same way. In a checkout of its
-/// own: the rule reads the checkout's diff.
+/// too) stops the same way; cdo-before-after runs there without seconds (TLS-327,
+/// `before_after_compares_without_seconds_off_x86_64`). In a checkout of its own: the rule
+/// reads the checkout's diff.
 ///
 /// Proofs (with Edit, reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
 #[cfg(unix)]
@@ -1442,11 +1443,6 @@ fn timed_scripts_stop_before_slot_and_build_off_x86_64() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     copy_gate_scripts(&repo);
-    std::fs::copy(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-before-after"),
-        repo.join("scripts/cdo-before-after"),
-    )
-    .unwrap();
     std::fs::create_dir(repo.join("tests")).unwrap();
     std::fs::write(repo.join("tests/x.rs"), "one\n").unwrap();
     crate::git::run(&repo, &["init", "-q", "-b", "master"]);
@@ -1492,20 +1488,6 @@ fn timed_scripts_stop_before_slot_and_build_off_x86_64() {
         ("python3", "cdo-speed", &[ws], 2, no_timing),
         ("python3", "cdo-speed", &[ws, "--build-only"], 2, no_timing),
         ("python3", "cdo-speed", &["--warm", "HEAD"], 2, no_timing),
-        (
-            "python3",
-            "cdo-before-after",
-            &["--ws", ws, "HEAD"],
-            1,
-            no_timing,
-        ),
-        (
-            "python3",
-            "cdo-before-after",
-            &["--ws", ws, "--dry-run", "HEAD"],
-            1,
-            no_timing,
-        ),
     ] {
         let (code, text) = run(program, script, args);
         assert_eq!(code, Some(exit), "{script} {args:?}: {text}");

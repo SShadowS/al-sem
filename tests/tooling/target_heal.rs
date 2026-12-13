@@ -1024,10 +1024,11 @@ fn a_timed_wait_holds_no_target_lock() {
 /// cdo-slot answers the first `probe --small` free, later ones held) stops it right
 /// before its build, with both locks in hand at that probe: exit 69, its in-flight
 /// record gone (a left one would reset a healthy folder) and both locks free. An entry that never passed `build_entry`
-/// (cdo-gate) is not asked.
+/// (cdo-gate) is not asked. ⟨TLS-327⟩ A hold with a timing in it stops it too.
 #[test]
 fn a_hold_that_began_in_the_lock_wait_leaves_no_record() {
-    for (admitted, want) in [("build_entry t || exit 1", 69), (":", 0)] {
+    let entry = "build_entry t || exit 1";
+    for (admitted, timed, want) in [(entry, 0, 69), (entry, 1, 69), (":", 0, 0)] {
         let dir = tempfile::tempdir().unwrap();
         let s = dir.path().join("scripts");
         std::fs::create_dir_all(&s).unwrap();
@@ -1042,7 +1043,7 @@ fn a_hold_that_began_in_the_lock_wait_leaves_no_record() {
             b"#!/bin/bash\n[ \"$1\" = probe ] || exit 0\nd=$(dirname \"$0\")\n\
               if [ -e \"$d/asked\" ]; then\n\
               for l in .heal-debug.lock build.lock; do flock -n -E 75 -x \"$d/../t/$l\" true; echo \"$l $?\" >>\"$d/locks\"; done\n\
-              echo 'held=1 own=0 timed=0 small=1'; echo 'held by land (x)'\n\
+              echo \"held=1 own=0 timed=$T327 small=1\"; echo 'held by land (x)'\n\
               else : >\"$d/asked\"; echo 'held=0 own=0 timed=0 small=1'; fi\n",
         );
         let td = dir.path().join("t");
@@ -1062,6 +1063,7 @@ fn a_hold_that_began_in_the_lock_wait_leaves_no_record() {
         );
         let out = crate::clean_env::command("bash")
             .args(["-c", &script])
+            .env("T327", timed.to_string())
             .env("TARGET_HEAL_TEST", "1")
             .env("TARGET_HEAL_BOOT_ID", BOOT)
             .env("CARGO_TARGET_DIR", &td)
@@ -1072,7 +1074,7 @@ fn a_hold_that_began_in_the_lock_wait_leaves_no_record() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(out.status.code(), Some(want), "{admitted}: {text}");
+        assert_eq!(out.status.code(), Some(want), "{admitted} {timed}: {text}");
         assert_eq!(text.contains("built"), want == 0, "{text}");
         let says = "t: local build not started: the CDO slot is held by land (x), and this";
         assert_eq!(text.contains(says), want == 69, "{text}");
