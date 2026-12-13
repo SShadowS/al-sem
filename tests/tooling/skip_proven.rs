@@ -1705,8 +1705,9 @@ fn env_names_are_classified() {
 /// container: the speed phase's build ends before the test build starts, both with the
 /// entry's jobs, and a gate that passed with a speed PASS writes the proof `--may-publish`
 /// reads: the base, entry, machine and grammar its own speed.json names, for its clean tree.
-/// A result without a PASS or a grammar, `--no-speed`, a dirty tree: no proof. A failed speed build fails the gate. On
-/// x86-64 the two builds run side by side and nothing is written.
+/// A result without a PASS or a grammar, `--no-speed`, a dirty tree: no proof. A failed speed
+/// build fails the gate. On x86-64 the two builds run side by side, and ⟨TLS-330⟩ the same
+/// rules write its proof, with the fixed entry `x86_64` (its speed.json names no machine).
 #[cfg(target_os = "linux")]
 #[test]
 fn laptop_gate_builds_in_turn_and_proves_its_speed_pass() {
@@ -1815,14 +1816,29 @@ echo "cdo-speed: PASS"
     assert!(order.contains("test build"), "{}", r.text);
     assert_eq!(proof, "", "{}", r.text);
 
-    let (r, order, proof) = gate("x86_64", &[], &[]);
+    let plain = |verdict: &str| {
+        format!(r#"{{"verdict": "{verdict}", "base": "{base}", "grammar": "{built_with}"}}"#)
+    };
+    let pass = plain("PASS");
+    let (r, order, proof) = gate("x86_64", &[], &[("STUB_JSON", &pass)]);
     let r = r.ok();
     assert!(
         order.contains("speed build: beside=yes jobs=none\n"),
         "{order}: {}",
         r.text
     );
-    assert_eq!(proof, "", "{}", r.text);
+    let want = format!(
+        "speed-passed base={base} tree={tree} entry=x86_64 host=host:test grammar={built_with}\n"
+    );
+    assert_eq!(proof, want, "{}", r.text);
+    // No proof without a timing that passed.
+    let (fail, void) = (plain("FAIL"), plain("VOID"));
+    let no_proof: [(&[&str], &str); 3] = [(&[], &fail), (&[], &void), (&["--no-speed"], &pass)];
+    for (args, json) in no_proof {
+        let (r, _, proof) = gate("x86_64", args, &[("STUB_JSON", json)]);
+        let r = r.ok();
+        assert_eq!(proof, "", "{args:?} {json}: {}", r.text);
+    }
 
     write(&repo.join("new"), "x\n");
     let (r, _, proof) = gate("aarch64", &[], &[]);

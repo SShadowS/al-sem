@@ -9,12 +9,13 @@
 #   check     ⟨TLS-228⟩ takes the land lock (a flock on `<git common dir>/land.lock`,
 #             waiting; held to the end: one land at a time, whatever its path);
 #             reads the grammar commit from the shared clone (TREE_SITTER_AL_PATH,
-#             clean) and puts it into land's own checkout (LAND_GRAMMAR, a detached
-#             worktree of the shared clone, remade when it no longer is one), which
-#             every gate then builds (TREE_SITTER_AL_PATH points there). Then it
-#             takes the CDO slot (scripts/cdo-slot, waiting for it; held to
-#             the end, so one landing at a time and no lane builds or tests
-#             under it); the worktree is clean (untracked `.agent/` aside) with no
+#             clean) and, as its last step, puts it into land's own checkout
+#             (LAND_GRAMMAR, a detached worktree of the shared clone, remade when it
+#             no longer is one), which every gate then builds (TREE_SITTER_AL_PATH
+#             points there). Just before that, ⟨TLS-330⟩ after every check here, the
+#             local path takes the CDO slot (scripts/cdo-slot, waiting for it; held
+#             to the end, so one landing at a time and no lane builds or tests
+#             under it). The checks: the worktree is clean (untracked `.agent/` aside) with no
 #             merge in progress; local master is not behind origin/master (as of
 #             the last fetch: no fetch here, merge-and-push fetches and checks
 #             again); every branch exists, is not master, is not yet in master
@@ -33,15 +34,26 @@
 #             is in does it create `landing/<name>` (`-2`, `-3`, ... when
 #             taken), so a refused or interrupted merge leaves nothing behind
 #             (the worktree is then on a clean, detached master).
-#             ⟨TLS-322⟩ Off x86-64 a landing that would publish product code
-#             (the merged tree against origin's master, read afresh) needs a real
-#             speed check. ⟨TLS-323⟩ So it is refused here, before landing/<name>,
-#             any push and the slot, with --no-speed, on a machine without an open
-#             entry (`cdo-speed --timed-host`), while local master is not origin's,
-#             or when the landing as a whole also changes scripts/ (they time it:
-#             land them first) or a release profile beside other product
-#             paths; and at the end unless cdo-gate's proof of the speed PASS is
-#             there (`cdo-gate --may-publish`, which merge-and-push asks again).
+#             ⟨TLS-322, TLS-330⟩ A landing that would publish product code (the
+#             merged tree against origin's master, read afresh) needs a real speed
+#             check, on every host. ⟨TLS-323⟩ So it is refused here, before
+#             landing/<name>, any push and the slot (on the local path on the
+#             predicted merge, before the wait for the slot, and again after the
+#             merge), with --no-speed, on a machine that may not time (`cdo-speed
+#             --timed-host`), while local master is not origin's, with a changed
+#             build profile, or when the landing as a whole also changes scripts/
+#             (they time it: land them first); and at the end unless cdo-gate's
+#             proof of the speed PASS is there (`cdo-gate --may-publish`, which
+#             merge-and-push asks again). Without --push or --gh-ci an origin that
+#             can't be read is no reason to stop: it is judged by what this
+#             repository last saw of it, and at the push again.
+#   owner-yes ⟨TLS-330⟩ --owner-yes=<a coord question's id> lifts what only the
+#             owner may: no speed check, a changed build profile, a changed
+#             scripts/timed-hosts. It must be about exactly this tree on this
+#             master (`cdo-gate`'s owner_yes; the refusal prints the question to
+#             ask), so ask it after a dry run and land nothing in between. It is
+#             in the output, the verdict and the PASS line. With the speed excused
+#             on a machine that may not time, cdo-gate runs with --no-speed.
 #   ci        `bash scripts/ci-steps all` (stops here on a failure: cdo-gate
 #             never runs after a red ci).
 #   mem-wait  LAND_MEM_MIN_GB free on the host and in the container
@@ -188,7 +200,7 @@ set -euo pipefail
 SUSPEND_VOID_EXIT=66
 
 usage() {
-    echo "usage: scripts/land [--push] [--dry-run] [--gh-ci] [--full-cdo] [--name <x>] [--worktree <dir>] [--no-speed=<reason>] <branch>..."
+    echo "usage: scripts/land [--push] [--dry-run] [--gh-ci] [--full-cdo] [--name <x>] [--worktree <dir>] [--no-speed=<reason>] [--owner-yes=<question id>] <branch>..."
     echo "  Merges the branches (in that order) into landing/<name> in the gate worktree,"
     echo "  runs ci-steps all, then cdo-gate; lands it via merge-and-push only with --push."
     echo "  --gh-ci    CI's checks on GitHub instead of a local ci-steps all: push landing/<name>,"
@@ -202,7 +214,10 @@ usage() {
     echo "             phase a recorded passing run proves: identical binaries and inputs)"
     echo "  --no-speed=<reason>"
     echo "             run cdo-gate --no-speed (an approved skip of its speed phase); the"
-    echo "             reason is required (this spelling only) and kept in the logs and verdict"
+    echo "             reason is required (this spelling only) and kept in the logs and verdict;"
+    echo "             refused when the landing has product code, but for the owner's yes"
+    echo "  --owner-yes=<question id>"
+    echo "             the owner's answer to the question a refusal (or --dry-run) prints"
 }
 die() {
     echo "land: $*" >&2
@@ -227,7 +242,7 @@ unset BASH_ENV ENV
 # sends the merge commit to the laptop (`remote-gate --commit`), which this does not stop.
 unset ALSEM_REMOTE_GATE
 
-push=0 dry_run=0 name="" no_speed="" no_speed_given=0 gh_ci=0 full_cdo=0
+push=0 dry_run=0 name="" no_speed="" no_speed_given=0 gh_ci=0 full_cdo=0 owner_yes=""
 worktree="${LAND_WORKTREE:-/work/alsem-wt/orchestrator-gate}"
 branches=()
 while (($#)); do
@@ -247,6 +262,10 @@ while (($#)); do
             # Kept on one line in the verdict and the logs: no newline, CR, escape.
             [[ "$no_speed" != *[[:cntrl:]]* ]] || bad_usage "--no-speed=<reason>: the reason has a control character"
             [[ ! -e "$no_speed" ]] || bad_usage "--no-speed=<reason>: '$no_speed' names an existing path, not a reason"
+            ;;
+        --owner-yes=?*)
+            [[ -z "$owner_yes" ]] || bad_usage "--owner-yes given twice: one question names every reason"
+            owner_yes=$1
             ;;
         --name)
             (($# >= 2)) || bad_usage "--name needs a value"
@@ -277,11 +296,10 @@ arch=$(uname -m)
     || bad_usage "this host ($arch) can't run 'ci-steps all': land with --gh-ci (CI's checks run on GitHub)"
 # How a landing that changes ci.yml, which --gh-ci refuses, gets in.
 ci_yml_way="land it without --gh-ci"
-if [[ "$arch" != x86_64 ]]; then
-    ci_yml_way="the owner merges it through a GitHub pull request (TLS-324)"
-    # ⟨TLS-323⟩ Its own copies of cdo-gate and cdo-speed, from any folder (product_refusal).
-    land_scripts=$(cd "$(dirname "$0")" && pwd) || die "cannot resolve $0"
-fi
+[[ "$arch" == x86_64 ]] \
+    || ci_yml_way="the owner merges it through a GitHub pull request (TLS-324), which may hold .github/ changes and nothing else"
+# ⟨TLS-323⟩ Its own copies of cdo-gate and cdo-speed, from any folder (product_refusal).
+land_scripts=$(cd "$(dirname "$0")" && pwd) || die "cannot resolve $0"
 # ⟨TLS-113⟩ The skip goes on cdo-gate's command line only (see `cdo` above).
 [[ -z "${CDO_GATE_NO_SPEED+set}" ]] \
     || bad_usage "CDO_GATE_NO_SPEED is set: it would reach every step; unset it and give --no-speed=<reason>"
@@ -474,9 +492,9 @@ if ((!dry_run)); then
 $busy_out"
     }
     drain
-    # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot): on the local path from here to
-    # the end, on the GitHub path (TLS-228) from the step `slot` until cdo-gate
-    # passed (TLS-267). No second land and no lane's gate or CDO run (the
+    # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot): on the local path from the end of
+    # the checks (TLS-330) to the end, on the GitHub path (TLS-228) from the step
+    # `slot` until cdo-gate passed (TLS-267). No second land and no lane's gate or CDO run (the
     # cdo-slot-guard hook) can run under this landing's gates; lanes' builds and
     # tests stop only while cdo-speed's timing marks the hold timed (TLS-89).
     # The token lets the cdo-gate it runs share the hold; bound to this process,
@@ -496,22 +514,6 @@ $busy_out"
     slot_tok() { CLAUDE_CODE_SESSION_ID= bash "$slot" "$@" 7>&- 8>&- 9>&-; }
     slot_args=(acquire "${CDO_SLOT_OWNER:-land}" "landing ${branches[*]}" --wait --bind "$$")
     [[ -z "${LAND_SLOT_TIMEOUT_S:-}" ]] || slot_args+=(--timeout "$LAND_SLOT_TIMEOUT_S")
-    # ⟨TLS-228⟩ The GitHub path takes the slot later, while GitHub runs (step
-    # `slot`): nothing local is heavy before it.
-    if ((!gh_ci)); then
-        rc=0
-        # No memory wait here (ci-steps all needs none; the mem-wait step before
-        # cdo-gate does it, under the slot, so nothing can take the memory meanwhile).
-        CDO_SLOT_MEM_MIN_GB=0 bash "$slot" "${slot_args[@]}" 7>&- 8>&- 9>&- || rc=$?
-        case "$rc" in
-            0) trap 'bash "$slot" release >/dev/null 2>&1 || true' EXIT ;;
-            # A shared hold (its session holding by hand; an inherited token is refused above)
-            # would let two lands run on one worktree at once: land needs the slot
-            # to itself (review r1, sol).
-            4) die "the CDO slot is already held by this caller; land needs it to itself: release it first (scripts/cdo-slot release)" ;;
-            *) die "the CDO slot was not taken (scripts/cdo-slot status)" ;;
-        esac
-    fi
 fi
 # ⟨TLS-228⟩ What the GitHub path needs, checked before anything is merged.
 if ((gh_ci)); then
@@ -562,47 +564,6 @@ gstatus=$(GS status --porcelain --untracked-files=no) || die "git status failed 
 [[ -z "$gstatus" ]] || die "the grammar clone $grammar_shared has uncommitted changes:
 $gstatus"
 echo "land: grammar ${grammar:0:8} (from $grammar_shared)"
-if ((!dry_run)); then
-    # ⟨TLS-299 r1⟩ Read again after the slot wait: still merge-and-push's grammar.
-    [[ "$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$grammar" ]] \
-        || die "the grammar ${grammar:0:8} is not $d_main/tree-sitter-al's HEAD, which merge-and-push requires: refused (nothing was touched)"
-    drain
-    LG() { git -C "$land_grammar" "$@" 7>&- 8>&- 9>&-; }
-    gcommon=$(GS rev-parse --path-format=absolute --git-common-dir) || die "cannot read $grammar_shared's git directory"
-    lg_ok=0
-    if [[ "$(LG rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" == "$(realpath -m "$land_grammar")" \
-        && "$(LG rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" == "$gcommon" ]]; then
-        lg_ok=1
-    fi
-    if ((lg_ok)); then
-        { LG checkout --quiet --force --detach "$grammar" && LG clean -ffdxq; } \
-            || die "cannot put land's grammar checkout $land_grammar on ${grammar:0:8}"
-    else
-        # Missing, or the shared clone was replaced (a re-clone leaves a worktree
-        # pointing nowhere): remade, once per profile a rebuild. Only a folder
-        # that was a git worktree (its `.git` a `gitdir:` file) is removed;
-        # anything else there is not land's to delete.
-        if [[ -e "$land_grammar" ]]; then
-            if ! { [[ -f "$land_grammar/.git" ]] && grep -q '^gitdir: ' "$land_grammar/.git"; }; then
-                die "$land_grammar (LAND_GRAMMAR) exists and is no git worktree: remove it by hand"
-            fi
-            rm -rf "$land_grammar" || die "cannot remove the stale grammar checkout $land_grammar"
-        fi
-        mkdir -p "$(dirname "$land_grammar")" || die "cannot create $(dirname "$land_grammar")"
-        { GS worktree prune && GS worktree add --quiet --detach "$land_grammar" "$grammar"; } >/dev/null \
-            || die "cannot make land's grammar checkout $land_grammar from $grammar_shared"
-        echo "land: made land's grammar checkout $land_grammar (the gates build every profile's al-syntax again once)"
-    fi
-    # Every gate builds that checkout (cdo-speed keys its binaries on its commit).
-    export TREE_SITTER_AL_PATH="$land_grammar"
-    # ⟨TLS-299 r1⟩ No hidden entry in either checkout the gates read (again in recheck,
-    # before any record is published).
-    for d in "$worktree" "$land_grammar"; do
-        if h=$(hidden_entry "$d"); then
-            die "$d has an assume-unchanged or skip-worktree entry ($h): git cannot see its edits; clear it (git update-index --no-assume-unchanged / --no-skip-worktree) first: refused"
-        fi
-    done
-fi
 
 ids=() parts=() tips=()
 for ((i = 0; i < ${#branches[@]}; i++)); do
@@ -659,9 +620,8 @@ fi
 # a passing `cdo-gate --only harness,l4,output` record for its head tree
 # (scripts/cdo-gate's record_presubmit); `output`'s rendering goldens are the
 # only pre-landing check of explain, query and digest text. A new gate starts advisory (the owner's design principle 4): a missing
-# record is a loud warning; LAND_REQUIRE_PRESUBMIT=1 makes it a refusal. It
-# runs after the slot is taken: a refusal can wait for the slot first (move it
-# up if refusal ever becomes the default).
+# record is a loud warning; LAND_REQUIRE_PRESUBMIT=1 makes it a refusal, before
+# the slot is taken.
 presubmit_dir="${CDO_PRESUBMIT_DIR:-$(G rev-parse --path-format=absolute --git-common-dir)/cdo-presubmit}"
 presubmit_missing=() presubmit_notes=()
 # The paths that need no CDO check (review r1, Fable: a rule listing what NEEDS
@@ -766,51 +726,68 @@ ci_yml_refusal() {
         *) echo "cannot compare the landing with origin's master, so whether it changes .github/workflows/ci.yml is not known" ;;
     esac
 }
-# product_refusal <merged commit>: off x86-64, why the landing is refused, or nothing.
+# ⟨TLS-330⟩ The same for product_refusal, on every path. A run that pushes nothing can do
+# without the network: then `pub` is origin's master as this repository last saw it.
+read_base() {
+    read_published
+    [[ -z "$pub" ]] && ((!gh_ci && !push)) || return 0
+    pub=${origin:-$master}
+    echo "land: origin can't be read: judged against ${origin:+its master as last fetched, }${pub:0:8}; whether product code may go out is checked against origin itself at the push"
+}
+# product_refusal <merged commit>: sets `refusal`, why the landing is refused, or nothing, and
+# `owner_said`, the line of the owner's yes when one was used.
 # ⟨TLS-323⟩ With product code (cdo-gate's `--publishes-product`, whose path rule is the
 # presubmit loop's, and which says why that may not go out from here) it needs a speed check
-# here, against origin's master; without, only a cdo-gate that can run whatever speed phase
-# it wants. Not knowing is a refusal.
+# here, against origin's master, or ⟨TLS-330⟩ the owner's yes; without, only a cdo-gate that can
+# run whatever speed phase it wants. Not knowing is a refusal.
+refusal="" owner_said=""
 product_refusal() {
-    [[ "$arch" != x86_64 ]] || return 0
-    local said="" paths path rc=2
+    local said="" ask=() paths path rc=2
+    refusal="" owner_said=""
+    ((!no_speed_given)) || ask+=(--no-speed)
+    [[ -z "$owner_yes" ]] || ask+=("$owner_yes")
     [[ -z "$pub" ]] || { said=$(cd "$worktree" && bash "$land_scripts/cdo-gate" --publishes-product \
-        "$pub" "$1" 7>&- 8>&- 9>&-) && rc=0 || rc=$?; }
+        "$pub" "$1" "${ask[@]}" 7>&- 8>&- 9>&-) && rc=0 || rc=$?; }
     path=${said%%$'\n'*}
-    if ((rc != 0 && rc != 1 && rc != 3)); then
-        echo "refused: cannot compare the landing with origin's master, so whether it holds product code is not known"
+    said=${said#"$path"}
+    said=${said#$'\n'}
+    if ((rc != 0 && rc != 1 && rc != 3 && rc != 4)); then
+        refusal="refused: cannot compare the landing with origin's master, so whether it holds product code is not known"
         return 0
     fi
-    if ((rc != 3)); then
-        if ((no_speed_given)); then
-            echo "refused: $path is product code, and off x86-64 ($arch) it lands only with its speed checked: not with --no-speed"
-        elif [[ "$master" != "$pub" ]]; then
-            echo "refused: $path is product code, and local master ${master:0:8} is not origin's ${pub:0:8}, which the speed check must compare with"
-        elif ((rc == 1)); then
-            echo "refused: $path is product code, and ${said#*$'\n'}"
-        fi
+    if [[ "$rc" != 3 && -n "$path" && "$path" != scripts/* && "$master" != "$pub" ]]; then
+        refusal="refused: $path is product code, and local master ${master:0:8} is not origin's ${pub:0:8}, which the speed check must compare with"
         return 0
     fi
-    ((!no_speed_given)) || return 0
+    if ((rc == 1)); then
+        refusal="refused: $said"
+        return 0
+    fi
+    owner_said=$said
+    ((rc != 0 && !no_speed_given)) || return 0
     ! "$land_scripts/cdo-speed" --timed-host >/dev/null 2>&1 7>&- 8>&- 9>&- || return 0
+    if ((rc == 4)); then
+        # The owner let it go without a speed check, and this host can't give one.
+        no_speed="the owner's yes (${owner_yes#*=}), and this host may not time" no_speed_given=1
+        cdo_flags=(--no-speed "${cdo_flags[@]}")
+        return 0
+    fi
     # cdo-gate's own question with its own rule: the paths changed since local master;
     # none at all keeps its speed phase too. It exits 0 with or without a product path
     # (the text tells), so any other exit is a failure.
     paths=$(G diff -z --no-renames --ignore-submodules=none --name-only "$master" "$1" | tr '\n\0' '\001\n') \
         && path=$(bash "$(dirname "$0")/cdo-gate" --product-paths <<<"$paths" 7>&- 8>&- 9>&-) \
-        || { echo "refused: cannot tell whether cdo-gate would run its speed phase"; return 0; }
+        || { refusal="refused: cannot tell whether cdo-gate would run its speed phase"; return 0; }
     [[ -n "$path" || -z "$paths" ]] || return 0
     path=${path%%$'\n'*}
-    echo "refused: cdo-gate would run its speed phase (for ${path:-a landing that changes nothing}), which this host ($arch) can't: give --no-speed=<reason>"
+    refusal="refused: cdo-gate would run its speed phase (for ${path:-a landing that changes nothing}), which this host ($arch) can't: give --no-speed=<reason>"
 }
-# Test hook: a command run right after the checks (a branch moving now must not
-# change what is merged).
-[[ -z "${LAND_TEST_AFTER_CHECK:-}" ]] || bash -c "$LAND_TEST_AFTER_CHECK"
-
-# ---- dry run -----------------------------------------------------------
-if ((dry_run)); then
+# predict: merge every branch as loose objects only, no ref and no file moved: `prev` is the
+# commit a real run would make, refuse=1 when it would stop at a merge. Says what it finds.
+predict() {
+    local tmp i b out rc tree stages conflicts s blob why mode
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
+    trap "rm -rf '$tmp'" EXIT
     prev=$master refuse=0
     for ((i = 0; i < ${#branches[@]}; i++)); do
         b=${branches[i]}
@@ -852,20 +829,32 @@ if ((dry_run)); then
         fi
         prev=$(G commit-tree "$tree" -p "$prev" -p "${tips[i]}" -m "land dry run")
     done
+    rm -rf "$tmp"
+    trap - EXIT
+}
+# Test hook: a command run right after the checks (a branch moving now must not
+# change what is merged).
+[[ -z "${LAND_TEST_AFTER_CHECK:-}" ]] || bash -c "$LAND_TEST_AFTER_CHECK"
+
+# ---- dry run -----------------------------------------------------------
+if ((dry_run)); then
+    predict
+    if ((!refuse)); then
+        read_base
+        if ((gh_ci)) && why=$(ci_yml_refusal "$prev") && [[ -n "$why" ]]; then
+            echo "land:   REFUSE (--gh-ci): $why"
+            refuse=1
+        else
+            product_refusal "$prev"
+            [[ -z "$refusal" ]] || { echo "land:   REFUSE: $refusal"; refuse=1; }
+            [[ -z "$owner_said" ]] || echo "land: $owner_said"
+        fi
+    fi
     if ((gh_ci)); then
         echo "land: then (--gh-ci): grammar ${grammar:0:8} into $land_grammar; push $landing to origin;" \
             "dispatch ci.yml on it; the CDO slot, ${mem_min_gb} GB free and" \
             "cdo-gate ${cdo_flags[*]}${cdo_flags[*]:+ }$cdo_ws beside the GitHub run; merge-and-push $landing" \
             "only with --push"
-        ((refuse)) || read_published
-        if ((!refuse)) && why=$(ci_yml_refusal "$prev") && [[ -n "$why" ]]; then
-            echo "land:   REFUSE (--gh-ci): $why"
-            refuse=1
-        fi
-        if ((!refuse)) && why=$(product_refusal "$prev") && [[ -n "$why" ]]; then
-            echo "land:   REFUSE: $why"
-            refuse=1
-        fi
     else
         echo "land: then: grammar ${grammar:0:8} into $land_grammar; ci-steps all; wait for ${mem_min_gb} GB free; cdo-gate ${cdo_flags[*]}${cdo_flags[*]:+ }$cdo_ws; merge-and-push $landing only with --push"
     fi
@@ -876,6 +865,77 @@ if ((dry_run)); then
     echo "land: DRY RUN: a real run would merge every branch"
     exit 0
 fi
+
+if ((!gh_ci)); then
+    # ⟨TLS-330⟩ A landing that may not go out is refused before it waits for the slot or
+    # moves anything (asked again after the merge; a merge that fails says so itself there).
+    predict >/dev/null
+    if ((!refuse)); then
+        read_base
+        product_refusal "$prev"
+        [[ -z "$refusal" ]] || die "$refusal
+land: nothing was merged, and the CDO slot was not taken"
+    fi
+    # ⟨TLS-228⟩ The GitHub path takes the slot later, while GitHub runs (step
+    # `slot`): nothing local is heavy before it.
+    rc=0
+    # No memory wait here (ci-steps all needs none; the mem-wait step before
+    # cdo-gate does it, under the slot, so nothing can take the memory meanwhile).
+    CDO_SLOT_MEM_MIN_GB=0 bash "$slot" "${slot_args[@]}" 7>&- 8>&- 9>&- || rc=$?
+    case "$rc" in
+        0) trap 'bash "$slot" release >/dev/null 2>&1 || true' EXIT ;;
+        # A shared hold (its session holding by hand; an inherited token is refused above)
+        # would let two lands run on one worktree at once: land needs the slot
+        # to itself (review r1, sol).
+        4) die "the CDO slot is already held by this caller; land needs it to itself: release it first (scripts/cdo-slot release)" ;;
+        *) die "the CDO slot was not taken (scripts/cdo-slot status)" ;;
+    esac
+    # The wait can be long: what was read before it must still stand.
+    [[ "$(G rev-parse -q --verify refs/heads/master)" == "$master" ]] \
+        || die "master moved while land waited for the CDO slot: land again on the new master (nothing was touched)"
+    [[ "$(G status --porcelain || echo failed)" == "$status" ]] \
+        || die "the gate worktree $worktree changed while land waited for the CDO slot (nothing was touched)"
+fi
+# ⟨TLS-228⟩ land's own grammar checkout, on the commit read above.
+# ⟨TLS-299 r1⟩ Read again after the slot wait: still merge-and-push's grammar.
+[[ "$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$grammar" ]] \
+    || die "the grammar ${grammar:0:8} is not $d_main/tree-sitter-al's HEAD, which merge-and-push requires: refused (nothing was touched)"
+drain
+LG() { git -C "$land_grammar" "$@" 7>&- 8>&- 9>&-; }
+gcommon=$(GS rev-parse --path-format=absolute --git-common-dir) || die "cannot read $grammar_shared's git directory"
+lg_ok=0
+if [[ "$(LG rev-parse --path-format=absolute --show-toplevel 2>/dev/null)" == "$(realpath -m "$land_grammar")" \
+    && "$(LG rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" == "$gcommon" ]]; then
+    lg_ok=1
+fi
+if ((lg_ok)); then
+    { LG checkout --quiet --force --detach "$grammar" && LG clean -ffdxq; } \
+        || die "cannot put land's grammar checkout $land_grammar on ${grammar:0:8}"
+else
+    # Missing, or the shared clone was replaced (a re-clone leaves a worktree
+    # pointing nowhere): remade, once per profile a rebuild. Only a folder
+    # that was a git worktree (its `.git` a `gitdir:` file) is removed;
+    # anything else there is not land's to delete.
+    if [[ -e "$land_grammar" ]]; then
+        if ! { [[ -f "$land_grammar/.git" ]] && grep -q '^gitdir: ' "$land_grammar/.git"; }; then
+            die "$land_grammar (LAND_GRAMMAR) exists and is no git worktree: remove it by hand"
+        fi
+        rm -rf "$land_grammar" || die "cannot remove the stale grammar checkout $land_grammar"
+    fi
+    mkdir -p "$(dirname "$land_grammar")" || die "cannot create $(dirname "$land_grammar")"
+    { GS worktree prune && GS worktree add --quiet --detach "$land_grammar" "$grammar"; } >/dev/null \
+        || die "cannot make land's grammar checkout $land_grammar from $grammar_shared"
+    echo "land: made land's grammar checkout $land_grammar (the gates build every profile's al-syntax again once)"
+fi
+# Every gate builds that checkout (cdo-speed keys its binaries on its commit).
+export TREE_SITTER_AL_PATH="$land_grammar"
+# ⟨TLS-299 r1⟩ No hidden entry in either checkout the gates read (again in recheck,
+# before any record is published).
+for d in "$worktree" "$land_grammar"; do
+    if h=$(hidden_entry "$d"); then
+        die "$d has an assume-unchanged or skip-worktree entry ($h): git cannot see its edits; clear it (git update-index --no-assume-unchanged / --no-skip-worktree) first: refused"
+    fi
+done
 
 # ---- run ---------------------------------------------------------------
 run="$logs_root/$(date -u +%Y%m%dT%H%M%SZ)-${landing#landing/}-$$"
@@ -1019,15 +1079,15 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
 done
 landed=$(G rev-parse HEAD) || merge_failed "cannot read the merged commit"
 ci_yml_why=""
+read_base
 if ((gh_ci)); then
-    read_published
     ci_yml_why=$(ci_yml_refusal "$landed") || ci_yml_why="the ci.yml check failed"
 fi
 # A ci.yml refusal comes first, as in the dry run (its stop is the ci-yml step below):
 # the other one's advice, --no-speed, would not help.
 if [[ -z "$ci_yml_why" ]]; then
-    why=$(product_refusal "$landed") || merge_failed "refused: the product check failed"
-    [[ -z "$why" ]] || merge_failed "$why"
+    product_refusal "$landed" || merge_failed "refused: the product check failed"
+    [[ -z "$refusal" ]] || merge_failed "$refusal"
 fi
 # The branch only now, with no hook in between (`switch -c` runs post-checkout
 # after it made the branch); the cleanup stays armed until the worktree is on it.
@@ -1035,6 +1095,13 @@ G branch "$landing" "$landed" >>"$run/merge.log" 2>&1 || merge_failed "cannot cr
 G symbolic-ref HEAD "refs/heads/$landing" || merge_failed "cannot put the worktree on $landing"
 trap - INT TERM
 verdict merge 0 "$start"
+# ⟨TLS-330⟩ The owner's yes, kept with the landing it was for.
+yes_note=""
+if [[ -n "$owner_said" ]]; then
+    echo "land: $owner_said"
+    echo "$owner_said" >>"$run/verdict"
+    yes_note=" ($owner_said)"
+fi
 
 # recheck <after>: the gated tree is still the one merge-and-push would land.
 recheck() {
@@ -1694,16 +1761,14 @@ else
     recheck cdo
 fi
 
-# ⟨TLS-323⟩ Off x86-64: product code goes on only with cdo-gate's proof that this exact
-# tree passed the speed check against origin's master. merge-and-push asks again.
-if [[ "$arch" != x86_64 ]]; then
-    why=$(cd "$worktree" && bash "$land_scripts/cdo-gate" --may-publish "$pub" "$landed" 2>&1 7>&- 8>&- 9>&-) \
-        || die "FAIL before push: nothing pushed ($landing kept): ${why#cdo-gate: }"
-fi
+# ⟨TLS-323, TLS-330⟩ Product code goes on only with cdo-gate's proof that this exact tree
+# passed the speed check against origin's master, or the owner's yes. merge-and-push asks again.
+why=$(cd "$worktree" && bash "$land_scripts/cdo-gate" --may-publish "$pub" "$landed" ${owner_yes:+"$owner_yes"} 2>&1 7>&- 8>&- 9>&-) \
+    || die "FAIL before push: nothing pushed ($landing kept): ${why#cdo-gate: }"
 
 if ((!push)); then
     keep_remote=1
-    echo "land: PASS$no_speed_note$proven_note: $landing is gated; to land it: cd $main && scripts/merge-and-push $landing$ci_note"
+    echo "land: PASS$no_speed_note$yes_note$proven_note: $landing is gated; to land it: cd $main && scripts/merge-and-push ${owner_yes:+$owner_yes }$landing$ci_note"
     exit 0
 fi
 
@@ -1722,7 +1787,7 @@ rc=0
 # so it builds from the shared clone (at the same commit, as far as anyone
 # knows), never from LAND_GRAMMAR, which the next land may re-point under it.
 (cd "$main" && MERGE_EXPECT_MASTER="$master" MERGE_EXPECT_SOURCE="$landed" MERGE_WARM_GRAMMAR="$grammar_shared" \
-    scripts/merge-and-push "$landing") \
+    scripts/merge-and-push ${owner_yes:+"$owner_yes"} "$landing") \
     >"$run/push.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
 verdict push "$rc" "$start"
 ((rc == 0)) || die "FAIL at push: see $run/push.log"
@@ -1737,4 +1802,4 @@ if python3 "$main/scripts/prune-worktrees" --repo "$main" --protect "$worktree" 
 else
     echo "land: warning: reclaiming the landed worktrees' target/ failed (the landing stands): see $run/reclaim.log"
 fi
-echo "land: PASS$no_speed_note$proven_note: $landing landed on master$ci_note"
+echo "land: PASS$no_speed_note$yes_note$proven_note: $landing landed on master$ci_note"

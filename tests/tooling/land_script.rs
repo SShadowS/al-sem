@@ -85,14 +85,18 @@ impl Repo {
         .map(str::to_string)
         .collect()
     }
-    /// The environment of a `--gh-ci` run: the stub gh first on PATH, short
-    /// waits, and `extra`.
-    fn gh_env(&self, extra: &[(&str, &str)]) -> Vec<(String, String)> {
-        let path = format!(
+    /// PATH with the stubs in `bin` first.
+    fn bin_path(&self) -> String {
+        format!(
             "{}:{}",
             self.root.join("bin").display(),
             std::env::var("PATH").unwrap_or_default()
-        );
+        )
+    }
+    /// The environment of a `--gh-ci` run: the stub gh first on PATH, short
+    /// waits, and `extra`.
+    fn gh_env(&self, extra: &[(&str, &str)]) -> Vec<(String, String)> {
+        let path = self.bin_path();
         let mut env: Vec<(String, String)> = [
             ("PATH", path.as_str()),
             ("STUB_GH_DIR", self.gh_dir().to_str().unwrap()),
@@ -318,9 +322,18 @@ fn repo() -> Repo {
                   l=\"all $(date -Iseconds) local tree=${STUB_CI_OWN_TREE:-$(git rev-parse HEAD^{tree})} \
                   token=${STUB_CI_OWN_TOKEN:-$CI_STEPS_TOKEN} run=stub\"; printf '%s\\n' \"$l\" > \"$CI_STEPS_RESULT\"; \
                   [ -z \"$STUB_CI_OWN_TWICE\" ] || printf '%s\\n' \"$l\" >> \"$CI_STEPS_RESULT\"; fi\n";
+    // ⟨TLS-330⟩ A passing `cdo-gate` stub on x86-64 leaves the proof of its speed PASS, as
+    // the real one does, unless STUB_NO_PROOF is set or it ran with --no-speed.
+    let proof = "case \" $* \" in *' --no-speed '*|*' --may-publish '*) ;; *)\n\
+                 if [ \"$(uname -m)\" = x86_64 ] && [ \"${STUB_CDO_GATE_RC:-0}\" = 0 ] && [ -z \"$STUB_NO_PROOF\" ]; then\n\
+                 d=$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed; mkdir -p \"$d\"\n\
+                 t=$(git rev-parse 'HEAD^{tree}')\n\
+                 echo \"speed-passed base=$(git rev-parse master) tree=$t entry=x86_64 \
+                 host=${KRAKEN_TARGET:-x86_64} grammar=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\" > \"$d/$t\"\n\
+                 fi ;; esac\n";
     for (stub, var, extra) in [
         ("ci-steps", "CI_STEPS", ci_own),
-        ("cdo-gate", "CDO_GATE", ""),
+        ("cdo-gate", "CDO_GATE", proof),
         ("merge-and-push", "MERGE_AND_PUSH", ""),
     ] {
         let path = main.join("scripts").join(stub);
@@ -953,6 +966,9 @@ fn land_mem_wait_across_a_suspend(delay_s: u64, naps_s: &[u64], gave_up_s: u64) 
             "awake-clock",
             "mem-floor",
             "gate-env",
+            // ⟨TLS-330⟩ land asks them about product code.
+            "cdo-gate",
+            "cdo-speed",
         ],
     );
     // Stand-ins on the virtual clock `$d/clock` ("<monotonic us> <suspended
@@ -1073,6 +1089,8 @@ fn land_without_its_clock_helper_still_helps_and_predicts() {
             "cdo-slot",
             "mem-floor",
             "gate-env",
+            "cdo-gate",
+            "cdo-speed",
         ],
     );
     let land = bin.join("land");
@@ -1826,7 +1844,9 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
         r.calls()
     );
 
-    let (code, text) = r.land(&["--dry-run", reason, "tools/tls-58-x"], &[]);
+    // ⟨TLS-330⟩ No product code: that never lands with --no-speed alone.
+    r.branch("tools/tls-61-docs", &[("docs/n.md", b"x\n")]);
+    let (code, text) = r.land(&["--dry-run", reason, "tools/tls-61-docs"], &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(
         text.contains("; cdo-gate --no-speed --skip-proven /"),
@@ -1844,7 +1864,7 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
     .unwrap();
     let startup = startup.to_str().unwrap();
     let (code, text) = r.land(
-        &[reason, "tools/tls-58-x"],
+        &[reason, "tools/tls-61-docs"],
         &[
             ("STUB_CI_STEPS_HOOK", seen),
             ("STUB_CDO_GATE_HOOK", seen),
@@ -1870,7 +1890,7 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
     );
     assert!(
         text.contains(&format!(
-            "land: PASS (cdo-gate --no-speed: {why}): landing/tls58 is gated"
+            "land: PASS (cdo-gate --no-speed: {why}): landing/tls61 is gated"
         )),
         "{text}"
     );
@@ -2063,8 +2083,8 @@ fn merge_and_push_lands_only_what_the_gates_saw() {
             .arg(branch)
             .current_dir(&r.main);
         clean_env(&mut cmd);
-        // ⟨TLS-323⟩ Off x86-64 product code needs a proof of its speed too
-        // (`merge_and_push_off_x86_64_needs_the_speed_proof`).
+        // ⟨TLS-323⟩ The stub cdo-gate answers `--may-publish` with yes (the real one:
+        // `merge_and_push_needs_the_speed_proof_on_every_host`).
         let out = crate::on_host(crate::cdo_slot::owned(&mut cmd), "x86_64")
             .env("STUB_LOG", r.root.join("calls"))
             .env("TMPDIR", &tmp)
@@ -2110,6 +2130,8 @@ fn merge_and_push_lands_only_what_the_gates_saw() {
     assert!(text.contains("master is at"), "{text}");
     assert_eq!(rev(&r.main, "master"), m2);
     assert_eq!(rev(&origin, "master"), m1);
+    // ⟨TLS-330⟩ land takes product code only on origin's own master.
+    git::run(&r.main, &["push", "-q", "origin", "master"]);
 
     // Landed again on m2; then a tag named like the branch appears (made after
     // land chose the name: merge-and-push's `fetch origin master` brings no
@@ -2211,6 +2233,7 @@ fn land_checks_the_pre_submit_cdo_record() {
         ],
     );
     git::run(&r.main, &["commit", "-qm", "engine file"]);
+    git::run(&r.main, &["push", "-q", "origin", "master"]);
     r.branch(
         "tools/tls-66-outhelper",
         &[("tests/cli/output_invariants.rs", b"// v2\n")],
@@ -3623,7 +3646,7 @@ fn land_off_x86_64_needs_gh_ci() {
         let (code, text) = arm_land(&r, args);
         assert_eq!(code, Some(1), "{args:?}: {text}");
         assert!(
-            text.contains("the owner merges it through a GitHub pull request (TLS-324)")
+            text.contains("the owner merges it through a GitHub pull request (TLS-324), which may hold .github/ changes and nothing else")
                 && !text.contains("without --gh-ci"),
             "{args:?}: {text}"
         );
@@ -3681,12 +3704,14 @@ fn land_off_x86_64_refuses_product_code() {
     let refused = |branch: &str, path: &str, why: &str| {
         let product = format!("refused: {path} is product code, and ");
         refused_with(&[&["--dry-run"], &[]], branch, &format!("{product}{why}"));
+        let untimed = match why {
+            "local master " => why,
+            _ => "it lands only with its speed checked: not with --no-speed",
+        };
         refused_with(
             &[&["--no-speed=docs only"]],
             branch,
-            &format!(
-                "{product}off x86-64 (aarch64) it lands only with its speed checked: not with --no-speed"
-            ),
+            &format!("{product}{untimed}"),
         );
     };
     let no_host = "product landings need a speed check, which this host can't give: no timed run on this host (aarch64): ";
@@ -3851,13 +3876,191 @@ host=host:test grammar=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\" > \"$
     assert!(text.contains("is not origin's"), "{text}");
 }
 
-/// ⟨TLS-323⟩ merge-and-push by hand off x86-64: a trusted gate record is not enough for
-/// product code. Without the proof of its speed nothing moves, nor with it when the branch
-/// holds one branch of scripts and one of product code; with it, or on x86-64 without it, the
-/// merge is pushed.
+/// ⟨TLS-330⟩ On x86-64 too, product code lands only with the proof of its speed PASS or the
+/// owner's yes for exactly the tree and base that the refusal names. An early refusal takes
+/// no slot and makes no branch; the last one is there without --push as well. A yes is
+/// handed on to merge-and-push and kept in the verdict and the PASS line.
 #[cfg(target_os = "linux")]
 #[test]
-fn merge_and_push_off_x86_64_needs_the_speed_proof() {
+fn land_lets_unproven_product_code_out_only_on_the_owners_yes() {
+    use crate::timed_host::{OWNER_YES, coord_has, owner_said_yes};
+    let r = repo();
+    let path = r.bin_path();
+    let land = |args: &[&str], env: &[(&str, &str)]| {
+        let mut all = vec![("PATH", path.as_str())];
+        all.extend_from_slice(env);
+        r.land(args, &all)
+    };
+    let answer = |reasons: &str, base: &str, tree: &str| {
+        coord_has(&r.root.join("bin"), &owner_said_yes(reasons, base, tree));
+    };
+    let untouched = |text: &str| {
+        assert!(r.landing_branches().is_empty() && r.calls().is_empty());
+        assert!(!r.root.join("slot").exists(), "it took the slot: {text}");
+    };
+    let master = r.git(&r.main, &["rev-parse", "master"]);
+    let merged = |branch: &str| r.git(&r.main, &["merge-tree", "--write-tree", "master", branch]);
+    let tree = merged("tools/tls-58-x");
+
+    // --no-speed is refused with a good proof for this very tree in place, dry run or not.
+    let proofs = r.main.join(".git/speed-passed");
+    std::fs::create_dir_all(&proofs).unwrap();
+    let grammar = r.git(&r.grammar(), &["rev-parse", "HEAD"]);
+    let proof = format!(
+        "speed-passed base={master} tree={tree} entry=x86_64 host=x86_64 grammar={grammar}\n"
+    );
+    std::fs::write(proofs.join(&tree), proof).unwrap();
+    let no_speed = "--no-speed=a reason";
+    let untimed = "refused: f58.txt is product code, and it lands only with its speed checked: not with --no-speed";
+    for args in [
+        &["--dry-run", no_speed, "tools/tls-58-x"][..],
+        &[no_speed, "tools/tls-58-x"],
+    ] {
+        let (code, text) = land(args, &[]);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(text.contains(untimed), "{args:?}: {text}");
+        untouched(&text);
+    }
+    std::fs::remove_file(proofs.join(&tree)).unwrap();
+
+    // So are a yes for another tree, and a timed-hosts change without one.
+    answer("speed", &master, &merged("tools/tls-59-x"));
+    let (code, text) = land(&[no_speed, OWNER_YES, "tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("doesn't count: it is about"), "{text}");
+    untouched(&text);
+    r.branch("tools/tls-61-hosts", &[("scripts/timed-hosts", b"[]\n")]);
+    let (code, text) = land(&["tools/tls-61-hosts"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("--target 'entry "), "{text}");
+    untouched(&text);
+
+    // origin can't be read: a run that pushes refuses, one that doesn't goes by the last
+    // fetch and says so.
+    let origin = r.root.join("origin.git").display().to_string();
+    git::run(&r.main, &["remote", "set-url", "origin", "/nowhere"]);
+    let (code, text) = land(&["--push", "tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("cannot compare the landing with origin's master"),
+        "{text}"
+    );
+    untouched(&text);
+    let (code, text) = land(&["tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("is checked against origin itself at the push"),
+        "{text}"
+    );
+    git::run(&r.main, &["remote", "set-url", "origin", &origin]);
+    std::fs::remove_file(proofs.join(&tree)).unwrap();
+
+    // The gates passed and left no proof: no hand-off either.
+    r.reset_calls();
+    let (code, text) = land(&["tools/tls-58-x"], &[("STUB_NO_PROOF", "1")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("FAIL before push: nothing pushed (landing/tls58-2 kept): refused: f58.txt is product code, and no proof says"),
+        "{text}"
+    );
+    assert_eq!(
+        r.calls(),
+        ["ci-steps all", "cdo-gate --skip-proven /cdo-ws"]
+    );
+
+    // A batch whose CHANGELOG land merges itself: the question the dry run prints is about
+    // the tree the real run makes.
+    let batch = ["tools/tls-58-x", "tools/tls-59-x"];
+    let (code, text) = land(&[&["--dry-run", no_speed][..], &batch].concat(), &[]);
+    assert_eq!(code, Some(1), "{text}");
+    let target = text.split("--target '").nth(1).expect(&text);
+    let target = target.split('\'').next().unwrap();
+    let (base, batch_tree) = target
+        .strip_prefix("speed ")
+        .and_then(|t| t.split_once(".."))
+        .expect(target);
+    assert_eq!(base, master);
+    answer("speed", base, batch_tree);
+    let said = format!(
+        "owner-yes {} speed {}..{}: al-sem: ",
+        &OWNER_YES["--owner-yes=".len()..],
+        &base[..8],
+        &batch_tree[..8]
+    );
+    for (push, passed) in [
+        (
+            None,
+            format!("scripts/merge-and-push {OWNER_YES} landing/tls58+tls59"),
+        ),
+        (Some("--push"), "landed on master".to_owned()),
+    ] {
+        r.reset_calls();
+        std::fs::remove_dir_all(r.root.join("logs")).unwrap();
+        let mut args: Vec<&str> = push.into_iter().collect();
+        args.extend([no_speed, OWNER_YES]);
+        args.extend(batch);
+        let (code, text) = land(&args, &[]);
+        assert_eq!(code, Some(0), "{text}");
+        let pass = text.lines().find(|l| l.starts_with("land: PASS")).unwrap();
+        assert!(
+            pass.contains(&format!("({said}")) && pass.contains(&passed),
+            "{pass}"
+        );
+        assert!(r.verdict().contains(&format!("\n{said}")), "{text}");
+        let calls = r.calls();
+        assert_eq!(calls[1], "cdo-gate --no-speed --skip-proven /cdo-ws");
+        let pushed = calls.get(2).map(String::as_str);
+        let want = format!("merge-and-push {OWNER_YES} landing/tls58+tls59-2");
+        assert_eq!(pushed, push.map(|_| want.as_str()), "{calls:?}");
+    }
+
+    // A machine without an open entry: one yes for an unmeasured profile change, and the CDO
+    // phases run with --no-speed by themselves.
+    let r = repo();
+    r.branch(
+        "tools/tls-62-profile",
+        &[("Cargo.toml", b"[profile.release-ship]\nopt-level = 1\n")],
+    );
+    let (base, tree) = (
+        r.git(&r.main, &["rev-parse", "master"]),
+        r.git(&r.main, &["rev-parse", "tools/tls-62-profile^{tree}"]),
+    );
+    let question = owner_said_yes("speed,profile", &base, &tree);
+    coord_has(&r.root.join("bin"), &question);
+    let (code, text) = arm_land(&r, &["--gh-ci", OWNER_YES, "tools/tls-62-profile"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        r.calls(),
+        ["cdo-gate --no-speed --skip-proven /cdo-ws"],
+        "{text}"
+    );
+
+    // Master moves while land waits for the slot: what was checked no longer stands.
+    let r = repo();
+    let script = wrapped_land(
+        &r,
+        &format!(
+            "[ \"$1\" != acquire ] || git -C '{}' commit -q --allow-empty -m side",
+            r.main.display()
+        ),
+    );
+    let (code, text) = run_out(r.land_cmd(&script, &["tools/tls-58-x"], &[]));
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("master moved while land waited for the CDO slot"),
+        "{text}"
+    );
+    assert!(r.landing_branches().is_empty() && r.calls().is_empty());
+}
+
+/// ⟨TLS-323, TLS-330⟩ merge-and-push by hand, on either host: a trusted gate record is not
+/// enough for product code. Without the proof of its speed nothing moves, nor with it when
+/// the branch holds one branch of scripts and one of product code; with it, or with the
+/// owner's yes for exactly this merge, it is pushed. origin's master is read again right
+/// before anything moves, and the commit the push moved it from is checked after.
+#[cfg(target_os = "linux")]
+#[test]
+fn merge_and_push_needs_the_speed_proof_on_every_host() {
     let r = repo();
     crate::gate_scripts::copy_gate_scripts(&r.main);
     // The real cdo-speed, but for the `--warm` build a push starts in the background.
@@ -3865,7 +4068,9 @@ fn merge_and_push_off_x86_64_needs_the_speed_proof() {
     std::fs::rename(&speed, r.main.join("scripts/cdo-speed.real")).unwrap();
     std::fs::write(
         &speed,
+        // (STUB_ASKED: run when cdo-gate asks it whether this host may time.)
         "#!/usr/bin/env python3\nimport os, sys\nif '--warm' not in sys.argv:\n    \
+         os.system(os.environ.get('STUB_ASKED', ''))\n    \
          os.execv(sys.executable, [sys.executable, __file__ + '.real', *sys.argv[1:]])\n",
     )
     .unwrap();
@@ -3896,19 +4101,22 @@ fn merge_and_push_off_x86_64_needs_the_speed_proof() {
         std::fs::write(passed.join(&tree), line).unwrap();
         tree
     };
-    let push = |machine: &str, branch: &str| {
+    let push_with = |machine: &str, args: &[&str], env: &[(&str, &str)]| {
         let mut cmd = std::process::Command::new("bash");
         cmd.arg(r.main.join("scripts/merge-and-push"))
-            .arg(branch)
+            .args(args)
             .current_dir(&r.main);
         clean_env(&mut cmd);
         crate::cdo_slot::owned(&mut cmd)
             .env("TMPDIR", &r.root)
             .env("ALSEM_SPEED_CACHE", r.root.join("cache"))
-            .env("KRAKEN_TARGET", "host:test");
+            .env("KRAKEN_TARGET", "host:test")
+            .env("PATH", r.bin_path())
+            .envs(env.iter().copied());
         crate::on_host(&mut cmd, machine);
         run_out(cmd)
     };
+    let push = |machine: &str, branch: &str| push_with(machine, &[branch], &[]);
 
     let tree = gated("tools/tls-58-x");
     let before = rev("master");
@@ -3952,9 +4160,96 @@ fn merge_and_push_off_x86_64_needs_the_speed_proof() {
 
     r.branch("tools/tls-65-plain", &[("f65.txt", b"65")]);
     gated("tools/tls-65-plain");
+    let before = rev("master");
+    let (code, text) = push("x86_64", "tools/tls-65-plain");
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("f65.txt is product code, and no proof says"),
+        "{text}"
+    );
+    assert_eq!((rev("master"), remote()), (before.clone(), before.clone()));
+    let x86_proof = |base: &str, tree: &str| {
+        let line = format!(
+            "speed-passed base={base} tree={tree} entry=x86_64 host=host:test grammar={grammar}\n"
+        );
+        std::fs::write(proofs.join(tree), line).unwrap();
+    };
+    x86_proof(&before, &gated("tools/tls-65-plain"));
     let (code, text) = push("x86_64", "tools/tls-65-plain");
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(remote(), rev("master"));
+
+    // The owner's yes in place of a proof, for this merge only; its line is in the output.
+    let yes = crate::timed_host::OWNER_YES;
+    for (machine, branch, file) in [
+        ("aarch64", "tools/tls-71-a", "f71.txt"),
+        ("x86_64", "tools/tls-72-b", "f72.txt"),
+    ] {
+        r.branch(branch, &[(file, b"x")]);
+        let (before, tree) = (rev("master"), gated(branch));
+        let question = crate::timed_host::owner_said_yes("speed", &before, &tree);
+        crate::timed_host::coord_has(&r.root.join("bin"), &question);
+        let (code, text) = push(machine, branch);
+        assert_eq!(code, Some(1), "no id given: {text}");
+        let (code, text) = push_with(machine, &[yes, branch], &[]);
+        assert_eq!(code, Some(0), "{text}");
+        let line = format!(
+            "merge-and-push: owner-yes {} speed {}..{}: ",
+            &yes["--owner-yes=".len()..],
+            &before[..8],
+            &tree[..8]
+        );
+        assert!(text.contains(&line), "{line}: {text}");
+        assert_eq!(remote(), rev("master"));
+    }
+
+    // origin's master moves after it was read and checked: nothing moves here.
+    let origin = r.root.join("origin.git");
+    r.branch("tools/tls-73-c", &[("f73.txt", b"x")]);
+    let before = rev("master");
+    let tree = gated("tools/tls-73-c");
+    x86_proof(&before, &tree);
+    let side = r.git(
+        &r.main,
+        &["commit-tree", "master^{tree}", "-p", "master", "-m", "side"],
+    );
+    let moves = format!(
+        "git -C '{}' push -q '{}' {side}:refs/heads/master",
+        r.main.display(),
+        origin.display()
+    );
+    let (code, text) = push_with("x86_64", &["tools/tls-73-c"], &[("STUB_ASKED", &moves)]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(&format!(
+            "origin's master is at {side} now, not at {before} as checked; nothing merged"
+        )),
+        "{text}"
+    );
+    assert_eq!((rev("master"), remote()), (before.clone(), side));
+    git::run(&r.main, &["push", "-qf", "origin", "master"]);
+
+    // It moves in the last instant, to a commit the merge holds, so the push goes through:
+    // a loud failure with both commits, and nothing is taken back.
+    let tip = rev("tools/tls-73-c");
+    let moves = format!("git push -q '{}' {tip}:refs/heads/master", origin.display());
+    let (code, text) = push_with(
+        "x86_64",
+        &["tools/tls-73-c"],
+        &[("MERGE_AND_PUSH_TEST_AFTER_CAS", &moves)],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    for part in [
+        "MASTER ALREADY HAS THE CODE".to_owned(),
+        format!(
+            "moved origin's master from {tip} to {}, and the checks were made against {before}",
+            rev("master")
+        ),
+    ] {
+        assert!(text.contains(&part), "{part}: {text}");
+    }
+    assert_eq!(remote(), rev("master"));
+    assert_eq!(rev("master^1"), before);
 }
 
 /// ⟨TLS-228⟩ Only a run for exactly the landing commit counts: a run for

@@ -36,16 +36,22 @@
 #     (`scripts/remote-gate --commit`, before any ref moves) and takes only THAT
 #     run's receipt for that commit and tree. The laptop unavailable (75, 255):
 #     refused, land it instead (scripts/land). It never runs a gate on server1.
-#   - ⟨TLS-323⟩ off x86-64, product code also needs the proof that its exact tree passed
-#     the speed check against origin's master on this machine, approved for it in
-#     origin's master, and never goes out with a change under scripts/
-#     (`scripts/cdo-gate --may-publish`);
+#   - ⟨TLS-323, TLS-330⟩ on every host product code also needs the proof that its exact
+#     tree passed the speed check against origin's master on this machine, approved for
+#     it, and never goes out with a change under scripts/; a changed build profile or
+#     timed-hosts list, or no such proof, needs the owner's yes: `--owner-yes=<the coord
+#     question's id>`, about exactly this tree on this master (`scripts/cdo-gate
+#     --may-publish`, which says how to ask);
+#   - ⟨TLS-330⟩ origin's master is read again right before master moves and the push: it
+#     must still be the commit all this was checked against, or nothing moves;
 #   - master then only fast-forwards to the merge commit, and only from the master
 #     read at the start: a compare-and-swap of refs/heads/master, with the checkout
 #     still on master; then the checkout's files follow (`git read-tree -m -u`). The
 #     two are not one transaction: a failure after the swap (the checkout left master,
 #     a file in the way) says so loudly, with the recovery command, and pushes nothing.
-# Then `git push origin master` (a plain fast-forward; never --force).
+# Then `git push origin master` (a plain fast-forward; never --force). ⟨TLS-330⟩ git then says
+# which commit it moved origin's master from. Another one than was checked (it moved in the
+# last instant) fails loudly: master already has the code then, on a base nobody checked.
 #
 # It merges the branch's commit (refs/heads/<branch>, read once: a tag of the
 # same name, or the branch moving meanwhile, changes nothing) and pushes that
@@ -58,8 +64,9 @@
 # symref re-read). Set, it prints a `TEST HOOK:` line, and the run REFUSES on the real
 # repository (common git folder /work/alsem/.git); scripts/land refuses to start with it.
 #
-# Usage: scripts/merge-and-push <branch>
-# Exit: 0 pushed; 1 refused or failed (the message says which step).
+# Usage: scripts/merge-and-push [--owner-yes=<question id>] <branch>
+# Exit: 0 pushed; 1 refused or failed (the message says which step, and whether master has
+# the code).
 # test-hooks: MERGE_AND_PUSH_TEST_AFTER_CAS
 set -uo pipefail
 
@@ -68,7 +75,9 @@ die() {
     exit 1
 }
 
-[ $# -eq 1 ] || die "usage: scripts/merge-and-push <branch>"
+owner_yes=""
+case "${1:-}" in --owner-yes=?*) owner_yes=$1; shift ;; esac
+[ $# -eq 1 ] || die "usage: scripts/merge-and-push [--owner-yes=<question id>] <branch>"
 branch=$1
 [ "$branch" != master ] || die "the branch to merge must not be master"
 
@@ -105,6 +114,8 @@ src=$(git rev-parse --verify --quiet "refs/heads/$branch^{commit}") || die "no l
 git fetch --quiet origin master || die "git fetch origin master failed"
 git merge-base --is-ancestor origin/master master \
     || die "local master is not a fast-forward of origin/master; resolve that by hand"
+# ⟨TLS-330⟩ The published master every check below is made against, read once.
+published=$(git rev-parse --verify -q refs/remotes/origin/master) || die "cannot read origin/master"
 # Master is read once; every check below and the merge use this commit.
 before=$(git rev-parse --verify -q refs/heads/master) || die "cannot read master"
 # ⟨TLS-59⟩ scripts/land gated <branch> as built on one exact master and says
@@ -222,12 +233,18 @@ else
     echo "merge-and-push: the laptop's task gate passed on ${merged:0:8} (tree ${tree:0:8})"
 fi
 
-# ⟨TLS-323⟩ Off x86-64 a gate record says nothing about speed: product code needs the proof
-# of a speed PASS too, against what origin has now (fetched above), with $grammar's clone.
-if [ "$(uname -m)" != x86_64 ]; then
-    why=$(TREE_SITTER_AL_PATH="$main/tree-sitter-al" bash "$main/scripts/cdo-gate" --may-publish "$(git rev-parse --verify -q refs/remotes/origin/master)" "$merged" 2>&1) \
-        || die "${why#cdo-gate: }; master unchanged at ${before:0:8}, nothing pushed"
-fi
+# ⟨TLS-323, TLS-330⟩ A gate record says nothing about speed: product code needs the proof of a
+# speed PASS too, against what origin has now (fetched above), with $grammar's clone, or the
+# owner's yes.
+why=$(TREE_SITTER_AL_PATH="$main/tree-sitter-al" bash "$main/scripts/cdo-gate" --may-publish "$published" "$merged" ${owner_yes:+"$owner_yes"} 2>&1) \
+    || die "${why#cdo-gate: }; master unchanged at ${before:0:8}, nothing pushed"
+[ -z "$why" ] || echo "merge-and-push: ${why#cdo-gate: }"
+
+# ⟨TLS-330⟩ origin's master again, before anything moves: the proof, the yes and the paths
+# were judged against $published.
+now=$(git ls-remote origin refs/heads/master | cut -f 1) || now=""
+[ "$now" = "$published" ] \
+    || die "origin's master is at ${now:-an unreadable commit} now, not at $published as checked; nothing merged, nothing pushed: run it again on the new master"
 
 # ⟨TLS-299⟩ Only now does master move, and only from the master read at the start.
 # ⟨TLS-299 r1⟩ refs/heads/master itself, compare-and-swap; the checkout must still be
@@ -254,7 +271,13 @@ fi
 
 # The exact merge commit, not whatever master is by now: a merge another process
 # made meanwhile is not published by this push.
-git push origin "$merged:refs/heads/master" || die "git push origin master failed; master is merged locally at ${merged:0:8}"
+said=$(git -c core.abbrev=40 push --porcelain origin "$merged:refs/heads/master") \
+    || die "git push origin master failed; master is merged locally at ${merged:0:8}
+$said"
+# ⟨TLS-330⟩ The commit git moved origin's master from (none when it was already there).
+old=$(sed -n 's/^.\t[^\t]*:refs\/heads\/master\t\([0-9a-f]\{40\}\)\.\..*/\1/p' <<<"$said")
+[[ "$old" == "$published" || "$merged" == "$published" ]] \
+    || die "MASTER ALREADY HAS THE CODE, ON A BASE NOBODY CHECKED: this push moved origin's master from ${old:-a commit git did not name} to $merged, and the checks were made against $published. Nothing was forced and nothing is undone: tell the owner, and look at what came in between"
 echo "merge-and-push: pushed master at ${merged:0:8}"
 
 # ⟨TLS-18⟩ The next branch's gate times its tree against this master (the merge

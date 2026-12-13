@@ -37,12 +37,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   jobs, CPUs 0-11). `cdo-speed --trial` may measure there by hand. Its result is no verdict and no
   proof, so product code still can't be published from there.
 
+### Changed (TLS-330: product code reaches master only with a proven speed PASS or the owner's yes)
+
+- **The same check on x86-64.** There too `cdo-gate` now writes the proof of a speed PASS (below,
+  TLS-323; its entry reads `x86_64`), and `land` and `merge-and-push` ask for it when the merged change
+  has product code. `land --no-speed` is refused for product code on every host, also when a proof
+  exists, and product code never lands together with `scripts/`. `land` takes product code only when
+  local master is origin's. Docs, scripts and tests land as before, with or without `--no-speed`.
+- **The owner's yes.** `land --owner-yes=<question id>` and `merge-and-push --owner-yes=<question id>
+  <branch>` lift three refusals: no speed check (`speed`), a changed build profile (`profile`) and any
+  change to `scripts/timed-hosts` (`entry`). The refusal, also in `land --dry-run`, prints the coord
+  question to ask. It names the reasons, origin's master and the exact merged tree, and starts with a
+  fixed sentence that says the same in words; a `speed` question says that the speed was never
+  measured. The yes counts only for exactly that question with exactly the answer `Owner: yes`, and
+  for one landing: land nothing else while it is open, or master moves and it must be asked again. It
+  is in the output, in `land`'s verdict file and in its PASS line. On a machine that may not time, a
+  landing with a `speed` yes runs the CDO phases with `--no-speed` by itself.
+- **What it does not protect against.** coord does not say who wrote an answer, so any process in our
+  container could write one. It stops mistakes, not a forged answer. TLS-334 adds who answered.
+- **Build profiles.** Every profile counts but `dev`, `test`, `cdo` and `profiling`, so a new one does by
+  itself. A change to one lands apart from other product code and needs the owner's yes.
+- **`merge-and-push` keeps to the master it checked.** It reads origin's master again right before
+  anything moves, and refuses if it is another commit. After the push it compares the commit git moved
+  master from; if that is another one, it exits 1, names both commits and says that master already has
+  the code. Nothing is ever forced.
+- **`land` checks before it waits.** The local path predicts the merge and refuses a landing that may not
+  go out before it takes the CDO slot or makes a branch. Without `--push` it needs no network: it then
+  goes by origin's master as last fetched and says that the push checks again. Off x86-64 a landing
+  that edits `ci.yml` is sent to a pull request, which may hold `.github/` changes and nothing else.
+
 ### Added (TLS-323: timed runs off x86-64, on an approved machine that holds its gate still)
 
 - **Which machine may time.** `scripts/timed-hosts` lists the machines off x86-64 that may run timed
   work; a machine without an entry starts none. Opening one is the owner's decision; the
-  scripts only check that the entry names a decision (TLS-330 makes them look it up). The file is read
-  from local master, so a branch cannot approve itself, and product code is published only on an entry
+  scripts check that the entry names one, and a landing that changes the file needs the owner's yes
+  (TLS-330, above). The file is read from local master, so a branch cannot approve itself, and product code is published only on an entry
   that local master and the published master both have. An entry gives the machine's name
   (`KRAKEN_TARGET`), its state (`trial` or `open`), memory floor, build jobs, CPUs and the decision;
   any field missing, unknown or given twice refuses. `cdo-speed --timed-host` says what it gives: exit
@@ -92,15 +121,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out in one landing, also not as two branches of one batch: the landing's own scripts time it. Nor
   does a change to any `[profile.release*]` section beside any product path but `Cargo.toml`,
   `Cargo.lock`, `.cargo/config.toml` and its old name `.cargo/config`: the check builds `release-fast`,
-  and what ships, `release-ship`, is never timed. A profile change alone still goes out on a PASS that
-  says nothing about `release-ship`; TLS-330 makes it need the owner's yes. `land` says so before its
-  gates run. Docs, scripts, tests and the nextest config land without a speed proof.
+  and what ships, `release-ship`, is never timed. A profile change alone needs the owner's yes
+  (TLS-330, above). `land` says so before its gates run. Docs, scripts, tests and the nextest config land without a speed proof.
 - **Refused off x86-64**: `intent-cdo-check`, `profile` and `ir-cache-acceptance`, which take no CDO slot
   (TLS-320). With `KRAKEN_TARGET` set, a missing slot folder refuses the gate scripts instead of letting
   them go on.
 
-On x86-64 (server1) every run that was possible before judges as before: each new rule stops at the
-machine's `uname -m`. Four things differ there. The gate scripts are part of `cdo-gate`'s pass records,
+On x86-64 (server1) every run that was possible before judges as before, but for TLS-330 (above): each
+other new rule stops at the machine's `uname -m`. Four things differ there. The gate scripts are part of `cdo-gate`'s pass records,
 so the first `--skip-proven` gate after this landing runs every phase. The new options exist. `land`
 refuses three more test variables (`CDO_SPEED_GATE_START_S`, `CDO_SPEED_GATE_END_S`,
 `CDO_SPEED_POWER_DIR`), as it does every test hook. And cdo-speed closes a server that failed as it
