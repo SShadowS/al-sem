@@ -152,6 +152,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `alsem graph` can have an edge into `h:any` from every routine (`via` `parseRecovered` in a broken
     file, the new `codeLost` elsewhere), so a selection takes every test.
 
+### Fixed (ENG-584: a dependency that is not loaded may hold the procedure a bare call means)
+
+- A bare call such as `CopyStr('abc')` in a page or table runs a procedure of the source table, or of
+  an extension of it, when one takes the call. When a dependency that is not loaded could add such a
+  procedure, the resolver still said "the platform's function", so `prove` could answer a false `no`
+  for what that procedure writes. The call is now undecided (`bindingUndecided`) and the answer
+  `unknown`, for the platform names the engine asks about (`full::BARE_VERDICT_NAMES`).
+- Only a dependency that could really extend the table counts. An app extends a table only when it
+  depends on the table's app, and dependencies have no cycles, so a missing app that the table's own
+  app needs changes nothing. A dependency loaded below its required version counts as missing. So does
+  a loaded table extension that declares the name and whose target table cannot be read.
+- alc 18.0.41 binds the call to the extension's procedure, and rejects it (AL0135) without that app.
+
 ### Fixed (TLS-332: land accepts CARGO_BUILD_JOBS)
 
 - `.kraken/project.yaml` sets `CARGO_BUILD_JOBS` for the whole container, and `scripts/land` refused

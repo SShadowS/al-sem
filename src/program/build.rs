@@ -18,7 +18,7 @@ use crate::program::resolve::event::{
     PublisherKind, is_platform_page_event, is_platform_table_event, platform_event_display_name,
 };
 use crate::program::str_pool::{ShareStrings, StrPool};
-use crate::program::topology::DependencyGraph;
+use crate::program::topology::{DependencyGraph, MissingDependency};
 use crate::snapshot::{AppSetSnapshot, ParsedUnit, TrustTier, parse_snapshot};
 
 /// Immutable-between-dep-changes layer: everything derived from every
@@ -661,11 +661,20 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
             if let Some((dep_unit, dep_ref)) = dep_match {
                 topology.add_dependency(from_ref, *dep_ref);
                 if crate::dependencies::version_below(&dep_unit.id.version, &dep.version) {
-                    topology.add_missing_dependency(from_ref);
+                    topology
+                        .add_missing_dependency(from_ref, MissingDependency::Outdated(*dep_ref));
                 }
             } else {
                 // Not in the snapshot: no edge (open-world), but the closure is not complete.
-                topology.add_missing_dependency(from_ref);
+                let key = if dep.app_id.is_empty() {
+                    &dep.name
+                } else {
+                    &dep.app_id
+                };
+                topology.add_missing_dependency(
+                    from_ref,
+                    MissingDependency::Absent(al_syntax::fold_identifier(key)),
+                );
             }
         }
     }

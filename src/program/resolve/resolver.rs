@@ -1846,6 +1846,22 @@ fn is_bare_builtin_or_page_intrinsic(name_lc: &str) -> bool {
         )
 }
 
+/// Whether a table extension in `from_object`'s closure whose target table is not known (none,
+/// or GUID-targeted: `#<guid>#T`, indexed under that string, not `T`) declares `name_lc`: it may
+/// extend any table (ENG-492 sol r2).
+fn unplaced_extension_declares(
+    from_object: &ObjectNode,
+    name_lc: &str,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    index
+        .untargeted_table_extensions_in(graph, from_object)
+        .into_iter()
+        .chain(index.guid_targeted_table_extensions_in(graph, from_object))
+        .any(|e| graph.routines_named(e, name_lc).next().is_some())
+}
+
 /// ENG-492: whether the platform Record method `name_lc` can take a bare call of `arity`
 /// arguments typed `args` (`platform_record_fit::Fit::May`). A literal is never a field; any
 /// other argument may be one (no expression here).
@@ -2154,6 +2170,7 @@ pub(crate) fn resolve_bare_with_args(
                 // clean Source/Abi/Opaque route; `Ambiguous` is an honest
                 // ambiguous Unknown (>1 visible candidate — never pick-first,
                 // never falls through to the catalog).
+                let table_app = table_id.app;
                 match resolve_in_table_scope(
                     from_object,
                     table_id,
@@ -2195,6 +2212,16 @@ pub(crate) fn resolve_bare_with_args(
                     TableScopeOutcome::NotVisible { access_excluded } => {
                         if let Some(r) = access_excluded {
                             note_excluded(r, &mut reason, scope_complete);
+                        }
+                        // ENG-584: the search held every loaded procedure of the table, but
+                        // one it cannot see may take the call: a dependency that is not
+                        // loaded may extend the table, or a loaded extension with no
+                        // readable target declares the name.
+                        if wants_scope
+                            && (graph.table_may_have_unseen_members(from_object.id.app, table_app)
+                                || unplaced_extension_declares(from_object, name_lc, graph, index))
+                        {
+                            *scope_complete = false;
                         }
                         // ENG-266: an access-excluded candidate never takes the call (alc
                         // binds the builtin); any other set-aside (`IndexIntegrationGap`) may.
@@ -2238,11 +2265,7 @@ pub(crate) fn resolve_bare_with_args(
                 && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc)
                 && platform_takes_bare_call(name_lc, arity, args)
                 && graph.closure_complete(from_object.id.app)
-                && !index
-                    .untargeted_table_extensions_in(graph, from_object)
-                    .into_iter()
-                    .chain(index.guid_targeted_table_extensions_in(graph, from_object))
-                    .any(|e| graph.routines_named(e, name_lc).next().is_some())
+                && !unplaced_extension_declares(from_object, name_lc, graph, index)
             {
                 return member_catalog_route(bid);
             }
@@ -15943,11 +15966,73 @@ tableextension 50104 "LX" extends "T"
         );
         let mut graph = build_graph(&units, None);
         let app = find_obj(&graph, "P").id.app;
-        graph.topology.add_missing_dependency(app);
+        graph.topology.add_missing_dependency(
+            app,
+            crate::program::topology::MissingDependency::Absent("m".into()),
+        );
         assert_eq!(
             bare(&graph, "getfilters", 0),
             "getfilters",
             "a dependency not loaded"
         );
+    }
+
+    /// ENG-584: a loaded table extension that declares `CopyStr` and whose target is not known
+    /// (none, or `#<guid>#T`) may extend page `P`'s table, so the bare `CopyStr` is undecided.
+    /// With its own target known (`T2`) it cannot take the call, and the platform's is sure.
+    #[test]
+    fn eng584_an_extension_with_no_known_target_leaves_the_table_scope_open() {
+        let src: &'static str = r#"
+table 50100 "T"
+{
+    fields { field(1; Id; Integer) { } }
+}
+table 50101 "T2"
+{
+    fields { field(1; Id; Integer) { } }
+}
+page 50102 "P"
+{
+    SourceTable = "T";
+}
+tableextension 50103 "UX" extends "T2"
+{
+    procedure CopyStr(S: Text): Text
+    begin
+    end;
+}
+"#;
+        let units = [make_unit(make_app_id("TestApp"), "P.al", src)];
+        let complete = |target: Option<&str>, name: &str| -> bool {
+            let mut graph = build_graph(&units, None);
+            for o in graph.objects.iter_mut() {
+                if al_syntax::eq_fold_identifier(&o.name, "ux") {
+                    o.extends_target = target.map(Into::into);
+                }
+            }
+            let index = ResolveIndex::build(&graph);
+            let surface = DeclSurface::build(&graph, &units);
+            let mut scope_complete = true;
+            resolve_bare_with_args(
+                find_obj(&graph, "P"),
+                name,
+                1,
+                &graph,
+                &index,
+                &surface,
+                WithState::NoWithProven,
+                &[],
+                &[],
+                None,
+                crate::program::resolve::receiver::ImplicitWith::On,
+                &mut scope_complete,
+            );
+            scope_complete
+        };
+        let by_guid = "#58400000-0000-4000-8000-0000000000aa#T";
+        assert!(complete(Some("T2"), "copystr"), "UX extends another table");
+        assert!(!complete(None, "copystr"), "untargeted UX");
+        assert!(!complete(Some(by_guid), "copystr"), "#guid#T UX");
+        assert!(complete(Some(by_guid), "uppercase"), "another name");
     }
 }

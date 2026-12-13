@@ -56,7 +56,8 @@ use crate::program::resolve::index::{ObjectRefResolution, ResolveIndex};
 /// 3 (ENG-142): `implementers_of` also lists the implementers of derived interfaces.
 /// 4 (ENG-152): interfaces by identity: `bind_interface`, `implementers_of(id)`,
 /// `implementers_for`, `interface_is_or_derives`; `unmapped_enum_implementers` by binding.
-pub const FACADE_VERSION: u32 = 4;
+/// 5 (ENG-584): `table_may_have_unseen_members`.
+pub const FACADE_VERSION: u32 = 5;
 
 /// A run of routines as resolution reads it: one candidate per routine. The
 /// declarations of a split subscriber (`program::split_decls`) are one routine
@@ -149,6 +150,8 @@ pub trait GraphReads {
     fn closure(&self, app: AppRef) -> BTreeSet<AppRef>;
     /// [`crate::program::topology::DependencyGraph::closure_complete`].
     fn closure_complete(&self, app: AppRef) -> bool;
+    /// [`crate::program::topology::DependencyGraph::table_may_have_unseen_members`].
+    fn table_may_have_unseen_members(&self, from: AppRef, home: AppRef) -> bool;
     /// Whether `exposing` names `caller` an `internalsVisibleTo` friend.
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool;
     /// [`ProgramGraph::workspace_friendless`].
@@ -323,6 +326,9 @@ impl GraphReads for ProgramGraph {
     }
     fn closure_complete(&self, app: AppRef) -> bool {
         self.topology.closure_complete(app)
+    }
+    fn table_may_have_unseen_members(&self, from: AppRef, home: AppRef) -> bool {
+        self.topology.table_may_have_unseen_members(from, home)
     }
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool {
         self.friends
@@ -570,6 +576,7 @@ pub enum Query {
     ResolveObjectByNumber(AppRef, ObjectKind, i64),
     Closure(AppRef),
     ClosureComplete(AppRef),
+    TableMayHaveUnseenMembers(AppRef, AppRef),
     IsFriend(AppRef, AppRef),
     WorkspaceFriendless,
     NoImplicitWith(AppRef),
@@ -692,6 +699,10 @@ impl GraphReads for Recorder<'_> {
     fn closure_complete(&self, app: AppRef) -> bool {
         let _g = self.note(Query::ClosureComplete(app));
         GraphReads::closure_complete(self.graph, app)
+    }
+    fn table_may_have_unseen_members(&self, from: AppRef, home: AppRef) -> bool {
+        let _g = self.note(Query::TableMayHaveUnseenMembers(from, home));
+        GraphReads::table_may_have_unseen_members(self.graph, from, home)
     }
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool {
         let _g = self.note(Query::IsFriend(exposing, caller));
