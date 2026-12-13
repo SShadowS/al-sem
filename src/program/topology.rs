@@ -17,7 +17,7 @@ pub struct DependencyGraph {
 /// A declared dependency the snapshot does not hold as declared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MissingDependency {
-    /// Not loaded: its GUID folded, or its folded name when the manifest gives no GUID.
+    /// Not loaded: its GUID folded, empty when the manifest gives none.
     Absent(String),
     /// Loaded, but below the declared minimum version: the required one may hold more.
     Outdated(AppRef),
@@ -39,44 +39,81 @@ impl DependencyGraph {
     /// Whether every app of `from`'s closure has each declared dependency loaded:
     /// then no unloaded app can add a member `from` sees (a table extension's procedure).
     pub fn closure_complete(&self, from: AppRef) -> bool {
-        self.closure(from)
-            .iter()
-            .all(|a| !self.missing_dep.contains_key(a))
+        self.missing_dep.is_empty()
+            || self
+                .closure(from)
+                .iter()
+                .all(|a| !self.missing_dep.contains_key(a))
     }
 
     /// ENG-584: whether a procedure of a table of app `home` that `from` sees may be missing
     /// from the snapshot: a dependency named in `from`'s closure is not held as declared, and
     /// it is `home` itself (too old a version) or may hold an extension of the table. An app
     /// extends a table only when it depends on the table's app, and dependencies have no
-    /// cycles, so an app `home`'s own closure depends on never extends it. Narrower than
-    /// [`Self::closure_complete`], which any missing dependency makes false.
+    /// cycles, so an app `home`'s own closure depends on never extends it. The dependencies an
+    /// outdated app lists prove nothing: the required version may have dropped them (sol r1).
+    /// Narrower than [`Self::closure_complete`], which any missing dependency makes false.
     pub fn table_may_have_unseen_members(&self, from: AppRef, home: AppRef) -> bool {
-        if self.closure_complete(from) {
+        if self.missing_dep.is_empty() {
             return false;
         }
-        let missing_of = |apps: &BTreeSet<AppRef>| -> Vec<&MissingDependency> {
-            apps.iter()
-                .filter_map(|a| self.missing_dep.get(a))
-                .flatten()
-                .collect()
-        };
-        let below_home = self.closure(home);
-        let absent_below_home = missing_of(&below_home);
-        missing_of(&self.closure(from))
+        let missing: Vec<(AppRef, &MissingDependency)> = self
+            .closure(from)
             .into_iter()
-            .any(|m| match m {
-                MissingDependency::Absent(_) => !absent_below_home.contains(&m),
-                MissingDependency::Outdated(d) => *d == home || !below_home.contains(d),
+            .flat_map(|a| {
+                self.missing_dep
+                    .get(&a)
+                    .into_iter()
+                    .flatten()
+                    .map(move |m| (a, m))
             })
+            .collect();
+        if missing.is_empty() {
+            return false;
+        }
+        let outdated: BTreeSet<AppRef> = missing
+            .iter()
+            .filter_map(|(_, m)| match m {
+                MissingDependency::Outdated(d) => Some(*d),
+                MissingDependency::Absent(_) => None,
+            })
+            .collect();
+        let below_home = self.closure_up_to(home, &outdated);
+        let absent_below_home: BTreeSet<&str> = below_home
+            .difference(&outdated)
+            .filter_map(|a| self.missing_dep.get(a))
+            .flatten()
+            .filter_map(|m| match m {
+                MissingDependency::Absent(id) => Some(id.as_str()),
+                MissingDependency::Outdated(_) => None,
+            })
+            .collect();
+        missing.into_iter().any(|(declarer, m)| match m {
+            MissingDependency::Outdated(d) if *d == home => true,
+            // `home` depends on the declarer, so also on what it requires, GUID or not.
+            _ if below_home.contains(&declarer) => false,
+            // Two apps without a GUID are never known to be the same one.
+            MissingDependency::Absent(id) => {
+                id.is_empty() || !absent_below_home.contains(id.as_str())
+            }
+            MissingDependency::Outdated(d) => !below_home.contains(d),
+        })
     }
 
     /// `from` + all transitively reachable dependencies. Cycle-safe.
     pub fn closure(&self, from: AppRef) -> BTreeSet<AppRef> {
+        self.closure_up_to(from, &BTreeSet::new())
+    }
+
+    /// [`Self::closure`], without following the dependencies of an app in `stop` (the app
+    /// itself is kept).
+    fn closure_up_to(&self, from: AppRef, stop: &BTreeSet<AppRef>) -> BTreeSet<AppRef> {
         crate::program::resolve::reads::probe();
         let mut seen = BTreeSet::new();
         let mut stack = vec![from];
         while let Some(a) = stack.pop() {
             if seen.insert(a)
+                && !stop.contains(&a)
                 && let Some(deps) = self.direct.get(&a)
             {
                 stack.extend(deps.iter().copied());
@@ -111,16 +148,21 @@ mod tests {
         assert!(only_c.contains(&c) && only_c.contains(&a) && only_c.contains(&b));
     }
 
-    /// ENG-584: workspace `W` depends on `Base`, `Base` on `Sys`. Only a missing dependency
-    /// that may depend on the table's app leaves the table's procedures open.
+    /// ENG-584: workspace `W` depends on `Base`, `Base` on `Sys`, `Sys` on `X`. Only a missing
+    /// dependency that may depend on the table's app leaves the table's procedures open.
+    ///
+    /// Red proofs (2026-12-13, each break then restored): following an outdated app's
+    /// dependencies, trusting its missing list, not reading the declaring app, and taking two
+    /// apps without a GUID for one each fail the row that names it.
     #[test]
     fn only_a_missing_app_that_may_extend_the_table_leaves_it_open() {
-        let (w, base, sys) = (AppRef(0), AppRef(1), AppRef(2));
+        let (w, base, sys, x) = (AppRef(0), AppRef(1), AppRef(2), AppRef(3));
         let absent = |id: &str| MissingDependency::Absent(id.to_string());
         let graph = |missing: &[(AppRef, MissingDependency)]| {
             let mut g = DependencyGraph::default();
             g.add_dependency(w, base);
             g.add_dependency(base, sys);
+            g.add_dependency(sys, x);
             for (from, dep) in missing {
                 g.add_missing_dependency(*from, dep.clone());
             }
@@ -146,5 +188,26 @@ mod tests {
         assert!(open(&m, sys), "the required Base may extend a Sys table");
         let m = [(base, MissingDependency::Outdated(sys))];
         assert!(!open(&m, base), "Sys cannot extend a Base table");
+        let m = [(w, absent("")), (base, absent(""))];
+        assert!(open(&m, base), "no GUID: not known to be the same app");
+        assert!(!open(&m, w), "W names both itself, GUID or not");
+        // sol r1: the loaded Sys is older than W requires. Its own dependency on M proves
+        // nothing about the required Sys, so M may depend on Base and extend its table.
+        let m = [
+            (w, MissingDependency::Outdated(sys)),
+            (w, absent("m")),
+            (sys, absent("m")),
+        ];
+        assert!(open(&m, base), "the required Sys may have dropped M");
+        let m = [
+            (w, MissingDependency::Outdated(sys)),
+            (w, absent("m")),
+            (x, absent("m")),
+        ];
+        assert!(open(&m, base), "the required Sys may have dropped X");
+        let m = [(w, absent("m")), (sys, absent("m"))];
+        assert!(!open(&m, base), "Sys as required: Base depends on M");
+        let m = [(w, MissingDependency::Outdated(sys)), (sys, absent("m"))];
+        assert!(!open(&m, base), "only Sys, which Base needs, brings M in");
     }
 }

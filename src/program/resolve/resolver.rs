@@ -1847,8 +1847,8 @@ fn is_bare_builtin_or_page_intrinsic(name_lc: &str) -> bool {
 }
 
 /// Whether a table extension in `from_object`'s closure whose target table is not known (none,
-/// or GUID-targeted: `#<guid>#T`, indexed under that string, not `T`) declares `name_lc`: it may
-/// extend any table (ENG-492 sol r2).
+/// or GUID-targeted: `#<guid>#T`, indexed under that string, not `T`) declares `name_lc`, other
+/// than as `local` (never callable from another object): it may extend any table (ENG-492 sol r2).
 fn unplaced_extension_declares(
     from_object: &ObjectNode,
     name_lc: &str,
@@ -1859,7 +1859,11 @@ fn unplaced_extension_declares(
         .untargeted_table_extensions_in(graph, from_object)
         .into_iter()
         .chain(index.guid_targeted_table_extensions_in(graph, from_object))
-        .any(|e| graph.routines_named(e, name_lc).next().is_some())
+        .any(|e| {
+            graph
+                .routines_named(e, name_lc)
+                .any(|r| r.access != Access::Local)
+        })
 }
 
 /// ENG-492: whether the platform Record method `name_lc` can take a bare call of `arity`
@@ -2021,7 +2025,9 @@ fn resolve_in_extension_base(
 /// catalog could not be searched in full, so a `Catalog` route then does NOT prove
 /// the builtin runs: the call sits inside a `with` (its frame's record may declare
 /// the name), the extension base is not resolved, the implicit-`Rec` table is out
-/// of closure, or a candidate was set aside for a reason other than access.
+/// of closure, a dependency not loaded as declared may extend that table or an extension
+/// with no known target declares the name (ENG-584), or a candidate was set aside for a
+/// reason other than access.
 ///
 /// ENG-266: a symbol-only base or table counts as searched. Its symbols omit only
 /// `local` procedures, and a base's `local` procedure never takes a bare call from
@@ -16000,6 +16006,10 @@ tableextension 50103 "UX" extends "T2"
     procedure CopyStr(S: Text): Text
     begin
     end;
+
+    local procedure PadStr(S: Text): Text
+    begin
+    end;
 }
 "#;
         let units = [make_unit(make_app_id("TestApp"), "P.al", src)];
@@ -16034,5 +16044,6 @@ tableextension 50103 "UX" extends "T2"
         assert!(!complete(None, "copystr"), "untargeted UX");
         assert!(!complete(Some(by_guid), "copystr"), "#guid#T UX");
         assert!(complete(Some(by_guid), "uppercase"), "another name");
+        assert!(complete(Some(by_guid), "padstr"), "a local procedure");
     }
 }

@@ -613,8 +613,8 @@ pub fn build_program_graph(snap: &AppSetSnapshot, abi_cache: &AbiCache) -> Progr
 }
 
 /// Wire the real dependency topology from each unit's `declared_deps`
-/// (GUID-match preferred; name+version fallback; deps absent from the
-/// snapshot are silently skipped — open-world assumption). Shared by
+/// (GUID-match preferred; name+version fallback; a dep absent from the
+/// snapshot gets no edge and is recorded as [`MissingDependency`]). Shared by
 /// [`build_dep_layer`] — pure manifest data, unaffected by which workspace
 /// source files changed.
 fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> DependencyGraph {
@@ -666,14 +666,9 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
                 }
             } else {
                 // Not in the snapshot: no edge (open-world), but the closure is not complete.
-                let key = if dep.app_id.is_empty() {
-                    &dep.name
-                } else {
-                    &dep.app_id
-                };
                 topology.add_missing_dependency(
                     from_ref,
-                    MissingDependency::Absent(al_syntax::fold_identifier(key)),
+                    MissingDependency::Absent(al_syntax::fold_identifier(&dep.app_id)),
                 );
             }
         }
