@@ -3790,8 +3790,8 @@ fn land_off_x86_64_refuses_product_code() {
 
 /// ⟨TLS-323⟩ The same on a machine approved for timed runs (its entry on master): product
 /// code passes when cdo-gate left the proof for exactly the landing's tree, base and entry,
-/// and stops at the end without it. With `--no-speed`, or a local master that is not
-/// origin's, it stops at once. No product code: no `--no-speed` needed, as cdo-gate can run
+/// and stops at the end without it. With `--no-speed`, a local master that is not origin's,
+/// or a branch of scripts in the same batch, it stops at once. No product code: no `--no-speed` needed, as cdo-gate can run
 /// its speed phase here.
 #[cfg(target_os = "linux")]
 #[test]
@@ -3803,12 +3803,14 @@ fn land_off_x86_64_lands_product_code_with_its_speed_proven() {
     git::run(&r.main, &["add", "scripts/timed-hosts"]);
     git::run(&r.main, &["commit", "-qm", "approve"]);
     git::run(&r.main, &["push", "-q", "origin", "master"]);
+    r.branch("tools/tls-66-y", &[("scripts/y", b"y")]);
     // cdo-speed beside land reads the entry from its own checkout: make that this one.
     std::fs::write(r.root.join(".git"), "gitdir: main/.git\n").unwrap();
     let host = ("KRAKEN_TARGET", "host:test");
     let prove = "d=$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed; mkdir -p \"$d\"; \
          t=$(git rev-parse 'HEAD^{tree}'); \
-         echo \"speed-passed base=$(git rev-parse master) tree=$t entry=$(git rev-parse master:scripts/timed-hosts)\" > \"$d/$t\"";
+         echo \"speed-passed base=$(git rev-parse master) tree=$t entry=$(git rev-parse master:scripts/timed-hosts) \
+host=host:test grammar=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\" > \"$d/$t\"";
     let land = |args: &[&str], hook: &str| {
         let mut all = vec!["--gh-ci"];
         all.extend_from_slice(args);
@@ -3826,6 +3828,20 @@ fn land_off_x86_64_lands_product_code_with_its_speed_proven() {
     let (code, text) = land(&["--dry-run", "tools/tls-65-agents"], "");
     assert_eq!(code, Some(0), "{text}");
 
+    let refs = r.refs();
+    for dry in [&["--dry-run"][..], &[]] {
+        let (code, text) = land(
+            &[dry, &["tools/tls-66-y", "tools/tls-59-x"]].concat(),
+            prove,
+        );
+        assert_eq!(code, Some(1), "{text}");
+        assert!(
+            text.contains("refused: f59.txt is product code, and the same landing changes scripts/y: land the scripts first"),
+            "{text}"
+        );
+        assert_eq!(r.refs(), refs, "{text}");
+    }
+
     let (code, text) = land(&["--no-speed=x", "tools/tls-59-x"], prove);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("not with --no-speed"), "{text}");
@@ -3836,8 +3852,9 @@ fn land_off_x86_64_lands_product_code_with_its_speed_proven() {
 }
 
 /// ⟨TLS-323⟩ merge-and-push by hand off x86-64: a trusted gate record is not enough for
-/// product code. Without the proof of its speed nothing moves; with it, or on x86-64
-/// without it, the merge is pushed.
+/// product code. Without the proof of its speed nothing moves, nor with it when the branch
+/// holds one branch of scripts and one of product code; with it, or on x86-64 without it, the
+/// merge is pushed.
 #[cfg(target_os = "linux")]
 #[test]
 fn merge_and_push_off_x86_64_needs_the_speed_proof() {
@@ -3906,8 +3923,29 @@ fn merge_and_push_off_x86_64_needs_the_speed_proof() {
     let proofs = r.main.join(".git/speed-passed");
     std::fs::create_dir_all(&proofs).unwrap();
     let blob = rev("master:scripts/timed-hosts");
-    let line = format!("speed-passed base={before} tree={tree} entry={blob}\n");
-    std::fs::write(proofs.join(&tree), line).unwrap();
+    let grammar = r.git(&r.grammar(), &["rev-parse", "HEAD"]);
+    let prove = |tree: &str| {
+        let line = format!(
+            "speed-passed base={before} tree={tree} entry={blob} host=host:test grammar={grammar}\n"
+        );
+        std::fs::write(proofs.join(tree), line).unwrap();
+    };
+    r.branch("tools/tls-66-y", &[("scripts/y", b"y")]);
+    r.branch("tools/tls-67-p", &[("f67.txt", b"67")]);
+    let both = "landing/both";
+    git::run(&r.main, &["switch", "-qc", both, "tools/tls-66-y"]);
+    git::run(&r.main, &["merge", "-q", "--no-edit", "tools/tls-67-p"]);
+    git::run(&r.main, &["switch", "-q", "master"]);
+    prove(&gated(both));
+    let (code, text) = push("aarch64", both);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("the same landing changes scripts/y: land the scripts first"),
+        "{text}"
+    );
+    assert_eq!((rev("master"), remote()), (before.clone(), before.clone()));
+
+    prove(&tree);
     let (code, text) = push("aarch64", "tools/tls-58-x");
     assert_eq!(code, Some(0), "{text}");
     assert_ne!(remote(), before);

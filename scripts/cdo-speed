@@ -191,22 +191,30 @@ CDO_SPEED_BUILD_LOCK_WAIT_S (900 s), or whose lock fails, does nothing there and
 with its own last line `cdo-speed: REFUSED: <why, and the holder>` and speed.json
 `verdict: "REFUSED"` (cdo-gate's summary says REFUSED, never a speed failure). A run under load exits as any other, labelled. Linux only (/proc).
 
-⟨TLS-323⟩ Off x86-64 (the Snapdragon laptop) a run needs the owner's entry for the machine in
-master's scripts/timed-hosts (`--timed-host` says yes or why not), and differs so:
+⟨TLS-323⟩ Off x86-64 (the Snapdragon laptop) a run needs an entry for the machine in local
+master's scripts/timed-hosts (`--timed-host` says yes or why not; to publish product code the
+published master must have the same file, `cdo-gate --may-publish`), and differs so:
   - no heat rule: no wait, no watch, no heat VOID; the waits for CPU pressure stay;
   - the laptop's gate is held still from before the first timed call until the servers are
-    closed. A hold or a timing that did not last, or lost mains power, is VOID (66). A process
-    killed for memory, or a host sleep that can't be read, is "cannot run" (2);
+    closed. A hold or a timing that did not last is VOID (66), so is a server process that
+    could not be ended, and mains power not seen at a reading after the first timed call began
+    (at each block's start and after the last call; not between them). A process killed for
+    memory, or a host sleep that can't be read, is "cannot run" (2);
+  - a timed call that fails is "cannot run", never FAIL: the run was not timed whole;
   - every judged row needs its counts, whole, on both sides, else "cannot run"; so does a run
     without a judged model build, test universe or round total, and a row whose sides differ
     in the clock AND in cycles per instruction (beyond the bands above, on any pair): no
     reading can tell the machine from the change there, so run it again;
-  - builds start one at a time with the entry's number of jobs, and none beside another
-    run's CDO hold (exit 69, not run).
+  - a build uses the entry's number of jobs, and in a small container (scripts/mem-floor) none
+    starts beside another run's CDO hold (exit 69, not run);
+  - TERM and HUP close the servers and let the gate go before the run ends (143, 129).
+There a run first removes an older result in `--out`, but not when its arguments are refused
+(exit 2, usage): then the folder is left as it was, so read the exit code first.
 `--trial` is for the runs that decide about an entry: started by hand, it writes
 speed-trial.json (`outcome`, never `verdict`) and speed-trial-load.jsonl (a line a second: how
 busy each core was, the memory), ends with `cdo-speed: TRIAL (no verdict): ...` and always
-exits 2. No gate reads it.
+exits 2. No gate reads it. One stopped early, by its arguments or on a machine without an
+entry, exits 2 too, but may write no file and no such last line.
 """
 import argparse
 import errno
@@ -346,7 +354,7 @@ TEST_HOOKS = ("CDO_SPEED_INSTR_ATTACH_S", "CDO_SPEED_INSTR_STOP_S",  # TLS-164
               # TLS-312: honoured only under a test (`HEAT_TEST_HOOKS`)
               "CDO_SPEED_HEAT_WATCH", "CDO_SPEED_HEAT_SAMPLE_S", "CDO_SPEED_PKG_VOID_S",
               "CDO_SPEED_THERMAL_READ_HANG", "CDO_SPEED_TEST_BARRIERS",
-              # TLS-323: off x86-64 only, and only under a test (`GATE_TEST_HOOKS`)
+              # TLS-323: read off x86-64 only, where every name here is refused outside a test
               "CDO_SPEED_GATE_START_S", "CDO_SPEED_GATE_END_S", "CDO_SPEED_POWER_DIR")
 # ⟨TLS-312⟩ Refused outside a live test mark (`under_test`), as CDO_SPEED_THERMAL_DIR:
 # each can switch the heat watch off or change what it sees.
@@ -747,10 +755,13 @@ def stop_if_void_at_admission(block):
     """⟨TLS-312 r1, Fable M4⟩ A block whose fresh admission read is already at the
     VOID level cannot count: stop the run now (a "cannot run" stop, VOID 66 from
     the block's watch record) rather than time it to the end. Not in the A/A. ⟨TLS-323⟩
-    The same for a block that starts with the laptop's gate hold already lost."""
-    if GATE and GATE.p.poll() is not None:
-        raise SystemExit(f"cdo-speed: the laptop's gate hold had ended (exit {GATE.p.returncode}) "
-                         f"as {block} started: stopped before its timed work")
+    The same for a block that starts with the laptop's gate hold or mains power lost."""
+    if GATE:
+        if GATE.p.poll() is not None:
+            raise SystemExit("cdo-speed: the laptop's gate hold had ended (exit "
+                             f"{GATE.p.returncode}) as {block} started: stopped before its "
+                             "timed work")
+        GATE.need_mains(f"as {block} started")
     rec = HEAT[-1][1] if HEAT and HEAT[-1][0] == block else None
     c = (rec or {}).get("admit_fresh_c")
     if not AA_MODE and c is not None and c >= ACPITZ_VOID_C:
@@ -1537,8 +1548,9 @@ def result(value):
 
 
 def drop_results(outdir):
-    """⟨TLS-323⟩ Remove what an earlier run left in `--out`, before anything can stop this one:
-    an old PASS must never be read as this run's. The refusal, or None."""
+    """⟨TLS-323⟩ Remove what an earlier run left in `--out`, before anything but a refused
+    argument can stop this one: an old PASS must never be read as this run's. The refusal, or
+    None."""
     for name in ("speed.json", "speed-trial.json", "speed-trial-load.jsonl"):
         path = os.path.join(outdir, name)
         try:
@@ -1726,7 +1738,7 @@ TIMED_HOST_FIELDS = dict(machine=str, state=str, floor_gb=int, jobs=int, cpus=st
 def timed_host(repo):
     """⟨TLS-323⟩ Whether this machine (off x86-64) may run timed work: (its entry in
     scripts/timed-hosts, None) or (None, why not). `state` is `open`, or `trial` (only
-    `--trial`, by hand). Read from master, never from the checkout: a branch can't approve
+    `--trial`, by hand). Read from local master, never from the checkout: a branch can't approve
     itself. Any doubt refuses: a field missing, unknown or given twice, other CPUs than
     the entry's. `blob` is added: the file's id, which a proof of a speed PASS names."""
     here = os.environ.get("KRAKEN_TARGET")
@@ -1766,11 +1778,6 @@ def timed_host(repo):
 # where nothing below is asked or read. Set before its ssh starts, so `__main__`'s `finally`
 # ends it whatever way the run goes.
 GATE = None
-GATE_START_S = float(os.environ.get("CDO_SPEED_GATE_START_S", "1200"))  # env: tests
-GATE_END_S = float(os.environ.get("CDO_SPEED_GATE_END_S", "30"))  # env: tests
-# Refused there outside a test, as HEAT_TEST_HOOKS.
-GATE_TEST_HOOKS = ("CDO_SPEED_GATE_START_S", "CDO_SPEED_GATE_END_S", "CDO_SPEED_POWER_DIR",
-                   "CDO_GATE_CGROUP", "CDO_GATE_MEMINFO")
 GATE_HELD = b"gate-cmd: held"
 CGROUP_DIR = os.environ.get("CDO_GATE_CGROUP", "/sys/fs/cgroup")  # env: tests (mem-floor's)
 POWER_DIR = os.environ.get("CDO_SPEED_POWER_DIR", "/sys/class/power_supply")  # env: tests
@@ -1788,8 +1795,10 @@ def read_text(path):
 def off_mains():
     """Why the laptop is not known to run on mains power, or None. Only its USB-C
     sources say (`ucsi-source-psy-*/online`); `qcom-battmgr-*` reads 0 while plugged in."""
-    names = [n for n in (os.listdir(POWER_DIR) if os.path.isdir(POWER_DIR) else [])
-             if n.startswith("ucsi-source-psy-")]
+    try:
+        names = [n for n in os.listdir(POWER_DIR) if n.startswith("ucsi-source-psy-")]
+    except OSError as e:
+        return f"no mains power seen ({POWER_DIR} can't be read: {e.strerror})"
     reads = {n: read_text(os.path.join(POWER_DIR, n, "online")) for n in sorted(names)}
     if "1" in reads.values():
         return None
@@ -1806,8 +1815,8 @@ def memory_kills():
 class GateHold:
     """⟨TLS-323⟩ The laptop kept still for the whole timing: other lanes' test runs and pushes
     go through its gate (`gate-cmd`), and `hold` keeps both out from the line `gate-cmd:
-    held` until this process closes the pipe, or dies. Exit 0 then says it was held
-    throughout. Our own hold of the CDO slot and its timing are checked by their ids
+    held` until this process closes the pipe, or dies. Exit 0 after that close says it was
+    held throughout. Our own hold of the CDO slot and its timing are checked by their ids
     (`ids`, from timed_hold), since another start with our token looks the same.
 
     `finish` is the one end: after the last timed call, with the servers closed and before
@@ -1818,16 +1827,38 @@ class GateHold:
         self.repo, self.ids, self.floor_gb = repo, ids, floor_gb
         self.p = None
         self.void, self.cannot, self.done = [], [], False
+        # Read here, not at import: a bad value must break no other run.
+        try:
+            self.start_s = float(os.environ.get("CDO_SPEED_GATE_START_S", "1200"))  # env: tests
+            self.end_s = float(os.environ.get("CDO_SPEED_GATE_END_S", "30"))  # env: tests
+        except ValueError as e:
+            refuse(f"a wait for the laptop's gate is no number ({e}): timed nothing")
+
+    def mains(self, where):
+        """Why mains power is not seen now, or None. Once a timed call began, power lost at
+        any reading voids the run, also when it is back at the next."""
+        why = None if self.done else off_mains()
+        if why and SUSPENDS is not None and SUSPENDS.calls is not None:
+            self.void.append(f"{why} {where}")
+        return why
+
+    def need_mains(self, where):
+        """Stop the run here without mains power: exit 2 before the first timed call, VOID
+        after it."""
+        if why := self.mains(where):
+            if SUSPENDS.calls is None:
+                refuse(f"{why} {where}: timed nothing")
+            raise SystemExit(f"cdo-speed: {why} {where}: stopped")
 
     def start(self):
         """Hold the gate, or stop the run (exit 2) with nothing timed."""
         if why := off_mains():
             refuse(f"{why}: timed nothing")
-        deadline = time.monotonic() + GATE_START_S
+        deadline = time.monotonic() + self.start_s
         for host in (0, 1):
             n = int(deadline - time.monotonic()) - 30
             if n <= 0:
-                refuse(f"the laptop's gate was not held within {GATE_START_S:g} s: timed nothing")
+                refuse(f"the laptop's gate was not held within {self.start_s:g} s: timed nothing")
             rc = self.ask(host, n, deadline)
             if rc is None:
                 break
@@ -1871,7 +1902,7 @@ class GateHold:
         while True:
             left = deadline - time.monotonic()
             if left <= 0 or not select.select([fd], [], [], left)[0]:
-                refuse(f"the laptop's gate did not answer within {GATE_START_S:g} s: timed nothing")
+                refuse(f"the laptop's gate did not answer within {self.start_s:g} s: timed nothing")
             c = os.read(fd, 1)
             if not c:
                 rc = self.close()
@@ -1903,7 +1934,7 @@ class GateHold:
         except OSError:
             pass
         try:
-            return self.p.wait(timeout=GATE_END_S)
+            return self.p.wait(timeout=self.end_s)
         except subprocess.TimeoutExpired:
             self.p.kill()
             self.p.wait()
@@ -1917,15 +1948,15 @@ class GateHold:
             self.close()  # no timed call began: nothing to void
             return
         lost = self.lost()
+        # Already gone before we let it go: it ended by itself, so exit 0 says nothing.
+        early = self.p.poll() is not None
         rc = self.close()
         if lost:
             self.void.append(lost)
-        if rc != 0:
-            self.void.append("the laptop's gate was not held to the end ("
-                             + (f"exit {rc}" if rc is not None else f"no exit in {GATE_END_S:g} s")
-                             + ")")
-        if why := off_mains():
-            self.void.append(f"{why} after the last call")
+        if early or rc != 0:
+            how = f"exit {rc}" if rc is not None else f"no exit in {self.end_s:g} s"
+            self.void.append(f"the laptop's gate was not held to the end ({how}"
+                             f"{', before it was let go' if early else ''})")
         if (kills := memory_kills()) != self.kills:
             self.cannot.append("a process was killed for memory during the timing, or the count "
                                f"can't be read ({self.kills} -> {kills})")
@@ -2734,11 +2765,11 @@ def file_sha256(path):
     return h.hexdigest()
 
 
-def write_json_atomic(path, value):
+def write_json_atomic(path, value, indent=None):
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
     try:
         with os.fdopen(fd, "w") as f:
-            json.dump(value, f)
+            json.dump(value, f, indent=indent)
         os.replace(tmp, path)
     except OSError:
         if os.path.exists(tmp):
@@ -3404,6 +3435,23 @@ def instr_probe():
     return (), f"perf cannot count user-mode instructions here ({why}); scripts/perf-probe"
 
 
+# ⟨TLS-323⟩ Every server started and not closed yet, also one whose `__init__` failed.
+OPEN_SERVERS = []
+
+
+def close_servers():
+    """⟨TLS-323⟩ Close every open server, the others too when closing one raises; the first
+    such error is raised at the end."""
+    error = None
+    while OPEN_SERVERS:
+        try:
+            OPEN_SERVERS[-1].close()  # takes itself off the list first
+        except BaseException as e:
+            error = error or e
+    if error:
+        raise error
+
+
 class Server:
     """One `alsem mcp` server over stdio (newline-delimited JSON-RPC)."""
 
@@ -3415,6 +3463,7 @@ class Server:
             [exe, "mcp", "--workspace", ws, "--output-root", self.root],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err,
             env=child_env(env))
+        OPEN_SERVERS.append(self)
         self.buf = b""
         self.next_id = 0
         # pid -> the highest VmHWM read for it (kept after the process exits).
@@ -3717,6 +3766,8 @@ class Server:
     CLOSE_WAIT_S = float(os.environ.get("CDO_SPEED_CLOSE_WAIT_S", "30"))  # env: tests
 
     def close(self):
+        if self in OPEN_SERVERS:
+            OPEN_SERVERS.remove(self)
         # ⟨TLS-79⟩ The whole tree must be gone: an engine child left behind keeps
         # its model resident, which is what made a build beside it slower.
         # ⟨TLS-126⟩ Each with its start time (read with its parent link) and a pidfd
@@ -3748,6 +3799,7 @@ class Server:
                 log(f"server {self.name}: child {k} still alive {self.CLOSE_WAIT_S:g} s after "
                     f"the close, NOT killed: {why}; its memory may still be resident "
                     "(the next build's timing may be skewed)")
+        unkilled = [k for k, _ in left if (k, starts[k]) not in signalled]
         left = signalled
         deadline = time.monotonic() + 5
         while left and time.monotonic() < deadline:
@@ -3756,6 +3808,16 @@ class Server:
         for k, _ in left:
             log(f"server {self.name}: child {k} survived SIGKILL: its memory may still be "
                 f"resident (the next build's timing may be skewed)")
+        if GATE:
+            # ⟨TLS-323⟩ What is left runs beside the next calls, or beyond the gate hold.
+            alive = unkilled + [k for k, _ in left]
+            try:
+                self.p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                alive.append(self.p.pid)
+            if alive:
+                GATE.void.append(f"server {self.name} left processes that could not be ended "
+                                 f"({', '.join(map(str, alive))})")
         for fd in handles.values():
             if type(fd) is int:
                 os.close(fd)
@@ -3776,6 +3838,8 @@ def timed_call(server, side, cid, tool, args, rnd, warm_pass, tag, records):
     load = load_1min()
     pressure, _ = cpu_pressure()
     what = f"{tag} {cid} {side}"
+    if GATE and SUSPENDS.calls is None:
+        GATE.need_mains("before the first timed call")
     before = SUSPENDS.note(f"before {what}") if SUSPENDS else 0
     # Read again even when the call fails or times out (review, sol): the
     # verdict then still says the host slept.
@@ -4102,7 +4166,7 @@ def main():
                          "verdict)`, never PASS, FAIL or VOID")
     ap.add_argument("--timed-host", action="store_true",
                     help="TLS-323: only say whether this machine may run timed work: exit 0 yes "
-                         "(every x86-64 host; elsewhere an open entry in master's "
+                         "(every x86-64 host; elsewhere an open entry in local master's "
                          "scripts/timed-hosts), 3 only a trial by hand, anything else no, and why")
     ap.add_argument("--trial", action="store_true",
                     help="TLS-323: a run by hand off x86-64 that judges nothing: speed-trial.json, "
@@ -4164,8 +4228,8 @@ def main():
         if host and host["state"] == "trial" and not TRIAL:
             why = f"{host['machine']} is in trial: only a run by hand with --trial"
         elif host and not under_test():
-            why = next((f"{k} is a test hook: unset it for a real run"
-                        for k in GATE_TEST_HOOKS if k in os.environ), None)
+            why = next((f"{k} is a test hook: unset it for a real run" for k in (
+                *TEST_HOOKS, "CDO_GATE_CGROUP", "CDO_GATE_MEMINFO") if k in os.environ), None)
         if host and not why:
             # Switches for what this host has not (a heat rule) or can't do without (counts).
             why = next((f"{k} is not for this host: unset it" for k in (
@@ -4180,6 +4244,18 @@ def main():
             return 2
         WATCH_ON, WATCH_OFF_WHY = False, "no heat rule on this host"
         os.environ["CARGO_BUILD_JOBS"] = str(host["jobs"])
+        # TERM and HUP end the run as an error does: the servers closed, then the gate let
+        # go. A second one must not cut that short. One ignored at the start (nohup) stays so.
+        caught = [s for s in (signal.SIGTERM, signal.SIGHUP)
+                  if signal.getsignal(s) == signal.SIG_DFL]
+
+        def unwind(signum, _frame):
+            for s in caught:
+                signal.signal(s, signal.SIG_IGN)
+            raise SystemExit(128 + signum)
+
+        for s in caught:
+            signal.signal(s, unwind)
 
     def may_build():
         if host and (why := slot_refusal(repo)):
@@ -4600,12 +4676,10 @@ def main():
         # ⟨TLS-312⟩ And so is one in a run the heat rule voids (the blocks' watches
         # were finished in their own `finally`, before this).
         if GATE:
-            for s in servers.values():  # before the gate hold ends (void_now)
-                s.close()
-            servers = {}
+            GATE.mains("after the last call")
+            close_servers()  # before the gate hold ends (void_now)
         void_line, void = void_now()
-        cannot = GATE.cannot if GATE else []
-        log(f"{'call failed' if void_line or AA_MODE or cannot or TRIAL else 'FAIL'}: {what}; "
+        log(f"{'call failed' if void_line or AA_MODE or GATE else 'FAIL'}: {what}; "
             "nothing is judged on a failed call")
         for line in err or ["(no stderr)"]:
             log(f"  | {line}")
@@ -4617,21 +4691,22 @@ def main():
             write_partial("VOID", [f"call failed: {what}", void_line], void)
             log(void_line + hot_label() + watch_label())
             return suspend_log.VOID_EXIT
-        if cannot:  # ⟨TLS-323⟩ a memory kill is one way a call fails
-            write_partial("CANNOT RUN", [f"call failed: {what}", *cannot])
+        if GATE:
+            # ⟨TLS-323⟩ No speed verdict off x86-64: it was not timed whole. A memory kill
+            # is one way a call fails.
+            cannot = [f"call failed: {what}: {'; '.join(err or ['(no stderr)'])}", *GATE.cannot]
+            write_partial("CANNOT RUN", cannot)
             log(f"CANNOT RUN: {'; '.join(cannot)}")
             return 2
         write_partial("FAIL", [f"call failed: {what}"])
-        if TRIAL:
-            log(f"would be FAIL: call failed: {what}")
-            return 2
         label = under_load_label(calm, blocks) + hot_label() + SUSPENDS.label() + watch_label()
         if label:
             log(f"FAIL{label}")
         return 1
     finally:
-        for s in servers.values():
-            s.close()
+        if GATE:
+            GATE.mains("after the last call")
+        close_servers()
 
     # ⟨ENG-110⟩ The IR cache rows: untimed fills, reported builds; a label, never a failure.
     # ⟨TLS-323⟩ Not off x86-64: the gate hold ends with the judged timing.
@@ -4863,8 +4938,8 @@ def main():
                        # ⟨TLS-323⟩ The entry this run was approved by, off x86-64 only
                        # (cdo-gate's proof of a speed PASS names its `blob`).
                        **(dict(timed_host=host) if host else {})))
-    with open(os.path.join(outdir, name), "w") as f:
-        json.dump(value, f, indent=1)
+    write_json_atomic(os.path.join(outdir, name), value, indent=1)
+    os.chmod(os.path.join(outdir, name), 0o644)  # not the temp file's 0600
     log(f"build {t_built - t_start:.0f} s, timing {elapsed - (t_built - t_start):.0f} s, "
         f"load average {load0:.1f} at the start, {load_1min():.1f} at the end; "
         f"CPU stall share of this container: {shares_text(blocks)}")

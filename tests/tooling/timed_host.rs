@@ -24,6 +24,19 @@ const MID: &str = "echo 'gate-cmd: held'
 until grep -qhs '^[1-9]' \"$STUB_DIR\"/cpuns.*; do sleep 0.05; done
 ";
 
+/// A granted hold that then waits until a round's call has ended (a server's 8th: the last
+/// timed block runs, five more calls on that server to come).
+const IN_ROUND: &str = "echo 'gate-cmd: held'
+until grep -qhsE '^([89]|[1-9][0-9])[0-9]{9}$' \"$STUB_DIR\"/instr.*; do sleep 0.05; done
+";
+
+/// After a hold: each server still running once it is let go, into `bad`.
+const LATE: &str = "cat >/dev/null
+for f in /proc/[0-9]*/cmdline; do
+    tr '\\0' ' ' <\"$f\" 2>/dev/null | grep -q \"^python3 ${LAPTOP}alsem\" && echo \"late $f\" >> \"$LAPTOP/bad\"
+done
+true";
+
 /// This process's CPUs as the kernel lists them (an entry's `cpus`).
 pub(crate) fn my_cpus() -> String {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
@@ -316,14 +329,29 @@ fn timed_host_needs_a_whole_entry_on_master() {
         "{text}"
     );
 
-    // A stand-in for the power files or the container's memory is no real run's.
+    // No stand-in is a real run's: each test hook alone stops it, not only those this
+    // laptop's rules read. (No such workspace: a run that went on would stop there.)
     let open = Laptop::new();
-    let (code, text) = open.speed(HELD, &[("CDO_SLOT_TEST_KEEPER_OWNER", "")]);
-    assert_eq!(code, Some(2), "{text}");
-    assert!(
-        text.contains("CDO_SPEED_POWER_DIR is a test hook") && open.ssh_calls().is_empty(),
-        "{text}"
-    );
+    for hook in [
+        "CDO_SPEED_POWER_DIR",
+        "CDO_GATE_CGROUP",
+        "CDO_GATE_MEMINFO",
+        "CDO_SPEED_PERF",
+        "CDO_HOST_SUSPENDED_FILE",
+    ] {
+        let mut cmd = crate::clean_env::command("python3");
+        cmd.arg(open.repo.join("scripts/cdo-speed"))
+            .arg("/nonexistent");
+        for k in ["CDO_SLEEP_LOG", "CDO_SPEED_THERMAL_DIR", "CDO_GATE_CGROUP"] {
+            cmd.env_remove(k);
+        }
+        cmd.env("KRAKEN_TARGET", "host:test")
+            .env("CDO_SLOT_TEST_KEEPER_OWNER", "")
+            .env(hook, "x");
+        let (code, text) = said(crate::on_host(&mut cmd, "aarch64"));
+        assert_eq!(code, Some(2), "{hook}: {text}");
+        assert!(text.contains(&format!("{hook} is a test hook")), "{text}");
+    }
 
     // x86-64: yes, and git is never asked.
     l.put(
@@ -347,7 +375,12 @@ fn x86_runs_never_ask_the_laptops_gate() {
     l.put("cgroup/memory.events", "garbage");
     l.put("power/ucsi-source-psy-b/online", "0");
     let script = l.repo.join("scripts/cdo-speed");
-    let (code, text) = l.speed_by(&script, "x86_64", "exit 64", &[]);
+    // Nor does a bad value of its test hooks matter here.
+    let bad = [
+        ("CDO_SPEED_GATE_START_S", "x"),
+        ("CDO_SPEED_GATE_END_S", "x"),
+    ];
+    let (code, text) = l.speed_by(&script, "x86_64", "exit 64", &bad);
     assert_eq!(code, Some(0), "{text}");
     assert!(l.ssh_calls().is_empty(), "{text}");
 }
@@ -408,6 +441,24 @@ fn laptop_slot_times_only_for_a_caller_holding_the_gate() {
     mixed[2] = "0123456789abcdef";
     assert_eq!(probe(&mixed.join(" ")).0, Some(1), "no commit mark");
     assert_eq!(probe("a b c").0, Some(2));
+}
+
+/// cdo-slot says "already timed" (4) and writes no ids: cdo-speed has no timing of its own
+/// to check at the end, so it times nothing and never asks the gate.
+#[test]
+fn laptop_run_needs_the_ids_of_its_own_timing() {
+    let l = Laptop::new();
+    let slot = l.repo.join("scripts/cdo-slot");
+    std::fs::rename(&slot, l.repo.join("scripts/cdo-slot.real")).unwrap();
+    let stub = "#!/bin/bash\n[ \"$1\" != acquire ] || exit 4\nexec bash \"$0.real\" \"$@\"\n";
+    std::fs::write(&slot, stub).unwrap();
+    let (code, text) = l.speed(HELD, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("gave this run no timing of its own"),
+        "{text}"
+    );
+    assert!(l.ssh_calls().is_empty() && !l.served(), "{text}");
 }
 
 /// Kill whoever has the lock file `f` open, and wait until nobody has.
@@ -478,7 +529,13 @@ true"#
 #[test]
 fn laptop_run_starts_nothing_without_the_exact_held() {
     let silent = [("CDO_SPEED_GATE_START_S", "31.5")];
-    let cases: [(&str, &[Var], usize, &str); 8] = [
+    let cases: [(&str, &[Var], usize, &str); 9] = [
+        (
+            HELD,
+            &[("CDO_SPEED_GATE_START_S", "x")],
+            0,
+            "a wait for the laptop's gate is no number",
+        ),
         (
             "echo 'gate-cmd: held now'; cat >/dev/null",
             &silent,
@@ -569,8 +626,9 @@ fn laptop_run_needs_power_memory_and_clock_readings() {
 }
 
 /// After the first timed call a lost proof wins over any verdict: VOID (66) when the gate,
-/// our own timing or mains power did not last; no verdict (2) when a process was killed for
-/// memory or the host's sleep can't be read. speed.json says the same.
+/// our own timing or mains power did not last, also when the hold ended with exit 0 in the
+/// last block, or the power is back once the servers are closed; no verdict (2) when a process
+/// was killed for memory or the host's sleep can't be read. speed.json says the same.
 #[test]
 fn laptop_run_has_no_verdict_when_a_proof_is_lost() {
     // Our timing's keeper killed, then a second timing of the same token and hold.
@@ -583,8 +641,21 @@ cat >/dev/null"#
     );
     let mid = |what: &str| format!("{MID}{what}\ncat >/dev/null");
     let cases = [
-        (format!("{MID}exit 75"), 66, "held to the end (exit 75)"),
+        (format!("{MID}exit 75"), 66, "held to the end (exit 75, "),
+        (
+            format!("{IN_ROUND}exit 0"),
+            66,
+            "held to the end (exit 0, before it was let go)",
+        ),
         (format!("{HELD}; exit 75"), 66, "held to the end (exit 75)"),
+        (
+            format!(
+                "{IN_ROUND}p=\"$LAPTOP/power/ucsi-source-psy-b/online\"
+echo 0 > \"$p\"; cat >/dev/null; echo 1 > \"$p\""
+            ),
+            66,
+            "after the last call",
+        ),
         (format!("{HELD}; exec sleep 60"), 66, "(no exit in 3 s)"),
         (other_timing, 66, "its timing ended"),
         (
@@ -631,6 +702,18 @@ cat >/dev/null"#
                 }
             });
         }
+        // Power lost after the gate is held and before the first timed call: nothing was
+        // timed, so the run stops there as one that never began.
+        s.spawn(|| {
+            let l = Laptop::new();
+            let mains = l.path("power/ucsi-source-psy-b/online");
+            let mains = mains.display().to_string();
+            let (code, text) = l.speed(HELD, &[("STUB_UNPLUG", &mains)]);
+            assert_eq!(code, Some(2), "{text}");
+            let why = "before the first timed call: timed nothing";
+            assert!(text.contains(why), "{text}");
+            assert_eq!(l.verdict(), "REFUSED", "{text}");
+        });
     });
 }
 
@@ -640,12 +723,23 @@ cat >/dev/null"#
 /// has no trial.
 #[test]
 fn laptop_trial_judges_nothing() {
-    let init = ("STUB_INIT_FAIL_HEAD", "1");
-    let cases: [(&str, (&str, &str), &str, &str); 4] = [
-        (HELD, ("STUB", "1"), "would be PASS", "PASS"),
-        (HELD, ("STUB_FAIL_CALL_HEAD", "2"), "would be FAIL", "FAIL"),
-        (HELD, init, "CANNOT RUN", "CANNOT RUN"),
-        ("exit 75", ("STUB", "1"), "(exit 75)", "REFUSED"),
+    let slower: &[Var] = &[("STUB_SECOND_FACTOR", "1.0"), ("STUB_CPI_HEAD", "1.5")];
+    let cases: [(&str, &[Var], &str, &str); 5] = [
+        (HELD, &[], "would be PASS", "PASS"),
+        (HELD, slower, "would be FAIL", "FAIL"),
+        (
+            HELD,
+            &[("STUB_FAIL_CALL_HEAD", "2")],
+            "CANNOT RUN: call failed",
+            "CANNOT RUN",
+        ),
+        (
+            HELD,
+            &[("STUB_INIT_FAIL_HEAD", "1")],
+            "CANNOT RUN",
+            "CANNOT RUN",
+        ),
+        ("exit 75", &[], "(exit 75)", "REFUSED"),
     ];
     std::thread::scope(|s| {
         for (ssh, env, why, outcome) in cases {
@@ -653,7 +747,7 @@ fn laptop_trial_judges_nothing() {
                 let l = Laptop::with(&format!("[{}]", entry("trial", "")));
                 l.put("state---trial/out/speed.json", r#"{"verdict": "PASS"}"#);
                 let script = l.repo.join("scripts/cdo-speed");
-                let (code, text) = l.speed_with(&script, "aarch64", &["--trial"], ssh, &[env]);
+                let (code, text) = l.speed_with(&script, "aarch64", &["--trial"], ssh, env);
                 assert_eq!(code, Some(2), "{outcome}: {text}");
                 // After it only stderr, which starts with cdo-slot's "for a trial" line.
                 let (said, err) = text.split_once("cdo-speed: for a trial by hand").unwrap();
@@ -741,13 +835,21 @@ fn laptop_run_refuses_the_switches_it_has_no_use_for() {
 }
 
 /// Off x86-64 seconds alone decide nothing: a judged row without whole counts, a run
-/// without a judged round total, and a row whose sides differ in the clock AND in cycles
-/// per instruction end with no verdict (2). One of the two alone is judged as everywhere:
+/// without a judged model build, test universe or round total, and a row whose sides differ
+/// in the clock AND in cycles per instruction end with no verdict (2). One of the two alone is judged as everywhere:
 /// a slower clock passes on its instructions, more cycles at the same clock fail.
 #[test]
 fn laptop_run_needs_whole_counts_and_every_judged_row() {
     let one = ("STUB_SECOND_FACTOR", "1.0");
-    let cases: [(&[Var], i32, &str); 5] = [
+    // Both warm-up rows too short to be judged (each case names one of them).
+    let short = [one, ("STUB_BUILD_S", "0.1")];
+    let cases: [(&[Var], i32, &str); 7] = [
+        (&short, 2, "build: not judged in this run, and it must be"),
+        (
+            &short,
+            2,
+            "warm-tests: not judged in this run, and it must be",
+        ),
         (
             &[one, ("STUB_PARTIAL_CALL", "1")],
             2,
@@ -790,31 +892,66 @@ fn laptop_run_needs_whole_counts_and_every_judged_row() {
     assert!(json.get("timed_host").is_none(), "{json}");
 }
 
-/// cdo-gate's two questions. `--publishes-product`: 0 with the path, 3 without one, else
-/// when it can't tell. `--may-publish`: yes without product code; with it only for the proof
-/// of exactly this base, this tree and the entry as it is now on master, which is open.
+/// cdo-gate's two questions. `--publishes-product`: 0 with the path, 3 without one, 1 with
+/// the path and why it may not go out, else when it can't tell. `--may-publish`: yes without
+/// product code; with it only for the proof of exactly this base and tree, this machine and
+/// grammar, and the entry as it is now on master, which is open and on the base too. Product
+/// code never goes out with scripts/, not from two branches either, nor with the release-fast
+/// profile unless only cargo's files change.
 #[test]
 fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     let l = Laptop::new();
     let base = l.rev("HEAD");
-    crate::git::run(&l.repo, &["checkout", "-qb", "lane"]);
+    let grammar = l.path("grammar");
+    std::fs::create_dir(&grammar).unwrap();
+    crate::git::run(&grammar, &["init", "-q", "-b", "main"]);
+    crate::git::run(&grammar, &["commit", "-q", "--allow-empty", "-m", "g"]);
+    let branch = |name: &str| {
+        crate::git::run(&l.repo, &["checkout", "-qb", name, &base]);
+    };
+    branch("lane");
     let docs = l.commit(&[
         ("docs/a.md", "x"),
         ("tests/fixtures/a", "x"),
-        ("scripts/cdo-speed.md", "x"),
+        ("scripts/new", "x"),
         ("README.md", "x"),
+        (".config/nextest.toml", "x"),
     ]);
-    let product = l.commit(&[("src/a.rs", "x"), ("docs/a.md", "y")]);
     let ask = |args: &[&str]| {
         let mut cmd = crate::clean_env::command("bash");
         cmd.arg(l.repo.join("scripts/cdo-gate"))
             .args(args)
             .current_dir(&l.repo)
+            .env("TREE_SITTER_AL_PATH", &grammar)
             .env("KRAKEN_TARGET", "host:test");
         said(crate::on_host(&mut cmd, "aarch64"))
     };
     let publishes = "--publishes-product";
     assert_eq!(ask(&[publishes, &base, &docs]), (Some(3), String::new()));
+
+    // The profile the speed check builds with, in either of cargo's files, with its
+    // sub-tables: beside cargo's own files only. Another profile is product code like any.
+    let fast = "[profile.release-fast]\nlto = \"fat\"";
+    let package = "[profile.release-fast.package.x]\nopt-level = 3";
+    let other = "[profile.release]\nlto = true";
+    let cases: [(&[Var], i32); 5] = [
+        (&[("Cargo.toml", fast), ("src/b.rs", "x")], 1),
+        (&[(".cargo/config.toml", package), ("src/b.rs", "x")], 1),
+        (&[("Cargo.toml", fast), ("build.rs", "x")], 1),
+        (&[("Cargo.toml", fast), ("Cargo.lock", "x")], 0),
+        (&[("Cargo.toml", other), ("src/b.rs", "x")], 0),
+    ];
+    for (i, (files, want)) in cases.iter().enumerate() {
+        branch(&format!("profile{i}"));
+        let (code, text) = ask(&[publishes, &base, &l.commit(files)]);
+        assert_eq!(code, Some(*want), "{files:?}: {text}");
+        let refused = text.contains("and [profile.release-fast], which the speed check builds");
+        assert_eq!(refused, *want == 1, "{files:?}: {text}");
+    }
+
+    branch("product");
+    let product = l.commit(&[("src/a.rs", "x"), ("docs/a.md", "x")]);
+    let tree = l.rev("HEAD^{tree}");
     let yes = (Some(0), "src/a.rs\n".to_owned());
     assert_eq!(ask(&[publishes, &base, &product]), yes);
     assert_eq!(ask(&[publishes, &product, &base]), yes, "a deletion");
@@ -827,15 +964,26 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
         assert_eq!(code, Some(1), "{what}: {text}");
         assert!(text.contains(why), "{what}: {text}");
     };
-    let tree = l.rev("HEAD^{tree}");
     let blob = l.rev("master:scripts/timed-hosts");
+    let out = crate::git::run(&grammar, &["rev-parse", "HEAD"]).stdout;
+    let of_grammar = String::from_utf8(out).unwrap().trim().to_owned();
+    let proof = |base: &str, tree: &str, entry: &str| {
+        format!(
+            "speed-passed base={base} tree={tree} entry={entry} host=host:test grammar={of_grammar}"
+        )
+    };
     let file = format!("repo/.git/speed-passed/{tree}");
-    let good = format!("speed-passed base={base} tree={tree} entry={blob}");
+    let good = proof(&base, &tree, &blob);
     refused("no proof", "no proof says");
     for (what, line) in [
         ("another base", good.replace(&base, &product)),
         ("another tree", good.replace(&tree, &blob)),
         ("another entry", good.replace(&blob, &tree)),
+        (
+            "another machine",
+            good.replace("host=host:test", "host=host:other"),
+        ),
+        ("another grammar", good.replace(&of_grammar, &tree)),
         ("two lines", format!("{good}\n{good}")),
         ("a trial", format!("{good} trial")),
     ] {
@@ -848,8 +996,33 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("can't be told"), "{text}");
 
-    // The machine's approval goes: so does what it proved.
+    // One branch of scripts and one of product code, merged: refused, its proof or not.
+    crate::git::run(&l.repo, &["merge", "-q", "--no-edit", "lane"]);
+    let both = l.rev("HEAD");
+    let tree = l.rev("HEAD^{tree}");
+    let line = proof(&base, &tree, &blob);
+    l.put(&format!("repo/.git/speed-passed/{tree}"), &line);
+    let mixed = "the same landing changes scripts/new: land the scripts first";
+    let want = (Some(1), format!("src/a.rs\n{mixed}\n"));
+    assert_eq!(ask(&[publishes, &base, &both]), want);
+    let (code, text) = may(&base, &both);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(mixed), "{text}");
+
+    // An entry only local master has, and a proof made under it: the base has another.
     crate::git::run(&l.repo, &["checkout", "-q", "master"]);
+    l.commit(&[(
+        "scripts/timed-hosts",
+        &format!("[{}]", entry("open", "q-2")),
+    )]);
+    let newer = l.rev("master:scripts/timed-hosts");
+    l.put(
+        &file,
+        &proof(&base, &l.rev(&format!("{product}^{{tree}}")), &newer),
+    );
+    refused("an unpublished entry", "is not the one in origin's master");
+
+    // The machine's approval goes: so does what it proved.
     l.commit(&[(
         "scripts/timed-hosts",
         &format!("[{}]", entry("trial", "q-1")),
@@ -924,58 +1097,94 @@ fn an_agent_container_without_a_slot_folder_refuses() {
     }
 }
 
-/// However a run stops, the hold ends with it and nothing reads as a verdict it did not
-/// earn: a failed call (FAIL only with every proof whole), a server that dies, an
-/// exception, an exception while a server is closed.
+/// However a run stops, its servers are gone before the hold ends, the hold ends with it, and
+/// nothing reads as a verdict it did not earn: a failed call, the very first too (no verdict;
+/// VOID when a proof was lost), a server that fails as it starts, TERM and HUP, a server
+/// process that can't be ended (VOID), and an exception or an exit while one of two servers
+/// is closed.
 #[test]
 fn laptop_run_lets_the_gate_go_however_it_stops() {
+    let held = format!("echo 'gate-cmd: held'; {LATE}");
     let lost = format!("{HELD}; echo end >> \"$STUB_DIR/ssh-calls\"; exit 75");
     let killed =
         format!("{MID}echo 'oom_kill 4' > \"$LAPTOP/cgroup/memory.events\"\ncat >/dev/null");
-    let fail = ("STUB_FAIL_CALL_HEAD", "2");
-    let cases: [(&str, Var, Option<&str>, i32); 6] = [
-        (HELD, fail, None, 1),
-        (&lost, fail, None, 66),
-        (&killed, fail, None, 2),
-        (HELD, ("STUB_INIT_FAIL_HEAD", "1"), None, 2),
-        (&lost, ("STUB_INIT_FAIL_HEAD", "1"), None, 66),
-        // An exception in the cleanup: a server's own folder can't be removed.
-        (
-            HELD,
-            fail,
-            Some(
-                "import os, runpy, shutil, sys
-def boom(*a, **k):
-    raise RuntimeError('cleanup')
-shutil.rmtree = boom
+    // remote-gate's ssh takes its place, so this stub's parent is cdo-speed.
+    let signal = |name: &str| format!("{MID}kill -{name} $PPID\n{LATE}");
+    let (term, hup) = (signal("TERM"), signal("HUP"));
+    let fail: &[Var] = &[("STUB_FAIL_CALL_HEAD", "2")];
+    let first: &[Var] = &[("STUB_FAIL_CALL_BASE", "1")];
+    let init: &[Var] = &[("STUB_INIT_FAIL_HEAD", "1")];
+    let stray: &[Var] = &[("STUB_STRAY_S", "3"), ("CDO_SPEED_CLOSE_WAIT_S", "1")];
+    // cdo-speed after some lines of Python.
+    let driver = |lines: &str| {
+        format!(
+            "import errno, os, runpy, shutil, sys
+{lines}
 sys.argv = [os.environ['LAPTOP'] + '/repo/scripts/cdo-speed', *sys.argv[1:]]
-runpy.run_path(sys.argv[0], run_name='__main__')",
-            ),
-            1,
+runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+    };
+    // From the n-th server's close on, its folder can't be removed. Four servers are closed
+    // before the round, whose two then both fail to close.
+    let closing = |n: usize, error: &str| {
+        driver(&format!(
+            "real, gone = shutil.rmtree, []
+def boom(path, *a, **k):
+    gone.append(path)
+    if len(gone) >= {n}:
+        raise {error}
+    real(path, *a, **k)
+shutil.rmtree = boom"
+        ))
+    };
+    let raises = closing(5, "RuntimeError('cleanup')");
+    let exits = closing(2, "SystemExit(5)");
+    let in_round = format!("{IN_ROUND}kill -TERM $PPID\n{LATE}");
+    let no_pidfd = driver(
+        "def none(pid, flags=0):
+    raise OSError(errno.EMFILE, 'Too many open files')
+os.pidfd_open = none",
+    );
+    let failed = "CANNOT RUN: call failed: r0.1 ";
+    let cases: [(&str, &[Var], &str, i32, &str, &str); 11] = [
+        (&held, fail, "", 2, failed, "CANNOT RUN"),
+        (&held, first, "", 2, failed, "CANNOT RUN"),
+        (&lost, fail, "", 66, "(exit 75)", "VOID"),
+        (&killed, fail, "", 2, "(3 -> 4)", "CANNOT RUN"),
+        (&held, init, "", 2, "initialize failed", "CANNOT RUN"),
+        (&lost, init, "", 66, "(exit 75)", "VOID"),
+        (&term, &[], "", 143, "", "none"),
+        (&hup, &[], "", 129, "", "none"),
+        (
+            HELD, // not `held`: the stray process is there as the hold ends
+            stray,
+            &no_pidfd,
+            66,
+            "left processes that could not be ended",
+            "VOID",
         ),
+        (&in_round, &[], &raises, 1, "RuntimeError: cleanup", "none"),
+        (&held, fail, &exits, 5, "", "none"),
     ];
     std::thread::scope(|s| {
-        for (ssh, stop, driver, exit) in cases {
+        for (ssh, env, driver, exit, why, verdict) in cases {
             s.spawn(move || {
                 let l = Laptop::new();
-                let script = if let Some(text) = driver {
-                    l.put("driver.py", text);
-                    l.path("driver.py")
-                } else {
+                let script = if driver.is_empty() {
                     l.repo.join("scripts/cdo-speed")
+                } else {
+                    l.put("driver.py", driver);
+                    l.path("driver.py")
                 };
-                let (code, text) = l.speed_by(&script, "aarch64", ssh, &[stop]);
-                assert_eq!(code, Some(exit), "{stop:?} {ssh}: {text}");
-                assert_eq!(
-                    l.ssh_calls().last().unwrap(),
-                    "end",
-                    "{stop:?} {ssh}: {text}"
-                );
-                assert!(!text.contains("cdo-speed: PASS"), "{stop:?} {ssh}: {text}");
-                if driver.is_some() {
-                    assert!(text.contains("RuntimeError: cleanup"), "{text}");
-                    assert_eq!(l.verdict(), "none", "{text}");
-                }
+                let (code, text) = l.speed_by(&script, "aarch64", ssh, env);
+                let case = format!("{env:?} {ssh} {driver}: {text}");
+                assert_eq!(code, Some(exit), "{case}");
+                assert!(text.contains(why), "{case}");
+                assert_eq!(l.verdict(), verdict, "{case}");
+                assert_eq!(l.ssh_calls().last().unwrap(), "end", "{case}");
+                assert!(!text.contains("cdo-speed: PASS"), "{case}");
+                let bad = std::fs::read_to_string(l.path("bad")).unwrap_or_default();
+                assert_eq!(bad, "", "{case}");
             });
         }
     });

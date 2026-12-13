@@ -1704,7 +1704,8 @@ fn env_names_are_classified() {
 /// ⟨TLS-323⟩ The full gate on a machine approved for timed runs, off x86-64 and in a small
 /// container: the speed phase's build ends before the test build starts, both with the
 /// entry's jobs, and a gate that passed with a speed PASS writes the proof `--may-publish`
-/// reads: the base and entry its own speed.json names, for its clean tree. A result without
+/// reads: the base, entry and machine its own speed.json names, for its clean tree, and the
+/// grammar clone's commit, which must not move during the run. A result without
 /// a PASS, `--no-speed`, a dirty tree: no proof. A failed speed build fails the gate. On
 /// x86-64 the two builds run side by side and nothing is written.
 #[cfg(target_os = "linux")]
@@ -1756,7 +1757,7 @@ echo "cdo-speed: PASS"
     let cg = fx.root.join("cg").display().to_string();
     let json = |verdict: &str| {
         format!(
-            r#"{{"verdict": "{verdict}", "base": "{base}", "timed_host": {{"blob": "{blob}"}}}}"#
+            r#"{{"verdict": "{verdict}", "base": "{base}", "timed_host": {{"machine": "host:test", "blob": "{blob}"}}}}"#
         )
     };
     let gate = |machine: &str, args: &[&str], more: &[(&str, &str)]| {
@@ -1789,7 +1790,11 @@ echo "cdo-speed: PASS"
         "{}",
         r.text
     );
-    let want = format!("speed-passed base={base} tree={tree} entry={blob}\n");
+    let out = crate::git::run(&fx.grammar(), &["rev-parse", "HEAD"]).stdout;
+    let grammar = String::from_utf8(out).unwrap();
+    let want = format!(
+        "speed-passed base={base} tree={tree} entry={blob} host=host:test grammar={grammar}"
+    );
     assert_eq!(proof, want, "{}", r.text);
 
     let unstable = json("HOST UNSTABLE");

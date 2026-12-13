@@ -37,8 +37,10 @@
 #             (the merged tree against origin's master, read afresh) needs a real
 #             speed check. ⟨TLS-323⟩ So it is refused here, before landing/<name>,
 #             any push and the slot, with --no-speed, on a machine without an open
-#             entry (`cdo-speed --timed-host`) or while local master is not
-#             origin's; and at the end unless cdo-gate's proof of the speed PASS is
+#             entry (`cdo-speed --timed-host`), while local master is not origin's,
+#             or when the landing as a whole also changes scripts/ (they time it:
+#             land them first) or the release-fast profile beside other product
+#             paths; and at the end unless cdo-gate's proof of the speed PASS is
 #             there (`cdo-gate --may-publish`, which merge-and-push asks again).
 #   ci        `bash scripts/ci-steps all` (stops here on a failure: cdo-gate
 #             never runs after a red ci).
@@ -765,35 +767,32 @@ ci_yml_refusal() {
     esac
 }
 # product_refusal <merged commit>: off x86-64, why the landing is refused, or nothing.
-# ⟨TLS-323⟩ With product code (cdo-gate's `--publishes-product`, whose first rule is the
-# presubmit loop's) it needs a speed check here, against origin's master; without, only a
-# cdo-gate that can run whatever speed phase it wants. Not knowing is a refusal.
+# ⟨TLS-323⟩ With product code (cdo-gate's `--publishes-product`, whose path rule is the
+# presubmit loop's, and which says why that may not go out from here) it needs a speed check
+# here, against origin's master; without, only a cdo-gate that can run whatever speed phase
+# it wants. Not knowing is a refusal.
 product_refusal() {
     [[ "$arch" != x86_64 ]] || return 0
-    local paths path rc=2 no_host=""
-    [[ -z "$pub" ]] || { path=$(cd "$worktree" && bash "$land_scripts/cdo-gate" --publishes-product \
+    local said="" paths path rc=2
+    [[ -z "$pub" ]] || { said=$(cd "$worktree" && bash "$land_scripts/cdo-gate" --publishes-product \
         "$pub" "$1" 7>&- 8>&- 9>&-) && rc=0 || rc=$?; }
-    if ((rc != 0 && rc != 3)); then
+    path=${said%%$'\n'*}
+    if ((rc != 0 && rc != 1 && rc != 3)); then
         echo "refused: cannot compare the landing with origin's master, so whether it holds product code is not known"
         return 0
     fi
-    # Why this machine can't time, or nothing.
-    if no_host=$("$land_scripts/cdo-speed" --timed-host 2>&1 7>&- 8>&- 9>&-); then
-        no_host=""
-    else
-        no_host=${no_host:-cdo-speed --timed-host failed}
-    fi
-    if ((rc == 0)); then
+    if ((rc != 3)); then
         if ((no_speed_given)); then
             echo "refused: $path is product code, and off x86-64 ($arch) it lands only with its speed checked: not with --no-speed"
         elif [[ "$master" != "$pub" ]]; then
             echo "refused: $path is product code, and local master ${master:0:8} is not origin's ${pub:0:8}, which the speed check must compare with"
-        elif [[ -n "$no_host" ]]; then
-            echo "refused: $path is product code, and product landings need a speed check, which this host can't give: ${no_host#cdo-speed: }"
+        elif ((rc == 1)); then
+            echo "refused: $path is product code, and ${said#*$'\n'}"
         fi
         return 0
     fi
-    ((!no_speed_given)) && [[ -n "$no_host" ]] || return 0
+    ((!no_speed_given)) || return 0
+    ! "$land_scripts/cdo-speed" --timed-host >/dev/null 2>&1 7>&- 8>&- 9>&- || return 0
     # cdo-gate's own question with its own rule: the paths changed since local master;
     # none at all keeps its speed phase too. It exits 0 with or without a product path
     # (the text tells), so any other exit is a failure.

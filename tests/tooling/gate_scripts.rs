@@ -7900,8 +7900,24 @@ if spec and spec.split(":")[0] == ("head" if head else "base"):
             f.write(str(now + float(spec.split(":")[1])))
 # TLS-190: STUB_INIT_FAIL_HEAD: head's server refuses `initialize` (cdo-speed
 # cannot run: SystemExit). STUB_FAIL_CALL_HEAD=N: head's N-th call (per server)
-# exits 3 (a failed call: CallFailed).
-fail_call = os.environ.get("STUB_FAIL_CALL_HEAD") if head else None
+# exits 3 (a failed call: CallFailed). TLS-323: STUB_FAIL_CALL_BASE=N: base's.
+fail_call = os.environ.get("STUB_FAIL_CALL_HEAD" if head else "STUB_FAIL_CALL_BASE")
+# TLS-323: STUB_UNPLUG=<file>: a starting server writes 0 there: mains power lost
+# after the gate is held and before the first timed call.
+if os.environ.get("STUB_UNPLUG"):
+    with open(os.environ["STUB_UNPLUG"], "w") as f:
+        f.write("0")
+# TLS-323: STUB_STRAY_S=<s>: a child of head's server lives on <s> seconds after it.
+if head and os.environ.get("STUB_STRAY_S"):
+    r, w = os.pipe()
+    if os.fork() == 0:
+        os.close(w)
+        os.close(0)
+        os.close(1)
+        os.read(r, 1)  # EOF: the server exited (it holds `w`)
+        time.sleep(float(os.environ["STUB_STRAY_S"]))
+        os._exit(0)
+    os.close(r)
 for line in sys.stdin:
     msg = json.loads(line)
     if "id" not in msg:
