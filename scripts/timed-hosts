@@ -9,4 +9,4 @@
 #     "floor_gb": <free memory before a timing, GB>, "jobs": <build jobs there>,
 #     "cpus": "<the Cpus_allowed_list a run must have>",
 #     "decision": "<the owner's answer, a coord question id; may be empty in a trial>" }
-[]
+[{ "machine": "host:snapdragon", "state": "trial", "floor_gb": 15, "jobs": 4, "cpus": "0-11", "decision": "" }]

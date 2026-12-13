@@ -18,10 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and two more) now wait until it is gone. On a busy machine it lived on for some milliseconds, the
   step still saw it, and a gate failed.
 
+### Added (TLS-336: the Snapdragon may do trial timings)
+
+- `scripts/timed-hosts` has its first entry: `host:snapdragon`, state `trial` (15 GB free, 4 build
+  jobs, CPUs 0-11). `cdo-speed --trial` may measure there by hand. Its result is no verdict and no
+  proof, so product code still can't be published from there.
+
 ### Added (TLS-323: timed runs off x86-64, on an approved machine that holds its gate still)
 
 - **Which machine may time.** `scripts/timed-hosts` lists the machines off x86-64 that may run timed
-  work. It has no entry yet, so no timed run starts there. Opening one is the owner's decision; the
+  work; a machine without an entry starts none. Opening one is the owner's decision; the
   scripts only check that the entry names a decision (TLS-330 makes them look it up). The file is read
   from local master, so a branch cannot approve itself, and product code is published only on an entry
   that local master and the published master both have. An entry gives the machine's name
