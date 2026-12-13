@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two runs. With our own crates rebuilt the peak is now 5.6 GB (it was 8.6); the build takes 221 s
   (it was 135).
 
+### Fixed (TLS-341: three details of the owner's yes)
+
+- A build profile that inherits cargo's `test` also inherits `dev`, though no file says so. When what we
+  ship inherits `test`, a change to `dev` now counts as a change of that build and needs the owner's yes.
+- The question that a refusal prints asks for the task's id before the reason, so the owner sees what it
+  is about.
+- A test that kraken's file for one question doesn't count for another.
+
 ### Fixed (TLS-337: what the Snapdragon's first whole trial run found)
 
 - The host's suspend log has two new kinds of line, `boot` and `shutdown`. `scripts/suspend_log.py`
