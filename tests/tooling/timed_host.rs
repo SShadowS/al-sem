@@ -1114,6 +1114,14 @@ fn laptop_run_lets_the_gate_go_however_it_stops() {
     // remote-gate's ssh takes its place, so this stub's parent is cdo-speed.
     let signal = |name: &str| format!("{MID}kill -{name} $PPID\n{LATE}");
     let (term, hup) = (signal("TERM"), signal("HUP"));
+    // TERM while the head's first perf attaches, a second long.
+    let attaching = format!(
+        "echo 'gate-cmd: held'
+until ls \"$STUB_DIR\"/out/cdo-speed-head*/perf-*/ack >/dev/null 2>&1; do sleep 0.05; done
+sleep 0.3; kill -TERM $PPID
+{LATE}"
+    );
+    let slow_perf: &[Var] = &[("STUB_PERF_SLOW", "1")];
     let fail: &[Var] = &[("STUB_FAIL_CALL_HEAD", "2")];
     let first: &[Var] = &[("STUB_FAIL_CALL_BASE", "1")];
     let init: &[Var] = &[("STUB_INIT_FAIL_HEAD", "1")];
@@ -1152,7 +1160,7 @@ os.pidfd_open = none",
     let failed = "CANNOT RUN: call failed: r0.1 ";
     // gate-cmd's answer, the stubs, the driver, then: the exit, a text, the verdict.
     type Stop<'a> = (&'a str, &'a [Var<'a>], &'a str, i32, &'a str, &'a str);
-    let cases: [Stop; 11] = [
+    let cases: [Stop; 12] = [
         (&held, fail, "", 2, failed, "CANNOT RUN"),
         (&held, first, "", 2, failed, "CANNOT RUN"),
         (&lost, fail, "", 66, "(exit 75)", "VOID"),
@@ -1161,6 +1169,7 @@ os.pidfd_open = none",
         (&lost, init, "", 66, "(exit 75)", "VOID"),
         (&term, &[], "", 143, "", "none"),
         (&hup, &[], "", 129, "", "none"),
+        (&attaching, slow_perf, "", 143, "", "none"),
         (
             HELD, // not `held`: the stray process is there as the hold ends
             stray,
