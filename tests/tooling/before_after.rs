@@ -6,7 +6,7 @@
 //! touches the real checkout, cache, slot or CDO.
 
 use crate::cdo_slot::Reap;
-use crate::gate_scripts::{ends_within, lock_free, until};
+use crate::gate_scripts::{ends_within, lock_free, parked, until};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -423,25 +423,6 @@ impl Ba {
         let h = Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
         until(10, "the holder never took the lock", || !lock_free(lock));
         h
-    }
-
-    /// `pid` waits quietly: in the slot's quiet state, and still a second later.
-    fn parked(&self, pid: u32) {
-        let quiet = || {
-            std::fs::read_dir(self.path("slot/quiet")).is_ok_and(|d| {
-                d.flatten().any(|e| {
-                    e.file_name()
-                        .to_string_lossy()
-                        .starts_with(&format!("{pid}."))
-                })
-            })
-        };
-        until(60, "the run never went quiet", || {
-            quiet() && {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                quiet()
-            }
-        });
     }
 
     fn report(&self, out: &str) -> Value {
@@ -1418,7 +1399,7 @@ fn before_after_gives_its_locks_back_for_a_timing() {
         std::fs::write(t.path("repo/side.txt"), "C\n").unwrap();
         let holder = t.hold_lock(&t.path(held));
         let mut run = t.spawn(&args, &[]);
-        t.parked(run.id());
+        parked(&t.path("slot"), run.id(), &t.path(held));
         let before = t.log();
         let timing = t.timing();
         drop(holder);

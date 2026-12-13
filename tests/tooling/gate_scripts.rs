@@ -4134,24 +4134,6 @@ impl Admit {
         self.read("builds.log")
     }
 
-    /// Whether `pid` is in the quiet state (`slot/quiet/<pid>.<start>`).
-    fn quiet(&self, pid: u32) -> bool {
-        std::fs::read_dir(self.t.path("slot/quiet")).is_ok_and(|d| {
-            d.flatten().any(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with(&format!("{pid}."))
-            })
-        })
-    }
-
-    /// `pid` parked quiet on a lock: quiet now and still a second later.
-    fn parked(&self, pid: u32) {
-        until(60, "the run never went quiet on a lock", || self.quiet(pid));
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        assert!(self.quiet(pid), "the run left the quiet state");
-    }
-
     /// `lock` held by another process until `<go>` exists.
     fn hold(&self, lock: &std::path::Path, go: &str) -> crate::cdo_slot::Reap {
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
@@ -4182,6 +4164,36 @@ pub(crate) fn until(secs: u64, what: &str, mut f: impl FnMut() -> bool) {
         assert!(t0.elapsed().as_secs() < secs, "{what}");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// Waits until `pid` waits quietly for `lock`, which another process (`flock -o`) holds: in
+/// `slot`'s quiet state, with a second process that has the lock open, and still a second
+/// later. ⟨TLS-337⟩ Quiet alone proves no wait: every lock, a free one too, is taken in that
+/// state, and on a busy machine two such moments were a second apart.
+#[cfg(target_os = "linux")]
+pub(crate) fn parked(slot: &std::path::Path, pid: u32, lock: &std::path::Path) {
+    let has_it_open = |p: &std::fs::DirEntry| {
+        std::fs::read_dir(p.path().join("fd")).is_ok_and(|d| {
+            d.flatten()
+                .any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to == lock))
+        })
+    };
+    let waits = || {
+        let quiet = std::fs::read_dir(slot.join("quiet")).is_ok_and(|d| {
+            d.flatten().any(|e| {
+                let name = e.file_name();
+                name.to_string_lossy().starts_with(&format!("{pid}."))
+            })
+        });
+        let procs = std::fs::read_dir("/proc").unwrap().flatten();
+        quiet && procs.filter(has_it_open).count() >= 2
+    };
+    until(60, "the run never waited quietly for the lock", || {
+        waits() && {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            waits()
+        }
+    });
 }
 
 /// Whether another open can take `lock` now (`flock -n`).
@@ -4396,7 +4408,7 @@ fn speed_warm_lets_the_cache_lock_go_for_a_timing() {
     let holder = a.hold(&lock, "holder-go");
     let head = a.t.git("repo", &["rev-parse", "HEAD"]);
     let mut speed = a.spawn(&["--warm".into(), head], &cache, &[], "speed.log");
-    a.parked(speed.id());
+    parked(&a.t.path("slot"), speed.id(), &cache.join("lock"));
     let (sleeper, mut acq) = a.timing();
     assert_eq!(
         ends_within(
@@ -4442,7 +4454,7 @@ fn speed_head_lookup_waits_outside_the_build_lock() {
     assert!(a.t.build_keeps(&cache, &[]), "precondition: a kept binary");
     let holder = a.hold(&cache.join("lock"), "holder-go");
     let mut speed = a.spawn(&a.build_only(), &cache, &[], "speed.log");
-    a.parked(speed.id());
+    parked(&a.t.path("slot"), speed.id(), &cache.join("lock"));
     assert!(
         lock_free(&a.build_lock()),
         "the lookup waited under the build lock: {}",
@@ -4477,7 +4489,7 @@ fn speed_keeps_its_binary_outside_the_build_lock() {
     let holder = a.hold(&cache.join("lock"), "holder-go");
     let mut speed = a.spawn(&a.build_only(), &cache, &[], "speed.log");
     until(60, "no build", || !a.builds().is_empty());
-    a.parked(speed.id());
+    parked(&a.t.path("slot"), speed.id(), &cache.join("lock"));
     assert!(
         lock_free(&a.build_lock()),
         "it waited to publish under the build lock: {}",
@@ -10400,9 +10412,9 @@ for name, text in [
     if m.perf_parse(text, m.HYBRID_EVENTS) is not None:
         sys.exit(f"{name}: counted")
 
-# judge_warm: base CPU 30, 30, then 5, 5 (median 17.5 under the 20 s cutoff).
+# judge_warm: base CPU 20, 20, then 5, 5 (median 12.5 under the 15 s cutoff).
 recs = []
-for p, (b, h) in enumerate([(30, 40), (30, 20), (5, 6), (5, 4)]):
+for p, (b, h) in enumerate([(20, 27), (20, 13), (5, 6), (5, 4)]):
     for side, cpu in (("base", b), ("head", h)):
         recs.append(dict(call="warm-tests", side=side, round=0, warm_pass=p, wall=cpu,
                          cpu=cpu, sha="", load=1.0))
