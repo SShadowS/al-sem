@@ -1736,15 +1736,16 @@ fn speed_warm_reads_the_gates_own_cache_entry() {
         stub.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let run = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .args(["--warm", &head])
         .env("ALSEM_SPEED_CACHE", cache.path())
         .env("TREE_SITTER_AL_PATH", grammar.path())
         // No Cargo config there (one would make the build private).
         .env("CARGO_HOME", stub.path())
         .env("PATH", path)
-        .env("HOME", stub.path())
+        .env("HOME", stub.path());
+    let run = crate::on_host(&mut cmd, "x86_64")
         .output()
         .expect("spawn python3 scripts/cdo-speed");
     let text = format!(
@@ -1844,8 +1845,8 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
     assert!(take.status.success(), "{take:?}");
     // Fable r2 N3: a check that refuses (here `enter --wait` past its 1 s
     // deadline, exit 6) is no admission: nothing is built.
-    let refused = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .args(["--warm", &head])
         .envs(slot_env)
         .env("CDO_SLOT_ENTRY_WAIT_S", "1")
@@ -1853,9 +1854,8 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
         .env("TREE_SITTER_AL_PATH", grammar.path())
         .env("CARGO_HOME", stub.path())
         .env("PATH", &path)
-        .env("HOME", stub.path())
-        .output()
-        .unwrap();
+        .env("HOME", stub.path());
+    let refused = crate::on_host(&mut cmd, "x86_64").output().unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&refused.stdout),
@@ -1871,8 +1871,8 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
     assert!(!builds.exists(), "a refused warm built: {text}");
     let out_path = stub.path().join("out");
     let out = std::fs::File::create(&out_path).unwrap();
-    let mut warm = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .args(["--warm", &head])
         .envs(slot_env)
         .env("ALSEM_SPEED_CACHE", cache.path())
@@ -1881,9 +1881,8 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
         .env("PATH", &path)
         .env("HOME", stub.path())
         .stdout(out.try_clone().unwrap())
-        .stderr(out)
-        .spawn()
-        .unwrap();
+        .stderr(out);
+    let mut warm = crate::on_host(&mut cmd, "x86_64").spawn().unwrap();
     let t0 = std::time::Instant::now();
     while !std::fs::read_to_string(&out_path)
         .unwrap_or_default()
@@ -1979,8 +1978,8 @@ fn speed_build_uses_the_gate_release_folder() {
         .join("gate-release/release-fast/deps/libz-1.rlib");
     std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
     std::fs::write(&planted, b"").unwrap();
-    let run = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .arg(ws.path())
         .args(["--build-only", "--base-exe"])
         .arg(&base)
@@ -1989,7 +1988,8 @@ fn speed_build_uses_the_gate_release_folder() {
         .env("CARGO_TARGET_DIR", target.path())
         .env("ALSEM_SPEED_CACHE", target.path().join("speed-cache"))
         .env("PATH", path)
-        .env("HOME", stub.path())
+        .env("HOME", stub.path());
+    let run = crate::on_host(&mut cmd, "x86_64")
         .output()
         .expect("spawn python3 scripts/cdo-speed");
     let text = format!(
@@ -2029,8 +2029,8 @@ fn speed_build_keeps_only_an_elf_working_tree_binary() {
     std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let base = stub.path().join("base-alsem");
     std::fs::write(&base, b"placeholder").unwrap();
-    let run = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .arg(ws.path())
         .args(["--build-only", "--base-exe"])
         .arg(&base)
@@ -2046,7 +2046,8 @@ fn speed_build_keeps_only_an_elf_working_tree_binary() {
                 std::env::var("PATH").unwrap_or_default()
             ),
         )
-        .env("HOME", stub.path())
+        .env("HOME", stub.path());
+    let run = crate::on_host(&mut cmd, "x86_64")
         .output()
         .expect("spawn python3 scripts/cdo-speed");
     let text = format!(
@@ -7669,7 +7670,8 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             r.file_name().unwrap().to_string_lossy()
         ));
         let ws = tempfile::tempdir().unwrap();
-        let out = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
+        let mut cmd = crate::clean_env::command("bash");
+        crate::cdo_slot::owned(&mut cmd)
             .arg(r.join("scripts/cdo-gate"))
             .arg(ws.path())
             .current_dir(r)
@@ -7681,7 +7683,8 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             // A slot of its own (TLS-60): never the tentacle's real one.
             .env("CDO_SLOT_DIR", target.join("slot"))
             .env("CDO_SLOT_MEM_MIN_GB", "0")
-            .env("CDO_PRESUBMIT_DIR", target.join("presubmit"))
+            .env("CDO_PRESUBMIT_DIR", target.join("presubmit"));
+        let out = crate::on_host(&mut cmd, "x86_64")
             .output()
             .expect("spawn bash scripts/cdo-gate");
         let text = format!(
@@ -13836,7 +13839,9 @@ fn speed_refusal(env: &[(&str, &str)], remove: &[&str]) -> (Option<i32>, String)
     for k in remove {
         cmd.env_remove(k);
     }
-    let out = cmd.output().expect("spawn python3 scripts/cdo-speed");
+    let out = crate::on_host(&mut cmd, "x86_64")
+        .output()
+        .expect("spawn python3 scripts/cdo-speed");
     let text =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     (out.status.code(), text)

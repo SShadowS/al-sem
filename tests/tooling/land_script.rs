@@ -1241,8 +1241,12 @@ fn land_push_reclaims_the_landed_worktrees_target() {
         wt
     };
     let wt58 = add_wt("wt58", "tools/tls-58-x");
-    // merge-and-push's stub lands the branch on master, as the real one does.
-    let ff = [("STUB_MERGE_AND_PUSH_HOOK", "git merge -q --ff-only \"$1\"")];
+    // merge-and-push's stub lands the branch on master and pushes it, as the real one
+    // does: prune-worktrees asks whether origin's master holds the branch.
+    let ff = [(
+        "STUB_MERGE_AND_PUSH_HOOK",
+        "git merge -q --ff-only \"$1\" && git push -q origin master",
+    )];
 
     let (code, text) = r.land(&["tools/tls-58-x"], &ff);
     assert_eq!(code, Some(0), "{text}");
@@ -3333,16 +3337,17 @@ fn land_gh_ci_refuses_an_unpublished_ci_yml_change() {
     git::run(&r.main, &["add", ".github"]);
     git::run(&r.main, &["commit", "-qm", "unpublished"]);
     r.branch("tools/tls-61-docs", &[("docs/n.md", b"x\n")]);
-    let x86 = |args: &[&str]| r.gh_land(&args[1..], GH_LIST, &[GH_GREEN], &[]);
-    let arm = |args: &[&str]| arm_land(&r, args);
-    let hosts: [&dyn Fn(&[&str]) -> (Option<i32>, String); 2] = [&x86, &arm];
+    let land = |arm: bool, args: &[&str]| match arm {
+        true => arm_land(&r, args),
+        false => r.gh_land(&args[1..], GH_LIST, &[GH_GREEN], &[]),
+    };
     let refused = |why: &str| {
-        for land in hosts {
+        for arm in [false, true] {
             for args in [
                 &["--gh-ci", "--dry-run", "tools/tls-61-docs"][..],
                 &["--gh-ci", "tools/tls-61-docs"],
             ] {
-                let (code, text) = land(args);
+                let (code, text) = land(arm, args);
                 assert_eq!(code, Some(1), "{args:?}: {text}");
                 assert!(text.contains(why), "{args:?}: {text}");
                 assert!(
