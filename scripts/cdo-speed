@@ -3444,7 +3444,7 @@ def instr_probe():
 
 # ⟨TLS-323⟩ Every server started and not closed yet, also one whose `__init__` failed.
 OPEN_SERVERS = []
-SERVER_FOLDERS = []  # not removed yet; `__main__` removes what is left, after the gate is let go
+SERVER_FOLDERS = []  # every one made: `__main__` removes what is left, after the gate is let go
 WHOLE, STOP_BY = False, None  # in a `whole` block; the signal that waits for its end
 
 
@@ -3805,7 +3805,6 @@ class Server:
         self.end()
         # Outside `whole`: a disk that hangs here must not keep a TERM waiting.
         shutil.rmtree(self.root, ignore_errors=True)
-        SERVER_FOLDERS.remove(self.root)
 
     @whole()
     def end(self):
