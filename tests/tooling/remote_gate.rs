@@ -181,7 +181,7 @@ ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited; echo "td=
 [ -n "${EDIT_A_ON:-}" ] && [[ " $* " == *" $EDIT_A_ON "* ]] && printf 'one\n' > "$EDIT_FILE"
 [ -n "${UNHIDE_FILE:-}" ] && { [ "$1 $2" = "nextest run" -a -z "${UNHIDE_ON:-}" ] || [ "$1" = "${UNHIDE_ON:-}" ]; } && git update-index --no-assume-unchanged "$UNHIDE_FILE" && git checkout -q -- "$UNHIDE_FILE"
 [ "$1" = run ] && [ -n "${GEN_NEW:-}" ] && { mkdir -p crates/al-syntax/src/raw/generated && echo new > crates/al-syntax/src/raw/generated/new.rs; }
-if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${RECEIPT_PROBE:-}" ] || { ls "$TMPDIR"/alsem-receipt.* >> "$RECEIPT_PROBE" 2>/dev/null; echo probed >> "$RECEIPT_PROBE"; }; echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; [ "$1" != fmt ] || exit "${FMT_RC:-0}"; exit 0"#,
+if [ "$1 $2" = "nextest run" ] && [[ " $* " != *" --no-run "* ]]; then [ -z "${RECEIPT_PROBE:-}" ] || { ls "$TMPDIR"/alsem-receipt.* >> "$RECEIPT_PROBE" 2>/dev/null; echo probed >> "$RECEIPT_PROBE"; }; echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; [ "$1" != fmt ] || exit "${FMT_RC:-0}"; exit 0"#,
         );
         // TLS-297: clippy-windows' tool checks, and a perf_bounds stand-in that
         // lists the one timing test the scratch tests/perf_bounds.rs declares.
