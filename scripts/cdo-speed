@@ -2767,9 +2767,9 @@ def file_sha256(path):
 
 
 def write_json_atomic(path, value, indent=None):
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
+    tmp = f"{path}.tmp-{os.getpid()}"  # not mkstemp: its 0600 ignores the umask
     try:
-        with os.fdopen(fd, "w") as f:
+        with open(tmp, "w") as f:
             json.dump(value, f, indent=indent)
         os.replace(tmp, path)
     except OSError:
@@ -2834,6 +2834,9 @@ def grammar_snapshot(root, grammar, rev):
 
 
 PRIVATE_DAYS = 1
+# ⟨TLS-323⟩ The path of a binary this run times -> the grammar commit it was built with, for
+# one whose build key held (so nothing but its commit, that grammar and the compilers went in).
+KEYED = {}
 
 
 def private_bin_dir(root, sha):
@@ -2897,6 +2900,8 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None):
             log(f"{rev} = {sha[:10]}: not cached, its build has more inputs than the commit "
                 f"and grammar ({why}): building for this run only in {d}")
         exe = os.path.join(run_dir, "alsem")
+        if not private:
+            KEYED[exe] = grammar_commit
         missing = []
         for b in ("alsem", *extra):
             entry = os.path.join(d, b)
@@ -3041,6 +3046,7 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None):
                     sys.exit(2)
                 publish_cached(staged, os.path.join(d, b), digest)
             if rejected:
+                del KEYED[exe]
                 log(f"the build's inputs changed during the build: not cached, kept for this "
                     f"run only in {run_dir}")
                 drop_target()
@@ -3445,7 +3451,8 @@ WHOLE, STOP_BY = False, None  # in a `whole` block; the signal that waits for it
 def whole():
     """⟨TLS-323⟩ A TERM or HUP that ends the run (`main`, off x86-64) waits for the end of
     this block: a process that has started and is not recorded yet, or whose close is cut
-    short, would be left running."""
+    short, would be left running. Only for work whose waits have a limit, and never one block
+    inside another: the inner one's end would end both."""
     global WHOLE, STOP_BY
     WHOLE = True
     try:
@@ -3488,11 +3495,15 @@ class Server:
         self.next_id = 0
         # pid -> the highest VmHWM read for it (kept after the process exits).
         self.hwm_kib = {}
-        r = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                        "clientInfo": {"name": "cdo-speed", "version": "1"}})
-        if "result" not in r:
-            raise SystemExit(f"cdo-speed: {name}: initialize failed: {r}")
-        self.send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        try:
+            r = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                            "clientInfo": {"name": "cdo-speed", "version": "1"}})
+            if "result" not in r:
+                raise SystemExit(f"cdo-speed: {name}: initialize failed: {r}")
+            self.send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        except BaseException:
+            self.close()  # the caller never gets this server to close
+            raise
 
     def send(self, msg):
         self.p.stdin.write((json.dumps(msg) + "\n").encode())
@@ -3786,8 +3797,13 @@ class Server:
     # How long close() waits for the server's descendants before it kills them.
     CLOSE_WAIT_S = float(os.environ.get("CDO_SPEED_CLOSE_WAIT_S", "30"))  # env: tests
 
-    @whole()
     def close(self):
+        self.end()
+        # Outside `whole`: a disk that hangs here must not keep a TERM waiting.
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    @whole()
+    def end(self):
         if self in OPEN_SERVERS:
             OPEN_SERVERS.remove(self)
         # ⟨TLS-323⟩ A TERM or HUP while a call's perf starts or stops leaves it running.
@@ -3851,7 +3867,6 @@ class Server:
             if type(fd) is int:
                 os.close(fd)
         self.err.close()
-        shutil.rmtree(self.root, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -4213,9 +4228,6 @@ def main():
         return 0 if is_open else 3
     global TRIAL
     elsewhere = no_timed_host() if sys.platform.startswith("linux") else None
-    if elsewhere and args.out and (why := drop_results(args.out)):
-        log(f"REFUSED: {why}")
-        return 2
     if args.trial:
         if elsewhere is None:
             ap.error("--trial is only for a machine that is not x86-64: here a run is judged")
@@ -4238,6 +4250,15 @@ def main():
     if hook is not None and (hook != "1" or not (args.base_exe and args.head_exe)):
         ap.error("CDO_SPEED_TEST_WALL_IS_CPU is a test hook for stub servers: set it to 1, "
                  "and only with --base-exe and --head-exe (unset it for a real run)")
+    if args.no_build and not args.run_token and not (args.head or args.head_exe):
+        log("--no-build needs the --run-token of the --build-only that prepared --out")
+        return 2
+    # ⟨TLS-323⟩ Only once the arguments hold (without a workspace the run stops below, before
+    # it touches `--out`), and before anything else can refuse.
+    if elsewhere and args.out and os.path.isdir(args.workspace or "") and (
+            why := drop_results(args.out)):
+        log(f"REFUSED: {why}")
+        return 2
 
     # ⟨TLS-311⟩ Every run, --build-only and --warm too: a bad heat setting never
     # crashes a run or switches the wait off (nan compares false, inf never ends).
@@ -4351,9 +4372,6 @@ def main():
     # ⟨TLS-293 r1⟩ Only `--no-build` reads the record; every other run first drops
     # one an earlier run left, so it never describes this run's `head-alsem`.
     # ⟨TLS-308⟩ The head copy too: a run killed before its record leaves neither.
-    if args.no_build and not args.run_token and not (args.head or args.head_exe):
-        log("--no-build needs the --run-token of the --build-only that prepared --out")
-        return 2
     if args.out and not args.no_build:
         for name in (HEAD_CACHED, "head-alsem"):
             if os.path.exists(os.path.join(OUTDIR, name)):
@@ -4435,6 +4453,7 @@ def main():
                     raise SystemExit(f"cdo-speed: {head_exe} is not the binary --build-only "
                                      "recorded (sha256 differs); run again")
                 head_exe = private
+                KEYED[head_exe] = m.get("grammar")
                 head_binary = dict(source=source, path=head_exe, key=key, sha256=digest)
                 log(f"head: the {source} binary --build-only recorded (key {key}): timed from "
                     f"its checked copy {private}")
@@ -4495,10 +4514,15 @@ def main():
                     key = key_before
                     head_binary = dict(source="built", path=head_exe, key=key,
                                        sha256=digest)
+                # ⟨TLS-323⟩ Only a key that still holds after the build: an input changed
+                # during it may be back by the time --no-build reads the key again.
+                if key and working_tree_key(repo, toolchain_id(repo)) == key:
+                    KEYED[head_exe] = grammar_rev(grammar_dir(repo, archive=False))
                 if args.build_only:
                     publish_head(head_exe, handoff, digest)
                     write_json_atomic(record, dict(token=args.run_token, key=key,
-                                                   source=head_binary["source"], sha256=digest))
+                                                   source=head_binary["source"], sha256=digest,
+                                                   grammar=KEYED.get(head_exe)))
             dirty = git(repo, "status", "--porcelain", "--untracked-files=no")
             head_label = git(repo, "rev-parse", "--short=10", "HEAD") + (" + edits" if dirty else "")
     t_built = time.monotonic()
@@ -4937,7 +4961,11 @@ def main():
                   block_s=dict(BLOCK_S),
                   heat_void=[dict(block=b, why=w) for b, w in heat_void()])
         verdict = "A/A"
+    # ⟨TLS-323⟩ The one grammar both sides were built with, or null: then a PASS proves nothing
+    # about their commits (cdo-gate writes no proof).
+    grammar = KEYED.get(base_exe) if KEYED.get(base_exe) == KEYED.get(head_exe) else None
     name, value = result(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
+                       grammar=grammar,
                        workspace=ws, rounds=rnd,
                        limits=dict(cpu=CPU_LIMIT, wall=WALL_LIMIT, mem=MEM_LIMIT,
                                    warm_cpu=WARM_CPU_LIMIT, warm_wall=WARM_WALL_LIMIT,
@@ -4972,7 +5000,6 @@ def main():
                        # (cdo-gate's proof of a speed PASS names its `blob`).
                        **(dict(timed_host=host) if host else {})))
     write_json_atomic(os.path.join(outdir, name), value, indent=1)
-    os.chmod(os.path.join(outdir, name), 0o644)  # not the temp file's 0600
     log(f"build {t_built - t_start:.0f} s, timing {elapsed - (t_built - t_start):.0f} s, "
         f"load average {load0:.1f} at the start, {load_1min():.1f} at the end; "
         f"CPU stall share of this container: {shares_text(blocks)}")

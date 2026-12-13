@@ -61,7 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Product code needs a proven speed check there.** `cdo-gate` runs its speed phase on a machine whose
   entry is open, and a full pass on a clean, committed tree writes `<git common
   dir>/speed-passed/<tree>` with the base it was timed against, the entry, the machine and the grammar
-  commit; a grammar clone with local changes gives no proof. `cdo-gate --may-publish` reads it. `land` and `merge-and-push` ask that before a landing with
+  commit. That is the one cdo-speed built both sides with (`grammar` in `speed.json`). It is null, and
+  there is no proof, when a side was built from more than its commit (an edited grammar, also one git
+  does not show, a build override, a Cargo config outside the tree) or the two with different grammars.
+  `cdo-gate --may-publish` reads it. `land` and `merge-and-push` ask that before a landing with
   product code goes on: without a proof for exactly this tree, the origin's master they just read, and
   the entry, machine and grammar as they are now, they refuse. `land` refuses product code with
   `--no-speed` at once. The proof stops mistakes, not someone who writes it by hand.
@@ -81,7 +84,8 @@ machine's `uname -m`. Four things differ there. The gate scripts are part of `cd
 so the first `--skip-proven` gate after this landing runs every phase. The new options exist. `land`
 refuses three more test variables (`CDO_SPEED_GATE_START_S`, `CDO_SPEED_GATE_END_S`,
 `CDO_SPEED_POWER_DIR`), as it does every test hook. And cdo-speed closes a server that failed as it
-started, and writes the final `speed.json` whole, as above.
+started (one for the IR cache rows too), and writes the final `speed.json` whole, as above, with
+`grammar` in it.
 
 ### Changed (TLS-327: cdo-before-after checks in before it builds, and runs off x86-64 without seconds)
 

@@ -2994,6 +2994,43 @@ impl Throwaway {
         cmd
     }
 
+    /// A stub server at `stub-base`, and the environment of a run that times it.
+    fn timed_env(&self) -> Vec<(&'static str, String)> {
+        use std::os::unix::fs::PermissionsExt;
+        let stub = self.path("stub-base");
+        std::fs::write(&stub, SPEED_STUB).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(self.path("stub-state")).unwrap();
+        std::fs::write(
+            self.path("pressure"),
+            "some avg10=1.00 avg60=1.00 avg300=1.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+        )
+        .unwrap();
+        std::fs::write(self.path("loadavg"), "0.1").unwrap();
+        std::fs::write(self.path("suspended"), "0").unwrap();
+        let s = |p: &str| self.path(p).to_str().unwrap().to_string();
+        vec![
+            // Never the real CDO slot: a throwaway one, ended with this test.
+            ("CDO_SLOT_DIR", s("slot")),
+            ("CDO_SLOT_MEM_MIN_GB", "0".into()),
+            ("CDO_SLOT_POLL_S", "1".into()),
+            ("CDO_SLOT_BUILD_NAMES", "tls89-none".into()),
+            ("CDO_SLOT_BUILD_SCRIPTS", "tls89-none".into()),
+            (
+                "CDO_SLOT_TEST_KEEPER_OWNER",
+                crate::clean_env::test_process_mark().into(),
+            ),
+            ("CDO_SPEED_INSTR", "0".into()),
+            ("STUB_DIR", s("stub-state")),
+            ("STUB_BUILD_S", "0.1".into()),
+            ("CDO_SPEED_LOADAVG_FILE", s("loadavg")),
+            ("CDO_SPEED_PRESSURE_FILE", s("pressure")),
+            ("CDO_SPEED_HOST_PRESSURE_FILE", s("pressure")),
+            ("CDO_SPEED_CALM_PRESSURE", "25".into()),
+            ("CDO_HOST_SUSPENDED_FILE", s("suspended")),
+        ]
+    }
+
     /// The working tree's build (`--build-only`); whether it kept a binary
     /// under the current key in `cache`.
     fn build_keeps(&self, cache: &std::path::Path, extra: &[(&str, &str)]) -> bool {
@@ -3439,37 +3476,7 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     write_elf(&kept, &script("kept"));
     keep_digest(&kept);
     // The base: a stub server, so the head's server is started after it.
-    std::fs::write(t.path("stub-base"), SPEED_STUB).unwrap();
-    std::fs::set_permissions(t.path("stub-base"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::create_dir_all(t.path("stub-state")).unwrap();
-    std::fs::write(
-        t.path("pressure"),
-        "some avg10=1.00 avg60=1.00 avg300=1.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
-    )
-    .unwrap();
-    std::fs::write(t.path("loadavg"), "0.1").unwrap();
-    std::fs::write(t.path("suspended"), "0").unwrap();
-    let s = |p: &str| t.path(p).to_str().unwrap().to_string();
-    let timed_env: Vec<(&str, String)> = vec![
-        // Never the real CDO slot: a throwaway one, ended with this test.
-        ("CDO_SLOT_DIR", s("slot")),
-        ("CDO_SLOT_MEM_MIN_GB", "0".into()),
-        ("CDO_SLOT_POLL_S", "1".into()),
-        ("CDO_SLOT_BUILD_NAMES", "tls89-none".into()),
-        ("CDO_SLOT_BUILD_SCRIPTS", "tls89-none".into()),
-        (
-            "CDO_SLOT_TEST_KEEPER_OWNER",
-            crate::clean_env::test_process_mark().into(),
-        ),
-        ("CDO_SPEED_INSTR", "0".into()),
-        ("STUB_DIR", s("stub-state")),
-        ("STUB_BUILD_S", "0.1".into()),
-        ("CDO_SPEED_LOADAVG_FILE", s("loadavg")),
-        ("CDO_SPEED_PRESSURE_FILE", s("pressure")),
-        ("CDO_SPEED_HOST_PRESSURE_FILE", s("pressure")),
-        ("CDO_SPEED_CALM_PRESSURE", "25".into()),
-        ("CDO_HOST_SUSPENDED_FILE", s("suspended")),
-    ];
+    let timed_env = t.timed_env();
     let timed_env: Vec<(&str, &str)> = timed_env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     // `--no-build --out <dir>`, as cdo-gate's speed phase runs it; `base` names
     // the base server (the stub, or a wrapper around it).
@@ -3704,6 +3711,113 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     assert_eq!(rec["token"], "tok", "{rec}");
     let (_, text) = no_build(&out);
     assert!(text.contains("head binary: built, "), "{text}");
+}
+
+/// ⟨TLS-323⟩ speed.json's `grammar`, which cdo-gate puts into the proof of a speed PASS: the
+/// grammar commit of both sides, and null when a side was built from more than its commit,
+/// that grammar and the compilers, or the two from different grammars. Run as cdo-gate runs
+/// it (`--build-only`, then `--no-build`), from a linked worktree, so a Cargo config above it
+/// reaches the head's build only, and without `TREE_SITTER_AL_PATH` each side has a grammar
+/// clone of its own.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls323/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_json_names_the_grammar_only_of_two_keyed_builds() {
+    let t = Throwaway::new();
+    let timed = t.timed_env();
+    // The stub cargo "builds" a server; with EDIT it changes that file meanwhile.
+    write_elf(
+        &t.path("server"),
+        &format!("exec '{}' \"$@\"\n", t.path("stub-base").display()),
+    );
+    let cargo = format!(
+        "#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && exit 0\n[ -z \"$EDIT\" ] || echo edit >> \"$EDIT\"\nmkdir -p \"$CARGO_TARGET_DIR/release-fast\" && cp '{}' \"$CARGO_TARGET_DIR/release-fast/alsem\"\n",
+        t.path("server").display()
+    );
+    std::fs::write(t.path("bin-ok/cargo"), cargo).unwrap();
+
+    std::fs::write(t.path("repo/.gitignore"), "/tree-sitter-al/\n").unwrap();
+    t.commit("repo");
+    let base = t.git("repo", &["rev-parse", "HEAD"]);
+    let abs = |rel: &str| t.path(rel).to_str().unwrap().to_owned();
+    t.git(
+        "repo",
+        &["worktree", "add", "-q", "--detach", &abs("lane/wt")],
+    );
+    for clone in ["repo/tree-sitter-al", "lane/wt/tree-sitter-al"] {
+        t.git("grammar", &["clone", "-q", ".", &abs(clone)]);
+    }
+    let shared = t.git("grammar", &["rev-parse", "HEAD"]);
+
+    let (cache, out) = (t.path("cache"), t.path("out"));
+    // `between` runs after the build and before the timing.
+    let grammar = |what: &str, env: &[(&str, &str)], between: &dyn Fn()| {
+        let _ = std::fs::remove_dir_all(&out);
+        let mut all: Vec<(&str, &str)> = timed.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        // No report children: nothing here would reap them.
+        all.push(("STUB_IR_NO_REPORT", "1"));
+        all.extend_from_slice(env);
+        let run = |mode: &str| {
+            let mut cmd = Throwaway::python3();
+            cmd.arg(t.path("lane/wt/scripts/cdo-speed"))
+                .arg(t.path("ws"))
+                .args([mode, "--base", &base, "--run-token", "tok", "--rounds", "1"])
+                .args(["--max-rounds", "1", "--warm-samples", "1", "--out"])
+                .arg(&out);
+            t.run(cmd, &cache, true, &all)
+        };
+        let (code, text) = run("--build-only");
+        assert_eq!(code, Some(0), "{what}: {text}");
+        between();
+        let (_, text) = run("--no-build");
+        let json = std::fs::read_to_string(out.join("speed.json")).unwrap_or_default();
+        let json: serde_json::Value =
+            serde_json::from_str(&json).unwrap_or_else(|e| panic!("{what}: {e}: {text}"));
+        json.get("grammar")
+            .unwrap_or_else(|| panic!("{what}: no grammar in {json}: {text}"))
+            .clone()
+    };
+    let nothing = || ();
+    let null = serde_json::Value::Null;
+    assert_eq!(grammar("one clone", &[], &nothing), shared.as_str());
+
+    // An edit git does not show, in the clone the head's build reads.
+    t.git("grammar", &["update-index", "--assume-unchanged", "a.txt"]);
+    std::fs::write(t.path("grammar/a.txt"), "hidden\n").unwrap();
+    assert_eq!(grammar("a hidden edit", &[], &nothing), null);
+    t.git(
+        "grammar",
+        &["update-index", "--no-assume-unchanged", "a.txt"],
+    );
+    t.git("grammar", &["checkout", "-q", "--", "a.txt"]);
+
+    std::fs::create_dir_all(t.path("lane/.cargo")).unwrap();
+    std::fs::write(
+        t.path("lane/.cargo/config.toml"),
+        "[profile.release-fast]\n",
+    )
+    .unwrap();
+    assert_eq!(grammar("a config above the worktree", &[], &nothing), null);
+    std::fs::remove_dir_all(t.path("lane/.cargo")).unwrap();
+
+    // An edit during the head's build (a new commit: nothing is cached), put back after it.
+    std::fs::write(t.path("lane/wt/a.txt"), "two\n").unwrap();
+    t.commit("lane/wt");
+    let edit = abs("grammar/a.txt");
+    let put_back = || {
+        assert_ne!(t.git("grammar", &["status", "--porcelain"]), "", "no edit");
+        t.git("grammar", &["checkout", "-q", "--", "a.txt"]);
+    };
+    let edited = grammar("edited during the build", &[("EDIT", &edit)], &put_back);
+    assert_eq!(edited, null);
+
+    // Each side's own clone: the base's is the main checkout's.
+    let own = [("TREE_SITTER_AL_PATH", "")];
+    assert_eq!(grammar("two clones", &own, &nothing), shared.as_str());
+    std::fs::write(t.path("lane/wt/tree-sitter-al/a.txt"), "two\n").unwrap();
+    t.commit("lane/wt/tree-sitter-al");
+    assert_eq!(grammar("two grammars", &own, &nothing), null);
 }
 
 /// ⟨TLS-298⟩ cdo-speed's wait for its build lock is bounded
@@ -7754,6 +7868,15 @@ import fcntl, json, os, sys, time
 # (BrokenPipeError, an OSError that is neither CallFailed nor SystemExit).
 if os.environ.get("STUB_IR_DEAD") and os.environ.get("ALSEM_IR_CACHE") == "on":
     first = json.loads(sys.stdin.readline())
+    # TLS-323: `refuse`: it refuses `initialize`, and says whether the run already had its
+    # result when its stdin closed (the latest: cdo-speed's own end).
+    if os.environ["STUB_IR_DEAD"] == "refuse":
+        print(json.dumps({"jsonrpc": "2.0", "id": first["id"], "error": {}}), flush=True)
+        sys.stdin.read()
+        state = os.environ["STUB_DIR"]
+        with open(os.path.join(state, "ir-closed"), "w") as f:
+            f.write("late" if os.path.exists(os.path.join(state, "out/speed.json")) else "in time")
+        sys.exit(0)
     os.close(0)
     print(json.dumps({"jsonrpc": "2.0", "id": first["id"], "result": {}}), flush=True)
     time.sleep(5)
@@ -10508,6 +10631,7 @@ fn speed_adds_one_flipped_pair_on_a_contradicted_failure() {
 /// ENG-110 r2: an `OSError` in cdo-speed's IR rows (a dead pipe: the stub's IR server
 /// closes its stdin), after the judged timing, labels the verdict and never fails or stops
 /// the run. Mutation: the catch narrowed to `(CallFailed, SystemExit)` -> red.
+/// ⟨TLS-323⟩ An IR server that refuses `initialize` is closed before the verdict.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_ir_rows_never_fail_the_verdict() {
@@ -10519,6 +10643,12 @@ fn speed_ir_rows_never_fail_the_verdict() {
         v.starts_with("cdo-speed: PASS") && v.contains("IR ROWS NOT RUN (BrokenPipeError"),
         "{text}"
     );
+    let dir = tempfile::tempdir().unwrap();
+    let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &[("STUB_IR_DEAD", "refuse")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("IR ROWS NOT RUN (SystemExit"), "{text}");
+    let closed = std::fs::read_to_string(dir.path().join("state-/ir-closed"));
+    assert_eq!(closed.unwrap_or_default(), "in time", "{text}");
 }
 
 /// ⟨TLS-111 review r1⟩ The extra pair judges EVERY failure in side order, and

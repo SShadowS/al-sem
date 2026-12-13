@@ -785,6 +785,42 @@ fn laptop_trial_judges_nothing() {
     }
 }
 
+/// Arguments that can't be run leave the older result in `--out` as it was, and a result has
+/// the mode the umask asks for, on every machine.
+#[test]
+fn bad_arguments_keep_the_older_result_and_the_umask_counts() {
+    let l = Laptop::new();
+    let script = l.repo.join("scripts/cdo-speed");
+    let cases: [(&[&str], &str); 4] = [
+        (&["--trial", "--no-build"], "--trial is one whole run"),
+        (&["--rounds=99"], "--rounds 99: give 1 to"),
+        (&["--trial", "--rounds=99"], "--rounds 99: give 1 to"),
+        (&["--no-build", "--head-exe="], "needs the --run-token"),
+    ];
+    for (args, why) in cases {
+        let old = format!("state-{}/out/speed.json", args.join("-"));
+        l.put(&old, r#"{"verdict": "PASS"}"#);
+        // The stub clock needs both binaries: off, or it would stop the last case first.
+        let env = [("CDO_SPEED_TEST_WALL_IS_CPU", "")];
+        let (code, text) = l.speed_with(&script, "aarch64", args, HELD, &env);
+        assert_eq!(code, Some(2), "{args:?}: {text}");
+        assert!(text.contains(why), "{args:?}: {text}");
+        assert_eq!(l.json(&old)["verdict"], "PASS", "{args:?}: {text}");
+    }
+
+    l.put(
+        "driver.py",
+        "import os, runpy, sys
+os.umask(0o077)
+sys.argv = [os.environ['LAPTOP'] + '/repo/scripts/cdo-speed', *sys.argv[1:]]
+runpy.run_path(sys.argv[0], run_name='__main__')",
+    );
+    let (code, text) = l.speed_by(&l.path("driver.py"), "x86_64", HELD, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let file = std::fs::metadata(l.state("out/speed.json")).unwrap();
+    assert_eq!(file.permissions().mode() & 0o777, 0o600, "{text}");
+}
+
 /// Off x86-64 there is no heat rule to set and no run without counts: each such switch
 /// stops the run before the gate is asked, and an older PASS in its folder is gone.
 #[test]
@@ -905,7 +941,9 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     let grammar = l.path("grammar");
     std::fs::create_dir(&grammar).unwrap();
     crate::git::run(&grammar, &["init", "-q", "-b", "main"]);
-    crate::git::run(&grammar, &["commit", "-q", "--allow-empty", "-m", "g"]);
+    l.put("grammar/a", "x");
+    crate::git::run(&grammar, &["add", "a"]);
+    crate::git::run(&grammar, &["commit", "-qm", "g"]);
     let branch = |name: &str| {
         crate::git::run(&l.repo, &["checkout", "-qb", name, &base]);
     };
@@ -995,6 +1033,9 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     }
     l.put(&file, &good);
     assert_eq!(may(&base, &product), (Some(0), String::new()));
+    crate::git::run(&grammar, &["update-index", "--assume-unchanged", "a"]);
+    refused("a grammar file git does not compare", "no proof says");
+    crate::git::run(&grammar, &["update-index", "--no-assume-unchanged", "a"]);
     let (code, text) = may("nothing", &product);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("can't be told"), "{text}");
@@ -1011,6 +1052,12 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     let (code, text) = may(&base, &both);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains(mixed), "{text}");
+
+    // A product file moved into docs/ beside a change in scripts/: the old path counts.
+    crate::git::run(&l.repo, &["checkout", "-qb", "moved", &product]);
+    crate::git::run(&l.repo, &["rm", "-q", "src/a.rs"]);
+    let moved = l.commit(&[("docs/moved.rs", "x"), ("scripts/new", "x")]);
+    assert_eq!(ask(&[publishes, &product, &moved]), want, "a rename");
 
     // An entry only local master has, and a proof made under it: the base has another.
     crate::git::run(&l.repo, &["checkout", "-q", "master"]);
@@ -1171,6 +1218,20 @@ subprocess.Popen = popen"
         "str(args[0]).endswith('alsem-head')",
         "wait = p.wait; p.wait = lambda *a, **k: (stop(), wait(*a, **k))[1]",
     );
+    // TERM while the first server's folder is removed, on a disk that takes its time.
+    let folder_goes = driver(
+        "import signal, time
+real, gone = shutil.rmtree, []
+def slow(path, *a, **k):
+    if os.path.basename(path).startswith('cdo-speed-') and not gone:
+        gone.append(path)
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.5)
+        with open(os.environ['LAPTOP'] + '/bad', 'a') as f:
+            f.write('TERM waited for the folder\\n')
+    real(path, *a, **k)
+shutil.rmtree = slow",
+    );
     let raises = closing(5, "RuntimeError('cleanup')");
     let exits = closing(2, "SystemExit(5)");
     let in_round = format!("{IN_ROUND}kill -TERM $PPID\n{LATE}");
@@ -1182,7 +1243,7 @@ os.pidfd_open = none",
     let failed = "CANNOT RUN: call failed: r0.1 ";
     // gate-cmd's answer, the stubs, the driver, then: the exit, a text, the verdict.
     type Stop<'a> = (&'a str, &'a [Var<'a>], &'a str, i32, &'a str, &'a str);
-    let cases: [Stop; 15] = [
+    let cases: [Stop; 16] = [
         (&held, fail, "", 2, failed, "CANNOT RUN"),
         (&held, first, "", 2, failed, "CANNOT RUN"),
         (&lost, fail, "", 66, "(exit 75)", "VOID"),
@@ -1195,6 +1256,7 @@ os.pidfd_open = none",
         (&held, &[], &server_starts, 143, "", "none"),
         (&held, &[], &perf_starts, 143, "", "none"),
         (&held, closes, &server_ends, 143, "", "none"),
+        (&held, &[], &folder_goes, 143, "", "none"),
         (
             HELD, // not `held`: the stray process is there as the hold ends
             stray,

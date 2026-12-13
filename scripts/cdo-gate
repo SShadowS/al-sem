@@ -73,8 +73,10 @@
 # starts. A passing full gate on a clean, committed tree whose speed phase passed writes the
 # proof `<git common dir>/speed-passed/<tree>`: `speed-passed base=<the base it timed against>
 # tree=<tree> entry=<blob of scripts/timed-hosts> host=<the entry's machine> grammar=<the
-# grammar clone's commit, only when it was clean>`. `--may-publish` reads it; only an entry that the published master
-# has too counts there. The proof stops mistakes: whoever can write it by hand can also push.
+# one grammar commit cdo-speed built both sides with>`. No proof when a side was built from more
+# than its commit, that grammar and the compilers (cdo-speed's build key), or the two from
+# different grammars. `--may-publish` reads it; only an entry that the published master has too
+# counts there. The proof stops mistakes: whoever can write it by hand can also push.
 #
 # ⟨TLS-232⟩ `--skip-proven` (scripts/land passes it; refused with --only): a
 # test phase is skipped when a pass record proves it: a passing run on the
@@ -418,11 +420,13 @@ print(json.dumps({k: v for k, v in p.items() if k.startswith("release")}, sort_k
     done
 }
 # The commit of the grammar clone the builds here read, or nothing when they read more than
-# that commit (cdo-speed's `grammar_rev`: a folder in a clone, a changed or added file).
+# that commit (cdo-speed's `grammar_rev`: a folder in a clone, a changed or added file; and a
+# file git does not compare).
 speed_grammar() {
     local g st
     g=$(pass_grammar_dir) && [[ "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" == "$g" ]] \
         && st=$(git -C "$g" status --porcelain --untracked-files=normal 2>/dev/null) && [[ -z "$st" ]] \
+        && [[ -z "$(pass_flagged "$g")" ]] \
         && git -C "$g" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null
 }
 # `--may-publish <origin's master> <commit>`, asked off x86-64 by land and merge-and-push
@@ -1418,7 +1422,6 @@ if [[ "$arch" != x86_64 ]]; then
     fi
     host_jobs=$(sed -n 's/.*"jobs": \([0-9]\{1,\}\).*/\1/p' <<<"$host_said")
     [[ -z "$host_jobs" ]] || export CARGO_BUILD_JOBS="$host_jobs"
-    grammar_at_start=$(speed_grammar) # for the proof (record_speed_passed)
 fi
 
 # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot) for the whole run: it waits for any
@@ -1599,18 +1602,17 @@ record_presubmit() { # <phase>...
 }
 # ⟨TLS-323⟩ Off x86-64, after a passing full gate that ran its speed phase: the proof
 # `may_publish` asks for (see the header), for the tree record_presubmit found clean and
-# unchanged. Base, entry and machine are the ones this run's own cdo-speed judged with; the
-# grammar clone was clean and on the same commit at the run's start and now.
+# unchanged. Base, entry, machine and grammar are the ones this run's own cdo-speed judged
+# with; its grammar is null when a side was built from more than its commit.
 psub_tree=""
 record_speed_passed() {
     [[ "$arch" != x86_64 && "$speed" -eq 1 ]] || return 0
-    local line dir grammar
-    grammar=$(speed_grammar) && [[ "$grammar" == "$grammar_at_start" ]] || grammar=""
-    line=$(jq -r --arg tree "$psub_tree" --arg grammar "$grammar" 'select(.verdict == "PASS")
-        | "speed-passed base=\(.base) tree=\($tree) entry=\(.timed_host.blob) host=\(.timed_host.machine) grammar=\($grammar)"' \
+    local line dir
+    line=$(jq -r --arg tree "$psub_tree" 'select(.verdict == "PASS")
+        | "speed-passed base=\(.base) tree=\($tree) entry=\(.timed_host.blob) host=\(.timed_host.machine) grammar=\(.grammar)"' \
         "$logs/speed/speed.json" 2>/dev/null) || line=""
     if [[ ! "$line" =~ ^speed-passed\ base=[0-9a-f]{40}\ tree=[0-9a-f]{40}\ entry=[0-9a-f]{40}\ host=[^[:space:]]+\ grammar=[0-9a-f]{40}$ ]]; then
-        echo "cdo-gate: no proof of the speed PASS written (no clean tree, the grammar clone moved or not clean, or no PASS in $logs/speed/speed.json): product code can't be published from here on this run"
+        echo "cdo-gate: no proof of the speed PASS written (no clean tree, or in $logs/speed/speed.json no PASS or no grammar: a side was built from more than its commit, or the two with different grammars): product code can't be published from here on this run"
         return 0
     fi
     dir="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/speed-passed"

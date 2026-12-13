@@ -1704,9 +1704,8 @@ fn env_names_are_classified() {
 /// ⟨TLS-323⟩ The full gate on a machine approved for timed runs, off x86-64 and in a small
 /// container: the speed phase's build ends before the test build starts, both with the
 /// entry's jobs, and a gate that passed with a speed PASS writes the proof `--may-publish`
-/// reads: the base, entry and machine its own speed.json names, for its clean tree, and the
-/// grammar clone's commit, which must be clean and not move during the run. A result without
-/// a PASS, `--no-speed`, a dirty tree: no proof. A failed speed build fails the gate. On
+/// reads: the base, entry, machine and grammar its own speed.json names, for its clean tree.
+/// A result without a PASS or a grammar, `--no-speed`, a dirty tree: no proof. A failed speed build fails the gate. On
 /// x86-64 the two builds run side by side and nothing is written.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1755,9 +1754,11 @@ echo "cdo-speed: PASS"
     write(&fx.root.join("cg/memory.events"), "oom_kill 0\n");
     write(&fx.root.join("cg/memory.max"), "17179869184\n");
     let cg = fx.root.join("cg").display().to_string();
+    // Not the clone's commit: the proof says what cdo-speed says.
+    let built_with = "c".repeat(40);
     let json = |verdict: &str| {
         format!(
-            r#"{{"verdict": "{verdict}", "base": "{base}", "timed_host": {{"machine": "host:test", "blob": "{blob}"}}}}"#
+            r#"{{"verdict": "{verdict}", "base": "{base}", "grammar": "{built_with}", "timed_host": {{"machine": "host:test", "blob": "{blob}"}}}}"#
         )
     };
     let gate = |machine: &str, args: &[&str], more: &[(&str, &str)]| {
@@ -1790,16 +1791,16 @@ echo "cdo-speed: PASS"
         "{}",
         r.text
     );
-    let out = crate::git::run(&fx.grammar(), &["rev-parse", "HEAD"]).stdout;
-    let grammar = String::from_utf8(out).unwrap();
     let want = format!(
-        "speed-passed base={base} tree={tree} entry={blob} host=host:test grammar={grammar}"
+        "speed-passed base={base} tree={tree} entry={blob} host=host:test grammar={built_with}\n"
     );
     assert_eq!(proof, want, "{}", r.text);
 
     let unstable = json("HOST UNSTABLE");
-    let no_proof: [(&[&str], (&str, &str)); 3] = [
+    let no_grammar = json("PASS").replace(&format!("\"{built_with}\""), "null");
+    let no_proof: [(&[&str], (&str, &str)); 4] = [
         (&[], ("STUB_JSON", &unstable)),
+        (&[], ("STUB_JSON", &no_grammar)),
         (&[], ("STUB_NAME", "speed-trial.json")),
         (&["--no-speed"], ("STUB", "1")),
     ];
@@ -1808,14 +1809,6 @@ echo "cdo-speed: PASS"
         let r = r.ok();
         assert_eq!(proof, "", "{args:?} {env:?}: {}", r.text);
     }
-    // A grammar edited by hand, its commit unchanged, and put back during the run.
-    write(&fx.grammar().join("grammar.js"), "a try\n");
-    let put_back = "git -C \"$TREE_SITTER_AL_PATH\" checkout -q .";
-    let (r, _, proof) = gate("aarch64", &[], &[("STUB_AT_BUILD", put_back)]);
-    let r = r.ok();
-    let status = crate::git::run(&fx.grammar(), &["status", "--porcelain"]).stdout;
-    assert!(status.is_empty(), "not put back: {}", r.text);
-    assert_eq!(proof, "", "an edited grammar: {}", r.text);
 
     let (r, order, proof) = gate("aarch64", &[], &[("STUB_SPEED_BUILD_RC", "69")]);
     assert_eq!(r.code, Some(1), "{}", r.text);
