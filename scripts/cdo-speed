@@ -1024,7 +1024,8 @@ def git(repo, *args):
 
 
 # ⟨TLS-307⟩ The `cdo-slot enter` name this run was admitted under (`slot_enter`), or
-# None: not an entry (cdo-before-after calling in as a module).
+# None: not an entry (yet). ⟨TLS-327⟩ cdo-before-after, which loads this file as a module,
+# checks in through the same functions.
 ADMITTED = [None]
 
 
@@ -1111,6 +1112,26 @@ def take_cache_lock(repo, lock):
                   lambda: fcntl.flock(lock, fcntl.LOCK_UN))
 
 
+def slot_refusal(repo):
+    """⟨TLS-327⟩ Why no local build may start now, or None: TLS-325's question
+    (scripts/build-entry's `build_slot_check`, in Python). In a small container none
+    starts beside an untimed CDO hold of another run. Only the hold's token makes a run
+    the holder's own, so no session id here. An answer that cannot be read refuses too.
+    cdo-before-after asks; cdo-speed's own runs do not yet (TLS-323)."""
+    out = subprocess.run(["bash", os.path.join(repo, "scripts", "cdo-slot"), "probe", "--small"],
+                         env=dict(os.environ, CLAUDE_CODE_SESSION_ID=""),
+                         stdout=subprocess.PIPE, text=True)
+    line, _, rest = out.stdout.partition("\n")
+    m = re.fullmatch(r"held=([01]) own=([01]) timed=([01]) small=([01])", line)
+    if out.returncode != 0 or m is None:
+        return f"scripts/cdo-slot probe --small gave no answer it can read ('{line}')"
+    if m.groups() == ("1", "0", "0", "1"):
+        holder = rest.partition("\n")[0]
+        return (f"the CDO slot is {holder}, and this container is small: wait for the hold "
+                "to end")
+    return None
+
+
 def warm_entry(repo):
     """⟨TLS-267⟩ `--warm` as a build entry (`slot_enter`): a check that fails is no
     admission. True: build."""
@@ -1124,8 +1145,9 @@ def warm_entry(repo):
 
 
 def no_timed_host():
-    """⟨TLS-322⟩ Why this host can't time anything (cdo-before-after asks too), or None.
-    Every mode, --warm too: its binary would wait unused until TLS-323."""
+    """⟨TLS-322⟩ Why this host can't time anything, or None. Every mode of cdo-speed stops
+    then, --warm too: its binary would wait unused until TLS-323. ⟨TLS-327⟩
+    cdo-before-after asks too, and measures without seconds."""
     arch = subprocess.run(["uname", "-m"], capture_output=True, text=True).stdout.strip()
     return None if arch == "x86_64" else f"no timed run on this host ({arch}) until TLS-323"
 
@@ -2000,7 +2022,7 @@ def private_bin_dir(root, sha):
     return tempfile.mkdtemp(dir=priv, prefix=f"{sha[:10]}-")
 
 
-def cached_binary(repo, rev, logf, extra=()):
+def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None):
     """The release-fast alsem of commit `rev`, built once per commit and build
     inputs and cached (`bin_dir`); ⟨TLS-198⟩ with no key, built for this run alone
     (`private_bin_dir`), in its own target folder (an override build would make the
@@ -2016,6 +2038,9 @@ def cached_binary(repo, rev, logf, extra=()):
     ⟨TLS-61⟩ `extra` names more binaries of the same build (`aldump` for
     scripts/cdo-before-after), kept beside alsem in the same commit folder; only
     the missing ones are built.
+    ⟨TLS-327⟩ `may_build` ends the run when no build may start. It is called when there is
+    something to build: before the sources are replaced, and after the last lock wait,
+    before the marker (a refusal after that costs the next run a full rebuild).
     ⟨TLS-308⟩ The returned `alsem` (and the `extra` beside it) is this run's own
     verified copy in a fresh private folder, never the cache entry: every entry is
     checked against its digest (`take_cached`; a bad or digest-less one is a miss,
@@ -2077,6 +2102,7 @@ def cached_binary(repo, rev, logf, extra=()):
                 missing.remove("alsem")
                 if not missing:
                     return exe, sha
+        may_build()
         log(f"{rev} = {sha[:10]}: building {', '.join(missing)} "
             f"({'for this run only' if private else 'once per commit'}) in {src}")
         shutil.rmtree(src, ignore_errors=True)
@@ -2125,6 +2151,7 @@ def cached_binary(repo, rev, logf, extra=()):
         # shared until the binaries are copied out.
         heal_fds = heal_folder(target, src, repo, force=killed)
         try:
+            may_build()
             if not private:
                 with open(marker, "w"):
                     pass

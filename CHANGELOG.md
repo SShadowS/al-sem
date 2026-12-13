@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-327: cdo-before-after checks in before it builds, and runs off x86-64 without seconds)
+
+- **It checks in.** `scripts/cdo-before-after` built both sides without telling the CDO slot, so its
+  cargo could run beside another owner's timing. It now checks in (`cdo-slot enter`) before its first
+  cargo call, `cargo metadata` included, and waits there while such a timing runs. It waits for a
+  lock without counting as a build, and is admitted again afterwards; if a timing started meanwhile,
+  it gives every lock back first. Once built, it no longer counts as a build while it queues for its
+  own hold, so the holder's own timing is not refused because of it. `--dry-run` checks in only when
+  `CARGO_TARGET_DIR` is unset, because it then asks cargo for the folder.
+- **Small containers** (below 24 GB, TLS-325): it starts no build beside another's untimed hold. It
+  ends with the new exit code 69, `NOT RUN`. It asks before it replaces or resets anything, and again
+  after its last wait for a lock. Binaries that are cached need no build and are not refused.
+- **Off x86-64** (`uname -m`) it ran nothing. It now takes an ordinary, untimed hold and compares
+  findings, fingerprints and call-graph counts as on server1. `meta.json` and `report.json` have
+  `seconds: null` for every step, `timed: false` and `timing: "not timed on this host"`; a host
+  suspend is not looked for. cdo-speed, `--warm` included, is still refused there (TLS-323).
+
+On server1 the report, the outputs and the other exit codes are unchanged.
+
 ### Changed (TLS-325: no local build beside a CDO hold in a small container)
 
 A landing or a CDO run and a local build do not fit together in a small container. "Small" means a

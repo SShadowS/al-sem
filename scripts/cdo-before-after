@@ -45,20 +45,35 @@ Usage:
    result and stay compared, and the exit is unchanged. A later comparison of
    `seconds` must read `void` first.
 
+⟨TLS-327⟩ Builds and the CDO slot. The run checks in as a build entry (`cdo-slot enter`,
+through cdo-speed's own functions) before it runs cargo at all: while another owner's
+timing runs it waits, holding no lock. It waits for a lock quietly (a timing that starts
+meanwhile does not wait for it) and is admitted again afterwards; when a timing started
+meanwhile, every lock goes back before it waits for that one. Built, it stays quiet, so
+nobody counts it as a build while it queues for its own hold. In a small container it
+starts no build beside another's untimed hold (TLS-325): exit 69, not run. With the
+binaries cached nothing is built, so nothing is refused there. Elsewhere the builds
+can load the machine beside another's untimed hold.
+
+⟨TLS-327⟩ Off x86-64 nothing can be timed yet (TLS-323). The run takes an ordinary,
+untimed hold and compares the outputs as everywhere; meta.json has `seconds: null` for
+every step, `timed: false` and `timing: "not timed on this host"`, and no `void`.
+
 Limits (review r1, Fable): the equal-binaries check guards two revisions; a
-working-tree head always differs in bytes (its build path is embedded). The
-builds run before the slot is taken, so they can load the machine beside another
-holder's run. The VOID check sees the workspace's git state, not its gitignored
+working-tree head always differs in bytes (its build path is embedded). The VOID check
+sees the workspace's git state, not its gitignored
 `.alpackages`. Both sides share alsem's on-disk snapshot cache (keyed by content
 and extraction scheme, not by binary). The `.` label ignores untracked files.
 
 --dry-run resolves the sides and prints what would be built (and what is
-cached), the slot's status and the commands; it builds and measures nothing.
-Off x86-64 every run, --dry-run too, is refused at once (TLS-323).
-Exit: 0 report written, 1 a step failed or a refusal, 2 usage or the same tree.
+cached), the slot's status and the commands; it builds and measures nothing. It checks in
+only when it must ask cargo for the target folder (CARGO_TARGET_DIR unset).
+Exit: 0 report written, 1 a step failed or a refusal, 2 usage or the same tree, 69 not
+run: no build may start now.
 """
 import argparse
 import collections
+import contextlib
 import fcntl
 import hashlib
 import importlib.machinery
@@ -100,9 +115,17 @@ git = speed.git
 suspend_log = speed.suspend_log
 
 
+NOT_RUN_EXIT = 69  # scripts/build-entry's build_not_run_exit
+NOT_TIMED = "not timed on this host"
+
+
 def record_seconds(meta, step, t0, window):
     """A step's seconds, or None with `void[step]` when a host suspend overlapped
-    its window: no time result. Its outputs stay valid (not time results)."""
+    its window: no time result. Its outputs stay valid (not time results). ⟨TLS-327⟩
+    Always None, and no suspend asked for, on a host that times nothing."""
+    if "timing" in meta:
+        meta["seconds"][step] = None
+        return
     rc, line, info = suspend_log.window_check(*window)
     if rc == suspend_log.VOID_EXIT:
         meta["seconds"][step] = None
@@ -120,6 +143,41 @@ def log(msg):
 def fail(msg, code=1):
     print(f"cdo-before-after: {msg}", file=sys.stderr, flush=True)
     sys.exit(code)
+
+
+def may_build(repo):
+    """⟨TLS-327⟩ End the run (exit 69, not run) when no local build may start now."""
+    if why := speed.slot_refusal(repo):
+        fail(f"NOT RUN: a build was not started: {why}", NOT_RUN_EXIT)
+
+
+@contextlib.contextmanager
+def build_folder(repo, lock_path, target, profile, cwd):
+    """⟨TLS-327⟩ Hold `lock_path` (one run at a time builds in `target`) and the checked
+    folder's heal lock for a build. Both are taken in one quiet wait (cdo-speed's
+    `admitted_wait`): a timing that starts meanwhile gets both back before the run waits
+    for it. `may_build` is asked first, before any wait or reset, and again after the last
+    wait. On every way out the in-flight record goes while the heal lock is still held, or
+    the next run would reset a healthy folder."""
+    may_build(repo)
+    held = []
+    with open(lock_path, "w") as lock:
+        def take():
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held.append(heal(target, profile, cwd))
+
+        def give_back():
+            while held:
+                dirs, fds = held.pop()
+                speed.target_heal.inflight_end(dirs, os.getpid())
+                speed.target_heal.release(fds)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        try:
+            speed.admitted_wait(repo, take, give_back)
+            may_build(repo)
+            yield
+        finally:
+            give_back()
 
 
 def resolve(repo, rev):
@@ -151,29 +209,25 @@ def build_side(repo, side, logf, out):
     target is checked first (`heal`) and its binaries copied only as cargo left them
     (target_heal.snapshot)."""
     if side["rev"] != ".":
-        exe, _ = speed.cached_binary(repo, side["sha"], logf, extra=("aldump",))
+        exe, _ = speed.cached_binary(repo, side["sha"], logf, extra=("aldump",),
+                                     may_build=lambda: may_build(repo))
         return os.path.dirname(exe)
     log("building the working tree (release-fast, alsem + aldump)")
-    env = dict(os.environ, CARGO_TARGET_DIR=head_target(repo))
-    built = os.path.join(head_target(repo), "release-fast")
+    target = head_target(repo)
+    env = dict(os.environ, CARGO_TARGET_DIR=target)
+    built = os.path.join(target, "release-fast")
     kept = os.path.join(out, "head-bin")
-    os.makedirs(head_target(repo), exist_ok=True)
-    with open(os.path.join(head_target(repo), ".before-after.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        dirs, fds = heal(head_target(repo), "release-fast", repo)
-        try:
-            rc = subprocess.run(["cargo", "build", "--profile", "release-fast", "--bin",
-                                 "alsem", "--bin", "aldump"], cwd=repo, env=env, stdout=logf,
-                                stderr=subprocess.STDOUT).returncode
-            at_exit = {b: stat_or_none(os.path.join(built, b)) for b in ("alsem", "aldump")}
-            if rc != 0:
-                fail(f"the working tree's build failed (log: {logf.name})")
-            for b in ("alsem", "aldump"):
-                snapshot(os.path.join(built, b), os.path.join(kept, b), at_exit[b])
-        finally:
-            # Ended normally (cargo returned): this run's in-flight record goes.
-            speed.target_heal.inflight_end(dirs, os.getpid())
-            speed.target_heal.release(fds)
+    os.makedirs(target, exist_ok=True)
+    with build_folder(repo, os.path.join(target, ".before-after.lock"), target,
+                      "release-fast", repo):
+        rc = subprocess.run(["cargo", "build", "--profile", "release-fast", "--bin",
+                             "alsem", "--bin", "aldump"], cwd=repo, env=env, stdout=logf,
+                            stderr=subprocess.STDOUT).returncode
+        at_exit = {b: stat_or_none(os.path.join(built, b)) for b in ("alsem", "aldump")}
+        if rc != 0:
+            fail(f"the working tree's build failed (log: {logf.name})")
+        for b in ("alsem", "aldump"):
+            snapshot(os.path.join(built, b), os.path.join(kept, b), at_exit[b])
     return kept
 
 
@@ -216,7 +270,8 @@ def census_src(repo, side):
     src = os.path.join(root, "src-" + side["sha"])
     os.makedirs(root, exist_ok=True)
     with open(os.path.join(root, "lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        speed.take_cache_lock(repo, lock)
+        may_build(repo)  # before `_extract` deletes a half-made copy
         _extract(repo, side["sha"], src)
     return src
 
@@ -257,17 +312,10 @@ def build_census(name, src, repo, logf, out):
         fail(f"{name}: cargo's target dir cannot be resolved ({e})")
     env["CARGO_TARGET_DIR"] = target
     os.makedirs(target, exist_ok=True)
-    with open(os.path.join(target, ".before-after-census.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        # ⟨TLS-308⟩ The cdo profile checked first; the executable copied as cargo left it.
-        dirs, fds = heal(target, "cdo", src)
-        try:
-            kept = _census_build(name, src, env, logf, out)
-        finally:
-            # Ended normally (cargo returned): this run's in-flight record goes.
-            speed.target_heal.inflight_end(dirs, os.getpid())
-            speed.target_heal.release(fds)
-    return kept
+    # ⟨TLS-308⟩ The cdo profile checked first; the executable copied as cargo left it.
+    with build_folder(repo, os.path.join(target, ".before-after-census.lock"), target,
+                      "cdo", src):
+        return _census_build(name, src, env, logf, out)
 
 
 def _census_build(name, src, env, logf, out):
@@ -317,7 +365,7 @@ def ws_state(ws):
             h.hexdigest())
 
 
-def measure(name, bindir, ws, out, census, repo):
+def measure(name, bindir, ws, out, census, timed):
     """Run this side's commands into `out/<name>/`; stop the run on a failed one."""
     d = os.path.join(out, name)
     os.makedirs(d, exist_ok=True)
@@ -330,6 +378,8 @@ def measure(name, bindir, ws, out, census, repo):
             "version": version.stdout.strip(),
             "workspace": ws, "workspace_sha": ws_sha, "workspace_dirty_paths": dirty,
             "workspace_edits": edits, "seconds": {}, "exit": {}}
+    if not timed:
+        meta.update(timed=False, timing=NOT_TIMED)
     env = speed.child_env()
     steps = [(n, [alsem, *argv(ws, os.path.join(d, f"{n}.json"))], n != "fingerprint",
               f"{n}.json") for n, argv in RUNS.items()]
@@ -504,8 +554,8 @@ def render(rep, base, head):
     md = [f"# CDO before/after: {base['label']} -> {head['label']}", ""]
     for side, m in (("base", rep["base"]), ("head", rep["head"])):
         md.append(f"- {side}: {m['version']} | alsem {m['alsem_sha256'][:12]} | ws "
-                  f"{m['workspace_sha'][:12]} dirty={m['workspace_dirty_paths']} | seconds "
-                  f"{m['seconds']}")
+                  f"{m['workspace_sha'][:12]} dirty={m['workspace_dirty_paths']} | "
+                  + m.get("timing", f"seconds {m['seconds']}"))
         if m.get("void"):
             md.append(f"  - VOID timings: {', '.join(sorted(m['void']))} (a host suspend "
                       "overlapped them: no time result; their outputs are compared below)")
@@ -572,18 +622,19 @@ def render(rep, base, head):
     return "\n".join(md) + "\n"
 
 
-def take_slot(reason, timeout):
+def take_slot(reason, timeout, timed):
     """Hold the CDO slot (bound to this process), timed (TLS-89: the measurements
-    are timed, so no build may run beside them); `True` when this run took it and
-    must release it, `False` when it shares a hold it is inside."""
+    are timed, so no build may run beside them), or untimed on a host that times
+    nothing (TLS-327); `True` when this run took it and must release it, `False` when it
+    shares a hold it is inside."""
     os.environ.setdefault("CDO_SLOT_TOKEN", os.urandom(8).hex())
     cmd = ["bash", os.path.join(HERE, "cdo-slot"), "acquire",
            os.environ.get("CDO_SLOT_OWNER", "before-after"), reason, "--wait",
-           "--bind", str(os.getpid()), "--timed"]
+           "--bind", str(os.getpid()), *(["--timed"] if timed else [])]
     if timeout:
         cmd += ["--timeout", str(timeout)]
     rc = subprocess.run(cmd).returncode
-    if rc == 6:
+    if rc == 6 and timed:
         fail("the timed hold was refused (scripts/cdo-slot --timed exit 6: see the reason "
              "above): measured nothing")
     if rc not in (0, 4):
@@ -605,8 +656,7 @@ def main():
     ap.add_argument("--allow-same", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    if why := speed.no_timed_host():
-        fail(f"{why}: built and measured nothing")
+    timed = speed.no_timed_host() is None
     repo = os.path.dirname(HERE)
     for p in a.pattern:
         try:
@@ -622,6 +672,13 @@ def main():
     if base["tree"] is not None and base["tree"] == head["tree"] and not a.allow_same:
         fail(f"{base['label']} and {head['label']} have the same source tree: nothing to "
              "compare (--allow-same for a noise run)", 2)
+    # ⟨TLS-327⟩ A build entry before any cargo call: `target_dir` below makes the first one,
+    # `cargo metadata`, when CARGO_TARGET_DIR is unset.
+    if not a.dry_run or not os.environ.get("CARGO_TARGET_DIR"):
+        rc = speed.slot_enter(repo, "cdo-before-after")
+        if rc != 0:
+            fail(f"not admitted: the CDO timing check refused this run (scripts/cdo-slot "
+                 f"enter, exit {rc}): built and measured nothing")
     # Absolute, given or default (reviews r3-r4, sol): the census runs from another
     # folder, and a relative CARGO_TARGET_DIR makes the default relative too.
     out = os.path.abspath(a.out or os.path.join(
@@ -680,10 +737,13 @@ def main():
                 src = census_src(repo, side)
                 census[name] = (build_census(name, src, repo, logf, out), src)
 
-    owned = take_slot(f"before-after {base['label']}..{head['label']}", a.slot_timeout)
+    # ⟨TLS-327⟩ Built: quiet for the rest of the run (as cdo-speed), or a holder's drain
+    # counts this entry while it queues for the slot that holder has.
+    speed.quiet(repo, "on", "before the hold for the measuring")
+    owned = take_slot(f"before-after {base['label']}..{head['label']}", a.slot_timeout, timed)
     try:
         for name in ("base", "head"):
-            measure(name, dirs[name], ws, out, census.get(name), repo)
+            measure(name, dirs[name], ws, out, census.get(name), timed)
     finally:
         if owned:
             subprocess.run(["bash", os.path.join(HERE, "cdo-slot"), "release"],
@@ -700,4 +760,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except speed.SlotRefused as e:
+        fail(f"{e}: measured nothing")
