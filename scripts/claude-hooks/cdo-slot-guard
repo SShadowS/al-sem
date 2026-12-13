@@ -14,13 +14,23 @@ What it refuses, by the slot's state (TLS-256: one matrix, one parse):
     script FILE the command runs makes unknown (TLS-256, owner decision Q1);
     builds and tests may run beside it (the slot's own memory wait covers
     memory). An unknown on the command line itself counts there only when the
-    line names the CDO workspace.
+    line names the CDO workspace;
+  - any untimed hold in a small container (a memory limit below 24 GB or one it
+    cannot read, TLS-325), this session's own included: every build too. ci-steps,
+    check-goldens and remote-gate pass: they look at the slot themselves before a
+    local build (the mark below, scripts/build-entry) and can run the tests on the
+    gate. A command or script the guard could not read through a failure of its own,
+    or for lack of time, is refused there too, but not inside `cdo-slot run`. What
+    passes before a hold begins (`sleep 60; cargo build`) is not seen: card TLS-98.
 Inside `cdo-slot run ... -- <command>` (TLS-256 D6): under another session's
 hold the slot queues the command, so a CDO run there passes (it waits for the
 slot), and under an untimed hold an unknown passes too; a build or an unknown
 under a timing is refused (a run that shares the timing's hold starts at once).
 With the slot free but a timing running, `run` waits for the timing: all pass.
-Under this session's own hold `run` starts at once: read as a plain line.
+Under this session's own hold `run` starts at once: read as a plain line. In a
+small container it does not share that hold, so a build in it passes here: the
+`run` queues behind a bound hold (its land or cdo-gate), and cdo-slot refuses it
+under a hold taken by hand until that is released.
 
 TLS-60. Wired per session in `.claude/settings.local.json` (or settings.json)
 `hooks.PreToolUse`: {"matcher": "Bash", "hooks": [{"type": "command", "command":
@@ -42,7 +52,9 @@ Repo scripts (TLS-256 D2): a file whose real path is under `<a worktree of this
 repository>/scripts/` is judged by its own header line, within its first 10
 lines: `# cdo-slot-guard: <build|cdo|none>... [info-first=a,b] [info-any=a,b]
 [info-prefix=a,b] [values=a,b] [wrapper [delimited]] [skip=build,cdo,scripts,dynamic]
-[reason=<text to the end of the line>]`. Its info modes run nothing
+[reason=<text to the end of the line>]`. A line of its own there,
+`# cdo-slot-guard-self-check` (TLS-325; a guard from before it does not read it), counts
+only for ci-steps, check-goldens and remote-gate, and never under a timing. Its info modes run nothing
 (`info-first`: the first argument; `info-any`: any argument; `info-prefix`: any
 argument starting so); `values`: its options that take the next word as a value
 (`-o out`), skipped when looking for info modes and the wrapped command;
@@ -137,9 +149,11 @@ timing that begins in that moment covers it with its grace wait).
 It fails closed (TLS-256 review r1). A `cdo-slot probe` that fails, is killed or
 prints no state line refuses the command, the slot free included, since the
 guard cannot tell it is free (a line with nothing guarded never asks). A bug
-while reading the line or a script is an unknown applied to the slot's state.
+while reading the line or a script, or the deadline there, is an unknown applied to
+the slot's state (in a small container it refuses beside any untimed hold, above).
 A crash of the hook, or input it cannot read, probes the slot: free or this
-session's own untimed hold allows (as there any command does); else, or the
+session's own untimed hold allows (as there any command does; not in a small
+container, TLS-325); else, or the
 probe failing too, it refuses. So a hook bug stops commands only while the
 slot is held or timed. A probe failure refuses every line with a hazard, a
 script path included, for as long as it lasts: `scripts/cdo-slot status` tells
@@ -563,12 +577,12 @@ STATE = None
 
 
 def probe(session, left):
-    """`cdo-slot probe`: ((held, own, timed, description), None), or (None, why) when
-    it fails; past `left` seconds, Deadline."""
+    """`cdo-slot probe --small`: ((held, own, timed, description, small), None), or
+    (None, why) when it fails; past `left` seconds, Deadline."""
     env = dict(os.environ, CLAUDE_CODE_SESSION_ID=session)
     env.pop("CDO_SLOT_TOKEN", None)
     try:
-        p = subprocess.run(["bash", SLOT, "probe"], env=env, capture_output=True, timeout=left)
+        p = subprocess.run(["bash", SLOT, "probe", "--small"], env=env, capture_output=True, timeout=left)
     except subprocess.TimeoutExpired:
         raise Deadline()
     except Exception as e:
@@ -577,14 +591,15 @@ def probe(session, left):
     out = p.stdout.decode("utf-8", "replace")
     lines = out.strip().split("\n")
     # Line 1 is the decision, from kernel lock probes alone (TLS-89: only locks
-    # decide; files describe): `held=<0|1> own=<0|1> timed=<0|1>`. The lines
-    # after it only describe the hold and the timing, for the message.
-    flags = re.fullmatch(r"held=([01]) own=([01]) timed=([01])", lines[0])
+    # decide; files describe): `held=<0|1> own=<0|1> timed=<0|1>`, and the
+    # container's limit (TLS-325): `small=<0|1>`. The lines after it only
+    # describe the hold and the timing, for the message.
+    flags = re.fullmatch(r"held=([01]) own=([01]) timed=([01]) small=([01])", lines[0])
     if p.returncode != 0 or not flags:
         err = (p.stderr.decode("utf-8", "replace") or out).strip()
         return None, f"scripts/cdo-slot probe failed (exit {p.returncode}: {err[:200]})"
-    held, own, timed = (f == "1" for f in flags.groups())
-    return (held, own, timed, "; ".join(lines[1:])), None
+    held, own, timed, small = (f == "1" for f in flags.groups())
+    return (held, own, timed, "; ".join(lines[1:]), small), None
 
 
 def allow(why):
@@ -2719,6 +2734,9 @@ INFO_KEYS = ("info-first", "info-any", "info-prefix")
 # reason= excuses (Fable r1: a reason switched every check off).
 LIST_KEYS = INFO_KEYS + ("values", "skip")
 SKIPS = {"build", "cdo", "scripts", "dynamic"}
+# ⟨TLS-325⟩ A line of its own, not a header word: an older guard refuses a word it does not know.
+SELF_CHECK = "# cdo-slot-guard-self-check"
+SELF_CHECKS = ("ci-steps", "check-goldens", "remote-gate")  # the scripts it counts for
 
 
 def parse_header(body):
@@ -2779,7 +2797,8 @@ def header_of(real):
                 f" `# cdo-slot-guard:` header in its first {HEADER_LINES} lines"
                 + (" (an older worktree? rebase it)" if not found else ""))
     h = parse_header(found[0])
-    return f"the repo script {real}'s header: {h}" if isinstance(h, str) else h
+    return (f"the repo script {real}'s header: {h}" if isinstance(h, str)
+            else {**h, "self-check": SELF_CHECK in head})
 
 
 def own_args(args, h):
@@ -2809,7 +2828,12 @@ def header_hazards(real, args, line):
         return []
     out = []
     if "build" in h["kinds"]:
-        out += build_hz("build-script")
+        # ⟨TLS-325⟩ These three look at the slot themselves, right before a local build
+        # (scripts/build-entry `build_slot_check`), and may send their tests to the gate.
+        # The mark alone is not enough: any script could write it.
+        checks = h["self-check"] and any(
+            real == f"{w}/scripts/{s}" for w in worktrees() for s in SELF_CHECKS)
+        out += build_hz("self-check" if checks else "build-script")
     if "cdo" in h["kinds"]:
         out += cdo_hz("cdo-script")
     starts = {start} if start is not None else set()
@@ -3455,8 +3479,16 @@ def message(h):
     return (h.where or "") + (f" ({h.reason})" if h.reason else "")
 
 
-def counts(h, held, own, timed):
+def counts(h, held, own, timed, small):
     """⟨TLS-256 D1, D6⟩ The matrix: whether hazard `h` refuses in this state."""
+    # ⟨TLS-325⟩ A small container: no build beside any untimed hold, this session's
+    # included (its token, which no Bash call has, is what makes a build the hold's own).
+    # The guard's own failure or lack of time (`internal`, `deadline`) may hide a build:
+    # refused too. Not inside `cdo-slot run`, which queues; a command line it could not
+    # parse at all is never known to be inside one.
+    if small and held and not timed and not h.in_run and (
+            h.code in ("internal", "deadline") or (h.kind == "build" and h.code != "self-check")):
+        return True
     if h.in_run and not own:
         if held:  # another session's hold: the slot queues what `run` starts
             return timed and h.kind in ("build", "unknown")
@@ -3538,10 +3570,11 @@ def decide(data, limit, start):
             signal.setitimer(signal.ITIMER_REAL, 0)
             return undecided(limit, why, "probe")
         STATE = state
-        held, own, timed, _ = state
+        held, own, timed, _, small = state
         # Free, or this session's own untimed hold (a bound one, its land or
-        # cdo-gate, included): nothing is refused, and no file is read.
-        if not timed and (own or not held):
+        # cdo-gate, included): nothing is refused, and no file is read. In a small
+        # container its own hold refuses builds too (TLS-325).
+        if not timed and (not held or (own and not small)):
             return 0
         try:
             stall("read")
@@ -3555,9 +3588,9 @@ def decide(data, limit, start):
         hazards = unread(hazards, "deadline", f"the guard ran out of time ({limit:g} s) reading"
                          " the scripts this command runs")
     signal.setitimer(signal.ITIMER_REAL, 0)
-    held, own, timed, said = state
+    held, own, timed, said, small = state
     stall("verdict")  # a test hook: a bug after the probe answered
-    refused = [h for h in hazards if counts(h, held, own, timed)]
+    refused = [h for h in hazards if counts(h, held, own, timed, small)]
     if not refused:
         return 0
     # ⟨TLS-276 r1⟩ A known hazard before an unknown one: the reason said and logged is
@@ -3570,6 +3603,13 @@ def decide(data, limit, start):
               " own too (scripts/cdo-slot status).", file=sys.stderr)
     else:
         print(f"cdo-slot-guard: the CDO slot is {said}. Not run: {message(h)}", file=sys.stderr)
+        if small and h.kind == "build":
+            print("This container is small: no local build runs beside a CDO hold, this session's"
+                  " own included (TLS-325). Send the tests to the gate: ALSEM_REMOTE_GATE=1"
+                  " scripts/ci-steps test|task. Or wait for the hold to end (scripts/cdo-slot"
+                  " status), then start it again; release a hold you took by hand first"
+                  " (scripts/cdo-slot release).", file=sys.stderr)
+            return 2
         print("Wait until it is free (scripts/cdo-slot status), or ask its holder.", file=sys.stderr)
     return 2
 
@@ -3705,15 +3745,15 @@ SESSION = None  # the hook input's session id, once read (the crash fallback's p
 
 def crashed(e):
     """⟨TLS-256 review r1⟩ A bug in the guard: fail closed by the slot's state. Free
-    or this session's own untimed hold: allowed, as any command is there; else (or
-    the state unknown) refused."""
+    or this session's own untimed hold: allowed, as any command is there (not in a
+    small container, TLS-325); else (or the state unknown) refused."""
     state = STATE
     if state is None and SESSION is not None:
         try:
             state, _ = probe(SESSION, 5)
         except Deadline:
             state = None
-    if state is not None and not state[2] and (state[1] or not state[0]):
+    if state is not None and not state[2] and (not state[0] or (state[1] and not state[4])):
         print(f"cdo-slot-guard: internal error {e!r} (allowed: the slot is free or yours)",
               file=sys.stderr)
         return 0

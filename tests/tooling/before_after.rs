@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 
 // cdo-slot sources awake-clock (TLS-105); cdo-speed imports suspend_log (TLS-190)
 // and target_heal (TLS-308).
-const SCRIPTS: [&str; 6] = [
+const SCRIPTS: [&str; 7] = [
     "cdo-before-after",
     "cdo-speed",
     "cdo-slot",
     "awake-clock",
+    "mem-floor",
     "suspend_log.py",
     "target_heal.py",
 ];

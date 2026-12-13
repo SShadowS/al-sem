@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # cdo-slot-guard: build info-first=fmt skip=cdo reason=alsem and aldump are build targets and binaries check-ir-image reads, never run on a workspace
+# cdo-slot-guard-self-check
 # scripts/ci-steps — the EXACT commands CI runs, in one place.
 #
 # `.github/workflows/ci.yml` calls this script rather than inlining command
@@ -62,7 +63,13 @@
 # '<step>', exit <n>)` or `(stopped before its first step, exit <n>)`, from an
 # EXIT trap; a run ended by a signal says `(stopped during '<step>': a signal, or
 # an end with no verdict)` and exits non-zero (the signal's code, 143 for a TERM,
-# since bash re-raises it; 1 for an end with no verdict). A usage error (exit 2)
+# since bash re-raises it; 1 for an end with no verdict). ⟨TLS-325⟩ Exit 69 is NOT RUN,
+# not a pass and not a test failure: in a small container a step may not build beside
+# another run's CDO hold, nor anywhere when the slot gives no answer it can read
+# (scripts/build-entry `build_slot_check` says which). The run stops there and its last
+# line is `ci-steps: NOT RUN (stopped during '<step>': the CDO slot allowed no local
+# build, see above)`; a step that really failed before it still ends the run FAILED,
+# exit 1. A child program's own 69 is an ordinary failure (exit 1). A usage error (exit 2)
 # prints the usage and no verdict. The gate stamp is dropped before anything else
 # and written only after a PASS verdict line was written, by the run that still
 # holds the checkout's run claim (see write_claimed, finish, TLS-269).
@@ -92,6 +99,8 @@ unset $(git rev-parse --local-env-vars 2>/dev/null)
 step="${1:-}"
 in_run="${2:-}"
 said_verdict=""
+build_not_run="" # scripts/build-entry sets it (build_slot_check)
+[[ "$in_run" == --in-run ]] || build_what="" # only a run's own steps inherit it (laptop_judged)
 cur_step=""
 passed=""
 failed=()
@@ -252,12 +261,29 @@ exit_verdict() { # [<status>]
     # ⟨TLS-294 r2⟩ `untimed` says its verdict under --in-run too (its arm does), so
     # its stopped form does as well.
     [[ -z "$said_verdict" && ("$in_run" != --in-run || "$step" == untimed) ]] || return 0
+    if [[ -n "$build_not_run" ]]; then
+        echo "ci-steps: NOT RUN (${run_tag}stopped during '${cur_step:-$step}': the CDO slot allowed no local build, see above)"
+        return 0
+    fi
     [[ -z "$cur_step" ]] || where="during '$cur_step'"
     if ((code == 0)); then
         echo "ci-steps: FAILED (${run_tag}stopped ${where}: a signal, or an end with no verdict)"
         exit 1
     fi
     echo "ci-steps: FAILED (${run_tag}stopped ${where}, exit $code)"
+}
+
+# ⟨TLS-325⟩ The end of a multi-step run whose step $1 was NOT RUN (exit 69; a step makes
+# any other 69 a 1): a real failure before or beside it wins, else the run is NOT RUN.
+not_run_end() { # <step> <steps run>
+    cur_step="$1"
+    if ((${#failed[@]} > 0)); then
+        echo "ci-steps: NOT RUN at '$1' (see above); the run stops here" >&2
+        verdict "$2" "${failed[@]}"
+        exit 1
+    fi
+    build_not_run=1
+    exit "$build_not_run_exit"
 }
 
 # ⟨TLS-261⟩ A top-level run's end: the verdict, then (task, all, test alone) the
@@ -568,10 +594,12 @@ laptop_judged() { # <want> <where, for the verdict> [<headers, one a line>]
     elif ((rc != 75 && rc != 255)); then
         said_verdict=1
         echo "ci-steps: FAILED ($2: exit $rc)"
+        ((rc != build_not_run_exit)) || rc=1 # ⟨TLS-325⟩ the gate's own 69 is a failure
         exit "$rc"
     fi
     rc=0
     unset ALSEM_REMOTE_GATE
+    export build_what="local fallback" # for build_slot_check's message, in every step
     return 1
 }
 
@@ -604,6 +632,7 @@ run_test() {
         local r=0
         remote_attempt || r=$?
         ((r == 75 || r == 255)) || return "$r"
+        build_what="local fallback" # for build_slot_check's message
     fi
     test_ready || return 1
     env -u CDO_WS -u ENFORCE_CDO_WS cargo nextest run --workspace || return 1
@@ -1428,7 +1457,7 @@ case "$step" in
     # change can reach. The whole suite still runs in `task` and `all`.
     # ⟨TLS-261⟩ task-affected writes no gate stamp: it runs no `test` step.
     task-affected | task)
-        failed=() steps=(fmt clippy-dev gen-syntax locale gate-env gate-inert test)
+        ran=0 failed=() steps=(fmt clippy-dev gen-syntax locale gate-env gate-inert test)
         [[ "$step" == task ]] || steps=(fmt clippy-dev-all gen-syntax locale gate-env gate-inert task-affected-tests)
         tree_before="$(clean_tree_id)" || tree_before=""
         # ⟨TLS-297⟩ Under ALSEM_REMOTE_GATE=1 the laptop runs `task` whole (`run-task
@@ -1445,7 +1474,11 @@ case "$step" in
         for s in "${steps[@]}"; do
             cur_step="$s"
             echo "=== ci-steps: $s ==="
-            if ! build_step "$0" "$s" --in-run; then
+            src=0
+            build_step "$0" "$s" --in-run || src=$?
+            ((src != build_not_run_exit)) || not_run_end "$s" "$ran"
+            ran=$((ran + 1))
+            if ((src != 0)); then
                 echo "ci-steps: FAILED at '$s'" >&2
                 failed+=("$s")
                 rc=1
@@ -1506,9 +1539,14 @@ case "$step" in
                 on_laptop=$m
             fi
         fi
-        void_steps=() failed=() ran=0
-        # all_step <step> <window token> <its exit>: FAILED, VOID or nothing.
+        void_steps=() failed=() ran=0 not_run=""
+        # all_step <step> <window token> <its exit>: FAILED, VOID or nothing. ⟨TLS-325⟩
+        # A step that was NOT RUN sets not_run (the first one); the caller ends the run.
         all_step() {
+            if (($3 == build_not_run_exit)); then
+                not_run=${not_run:-$1}
+                return 0
+            fi
             ran=$((ran + 1))
             (($3 == 0)) && return 0
             local why="" src=0
@@ -1544,6 +1582,7 @@ case "$step" in
                 win="$(suspend_window_start)" src=0
                 build_step ${in_release[@]+"${in_release[@]}"} "$0" "$s" --in-run || src=$?
                 all_step "$s" "$win" "$src"
+                [[ -z "$not_run" ]] || not_run_end "$not_run" "$ran"
                 check_tested_tree
             done
             if [[ "$rc" -eq 0 && ${#void_steps[@]} -gt 0 ]]; then
@@ -1561,6 +1600,7 @@ case "$step" in
             win="$(suspend_window_start)" src=0
             build_step "$0" "$s" --in-run || src=$?
             all_step "$s" "$win" "$src"
+            [[ -z "$not_run" ]] || not_run_end "$not_run" "$ran"
         done
         # ⟨TLS-322⟩ The tests are built before the release build starts: the two at once
         # peaked at 15.6 GiB on the laptop (12 jobs), and no job limit splits one rustc.
@@ -1570,6 +1610,8 @@ case "$step" in
         echo "=== ci-steps: test (release build running alongside) ==="
         win="$(suspend_window_start)" src=0
         build_step "$0" test-build --in-run || src=$?
+        # ⟨TLS-325⟩ Not built beside a hold: the release build does not start either.
+        ((src != build_not_run_exit)) || not_run_end test "$ran"
         build_log="$(mktemp)"
         build_win="$(suspend_window_start)"
         CARGO_TARGET_DIR="$gate_release" "$0" build --in-run > "$build_log" 2>&1 &
@@ -1580,29 +1622,35 @@ case "$step" in
         # its PID (review r5, sol).
         # The run's exit saved first, the cleanup, then the verdict last (r2, sol).
         trap 'st=$?; if [ "$(ps -o ppid= -p "$build_pid" 2>/dev/null | tr -d " ")" = "$$" ]; then pkill -P "$build_pid" 2>/dev/null; kill "$build_pid" 2>/dev/null; wait "$build_pid" 2>/dev/null; fi; rm -f "$build_log"; exit_verdict "$st"' EXIT
-        ((src != 0)) || build_step "$0" test --in-run || src=$?
+        # ⟨TLS-325⟩ Quiet until both results and the build's log are in: a fresh admission
+        # in between could wait behind a timing and delay a failure or a NOT RUN. So also
+        # while it waits for the build (TLS-135 review r3, sol and Fable): counted there,
+        # a timing the build waits for would wait for this run, which waits for the
+        # build. The trap is narrowed to the log as soon as the build is reaped (r5).
+        build_quiet_begin "the tests and the release build"
+        ((src != 0)) || "$0" test --in-run || src=$?
         all_step test "$win" "$src"
         build_rc=0
-        # Quiet while it waits for the build too (TLS-135 review r3, sol and
-        # Fable): counted here, a timing the build waits for would wait for this
-        # run, which waits for the build. The trap is narrowed to the log as soon
-        # as the build is reaped, before the fresh admission (review r5).
         cur_step=build
-        build_quiet_begin "the build's join"
         wait "$build_pid" || build_rc=$?
         trap 'st=$?; rm -f "$build_log"; exit_verdict "$st"' EXIT
-        build_quiet_end "the build's join"
         echo "=== ci-steps: build ==="
         cat "$build_log"
         rm -f "$build_log"
         trap exit_verdict EXIT
         all_step build "$build_win" "$build_rc"
+        if [[ -n "$not_run" ]]; then
+            build_quiet_off "the tests and the release build"
+            not_run_end "$not_run" "$ran"
+        fi
+        build_quiet_end "the tests and the release build"
         if [[ "$step" == all ]]; then
             cur_step=perf-bounds
             echo "=== ci-steps: perf-bounds ==="
             src=0
             build_step env CARGO_TARGET_DIR="$gate_release" "$0" perf-bounds --in-run || src=$?
             all_step perf-bounds - "$src"
+            [[ -z "$not_run" ]] || not_run_end "$not_run" "$ran"
         fi
         if [[ "$rc" -eq 0 && ${#void_steps[@]} -gt 0 ]]; then
             echo "ci-steps: VOID at '${void_steps[0]}'${run_tag:+ (untimed)}"
@@ -1618,6 +1666,9 @@ case "$step" in
         exit 2
         ;;
 esac
+# ⟨TLS-325⟩ 69 means one thing, NOT RUN, and only build_slot_check says it (it exits
+# there): a child program's own 69 is a failure like any other.
+((rc != build_not_run_exit)) || rc=1
 # ⟨TLS-308⟩ Ended normally (any exit code): this entry's in-flight record goes.
 heal_done
 # A single step: its own verdict, unless a multi-step run started it.

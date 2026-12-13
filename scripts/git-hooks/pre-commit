@@ -266,7 +266,21 @@ fi
 [ -z "$stamp_why" ] || echo "pre-commit: the gate stamp is not trusted ($stamp_why)"
 
 echo "pre-commit: engine/fixture/golden change staged — verifying goldens..."
-if ! CHECK_GOLDENS_FORCE=1 run_clean "$repo_root/scripts/check-goldens"; then
+goldens_rc=0
+CHECK_GOLDENS_FORCE=1 run_clean "$repo_root/scripts/check-goldens" || goldens_rc=$?
+# ⟨TLS-325⟩ 69: a small container does not build beside another run's CDO hold (or the
+# slot gave no answer that can be read; check-goldens said which). The way out is the
+# stamp above, from the gate. scripts/land looks for this first line.
+if ((goldens_rc == 69)); then
+    echo "pre-commit: goldens NOT RUN, commit refused: the CDO slot allowed no local build (see above)." >&2
+    echo "  No golden failed. Commit again when it does, or let the gate test this tree:" >&2
+    echo "  1. 'git add' everything you want to commit, and leave no other edit of a tracked file" >&2
+    echo "  2. ALSEM_REMOTE_GATE=1 scripts/ci-steps test" >&2
+    echo "  3. commit again, with the same TREE_SITTER_AL_PATH (an absolute path, a clean clone) for both" >&2
+    ((fmt_rc == 0)) || echo "  And cargo fmt --check failed (see above): fix that first." >&2
+    exit 1
+fi
+if ((goldens_rc != 0)); then
     echo "pre-commit: golden verification FAILED. Regenerate + inspect:" >&2
     echo "  scripts/check-goldens --regen   # then review the diff and re-stage" >&2
     exit 1

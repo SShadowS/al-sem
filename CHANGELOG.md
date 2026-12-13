@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-325: no local build beside a CDO hold in a small container)
+
+A landing or a CDO run and a local build do not fit together in a small container. "Small" means a
+memory limit below 24 GB, or one that cannot be read; a host with no limit is not small. There, no
+new local build starts while someone holds the CDO slot untimed, the session that holds it
+included. Only a process with the hold's token (what the hold's own run started) builds. Timed
+holds, and containers of 24 GB or more, work as before.
+
+- **The guard** (`scripts/claude-hooks/cdo-slot-guard`) refuses a build, names the holder and points
+  to `ALSEM_REMOTE_GATE=1 scripts/ci-steps test|task`. A second `land` or `cdo-gate` of the same
+  session is refused too. `ci-steps`, `check-goldens` and `remote-gate` pass, because they look at
+  the slot themselves: a comment line of its own marks them, `# cdo-slot-guard-self-check`, which an
+  older guard does not read. A build that `cdo-slot run` queues passes. A command or script the guard
+  could not read, through a failure of its own or for lack of time, is refused there too, but not
+  inside `cdo-slot run`, which queues. **Rebase every live worktree before the move to a small
+  container:** a guard from before this change does not have the rule.
+- **`ci-steps` and `check-goldens`** ask the slot before they build, and again after the last wait
+  for a lock. Refused, they end with the new exit code 69: not run, neither a pass nor a test
+  failure. `ci-steps` then ends `ci-steps: NOT RUN (stopped during 'test': the CDO slot allowed no
+  local build, see above)` and starts no later step; a step that really failed before it keeps the
+  run FAILED, exit 1. A run on the remote gate is not stopped, but its fallback to a local run is.
+  In every container, large ones too, an answer of the slot that they cannot read refuses the same
+  way; the line above says which it was. An exit 69 of another program, or of the remote gate, is
+  an ordinary failure, exit 1.
+- **The pre-commit hook** says "goldens NOT RUN, commit refused" and how to let the gate test the
+  tree instead. `land` gives its merge or `ci` step the verdict NOT RUN when it stopped for this
+  reason alone, and says that running it again when the slot allows it is enough.
+- **`cdo-slot`**, in a small container: a `run` or a bound `acquire` (`land`, `cdo-gate`) that takes
+  the slot untimed then waits for the cargo builds already running, for at most
+  `CDO_SLOT_TIMED_WAIT_S` (30 minutes of awake time). If one still runs then, or waits for this slot
+  itself, the hold is given back, exit 6. One that shares a hold by its token does not wait again. A
+  hold taken by hand is no longer shared with the session's own `run` or `cdo-gate` there: release
+  it first. `cdo-slot probe --small` is new; plain `probe` is unchanged.
+- **`ci-steps all` and `untimed`** (every container) collect the results of the tests and of the
+  release build before they ask to go on beside a timing. Before, a failed test could wait behind
+  one.
+- **The tests** never read the machine's own memory limit. `land`'s did, so six of them failed or
+  hung in a 10 GB gate container; they now run `land` from a folder whose `mem-floor` states a
+  container with no limit, and a check names a test that lets the real limit back in.
+
+Some overlap is accepted: a step that already runs may start its later cargo calls. A build whose
+next cargo starts more than 3 seconds later is not seen by the wait, nor is `sleep 60; cargo build`
+by the guard: the builder lock of TLS-98 is for these. A build behind the system's `flock` is TLS-326.
+
 ### Changed (TLS-322: the scripts are ready for the arm64 laptop)
 
 The development container moves from server1 (x86-64) to an arm64 laptop. The scripts now

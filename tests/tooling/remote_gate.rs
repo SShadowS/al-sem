@@ -62,6 +62,7 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
         fail) echo "FAIL [1.0s] al-sem::tooling broken"; echo "TESTED $sha $tree"; exit 1 ;;
         busy) echo "gate-cmd: no image for rust-toolchain channel 1.97.0"; exit 75 ;;
         refused) echo "gate-cmd: refused"; exit 64 ;;
+        rc69) echo "FAIL [1.0s] al-sem::tooling broken"; echo "TESTED $sha $tree"; exit 69 ;;
         # TLS-322: a process killed for memory; a red that is delivered after the cap.
         oom) echo "gate-cmd: OUT OF MEMORY"; echo "TESTED $sha $tree"; exit 70 ;;
         late) trap '' TERM; sleep 4; echo "TESTED $sha $tree"; exit 137 ;;
@@ -180,7 +181,7 @@ ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited; echo "td=
 [ -n "${EDIT_A_ON:-}" ] && [[ " $* " == *" $EDIT_A_ON "* ]] && printf 'one\n' > "$EDIT_FILE"
 [ -n "${UNHIDE_FILE:-}" ] && { [ "$1 $2" = "nextest run" -a -z "${UNHIDE_ON:-}" ] || [ "$1" = "${UNHIDE_ON:-}" ]; } && git update-index --no-assume-unchanged "$UNHIDE_FILE" && git checkout -q -- "$UNHIDE_FILE"
 [ "$1" = run ] && [ -n "${GEN_NEW:-}" ] && { mkdir -p crates/al-syntax/src/raw/generated && echo new > crates/al-syntax/src/raw/generated/new.rs; }
-if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${RECEIPT_PROBE:-}" ] || { ls "$TMPDIR"/alsem-receipt.* >> "$RECEIPT_PROBE" 2>/dev/null; echo probed >> "$RECEIPT_PROBE"; }; echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; exit 0"#,
+if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${RECEIPT_PROBE:-}" ] || { ls "$TMPDIR"/alsem-receipt.* >> "$RECEIPT_PROBE" 2>/dev/null; echo probed >> "$RECEIPT_PROBE"; }; echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; [ "$1" != fmt ] || exit "${FMT_RC:-0}"; exit 0"#,
         );
         // TLS-297: clippy-windows' tool checks, and a perf_bounds stand-in that
         // lists the one timing test the scratch tests/perf_bounds.rs declares.
@@ -1334,6 +1335,165 @@ fn ci_steps_builds_the_tests_before_the_release_build() {
     }
 }
 
+/// ⟨TLS-325⟩ The pre-commit hook when its goldens are NOT RUN (check-goldens' exit 69):
+/// the commit is refused in those words, with the way out, and a fmt failure of the
+/// same commit is still said. (The way out's last step, a commit on the gate's stamp, is
+/// the_hook_skips_its_goldens_only_on_a_laptop_stamp_of_the_staged_tree.) A golden that
+/// fails keeps today's words, nextest's own 69 too.
+#[test]
+fn the_hook_says_when_its_goldens_were_not_run() {
+    let f = Fixture::new();
+    f.with_hook();
+    f.with_small_hold();
+    std::fs::create_dir_all(f.repo.join("src")).unwrap();
+    std::fs::write(f.repo.join("src/x.rs"), "fn x() {}\n").unwrap();
+    f.git(&["add", "src/x.rs"]);
+    let slot = ("CDO_SLOT_DIR", f.root.join("slot"));
+    let slot = (slot.0, slot.1.to_str().unwrap());
+    for (fmt_rc, fmt_said) in [("0", false), ("1", true)] {
+        let held = ("HELD_AT", "check-goldens");
+        let (code, text, ran) = f.hook(&[slot, held, ("FMT_RC", fmt_rc)]);
+        assert_eq!((code, ran), (Some(1), false), "{text}");
+        for says in [
+            "check-goldens: local build not started: the CDO slot is held by land (x)",
+            "\npre-commit: goldens NOT RUN, commit refused",
+            "ALSEM_REMOTE_GATE=1 scripts/ci-steps test",
+        ] {
+            assert!(text.contains(says), "{says}: {text}");
+        }
+        assert!(!text.contains("golden verification FAILED"), "{text}");
+        assert_eq!(text.contains("fix that first"), fmt_said, "{text}");
+    }
+    let free = ("HELD_AT", "no such command");
+    let (code, text, ran) = f.hook(&[slot, free, ("NEXTEST_RC", "69")]);
+    assert_eq!((code, ran), (Some(1), true), "{text}");
+    assert!(!text.contains("NOT RUN"), "{text}");
+    let (code, text, _) = f.hook(&[slot, free]);
+    assert_eq!(code, Some(0), "{text}");
+}
+
+/// ⟨TLS-325⟩ Under another run's hold in a small container a local fallback is NOT RUN, exit
+/// 69, with no stamp; the remote gate itself is not stopped and its pass stamps as ever.
+/// In `all` a refused build of the tests starts no release build, a refused release build
+/// stops the run before perf-bounds, and a test that really failed beside it wins.
+#[test]
+fn a_hold_in_a_small_container_stops_the_fallback_not_the_gate() {
+    let f = Fixture::new();
+    f.with_small_hold();
+    let (slot, log) = (f.root.join("slot"), f.root.join("order.log"));
+    let run = |argv: &[&str], held_at: &str, env: &[(&str, &str)]| {
+        let _ = std::fs::remove_file(&log);
+        let base = [
+            ("CDO_SLOT_DIR", slot.to_str().unwrap()),
+            ("HELD_AT", held_at),
+            ("ORDER_LOG", log.to_str().unwrap()),
+        ];
+        let r = f.run(argv, &[&base, env].concat());
+        (r, std::fs::read_to_string(&log).unwrap_or_default())
+    };
+    let not_run = |step: &str| {
+        format!(
+            "ci-steps: NOT RUN (stopped during '{step}': the CDO slot allowed no local build, see \
+             above)"
+        )
+    };
+
+    let (r, _) = run(&["ci-steps", "test"], "ci-steps test", &[REMOTE]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(r.stamp.is_some() && !r.local, "{}", r.text);
+    // The gate's own 69 is an ordinary failure there, never this host's NOT RUN.
+    let (r, _) = run(&["ci-steps", "test"], "", &[REMOTE, ("MODE", "rc69")]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: FAILED (1 of 1 step: test)",
+        "{}",
+        r.text
+    );
+    for step in ["task", "untimed"] {
+        let (r, _) = run(&["ci-steps", step], "", &[REMOTE, ("MODE", "rc69")]);
+        assert_eq!(r.code, Some(1), "{step}: {}", r.text);
+        let last = last_line(&r.text);
+        assert!(
+            last.starts_with("ci-steps: FAILED (") && last.ends_with("exit 69)"),
+            "{}",
+            r.text
+        );
+    }
+    // A whole run that falls back says so in each of its steps, and only then.
+    for (env, what) in [
+        (&[REMOTE, ("MODE", "busy")][..], "local fallback"),
+        (&[("build_what", "from outside")], "local build"),
+    ] {
+        let (r, _) = run(&["ci-steps", "task"], "ci-steps clippy-dev", env);
+        assert_eq!(r.code, Some(69), "{}", r.text);
+        let want = format!("ci-steps clippy-dev: {what} not started: the CDO slot is held");
+        assert!(r.text.contains(&want), "{want}: {}", r.text);
+    }
+    let (r, _) = run(
+        &["ci-steps", "test"],
+        "ci-steps test",
+        &[REMOTE, ("MODE", "busy")],
+    );
+    assert_eq!(r.code, Some(69), "{}", r.text);
+    assert_eq!(last_line(&r.text), not_run("test"), "{}", r.text);
+    assert!(
+        r.text.contains(
+            "ci-steps test: local fallback not started: the CDO slot is held by land (x)"
+        ),
+        "{}",
+        r.text
+    );
+    assert!(r.stamp.is_none() && !r.local, "{}", r.text);
+
+    let (r, calls) = run(&["ci-steps", "all"], "ci-steps test-build", &[]);
+    assert_eq!(r.code, Some(69), "{}", r.text);
+    assert_eq!(last_line(&r.text), not_run("test"), "{}", r.text);
+    assert_eq!(calls, "", "it built: {}", r.text);
+
+    for (nextest_rc, code, last) in [
+        ("0", 69, not_run("build")),
+        ("1", 1, "ci-steps: FAILED (1 of 8 steps: test)".to_string()),
+    ] {
+        let (r, calls) = run(
+            &["ci-steps", "all"],
+            "ci-steps build",
+            &[("NEXTEST_RC", nextest_rc)],
+        );
+        assert_eq!(r.code, Some(code), "{}", r.text);
+        assert_eq!(last_line(&r.text), last, "{}", r.text);
+        assert!(!calls.contains("start build "), "{calls}");
+        assert!(!r.text.contains("PERF ran"), "{}", r.text);
+        assert_eq!(r.stamp, None, "{}", r.text);
+    }
+
+    // The other way round, in `untimed`: the tests are not run beside a release build
+    // that really fails.
+    let build_log = f.root.join("build.log");
+    let (r, calls) = run(
+        &["ci-steps", "untimed"],
+        "ci-steps test --in-run",
+        &[
+            ("LOCK_DIR", f.root.to_str().unwrap()),
+            ("BUILD_LOG", build_log.to_str().unwrap()),
+            ("BUILD_RC", "1"),
+        ],
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: FAILED (untimed, 1 of 7 steps: build)",
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains("NOT RUN at 'test'") && !r.local,
+        "{}",
+        r.text
+    );
+    assert!(calls.contains("start build "), "{calls}");
+}
+
 /// ⟨TLS-294⟩ `ci-steps untimed`: `all` without clippy-windows and perf-bounds. Its
 /// verdict names it (`PASS (untimed, 8 steps)`, `FAILED (untimed, ...)`), it stamps
 /// the tested tree as `test` does (TLS-299: only from the laptop's receipt), and it
@@ -1927,6 +2087,19 @@ impl Fixture {
         crate::gate_scripts::make_golden_dirs(&self.repo);
         self.git(&["add", "scripts"]);
         self.git(&["commit", "-qm", "the hook"]);
+    }
+
+    /// ⟨TLS-325⟩ A stand-in cdo-slot (ignored by git): a small container, and another
+    /// run's hold for a script whose command line holds HELD_AT; every other call passes.
+    fn with_small_hold(&self) {
+        let ignored = "tree-sitter-al\nscripts/cdo-slot\n";
+        std::fs::write(self.repo.join(".git/info/exclude"), ignored).unwrap();
+        exe(
+            &self.repo.join("scripts/cdo-slot"),
+            r#"[ "$1" = probe ] || exit 0
+h=0; case "$(tr '\0' ' ' </proc/$PPID/cmdline)" in *"$HELD_AT"*) h=1 ;; esac
+echo "held=$h own=0 timed=0 small=1"; [ $h = 0 ] || echo "held by land (x)""#,
+        );
     }
 
     /// ⟨TLS-299⟩ The hook in <dir> on what is staged there, the stamp left as it is:

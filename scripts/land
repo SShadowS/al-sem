@@ -910,6 +910,9 @@ verdict() { # verdict <step> <exit> <start>
     elif step_void "$1" "$2"; then
         echo "land: [$1] VOID, exit $2 (re-run: a host suspend overlapped a timed step; log $run/$1.log)"
         grep -E 'VOID' "$run/$1.log" | tail -n 8 | sed 's/^/land:   | /' || true
+    elif [[ "$1" == ci || "$1" == merge ]] && (($2 == 69)); then
+        # ⟨TLS-325⟩ The CDO slot allowed no local build; nothing is red.
+        echo "land: [$1] NOT RUN, exit $2 (nothing failed; log $run/$1.log)"
     else
         echo "land: [$1] FAILED, exit $2 ($secs s; log $run/$1.log)"
         # The failing step's own verdict lines, so nobody needs to open its log
@@ -935,14 +938,14 @@ verdict() { # verdict <step> <exit> <start>
 # merge
 start=$SECONDS
 mark merge start
-merge_failed() { # back to a clean, detached master, then stop
+merge_failed() { # <why> [<the step's exit, 1>]: back to a clean, detached master, then stop
     trap - INT TERM
     # A trap can fire inside a command whose output goes to merge.log: the
     # verdict belongs on the terminal.
     exec 1>&7 2>&8
     G merge --abort >/dev/null 2>&1 || true
     G switch --quiet --force --detach "$master" >/dev/null 2>&1 || true
-    verdict merge 1 "$start"
+    verdict merge "${2:-1}" "$start"
     # Only the last instants (after `git branch`) can leave the branch: say so.
     if G rev-parse -q --verify "refs/heads/$landing" >/dev/null; then
         die "$1; $landing was made (the worktree is back on master)"
@@ -974,8 +977,19 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
         || merge_failed "merging '$b': $why"
     cp "$run/CHANGELOG.union" "$worktree/CHANGELOG.md" || merge_failed "cannot write CHANGELOG.md"
     G add CHANGELOG.md || merge_failed "cannot stage CHANGELOG.md"
-    G -c core.commentChar=';' commit --quiet -m "$msg" >>"$run/merge.log" 2>&1 \
-        || merge_failed "committing the '$b' merge failed (see $run/merge.log)"
+    # ⟨TLS-325⟩ The commit's own output: git gives no exit code of the hook, and an
+    # earlier branch's lines must not be taken for this commit's.
+    if ! G -c core.commentChar=';' commit --quiet -m "$msg" >"$run/commit.log" 2>&1; then
+        cat "$run/commit.log" >>"$run/merge.log"
+        if grep -q '^pre-commit: goldens NOT RUN' "$run/commit.log"; then
+            fmt_said="" merge_rc=69
+            ! grep -q '^pre-commit: cargo fmt --check FAILED' "$run/commit.log" \
+                || fmt_said="; and cargo fmt --check FAILED on it, which a re-run does not fix" merge_rc=1
+            merge_failed "committing the '$b' merge: its goldens were not run, because the CDO slot allowed no local build; nothing pushed; run land again when it does$fmt_said (see $run/merge.log)" "$merge_rc"
+        fi
+        merge_failed "committing the '$b' merge failed (see $run/merge.log)"
+    fi
+    cat "$run/commit.log" >>"$run/merge.log"
     echo "land:   ${ids[i]}: merged (CHANGELOG.md: both sides' entries kept)"
 done
 landed=$(G rev-parse HEAD) || merge_failed "cannot read the merged commit"
@@ -1579,6 +1593,9 @@ else
         >"$run/ci.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
     verdict ci "$rc" "$start"
     ((rc == 0)) || ! step_void ci "$rc" || void_stop ci "cdo-gate not run, nothing pushed"
+    # ⟨TLS-325⟩ ci-steps shares this landing's hold by its token: the hold was lost, or the
+    # slot gave no answer it could read. Its log says which.
+    ((rc != 69)) || die "NOT RUN at ci: the CDO slot allowed no local build (see $run/ci.log); cdo-gate not run, nothing pushed ($landing kept): run land again"
     ((rc == 0)) || die "FAIL at ci: cdo-gate not run, nothing pushed ($landing kept)"
     recheck ci
     # ⟨TLS-299⟩ After the PASS and `recheck ci`, under the land lock, in the designated
