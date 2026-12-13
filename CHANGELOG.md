@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-332: land accepts CARGO_BUILD_JOBS)
+
+- `.kraken/project.yaml` sets `CARGO_BUILD_JOBS` for the whole container, and `scripts/land` refused
+  every `CARGO_BUILD_*`, so no landing could start on the Snapdragon. It now accepts this one when it
+  is a whole number from 1 to 9999, says the number and passes it on to its builds; any other build
+  override is refused as before. A new test gives `land`, `cdo-gate` and `cdo-speed` every variable
+  that file sets.
+
 ### Changed (TLS-327: cdo-before-after checks in before it builds, and runs off x86-64 without seconds)
 
 - **It checks in.** `scripts/cdo-before-after` built both sides without telling the CDO slot, so its

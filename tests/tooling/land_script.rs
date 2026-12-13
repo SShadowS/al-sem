@@ -1786,7 +1786,9 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
     // tests out, or build another tree than the gates think.
     for env in [
         ("CARGO_PROFILE_RELEASE_FAST_DEBUG_ASSERTIONS", "true"),
-        ("CARGO_BUILD_JOBS", "1"),
+        // ⟨TLS-332⟩ CARGO_BUILD_JOBS is let through; a name that only starts like it is not.
+        ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
+        ("CARGO_BUILD_JOBS_X", "4"),
         ("RUSTFLAGS", "-Cdebug-assertions"),
         ("RUSTDOCFLAGS", "x"),
         ("CARGO_ENCODED_RUSTFLAGS", "x"),
@@ -1887,6 +1889,98 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
     assert!(
         cdo_log.starts_with(&format!("land: cdo-gate --no-speed: {why}\n")),
         "{cdo_log}"
+    );
+}
+
+/// ⟨TLS-332⟩ land, cdo-gate and cdo-speed accept every variable `.kraken/project.yaml`
+/// sets for the whole container, read from that file, so a new one there that a script
+/// refuses fails here and not at the first landing: CARGO_BUILD_JOBS=4 stopped every
+/// landing on the Snapdragon. land says the number and both gates get it. A value that is no
+/// plain count is refused, before anything runs.
+///
+/// Proofs: /work/.al-sem/tools-notes/tls332/proofs.md.
+#[test]
+fn land_accepts_the_containers_own_environment() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let yaml = std::fs::read_to_string(root.join(".kraken/project.yaml")).unwrap();
+    let yaml: serde_yaml::Value = serde_yaml::from_str(&yaml).unwrap();
+    let set: Vec<(&str, &str)> = yaml["env"]
+        .as_mapping()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.as_str().unwrap(), v.as_str().unwrap()))
+        // The fixture's own grammar clone, not the container's.
+        .filter(|(k, _)| *k != "TREE_SITTER_AL_PATH")
+        .collect();
+    let jobs = set.iter().find(|(k, _)| *k == "CARGO_BUILD_JOBS");
+    let jobs = jobs.expect("project.yaml sets CARGO_BUILD_JOBS").1;
+
+    let r = repo();
+    for bad in ["", "0", "04", "-1", "4 ", "4\n5", "default", "10000"] {
+        let (code, text) = r.land(&["tools/tls-58-x"], &[("CARGO_BUILD_JOBS", bad)]);
+        assert_eq!(code, Some(2), "{bad:?}: {text}");
+        assert!(
+            text.contains("a whole number from 1 to 9999"),
+            "{bad:?}: {text}"
+        );
+    }
+    assert!(r.calls().is_empty(), "{:?}", r.calls());
+
+    let seen = "echo \"jobs ${CARGO_BUILD_JOBS-unset}\" >> \"$STUB_LOG\"";
+    let mut env = set.clone();
+    env.push(("STUB_CI_STEPS_HOOK", seen));
+    env.push(("STUB_CDO_GATE_HOOK", seen));
+    let (code, text) = r.land(&["tools/tls-58-x"], &env);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(&format!("the builds here get CARGO_BUILD_JOBS={jobs} (")),
+        "{text}"
+    );
+    let got = format!("jobs {jobs}");
+    assert_eq!(
+        r.calls(),
+        [
+            "ci-steps all",
+            got.as_str(),
+            "cdo-gate --skip-proven /cdo-ws",
+            got.as_str()
+        ]
+    );
+
+    let names = set.iter().map(|(k, _)| *k);
+    let out = crate::clean_env::command("bash")
+        .arg(root.join("scripts/cdo-gate"))
+        .arg("--env-class")
+        .args(names)
+        .output()
+        .unwrap();
+    let classes = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(classes.lines().count(), set.len(), "{classes}");
+    assert!(!classes.contains(" refused"), "{classes}");
+
+    // cdo-speed's own answer. An empty CARGO_HOME: the machine's Cargo config is no matter here.
+    let dir = tempfile::tempdir().unwrap();
+    let code = "import importlib.machinery as m, importlib.util as u, os, sys\n\
+                sys.dont_write_bytecode = True\n\
+                sys.path.insert(0, sys.argv[1])\n\
+                l = m.SourceFileLoader('s', os.path.join(sys.argv[1], 'cdo-speed'))\n\
+                s = u.module_from_spec(u.spec_from_loader('s', l))\n\
+                l.exec_module(s)\n\
+                print(s.build_overrides(sys.argv[2]))\n";
+    let out = crate::clean_env::command("python3")
+        .arg("-c")
+        .arg(code)
+        .arg(root.join("scripts"))
+        .arg(dir.path())
+        .env("CARGO_HOME", dir.path())
+        .envs(set.iter().copied())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[]\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 

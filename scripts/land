@@ -290,9 +290,15 @@ done
 ((${#set_hooks[@]} == 0)) || bad_usage "test hooks are set, which no real landing may pass to its gates: ${set_hooks[*]}"
 # Nor a build-shape override: CARGO_PROFILE_RELEASE_FAST_DEBUG_ASSERTIONS=true
 # compiled perf_bounds' timing tests out, and the step passed (review r2, sol).
-# land itself sets none of these, so none is exempt.
-overrides=$(compgen -e | grep -E '^(CARGO_PROFILE_|CARGO_BUILD_)|^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_DIR)$' || true)
+# land itself sets none of these. ⟨TLS-332⟩ One is let through: CARGO_BUILD_JOBS, how many
+# jobs a build runs and not what it compiles (cdo-gate's and cdo-speed's lists say so too);
+# .kraken/project.yaml sets it for the whole container. Only as a plain number: cargo also
+# takes `default` and a negative one, which mean another count on every machine.
+overrides=$(compgen -e | grep -E '^(CARGO_PROFILE_|CARGO_BUILD_)|^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_DIR)$' \
+    | grep -vx CARGO_BUILD_JOBS || true)
 [[ -z "$overrides" ]] || bad_usage "build overrides are set, which no landing may pass to its builds: $(echo $overrides)"
+[[ -z "${CARGO_BUILD_JOBS+set}" || "$CARGO_BUILD_JOBS" =~ ^[1-9][0-9]{0,3}$ ]] \
+    || bad_usage "CARGO_BUILD_JOBS '$CARGO_BUILD_JOBS': a whole number from 1 to 9999, no leading zero (or unset it)"
 # Nor the engine's own test seams (read in Rust, by the suite ci-steps runs):
 # ALSEM_TEST_* and ALSEM_BATCH_CLAIMS. land sets none of them.
 seams=$(compgen -e | grep -E '^ALSEM_TEST_|^ALSEM_BATCH_CLAIMS$' || true)
@@ -635,6 +641,7 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
     echo "land:   $((i + 1)). ${branches[i]} (${tips[i]:0:8}, ${ids[i]})"
 done
 echo "land: landing branch: $landing"
+[[ -z "${CARGO_BUILD_JOBS+set}" ]] || echo "land: the builds here get CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (from the environment)"
 if ((no_speed_given)); then
     echo "land: cdo-gate runs with --no-speed (SPEED AND MEMORY NOT CHECKED): $no_speed"
 fi
