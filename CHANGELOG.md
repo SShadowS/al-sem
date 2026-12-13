@@ -17,8 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (TLS-341: three details of the owner's yes)
 
-- A build profile that inherits cargo's `test` also inherits `dev`, though no file says so. When what we
-  ship inherits `test`, a change to `dev` now counts as a change of that build and needs the owner's yes.
+- A build profile that inherits cargo's `test`, `doc` or `debug` also inherits `dev`, though no file says
+  so. When what we ship inherits one of them, a change to `dev` now counts as a change of that build and
+  needs the owner's yes.
 - The question that a refusal prints asks for the task's id before the reason, so the owner sees what it
   is about.
 - A test that kraken's file for one question doesn't count for another.

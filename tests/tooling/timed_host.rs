@@ -1080,14 +1080,16 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     let (code, text) = ask(&[publishes, &before, &after]);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains(alone), "{text}");
-    // ⟨TLS-341⟩ Through cargo's own `test`, which inherits `dev` without a word in any file.
-    branch("inherits-test");
-    let from = "[profile.release-ship]\ninherits = \"test\"";
-    let before = l.commit(&[("Cargo.toml", from)]);
-    let after = l.commit(&[(".cargo/config.toml", "[profile.dev]\nopt-level = 1")]);
-    let (code, text) = ask(&[publishes, &before, &after]);
-    assert_eq!(code, Some(1), "{text}");
-    assert!(text.contains(alone), "{text}");
+    // ⟨TLS-341⟩ Through one of cargo's own that inherits `dev` without a word in any file.
+    for built_in in ["test", "doc", "debug"] {
+        branch(&format!("inherits-{built_in}"));
+        let from = format!("[profile.release-ship]\ninherits = \"{built_in}\"");
+        let before = l.commit(&[("Cargo.toml", &from)]);
+        let after = l.commit(&[(".cargo/config.toml", "[profile.dev]\nopt-level = 1")]);
+        let (code, text) = ask(&[publishes, &before, &after]);
+        assert_eq!(code, Some(1), "{built_in}: {text}");
+        assert!(text.contains(alone), "{built_in}: {text}");
+    }
 
     branch("product");
     let product = l.commit(&[("src/a.rs", "x"), ("docs/a.md", "x")]);
