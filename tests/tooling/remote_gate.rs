@@ -181,7 +181,7 @@ ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited; echo "td=
 [ -n "${EDIT_A_ON:-}" ] && [[ " $* " == *" $EDIT_A_ON "* ]] && printf 'one\n' > "$EDIT_FILE"
 [ -n "${UNHIDE_FILE:-}" ] && { [ "$1 $2" = "nextest run" -a -z "${UNHIDE_ON:-}" ] || [ "$1" = "${UNHIDE_ON:-}" ]; } && git update-index --no-assume-unchanged "$UNHIDE_FILE" && git checkout -q -- "$UNHIDE_FILE"
 [ "$1" = run ] && [ -n "${GEN_NEW:-}" ] && { mkdir -p crates/al-syntax/src/raw/generated && echo new > crates/al-syntax/src/raw/generated/new.rs; }
-if [ "$1" = nextest ] && [ "$2" = run ]; then [ -z "${RECEIPT_PROBE:-}" ] || { ls "$TMPDIR"/alsem-receipt.* >> "$RECEIPT_PROBE" 2>/dev/null; echo probed >> "$RECEIPT_PROBE"; }; echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; [ "$1" != fmt ] || exit "${FMT_RC:-0}"; exit 0"#,
+if [ "$1 $2" = "nextest run" ] && [[ " $* " != *" --no-run "* ]]; then [ -z "${RECEIPT_PROBE:-}" ] || { ls "$TMPDIR"/alsem-receipt.* >> "$RECEIPT_PROBE" 2>/dev/null; echo probed >> "$RECEIPT_PROBE"; }; echo "LOCAL nextest run"; echo ran >> "$LOCAL_LOG"; exit "${NEXTEST_RC:-0}"; fi; [ "$1" != fmt ] || exit "${FMT_RC:-0}"; exit 0"#,
         );
         // TLS-297: clippy-windows' tool checks, and a perf_bounds stand-in that
         // lists the one timing test the scratch tests/perf_bounds.rs declares.
@@ -1266,6 +1266,7 @@ exit "$rc""#,
 /// two at once need too much memory), with exactly what the suite's own call is given,
 /// so it finds them built. A failed build of the tests is a failed `test` step: no test
 /// runs, the release build still runs and reports, and the steps count as before.
+/// ⟨TLS-338⟩ Each time the libs' test builds go first, alone.
 #[test]
 fn ci_steps_builds_the_tests_before_the_release_build() {
     let f = Fixture::new();
@@ -1304,19 +1305,23 @@ fn ci_steps_builds_the_tests_before_the_release_build() {
         assert_eq!(last_line(&r.text), pass, "{}", r.text);
         let lines: Vec<&str> = calls.lines().collect();
         assert!(
-            lines.len() == 4
-                && lines[0].starts_with("start nextest run --workspace --no-run |")
-                && lines[1].starts_with("end nextest run --workspace --no-run |"),
-            "{step}: the tests' build runs alone, first: {calls}"
+            lines.len() == 8
+                && lines[0].starts_with("start nextest run --workspace --lib --no-run |")
+                && lines[1].starts_with("end nextest run --workspace --lib --no-run |")
+                && lines[2].starts_with("start nextest run --workspace --no-run |")
+                && lines[3].starts_with("end nextest run --workspace --no-run |"),
+            "{step}: the tests' build runs alone, first, the libs' before the rest: {calls}"
         );
-        let suite = lines[0].replace(" --no-run", "");
+        let suite = lines[2].replace(" --no-run", "");
         assert!(suite.ends_with(" cdo=unset"), "{calls}");
+        // ⟨TLS-338⟩ The `test` step has no other build before its suite.
+        let at = |line: &str| lines[4..].iter().position(|l| *l == line);
         assert!(
-            lines[2..].contains(&suite.as_str()),
-            "{step}: the suite is given what its build was: {calls}"
+            at(lines[1]).is_some_and(|libs| at(&suite).is_some_and(|suite| libs < suite)),
+            "{step}: the suite is given what its build was, after the libs' build: {calls}"
         );
         assert!(
-            lines[2..]
+            lines[4..]
                 .iter()
                 .any(|l| l.starts_with("start build --profile release-fast |")),
             "{step}: {calls}"

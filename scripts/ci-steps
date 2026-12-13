@@ -647,7 +647,12 @@ test_ready() {
     require_rttime || return 1
     # ⟨TLS-308⟩ Here, after the laptop's turn: only a local run builds here.
     heal_target "ci-steps test" debug || return 1
-    check_tested_tree # ⟨TLS-269⟩ the tree these tests see is the one claimed
+    check_tested_tree || return 1 # ⟨TLS-269⟩ the tree these tests see is the one claimed
+    # ⟨TLS-338⟩ The libs' test builds first, alone: al-sem's takes 5 GB, and beside it ran its
+    # lib (3.8 GB), then linkers and other tests; the gate container (10 GiB) killed it.
+    # Measured 2026-12-13, 4 jobs, our crates rebuilt: peak 8.6 -> 5.6 GB, 135 -> 221 s.
+    # `--workspace`, as the suite's own command has it, so nothing is built twice.
+    env -u CDO_WS -u ENFORCE_CDO_WS cargo nextest run --workspace --lib --no-run
 }
 # ⟨TLS-322⟩ `test`'s own nextest command, build only: the first half of `all`'s and
 # `untimed`'s test step, before their release build starts. Internal (step `test-build`):
