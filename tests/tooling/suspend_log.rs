@@ -23,7 +23,8 @@
 //! - a null `suspended` read as no suspend -> `kraken_line_shapes` null case (red); an
 //!   unknown `kind` read as no suspend -> its unknown-kind case (red); (TLS-337) `boot`
 //!   not kept as a suspend, then `shutdown` not taken as a sign -> its boot cases (red); the
-//!   `odd` check dropped, then an `odd` line's end not set -> its unknown-line cases (red);
+//!   `odd` check dropped, then an `odd` line's end not set, then moved by each later heartbeat,
+//!   then its start taken from the last heartbeat -> its unknown-line cases (red); a fallen clock compared -> the fallen-clock case (red);
 //! - `--clocks` made to open the log -> `plain_modes_never_open_the_log` hangs on the
 //!   FIFO and its watchdog fails it (red);
 //! - the clock compared in whole seconds -> `a_sub_second_clock_offset_is_no_suspend` (red);
@@ -194,14 +195,14 @@ fn an_unreadable_log_is_unknown_never_clear() {
         "{\"alive\":\"2026-12-01T10:03Z\"}\n".to_string(),
     ] {
         // Heartbeats every 5 min: without the rule the window reads clear.
-        let beats: String = ["10:00", "10:05", "10:10", "10:15", "10:20", "10:25"]
-            .iter()
-            .map(|t| alive(&format!("{t}:00")))
-            .collect();
-        let log = beats + &bad;
+        let beats =
+            |ts: &[&str]| -> String { ts.iter().map(|t| alive(&format!("{t}:00"))).collect() };
+        let log = beats(&["10:00", "10:05", "10:10"]) + &bad + &beats(&["10:15", "10:20", "10:25"]);
         let (code, out) = overlap(&log, "10:12:00", "10:13:00");
         assert_eq!(code, Some(1), "{bad}: {out}");
         assert!(out.starts_with("unknown: unparsable: "), "{bad}: {out}");
+        // ⟨TLS-337⟩ Only near it: one torn line must not stop every later timed run.
+        assert_eq!(overlap(&log, "10:21:00", "10:22:00").0, Some(0), "{bad}");
     }
     // A missing log and no clock: unknown.
     let dir = tempfile::tempdir().unwrap();
@@ -270,10 +271,12 @@ fn kraken_line_shapes() {
         assert_eq!(code, want, "{log} {from}..{to}: {out}");
         assert!(code == Some(0) || out.ends_with(" boot)"), "{out}");
     }
-    // A line of an unknown kind: unknown between the heartbeats around it, and on to the end
-    // of the log while none has come after it; elsewhere the log still answers.
+    // A line of an unknown kind: unknown from the last but one heartbeat before it to the
+    // first after it, and on to the end of the log while none has come; elsewhere the log
+    // still answers.
     let new = "{\"new\":\"2026-12-01T10:07:00Z\"}\n";
     let odd = [
+        &alive("09:55:00"),
         &alive("10:00:00"),
         &alive("10:05:00"),
         new,
@@ -281,9 +284,10 @@ fn kraken_line_shapes() {
         &alive("10:15:00"),
     ]
     .concat();
-    assert_eq!(overlap(&odd, "10:01:00", "10:02:00").0, Some(0));
+    assert_eq!(overlap(&odd, "09:56:00", "09:57:00").0, Some(0));
     assert_eq!(overlap(&odd, "10:12:00", "10:13:00").0, Some(0));
     for (log, from, to) in [
+        (odd.clone(), "10:01:00", "10:02:00"),
         (odd.clone(), "10:06:00", "10:06:30"),
         (
             [
@@ -295,10 +299,12 @@ fn kraken_line_shapes() {
             "10:03:00",
             "10:04:00",
         ),
+        // The first heartbeat after it closes it, not a later line with an earlier time.
+        (odd.clone() + &alive("10:06:00"), "10:08:00", "10:09:00"),
     ] {
         let (code, out) = overlap(&log, from, to);
         assert_eq!(code, Some(1), "{log}: {out}");
-        assert!(out.ends_with(" is of an unknown kind"), "{out}");
+        assert!(out.ends_with(": an unknown kind"), "{out}");
     }
 }
 
@@ -377,6 +383,9 @@ fn window_check_reads_both_sources() {
         &["--window-check", &token],
     );
     assert_eq!(code, Some(1), "{out}");
+    // A clock that fell (the host booted since the token) says nothing, so the log decides.
+    let args = ["--window-check", token.as_str()];
+    assert_eq!(hs(dir.path(), Some(""), Some("0"), &args).0, Some(1));
 }
 
 #[test]

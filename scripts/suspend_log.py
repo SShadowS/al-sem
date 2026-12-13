@@ -13,12 +13,11 @@ Two sources, and a window overlaps a suspend if EITHER says so:
     {"alive": str}   a heartbeat every 5 min (+-10 s)
     {"shutdown": str, "clean": true, "boot_id": str}   ⟨TLS-337⟩ a clean stop: a sign
     {"boot": str, "boot_id": str}   the host had started; read as a suspend of kind
-                     `boot` with no known start: down since the last sign (an old line
-                     has no boot_id; it is not used)
-  An object of any other kind makes the log unreadable only near it: from the last
-  `alive` line before it to the first after it. Kraken names a new kind before adding it.
-  Lines are not in order of time around a resume: only `alive` beside an unknown line is
-  taken by its place. A suspend line overlaps [start, end] when suspended <= end + PAD and
+                     `boot` with no known start: down since the last sign
+  A line of any other kind, or one that can't be read (torn by a crash), makes the log
+  unreadable only near it: from the last but one `alive` line before it (the last can be
+  written after a resume and still before that resume's own line) to the first after it.
+  Kraken names a new kind before adding it. A suspend line overlaps [start, end] when suspended <= end + PAD and
   resumed >= start - PAD. A null `suspended` began after the last sign before
   `resumed` (the host was awake then). `seconds` is never used. Every `kind`,
   known or not, is a suspend.
@@ -86,17 +85,16 @@ def _iso(t):
 
 def read_log(path=None):
     """(signs, suspends, odd, error). signs: sorted epoch seconds the writer was alive;
-    suspends: [suspended|None, resumed, kind] each; odd: [from, to, line number] around each
-    line of an unknown kind. error: None, "missing: ..." or "unparsable: ..." (the first
-    bad line; a bad line is never skipped)."""
+    suspends: [suspended|None, resumed, kind] each; odd: [from, to, why] around each line that
+    can't be read (it may be a suspend, so never just skipped). error: None or "missing: ..."."""
     path = path or log_path()
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
     except OSError as e:
         return [], [], [], f"missing: {path} not readable ({e.strerror or e})"
     signs, suspends, odd = [], [], []
-    alive = float("-inf")
+    alive = [float("-inf")] * 2  # the two last heartbeats, in file order
     for n, line in enumerate(lines, 1):
         if not line.strip():
             continue
@@ -114,19 +112,20 @@ def read_log(path=None):
                 suspends.append([s, r, kind if isinstance(kind, str) else "no kind"])
                 signs.append(r)
             elif "alive" in d:
-                alive = _utc(d["alive"])
-                signs.append(alive)
+                alive = [alive[1], _utc(d["alive"])]
+                signs.append(alive[1])
                 for o in odd:
-                    o[1] = min(o[1], alive) if alive >= o[0] else o[1]
+                    if o[1] == float("inf"):
+                        o[1] = max(o[0], alive[1])
             elif "shutdown" in d:
                 signs.append(_utc(d["shutdown"]))
             elif "boot" in d:
                 signs.append(_utc(d["boot"]))
                 suspends.append([None, signs[-1], "boot"])
             else:
-                odd.append([alive, float("inf"), n])
+                raise ValueError("an unknown kind")
         except (ValueError, TypeError) as e:
-            return [], [], [], f"unparsable: {path} line {n}: {e}"
+            odd.append([alive[0], float("inf"), f"line {n}: {e}"])
     signs.sort()
     for sp in suspends:
         if sp[0] is None:
@@ -148,9 +147,9 @@ def log_answer(start, end, path=None):
         return 1, error
     if any(s is None and r >= start - PAD_S for s, r, _ in suspends):
         return 1, "a suspend line with no `suspended` and no sign before it"
-    for a, b, n in odd:
+    for a, b, why in odd:
         if a <= end + PAD_S and b >= start - PAD_S:
-            return 1, f"unparsable: {path or log_path()} line {n}, near this window, is of an unknown kind"
+            return 1, f"unparsable: near this window, {path or log_path()} {why}"
     before = [t for t in signs if t <= start]
     after = [t for t in signs if t >= end]
     if not before or not after:
@@ -178,6 +177,8 @@ def window_check(start, start_ns, end=None, end_ns=None, path=None):
     rose = None
     if start_ns is not None and end_ns is not None:
         rose = end_ns - start_ns
+        if rose <= -CLOCK_RISE_NS:
+            rose = None  # it only falls at a boot: nothing to compare, the log decides
     lrc, lval = log_answer(start, end, path)
     clock_void = rose is not None and rose >= CLOCK_RISE_NS
     if lrc == VOID_EXIT or clock_void:
