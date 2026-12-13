@@ -7,13 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-327: cdo-before-after checks in before it builds, and runs off x86-64 without seconds)
+
+- **It checks in.** `scripts/cdo-before-after` built both sides without telling the CDO slot, so its
+  cargo could run beside another owner's timing. It now checks in (`cdo-slot enter`) before its first
+  cargo call, `cargo metadata` included, and waits there while such a timing runs. It waits for a
+  lock without counting as a build, and is admitted again afterwards; if a timing started meanwhile,
+  it gives every lock back first. One wait still counts: the cached build's, for the lock of its
+  build folder, so no timing can start past it (TLS-320). Once built, the run no longer counts as a
+  build while it queues for its own hold, so the holder's own timing is not refused because of it.
+  `--dry-run` checks in too, because it asks cargo and rustc for their versions: it may now wait
+  for a timing to end.
+- **Small containers** (below 24 GB, TLS-325): it starts no build beside another's hold, timed or not.
+  It ends with the new exit code 69, `NOT RUN`. It asks before it replaces or repairs a build folder,
+  and again after its last wait for a lock. A repair before that second question can discard a
+  profile folder that could not be trusted, good files in it included. Binaries that are cached need
+  no build and are not refused.
+- **Off x86-64** (`uname -m`) it ran nothing. It now takes an ordinary, untimed hold and compares
+  findings, fingerprints and call-graph counts as on server1. `meta.json` and `report.json` have
+  `seconds: null` for every step, `timed: false` and `timing: "not timed on this host"`; a host
+  suspend does not affect these results. cdo-speed, `--warm` included, is still refused there
+  (TLS-323).
+- **`ci-steps` and `check-goldens`** too now start no local build in a small container beside
+  another's hold that is timed (exit 69, `NOT RUN`). Before, only an untimed hold stopped them; but a
+  timing that is refused while it waits for builds leaves the hold, and the build ran beside it.
+- **Fixed:** an `--out` that is the folder the working tree is built in
+  (`<target>/before-after-head`) made the run wait for its own lock for ever, and two runs could wait
+  for each other that way. The output folder's lock now has its own name, `.before-after-out.lock`.
+
+On server1 the report, the outputs and the other exit codes are unchanged.
+
 ### Changed (TLS-325: no local build beside a CDO hold in a small container)
 
 A landing or a CDO run and a local build do not fit together in a small container. "Small" means a
 memory limit below 24 GB, or one that cannot be read; a host with no limit is not small. There, no
 new local build starts while someone holds the CDO slot untimed, the session that holds it
 included. Only a process with the hold's token (what the hold's own run started) builds. Timed
-holds, and containers of 24 GB or more, work as before.
+holds (but see TLS-327 above), and containers of 24 GB or more, work as before.
 
 - **The guard** (`scripts/claude-hooks/cdo-slot-guard`) refuses a build, names the holder and points
   to `ALSEM_REMOTE_GATE=1 scripts/ci-steps test|task`. A second `land` or `cdo-gate` of the same
