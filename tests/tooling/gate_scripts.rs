@@ -10412,9 +10412,9 @@ for name, text in [
     if m.perf_parse(text, m.HYBRID_EVENTS) is not None:
         sys.exit(f"{name}: counted")
 
-# judge_warm: base CPU 30, 30, then 5, 5 (median 17.5 under the 20 s cutoff).
+# judge_warm: base CPU 20, 20, then 5, 5 (median 12.5 under the 15 s cutoff).
 recs = []
-for p, (b, h) in enumerate([(30, 40), (30, 20), (5, 6), (5, 4)]):
+for p, (b, h) in enumerate([(20, 27), (20, 13), (5, 6), (5, 4)]):
     for side, cpu in (("base", b), ("head", h)):
         recs.append(dict(call="warm-tests", side=side, round=0, warm_pass=p, wall=cpu,
                          cpu=cpu, sha="", load=1.0))
