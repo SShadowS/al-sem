@@ -6447,7 +6447,7 @@ fn ci_steps_ends_with_the_runs_verdict_and_stamps_only_a_pass() {
     );
     exe(
         repo.join("scripts/cdo-slot"),
-        r#"[ "$1" = enter ] && [ -n "${STOP_MARK:-}" ] && [ -e "$STOP_MARK" ] && exit 6; exit 0"#,
+        r#"[ "$1" = probe ] && echo "held=0 own=0 timed=0 small=0"; [ "$1" = enter ] && [ -n "${STOP_MARK:-}" ] && [ -e "$STOP_MARK" ] && exit 6; exit 0"#,
     );
     // ⟨TLS-299⟩ With HOLD_AT=date, the hold is at write_claimed's `date -Iseconds`:
     // after its first claim read, before its write.

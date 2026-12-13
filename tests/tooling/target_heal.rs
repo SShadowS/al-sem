@@ -929,6 +929,7 @@ fn a_timed_wait_holds_no_target_lock() {
             &s.join("cdo-slot"),
             format!(
                 "#!/bin/bash\nd={st}\ncase \"$1\" in\n\
+                 probe) echo 'held=0 own=0 timed=0 small=0' ;;\n\
                  quiet) if [ \"$2\" = on ] && [ ! -e $d/made ]; then : > $d/made; : > $d/timing; fi; exit 0 ;;\n\
                  enter) if [ \"$2\" = --wait ]; then : > $d/waiting\n\
                    for i in $(seq 1 600); do [ -e $d/timing ] || exit 0; sleep 0.05; done; exit 6; fi\n\
