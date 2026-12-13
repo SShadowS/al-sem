@@ -2,8 +2,9 @@ schema: 1
 name: alsem
 repo: https://github.com/SShadowS/al-sem.git
 image: .kraken/Dockerfile
-ssh_port: 2210 # server1's sshPorts range 2210-2299
-mem_limit: 48g # with the bc sidecar (sql 4g, its tmpfs inside that limit; bc 6g) 58g: server1's maxMemory must be >= 58g
+ssh_port: 2210 # both hosts (server1, snapdragon) use the range 2210-2299
+mem_limit: 17g # snapdragon: only this container's limit counts there, at most 17g (the gate container has 10g); the bc sidecar counts on server1
+swap: false
 cap_add: [PERFMON] # TLS-70: Docker's default seccomp allows perf_event_open (samply) only with CAP_PERFMON
 agents:
   # Lanes run on kraken coord (it replaced agentflow's /orchestrate, retired by TLS-230).
@@ -43,6 +44,8 @@ env:
   # not CDO_WS: set globally it turns every cargo test into a CDO run (al-sem CLAUDE.md);
   # agents pass /work/src/cdo-baseline to scripts/cdo-gate themselves
   TREE_SITTER_AL_PATH: /work/src/tree-sitter-al
+  # 4 build jobs keep a build inside the 17g (TLS-322); kraken wants env numbers in quotes
+  CARGO_BUILD_JOBS: "4"
 secret_files:
   # bc-dev-mcp against the bc sidecar (http://bc, instance BC; the API is on 7052 in this image),
   # and pi for the reviewer models (panel-review)
