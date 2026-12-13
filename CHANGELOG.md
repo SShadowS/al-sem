@@ -19,9 +19,10 @@ holds, and containers of 24 GB or more, work as before.
   to `ALSEM_REMOTE_GATE=1 scripts/ci-steps test|task`. A second `land` or `cdo-gate` of the same
   session is refused too. `ci-steps`, `check-goldens` and `remote-gate` pass, because they look at
   the slot themselves: a comment line of its own marks them, `# cdo-slot-guard-self-check`, which an
-  older guard does not read. A build that `cdo-slot run` queues passes. When the guard itself fails
-  while it reads a command, it refuses it there. **Rebase every live worktree before the move to a
-  small container:** a guard from before this change does not have the rule.
+  older guard does not read. A build that `cdo-slot run` queues passes. A command or script the guard
+  could not read, through a failure of its own or for lack of time, is refused there too, but not
+  inside `cdo-slot run`, which queues. **Rebase every live worktree before the move to a small
+  container:** a guard from before this change does not have the rule.
 - **`ci-steps` and `check-goldens`** ask the slot before they build, and again after the last wait
   for a lock. Refused, they end with the new exit code 69: not run, neither a pass nor a test
   failure. `ci-steps` then ends `ci-steps: NOT RUN (stopped during 'test': the CDO slot allowed no

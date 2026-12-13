@@ -1448,11 +1448,18 @@ fn land_says_when_a_merges_goldens_were_not_run() {
     let fmt = "pre-commit: cargo fmt --check FAILED (CI's first step)";
     let rerun = "its goldens were not run, because the CDO slot allowed no local build; nothing \
                  pushed; run land again when it does";
-    let failed = "\nland: [merge] FAILED, exit 1 (";
-    for (says, verdict, want, absent) in [
+    let failed = ("\nland: [merge] FAILED, exit 1 (", "merge 1 ");
+    // The saved verdict has a row that starts with `row`, of this run alone.
+    let logs = r.root.join("logs");
+    let saved = |row: &str| {
+        let v = r.verdict();
+        assert!(v.lines().any(|l| l.starts_with(row)), "{row}: {v}");
+        std::fs::remove_dir_all(&logs).unwrap();
+    };
+    for (says, (verdict, row), want, absent) in [
         (
             vec![not_run],
-            "\nland: [merge] NOT RUN, exit 69 (",
+            ("\nland: [merge] NOT RUN, exit 69 (", "merge 69 "),
             rerun,
             "FAILED",
         ),
@@ -1478,10 +1485,12 @@ fn land_says_when_a_merges_goldens_were_not_run() {
             text.contains(verdict) && text.contains(want) && !text.contains(absent),
             "{says:?}: {text}"
         );
+        saved(row);
         assert!(r.calls().is_empty(), "{:?}", r.calls());
     }
     let (code, text) = r.land(&["tools/tls-58-x"], &[("STUB_CI_STEPS_RC", "69")]);
     assert_eq!(code, Some(1), "{text}");
+    saved("ci 69 ");
     assert!(
         text.contains("\nland: [ci] NOT RUN, exit 69 (")
             && text.contains("NOT RUN at ci: the CDO slot allowed no local build (see ")

@@ -19,8 +19,9 @@ What it refuses, by the slot's state (TLS-256: one matrix, one parse):
     cannot read, TLS-325), this session's own included: every build too. ci-steps,
     check-goldens and remote-gate pass: they look at the slot themselves before a
     local build (the mark below, scripts/build-entry) and can run the tests on the
-    gate. A failure of the guard itself refuses there too. What passes before a hold begins (`sleep 60; cargo build`) is
-    not seen: card TLS-98.
+    gate. A command or script the guard could not read through a failure of its own,
+    or for lack of time, is refused there too, but not inside `cdo-slot run`. What
+    passes before a hold begins (`sleep 60; cargo build`) is not seen: card TLS-98.
 Inside `cdo-slot run ... -- <command>` (TLS-256 D6): under another session's
 hold the slot queues the command, so a CDO run there passes (it waits for the
 slot), and under an untimed hold an unknown passes too; a build or an unknown
@@ -148,7 +149,8 @@ timing that begins in that moment covers it with its grace wait).
 It fails closed (TLS-256 review r1). A `cdo-slot probe` that fails, is killed or
 prints no state line refuses the command, the slot free included, since the
 guard cannot tell it is free (a line with nothing guarded never asks). A bug
-while reading the line or a script is an unknown applied to the slot's state.
+while reading the line or a script, or the deadline there, is an unknown applied to
+the slot's state (in a small container it refuses beside any untimed hold, above).
 A crash of the hook, or input it cannot read, probes the slot: free or this
 session's own untimed hold allows (as there any command does; not in a small
 container, TLS-325); else, or the
@@ -3481,9 +3483,11 @@ def counts(h, held, own, timed, small):
     """⟨TLS-256 D1, D6⟩ The matrix: whether hazard `h` refuses in this state."""
     # ⟨TLS-325⟩ A small container: no build beside any untimed hold, this session's
     # included (its token, which no Bash call has, is what makes a build the hold's own).
-    # The guard's own failure (`internal`) may hide a build: refused, as a crash is.
-    if small and held and not timed and (h.code == "internal" or (
-            h.kind == "build" and h.code != "self-check" and not h.in_run)):
+    # The guard's own failure or lack of time (`internal`, `deadline`) may hide a build:
+    # refused too. Not inside `cdo-slot run`, which queues; a command line it could not
+    # parse at all is never known to be inside one.
+    if small and held and not timed and not h.in_run and (
+            h.code in ("internal", "deadline") or (h.kind == "build" and h.code != "self-check")):
         return True
     if h.in_run and not own:
         if held:  # another session's hold: the slot queues what `run` starts

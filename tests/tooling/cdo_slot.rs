@@ -11250,10 +11250,14 @@ fn cdo_slot_guard_small_container_refuses_builds_beside_a_hold() {
     let ask = |who: &str, cmd: &str, cgroup: &tempfile::TempDir, stall: &str| {
         let input = serde_json::json!({"tool_name": "Bash", "session_id": who,
             "cwd": env!("CARGO_MANIFEST_DIR"), "tool_input": {"command": cmd}});
-        let env = [
+        let mut env = vec![
             ("CDO_GATE_CGROUP", cgroup.path().to_str().unwrap()),
             ("CDO_SLOT_GUARD_TEST_STALL", stall),
         ];
+        if stall == "read:9" {
+            // The probe must answer within it, even on a loaded host.
+            env.push(("CDO_SLOT_GUARD_TEST_DEADLINE_S", "5"));
+        }
         s.guard_raw_env(&input.to_string(), &env)
     };
     let (code, text) = ask("B", "cargo test", &c17, "");
@@ -11304,6 +11308,24 @@ fn cdo_slot_guard_small_container_refuses_builds_beside_a_hold() {
         let (code, text) = ask("A", cmd, &c48, stall);
         assert_eq!(code, Some(0), "{cmd} {stall}: {text}");
     }
+    // A script whose read fails or runs out of time: refused, but not inside a `run`, which
+    // queues behind the other session's hold. A failed parse knows of no `run`.
+    let script = "scripts/ci-steps test";
+    let in_run = format!("scripts/cdo-slot run lane x -- {script}");
+    for (stall, why) in [
+        ("read:raise", "the guard failed reading a script"),
+        ("read:9", "the guard ran out of time"),
+    ] {
+        for who in ["A", "B"] {
+            let (code, text) = ask(who, script, &c17, stall);
+            assert_eq!(code, Some(2), "{who} {stall}: {text}");
+            assert!(text.contains(why), "{text}");
+        }
+        let (code, text) = ask("B", &in_run, &c17, stall);
+        assert_eq!(code, Some(0), "{stall} in a run: {text}");
+    }
+    let (code, text) = ask("A", &in_run, &c17, "parse:raise");
+    assert_eq!(code, Some(2), "{text}");
     // A command line nobody could read is no failure of the guard.
     let (code, text) = ask("A", "eval \"$X\"", &c17, "");
     assert_eq!(code, Some(0), "{text}");
