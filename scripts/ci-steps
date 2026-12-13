@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: build self-check info-first=fmt skip=cdo reason=alsem and aldump are build targets and binaries check-ir-image reads, never run on a workspace
+# cdo-slot-guard: build info-first=fmt skip=cdo reason=alsem and aldump are build targets and binaries check-ir-image reads, never run on a workspace
+# cdo-slot-guard-self-check
 # scripts/ci-steps — the EXACT commands CI runs, in one place.
 #
 # `.github/workflows/ci.yml` calls this script rather than inlining command
@@ -64,9 +65,10 @@
 # an end with no verdict)` and exits non-zero (the signal's code, 143 for a TERM,
 # since bash re-raises it; 1 for an end with no verdict). ⟨TLS-325⟩ Exit 69 is NOT RUN,
 # not a pass and not a test failure: in a small container a step may not build beside
-# another run's CDO hold (scripts/build-entry `build_slot_check`). The run stops there
-# and its last line is `ci-steps: NOT RUN (stopped during '<step>': a CDO hold in a
-# small container)`; a step that really failed before it still ends the run FAILED,
+# another run's CDO hold, nor anywhere when the slot gives no answer it can read
+# (scripts/build-entry `build_slot_check` says which). The run stops there and its last
+# line is `ci-steps: NOT RUN (stopped during '<step>': the CDO slot allowed no local
+# build, see above)`; a step that really failed before it still ends the run FAILED,
 # exit 1. A child program's own 69 is an ordinary failure (exit 1). A usage error (exit 2)
 # prints the usage and no verdict. The gate stamp is dropped before anything else
 # and written only after a PASS verdict line was written, by the run that still
@@ -98,6 +100,7 @@ step="${1:-}"
 in_run="${2:-}"
 said_verdict=""
 build_not_run="" # scripts/build-entry sets it (build_slot_check)
+[[ "$in_run" == --in-run ]] || build_what="" # only a run's own steps inherit it (laptop_judged)
 cur_step=""
 passed=""
 failed=()
@@ -259,7 +262,7 @@ exit_verdict() { # [<status>]
     # its stopped form does as well.
     [[ -z "$said_verdict" && ("$in_run" != --in-run || "$step" == untimed) ]] || return 0
     if [[ -n "$build_not_run" ]]; then
-        echo "ci-steps: NOT RUN (${run_tag}stopped during '${cur_step:-$step}': a CDO hold in a small container)"
+        echo "ci-steps: NOT RUN (${run_tag}stopped during '${cur_step:-$step}': the CDO slot allowed no local build, see above)"
         return 0
     fi
     [[ -z "$cur_step" ]] || where="during '$cur_step'"
@@ -591,10 +594,12 @@ laptop_judged() { # <want> <where, for the verdict> [<headers, one a line>]
     elif ((rc != 75 && rc != 255)); then
         said_verdict=1
         echo "ci-steps: FAILED ($2: exit $rc)"
+        ((rc != build_not_run_exit)) || rc=1 # ⟨TLS-325⟩ the gate's own 69 is a failure
         exit "$rc"
     fi
     rc=0
     unset ALSEM_REMOTE_GATE
+    export build_what="local fallback" # for build_slot_check's message, in every step
     return 1
 }
 

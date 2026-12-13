@@ -18,24 +18,27 @@ holds, and containers of 24 GB or more, work as before.
 - **The guard** (`scripts/claude-hooks/cdo-slot-guard`) refuses a build, names the holder and points
   to `ALSEM_REMOTE_GATE=1 scripts/ci-steps test|task`. A second `land` or `cdo-gate` of the same
   session is refused too. `ci-steps`, `check-goldens` and `remote-gate` pass, because they look at
-  the slot themselves; their guard header has a new word, `self-check`. A build that `cdo-slot run`
-  queues passes. **Rebase every live worktree:** a guard from before this change does not know the
-  word and refuses the three scripts while the slot is held by another session or timed.
+  the slot themselves: a comment line of its own marks them, `# cdo-slot-guard-self-check`, which an
+  older guard does not read. A build that `cdo-slot run` queues passes. When the guard itself fails
+  while it reads a command, it refuses it there. **Rebase every live worktree before the move to a
+  small container:** a guard from before this change does not have the rule.
 - **`ci-steps` and `check-goldens`** ask the slot before they build, and again after the last wait
   for a lock. Refused, they end with the new exit code 69: not run, neither a pass nor a test
-  failure. `ci-steps` then ends `ci-steps: NOT RUN (stopped during 'test': a CDO hold in a small
-  container)` and starts no later step; a step that really failed before it keeps the run FAILED,
-  exit 1. A run on the remote gate is not stopped, but its fallback to a local run is. An
-  answer of the slot they cannot read refuses as well. An exit 69 of another program, or of the
-  remote gate, is an ordinary failure.
+  failure. `ci-steps` then ends `ci-steps: NOT RUN (stopped during 'test': the CDO slot allowed no
+  local build, see above)` and starts no later step; a step that really failed before it keeps the
+  run FAILED, exit 1. A run on the remote gate is not stopped, but its fallback to a local run is.
+  In every container, large ones too, an answer of the slot that they cannot read refuses the same
+  way; the line above says which it was. An exit 69 of another program, or of the remote gate, is
+  an ordinary failure, exit 1.
 - **The pre-commit hook** says "goldens NOT RUN, commit refused" and how to let the gate test the
-  tree instead. `land` says when the commit of a merge stopped for this reason, and that running it
-  again after the hold is enough.
-- **`cdo-slot`**: a `run` or a bound `acquire` (`land`, `cdo-gate`) takes the slot and then waits
-  for the cargo builds already running, for at most `CDO_SLOT_TIMED_WAIT_S` (30 minutes). If one
-  still runs then, or waits for this slot itself, the hold is given back, exit 6. A hold taken by
-  hand is no longer shared with the session's own `run` or `cdo-gate` there: release it first.
-  `cdo-slot probe --small` is new; plain `probe` is unchanged.
+  tree instead. `land` gives its merge or `ci` step the verdict NOT RUN when it stopped for this
+  reason alone, and says that running it again when the slot allows it is enough.
+- **`cdo-slot`**, in a small container: a `run` or a bound `acquire` (`land`, `cdo-gate`) that takes
+  the slot untimed then waits for the cargo builds already running, for at most
+  `CDO_SLOT_TIMED_WAIT_S` (30 minutes of awake time). If one still runs then, or waits for this slot
+  itself, the hold is given back, exit 6. One that shares a hold by its token does not wait again. A
+  hold taken by hand is no longer shared with the session's own `run` or `cdo-gate` there: release
+  it first. `cdo-slot probe --small` is new; plain `probe` is unchanged.
 - **`ci-steps all` and `untimed`** (every container) collect the results of the tests and of the
   release build before they ask to go on beside a timing. Before, a failed test could wait behind
   one.

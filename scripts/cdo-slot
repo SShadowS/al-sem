@@ -34,11 +34,12 @@
 #       shares a hold: a bound acquire or a `run` under this session's hand hold is
 #       refused (exit 1: release it, then run again), since two of them would start
 #       their heavy work side by side. There a bound acquire and a `run` that take the
-#       slot also wait, holding it, for the cargo builds already running
+#       slot untimed also wait, holding it, for the cargo builds already running
 #       (CDO_SLOT_BUILD_NAMES, outside the bound process's own line), as --timed does
-#       below: the same grace, the same cap (CDO_SLOT_TIMED_WAIT_S), exit 6 and the hold
-#       given back when one still runs or waits on this slot. A build that starts its
-#       next cargo more than the grace later is not seen: card TLS-98.
+#       below: the same grace, the same cap (CDO_SLOT_TIMED_WAIT_S, awake time), exit 6
+#       and the hold given back when one still runs or waits on this slot. One that
+#       shares a hold by its token does not wait again. A build that starts its next
+#       cargo more than the grace later is not seen: card TLS-98.
 #       --timed (needs --bind; TLS-89): a timing runs in the hold, taken or
 #       shared, while the bound process lives, so no build may. It takes the
 #       timing lock first (the guard then refuses new builds and tests), then
@@ -567,6 +568,7 @@ small=0
 load_mem() {
     # shellcheck source=mem-floor
     source "$(dirname "$0")/mem-floor" || die "scripts/mem-floor is missing: the memory rule needs it; nothing was taken"
+    [[ "$(type -t mem_small)" == function ]] || die "scripts/mem-floor is an older one (no mem_small): rebase this worktree; nothing was taken"
     mem_min=${mem_min:-$(mem_floor_gb)}
     ! mem_small || small=1
 }
@@ -2347,10 +2349,12 @@ case "$cmd" in
         timed_now && t=1
         said=""
         if (($#)); then
-            # A mem-floor that cannot be read is "small", as a limit that cannot be.
+            # A mem-floor that cannot be read, or has no mem_small, is "small", as a
+            # limit that cannot be read is.
             small=1
             # shellcheck source=mem-floor
-            if source "$(dirname "$0")/mem-floor" 2>/dev/null && ! mem_small; then small=0; fi
+            if source "$(dirname "$0")/mem-floor" 2>/dev/null \
+                && [[ "$(type -t mem_small)" == function ]] && ! mem_small; then small=0; fi
             [[ "$st" != mine ]] || own=1
             said=" small=$small"
         fi

@@ -11025,6 +11025,37 @@ fn cdo_slot_probe_small_says_the_container_and_the_token() {
         assert_eq!(ask(session, &small, &env), want, "{session:?} {env:?}");
     }
     assert_eq!(s.run("A", &["probe", "--big"], &[]).0, Some(2));
+    assert_eq!(s.run("A", &["release"], &[token]).0, Some(0));
+    assert!(s.wait_free());
+
+    // Beside an older mem-floor (it loads, but has no `mem_small`): never "large", and
+    // nothing is taken.
+    let bin = link_folder(&s, &["cdo-slot", "awake-clock", "host-suspended"], None);
+    let floor = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/mem-floor");
+    let floor = std::fs::read_to_string(floor).unwrap();
+    assert_eq!(floor.matches("\nmem_small() {").count(), 1);
+    let old = floor.replace("\nmem_small() {", "\nnot_there_yet() {");
+    std::fs::write(bin.join("mem-floor"), old).unwrap();
+    let old = |args: &[&str]| {
+        let out = s.cmd_at(&bin.join("cdo-slot"), "A", args, &[at48]);
+        let out = { out }.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.code(), text)
+    };
+    let (code, text) = old(&small);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(text, "held=0 own=0 timed=0 small=1\n");
+    for args in [
+        &bound[..],
+        &["acquire", "lane", "hand"],
+        &["run", "l", "r", "--", "true"],
+    ] {
+        let (code, text) = old(args);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(text.contains("no mem_small"), "{text}");
+        assert_eq!(s.probe(), "held=0 own=0 timed=0");
+    }
 }
 
 /// ⟨TLS-325⟩ In a small container a hold taken by hand is not shared by session: a
@@ -11166,6 +11197,46 @@ fn cdo_slot_small_hold_waits_for_running_builds() {
     drop(running_build);
     assert_eq!(acquire.wait().unwrap().code(), Some(0));
     assert_eq!(s.probe(), "held=1 own=0 timed=0");
+    drop(acquire);
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // The grace: a build that starts in it, after a scan that saw none, is waited for
+    // (the awake clock is the test's, so the grace lasts until the test moves it).
+    let clock = s.0.path().join("awake-us");
+    set_awake_clock(&clock, 0);
+    let text = || std::fs::read_to_string(&log).unwrap_or_default();
+    let out = log_file(&log);
+    let env = [
+        at17,
+        names,
+        ("CDO_SLOT_TIMED_GRACE_S", "3"),
+        ("CDO_AWAKE_TEST_CLOCK_FILE", clock.to_str().unwrap()),
+    ];
+    let mut graced = Reap(
+        s.cmd("A", &run, &env)
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .unwrap(),
+    );
+    until("it naps in its grace", &|| {
+        nap_of(&clock, "cdo-slot:wait_builds", 0).is_some()
+    });
+    let late = stand_in(&s, &build, &sleep);
+    until("it waits for the late build", &|| {
+        text().contains("waiting for build processes to end: PID")
+    });
+    drop(late);
+    let secs = std::cell::Cell::new(0);
+    let pid = graced.id();
+    until("the run ends", &|| {
+        secs.set(secs.get() + 4);
+        set_awake_clock(&clock, secs.get());
+        !running(pid)
+    });
+    assert_eq!(graced.wait().unwrap().code(), Some(0), "{}", text());
+    assert!(text().contains("\nran"), "{}", text());
 }
 
 /// ⟨TLS-325⟩ The guard in a small container: under any untimed hold, this session's own
@@ -11219,18 +11290,28 @@ fn cdo_slot_guard_small_container_refuses_builds_beside_a_hold() {
             assert_eq!(code, Some(0), "{who}: {cmd}: {text}");
         }
     }
-    // A second gate of the holder's own session; a crash of the guard is judged the same.
-    for (cmd, stall) in [("scripts/land x", ""), ("cargo test", "verdict:raise")] {
+    // A second gate of the holder's own session; a crash of the guard is judged the same,
+    // and so is a failure it catches while it reads the command or a script (ci-steps:
+    // a script it would allow).
+    for (cmd, stall) in [
+        ("scripts/land x", ""),
+        ("cargo test", "verdict:raise"),
+        ("cargo test", "parse:raise"),
+        ("scripts/ci-steps test", "read:raise"),
+    ] {
         let (code, text) = ask("A", cmd, &c17, stall);
         assert_eq!(code, Some(2), "{cmd} {stall}: {text}");
         let (code, text) = ask("A", cmd, &c48, stall);
         assert_eq!(code, Some(0), "{cmd} {stall}: {text}");
     }
+    // A command line nobody could read is no failure of the guard.
+    let (code, text) = ask("A", "eval \"$X\"", &c17, "");
+    assert_eq!(code, Some(0), "{text}");
 
-    // `self-check` counts for the three scripts only, and only with the word.
+    // The mark counts for the three scripts only, and they need it.
     let root = s.0.path().join("repo");
-    let script = |words: &str| format!("#!/bin/bash\n# cdo-slot-guard: {words}\ncargo build\n");
-    let (with, without) = (script("build self-check"), script("build"));
+    let script = |mark: &str| format!("#!/bin/bash\n# cdo-slot-guard: build\n{mark}cargo build\n");
+    let (with, without) = (script("# cdo-slot-guard-self-check\n"), script(""));
     let guard = guard_repo(
         &root,
         &[
@@ -11262,6 +11343,61 @@ fn cdo_slot_guard_small_container_refuses_builds_beside_a_hold() {
     let (code, text) = ask("B", "scripts/ci-steps test", &c17, "");
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("A timing runs"), "{text}");
+}
+
+/// ⟨TLS-325 r1⟩ The guard from before TLS-325 (data/cdo-slot-guard-6638eb486, the whole
+/// file, as a worktree that is not rebased still runs it) reads today's ci-steps,
+/// check-goldens and remote-gate as before: beside another session's untimed hold in a
+/// large container all three pass, and `ci-steps fmt` passes beside a timing.
+#[test]
+fn cdo_slot_guard_from_before_tls325_reads_todays_headers() {
+    let s = Slot::new();
+    let root = s.0.path().join("repo");
+    let names = [
+        "scripts/ci-steps",
+        "scripts/check-goldens",
+        "scripts/remote-gate",
+    ];
+    let today = names.map(|name| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        (name, std::fs::read_to_string(path).unwrap())
+    });
+    let mut files: Vec<(&str, &str, bool)> = vec![(
+        "scripts/claude-hooks/cdo-slot-guard",
+        include_str!("data/cdo-slot-guard-6638eb486"),
+        true,
+    )];
+    files.extend(
+        today
+            .iter()
+            .map(|(name, text)| (*name, text.as_str(), true)),
+    );
+    let guard = guard_repo(&root, &files);
+    let c48 = container_of(48);
+    let ask = |cmd: &str| {
+        let input = serde_json::json!({"tool_name": "Bash", "session_id": "B", "cwd": root,
+            "tool_input": {"command": cmd}});
+        let env = [("CDO_GATE_CGROUP", c48.path().to_str().unwrap())];
+        s.guard_raw_env_at(&guard, &input.to_string(), &env)
+    };
+    let hand = ["acquire", "lane-a", "by hand"];
+    assert_eq!(s.run("A", &hand, &[]).0, Some(0));
+    for cmd in [
+        "scripts/ci-steps test",
+        "scripts/check-goldens",
+        "scripts/remote-gate",
+    ] {
+        let (code, text) = ask(cmd);
+        assert_eq!(code, Some(0), "{cmd}: {text}");
+    }
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+    let _timing = test_timing(&s, &[]);
+    until("the timing runs", &|| s.0.path().join("on").exists());
+    let (code, text) = ask("scripts/ci-steps fmt");
+    assert_eq!(code, Some(0), "{text}");
+    let (code, text) = ask("scripts/ci-steps test");
+    assert_eq!(code, Some(2), "{text}");
 }
 
 /// ⟨TLS-325⟩ ci-steps and check-goldens start no local build beside another's untimed
@@ -11307,8 +11443,7 @@ fn cdo_slot_small_hold_stops_a_local_build() {
     let hand = s.run("B", &["acquire", "lane-b", "by hand"], &[token]);
     assert_eq!(hand.0, Some(0));
     let why = "not started: the CDO slot is held by lane-b (by hand)";
-    let not_run =
-        "ci-steps: NOT RUN (stopped during 'clippy-dev': a CDO hold in a small container)\n";
+    let not_run = "ci-steps: NOT RUN (stopped during 'clippy-dev': the CDO slot allowed no local build, see above)\n";
     for (words, says) in [
         (clippy.as_str(), not_run),
         ("check-goldens --regen", ""),

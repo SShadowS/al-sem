@@ -1430,8 +1430,9 @@ fn land_needs_the_slot_to_itself_and_waits_only_for_memory() {
 }
 
 /// ⟨TLS-325⟩ The commit of a CHANGELOG conflict runs the hook, whose goldens may be NOT
-/// RUN (another run's hold in a small container): land says so and that a re-run is
-/// enough, unless fmt failed on the same commit. Any other hook failure keeps its words.
+/// RUN (the CDO slot allowed no local build): land says so, its verdict is NOT RUN and
+/// not FAILED, and a re-run is enough, unless fmt failed on the same commit. Any other
+/// hook failure keeps its words. The same exit (69) from its own `ci-steps all`: NOT RUN.
 #[test]
 fn land_says_when_a_merges_goldens_were_not_run() {
     use std::os::unix::fs::PermissionsExt;
@@ -1443,19 +1444,27 @@ fn land_says_when_a_merges_goldens_were_not_run() {
         "tree-sitter-al\nscripts/git-hooks/\n",
     )
     .unwrap();
-    let not_run = "pre-commit: goldens NOT RUN, commit refused: a CDO hold";
+    let not_run = "pre-commit: goldens NOT RUN, commit refused: the CDO slot";
     let fmt = "pre-commit: cargo fmt --check FAILED (CI's first step)";
-    let rerun = "its goldens were not run, because another run holds the CDO slot in this small \
-                 container; nothing pushed; run land again when the hold ends";
-    for (says, want, absent) in [
-        (vec![not_run], rerun, "fmt"),
+    let rerun = "its goldens were not run, because the CDO slot allowed no local build; nothing \
+                 pushed; run land again when it does";
+    let failed = "\nland: [merge] FAILED, exit 1 (";
+    for (says, verdict, want, absent) in [
+        (
+            vec![not_run],
+            "\nland: [merge] NOT RUN, exit 69 (",
+            rerun,
+            "FAILED",
+        ),
         (
             vec![fmt, not_run],
+            failed,
             "and cargo fmt --check FAILED on it, which a re-run does not fix",
-            "\0",
+            "[merge] NOT RUN",
         ),
         (
             vec![fmt],
+            failed,
             "committing the 'tools/tls-59-x' merge failed (see",
             "goldens were not run",
         ),
@@ -1466,11 +1475,20 @@ fn land_says_when_a_merges_goldens_were_not_run() {
         let (code, text) = r.land(&["tools/tls-58-x", "tools/tls-59-x"], &[]);
         assert_eq!(code, Some(1), "{text}");
         assert!(
-            text.contains(want) && !text.contains(absent),
+            text.contains(verdict) && text.contains(want) && !text.contains(absent),
             "{says:?}: {text}"
         );
         assert!(r.calls().is_empty(), "{:?}", r.calls());
     }
+    let (code, text) = r.land(&["tools/tls-58-x"], &[("STUB_CI_STEPS_RC", "69")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("\nland: [ci] NOT RUN, exit 69 (")
+            && text.contains("NOT RUN at ci: the CDO slot allowed no local build (see ")
+            && !text.contains("FAIL"),
+        "{text}"
+    );
+    assert_eq!(r.calls(), ["ci-steps all"], "{text}");
 }
 
 /// Every refusal leaves nothing behind. A conflict outside CHANGELOG.md: the

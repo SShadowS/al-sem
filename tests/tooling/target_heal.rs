@@ -1022,8 +1022,8 @@ fn a_timed_wait_holds_no_target_lock() {
 
 /// ⟨TLS-325⟩ A CDO hold that began while the entry waited for its locks (a stand-in
 /// cdo-slot answers the first `probe --small` free, later ones held) stops it right
-/// before its build: exit 69, its in-flight record gone (a left one would reset a
-/// healthy folder) and both locks free. An entry that never passed `build_entry`
+/// before its build, with both locks in hand at that probe: exit 69, its in-flight
+/// record gone (a left one would reset a healthy folder) and both locks free. An entry that never passed `build_entry`
 /// (cdo-gate) is not asked.
 #[test]
 fn a_hold_that_began_in_the_lock_wait_leaves_no_record() {
@@ -1040,7 +1040,9 @@ fn a_hold_that_began_in_the_lock_wait_leaves_no_record() {
         exec(
             &s.join("cdo-slot"),
             b"#!/bin/bash\n[ \"$1\" = probe ] || exit 0\nd=$(dirname \"$0\")\n\
-              if [ -e \"$d/asked\" ]; then echo 'held=1 own=0 timed=0 small=1'; echo 'held by land (x)'\n\
+              if [ -e \"$d/asked\" ]; then\n\
+              for l in .heal-debug.lock build.lock; do flock -n -E 75 -x \"$d/../t/$l\" true; echo \"$l $?\" >>\"$d/locks\"; done\n\
+              echo 'held=1 own=0 timed=0 small=1'; echo 'held by land (x)'\n\
               else : >\"$d/asked\"; echo 'held=0 own=0 timed=0 small=1'; fi\n",
         );
         let td = dir.path().join("t");
@@ -1079,7 +1081,11 @@ fn a_hold_that_began_in_the_lock_wait_leaves_no_record() {
             records, 0,
             "{admitted}: the in-flight record stayed: {text}"
         );
+        let locks = std::fs::read_to_string(s.join("locks")).unwrap_or_default();
+        let held = [".heal-debug.lock 75\nbuild.lock 75\n", ""];
+        assert_eq!(locks, held[usize::from(want == 0)], "at the last probe");
         assert!(free(&build_lock), "the build lock stayed");
+        assert!(free(&td.join(".heal-debug.lock")), "the heal lock stayed");
         assert_eq!(s.join("asked").exists(), want == 69, "{text}");
     }
 }

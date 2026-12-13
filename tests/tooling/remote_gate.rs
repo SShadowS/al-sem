@@ -1392,7 +1392,10 @@ fn a_hold_in_a_small_container_stops_the_fallback_not_the_gate() {
         (r, std::fs::read_to_string(&log).unwrap_or_default())
     };
     let not_run = |step: &str| {
-        format!("ci-steps: NOT RUN (stopped during '{step}': a CDO hold in a small container)")
+        format!(
+            "ci-steps: NOT RUN (stopped during '{step}': the CDO slot allowed no local build, see \
+             above)"
+        )
     };
 
     let (r, _) = run(&["ci-steps", "test"], "ci-steps test", &[REMOTE]);
@@ -1407,6 +1410,26 @@ fn a_hold_in_a_small_container_stops_the_fallback_not_the_gate() {
         "{}",
         r.text
     );
+    for step in ["task", "untimed"] {
+        let (r, _) = run(&["ci-steps", step], "", &[REMOTE, ("MODE", "rc69")]);
+        assert_eq!(r.code, Some(1), "{step}: {}", r.text);
+        let last = last_line(&r.text);
+        assert!(
+            last.starts_with("ci-steps: FAILED (") && last.ends_with("exit 69)"),
+            "{}",
+            r.text
+        );
+    }
+    // A whole run that falls back says so in each of its steps, and only then.
+    for (env, what) in [
+        (&[REMOTE, ("MODE", "busy")][..], "local fallback"),
+        (&[("build_what", "from outside")], "local build"),
+    ] {
+        let (r, _) = run(&["ci-steps", "task"], "ci-steps clippy-dev", env);
+        assert_eq!(r.code, Some(69), "{}", r.text);
+        let want = format!("ci-steps clippy-dev: {what} not started: the CDO slot is held");
+        assert!(r.text.contains(&want), "{want}: {}", r.text);
+    }
     let (r, _) = run(
         &["ci-steps", "test"],
         "ci-steps test",
@@ -1443,6 +1466,32 @@ fn a_hold_in_a_small_container_stops_the_fallback_not_the_gate() {
         assert!(!r.text.contains("PERF ran"), "{}", r.text);
         assert_eq!(r.stamp, None, "{}", r.text);
     }
+
+    // The other way round, in `untimed`: the tests are not run beside a release build
+    // that really fails.
+    let build_log = f.root.join("build.log");
+    let (r, calls) = run(
+        &["ci-steps", "untimed"],
+        "ci-steps test --in-run",
+        &[
+            ("LOCK_DIR", f.root.to_str().unwrap()),
+            ("BUILD_LOG", build_log.to_str().unwrap()),
+            ("BUILD_RC", "1"),
+        ],
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: FAILED (untimed, 1 of 7 steps: build)",
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains("NOT RUN at 'test'") && !r.local,
+        "{}",
+        r.text
+    );
+    assert!(calls.contains("start build "), "{calls}");
 }
 
 /// ⟨TLS-294⟩ `ci-steps untimed`: `all` without clippy-windows and perf-bounds. Its

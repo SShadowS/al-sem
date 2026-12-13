@@ -18,16 +18,18 @@ What it refuses, by the slot's state (TLS-256: one matrix, one parse):
   - any untimed hold in a small container (a memory limit below 24 GB or one it
     cannot read, TLS-325), this session's own included: every build too. ci-steps,
     check-goldens and remote-gate pass: they look at the slot themselves before a
-    local build (header word `self-check`, scripts/build-entry) and can run the
-    tests on the gate. What passes before a hold begins (`sleep 60; cargo build`) is
+    local build (the mark below, scripts/build-entry) and can run the tests on the
+    gate. A failure of the guard itself refuses there too. What passes before a hold begins (`sleep 60; cargo build`) is
     not seen: card TLS-98.
 Inside `cdo-slot run ... -- <command>` (TLS-256 D6): under another session's
 hold the slot queues the command, so a CDO run there passes (it waits for the
 slot), and under an untimed hold an unknown passes too; a build or an unknown
 under a timing is refused (a run that shares the timing's hold starts at once).
 With the slot free but a timing running, `run` waits for the timing: all pass.
-Under this session's own hold `run` starts at once: read as a plain line (in a
-small container it does not share that hold, so a build in it passes).
+Under this session's own hold `run` starts at once: read as a plain line. In a
+small container it does not share that hold, so a build in it passes here: the
+`run` queues behind a bound hold (its land or cdo-gate), and cdo-slot refuses it
+under a hold taken by hand until that is released.
 
 TLS-60. Wired per session in `.claude/settings.local.json` (or settings.json)
 `hooks.PreToolUse`: {"matcher": "Bash", "hooks": [{"type": "command", "command":
@@ -47,10 +49,11 @@ strings are read as command lines too). The hazards:
   unknown: what the guard cannot read (below).
 Repo scripts (TLS-256 D2): a file whose real path is under `<a worktree of this
 repository>/scripts/` is judged by its own header line, within its first 10
-lines: `# cdo-slot-guard: <build|cdo|none>... [self-check] [info-first=a,b] [info-any=a,b]
+lines: `# cdo-slot-guard: <build|cdo|none>... [info-first=a,b] [info-any=a,b]
 [info-prefix=a,b] [values=a,b] [wrapper [delimited]] [skip=build,cdo,scripts,dynamic]
-[reason=<text to the end of the line>]`. `self-check` (TLS-325) counts only for
-ci-steps, check-goldens and remote-gate, and never under a timing. Its info modes run nothing
+[reason=<text to the end of the line>]`. A line of its own there,
+`# cdo-slot-guard-self-check` (TLS-325; a guard from before it does not read it), counts
+only for ci-steps, check-goldens and remote-gate, and never under a timing. Its info modes run nothing
 (`info-first`: the first argument; `info-any`: any argument; `info-prefix`: any
 argument starting so); `values`: its options that take the next word as a value
 (`-o out`), skipped when looking for info modes and the wrapped command;
@@ -2729,11 +2732,13 @@ INFO_KEYS = ("info-first", "info-any", "info-prefix")
 # reason= excuses (Fable r1: a reason switched every check off).
 LIST_KEYS = INFO_KEYS + ("values", "skip")
 SKIPS = {"build", "cdo", "scripts", "dynamic"}
-SELF_CHECKS = ("ci-steps", "check-goldens", "remote-gate")  # the scripts `self-check` counts for
+# ⟨TLS-325⟩ A line of its own, not a header word: an older guard refuses a word it does not know.
+SELF_CHECK = "# cdo-slot-guard-self-check"
+SELF_CHECKS = ("ci-steps", "check-goldens", "remote-gate")  # the scripts it counts for
 
 
 def parse_header(body):
-    """⟨TLS-256 D2⟩ `<build|cdo|none>... [self-check] [info-first=a,b] [info-any=a,b]
+    """⟨TLS-256 D2⟩ `<build|cdo|none>... [info-first=a,b] [info-any=a,b]
     [info-prefix=a,b] [values=a,b] [wrapper [delimited]] [skip=build,cdo,scripts,dynamic]
     [reason=<rest of the line>]`: a dict, or the error. skip= names the header
     checks its reason= excuses."""
@@ -2746,15 +2751,14 @@ def parse_header(body):
             if not reason:
                 return "an empty reason="
             break
-    h = {"kinds": set(), "self-check": False, "wrapper": False, "delimited": False, "reason": reason,
+    h = {"kinds": set(), "wrapper": False, "delimited": False, "reason": reason,
          **{k: () for k in LIST_KEYS}}
     for t in toks:
         if t in ("build", "cdo", "none"):
-            if t in h["kinds"] or h["self-check"] or h["wrapper"] or h["delimited"] \
-                    or any(h[k] for k in LIST_KEYS):
+            if t in h["kinds"] or h["wrapper"] or h["delimited"] or any(h[k] for k in LIST_KEYS):
                 return f"`{t}` repeated or after an option"
             h["kinds"].add(t)
-        elif t in ("self-check", "wrapper", "delimited") and not h[t]:
+        elif t in ("wrapper", "delimited") and not h[t]:
             h[t] = True
         elif t.split("=", 1)[0] in LIST_KEYS and "=" in t and not h[t.split("=", 1)[0]]:
             key, vals = t.split("=", 1)
@@ -2791,7 +2795,8 @@ def header_of(real):
                 f" `# cdo-slot-guard:` header in its first {HEADER_LINES} lines"
                 + (" (an older worktree? rebase it)" if not found else ""))
     h = parse_header(found[0])
-    return f"the repo script {real}'s header: {h}" if isinstance(h, str) else h
+    return (f"the repo script {real}'s header: {h}" if isinstance(h, str)
+            else {**h, "self-check": SELF_CHECK in head})
 
 
 def own_args(args, h):
@@ -2823,7 +2828,7 @@ def header_hazards(real, args, line):
     if "build" in h["kinds"]:
         # ⟨TLS-325⟩ These three look at the slot themselves, right before a local build
         # (scripts/build-entry `build_slot_check`), and may send their tests to the gate.
-        # The header's word alone is not enough: any script could write it.
+        # The mark alone is not enough: any script could write it.
         checks = h["self-check"] and any(
             real == f"{w}/scripts/{s}" for w in worktrees() for s in SELF_CHECKS)
         out += build_hz("self-check" if checks else "build-script")
@@ -3476,7 +3481,9 @@ def counts(h, held, own, timed, small):
     """⟨TLS-256 D1, D6⟩ The matrix: whether hazard `h` refuses in this state."""
     # ⟨TLS-325⟩ A small container: no build beside any untimed hold, this session's
     # included (its token, which no Bash call has, is what makes a build the hold's own).
-    if small and held and not timed and h.kind == "build" and h.code != "self-check" and not h.in_run:
+    # The guard's own failure (`internal`) may hide a build: refused, as a crash is.
+    if small and held and not timed and (h.code == "internal" or (
+            h.kind == "build" and h.code != "self-check" and not h.in_run)):
         return True
     if h.in_run and not own:
         if held:  # another session's hold: the slot queues what `run` starts
