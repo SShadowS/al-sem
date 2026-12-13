@@ -60,7 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Product code needs a proven speed check there.** `cdo-gate` runs its speed phase on a machine whose
   entry is open, and a full pass on a clean, committed tree writes `<git common
   dir>/speed-passed/<tree>` with the base it was timed against, the entry, the machine and the grammar
-  commit. `cdo-gate --may-publish` reads it. `land` and `merge-and-push` ask that before a landing with
+  commit; a grammar clone with local changes gives no proof. `cdo-gate --may-publish` reads it. `land` and `merge-and-push` ask that before a landing with
   product code goes on: without a proof for exactly this tree, the origin's master they just read, and
   the entry, machine and grammar as they are now, they refuse. `land` refuses product code with
   `--no-speed` at once. The proof stops mistakes, not someone who writes it by hand.

@@ -1705,7 +1705,7 @@ fn env_names_are_classified() {
 /// container: the speed phase's build ends before the test build starts, both with the
 /// entry's jobs, and a gate that passed with a speed PASS writes the proof `--may-publish`
 /// reads: the base, entry and machine its own speed.json names, for its clean tree, and the
-/// grammar clone's commit, which must not move during the run. A result without
+/// grammar clone's commit, which must be clean and not move during the run. A result without
 /// a PASS, `--no-speed`, a dirty tree: no proof. A failed speed build fails the gate. On
 /// x86-64 the two builds run side by side and nothing is written.
 #[cfg(target_os = "linux")]
@@ -1808,6 +1808,15 @@ echo "cdo-speed: PASS"
         let r = r.ok();
         assert_eq!(proof, "", "{args:?} {env:?}: {}", r.text);
     }
+    // A grammar edited by hand, its commit unchanged, and put back during the run.
+    write(&fx.grammar().join("grammar.js"), "a try\n");
+    let put_back = "git -C \"$TREE_SITTER_AL_PATH\" checkout -q .";
+    let (r, _, proof) = gate("aarch64", &[], &[("STUB_AT_BUILD", put_back)]);
+    let r = r.ok();
+    let status = crate::git::run(&fx.grammar(), &["status", "--porcelain"]).stdout;
+    assert!(status.is_empty(), "not put back: {}", r.text);
+    assert_eq!(proof, "", "an edited grammar: {}", r.text);
+
     let (r, order, proof) = gate("aarch64", &[], &[("STUB_SPEED_BUILD_RC", "69")]);
     assert_eq!(r.code, Some(1), "{}", r.text);
     assert!(order.contains("test build"), "{}", r.text);
