@@ -788,6 +788,45 @@ fn push_unplaced_trigger(
     }
 }
 
+/// ENG-593: a file with parse errors may have lost a subscriber of any event
+/// (`Recovery::anywhere`), or else a trigger of a table it declares.
+fn push_lost_code(
+    inv: &mut TableEventInventory,
+    ctx: &crate::program::resolve::full::ProgramContext,
+) {
+    let lost = super::events::LostCode::of(ctx);
+    let apps = &ctx.graph().apps;
+    let wide = lost.anywhere();
+    let tables: Vec<Option<String>> = if wide {
+        vec![None]
+    } else {
+        lost.tables_lc.into_iter().map(Some).collect()
+    };
+    for f in lost.files.iter().filter(|f| f.anywhere || !wide) {
+        let (app_name, path) = f.path.split_once("::").unwrap_or(("", f.path.as_str()));
+        let app = apps.find_by_name(app_name);
+        for table in &tables {
+            inv.unreadable.push(UnreadableSub {
+                object_type_lc: table.as_ref().map(|_| "table".into()),
+                publisher_id: None,
+                publisher_name_lc: table.clone(),
+                event_lc: None,
+                element_lc: None,
+                subscriber: RoutineLoc {
+                    routine: "a file with parse errors".into(),
+                    routine_key: String::new(),
+                    model_id: None,
+                    app_guid: app.map_or_else(String::new, |a| apps.resolve(a).guid.clone()),
+                    path: path.to_string(),
+                    line: f.line,
+                    workspace: app == Some(ctx.primary_app_ref),
+                },
+                why: "parse errors".into(),
+            });
+        }
+    }
+}
+
 /// The Base Application, the only app whose codeunit 49 is GlobalTriggerManagement.
 const BASE_APPLICATION: &str = "437dbf0e-84ff-417a-965d-ed2bb9650972";
 
@@ -1405,6 +1444,7 @@ pub fn build(
             }
         }
     }
+    push_lost_code(&mut inv, ctx);
     counters.emit();
     inv.tables.sort();
     inv.subscribers.sort();

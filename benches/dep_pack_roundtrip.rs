@@ -321,7 +321,7 @@ fn encode_packs(
                     .iter()
                     .map(|(path, b)| PackedFile {
                         virtual_path: (*path).to_string(),
-                        parse_status_recovered: false,
+                        recovery: None,
                         objects: b.objects.clone(),
                         routines: b.routines.clone(),
                         routine_meta: b.routine_meta.clone(),
@@ -330,7 +330,7 @@ fn encode_packs(
                 PackShape::OneFilePerApp => {
                     let mut one = PackedFile {
                         virtual_path: format!("app-{app_ix}"),
-                        parse_status_recovered: false,
+                        recovery: None,
                         objects: Vec::new(),
                         routines: Vec::new(),
                         routine_meta: Vec::new(),

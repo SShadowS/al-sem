@@ -397,9 +397,11 @@ through what its symbols expose (a dependency cannot reference a dependent's obj
 
 **The universal hub `h:any`** has `universal: true` and no outgoing edges. It stands
 for "may call anything": **the consumer treats it as a caller of every node.** Edges
-into it (`Open`, `via: "unresolved"` or `"parseRecovered"`) come from `Any`-bound
+into it (`Open`, `via: "unresolved"`, `"parseRecovered"` or `"codeLost"`) come from `Any`-bound
 sites, every routine in a file whose parse was `Recovered` or whose declaration is
-`parse_incomplete` (its call sites may be missing), every publisher whose event flow
+`parse_incomplete` (its call sites may be missing), every routine of the program when
+such a file lost code (ENG-593: a lost caller has no node left; a test selection then
+falls back to every test, on purpose), every publisher whose event flow
 holds an `Unknown` route, and every routine with an obligation missing from the
 coverage contract. A contract failure also sets `meta.coverageHolds = false` and
 prints a warning on stderr: an engine bug must be loud, but it never silently drops
@@ -543,7 +545,7 @@ arrives with Stage C.
 | `caller`, `callee` | string | node ids |
 | `kind` | `Direct` \| `Event` \| `Interface` \| `Run` \| `Trigger` | 4.3 |
 | `confidence` | `Resolved` \| `OverApprox` \| `Open` | 4.3 |
-| `via` | string | provenance: `call`, `run`, `implicitTrigger`, `eventFlow`, `interface`, `lifecycle`, `declaredRunnable`, `testHandler`, `testRunner`, `opaqueBody`, `unresolved`, `dynamic`, `dispatchingBuiltin`, `parseRecovered`, `hubExpansion`, `backgroundStart` (additive, F3: a `Run` edge from a static background start to the started codeunit's object; the target runs in a new session or task), `clientEvent` (additive, 2026-11-06: a `Trigger` edge from a page's object node to an event trigger of one of its `usercontrol` add-ins; only a client's JavaScript raises it, so test selection must not walk it — see rule 1), `tableEvent` (additive, F1: an `Event` edge from a record operation's routine to its table's synthetic platform publisher of an event the operation raises; the publisher's `eventFlow` edges go on to the subscribers) |
+| `via` | string | provenance: `call`, `run`, `implicitTrigger`, `eventFlow`, `interface`, `lifecycle`, `declaredRunnable`, `testHandler`, `testRunner`, `opaqueBody`, `unresolved`, `dynamic`, `dispatchingBuiltin`, `parseRecovered`, `codeLost` (additive, ENG-593: the same edge for every other routine of a program in which a file lost code to a parse error), `hubExpansion`, `backgroundStart` (additive, F3: a `Run` edge from a static background start to the started codeunit's object; the target runs in a new session or task), `clientEvent` (additive, 2026-11-06: a `Trigger` edge from a page's object node to an event trigger of one of its `usercontrol` add-ins; only a client's JavaScript raises it, so test selection must not walk it — see rule 1), `tableEvent` (additive, F1: an `Event` edge from a record operation's routine to its table's synthetic platform publisher of an event the operation raises; the publisher's `eventFlow` edges go on to the subscribers) |
 | `line` | number | first call-site line in the caller's file, for engine edges |
 | `conditions` | string[] | `manualBinding`, `ambiguousDispatch`, `runTriggerGuarded`, `onTaskFailure` (additive, F3: `TaskScheduler.CreateTask`'s failure codeunit, which runs only when the task fails; the edge is `OverApprox`), `configuredDispatch` (additive, 2026-11-06: see below), ...; omitted when empty |
 

@@ -263,10 +263,7 @@ mod tests {
             loaded_only_tables: all_calls.loaded_only_tables.clone(),
             platform_sites: all_calls.platform_sites.clone(),
         };
-        let no_events = EventGraph {
-            events: Vec::new(),
-            edges: Vec::new(),
-        };
+        let no_events = EventGraph::default();
         let half = build_combined_graph(ws, &dep_calls, &no_events);
         graph.typed_edges.extend(half.typed_edges);
         (graph, scc, half.primary.uncertainty_edges)

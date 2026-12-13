@@ -2,7 +2,7 @@
 //! dependency file, produced right after parsing so the syntax tree can go.
 //! The format is the pack spec's `PackedFile`; nothing here persists it.
 
-use al_syntax::ir::{AlFile, ParseStatus};
+use al_syntax::ir::AlFile;
 
 use crate::program::node::{AppRef, AppRegistry};
 use crate::program::node_extract::extract_nodes;
@@ -228,7 +228,7 @@ pub fn summarize_file(
     extract_nodes(app, file, tier, &mut objects, &mut routines);
     PackedFile {
         virtual_path: virtual_path.to_string(),
-        parse_status_recovered: file.parse_status == ParseStatus::Recovered,
+        recovery: file.recovery,
         objects,
         routines,
         routine_meta: file_routine_meta(app, file, virtual_path),
@@ -367,7 +367,7 @@ codeunit 60002 "Plain Cu"
             let broken = pf.virtual_path == "Broken.al";
             // A recovered parse may legitimately yield no routines.
             assert!(broken || !s.routine_meta.is_empty(), "{}", pf.virtual_path);
-            assert_eq!(s.parse_status_recovered, broken);
+            assert_eq!(s.recovery.is_some(), broken);
         }
     }
 

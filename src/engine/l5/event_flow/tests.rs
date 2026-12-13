@@ -76,6 +76,7 @@ fn event_kind_of_passes_business_and_internal_else_integration() {
 /// subscribers/publishers, and every list must be sorted.
 fn synthetic_graph() -> EventGraph {
     EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("P"), "OnBar", "business"),
@@ -163,6 +164,7 @@ fn primary_routines_excludes_dep_set() {
 fn get_subscribers_of_publisher_unions_sorted() {
     // P publishes E1 {s1,s2} and E2 {s2,s4}; union sorted dedup = s1,s2,s4.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("P"), "OnBar", "integration"),
@@ -256,6 +258,7 @@ fn compute_fanout_counts_and_coverage_states() {
 fn compute_fanout_missing_summary_is_unknown() {
     // E1 has resolved subs but NO summary for one → capabilityComposition unknown.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![ev("E1", Some("P"), "OnFoo", "integration")],
         edges: vec![edge("E1", "s1", "resolved")],
     };
@@ -307,6 +310,7 @@ fn walk_event_chain_two_hop() {
     // P --E1--> s1 ; s1 --E2--> s2. Chain: root(P) -> dispatch(E1) -> sub(s1)
     //                                      -> dispatch(E2) -> sub(s2).
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("s1"), "OnBar", "integration"),
@@ -351,6 +355,7 @@ fn walk_event_chain_cycle_terminates() {
     // P --E1--> Q ; Q --E2--> P. Walking from P must detect the cycle when E2's
     // subscriber P is already on the active path — no infinite loop.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("Q"), "OnBar", "integration"),
@@ -379,6 +384,7 @@ fn walk_event_chain_depth_bound_truncates() {
     // land at depth 1 (>= max_depth) → the dispatch node is depth_truncated and has
     // NO subscriber children.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("s1"), "OnBar", "integration"),
@@ -409,6 +415,7 @@ fn walk_event_chain_node_budget_bounds() {
     // max_nodes = 1: root consumes the only node; expand sees budget <= 0 and emits
     // nothing.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![ev("E1", Some("P"), "OnFoo", "integration")],
         edges: vec![edge("E1", "s1", "resolved")],
     };
@@ -437,6 +444,7 @@ fn walk_event_chain_node_budget_bounds() {
 fn walk_event_chain_node_cap_cuts_are_marked() {
     // P --E1--> {s1, s2, s3}; s1 publishes nothing. max_nodes = 3: root, E1, s1; s2 and s3 are cut.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![ev("E1", Some("P"), "OnFoo", "integration")],
         edges: vec![
             edge("E1", "s1", "resolved"),
@@ -465,6 +473,7 @@ fn walk_event_chain_node_cap_cuts_are_marked() {
 
     // P publishes E1 (no subscribers) and E2. max_nodes = 2: root, E1; the root's event loop is cut.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("P"), "OnBar", "integration"),
@@ -489,6 +498,7 @@ fn walk_event_chain_node_cap_cuts_are_marked() {
 
     // P --E1--> s1; s1 publishes E2. max_nodes = 3: root, E1, s1; s1's own events are cut.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("s1"), "OnBar", "integration"),
@@ -532,6 +542,7 @@ fn walk_event_chain_subscriber_depth_cut_is_marked() {
     // P --E1--> {s1, t}; s1 publishes E2 (--> s2), t publishes nothing. max_depth = 2: s1's E2 would land at
     // depth 2.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("s1"), "OnBar", "integration"),
@@ -579,6 +590,7 @@ fn walk_event_chain_subscriber_depth_cut_is_marked() {
 fn compute_chain_report_stats() {
     // P --E1--> Q ; Q --E2--> P (cycle). Stats: 1 root, max depth, 1 cycle.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("Q"), "OnBar", "integration"),
@@ -638,6 +650,7 @@ fn edges_map(pairs: &[(&str, &str)]) -> HashMap<String, Vec<CombinedEdge>> {
 #[test]
 fn collect_relay_subscribers_cycle_terminates() {
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("RelayP"), "OnBar", "integration"),
@@ -683,6 +696,7 @@ fn collect_relay_subscribers_cycle_terminates() {
 #[test]
 fn collect_relay_subscribers_max_depth_truncates() {
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnE1", "integration"),
             ev("E2", Some("R2"), "OnE2", "integration"),
@@ -744,6 +758,7 @@ fn collect_relay_subscribers_max_depth_truncates() {
 #[test]
 fn collect_relay_subscribers_records_min_depth() {
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("RelayP"), "OnBar", "integration"),
@@ -787,6 +802,7 @@ fn collect_relay_subscribers_records_min_depth() {
 #[test]
 fn collect_relay_subscribers_consecutive_relays_keep_their_depth() {
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("EA", Some("A"), "OnA", "integration"),
             ev("EB", Some("B"), "OnB", "integration"),
@@ -843,6 +859,7 @@ fn collect_relay_subscribers_consecutive_relays_keep_their_depth() {
 #[test]
 fn collect_relay_subscribers_does_not_follow_table_event_edges() {
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("EA", Some("A"), "OnA", "integration"),
             ev("ER", Some("R"), "OnR", "integration"),
@@ -874,6 +891,7 @@ fn compute_chain_report_primary_scope_filters() {
     // P primary, dep1 a dependency publisher with a dep-only subtree. scope=Primary
     // keeps only chains touching a primary routine.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("P"), "OnFoo", "integration"),
             ev("E2", Some("dep1"), "OnBar", "integration"),
@@ -913,6 +931,7 @@ fn compute_chain_report_primary_scope_keeps_a_cut_tree() {
     // dep1 --E1--> {dep2, dep3}, dep3 --E2--> p1; only p1 is primary, two steps from dep1. max_nodes = 3:
     // dep1's walk is root, E1, dep2, and dep3 is cut; dep3's own root walks whole.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("dep1"), "OnFoo", "integration"),
             ev("E2", Some("dep3"), "OnBar", "integration"),
@@ -955,6 +974,7 @@ fn compute_chain_report_primary_scope_keeps_a_cut_tree() {
 #[test]
 fn compute_chain_report_primary_scope_keeps_every_publisher_of_a_shared_event() {
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("depA"), "OnFoo", "integration"),
             ev("E1", Some("depB"), "OnFoo", "integration"),
@@ -981,6 +1001,7 @@ fn compute_chain_report_primary_scope_keeps_every_publisher_of_a_shared_event() 
 fn walk_event_chain_depth_marks_only_what_was_left_out() {
     // P publishes E1 (subscriber s1) and E0 (none). max_depth = 1: E1's subscriber is cut, E0 has none.
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E0", Some("P"), "OnNone", "integration"),
             ev("E1", Some("P"), "OnFoo", "integration"),

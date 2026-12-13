@@ -403,7 +403,8 @@ pub fn event_roots(
     {
         for &s in g.sites_into(u) {
             let st = &g.sites()[s as usize];
-            if is_product_node(g, st.from) {
+            // ENG-593: every routine has a `codeLost` site; `parseErrors` says it once.
+            if is_product_node(g, st.from) && st.via() != "codeLost" {
                 any_callers.insert((
                     display(g, st.from),
                     g.stable_id(st.from).unwrap_or_default(),
@@ -1047,7 +1048,9 @@ pub fn event_select_mapped(g: &SitedGraph, args: &EventSelectArgs<'_>, ids: &Ids
             *any_sites.entry(g.sites()[s as usize].via()).or_default() += 1;
         }
     }
-    json!({
+    // ENG-593: not a site of its own, and `parseErrors` names the file.
+    any_sites.remove("codeLost");
+    let mut part = json!({
         "schema": SELECT_SCHEMA,
         "version": 1,
         "universe": args.universe_key,
@@ -1063,7 +1066,11 @@ pub fn event_select_mapped(g: &SitedGraph, args: &EventSelectArgs<'_>, ids: &Ids
         "publishersAsked": args.publishers.iter().map(|p| p.arms.first()).collect::<Vec<_>>(),
         "walk": {"roots": specs.len(), "states": stats.states, "peakBytes": stats.peak_bytes},
         "publishers": publishers,
-    })
+    });
+    if let Some(files) = &g.parse_errors {
+        part["parseErrors"] = json!(files);
+    }
+    part
 }
 
 /// The event-select part (module doc).

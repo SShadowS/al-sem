@@ -668,9 +668,15 @@ fn build_obligation_blockers(
             kind: "coverage-incomplete",
             detail: {
                 use crate::engine::l4::combined_graph::{
-                    RECORD_TABLE_UNRESOLVED, UNREADABLE_SUBSCRIBER,
+                    RECORD_TABLE_UNRESOLVED, SOURCE_LOST, UNREADABLE_SUBSCRIBER,
                 };
                 let has = |k: &str| entry.coverage_reasons.iter().any(|r| r == k);
+                // ENG-593: this reason names its files, so it is the note itself.
+                let lost = entry
+                    .coverage_reasons
+                    .iter()
+                    .map(String::as_str)
+                    .find(|r| r.starts_with(SOURCE_LOST));
                 let notes: Vec<&str> = [
                     (
                         UNREADABLE_SUBSCRIBER,
@@ -687,6 +693,7 @@ fn build_obligation_blockers(
                 .into_iter()
                 .filter(|(k, _)| has(k))
                 .map(|(_, note)| note)
+                .chain(lost)
                 .collect();
                 if notes.is_empty() {
                     format!("coverage status: {}", entry.coverage_status)
@@ -4648,9 +4655,17 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             .iter()
             .any(|e| e.event_name.eq_fold_identifier(event.trim()))
     {
+        // ENG-593: its publisher may be in the lost code.
+        let lost = resolved.events.graph.lost_code.named();
         return Err(format!(
-            "prove: unknown event '{event}' in '{question_text}': no publisher of the program \
-             declares an event of that name"
+            "prove: unknown event '{event}' in '{question_text}': {}",
+            lost.map_or_else(
+                || "no publisher of the program declares an event of that name".to_string(),
+                |f| format!(
+                    "no publisher of that name was found; {}",
+                    crate::snapshot::parse::lost_code_reason(&f)
+                ),
+            )
         ));
     }
     // `writes-table`: THE shared table answer (design §3.2.1), while the

@@ -1142,7 +1142,7 @@ fn select_mapped_with(
     if !reach_cut.is_empty() {
         limits.push("a changed routine's own walk stopped at its state budget (reachCut)");
     }
-    json!({
+    let mut part = json!({
         "schema": SCHEMA,
         "version": VERSION,
         "universe": args.universe_key,
@@ -1170,7 +1170,11 @@ fn select_mapped_with(
         "missingDependencies": missing,
         "limits": limits,
         "probes": args.probes.iter().map(|p| probe(g, p, &opts)).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(files) = &g.parse_errors {
+        part["parseErrors"] = json!(files);
+    }
+    part
 }
 
 #[cfg(test)]

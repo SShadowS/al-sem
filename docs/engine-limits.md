@@ -266,6 +266,12 @@ CHANGELOG "B2 per-arm ids").
   - `alsem graph` marks it `hiddenCallers: unboundSubscriber`.
   - The gap is reported at the dispatch, not followed into the body. With no readable sibling its
     effects are not seen, so a route through it is `unknown`, never a `yes`.
+- *A file with parse errors* (ENG-593) may have lost whole procedures. What they may change carries
+  the `source-lost` uncertainty, with the file and line. It is every routine of the program when the
+  file mentions `EventSubscriber`, an extension object or `implements`, or has an error in no
+  object's body (`Recovery::anywhere`), else the file's own routines, those in extensions of its
+  pages and reports, and the operations on its tables. Who calls a routine or raises an event is unknown for the whole program in both cases. It is nothing (`Recovery::lost` false) when every error lies inside a whole one-line
+  `[EventSubscriber]` on a procedure that parsed clean: the rules above for an unreadable one apply.
 - *Selectors and ids of a split subscriber.*
   - `prove`, `digest`, `tests` and `impact` resolve a split subscriber named by name. The
     fingerprint query lists its declarations as candidates (`differs_in` says "the file or #if

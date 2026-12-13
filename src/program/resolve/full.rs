@@ -2355,6 +2355,7 @@ fn resolve_call_site_obligation(
                 .and_then(|t| graph.lookup_pages(&t).map(|pages| (t, pages)));
             if let Some((table, pages)) = lookup {
                 let mut routes = Vec::new();
+                let mut broken = None;
                 for v in pages {
                     let (text, is_name) =
                         match crate::program::impact_graph::facts::property_object_ref(v) {
@@ -2375,11 +2376,25 @@ fn resolve_call_site_obligation(
                         surface,
                     );
                     routes.extend(r);
+                    broken = broken.or_else(|| {
+                        crate::program::resolve::resolver::object_run_target(
+                            caller_app,
+                            ObjectKind::Page,
+                            &text,
+                            is_name,
+                            graph,
+                            index,
+                        )
+                        .filter(|p| p.parse_incomplete)
+                        .map(|p| p.id.clone())
+                    });
                 }
                 // A table with no lookup page: the platform shows a page of its
-                // own, which runs no AL code (`program_calls`' empty run).
+                // own, which runs no AL code (`program_calls`' empty run). ENG-593: a
+                // lookup page whose file has errors may have lost its trigger, so the
+                // run names the page, and that empty run is not known to run nothing.
                 if routes.is_empty() {
-                    facts_out.rare_mut().run_target = Some(table);
+                    facts_out.rare_mut().run_target = Some(broken.unwrap_or(table));
                 }
                 // A table extension outside the program may set another page.
                 (
@@ -4481,12 +4496,26 @@ impl ProgramContext {
     /// [`crate::snapshot::parse::recovered_file_paths`] for the invariant.
     #[must_use]
     pub fn recovered_files(&self) -> Vec<String> {
-        let mut paths = self.dep_layer.dep_nodes.recovered.clone();
-        paths.extend(crate::snapshot::parse::recovered_file_paths(
+        self.recovered().into_iter().map(|f| f.path).collect()
+    }
+
+    /// [`Self::recovered_files`]' files, with what each may have lost (ENG-593).
+    #[must_use]
+    pub fn recovered(&self) -> Vec<crate::snapshot::parse::RecoveredFile> {
+        let mut files = self.dep_layer.dep_nodes.recovered.clone();
+        files.extend(crate::snapshot::parse::recovered_files(
             self.workspace_unit(),
         ));
-        paths.sort();
-        paths
+        files.sort();
+        files
+    }
+
+    /// The [`Self::recovered`] files that may have lost code (ENG-593).
+    #[must_use]
+    pub fn lost_files(&self) -> Vec<crate::snapshot::parse::RecoveredFile> {
+        let mut files = self.recovered();
+        files.retain(|f| f.lost);
+        files
     }
 
     /// Owning-app body resolution (engine-switch S7.1): every call site in every

@@ -1046,6 +1046,7 @@ mod tests {
             .map(|i| make_event(&format!("ev{i}"), &format!("obj{i}"), &format!("Event{i}")))
             .collect();
         let graph = EventGraph {
+            lost_code: Default::default(),
             events,
             edges: vec![],
         };
@@ -1072,7 +1073,11 @@ mod tests {
         let edges: Vec<EventEdge> = (0..=MAX_EDGES as u32)
             .map(|i| make_edge("ev0", &format!("sub{i}")))
             .collect();
-        let graph = EventGraph { events, edges };
+        let graph = EventGraph {
+            lost_code: Default::default(),
+            events,
+            edges,
+        };
         let html = render_event_graph(&graph, &m);
         assert!(
             html.contains("Graph omitted:"),
@@ -1094,7 +1099,11 @@ mod tests {
             .map(|i| make_edge("ev0", &format!("sub{i}")))
             .collect();
         // MAX_SUBSCRIBERS + 1 distinct subscribers > MAX_SUBSCRIBERS
-        let graph = EventGraph { events, edges };
+        let graph = EventGraph {
+            lost_code: Default::default(),
+            events,
+            edges,
+        };
         let html = render_event_graph(&graph, &m);
         assert!(
             html.contains("Graph omitted:"),
@@ -1109,6 +1118,7 @@ mod tests {
     fn empty_event_graph_returns_empty() {
         let m = empty_maps();
         let graph = EventGraph {
+            lost_code: Default::default(),
             events: vec![],
             edges: vec![],
         };

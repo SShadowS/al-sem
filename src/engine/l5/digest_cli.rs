@@ -26,6 +26,7 @@ use crate::engine::gate::format_json::{
     serialize_normalized_value, sort_and_drop_nulls, sort_keys_keep_nulls,
 };
 use crate::engine::gate::run::analyzer_diagnostics_of_view;
+use crate::engine::l4::combined_graph::SOURCE_LOST;
 use crate::engine::l4::effect_lattice::TempStateKind;
 use crate::engine::l4::effect_query_cli::{OwnerIndex, temp_state_str};
 use crate::engine::l4::effect_store::SummaryBundle;
@@ -1714,6 +1715,9 @@ pub struct DigestEffects {
     /// (`ResolvedCalls::background_starts`): a `BACKGROUND_TASK` row at a start
     /// names the codeunit it starts (detail `starts`).
     pub background_starts: Arc<HashMap<String, crate::program::model::calls::BackgroundStart>>,
+    /// The files the parser lost code in, to name beside a `source-lost`
+    /// coverage reason (`LostCode::named`).
+    pub lost_code: Option<Arc<str>>,
 }
 
 /// A root's unresolved cone: its items and the traversal block (depth,
@@ -2390,6 +2394,7 @@ impl<'t> FinishCx<'t> {
                 coverage_graph: self.coverage_graph.clone(),
                 slice: None,
                 background_starts: Arc::clone(&self.background_starts),
+                lost_code: self.model.events.graph.lost_code.named().map(Into::into),
             })
             .collect()
     }
@@ -3145,6 +3150,7 @@ pub fn run_digest_query_full_from_entries(
     let (spans, touched) = (&changed.spans, &changed.touched);
     let mut query_diagnostics: Vec<DigestQueryDiagnostic> = Vec::new();
     let background_starts = Arc::clone(&effects.background_starts);
+    let lost_code = effects.lost_code.clone();
 
     // Coverage map
     let mut coverage_by_id: HashMap<&str, (&str, Vec<&str>)> = HashMap::new();
@@ -3251,7 +3257,17 @@ pub fn run_digest_query_full_from_entries(
         // Coverage. Missing record → emit `no-coverage-record` but STILL build the
         // entry with status "unknown" (TS: covRec === undefined still produces an entry).
         let (cov_status, cov_reasons) = match coverage_by_id.get(rid.as_str()) {
-            Some((s, r)) => (*s, r.iter().map(|x| x.to_string()).collect::<Vec<_>>()),
+            // ENG-593: code the parser lost is named by its file and line, here
+            // once for every command that prints an entry's reasons.
+            Some((s, r)) => {
+                let reason = |x: &&str| match lost_code.as_deref() {
+                    Some(files) if *x == SOURCE_LOST => {
+                        format!("{x}: {}", crate::snapshot::parse::lost_code_reason(files))
+                    }
+                    _ => x.to_string(),
+                };
+                (*s, r.iter().map(reason).collect::<Vec<_>>())
+            }
             None => {
                 query_diagnostics.push(DigestQueryDiagnostic::NoCoverageRecord {
                     routine_id: rid.clone(),

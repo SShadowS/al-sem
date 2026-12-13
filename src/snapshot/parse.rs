@@ -52,11 +52,9 @@ pub struct ParsedUnit {
 /// is NOT a valid non-existence witness for it. **Any current or future
 /// absence/`ProvenAbsent`-shaped claim in this engine MUST consult this
 /// diagnostic (or an equivalent per-file `ParseStatus` check) before treating
-/// a file's content as complete.** As of Task 3, no such claim exists yet in
-/// `src/program` (`ParseStatus::Clean` had ZERO consultation there before this
-/// function), so this ships as an ADDITIVE, non-gating diagnostic — a full
-/// per-file resolution gate (declining a specific claim once one exists) is
-/// deferred until a real consumer needs it.
+/// a file's content as complete.** Since ENG-593 the whole-program answers do:
+/// [`recovered_files`] becomes `EventGraph::lost_code`, and the combined graph
+/// gives each routine it may concern a coverage gap.
 ///
 /// A whole-program build reads this through
 /// `ProgramContext::recovered_files`: the dependency tier records its files'
@@ -64,17 +62,74 @@ pub struct ParsedUnit {
 /// [`recovered_path`] format), so only the workspace unit is passed here.
 #[must_use]
 pub fn recovered_file_paths(units: &[ParsedUnit]) -> Vec<String> {
-    let mut paths: Vec<String> = units
+    recovered_files(units).into_iter().map(|f| f.path).collect()
+}
+
+/// A source file whose parse was `Recovered`, and what it may have lost.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RecoveredFile {
+    /// `"<app name>::<virtual path>"`.
+    pub path: String,
+    /// [`al_syntax::ir::Recovery::line`].
+    pub line: u32,
+    /// [`al_syntax::ir::Recovery::lost`].
+    pub lost: bool,
+    /// [`al_syntax::ir::Recovery::anywhere`].
+    pub anywhere: bool,
+}
+
+impl RecoveredFile {
+    #[must_use]
+    pub fn new(app_name: &str, virtual_path: &str, r: al_syntax::ir::Recovery) -> Self {
+        Self {
+            path: recovered_path(app_name, virtual_path),
+            line: r.line,
+            lost: r.lost,
+            anywhere: r.anywhere,
+        }
+    }
+}
+
+/// [`recovered_file_paths`]' files, in the same order.
+#[must_use]
+pub fn recovered_files(units: &[ParsedUnit]) -> Vec<RecoveredFile> {
+    let mut files: Vec<RecoveredFile> = units
         .iter()
         .flat_map(|unit| {
-            unit.files
-                .iter()
-                .filter(|pf| pf.file.parse_status == al_syntax::ir::ParseStatus::Recovered)
-                .map(move |pf| recovered_path(&unit.app.name, &pf.virtual_path))
+            unit.files.iter().filter_map(move |pf| {
+                let r = pf.file.recovery?;
+                Some(RecoveredFile::new(&unit.app.name, &pf.virtual_path, r))
+            })
         })
         .collect();
-    paths.sort();
-    paths
+    files.sort();
+    files
+}
+
+/// `App::src/a.al:12, …`: the files to name beside an answer lost code may
+/// change (at most three, then how many more). `None` for no file.
+#[must_use]
+pub fn name_recovered(files: &[RecoveredFile]) -> Option<String> {
+    const SHOWN: usize = 3;
+    let mut s = files
+        .iter()
+        .take(SHOWN)
+        .map(|f| format!("{}:{}", f.path, f.line))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if files.len() > SHOWN {
+        s.push_str(&format!(" and {} more", files.len() - SHOWN));
+    }
+    (!s.is_empty()).then_some(s)
+}
+
+/// Why a list of found code is partial beside [`name_recovered`]'s `files`.
+#[must_use]
+pub fn lost_code_reason(files: &str) -> String {
+    format!(
+        "parse errors at {files}: some code there could not be read, so answers that depend on \
+         it are not definite until the file parses without errors"
+    )
 }
 
 /// One [`recovered_file_paths`] entry: `"<app name>::<virtual path>"`.

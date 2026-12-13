@@ -43,6 +43,9 @@
           "routineId": "11111111-2222-3333-4444-555555555555:Codeunit:50101#337986a952c0fde5957bdd4f5f1b10c63d5c1e992a8f3fc3637e51f6c87fbd80"
         },
         {
+          "kind": "source-lost"
+        },
+        {
           "kind": "unresolved-call",
           "callsiteId": "11111111-2222-3333-4444-555555555555:Codeunit:50101#337986a952c0fde5957bdd4f5f1b10c63d5c1e992a8f3fc3637e51f6c87fbd80/cs0"
         }

@@ -101,7 +101,8 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// `insert/rec (implicit)/0`) and its table and table events may change.
 /// 21 (ENG-482): a `Truncate` raises an error on a temporary record or a table
 /// with a loaded delete-event subscriber (own key `error|error-implicit|truncate-…`).
-pub const SUMMARY_SCHEMA: u32 = 21;
+/// 22 (ENG-593): code a parse error lost makes the coverage partial (`source-lost`).
+pub const SUMMARY_SCHEMA: u32 = 22;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

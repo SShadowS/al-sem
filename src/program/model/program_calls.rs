@@ -4123,14 +4123,20 @@ mod tests {
 
     /// Everything a consumer reads from a model, as `Debug` text, minus
     /// `primary_app` (its name/publisher/version come from `app.json`, which the
-    /// inline builder writes itself; the guid is compared).
+    /// inline builder writes itself; the guid is compared). ENG-593: a broken
+    /// file's path starts with that name, so it is compared without it.
     fn model_text(m: &crate::program::model::workspace::Model) -> Vec<String> {
+        let mut events = format!("{:?}", m.events);
+        for f in &m.events.graph.lost_code.files {
+            let bare = f.path.split_once("::").expect("<app>::<path>").1;
+            events = events.replace(&f.path, bare);
+        }
         let mut out = vec![
             format!("{:?}", m.primary_app.as_ref().map(|a| &a.app_guid)),
             format!("{:?}", m.root_classifications),
             format!("{:?}", m.infra_diagnostics),
             format!("{:?}", m.dependency_diagnostics),
-            format!("{:?}", m.events),
+            events,
         ];
         out.extend(m.workspace.objects.iter().map(|o| format!("{o:?}")));
         out.extend(m.workspace.tables.iter().map(|t| format!("{t:?}")));

@@ -2054,10 +2054,16 @@ impl ConeVisitor for Visitor<'_, '_> {
             HiddenChannel::Universal => "the universal hub (a caller of every node)".to_string(),
             HiddenChannel::Flag(f) => f.to_string(),
         };
+        // ENG-593: the hub has a caller in lost code; name the file.
+        let lost = (ch == HiddenChannel::Universal)
+            .then(|| self.cx.model.events.graph.lost_code.named())
+            .flatten()
+            .map(|f| format!("; {}", crate::snapshot::parse::lost_code_reason(&f)))
+            .unwrap_or_default();
         self.block(
             "hidden-callers",
             format!("{d}|{what}"),
-            format!("{d}: {what}"),
+            format!("{d}: {what}{lost}"),
             None,
         );
     }
