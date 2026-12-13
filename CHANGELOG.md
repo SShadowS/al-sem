@@ -159,12 +159,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   procedure, the resolver still said "the platform's function", so `prove` could answer a false `no`
   for what that procedure writes. The call is now undecided (`bindingUndecided`) and the answer
   `unknown`, for the platform names the engine asks about (`full::BARE_VERDICT_NAMES`).
-- A missing dependency that cannot extend the table changes nothing. An app extends a table only when
-  it depends on the table's app, and dependencies have no cycles, so a missing app that the table's
-  own app needs is left out. For this search of the source table, a dependency loaded below its
-  required version counts as missing, and what its older version depends on proves nothing. A loaded
-  table extension whose target table cannot be read counts when it declares the name, unless the
-  procedure is `local`.
+- The rule, for a source table of another app: every app the caller's app needs, directly or not, must
+  be loaded in its required version. A table of the caller's own app keeps its definite answer, since
+  no app it depends on can extend it. A loaded table extension that declares the name and whose target
+  table cannot be read leaves the call undecided too.
+- The warning about undecided calls now names the apps that are missing, too old or unreadable, and
+  says that loading them can give definite answers.
 - `alsem impact` does not reuse a saved base answer from before this change.
 - On the pinned CDO workspace no edge changes: 0 unknown before and after, in the workspace's
   program and in the dependency bodies.

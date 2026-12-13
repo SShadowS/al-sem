@@ -1847,8 +1847,9 @@ fn is_bare_builtin_or_page_intrinsic(name_lc: &str) -> bool {
 }
 
 /// Whether a table extension in `from_object`'s closure whose target table is not known (none,
-/// or GUID-targeted: `#<guid>#T`, indexed under that string, not `T`) declares `name_lc`, other
-/// than as `local` (never callable from another object): it may extend any table (ENG-492 sol r2).
+/// or GUID-targeted: `#<guid>#T`, indexed under that string, not `T`) declares `name_lc`: it may
+/// extend any table (ENG-492 sol r2). Its access is not read: the copies of two `#if` arms are
+/// one row with the first arm's access, so a `local` row may stand for a public procedure.
 fn unplaced_extension_declares(
     from_object: &ObjectNode,
     name_lc: &str,
@@ -1859,11 +1860,7 @@ fn unplaced_extension_declares(
         .untargeted_table_extensions_in(graph, from_object)
         .into_iter()
         .chain(index.guid_targeted_table_extensions_in(graph, from_object))
-        .any(|e| {
-            graph
-                .routines_named(e, name_lc)
-                .any(|r| r.access != Access::Local)
-        })
+        .any(|e| graph.routines_named(e, name_lc).next().is_some())
 }
 
 /// ENG-492: whether the platform Record method `name_lc` can take a bare call of `arity`
@@ -2025,9 +2022,9 @@ fn resolve_in_extension_base(
 /// catalog could not be searched in full, so a `Catalog` route then does NOT prove
 /// the builtin runs: the call sits inside a `with` (its frame's record may declare
 /// the name), the extension base is not resolved, the implicit-`Rec` table is out
-/// of closure, a dependency not loaded as declared may extend that table or an extension
-/// with no known target declares the name (ENG-584), or a candidate was set aside for a
-/// reason other than access.
+/// of closure, that table is another app's and a dependency is not loaded as declared, or
+/// an extension with no known target declares the name (ENG-584), or a candidate was set
+/// aside for a reason other than access.
 ///
 /// ENG-266: a symbol-only base or table counts as searched. Its symbols omit only
 /// `local` procedures, and a base's `local` procedure never takes a bare call from
@@ -2220,11 +2217,16 @@ pub(crate) fn resolve_bare_with_args(
                             note_excluded(r, &mut reason, scope_complete);
                         }
                         // ENG-584: the search held every loaded procedure of the table, but
-                        // one it cannot see may take the call: a dependency that is not
-                        // loaded may extend the table, or a loaded extension with no
-                        // readable target declares the name.
+                        // one it cannot see may take the call: a dependency not loaded as
+                        // declared may extend the table (or declare it newer), or a loaded
+                        // extension with no readable target declares the name. A table of the
+                        // caller's own app is safe from the first: no app it depends on can
+                        // extend it. For another app's table, which app is missing decides
+                        // nothing: it may need a newer version of a loaded app, with other
+                        // dependencies than the loaded one lists (sol r2).
                         if wants_scope
-                            && (graph.table_may_have_unseen_members(from_object.id.app, table_app)
+                            && ((table_app != from_object.id.app
+                                && !graph.closure_complete(from_object.id.app))
                                 || unplaced_extension_declares(from_object, name_lc, graph, index))
                         {
                             *scope_complete = false;
@@ -15972,10 +15974,7 @@ tableextension 50104 "LX" extends "T"
         );
         let mut graph = build_graph(&units, None);
         let app = find_obj(&graph, "P").id.app;
-        graph.topology.add_missing_dependency(
-            app,
-            crate::program::topology::MissingDependency::Absent("m".into()),
-        );
+        graph.topology.add_missing_dependency(app);
         assert_eq!(
             bare(&graph, "getfilters", 0),
             "getfilters",
@@ -16044,6 +16043,9 @@ tableextension 50103 "UX" extends "T2"
         assert!(!complete(None, "copystr"), "untargeted UX");
         assert!(!complete(Some(by_guid), "copystr"), "#guid#T UX");
         assert!(complete(Some(by_guid), "uppercase"), "another name");
-        assert!(complete(Some(by_guid), "padstr"), "a local procedure");
+        assert!(
+            !complete(Some(by_guid), "padstr"),
+            "a local procedure: its other `#if` arm may be public"
+        );
     }
 }

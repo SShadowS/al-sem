@@ -18,7 +18,7 @@ use crate::program::resolve::event::{
     PublisherKind, is_platform_page_event, is_platform_table_event, platform_event_display_name,
 };
 use crate::program::str_pool::{ShareStrings, StrPool};
-use crate::program::topology::{DependencyGraph, MissingDependency};
+use crate::program::topology::DependencyGraph;
 use crate::snapshot::{AppSetSnapshot, ParsedUnit, TrustTier, parse_snapshot};
 
 /// Immutable-between-dep-changes layer: everything derived from every
@@ -614,7 +614,7 @@ pub fn build_program_graph(snap: &AppSetSnapshot, abi_cache: &AbiCache) -> Progr
 
 /// Wire the real dependency topology from each unit's `declared_deps`
 /// (GUID-match preferred; name+version fallback; a dep absent from the
-/// snapshot gets no edge and is recorded as [`MissingDependency`]). Shared by
+/// snapshot gets no edge, and its app's closure is not complete). Shared by
 /// [`build_dep_layer`] — pure manifest data, unaffected by which workspace
 /// source files changed.
 fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> DependencyGraph {
@@ -661,15 +661,11 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
             if let Some((dep_unit, dep_ref)) = dep_match {
                 topology.add_dependency(from_ref, *dep_ref);
                 if crate::dependencies::version_below(&dep_unit.id.version, &dep.version) {
-                    topology
-                        .add_missing_dependency(from_ref, MissingDependency::Outdated(*dep_ref));
+                    topology.add_missing_dependency(from_ref);
                 }
             } else {
                 // Not in the snapshot: no edge (open-world), but the closure is not complete.
-                topology.add_missing_dependency(
-                    from_ref,
-                    MissingDependency::Absent(al_syntax::fold_identifier(&dep.app_id)),
-                );
+                topology.add_missing_dependency(from_ref);
             }
         }
     }

@@ -4,14 +4,13 @@
 //! app `M` extends Base's table with `CopyStr(S: Text): Text`, which inserts `"UT Log"`. The
 //! resolver called the site a sure builtin, so `prove` answered a false `no`.
 //!
-//! An app extends a table only when it depends on the table's app, and dependencies have no
-//! cycles, so the rule asks which app is missing, not whether one is: the controls keep their
-//! decided `no`.
+//! Any dependency not loaded as declared counts, for a table of another app. A table of the
+//! workspace itself stays decided: no app the workspace depends on can extend it.
 //!
 //! Red proofs (2026-12-13, each break then restored, green): without the resolver's
-//! `table_may_have_unseen_members` check the missing app's row says `no`; with any missing
-//! dependency counted (no narrowing) the controls say `unknown`; without `d == home` the row of
-//! the older Base says `no`.
+//! `closure_complete` check the missing app's row says `no`; without `table_app !=
+//! from_object.id.app` the own-table row says `unknown`; without `missing_apps_hint` the note
+//! names no app.
 
 use std::path::Path;
 use std::process::Command;
@@ -74,8 +73,8 @@ fn app_json(guid: &str, name: &str, deps: &[&str]) -> String {
 }
 
 /// `prove <page>::Root writes-table:UT Log`: the workspace depends on `ws_deps`, Base (a source
-/// folder) on `base_deps`.
-fn answer(page: &str, ws_deps: &[&str], base_deps: &[&str]) -> String {
+/// folder) on `base_deps`. The answer, and the note on undecided calls (empty when none).
+fn answer(page: &str, ws_deps: &[&str], base_deps: &[&str]) -> (String, String) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(
@@ -102,42 +101,58 @@ fn answer(page: &str, ws_deps: &[&str], base_deps: &[&str]) -> String {
     let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
         panic!("{e}: {text}\n{}", String::from_utf8_lossy(&out.stderr));
     });
-    v["payload"]["result"]["answer"]
+    let answer = v["payload"]["result"]["answer"]
         .as_str()
         .unwrap_or_else(|| panic!("no answer: {text}"))
-        .to_string()
+        .to_string();
+    let note = v["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d["message"].as_str())
+        .find(|m| m.contains("(binding-undecided)"))
+        .unwrap_or_default()
+        .to_string();
+    (answer, note)
 }
 
 #[test]
-fn a_missing_dependency_that_may_extend_the_table_leaves_the_name_undecided() {
+fn a_dependency_not_loaded_as_declared_leaves_the_name_undecided() {
+    let (a, note) = answer("UT Base Page", &[BASE, MISSING], &[]);
     assert_eq!(
-        answer("UT Base Page", &[BASE, MISSING], &[]),
-        "unknown",
+        a, "unknown",
         "the missing app may extend Base's table with a CopyStr of its own"
     );
+    assert!(
+        note.contains("\"UT Missing\"") && note.contains("is missing"),
+        "the note names the missing app: {note}"
+    );
     let newer_base = BASE.replace("1.0.0.0", "2.0.0.0");
+    let (a, note) = answer("UT Base Page", &[&newer_base], &[]);
     assert_eq!(
-        answer("UT Base Page", &[&newer_base], &[]),
-        "unknown",
+        a, "unknown",
         "the required Base is newer than the loaded one: its table may declare a CopyStr"
     );
+    assert!(
+        note.contains("\"UT Base\"") && note.contains("only at version 1.0.0.0"),
+        "the note names the older app: {note}"
+    );
+    // Base needs the missing app too, so as loaded that app cannot extend Base's table. But the
+    // missing app may need a newer Base, which may have dropped it: nothing here is proven.
+    let (a, _) = answer("UT Base Page", &[BASE, MISSING], &[MISSING]);
+    assert_eq!(a, "unknown", "Base needs the missing app too");
 }
 
 #[test]
-fn a_dependency_that_cannot_extend_the_table_changes_nothing() {
+fn a_table_whose_procedures_were_all_seen_keeps_the_decided_answer() {
     assert_eq!(
         answer("UT Base Page", &[BASE], &[]),
-        "no",
+        ("no".to_string(), String::new()),
         "every declared dependency is loaded"
     );
+    let (a, _) = answer("UT Own Page", &[BASE, MISSING], &[]);
     assert_eq!(
-        answer("UT Own Page", &[BASE, MISSING], &[]),
-        "no",
+        a, "no",
         "the workspace depends on the missing app, so that app cannot extend its table"
-    );
-    assert_eq!(
-        answer("UT Base Page", &[BASE, MISSING], &[MISSING]),
-        "no",
-        "Base depends on the missing app, so that app cannot extend Base's table"
     );
 }

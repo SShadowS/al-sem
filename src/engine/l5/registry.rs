@@ -684,6 +684,30 @@ pub(crate) fn uncertainty_of(
         .flat_map(|(from, us)| us.iter().map(move |u| (from.as_str(), u)))
 }
 
+/// ENG-584: the end of the undecided note when an app is missing, too old or unreadable: such an
+/// app may declare the name, so loading it is how a user gets the definite answers back. Empty
+/// when every dependency is loaded.
+fn missing_apps_hint(dependencies: &[Diagnostic]) -> String {
+    const SHOWN: usize = 3;
+    if dependencies.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<&str> = dependencies
+        .iter()
+        .take(SHOWN)
+        .map(|d| d.message.as_str())
+        .collect();
+    let more = match dependencies.len() - shown.len() {
+        0 => String::new(),
+        k => format!("; and {k} more"),
+    };
+    format!(
+        ". This may be because an app is not loaded as required, and loading it can give definite \
+         answers: {}{more}",
+        shown.join("; ")
+    )
+}
+
 /// ENG-266: how many marked routines the coverage note names (the count is always whole).
 const COVERAGE_NOTE_MAX_IDS: usize = 20;
 
@@ -763,11 +787,15 @@ pub(crate) fn finish_run(
         summarize.iter().map(from_summarize_diagnostic).collect();
     let (mut findings, mut diagnostics, detector_stats, d1_cohort_index) =
         run_each(resolved, ctx, detectors);
-    let binding_note = note_binding_undecided(
+    let mut binding_note = note_binding_undecided(
         &resolved.workspace.routines,
         uncertainty_of(ctx.art),
         &mut findings,
     );
+    if let Some(note) = &mut binding_note {
+        note.message
+            .push_str(&missing_apps_hint(&resolved.dependency_diagnostics));
+    }
     // ENG-28: the site ids this run's detectors fingerprinted as written (none on any fixture or on CDO).
     diagnostics.extend(ctx.fingerprint_index.unmapped().diagnostic());
     diagnostics.extend(binding_note);
