@@ -66,9 +66,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--no-speed` at once. The proof stops mistakes, not someone who writes it by hand.
 - **The code that judges lands first.** Off x86-64 product code and anything under `scripts/` never go
   out in one landing, also not as two branches of one batch: the landing's own scripts time it. Nor
-  does a change to `[profile.release-fast]`, which the speed check builds with, beside any product path
-  but `Cargo.toml`, `Cargo.lock` and `.cargo/config.toml`. `land` says so before its gates run. Docs,
-  scripts, tests and the nextest config land without a speed proof.
+  does a change to any `[profile.release*]` section beside any product path but `Cargo.toml`,
+  `Cargo.lock`, `.cargo/config.toml` and its old name `.cargo/config`: the check builds `release-fast`,
+  and what ships, `release-ship`, is never timed. A profile change alone still goes out on a PASS that
+  says nothing about `release-ship`; TLS-330 makes it need the owner's yes. `land` says so before its
+  gates run. Docs, scripts, tests and the nextest config land without a speed proof.
 - **Refused off x86-64**: `intent-cdo-check`, `profile` and `ir-cache-acceptance`, which take no CDO slot
   (TLS-320). With `KRAKEN_TARGET` set, a missing slot folder refuses the gate scripts instead of letting
   them go on.

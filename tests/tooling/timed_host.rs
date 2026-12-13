@@ -896,7 +896,7 @@ fn laptop_run_needs_whole_counts_and_every_judged_row() {
 /// the path and why it may not go out, else when it can't tell. `--may-publish`: yes without
 /// product code; with it only for the proof of exactly this base and tree, this machine and
 /// grammar, and the entry as it is now on master, which is open and on the base too. Product
-/// code never goes out with scripts/, not from two branches either, nor with the release-fast
+/// code never goes out with scripts/, not from two branches either, nor with a release
 /// profile unless only cargo's files change.
 #[test]
 fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
@@ -929,23 +929,26 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     let publishes = "--publishes-product";
     assert_eq!(ask(&[publishes, &base, &docs]), (Some(3), String::new()));
 
-    // The profile the speed check builds with, in either of cargo's files, with its
+    // A release profile, the one that ships too, in any of cargo's files, with its
     // sub-tables: beside cargo's own files only. Another profile is product code like any.
     let fast = "[profile.release-fast]\nlto = \"fat\"";
-    let package = "[profile.release-fast.package.x]\nopt-level = 3";
-    let other = "[profile.release]\nlto = true";
-    let cases: [(&[Var], i32); 5] = [
+    let ship = "[profile.release-ship]\nopt-level = 1";
+    let package = "[profile.release.package.x]\nopt-level = 3";
+    let other = "[profile.cdo]\nlto = true";
+    let cases: [(&[Var], i32); 7] = [
         (&[("Cargo.toml", fast), ("src/b.rs", "x")], 1),
+        (&[("Cargo.toml", ship), ("src/b.rs", "x")], 1),
         (&[(".cargo/config.toml", package), ("src/b.rs", "x")], 1),
-        (&[("Cargo.toml", fast), ("build.rs", "x")], 1),
+        (&[(".cargo/config", ship), ("build.rs", "x")], 1),
         (&[("Cargo.toml", fast), ("Cargo.lock", "x")], 0),
+        (&[("Cargo.toml", fast), (".cargo/config", ship)], 0),
         (&[("Cargo.toml", other), ("src/b.rs", "x")], 0),
     ];
     for (i, (files, want)) in cases.iter().enumerate() {
         branch(&format!("profile{i}"));
         let (code, text) = ask(&[publishes, &base, &l.commit(files)]);
         assert_eq!(code, Some(*want), "{files:?}: {text}");
-        let refused = text.contains("and [profile.release-fast], which the speed check builds");
+        let refused = text.contains("and a [profile.release*] section: land the profile apart");
         assert_eq!(refused, *want == 1, "{files:?}: {text}");
     }
 

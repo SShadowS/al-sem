@@ -39,7 +39,7 @@
 #             any push and the slot, with --no-speed, on a machine without an open
 #             entry (`cdo-speed --timed-host`), while local master is not origin's,
 #             or when the landing as a whole also changes scripts/ (they time it:
-#             land them first) or the release-fast profile beside other product
+#             land them first) or a release profile beside other product
 #             paths; and at the end unless cdo-gate's proof of the speed PASS is
 #             there (`cdo-gate --may-publish`, which merge-and-push asks again).
 #   ci        `bash scripts/ci-steps all` (stops here on a failure: cdo-gate

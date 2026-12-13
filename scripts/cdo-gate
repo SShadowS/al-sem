@@ -350,8 +350,8 @@ product_paths() {
 # Product code may not go out
 #   - with a change under scripts/: the landing's own scripts time it and write the proof, so
 #     they must be the published master's;
-#   - with a change to the profile the speed check builds with (release-fast; what ships is
-#     release-ship), unless only cargo's own files change: a faster check could hide a slowdown;
+#   - with a change to a [profile.release*] section, unless only cargo's own files change: the
+#     check builds release-fast, and what ships, release-ship, is never timed;
 #   - from a machine whose entry is not open, or not the one the published master has.
 publish_exempt='^(docs/|scripts/|\.claude/|\.kraken/|\.github/|\.agent/|[^/]+\.md$)'
 publishes_product() {
@@ -383,12 +383,12 @@ publish_check() {
         1) rc=0 ;;
         *) return 2 ;;
     esac
-    with=$(printf '%s\n' "$product" | grep -vxE 'Cargo\.(toml|lock)|\.cargo/config\.toml') || rc=$?
+    with=$(printf '%s\n' "$product" | grep -vxE 'Cargo\.(toml|lock)|\.cargo/config(\.toml)?') || rc=$?
     case "$rc" in
         0)
-            before=$(fast_profile "$1") && after=$(fast_profile "$2") || return 2
+            before=$(release_profiles "$1") && after=$(release_profiles "$2") || return 2
             if [[ "$before" != "$after" ]]; then
-                p_why="the same landing changes ${with%%$'\n'*} and [profile.release-fast], which the speed check builds with: land the profile apart"
+                p_why="the same landing changes ${with%%$'\n'*} and a [profile.release*] section: land the profile apart (what ships, release-ship, is never timed, so a PASS says nothing about its profile)"
                 return 1
             fi
             ;;
@@ -406,14 +406,15 @@ publish_check() {
         return 1
     fi
 }
-# The profile release-fast as each of cargo's two files says it at <commit> (null: not there).
-fast_profile() {
+# Every [profile.release*] section, with its parts, as each of cargo's files says it at
+# <commit> (cargo still reads the old name .cargo/config).
+release_profiles() {
     local f
-    for f in Cargo.toml .cargo/config.toml; do
+    for f in Cargo.toml .cargo/config.toml .cargo/config; do
         { git show "$1:$f" 2>/dev/null || [[ -z "$(git ls-tree --name-only "$1" -- "$f")" ]]; } \
             | python3 -c 'import json, sys, tomllib
-p = tomllib.load(sys.stdin.buffer).get("profile", {}).get("release-fast")
-print(json.dumps(p, sort_keys=True))' 2>/dev/null || return 1
+p = tomllib.load(sys.stdin.buffer).get("profile", {})
+print(json.dumps({k: v for k, v in p.items() if k.startswith("release")}, sort_keys=True))' 2>/dev/null || return 1
     done
 }
 # The commit of the grammar clone the builds here read.
