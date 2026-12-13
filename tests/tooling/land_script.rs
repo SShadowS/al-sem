@@ -572,7 +572,13 @@ fn land_stops_on_a_void_step_and_never_pushes() {
     );
     assert_eq!(code, Some(66), "{text}");
     assert!(
-        text.contains("land: [ci] VOID, exit 66 (re-run: a host suspend overlapped a timed step;"),
+        text.contains("land: [ci] VOID, exit 66 (re-run: see the step's VOID line below;"),
+        "{text}"
+    );
+    // ⟨TLS-312⟩ The reason is the step's own line, quoted, never an assumed one.
+    assert!(!text.contains("a host suspend overlapped"), "{text}");
+    assert!(
+        text.contains("land:   | ci-steps: VOID at 'perf-bounds'"),
         "{text}"
     );
     assert!(!text.contains("FAILED, exit"), "{text}");

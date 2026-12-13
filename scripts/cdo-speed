@@ -54,7 +54,11 @@ rounds):
     pass, each round) the ACPI thermal zone (type acpitz) must be below CDO_SPEED_COOL_C
     (80 C, 40-100); after CDO_SPEED_COOL_WAIT_S (600 s, 0-3600) it runs anyway, labelled
     "HOT" with the temperature reached, as it is when a pass's zone reads at or above the
-    bound again as its timing starts; no readable zone, no wait (TLS-311). Then the host's CPU
+    bound again as its timing starts; no readable zone, no wait (TLS-311). During each timed
+    block a thread watches acpitz and the package (x86_pkg_temp) at nominal 1 s polling:
+    acpitz reaching 100 C, or the package above 100 C for 10 s (the owner's heat rule, sampled
+    evidence), makes the run VOID (exit 66); acpitz at or above the bound labels it HOT; a kind
+    with no reading in a block is said ("heat not watched") (TLS-312). Then the host's CPU
     pressure (`some avg60`) must fall to CALM_PRESSURE; after CALM_WAIT_S (600 s) the
     pass runs anyway. Each timed block's CPU stall share (this container's `some total`
     over the block) is measured, and a block above CALM_PRESSURE (or a pass admitted by
@@ -177,7 +181,11 @@ suspend overlapped the timing, from before the slot wait to the verdict, by the 
 suspend log or the clocks; nothing is judged, re-run it; the last line is
 `cdo-speed: VOID: host suspended N s (...)...`; speed.json `verdict: "VOID"`, `void` and the
 line in `failed`). A run stopped as "cannot run" is VOID only when the suspend fell inside
-the timed calls. ⟨TLS-298⟩ A run that cannot take gate-release's build lock within
+the timed calls. ⟨TLS-312⟩ The heat rule voids the same way (`cdo-speed: VOID: heat (nominal
+1 s polling): ...`, `heat_void` in speed.json; both reasons on one line with a suspend), on
+every path: the verdict, a failed call, a "cannot run" stop after a block that ran.
+`--aa-heat-watch on|off` (the watch's A/A) judges nothing: `A/A (not a gate verdict)`,
+speed.json `verdict: "A/A"`, exit 0 (2 when a call failed or it cannot run). ⟨TLS-298⟩ A run that cannot take gate-release's build lock within
 CDO_SPEED_BUILD_LOCK_WAIT_S (900 s), or whose lock fails, does nothing there and exits 2
 with its own last line `cdo-speed: REFUSED: <why, and the holder>` and speed.json
 `verdict: "REFUSED"` (cdo-gate's summary says REFUSED, never a speed failure). A run under load exits as any other, labelled. Linux only (/proc).
@@ -188,6 +196,7 @@ import fcntl
 import functools
 import hashlib
 import json
+import math
 import os
 import re
 import select
@@ -198,6 +207,7 @@ import sys
 import signal
 import stat
 import tempfile
+import threading
 import time
 
 # The limits, head over base. See the module doc.
@@ -292,6 +302,20 @@ COOL_WAIT_S, COOL_WAIT_BAD = bounded(
     "CDO_SPEED_COOL_WAIT_S", os.environ.get("CDO_SPEED_COOL_WAIT_S", "600"), 0, 3600)
 PLAUSIBLE_C = (0, 150)
 THERMAL_ROOT = "/sys/class/thermal"
+# ⟨TLS-312⟩ Heat DURING each timed block (the owner's heat rule, 2026-12-11: a
+# timed run is VOID once acpitz reaches 100 C, or when the CPU package stays above
+# 100 C for 10 s; short spikes void nothing). A daemon thread (HeatWatch) reads the
+# acpitz and x86_pkg_temp zones (by `type`) at nominal 1 s polling while a block
+# runs; only readings that lie wholly inside the block's [S, E] count, plus the
+# block's one admission read (`recheck_heat`). Sampled evidence, not a guarantee:
+# a spike between two polls is not seen. The numbers are the owner's: constants.
+ACPITZ_VOID_C = 100.0  # at or above
+PKG_VOID_C = 100.0     # strictly above
+PKG_VOID_S = 10.0      # a spell this long (test hook CDO_SPEED_PKG_VOID_S)
+HEAT_SAMPLE_S = 1.0    # nominal poll (test hook CDO_SPEED_HEAT_SAMPLE_S)
+WATCH_READY_S = 5.0    # the bounded wait for the watch thread to start
+WATCH_STOP_S = 5.0     # the bounded join at a block's end
+WATCH_KINDS = ("acpitz", "x86_pkg_temp")
 
 
 TEST_HOOKS = ("CDO_SPEED_INSTR_ATTACH_S", "CDO_SPEED_INSTR_STOP_S",  # TLS-164
@@ -299,7 +323,15 @@ TEST_HOOKS = ("CDO_SPEED_INSTR_ATTACH_S", "CDO_SPEED_INSTR_STOP_S",  # TLS-164
               "CDO_SPEED_HOST_PRESSURE_FILE", "CDO_SPEED_CALM_PRESSURE", "CDO_SPEED_CALM_WAIT_S",
               "CDO_SPEED_CALM_POLL_S", "CDO_SPEED_PERF", "CDO_SPEED_TEST_WALL_IS_CPU",
               "CDO_HOST_SUSPENDED_FILE", "CDO_SLEEP_LOG", "CDO_SPEED_CALL_TIMEOUT_S", "CDO_SPEED_PROBE_TIMEOUT_S",
-              "CDO_SPEED_SERVER_EXIT_S", "CDO_SPEED_CLOSE_WAIT_S", "CDO_SPEED_THERMAL_DIR")
+              "CDO_SPEED_SERVER_EXIT_S", "CDO_SPEED_CLOSE_WAIT_S", "CDO_SPEED_THERMAL_DIR",
+              # TLS-312: honoured only under a test (`HEAT_TEST_HOOKS`)
+              "CDO_SPEED_HEAT_WATCH", "CDO_SPEED_HEAT_SAMPLE_S", "CDO_SPEED_PKG_VOID_S",
+              "CDO_SPEED_THERMAL_READ_HANG", "CDO_SPEED_TEST_BARRIERS")
+# ⟨TLS-312⟩ Refused outside a live test mark (`under_test`), as CDO_SPEED_THERMAL_DIR:
+# each can switch the heat watch off or change what it sees.
+HEAT_TEST_HOOKS = ("CDO_SPEED_THERMAL_DIR", "CDO_SPEED_HEAT_WATCH", "CDO_SPEED_HEAT_SAMPLE_S",
+                   "CDO_SPEED_PKG_VOID_S", "CDO_SPEED_THERMAL_READ_HANG",
+                   "CDO_SPEED_TEST_BARRIERS")
 # CDO_SPEED_TEST_WALL_IS_CPU: a test hook, a stub clock: each call's wall time is
 # taken to be its CPU time. A stub server burns exact CPU, but its wall time is
 # the host's, so under load a stub run could fail its wall limit (x1.78 against
@@ -523,6 +555,8 @@ HOT_ZONES = {}
 def read_regular(path):
     """The text of `path` if it is a regular file, else OSError: opened
     non-blocking, so a FIFO or a folder in its place never hangs the read."""
+    if HANG and getattr(WORKER, "on", False) and path.endswith(HANG[0]):
+        hang_attempt(path)
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     with os.fdopen(fd) as f:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -530,39 +564,62 @@ def read_regular(path):
         return f.read()
 
 
-def acpitz_c():
-    """⟨TLS-311⟩ The ACPI thermal zone's temperature in C and a note, as (value,
-    note or None), or (None, why) when none can be read. The zone is the one whose
-    `type` is acpitz (the hottest, if several, HOT_ZONES' kept readings included),
-    never a zone number; a zone whose type or reading cannot be read (not a regular
-    file, not text, not a number), or whose reading is outside PLAUSIBLE_C, is
-    skipped and noted. CDO_SPEED_THERMAL_DIR: a test hook, a stand-in for
-    /sys/class/thermal."""
+def read_zones(kinds, publish=None):
+    """⟨TLS-312⟩ One sweep of the thermal zones: ({kind: {zone: (C or None,
+    t0, t1)}}, [(kind or None, note)]) for the zones whose `type` is in `kinds`,
+    each `temp` read stamped (monotonic) before and after it. A reading that
+    cannot be read (not a regular file, not text, not a number) or lies outside
+    PLAUSIBLE_C is None, and noted; a zone whose type cannot be read is noted
+    (kind None). Fresh readings only: no kept ones. CDO_SPEED_THERMAL_DIR: a test
+    hook, a stand-in for /sys/class/thermal. `publish(kind, zone, (C, t0, t1))`
+    gets each reading as it completes, before the next zone's I/O (review r1,
+    sol: a later read that hangs must not hide an earlier one)."""
     root = os.environ.get("CDO_SPEED_THERMAL_DIR") or THERMAL_ROOT
+    out = {k: {} for k in kinds}
+    skipped = []
     try:
         zones = [os.path.join(root, n) for n in sorted(os.listdir(root))
                  if n.startswith("thermal_zone")]
     except OSError as e:
-        zones, skipped = [], [f"{root}: {e.strerror}"]
-    else:
-        skipped = []
-    temps = {}
+        return out, [(None, f"{root}: {e.strerror}")]
     for zone in zones:
         try:
-            if read_regular(os.path.join(zone, "type")).strip() != "acpitz":
-                continue
+            kind = read_regular(os.path.join(zone, "type")).strip()
         except (OSError, ValueError) as e:  # ValueError: UnicodeDecodeError
-            skipped.append(f"{zone}: type not readable ({type(e).__name__}: {e})")
+            skipped.append((None, f"{zone}: type not readable ({type(e).__name__}: {e})"))
             continue
+        if kind not in out:
+            continue
+        t0 = time.monotonic()
         try:
             t = int(read_regular(os.path.join(zone, "temp")).strip()) / 1000
         except (OSError, ValueError, OverflowError) as e:
-            skipped.append(f"{zone}: temp not readable ({type(e).__name__}: {e})")
-            continue
-        if not PLAUSIBLE_C[0] < t <= PLAUSIBLE_C[1]:
-            skipped.append(f"{zone}: {t:g} C is not a plausible reading")
-            continue
-        temps[zone] = t
+            t = None
+            skipped.append((kind, f"{zone}: temp not readable ({type(e).__name__}: {e})"))
+        t1 = time.monotonic()
+        if t is not None and not PLAUSIBLE_C[0] < t <= PLAUSIBLE_C[1]:
+            skipped.append((kind, f"{zone}: {t:g} C is not a plausible reading"))
+            t = None
+        out[kind][zone] = (t, t0, t1)
+        if publish:
+            publish(kind, zone, out[kind][zone])
+    return out, skipped
+
+
+def acpitz_c(with_pkg=False):
+    """⟨TLS-311⟩ The ACPI thermal zone's temperature in C and a note, as (value,
+    note or None, ...), or (None, why, ...) when none can be read. The zone is the
+    one whose `type` is acpitz (the hottest, if several, HOT_ZONES' kept readings
+    included), never a zone number; a zone whose type or reading cannot be read
+    (not a regular file, not text, not a number), or whose reading is outside
+    PLAUSIBLE_C, is skipped and noted. ⟨TLS-312⟩ Also the fresh value (no kept
+    reading: what VOID may use) and the sweep's readings (`with_pkg`: the package
+    zones' too), as the third and fourth values."""
+    root = os.environ.get("CDO_SPEED_THERMAL_DIR") or THERMAL_ROOT
+    readings, notes = read_zones(WATCH_KINDS if with_pkg else ("acpitz",))
+    skipped = [n for k, n in notes if k in (None, "acpitz")]
+    temps = {z: v for z, (v, _, _) in readings["acpitz"].items() if v is not None}
+    fresh = max(temps.values(), default=None)
     for zone, t in temps.items():
         if t >= COOL_C:
             HOT_ZONES[zone] = t
@@ -574,8 +631,8 @@ def acpitz_c():
             temps[zone] = t
     note = "; ".join(skipped) or None
     if not temps:
-        return None, note or f"no acpitz zone under {root}"
-    return max(temps.values()), note
+        return None, note or f"no acpitz zone under {root}", fresh, readings
+    return max(temps.values()), note, fresh, readings
 
 
 def note_heat(what, note):
@@ -592,7 +649,7 @@ def wait_cool(what):
     last good reading), waited_s, hot, hot_c}; None when no zone can be read (no
     wait). A zone lost mid-wait keeps its last good reading (hot if that was)."""
     start = time.monotonic()
-    t0, why = acpitz_c()
+    t0, why, _, _ = acpitz_c()
     if t0 is None:
         note_heat(what, f"no ACPI thermal zone readable ({why}): heat not checked")
         HEAT.append((what, None))
@@ -605,7 +662,7 @@ def wait_cool(what):
             f"(up to {COOL_WAIT_S:g} s)")
     while t is not None and t >= COOL_C and time.monotonic() - start < COOL_WAIT_S:
         time.sleep(CALM_POLL_S)
-        t, why = acpitz_c()
+        t, why, _, _ = acpitz_c()
         last = last if t is None else t
     waited = time.monotonic() - start
     if t is None:
@@ -624,43 +681,423 @@ def recheck_heat(what):
     """⟨TLS-311⟩ Read the zone once more as `what`'s timing starts (after the
     pressure wait): at or above COOL_C the block is HOT with that reading. No new
     wait, no new budget. Taken even when the wait read no zone (r2, sol: the
-    sensor may come back hot)."""
+    sensor may come back hot). ⟨TLS-312⟩ The block's one admission read: its
+    fresh acpitz value (no kept reading) and package value are kept for VOID
+    (`admit_fresh_c`, `admit_pkg_c`); rounds take it too."""
     if not HEAT:
         return
-    t, _ = acpitz_c()
+    t, _, fresh, readings = acpitz_c(with_pkg=True)
+    pkg = [v for v, _, _ in readings["x86_pkg_temp"].values() if v is not None]
     rec = HEAT[-1][1]
     if rec is None:
-        if t is None:
+        if t is None and not pkg:
             return
         rec = dict(hot=False, hot_c=None)
         HEAT[-1] = (HEAT[-1][0], rec)
     rec["admit_c"] = t
+    rec["admit_fresh_c"] = fresh
+    rec["admit_pkg_c"] = max(pkg, default=None)
     if t is not None and t >= COOL_C:
         rec["hot"], rec["hot_c"] = True, max(rec["hot_c"] or t, t)
         log(f"{what}: acpitz {t:.1f} C as the timing starts, at or above {COOL_C:.1f} C: HOT")
 
 
+# ⟨TLS-312⟩ The watch's state. DURING: block -> its evaluated watch record.
+# WATCH_ON / WATCH_OFF_WHY: off only under a test (CDO_SPEED_HEAT_WATCH=off) or in
+# the A/A mode (--aa-heat-watch off). BARRIERS: (folder, points) under a test.
+# HANG: (path suffix, from which attempt) under a test. WORKER: thread-local mark
+# of the watch thread (the hang hook acts on its reads only).
+DURING = {}
+WATCH_ON = True
+WATCH_OFF_WHY = None
+BARRIERS = None
+HANG = None
+WORKER = threading.local()
+AA_MODE = None  # ⟨TLS-312⟩ "on"/"off": the A/A mode (judges nothing)
+BLOCK_S = {}  # ⟨TLS-312 r1⟩ block -> E - S, seconds (the A/A's CPU-cost denominator)
+# ⟨TLS-312 r2, sol⟩ [(block, why)]: a VOID admission read of a block with the watch
+# off (no DURING record), so the early stop still exits 66.
+ADMIT_VOID = []
+
+
+def stop_if_void_at_admission(block):
+    """⟨TLS-312 r1, Fable M4⟩ A block whose fresh admission read is already at the
+    VOID level cannot count: stop the run now (a "cannot run" stop, VOID 66 from
+    the block's watch record) rather than time it to the end. Not in the A/A."""
+    rec = HEAT[-1][1] if HEAT and HEAT[-1][0] == block else None
+    c = (rec or {}).get("admit_fresh_c")
+    if not AA_MODE and c is not None and c >= ACPITZ_VOID_C:
+        raise SystemExit(f"cdo-speed: acpitz {c:.1f} C as {block} started: "
+                         "the run cannot count, stopped before its timed work")
+
+
+def hang_attempt(path):
+    """⟨TLS-312⟩ The test hang hook (CDO_SPEED_THERMAL_READ_HANG=<suffix>[@n][!]):
+    each watch read of a matching path is one line in `<thermal dir>/hang-attempts`;
+    from the n-th on, the read never returns (it sleeps an hour), or with `!` it
+    raises (the watch thread dies)."""
+    with open(os.path.join(os.environ.get("CDO_SPEED_THERMAL_DIR", "."), "hang-attempts"),
+              "a+") as f:
+        f.write(path + "\n")
+        f.seek(0)
+        n = len(f.read().splitlines())
+    if n >= HANG[1]:
+        if HANG[2]:
+            raise RuntimeError("test hook: the watch thread dies")
+        time.sleep(3600)
+
+
+def barrier(point):
+    """⟨TLS-312⟩ A test's barrier (CDO_SPEED_TEST_BARRIERS=<dir>[@seconds]:<point>,...):
+    at a listed point, create `<point>.reached` and wait (default 600 s) for
+    `<point>.go`; its numbers (an injected clock) are returned, else None. An
+    unlisted point, or no barriers: None at once. A barrier not released in time
+    fails the run (exit 2): it never goes on with the real clock (review r1, Fable:
+    that could pass a test that tested nothing)."""
+    if not BARRIERS or point not in BARRIERS[1]:
+        return None
+    base = os.path.join(BARRIERS[0], point)
+    open(base + ".reached", "w").close()
+    end = time.monotonic() + BARRIERS[2]
+    while not os.path.exists(base + ".go"):
+        if time.monotonic() > end:
+            log(f"FAILED: test barrier {point} not released within {BARRIERS[2]:g} s")
+            os._exit(2)  # from the watch thread too: the run must not go on
+        time.sleep(0.01)
+    with open(base + ".go") as f:
+        return [float(x) for x in f.read().split()] or None
+
+
+class HeatWatch:
+    """⟨TLS-312⟩ The heat watch of one timed block: a daemon thread polling the
+    acpitz and package zones (nominal HEAT_SAMPLE_S). Created as the block starts
+    (after its admission read): it waits up to WATCH_READY_S for the thread, then
+    takes S. `end()` takes E as the block's work ends; `finish()` stops the thread
+    (a join of at most WATCH_STOP_S), keeps only the readings wholly inside
+    [S, E] and records the block in DURING. The lock guards only the list's
+    append and copy: never I/O or a barrier. A thread that does not stop (a stuck
+    read) stays the one stuck thread: no new watch starts while it lives."""
+
+    stuck = None  # the thread of a watch whose join timed out
+
+    def __init__(self, block):
+        self.block, self.samples, self.cpu_ns, self.notes = block, [], 0, []
+        self.lock, self.stop, self.go = threading.Lock(), threading.Event(), threading.Event()
+        self.thread, self.gap, self.E, self.died, self.stop_s = None, None, None, None, 0.0
+        self.end_read = None
+        if not WATCH_ON:
+            self.S = time.monotonic()
+            return
+        if HeatWatch.stuck is not None and HeatWatch.stuck.is_alive():
+            self.gap = "a watch read from an earlier block is still stuck"
+        else:
+            ready = threading.Event()
+            self.thread = threading.Thread(target=self.run, args=(ready,), daemon=True,
+                                           name=f"heat-watch {block}")
+            self.thread.start()
+            if not ready.wait(WATCH_READY_S):
+                self.gap = f"the watch did not start within {WATCH_READY_S:g} s"
+        clock = barrier(f"ready:{block}")
+        self.S = clock[0] if clock else time.monotonic()
+        self.go.set()
+
+    def run(self, ready):
+        WORKER.on = True
+        ready.set()  # before any I/O
+        self.go.wait()
+        k, clock, point = 0, None, None
+
+        def publish(kind, zone, reading):
+            # Each reading as it completes (review r1, sol), at the injected clock if any.
+            v, t0, t1 = reading
+            if clock:
+                t0, t1 = clock[0], clock[-1]
+            with self.lock:
+                self.samples.append((kind, zone, v, t0, t1))
+
+        try:
+            while not self.stop.is_set():
+                k += 1
+                point = f"sample:{self.block}:{k}"
+                if BARRIERS and point in BARRIERS[1]:
+                    clock = barrier(point)
+                elif self.stop.wait(HEAT_SAMPLE_S):
+                    break
+                else:
+                    clock = None
+                c0 = time.thread_time_ns()
+                _, notes = read_zones(WATCH_KINDS, publish)
+                cpu = time.thread_time_ns() - c0
+                with self.lock:
+                    self.notes += [n for _, n in notes]
+                    self.cpu_ns += cpu
+                if BARRIERS and point in BARRIERS[1]:  # the test's sign the sweep is in
+                    open(os.path.join(BARRIERS[0], point + ".done"), "w").close()
+        except Exception as e:  # said as a partly watched block (review r1, Fable I2)
+            self.died = f"{type(e).__name__}: {e}"
+            if BARRIERS and point in BARRIERS[1]:  # the sweep is over (r2, sol)
+                open(os.path.join(BARRIERS[0], point + ".done"), "w").close()
+
+    def end(self):
+        """E: the block's work has ended (call first in its `finally`). Under a
+        test, `<end point>.eset` says E is set (review r1, sol)."""
+        clock = barrier(f"end:{self.block}")
+        self.E = clock[0] if clock else time.monotonic()
+        if clock is not None:
+            open(os.path.join(BARRIERS[0], f"end:{self.block}.eset"), "w").close()
+
+    def finish(self):
+        """Stop the thread (bounded), evaluate, record in DURING."""
+        if self.E is None:
+            self.end()
+        BLOCK_S[self.block] = round(self.E - self.S, 3)  # watch on or off (the A/A's arms)
+        rec = next((r for b, r in reversed(HEAT) if b == self.block), None) or {}
+        if AA_MODE:
+            # ⟨TLS-312 r2, sol⟩ The A/A's end read right at E, before the join, on
+            # both arms alike (the last block's is the one kept).
+            self.end_read = acpitz_c(with_pkg=True)
+        if not WATCH_ON:
+            admit = rec.get("admit_fresh_c")
+            if admit is not None and admit >= ACPITZ_VOID_C:
+                ADMIT_VOID.append((self.block, f"acpitz {admit:.1f} C as {self.block} started"))
+            return
+        if self.thread is not None:
+            barrier(f"join:{self.block}")  # a test's rendezvous before the join (r2, sol)
+            self.stop.set()
+            t = time.monotonic()
+            self.thread.join(WATCH_STOP_S)
+            self.stop_s = time.monotonic() - t
+            if self.thread.is_alive():
+                HeatWatch.stuck = self.thread
+                self.gap = f"a watch read did not return within {WATCH_STOP_S:g} s"
+        with self.lock:
+            samples, cpu_ns, notes = list(self.samples), self.cpu_ns, list(self.notes)
+        DURING[self.block] = heat_during(self.block, self.S, self.E, samples, rec,
+                                         self.gap, cpu_ns, notes)
+        DURING[self.block].update(stop_s=round(self.stop_s, 3))
+        if self.died:
+            DURING[self.block]["partial"].append(f"the watch thread died ({self.died})")
+
+
+def heat_during(block, S, E, samples, rec, gap, cpu_ns, notes):
+    """⟨TLS-312⟩ The watch record of one block: the readings wholly inside
+    [S, E] (one published after E, or straddling it, is left out), the block's
+    admission read (`rec`), and what voids it:
+    - acpitz: the fresh admission value or a counted reading at or above
+      ACPITZ_VOID_C;
+    - each package zone: a spell, a run of counted readings above PKG_VOID_C with
+      no reading at or below it, no unreadable one and no gap (next t1 - previous
+      t0) over 2 x HEAT_SAMPLE_S; its length is last t0 - first t1 (what the
+      readings cover; the admission read gives no time); PKG_VOID_S voids.
+    Coverage (review r1): a kind is `missing` with no counted readable reading in
+    the block (the admission is no coverage), and `partial` lists each zone whose
+    counted readable readings, with S and E as the ends (r2), leave a gap over
+    2 x HEAT_SAMPLE_S."""
+    counted = {k: {} for k in WATCH_KINDS}
+    filtered = 0
+    seen = set()
+    for kind, zone, v, t0, t1 in samples:
+        seen.add(kind)
+        if S <= t0 and t1 <= E:
+            counted[kind].setdefault(zone, []).append((v, t0, t1))
+        else:
+            filtered += 1
+    admit, admit_pkg = rec.get("admit_fresh_c"), rec.get("admit_pkg_c")
+    if rec.get("admit_c") is not None or admit is not None:
+        seen.add("acpitz")
+    if admit_pkg is not None:
+        seen.add("x86_pkg_temp")
+    acpitz = [v for rs in counted["acpitz"].values() for v, _, _ in rs if v is not None]
+    void = []
+    if admit is not None and admit >= ACPITZ_VOID_C:
+        void.append(f"acpitz {admit:.1f} C as {block} started")
+    if acpitz and max(acpitz) >= ACPITZ_VOID_C:
+        void.append(f"acpitz reached {max(acpitz):.1f} C during {block}")
+    pkg_max, spells = {}, {}
+    for zone, rs in sorted(counted["x86_pkg_temp"].items()):
+        rs.sort(key=lambda r: r[1])
+        vals = [v for v, _, _ in rs if v is not None]
+        if vals:
+            pkg_max[zone] = max(vals)
+        first = prev_t0 = None
+        longest = 0.0
+        for v, t0, t1 in rs:
+            if prev_t0 is not None and t1 - prev_t0 > 2 * HEAT_SAMPLE_S:
+                first = None  # a gap between two readings breaks the spell
+            if v is None or v <= PKG_VOID_C:
+                first = None
+            else:
+                first = t1 if first is None else first
+                longest = max(longest, t0 - first)
+            prev_t0 = t0
+        spells[zone] = round(longest, 3)
+        if longest >= PKG_VOID_S:
+            void.append(f"package {os.path.basename(zone)} above {PKG_VOID_C:g} C for "
+                        f"{longest:.1f} s during {block}")
+    pkg_n = sum(1 for rs in counted["x86_pkg_temp"].values() for v, _, _ in rs if v is not None)
+    missing = [name for name, ok in (("acpitz", acpitz), ("package", pkg_n)) if not ok]
+    partial = []
+    for name, kind in (("acpitz", "acpitz"), ("package", "x86_pkg_temp")):
+        # ⟨r2, sol⟩ Per zone (a healthy zone never masks a blind one), and the
+        # block's ends count: S -> the first readable reading, the last -> E. A
+        # zone read in the block with no readable reading has a gap of E - S.
+        for zone, zs in sorted(counted[kind].items()):
+            rs = [(S, S)] + sorted((t0, t1) for v, t0, t1 in zs if v is not None) + [(E, E)]
+            g = max(b[1] - a[0] for a, b in zip(rs, rs[1:]))
+            if g > 2 * HEAT_SAMPLE_S:
+                partial.append(f"{name} {os.path.basename(zone)} gap {g:.1f} s")
+    return dict(acpitz_max_c=max(acpitz, default=None), pkg_max_c=pkg_max,
+                block_s=round(E - S, 3), partial=partial,
+                pkg_spell_s=spells,
+                counted={"acpitz": len(acpitz), "pkg": pkg_n}, filtered=filtered,
+                unreadable={"acpitz": sum(1 for rs in counted["acpitz"].values()
+                                          for v, _, _ in rs if v is None),
+                            "pkg": sum(1 for rs in counted["x86_pkg_temp"].values()
+                                       for v, _, _ in rs if v is None)},
+                watch_cpu_s=round(cpu_ns / 1e9, 6), gap=gap, note=notes[0] if notes else None,
+                kinds_seen=sorted(seen), missing=missing, void=void)
+
+
+def heat_settings(args):
+    """⟨TLS-312⟩ Read the watch's test hooks (only reached under a test, or unset)
+    and the A/A mode into the module state; the refusal text, or None."""
+    global WATCH_ON, WATCH_OFF_WHY, BARRIERS, HANG, HEAT_SAMPLE_S, PKG_VOID_S, AA_MODE
+    for name, lo, hi in (("CDO_SPEED_HEAT_SAMPLE_S", 0.001, 3600),
+                         ("CDO_SPEED_PKG_VOID_S", 0.001, 3600)):
+        if name in os.environ:
+            v, bad = bounded(name, os.environ[name], lo, hi)
+            if bad:
+                return bad
+            if name == "CDO_SPEED_HEAT_SAMPLE_S":
+                HEAT_SAMPLE_S = v
+            else:
+                PKG_VOID_S = v
+    watch = os.environ.get("CDO_SPEED_HEAT_WATCH")
+    if watch is not None:
+        if watch not in ("on", "off"):
+            return f"CDO_SPEED_HEAT_WATCH ('{watch}') must be on or off"
+        if watch == "off":
+            WATCH_ON, WATCH_OFF_WHY = False, "CDO_SPEED_HEAT_WATCH=off"
+    spec = os.environ.get("CDO_SPEED_TEST_BARRIERS")
+    if spec:
+        folder, _, points = spec.partition(":")
+        folder, _, secs = folder.partition("@")
+        BARRIERS = (folder, set(p for p in points.split(",") if p),
+                    float(secs) if secs else 600.0)
+    spec = os.environ.get("CDO_SPEED_THERMAL_READ_HANG")
+    if spec:
+        suffix, _, n = spec.partition("@")
+        dies = n.endswith("!")
+        n = n.removesuffix("!")
+        HANG = (suffix, int(n) if n.isdigit() else 1, dies)
+    if args.aa_heat_watch:
+        exes = [args.base_exe, args.head_exe]
+        try:
+            same = (all(exes) and os.path.realpath(exes[0]) == os.path.realpath(exes[1])
+                    and file_sha256(exes[0]) == file_sha256(exes[1]))
+        except OSError:
+            same = False
+        if not same:
+            return ("--aa-heat-watch needs one prebuilt binary on both sides "
+                    "(--base-exe and --head-exe: the same file and sha256)")
+        if (args.rounds, args.max_rounds, args.warm_samples) != (3, 3, 2):
+            return "--aa-heat-watch needs --rounds 3 --max-rounds 3 --warm-samples 2 (fixed calls)"
+        AA_MODE = args.aa_heat_watch
+        if AA_MODE == "off":
+            WATCH_ON, WATCH_OFF_WHY = False, "--aa-heat-watch off"
+    return None
+
+
+def heat_void():
+    """⟨TLS-312⟩ [(block, why)]: the watched blocks the owner's heat rule voids."""
+    return [(b, why) for b, d in DURING.items() for why in d["void"]] + ADMIT_VOID
+
+
+def void_now(calls_only=False):
+    """⟨TLS-312⟩ (VOID line or None, speed.json's `void` list): a host suspend
+    (TLS-190; `calls_only` as Suspends.void) and the heat rule, both reasons on one
+    line when both hold. Never in the A/A mode (it judges nothing)."""
+    line, void = SUSPENDS.void(calls_only) if SUSPENDS is not None else (None, [])
+    heat = heat_void()
+    if not heat or AA_MODE:
+        return line, void
+    text = f"heat (nominal {HEAT_SAMPLE_S:g} s polling): {'; '.join(w for _, w in heat)}"
+    void = void + [dict(where=b, why=w, source="heat") for b, w in heat]
+    tail = ": nothing is judged; re-run"
+    if line:
+        return f"{line.removesuffix(tail)}; {text}{tail}", void
+    return f"VOID: {text}{tail}", void
+
+
 def hot_label():
-    """⟨TLS-311⟩ " HOT: ..." when a timed block ran at or above COOL_C, else ""."""
+    """⟨TLS-311⟩ " HOT: ..." when a timed block ran at or above COOL_C, else "".
+    ⟨TLS-312⟩ Also a block whose watch read acpitz at or above COOL_C during it,
+    and a bound that is not the default (on every line that carries this)."""
     hot = [(b, r["hot_c"]) for b, r in HEAT if r and r["hot"]]
-    if not hot:
-        return ""
-    return (f" HOT: acpitz at or above {COOL_C:.1f} C before "
-            f"{', '.join(f'{b} ({t:.1f} C)' for b, t in hot)}")
+    during = [(b, d["acpitz_max_c"]) for b, d in DURING.items()
+              if d["acpitz_max_c"] is not None and d["acpitz_max_c"] >= COOL_C]
+    parts = []
+    if hot:
+        # Cut, never rounded, to .1f: 99.999 C must not read as 100.0 (review r1, Fable M10).
+        parts.append(f"acpitz at or above {COOL_C:.1f} C before "
+                     f"{', '.join(f'{b} ({math.floor(t * 10) / 10:.1f} C)' for b, t in hot)}")
+    if during:
+        # :g, never .1f: 99.999 C must not read as the VOID bound's 100.0.
+        parts.append(f"acpitz reached {', '.join(f'{t:g} C during {b}' for b, t in during)}")
+    label = f" HOT: {'; '.join(parts)}" if parts else ""
+    if COOL_C != 80:
+        label += f" (heat bound CDO_SPEED_COOL_C={COOL_C:g} C, default 80 C)"
+    return label
+
+
+def watch_label():
+    """⟨TLS-312⟩ " (heat not watched: ...)": per kind (acpitz, package) the blocks
+    with no reading of it, a block the watch did not cover, or the watch off. A
+    readable acpitz never hides a missing package check; a gap is never cool."""
+    if not WATCH_ON:
+        return f" (heat not watched: {WATCH_OFF_WHY})"
+    items = []
+    for name, kind in (("acpitz", "acpitz"), ("package", "x86_pkg_temp")):
+        if DURING and not any(kind in d["kinds_seen"] for d in DURING.values()):
+            items.append(f"{name}: no {kind} zone readable")
+            continue
+        blocks = [b for b, d in DURING.items() if name in d["missing"]]
+        if blocks:
+            items.append(f"{name} in {', '.join(blocks)}: no reading inside the block")
+    items += [f"{b}: {d['gap']}" for b, d in DURING.items() if d["gap"]]
+    items += [f"{b}: partly watched: {p}" for b, d in DURING.items() for p in d["partial"]]
+    return f" (heat not watched: {'; '.join(items)})" if items else ""
 
 
 def heat_json():
-    """⟨TLS-311⟩ speed.json's heat fields (`cool_waits`: null for a block with no zone)."""
+    """⟨TLS-311⟩ speed.json's heat fields (`cool_waits`: null for a block with no
+    zone). ⟨TLS-312⟩ Each watched block's `during` record, `hot` entries a
+    watch saw (`during_c`), `heat_void` and the watch's settings."""
+    hot = {b: dict(block=b, acpitz_c=r["hot_c"]) for b, r in HEAT if r and r["hot"]}
+    for b, d in DURING.items():
+        if d["acpitz_max_c"] is not None and d["acpitz_max_c"] >= COOL_C:
+            hot.setdefault(b, dict(block=b, acpitz_c=None))["during_c"] = d["acpitz_max_c"]
+    waits = []
+    for b, r in HEAT:
+        w = dict(block=b, **(r or {}))
+        if b in DURING:
+            w["during"] = DURING[b]
+        waits.append(w)
     return dict(cool_c=COOL_C, cool_wait_s=COOL_WAIT_S, heat_note=COOL_NOTE,
-                cool_waits=[dict(block=b, **r) if r else dict(block=b) for b, r in HEAT],
-                hot=[dict(block=b, acpitz_c=r["hot_c"]) for b, r in HEAT if r and r["hot"]])
+                cool_waits=waits, hot=list(hot.values()),
+                heat_watch=dict(mode="on" if WATCH_ON else WATCH_OFF_WHY,
+                                sample_s=HEAT_SAMPLE_S, pkg_void_s=PKG_VOID_S,
+                                acpitz_void_c=ACPITZ_VOID_C, pkg_void_c=PKG_VOID_C),
+                heat_void=[dict(block=b, why=w) for b, w in heat_void()],
+                watch_cpu_s=round(sum(d["watch_cpu_s"] for d in DURING.values()), 6))
 
 
-def write_partial(verdict, failed):
+def write_partial(verdict, failed, void=None):
     """⟨TLS-311⟩ A run that stops before its verdict's speed.json still records
     its heat (a hot block must never vanish with the exit path)."""
     if OUTDIR and HEAT:
-        write_speed_json(OUTDIR, dict(verdict=verdict, failed=failed, **heat_json()))
+        extra = {} if void is None else dict(void=void)
+        write_speed_json(OUTDIR, dict(verdict=verdict, failed=failed, **extra, **heat_json()))
 
 
 def under_test():
@@ -3301,6 +3738,11 @@ def main():
     ap.add_argument("--warm-samples", type=int, default=WARM_SAMPLES, choices=[1, 2],
                     help="warm-up passes on fresh servers, the second flipped (default 2; "
                          "1 = one pass, base built first: a quick look, biased under load)")
+    ap.add_argument("--aa-heat-watch", choices=["on", "off"],
+                    help="TLS-312: the heat watch's A/A, not a gate: one prebuilt binary on both "
+                         "sides (--base-exe = --head-exe), --rounds 3 --max-rounds 3 "
+                         "--warm-samples 2, the watch on or off; prints `A/A (not a gate "
+                         "verdict)`, never PASS, FAIL or VOID")
     args = ap.parse_args()
     # TLS-25: each round times a routine no round timed before, so there are at most as many
     # rounds as routines. Refused here, before anything is built or started: a run asked for
@@ -3334,9 +3776,17 @@ def main():
         return 2
     # ⟨TLS-311⟩ A stand-in zone folder only under a test (defence in depth: an
     # older land, whose hook list lacks it, must not pass one through to a gate).
-    if os.environ.get("CDO_SPEED_THERMAL_DIR") is not None and not under_test():
-        log("REFUSED: CDO_SPEED_THERMAL_DIR is a test hook (a stand-in thermal zone "
-            "folder): unset it for a real run")
+    # ⟨TLS-312⟩ And the heat watch's hooks: any of them could switch the watch off
+    # or change what it sees, so a gate (cdo-gate, land) can never run with one.
+    for name in HEAT_TEST_HOOKS:
+        if os.environ.get(name) is not None and not under_test():
+            why = ("a stand-in thermal zone folder" if name == "CDO_SPEED_THERMAL_DIR"
+                   else "the heat watch's")
+            log(f"REFUSED: {name} is a test hook ({why}): unset it for a real run")
+            return 2
+    refusal = heat_settings(args)
+    if refusal:
+        log(f"REFUSED: {refusal}")
         return 2
     # ⟨ENG-110⟩ VERIFY parses every hit again: never in a timed run.
     if os.environ.get("ALSEM_IR_CACHE_VERIFY"):
@@ -3577,6 +4027,7 @@ def main():
     trigger, unstable, kept, set_aside, raw2 = [], [], set(), [], []
     passes = args.warm_samples
     rnd = 0
+    aa_end = None
     try:
         p = 0
         while p < passes:
@@ -3591,41 +4042,53 @@ def main():
             wait_cool(f"warm-up {p + 1}")
             calm.append(wait_calm(f"warm-up {p + 1} of {passes}"))
             recheck_heat(f"warm-up {p + 1}")
+            # ⟨TLS-312⟩ The pass's heat watch: started (and S taken) before its
+            # stall share starts; E and the share are taken in the `finally` as
+            # the pass's work ends, the watch finished after them (so its join is
+            # in no window) and before any verdict path (CallFailed, a stop).
+            watch = HeatWatch(f"warm-up {p + 1}")
             # The pass's stall share also covers its untimed rebuild (TLS-79).
             cur = (f"warm-up {p + 1}", Stalls())
-            exes = {"base": base_exe, "head": head_exe}
-            first = "base" if p % 2 == 0 else "head"
-            second = "head" if first == "base" else "base"
-            log(f"round 0, warm-up {p + 1} of {passes} (fresh servers; "
-                f"{first} builds first)")
-            # ⟨TLS-79⟩ Each side's model build is timed with the other side's
-            # server closed: with the first side's model resident (its server
-            # idle, 0.00-0.01 s CPU), the second build cost x1.06-x1.29 CPU in
-            # six pairs of one binary against itself, and x0.85-x0.99 with the
-            # first server closed (2026-11-15). Then the first side is started
-            # again and builds untimed, so the remaining warm-up calls and the
-            # rounds have both servers.
-            _, b_tool, b_args = WARM_UP[0]
-            tag = f"r0.{p + 1}"
-            servers[first] = Server(exes[first], ws, outdir, f"{first}{p + 1}")
-            timed_call(servers[first], first, "build", b_tool, b_args, 0, p, tag, records)
-            peaks[first] = max(peaks[first], servers[first].peak_mib())
-            servers.pop(first).close()
-            servers[second] = Server(exes[second], ws, outdir, f"{second}{p + 1}")
-            timed_call(servers[second], second, "build", b_tool, b_args, 0, p, tag, records)
-            servers[first] = Server(exes[first], ws, outdir, f"{first}{p + 1}-again")
-            SUSPENDS.note(f"before {tag} build {first} again (untimed)")
             try:
-                wall, cpu, _, code, err = servers[first].call(b_tool, b_args)
+                stop_if_void_at_admission(f"warm-up {p + 1}")
+                exes = {"base": base_exe, "head": head_exe}
+                first = "base" if p % 2 == 0 else "head"
+                second = "head" if first == "base" else "base"
+                log(f"round 0, warm-up {p + 1} of {passes} (fresh servers; "
+                    f"{first} builds first)")
+                # ⟨TLS-79⟩ Each side's model build is timed with the other side's
+                # server closed: with the first side's model resident (its server
+                # idle, 0.00-0.01 s CPU), the second build cost x1.06-x1.29 CPU in
+                # six pairs of one binary against itself, and x0.85-x0.99 with the
+                # first server closed (2026-11-15). Then the first side is started
+                # again and builds untimed, so the remaining warm-up calls and the
+                # rounds have both servers.
+                _, b_tool, b_args = WARM_UP[0]
+                tag = f"r0.{p + 1}"
+                servers[first] = Server(exes[first], ws, outdir, f"{first}{p + 1}")
+                timed_call(servers[first], first, "build", b_tool, b_args, 0, p, tag, records)
+                peaks[first] = max(peaks[first], servers[first].peak_mib())
+                servers.pop(first).close()
+                servers[second] = Server(exes[second], ws, outdir, f"{second}{p + 1}")
+                timed_call(servers[second], second, "build", b_tool, b_args, 0, p, tag, records)
+                servers[first] = Server(exes[first], ws, outdir, f"{first}{p + 1}-again")
+                SUSPENDS.note(f"before {tag} build {first} again (untimed)")
+                try:
+                    wall, cpu, _, code, err = servers[first].call(b_tool, b_args)
+                finally:
+                    SUSPENDS.note(f"during {tag} build {first} again (untimed)")
+                log(f"  {tag} {'build':<12} {first:<5} wall {wall:7.2f} s  cpu {cpu:7.2f} s"
+                    f"  (again, untimed: the server the remaining calls use)")
+                if code != 0:
+                    raise CallFailed(f"{tag} build (again) on {first} exited {code}", err)
+                run_round(0, servers, records, warm_pass=p, skip=1)
             finally:
-                SUSPENDS.note(f"during {tag} build {first} again (untimed)")
-            log(f"  {tag} {'build':<12} {first:<5} wall {wall:7.2f} s  cpu {cpu:7.2f} s"
-                f"  (again, untimed: the server the remaining calls use)")
-            if code != 0:
-                raise CallFailed(f"{tag} build (again) on {first} exited {code}", err)
-            run_round(0, servers, records, warm_pass=p, skip=1)
-            blocks.append((cur[0], cur[1].share()))
-            cur = None
+                try:
+                    watch.end()
+                    blocks.append((cur[0], cur[1].share()))
+                finally:  # the block's heat is never lost (review r1, Fable M3)
+                    cur = None
+                    watch.finish()
             p += 1
             # ⟨TLS-111, note §5.2⟩ A judged warm-up row that fails while its two
             # passes disagree beyond CONTRADICTED_SPREAD: ONE more flipped pair
@@ -3638,6 +4101,12 @@ def main():
                 # instructions included, for the same-order check below.
                 raw2 = failing(after2, raw=True)
                 trigger = contradicted(fails2)
+                if trigger and AA_MODE:
+                    # ⟨TLS-312 r1, sol⟩ An A/A attempt has fixed calls: an extra pair voids it.
+                    write_partial("A/A", ["rejected: an extra warm-up pair would run"])
+                    log("A/A (not a gate verdict): attempt rejected: the warm-up passes "
+                        "contradict, so an extra pair would run (the calls are not fixed)")
+                    return 2
                 if trigger:
                     passes = 4
                     kept = {r["call"] for r in after2 if r["judged"]}
@@ -3669,10 +4138,23 @@ def main():
             cur = ("rounds", Stalls())
             while True:
                 rnd += 1
+
                 # ⟨TLS-311⟩ Each round (an extra one too) waits for heat, outside
-                # the block's stall share.
-                cur[1].exclude(lambda: wait_cool(f"round {rnd}"))
-                run_round(rnd, servers, records)
+                # the block's stall share. ⟨TLS-312⟩ Then its admission read and
+                # its heat watch's start; the watch's finish is excluded too.
+                def admit(rnd=rnd):
+                    barrier(f"round-wait:{rnd}")
+                    wait_cool(f"round {rnd}")
+                    recheck_heat(f"round {rnd}")
+                    return HeatWatch(f"round {rnd}")
+
+                watch = cur[1].exclude(admit)
+                try:
+                    stop_if_void_at_admission(f"round {rnd}")
+                    run_round(rnd, servers, records)
+                finally:
+                    watch.end()
+                    cur[1].exclude(watch.finish)
                 if rnd < args.rounds:
                     continue
                 _, noisy = judge([dict(r) for r in records if r["round"] > 0])
@@ -3682,6 +4164,11 @@ def main():
                 break
             blocks.append((cur[0], cur[1].share()))
             cur = None
+        if AA_MODE:
+            # ⟨TLS-312 r1, sol⟩ The A/A's end reads as the timed work ends, before the
+            # untimed IR fill, its builds and the verdict. ⟨r2, sol⟩ Taken in the last
+            # block's finish() right at E, before the watch's join (both arms alike).
+            aa_end = watch.end_read
         for side in servers:
             peaks[side] = max(peaks[side], servers[side].peak_mib())
     except CallFailed as e:
@@ -3690,16 +4177,23 @@ def main():
             blocks.append((cur[0], cur[1].share()))
         # ⟨TLS-190⟩ A failed call in a window a suspend overlapped is VOID, not
         # FAIL (the call after a resume runs cold; a re-run shows a real failure again).
-        void_line, _ = SUSPENDS.void()
-        log(f"{'call failed' if void_line else 'FAIL'}: {what}; nothing is judged on a failed call")
+        # ⟨TLS-312⟩ And so is one in a run the heat rule voids (the blocks' watches
+        # were finished in their own `finally`, before this).
+        void_line, void = void_now()
+        log(f"{'call failed' if void_line or AA_MODE else 'FAIL'}: {what}; "
+            "nothing is judged on a failed call")
         for line in err or ["(no stderr)"]:
             log(f"  | {line}")
+        if AA_MODE:
+            write_partial("A/A", [f"call failed: {what}"])
+            log(f"A/A (not a gate verdict): call failed{hot_label()}{watch_label()}")
+            return 2
         if void_line:
-            write_partial("VOID", [f"call failed: {what}", void_line])
-            log(void_line + hot_label())
+            write_partial("VOID", [f"call failed: {what}", void_line], void)
+            log(void_line + hot_label() + watch_label())
             return suspend_log.VOID_EXIT
         write_partial("FAIL", [f"call failed: {what}"])
-        label = under_load_label(calm, blocks) + hot_label() + SUSPENDS.label()
+        label = under_load_label(calm, blocks) + hot_label() + SUSPENDS.label() + watch_label()
         if label:
             log(f"FAIL{label}")
         return 1
@@ -3844,7 +4338,7 @@ def main():
     load_label = under_load_label(calm, blocks)
     flags = clock_cpi_flags(warm_rows + rows)
     label = (load_label + hot_label() + SUSPENDS.label() + clock_cpi_label(flags)
-             + ir_label)
+             + ir_label + watch_label())
     # ⟨TLS-168⟩ Every CLOCK row that passed on its instructions, its CPU (and a
     # rounds row's wall) ratio with it, so a pass never hides what was not judged.
     if clock_judged:
@@ -3876,11 +4370,26 @@ def main():
                       f"x{CONTRADICTED_SPREAD}: {'; '.join(unstable)} (cannot run, exit 2)")
     # ⟨TLS-190⟩ VOID first: a suspend in the window makes every number suspect.
     # In `failed` too (as HOST UNSTABLE), so `not failed` never reads as a pass.
-    void_line, void = SUSPENDS.void()
+    # ⟨TLS-312⟩ And the owner's heat rule, from the blocks' watches.
+    void_line, void = void_now()
     if void_line:
         failed.append(void_line)
     verdict = ("VOID" if void_line else "HOST UNSTABLE" if unstable else "FAIL" if failed
                else "PASS")
+    aa = None
+    if AA_MODE:
+        # ⟨TLS-312⟩ The A/A judges nothing: what it records for the eligibility
+        # check, the same on both arms (the end reads as the last timed block
+        # ended, the cores, the binary, each block's E - S: the CPU-cost
+        # denominator), and the verdict it would have had.
+        _, _, end_fresh, end_reads = aa_end
+        end_pkg = [v for v, _, _ in end_reads["x86_pkg_temp"].values() if v is not None]
+        aa = dict(watch=AA_MODE, would_be=verdict, affinity=sorted(os.sched_getaffinity(0)),
+                  exe=os.path.realpath(args.base_exe), sha256=file_sha256(args.base_exe),
+                  end_acpitz_c=end_fresh, end_pkg_c=max(end_pkg, default=None),
+                  block_s=dict(BLOCK_S),
+                  heat_void=[dict(block=b, why=w) for b, w in heat_void()])
+        verdict = "A/A"
     with open(os.path.join(outdir, "speed.json"), "w") as f:
         json.dump(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
                        workspace=ws, rounds=rnd,
@@ -3897,7 +4406,7 @@ def main():
                        # ⟨TLS-311⟩ The heat waits, per timed block.
                        **heat_json(),
                        suspended=[dict(where=w, seconds=s) for w, s in SUSPENDS.seen],
-                       void=void,
+                       void=void, aa=aa,
                        # The warm-up passes run (4 after an extra pair), and
                        # the passes asked (--warm-samples).
                        pressure_unknown=unknown, warm_samples=passes,
@@ -3923,9 +4432,13 @@ def main():
     # Every failure is printed, a HOST UNSTABLE run's too (a memory failure stays one).
     for line in failed:
         if line != void_line:
-            log(f"{'not judged' if void_line else 'FAIL'}: {line}")
+            log(f"{'not judged' if void_line or AA_MODE else 'FAIL'}: {line}")
+    if AA_MODE:
+        log(f"A/A (not a gate verdict): watch {AA_MODE}, would be {aa['would_be']}{label}; "
+            f"{instr_text}")
+        return 0
     if void_line:
-        log(void_line + hot_label())
+        log(void_line + hot_label() + watch_label())
         return suspend_log.VOID_EXIT
     if unstable:
         log(f"HOST UNSTABLE{label}; {instr_text}")
@@ -3956,16 +4469,20 @@ if __name__ == "__main__":
             if SUSPENDS is not None and SUSPENDS.seen:
                 print(f"cdo-speed:{SUSPENDS.label()}", file=sys.stderr, flush=True)
             # ⟨TLS-311⟩ And that a block ran hot, on a line cdo-gate's summary quotes.
-            if hot_label():
-                print(f"cdo-speed: CANNOT RUN{hot_label()}", file=sys.stderr, flush=True)
+            # ⟨TLS-312 r1⟩ Also when only the watch's coverage note is set (sol); never
+            # for a non-default bound alone, which is no heat reading (Fable M1).
+            cover = watch_label() if DURING else ""
+            if " HOT:" in hot_label() or cover:
+                print(f"cdo-speed: CANNOT RUN{hot_label()}{cover}", file=sys.stderr, flush=True)
             # ⟨TLS-190⟩ VOID only when the suspend fell inside the timed calls: one
             # only in the slot wait leaves a setup error (exit 2) seen at once.
-            if SUSPENDS is not None:
-                void_line, _ = SUSPENDS.void(calls_only=True)
-                if void_line:
-                    write_partial("VOID", [msg, void_line])
-                    log(void_line + hot_label())
-                    sys.exit(suspend_log.VOID_EXIT)
+            # ⟨TLS-312⟩ Or when a block that ran is void by the heat rule (its watch
+            # was finished in the block's own `finally`, before this).
+            void_line, void = void_now(calls_only=True) if not AA_MODE else (None, [])
+            if void_line:
+                write_partial("VOID", [msg, void_line], void)
+                log(void_line + hot_label() + watch_label())
+                sys.exit(suspend_log.VOID_EXIT)
             write_partial("CANNOT RUN", [msg])
             sys.exit(2)
         raise
