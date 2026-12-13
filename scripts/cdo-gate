@@ -70,13 +70,16 @@
 # scripts/timed-hosts is open (`cdo-speed --timed-host`); elsewhere a gate that would run it
 # stops before it takes the slot. There every build uses the entry's number of jobs, and in a
 # small container (scripts/mem-floor) the speed phase's builds end before the test build
-# starts. A passing full gate on a clean, committed tree whose speed phase passed writes the
-# proof `<git common dir>/speed-passed/<tree>`: `speed-passed base=<the base it timed against>
-# tree=<tree> entry=<blob of scripts/timed-hosts> host=<the entry's machine> grammar=<the
-# one grammar commit cdo-speed built both sides with>`. No proof when a side was built from more
-# than its commit, that grammar and the compilers (cdo-speed's build key), or the two from
-# different grammars. `--may-publish` reads it; only an entry that the published master has too
-# counts there. The proof stops mistakes: whoever can write it by hand can also push.
+# starts. ⟨TLS-330⟩ On every host a passing full gate on a clean, committed tree whose speed
+# phase passed writes the proof `<git common dir>/speed-passed/<tree>`: `speed-passed base=<the
+# base it timed against> tree=<tree> entry=<blob of scripts/timed-hosts; on x86-64: x86_64>
+# host=<the entry's machine; on x86-64: x86_64> grammar=<the one grammar
+# commit cdo-speed built both sides with>`. No proof when cdo-speed judged with a test hook set
+# (its speed.json's `test_hooks`), when a side was built from more than its
+# commit, that grammar and the compilers (cdo-speed's build key), or the two from different
+# grammars. `--may-publish` reads it; only an entry that the published master has too counts
+# there. The proof stops mistakes: whoever can write it by hand can also push. What may go out
+# without it, and how the owner says so: `publish_check`, `owner_yes`.
 #
 # ⟨TLS-232⟩ `--skip-proven` (scripts/land passes it; refused with --only): a
 # test phase is skipped when a pass record proves it: a passing run on the
@@ -341,83 +344,183 @@ product_paths() {
     return "$found"
 }
 
-# ⟨TLS-323⟩ `--publishes-product <from> <commit>`, in the git checkout this runs in: whether
-# taking the published master from <from> to <commit> publishes product code, and if so
-# whether it may, as far as that is known without a timing. Exit 0: product code, and it may;
-# 1: product code, and it may not; 3: none; anything else: not known, and the caller refuses.
-# Prints the first product path, on 1 also why not (the end of "<path> is product code, and").
+# ⟨TLS-323⟩ `--publishes-product <from> <commit> [--owner-yes=<id>] [--no-speed]`, in the git
+# checkout this runs in: whether taking the published master from <from> to <commit> publishes
+# product code, and if so whether it may, as far as that is known without a timing. Exit 0:
+# product code, and it may go on to its speed check; 4: product code, and the owner let it go
+# without one; 1: refused; 3: no product code; anything else: not known, and the caller refuses.
+# Prints the path it is about, then on 1 why not, else the owner's yes when one was used.
+# `--no-speed`: the caller will run no speed check.
 # The path rule is land's `presubmit_exempt` (`land_and_cdo_gate_have_one_publish_rule`), all
-# of tests/ and the nextest config, which can't change speed. Not `product_paths` above: the
-# speed check itself must be fixable from a host that can't pass it yet.
-# Product code may not go out
-#   - with a change under scripts/: the landing's own scripts time it and write the proof, so
-#     they must be the published master's;
-#   - with a change to a [profile.release*] section, unless only cargo's own files change: the
-#     check builds release-fast, and what ships, release-ship, is never timed;
-#   - from a machine whose entry is not open, or not the one the published master has.
+# of tests/, the nextest config and the root .gitignore and .mcp.json, which can't change
+# speed (.gitattributes can: it decides what `git archive` hands a build). Not `product_paths`
+# above: the speed check itself must be fixable from a host that can't pass it yet.
+# Never, not with a yes either (landing the two apart is free):
+#   - product code with a change under scripts/: the landing's own scripts time it and write
+#     the proof, so they must be the published master's;
+#   - product code with a changed build profile, unless only cargo's own files change.
+# ⟨TLS-330⟩ Only with the owner's yes (`owner_yes`), which names the reasons it covers:
+#   - speed: product code without a speed check (`--no-speed`, or no proof of a PASS), or from
+#     a machine whose entry is not open, or not the one the published master has;
+#   - profile: a changed build profile: what ships, release-ship, is never timed;
+#   - entry: a change to the timed-hosts list, which says what may time.
 publish_exempt='^(docs/|scripts/|\.claude/|\.kraken/|\.github/|\.agent/|[^/]+\.md$)'
 publishes_product() {
-    local rc=0
-    publish_check "$1" "$2" || rc=$?
-    ((rc > 1)) || printf '%s\n' "$p_path"
-    ((rc != 1)) || printf '%s\n' "$p_why"
+    local said rc=0
+    publish_check "$@" || rc=$?
+    said=$p_yes
+    ((rc != 1)) || said=$p_why
+    [[ "$rc" == 2 || -z "$p_path$said" ]] || printf '%s\n' "$p_path" ${said:+"$said"}
     return "$rc"
 }
-# The same, with the answer in p_path, p_why and (on 0) p_blob and p_host, the entry.
+# The same for <from> <commit> <question id or ""> <1: no speed check will run, or "">, with
+# the answer in p_path, p_why, p_yes, p_tree, p_profile (",profile" when one changed) and, on
+# 0, p_blob and p_host, the entry.
 publish_check() {
-    local paths product with hosts=timed-hosts before after said rc=0
-    p_path="" p_why="" p_blob="" p_host=""
-    paths=$(git diff -z --no-renames --ignore-submodules=none --name-only "$1" "$2" | tr '\n\0' '\001\n') || return 2
+    local paths product with hosts=timed-hosts before after said why="" rc=0
+    p_path="" p_why="" p_yes="" p_allowed="" p_tree="" p_profile="" p_blob="" p_host=""
+    paths=$(git diff -z --no-renames --ignore-submodules=none --name-only "$1" "$2" | tr '\n\0' '\001\n') \
+        && p_tree=$(git rev-parse --verify -q "$2^{tree}") || return 2
     # Only grep's own exit 1 means "no such path". A pipe, not `<<<`: a here-string
     # bash can't make (a full disk) is an exit 1 too.
-    product=$(printf '%s\n' "$paths" | grep -vE "$publish_exempt|^tests/|^\.config/nextest\.toml\$|^\$") || rc=$?
-    case "$rc" in
-        0) p_path=${product%%$'\n'*} ;;
-        1) return 3 ;;
-        *) return 2 ;;
-    esac
-    with=$(printf '%s\n' "$paths" | grep '^scripts/') || rc=$?
+    product=$(printf '%s\n' "$paths" | grep -vE "$publish_exempt|^tests/|^\.config/nextest\.toml\$|^\.gitignore\$|^\.mcp\.json\$|^\$") || rc=$?
     case "$rc" in
         0)
-            p_why="the same landing changes ${with%%$'\n'*}: land the scripts first"
-            return 1
-            ;;
-        1) rc=0 ;;
-        *) return 2 ;;
-    esac
-    with=$(printf '%s\n' "$product" | grep -vxE 'Cargo\.(toml|lock)|\.cargo/config(\.toml)?') || rc=$?
-    case "$rc" in
-        0)
-            before=$(release_profiles "$1") && after=$(release_profiles "$2") || return 2
-            if [[ "$before" != "$after" ]]; then
-                p_why="the same landing changes ${with%%$'\n'*} and a [profile.release*] section: land the profile apart (what ships, release-ship, is never timed, so a PASS says nothing about its profile)"
-                return 1
-            fi
+            p_path=${product%%$'\n'*}
+            with=$(printf '%s\n' "$paths" | grep '^scripts/') || rc=$?
+            case "$rc" in
+                0)
+                    p_why="$p_path is product code, and the same landing changes ${with%%$'\n'*}: land the scripts first"
+                    return 1
+                    ;;
+                1) ;;
+                *) return 2 ;;
+            esac
             ;;
         1) ;;
         *) return 2 ;;
     esac
-    if ! said=$("$(dirname "$0")/cdo-speed" --timed-host 2>&1); then
-        p_why="product landings need a speed check, which this host can't give: ${said#cdo-speed: }"
+    # A yes that doesn't hold stops the landing also where none was needed.
+    [[ -z "${3:-}" ]] || owner_yes "$3" "$1" "$p_tree" || return 1
+    if [[ -z "$p_path" ]]; then
+        rc=0
+        # [-]: the checks that look for scripts run by name must not take this for one.
+        p_path=$(printf '%s\n' "$paths" | grep -x 'scripts/timed[-]hosts') || rc=$?
+        case "$rc" in
+            0) ;;
+            1) return 3 ;;
+            *) return 2 ;;
+        esac
+        [[ "$p_allowed" != entry ]] || return 3
+        refuse_for_yes entry "$1" "$p_path says which machines may time speed, and only the owner changes that"
         return 1
     fi
-    p_blob=$(sed -n 's/.*"blob": "\([0-9a-f]\{40\}\)".*/\1/p' <<<"$said")
-    p_host=$(sed -n 's/.*"machine": "\([^"]*\)".*/\1/p' <<<"$said")
-    if [[ -z "$p_blob" || "$(git ls-tree --full-tree --format='%(objectname)' "$1:scripts" $hosts)" != "$p_blob" ]]; then
-        p_why="the $hosts entry this machine goes by is not the one in origin's master ${1:0:8}: publish the entry first"
+    before=$(shipped_profiles "$1") && after=$(shipped_profiles "$2") || return 2
+    if [[ "$before" != "$after" ]]; then
+        rc=0
+        with=$(printf '%s\n' "$product" | grep -vxE 'Cargo\.(toml|lock)|\.cargo/config(\.toml)?') || rc=$?
+        case "$rc" in
+            0)
+                p_why="${with%%$'\n'*} is product code, and the same landing changes a build profile: land the profile apart (what ships, release-ship, is never timed, so a PASS says nothing about its profile)"
+                return 1
+                ;;
+            1) p_profile=",profile" ;;
+            *) return 2 ;;
+        esac
+    fi
+    rc=0
+    if [[ "$p_allowed" == speed* ]]; then
+        rc=4
+    elif [[ -n "${4:-}" ]]; then
+        why="it lands only with its speed checked: not with --no-speed"
+    elif ! said=$("$(dirname "$0")/cdo-speed" --timed-host 2>&1); then
+        why="product landings need a speed check, which this host can't give: ${said#cdo-speed: }"
+    elif [[ "$(uname -m)" == x86_64 ]]; then
+        p_blob=x86_64 p_host=x86_64
+    else
+        p_blob=$(sed -n 's/.*"blob": "\([0-9a-f]\{40\}\)".*/\1/p' <<<"$said")
+        p_host=$(sed -n 's/.*"machine": "\([^"]*\)".*/\1/p' <<<"$said")
+        [[ -n "$p_blob" && "$(git ls-tree --full-tree --format='%(objectname)' "$1:scripts" $hosts)" == "$p_blob" ]] \
+            || why="the $hosts entry this machine goes by is not the one in origin's master ${1:0:8}: publish the entry first"
+    fi
+    if [[ -n "$why" ]]; then
+        refuse_for_yes "speed$p_profile" "$1" "$p_path is product code, and $why"
         return 1
     fi
+    if [[ -n "$p_profile" && "$p_allowed" != *profile ]]; then
+        with=profile
+        ((rc != 4)) || with=speed,profile # one question has to name both
+        refuse_for_yes "$with" "$1" "$p_path is product code, and it changes a build profile (what ships, release-ship, is never timed, so a PASS says nothing about it)"
+        return 1
+    fi
+    return "$rc"
 }
-# Every [profile.release*] section, with its parts, as each of cargo's files says it at
-# <commit> (cargo still reads the old name .cargo/config).
-release_profiles() {
+# Every build profile that can reach what ships, with its parts, as each of cargo's files says
+# it at <commit> (cargo still reads the old name .cargo/config): all but the named ones, so a
+# new one counts by itself, and a named one too when one that counts inherits it.
+shipped_profiles() {
     local f
     for f in Cargo.toml .cargo/config.toml .cargo/config; do
-        { git show "$1:$f" 2>/dev/null || [[ -z "$(git ls-tree --name-only "$1" -- "$f")" ]]; } \
-            | python3 -c 'import json, sys, tomllib
-p = tomllib.load(sys.stdin.buffer).get("profile", {})
-print(json.dumps({k: v for k, v in p.items() if k.startswith("release")}, sort_keys=True))' 2>/dev/null || return 1
-    done
+        git show "$1:$f" 2>/dev/null || [[ -z "$(git ls-tree --name-only "$1" -- "$f")" ]] || exit 1
+        printf '\0'
+    done | python3 -c 'import json, sys, tomllib
+files = [tomllib.loads(t.decode()).get("profile", {}) for t in sys.stdin.buffer.read().split(b"\0")]
+kept = {k for p in files for k in p} - {"dev", "test", "cdo", "profiling"}
+while more := {p[k].get("inherits", k) for p in files for k in kept & p.keys()} - kept:
+    kept |= more
+print(json.dumps([{k: v for k, v in p.items() if k in kept} for p in files], sort_keys=True))' 2>/dev/null
+}
+# ⟨TLS-330⟩ owner_sentence <reasons> <base> <tree>: what a question to the owner must start
+# with, so the owner reads what this script checks; 1 for reasons it doesn't know.
+owner_sentence() {
+    local what
+    case "$1" in
+        speed) what="product code whose SPEED WAS NEVER MEASURED" ;;
+        profile) what="a changed build profile of what we ship" ;;
+        speed,profile) what="product code whose SPEED WAS NEVER MEASURED, with a changed build profile of what we ship" ;;
+        entry) what="a changed list of the machines that may time speed" ;;
+        *) return 1 ;;
+    esac
+    echo "al-sem: may this go to master once: $what (tree ${3:0:8} on master ${2:0:8})?"
+}
+# refuse_for_yes <reasons> <base> <why>: p_why for a refusal the owner can lift, with the
+# question ready to ask. No script asks it.
+refuse_for_yes() {
+    p_why="$3
+To ask the owner: kraken coord ask --from \"\$KRAKEN_AGENT\" --to owner --kind other --target '$1 $2..$p_tree' \"$(owner_sentence "$1" "$2" "$p_tree") Why: <your reason>. Answer exactly 'Owner: yes'.\"
+Then land nothing else, and give the answered question's id: --owner-yes=<id>"
+}
+# owner_yes <question id> <base> <tree>: 0 when that coord question was asked of the owner about
+# exactly this tree on this base, says so in the words above, and is answered `Owner: yes` and
+# nothing else (a condition is something no script can read). Sets p_allowed, the reasons it
+# covers, and p_yes, its line for the log; on 1 p_why. The base makes it good for one landing:
+# after the push origin's master is another commit.
+# Any process here can write an answer into coord, so kraken's host side also writes the
+# question's target to <owner_yes_dir>/<question id>, in a folder that is read-only here. That
+# file proves that kraken's host side wrote it, not more. It is read each time, never kept.
+# Constant on purpose: no variable, option or test hook may name another folder.
+owner_yes_dir=/run/kraken-secrets/owner-yes
+owner_yes() {
+    local q target reasons sentence file
+    p_why="the owner's yes '$1' doesn't count: "
+    [[ "$1" =~ ^q-[0-9]{8}T[0-9]{6}-[0-9a-f]{8}$ ]] || { p_why+="that is no coord question id"; return 1; }
+    q=$(timeout 30 env CG_COORD_ROOT=/coord kraken coord question "$1" 2>/dev/null) \
+        && target=$(jq -er --arg id "$1" 'select(.id == $id and .to == "owner") | .target' <<<"$q" 2>/dev/null) \
+        || { p_why+="coord has no such question to the owner, or it can't be read"; return 1; }
+    reasons=${target%% *}
+    [[ "$target" == "$reasons $2..$3" ]] && sentence=$(owner_sentence "$reasons" "$2" "$3") \
+        || { p_why+="it is about '$target', and this is $2..$3"; return 1; }
+    jq -e --arg s "$sentence" '.text | startswith($s)' <<<"$q" >/dev/null 2>&1 \
+        || { p_why+="its text doesn't start with '$sentence'"; return 1; }
+    jq -e '.answer == "Owner: yes" or .answer == "Owner: yes\n"' <<<"$q" >/dev/null 2>&1 \
+        || { p_why+="its answer is not exactly 'Owner: yes'"; return 1; }
+    file=$owner_yes_dir/$1
+    [[ -f "$file" && ! -L "$file" && -r "$file" ]] \
+        || { p_why+="kraken's host side has not confirmed it: no regular file $file that can be read"; return 1; }
+    cmp -s "$file" <(echo "$reasons $2..$3") \
+        || { p_why+="kraken's host side confirmed something else: $file doesn't hold just '$reasons $2..$3'"; return 1; }
+    p_why="" p_allowed=$reasons
+    p_yes="owner-yes $1 $reasons ${2:0:8}..${3:0:8}: $(jq -r '.text | gsub("[[:cntrl:]]"; " ")' <<<"$q")"
 }
 # The commit of the grammar clone the builds here read, or nothing when they read more than
 # that commit (cdo-speed's `grammar_rev`: a folder in a clone, a changed or added file; and a
@@ -429,25 +532,30 @@ speed_grammar() {
         && [[ -z "$(pass_flagged "$g")" ]] \
         && git -C "$g" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null
 }
-# `--may-publish <origin's master> <commit>`, asked off x86-64 by land and merge-and-push
-# (TLS-330 is about x86-64): exit 0 only when <commit> publishes no product code, or it may
-# (above) and a proof says its exact tree passed the speed check against exactly that master,
-# on this machine, under its entry, with the grammar as it is now.
+# `--may-publish <origin's master> <commit> [--owner-yes=<id>]`, asked by land and
+# merge-and-push: exit 0 only when <commit> publishes no product code, or it may (above) and a
+# proof says its exact tree passed the speed check against exactly that master, on this machine,
+# under its entry, with the grammar as it is now; or when the owner let it go without (4).
+# Prints the owner's yes when one was used.
 may_publish() {
-    local tree file rc=0
-    publish_check "$1" "$2" || rc=$?
+    local file rc=0
+    publish_check "$@" || rc=$?
     case "$rc" in
-        0) ;;
-        1) echo "cdo-gate: refused: $p_path is product code, and $p_why"; return 1 ;;
-        3) return 0 ;;
-        *) echo "cdo-gate: refused: whether ${2:0:8} publishes product code can't be told"; return 1 ;;
+        0)
+            file="$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed/$p_tree"
+            if [[ "$(cat "$file" 2>/dev/null; echo .)" != "speed-passed base=$1 tree=$p_tree entry=$p_blob host=$p_host grammar=$(speed_grammar)"$'\n.' ]]; then
+                refuse_for_yes "speed$p_profile" "$1" "$p_path is product code, and no proof says that tree ${p_tree:0:8} passed the speed check against origin's master ${1:0:8} on this machine, as it is approved now and with this grammar (a clean clone): run land (or a full cdo-gate) on it"
+                rc=1
+            fi
+            ;;
+        1 | 3 | 4) ;;
+        *) p_why="whether ${2:0:8} publishes product code can't be told" rc=1 ;;
     esac
-    tree=$(git rev-parse --verify -q "$2^{tree}") \
-        && file="$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed/$tree" || file=""
-    if [[ -z "$file" || "$(cat "$file" 2>/dev/null; echo .)" != "speed-passed base=$1 tree=$tree entry=$p_blob host=$p_host grammar=$(speed_grammar)"$'\n.' ]]; then
-        echo "cdo-gate: refused: $p_path is product code, and no proof says that tree ${tree:0:8} passed the speed check against origin's master ${1:0:8} on this machine, as it is approved now and with this grammar (a clean clone): run land (or a full cdo-gate) on it"
+    if ((rc == 1)); then
+        echo "cdo-gate: refused: $p_why"
         return 1
     fi
+    [[ -z "$p_yes" ]] || echo "cdo-gate: $p_yes"
 }
 
 # The paths the working tree changes against the base the speed check times it
@@ -1209,9 +1317,19 @@ if [[ "${1:-}" == --pass-table ]]; then
     exit 0
 fi
 if [[ "${1:-}" == --publishes-product || "${1:-}" == --may-publish ]]; then
-    (($# == 3)) || { echo "usage: scripts/cdo-gate $1 <origin's master> <commit>" >&2; exit 2; }
+    ask_id="" ask_untimed="" ask_ok=1
+    for arg in "${@:4}"; do
+        case "$arg" in
+            --owner-yes=?*) ask_id=${arg#*=} ;;
+            --no-speed) ask_untimed=1 ;;
+            *) ask_ok=0 ;;
+        esac
+    done
+    (($# >= 3 && ask_ok)) \
+        || { echo "usage: scripts/cdo-gate $1 <origin's master> <commit> [--owner-yes=<question id>] [--no-speed]" >&2; exit 2; }
     repo=$(git rev-parse --show-toplevel) || exit 2
-    if [[ "$1" == --may-publish ]]; then may_publish "$2" "$3"; else publishes_product "$2" "$3"; fi
+    if [[ "$1" == --may-publish ]]; then ask=may_publish; else ask=publishes_product; fi
+    "$ask" "$2" "$3" "$ask_id" "$ask_untimed"
     exit
 fi
 
@@ -1600,19 +1718,21 @@ record_presubmit() { # <phase>...
         echo "cdo-gate: warning: could not write the pre-submit record $file" >&2
     fi
 }
-# ⟨TLS-323⟩ Off x86-64, after a passing full gate that ran its speed phase: the proof
-# `may_publish` asks for (see the header), for the tree record_presubmit found clean and
-# unchanged. Base, entry, machine and grammar are the ones this run's own cdo-speed judged
-# with; its grammar is null when a side was built from more than its commit.
+# ⟨TLS-323⟩ After a passing full gate that ran its speed phase: the proof `may_publish` asks
+# for (see the header), for the tree record_presubmit found clean and unchanged. Base, entry,
+# machine and grammar are the ones this run's own cdo-speed judged with (⟨TLS-330⟩ on x86-64,
+# which needs no entry, the words publish_check has for entry and machine); its grammar is null
+# when a side was built from more than its commit.
 psub_tree=""
 record_speed_passed() {
-    [[ "$arch" != x86_64 && "$speed" -eq 1 ]] || return 0
-    local line dir
-    line=$(jq -r --arg tree "$psub_tree" 'select(.verdict == "PASS")
-        | "speed-passed base=\(.base) tree=\($tree) entry=\(.timed_host.blob) host=\(.timed_host.machine) grammar=\(.grammar)"' \
+    ((speed == 1)) || return 0
+    local line dir entry="" host=""
+    [[ "$arch" != x86_64 ]] || entry=x86_64 host=x86_64
+    line=$(jq -r --arg tree "$psub_tree" --arg entry "$entry" --arg host "$host" 'select(.verdict == "PASS" and .test_hooks == [])
+        | "speed-passed base=\(.base) tree=\($tree) entry=\(.timed_host.blob // $entry) host=\(.timed_host.machine // $host) grammar=\(.grammar)"' \
         "$logs/speed/speed.json" 2>/dev/null) || line=""
-    if [[ ! "$line" =~ ^speed-passed\ base=[0-9a-f]{40}\ tree=[0-9a-f]{40}\ entry=[0-9a-f]{40}\ host=[^[:space:]]+\ grammar=[0-9a-f]{40}$ ]]; then
-        echo "cdo-gate: no proof of the speed PASS written (no clean tree, or in $logs/speed/speed.json no PASS or no grammar: a side was built from more than its commit, or the two with different grammars): product code can't be published from here on this run"
+    if [[ ! "$line" =~ ^speed-passed\ base=[0-9a-f]{40}\ tree=[0-9a-f]{40}\ entry=([0-9a-f]{40}|x86_64)\ host=[^[:space:]]+\ grammar=[0-9a-f]{40}$ ]]; then
+        echo "cdo-gate: no proof of the speed PASS written (no clean tree, or in $logs/speed/speed.json no PASS, or test hooks set ($(jq -r '.test_hooks // ["not said"] | join(" ") | if . == "" then "none" else . end' "$logs/speed/speed.json" 2>/dev/null)), or no grammar: a side was built from more than its commit, or the two with different grammars): product code can't be published from here on this run"
         return 0
     fi
     dir="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/speed-passed"
