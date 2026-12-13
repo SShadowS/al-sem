@@ -145,6 +145,10 @@ fn business_foundation_is_implied_from_bc24() {
 /// case and the package its own in lower case, at a newer version than the manifest's minimum (so the name and
 /// exact-version fallback does not bind it either); the dependency still binds, so the workspace's call into a Business
 /// Foundation codeunit resolves. Break: compare GUIDs with case in `program::build`'s dependency topology.
+///
+/// ENG-505: nothing is reported missing in this setup, the usual one for an app that still names an older
+/// `application`. The last step is that check's control: with the Business Foundation package deleted, the one
+/// warning names Application as the app that declares it, so "no warning" is not the walk stopping short of it.
 #[test]
 fn business_foundation_through_the_application_package_binds_in_any_case() {
     let ws = ws_on(24, "23.0.0.0");
@@ -165,10 +169,11 @@ fn business_foundation_through_the_application_package_binds_in_any_case() {
             BF.to_ascii_uppercase()
         ),
     );
+    let bf_package = ws.path().join(format!(
+        ".alpackages/Microsoft_Business Foundation_{version}.app"
+    ));
     crate::symbol_app::write_symbol_app(
-        &ws.path().join(format!(
-            ".alpackages/Microsoft_Business Foundation_{version}.app"
-        )),
+        &bf_package,
         BF,
         "Business Foundation",
         version,
@@ -212,6 +217,19 @@ fn business_foundation_through_the_application_package_binds_in_any_case() {
     assert!(
         text.contains(&format!("\"d17/{BF}\"")),
         "d17 reports the Business Foundation call, as on master: {text}"
+    );
+    assert_eq!(
+        warnings(ws.path()),
+        Vec::<String>::new(),
+        "every package is there, Business Foundation included"
+    );
+    std::fs::remove_file(&bf_package).unwrap();
+    assert_eq!(
+        warnings(ws.path()),
+        [format!(
+            "dependency \"Business Foundation\" ({BF}), declared by \"Application\" at version 24.0.0.0, is missing"
+        )],
+        "control: without the package, the Application package's own dependency is missing"
     );
 }
 
