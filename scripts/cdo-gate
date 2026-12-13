@@ -58,7 +58,7 @@
 #
 # ⟨TLS-190⟩ Exit 66 is VOID, neither pass nor fail: a phase failed in a window a
 # host suspend overlapped (the shared reader, scripts/suspend_log.py), or the
-# speed phase's cdo-speed said VOID. Re-run it. A real failure beats a VOID
+# speed phase's cdo-speed said VOID (a suspend, or its heat rule: TLS-312). Re-run it. A real failure beats a VOID
 # (exit 1); a VOID gate records no presubmit pass and ends with the one line
 # `cdo-gate: VOID` (land matches it, anchored).
 #
@@ -977,7 +977,8 @@ summarize() {
     fi
     [[ "$speed" -eq 0 && -z "$subset" ]] && loud_no_speed
     for name in "${voided[@]}"; do
-        echo "cdo-gate:   VOID phase $name (a host suspend overlapped it; re-run): $(head -n 1 "$logs/$name.void")"
+        # ⟨TLS-312⟩ The reason is the .void line's own (a suspend, the heat rule, both).
+        echo "cdo-gate:   VOID phase $name (re-run): $(head -n 1 "$logs/$name.void")"
     done
     # ⟨TLS-232⟩ Why each phase ran under --skip-proven, and the end
     # revalidation of a run that skipped (stored, so `--summary=` replays it).
