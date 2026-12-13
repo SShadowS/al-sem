@@ -252,9 +252,11 @@ MEM_LIMIT = 1.10
 MIN_SECONDS = 2.0
 # A warm-up call is judged when its base CPU time is at least this: the model
 # build (~160 s CPU) and the test universe (~135 s), not the 1-5 s calls whose
-# single sample swung up to x1.19 against the same binary under load.
+# single sample swung up to x1.19 against the same binary under load. ⟨TLS-337⟩ On the
+# Snapdragon they take ~43 s and 20-28 s, the others up to 4 s: with 20 s here, a little
+# less CPU would have left the test universe unjudged.
 # (CDO_SPEED_WARM_MIN_SECONDS: a test hook, so a stub's short calls are judged.)
-WARM_MIN_SECONDS = float(os.environ.get("CDO_SPEED_WARM_MIN_SECONDS", "20.0"))
+WARM_MIN_SECONDS = float(os.environ.get("CDO_SPEED_WARM_MIN_SECONDS", "10.0"))
 # ⟨TLS-65⟩ The warm-up is timed twice, on two fresh server pairs, the second
 # with every call's side order flipped: a call's ratio is the geometric mean of
 # the two (it cancels a factor k on one pass and 1/k on the other exactly).

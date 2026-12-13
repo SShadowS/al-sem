@@ -21,7 +21,9 @@
 //!   its trust cases (red);
 //! - (r1) the gap exemption made `r >= b` alone -> `overlap_is_unknown_...`'s crash case (red);
 //! - a null `suspended` read as no suspend -> `kraken_line_shapes` null case (red); an
-//!   unknown `kind` read as no suspend -> its unknown-kind case (red);
+//!   unknown `kind` read as no suspend -> its unknown-kind case (red); (TLS-337) `boot`
+//!   not kept as a suspend, then `shutdown` not taken as a sign -> its boot cases (red); the
+//!   `odd` check dropped, then an `odd` line's end not set -> its unknown-line cases (red);
 //! - `--clocks` made to open the log -> `plain_modes_never_open_the_log` hangs on the
 //!   FIFO and its watchdog fails it (red);
 //! - the clock compared in whole seconds -> `a_sub_second_clock_offset_is_no_suspend` (red);
@@ -250,6 +252,54 @@ fn kraken_line_shapes() {
     let extra = "{\"alive\":\"2026-12-01T10:00:00Z\",\"host\":\"server1\"}\n".to_string()
         + &alive("10:05:00");
     assert_eq!(overlap(&extra, "10:01:00", "10:02:00").0, Some(0));
+    // ⟨TLS-337⟩ `boot`: the host was down since the last sign before it, which is the
+    // `shutdown` line after a clean stop. Windows wholly outside stay clear.
+    let boot = "{\"boot\":\"2026-12-01T10:04:00Z\",\"boot_id\":\"b\"}\n".to_string();
+    let stop = "{\"shutdown\":\"2026-12-01T10:02:00Z\",\"clean\":true,\"boot_id\":\"a\"}\n";
+    let beats = alive("10:05:00") + &alive("10:10:00");
+    let crashed = alive("10:00:00") + &boot + &beats;
+    let clean = alive("10:00:00") + stop + &boot + &beats;
+    for (log, from, to, want) in [
+        (&crashed, "10:01:00", "10:01:30", Some(66)),
+        (&clean, "10:01:00", "10:01:30", Some(0)),
+        (&clean, "10:03:00", "10:03:30", Some(66)),
+        (&clean, "10:01:00", "10:06:00", Some(66)),
+        (&clean, "10:06:00", "10:07:00", Some(0)),
+    ] {
+        let (code, out) = overlap(log, from, to);
+        assert_eq!(code, want, "{log} {from}..{to}: {out}");
+        assert!(code == Some(0) || out.ends_with(" boot)"), "{out}");
+    }
+    // A line of an unknown kind: unknown between the heartbeats around it, and on to the end
+    // of the log while none has come after it; elsewhere the log still answers.
+    let new = "{\"new\":\"2026-12-01T10:07:00Z\"}\n";
+    let odd = [
+        &alive("10:00:00"),
+        &alive("10:05:00"),
+        new,
+        &alive("10:10:00"),
+        &alive("10:15:00"),
+    ]
+    .concat();
+    assert_eq!(overlap(&odd, "10:01:00", "10:02:00").0, Some(0));
+    assert_eq!(overlap(&odd, "10:12:00", "10:13:00").0, Some(0));
+    for (log, from, to) in [
+        (odd.clone(), "10:06:00", "10:06:30"),
+        (
+            [
+                &alive("10:00:00"),
+                new,
+                &suspend(Some("10:20:00"), "10:21:00", "x"),
+            ]
+            .concat(),
+            "10:03:00",
+            "10:04:00",
+        ),
+    ] {
+        let (code, out) = overlap(&log, from, to);
+        assert_eq!(code, Some(1), "{log}: {out}");
+        assert!(out.ends_with(" is of an unknown kind"), "{out}");
+    }
 }
 
 #[test]
@@ -314,6 +364,15 @@ fn window_check_reads_both_sources() {
     let (code, out) = hs(
         dir.path(),
         Some("garbage\n"),
+        Some("100"),
+        &["--window-check", &token],
+    );
+    assert_eq!(code, Some(1), "{out}");
+    // ⟨TLS-337⟩ A line of an unknown kind near the window too.
+    let odd = format!("{{\"alive\":\"{}\"}}\n{{\"new\":1}}\n", iso(now - 30));
+    let (code, out) = hs(
+        dir.path(),
+        Some(&odd),
         Some("100"),
         &["--window-check", &token],
     );

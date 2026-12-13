@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-337: what the Snapdragon's first whole trial run found)
+
+- The host's suspend log has two new kinds of line, `boot` and `shutdown`. `scripts/suspend_log.py`
+  refused the whole log for one line it didn't know, so every timed run on the Snapdragon ended with
+  "whether the host slept during the timing can't be read". It now reads them: a run that overlaps the
+  time the host was down is VOID. A line of any other kind only spoils the runs near it, between the
+  heartbeats before and after it.
+- `cdo-speed` judges a warm-up call from 10 s of CPU on (before: 20 s). On the Snapdragon the test
+  universe takes 20 to 28 s, so a slightly faster run would have left it unjudged without a word. The
+  same two calls are judged on both machines.
+
 ### Fixed (TLS-332: land accepts CARGO_BUILD_JOBS)
 
 - `.kraken/project.yaml` sets `CARGO_BUILD_JOBS` for the whole container, and `scripts/land` refused

@@ -7,11 +7,18 @@ arithmetic. cdo-speed and cdo-before-after import it; the bash tools reach it
 through `scripts/host-suspended --window-start / --window-check / --overlap`.
 
 Two sources, and a window overlaps a suspend if EITHER says so:
-- the log, `/coord/host/sleep.jsonl` (kraken, server1 only; written by the host
-  after each resume), one JSON object per line, UTC ISO 8601 with `Z`:
+- the log, `/coord/host/sleep.jsonl` (kraken; written by the host this container
+  runs on, after the history of the one before), one JSON object per line, UTC ISO 8601 with `Z`:
     {"suspended": str|null, "resumed": str, "seconds": int|null, "kind": str}
     {"alive": str}   a heartbeat every 5 min (+-10 s)
-  A suspend line overlaps [start, end] when suspended <= end + PAD and
+    {"shutdown": str, "clean": true, "boot_id": str}   ⟨TLS-337⟩ a clean stop: a sign
+    {"boot": str, "boot_id": str}   the host had started; read as a suspend of kind
+                     `boot` with no known start: down since the last sign (an old line
+                     has no boot_id; it is not used)
+  An object of any other kind makes the log unreadable only near it: from the last
+  `alive` line before it to the first after it. Kraken names a new kind before adding it.
+  Lines are not in order of time around a resume: only `alive` beside an unknown line is
+  taken by its place. A suspend line overlaps [start, end] when suspended <= end + PAD and
   resumed >= start - PAD. A null `suspended` began after the last sign before
   `resumed` (the host was awake then). `seconds` is never used. Every `kind`,
   known or not, is a suspend.
@@ -78,16 +85,18 @@ def _iso(t):
 
 
 def read_log(path=None):
-    """(signs, suspends, error). signs: sorted epoch seconds the writer was alive;
-    suspends: [suspended|None, resumed, kind] each. error: None, "missing: ..." or
-    "unparsable: ..." (the first bad line; a bad line is never skipped)."""
+    """(signs, suspends, odd, error). signs: sorted epoch seconds the writer was alive;
+    suspends: [suspended|None, resumed, kind] each; odd: [from, to, line number] around each
+    line of an unknown kind. error: None, "missing: ..." or "unparsable: ..." (the first
+    bad line; a bad line is never skipped)."""
     path = path or log_path()
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
     except OSError as e:
-        return [], [], f"missing: {path} not readable ({e.strerror or e})"
-    signs, suspends = [], []
+        return [], [], [], f"missing: {path} not readable ({e.strerror or e})"
+    signs, suspends, odd = [], [], []
+    alive = float("-inf")
     for n, line in enumerate(lines, 1):
         if not line.strip():
             continue
@@ -105,22 +114,30 @@ def read_log(path=None):
                 suspends.append([s, r, kind if isinstance(kind, str) else "no kind"])
                 signs.append(r)
             elif "alive" in d:
-                signs.append(_utc(d["alive"]))
+                alive = _utc(d["alive"])
+                signs.append(alive)
+                for o in odd:
+                    o[1] = min(o[1], alive) if alive >= o[0] else o[1]
+            elif "shutdown" in d:
+                signs.append(_utc(d["shutdown"]))
+            elif "boot" in d:
+                signs.append(_utc(d["boot"]))
+                suspends.append([None, signs[-1], "boot"])
             else:
-                raise ValueError("neither `resumed` nor `alive`")
+                odd.append([alive, float("inf"), n])
         except (ValueError, TypeError) as e:
-            return [], [], f"unparsable: {path} line {n}: {e}"
+            return [], [], [], f"unparsable: {path} line {n}: {e}"
     signs.sort()
     for sp in suspends:
         if sp[0] is None:
             earlier = [t for t in signs if t < sp[1]]
             sp[0] = earlier[-1] if earlier else None  # None: start unknown
-    return signs, suspends, None
+    return signs, suspends, odd, None
 
 
 def log_answer(start, end, path=None):
     """The log's answer for [start, end] (epoch seconds): (rc, text)."""
-    signs, suspends, error = read_log(path)
+    signs, suspends, odd, error = read_log(path)
     hits = [sp for sp in suspends
             if sp[0] is not None and sp[0] <= end + PAD_S and sp[1] >= start - PAD_S]
     if hits:
@@ -131,6 +148,9 @@ def log_answer(start, end, path=None):
         return 1, error
     if any(s is None and r >= start - PAD_S for s, r, _ in suspends):
         return 1, "a suspend line with no `suspended` and no sign before it"
+    for a, b, n in odd:
+        if a <= end + PAD_S and b >= start - PAD_S:
+            return 1, f"unparsable: {path or log_path()} line {n}, near this window, is of an unknown kind"
     before = [t for t in signs if t <= start]
     after = [t for t in signs if t >= end]
     if not before or not after:
