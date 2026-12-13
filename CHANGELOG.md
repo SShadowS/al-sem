@@ -41,7 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verdict (exit 2). No heat rule applies there, and every test variable is refused outside a test.
 - **A stopped run cleans up.** A server that fails as it starts is closed too, with the `perf` that
   counts it, and closing one that fails does not keep the others open. Off x86-64, TERM and HUP close the servers and then let the gate
-  go before cdo-speed ends (exit 143, 129).
+  go before cdo-speed ends (exit 143, 129); one that comes while a server or its `perf` starts, or a
+  server closes, waits until that is done, so none is left running.
 - **`cdo-slot`**: off x86-64 `--timed` is still refused, but for `acquire --timed
   --caller-will-hold-gate <file>` on an approved machine, which writes the ids of its hold and timing;
   `probe --ids` says whether exactly those still stand. `run --timed` stays refused there.

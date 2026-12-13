@@ -1122,6 +1122,7 @@ sleep 0.3; kill -TERM $PPID
 {LATE}"
     );
     let slow_perf: &[Var] = &[("STUB_PERF_SLOW", "1")];
+    let closes: &[Var] = &[("STUB_STRAY_S", "5"), ("CDO_SPEED_CLOSE_WAIT_S", "1")];
     let fail: &[Var] = &[("STUB_FAIL_CALL_HEAD", "2")];
     let first: &[Var] = &[("STUB_FAIL_CALL_BASE", "1")];
     let init: &[Var] = &[("STUB_INIT_FAIL_HEAD", "1")];
@@ -1149,6 +1150,27 @@ def boom(path, *a, **k):
 shutil.rmtree = boom"
         ))
     };
+    // TERM just as a process has started, before cdo-speed knows it, or as it waits for
+    // head's server to end.
+    let at = |which: &str, then: &str| {
+        driver(&format!(
+            "import signal, subprocess
+real = subprocess.Popen
+def popen(args, *a, **k):
+    p = real(args, *a, **k)
+    stop = lambda: os.kill(os.getpid(), signal.SIGTERM)
+    if {which}:
+        {then}
+    return p
+subprocess.Popen = popen"
+        ))
+    };
+    let server_starts = at("str(args[0]).endswith('alsem-head')", "stop()");
+    let perf_starts = at("'-p' in args and 'stat' in args", "stop()");
+    let server_ends = at(
+        "str(args[0]).endswith('alsem-head')",
+        "wait = p.wait; p.wait = lambda *a, **k: (stop(), wait(*a, **k))[1]",
+    );
     let raises = closing(5, "RuntimeError('cleanup')");
     let exits = closing(2, "SystemExit(5)");
     let in_round = format!("{IN_ROUND}kill -TERM $PPID\n{LATE}");
@@ -1160,7 +1182,7 @@ os.pidfd_open = none",
     let failed = "CANNOT RUN: call failed: r0.1 ";
     // gate-cmd's answer, the stubs, the driver, then: the exit, a text, the verdict.
     type Stop<'a> = (&'a str, &'a [Var<'a>], &'a str, i32, &'a str, &'a str);
-    let cases: [Stop; 12] = [
+    let cases: [Stop; 15] = [
         (&held, fail, "", 2, failed, "CANNOT RUN"),
         (&held, first, "", 2, failed, "CANNOT RUN"),
         (&lost, fail, "", 66, "(exit 75)", "VOID"),
@@ -1170,6 +1192,9 @@ os.pidfd_open = none",
         (&term, &[], "", 143, "", "none"),
         (&hup, &[], "", 129, "", "none"),
         (&attaching, slow_perf, "", 143, "", "none"),
+        (&held, &[], &server_starts, 143, "", "none"),
+        (&held, &[], &perf_starts, 143, "", "none"),
+        (&held, closes, &server_ends, 143, "", "none"),
         (
             HELD, // not `held`: the stray process is there as the hold ends
             stray,
