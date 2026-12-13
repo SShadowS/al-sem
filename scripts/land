@@ -563,10 +563,14 @@ fi
 GS() { git -C "$grammar_shared" "$@" 7>&- 8>&- 9>&-; }
 grammar=$(GS rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) \
     || die "no grammar clone at $grammar_shared (TREE_SITTER_AL_PATH)"
-# ⟨TLS-330⟩ Untracked files too: merge-and-push takes no proof of speed beside one.
-gstatus=$(GS status --porcelain --untracked-files=normal) || die "git status failed in $grammar_shared"
-[[ -z "$gstatus" ]] || die "the grammar clone $grammar_shared has uncommitted changes or untracked files:
+# ⟨TLS-330⟩ Untracked files too, and in the main checkout's clone when that is another one:
+# merge-and-push asks for the proof of speed there, and takes none beside such a file.
+for clone in "$grammar_shared" "$main/tree-sitter-al"; do
+    [[ "$clone" == "$grammar_shared" ]] || { [[ -e "$clone" && ! "$clone" -ef "$grammar_shared" ]]; } || continue
+    gstatus=$(git -C "$clone" status --porcelain --untracked-files=normal 7>&- 8>&- 9>&-) || die "git status failed in $clone"
+    [[ -z "$gstatus" ]] || die "the grammar clone $clone has uncommitted changes or untracked files:
 $gstatus"
+done
 echo "land: grammar ${grammar:0:8} (from $grammar_shared)"
 
 ids=() parts=() tips=()
@@ -714,7 +718,7 @@ read_published() {
     pub=$(timeout -k 5 "$call_s" git -C "$worktree" ls-remote --exit-code origin refs/heads/master 7>&- 8>&- 9>&- | cut -f 1) \
         && [[ "$pub" =~ ^[0-9a-f]{40}$ ]] \
         && { G cat-file -e "$pub^{commit}" 2>/dev/null \
-            || timeout -k 5 "$call_s" git -C "$worktree" fetch --quiet --no-tags --no-auto-maintenance \
+            || timeout -k 5 "$call_s" git -C "$worktree" fetch --quiet --no-tags --no-prune --no-auto-maintenance \
                 --no-write-fetch-head --refmap= origin refs/heads/master 7>&- 8>&- 9>&-; } \
         || pub=""
 }
@@ -1116,10 +1120,13 @@ if [[ -n "$owner_said" ]]; then
 fi
 
 # ⟨TLS-330⟩ speed_failed_note: for a red cdo-gate, when the speed was measured and failed in a
-# landing with the owner's yes for unmeasured code.
+# landing with the owner's yes for unmeasured code. cdo-gate's summary quotes cdo-speed's own
+# verdict: none after an error that timed nothing, and a failed call says it judged nothing.
 speed_failed_note() {
+    local line
     [[ "$owner_said" =~ ^owner-yes\ [^\ ]+\ speed ]] \
-        && grep -qE '^cdo-gate: \[speed\] FAILED, exit 1 ' "$run/cdo.log" || return 0
+        && line=$(grep -m 1 -E '^cdo-gate:   speed +FAILED \(1\) .*FAIL' "$run/cdo.log") \
+        && [[ "$line" != *"nothing is judged on a failed call"* ]] || return 0
     echo "; the owner's yes was for code whose speed was never measured, and doesn't cover this measured failure: fix it, or ask anew with the figures"
 }
 

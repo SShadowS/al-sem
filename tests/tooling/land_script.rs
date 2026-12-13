@@ -2641,6 +2641,19 @@ fn land_dry_run_reads_the_shared_grammar_only() {
         text.contains("or untracked files:\n?? stray") && r.calls().len() == 2,
         "{text}"
     );
+    // The same in the main checkout's clone, with a clean one given to land.
+    let given = r.root.join("grammar-given");
+    git::run(
+        &r.root,
+        &["clone", "-q", "grammar", given.to_str().unwrap()],
+    );
+    let given = [("TREE_SITTER_AL_PATH", given.to_str().unwrap())];
+    for args in [&["--dry-run", "tools/tls-59-x"][..], &["tools/tls-59-x"]] {
+        let (code, text) = r.land(args, &given);
+        assert_eq!(code, Some(1), "{text}");
+        let says = "main/tree-sitter-al has uncommitted changes or untracked files:\n?? stray";
+        assert!(text.contains(says) && r.calls().len() == 2, "{text}");
+    }
     assert_eq!(r.landing_branches(), ["landing/tls58"]);
 }
 
@@ -4089,20 +4102,36 @@ fn land_lets_unproven_product_code_out_only_on_the_owners_yes() {
         let want = format!("merge-and-push {OWNER_YES} landing/tls58+tls59-2");
         assert_eq!(pushed, push.map(|_| want.as_str()), "{calls:?}");
     }
-    // The same yes where the speed was measured after all, and failed.
-    let failed = [
-        ("STUB_CDO_GATE_RC", "1"),
+    // The same yes where the speed was measured after all, and failed; not where cdo-speed
+    // stopped before it timed anything, or at a call that failed.
+    for (says, measured) in [
         (
-            "STUB_CDO_GATE_HOOK",
-            "echo 'cdo-gate: [speed] FAILED, exit 1 (9 s)'",
+            "FAIL: prove: CPU time x1.43 (limit 1.2)|FAIL; instructions: build x1.0002",
+            true,
         ),
-    ];
-    let (code, text) = land(&[&[OWNER_YES][..], &batch].concat(), &failed);
-    assert_eq!(code, Some(1), "{text}");
-    assert!(
-        text.contains("doesn't cover this measured failure: fix it, or ask anew"),
-        "{text}"
-    );
+        ("no test result", false),
+        (
+            "FAIL: call failed: prove; nothing is judged on a failed call",
+            false,
+        ),
+    ] {
+        let hook = format!(
+            "echo 'cdo-gate: [speed] FAILED, exit 1 (9 s)'; \
+             echo 'cdo-gate:   speed                      FAILED (1)                9 s  {says}'"
+        );
+        let failed = [
+            ("STUB_CDO_GATE_RC", "1"),
+            ("STUB_CDO_GATE_HOOK", hook.as_str()),
+        ];
+        let (code, text) = land(&[&[OWNER_YES][..], &batch].concat(), &failed);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("FAIL at cdo"), "{text}");
+        assert_eq!(
+            text.contains("doesn't cover this measured failure: fix it, or ask anew"),
+            measured,
+            "{says}: {text}"
+        );
+    }
 
     // A machine without an open entry: one yes for an unmeasured profile change, and the CDO
     // phases run with --no-speed by themselves.

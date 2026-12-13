@@ -75,7 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   network: it then goes by origin's master as last fetched and says that the push checks again.
   `--dry-run` can now be given with `--push`: it judges against origin's master as it is now and pushes
   nothing. A landing without origin's newest master is told to bring local master up to date, and one
-  beside a grammar clone with untracked files is refused at the start. Off x86-64 a landing
+  with untracked files in its grammar clone or the main checkout's is refused at the start. Off x86-64 a landing
   that edits `ci.yml` is sent to a pull request, which may hold `.github/` changes and nothing else.
 
 ### Added (TLS-323: timed runs off x86-64, on an approved machine that holds its gate still)
