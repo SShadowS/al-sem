@@ -160,9 +160,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for what that procedure writes. The call is now undecided (`bindingUndecided`) and the answer
   `unknown`, for the platform names the engine asks about (`full::BARE_VERDICT_NAMES`).
 - The rule, for a source table of another app: every app the caller's app needs, directly or not, must
-  be loaded, and in a version no older than any loaded app requires. A table of the caller's own app keeps its definite answer, since
-  no app it depends on can extend it. A loaded table extension that declares the name and whose target
-  table cannot be read leaves the call undecided too.
+  be loaded, and in a version no older than any app the workspace needs requires. A table of the
+  caller's own app keeps its definite answer, since no app it depends on can extend it. A loaded table
+  extension that declares the name and whose target table cannot be read leaves the call undecided too.
 - The warning about undecided calls now names the apps that are missing, too old or unreadable, and
   says that loading them can give definite answers. A loaded app that is new enough for the first app
   that declares it, but too old for a later one, gets the "present only at version" warning too.

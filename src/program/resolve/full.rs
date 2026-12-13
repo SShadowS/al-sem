@@ -5840,6 +5840,7 @@ pub(crate) fn dependency_ledger(
                         crate::dependencies::version_below(&f.version, &dep.version)
                     })
                 {
+                    e.name = dep.name.clone();
                     e.declared_by = unit.id.name.clone();
                     e.declared_version = dep.version.clone();
                     e.implied_by = dep.implied_by;

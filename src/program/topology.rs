@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub struct DependencyGraph {
     direct: HashMap<AppRef, Vec<AppRef>>,
     /// ENG-492: the apps that declare a dependency the snapshot does not hold as declared, and
-    /// (ENG-584) the apps loaded below a version another app declares.
+    /// (ENG-584) the apps loaded below a version an app the workspace needs declares.
     missing_dep: HashSet<AppRef>,
 }
 

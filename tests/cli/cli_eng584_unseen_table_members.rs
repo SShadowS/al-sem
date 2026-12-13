@@ -12,8 +12,8 @@
 //! from_object.id.app` the own-table row says `unknown`; without the too-old app marked
 //! itself (`wire_dependency_topology`) Mid's row says `no`; with `dependency_ledger`
 //! keeping the first declarer only, the note names no app when Mid alone needs the newer Base;
-//! without `missing_apps_hint` the note
-//! names no app.
+//! with a requirement from outside the workspace's closure counted, the leftover app's row says
+//! `unknown`; without `missing_apps_hint` the note names no app.
 
 use std::path::Path;
 use std::process::Command;
@@ -212,6 +212,13 @@ fn a_table_whose_procedures_were_all_seen_keeps_the_decided_answer() {
         answer("UT Mid Caller", &[BASE, MID], &[]),
         ("no".to_string(), String::new()),
         "every declared dependency is loaded, Mid's page"
+    );
+    // Mid is loaded, but nothing the workspace needs depends on it.
+    let newer_base = BASE.replace("1.0.0.0", "2.0.0.0");
+    assert_eq!(
+        answer_with_mid("UT Base Page", &[BASE], &[], &newer_base),
+        ("no".to_string(), String::new()),
+        "only a leftover app requires the newer Base"
     );
     let (a, _) = answer("UT Own Page", &[BASE, MISSING], &[]);
     assert_eq!(
