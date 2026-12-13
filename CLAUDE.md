@@ -380,10 +380,6 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   **It waits for heat first (TLS-311):** before each timed block (pass or round) the ACPI zone
   (type `acpitz`) must be below `CDO_SPEED_COOL_C` (80 C); after `CDO_SPEED_COOL_WAIT_S` (600 s)
   it runs anyway, labelled `HOT` with the reading, as when a pass reads hot again as it starts.
-  **It watches heat during each block (TLS-312),** sampled at nominal 1 s: acpitz at 100 C, or
-  the package zone (`x86_pkg_temp`) above 100 C for 10 s, makes the run VOID (exit 66, `cdo-speed:
-  VOID: heat ...`): cool down and re-run, never a failure. What it could not see is said
-  (`heat not watched: ...`, `partly watched`).
   **A host suspend is labelled too (TLS-104):** server1 is a laptop that suspends when moved.
   `scripts/host-suspended` prints the host's suspended seconds (`CLOCK_BOOTTIME` minus
   `CLOCK_MONOTONIC`); a rise around a timed call adds ` SUSPENDED:` to the verdict (the call ran
@@ -606,8 +602,7 @@ with the IR cache off.
   - `Owner: ...` is the owner's own words.
 
   Secrets, money, pushes not covered by a standing yes, and new capability always go to the owner.
-- **A timed run that overlaps a host suspend is VOID** (owner rule, 2026-12-01). server1 is a laptop, suspended ~30 min when carried, 2-3 times a week; every suspend is logged in `/coord/host/sleep.jsonl` (read-only, UTC). Re-run such a gate, landing, speed or perf check, timed-out test or benchmark; never score it, report it as a failure or file it as flaky or slow. When a run fails on time, check that log first (TLS-190 makes the scripts read it). A VOID can also be cdo-speed's heat rule (TLS-312: the VOID line says `heat`); it means the same: re-run once cool.
-- **A stack snapshot of a running process** (a hung or slow engine, where samply cannot attach)
+- **A timed run that overlaps a host suspend is VOID** (owner rule, 2026-12-01). server1 is a laptop, suspended ~30 min when carried, 2-3 times a week; every suspend is logged in `/coord/host/sleep.jsonl` (read-only, UTC). Re-run such a gate, landing, speed or perf check, timed-out test or benchmark; never score it, report it as a failure or file it as flaky or slow. When a run fails on time, check that log first (TLS-190 makes the scripts read it).- **A stack snapshot of a running process** (a hung or slow engine, where samply cannot attach)
   is taken with `gdb -p <pid> -batch -ex 'thread apply all bt'` (gdb is in the image since
   TLS-85). Frames have names only in a build with symbols: `profiling`, `cdo` or dev.
   `release-fast` and the installed `alsem` strip them, so their stacks show addresses.
