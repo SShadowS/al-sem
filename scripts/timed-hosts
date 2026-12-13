@@ -1,7 +1,10 @@
 # cdo-slot-guard: none
-# ⟨TLS-323⟩ The machines other than x86-64 that may run timed work, read by `scripts/cdo-speed
-# --timed-host` from master's copy of this file, never from a branch's (a branch can't approve
-# itself). JSON after these lines: a list, one entry a machine, every field required:
+# ⟨TLS-323⟩ The machines other than x86-64 that may run timed work. `scripts/cdo-speed
+# --timed-host` reads this file from local master, never from a branch (a branch can't approve
+# itself); to publish product code, the published master must have the same file too (`cdo-gate
+# --may-publish`). OPENING AN ENTRY IS THE OWNER'S DECISION: no script asks for it yet, they
+# only want a `decision` that is not empty (TLS-330 makes them look the answer up).
+# JSON after these lines: a list, one entry a machine, every field required:
 #   { "machine": "<its KRAKEN_TARGET>", "state": "trial" | "open",
 #     "floor_gb": <free memory before a timing, GB>, "jobs": <build jobs there>,
 #     "cpus": "<the Cpus_allowed_list a run must have>",

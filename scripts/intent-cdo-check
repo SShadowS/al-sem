@@ -14,7 +14,8 @@
 # files are what gets triaged into docs/detector-audit.md.
 #
 # Exit code: 0 when the CDO gate passed and both d65 runs produced a report,
-# 1 otherwise. Findings are not a failure: d65 is opt-in and only reports.
+# 1 otherwise; 2 when it did not start (not x86-64, no workspace given or found, no output
+# folder). Findings are not a failure: d65 is opt-in and only reports.
 set -uo pipefail
 
 # ⟨TLS-323⟩ Its builds and d65 runs take no CDO slot, so nothing would keep them off a timing

@@ -21,45 +21,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added (TLS-323: timed runs off x86-64, on an approved machine that holds its gate still)
 
 - **Which machine may time.** `scripts/timed-hosts` lists the machines off x86-64 that may run timed
-  work. It has no entry yet, so nothing changes there until the owner approves one. Only master's copy
-  counts, so a branch cannot approve itself. An entry gives the machine's name (`KRAKEN_TARGET`), its
-  state (`trial` or `open`), memory floor, build jobs, CPUs and the owner's decision; any field
-  missing, unknown or given twice refuses. `cdo-speed --timed-host` says what it gives: exit 0 open
-  (every x86-64 host, without reading anything), 3 only a trial by hand, anything else no, and why.
+  work. It has no entry yet, so no timed run starts there. Opening one is the owner's decision; the
+  scripts only check that the entry names a decision (TLS-330 makes them look it up). The file is read
+  from local master, so a branch cannot approve itself, and product code is published only on an entry
+  that local master and the published master both have. An entry gives the machine's name
+  (`KRAKEN_TARGET`), its state (`trial` or `open`), memory floor, build jobs, CPUs and the decision;
+  any field missing, unknown or given twice refuses. `cdo-speed --timed-host` says what it gives: exit
+  0 open (every x86-64 host, without reading anything), 3 only a trial by hand, anything else no, and
+  why.
 - **The laptop is kept still.** Off x86-64 cdo-speed asks the laptop's gate (`gate-cmd`'s `hold`,
   through the new `remote-gate --hold`) to keep test runs and pushes out, from before the first timed
   call until its servers are closed. Nothing is timed without the exact line `gate-cmd: held`.
 - **No verdict without its proofs.** There the run also needs mains power, a memory limit, a count of
-  processes killed for memory and a readable suspend clock. A gate hold, an own slot timing (checked by
-  its exact ids) or mains power that did not last to the end makes the run VOID (exit 66). A memory
-  kill, or a count or clock that cannot be read afterwards, leaves it without a verdict (exit 2). No
-  heat rule applies there.
+  processes killed for memory and a readable suspend clock. A gate hold (one that ended by itself with
+  exit 0 too) or an own slot timing (checked by its exact ids) that did not last to the end makes the
+  run VOID (exit 66). So does a server process that could not be ended, and mains power not seen at a
+  block's start or right after the last call; it is not watched between those readings. A memory kill,
+  a count or clock that cannot be read afterwards, or a timed call that failed leaves the run without a
+  verdict (exit 2). No heat rule applies there, and every test variable is refused outside a test.
+- **A stopped run cleans up.** A server that fails as it starts is closed too, and closing one that
+  fails does not keep the others open. Off x86-64, TERM and HUP close the servers and then let the gate
+  go before cdo-speed ends (exit 143, 129).
 - **`cdo-slot`**: off x86-64 `--timed` is still refused, but for `acquire --timed
   --caller-will-hold-gate <file>` on an approved machine, which writes the ids of its hold and timing;
   `probe --ids` says whether exactly those still stand. `run --timed` stays refused there.
 - **`cdo-speed --trial`**, for the runs by hand that decide about an entry. It judges nothing: it
   writes `speed-trial.json` (`outcome`, never `verdict`) and, once a second, how busy each core is and
-  the memory (`speed-trial-load.jsonl`), ends with `TRIAL (no verdict)` and always exits 2.
+  the memory (`speed-trial-load.jsonl`), ends with `TRIAL (no verdict)` and always exits 2. A trial
+  refused early, for its arguments or on a machine without an entry, exits 2 as well but may write
+  neither the files nor that line.
 - **Seconds alone decide nothing there.** Without a heat rule, a run off x86-64 has no verdict (exit 2)
   when a judged row lacks whole instruction counts, when it has no judged model build, test universe or
   round total, or when a row's sides differ both in clock and in cycles per instruction. It also needs
-  the entry's free memory before it times, builds with the entry's number of jobs (in a small container
-  `cdo-gate`'s test build waits for those builds), and starts no build there beside another run's CDO
-  hold (exit 69). An older result in its `--out` folder is removed first.
+  the entry's free memory before it times, and builds with the entry's number of jobs. In a small
+  container `cdo-gate`'s test build waits for those builds, and no build starts beside another run's CDO
+  hold (exit 69). An older result in its `--out` folder is removed first, but not when the arguments
+  are refused: then the folder is left as it was. The final `speed.json` is put in place whole.
 - **Product code needs a proven speed check there.** `cdo-gate` runs its speed phase on a machine whose
   entry is open, and a full pass on a clean, committed tree writes `<git common
-  dir>/speed-passed/<tree>` with the base it was timed against and the entry. `cdo-gate --may-publish`
-  reads it. `land` and `merge-and-push` ask that before a landing with product code goes on: no proof
-  for exactly this tree, origin's master and the entry as it is now, no landing. `land` refuses product
-  code with `--no-speed` at once. Docs, scripts and tests land as before.
+  dir>/speed-passed/<tree>` with the base it was timed against, the entry, the machine and the grammar
+  commit. `cdo-gate --may-publish` reads it. `land` and `merge-and-push` ask that before a landing with
+  product code goes on: without a proof for exactly this tree, the origin's master they just read, and
+  the entry, machine and grammar as they are now, they refuse. `land` refuses product code with
+  `--no-speed` at once. The proof stops mistakes, not someone who writes it by hand.
+- **The code that judges lands first.** Off x86-64 product code and anything under `scripts/` never go
+  out in one landing, also not as two branches of one batch: the landing's own scripts time it. Nor
+  does a change to `[profile.release-fast]`, which the speed check builds with, beside any product path
+  but `Cargo.toml`, `Cargo.lock` and `.cargo/config.toml`. `land` says so before its gates run. Docs,
+  scripts, tests and the nextest config land without a speed proof.
 - **Refused off x86-64**: `intent-cdo-check`, `profile` and `ir-cache-acceptance`, which take no CDO slot
   (TLS-320). With `KRAKEN_TARGET` set, a missing slot folder refuses the gate scripts instead of letting
   them go on.
 
-On x86-64 (server1) every run that was possible before judges, exits and reads its files as before: each
-new rule stops at the machine's `uname -m`. New there are only the options themselves, and three more
-test variables (`CDO_SPEED_GATE_START_S`, `CDO_SPEED_GATE_END_S`, `CDO_SPEED_POWER_DIR`) that `land`
-refuses, as it does every test hook.
+On x86-64 (server1) every run that was possible before judges as before: each new rule stops at the
+machine's `uname -m`. Four things differ there. The gate scripts are part of `cdo-gate`'s pass records,
+so the first `--skip-proven` gate after this landing runs every phase. The new options exist. `land`
+refuses three more test variables (`CDO_SPEED_GATE_START_S`, `CDO_SPEED_GATE_END_S`,
+`CDO_SPEED_POWER_DIR`), as it does every test hook. And cdo-speed closes a server that failed as it
+started, and writes the final `speed.json` whole, as above.
 
 ### Changed (TLS-327: cdo-before-after checks in before it builds, and runs off x86-64 without seconds)
 
