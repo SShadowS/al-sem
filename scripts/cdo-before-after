@@ -21,8 +21,8 @@ Usage:
    a build that did nothing, and a report of no change would be a lie.
 3. With --census: build each side's lib tests (`cdo` profile; a revision from a
    `git archive` copy kept beside the cache) before the slot is taken.
-4. Measure under the CDO slot (scripts/cdo-slot: waits for the holder and 35 GB
-   free; --slot-timeout gives up), base first, then head, one command at a time:
+4. Measure under the CDO slot (scripts/cdo-slot: waits for the holder and its
+   memory floor; --slot-timeout gives up), base first, then head, one command at a time:
    `alsem fingerprint`, `alsem analyze` (primary scope and --scope all), `aldump
    --program-call-graph-stats`, and with --census the ENG14 untrusted census test
    (its lines are kept; the test's own ratchet may fail on a side that moves it).
@@ -54,6 +54,7 @@ and extraction scheme, not by binary). The `.` label ignores untracked files.
 
 --dry-run resolves the sides and prints what would be built (and what is
 cached), the slot's status and the commands; it builds and measures nothing.
+Off x86-64 every run, --dry-run too, is refused at once (TLS-323).
 Exit: 0 report written, 1 a step failed or a refusal, 2 usage or the same tree.
 """
 import argparse
@@ -604,6 +605,8 @@ def main():
     ap.add_argument("--allow-same", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    if why := speed.no_timed_host():
+        fail(f"{why}: built and measured nothing")
     repo = os.path.dirname(HERE)
     for p in a.pattern:
         try:

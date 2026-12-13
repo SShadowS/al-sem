@@ -33,9 +33,14 @@
 #             is in does it create `landing/<name>` (`-2`, `-3`, ... when
 #             taken), so a refused or interrupted merge leaves nothing behind
 #             (the worktree is then on a clean, detached master).
+#             ⟨TLS-322⟩ Off x86-64 a landing that would publish product code
+#             (the merged tree against origin's master, read afresh) is refused
+#             here, before landing/<name>, any push and the slot: it needs a speed
+#             check, which such a host can't give until TLS-323.
 #   ci        `bash scripts/ci-steps all` (stops here on a failure: cdo-gate
 #             never runs after a red ci).
-#   mem-wait  MemAvailable >= 35 GB (polls 15 s, gives up after 30 min); no
+#   mem-wait  LAND_MEM_MIN_GB free on the host and in the container
+#             (scripts/mem-floor; polls 15 s, gives up after 30 min); no
 #             other gate can run meanwhile, since land holds the CDO slot.
 #   cdo       `bash scripts/cdo-gate --skip-proven <CDO_WS>` (⟨TLS-232⟩ a phase
 #             a recorded passing run proves, identical binaries and inputs, is
@@ -84,9 +89,13 @@
 #
 # ⟨TLS-228⟩ --gh-ci: CI's checks on GitHub instead of a local `ci-steps all`
 # (server1 is short of cores; GitHub's ci.yml runs the same ci-steps steps).
+# ⟨TLS-322⟩ Off x86-64 (`uname -m`) it is required, --dry-run included: `ci-steps
+# all` can't run there. A landing with product code is refused there, and one whose
+# cdo-gate would run its speed phase needs --no-speed=<reason> (product_refusal).
 # check also needs gh logged in and origin, and takes a name origin does not
 # have either; the CDO slot is taken later. After the merge, in place of ci:
-#   ci-yml    a landing that changes .github/workflows/ci.yml is refused (a
+#   ci-yml    a landing whose .github/workflows/ci.yml differs from origin's master
+#             (read after the merge, TLS-322), or can't be compared, is refused (a
 #             dispatch runs the branch's own workflow: it would judge itself).
 #   push-landing  `git push origin <landed>:refs/heads/landing/<name>` (never
 #             --force; owner-approved for landing/* only).
@@ -153,7 +162,8 @@
 #
 # Environment: LAND_WORKTREE (default /work/alsem-wt/orchestrator-gate), CDO_WS
 # (default /work/src/cdo-baseline/Cloud), LAND_LOGS, FLOW_LOG, LAND_MEM_MIN_GB
-# (default 35; 0 skips the whole wait, for tests), LAND_MEM_TIMEOUT_S (1800 s
+# (default: the smaller of 20 and the container's limit - 4, scripts/mem-floor; 0
+# skips the whole wait, for tests), LAND_MEM_TIMEOUT_S (1800 s
 # of awake time: a host suspend does not count, scripts/awake-clock, TLS-105),
 # LAND_SLOT_TIMEOUT_S (how long to wait for the land lock, and then for the CDO
 # slot; default: no limit), TREE_SITTER_AL_PATH (the shared grammar clone;
@@ -256,6 +266,13 @@ while (($#)); do
 done
 ((${#branches[@]})) || bad_usage "no branch given"
 ((push && dry_run)) && bad_usage "--push and --dry-run exclude each other"
+# ⟨TLS-322⟩ Named, never switched on silently: --gh-ci pushes a branch to GitHub.
+arch=$(uname -m)
+[[ "$arch" == x86_64 ]] || ((gh_ci)) \
+    || bad_usage "this host ($arch) can't run 'ci-steps all': land with --gh-ci (CI's checks run on GitHub)"
+# How a landing that changes ci.yml, which --gh-ci refuses, gets in.
+ci_yml_way="land it without --gh-ci"
+[[ "$arch" == x86_64 ]] || ci_yml_way="the owner merges it through a GitHub pull request (TLS-324)"
 # ⟨TLS-113⟩ The skip goes on cdo-gate's command line only (see `cdo` above).
 [[ -z "${CDO_GATE_NO_SPEED+set}" ]] \
     || bad_usage "CDO_GATE_NO_SPEED is set: it would reach every step; unset it and give --no-speed=<reason>"
@@ -295,7 +312,10 @@ grammar_shared="${TREE_SITTER_AL_PATH:-$worktree/tree-sitter-al}"
 land_grammar="${LAND_GRAMMAR:-/work/.al-sem/land-grammar}"
 logs_root="${LAND_LOGS:-/work/.al-sem/land}"
 flow_log="${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}"
-mem_min_gb="${LAND_MEM_MIN_GB:-35}"
+# ⟨TLS-322⟩ One memory rule with cdo-slot: host and container both.
+# shellcheck source=mem-floor
+source "$(dirname "$0")/mem-floor" || die "$(dirname "$0")/mem-floor is missing: the mem-wait needs it; nothing was done"
+mem_min_gb="${LAND_MEM_MIN_GB:-$(mem_floor_gb)}"
 mem_timeout="${LAND_MEM_TIMEOUT_S:-1800}"
 # A non-number would make `((...))` false with only a warning: no wait at all.
 # A leading zero would read as octal (`08` is no number, `035` is 29).
@@ -705,6 +725,61 @@ done
 if ((${#presubmit_missing[@]})) && [[ "${LAND_REQUIRE_PRESUBMIT:-}" == 1 ]]; then
     die "LAND_REQUIRE_PRESUBMIT=1: no pre-submit CDO record for ${presubmit_missing[*]}"
 fi
+# ⟨TLS-322⟩ read_published: origin's master as it is now, into `pub`; empty when it or
+# its commit cannot be had. --gh-ci's refusals judge the merged tree against it, not
+# against local master, which can hold a commit a failed push left there. No ref moves
+# (the dry run uses it too).
+pub=""
+read_published() {
+    pub=$(timeout -k 5 "$call_s" git -C "$worktree" ls-remote --exit-code origin refs/heads/master 7>&- 8>&- 9>&- | cut -f 1) \
+        && [[ "$pub" =~ ^[0-9a-f]{40}$ ]] \
+        && { G cat-file -e "$pub^{commit}" 2>/dev/null \
+            || timeout -k 5 "$call_s" git -C "$worktree" fetch --quiet --no-tags --no-auto-maintenance \
+                --no-write-fetch-head --refmap= origin refs/heads/master 7>&- 8>&- 9>&-; } \
+        || pub=""
+}
+# ci_yml_refusal <merged commit>: why a dispatch may not judge it, or nothing: it runs
+# the BRANCH's ci.yml, so a landing that edits it would judge itself by its own
+# workflow (Fable P2-1). Not knowing is a refusal.
+ci_yml_refusal() {
+    local rc=2
+    [[ -z "$pub" ]] || { G diff --quiet "$pub" "$1" -- .github/workflows/ci.yml && rc=0; } || rc=$?
+    case "$rc" in
+        0) ;;
+        1) echo "the landing changes .github/workflows/ci.yml (or local master is behind origin), and a dispatch runs the branch's own workflow: $ci_yml_way" ;;
+        *) echo "cannot compare the landing with origin's master, so whether it changes .github/workflows/ci.yml is not known" ;;
+    esac
+}
+# product_refusal <merged commit>: off x86-64, why the landing is refused, or nothing:
+# it would publish product code, or cdo-gate would run its speed phase. Product code is
+# the presubmit loop's first rule (all of tests/ left out: it cannot change speed). Not
+# knowing is a refusal. TLS-323 deletes it.
+product_refusal() {
+    [[ "$arch" != x86_64 ]] || return 0
+    local paths path rc=2
+    # Only grep's own exit 1 means "no product path". A pipe, not `<<<`: a here-string
+    # bash can't make (a full disk) is an exit 1 too.
+    [[ -n "$pub" ]] \
+        && paths=$(G diff -z --no-renames --ignore-submodules=none --name-only "$pub" "$1" | tr '\n\0' '\001\n') \
+        && { path=$(printf '%s\n' "$paths" | grep -vE "$presubmit_exempt|^tests/|^\$") && rc=0 || rc=$?; }
+    if ((rc > 1)); then
+        echo "refused: cannot compare the landing with origin's master, so whether it holds product code is not known"
+        return 0
+    elif ((rc == 0)); then
+        echo "refused: ${path%%$'\n'*} is product code (or local master is behind origin), and product landings need a speed check, which this host ($arch) can't give until TLS-323 lands"
+        return 0
+    fi
+    ((!no_speed_given)) || return 0
+    # cdo-gate's own question with its own rule: the paths changed since local master;
+    # none at all keeps its speed phase too. It exits 0 with or without a product path
+    # (the text tells), so any other exit is a failure.
+    paths=$(G diff -z --no-renames --ignore-submodules=none --name-only "$master" "$1" | tr '\n\0' '\001\n') \
+        && path=$(bash "$(dirname "$0")/cdo-gate" --product-paths <<<"$paths" 7>&- 8>&- 9>&-) \
+        || { echo "refused: cannot tell whether cdo-gate would run its speed phase"; return 0; }
+    [[ -n "$path" || -z "$paths" ]] || return 0
+    path=${path%%$'\n'*}
+    echo "refused: cdo-gate would run its speed phase (for ${path:-a landing that changes nothing}), which this host ($arch) can't until TLS-323 lands: give --no-speed=<reason>"
+}
 # Test hook: a command run right after the checks (a branch moving now must not
 # change what is merged).
 [[ -z "${LAND_TEST_AFTER_CHECK:-}" ]] || bash -c "$LAND_TEST_AFTER_CHECK"
@@ -759,8 +834,13 @@ if ((dry_run)); then
             "dispatch ci.yml on it; the CDO slot, ${mem_min_gb} GB free and" \
             "cdo-gate ${cdo_flags[*]}${cdo_flags[*]:+ }$cdo_ws beside the GitHub run; merge-and-push $landing" \
             "only with --push"
-        if ((!refuse)) && ! G diff --quiet "$master" "$prev" -- .github/workflows/ci.yml; then
-            echo "land:   REFUSE (--gh-ci): the landing changes .github/workflows/ci.yml; land it without --gh-ci"
+        ((refuse)) || read_published
+        if ((!refuse)) && why=$(ci_yml_refusal "$prev") && [[ -n "$why" ]]; then
+            echo "land:   REFUSE (--gh-ci): $why"
+            refuse=1
+        fi
+        if ((!refuse)) && why=$(product_refusal "$prev") && [[ -n "$why" ]]; then
+            echo "land:   REFUSE: $why"
             refuse=1
         fi
     else
@@ -899,6 +979,17 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
     echo "land:   ${ids[i]}: merged (CHANGELOG.md: both sides' entries kept)"
 done
 landed=$(G rev-parse HEAD) || merge_failed "cannot read the merged commit"
+ci_yml_why=""
+if ((gh_ci)); then
+    read_published
+    ci_yml_why=$(ci_yml_refusal "$landed") || ci_yml_why="the ci.yml check failed"
+fi
+# A ci.yml refusal comes first, as in the dry run (its stop is the ci-yml step below):
+# the other one's advice, --no-speed, would not help.
+if [[ -z "$ci_yml_why" ]]; then
+    why=$(product_refusal "$landed") || merge_failed "refused: the product check failed"
+    [[ -z "$why" ]] || merge_failed "$why"
+fi
 # The branch only now, with no hook in between (`switch -c` runs post-checkout
 # after it made the branch); the cleanup stays armed until the worktree is on it.
 G branch "$landing" "$landed" >>"$run/merge.log" 2>&1 || merge_failed "cannot create $landing"
@@ -1235,10 +1326,7 @@ if ((gh_ci)); then
     trap 'stop_why="land got INT"; exit 130' INT
     trap 'stop_why="land got TERM"; exit 143' TERM
 
-    # A dispatch runs the BRANCH's ci.yml: a landing that edits it would judge
-    # itself by its own workflow (Fable P2-1).
-    G diff --quiet "$master" "$landed" -- .github/workflows/ci.yml \
-        || fail ci-yml "the landing changes .github/workflows/ci.yml, and a dispatch runs the branch's own workflow: land it without --gh-ci"
+    [[ -z "$ci_yml_why" ]] || fail ci-yml "$ci_yml_why"
 
     # push-landing (never --force: a branch already there refuses)
     start=$SECONDS
@@ -1300,9 +1388,8 @@ if ((gh_ci)); then
                 ;;
             mem)
                 # As the local path's mem-wait: LAND_MEM_TIMEOUT_S of awake time.
-                avail_kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
-                if ((mem_min_gb == 0 || avail_kb >= mem_min_gb * 1048576)); then
-                    echo "MemAvailable $((avail_kb >> 20)) GB" >>"$run/mem-wait.log"
+                if mem_fits $((mem_min_gb * 1024)) || ((mem_min_gb == 0)); then
+                    mem_free_said >>"$run/mem-wait.log"
                     verdict mem-wait 0 "$start_mem"
                     recheck "the mem-wait"
                     start_cdo=$SECONDS
@@ -1322,11 +1409,11 @@ if ((gh_ci)); then
                     cdo_sid=$(pid_from "$run/cdo.pid") || fail cdo "cdo-gate did not start"
                     local_state=cdo
                 elif ((awake_us - mem_from >= mem_timeout * 1000000)); then
-                    echo "gave up after $((awake_us - mem_from)) us of awake time: MemAvailable $((avail_kb >> 20)) GB (need $mem_min_gb)" >>"$run/mem-wait.log"
+                    echo "gave up after $((awake_us - mem_from)) us of awake time: $(mem_free_said) (need $mem_min_gb)" >>"$run/mem-wait.log"
                     verdict mem-wait 1 "$start_mem"
-                    fail mem-wait "MemAvailable $((avail_kb >> 20)) GB, $mem_min_gb GB needed; cdo-gate not run"
+                    fail mem-wait "$(mem_free_said), $mem_min_gb GB needed; cdo-gate not run"
                 elif ((!mem_said)); then
-                    echo "land: mem-wait: MemAvailable $((avail_kb >> 20)) GB, waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
+                    echo "land: mem-wait: $(mem_free_said), waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
                     mem_said=1
                 fi
                 ;;
@@ -1526,24 +1613,23 @@ else
         awake_start
         said=0
         while :; do
-            avail_kb=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
             # No other gate can run: land holds the CDO slot, and cdo-gate takes it
             # (a gate queued behind this landing is no reason to wait: it waits for
             # us, review r1, sol).
-            if ((avail_kb >= mem_min_gb * 1048576)); then
-                echo "MemAvailable $((avail_kb >> 20)) GB" >>"$run/mem-wait.log"
+            if mem_fits $((mem_min_gb * 1024)); then
+                mem_free_said >>"$run/mem-wait.log"
                 break
             fi
             awake_read
             [[ -z "$awake_msg" ]] || echo "land: mem-wait: $awake_msg" | tee -a "$run/mem-wait.log"
             left_us=$((mem_timeout * 1000000 - awake_us))
             if ((left_us <= 0)); then
-                echo "gave up after $awake_us us of awake time: MemAvailable $((avail_kb >> 20)) GB (need $mem_min_gb)" >>"$run/mem-wait.log"
+                echo "gave up after $awake_us us of awake time: $(mem_free_said) (need $mem_min_gb)" >>"$run/mem-wait.log"
                 rc=1
                 break
             fi
             if ((!said)); then
-                echo "land: mem-wait: MemAvailable $((avail_kb >> 20)) GB, waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
+                echo "land: mem-wait: $(mem_free_said), waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
                 said=1
             fi
             awake_nap $((left_us < 15000000 ? left_us : 15000000))

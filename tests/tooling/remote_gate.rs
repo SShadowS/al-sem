@@ -22,12 +22,14 @@ const HOST: &str = "gate@192.168.2.164";
 const SSH_STUB: &str = r#"
 echo "ARGV $*" >> "$SSH_LOG"
 while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -n) shift ;; *) break ;; esac; done
+dest=$1
 shift
 cmd="$*"
 echo "$cmd" >> "$SSH_LOG"
 case "$cmd" in
 git-receive-pack*)
-    if [ "${PUSH_RC:-0}" != 0 ]; then echo "ssh: connect to host stub port 22: Connection refused" >&2; exit "$PUSH_RC"; fi
+    # TLS-322: PUSH_HOST limits PUSH_RC to one destination.
+    if [ "${PUSH_RC:-0}" != 0 ] && [ "${PUSH_HOST:-$dest}" = "$dest" ]; then echo "ssh: connect to host stub port 22: Connection refused" >&2; exit "$PUSH_RC"; fi
     if [ -n "${PUSH_GARBAGE:-}" ]; then echo "not a pack line"; exit 0; fi
     if [ -n "${PUSH_HANG:-}" ]; then exec sleep 30; fi
     exec git receive-pack "$BARE" ;;
@@ -35,7 +37,7 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
     set -- $cmd
     # TLS-294, TLS-297: gate-cmd runs `ci-steps untimed` or `task` for run-task, whose
     # verdict comes last.
-    verdict="" heads=""
+    verdict="${TEST_VERDICT-ci-steps: PASS (1 step)}" heads=""
     if [ "$1" = run-task ]; then
         shift
         case "$1" in
@@ -60,6 +62,9 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
         fail) echo "FAIL [1.0s] al-sem::tooling broken"; echo "TESTED $sha $tree"; exit 1 ;;
         busy) echo "gate-cmd: no image for rust-toolchain channel 1.97.0"; exit 75 ;;
         refused) echo "gate-cmd: refused"; exit 64 ;;
+        # TLS-322: a process killed for memory; a red that is delivered after the cap.
+        oom) echo "gate-cmd: OUT OF MEMORY"; echo "TESTED $sha $tree"; exit 70 ;;
+        late) trap '' TERM; sleep 4; echo "TESTED $sha $tree"; exit 137 ;;
         drop) echo "Timeout, server stub not responding." >&2; exit 255 ;;
         hang) exec sleep 30 ;;
         # TLS-291 item 5: queued behind another run (it waits up to 20 min); its pid kept.
@@ -154,10 +159,18 @@ impl Fixture {
         // descriptor, and (TLS-307) its own CARGO_TARGET_DIR (`td=`). NO_RUN_EXE:
         // `--no-run` names that test binary (perf-bounds' build). TLS-299: GEN_NEW makes
         // `cargo run` (gen-syntax) add a new generated file; RECEIPT_PROBE logs any
-        // receipt temp in TMPDIR while the local suite runs.
+        // receipt temp in TMPDIR while the local suite runs. TLS-322: ORDER_LOG gets the
+        // start of the tests' build (which takes a second there), its end, the suite's
+        // start and the release build's, each with what cargo was given; PREBUILD_RC is
+        // the tests' build's exit.
         exe(
             &bin.join("cargo"),
-            r#"[ "$1" = metadata ] && [ -n "${META_TD:-}" ] && { echo "{\"target_directory\":\"$META_TD\"}"; exit 0; }
+            r#"if [ -n "${ORDER_LOG:-}" ]; then given="$* | td=${CARGO_TARGET_DIR:-} cdo=${CDO_WS-unset}"
+case "$1 $2 $*" in
+"nextest run "*" --no-run") echo "start $given" >> "$ORDER_LOG"; sleep 1; echo "end $given" >> "$ORDER_LOG"; exit "${PREBUILD_RC:-0}" ;;
+"nextest run "* | "build "*) echo "start $given" >> "$ORDER_LOG" ;;
+esac; fi
+[ "$1" = metadata ] && [ -n "${META_TD:-}" ] && { echo "{\"target_directory\":\"$META_TD\"}"; exit 0; }
 if [ -n "${LOCK_DIR:-}" ] && { [ "$1" = build ] || [[ " $* " == *" --no-run "* ]]; }; then
 { echo "cargo $1 $(date +%s%N)"; flock -n -E 75 "$LOCK_DIR/.cdo-speed-build.lock" true; case $? in 0) echo lock-free ;; 75) echo lock-held ;; *) echo lock-error ;; esac
 ls -l /proc/$$/fd | grep -q cdo-speed-build.lock && echo fd-inherited; echo "td=$CARGO_TARGET_DIR"; } >> "$BUILD_LOG"
@@ -333,6 +346,8 @@ echo "PERF ran"; exit "${PERF_RC:-0}""#,
         for (k, v) in env {
             cmd.env(k, v);
         }
+        // ⟨TLS-322⟩ On x86-64: `all` and perf-bounds are refused elsewhere.
+        crate::on_host(&mut cmd, "x86_64");
         cmd
     }
 }
@@ -436,7 +451,8 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     // push's before git's own).
     let opts = "-F /dev/null -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes \
                 -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts \
-                -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o BatchMode=yes \
+                -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=none \
+                -o HostKeyAlias=192.168.2.164 -o ConnectTimeout=10 -o BatchMode=yes \
                 -o ServerAliveInterval=30 -o ServerAliveCountMax=4";
     assert!(
         r.ssh.contains(&format!(
@@ -532,9 +548,17 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     );
     assert!(r.local && r.code == Some(0), "{}", r.text);
 
-    // 255 on the push (git itself exits 128): the same fallback, no run-test.
+    // 255 on the push (git itself exits 128): the same fallback, no run-test, and each
+    // address's own reason.
     let r = f.run(&["ci-steps", "test"], &[REMOTE, ("PUSH_RC", "255")]);
-    assert!(r.text.contains("laptop unavailable (rc 255) (ssh: connect to host stub port 22: Connection refused), running locally"), "{}", r.text);
+    let why = "ssh: connect to host stub port 22: Connection refused";
+    assert!(
+        r.text.contains(&format!(
+            "laptop unavailable (rc 255) ({HOST}: {why}; gate@172.17.0.1: {why}), running locally"
+        )),
+        "{}",
+        r.text
+    );
     assert!(r.local && !r.ssh.contains("run-test"), "{}", r.text);
 
     // A push the laptop refuses (64), and one git fails while its ssh exits 0:
@@ -580,6 +604,9 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
         ("MODE", "blank"),
         ("MODE", "cr"),
         ("TEE_FAIL", "1"),
+        // ⟨TLS-322⟩ No PASS line before TESTED, and another command's.
+        ("TEST_VERDICT", ""),
+        ("TEST_VERDICT", "ci-steps: PASS (7 steps)"),
     ] {
         let r = f.run(&["ci-steps", "test"], &[REMOTE, (k, v)]);
         assert_eq!(r.code, Some(1), "{v}: {}", r.text);
@@ -587,6 +614,105 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
         assert!(!r.local, "{v}: fell back: {}", r.text);
         assert_eq!(r.stamp, None, "{v}: stamped: {}", r.text);
     }
+}
+
+/// ⟨TLS-322⟩ The laptop's second address: only for the push, only when the first push's
+/// ssh ended with 255, one try; the run goes once, to the address whose push worked, and
+/// its 255 is not tried elsewhere. Every call carries the one pinned key's options.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
+#[test]
+fn remote_gate_tries_the_second_address_only_for_an_unreachable_push() {
+    let f = Fixture::new();
+    let sha = f.git(&["rev-parse", "HEAD"]);
+    // "<kind> <destination>" of each call, in order.
+    let calls = |ssh: &str| -> Vec<String> {
+        ssh.lines()
+            .filter_map(|l| l.strip_prefix("ARGV "))
+            // git's own look at which ssh it has (`-G`): it connects nowhere.
+            .filter(|l| !l.contains(" -G "))
+            .map(|l| {
+                assert!(
+                    l.contains(" -o GlobalKnownHostsFile=none -o HostKeyAlias=192.168.2.164 "),
+                    "{l}"
+                );
+                let to = l.split(' ').find(|w| w.starts_with("gate@")).unwrap();
+                let kind = if l.contains("git-receive-pack") {
+                    "push"
+                } else {
+                    "run"
+                };
+                format!("{kind} {to}")
+            })
+            .collect()
+    };
+    let (first, second) = (HOST, "gate@172.17.0.1");
+    let all = [
+        format!("push {first}"),
+        format!("push {second}"),
+        format!("run {second}"),
+    ];
+
+    let only_second = [REMOTE, ("PUSH_RC", "255"), ("PUSH_HOST", first)];
+    let r = f.run(&["ci-steps", "test"], &only_second);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(!r.local && r.stamp.is_some(), "{}", r.text);
+    assert_eq!(calls(&r.ssh), all, "{}", r.text);
+    assert_eq!(f.bare_refs(), format!("{sha} refs/gate/{sha}"));
+
+    // The run's session is lost: one request, then the local run.
+    let mut env = only_second.to_vec();
+    env.push(("MODE", "drop"));
+    let r = f.run(&["ci-steps", "test"], &env);
+    assert!(r.local && r.code == Some(0), "{}", r.text);
+    assert_eq!(calls(&r.ssh), all, "{}", r.text);
+
+    // Neither address answers: one try each, then the local run.
+    let r = f.run(&["ci-steps", "test"], &[REMOTE, ("PUSH_RC", "255")]);
+    assert!(r.local && r.code == Some(0), "{}", r.text);
+    assert_eq!(calls(&r.ssh), all[..2], "{}", r.text);
+
+    // A push that fails any other way goes to the first address only, and is red.
+    for rc in ["1", "64"] {
+        let env = [REMOTE, ("PUSH_RC", rc), ("PUSH_HOST", first)];
+        let r = f.run(&["ci-steps", "test"], &env);
+        assert!(r.code.is_some_and(|c| c != 0) && !r.local, "{}", r.text);
+        assert_eq!(calls(&r.ssh), all[..1], "{rc}: {}", r.text);
+    }
+}
+
+/// ⟨TLS-322⟩ A red delivered at the time cap (its last line is gate-cmd's TESTED) is red,
+/// not "ran out of time"; and gate-cmd's 70 (a process killed for memory) is red and says
+/// to run it again.
+#[test]
+fn remote_gate_keeps_a_delivered_red_and_names_a_memory_kill() {
+    let f = Fixture::new();
+    let r = f.run(
+        &["ci-steps", "test"],
+        &[
+            REMOTE,
+            ("MODE", "late"),
+            ("ALSEM_REMOTE_GATE_TIMEOUT_S", "2"),
+        ],
+    );
+    assert!(
+        r.code.is_some_and(|c| c != 0) && !r.local && r.stamp.is_none(),
+        "{:?}: {}",
+        r.code,
+        r.text
+    );
+    assert!(r.text.contains("the laptop's run failed"), "{}", r.text);
+
+    let r = f.run(&["ci-steps", "test"], &[REMOTE, ("MODE", "oom")]);
+    assert_eq!(r.code, Some(70), "{}", r.text);
+    assert!(!r.local && r.stamp.is_none(), "{}", r.text);
+    assert!(
+        r.text.contains(
+            "remote-gate: gate-cmd could not judge this run; its own line above says why"
+        ),
+        "{}",
+        r.text
+    );
 }
 
 /// ⟨r1 item 5⟩ A staged and an unstaged change (the usual stage-then-gate flow):
@@ -738,12 +864,34 @@ fn remote_gate_pushes_one_ref_only() {
 
 /// ⟨r2 item 2⟩ The destination is pinned: a git URL rewrite (`insteadOf`,
 /// `pushInsteadOf`) of the laptop's URL runs the suite locally, said why, and
-/// pushes nothing.
+/// pushes nothing. ⟨TLS-322⟩ So does one of the second address, with a space in its base
+/// too, and a config git cannot read (a stub `git` whose rewrite read exits 3).
 #[test]
 fn remote_gate_refuses_a_rewritten_url() {
-    for key in ["insteadOf", "pushInsteadOf"] {
+    let f = Fixture::new();
+    exe(
+        &f.root.join("bin/git"),
+        &format!(
+            r#"case " $* " in *insteadof*) exit 3 ;; esac; exec {:?} "$@""#,
+            real("git")
+        ),
+    );
+    let r = f.run(&["ci-steps", "test"], &[REMOTE]);
+    assert!(
+        r.text
+            .contains("cannot read git's URL rewrites (git config exit 3), running locally"),
+        "{}",
+        r.text
+    );
+    assert!(r.local && r.ssh.is_empty(), "{}", r.text);
+
+    for (base, key, host) in [
+        ("evil@example:", "insteadOf", HOST),
+        ("evil@example:", "pushInsteadOf", HOST),
+        ("evil@example:a b", "pushInsteadOf", "gate@172.17.0.1"),
+    ] {
         let f = Fixture::new();
-        f.git(&["config", &format!("url.evil@example:.{key}"), HOST]);
+        f.git(&["config", &format!("url.{base}.{key}"), host]);
         let r = f.run(&["ci-steps", "test"], &[REMOTE]);
         assert!(
             r.text.contains("git config rewrites the laptop's URL"),
@@ -1111,6 +1259,79 @@ exit "$rc""#,
         ""
     );
     assert_eq!(f.git(&["write-tree"]), merged_tree, "the index follows");
+}
+
+/// ⟨TLS-322⟩ `untimed` and `all` build the tests before the release build starts (the
+/// two at once need too much memory), with exactly what the suite's own call is given,
+/// so it finds them built. A failed build of the tests is a failed `test` step: no test
+/// runs, the release build still runs and reports, and the steps count as before.
+#[test]
+fn ci_steps_builds_the_tests_before_the_release_build() {
+    let f = Fixture::new();
+    let log = f.root.join("order.log");
+    let order = |step: &str, prebuild_rc: &str| {
+        let _ = std::fs::remove_file(&log);
+        let r = f.run(
+            &["ci-steps", step],
+            &[
+                ("ORDER_LOG", log.to_str().unwrap()),
+                ("PREBUILD_RC", prebuild_rc),
+                ("CDO_WS", "/nowhere"),
+                (
+                    "NO_RUN_EXE",
+                    f.root.join("perf-bounds-bin").to_str().unwrap(),
+                ),
+            ],
+        );
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        (r, calls)
+    };
+    for (step, pass, fail) in [
+        (
+            "untimed",
+            "ci-steps: PASS (untimed, 8 steps)",
+            "ci-steps: FAILED (untimed, 1 of 8 steps: test)",
+        ),
+        (
+            "all",
+            "ci-steps: PASS (10 steps)",
+            "ci-steps: FAILED (1 of 10 steps: test)",
+        ),
+    ] {
+        let (r, calls) = order(step, "0");
+        assert_eq!(r.code, Some(0), "{step}: {}", r.text);
+        assert_eq!(last_line(&r.text), pass, "{}", r.text);
+        let lines: Vec<&str> = calls.lines().collect();
+        assert!(
+            lines.len() == 4
+                && lines[0].starts_with("start nextest run --workspace --no-run |")
+                && lines[1].starts_with("end nextest run --workspace --no-run |"),
+            "{step}: the tests' build runs alone, first: {calls}"
+        );
+        let suite = lines[0].replace(" --no-run", "");
+        assert!(suite.ends_with(" cdo=unset"), "{calls}");
+        assert!(
+            lines[2..].contains(&suite.as_str()),
+            "{step}: the suite is given what its build was: {calls}"
+        );
+        assert!(
+            lines[2..]
+                .iter()
+                .any(|l| l.starts_with("start build --profile release-fast |")),
+            "{step}: {calls}"
+        );
+
+        let (r, calls) = order(step, "101");
+        assert_eq!(r.code, Some(1), "{step}: {}", r.text);
+        assert_eq!(last_line(&r.text), fail, "{}", r.text);
+        assert!(r.text.contains("ci-steps: FAILED at 'test'"), "{}", r.text);
+        assert!(!r.local, "{step}: a test ran: {}", r.text);
+        let lines: Vec<&str> = calls.lines().collect();
+        assert!(
+            lines.len() == 3 && lines[2].starts_with("start build --profile release-fast |"),
+            "{step}: the release build still runs, after: {calls}"
+        );
+    }
 }
 
 /// ⟨TLS-294⟩ `ci-steps untimed`: `all` without clippy-windows and perf-bounds. Its
@@ -3529,4 +3750,61 @@ fn check_goldens_never_skips_on_a_stamp() {
         ran && !said.contains("already verified"),
         "the goldens were skipped: {said}"
     );
+}
+
+/// ⟨TLS-322⟩ Off x86-64 `ci-steps all` (with ALSEM_REMOTE_GATE=1 and as a multi-step
+/// run's part too) and `perf-bounds` by name refuse, exit 2, having done nothing: no
+/// step, laptop call or local suite, the stamp kept, no result file, no slot folder.
+/// `fmt` still runs there.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
+#[test]
+fn ci_steps_refuses_the_x86_steps_off_x86_64() {
+    let f = Fixture::new();
+    let (slot, result) = (f.root.join("slot-322"), f.root.join("result-322"));
+    let on_arm = |argv: &[&str], remote: &str| {
+        let mut cmd = f.command(
+            argv,
+            &[
+                ("ALSEM_REMOTE_GATE", remote),
+                ("CDO_SLOT_DIR", slot.to_str().unwrap()),
+                ("CI_STEPS_RESULT", result.to_str().unwrap()),
+            ],
+        );
+        crate::on_host(&mut cmd, "aarch64");
+        std::fs::write(f.stamp_file(), "kept\n").unwrap();
+        let out = cmd.output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    for (argv, why) in [
+        (&["ci-steps", "all"][..], "land with --gh-ci."),
+        (&["ci-steps", "all", "--in-run"], "land with --gh-ci."),
+        (&["ci-steps", "perf-bounds"], "no timed run here"),
+    ] {
+        for remote in ["", "1"] {
+            let (code, text) = on_arm(argv, remote);
+            assert_eq!(code, Some(2), "{argv:?} {remote:?}: {text}");
+            assert!(
+                text.contains("needs an x86-64 host (this is aarch64)") && text.contains(why),
+                "{argv:?}: {text}"
+            );
+            assert_eq!(text.lines().count(), 1, "{argv:?}: it went on: {text}");
+            assert_eq!(std::fs::read_to_string(f.stamp_file()).unwrap(), "kept\n");
+            for left in [
+                &slot,
+                &result,
+                &f.root.join("ssh.log"),
+                &f.root.join("local.log"),
+            ] {
+                assert!(!left.exists(), "{argv:?}: {} was made", left.display());
+            }
+        }
+    }
+    let mut fmt = f.command(&["ci-steps", "fmt"], &[]);
+    let out = crate::on_host(&mut fmt, "aarch64").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
 }

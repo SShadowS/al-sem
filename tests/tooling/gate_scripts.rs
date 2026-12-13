@@ -12,7 +12,8 @@ fn private_slot<'a>(
     dir: &std::path::Path,
 ) -> &'a mut std::process::Command {
     // TLS-135: its own process group, ended with the test (cdo_slot::owned).
-    crate::cdo_slot::owned(cmd)
+    // ⟨TLS-322⟩ On x86-64: a timed slot is refused elsewhere.
+    crate::on_host(crate::cdo_slot::owned(cmd), "x86_64")
         .env("CDO_SLOT_DIR", dir.join("slot"))
         .env("CDO_SLOT_MEM_MIN_GB", "0")
         .env("CDO_SLOT_POLL_S", "1")
@@ -116,7 +117,9 @@ fn speed_gate_times_nothing_beside_a_build() {
         .env("CDO_SLOT_TOKEN", "tok-speed")
         .output()
         .unwrap();
-    let run = crate::cdo_slot::owned(&mut crate::clean_env::command("python3"))
+    // ⟨TLS-322⟩ On x86-64: elsewhere it refuses with the same exit before any drain.
+    let mut speed = crate::clean_env::command("python3");
+    let run = crate::on_host(crate::cdo_slot::owned(&mut speed), "x86_64")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .arg(ws.path())
         .args(["--base-exe", exe, "--head-exe", exe, "--out"])
@@ -132,6 +135,7 @@ fn speed_gate_times_nothing_beside_a_build() {
         .env("CDO_SLOT_TIMED_WAIT_S", "1")
         .output()
         .expect("spawn python3 scripts/cdo-speed");
+    let build_pid = build.0.id().to_string();
     drop(build);
     drop(holder);
     assert!(held.status.success(), "{held:?}");
@@ -142,6 +146,11 @@ fn speed_gate_times_nothing_beside_a_build() {
     );
     assert_eq!(run.status.code(), Some(2), "{text}");
     assert!(text.contains("timed nothing"), "{text}");
+    let drain = text
+        .lines()
+        .find(|l| l.contains("--timed refused: build processes still running after 1 s: "))
+        .unwrap_or_else(|| panic!("no drain refusal: {text}"));
+    assert!(drain.contains(&build_pid), "{build_pid}: {drain}");
     assert!(!text.contains("round 0"), "{text}");
 }
 
@@ -401,6 +410,8 @@ fn copy_gate_scripts(repo: &std::path::Path) {
         "cdo-slot",
         // cdo-slot sources it (TLS-105).
         "awake-clock",
+        // TLS-322: cdo-gate sources it.
+        "mem-floor",
         "require-rttime",
         "cdo-speed",
         "host-suspended",
@@ -1341,11 +1352,12 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     std::fs::create_dir_all(repo.path().join("src")).unwrap();
     std::fs::write(repo.path().join("src/x.rs"), "").unwrap();
     let full_with = |speed: &str, build: &str| {
-        let out = crate::clean_env::command("bash")
+        let mut cmd = crate::clean_env::command("bash");
+        // ⟨TLS-322⟩ On x86-64: the speed phase is refused elsewhere.
+        let out = crate::on_host(cmd.env("PATH", &path), "x86_64")
             .current_dir(here)
             .arg(scripts.join("cdo-gate"))
             .arg(ws.path())
-            .env("PATH", &path)
             .env("HOME", stub.path())
             .env("CARGO_TARGET_DIR", target.path())
             .env("CDO_SLOT_DIR", target.path().join("slot"))
@@ -1414,6 +1426,106 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
         !row(&text, "speed").contains("FAILED") && tok.exists(),
         "{text}"
     );
+}
+
+/// ⟨TLS-322⟩ Off x86-64 a gate whose speed phase would run stops before it takes the slot
+/// or builds anything (no cargo call): the phase can't run there until TLS-323.
+/// `--no-speed`, or a diff with no product code, gets past that. cdo-speed (`--warm`
+/// too) and cdo-before-after (`--dry-run` too) stop the same way. In a checkout of its
+/// own: the rule reads the checkout's diff.
+///
+/// Proofs (with Edit, reverted): /work/.al-sem/tools-notes/tls322/proofs.md.
+#[cfg(unix)]
+#[test]
+fn timed_scripts_stop_before_slot_and_build_off_x86_64() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    copy_gate_scripts(&repo);
+    std::fs::copy(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-before-after"),
+        repo.join("scripts/cdo-before-after"),
+    )
+    .unwrap();
+    std::fs::create_dir(repo.join("tests")).unwrap();
+    std::fs::write(repo.join("tests/x.rs"), "one\n").unwrap();
+    crate::git::run(&repo, &["init", "-q", "-b", "master"]);
+    crate::git::run(&repo, &["add", "-A"]);
+    crate::git::run(&repo, &["commit", "-qm", "base"]);
+    std::fs::write(repo.join("tests/x.rs"), "two\n").unwrap();
+    let (cargo, calls) = (dir.path().join("cargo"), dir.path().join("calls"));
+    let stub = format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display());
+    std::fs::write(&cargo, stub).unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = |program: &str, script: &str, args: &[&str]| {
+        let mut cmd = crate::clean_env::command(program);
+        private_slot(&mut cmd, dir.path())
+            .arg(repo.join("scripts").join(script))
+            .args(args)
+            .current_dir(&repo)
+            .env("PATH", &path)
+            .env("HOME", dir.path())
+            .env("ALSEM_SPEED_CACHE", dir.path().join("cache"))
+            .env("CARGO_TARGET_DIR", dir.path().join("target"))
+            .env("CDO_PRESUBMIT_DIR", dir.path().join("presubmit"))
+            .env("CDO_PASS_DIR", dir.path().join("pass"));
+        let out = crate::on_host(&mut cmd, "aarch64").output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code(), text)
+    };
+    let ws = repo.to_str().unwrap();
+    let no_phase = "cdo-gate: FAIL: the speed phase can't run on this host (aarch64) until TLS-323";
+    std::fs::create_dir(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/x.rs"), "fn x() {}\n").unwrap();
+    let no_timing = "no timed run on this host (aarch64) until TLS-323: built and";
+    for (program, script, args, exit, why) in [
+        ("bash", "cdo-gate", &[ws][..], 1, no_phase),
+        ("python3", "cdo-speed", &[ws], 2, no_timing),
+        ("python3", "cdo-speed", &[ws, "--build-only"], 2, no_timing),
+        ("python3", "cdo-speed", &["--warm", "HEAD"], 2, no_timing),
+        (
+            "python3",
+            "cdo-before-after",
+            &["--ws", ws, "HEAD"],
+            1,
+            no_timing,
+        ),
+        (
+            "python3",
+            "cdo-before-after",
+            &["--ws", ws, "--dry-run", "HEAD"],
+            1,
+            no_timing,
+        ),
+    ] {
+        let (code, text) = run(program, script, args);
+        assert_eq!(code, Some(exit), "{script} {args:?}: {text}");
+        assert!(text.contains(why), "{script} {args:?}: {text}");
+        assert!(!calls.exists(), "{script} {args:?} built: {text}");
+        assert!(
+            !dir.path().join("slot").exists(),
+            "{script} {args:?} went to the slot: {text}"
+        );
+    }
+    let reaches_its_build = |args: &[&str]| {
+        let (code, text) = run("bash", "cdo-gate", args);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(!text.contains(no_phase), "{args:?}: {text}");
+        std::fs::remove_file(&calls).unwrap_or_else(|_| panic!("{args:?} never built: {text}"));
+    };
+    reaches_its_build(&["--no-speed", ws]);
+    // Only tests/ changed: no speed phase.
+    std::fs::remove_dir_all(repo.join("src")).unwrap();
+    reaches_its_build(&[ws]);
 }
 
 /// TLS-58 review r1: a real `--only harness,l4,lsp,output` run, with a stub
@@ -1624,15 +1736,16 @@ fn speed_warm_reads_the_gates_own_cache_entry() {
         stub.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let run = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .args(["--warm", &head])
         .env("ALSEM_SPEED_CACHE", cache.path())
         .env("TREE_SITTER_AL_PATH", grammar.path())
         // No Cargo config there (one would make the build private).
         .env("CARGO_HOME", stub.path())
         .env("PATH", path)
-        .env("HOME", stub.path())
+        .env("HOME", stub.path());
+    let run = crate::on_host(&mut cmd, "x86_64")
         .output()
         .expect("spawn python3 scripts/cdo-speed");
     let text = format!(
@@ -1721,7 +1834,7 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
         .spawn()
         .unwrap();
     let tpid = timer.id().to_string();
-    let take = crate::clean_env::command("bash")
+    let take = crate::on_host(&mut crate::clean_env::command("bash"), "x86_64")
         .args([
             slot, "acquire", "lane", "a timing", "--bind", &tpid, "--timed",
         ])
@@ -1732,8 +1845,8 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
     assert!(take.status.success(), "{take:?}");
     // Fable r2 N3: a check that refuses (here `enter --wait` past its 1 s
     // deadline, exit 6) is no admission: nothing is built.
-    let refused = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .args(["--warm", &head])
         .envs(slot_env)
         .env("CDO_SLOT_ENTRY_WAIT_S", "1")
@@ -1741,9 +1854,8 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
         .env("TREE_SITTER_AL_PATH", grammar.path())
         .env("CARGO_HOME", stub.path())
         .env("PATH", &path)
-        .env("HOME", stub.path())
-        .output()
-        .unwrap();
+        .env("HOME", stub.path());
+    let refused = crate::on_host(&mut cmd, "x86_64").output().unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&refused.stdout),
@@ -1759,8 +1871,8 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
     assert!(!builds.exists(), "a refused warm built: {text}");
     let out_path = stub.path().join("out");
     let out = std::fs::File::create(&out_path).unwrap();
-    let mut warm = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .args(["--warm", &head])
         .envs(slot_env)
         .env("ALSEM_SPEED_CACHE", cache.path())
@@ -1769,9 +1881,8 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
         .env("PATH", &path)
         .env("HOME", stub.path())
         .stdout(out.try_clone().unwrap())
-        .stderr(out)
-        .spawn()
-        .unwrap();
+        .stderr(out);
+    let mut warm = crate::on_host(&mut cmd, "x86_64").spawn().unwrap();
     let t0 = std::time::Instant::now();
     while !std::fs::read_to_string(&out_path)
         .unwrap_or_default()
@@ -1867,8 +1978,8 @@ fn speed_build_uses_the_gate_release_folder() {
         .join("gate-release/release-fast/deps/libz-1.rlib");
     std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
     std::fs::write(&planted, b"").unwrap();
-    let run = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .arg(ws.path())
         .args(["--build-only", "--base-exe"])
         .arg(&base)
@@ -1877,7 +1988,8 @@ fn speed_build_uses_the_gate_release_folder() {
         .env("CARGO_TARGET_DIR", target.path())
         .env("ALSEM_SPEED_CACHE", target.path().join("speed-cache"))
         .env("PATH", path)
-        .env("HOME", stub.path())
+        .env("HOME", stub.path());
+    let run = crate::on_host(&mut cmd, "x86_64")
         .output()
         .expect("spawn python3 scripts/cdo-speed");
     let text = format!(
@@ -1917,8 +2029,8 @@ fn speed_build_keeps_only_an_elf_working_tree_binary() {
     std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let base = stub.path().join("base-alsem");
     std::fs::write(&base, b"placeholder").unwrap();
-    let run = crate::clean_env::command("python3")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+    let mut cmd = crate::clean_env::command("python3");
+    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
         .arg(ws.path())
         .args(["--build-only", "--base-exe"])
         .arg(&base)
@@ -1934,7 +2046,8 @@ fn speed_build_keeps_only_an_elf_working_tree_binary() {
                 std::env::var("PATH").unwrap_or_default()
             ),
         )
-        .env("HOME", stub.path())
+        .env("HOME", stub.path());
+    let run = crate::on_host(&mut cmd, "x86_64")
         .output()
         .expect("spawn python3 scripts/cdo-speed");
     let text = format!(
@@ -2162,23 +2275,18 @@ fn cdo_gate_summary_names_each_phases_peak_memory() {
 
 /// TLS-32: the test phases' layout (`cdo-gate --layout` prints what
 /// `plan_layout` decides, the decision the gate makes after `output_cdo`).
-/// Lane 2 runs beside the impact phase at the most threads (4 down to 1) whose
-/// need (impact's own worst 16,100 + lane 2's worst: lib_cdo's own at that count,
-/// 17,900, 13,600 or 9,100 since TLS-35, but never under the 8,400 of the phases
-/// before it + 4,096 MiB) fits BOTH the host's MemAvailable and the
-/// container's free memory (`memory.max` minus what cannot be reclaimed);
-/// otherwise lane 2 runs after it; `CDO_GATE_SERIAL=1` wins over all. The host
+/// Lane 2 runs beside the impact phase when their need (impact's own worst 16,100 +
+/// lib_cdo's 9,100 at its 2 threads (TLS-322) + 4,096 MiB) fits BOTH the host's
+/// MemAvailable and the container's free memory (`memory.max` minus what cannot be
+/// reclaimed); otherwise lane 2 runs after it; `CDO_GATE_SERIAL=1` wins over all. The host
 /// is a hand-written meminfo (`CDO_GATE_MEMINFO`) and the container a
 /// hand-written cgroup folder (`CDO_GATE_CGROUP`).
 ///
 /// Mutations (2026-11-13): `plan_layout`'s container test dropped (host only)
-/// -> the busy container is called parallel at 2 threads; an unreadable
+/// -> the busy container is called parallel; an unreadable
 /// container reported `unlimited` instead of `unknown` (fail open) -> "no
 /// memory.stat" is called parallel; `container_free_mib` without its numeric
-/// check -> `anon garbage` reads as 0 and is called parallel at 2 threads.
-/// TLS-35 (2026-11-15): the thread loop back at `2 1` -> the free container
-/// is called parallel at 2 threads, not 4; lane 2's 8,400 floor dropped (the
-/// need from lib_cdo alone) -> 27,500 free MiB is called parallel at 1 thread.
+/// check -> `anon garbage` reads as 0 and is called parallel.
 #[cfg(unix)]
 #[test]
 fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
@@ -2229,17 +2337,14 @@ fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
             "host {host} MiB, container use {used:?} MiB, serial {serial}: want {want:?}, got {got}"
         );
     };
-    let at = |n: u32| format!("parallel: lane 2 beside the impact phase, lib_cdo at {n} thread(s)");
-    // Needs: 4 threads 38,096 MiB, 3 33,796, 2 29,296, 1 28,596 (lane 2's
-    // phases before lib_cdo, 8,400, outweigh lib_cdo at 1 thread).
-    check(60_000, Some(2_000), false, &at(4)); // container free 47,152
-    check(60_000, Some(12_000), false, &at(3)); // container free 37,152
-    check(60_000, Some(18_000), false, &at(2)); // container free 31,152
-    check(60_000, Some(20_200), false, &at(1)); // container free 28,952
-    check(60_000, Some(21_652), false, "sequential:"); // container free 27,500
-    check(31_000, Some(2_000), false, &at(2)); // the host is short for 3
-    check(20_000, Some(2_000), false, "sequential:"); // the host is short for 1
-    check(60_000, None, false, &at(4)); // no container limit: the host decides
+    // Exactly the need is enough, one MiB short is not: in the container, then
+    // on the host.
+    let parallel = "parallel: lane 2 beside the impact phase";
+    check(60_000, Some(49_152 - 29_296), false, parallel);
+    check(60_000, Some(49_152 - 29_296 + 1), false, "sequential:");
+    check(29_296, Some(2_000), false, parallel);
+    check(29_295, Some(2_000), false, "sequential:");
+    check(60_000, None, false, parallel); // no container limit: the host decides
     check(60_000, Some(2_000), true, "serial:");
     // An unknown container is no room (review r2, sol: fail closed): a
     // `memory.stat` that cannot be read, or a `memory.max` that is no number.
@@ -2278,11 +2383,93 @@ fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
             "memory.stat {stat:?}: {got}"
         );
     }
-    // Exactly at the need is enough; one MiB short is not.
-    check(60_000, Some(49_152 - 38_096), false, &at(4));
-    check(60_000, Some(49_152 - 38_096 + 1), false, &at(3));
-    check(38_096, Some(2_000), false, &at(4));
-    check(38_095, Some(2_000), false, &at(3));
+}
+
+/// ⟨TLS-322⟩ The one memory rule (`scripts/mem-floor`) land, cdo-slot and cdo-gate's
+/// layout share: free memory is the host's MemAvailable AND the container's, the
+/// default floor the smaller of 20 GB and the container's limit - 4 GB, 20 when the
+/// limit cannot be read; no `memory.max` at all is no limit. Amounts are whole MiB,
+/// never bytes: some awks print a large number with an exponent.
+#[cfg(unix)]
+#[test]
+fn mem_floor_judges_host_and_container() {
+    const GIB: u64 = 1 << 30;
+    let dir = tempfile::tempdir().unwrap();
+    let cg = dir.path().join("cg");
+    std::fs::create_dir_all(&cg).unwrap();
+    // An awk that prints 10 digits or more with an exponent.
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let awk = bin.join("awk");
+    std::fs::write(
+        &awk,
+        "#!/bin/sh\nPATH=${PATH#*:}\nout=$(awk \"$@\") || exit\n[ -n \"$out\" ] || exit 0\n\
+         [ ${#out} -lt 10 ] || out=$(printf '%.5e' \"$out\")\necho \"$out\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&awk, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // `<floor GB> <fits that floor> <container limit> <container free>`.
+    let rule = |host_gib: u64, max: Option<&str>, anon: Option<u64>| {
+        std::fs::write(
+            dir.path().join("meminfo"),
+            format!("MemAvailable: {} kB\n", host_gib << 20),
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(cg.join("memory.max"));
+        let _ = std::fs::remove_file(cg.join("memory.stat"));
+        if let Some(max) = max {
+            std::fs::write(cg.join("memory.max"), format!("{max}\n")).unwrap();
+        }
+        if let Some(anon) = anon {
+            std::fs::write(
+                cg.join("memory.stat"),
+                format!("anon {anon}\nshmem 0\nkernel 0\nslab_reclaimable 0\n"),
+            )
+            .unwrap();
+        }
+        let out = crate::clean_env::command("bash")
+            .args([
+                "-c",
+                "source \"$1\"; f=$(mem_floor_gb); if mem_fits $((f * 1024)); then y=fits; \
+                 else y=short; fi; echo \"$f $y $(container_limit_mib) $mem_container\"",
+                "_",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/mem-floor"),
+            ])
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("CDO_GATE_MEMINFO", dir.path().join("meminfo"))
+            .env("CDO_GATE_CGROUP", &cg)
+            .output()
+            .expect("spawn bash");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    };
+    let limit = |gib: u64| (gib * GIB).to_string();
+    // A large container: 20 GB, from the host and from the container.
+    let l48 = limit(48);
+    assert_eq!(rule(20, Some(&l48), Some(28 * GIB)), "20 fits 49152 20480");
+    assert_eq!(rule(19, Some(&l48), Some(0)), "20 short 49152 49152");
+    let used = Some(28 * GIB + 1);
+    assert_eq!(rule(60, Some(&l48), used), "20 short 49152 20479");
+    // A small one: its limit - 4, never below 1.
+    let l12 = limit(12);
+    assert_eq!(rule(60, Some(&l12), Some(4 * GIB)), "8 fits 12288 8192");
+    let used = Some(4 * GIB + 1);
+    assert_eq!(rule(60, Some(&l12), used), "8 short 12288 8191");
+    assert_eq!(rule(60, Some(&limit(3)), Some(0)), "1 fits 3072 3072");
+    // No limit, said or by no file: the host alone.
+    assert_eq!(rule(20, Some("max"), None), "20 fits unlimited unlimited");
+    assert_eq!(rule(20, None, None), "20 fits unlimited unlimited");
+    // Unreadable: the floor stays 20 and nothing fits.
+    let unknown = "20 short unknown unknown";
+    assert_eq!(rule(60, Some("garbage"), Some(0)), unknown);
+    assert_eq!(rule(60, Some(""), Some(0)), unknown);
+    assert_eq!(rule(60, Some(&l48), None), "20 short 49152 unknown");
 }
 
 /// TLS-32 review r3-r4 (sol): a TERM sent to the gate's PID alone, during its
@@ -2782,6 +2969,8 @@ impl Throwaway {
         for (k, v) in extra {
             cmd.env(k, v);
         }
+        // ⟨TLS-322⟩ On x86-64: a timed slot is refused elsewhere.
+        crate::on_host(&mut cmd, "x86_64");
         cmd
     }
 
@@ -3779,6 +3968,7 @@ impl Admit {
             .env("CLAUDE_CODE_SESSION_ID", session)
             .stdout(f.try_clone().unwrap())
             .stderr(f);
+        crate::on_host(&mut cmd, "x86_64");
         crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap())
     }
 
@@ -4800,7 +4990,7 @@ fn speed_tests_see_no_host_timing() {
     );
     let tpid = timer.0.id().to_string();
     // The copies' default folder, named (a removed CDO_SLOT_DIR is the tripwire's).
-    let take = crate::clean_env::command("bash")
+    let take = crate::on_host(&mut crate::clean_env::command("bash"), "x86_64")
         .arg(&slot)
         .args([
             "acquire",
@@ -5797,7 +5987,8 @@ fn ci_steps_all_runs_and_judges_the_gate_env_check() {
     );
     // TLS-190: the suspend windows. `--window-start` hands out tokens 1, 2, ...
     // in call order (fmt 1, clippy 2, clippy-windows 3, gen-syntax 4, locale 5,
-    // gate-env 6, gate-inert 7, the background build 8, test 9, perf-bounds' own 10); `--window-check` says
+    // gate-env 6, gate-inert 7, test 8 (the tests' build in it, TLS-322), the
+    // background build 9, perf-bounds' own 10); `--window-check` says
     // VOID for the tokens VOID_WINDOWS lists, clear for the rest. Every other
     // mode prints `stub` as before.
     exe(
@@ -5830,7 +6021,7 @@ esac"#,
             // (EDIT_AT=clippy: before the test step) or `cargo nextest run`
             // (EDIT_AT=nextest: during it), and undone at `cargo nextest run`
             // (UNDO_AT=nextest) or perf-bounds' `--no-run` (UNDO_AT=no-run).
-            r#"if [ -n "${{EDIT_MARK:-}}" ]; then case "$UNDO_AT|$*" in "nextest|nextest run "* | "no-run|"*" --no-run"*) rm -f "$EDIT_MARK" ;; esac; case "$EDIT_AT|$*" in "clippy|clippy "* | "nextest|nextest run "*) touch "$EDIT_MARK" ;; esac; fi; echo "$*" >> "$CARGO_ARGS_LOG"; case " $* " in *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; " build "*) exit "${{BUILD_RC:-0}}" ;; esac; exit 0"#,
+            r#"if [ -n "${{EDIT_MARK:-}}" ]; then case "$UNDO_AT|$*" in "nextest|nextest run "* | "no-run|"*" --no-run"*) rm -f "$EDIT_MARK" ;; esac; case "$EDIT_AT|$*" in "clippy|clippy "* | "nextest|nextest run "*) touch "$EDIT_MARK" ;; esac; fi; echo "$*" >> "$CARGO_ARGS_LOG"; case " $* " in " nextest run "*" --no-run ") exit "${{PREBUILD_RC:-0}}" ;; *" --no-run "*) echo '{{"profile":{{"test":true}},"target":{{"name":"perf_bounds"}},"executable":"{}"}}' ;; " build "*) exit "${{BUILD_RC:-0}}" ;; esac; exit 0"#,
             perf.display()
         ),
     );
@@ -5879,7 +6070,9 @@ esac"#,
         for (k, v) in extra {
             cmd.env(k, v);
         }
-        let out = cmd.output().expect("spawn bash scripts/ci-steps all");
+        let out = crate::on_host(&mut cmd, "x86_64")
+            .output()
+            .expect("spawn bash scripts/ci-steps all");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         (out.status.code(), text)
     };
@@ -5940,13 +6133,13 @@ esac"#,
     // anchored `ci-steps: VOID at 'perf-bounds'`. The same VOID beside a real
     // failure (gate-env red, its window clear): exit 1, the failure not hidden.
     // A failed step whose own window a suspend overlapped (gate-env, window 6;
-    // the background build, window 8) is VOID, not FAILED: exit 66. The same
+    // the background build, window 9) is VOID, not FAILED: exit 66. The same
     // build failure with its window clear: FAILED, 1.
     // Planned proofs: `all_step` treating every non-zero as FAILED -> the
     // gate-env and build VOID cases exit 1 (red); the VOID exit taken even
     // when `rc` is 1 -> the mixed case exits 66 (red); the build's window token
     // taken after its join -> (the stub hands out tokens in order) the build
-    // case's token is no longer 8 and it exits 1 (red).
+    // case's token is no longer 9 and it exits 1 (red).
     // ⟨TLS-261 r2⟩ One pipe: the VOID or FAILED verdict is the last line and
     // the only verdict line (the nested perf-bounds step says none of its own).
     let only = |text: &str, line: &str| {
@@ -5964,7 +6157,11 @@ esac"#,
     assert_eq!(code, Some(66), "{text}");
     assert!(!text.contains("FAILED at"), "{text}");
     only(&text, "ci-steps: VOID at 'gate-env'");
-    let (code, text) = run_with("0", &[("VOID_WINDOWS", "8"), ("BUILD_RC", "1")]);
+    // ⟨TLS-322⟩ The tests' build is in the test step's window.
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "8"), ("PREBUILD_RC", "1")]);
+    assert_eq!(code, Some(66), "{text}");
+    only(&text, "ci-steps: VOID at 'test'");
+    let (code, text) = run_with("0", &[("VOID_WINDOWS", "9"), ("BUILD_RC", "1")]);
     assert_eq!(code, Some(66), "{text}");
     only(&text, "ci-steps: VOID at 'build'");
     let (code, text) = run_with("0", &[("BUILD_RC", "1")]);
@@ -7371,6 +7568,7 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             "host-suspended",
             "suspend_log.py",
             "awake-clock",
+            "mem-floor",
             // TLS-199: the full gate sources it for clear_rewrite_switches.
             "build-entry",
             // TLS-308: the full gate's heal_target runs it.
@@ -7472,7 +7670,8 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             r.file_name().unwrap().to_string_lossy()
         ));
         let ws = tempfile::tempdir().unwrap();
-        let out = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
+        let mut cmd = crate::clean_env::command("bash");
+        crate::cdo_slot::owned(&mut cmd)
             .arg(r.join("scripts/cdo-gate"))
             .arg(ws.path())
             .current_dir(r)
@@ -7484,7 +7683,8 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             // A slot of its own (TLS-60): never the tentacle's real one.
             .env("CDO_SLOT_DIR", target.join("slot"))
             .env("CDO_SLOT_MEM_MIN_GB", "0")
-            .env("CDO_PRESUBMIT_DIR", target.join("presubmit"))
+            .env("CDO_PRESUBMIT_DIR", target.join("presubmit"));
+        let out = crate::on_host(&mut cmd, "x86_64")
             .output()
             .expect("spawn bash scripts/cdo-gate");
         let text = format!(
@@ -13639,7 +13839,9 @@ fn speed_refusal(env: &[(&str, &str)], remove: &[&str]) -> (Option<i32>, String)
     for k in remove {
         cmd.env_remove(k);
     }
-    let out = cmd.output().expect("spawn python3 scripts/cdo-speed");
+    let out = crate::on_host(&mut cmd, "x86_64")
+        .output()
+        .expect("spawn python3 scripts/cdo-speed");
     let text =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     (out.status.code(), text)
@@ -15591,7 +15793,8 @@ impl T199CiSteps {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        t199_output(&mut cmd)
+        // ⟨TLS-322⟩ On x86-64: `all` and perf-bounds are refused elsewhere.
+        t199_output(crate::on_host(&mut cmd, "x86_64"))
     }
 }
 

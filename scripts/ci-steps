@@ -31,6 +31,8 @@
 #   untimed — `all` without its timed step (perf-bounds) and its x86 Windows cross-lint
 #             (clippy-windows), for the owner's arm64 laptop (TLS-294): fmt, clippy,
 #             gen-syntax, locale, gate-env, gate-inert, then test with build beside it
+# ⟨TLS-322⟩ Off x86-64 (`uname -m`) `all` and `perf-bounds` refuse (exit 2) before they
+#   do anything, with ALSEM_REMOTE_GATE=1 too: GitHub CI runs the x86 steps there.
 # ALSEM_REMOTE_GATE=1: `test` runs on the owner's laptop through scripts/remote-gate
 #   (TLS-290); `untimed` and `task` run there whole (TLS-294, TLS-297); `all` runs
 #   `untimed` there and only the steps untimed leaves out (clippy-windows, build,
@@ -603,16 +605,30 @@ run_test() {
         remote_attempt || r=$?
         ((r == 75 || r == 255)) || return "$r"
     fi
-    require_nextest || return 1
-    require_rttime || return 1
-    # ⟨TLS-308⟩ Here, after the laptop's turn: only a local run builds here.
-    heal_target "ci-steps test" debug || return 1
-    check_tested_tree # ⟨TLS-269⟩ the tree these tests see is the one claimed
+    test_ready || return 1
     env -u CDO_WS -u ENFORCE_CDO_WS cargo nextest run --workspace || return 1
     # ⟨TLS-11⟩ A warning only: a long test with no nextest priority (the run's JUnit report).
     "$(dirname "$0")/nextest-priority-check" || true
     env -u CDO_WS -u ENFORCE_CDO_WS cargo test --workspace --doc || return 1
     check_tested_tree
+}
+# What a local build of the tests needs first.
+test_ready() {
+    require_nextest || return 1
+    require_rttime || return 1
+    # ⟨TLS-308⟩ Here, after the laptop's turn: only a local run builds here.
+    heal_target "ci-steps test" debug || return 1
+    check_tested_tree # ⟨TLS-269⟩ the tree these tests see is the one claimed
+}
+# ⟨TLS-322⟩ `test`'s own nextest command, build only: the first half of `all`'s and
+# `untimed`'s test step, before their release build starts. Internal (step `test-build`):
+# only those two call it. Change the two commands together, or the tests build again
+# beside the release build. The order is what's guaranteed, not that nothing compiles
+# later: `test` heals its folder again, and a reset then builds beside the release build.
+run_test_build() {
+    require_grammar || return 1
+    test_ready || return 1
+    env -u CDO_WS -u ENFORCE_CDO_WS cargo nextest run --workspace --no-run
 }
 
 # ⟨2026-10-20⟩ The per-TASK inner loop: the nextest filterset the changed paths can
@@ -1327,6 +1343,19 @@ claim_holds() { # <tree>
 # For tests (gate_scripts.rs). It builds nothing, so it takes no build entry.
 if [ "$step" = affected-filter ]; then affected_filter; exit; fi
 
+# ⟨TLS-322⟩ Not on this machine type: refused before any step, claim, stamp or build.
+arch="$(uname -m)"
+if [[ "$arch" != x86_64 ]]; then
+    case "$step" in
+        all)
+            echo "ci-steps: 'all' needs an x86-64 host (this is $arch): clippy-windows, build and perf-bounds run in GitHub CI there. Run 'untimed' here; land with --gh-ci." >&2
+            exit 2 ;;
+        perf-bounds)
+            echo "ci-steps: 'perf-bounds' needs an x86-64 host (this is $arch): no timed run here; it runs in GitHub CI." >&2
+            exit 2 ;;
+    esac
+fi
+
 # ⟨TLS-261 r1⟩ From here every top-level run ends with a verdict line (see the header).
 trap exit_verdict EXIT
 # ⟨TLS-261 r2⟩ A run that judges the tree drops its stamp first, before anything
@@ -1376,6 +1405,7 @@ case "$step" in
     gen-syntax)  run_gen_syntax || rc=$? ;;
     locale)      run_locale || rc=$? ;;
     test)        run_test || rc=$? ;;
+    test-build)  run_test_build || rc=$? ;; # ⟨TLS-322⟩ for `all` and `untimed`
     build)       run_build || rc=$? ;;
     perf-bounds)
         run_perf_bounds || rc=$?
@@ -1429,7 +1459,8 @@ case "$step" in
     # run once before a merge, not on every task.
     #
     # ⟨2026-10-20⟩ `build` (optimized: `$GATE_PROFILE`, see `run_build`) runs in the
-    # background WHILE `test` (dev, all cores) runs; `perf-bounds` then runs alone,
+    # background WHILE `test` (dev, all cores) runs its tests, which are built first
+    # (⟨TLS-322⟩ two big builds at once need too much memory); `perf-bounds` then runs alone,
     # after both, so its timings see an idle machine. The release pair uses its own
     # target dir (`<target>/gate-release`): two cargo builds in one target dir would
     # wait on each other's lock. Every step still runs and still decides `rc`; the
@@ -1531,6 +1562,14 @@ case "$step" in
             build_step "$0" "$s" --in-run || src=$?
             all_step "$s" "$win" "$src"
         done
+        # ⟨TLS-322⟩ The tests are built before the release build starts: the two at once
+        # peaked at 15.6 GiB on the laptop (12 jobs), and no job limit splits one rustc.
+        # Part of `test`: its header, its suspend window, its failure. A failed one runs
+        # no test; the release build still runs and reports.
+        cur_step=test
+        echo "=== ci-steps: test (release build running alongside) ==="
+        win="$(suspend_window_start)" src=0
+        build_step "$0" test-build --in-run || src=$?
         build_log="$(mktemp)"
         build_win="$(suspend_window_start)"
         CARGO_TARGET_DIR="$gate_release" "$0" build --in-run > "$build_log" 2>&1 &
@@ -1541,10 +1580,7 @@ case "$step" in
         # its PID (review r5, sol).
         # The run's exit saved first, the cleanup, then the verdict last (r2, sol).
         trap 'st=$?; if [ "$(ps -o ppid= -p "$build_pid" 2>/dev/null | tr -d " ")" = "$$" ]; then pkill -P "$build_pid" 2>/dev/null; kill "$build_pid" 2>/dev/null; wait "$build_pid" 2>/dev/null; fi; rm -f "$build_log"; exit_verdict "$st"' EXIT
-        cur_step=test
-        echo "=== ci-steps: test (release build running alongside) ==="
-        win="$(suspend_window_start)" src=0
-        build_step "$0" test --in-run || src=$?
+        ((src != 0)) || build_step "$0" test --in-run || src=$?
         all_step test "$win" "$src"
         build_rc=0
         # Quiet while it waits for the build too (TLS-135 review r3, sol and
