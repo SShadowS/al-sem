@@ -49,7 +49,9 @@ Usage:
 through cdo-speed's own functions) before it runs cargo at all: while another owner's
 timing runs it waits, holding no lock. It waits for a lock quietly (a timing that starts
 meanwhile does not wait for it) and is admitted again afterwards; when a timing started
-meanwhile, every lock goes back before it waits for that one. Built, it stays quiet, so
+meanwhile, every lock goes back before it waits for that one. One wait is not quiet: the
+cached build's, for its folder's heal lock (at most 15 min). The run stays counted as a
+build there, so no timing can start past it (TLS-320). Built, it stays quiet, so
 nobody counts it as a build while it queues for its own hold. In a small container it
 starts no build beside another's untimed hold (TLS-325): exit 69, not run. With the
 binaries cached nothing is built, so nothing is refused there. Elsewhere the builds
@@ -66,10 +68,10 @@ sees the workspace's git state, not its gitignored
 and extraction scheme, not by binary). The `.` label ignores untracked files.
 
 --dry-run resolves the sides and prints what would be built (and what is
-cached), the slot's status and the commands; it builds and measures nothing. It checks in
-only when it must ask cargo for the target folder (CARGO_TARGET_DIR unset).
-Exit: 0 report written, 1 a step failed or a refusal, 2 usage or the same tree, 69 not
-run: no build may start now.
+cached), the slot's status and the commands; it builds and measures nothing. It
+asks cargo and rustc for their versions, so it checks in too, and may wait for a timing.
+Exit: 0 report written, 1 a step failed or a refusal, 2 usage, the same tree or an --out
+that is the working tree's build folder, 69 not run: no build may start now.
 """
 import argparse
 import collections
@@ -167,11 +169,15 @@ def build_folder(repo, lock_path, target, profile, cwd):
             held.append(heal(target, profile, cwd))
 
         def give_back():
-            while held:
-                dirs, fds = held.pop()
-                speed.target_heal.inflight_end(dirs, os.getpid())
-                speed.target_heal.release(fds)
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            try:
+                while held:
+                    dirs, fds = held.pop()
+                    try:
+                        speed.target_heal.inflight_end(dirs, os.getpid())
+                    finally:
+                        speed.target_heal.release(fds)
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
         try:
             speed.admitted_wait(repo, take, give_back)
             may_build(repo)
@@ -673,17 +679,20 @@ def main():
         fail(f"{base['label']} and {head['label']} have the same source tree: nothing to "
              "compare (--allow-same for a noise run)", 2)
     # ⟨TLS-327⟩ A build entry before any cargo call: `target_dir` below makes the first one,
-    # `cargo metadata`, when CARGO_TARGET_DIR is unset.
-    if not a.dry_run or not os.environ.get("CARGO_TARGET_DIR"):
-        rc = speed.slot_enter(repo, "cdo-before-after")
-        if rc != 0:
-            fail(f"not admitted: the CDO timing check refused this run (scripts/cdo-slot "
-                 f"enter, exit {rc}): built and measured nothing")
+    # `cargo metadata`, when CARGO_TARGET_DIR is unset. A dry run too: its `bin_dir` runs
+    # `cargo -V` and `rustc -vV`, and rustup may install a toolchain for them.
+    rc = speed.slot_enter(repo, "cdo-before-after")
+    if rc != 0:
+        fail(f"not admitted: the CDO timing check refused this run (scripts/cdo-slot "
+             f"enter, exit {rc}): built and measured nothing")
     # Absolute, given or default (reviews r3-r4, sol): the census runs from another
     # folder, and a relative CARGO_TARGET_DIR makes the default relative too.
     out = os.path.abspath(a.out or os.path.join(
         speed.target_dir(repo), "before-after",
         f"{base['label']}..{head['label']}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"))
+    # ⟨TLS-327⟩ Both have a `.before-after.lock`: the run would wait for itself for ever.
+    if head["rev"] == "." and os.path.realpath(out) == os.path.realpath(head_target(repo)):
+        fail(f"--out {out} is the folder the working tree is built in: give another", 2)
 
     if a.dry_run:
         for name, side in (("base", base), ("head", head)):

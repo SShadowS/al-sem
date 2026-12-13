@@ -25,11 +25,11 @@ const SCRIPTS: [&str; 7] = [
 /// A stub cargo. `build`: one stub per `--bin`, with the source's `side.txt`
 /// baked in (so two sides' binaries differ exactly when their `side.txt` does).
 /// `test --no-run` succeeds; `test` prints `census.txt` as ENG14 census lines and
-/// fails like a moved ratchet would. Every call is logged, but `-V` (TLS-198: the
-/// speed cache's key asks for the compilers' versions, a dry run too).
+/// fails like a moved ratchet would. Every call is logged; `-V` (TLS-198: the speed
+/// cache's key asks for the compilers' versions, a dry run too) in a log of its own.
 const CARGO: &str = r#"#!/bin/sh
 __ELF_STUB_FN__
-[ "$1" = -V ] && { echo "cargo 1.96.0 (stub)"; exit 0; }
+[ "$1" = -V ] && { echo "cargo -V" >> "$BA_LOG.versions"; echo "cargo 1.96.0 (stub)"; exit 0; }
 echo "cargo $* | $CARGO_TARGET_DIR | $PWD" >> "$BA_LOG"
 for f in $BA_PLANT; do case "$f" in "$CARGO_TARGET_DIR"/*) [ -e "$f" ] && echo "PLANTED $f" >> "$BA_LOG" ;; esac; done
 for f in "$CARGO_TARGET_DIR"/.before-after*.lock; do
@@ -246,6 +246,33 @@ impl Ba {
 
     fn clear_log(&self) {
         let _ = std::fs::remove_file(self.path("calls.log"));
+        let _ = std::fs::remove_file(self.path("calls.log.versions"));
+    }
+
+    /// ⟨TLS-327⟩ `scripts/cdo-slot <sub>` runs `sh` from now on; every other call is real.
+    fn fake_slot(&self, sub: &str, sh: &str) {
+        let slot = self.path("repo/scripts/cdo-slot");
+        std::fs::rename(&slot, self.path("repo/scripts/cdo-slot.real")).unwrap();
+        let wrapper = format!(
+            "[ \"$1\" = {sub} ] && {{ {sh}; }}\n\
+             exec bash \"$(dirname \"$0\")/cdo-slot.real\" \"$@\"\n"
+        );
+        std::fs::write(&slot, wrapper).unwrap();
+    }
+
+    /// ⟨TLS-327⟩ The release-fast profile folder the speed cache builds in (one compiler
+    /// here, so one folder; a build made it), with its binaries forgotten.
+    fn forget_cached(&self) -> PathBuf {
+        std::fs::remove_dir_all(self.path("cache/bin")).unwrap();
+        let target = std::fs::read_dir(self.path("cache/build"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                let name = p.file_name().unwrap().to_string_lossy();
+                name.starts_with("target")
+            })
+            .expect("the cache's target folder");
+        target.join("release-fast")
     }
 
     /// `cdo-before-after --ws <ws> <args>` in the throwaway: (exit, output).
@@ -1226,7 +1253,8 @@ const WAITS: &str = "cdo-before-after: waiting for the CDO timing to end";
 
 /// ⟨TLS-327⟩ It checks in before it runs cargo at all. With no `CARGO_TARGET_DIR` its
 /// first call is `cargo metadata`: while another owner's timing runs, that does not start
-/// either, from `--dry-run` too. (The stub answers `metadata` with nothing: exit 2.)
+/// either. (The stub answers `metadata` with nothing: exit 2.) A dry run that knows the
+/// folder runs no more than `cargo -V`, and that waits too.
 ///
 /// Proofs of every TLS-327 test (with Edit, each reverted):
 /// /work/.al-sem/tools-notes/tls327/proofs.md.
@@ -1234,20 +1262,128 @@ const WAITS: &str = "cdo-before-after: waiting for the CDO timing to end";
 fn before_after_checks_in_before_any_cargo() {
     let t = Ba::new();
     let (c1, c2) = (t.c1.as_str(), t.c2.as_str());
-    for args in [&[c1, c2][..], &["--dry-run", c1, c2]] {
+    let no_folder = [("CARGO_TARGET_DIR", "")];
+    for (args, env, exit, first) in [
+        (&[c1, c2][..], &no_folder[..], 2, "cargo metadata"),
+        (&["--dry-run", c1, c2], &[], 0, "cargo -V"),
+    ] {
         t.clear_log();
         let timing = t.timing();
-        let mut run = t.spawn(args, &[("CARGO_TARGET_DIR", "")]);
+        let mut run = t.spawn(args, env);
+        let calls = || t.log() + &t.read("calls.log.versions");
         until(60, "it never waited for the timing", || {
             t.read("run.log").contains(WAITS)
         });
         std::thread::sleep(std::time::Duration::from_secs(1));
-        assert_eq!(t.log(), "", "cargo ran under the timing: {args:?}");
+        assert_eq!(calls(), "", "cargo ran under the timing: {args:?}");
         drop(timing);
         let code = run.wait().unwrap().code();
-        assert_eq!(code, Some(2), "{}", t.read("run.log"));
-        assert!(t.log().starts_with("cargo metadata"), "{}", t.log());
+        assert_eq!(code, Some(exit), "{}", t.read("run.log"));
+        assert!(calls().starts_with(first), "{}", calls());
     }
+}
+
+/// ⟨TLS-327⟩ A check-in that fails (here: no record could be made, exit 5) is no
+/// admission: exit 1, and no cargo call at all.
+#[test]
+fn before_after_stops_when_its_check_in_is_refused() {
+    let t = Ba::new();
+    t.fake_slot("enter", "exit 5");
+    let (code, text) = t.run(&[&t.c1, &t.c2], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("not admitted"), "{text}");
+    assert_eq!(t.log() + &t.read("calls.log.versions"), "", "{text}");
+}
+
+/// ⟨TLS-327⟩ The one lock wait that is not quiet: a cached build's, for its folder's heal
+/// lock. The run stays counted there, so another's timing waits for it, and starts only
+/// when the run has built.
+#[test]
+fn before_after_counts_as_a_build_in_the_caches_heal_wait() {
+    let t = Ba::new();
+    let (code, text) = t.run(&[&t.c1, &t.c2], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let lock = t.forget_cached().with_file_name(".heal-release-fast.lock");
+    let holder = t.hold_lock(&lock);
+    t.clear_log();
+    let mut run = t.spawn(&[&t.c1, &t.c2], &[]);
+    until(60, "it never waited for the heal lock", || {
+        t.read("run.log").contains("s for the heal lock of")
+    });
+    let sleeper = t.sleeper();
+    let pid = sleeper.id().to_string();
+    let args = [
+        "acquire", "lane", "a timing", "--wait", "--bind", &pid, "--timed",
+    ];
+    let mut acq = t.slot("timer", &args, &[]);
+    let counted = format!("PID {} (entry)", run.id());
+    until(60, "the timing did not wait for the run", || {
+        t.read("slot.log").contains(&counted)
+    });
+    assert!(acq.try_wait().unwrap().is_none(), "the timing started");
+    assert!(
+        !t.log().contains("cargo build"),
+        "precondition: {}",
+        t.log()
+    );
+    drop(holder);
+    let code = ends_within(&mut acq, 90, "the timing never started");
+    assert_eq!(code, Some(0), "{}", t.read("slot.log"));
+    assert!(t.log().contains("cargo build"), "it started past the run");
+    drop(sleeper);
+    let code = run.wait().unwrap().code();
+    assert_eq!(code, Some(0), "{}", t.read("run.log"));
+}
+
+/// ⟨TLS-327⟩ An error while the in-flight record is removed still frees the heal lock and
+/// the build lock: seen from inside the process, whose end would free them anyway.
+#[test]
+fn before_after_frees_its_locks_when_the_cleanup_fails() {
+    let t = Ba::new();
+    let script = t.path("repo/scripts/cdo-before-after");
+    std::fs::rename(&script, t.path("repo/scripts/ba.real")).unwrap();
+    let harness = r#"
+import fcntl, importlib.machinery as m, importlib.util as u, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+l = m.SourceFileLoader("ba", os.path.join(here, "ba.real"))
+ba = u.module_from_spec(u.spec_from_loader("ba", l))
+l.exec_module(ba)
+def broken(dirs, owner):
+    raise OSError("the record stays")
+ba.speed.target_heal.inflight_end = broken
+repo, target = os.path.dirname(here), os.environ["CARGO_TARGET_DIR"]
+os.makedirs(target)
+build = os.path.join(target, "build.lock")
+try:
+    with ba.build_folder(repo, build, target, "release-fast", repo):
+        print("held")
+except OSError as e:
+    print(e)
+for lock in (build, os.path.join(target, ".heal-release-fast.lock")):
+    with open(lock) as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print("free")
+"#;
+    std::fs::write(&script, harness).unwrap();
+    let (code, text) = t.run(&[], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("held\nthe record stays\nfree\n"), "{text}");
+}
+
+/// ⟨TLS-327⟩ `--out` as the folder the working tree is built in, through a link too: both
+/// have the same lock file, and the run waited for itself for ever. Refused.
+#[test]
+fn before_after_refuses_the_heads_build_folder_as_out() {
+    let t = Ba::new();
+    std::fs::write(t.path("repo/side.txt"), "C\n").unwrap();
+    std::fs::create_dir_all(t.path("target/before-after-head")).unwrap();
+    std::os::unix::fs::symlink(t.path("target/before-after-head"), t.path("link")).unwrap();
+    let mut run = t.spawn(&["--out", &t.out("link"), &t.c1], &[]);
+    let code = ends_within(&mut run, 60, "it waits for its own lock");
+    let text = t.read("run.log");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("the working tree is built in"), "{text}");
+    assert_eq!(t.log(), "", "{text}");
 }
 
 /// ⟨TLS-327⟩ Every lock it waits for: the binary cache's, the working tree's build lock
@@ -1375,11 +1511,7 @@ fn before_after_builds_nothing_beside_a_small_containers_hold() {
     assert!(half.exists(), "the census's sources were replaced");
 
     // An answer that cannot be read is never "free", in a large container too.
-    let slot = t.path("repo/scripts/cdo-slot");
-    std::fs::rename(&slot, t.path("repo/scripts/cdo-slot.real")).unwrap();
-    let wrapper = "[ \"$1\" = probe ] && { echo garbage; exit 0; }\n\
-                   exec bash \"$(dirname \"$0\")/cdo-slot.real\" \"$@\"\n";
-    std::fs::write(&slot, wrapper).unwrap();
+    t.fake_slot("probe", "echo garbage; exit 0");
     let (code, text) = t.run(&["--census", &t.c1, &t.c2], &[]);
     assert_eq!(code, Some(69), "{text}");
     assert!(
@@ -1407,20 +1539,7 @@ fn before_after_asks_again_after_its_last_lock_wait() {
         let (code, text) = t.run(&args, &[small]);
         assert_eq!(code, Some(0), "{what}: {text}");
         let profile = match what {
-            "cache" => {
-                std::fs::remove_dir_all(t.path("cache/bin")).unwrap();
-                let target = std::fs::read_dir(t.path("cache/build"))
-                    .unwrap()
-                    .map(|e| e.unwrap().path())
-                    .find(|p| {
-                        p.file_name()
-                            .unwrap()
-                            .to_string_lossy()
-                            .starts_with("target")
-                    })
-                    .expect("the cache's target folder");
-                target.join("release-fast")
-            }
+            "cache" => t.forget_cached(),
             "head" => t.path("target/before-after-head/release-fast"),
             _ => t.path("before-after/target/cdo"),
         };
@@ -1428,20 +1547,9 @@ fn before_after_asks_again_after_its_last_lock_wait() {
         let lock = target.join(format!(".heal-{}.lock", name.to_str().unwrap()));
         let holder = t.hold_lock(&lock);
         let mut run = t.spawn(&args, &[small]);
-        let said = match what {
-            "cache" => "building alsem, aldump (once per commit)",
-            "head" => "building the working tree",
-            _ => "base: building the census test",
-        };
-        until(60, "it never came to the build", || {
-            t.read("run.log").contains(said)
+        until(60, "it never waited for the heal lock", || {
+            t.read("run.log").contains("s for the heal lock of")
         });
-        if what == "cache" {
-            // It waits there counted as a build, not quiet (TLS-320).
-            std::thread::sleep(std::time::Duration::from_secs(2));
-        } else {
-            t.parked(run.id());
-        }
         let before = t.log();
         let _hold = Hold::new(&t, "");
         drop(holder);
@@ -1475,19 +1583,18 @@ fn before_after_compares_without_seconds_off_x86_64() {
     );
     let rep = t.report("out");
     for side in ["base", "head"] {
-        let m = &rep[side];
-        assert_eq!(m["timed"], json!(false), "{m}");
-        assert_eq!(m["timing"], json!("not timed on this host"), "{m}");
-        assert!(m.get("void").is_none(), "{m}");
-        let steps = [
-            "analyze-all",
-            "analyze-primary",
-            "callgraph-stats",
-            "census",
-        ];
-        let secs = m["seconds"].as_object().unwrap();
-        assert!(steps.iter().all(|s| secs.contains_key(*s)), "{secs:?}");
-        assert!(secs.values().all(Value::is_null), "{secs:?}");
+        let meta: Value = serde_json::from_str(&t.read(&format!("out/{side}/meta.json"))).unwrap();
+        for m in [&rep[side], &meta] {
+            assert_eq!(m["timed"], json!(false), "{m}");
+            assert_eq!(m["timing"], json!("not timed on this host"), "{m}");
+            assert!(m.get("void").is_none(), "{m}");
+            assert_eq!(
+                m["seconds"],
+                json!({"fingerprint": null, "analyze-primary": null, "analyze-all": null,
+                       "callgraph-stats": null, "census": null}),
+                "{m}"
+            );
+        }
     }
     assert_eq!(rep["void"], Value::Null);
     assert_eq!(
