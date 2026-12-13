@@ -1029,9 +1029,10 @@ summarize() {
 # and pass, so a run in which the count rose, or can't be judged, is never green: its
 # verdict line is in oom_said, which fails it (summarize). Another agent's killed
 # process counts too. `memory-kill` in the log folder only serves a later `--summary=`:
-# it says "not judged" from the start, and only a clean last count removes it.
+# it says "not judged" from the start, and only the end of a run with a clean last count
+# removes it (the script's last lines).
 oom_first="" oom_said=""
-oom_unjudged="cdo-gate: FAIL: this run has no final count of memory kills: not judged. Re-run it."
+oom_unjudged="cdo-gate: FAIL: this run did not reach its end, or has no final count of memory kills: not judged. Re-run it."
 oom_read() { # sets events and count; a failed read is no count
     count=""
     events=$(cat "$cgroup_dir/memory.events" 2>/dev/null) || return 0
@@ -1068,7 +1069,6 @@ oom_judge() {
     elif ((count > oom_first)); then
         oom_said="cdo-gate: FAIL: OUT OF MEMORY: $((count - oom_first)) process(es) in this container were killed for memory during this run. Re-run it. This is not a test failure; never score it as one."
     else
-        rm -f "$logs/memory-kill"
         return 0
     fi
     echo "$oom_said" >"$logs/memory-kill"
@@ -2086,4 +2086,7 @@ if [[ "$rc" == 0 ]]; then
 fi
 # ⟨TLS-308⟩ Ended normally (any verdict): this entry's in-flight record goes.
 heal_done
+# ⟨TLS-322⟩ Last: a run stopped before this line never replays as a pass.
+[[ -n "$oom_said" ]] || rm -f "$logs/memory-kill" \
+    || echo "cdo-gate: warning: cannot remove $logs/memory-kill: --summary will say this run was not judged"
 exit "$rc"

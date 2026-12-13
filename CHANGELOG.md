@@ -91,8 +91,8 @@ no test runs, and the release build still runs and reports. Step counts, headers
 when every test passed: `FAIL: OUT OF MEMORY`, with no pass record and no pre-submit record. The
 kernel's count is first read before the build and last read after the gate's own last work; a
 count that is missing or lower at the end fails too, and one that cannot be read at the start
-stops the gate before it builds. `--summary` of a run that ended before its last count says FAIL,
-not judged. A kill beats a host suspend's VOID. Run it again: it is not a test failure.
+stops the gate before it builds. `--summary` of a run that stopped before its end says FAIL, not
+judged. A kill beats a host suspend's VOID. Run it again: it is not a test failure.
 
 Tests give their scripts a stand-in `uname` and a stand-in memory count, so the suite runs the
 same on both machines. One proof per rule: /work/.al-sem/tools-notes/tls322/proofs.md.

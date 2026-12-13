@@ -756,17 +756,23 @@ ci_yml_refusal() {
 # knowing is a refusal. TLS-323 deletes it.
 product_refusal() {
     [[ "$arch" != x86_64 ]] || return 0
-    local paths path
+    local paths path rc=2
+    # Only grep's own exit 1 means "no product path". A pipe, not `<<<`: a here-string
+    # bash can't make (a full disk) is an exit 1 too.
     [[ -n "$pub" ]] \
         && paths=$(G diff -z --no-renames --ignore-submodules=none --name-only "$pub" "$1" | tr '\n\0' '\001\n') \
-        || { echo "refused: cannot compare the landing with origin's master, so whether it holds product code is not known"; return 0; }
-    if path=$(grep -m 1 -vE "$presubmit_exempt|^tests/|^\$" <<<"$paths"); then
-        echo "refused: $path is product code (or local master is behind origin), and product landings need a speed check, which this host ($arch) can't give until TLS-323 lands"
+        && { path=$(printf '%s\n' "$paths" | grep -vE "$presubmit_exempt|^tests/|^\$") && rc=0 || rc=$?; }
+    if ((rc > 1)); then
+        echo "refused: cannot compare the landing with origin's master, so whether it holds product code is not known"
+        return 0
+    elif ((rc == 0)); then
+        echo "refused: ${path%%$'\n'*} is product code (or local master is behind origin), and product landings need a speed check, which this host ($arch) can't give until TLS-323 lands"
         return 0
     fi
     ((!no_speed_given)) || return 0
     # cdo-gate's own question with its own rule: the paths changed since local master;
-    # none at all keeps its speed phase too.
+    # none at all keeps its speed phase too. It exits 0 with or without a product path
+    # (the text tells), so any other exit is a failure.
     paths=$(G diff -z --no-renames --ignore-submodules=none --name-only "$master" "$1" | tr '\n\0' '\001\n') \
         && path=$(bash "$(dirname "$0")/cdo-gate" --product-paths <<<"$paths" 7>&- 8>&- 9>&-) \
         || { echo "refused: cannot tell whether cdo-gate would run its speed phase"; return 0; }

@@ -3499,6 +3499,46 @@ fn land_off_x86_64_refuses_product_code() {
     let (code, text) = arm_land(&r, &docs);
     assert_eq!(code, Some(0), "{text}");
 
+    // The tool that looks for product paths fails: not "none". grep exits 2 on a product
+    // landing with --no-speed; cdo-gate's own rule exits 1 on a docs one without.
+    let speed: &[&[&str]] = &[&["--dry-run", "--no-speed=x"], &["--no-speed=x"]];
+    for (tool, when, rc, extras, branch, why) in [
+        (
+            "grep",
+            "*'|^tests/|'*",
+            2,
+            speed,
+            "tools/tls-58-x",
+            "whether it holds product code is not known",
+        ),
+        (
+            "bash",
+            "*' --product-paths'",
+            1,
+            &[&["--dry-run"], &[]],
+            "tools/tls-61-docs",
+            "cannot tell whether cdo-gate would run its speed phase",
+        ),
+    ] {
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|d| d.join(tool))
+            .find(|p| p.is_file())
+            .unwrap();
+        let stub = r.root.join("bin").join(tool);
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in {when}) exit {rc} ;; esac\nexec '{}' \"$@\"\n",
+                real.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        refused_with(extras, branch, why);
+        std::fs::remove_file(&stub).unwrap();
+    }
+
     // A product commit only local master has (a failed push left it there).
     std::fs::write(r.main.join("a.txt"), "unpublished\n").unwrap();
     git::run(&r.main, &["commit", "-qam", "unpublished"]);

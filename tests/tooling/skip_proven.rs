@@ -1221,8 +1221,9 @@ fn command_is_keyed_at_its_phase() {
 /// it too, and one missing at the start stops it before the build; a failed read is no
 /// count, whatever it printed, and a failed `uname -s` is not "another system". No record
 /// of either kind is written. The log file only serves `--summary=`: one that cannot be
-/// written hides nothing, and a run with no final count never replays as a pass. On a
-/// failed build a kill beats the host suspend's VOID.
+/// written hides nothing, and a run with no final count, or stopped after it, never
+/// replays as a pass (a whole one does). On a failed build a kill beats the host
+/// suspend's VOID.
 #[cfg(target_os = "linux")] // other systems have no count: the gate says so and goes on
 #[test]
 fn a_memory_kill_fails_the_run() {
@@ -1230,9 +1231,9 @@ fn a_memory_kill_fails_the_run() {
         killed for memory during this run. Re-run it. This is not a test failure; never score \
         it as one.";
     const UNJUDGED: &str = "cdo-gate: FAIL: this container's count of memory kills can't be judged";
-    const NO_COUNT: &str =
-        "cdo-gate: FAIL: this run has no final count of memory kills: not judged.";
-    // A `cat` that prints memory.events whole and then fails while `<it>.fail` exists.
+    const NO_COUNT: &str = "cdo-gate: FAIL: this run did not reach its end, or has no final count of memory kills: not judged.";
+    // A `cat` that prints memory.events whole, then runs `<it>.then` if there is one, and
+    // fails while `<it>.fail` exists.
     let fixture = || {
         let fx = Fx::new();
         write(&fx.root.join("cg/memory.events"), "oom 9\noom_kill 3\n");
@@ -1241,23 +1242,24 @@ fn a_memory_kill_fails_the_run() {
         exe(
             &bin.join("cat"),
             &format!(
-                "#!/bin/sh\ncase \"$1\" in */cg/memory.events) '{0}' \"$1\" && [ ! -e \"$1.fail\" ]; exit ;; esac\n\
+                "#!/bin/sh\ncase \"$1\" in */cg/memory.events) '{0}' \"$1\" || exit; [ ! -e \"$1.then\" ] || sh \"$1.then\"; [ ! -e \"$1.fail\" ]; exit ;; esac\n\
                  exec '{0}' \"$@\"\n",
                 cat.display()
             ),
         );
         fx
     };
-    let replay = |fx: &Fx, r: &Run| {
+    let replay_as = |code: i32, fx: &Fx, r: &Run| {
         let out = crate::clean_env::command("bash")
             .arg(fx.repo().join("scripts/cdo-gate"))
             .arg(format!("--summary={}", r.logs().display()))
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert_eq!(out.status.code(), Some(1), "{text}");
+        assert_eq!(out.status.code(), Some(code), "{text}");
         text
     };
+    let replay = |fx: &Fx, r: &Run| replay_as(1, fx, r);
     let run = |at: &str, act: &str| {
         let fx = fixture();
         let events = fx.root.join("cg/memory.events");
@@ -1329,18 +1331,31 @@ fn a_memory_kill_fails_the_run() {
         let text = replay(&fx, &r);
         assert!(text.contains(again), "{what}: {text}");
     }
-    // Every phase green, then the run ends before its last count (its build folders'
-    // holder dies): the replay is no pass.
-    let (fx, r) = run(
-        "STUB_AT_RECHECK",
+    // A whole run with a clean count replays as it ended.
+    let (fx, r) = run("STUB_AT_RECHECK", ":");
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    let text = replay_as(0, &fx, &r);
+    assert!(!text.contains("FAIL"), "{text}");
+    // Every phase green, then the run ends before its last count, or right after a clean
+    // one (its build folders' holder dies): the replay is no pass.
+    for act in [
         "pkill -KILL -f \"hold --target-dir $PWD/target\"",
-    );
-    assert_eq!(r.code, Some(2), "{}", r.text);
-    let text = replay(&fx, &r);
-    assert!(
-        text.contains(NO_COUNT) && !text.contains(" FAILED "),
-        "{text}"
-    );
+        "echo \"pkill -KILL -f 'hold --target-dir $PWD/target'\" > 'EVENTS.then'",
+    ] {
+        let (fx, r) = run("STUB_AT_RECHECK", act);
+        assert_eq!(r.code, Some(2), "{act}: {}", r.text);
+        assert_eq!(
+            r.logs().join("memory.events.end").exists(),
+            act.contains(".then"),
+            "precondition, {act}: {}",
+            r.text
+        );
+        let text = replay(&fx, &r);
+        assert!(
+            text.contains(NO_COUNT) && !text.contains(" FAILED "),
+            "{act}: {text}"
+        );
+    }
     // A failed build in a window a host suspend overlapped: VOID, and with a kill FAIL.
     let suspend = "t=$(date -u +%Y-%m-%dT%H:%M:%SZ); printf '{\"suspended\":\"%s\",\"resumed\":\
         \"%s\",\"seconds\":0,\"kind\":\"suspend\"}\\n' \"$t\" \"$t\" >> \"$CDO_SLEEP_LOG\"";
