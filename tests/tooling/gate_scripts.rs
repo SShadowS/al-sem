@@ -14005,7 +14005,8 @@ fn speed_aa_mode_needs_one_binary_and_fixed_calls() {
     std::fs::write(&b, "#!/bin/sh\n#\n").unwrap();
     let fixed = ["--rounds", "3", "--max-rounds", "3", "--warm-samples", "2"];
     let run = |exes: [&std::path::Path; 2], extra: &[&str]| {
-        let out = crate::clean_env::command("python3")
+        let mut cmd = crate::clean_env::command("python3");
+        let out = crate::on_host(&mut cmd, "x86_64")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
             .args([
                 "/dev/null/no-workspace",
