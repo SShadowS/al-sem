@@ -3444,6 +3444,7 @@ def instr_probe():
 
 # ⟨TLS-323⟩ Every server started and not closed yet, also one whose `__init__` failed.
 OPEN_SERVERS = []
+SERVER_FOLDERS = []  # not removed yet; `__main__` removes what is left, after the gate is let go
 WHOLE, STOP_BY = False, None  # in a `whole` block; the signal that waits for its end
 
 
@@ -3465,12 +3466,13 @@ def whole():
 
 
 def close_servers():
-    """⟨TLS-323⟩ Close every open server, the others too when closing one raises; the first
-    such error is raised at the end."""
+    """⟨TLS-323⟩ End every open server, the others too when ending one raises; the first such
+    error is raised at the end. Their folders stay until the gate is let go (`__main__`): a
+    disk that hangs must not keep it, and after a TERM the next one is ignored."""
     error = None
     while OPEN_SERVERS:
         try:
-            OPEN_SERVERS[-1].close()  # takes itself off the list first
+            OPEN_SERVERS[-1].end()  # takes itself off the list first
         except BaseException as e:
             error = error or e
     if error:
@@ -3484,6 +3486,7 @@ class Server:
     def __init__(self, exe, ws, outdir, name, env=None):
         self.name = name
         self.root = tempfile.mkdtemp(prefix=f"cdo-speed-{name}-", dir=outdir)
+        SERVER_FOLDERS.append(self.root)
         self.err = open(os.path.join(outdir, f"{name}.server.err"), "wb")
         with whole():
             self.p = subprocess.Popen(
@@ -3767,7 +3770,8 @@ class Server:
                           "call not counted", file=sys.stderr)
         for fd in fds:
             os.close(fd)
-        shutil.rmtree(os.path.dirname(out), ignore_errors=True)
+        # perf's folder goes with the server's (`close`): after a TERM this code runs too,
+        # and a disk that hangs must not keep the gate.
         # No instruction at all (every event `<not counted>`) is no count: as a 0
         # it would pull the round total down (review r1, Fable).
         if total and not kind_total(total[0], "instructions"):
@@ -3801,6 +3805,7 @@ class Server:
         self.end()
         # Outside `whole`: a disk that hangs here must not keep a TERM waiting.
         shutil.rmtree(self.root, ignore_errors=True)
+        SERVER_FOLDERS.remove(self.root)
 
     @whole()
     def end(self):
@@ -5082,6 +5087,8 @@ if __name__ == "__main__":
             # ⟨TLS-323⟩ Whatever way the run went: the laptop's gate let go, its ssh reaped.
             if GATE and GATE.p:
                 GATE.close()
+            for folder in SERVER_FOLDERS:
+                shutil.rmtree(folder, ignore_errors=True)
     except BaseException as e:
         if not TRIAL:
             raise

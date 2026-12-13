@@ -808,17 +808,22 @@ fn bad_arguments_keep_the_older_result_and_the_umask_counts() {
         assert_eq!(l.json(&old)["verdict"], "PASS", "{args:?}: {text}");
     }
 
-    l.put(
-        "driver.py",
-        "import os, runpy, sys
-os.umask(0o077)
+    for (umask, mode) in [("077", 0o600), ("022", 0o644)] {
+        let l = Laptop::new();
+        l.put(
+            "driver.py",
+            &format!(
+                "import os, runpy, sys
+os.umask(0o{umask})
 sys.argv = [os.environ['LAPTOP'] + '/repo/scripts/cdo-speed', *sys.argv[1:]]
-runpy.run_path(sys.argv[0], run_name='__main__')",
-    );
-    let (code, text) = l.speed_by(&l.path("driver.py"), "x86_64", HELD, &[]);
-    assert_eq!(code, Some(0), "{text}");
-    let file = std::fs::metadata(l.state("out/speed.json")).unwrap();
-    assert_eq!(file.permissions().mode() & 0o777, 0o600, "{text}");
+runpy.run_path(sys.argv[0], run_name='__main__')"
+            ),
+        );
+        let (code, text) = l.speed_by(&l.path("driver.py"), "x86_64", HELD, &[]);
+        assert_eq!(code, Some(0), "{text}");
+        let file = std::fs::metadata(l.state("out/speed.json")).unwrap();
+        assert_eq!(file.permissions().mode() & 0o777, mode, "{umask}: {text}");
+    }
 }
 
 /// Off x86-64 there is no heat rule to set and no run without counts: each such switch
@@ -1151,7 +1156,7 @@ fn an_agent_container_without_a_slot_folder_refuses() {
 /// nothing reads as a verdict it did not earn: a failed call, the very first too (no verdict;
 /// VOID when a proof was lost), a server that fails as it starts, TERM and HUP, a server
 /// process that can't be ended (VOID), and an exception or an exit while one of two servers
-/// is closed.
+/// is closed. The servers' folders go last, and none stays.
 #[test]
 fn laptop_run_lets_the_gate_go_however_it_stops() {
     let held = format!("echo 'gate-cmd: held'; {LATE}");
@@ -1183,18 +1188,26 @@ sys.argv = [os.environ['LAPTOP'] + '/repo/scripts/cdo-speed', *sys.argv[1:]]
 runpy.run_path(sys.argv[0], run_name='__main__')"
         )
     };
-    // From the n-th server's close on, its folder can't be removed. Four servers are closed
-    // before the round, whose two then both fail to close.
+    // From the n-th server's end on, ending one raises. Four servers are closed before the
+    // round, whose two then both fail.
     let closing = |n: usize, error: &str| {
         driver(&format!(
-            "real, gone = shutil.rmtree, []
-def boom(path, *a, **k):
-    if os.path.basename(path).startswith('cdo-speed-'): # a server's, not its perf's
-        gone.append(path)
-        if len(gone) >= {n}:
-            raise {error}
-    real(path, *a, **k)
-shutil.rmtree = boom"
+            "import subprocess
+real, ended = subprocess.Popen, []
+def popen(args, *a, **k):
+    p = real(args, *a, **k)
+    if 'mcp' in args:
+        wait = p.wait
+        def ends(*a, **k):
+            rc = wait(*a, **k)
+            if p not in ended:
+                ended.append(p)
+            if ended.index(p) >= {n} - 1:
+                raise {error}
+            return rc
+        p.wait = ends
+    return p
+subprocess.Popen = popen"
         ))
     };
     // TERM just as a process has started, before cdo-speed knows it, or as it waits for
@@ -1218,17 +1231,24 @@ subprocess.Popen = popen"
         "str(args[0]).endswith('alsem-head')",
         "wait = p.wait; p.wait = lambda *a, **k: (stop(), wait(*a, **k))[1]",
     );
-    // TERM while the first server's folder is removed, on a disk that takes its time.
+    // TERM while the second server's folder is removed and another server is open, on a disk
+    // that takes its time: neither TERM nor the gate waits for a folder.
     let folder_goes = driver(
         "import signal, time
 real, gone = shutil.rmtree, []
+def bad(text):
+    with open(os.environ['LAPTOP'] + '/bad', 'a') as f:
+        f.write(text + '\\n')
 def slow(path, *a, **k):
-    if os.path.basename(path).startswith('cdo-speed-') and not gone:
+    if os.path.basename(path).startswith('cdo-speed-'):
         gone.append(path)
-        os.kill(os.getpid(), signal.SIGTERM)
-        time.sleep(0.5)
-        with open(os.environ['LAPTOP'] + '/bad', 'a') as f:
-            f.write('TERM waited for the folder\\n')
+        if len(gone) == 2:
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.5)
+            bad('TERM waited for the folder')
+        with open(os.environ['STUB_DIR'] + '/ssh-calls') as f:
+            if len(gone) > 2 and f.read().splitlines()[-1] != 'end':
+                bad('the gate waited for a folder')
     real(path, *a, **k)
 shutil.rmtree = slow",
     );
@@ -1287,6 +1307,10 @@ os.pidfd_open = none",
                 assert!(!text.contains("cdo-speed: PASS"), "{case}");
                 let bad = std::fs::read_to_string(l.path("bad")).unwrap_or_default();
                 assert_eq!(bad, "", "{case}");
+                for entry in std::fs::read_dir(l.state("out")).unwrap() {
+                    let name = entry.unwrap().file_name().into_string().unwrap();
+                    assert!(!name.starts_with("cdo-speed-"), "{name} stays: {case}");
+                }
             });
         }
     });

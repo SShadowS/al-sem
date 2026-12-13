@@ -3801,14 +3801,12 @@ fn speed_json_names_the_grammar_only_of_two_keyed_builds() {
     assert_eq!(grammar("a config above the worktree", &[], &nothing), null);
     std::fs::remove_dir_all(t.path("lane/.cargo")).unwrap();
 
-    // An edit during the head's build (a new commit: nothing is cached), put back after it.
+    // A file added to the head's tree during its build (a new commit: nothing is cached) and
+    // gone after it. The grammar clone is clean all along: only the key read again sees it.
     std::fs::write(t.path("lane/wt/a.txt"), "two\n").unwrap();
     t.commit("lane/wt");
-    let edit = abs("grammar/a.txt");
-    let put_back = || {
-        assert_ne!(t.git("grammar", &["status", "--porcelain"]), "", "no edit");
-        t.git("grammar", &["checkout", "-q", "--", "a.txt"]);
-    };
+    let edit = abs("lane/wt/stray");
+    let put_back = || std::fs::remove_file(&edit).unwrap();
     let edited = grammar("edited during the build", &[("EDIT", &edit)], &put_back);
     assert_eq!(edited, null);
 
