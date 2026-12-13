@@ -160,14 +160,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for what that procedure writes. The call is now undecided (`bindingUndecided`) and the answer
   `unknown`, for the platform names the engine asks about (`full::BARE_VERDICT_NAMES`).
 - The rule, for a source table of another app: every app the caller's app needs, directly or not, must
-  be loaded in its required version. A table of the caller's own app keeps its definite answer, since
+  be loaded, and in a version no older than any loaded app requires. A table of the caller's own app keeps its definite answer, since
   no app it depends on can extend it. A loaded table extension that declares the name and whose target
   table cannot be read leaves the call undecided too.
 - The warning about undecided calls now names the apps that are missing, too old or unreadable, and
-  says that loading them can give definite answers.
+  says that loading them can give definite answers. A loaded app that is new enough for the first app
+  that declares it, but too old for a later one, gets the "present only at version" warning too.
 - `alsem impact` does not reuse a saved base answer from before this change.
-- On the pinned CDO workspace no edge changes: 0 unknown before and after, in the workspace's
-  program and in the dependency bodies.
+- With every package loaded nothing changes: on the pinned CDO workspace and on DO, 0 unknown before
+  and after, in the workspace's program and in the dependency bodies. On a copy of CDO without one
+  package it needs (Continia Delivery Network), 84 of the workspace's 21,276 calls are undecided
+  instead of 4: mostly `Confirm`, `Error`, `Commit`, `Format`, `Message` and `Clear`.
 - alc 18.0.41 binds the call to the extension's procedure, and rejects it (AL0135) without that app.
 
 ### Fixed (TLS-332: land accepts CARGO_BUILD_JOBS)

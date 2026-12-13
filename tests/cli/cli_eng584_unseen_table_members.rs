@@ -9,7 +9,10 @@
 //!
 //! Red proofs (2026-12-13, each break then restored, green): without the resolver's
 //! `closure_complete` check the missing app's row says `no`; without `table_app !=
-//! from_object.id.app` the own-table row says `unknown`; without `missing_apps_hint` the note
+//! from_object.id.app` the own-table row says `unknown`; without the too-old app marked
+//! itself (`wire_dependency_topology`) Mid's row says `no`; with `dependency_ledger`
+//! keeping the first declarer only, the note names no app when Mid alone needs the newer Base;
+//! without `missing_apps_hint` the note
 //! names no app.
 
 use std::path::Path;
@@ -17,6 +20,22 @@ use std::process::Command;
 
 const BASE: &str = r#"{"id":"58400000-0000-4000-8000-0000000000b0","name":"UT Base","publisher":"t","version":"1.0.0.0"}"#;
 const MISSING: &str = r#"{"id":"58400000-0000-4000-8000-0000000000c0","name":"UT Missing","publisher":"t","version":"1.0.0.0"}"#;
+
+const MID: &str = r#"{"id":"58400000-0000-4000-8000-0000000000d0","name":"UT Mid","publisher":"t","version":"1.0.0.0"}"#;
+
+/// An app between the workspace and Base (it always asks for Base 1.0.0.0).
+const MID_SRC: &str = r#"page 50300 "UT Mid Page"
+{
+    SourceTable = "UT Base Table";
+
+    procedure Root()
+    var
+        S: Text;
+    begin
+        S := CopyStr('abc');
+    end;
+}
+"#;
 
 /// Base's table, and a log table nothing loaded writes.
 const BASE_SRC: &str = r#"table 50200 "UT Base Table"
@@ -58,6 +77,15 @@ page 50102 "UT Own Page"
         S := CopyStr('abc');
     end;
 }
+codeunit 50103 "UT Mid Caller"
+{
+    procedure Root()
+    var
+        P: Page "UT Mid Page";
+    begin
+        P.Root();
+    end;
+}
 "#;
 
 fn write(p: &Path, text: &str) {
@@ -73,8 +101,19 @@ fn app_json(guid: &str, name: &str, deps: &[&str]) -> String {
 }
 
 /// `prove <page>::Root writes-table:UT Log`: the workspace depends on `ws_deps`, Base (a source
-/// folder) on `base_deps`. The answer, and the note on undecided calls (empty when none).
+/// folder) on `base_deps`, Mid on Base 1.0.0.0. The answer, and the note on undecided calls
+/// (empty when none).
 fn answer(page: &str, ws_deps: &[&str], base_deps: &[&str]) -> (String, String) {
+    answer_with_mid(page, ws_deps, base_deps, BASE)
+}
+
+/// [`answer`], with the Base entry Mid's manifest declares.
+fn answer_with_mid(
+    page: &str,
+    ws_deps: &[&str],
+    base_deps: &[&str],
+    mid_base: &str,
+) -> (String, String) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(
@@ -83,8 +122,17 @@ fn answer(page: &str, ws_deps: &[&str], base_deps: &[&str]) -> (String, String) 
     );
     write(
         &root.join("ws/al-sem.dependencies.json"),
-        r#"{"sources":["../base"]}"#,
+        r#"{"sources":["../base","../mid"]}"#,
     );
+    write(
+        &root.join("mid/app.json"),
+        &app_json(
+            "58400000-0000-4000-8000-0000000000d0",
+            "UT Mid",
+            &[mid_base],
+        ),
+    );
+    write(&root.join("mid/src/Mid.al"), MID_SRC);
     write(&root.join("ws/src/Ws.al"), WS_SRC);
     write(
         &root.join("base/app.json"),
@@ -137,6 +185,16 @@ fn a_dependency_not_loaded_as_declared_leaves_the_name_undecided() {
         note.contains("\"UT Base\"") && note.contains("only at version 1.0.0.0"),
         "the note names the older app: {note}"
     );
+    // Mid asks only for the loaded Base, but it runs against the newer one the workspace needs.
+    let (a, _) = answer("UT Mid Caller", &[&newer_base, MID], &[]);
+    assert_eq!(a, "unknown", "another app requires the newer Base");
+    // The workspace asks for the loaded Base, only Mid for the newer one: the note says Mid.
+    let (a, note) = answer_with_mid("UT Base Page", &[BASE, MID], &[], &newer_base);
+    assert_eq!(a, "unknown", "Mid requires the newer Base");
+    assert!(
+        note.contains("declared by \"UT Mid\" at version 2.0.0.0"),
+        "the note names who needs the newer app: {note}"
+    );
     // Base needs the missing app too, so as loaded that app cannot extend Base's table. But the
     // missing app may need a newer Base, which may have dropped it: nothing here is proven.
     let (a, _) = answer("UT Base Page", &[BASE, MISSING], &[MISSING]);
@@ -149,6 +207,11 @@ fn a_table_whose_procedures_were_all_seen_keeps_the_decided_answer() {
         answer("UT Base Page", &[BASE], &[]),
         ("no".to_string(), String::new()),
         "every declared dependency is loaded"
+    );
+    assert_eq!(
+        answer("UT Mid Caller", &[BASE, MID], &[]),
+        ("no".to_string(), String::new()),
+        "every declared dependency is loaded, Mid's page"
     );
     let (a, _) = answer("UT Own Page", &[BASE, MISSING], &[]);
     assert_eq!(

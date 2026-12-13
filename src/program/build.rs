@@ -662,6 +662,9 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
                 topology.add_dependency(from_ref, *dep_ref);
                 if crate::dependencies::version_below(&dep_unit.id.version, &dep.version) {
                     topology.add_missing_dependency(from_ref);
+                    // ENG-584 (sol r3): the app itself too. Another app that needs only the
+                    // loaded version also runs against the newer one.
+                    topology.add_missing_dependency(*dep_ref);
                 }
             } else {
                 // Not in the snapshot: no edge (open-world), but the closure is not complete.

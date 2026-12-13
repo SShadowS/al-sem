@@ -5308,7 +5308,8 @@ pub struct LedgerEntry {
     pub guid: String,
     /// The name the declaration gives.
     pub name: String,
-    /// The app that declared it (first in breadth-first order from the primary).
+    /// The app that declared it: the first in breadth-first order from the primary, or, when the
+    /// loaded version satisfies that one, the first whose minimum it does not satisfy.
     pub declared_by: String,
     /// The declared minimum version (an AL dependency version is a minimum).
     pub declared_version: String,
@@ -5828,7 +5829,21 @@ pub(crate) fn dependency_ledger(
     while let Some(unit) = queue.pop_front() {
         for dep in &unit.declared_deps {
             let guid = dep.app_id.to_ascii_lowercase();
-            if guid == primary_guid || entries.contains_key(&guid) {
+            if guid == primary_guid {
+                continue;
+            }
+            if let Some(e) = entries.get_mut(&guid) {
+                // ENG-584: a later app may be the only one that needs a newer version than the
+                // loaded one; the warning then names that app and its version.
+                if !e.below_declared_version()
+                    && e.found.as_ref().is_some_and(|f| {
+                        crate::dependencies::version_below(&f.version, &dep.version)
+                    })
+                {
+                    e.declared_by = unit.id.name.clone();
+                    e.declared_version = dep.version.clone();
+                    e.implied_by = dep.implied_by;
+                }
                 continue;
             }
             let found = by_guid.get(&guid).map(|u| {
