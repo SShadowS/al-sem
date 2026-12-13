@@ -3827,7 +3827,9 @@ fn guard_repo(root: &std::path::Path, files: &[(&str, &str, bool)]) -> std::path
         hooks.join("cdo-slot-guard"),
     )
     .unwrap();
-    std::fs::copy(src.join("cdo-slot"), root.join("scripts/cdo-slot")).unwrap();
+    for f in ["cdo-slot", "mem-floor"] {
+        std::fs::copy(src.join(f), root.join("scripts").join(f)).unwrap();
+    }
     for (name, text, exec) in files {
         let p = root.join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -11164,6 +11166,102 @@ fn cdo_slot_small_hold_waits_for_running_builds() {
     drop(running_build);
     assert_eq!(acquire.wait().unwrap().code(), Some(0));
     assert_eq!(s.probe(), "held=1 own=0 timed=0");
+}
+
+/// ⟨TLS-325⟩ The guard in a small container: under any untimed hold, this session's own
+/// included, every build is refused, and the message names the holder and the gate.
+/// ci-steps, check-goldens and remote-gate pass (they look at the slot themselves), and
+/// so does a build `cdo-slot run` queues. A container of 24 GB or more is as before.
+#[test]
+fn cdo_slot_guard_small_container_refuses_builds_beside_a_hold() {
+    let s = Slot::new();
+    let (c17, c48) = (container_of(17), container_of(48));
+    let ask = |who: &str, cmd: &str, cgroup: &tempfile::TempDir, stall: &str| {
+        let input = serde_json::json!({"tool_name": "Bash", "session_id": who,
+            "cwd": env!("CARGO_MANIFEST_DIR"), "tool_input": {"command": cmd}});
+        let env = [
+            ("CDO_GATE_CGROUP", cgroup.path().to_str().unwrap()),
+            ("CDO_SLOT_GUARD_TEST_STALL", stall),
+        ];
+        s.guard_raw_env(&input.to_string(), &env)
+    };
+    let (code, text) = ask("B", "cargo test", &c17, "");
+    assert_eq!(code, Some(0), "a free slot: {text}");
+    let hand = ["acquire", "lane-a", "by hand"];
+    assert_eq!(s.run("A", &hand, &[]).0, Some(0));
+    for who in ["A", "B"] {
+        for cmd in [
+            "cargo test",
+            "cd /tmp && cargo build",
+            "scripts/cdo-before-after x",
+        ] {
+            let (code, text) = ask(who, cmd, &c17, "");
+            assert_eq!(code, Some(2), "{who}: {cmd}: {text}");
+            for says in [
+                "held by lane-a (by hand)",
+                "ALSEM_REMOTE_GATE=1 scripts/ci-steps test|task",
+                "then start it again",
+            ] {
+                assert!(text.contains(says), "{says}: {text}");
+            }
+        }
+        let (code, text) = ask(who, "cargo test", &c48, "");
+        assert_eq!(code, Some(0), "{who}: a large container: {text}");
+        for cmd in [
+            "scripts/ci-steps test",
+            "ALSEM_REMOTE_GATE=1 bash scripts/ci-steps task",
+            "scripts/check-goldens --regen",
+            "scripts/remote-gate",
+            "scripts/cdo-slot run lane x -- cargo test",
+            "git status",
+        ] {
+            let (code, text) = ask(who, cmd, &c17, "");
+            assert_eq!(code, Some(0), "{who}: {cmd}: {text}");
+        }
+    }
+    // A second gate of the holder's own session; a crash of the guard is judged the same.
+    for (cmd, stall) in [("scripts/land x", ""), ("cargo test", "verdict:raise")] {
+        let (code, text) = ask("A", cmd, &c17, stall);
+        assert_eq!(code, Some(2), "{cmd} {stall}: {text}");
+        let (code, text) = ask("A", cmd, &c48, stall);
+        assert_eq!(code, Some(0), "{cmd} {stall}: {text}");
+    }
+
+    // `self-check` counts for the three scripts only, and only with the word.
+    let root = s.0.path().join("repo");
+    let script = |words: &str| format!("#!/bin/bash\n# cdo-slot-guard: {words}\ncargo build\n");
+    let (with, without) = (script("build self-check"), script("build"));
+    let guard = guard_repo(
+        &root,
+        &[
+            ("scripts/ci-steps", &with, true),
+            ("scripts/other", &with, true),
+            ("scripts/sub/ci-steps", &with, true),
+            ("scripts/check-goldens", &without, true),
+        ],
+    );
+    for (name, want) in [
+        ("ci-steps", 0),
+        ("other", 2),
+        ("sub/ci-steps", 2),
+        ("check-goldens", 2),
+    ] {
+        let cmd = root.join("scripts").join(name);
+        let input = serde_json::json!({"tool_name": "Bash", "session_id": "B", "cwd": root,
+            "tool_input": {"command": cmd}});
+        let env = [("CDO_GATE_CGROUP", c17.path().to_str().unwrap())];
+        let (code, text) = s.guard_raw_env_at(&guard, &input.to_string(), &env);
+        assert_eq!(code, Some(want), "{name}: {text}");
+    }
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // Never under a timing.
+    let _timing = test_timing(&s, &[]);
+    until("the timing runs", &|| s.0.path().join("on").exists());
+    let (code, text) = ask("B", "scripts/ci-steps test", &c17, "");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("A timing runs"), "{text}");
 }
 
 /// ⟨TLS-325⟩ ci-steps and check-goldens start no local build beside another's untimed
