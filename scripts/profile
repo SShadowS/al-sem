@@ -58,6 +58,11 @@ if [[ "$dry" -eq 1 ]]; then
     echo "record: $(quoted samply record --save-only --unstable-presymbolicate -o "$out" -- "$exe" "$@")"
     exit 0
 fi
+# ⟨TLS-323⟩ It builds and runs with no CDO slot, so nothing would keep it off a timing (TLS-320).
+if [[ "$(uname -m)" != x86_64 ]]; then
+    echo "scripts/profile: refused on this host ($(uname -m)): it takes no CDO slot (TLS-320)" >&2
+    exit 2
+fi
 rcfile=$(mktemp)
 trap 'rm -f "$rcfile"' EXIT
 "${build[@]}"

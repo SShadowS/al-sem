@@ -293,10 +293,21 @@ impl Fx {
     }
     /// [`Fx::run_in`] with the workspace path `ws`.
     fn run_ws(&self, cwd: &Path, ws: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+        let all: Vec<&str> = ["--no-speed"].iter().chain(args).copied().collect();
+        self.run_on(None, cwd, ws, &all, env)
+    }
+    /// The gate with exactly `args`, on a host whose `uname -m` says `machine` if given.
+    fn run_on(
+        &self,
+        machine: Option<&str>,
+        cwd: &Path,
+        ws: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Run {
         let mut cmd = crate::clean_env::command("bash");
         cmd.current_dir(cwd)
             .arg(cwd.join("scripts/cdo-gate"))
-            .arg("--no-speed")
             .args(args)
             .arg(ws)
             .env(
@@ -320,6 +331,9 @@ impl Fx {
             .env_remove("CARGO_TARGET_DIR");
         for (k, v) in env {
             cmd.env(k, v);
+        }
+        if let Some(m) = machine {
+            crate::on_host(&mut cmd, m);
         }
         let out = cmd.output().expect("spawn bash scripts/cdo-gate");
         Run {
@@ -1685,6 +1699,128 @@ fn env_names_are_classified() {
     for (a, _) in ALLOWED {
         assert!(names.contains(*a), "a stale allow-list entry: {a}");
     }
+}
+
+/// ⟨TLS-323⟩ The full gate on a machine approved for timed runs, off x86-64 and in a small
+/// container: the speed phase's build ends before the test build starts, both with the
+/// entry's jobs, and a gate that passed with a speed PASS writes the proof `--may-publish`
+/// reads: the base and entry its own speed.json names, for its clean tree. A result without
+/// a PASS, `--no-speed`, a dirty tree: no proof. A failed speed build fails the gate. On
+/// x86-64 the two builds run side by side and nothing is written.
+#[cfg(target_os = "linux")]
+#[test]
+fn laptop_gate_builds_in_turn_and_proves_its_speed_pass() {
+    let fx = Fx::new();
+    let repo = fx.repo();
+    // `--timed-host` is the real cdo-speed's; a build waits up to STUB_WAIT x 0.1 s for the
+    // test build to start beside it; a timing writes STUB_JSON.
+    std::fs::rename(
+        repo.join("scripts/cdo-speed"),
+        repo.join("scripts/cdo-speed.real"),
+    )
+    .unwrap();
+    exe(
+        &repo.join("scripts/cdo-speed"),
+        r#"#!/bin/bash
+case " $* " in
+*' --timed-host '*) exec python3 "$0.real" --timed-host ;;
+*' --build-only '*)
+    beside=no
+    for ((i = 0; i < STUB_WAIT; i++)); do
+        grep -q -e --no-run "$STUB_FX/calls" 2>/dev/null && { beside=yes; break; }
+        sleep 0.1
+    done
+    echo "speed build: beside=$beside jobs=${CARGO_BUILD_JOBS:-none}" >> "$STUB_FX/order"
+    exit "${STUB_SPEED_BUILD_RC:-0}" ;;
+esac
+while [ "$1" != --out ]; do shift; done
+mkdir -p "$2"
+printf '%s\n' "$STUB_JSON" > "$2/${STUB_NAME:-speed.json}"
+echo "cdo-speed: PASS"
+"#,
+    );
+    let entry = crate::timed_host::entry("open", "q-1");
+    write(&repo.join("scripts/timed-hosts"), &format!("[{entry}]\n"));
+    commit(&repo, "approve");
+    let rev = |what: &str| {
+        let out = crate::git::run(&repo, &["rev-parse", what]).stdout;
+        String::from_utf8(out).unwrap().trim().to_owned()
+    };
+    let (base, blob) = (rev("master"), rev("master:scripts/timed-hosts"));
+    crate::git::run(&repo, &["checkout", "-qb", "lane"]);
+    fx.edit("src/x.rs", "// product\n");
+    let tree = rev("HEAD^{tree}");
+
+    write(&fx.root.join("cg/memory.events"), "oom_kill 0\n");
+    write(&fx.root.join("cg/memory.max"), "17179869184\n");
+    let cg = fx.root.join("cg").display().to_string();
+    let json = |verdict: &str| {
+        format!(
+            r#"{{"verdict": "{verdict}", "base": "{base}", "timed_host": {{"blob": "{blob}"}}}}"#
+        )
+    };
+    let gate = |machine: &str, args: &[&str], more: &[(&str, &str)]| {
+        let _ = std::fs::remove_file(fx.root.join("order"));
+        let _ = std::fs::remove_dir_all(repo.join(".git/speed-passed"));
+        fx.reset_calls();
+        let wait = if machine == "x86_64" { "600" } else { "20" };
+        let pass = json("PASS");
+        let mut env = vec![
+            ("KRAKEN_TARGET", "host:test"),
+            ("CDO_GATE_CGROUP", cg.as_str()),
+            ("STUB_WAIT", wait),
+            ("STUB_JSON", &pass),
+            (
+                "STUB_AT_BUILD",
+                "echo \"test build: jobs=${CARGO_BUILD_JOBS:-none}\" >> \"$STUB_FX/order\"",
+            ),
+        ];
+        env.extend_from_slice(more);
+        let r = fx.run_on(Some(machine), &repo, &fx.cdo().join("Cloud"), args, &env);
+        let order = std::fs::read_to_string(fx.root.join("order")).unwrap_or_default();
+        let proof = std::fs::read_to_string(repo.join(".git/speed-passed").join(&tree));
+        (r, order, proof.unwrap_or_default())
+    };
+
+    let (r, order, proof) = gate("aarch64", &[], &[]);
+    let r = r.ok();
+    assert_eq!(
+        order, "speed build: beside=no jobs=2\ntest build: jobs=2\n",
+        "{}",
+        r.text
+    );
+    let want = format!("speed-passed base={base} tree={tree} entry={blob}\n");
+    assert_eq!(proof, want, "{}", r.text);
+
+    let unstable = json("HOST UNSTABLE");
+    let no_proof: [(&[&str], (&str, &str)); 3] = [
+        (&[], ("STUB_JSON", &unstable)),
+        (&[], ("STUB_NAME", "speed-trial.json")),
+        (&["--no-speed"], ("STUB", "1")),
+    ];
+    for (args, env) in no_proof {
+        let (r, _, proof) = gate("aarch64", args, &[env]);
+        let r = r.ok();
+        assert_eq!(proof, "", "{args:?} {env:?}: {}", r.text);
+    }
+    let (r, order, proof) = gate("aarch64", &[], &[("STUB_SPEED_BUILD_RC", "69")]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(order.contains("test build"), "{}", r.text);
+    assert_eq!(proof, "", "{}", r.text);
+
+    let (r, order, proof) = gate("x86_64", &[], &[]);
+    let r = r.ok();
+    assert!(
+        order.contains("speed build: beside=yes jobs=none\n"),
+        "{order}: {}",
+        r.text
+    );
+    assert_eq!(proof, "", "{}", r.text);
+
+    write(&repo.join("new"), "x\n");
+    let (r, _, proof) = gate("aarch64", &[], &[]);
+    let r = r.ok();
+    assert_eq!(proof, "", "a dirty tree: {}", r.text);
 }
 
 /// Section 9: only scripts/land passes `--skip-proven` (cdo-gate defines it).

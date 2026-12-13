@@ -1429,7 +1429,8 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
 }
 
 /// ⟨TLS-322⟩ Off x86-64 a gate whose speed phase would run stops before it takes the slot
-/// or builds anything (no cargo call): the phase can't run there until TLS-323.
+/// or builds anything (no cargo call): ⟨TLS-323⟩ the phase runs there only on a machine with
+/// an open entry (`laptop_gate_builds_in_turn_and_proves_its_speed_pass`).
 /// `--no-speed`, or a diff with no product code, gets past that. cdo-speed (`--warm`
 /// too) stops the same way; cdo-before-after runs there without seconds (TLS-327,
 /// `before_after_compares_without_seconds_off_x86_64`). In a checkout of its own: the rule
@@ -1479,7 +1480,7 @@ fn timed_scripts_stop_before_slot_and_build_off_x86_64() {
         (out.status.code(), text)
     };
     let ws = repo.to_str().unwrap();
-    let no_phase = "cdo-gate: FAIL: the speed phase can't run on this host (aarch64) until TLS-323";
+    let no_phase = "cdo-gate: FAIL: the speed phase can't run on this host (aarch64): KRAKEN_TARGET is not set, so this machine has no name; if this change";
     std::fs::create_dir(repo.join("src")).unwrap();
     std::fs::write(repo.join("src/x.rs"), "fn x() {}\n").unwrap();
     let no_timing = "no timed run on this host (aarch64): KRAKEN_TARGET is not set";
@@ -2085,8 +2086,8 @@ fn profile_script_builds_symbols_and_passes_the_exit_code() {
     }
     let run = |args: &[&str], rc: &str| {
         let _ = std::fs::remove_file(&log);
-        let out = crate::clean_env::command("bash")
-            .arg(format!("{root}/scripts/profile"))
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.arg(format!("{root}/scripts/profile"))
             .args(args)
             .current_dir(stub.path())
             .env(
@@ -2102,7 +2103,9 @@ fn profile_script_builds_symbols_and_passes_the_exit_code() {
             .env("STUB_RC", rc)
             // "norun": samply exits 0 without running the command.
             .env("STUB_NORUN", if rc == "norun" { "1" } else { "0" })
-            .env("CARGO_TARGET_DIR", target.path())
+            .env("CARGO_TARGET_DIR", target.path());
+        // ⟨TLS-323⟩ It refuses elsewhere (`starters_without_the_slot_refuse_off_x86_64`).
+        let out = crate::on_host(&mut cmd, "x86_64")
             .output()
             .expect("spawn bash scripts/profile");
         let text = format!(
@@ -8466,10 +8469,10 @@ pub(crate) fn speed_with_stub_of(
             cmd.env(k, v);
         }
     }
-    if machine != "x86_64" {
-        crate::on_host(&mut cmd, machine);
-    }
-    let out = cmd.output().expect("spawn python3 scripts/cdo-speed");
+    // After `env`, which may set another PATH.
+    let out = crate::on_host(&mut cmd, machine)
+        .output()
+        .expect("spawn python3 scripts/cdo-speed");
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -9501,7 +9504,7 @@ fn speed_prints_each_uncounted_calls_refusal() {
 
 /// A stand-in perf (SPEED_PERF_STUB) in its own folder, executable.
 #[cfg(target_os = "linux")]
-fn stub_perf(dir: &std::path::Path) -> String {
+pub(crate) fn stub_perf(dir: &std::path::Path) -> String {
     use std::os::unix::fs::PermissionsExt;
     let perf = dir.join("perf");
     std::fs::write(&perf, SPEED_PERF_STUB).unwrap();

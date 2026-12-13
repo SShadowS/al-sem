@@ -17,6 +17,13 @@
 # 1 otherwise. Findings are not a failure: d65 is opt-in and only reports.
 set -uo pipefail
 
+# ⟨TLS-323⟩ Its builds and d65 runs take no CDO slot, so nothing would keep them off a timing
+# (TLS-320).
+if [[ "$(uname -m)" != x86_64 ]]; then
+    echo "intent-cdo-check: refused on this host ($(uname -m)): it takes no CDO slot (TLS-320)" >&2
+    exit 2
+fi
+
 ws="${1:-${CDO_WS:-}}"
 out="${2:-target/intent-cdo-check}"
 

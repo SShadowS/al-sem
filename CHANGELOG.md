@@ -37,8 +37,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`cdo-slot`**: off x86-64 `--timed` is still refused, but for `acquire --timed
   --caller-will-hold-gate <file>` on an approved machine, which writes the ids of its hold and timing;
   `probe --ids` says whether exactly those still stand. `run --timed` stays refused there.
+- **`cdo-speed --trial`**, for the runs by hand that decide about an entry. It judges nothing: it
+  writes `speed-trial.json` (`outcome`, never `verdict`) and, once a second, how busy each core is and
+  the memory (`speed-trial-load.jsonl`), ends with `TRIAL (no verdict)` and always exits 2.
+- **Seconds alone decide nothing there.** Without a heat rule, a run off x86-64 has no verdict (exit 2)
+  when a judged row lacks whole instruction counts, when it has no judged model build, test universe or
+  round total, or when a row's sides differ both in clock and in cycles per instruction. It also needs
+  the entry's free memory before it times, builds with the entry's number of jobs (in a small container
+  `cdo-gate`'s test build waits for those builds), and starts no build there beside another run's CDO
+  hold (exit 69). An older result in its `--out` folder is removed first.
+- **Product code needs a proven speed check there.** `cdo-gate` runs its speed phase on a machine whose
+  entry is open, and a full pass on a clean, committed tree writes `<git common
+  dir>/speed-passed/<tree>` with the base it was timed against and the entry. `cdo-gate --may-publish`
+  reads it. `land` and `merge-and-push` ask that before a landing with product code goes on: no proof
+  for exactly this tree, origin's master and the entry as it is now, no landing. `land` refuses product
+  code with `--no-speed` at once. Docs, scripts and tests land as before.
+- **Refused off x86-64**: `intent-cdo-check`, `profile` and `ir-cache-acceptance`, which take no CDO slot
+  (TLS-320). With `KRAKEN_TARGET` set, a missing slot folder refuses the gate scripts instead of letting
+  them go on.
 
-On server1 no result, exit code or file read changes.
+On x86-64 (server1) every run that was possible before judges, exits and reads its files as before: each
+new rule stops at the machine's `uname -m`. New there are only the options themselves, and three more
+test variables (`CDO_SPEED_GATE_START_S`, `CDO_SPEED_GATE_END_S`, `CDO_SPEED_POWER_DIR`) that `land`
+refuses, as it does every test hook.
 
 ### Changed (TLS-327: cdo-before-after checks in before it builds, and runs off x86-64 without seconds)
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: build cdo info-any=-h,--help,--dry-run,--layout,--product-paths,--speed-skip info-prefix=--summary= values=--only
+# cdo-slot-guard: build cdo info-any=-h,--help,--dry-run,--layout,--product-paths,--speed-skip,--publishes-product,--may-publish info-prefix=--summary= values=--only
 # scripts/cdo-gate — Task T0.2: the CDO ratchet's ENFORCE-gated release runner.
 #
 # Runs the north-star CDO-gated test suite against a real Business Central
@@ -64,8 +64,15 @@
 #
 # ⟨TLS-322⟩ A process killed for memory in this container during the run fails it
 # (exit 1, `FAIL: OUT OF MEMORY`), also when every test passed, and beats a VOID. Re-run
-# it: it is not a test failure. Off x86-64 a gate whose speed phase would run stops
-# before it takes the slot (TLS-323).
+# it: it is not a test failure.
+#
+# ⟨TLS-323⟩ Off x86-64 the speed phase runs only on a machine whose entry in master's
+# scripts/timed-hosts is open (`cdo-speed --timed-host`); elsewhere a gate that would run it
+# stops before it takes the slot. There every build uses the entry's number of jobs, and in a
+# small container (scripts/mem-floor) the speed phase's builds end before the test build
+# starts. A passing full gate on a clean, committed tree whose speed phase passed writes the
+# proof `<git common dir>/speed-passed/<tree>`: `speed-passed base=<the base it timed against>
+# tree=<tree> entry=<blob of scripts/timed-hosts>`. `--may-publish` reads it.
 #
 # ⟨TLS-232⟩ `--skip-proven` (scripts/land passes it; refused with --only): a
 # test phase is skipped when a pass record proves it: a passing run on the
@@ -328,6 +335,50 @@ product_paths() {
         esac
     done
     return "$found"
+}
+
+# ⟨TLS-323⟩ `--publishes-product <from> <commit>`: whether taking the published master from
+# <from> to <commit> publishes product code, in the git checkout this runs in. Exit 0 yes
+# (prints the first such path), 3 no; anything else: not known, and the caller takes it as
+# yes. The rule is land's `presubmit_exempt` (`land_and_cdo_gate_have_one_publish_rule`) and
+# all of tests/, which can't change speed. Not `product_paths` above: the speed check itself
+# must be fixable from a host that can't pass it yet.
+publish_exempt='^(docs/|scripts/|\.claude/|\.kraken/|\.github/|\.agent/|[^/]+\.md$)'
+publishes_product() {
+    local paths path rc=0
+    paths=$(git diff -z --no-renames --ignore-submodules=none --name-only "$1" "$2" | tr '\n\0' '\001\n') || return 2
+    # Only grep's own exit 1 means "no product path". A pipe, not `<<<`: a here-string
+    # bash can't make (a full disk) is an exit 1 too.
+    path=$(printf '%s\n' "$paths" | grep -vE "$publish_exempt|^tests/|^\$") || rc=$?
+    case "$rc" in
+        0) printf '%s\n' "${path%%$'\n'*}" ;;
+        1) return 3 ;;
+        *) return 2 ;;
+    esac
+}
+# `--may-publish <origin's master> <commit>`, asked off x86-64 by land and merge-and-push
+# (TLS-330 is about x86-64): exit 0 only when <commit> publishes no product code, or this
+# machine's entry is open and a proof says its exact tree passed the speed check against
+# exactly that master under that entry.
+may_publish() {
+    local path tree file said blob rc=0
+    path=$(publishes_product "$1" "$2") || rc=$?
+    ((rc != 3)) || return 0
+    if ((rc != 0)); then
+        echo "cdo-gate: refused: whether ${2:0:8} publishes product code can't be told"
+        return 1
+    fi
+    if ! said=$("$(dirname "$0")/cdo-speed" --timed-host 2>&1); then
+        echo "cdo-gate: refused: $path is product code, and this machine can't prove its speed: ${said#cdo-speed: }"
+        return 1
+    fi
+    blob=$(sed -n 's/.*"blob": "\([0-9a-f]\{40\}\)".*/\1/p' <<<"$said")
+    tree=$(git rev-parse --verify -q "$2^{tree}") \
+        && file="$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed/$tree" || file=""
+    if [[ -z "$blob" || -z "$file" || "$(cat "$file" 2>/dev/null; echo .)" != "speed-passed base=$1 tree=$tree entry=$blob"$'\n.' ]]; then
+        echo "cdo-gate: refused: $path is product code, and no proof says that tree ${tree:0:8} passed the speed check against origin's master ${1:0:8} on this machine as it is approved now: run land (or a full cdo-gate) on it"
+        return 1
+    fi
 }
 
 # The paths the working tree changes against the base the speed check times it
@@ -1088,6 +1139,11 @@ if [[ "${1:-}" == --pass-table ]]; then
     for s in "${pass_scripts_none[@]}"; do echo "$s none"; done
     exit 0
 fi
+if [[ "${1:-}" == --publishes-product || "${1:-}" == --may-publish ]]; then
+    (($# == 3)) || { echo "usage: scripts/cdo-gate $1 <origin's master> <commit>" >&2; exit 2; }
+    if [[ "$1" == --may-publish ]]; then may_publish "$2" "$3"; else publishes_product "$2" "$3"; fi
+    exit
+fi
 
 # `--no-speed` in any position; anything else unknown stops the gate (a flag it
 # silently ignored would run a different gate than the caller asked for).
@@ -1282,10 +1338,20 @@ profile=(--profile cdo)
 # A zero RLIMIT_RTTIME makes the kernel SIGKILL test processes at random.
 "$(dirname "$0")/require-rttime" || exit 1
 
-# ⟨TLS-322⟩ Off x86-64 no timed run until TLS-323: stop before the slot and any build.
-if [[ "$speed" -eq 1 && "$(uname -m)" != x86_64 && -z "$(speed_skip_reason)" ]]; then
-    echo "cdo-gate: FAIL: the speed phase can't run on this host ($(uname -m)) until TLS-323; if this change has no product code, give --no-speed (with land: --no-speed=<reason>)"
-    exit 1
+# ⟨TLS-323⟩ Off x86-64 the speed phase needs this machine's open entry: without one, stop
+# before the slot and any build. An entry (a trial's too) also says how many jobs every
+# build here may use.
+arch=$(uname -m)
+if [[ "$arch" != x86_64 ]]; then
+    host_rc=0
+    host_said=$("$(dirname "$0")/cdo-speed" --timed-host 2>&1) || host_rc=$?
+    if [[ "$host_rc" != 0 && "$speed" -eq 1 && -z "$(speed_skip_reason)" ]]; then
+        ((host_rc != 3)) || host_said="this machine's timed-hosts entry is in trial only"
+        echo "cdo-gate: FAIL: the speed phase can't run on this host ($arch): ${host_said#*"($arch): "}; if this change has no product code, give --no-speed (with land: --no-speed=<reason>)"
+        exit 1
+    fi
+    host_jobs=$(sed -n 's/.*"jobs": \([0-9]\{1,\}\).*/\1/p' <<<"$host_said")
+    [[ -z "$host_jobs" ]] || export CARGO_BUILD_JOBS="$host_jobs"
 fi
 
 # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot) for the whole run: it waits for any
@@ -1457,10 +1523,31 @@ record_presubmit() { # <phase>...
     tmp="$file.$$"
     if mkdir -p "$dir" && { cat "$file" 2>/dev/null; printf '%s\n' "$@"; } | sort -u >"$tmp" \
         && mv -f "$tmp" "$file"; then
+        psub_tree=$after
         echo "cdo-gate: pre-submit record for tree ${after:0:12}: $(paste -sd, "$file")"
     else
         rm -f "$tmp"
         echo "cdo-gate: warning: could not write the pre-submit record $file" >&2
+    fi
+}
+# ⟨TLS-323⟩ Off x86-64, after a passing full gate that ran its speed phase: the proof
+# `may_publish` asks for (see the header), for the tree record_presubmit found clean and
+# unchanged. Base and entry are the ones this run's own cdo-speed judged with.
+psub_tree=""
+record_speed_passed() {
+    [[ "$arch" != x86_64 && "$speed" -eq 1 ]] || return 0
+    local line dir
+    line=$(jq -r --arg tree "$psub_tree" 'select(.verdict == "PASS")
+        | "speed-passed base=\(.base) tree=\($tree) entry=\(.timed_host.blob)"' "$logs/speed/speed.json" 2>/dev/null) || line=""
+    if [[ ! "$line" =~ ^speed-passed\ base=[0-9a-f]{40}\ tree=[0-9a-f]{40}\ entry=[0-9a-f]{40}$ ]]; then
+        echo "cdo-gate: no proof of the speed PASS written (no clean tree, or no PASS in $logs/speed/speed.json): product code can't be published from here on this run"
+        return 0
+    fi
+    dir="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/speed-passed"
+    if mkdir -p "$dir" && echo "$line" >"$dir/$psub_tree.$$" && mv -f "$dir/$psub_tree.$$" "$dir/$psub_tree"; then
+        echo "cdo-gate: the speed PASS is proven for tree ${psub_tree:0:12}"
+    else
+        echo "cdo-gate: warning: could not write the proof of the speed PASS in $dir" >&2
     fi
 }
 
@@ -1716,13 +1803,21 @@ else
     stop_speed_build() { kill -- -"$speed_build" 2>/dev/null; }
     # Its own group does not get the terminal's Ctrl-C: `stop_gate` (installed
     # above) reaches it as a descendant.
+    # `speed_built`: wait for it, once; its exit.
+    speed_build_rc=""
+    speed_built() {
+        [[ -n "$speed_build_rc" ]] || { wait "$speed_build"; speed_build_rc=$?; }
+        return "$speed_build_rc"
+    }
+    # ⟨TLS-323⟩ Off x86-64 a small container has no room for both builds at once.
+    [[ "$arch" == x86_64 ]] || ! mem_small || speed_built
 fi
 build_targets=(--test program_resolve_harness --test lsp --test l4_summary_differential
     --test cli -p al-sem --lib)
 [[ -n "$only" ]] && build_targets=("${only_build[@]}")
 if ! run_phase build cargo test "${profile[@]}" --no-run "${build_targets[@]}"; then
     tail -n 60 "$logs/build.log"
-    if [[ "$speed" -eq 1 ]]; then
+    if [[ "$speed" -eq 1 && -z "$speed_build_rc" ]]; then
         stop_speed_build
         wait "$speed_build"
     fi
@@ -1754,7 +1849,7 @@ fi
 # every core) would be noise in its timings.
 # ---------------------------------------------------------------------------
 if [[ "$speed" -eq 1 ]]; then
-    if wait "$speed_build"; then
+    if speed_built; then
         run_phase speed "$(dirname "$0")/cdo-speed" "$ws" --no-build --out "$logs/speed" \
             --run-token "$speed_token"
     else
@@ -2082,6 +2177,7 @@ if [[ "$rc" == 0 ]]; then
     else
         # A full gate's pass covers every subset phase (review r1, Fable).
         record_presubmit program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo
+        record_speed_passed
         pass_record "${pass_phases[@]}"
     fi
 fi

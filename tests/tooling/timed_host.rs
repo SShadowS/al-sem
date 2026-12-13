@@ -9,9 +9,12 @@
 //!
 //! Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls323/proofs.md.
 
-use crate::gate_scripts::{copy_gate_scripts, speed_with_stub_of};
+use crate::gate_scripts::{copy_gate_scripts, speed_with_stub_of, stub_perf};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+/// An environment variable and its value.
+type Var<'a> = (&'a str, &'a str);
 
 /// gate-cmd's `hold` that is granted and ends well.
 const HELD: &str = "echo 'gate-cmd: held'; cat >/dev/null";
@@ -22,7 +25,7 @@ until grep -qhs '^[1-9]' \"$STUB_DIR\"/cpuns.*; do sleep 0.05; done
 ";
 
 /// This process's CPUs as the kernel lists them (an entry's `cpus`).
-fn my_cpus() -> String {
+pub(crate) fn my_cpus() -> String {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let line = status
         .lines()
@@ -31,7 +34,8 @@ fn my_cpus() -> String {
     line.split_whitespace().nth(1).unwrap().to_owned()
 }
 
-fn entry(state: &str, decision: &str) -> String {
+/// The entry of `host:test`: 1 GB free, two build jobs.
+pub(crate) fn entry(state: &str, decision: &str) -> String {
     format!(
         r#"{{"machine": "host:test", "state": "{state}", "floor_gb": 1, "jobs": 2, "cpus": "{}", "decision": "{decision}"}}"#,
         my_cpus()
@@ -73,6 +77,8 @@ impl Laptop {
         let l = Laptop { dir, repo };
         l.put("cgroup/memory.max", "17179869184");
         l.put("cgroup/memory.events", "oom 0\noom_kill 3");
+        l.put("cgroup/memory.stat", "anon 1048576\nshmem 0\nkernel 0");
+        l.put("meminfo", "MemAvailable: 8388608 kB");
         l.put("power/ucsi-source-psy-a/online", "0");
         l.put("power/ucsi-source-psy-b/online", "1");
         l.put("power/qcom-battmgr-ac/online", "0");
@@ -99,7 +105,14 @@ impl Laptop {
         [
             ("KRAKEN_TARGET", "host:test".to_owned()),
             ("CDO_GATE_CGROUP", file("cgroup")),
+            ("CDO_GATE_MEMINFO", file("meminfo")),
             ("CDO_SPEED_POWER_DIR", file("power")),
+            // Counts on every call (a run here needs them), both stub PMUs, and round calls
+            // long enough for the round total to be judged.
+            ("CDO_SPEED_INSTR", String::new()),
+            ("CDO_SPEED_PERF", stub_perf(&self.path("bin"))),
+            ("STUB_PERF_SPLIT", "0.3".to_owned()),
+            ("STUB_ROUND_BURN_S", "0.4".to_owned()),
             ("CDO_SLOT_TIMED_GRACE_S", "0".to_owned()),
             ("LAPTOP", file("")),
             ("STUB_SSH", ssh.to_owned()),
@@ -121,6 +134,18 @@ impl Laptop {
         ssh: &str,
         env: &[(&str, &str)],
     ) -> (Option<i32>, String) {
+        self.speed_with(script, machine, &[], ssh, env)
+    }
+
+    /// With more arguments, which name the run's state folder: `state-<args joined by ->`.
+    fn speed_with(
+        &self,
+        script: &Path,
+        machine: &str,
+        args: &[&str],
+        ssh: &str,
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String) {
         let mine = self.env(ssh);
         let mut all: Vec<(&str, &str)> =
             mine.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -130,7 +155,7 @@ impl Laptop {
             script,
             machine,
             "0.5 0.5 0.5 1/100 1",
-            &[],
+            args,
             &all,
         )
     }
@@ -176,10 +201,36 @@ impl Laptop {
     }
 
     fn verdict(&self) -> String {
-        let text = std::fs::read_to_string(self.state("out/speed.json")).unwrap_or_default();
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let v = self.json("state-/out/speed.json");
         v["verdict"].as_str().unwrap_or("none").to_owned()
     }
+
+    /// A JSON file, or null.
+    fn json(&self, rel: &str) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.path(rel)).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    fn rev(&self, what: &str) -> String {
+        let out = crate::git::run(&self.repo, &["rev-parse", what]).stdout;
+        String::from_utf8(out).unwrap().trim().to_owned()
+    }
+
+    /// A commit of the repo with `files` changed; its id.
+    fn commit(&self, files: &[(&str, &str)]) -> String {
+        for (rel, text) in files {
+            self.put(&format!("repo/{rel}"), text);
+        }
+        crate::git::run(&self.repo, &["add", "-A"]);
+        crate::git::run(&self.repo, &["commit", "-qm", "c"]);
+        self.rev("HEAD")
+    }
+}
+
+/// cdo-speed's own last line (the stub reaper writes after it).
+fn last_line(text: &str) -> &str {
+    let mine = |l: &&str| l.starts_with("cdo-speed: ");
+    text.lines().rfind(mine).unwrap_or_default()
 }
 
 fn said(cmd: &mut std::process::Command) -> (Option<i32>, String) {
@@ -427,7 +478,7 @@ true"#
 #[test]
 fn laptop_run_starts_nothing_without_the_exact_held() {
     let silent = [("CDO_SPEED_GATE_START_S", "31.5")];
-    let cases: [(&str, &[(&str, &str)], usize, &str); 8] = [
+    let cases: [(&str, &[Var], usize, &str); 8] = [
         (
             "echo 'gate-cmd: held now'; cat >/dev/null",
             &silent,
@@ -479,7 +530,11 @@ fn laptop_run_starts_nothing_without_the_exact_held() {
 /// let go.
 #[test]
 fn laptop_run_needs_power_memory_and_clock_readings() {
-    let cases: [(&str, &str, &str); 7] = [
+    let full = "anon 16106127361\nshmem 0\nkernel 0";
+    let cases: [(&str, &str, &str); 10] = [
+        ("cgroup/memory.stat", full, "less than 1 GB is free"),
+        ("cgroup/memory.stat", "", "less than 1 GB is free"),
+        ("meminfo", "MemAvailable: 9 kB", "less than 1 GB is free"),
         ("power/ucsi-source-psy-b/online", "0", "no mains power"),
         ("power/ucsi-source-psy-b/online", "", "no mains power"),
         ("cgroup/memory.max", "max", "no memory limit"),
@@ -579,6 +634,296 @@ cat >/dev/null"#
     });
 }
 
+/// `--trial` judges nothing, whatever happens: its result is another file, with `outcome`
+/// and no `verdict`, an older result in the folder is gone, its last line says TRIAL and the
+/// exit is 2. Beside it a line a second with each core's busy share and the memory. x86-64
+/// has no trial.
+#[test]
+fn laptop_trial_judges_nothing() {
+    let init = ("STUB_INIT_FAIL_HEAD", "1");
+    let cases: [(&str, (&str, &str), &str, &str); 4] = [
+        (HELD, ("STUB", "1"), "would be PASS", "PASS"),
+        (HELD, ("STUB_FAIL_CALL_HEAD", "2"), "would be FAIL", "FAIL"),
+        (HELD, init, "CANNOT RUN", "CANNOT RUN"),
+        ("exit 75", ("STUB", "1"), "(exit 75)", "REFUSED"),
+    ];
+    std::thread::scope(|s| {
+        for (ssh, env, why, outcome) in cases {
+            s.spawn(move || {
+                let l = Laptop::with(&format!("[{}]", entry("trial", "")));
+                l.put("state---trial/out/speed.json", r#"{"verdict": "PASS"}"#);
+                let script = l.repo.join("scripts/cdo-speed");
+                let (code, text) = l.speed_with(&script, "aarch64", &["--trial"], ssh, &[env]);
+                assert_eq!(code, Some(2), "{outcome}: {text}");
+                // After it only stderr, which starts with cdo-slot's "for a trial" line.
+                let (said, err) = text.split_once("cdo-speed: for a trial by hand").unwrap();
+                let last = last_line(said);
+                assert!(
+                    last.starts_with("cdo-speed: TRIAL (no verdict): ") && last.contains(why),
+                    "{outcome}: {text}"
+                );
+                assert!(!err.contains("TRIAL"), "{outcome}: {text}");
+                assert!(!l.path("state---trial/out/speed.json").exists(), "{text}");
+                let json = l.json("state---trial/out/speed-trial.json");
+                assert_eq!(json["outcome"], outcome, "{json}: {text}");
+                assert!(json.get("verdict").is_none(), "{json}");
+                if outcome == "PASS" {
+                    let load = l.path("state---trial/out/speed-trial-load.jsonl");
+                    let load = std::fs::read_to_string(load).unwrap();
+                    let line: serde_json::Value =
+                        serde_json::from_str(load.lines().next().unwrap()).unwrap();
+                    assert!(!line["busy"].as_object().unwrap().is_empty(), "{line}");
+                    assert_eq!(line["memory"]["anon"], 1048576, "{line}");
+                }
+            });
+        }
+    });
+
+    let l = Laptop::new();
+    let script = l.repo.join("scripts/cdo-speed");
+    for (machine, extra, why) in [
+        ("x86_64", "--rounds=1", "--trial is only for a machine"),
+        ("aarch64", "--no-build", "--trial is one whole run by hand"),
+    ] {
+        let (code, text) = l.speed_with(&script, machine, &["--trial", extra], HELD, &[]);
+        assert_eq!(code, Some(2), "{text}");
+        assert!(text.contains(why), "{text}");
+    }
+}
+
+/// Off x86-64 there is no heat rule to set and no run without counts: each such switch
+/// stops the run before the gate is asked, and an older PASS in its folder is gone.
+#[test]
+fn laptop_run_refuses_the_switches_it_has_no_use_for() {
+    let cases: [(&[&str], &[Var], &str); 6] = [
+        (
+            &[],
+            &[("CDO_SPEED_COOL_C", "50")],
+            "CDO_SPEED_COOL_C is not",
+        ),
+        (
+            &[],
+            &[("CDO_SPEED_COOL_WAIT_S", "1")],
+            "CDO_SPEED_COOL_WAIT_S is not",
+        ),
+        (
+            &[],
+            &[("CDO_SPEED_HEAT_WATCH", "0")],
+            "CDO_SPEED_HEAT_WATCH is not",
+        ),
+        (
+            &["--aa-heat-watch", "on"],
+            &[],
+            "--aa-heat-watch is not for this host",
+        ),
+        (&[], &[("CDO_SPEED_INSTR", "0")], "CDO_SPEED_INSTR=0"),
+        (
+            &[],
+            &[("CDO_SPEED_PERF", "/nonexistent")],
+            "no instruction counts here",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (args, env, why) in cases {
+            s.spawn(move || {
+                let l = Laptop::new();
+                let old = format!("state-{}/out/speed.json", args.join("-"));
+                l.put(&old, r#"{"verdict": "PASS"}"#);
+                let script = l.repo.join("scripts/cdo-speed");
+                let (code, text) = l.speed_with(&script, "aarch64", args, HELD, env);
+                assert_eq!(code, Some(2), "{why}: {text}");
+                assert!(text.contains(why), "{why}: {text}");
+                assert!(l.ssh_calls().is_empty() && !l.served(), "{why}: {text}");
+                assert_ne!(l.json(&old)["verdict"], "PASS", "{why}: {text}");
+            });
+        }
+    });
+}
+
+/// Off x86-64 seconds alone decide nothing: a judged row without whole counts, a run
+/// without a judged round total, and a row whose sides differ in the clock AND in cycles
+/// per instruction end with no verdict (2). One of the two alone is judged as everywhere:
+/// a slower clock passes on its instructions, more cycles at the same clock fail.
+#[test]
+fn laptop_run_needs_whole_counts_and_every_judged_row() {
+    let one = ("STUB_SECOND_FACTOR", "1.0");
+    let cases: [(&[Var], i32, &str); 5] = [
+        (
+            &[one, ("STUB_PARTIAL_CALL", "1")],
+            2,
+            "build: a count may be partial",
+        ),
+        (
+            &[one, ("STUB_ROUND_BURN_S", "")],
+            2,
+            "round-total: not judged in this run, and it must be",
+        ),
+        (
+            &[("STUB_SLOW_HEAD", "1.3")],
+            2,
+            "warm-tests: the sides differ in both clock",
+        ),
+        (&[one, ("STUB_SLOW_HEAD", "1.3")], 0, "cdo-speed: PASS"),
+        (&[one, ("STUB_CPI_HEAD", "1.5")], 1, "FAIL: build: CPU time"),
+    ];
+    std::thread::scope(|s| {
+        for (env, exit, why) in cases {
+            s.spawn(move || {
+                let l = Laptop::new();
+                let (code, text) = l.speed(HELD, env);
+                assert_eq!(code, Some(exit), "{env:?}: {text}");
+                assert!(text.contains(why), "{env:?}: {text}");
+                if exit == 2 {
+                    assert_eq!(l.verdict(), "CANNOT RUN", "{env:?}: {text}");
+                    assert!(!text.contains("cdo-speed: PASS"), "{env:?}: {text}");
+                }
+            });
+        }
+    });
+    // The same on x86-64: judged as before.
+    let l = Laptop::new();
+    let script = l.repo.join("scripts/cdo-speed");
+    let env = [one, ("STUB_ROUND_BURN_S", "")];
+    let (code, text) = l.speed_by(&script, "x86_64", HELD, &env);
+    assert_eq!(code, Some(0), "{text}");
+    let json = l.json("state-/out/speed.json");
+    assert!(json.get("timed_host").is_none(), "{json}");
+}
+
+/// cdo-gate's two questions. `--publishes-product`: 0 with the path, 3 without one, else
+/// when it can't tell. `--may-publish`: yes without product code; with it only for the proof
+/// of exactly this base, this tree and the entry as it is now on master, which is open.
+#[test]
+fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
+    let l = Laptop::new();
+    let base = l.rev("HEAD");
+    crate::git::run(&l.repo, &["checkout", "-qb", "lane"]);
+    let docs = l.commit(&[
+        ("docs/a.md", "x"),
+        ("tests/fixtures/a", "x"),
+        ("scripts/cdo-speed.md", "x"),
+        ("README.md", "x"),
+    ]);
+    let product = l.commit(&[("src/a.rs", "x"), ("docs/a.md", "y")]);
+    let ask = |args: &[&str]| {
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.arg(l.repo.join("scripts/cdo-gate"))
+            .args(args)
+            .current_dir(&l.repo)
+            .env("KRAKEN_TARGET", "host:test");
+        said(crate::on_host(&mut cmd, "aarch64"))
+    };
+    let publishes = "--publishes-product";
+    assert_eq!(ask(&[publishes, &base, &docs]), (Some(3), String::new()));
+    let yes = (Some(0), "src/a.rs\n".to_owned());
+    assert_eq!(ask(&[publishes, &base, &product]), yes);
+    assert_eq!(ask(&[publishes, &product, &base]), yes, "a deletion");
+    assert_eq!(ask(&[publishes, "nothing", &product]).0, Some(2));
+
+    let may = |base: &str, commit: &str| ask(&["--may-publish", base, commit]);
+    assert_eq!(may(&base, &docs), (Some(0), String::new()));
+    let refused = |what: &str, why: &str| {
+        let (code, text) = may(&base, &product);
+        assert_eq!(code, Some(1), "{what}: {text}");
+        assert!(text.contains(why), "{what}: {text}");
+    };
+    let tree = l.rev("HEAD^{tree}");
+    let blob = l.rev("master:scripts/timed-hosts");
+    let file = format!("repo/.git/speed-passed/{tree}");
+    let good = format!("speed-passed base={base} tree={tree} entry={blob}");
+    refused("no proof", "no proof says");
+    for (what, line) in [
+        ("another base", good.replace(&base, &product)),
+        ("another tree", good.replace(&tree, &blob)),
+        ("another entry", good.replace(&blob, &tree)),
+        ("two lines", format!("{good}\n{good}")),
+        ("a trial", format!("{good} trial")),
+    ] {
+        l.put(&file, &line);
+        refused(what, "no proof says");
+    }
+    l.put(&file, &good);
+    assert_eq!(may(&base, &product), (Some(0), String::new()));
+    let (code, text) = may("nothing", &product);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("can't be told"), "{text}");
+
+    // The machine's approval goes: so does what it proved.
+    crate::git::run(&l.repo, &["checkout", "-q", "master"]);
+    l.commit(&[(
+        "scripts/timed-hosts",
+        &format!("[{}]", entry("trial", "q-1")),
+    )]);
+    refused("back in trial", "for a trial by hand only");
+}
+
+/// land's rule for product code in a branch is cdo-gate's for a landing.
+#[test]
+fn land_and_cdo_gate_have_one_publish_rule() {
+    let rule = |script: &str, name: &str| {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+        let text = std::fs::read_to_string(from.join(script)).unwrap();
+        let mut found = text.lines().filter_map(|l| l.strip_prefix(name));
+        let rule = found.next().unwrap().to_owned();
+        assert!(found.next().is_none(), "{script} has two {name}");
+        rule
+    };
+    assert_eq!(
+        rule("land", "presubmit_exempt="),
+        rule("cdo-gate", "publish_exempt=")
+    );
+}
+
+/// Scripts that build or run on CDO without the slot don't start off x86-64: exit 2, no
+/// cargo call.
+#[test]
+fn starters_without_the_slot_refuse_off_x86_64() {
+    let l = Laptop::new();
+    l.put("bin/cargo", "#!/bin/sh\necho called >> \"$LAPTOP/cargo\"");
+    let exe = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(l.path("bin/cargo"), exe).unwrap();
+    let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let ws = l.path("").display().to_string();
+    for (program, script, args) in [
+        ("bash", "intent-cdo-check", &[ws.as_str(), &ws][..]),
+        ("bash", "profile", &["alsem", "--version"]),
+        ("python3", "ir-cache-acceptance", &["identity", &ws]),
+    ] {
+        let mut cmd = crate::clean_env::command(program);
+        cmd.arg(scripts.join(script))
+            .args(args)
+            .current_dir(l.path(""))
+            .envs(l.env(""));
+        let (code, text) = said(crate::on_host(&mut cmd, "aarch64"));
+        assert_eq!(code, Some(2), "{script}: {text}");
+        assert!(text.contains("no CDO slot (TLS-320)"), "{script}: {text}");
+        assert!(!l.path("cargo").exists(), "{script} built: {text}");
+    }
+}
+
+/// No slot folder is no reason to go on only where nothing else says this is the laptop's
+/// agent container (off x86-64, KRAKEN_TARGET set): there the run is refused.
+#[test]
+fn an_agent_container_without_a_slot_folder_refuses() {
+    let l = Laptop::new();
+    l.put("file", "not a folder");
+    let no_folder = l.path("file/slot").display().to_string();
+    for (machine, target, goes_on) in [
+        ("aarch64", "host:test", false),
+        ("aarch64", "", true),
+        ("x86_64", "host:test", true),
+    ] {
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.args(["-c", "source scripts/build-entry && build_entry x"])
+            .current_dir(&l.repo)
+            .env("CDO_SLOT_DIR", &no_folder)
+            .env("KRAKEN_TARGET", target);
+        let (code, text) = said(crate::on_host(&mut cmd, machine));
+        let want = Some(i32::from(!goes_on));
+        assert_eq!(code, want, "{machine} '{target}': {text}");
+    }
+}
+
 /// However a run stops, the hold ends with it and nothing reads as a verdict it did not
 /// earn: a failed call (FAIL only with every proof whole), a server that dies, an
 /// exception, an exception while a server is closed.
@@ -588,7 +933,7 @@ fn laptop_run_lets_the_gate_go_however_it_stops() {
     let killed =
         format!("{MID}echo 'oom_kill 4' > \"$LAPTOP/cgroup/memory.events\"\ncat >/dev/null");
     let fail = ("STUB_FAIL_CALL_HEAD", "2");
-    let cases: [(&str, (&str, &str), Option<&str>, i32); 6] = [
+    let cases: [(&str, Var, Option<&str>, i32); 6] = [
         (HELD, fail, None, 1),
         (&lost, fail, None, 66),
         (&killed, fail, None, 2),

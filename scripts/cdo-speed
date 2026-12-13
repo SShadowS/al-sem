@@ -9,6 +9,7 @@ Usage:
   scripts/cdo-speed --warm REV    (only build REV's binary into the cache; TLS-18:
                                    `scripts/merge-and-push` runs it after a landing, so
                                    the next gate finds its base cached)
+  scripts/cdo-speed <cdo-workspace> --trial    (off x86-64 only, by hand: no verdict)
 
 It compares two `alsem` binaries, both built with the `release-fast` profile, on
 a fixed set of CDO calls:
@@ -189,6 +190,23 @@ speed.json `verdict: "A/A"`, exit 0 (2 when a call failed or it cannot run). ⟨
 CDO_SPEED_BUILD_LOCK_WAIT_S (900 s), or whose lock fails, does nothing there and exits 2
 with its own last line `cdo-speed: REFUSED: <why, and the holder>` and speed.json
 `verdict: "REFUSED"` (cdo-gate's summary says REFUSED, never a speed failure). A run under load exits as any other, labelled. Linux only (/proc).
+
+⟨TLS-323⟩ Off x86-64 (the Snapdragon laptop) a run needs the owner's entry for the machine in
+master's scripts/timed-hosts (`--timed-host` says yes or why not), and differs so:
+  - no heat rule: no wait, no watch, no heat VOID; the waits for CPU pressure stay;
+  - the laptop's gate is held still from before the first timed call until the servers are
+    closed. A hold or a timing that did not last, or lost mains power, is VOID (66). A process
+    killed for memory, or a host sleep that can't be read, is "cannot run" (2);
+  - every judged row needs its counts, whole, on both sides, else "cannot run"; so does a run
+    without a judged model build, test universe or round total, and a row whose sides differ
+    in the clock AND in cycles per instruction (beyond the bands above, on any pair): no
+    reading can tell the machine from the change there, so run it again;
+  - builds start one at a time with the entry's number of jobs, and none beside another
+    run's CDO hold (exit 69, not run).
+`--trial` is for the runs that decide about an entry: started by hand, it writes
+speed-trial.json (`outcome`, never `verdict`) and speed-trial-load.jsonl (a line a second: how
+busy each core was, the memory), ends with `cdo-speed: TRIAL (no verdict): ...` and always
+exits 2. No gate reads it.
 """
 import argparse
 import errno
@@ -209,6 +227,7 @@ import stat
 import tempfile
 import threading
 import time
+import traceback
 
 # The limits, head over base. See the module doc.
 CPU_LIMIT = 1.20
@@ -650,6 +669,8 @@ def wait_cool(what):
     at most COOL_WAIT_S, and record it in HEAT. The record: {start_c, end_c (the
     last good reading), waited_s, hot, hot_c}; None when no zone can be read (no
     wait). A zone lost mid-wait keeps its last good reading (hot if that was)."""
+    if GATE:  # ⟨TLS-323⟩ no heat rule off x86-64: nothing read, HEAT stays empty
+        return None
     start = time.monotonic()
     t0, why, _, _ = acpitz_c()
     if t0 is None:
@@ -1109,8 +1130,9 @@ def heat_json():
 
 def write_partial(verdict, failed, void=None):
     """⟨TLS-311⟩ A run that stops before its verdict's speed.json still records
-    its heat (a hot block must never vanish with the exit path)."""
-    if OUTDIR and HEAT:
+    its heat (a hot block must never vanish with the exit path). ⟨TLS-323⟩ Off x86-64
+    (no heat there) every run that held the laptop's gate says how it ended."""
+    if OUTDIR and (HEAT or GATE):
         extra = {} if void is None else dict(void=void)
         write_speed_json(OUTDIR, dict(verdict=verdict, failed=failed, **extra, **heat_json()))
 
@@ -1240,20 +1262,48 @@ def clock_judgment(row):
     return dict(judged=True, ok=i["ratio"] <= INSTR_LIMIT, instr=i["ratio"], clock=clock)
 
 
+def counts_missing(row):
+    """Why `row` has no whole count on every pair (a reason), or None."""
+    if not row.get("instr"):
+        return "no instruction count on every pair"
+    if row.get("partial"):
+        return f"a count may be partial: {row['partial']}"
+    if not (row.get("cpi") or {}).get("ratios"):
+        return "no cycles per instruction on every pair"
+    if not (row.get("clock") or {}).get("ratios"):
+        return "no clock on every pair"
+    return None
+
+
+def no_reading(rows, needed):
+    """⟨TLS-323⟩ Off x86-64, with no heat rule to catch a machine that changes its speed: what
+    leaves this run without a verdict, as texts. A judged row without whole counts; one whose
+    sides differ beyond both CLOCK_BAND and CPI_BAND (on any pair, the two not always the same
+    one): neither the seconds nor the instructions can then say whether the change or the
+    machine did it; and a call of `needed` that no judged row times."""
+    out = []
+    for row in (r for r in rows if r["judged"]):
+        if why := counts_missing(row):
+            out.append(f"{row['call']}: {why}")
+            continue
+        worst = {m: max(max(r, 1 / r) for r in row[m]["ratios"]) for m in ("clock", "cpi")}
+        if worst["clock"] > CLOCK_BAND and worst["cpi"] > CPI_BAND:
+            out.append(f"{row['call']}: the sides differ in both clock (up to "
+                       f"x{worst['clock']:.3f}) and cycles per instruction (up to "
+                       f"x{worst['cpi']:.3f}): inconclusive, run it again")
+    judged = {r["call"] for r in rows if r["judged"]}
+    return out + [f"{call}: not judged in this run, and it must be"
+                  for call in needed if call not in judged]
+
+
 def counts_untrusted(row):
     """Why `row`'s counts cannot judge it (a reason), or None when they can: an
     instruction count, a clock and cycles per instruction on every pair, none
     partial or uncovered, and cycles per instruction within CPI_BAND. One rule
     for `clock_judgment` (TLS-168) and the rounds' CPU x clock (TLS-219)."""
-    if not row.get("instr"):
-        return "no instruction count on every pair"
-    if row.get("partial"):
-        return f"a count may be partial: {row['partial']}"
-    cpi = row.get("cpi") or {}
-    if not cpi.get("ratios"):
-        return "no cycles per instruction on every pair"
-    if not (row.get("clock") or {}).get("ratios"):
-        return "no clock on every pair"
+    if why := counts_missing(row):
+        return why
+    cpi = row["cpi"]
     # Per round in the rounds (a median must not hide one routine's stall); on a
     # warm-up row its mean over the passes, as its other ratios: the passes are
     # flipped so that a factor on the side going second (it ran slower: ENG-81)
@@ -1466,8 +1516,71 @@ SERVER_EXIT_S = float(os.environ.get("CDO_SPEED_SERVER_EXIT_S", "60"))  # env: t
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 
 
+# ⟨TLS-323⟩ `--trial`: the run judges nothing. SAID: the last line logged, which its last
+# line repeats.
+TRIAL = False
+SAID = ""
+
+
 def log(msg):
+    global SAID
+    SAID = msg
     print(f"cdo-speed: {msg}", flush=True)
+
+
+def result(value):
+    """⟨TLS-323⟩ (the result file's name, its content) for `value`, a speed.json: a trial's is
+    another file without `verdict`, so nothing that reads speed.json takes it for a run."""
+    if not TRIAL:
+        return "speed.json", value
+    return "speed-trial.json", {"outcome" if k == "verdict" else k: v for k, v in value.items()}
+
+
+def drop_results(outdir):
+    """⟨TLS-323⟩ Remove what an earlier run left in `--out`, before anything can stop this one:
+    an old PASS must never be read as this run's. The refusal, or None."""
+    for name in ("speed.json", "speed-trial.json", "speed-trial-load.jsonl"):
+        path = os.path.join(outdir, name)
+        try:
+            if os.path.lexists(path):
+                os.remove(path)
+        except OSError as e:
+            return f"an earlier run's {path} can't be removed ({e})"
+    return None
+
+
+def trial_load(path):
+    """⟨TLS-323⟩ Beside a trial, a line a second in `path`, builds included: each core's busy
+    share, what of this container's memory can't be reclaimed, the host's free memory. They
+    say which jobs and floor_gb the machine's entry needs."""
+    def cores():
+        with open("/proc/stat") as f:
+            rows = [li.split() for li in f if re.match(r"cpu\d", li)]
+        return {r[0]: (sum(map(int, r[1:9])), int(r[4]) + int(r[5])) for r in rows}
+
+    def number(text, key):
+        m = re.search(rf"^{key}:?\s+(\d+)", text or "", re.M)
+        return int(m.group(1)) if m else None
+
+    def watch():
+        was = cores()
+        with open(path, "w", buffering=1) as f:
+            while True:
+                time.sleep(1)
+                now = cores()
+                busy = {c: round(1 - (idle - was[c][1]) / max(total - was[c][0], 1), 2)
+                        for c, (total, idle) in now.items() if c in was}
+                was = now
+                stat_text = read_text(os.path.join(CGROUP_DIR, "memory.stat"))
+                f.write(json.dumps(dict(
+                    at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    timing=SUSPENDS is not None and SUSPENDS.calls is not None, busy=busy,
+                    memory={k: number(stat_text, k)
+                            for k in ("anon", "shmem", "kernel", "slab_reclaimable")},
+                    host_available_kib=number(read_text("/proc/meminfo"), "MemAvailable")))
+                    + "\n")
+
+    threading.Thread(target=watch, daemon=True, name="trial-load").start()
 
 
 def git(repo, *args):
@@ -1570,7 +1683,8 @@ def slot_refusal(repo):
     starts beside another run's CDO hold, also while it is timed: a timing that is refused
     while it waits for builds leaves the hold it shares. Only the hold's token makes a run
     the holder's own, so no session id here. An answer that cannot be read refuses too.
-    cdo-before-after asks; cdo-speed's own runs do not yet (TLS-323)."""
+    cdo-before-after asks everywhere, cdo-speed's own runs off x86-64 (TLS-323, `may_build`
+    in `main`)."""
     out = subprocess.run(["bash", os.path.join(repo, "scripts", "cdo-slot"), "probe", "--small"],
                          env=dict(os.environ, CLAUDE_CODE_SESSION_ID=""),
                          stdout=subprocess.PIPE, text=True)
@@ -1656,7 +1770,7 @@ GATE_START_S = float(os.environ.get("CDO_SPEED_GATE_START_S", "1200"))  # env: t
 GATE_END_S = float(os.environ.get("CDO_SPEED_GATE_END_S", "30"))  # env: tests
 # Refused there outside a test, as HEAT_TEST_HOOKS.
 GATE_TEST_HOOKS = ("CDO_SPEED_GATE_START_S", "CDO_SPEED_GATE_END_S", "CDO_SPEED_POWER_DIR",
-                   "CDO_GATE_CGROUP")
+                   "CDO_GATE_CGROUP", "CDO_GATE_MEMINFO")
 GATE_HELD = b"gate-cmd: held"
 CGROUP_DIR = os.environ.get("CDO_GATE_CGROUP", "/sys/fs/cgroup")  # env: tests (mem-floor's)
 POWER_DIR = os.environ.get("CDO_SPEED_POWER_DIR", "/sys/class/power_supply")  # env: tests
@@ -1700,8 +1814,8 @@ class GateHold:
     any verdict or file. Its answer is kept: `void` (a lost proof: VOID) and `cannot` (no
     verdict: exit 2)."""
 
-    def __init__(self, repo, ids):
-        self.repo, self.ids = repo, ids
+    def __init__(self, repo, ids, floor_gb):
+        self.repo, self.ids, self.floor_gb = repo, ids, floor_gb
         self.p = None
         self.void, self.cannot, self.done = [], [], False
 
@@ -1729,10 +1843,23 @@ class GateHold:
                or (None if limit and limit.isdigit() else
                    f"this container has no memory limit that can be read ({limit})")
                or (None if self.kills is not None else "no count of memory kills can be read")
-               or (None if host_suspended() is not None else "the suspend clock can't be read"))
+               or (None if host_suspended() is not None else "the suspend clock can't be read")
+               or self.short_of_memory())
         if why:
             refuse(f"{why}: timed nothing")
         log("the laptop's gate is held still")
+
+    def short_of_memory(self):
+        """Why less than the entry's floor_gb is free, by scripts/mem-floor, or None. Asked
+        with the gate held: no other lane's run can take it after that."""
+        out = subprocess.run(
+            ["bash", "-c", 'source "$1" && { mem_fits $(($2 * 1024)) || { mem_free_said; exit 3; }; }',
+             "bash", os.path.join(self.repo, "scripts", "mem-floor"), str(self.floor_gb)],
+            stdout=subprocess.PIPE, text=True)
+        if out.returncode == 0:
+            return None
+        return (f"less than {self.floor_gb} GB is free, the floor in this machine's entry "
+                f"({out.stdout.strip() or f'mem-floor exit {out.returncode}'})")
 
     def ask(self, host, n, deadline):
         """Ask gate-cmd at address `host`. None: held. Else the exit of an answer that
@@ -1928,7 +2055,8 @@ def write_speed_json(outdir, value):
     """A short speed.json (a run that stops before its verdict's). sol r2 (TLS-298):
     it never crashes or blocks: only a regular file (or none) is written, opened
     non-blocking, and any error is logged."""
-    path = os.path.join(outdir, "speed.json")
+    name, value = result(value)
+    path = os.path.join(outdir, name)
     try:
         if os.path.lexists(path) and not stat.S_ISREG(os.lstat(path).st_mode):
             raise OSError(f"{path} is not a regular file")
@@ -1937,7 +2065,7 @@ def write_speed_json(outdir, value):
         with os.fdopen(fd, "w") as f:
             json.dump(value, f, indent=1)
     except OSError as e:
-        log(f"speed.json not written: {e}")
+        log(f"{name} not written: {e}")
 
 
 def take_build_lock(f, path, outdir):
@@ -3976,6 +4104,9 @@ def main():
                     help="TLS-323: only say whether this machine may run timed work: exit 0 yes "
                          "(every x86-64 host; elsewhere an open entry in master's "
                          "scripts/timed-hosts), 3 only a trial by hand, anything else no, and why")
+    ap.add_argument("--trial", action="store_true",
+                    help="TLS-323: a run by hand off x86-64 that judges nothing: speed-trial.json, "
+                         "never speed.json, and always exit 2")
     args = ap.parse_args()
     if args.timed_host:
         if (elsewhere := no_timed_host()) is None:
@@ -3984,8 +4115,20 @@ def main():
         if host is None:
             log(f"{elsewhere}: {why}")
             return 1
-        log(f"timed host: {json.dumps(host)}")
-        return 0 if host["state"] == "open" else 3
+        is_open = host["state"] == "open"
+        log(f"{'' if is_open else 'for a trial by hand only: '}timed host: {json.dumps(host)}")
+        return 0 if is_open else 3
+    global TRIAL
+    elsewhere = no_timed_host() if sys.platform.startswith("linux") else None
+    if elsewhere and args.out and (why := drop_results(args.out)):
+        log(f"REFUSED: {why}")
+        return 2
+    if args.trial:
+        if elsewhere is None:
+            ap.error("--trial is only for a machine that is not x86-64: here a run is judged")
+        if args.warm or args.build_only or args.no_build:
+            ap.error("--trial is one whole run by hand, not --warm, --build-only or --no-build")
+        TRIAL = True
     # TLS-25: each round times a routine no round timed before, so there are at most as many
     # rounds as routines. Refused here, before anything is built or started: a run asked for
     # more once timed the warm-up and every round (minutes on CDO), then stopped with an
@@ -4015,16 +4158,33 @@ def main():
         return 2
     repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     host = None
-    if elsewhere := no_timed_host():
+    if elsewhere:
+        global WATCH_ON, WATCH_OFF_WHY
         host, why = timed_host(repo)
-        if host and host["state"] == "trial":
+        if host and host["state"] == "trial" and not TRIAL:
             why = f"{host['machine']} is in trial: only a run by hand with --trial"
         elif host and not under_test():
             why = next((f"{k} is a test hook: unset it for a real run"
                         for k in GATE_TEST_HOOKS if k in os.environ), None)
+        if host and not why:
+            # Switches for what this host has not (a heat rule) or can't do without (counts).
+            why = next((f"{k} is not for this host: unset it" for k in (
+                "CDO_SPEED_HEAT_WATCH", "CDO_SPEED_COOL_C", "CDO_SPEED_COOL_WAIT_S")
+                if k in os.environ), None)
+            if args.aa_heat_watch:
+                why = "--aa-heat-watch is not for this host: it watches no heat"
+            elif os.environ.get("CDO_SPEED_INSTR") == "0":
+                why = "CDO_SPEED_INSTR=0: a run here needs instruction counts"
         if why:
             log(f"REFUSED: {elsewhere}: {why}: built and timed nothing")
             return 2
+        WATCH_ON, WATCH_OFF_WHY = False, "no heat rule on this host"
+        os.environ["CARGO_BUILD_JOBS"] = str(host["jobs"])
+
+    def may_build():
+        if host and (why := slot_refusal(repo)):
+            log(f"NOT RUN: {why}")
+            sys.exit(69)  # scripts/build-entry's build_not_run_exit
     # ⟨TLS-311⟩ A stand-in zone folder only under a test (defence in depth: an
     # older land, whose hook list lacks it, must not pass one through to a gate).
     # ⟨TLS-312⟩ And the heat watch's hooks: any of them could switch the watch off
@@ -4058,7 +4218,7 @@ def main():
             return 1
         os.makedirs(cache_root(), exist_ok=True)
         with open(os.path.join(cache_root(), "warm.log"), "a") as logf:
-            exe, sha = cached_binary(repo, args.warm, logf)
+            exe, sha = cached_binary(repo, args.warm, logf, may_build=may_build)
         log(f"warm: {args.warm} = {sha[:10]} cached at {exe}")
         return 0
     if not args.workspace:
@@ -4074,6 +4234,8 @@ def main():
         OUTDIR = os.path.abspath(path)
         os.makedirs(OUTDIR, exist_ok=True)
         log(f"outputs in {OUTDIR}")
+        if TRIAL:
+            trial_load(os.path.join(OUTDIR, "speed-trial-load.jsonl"))
 
     if args.out:
         open_out(args.out)
@@ -4104,12 +4266,12 @@ def main():
             base_rev, base_exe, base_sha = args.base_exe, args.base_exe, "given-binary"
         else:
             base_rev = args.base or default_base(repo, args.head)
-            base_exe, base_sha = cached_binary(repo, base_rev, logf)
+            base_exe, base_sha = cached_binary(repo, base_rev, logf, may_build=may_build)
         if args.head_exe:
             head_exe, head_label = args.head_exe, args.head_exe
             head_binary = dict(source="given", path=head_exe, key=None)
         elif args.head:
-            head_exe, head_sha = cached_binary(repo, args.head, logf)
+            head_exe, head_sha = cached_binary(repo, args.head, logf, may_build=may_build)
             head_label = head_sha[:10]
             head_binary = dict(source="commit", path=head_exe, key=None)
         else:
@@ -4194,8 +4356,10 @@ def main():
                         # binary during the wait. Never a wait for the cache lock here.
                         cached = cached_tree_binary(repo, toolchain, head_exe, wait=False)
                         if not cached:
+                            may_build()
                             fresh, heal_fds = gate_release_toolchain(repo, toolchain)
                             try:
+                                may_build()  # again: that waited for the folder's lock
                                 key_before = working_tree_key(repo, toolchain) if fresh else None
                                 # No stamp while the folder is being built: a failed or
                                 # killed build leaves none, so the next run resets it
@@ -4249,7 +4413,9 @@ def main():
     else:
         log(f"instructions: NOT counted, CPU and wall only: {INSTR_WHY}")
     if host:
-        GATE = GateHold(repo, ids)
+        if not INSTR_EVENTS:
+            refuse(f"no instruction counts here ({INSTR_WHY}): timed nothing")
+        GATE = GateHold(repo, ids, host["floor_gb"])
         GATE.start()
 
     log(f"base {base_sha[:10]} ({base_rev}) against head {head_label}; workspace {ws}")
@@ -4260,7 +4426,8 @@ def main():
     hooks = [f"{k}={os.environ[k]}" for k in TEST_HOOKS if k in os.environ]
     if hooks:
         log(f"test hooks set (a real gate sets none): {' '.join(hooks)}")
-    log(f"heat: before each timed block acpitz must be below {COOL_C:g} C, waiting up to "
+    log("heat: not watched on this host" if GATE else
+        f"heat: before each timed block acpitz must be below {COOL_C:g} C, waiting up to "
         f"{COOL_WAIT_S:g} s (CDO_SPEED_COOL_C, CDO_SPEED_COOL_WAIT_S)")
     load0 = load_1min()
     pressure0, _ = cpu_pressure()
@@ -4438,7 +4605,7 @@ def main():
             servers = {}
         void_line, void = void_now()
         cannot = GATE.cannot if GATE else []
-        log(f"{'call failed' if void_line or AA_MODE or cannot else 'FAIL'}: {what}; "
+        log(f"{'call failed' if void_line or AA_MODE or cannot or TRIAL else 'FAIL'}: {what}; "
             "nothing is judged on a failed call")
         for line in err or ["(no stderr)"]:
             log(f"  | {line}")
@@ -4455,6 +4622,9 @@ def main():
             log(f"CANNOT RUN: {'; '.join(cannot)}")
             return 2
         write_partial("FAIL", [f"call failed: {what}"])
+        if TRIAL:
+            log(f"would be FAIL: call failed: {what}")
+            return 2
         label = under_load_label(calm, blocks) + hot_label() + SUSPENDS.label() + watch_label()
         if label:
             log(f"FAIL{label}")
@@ -4638,7 +4808,10 @@ def main():
     if void_line:
         failed.append(void_line)
     # ⟨TLS-323⟩ Off x86-64: what leaves the run without a verdict (exit 2).
-    cannot = GATE.cannot if GATE else []
+    cannot = []
+    if GATE:
+        cannot = GATE.cannot + no_reading(warm_rows + rows, (
+            "build", "warm-tests", *([] if unstable else ["round-total"])))
     failed += cannot
     verdict = ("VOID" if void_line else "CANNOT RUN" if cannot
                else "HOST UNSTABLE" if unstable else "FAIL" if failed else "PASS")
@@ -4656,8 +4829,7 @@ def main():
                   block_s=dict(BLOCK_S),
                   heat_void=[dict(block=b, why=w) for b, w in heat_void()])
         verdict = "A/A"
-    with open(os.path.join(outdir, "speed.json"), "w") as f:
-        json.dump(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
+    name, value = result(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
                        workspace=ws, rounds=rnd,
                        limits=dict(cpu=CPU_LIMIT, wall=WALL_LIMIT, mem=MEM_LIMIT,
                                    warm_cpu=WARM_CPU_LIMIT, warm_wall=WARM_WALL_LIMIT,
@@ -4687,8 +4859,12 @@ def main():
                        extra_pair=[dict(call=c, metric=m, ratios=rs) for c, m, rs in trigger],
                        host_unstable=unstable, host_unstable_set_aside=set_aside,
                        instructions=dict(events=list(INSTR_EVENTS), why_not=INSTR_WHY,
-                                         advisory_limit=INSTR_LIMIT, advisories=advisories)),
-                  f, indent=1)
+                                         advisory_limit=INSTR_LIMIT, advisories=advisories),
+                       # ⟨TLS-323⟩ The entry this run was approved by, off x86-64 only
+                       # (cdo-gate's proof of a speed PASS names its `blob`).
+                       **(dict(timed_host=host) if host else {})))
+    with open(os.path.join(outdir, name), "w") as f:
+        json.dump(value, f, indent=1)
     log(f"build {t_built - t_start:.0f} s, timing {elapsed - (t_built - t_start):.0f} s, "
         f"load average {load0:.1f} at the start, {load_1min():.1f} at the end; "
         f"CPU stall share of this container: {shares_text(blocks)}")
@@ -4698,7 +4874,7 @@ def main():
     # Every failure is printed, a HOST UNSTABLE run's too (a memory failure stays one).
     for line in failed:
         if line != void_line:
-            log(f"{'not judged' if void_line or AA_MODE or cannot else 'FAIL'}: {line}")
+            log(f"{'not judged' if void_line or AA_MODE or cannot or TRIAL else 'FAIL'}: {line}")
     if AA_MODE:
         log(f"A/A (not a gate verdict): watch {AA_MODE}, would be {aa['would_be']}{label}; "
             f"{instr_text}")
@@ -4708,6 +4884,9 @@ def main():
         return suspend_log.VOID_EXIT
     if cannot:
         log(f"CANNOT RUN: {'; '.join(cannot)}{label}; {instr_text}")
+        return 2
+    if TRIAL:
+        log(f"would be {verdict}{label}; {instr_text}")
         return 2
     if unstable:
         log(f"HOST UNSTABLE{label}; {instr_text}")
@@ -4754,14 +4933,26 @@ def run():
                 log(void_line + hot_label() + watch_label())
                 sys.exit(suspend_log.VOID_EXIT)
             write_partial("CANNOT RUN", [msg])
+            if TRIAL:
+                log(f"CANNOT RUN: {msg.removeprefix('cdo-speed: ')}")  # for its last line
             sys.exit(2)
         raise
 
 
 if __name__ == "__main__":
     try:
-        run()
-    finally:
-        # ⟨TLS-323⟩ Whatever way the run went: the laptop's gate let go, its ssh reaped.
-        if GATE and GATE.p:
-            GATE.close()
+        try:
+            run()
+        finally:
+            # ⟨TLS-323⟩ Whatever way the run went: the laptop's gate let go, its ssh reaped.
+            if GATE and GATE.p:
+                GATE.close()
+    except BaseException as e:
+        if not TRIAL:
+            raise
+        # ⟨TLS-323⟩ A trial ends one way only: its own last line, and exit 2.
+        if not isinstance(e, SystemExit):
+            traceback.print_exc()
+            SAID = f"{type(e).__name__}: {e}"
+        log(f"TRIAL (no verdict): {SAID}")
+        sys.exit(2)

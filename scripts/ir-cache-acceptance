@@ -561,6 +561,9 @@ def main():
     ap.add_argument("--n", type=int, default=4)
     ap.add_argument("--out")
     args = ap.parse_args()
+    # ⟨TLS-323⟩ It takes no CDO slot itself, so nothing would keep it off a timing (TLS-320).
+    if elsewhere := speed.no_timed_host():
+        ap.exit(2, f"ir-cache-acceptance: refused: {elsewhere}, and it takes no CDO slot (TLS-320)\n")
     return {"timing": timing, "identity": identity, "concurrent": concurrent,
             "census": census}[args.mode](args)
 
