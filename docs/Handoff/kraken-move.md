@@ -127,12 +127,12 @@ than one engine lane clears it.
   allow only letters, digits and `-`). A lease held by another task means wait or pick another task. `kraken coord holder goldens-<family>` says
   who holds it. kraken allocates these at the redeploy that adds `lane-engine2`; until then the orchestrator
   keeps the record.
-- **Build budget for three lanes** (heat, owner 2026-12-07: stop heavy work only at acpitz >= 103 °C or TCPU
-  >= 106 °C; the chip throttles itself at 100, and timing logs say they ran on a throttling host):
-  12 build jobs in total. A lane building alone uses `CARGO_BUILD_JOBS=11` and `NEXTEST_TEST_THREADS=11`; two
-  lanes building use 6 each; three use 4 each. Each lane checks for the other lanes' cargo in the same command
-  that starts its build, and picks its share from that. Timed and measured runs are never capped. During a
-  landing one lane may build, at 4 jobs, and none while `scripts/cdo-slot status` shows `timed by`.
+- **Build budget on the Snapdragon** (since the move on 2026-12-13; memory is the limit, not heat: the owner set no
+  heat limits there). Our container has 17 GB and one test build needs about 7.5 GB, so **one lane builds in it at a
+  time**, with the 4 jobs that `CARGO_BUILD_JOBS` sets. Each lane checks for the other lanes' cargo in the same
+  command that starts its build, and waits if it sees one. Whole suites go to the gate container with
+  `ALSEM_REMOTE_GATE=1`. No lane builds during another session's landing or CDO run; the scripts refuse it
+  (exit 69, `ci-steps: NOT RUN`).
 - **Landings:** one `scripts/land` run at a time; batch two or three branches that do not conflict.
 - **Before a container restart** (a kraken redeploy restarts every agent): every lane worktree must be clean and on
   its own lane branch (`alsem/lane-engine`, `alsem/lane-engine2`, `alsem/lane-tools`). A worktree left on a task
