@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # cdo-slot-guard: build reason=it runs ci-steps test or untimed, and runs that step's suite locally when the laptop is unavailable
+# cdo-slot-guard-self-check
 # scripts/remote-gate — run `ci-steps test` on the owner's arm64 laptop (TLS-290),
 # and fall back to a local run when the laptop is unavailable.
 #

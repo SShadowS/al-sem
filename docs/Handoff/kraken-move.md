@@ -78,7 +78,7 @@ Everything else is in `CLAUDE.md`, which applies as written.
 
 - **Landing:** only `scripts/merge-and-push <branch>`, from the main checkout on master, which must be clean. Do not improvise `git push` lines. If it refuses, report why. Never push or merge to master without a request.
 - **Gates once per landing:** branches run `scripts/ci-steps task` and `scripts/check-goldens --verify-coverage`. `scripts/ci-steps all` and `scripts/cdo-gate` run once, on the exact tree about to merge.
-- **Re-mint CDO goldens with plain cargo test**, not nextest: `REGEN_TEMP_GOLDENS=1 CDO_WS=<ws> cargo test --profile cdo --test cli output_cdo::`. Set `CDO_WS` for that one command only. Read every diff. Explain every moved pin; on wave 2, a switch-off experiment proved each cause.
+- **Re-mint CDO goldens with plain cargo test**, not nextest, inside the CDO slot: `scripts/cdo-slot run <owner> <reason> -- env REGEN_TEMP_GOLDENS=1 CDO_WS=<ws> cargo test --profile cdo --test cli output_cdo::`. Set `CDO_WS` for that one command only. Read every diff. Explain every moved pin; on wave 2, a switch-off experiment proved each cause.
 - **Reinstall the MCP binary once per batch of merges**, after the last landing, and before recording a validation round. Recipe: a detached worktree of the commit; `CARGO_TARGET_DIR=<a stable dir> cargo build --profile release-ship --bin alsem`; copy to `alsem.new` and `mv -f`.
 - **Build throughput (owner's rules, 2026-11-10):**
   1. At most 2–3 agents building at once (the job budget per lane is in section 7).

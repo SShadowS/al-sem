@@ -91,11 +91,13 @@ build_entry() { # <name>; 0: go on, 1: refused
 # status. `command` must check for itself (it runs while a timing may skip this
 # run). build_quiet_begin and build_quiet_end are its two halves, for a caller
 # that must act on the step's status before the fresh admission (perf-bounds).
+# ⟨TLS-325⟩ A step that was NOT RUN (exit 69) gets no fresh admission, which could wait
+# an hour behind a timing: the caller has nothing left to do but stop.
 build_step() {
     local rc=0
     build_quiet_begin "$*"
     "$@" || rc=$?
-    build_quiet_end "$*"
+    if ((rc == build_not_run_exit)); then build_quiet_off "$*"; else build_quiet_end "$*"; fi
     return "$rc"
 }
 # build_quiet_begin <what>: go quiet, or end this run (exit 1) before the step:
@@ -123,15 +125,52 @@ build_quiet_end() {
         exit 1
     fi
 }
-# build_quiet_stop <what>: leave the quiet state and end this run (exit 1) at
-# once, with no fresh admission: for a run that has nothing left to do (a
-# refused perf-bounds; review r7, sol: its admission could wait an hour behind
-# the very timing that refused it).
+# build_quiet_off <what>: leave the quiet state with no fresh admission, for a run that
+# has nothing left to do; build_quiet_stop <what>: and end it (exit 1; a refused
+# perf-bounds; review r7, sol: its admission could wait an hour behind the very timing
+# that refused it).
+build_quiet_off() {
+    [ "${build_entry_admitted:-}" = "$BASHPID" ] || return 0
+    bash "$build_entry_slot" quiet off || echo "build_step: could not leave the quiet state after: $1" >&2
+}
 build_quiet_stop() {
-    if [ "${build_entry_admitted:-}" = "$BASHPID" ]; then
-        bash "$build_entry_slot" quiet off || echo "build_step: could not leave the quiet state after: $1" >&2
-    fi
+    build_quiet_off "$1"
     exit 1
+}
+
+# ⟨TLS-325⟩ build_slot_check <who>: in a small container (scripts/mem-floor `mem_small`)
+# no local build starts beside an untimed CDO hold that is not this run's own: a landing
+# and a lane's build together do not fit. The guard refuses the builds a session types;
+# this stops those it cannot see (a commit's goldens, a remote gate's local fallback, a
+# run that was waiting for a lock when the hold began). heal_target asks first and again
+# after its last lock wait, right before the build. It ends this run with exit 69, NOT RUN:
+# neither a pass nor a test failure, and no caller may read it as one. Only the hold's
+# token makes a run the holder's own (no session id here), and only an admitted build
+# entry is asked, so cdo-gate never gets a 69. An answer it cannot read refuses too: it
+# never means "free" or "large". The in-flight record goes while the heal locks are still
+# held, or the next run would reset a healthy folder; the build lock ends with this shell.
+# What it accepts: a later cargo call of a step that already runs, and `locale`'s short
+# gcc check, may overlap a hold.
+build_not_run_exit=69
+build_not_run=""
+build_slot_check() {
+    [ "${build_entry_admitted:-}" = "$BASHPID" ] || return 0
+    local out line why
+    out=$(CLAUDE_CODE_SESSION_ID='' bash "$build_entry_slot" probe --small) || out=""
+    line=${out%%$'\n'*}
+    if [[ ! "$line" =~ ^held=([01])\ own=([01])\ timed=([01])\ small=([01])$ ]]; then
+        why="scripts/cdo-slot probe --small gave no answer it can read ('$line')"
+    elif [[ "${BASH_REMATCH[*]:1}" == "1 0 0 1" ]]; then
+        out=${out#*$'\n'}
+        why="the CDO slot is ${out%%$'\n'*}, and this container is small. Use ALSEM_REMOTE_GATE=1 ci-steps test|task, or wait for the hold to end"
+    else
+        return 0
+    fi
+    echo "$1: ${build_what:-local build} not started: $why" >&2
+    heal_done
+    heal_release
+    build_not_run=1
+    exit "$build_not_run_exit"
 }
 
 # ⟨TLS-308⟩ heal_target [--build-lock] <who> [--target T] <profile>...: before this
@@ -169,6 +208,7 @@ heal_target() {
     fi
     who=$1
     shift
+    build_slot_check "$who" # a fast answer, before any lock
     heal_release
     heal_args=("$@")
     if ! command -v python3 >/dev/null 2>&1; then
@@ -209,6 +249,7 @@ heal_target() {
         esac
         if heal_readmit; then
             heal_lease "$who"
+            build_slot_check "$who" # the one that decides: a hold may have begun in a wait
             return 0
         fi
         # A timing started while it was quiet: every lock goes before the wait (a peer
