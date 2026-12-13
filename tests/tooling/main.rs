@@ -20,6 +20,14 @@ mod copy_dir_file;
 #[cfg(unix)] // its one caller, in gate_scripts, is unix-only
 pub(crate) use copy_dir_file::copy_dir;
 
+/// ⟨TLS-332⟩ `KILL_HOLDER` for the stub cargos: the script that kills the holder of a
+/// target folder's heal locks and waits until it is gone.
+#[cfg(unix)]
+pub(crate) const KILL_HOLDER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/tooling/data/kill-holder.sh"
+);
+
 /// ⟨TLS-322⟩ `cmd` on a host whose `uname -m` says `machine` (`x86_64` or `aarch64`): a
 /// stub on the PATH `cmd` has now, which hands every other call to the real one.
 /// The scripts refuse some work off x86-64 (`ci-steps all`, a timed slot, ...) and the

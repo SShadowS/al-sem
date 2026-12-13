@@ -190,7 +190,8 @@ COMPUTED_READS = {
             "names), and with `compgen -e` the build overrides CARGO_PROFILE_*, CARGO_BUILD_*, "
             "RUSTFLAGS, RUSTDOCFLAGS, CARGO_ENCODED_RUSTFLAGS, CARGO_TARGET_DIR (gate settings: "
             "cdo-speed's build inputs and GATE_ENV_NAMES) and the engine seams ALSEM_TEST_*, "
-            "ALSEM_BATCH_CLAIMS (gate settings), to refuse one set",
+            "ALSEM_BATCH_CLAIMS (gate settings), to refuse one set (TLS-332: CARGO_BUILD_JOBS "
+            "passes when it is a plain number)",
     "build-entry": "clear_rewrite_switches: with `compgen -e` every REGEN_* and REMINT_* name "
                    "(gate settings: GATE_ENV_PREFIXES), only to unset it",
     "disc-proof.py": "only drops REGEN_* and REMINT_* from its cargo test's environment (TLS-199)",
