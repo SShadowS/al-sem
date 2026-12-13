@@ -1933,7 +1933,7 @@ fn land_accepts_the_containers_own_environment() {
     let (code, text) = r.land(&["tools/tls-58-x"], &env);
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.contains(&format!("the builds here get CARGO_BUILD_JOBS={jobs} (")),
+        text.contains(&format!("land: local builds get CARGO_BUILD_JOBS={jobs} (")),
         "{text}"
     );
     let got = format!("jobs {jobs}");

@@ -11,9 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `.kraken/project.yaml` sets `CARGO_BUILD_JOBS` for the whole container, and `scripts/land` refused
   every `CARGO_BUILD_*`, so no landing could start on the Snapdragon. It now accepts this one when it
-  is a whole number from 1 to 9999, says the number and passes it on to its builds; any other build
-  override is refused as before. A new test gives `land`, `cdo-gate` and `cdo-speed` every variable
-  that file sets.
+  is a whole number from 1 to 9999, says the number and passes it on to its local builds (GitHub's, with
+  `--gh-ci`, choose their own). The other build overrides it refused, it still refuses. A new test
+  checks that `land`, `cdo-gate` and `cdo-speed` accept the variables that file sets.
 
 ### Changed (TLS-327: cdo-before-after checks in before it builds, and runs off x86-64 without seconds)
 
