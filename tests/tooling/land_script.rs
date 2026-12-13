@@ -47,6 +47,13 @@ impl Repo {
             .map(|l| l.replace(root, ""))
             .collect()
     }
+    /// ⟨TLS-325⟩ The scripts land runs from: links to the real ones, but `mem-floor`
+    /// states a container with no limit. land refuses the hook that states it
+    /// elsewhere (`CDO_GATE_CGROUP`), and with the machine's own limit a 10 GB gate
+    /// container gave other answers than server1.
+    fn scripts(&self) -> PathBuf {
+        self.root.join("scripts")
+    }
     /// ⟨TLS-228⟩ The shared grammar clone (`TREE_SITTER_AL_PATH`).
     fn grammar(&self) -> PathBuf {
         self.root.join("grammar")
@@ -167,7 +174,7 @@ impl Repo {
     /// `("STUB_CI_STEPS_HOOK", "<sh>")`); (exit, stdout + stderr).
     fn land(&self, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String) {
         let out = self
-            .land_cmd(Path::new(LAND), args, env)
+            .land_cmd(&self.scripts().join("land"), args, env)
             .output()
             .expect("run scripts/land");
         let text = format!(
@@ -184,6 +191,12 @@ impl Repo {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> std::process::Command {
+        // ⟨TLS-325⟩ Never beside the real mem-floor: it reads this machine's limit.
+        let floor = std::fs::canonicalize(script.with_file_name("mem-floor")).unwrap();
+        assert!(
+            !floor.starts_with(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts")),
+            "land would read this machine's memory limit: start it from Repo::scripts()"
+        );
         let mut cmd = std::process::Command::new("bash");
         cmd.arg(script).arg("--worktree").arg(&self.gate).args(args);
         clean_env(&mut cmd);
@@ -198,7 +211,8 @@ impl Repo {
             .env_remove("CDO_SLEEP_LOG")
             // ⟨TLS-311⟩ And its thermal zone hook; the stub gates read no zone.
             .env_remove("CDO_SPEED_THERMAL_DIR")
-            // ⟨TLS-322⟩ And its cgroup hook; the stub cdo-gate reads none.
+            // ⟨TLS-322⟩ And its cgroup hook; the mem-floor beside land states the
+            // container instead (TLS-325, `Repo::scripts`).
             .env_remove("CDO_GATE_CGROUP")
             // ⟨TLS-308⟩ And clean_env's throwaway CARGO_TARGET_DIR, a build
             // override land refuses; its gates here are stubs that build nothing.
@@ -212,6 +226,8 @@ impl Repo {
             .env("CDO_SLOT_DIR", self.root.join("slot"))
             .env("CDO_SLOT_MEM_MIN_GB", "0")
             .env("CDO_SLOT_POLL_S", "1")
+            // No real wait for builds (clean_env names none of this host's).
+            .env("CDO_SLOT_TIMED_GRACE_S", "0")
             .env("CLAUDE_CODE_SESSION_ID", "land-test")
             .env("CDO_WS", self.root.join("cdo-ws"))
             // ⟨TLS-228⟩ A shared grammar clone of its own, and land's checkout.
@@ -410,6 +426,22 @@ fn repo() -> Repo {
             real.join("main/scripts/git-hooks").to_str().unwrap(),
         ],
     );
+    std::fs::create_dir_all(r.scripts()).unwrap();
+    for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts")).unwrap() {
+        let e = e.unwrap();
+        if e.file_name() != "mem-floor" {
+            std::os::unix::fs::symlink(e.path(), r.scripts().join(e.file_name())).unwrap();
+        }
+    }
+    std::fs::write(
+        r.scripts().join("mem-floor"),
+        format!(
+            "source '{}/scripts/mem-floor'\ncgroup_dir='{}'\n",
+            env!("CARGO_MANIFEST_DIR"),
+            crate::clean_env::NO_HOST_CGROUP
+        ),
+    )
+    .unwrap();
     std::fs::create_dir_all(r.gh_dir()).unwrap();
     let bin = r.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -1011,7 +1043,7 @@ fn land_mem_wait_across_a_suspend(delay_s: u64, naps_s: &[u64], gave_up_s: u64) 
 fn link_scripts(r: &Repo, with: &[&str]) -> PathBuf {
     let bin = r.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let real = r.scripts();
     for f in with {
         std::os::unix::fs::symlink(real.join(f), bin.join(f)).unwrap();
     }
@@ -1325,8 +1357,13 @@ fn land_holds_the_cdo_slot_from_start_to_end() {
         env!("CARGO_MANIFEST_DIR"),
         "/scripts/claude-hooks/cdo-slot-guard"
     );
+    // ⟨TLS-325⟩ The stub gates start the real slot and guard: they state the container.
+    let size = format!(
+        "export CDO_GATE_CGROUP='{}';",
+        crate::clean_env::NO_HOST_CGROUP
+    );
     let ci = format!(
-        "CLAUDE_CODE_SESSION_ID=other CDO_SLOT_TOKEN= bash {slot} status >> \"$STUB_LOG\" 2>&1; \
+        "{size} CLAUDE_CODE_SESSION_ID=other CDO_SLOT_TOKEN= bash {slot} status >> \"$STUB_LOG\" 2>&1; \
          printf '%s' '{{\"tool_name\":\"Bash\",\"session_id\":\"other\",\
          \"tool_input\":{{\"command\":\"scripts/cdo-gate /ws\"}}}}' \
          | {guard} 2>/dev/null; echo \"guard $?\" >> \"$STUB_LOG\""
@@ -1334,7 +1371,7 @@ fn land_holds_the_cdo_slot_from_start_to_end() {
     let cdo = format!(
         // No session id: only land's exported token can make it "yours" (a
         // land started outside Claude, by cron, has no session).
-        "CLAUDE_CODE_SESSION_ID= bash {slot} acquire cdo-gate nested --wait --timeout 3 >/dev/null 2>&1; \
+        "{size} CLAUDE_CODE_SESSION_ID= bash {slot} acquire cdo-gate nested --wait --timeout 3 >/dev/null 2>&1; \
          echo \"nested $?\" >> \"$STUB_LOG\""
     );
     let (code, text) = r.land(
@@ -2250,7 +2287,7 @@ fn land_checks_the_pre_submit_cdo_record() {
 #[test]
 fn land_cmd_carries_no_keeper_hook() {
     let r = repo();
-    let cmd = r.land_cmd(Path::new(LAND), &[], &[]);
+    let cmd = r.land_cmd(&r.scripts().join("land"), &[], &[]);
     let set: Vec<_> = cmd
         .get_envs()
         .filter(|(k, v)| k.to_str() == Some("CDO_SLOT_TEST_KEEPER_OWNER") && v.is_some())
@@ -2780,9 +2817,7 @@ fn land_publishes_only_what_ci_steps_itself_would_record() {
         "mem-floor",
         "gate-env",
     ] {
-        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("scripts")
-            .join(f);
+        let from = r.scripts().join(f);
         if f == "land" {
             std::fs::copy(&from, copy.join(f)).unwrap();
         } else {
@@ -3445,7 +3480,7 @@ fn arm_land(r: &Repo, args: &[&str]) -> (Option<i32>, String) {
     r.gh_answers(GH_LIST, &[GH_GREEN]);
     let env = r.gh_env(&[]);
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let mut cmd = r.land_cmd(Path::new(LAND), args, &env);
+    let mut cmd = r.land_cmd(&r.scripts().join("land"), args, &env);
     crate::on_host(&mut cmd, "aarch64");
     run_out(cmd)
 }
@@ -4042,7 +4077,7 @@ fn wrapped_land(r: &Repo, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let w = r.root.join("wbin");
     std::fs::create_dir_all(&w).unwrap();
-    let real = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let real = r.scripts();
     for e in std::fs::read_dir(&real).unwrap() {
         let e = e.unwrap();
         if e.file_name() != "cdo-slot" && !w.join(e.file_name()).exists() {
@@ -4665,7 +4700,7 @@ fn spawn_gh_land(r: &Repo, args: &[&str], extra: &[(&str, &str)]) -> std::proces
     let mut all = vec!["--gh-ci"];
     all.extend_from_slice(args);
     let out = std::fs::File::create(r.root.join("out")).unwrap();
-    r.land_cmd(Path::new(LAND), &all, &env)
+    r.land_cmd(&r.scripts().join("land"), &all, &env)
         .stdout(out.try_clone().unwrap())
         .stderr(out)
         .spawn()

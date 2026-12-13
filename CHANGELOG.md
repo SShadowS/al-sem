@@ -43,6 +43,9 @@ holds, and containers of 24 GB or more, work as before.
 - **`ci-steps all` and `untimed`** (every container) collect the results of the tests and of the
   release build before they ask to go on beside a timing. Before, a failed test could wait behind
   one.
+- **The tests** never read the machine's own memory limit. `land`'s did, so six of them failed or
+  hung in a 10 GB gate container; they now run `land` from a folder whose `mem-floor` states a
+  container with no limit, and a check names a test that lets the real limit back in.
 
 Some overlap is accepted: a step that already runs may start its later cargo calls. A build whose
 next cargo starts more than 3 seconds later is not seen by the wait, nor is `sleep 60; cargo build`
