@@ -139,9 +139,11 @@ build_quiet_stop() {
 }
 
 # ⟨TLS-325⟩ build_slot_check <who>: in a small container (scripts/mem-floor `mem_small`)
-# no local build starts beside an untimed CDO hold that is not this run's own: a landing
-# and a lane's build together do not fit. The guard refuses the builds a session types;
-# this stops those it cannot see (a commit's goldens, a remote gate's local fallback, a
+# no local build starts beside a CDO hold that is not this run's own: a landing and a
+# lane's build together do not fit. ⟨TLS-327⟩ Also while the hold is timed: a timing that
+# is refused while it waits for builds leaves the hold it shares, with this build beside
+# it. A timing without a hold does not count here. The guard refuses the builds a session
+# types; this stops those it cannot see (a commit's goldens, a remote gate's local fallback, a
 # run that was waiting for a lock when the hold began). heal_target asks first and again
 # after its last lock wait, right before the build. It ends this run with exit 69, NOT RUN:
 # neither a pass nor a test failure, and no caller may read it as one. Only the hold's
@@ -160,7 +162,7 @@ build_slot_check() {
     line=${out%%$'\n'*}
     if [[ ! "$line" =~ ^held=([01])\ own=([01])\ timed=([01])\ small=([01])$ ]]; then
         why="scripts/cdo-slot probe --small gave no answer it can read ('$line')"
-    elif [[ "${BASH_REMATCH[*]:1}" == "1 0 0 1" ]]; then
+    elif [[ "${BASH_REMATCH[*]:1}" == "1 0 "[01]" 1" ]]; then
         out=${out#*$'\n'}
         why="the CDO slot is ${out%%$'\n'*}, and this container is small. Use ALSEM_REMOTE_GATE=1 ci-steps test|task, or wait for the hold to end"
     else

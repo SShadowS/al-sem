@@ -252,7 +252,11 @@ impl Ba {
     /// ⟨TLS-327⟩ `scripts/cdo-slot <sub>` runs `sh` from now on; every other call is real.
     fn fake_slot(&self, sub: &str, sh: &str) {
         let slot = self.path("repo/scripts/cdo-slot");
-        std::fs::rename(&slot, self.path("repo/scripts/cdo-slot.real")).unwrap();
+        let real = self.path("repo/scripts/cdo-slot.real");
+        // A second stand-in replaces the first, or the first would run itself for ever.
+        if !real.exists() {
+            std::fs::rename(&slot, &real).unwrap();
+        }
         let wrapper = format!(
             "[ \"$1\" = {sub} ] && {{ {sh}; }}\n\
              exec bash \"$(dirname \"$0\")/cdo-slot.real\" \"$@\"\n"
@@ -867,7 +871,7 @@ fn before_after_refuses_what_it_cannot_compare() {
         crate::cdo_slot::owned(
             std::process::Command::new("flock")
                 .arg("-o")
-                .arg(t.path("out/.before-after.lock"))
+                .arg(t.path("out/.before-after-out.lock"))
                 .args(["sleep", "60"]),
         )
         .spawn()
@@ -1370,10 +1374,10 @@ print("free")
     assert!(text.contains("held\nthe record stays\nfree\n"), "{text}");
 }
 
-/// ⟨TLS-327⟩ `--out` as the folder the working tree is built in, through a link too: both
-/// have the same lock file, and the run waited for itself for ever. Refused.
+/// ⟨TLS-327⟩ `--out` as the folder the working tree is built in, through a link: the two
+/// locks have two names, so the run does not wait for itself. It runs to its report.
 #[test]
-fn before_after_refuses_the_heads_build_folder_as_out() {
+fn before_after_takes_the_heads_build_folder_as_out() {
     let t = Ba::new();
     std::fs::write(t.path("repo/side.txt"), "C\n").unwrap();
     std::fs::create_dir_all(t.path("target/before-after-head")).unwrap();
@@ -1381,9 +1385,11 @@ fn before_after_refuses_the_heads_build_folder_as_out() {
     let mut run = t.spawn(&["--out", &t.out("link"), &t.c1], &[]);
     let code = ends_within(&mut run, 60, "it waits for its own lock");
     let text = t.read("run.log");
-    assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("the working tree is built in"), "{text}");
-    assert_eq!(t.log(), "", "{text}");
+    assert_eq!(code, Some(0), "{text}");
+    for file in ["report.md", "release-fast/alsem"] {
+        let path = t.path("target/before-after-head").join(file);
+        assert!(path.exists(), "no {file}: {text}");
+    }
 }
 
 /// ⟨TLS-327⟩ Every lock it waits for: the binary cache's, the working tree's build lock
@@ -1460,7 +1466,7 @@ fn before_after_is_quiet_while_it_queues_for_its_hold() {
     assert_eq!(code, Some(4), "{}", t.read("slot.log"));
 }
 
-/// ⟨TLS-327⟩ In a small container no build starts beside another's untimed hold: exit 69,
+/// ⟨TLS-327⟩ In a small container no build starts beside another's hold: exit 69,
 /// with nothing replaced, reset or marked. The hold's token builds, and binaries that are
 /// cached need no build, so they are not refused (the run then waits for the slot).
 #[test]
@@ -1509,6 +1515,11 @@ fn before_after_builds_nothing_beside_a_small_containers_hold() {
     std::fs::write(&half, "").unwrap();
     not_run("the census", t.run(&["--census", &t.c1, &t.c2], &[small]));
     assert!(half.exists(), "the census's sources were replaced");
+
+    // A hold that is timed refuses too: its timing may be refused, and the hold stays.
+    let timed = "echo 'held=1 own=0 timed=1 small=1'; echo 'held by other (x)'; exit 0";
+    t.fake_slot("probe", timed);
+    not_run("a timed hold", t.run(&["--census", &t.c1, &t.c2], &[]));
 
     // An answer that cannot be read is never "free", in a large container too.
     t.fake_slot("probe", "echo garbage; exit 0");

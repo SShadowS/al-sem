@@ -1115,7 +1115,8 @@ def take_cache_lock(repo, lock):
 def slot_refusal(repo):
     """⟨TLS-327⟩ Why no local build may start now, or None: TLS-325's question
     (scripts/build-entry's `build_slot_check`, in Python). In a small container none
-    starts beside an untimed CDO hold of another run. Only the hold's token makes a run
+    starts beside another run's CDO hold, also while it is timed: a timing that is refused
+    while it waits for builds leaves the hold it shares. Only the hold's token makes a run
     the holder's own, so no session id here. An answer that cannot be read refuses too.
     cdo-before-after asks; cdo-speed's own runs do not yet (TLS-323)."""
     out = subprocess.run(["bash", os.path.join(repo, "scripts", "cdo-slot"), "probe", "--small"],
@@ -1125,7 +1126,7 @@ def slot_refusal(repo):
     m = re.fullmatch(r"held=([01]) own=([01]) timed=([01]) small=([01])", line)
     if out.returncode != 0 or m is None:
         return f"scripts/cdo-slot probe --small gave no answer it can read ('{line}')"
-    if m.groups() == ("1", "0", "0", "1"):
+    if m.group(1, 2, 4) == ("1", "0", "1"):
         holder = rest.partition("\n")[0]
         return (f"the CDO slot is {holder}, and this container is small: wait for the hold "
                 "to end")
