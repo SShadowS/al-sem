@@ -52,15 +52,21 @@
 #      repo, that ref only (no tags: only the repo's tree leaves; no CDO or DO data).
 #   2. `run-test <sha> <grammar sha>` over ssh, the output streamed through, all of
 #      it (push and run) within ALSEM_REMOTE_GATE_TIMEOUT_S (3600 s).
+#      ⟨TLS-322⟩ The push tries the laptop's address, and only when its ssh ends with 255
+#      the address of the machine this container runs on (the laptop itself, once the
+#      container lives there), both with the laptop's one pinned key. The run goes once, to
+#      the address whose push worked.
 #   3. Green only when ssh exits 0, the output was saved whole, and its last line is
-#      exactly `TESTED <sha> <tree>` (no blank line or CR after it).
+#      exactly `TESTED <sha> <tree>` (no blank line or CR after it), the line before it the
+#      request's own PASS line (⟨TLS-322⟩ `ci-steps: PASS (1 step)` for `run-test`).
 #   Anything that keeps the laptop from testing <tree> (the tree moved, no tree, a
 #   grammar clone that is not its own repo or has changes, no temp folder, the
 #   time cap, ssh's 255, gate-cmd's 75: no image, Docker down, its queue wait ran
 #   out) exits 75 with one line saying why
 #   (`remote-gate: laptop unavailable (rc N) (<reason>), running locally` for the
 #   laptop's own): ci-steps then runs the suite locally. Any other exit (a test
-#   failure, 64 for a refused request, a green without its TESTED line) is passed
+#   failure, 64 for a refused request, ⟨TLS-322⟩ 70 for a process killed for memory, a
+#   green without its TESTED line, a 124 or 137 at the cap after a TESTED line) is passed
 #   through with one line and no fallback.
 #   Accepted (owner): a run that fails on the laptop and then loses its session
 #   ends with 255 and runs again locally; the local verdict then stands.
@@ -80,11 +86,17 @@ set -uo pipefail
 # The card's options, exactly (ServerAlive: a laptop that sleeps or drops off
 # mid-run ends with 255 in about 2 min, not hours later), after `-F /dev/null`
 # (r2: no ~/.ssh/config HostName, HostKeyAlias or Port can move the destination).
+# ⟨TLS-322⟩ One pinned key for both addresses, looked up under the first one's name, and
+# from no system-wide file: an address that is another machine (172.17.0.1 on server1 is
+# server1) is refused by its key.
 ssh_cmd=(ssh -F /dev/null -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes
     -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts -o StrictHostKeyChecking=yes
+    -o GlobalKnownHostsFile=none -o HostKeyAlias=192.168.2.164
     -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
-host=gate@192.168.2.164
-url="$host:/srv/alsem-gate/alsem.git"
+# ⟨TLS-322⟩ The laptop's address, then the address of the machine a container runs on (the
+# laptop, for a container there).
+hosts=(gate@192.168.2.164 gate@172.17.0.1)
+path=/srv/alsem-gate/alsem.git
 cap="${ALSEM_REMOTE_GATE_TIMEOUT_S:-3600}"
 
 usage() {
@@ -158,13 +170,20 @@ gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run 
 [[ -z "$gst" ]] || local_run "the grammar clone $grammar has uncommitted changes"
 # (An assume-unchanged or skip-worktree entry: ci-steps' remote_attempt runs locally
 # before it starts this, TLS-291 item 2; its hidden_flags is the one check.)
-# r2: no git URL rewrite (insteadOf, pushInsteadOf) may send the push elsewhere.
-while read -r key val; do
-    [[ "$url" != "$val"* ]] || local_run "git config rewrites the laptop's URL ($key $val)"
-done < <(git config --get-regexp '^url\..*\.(push)?insteadof$' 2>/dev/null)
-
 tmp="$(mktemp -d)" || local_run "no temp folder (mktemp -d failed)"
 trap 'rm -rf "$tmp"' EXIT
+# r2: no git URL rewrite (insteadOf, pushInsteadOf) may send a push elsewhere. ⟨TLS-322⟩
+# Both addresses; --null keeps a value with a space whole; exit 1 is "none set", any other
+# failure is no answer.
+rc=0
+git config --null --get-regexp '^url\..*\.(push)?insteadof$' >"$tmp/rewrites" || rc=$?
+((rc <= 1)) || local_run "cannot read git's URL rewrites (git config exit $rc)"
+while IFS= read -r -d '' entry; do
+    key=${entry%%$'\n'*} val=${entry#*$'\n'}
+    for h in "${hosts[@]}"; do
+        [[ "$h:$path" != "$val"* ]] || local_run "git config rewrites the laptop's URL ($key $val)"
+    done
+done <"$tmp/rewrites"
 # One deadline for the push and the run together.
 deadline=$((SECONDS + cap))
 # <rc> of a command run under `timeout`: true when the deadline ended it.
@@ -174,16 +193,31 @@ capped() { (($1 == 124 || $1 == 137)) && ((SECONDS >= deadline)); }
 # hold the lane). No pipe and no --foreground: on the deadline `timeout` ends its
 # whole process group (git, its ssh), and nothing waits on a pipe they hold.
 # Absolute: git may run the ssh command from the checkout's top, not from here.
-GIT_SSH_COMMAND="$(printf '%q --ssh-rc %q' "$(realpath "$0")" "$tmp/push-rc")" \
-    timeout -k 10 "$cap" git -c core.hooksPath=/dev/null -c push.followTags=false \
-    push --no-follow-tags --quiet "$url" "$sha:refs/gate/$sha" >"$tmp/push" 2>&1
-prc=$?
-cat "$tmp/push" >&2
-if ((prc != 0)); then
+# ⟨TLS-322⟩ The second address only when the first push's ssh ended with 255 (no
+# connection, or it was lost): the same commit to the same ref twice changes nothing.
+# Each try has its own output and status file, so none reads the other's.
+for i in 0 1; do
+    host=${hosts[i]} out="$tmp/push$i"
+    left=$((deadline - SECONDS))
+    ((left > 0)) || unavailable 75 "no end within $cap s (the push)"
+    GIT_SSH_COMMAND="$(printf '%q --ssh-rc %q' "$(realpath "$0")" "$out-rc")" \
+        timeout -k 10 "$left" git -c core.hooksPath=/dev/null -c push.followTags=false \
+        push --no-follow-tags --quiet "$host:$path" "$sha:refs/gate/$sha" >"$out" 2>&1
+    prc=$?
+    cat "$out" >&2
+    ((prc != 0)) || break
     ! capped "$prc" || unavailable 75 "no end within $cap s (the push)"
-    src="$(cat "$tmp/push-rc" 2>/dev/null)" || src=""
+    src="$(cat "$out-rc" 2>/dev/null)" || src=""
+    [[ "$src" == 255 ]] || break
+done
+if ((prc != 0)); then
     # ssh's own line comes first; git's "fatal: Could not read ..." after it.
-    [[ "$src" != 75 && "$src" != 255 ]] || unavailable "$src" "$(grep -m 1 -v '^[[:space:]]*$' "$tmp/push" | tr -d '\r')"
+    if [[ "$src" == 75 || "$src" == 255 ]]; then
+        why="$(grep -m 1 -v '^[[:space:]]*$' "$out" | tr -d '\r')"
+        # The second address was tried: the first one's reason too.
+        ((i == 0)) || why="${hosts[0]}: $(grep -m 1 -v '^[[:space:]]*$' "$tmp/push0" | tr -d '\r'); $host: $why"
+        unavailable "$src" "$why"
+    fi
     say "push of $sha failed (git exit $prc, ssh exit ${src:-none}); no fallback"
     # Never 0 (ssh can exit 0 while git's push fails) and never 75/255 (no fallback).
     [[ "$src" =~ ^[1-9][0-9]*$ ]] && exit "$src"
@@ -198,26 +232,34 @@ say "testing $sha (tree $claim, grammar $gsha) on $host: $request"
 timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "$request $sha $gsha" 2>&1 | tee "$tmp/out"
 st=("${PIPESTATUS[@]}")
 rc=${st[0]}
-! capped "$rc" || unavailable 75 "no end within $cap s"
+last="$(tail -n 1 "$tmp/out")"
+# ⟨TLS-322⟩ An answer that ends with gate-cmd's TESTED line was delivered: a 124 or 137 at
+# the cap is then the run's own red, not the cap's.
+! capped "$rc" || [[ "$last" == "TESTED "* ]] || unavailable 75 "no end within $cap s"
 # The reason on 75/255: the last line before any TESTED (gate-cmd's or ssh's own).
 ((rc != 75 && rc != 255)) || unavailable "$rc" "$(grep -v -e '^[[:space:]]*$' -e '^TESTED ' "$tmp/out" | tail -n 1 | tr -d '\r')"
 if ((rc != 0)); then
     say "the laptop's run failed (rc $rc); no fallback"
     # ⟨TLS-297 r1⟩ 64 is gate-cmd's refusal: a request or a commit it does not take.
     ((rc != 64)) || say "gate-cmd refused '$request $sha': check that its gate-cmd takes '$request' (TLS-294, TLS-297), or unset ALSEM_REMOTE_GATE to run it on server1"
+    # ⟨TLS-322⟩ 70: gate-cmd could not judge the run (a memory kill, or another reason).
+    ((rc != 70)) || say "gate-cmd could not judge this run; its own line above says why (a process killed for memory, for one): re-run; this is not a test failure"
     exit "$rc"
 fi
 if ((st[1] != 0)); then
     say "the run's output could not be saved whole (tee exit ${st[1]}): not green"
     exit 1
 fi
-last="$(tail -n 1 "$tmp/out")"
 if [[ "$last" != "TESTED $sha $claim" ]]; then
     say "the run passed, but its last line is not 'TESTED $sha $claim' (it is '${last//$'\r'/\\r}'): not green"
     exit 1
 fi
+verdict="$(tail -n 2 "$tmp/out" | head -n 1)"
+if [[ "$request" == run-test && "$verdict" != "ci-steps: PASS (1 step)" ]]; then
+    say "the run passed, but the line before TESTED is not 'ci-steps: PASS (1 step)' (it is '${verdict//$'\r'/\\r}'): not green"
+    exit 1
+fi
 if [[ "$request" == run-task\ * ]]; then
-    verdict="$(tail -n 2 "$tmp/out" | head -n 1)"
     tag="" # task's PASS line has no tag; untimed's names it
     [[ "$request" != "run-task untimed" ]] || tag="untimed, "
     if [[ ! "$verdict" =~ ^ci-steps:\ PASS\ \(${tag}([1-9][0-9]*)\ steps\)$ ]]; then

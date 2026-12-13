@@ -23,6 +23,9 @@ a fixed set of CDO calls:
     is HEAD itself and the tree has no edits (a run on master), the default is
     HEAD's first parent instead, and the log says so: timing a tree against
     itself checks nothing.
+Only the ratio of the two is judged. Absolute times and memory recorded before the dev
+container moved to the arm64 laptop (TLS-322) are server1's: never compare them with the
+laptop's.
 A base binary is built from `git archive REV` and cached by commit and build inputs
 under `${ALSEM_SPEED_CACHE:-~/.cache/al-sem/cdo-speed}/bin/<sha>-g<grammar commit>-r<compilers>/`
 (TLS-198: the compilers are `rustc -vV`, `cargo -V` and `cc --version` as the build
@@ -1118,6 +1121,13 @@ def warm_entry(repo):
     # An entry: its waits on a heal lock run quiet (TLS-308).
     WARM_ADMITTED[0] = ADMITTED[0] is not None
     return True
+
+
+def no_timed_host():
+    """⟨TLS-322⟩ Why this host can't time anything (cdo-before-after asks too), or None.
+    Every mode, --warm too: its binary would wait unused until TLS-323."""
+    arch = subprocess.run(["uname", "-m"], capture_output=True, text=True).stdout.strip()
+    return None if arch == "x86_64" else f"no timed run on this host ({arch}) until TLS-323"
 
 
 def timed_hold(repo):
@@ -3290,6 +3300,9 @@ def main():
 
     if not sys.platform.startswith("linux"):
         log("this gate reads /proc: Linux only")
+        return 2
+    if why := no_timed_host():
+        log(f"REFUSED: {why}: built and timed nothing")
         return 2
     # ⟨TLS-311⟩ A stand-in zone folder only under a test (defence in depth: an
     # older land, whose hook list lacks it, must not pass one through to a gate).

@@ -292,6 +292,8 @@ impl Ba {
         for (k, v) in extra {
             cmd.env(k, v);
         }
+        // ⟨TLS-322⟩ On x86-64: its timed slot is refused elsewhere.
+        crate::on_host(&mut cmd, "x86_64");
         let out = cmd.output().expect("spawn python3 cdo-before-after");
         let text = format!(
             "{}{}",

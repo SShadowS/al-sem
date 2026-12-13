@@ -20,6 +20,60 @@ mod copy_dir_file;
 #[cfg(unix)] // its one caller, in gate_scripts, is unix-only
 pub(crate) use copy_dir_file::copy_dir;
 
+/// ⟨TLS-322⟩ `cmd` on a host whose `uname -m` says `machine` (`x86_64` or `aarch64`): a
+/// stub on the PATH `cmd` has now, which hands every other call to the real one.
+/// The scripts refuse some work off x86-64 (`ci-steps all`, a timed slot, ...) and the
+/// laptop's gate runs this suite on arm64, so a test of that work says `x86_64`, and a
+/// test of a refusal `aarch64`. Call it last: a later `PATH` replaces it.
+#[cfg(unix)]
+pub(crate) fn on_host<'a>(
+    cmd: &'a mut std::process::Command,
+    machine: &str,
+) -> &'a mut std::process::Command {
+    use std::os::unix::fs::PermissionsExt;
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let real = std::env::split_paths(&path)
+            .map(|d| d.join("uname"))
+            .find(|p| p.is_file())
+            .expect("no uname on PATH");
+        // Removed when this test process exits.
+        let dir = clean_env::throwaway_target().join("on-host");
+        for m in ["x86_64", "aarch64"] {
+            let stub = dir.join(m).join("uname");
+            std::fs::create_dir_all(stub.parent().unwrap()).unwrap();
+            std::fs::write(
+                &stub,
+                format!(
+                    "#!/bin/sh\n[ \"$*\" = -m ] && {{ echo {m}; exit 0; }}\nexec '{}' \"$@\"\n",
+                    real.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        dir
+    });
+    let host = std::env::var("PATH").unwrap_or_default();
+    let mut path = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "PATH")
+        .and_then(|(_, v)| v.map(|v| v.to_str().unwrap().to_owned()))
+        .unwrap_or_else(|| host.clone());
+    for m in ["x86_64", "aarch64"] {
+        path = path.replace(&format!("{}:", dir.join(m).display()), "");
+    }
+    // After the test's own stub folders (a stub may drop the first folder to reach the
+    // real tool), before the machine's.
+    let own = path.strip_suffix(&host).unwrap_or_default();
+    let rest = &path[own.len()..];
+    cmd.env(
+        "PATH",
+        format!("{own}{}:{rest}", dir.join(machine).display()),
+    )
+}
+
 // ⟨TLS-308 r2⟩ Linux only: every test builds ELF stubs (`elf_stub`, Linux only), and
 // cdo-before-after runs cdo-speed, which reads /proc.
 #[cfg(target_os = "linux")]

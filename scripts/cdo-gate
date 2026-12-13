@@ -62,6 +62,11 @@
 # (exit 1); a VOID gate records no presubmit pass and ends with the one line
 # `cdo-gate: VOID` (land matches it, anchored).
 #
+# ⟨TLS-322⟩ A process killed for memory in this container during the run fails it
+# (exit 1, `FAIL: OUT OF MEMORY`), also when every test passed, and beats a VOID. Re-run
+# it: it is not a test failure. Off x86-64 a gate whose speed phase would run stops
+# before it takes the slot (TLS-323).
+#
 # ⟨TLS-232⟩ `--skip-proven` (scripts/land passes it; refused with --only): a
 # test phase is skipped when a pass record proves it: a passing run on the
 # same hashed executables (cargo's artifact list, paths included), the same
@@ -127,64 +132,33 @@ dry_run=0
 #
 # The gate's own memory (its process tree's RSS, `memory.timeline`'s third
 # column; 12 gates, 2026-11-12/13): the impact phase at most 16,076 MiB.
-# lib_cdo's tests alone (TLS-32's census, `cdo` profile, one test per process):
-# the four largest 4,552, 4,501, 4,499 and 4,252 MiB (`retained_emission_equals_
-# a_composition_on_cdo` was 18,628 until TLS-35 dropped its fold before the cold
-# side: 4,444-4,501 on 2026-11-15; the census note's TLS-35 addendum). So lib_cdo
-# at n threads is about the n largest summed, rounded up (single runs; the 4 GiB
-# headroom covers their spread): ~4,600, 9,100, 13,600, 17,900 MiB for 1-4; the
-# harness, lsp and l4 (≤ ~8,400 own) run before it, one at a time.
+# lib_cdo runs its tests at 2 threads in every layout (⟨TLS-322⟩; 4 before): its
+# peak is about its two largest tests summed (4,552 and 4,501 MiB, TLS-32's census,
+# one test per process), 9,100 MiB rounded up; its five long tests measured 8,386 at
+# 2 threads. At 4 it was the gate's highest peak, for 12 s less on those five tests
+# (one run each, 2026-12-12). The harness, lsp and l4 (≤ ~8,400 own) run before it,
+# one at a time.
 #
-# Beside the impact phase, the most threads (4 down to 1) whose need fits both
-# bounds, read once when the section starts (after `output_cdo`, whose memory
-# is then freed, and before either part allocates):
-#   need = impact's own worst + lane 2's worst (lib_cdo's own worst at that
-#          count, or the harness/lsp/l4 phases' 8,400 before it, whichever is
-#          larger; review TLS-35, sol) + 4 GiB;
-#   - the container (`memory.max` minus what cannot be reclaimed now, which
+# Lane 2 runs beside the impact phase when the need fits both bounds, read once when
+# the section starts (after `output_cdo`, whose memory is then freed, and before
+# either part allocates):
+#   need = impact's own worst + lane 2's worst (lib_cdo's) + 4 GiB;
+#   - the container (its limit minus what cannot be reclaimed now, which
 #     counts every agent in it): the owner's 4 GiB headroom rule;
-#   - the host (MemAvailable): the gate starts at >= 35 GB, sized for a serial
-#     gate, and must not push the host into swap.
-# Neither fits: lane 2 after the impact phase. Review r1 (sol and Opus): the
+#   - the host (MemAvailable): the gate's start floor is sized for a serial
+#     gate, which must not push the host into swap.
+# One doesn't fit: lane 2 after the impact phase. Review r1 (sol and Opus): the
 # host alone said `parallel` while the container had ~42.7 GB free.
 impact_own_mib=16100
-lib_own_mib=(0 4600 9100 13600 17900)
-lane2_before_lib_mib=8400
+lib_own_mib=9100
 headroom_mib=4096
-lib_threads=4
+lib_threads=2
 lane2_beside=0
 # Hand-written stand-ins for the machine's files, for tests (a real gate sets none):
-# test-hooks: CDO_GATE_CGROUP CDO_GATE_MEMINFO CDO_GATE_PROC_STATUS CDO_GATE_SYS_CPU
-cgroup_dir="${CDO_GATE_CGROUP:-/sys/fs/cgroup}"
-host_available_mib() {
-    awk '/^MemAvailable:/ { print int($2 / 1024) }' "${CDO_GATE_MEMINFO:-/proc/meminfo}"
-}
-# The container's free memory now, in MiB; `unlimited` when its `memory.max`
-# says `max`; `unknown` when either file cannot be read or parsed. Unknown
-# counts as no room (review r2, sol: it must not fail open).
-container_free_mib() {
-    local max used
-    max=$(cat "$cgroup_dir/memory.max" 2>/dev/null)
-    if [[ "$max" == max ]]; then
-        echo unlimited
-        return
-    fi
-    # What cannot be reclaimed, as the sampler counts it (`unreclaimable_bytes`).
-    # Every counted field must be there and be a number; a malformed or partial
-    # file is unknown (review r3, sol: awk would read garbage as 0).
-    used=$(awk '$1 == "anon" || $1 == "shmem" || $1 == "kernel" || $1 == "slab_reclaimable" {
-                    if ($2 !~ /^[0-9]+$/) { bad = 1 }
-                    seen[$1] = 1
-                    n += ($1 == "slab_reclaimable" ? -$2 : $2)
-                }
-                END { if (!bad && seen["anon"] && seen["shmem"] && seen["kernel"]) print n }' \
-        "$cgroup_dir/memory.stat" 2>/dev/null)
-    if [[ "$max" =~ ^[0-9]+$ && "$used" =~ ^-?[0-9]+$ ]]; then
-        echo $(((max - used) >> 20))
-    else
-        echo unknown
-    fi
-}
+# test-hooks: CDO_GATE_PROC_STATUS CDO_GATE_SYS_CPU
+# ⟨TLS-322⟩ The free memory of host and container, shared with land and cdo-slot.
+# shellcheck source=mem-floor
+source "$(dirname "$0")/mem-floor" || exit 1
 # ⟨TLS-36⟩ The CPUs lane 2 is pinned to beside the impact phase, as a
 # `taskset -c` list; nothing (no pin) when `CDO_GATE_LANE2_CPUS` is 0, without
 # `taskset`, or when the pin would leave the impact phase fewer than 8 CPUs.
@@ -259,8 +233,7 @@ lane2_cpus() {
             print out
         }'
 }
-# Decide the layout: sets `layout_line`, `lane2_beside`, `lib_threads` and
-# `lane2_pin`.
+# Decide the layout: sets `layout_line`, `lane2_beside` and `lane2_pin`.
 plan_layout() {
     if [[ "${CDO_GATE_SERIAL:-}" == "1" ]]; then
         layout_line="serial: every phase one after another (CDO_GATE_SERIAL=1)"
@@ -275,28 +248,15 @@ plan_layout() {
         layout_line="sequential: lane 2 after the impact phase (the default; CDO_GATE_LAYOUT=parallel asks for lane 2 beside it)"
         return
     fi
-    local avail free t need
-    avail=$(host_available_mib)
-    free=$(container_free_mib)
-    lane2_need() { # <lib threads>: lane 2's own worst
-        local lib=${lib_own_mib[$1]}
-        echo $((lib > lane2_before_lib_mib ? lib : lane2_before_lib_mib))
-    }
-    for t in 4 3 2 1; do
-        need=$((impact_own_mib + $(lane2_need "$t") + headroom_mib))
-        if [[ "$avail" =~ ^[0-9]+$ ]] && ((avail >= need)) &&
-            { [[ "$free" == unlimited ]] || { [[ "$free" =~ ^[0-9]+$ ]] && ((free >= need)); }; }; then
-            lane2_beside=1
-            lib_threads=$t
-            local cpus
-            cpus=$(lane2_cpus)
-            [[ -n "$cpus" ]] && lane2_pin=(taskset -c "$cpus")
-            layout_line="parallel: lane 2 beside the impact phase, lib_cdo at $t thread(s), lane 2 on CPUs ${cpus:-any} (need $need MiB; host MemAvailable $avail, container free $free)"
-            return
-        fi
-    done
-    need=$((impact_own_mib + $(lane2_need 1) + headroom_mib))
-    layout_line="sequential: lane 2 after the impact phase (host MemAvailable ${avail:-unknown}, container free $free; 1 thread beside it needs $need MiB)"
+    local cpus need=$((impact_own_mib + lib_own_mib + headroom_mib))
+    if mem_fits "$need"; then
+        lane2_beside=1
+        cpus=$(lane2_cpus)
+        [[ -n "$cpus" ]] && lane2_pin=(taskset -c "$cpus")
+        layout_line="parallel: lane 2 beside the impact phase, lane 2 on CPUs ${cpus:-any} (need $need MiB; host MemAvailable $mem_host, container free $mem_container)"
+    else
+        layout_line="sequential: lane 2 after the impact phase (host MemAvailable $mem_host, container free $mem_container; beside it needs $need MiB)"
+    fi
 }
 usage() {
     echo "usage: scripts/cdo-gate [--no-speed] [--skip-proven] <path-to-cdo-workspace>   (or: CDO_WS=<path> scripts/cdo-gate)" >&2
@@ -432,7 +392,7 @@ pass_fail=""
 # Every other file under scripts/ is inert for content (its name is still
 # keyed). `skip_proven::script_map_is_complete` checks that every script these
 # run or source is listed; scripts/gate-inert reads the three lists.
-pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py scripts/target_heal.py)
+pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/mem-floor scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py scripts/target_heal.py)
 pass_scripts_output=(scripts/ir-cache-report-check)
 # Ends before the first test phase starts: keyed for no phase.
 pass_scripts_none=(scripts/cdo-speed)
@@ -675,15 +635,13 @@ pass_parts() {
     grep -E "^(bin:[^ ]+|$role) " "$logs/pass/bins"
 }
 # The effective command (section 6): the phase's argv without the lane-2
-# `nice`/`taskset`, the logs folder and checkout written as <logs> and <repo>;
-# lib_cdo's thread count is decided after plan_layout, so it is added.
+# `nice`/`taskset`, the logs folder and checkout written as <logs> and <repo>.
 pass_cmd_of() { # <phase> <argv>...
-    local name=$1 c
+    local c
     shift
     [[ "${1:-}" != nice ]] || shift 3
     [[ "${1:-}" != taskset ]] || shift 3
     c="$*"
-    [[ "$name" != lib_cdo ]] || c+=" threads=$lib_threads"
     c=${c//"$logs"/<logs>}
     printf '%s\n' "${c//"$repo"/<repo>}"
 }
@@ -1000,7 +958,7 @@ summarize() {
         [[ -f "$logs/$name.ir" ]] && echo "cdo-gate:   IR cache $name: $(cat "$logs/$name.ir")"
     done
     # ⟨TLS-19⟩ The container's peak unreclaimable memory during the test lanes,
-    # and the OOM counters the run added (a report, not a verdict).
+    # and the counters the run added (a report; oom_judge gives the verdict).
     if [[ -f "$logs/memory.unreclaimable" ]]; then
         local peak limit gate
         read -r peak limit gate < "$logs/memory.unreclaimable"
@@ -1031,6 +989,8 @@ summarize() {
         echo "cdo-gate:   inputs moved during the run after phases were skipped as proven: $(head -n 1 "$logs/inputs-moved"); re-run"
         status=1
     fi
+    # ⟨TLS-322⟩ A memory kill fails the run whatever its phases say (oom_judge).
+    [[ -z "$oom_said" ]] || status=1
     local proven_note=""
     if ((${#proven[@]})); then
         proven_note="skipped as proven: ${proven[0]}"
@@ -1046,6 +1006,7 @@ summarize() {
                 tail -n 60 "$logs/$name.log" 2>/dev/null
             fi
         done
+        [[ -z "$oom_said" ]] || echo "$oom_said"
         [[ -n "$subset" ]] && echo "cdo-gate: FAIL (SUBSET --only $subset)" || echo "cdo-gate: FAIL"
     elif ((${#voided[@]})); then
         # The one anchored line land matches; nothing else starts so.
@@ -1061,6 +1022,56 @@ summarize() {
         echo "cdo-gate: PASS${proven_note:+ ($proven_note)}"
     fi
     return "$status"
+}
+
+# ⟨TLS-322⟩ The kernel counts every process it kills for memory in this container
+# (`oom_kill` in memory.events). A test may tolerate the death of a program it started
+# and pass, so a run in which the count rose, or can't be judged, is never green: its
+# verdict line is in oom_said, which fails it (summarize). Another agent's killed
+# process counts too. `memory-kill` in the log folder only serves a later `--summary=`:
+# it says "not judged" from the start, and only the end of a run with a clean last count
+# removes it (the script's last lines).
+oom_first="" oom_said=""
+oom_unjudged="cdo-gate: FAIL: this run did not reach its end, or has no final count of memory kills: not judged. Re-run it."
+oom_read() { # sets events and count; a failed read is no count
+    count=""
+    events=$(cat "$cgroup_dir/memory.events" 2>/dev/null) || return 0
+    count=$(awk '$1 == "oom_kill" && $2 ~ /^[0-9]+$/ { print $2 }' <<<"$events")
+}
+# Before anything is built. No counter on Linux: refused. Other systems have none.
+oom_start() {
+    local events count sys
+    sys=$(uname -s) && [[ -n "$sys" ]] \
+        || { echo "cdo-gate: FAIL: uname -s failed, so whether memory kills are counted is not known; nothing was built"; return 1; }
+    if [[ "$sys" != Linux ]]; then
+        echo "cdo-gate: memory kills not checked: this system doesn't count them"
+        return 0
+    fi
+    oom_read
+    if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+        echo "cdo-gate: FAIL: no oom_kill count in $cgroup_dir/memory.events, so a process killed for memory would go unseen; nothing was built"
+        return 1
+    fi
+    oom_first=$count
+    if ! { echo "$events" >"$logs/memory.events.start" && echo "$oom_unjudged" >"$logs/memory-kill"; }; then
+        echo "cdo-gate: FAIL: cannot write to the log folder $logs; nothing was built"
+        return 1
+    fi
+}
+# After the gate's last own work, before any verdict or record.
+oom_judge() {
+    local events count
+    [[ -n "$oom_first" ]] || return 0
+    oom_read
+    echo "$events" >"$logs/memory.events.end"
+    if [[ ! "$count" =~ ^[0-9]+$ ]] || ((count < oom_first)); then
+        oom_said="cdo-gate: FAIL: this container's count of memory kills can't be judged ($oom_first at the start, ${count:-none} at the end). Re-run it."
+    elif ((count > oom_first)); then
+        oom_said="cdo-gate: FAIL: OUT OF MEMORY: $((count - oom_first)) process(es) in this container were killed for memory during this run. Re-run it. This is not a test failure; never score it as one."
+    else
+        return 0
+    fi
+    echo "$oom_said" >"$logs/memory-kill"
 }
 
 # ⟨TLS-232⟩ For the guard tests: `--env-class NAME...` (each name's class) and
@@ -1213,6 +1224,10 @@ if [[ -n "$summary_dir" ]]; then
     logs="$summary_dir"
     [[ -f "$logs/speed.status" ]] && speed=1 || speed=0
     [[ -f "$logs/speed-skipped" ]] && speed_skipped=$(cat "$logs/speed-skipped")
+    if [[ -e "$logs/memory-kill" ]]; then
+        oom_said=$(cat "$logs/memory-kill" 2>/dev/null)
+        oom_said=${oom_said:-$oom_unjudged}
+    fi
     summarize
     exit $?
 fi
@@ -1266,8 +1281,14 @@ profile=(--profile cdo)
 # A zero RLIMIT_RTTIME makes the kernel SIGKILL test processes at random.
 "$(dirname "$0")/require-rttime" || exit 1
 
+# ⟨TLS-322⟩ Off x86-64 no timed run until TLS-323: stop before the slot and any build.
+if [[ "$speed" -eq 1 && "$(uname -m)" != x86_64 && -z "$(speed_skip_reason)" ]]; then
+    echo "cdo-gate: FAIL: the speed phase can't run on this host ($(uname -m)) until TLS-323; if this change has no product code, give --no-speed (with land: --no-speed=<reason>)"
+    exit 1
+fi
+
 # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot) for the whole run: it waits for any
-# other holder and for 35 GB free, and lanes' gates and CDO runs stop under it
+# other holder and for its memory floor (scripts/mem-floor), and lanes' gates and CDO runs stop under it
 # (the cdo-slot-guard hook); their builds and tests stop only while the speed
 # phase's timing marks it timed (TLS-89). Inside a scripts/land run (its CDO_SLOT_TOKEN) or
 # a session that already holds it, it shares that hold. Bound to this process.
@@ -1663,6 +1684,7 @@ if [[ "$speed" -eq 1 ]]; then
         echo "$speed_skipped" > "$logs/speed-skipped"
     fi
 fi
+oom_start || exit 1
 # ⟨TLS-308⟩ The cdo folder is checked (and reset after a new boot or on an empty
 # output: scripts/target_heal.py) before the test build, inside the slot hold, and
 # held shared for the whole run, so no peer resets it under a later phase. The
@@ -1699,7 +1721,15 @@ build_targets=(--test program_resolve_harness --test lsp --test l4_summary_diffe
 [[ -n "$only" ]] && build_targets=("${only_build[@]}")
 if ! run_phase build cargo test "${profile[@]}" --no-run "${build_targets[@]}"; then
     tail -n 60 "$logs/build.log"
-    [[ "$speed" -eq 1 ]] && stop_speed_build
+    if [[ "$speed" -eq 1 ]]; then
+        stop_speed_build
+        wait "$speed_build"
+    fi
+    oom_judge
+    if [[ -n "$oom_said" ]]; then
+        echo "$oom_said"
+        exit 1
+    fi
     if [[ -f "$logs/build.void" ]]; then
         echo "cdo-gate: the build failed in a window a host suspend overlapped: re-run (full log: $logs/build.log)"
         echo "cdo-gate: VOID"
@@ -1850,12 +1880,10 @@ phase_l4() {
 # test outside that filter cannot hide: the shared gate (`crate::cdo::
 # cdo_ws_or_enforce`) panics in the task gate for any test the filter misses,
 # and `cdo_ws_is_read_only_through_the_gate` refuses a test that reads CDO_WS
-# around it. Threads: 4 when it runs alone; 4 down to 1 beside the impact phase
-# (`plan_layout`, TLS-32/TLS-35). The CDO tests each build their own model; measured
-# alone (TLS-32's census, 2026-11-13, cdo profile, one test per process):
-# `retained_emission_equals_a_composition_on_cdo` 18,628 MiB and 105 s (~4,500 MiB
-# and 87-105 s since TLS-35), every other test at most 4,552 MiB, 507 s summed
-# (note `2026-11-13-lib-cdo-census.md`).
+# around it. Threads: 2 in every layout (`lib_threads` says why). The CDO tests each
+# build their own model; measured alone (TLS-32's census, 2026-11-13, cdo profile, one
+# test per process): at most 4,552 MiB each (since TLS-35), 507 s summed (note
+# `2026-11-13-lib-cdo-census.md`).
 #
 # ⟨TLS-36⟩ Longest first: libtest starts tests in name order, so the longest
 # (`retained_emission`, ~105 s alone) started last and left a tail. The phase
@@ -1951,7 +1979,7 @@ lane2_pin=()
 # value, sampled every 2 s, is the headroom the 4 GiB rule is about. The
 # cgroup's own `memory.events` counters (oom, oom_kill, and max: times the
 # limit was hit and the kernel had to reclaim) are kept at the start and the
-# end, so the summary shows what this run added.
+# end (oom_start, oom_judge), so the summary shows what this run added.
 unreclaimable_bytes() {
     awk '$1 == "anon" || $1 == "shmem" || $1 == "kernel" { n += $2 }
          $1 == "slab_reclaimable" { n -= $2 }
@@ -1980,7 +2008,6 @@ gate_tree_rss() {
 memory_sampler() {
     local cg=/sys/fs/cgroup peak=0 cur gate
     [[ -r "$cg/memory.stat" ]] || return 0
-    cp "$cg/memory.events" "$logs/memory.events.start" 2>/dev/null
     while :; do
         cur=$(unreclaimable_bytes) || break
         gate=$(gate_tree_rss "$gate_pid")
@@ -1995,9 +2022,8 @@ sampler=$!
 # start: after `output_cdo`, whose memory is then freed.
 if [[ -n "$only" ]]; then
     # ⟨TLS-58⟩ The subset: its phases one after another, each as the full
-    # gate runs it alone (no nice, no pin, lib_cdo at 4 threads).
+    # gate runs it alone (no nice, no pin).
     lane2_nice=()
-    lib_threads=4
     echo "subset (--only $only): ${only_phases[*]}, one after another" > "$logs/layout"
     for phase in "${only_phases[@]}"; do
         case "$phase" in
@@ -2025,14 +2051,13 @@ else
         phase_output_cdo_impact
         wait "$lane2_pid"
     else
-        lib_threads=4
         phase_output_cdo_impact
         lane2
     fi
 fi
 echo "cdo-gate: layout: $(cat "$logs/layout")"
 kill "$sampler" 2>/dev/null
-cp /sys/fs/cgroup/memory.events "$logs/memory.events.end" 2>/dev/null
+wait "$sampler" 2>/dev/null
 
 # ⟨TLS-232⟩ Did any input move during the run? Asked once, after the last
 # phase: no record when one did, and a FAIL when a phase was skipped
@@ -2046,6 +2071,7 @@ fi
 
 # ⟨TLS-308⟩ A lost holder stops here (exit 2): no pass record for phases run unheld.
 heal_lease "cdo-gate"
+oom_judge
 rc=0
 summarize || rc=$?
 if [[ "$rc" == 0 ]]; then
@@ -2060,4 +2086,7 @@ if [[ "$rc" == 0 ]]; then
 fi
 # ⟨TLS-308⟩ Ended normally (any verdict): this entry's in-flight record goes.
 heal_done
+# ⟨TLS-322⟩ Last: a run stopped before this line never replays as a pass.
+[[ -n "$oom_said" ]] || rm -f "$logs/memory-kill" \
+    || echo "cdo-gate: warning: cannot remove $logs/memory-kill: --summary will say this run was not judged"
 exit "$rc"
