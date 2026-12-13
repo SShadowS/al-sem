@@ -401,7 +401,7 @@ publish_check() {
     fi
     p_blob=$(sed -n 's/.*"blob": "\([0-9a-f]\{40\}\)".*/\1/p' <<<"$said")
     p_host=$(sed -n 's/.*"machine": "\([^"]*\)".*/\1/p' <<<"$said")
-    if [[ -z "$p_blob" || "$(git rev-parse --verify -q "$1:scripts/$hosts")" != "$p_blob" ]]; then
+    if [[ -z "$p_blob" || "$(git ls-tree --full-tree --format='%(objectname)' "$1:scripts" $hosts)" != "$p_blob" ]]; then
         p_why="the $hosts entry this machine goes by is not the one in origin's master ${1:0:8}: publish the entry first"
         return 1
     fi

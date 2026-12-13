@@ -86,7 +86,7 @@ _MENTIONS_ONLY = {
     # TLS-323: publish_check answers a landing's question; no phase runs, skips or records there.
     ("scripts/cdo-gate", "| grep '^scripts/') || rc=$?"): "publish_check's path rule names the folder; reads none",
     ("scripts/cdo-gate", "land the scripts first"): "publish_check's message",
-    ("scripts/cdo-gate", '--verify -q "$1:scripts/$hosts")'): "publish_check compares a blob id in git; reads no file",
+    ("scripts/cdo-gate", '--format=\'%(objectname)\' "$1:scripts" $hosts)'):"publish_check compares a blob id in git; reads no file",
     # TLS-232 + TLS-199: build-entry's clear_rewrite_switches reads the cargo and
     # nextest configs only to refuse. Sound while every CDO phase runs plain cargo
     # test (nextest.toml is read by none); cargo configs are keyed by cdo-gate's

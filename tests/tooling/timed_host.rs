@@ -1133,9 +1133,10 @@ runpy.run_path(sys.argv[0], run_name='__main__')"
         driver(&format!(
             "real, gone = shutil.rmtree, []
 def boom(path, *a, **k):
-    gone.append(path)
-    if len(gone) >= {n}:
-        raise {error}
+    if os.path.basename(path).startswith('cdo-speed-'): # a server's, not its perf's
+        gone.append(path)
+        if len(gone) >= {n}:
+            raise {error}
     real(path, *a, **k)
 shutil.rmtree = boom"
         ))
@@ -1149,7 +1150,9 @@ shutil.rmtree = boom"
 os.pidfd_open = none",
     );
     let failed = "CANNOT RUN: call failed: r0.1 ";
-    let cases: [(&str, &[Var], &str, i32, &str, &str); 11] = [
+    // gate-cmd's answer, the stubs, the driver, then: the exit, a text, the verdict.
+    type Stop<'a> = (&'a str, &'a [Var<'a>], &'a str, i32, &'a str, &'a str);
+    let cases: [Stop; 11] = [
         (&held, fail, "", 2, failed, "CANNOT RUN"),
         (&held, first, "", 2, failed, "CANNOT RUN"),
         (&lost, fail, "", 66, "(exit 75)", "VOID"),
