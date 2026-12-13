@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cdo-speed` judges a warm-up call from 15 s of CPU on (before: 20 s). On the Snapdragon the test
   universe takes 20 to 28 s, and a run without that judgment can't pass, so a slightly faster run would
   have been refused.
+- Four tests that need a run to wait for a certain lock now check that it waits for that one. On a busy
+  machine they could take two other short waits for it, and a gate failed.
 
 ### Fixed (TLS-332: land accepts CARGO_BUILD_JOBS)
 
