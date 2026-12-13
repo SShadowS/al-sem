@@ -53,13 +53,17 @@
 # exempt only when GitHub hosts it (RUNNER_ENVIRONMENT, which GitHub sets: `github-hosted`,
 # or `self-hosted`): GITHUB_ACTIONS=true alone, exported by accident, is a local run. A
 # guard against that accident, not authentication: both exported by hand select it.
+# ⟨TLS-323⟩ The laptop's agent container (off x86-64, KRAKEN_TARGET set) must have the
+# folder: without it nothing is said here, and the slot's own check then refuses the run.
+# The gate container there has neither, and goes on.
 cdo_slot_unavailable() {
     if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
         echo "a GitHub-hosted runner"
     elif ! command -v flock >/dev/null 2>&1; then
         echo "no flock on this host"
     elif ! mkdir -p "${CDO_SLOT_DIR:-/work/.al-sem/cdo-slot}" 2>/dev/null; then
-        echo "no slot folder (${CDO_SLOT_DIR:-/work/.al-sem/cdo-slot})"
+        [ -n "${KRAKEN_TARGET:-}" ] && [ "$(uname -m)" != x86_64 ] \
+            || echo "no slot folder (${CDO_SLOT_DIR:-/work/.al-sem/cdo-slot})"
     fi
 }
 

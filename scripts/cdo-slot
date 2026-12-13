@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: none skip=build reason=judged in the guard's own code (its `run` reads the command it wraps), never by this header
+# cdo-slot-guard: none skip=build,scripts reason=judged in the guard's own code (its `run` reads the command it wraps), never by this header; it runs cdo-speed only as --timed-host, which starts nothing
 # scripts/cdo-slot — the one CDO slot of this tentacle: who may run CDO-heavy or
 # timed work (a landing, cdo-gate, a CDO measurement) right now.
 #
@@ -61,7 +61,12 @@
 #       published under one gate (`timing-gate.lock`), and is refused at once
 #       (exit 6) while a timing outside its own line runs (its own: one whose
 #       process, or whose `run` command, is this process or an ancestor).
-#       ⟨TLS-322⟩ Off x86-64 (`uname -m`) every --timed is refused, exit 6, until TLS-323.
+#       ⟨TLS-322, TLS-323⟩ Off x86-64 (`uname -m`) every --timed is refused, exit 6, but
+#       `acquire --timed --caller-will-hold-gate <file>` on a machine that may run timed
+#       work or a trial of it (`cdo-speed --timed-host`). The option is the caller's word
+#       that it holds the laptop's gate still (cdo-speed does; `run` can't). Once the
+#       start is final, `<hold id> <timing id> <commit id>` goes into <file>; a caller
+#       already timed (exit 4) took no timing of its own and gets no file.
 #   release
 #       Give the slot back: end its keeper. Only its holder may (its session or
 #       token). A hold taken by `run` ends with that run, never by `release`.
@@ -79,6 +84,10 @@
 #       this container is too small for a build beside a hold (an answer that cannot
 #       be worked out is 1). `own` is 1 here for the hold's CDO_SLOT_TOKEN too: without
 #       a session id it says whether the caller is one of the holder's own steps.
+#   probe --ids <hold id> <timing id> <commit id>
+#       ⟨TLS-323⟩ Whether exactly that hold and that timing (the ids an `acquire
+#       --caller-will-hold-gate` wrote) still stand, by their own locks, and are final:
+#       exit 0; else exit 1 and what ended.
 #   enter [--wait] <name>
 #       For a build entry point (scripts/build-entry, TLS-135), the caller (this
 #       process's parent). It records the caller first (`entries/<pid>.<start
@@ -2138,9 +2147,15 @@ case "$cmd" in
         (($# >= 2)) || { usage >&2; exit 2; }
         owner=$1 reason=$2
         shift 2
-        wait=0 timeout="" timed=0
+        wait=0 timeout="" timed=0 ids_file=""
         [[ "$cmd" == run ]] && wait=1
         while (($#)); do
+            # ⟨TLS-323⟩ Not for `run`: its command would time without holding the gate.
+            if [[ "$cmd:$1" == acquire:--caller-will-hold-gate && -n "${2:-}" ]]; then
+                ids_file=$2
+                shift 2
+                continue
+            fi
             case "$1" in
                 --wait) wait=1 ;;
                 --timed) timed=1 ;;
@@ -2167,11 +2182,20 @@ case "$cmd" in
             esac
             shift
         done
-        # ⟨TLS-322⟩ Every timed run goes through here: none off x86-64, refused before
-        # any ticket or lock.
+        # ⟨TLS-322⟩ Every timed run goes through here: off x86-64 only on a machine approved
+        # for it (0 open, 3 trial), with the gate held by its caller (TLS-323), refused
+        # before any ticket or lock.
         if ((timed)) && [[ "$(uname -m)" != x86_64 ]]; then
-            echo "cdo-slot: --timed refused: no timed run on this host ($(uname -m)) until TLS-323 (heat limits, and holding the gate still)" >&2
-            exit 6
+            if [[ -z "$ids_file" ]]; then
+                echo "cdo-slot: --timed refused: no timed run on this host ($(uname -m)) but cdo-speed's own, which holds the laptop's gate still (TLS-323)" >&2
+                exit 6
+            fi
+            rc=0
+            python3 "$(dirname "$self")/cdo-speed" --timed-host >&2 || rc=$?
+            if ((rc != 0 && rc != 3)); then
+                echo "cdo-slot: --timed refused: this host ($(uname -m)) is not approved for timed runs (the line above says why)" >&2
+                exit 6
+            fi
         fi
         # Every acquire may give a keeper its go; a run waits with a deadline
         # only with --timed or --timeout, or for builds in a small container (TLS-325).
@@ -2258,6 +2282,9 @@ case "$cmd" in
                 [[ -z "${CDO_SLOT_TEST_PAUSE_COMMITTED_S:-}" ]] \
                     || test_pause "$CDO_SLOT_TEST_PAUSE_COMMITTED_S"
             fi
+            # ⟨TLS-323⟩ Already timed: `timed` is 0 again, and no file.
+            [[ -z "$ids_file" ]] || ((!timed)) || write_atomic "$ids_file" "$taken_hid $tid $commit_id" \
+                || die "cannot write the ids of its hold and timing to $ids_file (both end with PID $bind)"
             exit "$rc"
         fi
         (($#)) || { echo "cdo-slot: run needs -- <command>" >&2; exit 2; }
@@ -2343,6 +2370,12 @@ case "$cmd" in
         exit 1
         ;;
     probe)
+        if [[ "${1:-}" == --ids ]]; then
+            [[ "$*" =~ ^--ids( [0-9a-f]{16}){3}$ ]] || { usage >&2; exit 2; }
+            commit_standing "$2" "$3" || { echo "$commit_why"; exit 1; }
+            commit_final "$4" || { echo "its commit mark is gone"; exit 1; }
+            exit 0
+        fi
         [[ $# == 0 || "$*" == --small ]] || { usage >&2; exit 2; }
         state
         t=0

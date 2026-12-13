@@ -36,6 +36,10 @@
 #     (`scripts/remote-gate --commit`, before any ref moves) and takes only THAT
 #     run's receipt for that commit and tree. The laptop unavailable (75, 255):
 #     refused, land it instead (scripts/land). It never runs a gate on server1.
+#   - ⟨TLS-323⟩ off x86-64, product code also needs the proof that its exact tree passed
+#     the speed check against origin's master on this machine, approved for it in
+#     origin's master, and never goes out with a change under scripts/
+#     (`scripts/cdo-gate --may-publish`);
 #   - master then only fast-forwards to the merge commit, and only from the master
 #     read at the start: a compare-and-swap of refs/heads/master, with the checkout
 #     still on master; then the checkout's files follow (`git read-tree -m -u`). The
@@ -216,6 +220,13 @@ else
         && "$line" == "repo=$origin_url sha=$merged tree=$tree grammar=$grammar request=task" ]] \
         || die "the laptop's receipt is not for task on ${merged:0:8} (tree ${tree:0:8}, grammar ${grammar:0:8}, origin): '$line'; master unchanged at ${before:0:8}, nothing pushed"
     echo "merge-and-push: the laptop's task gate passed on ${merged:0:8} (tree ${tree:0:8})"
+fi
+
+# ⟨TLS-323⟩ Off x86-64 a gate record says nothing about speed: product code needs the proof
+# of a speed PASS too, against what origin has now (fetched above), with $grammar's clone.
+if [ "$(uname -m)" != x86_64 ]; then
+    why=$(TREE_SITTER_AL_PATH="$main/tree-sitter-al" bash "$main/scripts/cdo-gate" --may-publish "$(git rev-parse --verify -q refs/remotes/origin/master)" "$merged" 2>&1) \
+        || die "${why#cdo-gate: }; master unchanged at ${before:0:8}, nothing pushed"
 fi
 
 # ⟨TLS-299⟩ Only now does master move, and only from the master read at the start.

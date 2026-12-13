@@ -176,8 +176,9 @@ GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR", "CDO_SPEED
 # Read by the scripts, but they say who runs them, not how a gate decides: kept.
 # CDPATH and PATH (TLS-256): the guard reads them to follow a `cd` and find a script by name.
 # TMPDIR (TLS-316): where ci-steps makes and collects perf-bounds' private snapshot folders.
+# KRAKEN_TARGET (TLS-323): the machine's name, set by kraken; off x86-64, scripts/timed-hosts' entries name it.
 GATE_ENV_KEPT = ("CARGO_HOME", "CDPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
-                 "CLAUDE_PROJECT_DIR", "HOME", "PATH", "TMPDIR", "USERPROFILE")
+                 "CLAUDE_PROJECT_DIR", "HOME", "KRAKEN_TARGET", "PATH", "TMPDIR", "USERPROFILE")
 
 # Every file that reads the environment by computed key, and what it reads.
 COMPUTED_READS = {

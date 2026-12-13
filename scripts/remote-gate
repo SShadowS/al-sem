@@ -117,6 +117,13 @@ if [[ "${1:-}" == --ssh-rc && $# -ge 2 ]]; then
     echo "$rc" >"$rc_file"
     exit "$rc"
 fi
+# ⟨TLS-323⟩ `--hold <0|1> <n>` (internal, cdo-speed's): ask gate-cmd at that address to keep
+# the laptop still (`hold <n>`: wait up to <n> s for its run and its pushes). ssh takes this
+# process's place, so its exit is gate-cmd's own (255: ssh's), and the hold ends when the
+# caller closes stdin or dies.
+if [[ "${1:-}" == --hold && $# == 3 && "$2" =~ ^[01]$ && "$3" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    exec "${ssh_cmd[@]}" "${hosts[$2]}" "hold $3"
+fi
 request=run-test count_file="" commit="" receipt=""
 case "$#:${1:-}:${4:-}" in
     0::) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" test ;;

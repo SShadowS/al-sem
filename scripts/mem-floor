@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # cdo-slot-guard: none
-# scripts/mem-floor — ⟨TLS-322⟩ sourced by land, cdo-slot and cdo-gate, not run: how
-# much memory is free now, on the host and in this container, and how much must be
-# before a CDO run starts. It decides only who may start; it reserves nothing.
+# scripts/mem-floor — ⟨TLS-322⟩ sourced by land, cdo-slot and cdo-gate (and off x86-64 by
+# cdo-speed, TLS-323, with the floor of the machine's entry), not run: how much memory is
+# free now, on the host and in this container, and how much must be before a CDO run
+# starts. It decides only who may start; it reserves nothing.
 #
 #   mem_fits <MiB>   whether both have that much free. Sets mem_host and mem_container:
 #                    MiB, or `unknown` (counts as no room); mem_container also

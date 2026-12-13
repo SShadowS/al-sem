@@ -116,3 +116,5 @@ mod sleep_log_isolation;
 mod suspend_log;
 #[cfg(target_os = "linux")]
 mod target_heal;
+#[cfg(target_os = "linux")]
+mod timed_host;

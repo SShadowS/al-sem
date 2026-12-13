@@ -5497,7 +5497,7 @@ fn cdo_slot_timed_is_refused_off_x86_64() {
         let (code, text) = on_arm(args);
         assert_eq!(code, Some(6), "{args:?}: {text}");
         assert!(
-            text.contains("--timed refused: no timed run on this host (aarch64) until TLS-323"),
+            text.contains("--timed refused: no timed run on this host (aarch64) but cdo-speed's"),
             "{args:?}: {text}"
         );
         let queued = std::fs::read_dir(s.dir().join("queue")).map_or(0, Iterator::count);
