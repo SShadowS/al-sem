@@ -1019,6 +1019,70 @@ fn a_timed_wait_holds_no_target_lock() {
     }
 }
 
+/// ⟨TLS-325⟩ A CDO hold that began while the entry waited for its locks (a stand-in
+/// cdo-slot answers the first `probe --small` free, later ones held) stops it right
+/// before its build: exit 69, its in-flight record gone (a left one would reset a
+/// healthy folder) and both locks free. An entry that never passed `build_entry`
+/// (cdo-gate) is not asked.
+#[test]
+fn a_hold_that_began_in_the_lock_wait_leaves_no_record() {
+    for (admitted, want) in [("build_entry t || exit 1", 69), (":", 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = dir.path().join("scripts");
+        std::fs::create_dir_all(&s).unwrap();
+        for f in ["build-entry", "target_heal.py"] {
+            let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts")
+                .join(f);
+            std::fs::copy(from, s.join(f)).unwrap();
+        }
+        exec(
+            &s.join("cdo-slot"),
+            b"#!/bin/bash\n[ \"$1\" = probe ] || exit 0\nd=$(dirname \"$0\")\n\
+              if [ -e \"$d/asked\" ]; then echo 'held=1 own=0 timed=0 small=1'; echo 'held by land (x)'\n\
+              else : >\"$d/asked\"; echo 'held=0 own=0 timed=0 small=1'; fi\n",
+        );
+        let td = dir.path().join("t");
+        let d = td.join("debug");
+        profile(&d);
+        marker(&d, BOOT);
+        let build_lock = td.join("build.lock");
+        let script = format!(
+            "source {s}/build-entry\n\
+             gate_build_lock() {{ exec {{fd}}>>{bl}; flock \"$fd\"; }}\n\
+             gate_build_unlock() {{ exec {{fd}}>&-; }}\n\
+             {admitted}\nheal_target --build-lock t debug || exit 1\n\
+             [ -n \"$(ls {d}/.heal-inflight)\" ] || exit 7\nheal_done\necho built\n",
+            s = s.display(),
+            bl = build_lock.display(),
+            d = d.display(),
+        );
+        let out = crate::clean_env::command("bash")
+            .args(["-c", &script])
+            .env("TARGET_HEAL_TEST", "1")
+            .env("TARGET_HEAL_BOOT_ID", BOOT)
+            .env("CARGO_TARGET_DIR", &td)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(want), "{admitted}: {text}");
+        assert_eq!(text.contains("built"), want == 0, "{text}");
+        let says = "t: local build not started: the CDO slot is held by land (x), and this";
+        assert_eq!(text.contains(says), want == 69, "{text}");
+        let records = std::fs::read_dir(d.join(".heal-inflight")).map_or(0, |r| r.count());
+        assert_eq!(
+            records, 0,
+            "{admitted}: the in-flight record stayed: {text}"
+        );
+        assert!(free(&build_lock), "the build lock stayed");
+        assert_eq!(s.join("asked").exists(), want == 69, "{text}");
+    }
+}
+
 /// ⟨r1, Fable I1⟩ The heal lock is held by `hold`, never by the entry's shell: a
 /// child the entry leaks (a cargo, a test binary) inherits no lock, so once the
 /// entry ends the lock is free, the child still running. And `hold` keeps it shared

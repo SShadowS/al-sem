@@ -7017,7 +7017,8 @@ fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
             "#!/bin/bash\nprintf t135-cargo >/proc/$$/comm 2>/dev/null\n[ \"$2\" = --version ] && exit 0\n\
              if [ -n \"$TLS135_HOLD\" ] && [ \"$1\" = \"${{TLS135_HOLD_CMD:-fmt}}\" ]; then touch {t}/$1-running; {wait}; fi\n\
              if [ -e {t}/on ] && [ ! -e {t}/off ]; then echo beside; else echo after; fi >>{t}/cargo-log\n\
-             [ -z \"$TLS135_LEAK\" ] || (sleep 600 </dev/null >/dev/null 2>&1 &)\n",
+             [ -z \"$TLS135_LEAK\" ] || (sleep 600 </dev/null >/dev/null 2>&1 &)\n\
+             [ \"$1\" != \"${{TLS325_FAIL%%:*}}\" ] || exit \"${{TLS325_FAIL##*:}}\"\n",
             wait = wait_for("$TLS135_HOLD")
         ),
     )
@@ -8800,8 +8801,8 @@ fn cdo_slot_gate_entry_deadline_holds_over_repeated_handovers() {
 /// ⟨TLS-135 review r3, sol and Fable⟩ A real `ci-steps all` (its steps
 /// stubbed) waits for its background build quietly. The order that deadlocked:
 /// the build records itself and is held (the ENTER hook, for `ci-steps build`
-/// only) while the run's `test` step ends and the run is admitted again and
-/// reaches its join; a timing begins (it counts the held build); the build then
+/// only) while the run's `test` step ends and the run reaches its join (TLS-325:
+/// with no fresh admission before it); a timing begins (it counts the held build); the build then
 /// sees the timing and parks. The timing must begin (the run is quiet at its
 /// join), the build then runs after it, and the run ends green.
 ///
@@ -8872,9 +8873,9 @@ fn cdo_slot_ci_steps_all_waits_for_its_build_quietly() {
         .unwrap(),
     );
     // The build is held after its record. The run's test step is held at its
-    // last cargo call; then it ends, the run is admitted afresh (its record is
-    // written again: a new file) and goes quiet at its join (review r4: a
-    // marker, not a sleep).
+    // last cargo call. The run is quiet from the test step to the end of its
+    // join: ⟨TLS-325⟩ a fresh admission in between (its record written again: a
+    // new file) could wait behind a timing with a result in hand.
     s.wait_paused();
     until("the run's test step runs its last cargo call", &|| {
         t.join("test-running").exists()
@@ -8899,9 +8900,6 @@ fn cdo_slot_ci_steps_all_waits_for_its_build_quietly() {
     let before = ino(&record);
     assert!(before.is_some(), "precondition: the run is recorded");
     std::fs::write(t.join("go"), "").unwrap();
-    until("the run is admitted afresh after its test step", &|| {
-        ino(&record).is_some_and(|i| Some(i) != before)
-    });
     until("the run is quiet at its join", &|| {
         s.dir().join("quiet").join(&name).exists()
     });
@@ -8929,6 +8927,8 @@ fn cdo_slot_ci_steps_all_waits_for_its_build_quietly() {
             t.join("on").exists()
         },
     );
+    // The timing began, so the test step (a counted entry) has ended.
+    assert_eq!(ino(&record), before, "admitted afresh before its join");
     std::fs::write(t.join("end"), "").unwrap();
     assert_eq!(timing.wait().unwrap().code(), Some(0));
     // The build's next decision passes the ENTER hook again: let it through.
@@ -11164,6 +11164,95 @@ fn cdo_slot_small_hold_waits_for_running_builds() {
     drop(running_build);
     assert_eq!(acquire.wait().unwrap().code(), Some(0));
     assert_eq!(s.probe(), "held=1 own=0 timed=0");
+}
+
+/// ⟨TLS-325⟩ ci-steps and check-goldens start no local build beside another's untimed
+/// hold in a small container: exit 69, NOT RUN, before any cargo. The hold's token
+/// builds, a session that only took the hold by hand does not, and a container of 24 GB
+/// or more builds as before. An answer of the slot they cannot read refuses too. In
+/// `task` a step that failed first still makes the run FAILED, and a program's own 69 is
+/// an ordinary failure.
+#[test]
+fn cdo_slot_small_hold_stops_a_local_build() {
+    let s = Slot::new();
+    let (gate, script) = gate_folder(&s);
+    let t = s.0.path();
+    let (c17, c48) = (container_of(17), container_of(48));
+    let at17 = ("CDO_GATE_CGROUP", c17.path().to_str().unwrap());
+    let at48 = ("CDO_GATE_CGROUP", c48.path().to_str().unwrap());
+    let grammar = t.join("grammar");
+    std::fs::create_dir_all(grammar.join("src")).unwrap();
+    std::fs::write(grammar.join("src/node-types.json"), "[]").unwrap();
+    let grammar = ("TREE_SITTER_AL_PATH", grammar.to_str().unwrap());
+    // (exit, text, whether a cargo got past fmt's check)
+    let run = |words: &str, env: &[(&str, &str)]| {
+        let env = [&[grammar], env].concat();
+        let out = gate_cmd(&s, &gate, words, &[], &env).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        let log = std::fs::read_to_string(t.join("cargo-log")).unwrap_or_default();
+        let _ = std::fs::remove_file(t.join("cargo-log"));
+        (out.status.code(), text, log.lines().count())
+    };
+    let clippy = format!("{script} clippy-dev");
+    let task = format!("{script} task");
+    let (code, text, builds) = run(&clippy, &[at17]);
+    assert!(code == Some(0) && builds > 0, "a free slot: {text}");
+    let (code, text, _) = run(&script, &[at17, ("TLS325_FAIL", "fmt:69")]);
+    assert_eq!(code, Some(1), "a program's own 69: {text}");
+    assert!(
+        text.contains("ci-steps: FAILED (1 of 1 step: fmt)"),
+        "{text}"
+    );
+
+    let token = ("CDO_SLOT_TOKEN", "t325");
+    let hand = s.run("B", &["acquire", "lane-b", "by hand"], &[token]);
+    assert_eq!(hand.0, Some(0));
+    let why = "not started: the CDO slot is held by lane-b (by hand)";
+    let not_run =
+        "ci-steps: NOT RUN (stopped during 'clippy-dev': a CDO hold in a small container)\n";
+    for (words, says) in [
+        (clippy.as_str(), not_run),
+        ("check-goldens --regen", ""),
+        ("check-goldens ", ""),
+    ] {
+        for session in ["", "B"] {
+            let session = ("CLAUDE_CODE_SESSION_ID", session);
+            let (code, text, builds) = run(words, &[at17, session]);
+            assert_eq!((code, builds), (Some(69), 0), "{words}: {text}");
+            assert!(text.contains(why) && text.contains(says), "{text}");
+        }
+        for env in [[at48, ("TLS325", "")], [at17, token]] {
+            let (code, text, builds) = run(words, &env);
+            assert!(code == Some(0) && builds > 0, "{words} {env:?}: {text}");
+        }
+    }
+
+    let (code, text, builds) = run(&task, &[at17]);
+    assert_eq!((code, builds), (Some(69), 1), "it went on: {text}");
+    assert!(text.contains(not_run), "{text}");
+    let (code, text, _) = run(&task, &[at17, ("TLS325_FAIL", "fmt:1")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("ci-steps: FAILED (1 of 1 step: fmt)"),
+        "{text}"
+    );
+
+    // A cdo-slot without `probe --small` (an older one), and one that answers garbage.
+    assert_eq!(s.run("B", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+    let slot = gate.join("cdo-slot");
+    for answer in ["echo usage >&2; exit 2", "echo held=0 own=0 timed=0"] {
+        std::fs::remove_file(&slot).unwrap();
+        std::fs::write(
+            &slot,
+            format!("#!/bin/bash\nif [ \"$1\" = probe ]; then {answer}; exit; fi\nexec bash '{SLOT}' \"$@\"\n"),
+        )
+        .unwrap();
+        let (code, text, builds) = run(&clippy, &[at48]);
+        assert_eq!((code, builds), (Some(69), 0), "{answer}: {text}");
+        assert!(text.contains("gave no answer it can read"), "{text}");
+    }
 }
 
 /// ⟨TLS-325⟩ A build whose child waits for this slot never ends while the hold waits for

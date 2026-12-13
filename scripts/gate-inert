@@ -77,6 +77,7 @@ _MENTIONS_ONLY = {
     ("tests/tooling/changelog_merge.rs", '"CHANGELOG.md: merge: changelog"'): "check-attr's expected output",
     # TLS-232: the new roots (section 2.1's day-one list).
     ("src/bin/mint-goldens.rs", "(`scripts/compiler-graph <workspace> <out-dir>`"): "help text naming a script",
+    ("scripts/build-entry", "Use ALSEM_REMOTE_GATE=1 scripts/ci-steps test|task"): "a message naming the script",
     ("src/watcher.rs", '"/deps/Base Application/README.md"'): "a fake path fed to the watcher's map",
     ("src/watcher.rs", '"/p/ws/README.md"'): "a fake path fed to the watcher's map",
     ("tests/cli/output_fixture.rs", "— run scripts/check-goldens --regen"): "a failure message naming a script",

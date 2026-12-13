@@ -77,6 +77,8 @@
 #   scripts/check-goldens            # verify (no regen) — exits nonzero on any stale golden
 #   scripts/check-goldens --regen    # REGEN_TEMP_GOLDENS=1 first (inspect the diff!), then verify
 #                                    # (every other REGEN_*/REMINT_* switch is cleared first, TLS-199)
+# ⟨TLS-325⟩ Exit 69: NOT RUN, no golden failed: a small container does not build beside
+# another run's CDO hold (scripts/build-entry `build_slot_check`).
 set -uo pipefail
 
 # ---------------------------------------------------------------------------
@@ -244,5 +246,6 @@ heal_lease check-goldens # ⟨TLS-308 r2⟩ the regen's holder still holds them 
 # ⟨TLS-308⟩ Ended normally (any exit code): this entry's in-flight record goes.
 rc=0
 cargo nextest run --profile goldens "${targets[@]}" || rc=$?
+((rc != build_not_run_exit)) || rc=1 # ⟨TLS-325⟩ nextest's own 69 is a failure
 heal_done
 exit "$rc"

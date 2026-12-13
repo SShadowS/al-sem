@@ -1429,6 +1429,50 @@ fn land_needs_the_slot_to_itself_and_waits_only_for_memory() {
     );
 }
 
+/// ⟨TLS-325⟩ The commit of a CHANGELOG conflict runs the hook, whose goldens may be NOT
+/// RUN (another run's hold in a small container): land says so and that a re-run is
+/// enough, unless fmt failed on the same commit. Any other hook failure keeps its words.
+#[test]
+fn land_says_when_a_merges_goldens_were_not_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = repo();
+    let hook = r.main.join("scripts/git-hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        r.main.join(".git/info/exclude"),
+        "tree-sitter-al\nscripts/git-hooks/\n",
+    )
+    .unwrap();
+    let not_run = "pre-commit: goldens NOT RUN, commit refused: a CDO hold";
+    let fmt = "pre-commit: cargo fmt --check FAILED (CI's first step)";
+    let rerun = "its goldens were not run, because another run holds the CDO slot in this small \
+                 container; nothing pushed; run land again when the hold ends";
+    for (says, want, absent) in [
+        (vec![not_run], rerun, "fmt"),
+        (
+            vec![fmt, not_run],
+            "and cargo fmt --check FAILED on it, which a re-run does not fix",
+            "\0",
+        ),
+        (
+            vec![fmt],
+            "committing the 'tools/tls-59-x' merge failed (see",
+            "goldens were not run",
+        ),
+    ] {
+        let body: String = says.iter().map(|l| format!("echo \"{l}\" >&2\n")).collect();
+        std::fs::write(&hook, format!("#!/bin/sh\n{body}exit 1\n")).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (code, text) = r.land(&["tools/tls-58-x", "tools/tls-59-x"], &[]);
+        assert_eq!(code, Some(1), "{text}");
+        assert!(
+            text.contains(want) && !text.contains(absent),
+            "{says:?}: {text}"
+        );
+        assert!(r.calls().is_empty(), "{:?}", r.calls());
+    }
+}
+
 /// Every refusal leaves nothing behind. A conflict outside CHANGELOG.md: the
 /// dry run predicts it (exit 1) and moves no ref, HEAD or file; the real run
 /// stops with the conflicting path, makes no landing branch, leaves the
