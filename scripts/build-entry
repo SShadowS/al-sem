@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# cdo-slot-guard: none skip=build,scripts reason=sourced, never run: it defines the entry check (and its messages name ci-steps); ci-steps, check-goldens and cdo-gate source it and carry their own headers
+# cdo-slot-guard: none skip=build reason=sourced, never run: it defines the entry check; ci-steps, check-goldens and cdo-gate source it and carry their own headers
 # scripts/build-entry — sourced by the gate entry points (ci-steps,
 # check-goldens), not run: a build never STARTS beside a CDO timing (TLS-135).
 # It also holds clear_rewrite_switches (TLS-199, at the end; cdo-gate sources
@@ -162,7 +162,7 @@ build_slot_check() {
         why="scripts/cdo-slot probe --small gave no answer it can read ('$line')"
     elif [[ "${BASH_REMATCH[*]:1}" == "1 0 0 1" ]]; then
         out=${out#*$'\n'}
-        why="the CDO slot is ${out%%$'\n'*}, and this container is small. Use ALSEM_REMOTE_GATE=1 scripts/ci-steps test|task, or wait for the hold to end"
+        why="the CDO slot is ${out%%$'\n'*}, and this container is small. Use ALSEM_REMOTE_GATE=1 ci-steps test|task, or wait for the hold to end"
     else
         return 0
     fi
