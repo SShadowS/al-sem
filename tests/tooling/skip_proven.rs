@@ -1339,10 +1339,13 @@ fn a_memory_kill_fails_the_run() {
     // Every phase green, then the run ends before its last count, or right after a clean
     // one (its build folders' holder dies): the replay is no pass.
     for act in [
-        "pkill -KILL -f \"hold --target-dir $PWD/target\"",
-        "echo \"pkill -KILL -f 'hold --target-dir $PWD/target'\" > 'EVENTS.then'",
+        format!("bash '{}' \"$PWD/target\"", crate::KILL_HOLDER),
+        format!(
+            "echo \"bash '{}' '$PWD/target'\" > 'EVENTS.then'",
+            crate::KILL_HOLDER
+        ),
     ] {
-        let (fx, r) = run("STUB_AT_RECHECK", act);
+        let (fx, r) = run("STUB_AT_RECHECK", &act);
         assert_eq!(r.code, Some(2), "{act}: {}", r.text);
         assert_eq!(
             r.logs().join("memory.events.end").exists(),

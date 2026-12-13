@@ -641,7 +641,7 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
     echo "land:   $((i + 1)). ${branches[i]} (${tips[i]:0:8}, ${ids[i]})"
 done
 echo "land: landing branch: $landing"
-[[ -z "${CARGO_BUILD_JOBS+set}" ]] || echo "land: local builds get CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (from the environment; not GitHub's)"
+((dry_run)) || [[ -z "${CARGO_BUILD_JOBS+set}" ]] || echo "land: local builds get CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (from the environment; not GitHub's)"
 if ((no_speed_given)); then
     echo "land: cdo-gate runs with --no-speed (SPEED AND MEMORY NOT CHECKED): $no_speed"
 fi

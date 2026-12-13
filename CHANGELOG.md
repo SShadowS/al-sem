@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is a whole number from 1 to 9999, says the number and passes it on to its local builds (GitHub's, with
   `--gh-ci`, choose their own). The other build overrides it refused, it still refuses. A new test
   checks that `land`, `cdo-gate` and `cdo-speed` accept the variables that file sets.
+- Tests that kill the process holding a build folder's locks (`perf_bounds_stops_when_its_holder_dies`
+  and two more) now wait until it is gone. On a busy machine it lived on for some milliseconds, the
+  step still saw it, and a gate failed.
 
 ### Changed (TLS-327: cdo-before-after checks in before it builds, and runs off x86-64 without seconds)
 

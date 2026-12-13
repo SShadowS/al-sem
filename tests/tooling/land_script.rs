@@ -1892,8 +1892,9 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
     );
 }
 
-/// ⟨TLS-332⟩ land, cdo-gate and cdo-speed accept every variable `.kraken/project.yaml`
-/// sets for the whole container, read from that file, so a new one there that a script
+/// ⟨TLS-332⟩ land, cdo-gate (its `--env-class` answer) and cdo-speed (`build_overrides`)
+/// accept every variable `.kraken/project.yaml` sets for the whole container, read from that
+/// file (but TREE_SITTER_AL_PATH, which the fixture sets), so a new one there that a script
 /// refuses fails here and not at the first landing: CARGO_BUILD_JOBS=4 stopped every
 /// landing on the Snapdragon. land says the number and both gates get it. A value that is no
 /// plain count is refused, before anything runs.
