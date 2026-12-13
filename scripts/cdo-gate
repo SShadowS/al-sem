@@ -457,7 +457,9 @@ publish_check() {
 }
 # Every build profile that can reach what ships, with its parts, as each of cargo's files says
 # it at <commit> (cargo still reads the old name .cargo/config): all but the named ones, so a
-# new one counts by itself, and a named one too when one that counts inherits it.
+# new one counts by itself, and a named one too when one that counts inherits it. ⟨TLS-341⟩
+# Cargo's `test`, `doc` and `debug` inherit `dev` though no file says so (`bench` inherits
+# `release`, which counts anyway).
 shipped_profiles() {
     local f
     for f in Cargo.toml .cargo/config.toml .cargo/config; do
@@ -466,7 +468,7 @@ shipped_profiles() {
     done | python3 -c 'import json, sys, tomllib
 files = [tomllib.loads(t.decode()).get("profile", {}) for t in sys.stdin.buffer.read().split(b"\0")]
 kept = {k for p in files for k in p} - {"dev", "test", "cdo", "profiling"}
-while more := {p[k].get("inherits", k) for p in files for k in kept & p.keys()} - kept:
+while more := ({p[k].get("inherits", k) for p in files for k in kept & p.keys()} | ({"dev"} if kept & {"test", "doc", "debug"} else set())) - kept:
     kept |= more
 print(json.dumps([{k: v for k, v in p.items() if k in kept} for p in files], sort_keys=True))' 2>/dev/null
 }
@@ -487,7 +489,7 @@ owner_sentence() {
 # question ready to ask. No script asks it.
 refuse_for_yes() {
     p_why="$3
-To ask the owner: kraken coord ask --from \"\$KRAKEN_AGENT\" --to owner --kind other --target '$1 $2..$p_tree' \"$(owner_sentence "$1" "$2" "$p_tree") Why: <your reason>. Answer exactly 'Owner: yes'.\"
+To ask the owner: kraken coord ask --from \"\$KRAKEN_AGENT\" --to owner --kind other --target '$1 $2..$p_tree' \"$(owner_sentence "$1" "$2" "$p_tree") Why: <task id>: <your reason>. Answer exactly 'Owner: yes'.\"
 Then land nothing else, and give the answered question's id: --owner-yes=<id>"
 }
 # owner_yes <question id> <base> <tree>: 0 when that coord question was asked of the owner about
