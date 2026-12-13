@@ -546,7 +546,7 @@ main=$(G worktree list --porcelain | sed -n '1s/^worktree //p')
 ((dry_run)) || [[ "$(realpath -m -- "$main")" == "$d_main" ]] \
     || die "the main checkout $main is not the designated one ($d_main): refused"
 if ((push)); then
-    main_dirty=$(git -C "$main" status --porcelain --untracked-files=no) || die "git status failed in $main"
+    main_dirty=$(GIT_OPTIONAL_LOCKS=0 git -C "$main" status --porcelain --untracked-files=no) || die "git status failed in $main"
     [[ -z "$main_dirty" ]] || die "the main checkout $main has uncommitted changes; merge-and-push would refuse after the gates"
     # ⟨TLS-299 r2⟩ merge-and-push switches nothing: it refuses a checkout off master.
     [[ "$(git -C "$main" symbolic-ref -q HEAD 7>&- 8>&- 9>&-)" == refs/heads/master ]] \
