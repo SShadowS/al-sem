@@ -968,9 +968,6 @@ fn land_mem_wait_across_a_suspend(delay_s: u64, naps_s: &[u64], gave_up_s: u64) 
             "awake-clock",
             "mem-floor",
             "gate-env",
-            // ⟨TLS-330⟩ land asks them about product code.
-            "cdo-gate",
-            "cdo-speed",
         ],
     );
     // Stand-ins on the virtual clock `$d/clock` ("<monotonic us> <suspended
@@ -1063,13 +1060,25 @@ fn land_mem_wait_across_a_suspend(delay_s: u64, naps_s: &[u64], gave_up_s: u64) 
 }
 
 /// A folder of links to the real scripts named in `with` (land's test copies:
-/// a stand-in `host-suspended` beside them, or a script left out).
+/// a stand-in `host-suspended` beside them, or a script left out). ⟨TLS-330⟩ land asks the
+/// cdo-gate and cdo-speed beside it about product code: stand-ins, as the real ones would
+/// read the host's suspend log. Theirs is no product code, on a host that may time.
 fn link_scripts(r: &Repo, with: &[&str]) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     let bin = r.root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let real = r.scripts();
     for f in with {
         std::os::unix::fs::symlink(real.join(f), bin.join(f)).unwrap();
+    }
+    for (name, asked, rc) in [
+        ("cdo-gate", "--publishes-product", 3),
+        ("cdo-speed", "--timed-host", 0),
+    ] {
+        let body = format!("#!/bin/sh\n[ \"$1\" = {asked} ] && exit {rc}\nexit 99\n");
+        std::fs::write(bin.join(name), body).unwrap();
+        let exe = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(bin.join(name), exe).unwrap();
     }
     bin
 }
@@ -1091,8 +1100,6 @@ fn land_without_its_clock_helper_still_helps_and_predicts() {
             "cdo-slot",
             "mem-floor",
             "gate-env",
-            "cdo-gate",
-            "cdo-speed",
         ],
     );
     let land = bin.join("land");
