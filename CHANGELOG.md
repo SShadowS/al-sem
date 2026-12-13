@@ -53,7 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The owner's yes.** `land --owner-yes=<question id>` and `merge-and-push --owner-yes=<question id>
   <branch>` lift three refusals: no speed check (`speed`), a changed build profile (`profile`) and any
   change to `scripts/timed-hosts` (`entry`). The refusal, also in `land --dry-run`, prints the coord
-  question to ask. It names the reasons, origin's master and the exact merged tree, and starts with a
+  question to ask, with `--from "$KRAKEN_AGENT"`, so the answer reaches who asked. It names the reasons, origin's master and the exact merged tree, and starts with a
   fixed sentence that says the same in words; a `speed` question says that the speed was never
   measured. The yes counts only for exactly that question with exactly the answer `Owner: yes`, and
   for one landing: land nothing else while it is open, or master moves and it must be asked again. It

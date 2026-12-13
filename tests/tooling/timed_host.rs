@@ -563,14 +563,14 @@ fn kill_holder(f: &Path) {
 fn laptop_run_holds_its_gate_from_first_to_last_call() {
     let l = Laptop::new();
     // gate-cmd's side: is a server alive as it says `held`, and once stdin closed; who has
-    // the writing end of our stdin while the servers run.
+    // the writing end of our stdin while the servers run. (One `find`: a process per open file
+    // took seconds on a busy host, longer than the run.)
     let ssh = format!(
         r#"ls "$STUB_DIR"/cpuns.* >/dev/null 2>&1 && echo early >> "$LAPTOP/bad"
-{MID}pipe=$(readlink /proc/$$/fd/0)
-for f in /proc/[0-9]*/fd/*; do
-    [ "$(readlink "$f" 2>/dev/null)" = "$pipe" ] || continue
+{MID}pipe=$(readlink /proc/$$/fd/0); pipe=${{pipe//[!0-9]/}}
+for f in $(find /proc/[0-9]*/fd -lname "pipe:\[$pipe\]" 2>/dev/null); do
     p=${{f#/proc/}}; p=${{p%%/*}}
-    grep -q '^flags:.*1$' "/proc/$p/fdinfo/${{f##*/}}" && tr '\0' ' ' </proc/$p/cmdline >> "$LAPTOP/writers" && echo >> "$LAPTOP/writers"
+    grep -qs '^flags:.*1$' "/proc/$p/fdinfo/${{f##*/}}" && tr '\0' ' ' </proc/$p/cmdline >> "$LAPTOP/writers" && echo >> "$LAPTOP/writers"
 done
 cat >/dev/null
 for f in "$STUB_DIR"/live/[0-9]*; do
@@ -705,8 +705,8 @@ fn laptop_run_needs_power_memory_and_clock_readings() {
 fn laptop_run_has_no_verdict_when_a_proof_is_lost() {
     // Our timing's keeper killed, then a second timing of the same token and hold.
     let other_timing = format!(
-        r#"{MID}for f in /proc/[0-9]*/fd/*; do
-    case "$(readlink "$f" 2>/dev/null)" in "$CDO_SLOT_DIR"/id/timed.*) p=${{f#/proc/}}; kill -9 "${{p%%/*}}" ;; esac
+        r#"{MID}for f in $(find /proc/[0-9]*/fd -lname "$CDO_SLOT_DIR/id/timed.*" 2>/dev/null); do
+    p=${{f#/proc/}}; kill -9 "${{p%%/*}}"
 done
 bash "$LAPTOP/repo/scripts/cdo-slot" acquire x y --bind $$ --timed --caller-will-hold-gate "$LAPTOP/ids2" >&2
 cat >/dev/null"#
@@ -1209,8 +1209,10 @@ fn only_the_owners_exact_yes_lifts_a_refusal() {
             let asked = question["text"].as_str().unwrap();
             let asked = asked.strip_suffix("a test.").unwrap();
             let target = question["target"].as_str().unwrap();
-            let command =
-                format!("coord ask --to owner --kind other --target '{target}' \"{asked}");
+            // Without `--from` the answer reaches nobody; the shell that runs it fills it in.
+            let command = format!(
+                "kraken coord ask --from \"$KRAKEN_AGENT\" --to owner --kind other --target '{target}' \"{asked}"
+            );
             // (`profile` alone is asked for where the speed is proven.)
             assert!(
                 text.contains(&command),

@@ -1689,8 +1689,9 @@ fn land_refuses_and_leaves_nothing_behind() {
 
     // ⟨TLS-330⟩ A dry run of a pushing run reads origin itself; it merges and pushes nothing,
     // runs no gate and takes no slot.
+    let origin = r.root.join("origin.git");
+    git::run(&r.main, &["push", "-q", origin.to_str().unwrap(), "master"]);
     let state = || {
-        let origin = r.root.join("origin.git");
         [
             r.refs(),
             r.git(&origin, &["for-each-ref"]),
@@ -1699,7 +1700,14 @@ fn land_refuses_and_leaves_nothing_behind() {
             r.git(&r.gate, &["status", "--porcelain"]),
         ]
     };
-    let before = state();
+    // (The refused runs above left files there.)
+    let files = |dir: &str| {
+        let list = std::fs::read_dir(r.root.join(dir)).into_iter().flatten();
+        let mut names: Vec<_> = list.map(|f| f.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let (before, kept) = (state(), (files("slot"), files("logs")));
     for args in [
         ["--push", "--dry-run", "tools/tls-58-x"],
         ["--dry-run", "--push", "tools/tls-58-x"],
@@ -1710,10 +1718,7 @@ fn land_refuses_and_leaves_nothing_behind() {
         assert!(!text.contains("judged against"), "{text}");
         assert_eq!(state(), before, "{text}");
         assert!(r.calls().is_empty(), "{:?}", r.calls());
-        assert!(
-            !r.root.join("slot").exists() && !r.root.join("logs").exists(),
-            "{text}"
-        );
+        assert_eq!((files("slot"), files("logs")), kept, "{text}");
     }
     // Not a number, octal-looking (`08` is no bash number, `035` is 29), or a
     // CDO_WS cdo-gate would read as an option and exit 0 with nothing gated.
