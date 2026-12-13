@@ -4972,6 +4972,9 @@ def main():
     grammar = KEYED.get(base_exe) if KEYED.get(base_exe) == KEYED.get(head_exe) else None
     name, value = result(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
                        grammar=grammar,
+                       # ⟨TLS-330⟩ Judged under one, a PASS proves nothing either.
+                       test_hooks=[k for k in (*TEST_HOOKS, "CDO_GATE_CGROUP", "CDO_GATE_MEMINFO")
+                                   if k in os.environ],
                        workspace=ws, rounds=rnd,
                        limits=dict(cpu=CPU_LIMIT, wall=WALL_LIMIT, mem=MEM_LIMIT,
                                    warm_cpu=WARM_CPU_LIMIT, warm_wall=WARM_WALL_LIMIT,

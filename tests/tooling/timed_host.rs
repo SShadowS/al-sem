@@ -55,6 +55,51 @@ pub(crate) fn entry(state: &str, decision: &str) -> String {
     )
 }
 
+/// ⟨TLS-330⟩ The one coord question the tests of the owner's yes use.
+pub(crate) const OWNER_YES: &str = "--owner-yes=q-20261213T100000-0123abcd";
+
+/// That question, asked about `reasons` for taking master from `base` to `tree` and answered
+/// with a yes, as `kraken coord question` prints it.
+pub(crate) fn owner_said_yes(reasons: &str, base: &str, tree: &str) -> serde_json::Value {
+    let what = match reasons {
+        "speed" => "product code whose SPEED WAS NEVER MEASURED",
+        "profile" => "a changed build profile of what we ship",
+        "entry" => "a changed list of the machines that may time speed",
+        _ => {
+            "product code whose SPEED WAS NEVER MEASURED, with a changed build profile of what we ship"
+        }
+    };
+    serde_json::json!({
+        "id": &OWNER_YES["--owner-yes=".len()..],
+        "to": "owner",
+        "target": format!("{reasons} {base}..{tree}"),
+        "text": format!(
+            "al-sem: may this go to master once: {what} (tree {} on master {})? Why: a test.",
+            &tree[..8],
+            &base[..8]
+        ),
+        "answer": "Owner: yes\n",
+    })
+}
+
+/// A stub `kraken` in `bin` whose coord folder is /coord and holds that one question, and the
+/// file kraken's host side writes for a yes to it (`own_owner_yes_folder`).
+pub(crate) fn coord_has(bin: &Path, question: &serde_json::Value) {
+    let id = &OWNER_YES["--owner-yes=".len()..];
+    let confirmed = bin.join("owner-yes");
+    std::fs::create_dir_all(&confirmed).unwrap();
+    let target = question["target"].as_str().unwrap_or_default();
+    std::fs::write(confirmed.join(id), format!("{target}\n")).unwrap();
+    std::fs::write(bin.join("question.json"), question.to_string()).unwrap();
+    let stub = bin.join("kraken");
+    let text = format!(
+        "#!/bin/sh\n[ \"$CG_COORD_ROOT $*\" = '/coord coord question {id}' ] || exit 1\n\
+         exec cat \"${{0%/*}}/question.json\"\n"
+    );
+    std::fs::write(&stub, text).unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 struct Laptop {
     dir: tempfile::TempDir,
     repo: PathBuf,
@@ -222,6 +267,33 @@ impl Laptop {
     fn json(&self, rel: &str) -> serde_json::Value {
         let text = std::fs::read_to_string(self.path(rel)).unwrap_or_default();
         serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    /// `scripts/cdo-gate <args>`, with a grammar clone at `grammar`.
+    fn gate_says(&self, machine: &str, args: &[&str]) -> (Option<i32>, String) {
+        let host_path = std::env::var("PATH").unwrap();
+        let mut cmd = crate::clean_env::command("bash");
+        cmd.arg(self.repo.join("scripts/cdo-gate"))
+            .args(args)
+            .current_dir(&self.repo)
+            .env("TREE_SITTER_AL_PATH", self.path("grammar"))
+            .env(
+                "PATH",
+                format!("{}:{host_path}", self.path("bin").display()),
+            )
+            .env("KRAKEN_TARGET", "host:test");
+        said(crate::on_host(&mut cmd, machine))
+    }
+
+    /// The grammar clone, with one commit; its id.
+    fn grammar(&self) -> String {
+        let grammar = self.path("grammar");
+        self.put("grammar/a", "x");
+        crate::git::run(&grammar, &["init", "-q", "-b", "main"]);
+        crate::git::run(&grammar, &["add", "a"]);
+        crate::git::run(&grammar, &["commit", "-qm", "g"]);
+        let out = crate::git::run(&grammar, &["rev-parse", "HEAD"]).stdout;
+        String::from_utf8(out).unwrap().trim().to_owned()
     }
 
     fn rev(&self, what: &str) -> String {
@@ -491,14 +563,14 @@ fn kill_holder(f: &Path) {
 fn laptop_run_holds_its_gate_from_first_to_last_call() {
     let l = Laptop::new();
     // gate-cmd's side: is a server alive as it says `held`, and once stdin closed; who has
-    // the writing end of our stdin while the servers run.
+    // the writing end of our stdin while the servers run. (One `find`: a process per open file
+    // took seconds on a busy host, longer than the run.)
     let ssh = format!(
         r#"ls "$STUB_DIR"/cpuns.* >/dev/null 2>&1 && echo early >> "$LAPTOP/bad"
-{MID}pipe=$(readlink /proc/$$/fd/0)
-for f in /proc/[0-9]*/fd/*; do
-    [ "$(readlink "$f" 2>/dev/null)" = "$pipe" ] || continue
+{MID}pipe=$(readlink /proc/$$/fd/0); pipe=${{pipe//[!0-9]/}}
+for f in $(find /proc/[0-9]*/fd -lname "pipe:\[$pipe\]" 2>/dev/null); do
     p=${{f#/proc/}}; p=${{p%%/*}}
-    grep -q '^flags:.*1$' "/proc/$p/fdinfo/${{f##*/}}" && tr '\0' ' ' </proc/$p/cmdline >> "$LAPTOP/writers" && echo >> "$LAPTOP/writers"
+    grep -qs '^flags:.*1$' "/proc/$p/fdinfo/${{f##*/}}" && tr '\0' ' ' </proc/$p/cmdline >> "$LAPTOP/writers" && echo >> "$LAPTOP/writers"
 done
 cat >/dev/null
 for f in "$STUB_DIR"/live/[0-9]*; do
@@ -633,8 +705,8 @@ fn laptop_run_needs_power_memory_and_clock_readings() {
 fn laptop_run_has_no_verdict_when_a_proof_is_lost() {
     // Our timing's keeper killed, then a second timing of the same token and hold.
     let other_timing = format!(
-        r#"{MID}for f in /proc/[0-9]*/fd/*; do
-    case "$(readlink "$f" 2>/dev/null)" in "$CDO_SLOT_DIR"/id/timed.*) p=${{f#/proc/}}; kill -9 "${{p%%/*}}" ;; esac
+        r#"{MID}for f in $(find /proc/[0-9]*/fd -lname "$CDO_SLOT_DIR/id/timed.*" 2>/dev/null); do
+    p=${{f#/proc/}}; kill -9 "${{p%%/*}}"
 done
 bash "$LAPTOP/repo/scripts/cdo-slot" acquire x y --bind $$ --timed --caller-will-hold-gate "$LAPTOP/ids2" >&2
 cat >/dev/null"#
@@ -931,24 +1003,28 @@ fn laptop_run_needs_whole_counts_and_every_judged_row() {
     assert_eq!(code, Some(0), "{text}");
     let json = l.json("state-/out/speed.json");
     assert!(json.get("timed_host").is_none(), "{json}");
+    // ⟨TLS-330⟩ It says which test hooks it judged under: cdo-gate then writes no proof.
+    let hooks = json["test_hooks"].as_array().unwrap();
+    assert!(
+        hooks.contains(&"CDO_SPEED_WARM_MIN_SECONDS".into()),
+        "{json}"
+    );
+    // (One this test doesn't set.)
+    assert!(!hooks.contains(&"CDO_SPEED_HEAT_WATCH".into()), "{json}");
 }
 
 /// cdo-gate's two questions. `--publishes-product`: 0 with the path, 3 without one, 1 with
 /// the path and why it may not go out, else when it can't tell. `--may-publish`: yes without
 /// product code; with it only for the proof of exactly this base and tree, this machine and
 /// grammar, and the entry as it is now on master, which is open and on the base too. Product
-/// code never goes out with scripts/, not from two branches either, nor with a release
-/// profile unless only cargo's files change.
+/// code never goes out with scripts/, not from two branches either, nor with a build
+/// profile unless only cargo's files change, and then (⟨TLS-330⟩) only with the owner's yes.
 #[test]
 fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     let l = Laptop::new();
     let base = l.rev("HEAD");
+    let of_grammar = l.grammar();
     let grammar = l.path("grammar");
-    std::fs::create_dir(&grammar).unwrap();
-    crate::git::run(&grammar, &["init", "-q", "-b", "main"]);
-    l.put("grammar/a", "x");
-    crate::git::run(&grammar, &["add", "a"]);
-    crate::git::run(&grammar, &["commit", "-qm", "g"]);
     let branch = |name: &str| {
         crate::git::run(&l.repo, &["checkout", "-qb", name, &base]);
     };
@@ -959,41 +1035,51 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
         ("scripts/new", "x"),
         ("README.md", "x"),
         (".config/nextest.toml", "x"),
+        (".gitignore", "none"),
+        (".mcp.json", "{}"),
     ]);
-    let ask = |args: &[&str]| {
-        let mut cmd = crate::clean_env::command("bash");
-        cmd.arg(l.repo.join("scripts/cdo-gate"))
-            .args(args)
-            .current_dir(&l.repo)
-            .env("TREE_SITTER_AL_PATH", &grammar)
-            .env("KRAKEN_TARGET", "host:test");
-        said(crate::on_host(&mut cmd, "aarch64"))
-    };
+    let ask = |args: &[&str]| l.gate_says("aarch64", args);
     let publishes = "--publishes-product";
     assert_eq!(ask(&[publishes, &base, &docs]), (Some(3), String::new()));
 
-    // A release profile, the one that ships too, in any of cargo's files, with its
-    // sub-tables: beside cargo's own files only. Another profile is product code like any.
+    // A profile that can reach what ships, a new one too, in any of cargo's files, with its
+    // sub-tables: beside cargo's own files only, and with the owner's yes. One for our own
+    // use is product code like any.
     let fast = "[profile.release-fast]\nlto = \"fat\"";
     let ship = "[profile.release-ship]\nopt-level = 1";
     let package = "[profile.release.package.x]\nopt-level = 3";
     let other = "[profile.cdo]\nlto = true";
-    let cases: [(&[Var], i32); 7] = [
-        (&[("Cargo.toml", fast), ("src/b.rs", "x")], 1),
-        (&[("Cargo.toml", ship), ("src/b.rs", "x")], 1),
-        (&[(".cargo/config.toml", package), ("src/b.rs", "x")], 1),
-        (&[(".cargo/config", ship), ("build.rs", "x")], 1),
-        (&[("Cargo.toml", fast), ("Cargo.lock", "x")], 0),
-        (&[("Cargo.toml", fast), (".cargo/config", ship)], 0),
-        (&[("Cargo.toml", other), ("src/b.rs", "x")], 0),
+    let new = "[profile.mine]\ninherits = \"release\"";
+    let apart = "and the same landing changes a build profile: land the profile apart";
+    let alone = "and it changes a build profile";
+    let cases: [(&[Var], &str); 8] = [
+        (&[("Cargo.toml", fast), ("src/b.rs", "x")], apart),
+        (&[("Cargo.toml", ship), ("src/b.rs", "x")], apart),
+        (&[("Cargo.toml", new), ("src/b.rs", "x")], apart),
+        (&[(".cargo/config.toml", package), ("src/b.rs", "x")], apart),
+        (&[(".cargo/config", ship), ("build.rs", "x")], apart),
+        (&[("Cargo.toml", fast), ("Cargo.lock", "x")], alone),
+        (&[("Cargo.toml", fast), (".cargo/config", ship)], alone),
+        (&[("Cargo.toml", other), ("src/b.rs", "x")], ""),
     ];
-    for (i, (files, want)) in cases.iter().enumerate() {
+    for (i, (files, why)) in cases.iter().enumerate() {
         branch(&format!("profile{i}"));
         let (code, text) = ask(&[publishes, &base, &l.commit(files)]);
-        assert_eq!(code, Some(*want), "{files:?}: {text}");
-        let refused = text.contains("and a [profile.release*] section: land the profile apart");
-        assert_eq!(refused, *want == 1, "{files:?}: {text}");
+        let want = i32::from(!why.is_empty());
+        assert_eq!(code, Some(want), "{files:?}: {text}");
+        assert!(text.contains(why), "{files:?}: {text}");
     }
+    // One of our own that what ships inherits, here through another and from another file,
+    // counts like it.
+    branch("inherits");
+    let from = "[profile.release-ship]\ninherits = \"profiling\"";
+    let through = "[profile.profiling]\ninherits = \"cdo\"\n[profile.cdo]\ninherits = \"release\"";
+    let files = [("Cargo.toml", from), (".cargo/config.toml", through)];
+    let before = l.commit(&files);
+    let after = l.commit(&[(".cargo/config.toml", &format!("{through}\nopt-level = 1"))]);
+    let (code, text) = ask(&[publishes, &before, &after]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(alone), "{text}");
 
     branch("product");
     let product = l.commit(&[("src/a.rs", "x"), ("docs/a.md", "x")]);
@@ -1011,8 +1097,6 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
         assert!(text.contains(why), "{what}: {text}");
     };
     let blob = l.rev("master:scripts/timed-hosts");
-    let out = crate::git::run(&grammar, &["rev-parse", "HEAD"]).stdout;
-    let of_grammar = String::from_utf8(out).unwrap().trim().to_owned();
     let proof = |base: &str, tree: &str, entry: &str| {
         format!(
             "speed-passed base={base} tree={tree} entry={entry} host=host:test grammar={of_grammar}"
@@ -1052,7 +1136,10 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     let line = proof(&base, &tree, &blob);
     l.put(&format!("repo/.git/speed-passed/{tree}"), &line);
     let mixed = "the same landing changes scripts/new: land the scripts first";
-    let want = (Some(1), format!("src/a.rs\n{mixed}\n"));
+    let want = (
+        Some(1),
+        format!("src/a.rs\nsrc/a.rs is product code, and {mixed}\n"),
+    );
     assert_eq!(ask(&[publishes, &base, &both]), want);
     let (code, text) = may(&base, &both);
     assert_eq!(code, Some(1), "{text}");
@@ -1083,6 +1170,225 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
         &format!("[{}]", entry("trial", "q-1")),
     )]);
     refused("back in trial", "for a trial by hand only");
+}
+
+/// ⟨TLS-330⟩ What only the owner may let out (no speed check, a changed build profile, a
+/// changed timed-hosts list), on both hosts: the refusal prints the question to ask, and the
+/// yes counts only for exactly that question, about exactly this tree on this base and every
+/// reason, answered with exactly `Owner: yes`. What can be landed apart stays refused.
+#[test]
+fn only_the_owners_exact_yes_lifts_a_refusal() {
+    let l = Laptop::new();
+    let base = l.rev("HEAD");
+    let of_grammar = l.grammar();
+    let landing = |name: &str, files: &[Var]| {
+        crate::git::run(&l.repo, &["checkout", "-qb", name, &base]);
+        (l.commit(files), l.rev("HEAD^{tree}"))
+    };
+    let ship = ("Cargo.toml", "[profile.release-ship]\nopt-level = 1");
+    let hosts = format!("[{}]", entry("open", "q-2"));
+    let code = landing("code", &[("src/a.rs", "x")]);
+    let profile = landing("profile", &[ship]);
+    let list = landing("list", &[("scripts/timed-hosts", &hosts)]);
+    let docs = landing("docs", &[("docs/a.md", "x")]);
+    let scripts = landing("scripts", &[("src/a.rs", "x"), ("scripts/new", "x")]);
+    let mixed = landing("mixed", &[ship, ("src/a.rs", "x")]);
+    let bin = l.path("bin");
+    let (publishes, may) = ("--publishes-product", "--may-publish");
+
+    for machine in ["aarch64", "x86_64"] {
+        let ask = |args: &[&str]| l.gate_says(machine, args);
+        for (reasons, (commit, tree), rc) in [
+            ("speed", &code, 4),
+            ("speed,profile", &profile, 4),
+            ("entry", &list, 3),
+        ] {
+            let mut question = owner_said_yes(reasons, &base, tree);
+            let (code, text) = ask(&[publishes, &base, commit, "--no-speed"]);
+            assert_eq!(code, Some(1), "{machine} {reasons}: {text}");
+            // The question it prints is the one it takes.
+            let asked = question["text"].as_str().unwrap();
+            let asked = asked.strip_suffix("a test.").unwrap();
+            let target = question["target"].as_str().unwrap();
+            // Without `--from` the answer reaches nobody; the shell that runs it fills it in.
+            let command = format!(
+                "kraken coord ask --from \"$KRAKEN_AGENT\" --to owner --kind other --target '{target}' \"{asked}"
+            );
+            // (`profile` alone is asked for where the speed is proven.)
+            assert!(
+                text.contains(&command),
+                "{machine} {reasons}: {command}: {text}"
+            );
+            assert!(text.contains("--owner-yes=<id>"), "{text}");
+            coord_has(&bin, &question);
+            let line = |q: &serde_json::Value| {
+                format!(
+                    "owner-yes {} {reasons} {}..{}: {}\n",
+                    &OWNER_YES["--owner-yes=".len()..],
+                    &base[..8],
+                    &tree[..8],
+                    q["text"].as_str().unwrap()
+                )
+            };
+            let want = (Some(0), format!("cdo-gate: {}", line(&question)));
+            assert_eq!(ask(&[may, &base, commit, OWNER_YES]), want, "{machine}");
+            let (code, text) = ask(&[publishes, &base, commit, OWNER_YES, "--no-speed"]);
+            assert_eq!(code, Some(rc), "{machine} {reasons}: {text}");
+            assert!(text.ends_with(&line(&question)), "{text}");
+            question["answer"] = "Owner: yes".into();
+            coord_has(&bin, &question);
+            assert_eq!(ask(&[may, &base, commit, OWNER_YES]).0, Some(0));
+        }
+
+        // Anything else is a no.
+        let good = owner_said_yes("speed", &base, &code.1);
+        let refused = |question: &serde_json::Value, commit: &str, why: &str| {
+            coord_has(&bin, question);
+            let (code, text) = ask(&[may, &base, commit, OWNER_YES]);
+            assert_eq!(code, Some(1), "{machine}: {question}: {text}");
+            assert!(
+                text.contains(why),
+                "{machine}: {question}: want {why:?}: {text}"
+            );
+        };
+        let unread = "coord has no such question to the owner, or it can't be read";
+        let exact = "its answer is not exactly 'Owner: yes'";
+        let other_words = "its text doesn't start with";
+        let about = "it is about '";
+        let target = |reasons: &str, from: &str, to: &str| format!("{reasons} {from}..{to}");
+        for (field, value, why) in [
+            ("to", "kraken".to_owned(), unread),
+            ("id", "q-20261213T100000-ffffffff".to_owned(), unread),
+            (
+                "answer",
+                "Owner: yes, but time it first\n".to_owned(),
+                exact,
+            ),
+            (
+                "answer",
+                "Owner: yes\nbut time it first\n".to_owned(),
+                exact,
+            ),
+            ("answer", "owner: yes\n".to_owned(), exact),
+            ("answer", "Noted\n".to_owned(), exact),
+            ("target", target("speed", &code.0, &code.1), about),
+            ("target", target("speed", &base, &docs.1), about),
+            ("target", target("speed", &base, &code.1) + " x", about),
+            ("target", target("fast", &base, &code.1), about),
+            ("target", target("profile,speed", &base, &code.1), about),
+            ("target", target("entry", &base, &code.1), other_words),
+            ("text", "May the docs go out?".to_owned(), other_words),
+        ] {
+            let mut question = good.clone();
+            question[field] = value.into();
+            refused(&question, &code.0, why);
+        }
+        let mut open = good.clone();
+        open["answer"] = serde_json::Value::Null;
+        refused(&open, &code.0, exact);
+        refused(&serde_json::Value::Null, &code.0, unread);
+        // A landing that needs none is stopped by one that doesn't hold too.
+        refused(&good, &docs.0, about);
+        let (code_, text) = ask(&[may, &base, &code.0, "--owner-yes=q-1"]);
+        assert_eq!(code_, Some(1), "{text}");
+        assert!(text.contains("that is no coord question id"), "{text}");
+
+        // coord's yes counts only with the file of kraken's host side: a regular file that
+        // holds exactly this target on one line. The file without coord's yes: above (`open`).
+        let confirmed = bin
+            .join("owner-yes")
+            .join(&OWNER_YES["--owner-yes=".len()..]);
+        let target = good["target"].as_str().unwrap();
+        let unconfirmed = |what: &str, why: &str| {
+            let (code, text) = ask(&[may, &base, &code.0, OWNER_YES]);
+            assert_eq!(code, Some(1), "{machine}: {what}: {text}");
+            assert!(text.contains(why), "{machine}: {what}: {text}");
+        };
+        coord_has(&bin, &good);
+        for (what, line) in [
+            ("empty", String::new()),
+            ("another tree", format!("speed {base}..{}\n", docs.1)),
+            (
+                "other reasons",
+                format!("speed,profile {base}..{}\n", code.1),
+            ),
+            ("two lines", format!("{target}\n{target}\n")),
+            ("more on the line", format!("{target} x\n")),
+            ("a NUL", format!("{target}\0\n")),
+            ("no line break", target.to_owned()),
+        ] {
+            std::fs::write(&confirmed, line).unwrap();
+            unconfirmed(what, "confirmed something else");
+        }
+        std::fs::remove_file(&confirmed).unwrap();
+        unconfirmed("no file", "has not confirmed it");
+        l.put("elsewhere", target);
+        std::os::unix::fs::symlink(l.path("elsewhere"), &confirmed).unwrap();
+        unconfirmed("a link to a good file", "has not confirmed it");
+        // (A write goes through a link.)
+        std::fs::remove_file(&confirmed).unwrap();
+
+        // A good yes for other reasons than this landing needs.
+        let yes = |reasons: &str, tree: &str| owner_said_yes(reasons, &base, tree);
+        refused(&yes("profile", &code.1), &code.0, "no proof says");
+        refused(&yes("profile", &profile.1), &profile.0, "no proof says");
+        refused(
+            &yes("speed", &profile.1),
+            &profile.0,
+            "it changes a build profile",
+        );
+        refused(
+            &yes("speed", &list.1),
+            &list.0,
+            "only the owner changes that",
+        );
+        // Never: these two can be landed apart.
+        let all = "speed,profile";
+        refused(&yes(all, &scripts.1), &scripts.0, "land the scripts first");
+        refused(&yes(all, &mixed.1), &mixed.0, "land the profile apart");
+
+        // With the proof of a PASS a profile needs its own yes only, and code none, but for
+        // a run that will not check the speed.
+        let (blob, host) = match machine {
+            "x86_64" => (machine.to_owned(), machine),
+            _ => (l.rev("master:scripts/timed-hosts"), "host:test"),
+        };
+        for tree in [&code.1, &profile.1] {
+            let proof = format!(
+                "speed-passed base={base} tree={tree} entry={blob} host={host} grammar={of_grammar}"
+            );
+            l.put(&format!("repo/.git/speed-passed/{tree}"), &proof);
+        }
+        assert_eq!(ask(&[may, &base, &code.0]), (Some(0), String::new()));
+        let (code_, text) = ask(&[publishes, &base, &code.0, "--no-speed"]);
+        assert_eq!(code_, Some(1), "{text}");
+        assert!(text.contains("not with --no-speed"), "{text}");
+        let (code_, text) = ask(&[may, &base, &profile.0]);
+        assert_eq!(code_, Some(1), "{text}");
+        assert!(text.contains("--target 'profile "), "{text}");
+        coord_has(&bin, &yes("profile", &profile.1));
+        assert_eq!(ask(&[may, &base, &profile.0, OWNER_YES]).0, Some(0));
+        std::fs::remove_dir_all(l.path("repo/.git/speed-passed")).unwrap();
+    }
+}
+
+/// The real cdo-gate looks for the owner's yes in the one folder only kraken's host side can
+/// write, set once and used once, both with nothing a caller gives (every other test runs a
+/// copy with its own).
+#[test]
+fn the_folder_of_the_owners_yes_is_a_constant() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cdo-gate");
+    let text = std::fs::read_to_string(script).unwrap();
+    let line = format!("owner_yes_dir={}", crate::gate_scripts::OWNER_YES_DIR);
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.starts_with('#') && l.contains("owner_yes_dir"))
+        .collect();
+    assert_eq!(lines, [line.as_str(), "    file=$owner_yes_dir/$1"]);
+    assert_eq!(
+        crate::gate_scripts::OWNER_YES_DIR,
+        "/run/kraken-secrets/owner-yes"
+    );
 }
 
 /// land's rule for product code in a branch is cdo-gate's for a landing.

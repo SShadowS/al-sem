@@ -2039,6 +2039,9 @@ impl Fixture {
         .unwrap();
         // merge-and-push starts `python3 scripts/cdo-speed --warm` in the background.
         std::fs::write(self.repo.join("scripts/cdo-speed"), "pass\n").unwrap();
+        // ⟨TLS-330⟩ It asks cdo-gate `--may-publish` on every host: here always yes (the
+        // question itself: land_script's and timed_host's tests).
+        std::fs::write(self.repo.join("scripts/cdo-gate"), "exit 0\n").unwrap();
         self.git(&["add", "scripts"]);
         self.git(&["commit", "-qm", "merge-and-push"]);
         self.git(&["branch", "master"]);
