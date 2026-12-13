@@ -428,6 +428,25 @@ pub(crate) fn copy_gate_scripts(repo: &std::path::Path) {
             .join(f);
         std::fs::copy(from, scripts.join(f)).unwrap();
     }
+    let bin = repo.parent().unwrap().join("bin");
+    own_owner_yes_folder(&scripts.join("cdo-gate"), &bin);
+}
+
+/// ⟨TLS-330⟩ Where cdo-gate looks for what kraken's host side wrote about an owner's yes.
+pub(crate) const OWNER_YES_DIR: &str = "/run/kraken-secrets/owner-yes";
+
+/// Give a test's own cdo-gate at `script` (a copy, or a link, replaced by one) the folder
+/// `<bin>/owner-yes` instead, so no test reads the real one.
+pub(crate) fn own_owner_yes_folder(script: &std::path::Path, bin: &std::path::Path) {
+    let text = std::fs::read_to_string(script).unwrap();
+    let mode = std::fs::metadata(script).unwrap().permissions();
+    let real = format!("\nowner_yes_dir={OWNER_YES_DIR}\n");
+    assert_eq!(text.matches(&real).count(), 1, "cdo-gate's {real}");
+    let own = format!("\nowner_yes_dir='{}'\n", bin.join("owner-yes").display());
+    // Never write through a link into the real script.
+    std::fs::remove_file(script).unwrap();
+    std::fs::write(script, text.replace(&real, &own)).unwrap();
+    std::fs::set_permissions(script, mode).unwrap();
 }
 
 /// `name` on PATH (the real tool a test's wrapper hands over to).

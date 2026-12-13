@@ -53,8 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for one landing: land nothing else while it is open, or master moves and it must be asked again. It
   is in the output, in `land`'s verdict file and in its PASS line. On a machine that may not time, a
   landing with a `speed` yes runs the CDO phases with `--no-speed` by itself.
-- **What it does not protect against.** coord does not say who wrote an answer, so any process in our
-  container could write one. It stops mistakes, not a forged answer. TLS-334 adds who answered.
+- **Who wrote the yes.** Any process in our container can write into coord, so the answer alone does not
+  count. After a plain yes kraken's host side also writes `/run/kraken-secrets/owner-yes/<question id>`,
+  in a folder that is read-only for us, and its one line must be exactly the question's target. No
+  option or variable names another folder. The file proves that kraken's host side wrote it, not more.
 - **Build profiles.** Every profile counts but `dev`, `test`, `cdo` and `profiling`, so a new one does by
   itself. A change to one lands apart from other product code and needs the owner's yes.
 - **`merge-and-push` keeps to the master it checked.** It reads origin's master again right before

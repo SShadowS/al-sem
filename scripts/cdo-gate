@@ -490,23 +490,30 @@ Then land nothing else, and give the answered question's id: --owner-yes=<id>"
 # nothing else (a condition is something no script can read). Sets p_allowed, the reasons it
 # covers, and p_yes, its line for the log; on 1 p_why. The base makes it good for one landing:
 # after the push origin's master is another commit.
-# It stops mistakes, not a forged answer: coord does not say who wrote an answer, so any process
-# in our container could write one (TLS-334 adds that).
+# Any process here can write an answer into coord, so kraken's host side also writes the
+# question's target to <owner_yes_dir>/<question id>, in a folder that is read-only here. That
+# file proves that kraken's host side wrote it, not more. It is read each time, never kept.
+# Constant on purpose: no variable, option or test hook may name another folder.
+owner_yes_dir=/run/kraken-secrets/owner-yes
 owner_yes() {
-    local q target reasons sentence
+    local q target reasons sentence file said
     p_why="the owner's yes '$1' doesn't count: "
     [[ "$1" =~ ^q-[0-9]{8}T[0-9]{6}-[0-9a-f]{8}$ ]] || { p_why+="that is no coord question id"; return 1; }
     q=$(timeout 30 env CG_COORD_ROOT=/coord kraken coord question "$1" 2>/dev/null) \
         && target=$(jq -er --arg id "$1" 'select(.id == $id and .to == "owner") | .target' <<<"$q" 2>/dev/null) \
         || { p_why+="coord has no such question to the owner, or it can't be read"; return 1; }
     reasons=${target%% *}
-    [[ "$reasons" != profile,speed ]] || reasons=speed,profile
-    [[ "${target#* }" == "$2..$3" ]] && sentence=$(owner_sentence "$reasons" "$2" "$3") \
+    [[ "$target" == "$reasons $2..$3" ]] && sentence=$(owner_sentence "$reasons" "$2" "$3") \
         || { p_why+="it is about '$target', and this is $2..$3"; return 1; }
     jq -e --arg s "$sentence" '.text | startswith($s)' <<<"$q" >/dev/null 2>&1 \
         || { p_why+="its text doesn't start with '$sentence'"; return 1; }
     jq -e '.answer == "Owner: yes" or .answer == "Owner: yes\n"' <<<"$q" >/dev/null 2>&1 \
         || { p_why+="its answer is not exactly 'Owner: yes'"; return 1; }
+    file=$owner_yes_dir/$1
+    [[ -f "$file" && ! -L "$file" ]] && said=$(cat "$file" 2>/dev/null && echo .) \
+        || { p_why+="kraken's host side has not confirmed it: no regular file $file that can be read"; return 1; }
+    [[ "$said" == "$reasons $2..$3"$'\n.' ]] \
+        || { p_why+="kraken's host side confirmed something else: $file doesn't hold just '$reasons $2..$3'"; return 1; }
     p_why="" p_allowed=$reasons
     p_yes="owner-yes $1 $reasons ${2:0:8}..${3:0:8}: $(jq -r '.text | gsub("[[:cntrl:]]"; " ")' <<<"$q")"
 }

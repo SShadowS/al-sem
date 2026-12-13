@@ -82,12 +82,16 @@ pub(crate) fn owner_said_yes(reasons: &str, base: &str, tree: &str) -> serde_jso
     })
 }
 
-/// A stub `kraken` in `bin` whose coord folder is /coord and holds that one question.
+/// A stub `kraken` in `bin` whose coord folder is /coord and holds that one question, and the
+/// file kraken's host side writes for a yes to it (`own_owner_yes_folder`).
 pub(crate) fn coord_has(bin: &Path, question: &serde_json::Value) {
-    std::fs::create_dir_all(bin).unwrap();
+    let id = &OWNER_YES["--owner-yes=".len()..];
+    let confirmed = bin.join("owner-yes");
+    std::fs::create_dir_all(&confirmed).unwrap();
+    let target = question["target"].as_str().unwrap_or_default();
+    std::fs::write(confirmed.join(id), format!("{target}\n")).unwrap();
     std::fs::write(bin.join("question.json"), question.to_string()).unwrap();
     let stub = bin.join("kraken");
-    let id = &OWNER_YES["--owner-yes=".len()..];
     let text = format!(
         "#!/bin/sh\n[ \"$CG_COORD_ROOT $*\" = '/coord coord question {id}' ] || exit 1\n\
          exec cat \"${{0%/*}}/question.json\"\n"
@@ -1248,6 +1252,7 @@ fn only_the_owners_exact_yes_lifts_a_refusal() {
             ("target", target("speed", &base, &docs.1), about),
             ("target", target("speed", &base, &code.1) + " x", about),
             ("target", target("fast", &base, &code.1), about),
+            ("target", target("profile,speed", &base, &code.1), about),
             ("target", target("entry", &base, &code.1), other_words),
             ("text", "May the docs go out?".to_owned(), other_words),
         ] {
@@ -1264,6 +1269,39 @@ fn only_the_owners_exact_yes_lifts_a_refusal() {
         let (code_, text) = ask(&[may, &base, &code.0, "--owner-yes=q-1"]);
         assert_eq!(code_, Some(1), "{text}");
         assert!(text.contains("that is no coord question id"), "{text}");
+
+        // coord's yes counts only with the file of kraken's host side: a regular file that
+        // holds exactly this target on one line. The file without coord's yes: above (`open`).
+        let confirmed = bin
+            .join("owner-yes")
+            .join(&OWNER_YES["--owner-yes=".len()..]);
+        let target = good["target"].as_str().unwrap();
+        let unconfirmed = |what: &str, why: &str| {
+            let (code, text) = ask(&[may, &base, &code.0, OWNER_YES]);
+            assert_eq!(code, Some(1), "{machine}: {what}: {text}");
+            assert!(text.contains(why), "{machine}: {what}: {text}");
+        };
+        coord_has(&bin, &good);
+        for (what, line) in [
+            ("empty", String::new()),
+            ("another tree", format!("speed {base}..{}\n", docs.1)),
+            (
+                "other reasons",
+                format!("speed,profile {base}..{}\n", code.1),
+            ),
+            ("two lines", format!("{target}\n{target}\n")),
+            ("more on the line", format!("{target} x\n")),
+        ] {
+            std::fs::write(&confirmed, line).unwrap();
+            unconfirmed(what, "confirmed something else");
+        }
+        std::fs::remove_file(&confirmed).unwrap();
+        unconfirmed("no file", "has not confirmed it");
+        l.put("elsewhere", target);
+        std::os::unix::fs::symlink(l.path("elsewhere"), &confirmed).unwrap();
+        unconfirmed("a link to a good file", "has not confirmed it");
+        // (A write goes through a link.)
+        std::fs::remove_file(&confirmed).unwrap();
 
         // A good yes for other reasons than this landing needs.
         let yes = |reasons: &str, tree: &str| owner_said_yes(reasons, &base, tree);
@@ -1307,6 +1345,24 @@ fn only_the_owners_exact_yes_lifts_a_refusal() {
         assert_eq!(ask(&[may, &base, &profile.0, OWNER_YES]).0, Some(0));
         std::fs::remove_dir_all(l.path("repo/.git/speed-passed")).unwrap();
     }
+}
+
+/// The real cdo-gate looks for the owner's yes in the one folder only kraken's host side can
+/// write, set once and by nothing a caller gives (every other test runs a copy with its own).
+#[test]
+fn the_folder_of_the_owners_yes_is_a_constant() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cdo-gate");
+    let text = std::fs::read_to_string(script).unwrap();
+    let line = format!("owner_yes_dir={}", crate::gate_scripts::OWNER_YES_DIR);
+    let set: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.starts_with('#') && l.contains("owner_yes_dir") && !l.contains("$owner_"))
+        .collect();
+    assert_eq!(set, [line.as_str()]);
+    assert_eq!(
+        crate::gate_scripts::OWNER_YES_DIR,
+        "/run/kraken-secrets/owner-yes"
+    );
 }
 
 /// land's rule for product code in a branch is cdo-gate's for a landing.

@@ -446,6 +446,8 @@ fn repo() -> Repo {
             std::os::unix::fs::symlink(e.path(), r.scripts().join(e.file_name())).unwrap();
         }
     }
+    let gate = r.scripts().join("cdo-gate");
+    crate::gate_scripts::own_owner_yes_folder(&gate, &r.root.join("bin"));
     std::fs::write(
         r.scripts().join("mem-floor"),
         format!(
