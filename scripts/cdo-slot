@@ -30,6 +30,10 @@
 #       Exit 0: taken. Exit 4: already yours, nothing to release: the holder's
 #       CDO_SLOT_TOKEN is in the environment (a script's hold, shared with what
 #       it starts), or this Claude session holds it unbound (by hand).
+#       ⟨TLS-325⟩ In a small container (scripts/mem-floor `mem_small`) only the token
+#       shares a hold: a bound acquire or a `run` under this session's hand hold is
+#       refused (exit 1: release it, then run again), since two of them would start
+#       their heavy work side by side.
 #       --timed (needs --bind; TLS-89): a timing runs in the hold, taken or
 #       shared, while the bound process lives, so no build may. It takes the
 #       timing lock first (the guard then refuses new builds and tests), then
@@ -64,6 +68,11 @@
 #   probe
 #       For the guard: `held=<0|1> own=<0|1> timed=<0|1>` (own: this Claude
 #       session's hold, bound or not), then the hold's and the timing's lines.
+#   probe --small
+#       ⟨TLS-325⟩ The same with ` small=<0|1>` at the end of the first line: whether
+#       this container is too small for a build beside a hold (an answer that cannot
+#       be worked out is 1). `own` is 1 here for the hold's CDO_SLOT_TOKEN too: without
+#       a session id it says whether the caller is one of the holder's own steps.
 #   enter [--wait] <name>
 #       For a build entry point (scripts/build-entry, TLS-135), the caller (this
 #       process's parent). It records the caller first (`entries/<pid>.<start
@@ -548,12 +557,13 @@ load_awake() {
     source "$lib"
 }
 # ⟨TLS-322⟩ The memory rule (scripts/mem-floor), loaded as load_awake's: only for an
-# acquire or run with a floor.
+# acquire or run. ⟨TLS-325⟩ With a floor of 0 too (land's): `small` is its own question.
+small=0
 load_mem() {
-    [[ "$mem_min" != 0 ]] || return 0
     # shellcheck source=mem-floor
     source "$(dirname "$0")/mem-floor" || die "scripts/mem-floor is missing: the memory rule needs it; nothing was taken"
     mem_min=${mem_min:-$(mem_floor_gb)}
+    ! mem_small || small=1
 }
 # At least 2 s: the readings are whole seconds (one that crossed a second
 # boundary moves by 1; review, sol), and a real suspend lasts far longer.
@@ -1987,6 +1997,10 @@ acquire() {
         case "$st" in
             mine)
                 dequeue
+                # ⟨TLS-325⟩ Shared by session only (`field`: the status `state` read).
+                if ((small)) && [[ -n "$bind" && "$(field token)" != "$me_token" ]]; then
+                    die "not taken: $(describe), by hand, and this container is too small to share it: release your hold (scripts/cdo-slot release), then run this again; it takes its own"
+                fi
                 taken_hid=$hid
                 echo "cdo-slot: already yours ($(describe)); nothing to do"
                 return 4
@@ -2291,11 +2305,20 @@ case "$cmd" in
         exit 1
         ;;
     probe)
-        (($# == 0)) || { usage >&2; exit 2; }
+        [[ $# == 0 || "$*" == --small ]] || { usage >&2; exit 2; }
         state
         t=0
         timed_now && t=1
-        echo "held=$([[ "$st" == free ]] && echo 0 || echo 1) own=$own timed=$t"
+        said=""
+        if (($#)); then
+            # A mem-floor that cannot be read is "small", as a limit that cannot be.
+            small=1
+            # shellcheck source=mem-floor
+            if source "$(dirname "$0")/mem-floor" 2>/dev/null && ! mem_small; then small=0; fi
+            [[ "$st" != mine ]] || own=1
+            said=" small=$small"
+        fi
+        echo "held=$([[ "$st" == free ]] && echo 0 || echo 1) own=$own timed=$t$said"
         [[ "$st" == free ]] || describe
         ((t)) && timed_describe
         exit 0

@@ -5991,7 +5991,7 @@ fn cdo_slot_a_clock_that_stops_reading_falls_back_to_wall_time() {
     let real = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/host-suspended");
     let bin = link_folder(
         &s,
-        &["cdo-slot", "awake-clock"],
+        &["cdo-slot", "awake-clock", "mem-floor"],
         Some(&format!(
             "d=$(dirname \"$0\")\n[[ -e \"$d/read-once\" ]] && exit 1\n: >\"$d/read-once\"\nexec '{real}' \"$@\""
         )),
@@ -6091,7 +6091,7 @@ fn cdo_slot_fall_back_does_not_charge_a_suspend_in_the_last_good_read() {
     let real = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/host-suspended");
     let bin = link_folder(
         &s,
-        &["cdo-slot", "awake-clock"],
+        &["cdo-slot", "awake-clock", "mem-floor"],
         Some(&format!(
             "d=$(dirname \"$0\")\nexport CDO_HOST_SUSPENDED_FILE=\"$d/suspended\"\n\
              if [[ \"$1\" == --clocks ]]; then\n\
@@ -6140,7 +6140,7 @@ fn cdo_slot_a_clock_read_that_hangs_is_a_failed_read() {
     let real = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/host-suspended");
     let bin = link_folder(
         &s,
-        &["cdo-slot", "awake-clock"],
+        &["cdo-slot", "awake-clock", "mem-floor"],
         Some(&format!(
             "d=$(dirname \"$0\")\n\
              if [[ \"$1\" == --clocks && -e \"$d/read-once\" ]]; then trap '' TERM; exec sleep 600; fi\n\
@@ -6179,7 +6179,7 @@ fn cdo_slot_a_plain_suspended_read_that_hangs_is_cut() {
     let real = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/host-suspended");
     let bin = link_folder(
         &s,
-        &["cdo-slot", "awake-clock"],
+        &["cdo-slot", "awake-clock", "mem-floor"],
         Some(&format!(
             "[[ \"$1\" == --clocks ]] || {{ trap '' TERM; exec sleep 600; }}\nexec '{real}' \"$@\""
         )),
@@ -6228,7 +6228,7 @@ fn cdo_slot_go_taken_during_the_deadline_read_is_a_go() {
          exec '{real}' \"$@\"",
         slot.display()
     );
-    let bin = link_folder(&s, &["cdo-slot", "awake-clock"], Some(&stub));
+    let bin = link_folder(&s, &["cdo-slot", "awake-clock", "mem-floor"], Some(&stub));
     let mut held = Reap(
         s.cmd_at(
             &bin.join("cdo-slot"),
@@ -6279,7 +6279,7 @@ fn cdo_slot_an_old_clock_says_the_wall_clock_counts_the_suspend() {
     let s = Slot::new();
     let bin = link_folder(
         &s,
-        &["cdo-slot", "awake-clock"],
+        &["cdo-slot", "awake-clock", "mem-floor"],
         Some("cat \"$(dirname \"$0\")/suspended\""),
     );
     let reading = bin.join("suspended");
@@ -6997,6 +6997,7 @@ fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
     for f in [
         "cdo-slot",
         "awake-clock",
+        "mem-floor",
         "host-suspended",
         // TLS-190: host-suspended's window modes (ci-steps perf-bounds, all).
         "suspend_log.py",
@@ -10981,5 +10982,82 @@ fn cdo_slot_guard_refuses_a_build_into_a_publishing_target() {
     ] {
         let (code, text) = s.guard("B", c);
         assert_eq!(code, Some(0), "{c}: {text}");
+    }
+}
+
+/// ⟨TLS-325⟩ A stand-in cgroup folder of a container with a `gib` GB limit.
+pub(crate) fn container_of(gib: u64) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("memory.max"), format!("{}\n", gib << 30)).unwrap();
+    dir
+}
+
+/// ⟨TLS-325⟩ `probe --small` adds `small=` to the decision line, and its `own` is also
+/// the hold's token's. Plain `probe` (land and older guards read it) keeps its line.
+#[test]
+fn cdo_slot_probe_small_says_the_container_and_the_token() {
+    let s = Slot::new();
+    let (c17, c48) = (container_of(17), container_of(48));
+    let at17 = ("CDO_GATE_CGROUP", c17.path().to_str().unwrap());
+    let at48 = ("CDO_GATE_CGROUP", c48.path().to_str().unwrap());
+    let ask = |session: &str, args: &[&str], env: &[(&str, &str)]| {
+        let (code, text) = s.run(session, args, env);
+        assert_eq!(code, Some(0), "{text}");
+        text.lines().next().unwrap_or_default().to_string()
+    };
+    let small = ["probe", "--small"];
+    assert_eq!(ask("A", &small, &[at17]), "held=0 own=0 timed=0 small=1");
+    let holder = sleeper();
+    let pid = holder.id().to_string();
+    let token = ("CDO_SLOT_TOKEN", "t325");
+    let bound = ["acquire", "land", "bound", "--bind", &pid];
+    assert_eq!(s.run("A", &bound, &[token]).0, Some(0));
+    assert_eq!(ask("B", &["probe"], &[at17]), "held=1 own=0 timed=0");
+    for (session, env, want) in [
+        ("B", vec![at17], "held=1 own=0 timed=0 small=1"),
+        ("B", vec![at48], "held=1 own=0 timed=0 small=0"),
+        ("A", vec![at17], "held=1 own=1 timed=0 small=1"),
+        ("", vec![at17], "held=1 own=0 timed=0 small=1"),
+        ("", vec![at17, token], "held=1 own=1 timed=0 small=1"),
+    ] {
+        assert_eq!(ask(session, &small, &env), want, "{session:?} {env:?}");
+    }
+    assert_eq!(s.run("A", &["probe", "--big"], &[]).0, Some(2));
+}
+
+/// ⟨TLS-325⟩ In a small container a hold taken by hand is not shared by session: a
+/// bound acquire (cdo-gate's) and a `run` are refused and say what to do, so two of
+/// them never start their heavy work side by side. The holder's token still shares, and
+/// a container of 24 GB or more shares by session as before.
+#[test]
+fn cdo_slot_small_container_shares_by_token_only() {
+    let s = Slot::new();
+    let (c17, c48) = (container_of(17), container_of(48));
+    let at17 = ("CDO_GATE_CGROUP", c17.path().to_str().unwrap());
+    let at48 = ("CDO_GATE_CGROUP", c48.path().to_str().unwrap());
+    let worker = sleeper();
+    let pid = worker.id().to_string();
+    let bound = ["acquire", "cdo-gate", "gate", "--wait", "--bind", &pid];
+    let run = ["run", "lane", "cmd", "--", "echo", "ran"];
+    let token = ("CDO_SLOT_TOKEN", "t325");
+    assert_eq!(
+        s.run("A", &["acquire", "lane", "by hand"], &[token, at17])
+            .0,
+        Some(0)
+    );
+    for args in [&bound[..], &run[..]] {
+        let (code, text) = s.run("A", args, &[at17]);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(
+            text.contains("release your hold (scripts/cdo-slot release), then run this again"),
+            "{text}"
+        );
+        assert!(!text.contains("\nran"), "{text}");
+        assert_eq!(s.probe(), "held=1 own=0 timed=0", "the hold stays");
+    }
+    assert_eq!(s.run("A", &bound, &[at17, token]).0, Some(4), "the token");
+    for (args, code) in [(&bound[..], 4), (&run[..], 0)] {
+        let (got, text) = s.run("A", args, &[at48]);
+        assert_eq!(got, Some(code), "{args:?}: {text}");
     }
 }

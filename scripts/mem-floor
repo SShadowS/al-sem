@@ -10,6 +10,9 @@
 #   mem_floor_gb     the floor in GB: min(20, the container's limit - 4), at least 1;
 #                    20 with no limit or one that cannot be read.
 #   mem_free_said    the last mem_fits' readings in words.
+#   mem_small        ⟨TLS-325⟩ whether this container is too small for a build beside a
+#                    CDO hold: its limit is below 24 GB, or cannot be read. A host with
+#                    no limit is not small.
 #
 # Hand-written stand-ins for the machine's files, for tests (a real gate sets none):
 # test-hooks: CDO_GATE_CGROUP CDO_GATE_MEMINFO
@@ -61,6 +64,11 @@ mem_floor_gb() {
     ((gb <= 20)) || gb=20
     ((gb >= 1)) || gb=1
     echo "$gb"
+}
+mem_small() {
+    local max
+    max=$(container_limit_mib)
+    [[ "$max" != unlimited ]] && { [[ ! "$max" =~ ^[0-9]+$ ]] || ((max < 24 * 1024)); }
 }
 mem_free_said() {
     local host=$mem_host box=$mem_container

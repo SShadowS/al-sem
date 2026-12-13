@@ -2472,6 +2472,40 @@ fn mem_floor_judges_host_and_container() {
     assert_eq!(rule(60, Some(&l48), None), "20 short 49152 unknown");
 }
 
+/// ⟨TLS-325⟩ `mem_small`: a container whose limit is below 24 GB, or cannot be read, is
+/// too small for a build beside a CDO hold; one of 24 GB or more, and a host with no
+/// limit, is not.
+#[cfg(unix)]
+#[test]
+fn mem_small_is_a_limit_below_24_gb_or_unreadable() {
+    let cg = tempfile::tempdir().unwrap();
+    let small = |max: Option<String>| {
+        let file = cg.path().join("memory.max");
+        let _ = std::fs::remove_file(&file);
+        if let Some(max) = max {
+            std::fs::write(&file, format!("{max}\n")).unwrap();
+        }
+        let out = crate::clean_env::command("bash")
+            .args([
+                "-c",
+                "source \"$1\"; if mem_small; then echo small; else echo big; fi",
+                "_",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/mem-floor"),
+            ])
+            .env("CDO_GATE_CGROUP", cg.path())
+            .output()
+            .expect("spawn bash");
+        String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+    };
+    let mib = |n: u64| Some((n << 20).to_string());
+    for max in [mib(17 << 10), mib(24 * 1024 - 1), Some("garbage".into())] {
+        assert_eq!(small(max.clone()), "small", "{max:?}");
+    }
+    for max in [mib(24 << 10), mib(48 << 10), Some("max".into()), None] {
+        assert_eq!(small(max.clone()), "big", "{max:?}");
+    }
+}
+
 /// TLS-32 review r3-r4 (sol): a TERM sent to the gate's PID alone, during its
 /// build phase, stops the gate at once (exit 130) and the phase's processes
 /// with it. A stub `cargo` first on `PATH` sleeps (as a long build would) and
@@ -2716,6 +2750,7 @@ impl Throwaway {
             "target_heal.py",
             "cdo-slot",
             "awake-clock",
+            "mem-floor",
             "host-suspended",
         ] {
             let text =
@@ -15490,6 +15525,7 @@ fn run_pre_commit(repo_name: &str, real_check_goldens: bool, stage: impl FnOnce(
             "target_heal.py",
             "cdo-slot",
             "awake-clock",
+            "mem-floor",
             "host-suspended",
         ] {
             std::fs::copy(
