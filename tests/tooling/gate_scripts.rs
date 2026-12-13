@@ -402,7 +402,7 @@ fn cdo_gate_only_runs_and_judges_just_its_subset() {
 
 /// Copies cdo-gate and the scripts it runs under `--only` into `<repo>/scripts`.
 #[cfg(unix)]
-fn copy_gate_scripts(repo: &std::path::Path) {
+pub(crate) fn copy_gate_scripts(repo: &std::path::Path) {
     let scripts = repo.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
     for f in [
@@ -1482,7 +1482,7 @@ fn timed_scripts_stop_before_slot_and_build_off_x86_64() {
     let no_phase = "cdo-gate: FAIL: the speed phase can't run on this host (aarch64) until TLS-323";
     std::fs::create_dir(repo.join("src")).unwrap();
     std::fs::write(repo.join("src/x.rs"), "fn x() {}\n").unwrap();
-    let no_timing = "no timed run on this host (aarch64) until TLS-323: built and";
+    let no_timing = "no timed run on this host (aarch64): KRAKEN_TARGET is not set";
     for (program, script, args, exit, why) in [
         ("bash", "cdo-gate", &[ws][..], 1, no_phase),
         ("python3", "cdo-speed", &[ws], 2, no_timing),
@@ -8373,6 +8373,21 @@ fn speed_with_stub(
     extra: &[&str],
     env: &[(&str, &str)],
 ) -> (Option<i32>, String) {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed");
+    speed_with_stub_of(dir, script.as_ref(), "x86_64", load, extra, env)
+}
+
+/// ⟨TLS-323⟩ [`speed_with_stub`] with the cdo-speed at `script`, on a host whose `uname -m`
+/// says `machine`.
+#[cfg(target_os = "linux")]
+pub(crate) fn speed_with_stub_of(
+    dir: &std::path::Path,
+    script: &std::path::Path,
+    machine: &str,
+    load: &str,
+    extra: &[&str],
+    env: &[(&str, &str)],
+) -> (Option<i32>, String) {
     use std::os::unix::fs::PermissionsExt;
     let stub = dir.join("alsem");
     std::fs::write(&stub, SPEED_STUB).unwrap();
@@ -8402,7 +8417,7 @@ fn speed_with_stub(
     let mut cmd = crate::clean_env::command("python3");
     private_slot(&mut cmd, dir);
     cmd.arg(&reaper)
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .arg(script)
         .arg(&ws)
         .args(["--base-exe"])
         .arg(&stub)
@@ -8450,6 +8465,9 @@ fn speed_with_stub(
         } else {
             cmd.env(k, v);
         }
+    }
+    if machine != "x86_64" {
+        crate::on_host(&mut cmd, machine);
     }
     let out = cmd.output().expect("spawn python3 scripts/cdo-speed");
     let text = format!(

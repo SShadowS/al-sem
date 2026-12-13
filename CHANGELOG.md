@@ -18,6 +18,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and two more) now wait until it is gone. On a busy machine it lived on for some milliseconds, the
   step still saw it, and a gate failed.
 
+### Added (TLS-323: timed runs off x86-64, on an approved machine that holds its gate still)
+
+- **Which machine may time.** `scripts/timed-hosts` lists the machines off x86-64 that may run timed
+  work. It has no entry yet, so nothing changes there until the owner approves one. Only master's copy
+  counts, so a branch cannot approve itself. An entry gives the machine's name (`KRAKEN_TARGET`), its
+  state (`trial` or `open`), memory floor, build jobs, CPUs and the owner's decision; any field
+  missing, unknown or given twice refuses. `cdo-speed --timed-host` says what it gives: exit 0 open
+  (every x86-64 host, without reading anything), 3 only a trial by hand, anything else no, and why.
+- **The laptop is kept still.** Off x86-64 cdo-speed asks the laptop's gate (`gate-cmd`'s `hold`,
+  through the new `remote-gate --hold`) to keep test runs and pushes out, from before the first timed
+  call until its servers are closed. Nothing is timed without the exact line `gate-cmd: held`.
+- **No verdict without its proofs.** There the run also needs mains power, a memory limit, a count of
+  processes killed for memory and a readable suspend clock. A gate hold, an own slot timing (checked by
+  its exact ids) or mains power that did not last to the end makes the run VOID (exit 66). A memory
+  kill, or a count or clock that cannot be read afterwards, leaves it without a verdict (exit 2). No
+  heat rule applies there.
+- **`cdo-slot`**: off x86-64 `--timed` is still refused, but for `acquire --timed
+  --caller-will-hold-gate <file>` on an approved machine, which writes the ids of its hold and timing;
+  `probe --ids` says whether exactly those still stand. `run --timed` stays refused there.
+
+On server1 no result, exit code or file read changes.
+
 ### Changed (TLS-327: cdo-before-after checks in before it builds, and runs off x86-64 without seconds)
 
 - **It checks in.** `scripts/cdo-before-after` built both sides without telling the CDO slot, so its

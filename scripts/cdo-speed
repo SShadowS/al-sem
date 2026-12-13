@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
-# cdo-slot-guard: build cdo info-any=-h,--help values=--warm,--base,--head,--base-exe,--head-exe,--rounds,--max-rounds,--out,--warm-samples
+# cdo-slot-guard: build cdo info-any=-h,--help,--timed-host values=--warm,--base,--head,--base-exe,--head-exe,--rounds,--max-rounds,--out,--warm-samples
 __doc__ = """scripts/cdo-speed: the CDO speed and memory gate (docs/engine-limits.md L14).
 
 Usage:
@@ -326,7 +326,9 @@ TEST_HOOKS = ("CDO_SPEED_INSTR_ATTACH_S", "CDO_SPEED_INSTR_STOP_S",  # TLS-164
               "CDO_SPEED_SERVER_EXIT_S", "CDO_SPEED_CLOSE_WAIT_S", "CDO_SPEED_THERMAL_DIR",
               # TLS-312: honoured only under a test (`HEAT_TEST_HOOKS`)
               "CDO_SPEED_HEAT_WATCH", "CDO_SPEED_HEAT_SAMPLE_S", "CDO_SPEED_PKG_VOID_S",
-              "CDO_SPEED_THERMAL_READ_HANG", "CDO_SPEED_TEST_BARRIERS")
+              "CDO_SPEED_THERMAL_READ_HANG", "CDO_SPEED_TEST_BARRIERS",
+              # TLS-323: off x86-64 only, and only under a test (`GATE_TEST_HOOKS`)
+              "CDO_SPEED_GATE_START_S", "CDO_SPEED_GATE_END_S", "CDO_SPEED_POWER_DIR")
 # ⟨TLS-312⟩ Refused outside a live test mark (`under_test`), as CDO_SPEED_THERMAL_DIR:
 # each can switch the heat watch off or change what it sees.
 HEAT_TEST_HOOKS = ("CDO_SPEED_THERMAL_DIR", "CDO_SPEED_HEAT_WATCH", "CDO_SPEED_HEAT_SAMPLE_S",
@@ -723,7 +725,11 @@ ADMIT_VOID = []
 def stop_if_void_at_admission(block):
     """⟨TLS-312 r1, Fable M4⟩ A block whose fresh admission read is already at the
     VOID level cannot count: stop the run now (a "cannot run" stop, VOID 66 from
-    the block's watch record) rather than time it to the end. Not in the A/A."""
+    the block's watch record) rather than time it to the end. Not in the A/A. ⟨TLS-323⟩
+    The same for a block that starts with the laptop's gate hold already lost."""
+    if GATE and GATE.p.poll() is not None:
+        raise SystemExit(f"cdo-speed: the laptop's gate hold had ended (exit {GATE.p.returncode}) "
+                         f"as {block} started: stopped before its timed work")
     rec = HEAT[-1][1] if HEAT and HEAT[-1][0] == block else None
     c = (rec or {}).get("admit_fresh_c")
     if not AA_MODE and c is not None and c >= ACPITZ_VOID_C:
@@ -1016,8 +1022,17 @@ def heat_void():
 def void_now(calls_only=False):
     """⟨TLS-312⟩ (VOID line or None, speed.json's `void` list): a host suspend
     (TLS-190; `calls_only` as Suspends.void) and the heat rule, both reasons on one
-    line when both hold. Never in the A/A mode (it judges nothing)."""
+    line when both hold. Never in the A/A mode (it judges nothing). ⟨TLS-323⟩ Off x86-64
+    the gate hold is ended first (GateHold.finish: call this only once the servers are
+    closed), and what it lost voids the run too; no heat rule there."""
+    if GATE:
+        GATE.finish()
     line, void = SUSPENDS.void(calls_only) if SUSPENDS is not None else (None, [])
+    if GATE:
+        tail = ": nothing is judged; re-run"
+        if GATE.void:
+            line = (f"{line.removesuffix(tail)}; " if line else "VOID: ") + "; ".join(GATE.void) + tail
+        return line, void + [dict(where="the timing", why=w, source="gate") for w in GATE.void]
     heat = heat_void()
     if not heat or AA_MODE:
         return line, void
@@ -1583,24 +1598,230 @@ def warm_entry(repo):
 
 
 def no_timed_host():
-    """⟨TLS-322⟩ Why this host can't time anything, or None. Every mode of cdo-speed stops
-    then, --warm too: its binary would wait unused until TLS-323. ⟨TLS-327⟩
-    cdo-before-after asks too, and measures without seconds."""
+    """⟨TLS-322⟩ Why this host is not one whose timed runs need no approval (x86-64), or
+    None. cdo-speed then goes on only where `timed_host` says so (TLS-323); ⟨TLS-327⟩
+    cdo-before-after asks too, and measures without seconds there, approved or not."""
     arch = subprocess.run(["uname", "-m"], capture_output=True, text=True).stdout.strip()
-    return None if arch == "x86_64" else f"no timed run on this host ({arch}) until TLS-323"
+    return None if arch == "x86_64" else f"no timed run on this host ({arch})"
 
 
-def timed_hold(repo):
+TIMED_HOSTS = "refs/heads/master:scripts/timed-hosts"
+TIMED_HOST_FIELDS = dict(machine=str, state=str, floor_gb=int, jobs=int, cpus=str, decision=str)
+
+
+def timed_host(repo):
+    """⟨TLS-323⟩ Whether this machine (off x86-64) may run timed work: (its entry in
+    scripts/timed-hosts, None) or (None, why not). `state` is `open`, or `trial` (only
+    `--trial`, by hand). Read from master, never from the checkout: a branch can't approve
+    itself. Any doubt refuses: a field missing, unknown or given twice, other CPUs than
+    the entry's. `blob` is added: the file's id, which a proof of a speed PASS names."""
+    here = os.environ.get("KRAKEN_TARGET")
+    if not here:
+        return None, "KRAKEN_TARGET is not set, so this machine has no name"
+
+    def once(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a field given twice")
+        return dict(pairs)
+
+    try:
+        blob = git(repo, "rev-parse", "--verify", TIMED_HOSTS)
+        text = git(repo, "cat-file", "blob", blob)
+        entries = json.loads("\n".join(li for li in text.split("\n") if not li.startswith("#")),
+                             object_pairs_hook=once)
+        for e in entries:
+            if {k: type(v) for k, v in e.items()} != TIMED_HOST_FIELDS:
+                raise ValueError(f"an entry needs exactly {', '.join(TIMED_HOST_FIELDS)}: {e}")
+            if e["state"] not in ("trial", "open") or min(e["floor_gb"], e["jobs"]) < 1:
+                raise ValueError(f"state is trial or open, floor_gb and jobs at least 1: {e}")
+            if e["state"] == "open" and not e["decision"].strip():
+                raise ValueError(f"an open entry needs the owner's decision: {e}")
+    except (subprocess.CalledProcessError, ValueError, TypeError, AttributeError) as e:
+        return None, f"{TIMED_HOSTS} can't be read or used ({e})"
+    mine = [e for e in entries if e["machine"] == here]
+    if len(mine) != 1:
+        return None, f"{here} has {len(mine) or 'no'} entries in {TIMED_HOSTS}, not one"
+    with open("/proc/self/status") as f:
+        cpus = re.search(r"^Cpus_allowed_list:\s*(\S+)$", f.read(), re.M).group(1)
+    if cpus != mine[0]["cpus"]:
+        return None, f"this process may use CPUs {cpus}, its entry says {mine[0]['cpus']}"
+    return dict(mine[0], blob=blob), None
+
+
+# ⟨TLS-323⟩ The laptop's gate hold for this run (GateHold), off x86-64 only; None on x86-64,
+# where nothing below is asked or read. Set before its ssh starts, so `__main__`'s `finally`
+# ends it whatever way the run goes.
+GATE = None
+GATE_START_S = float(os.environ.get("CDO_SPEED_GATE_START_S", "1200"))  # env: tests
+GATE_END_S = float(os.environ.get("CDO_SPEED_GATE_END_S", "30"))  # env: tests
+# Refused there outside a test, as HEAT_TEST_HOOKS.
+GATE_TEST_HOOKS = ("CDO_SPEED_GATE_START_S", "CDO_SPEED_GATE_END_S", "CDO_SPEED_POWER_DIR",
+                   "CDO_GATE_CGROUP")
+GATE_HELD = b"gate-cmd: held"
+CGROUP_DIR = os.environ.get("CDO_GATE_CGROUP", "/sys/fs/cgroup")  # env: tests (mem-floor's)
+POWER_DIR = os.environ.get("CDO_SPEED_POWER_DIR", "/sys/class/power_supply")  # env: tests
+
+
+def read_text(path):
+    """A small file's text, or None when it can't be read."""
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except (OSError, ValueError):
+        return None
+
+
+def off_mains():
+    """Why the laptop is not known to run on mains power, or None. Only its USB-C
+    sources say (`ucsi-source-psy-*/online`); `qcom-battmgr-*` reads 0 while plugged in."""
+    names = [n for n in (os.listdir(POWER_DIR) if os.path.isdir(POWER_DIR) else [])
+             if n.startswith("ucsi-source-psy-")]
+    reads = {n: read_text(os.path.join(POWER_DIR, n, "online")) for n in sorted(names)}
+    if "1" in reads.values():
+        return None
+    return f"no mains power seen ({POWER_DIR}/ucsi-source-psy-*/online: {reads or 'none'})"
+
+
+def memory_kills():
+    """This container's count of processes killed for memory, or None (unreadable)."""
+    m = re.search(r"^oom_kill (\d+)$", read_text(os.path.join(CGROUP_DIR, "memory.events")) or "",
+                  re.M)
+    return int(m.group(1)) if m else None
+
+
+class GateHold:
+    """⟨TLS-323⟩ The laptop kept still for the whole timing: other lanes' test runs and pushes
+    go through its gate (`gate-cmd`), and `hold` keeps both out from the line `gate-cmd:
+    held` until this process closes the pipe, or dies. Exit 0 then says it was held
+    throughout. Our own hold of the CDO slot and its timing are checked by their ids
+    (`ids`, from timed_hold), since another start with our token looks the same.
+
+    `finish` is the one end: after the last timed call, with the servers closed and before
+    any verdict or file. Its answer is kept: `void` (a lost proof: VOID) and `cannot` (no
+    verdict: exit 2)."""
+
+    def __init__(self, repo, ids):
+        self.repo, self.ids = repo, ids
+        self.p = None
+        self.void, self.cannot, self.done = [], [], False
+
+    def start(self):
+        """Hold the gate, or stop the run (exit 2) with nothing timed."""
+        if why := off_mains():
+            refuse(f"{why}: timed nothing")
+        deadline = time.monotonic() + GATE_START_S
+        for host in (0, 1):
+            n = int(deadline - time.monotonic()) - 30
+            if n <= 0:
+                refuse(f"the laptop's gate was not held within {GATE_START_S:g} s: timed nothing")
+            rc = self.ask(host, n, deadline)
+            if rc is None:
+                break
+            if rc != 255:
+                refuse(f"the laptop's gate was not held (exit {rc}): timed nothing")
+        else:
+            refuse("the laptop's gate can't be reached at either address (ssh exit 255): "
+                   "timed nothing")
+        self.kills = memory_kills()
+        limit = read_text(os.path.join(CGROUP_DIR, "memory.max"))
+        # Read again: the wait for the gate can take 20 minutes.
+        why = (self.lost() or off_mains()
+               or (None if limit and limit.isdigit() else
+                   f"this container has no memory limit that can be read ({limit})")
+               or (None if self.kills is not None else "no count of memory kills can be read")
+               or (None if host_suspended() is not None else "the suspend clock can't be read"))
+        if why:
+            refuse(f"{why}: timed nothing")
+        log("the laptop's gate is held still")
+
+    def ask(self, host, n, deadline):
+        """Ask gate-cmd at address `host`. None: held. Else the exit of an answer that
+        ended without it. No answer by `deadline` stops the run."""
+        self.p = subprocess.Popen(
+            ["bash", os.path.join(self.repo, "scripts", "remote-gate"), "--hold", str(host), str(n)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        fd, buf = self.p.stdout.fileno(), b""
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                refuse(f"the laptop's gate did not answer within {GATE_START_S:g} s: timed nothing")
+            c = os.read(fd, 1)
+            if not c:
+                rc = self.close()
+                if rc is None:
+                    refuse("the laptop's gate closed its answer without ending: timed nothing")
+                return rc
+            if c != b"\n":
+                buf += c
+            elif buf == GATE_HELD:  # only the exact line
+                return None
+            else:
+                log(f"  gate: {buf.decode(errors='replace')}")
+                buf = b""
+
+    def lost(self):
+        """What ended of this run's own slot hold and timing, or None."""
+        out = subprocess.run(["bash", os.path.join(self.repo, "scripts", "cdo-slot"), "probe",
+                              "--ids", *self.ids], stdout=subprocess.PIPE, text=True)
+        if out.returncode == 0:
+            return None
+        return (f"this run's own CDO slot timing did not last ({out.stdout.strip() or 'no answer'}, "
+                f"cdo-slot exit {out.returncode})")
+
+    def close(self):
+        """Close the pipe, which ends the hold, and reap the one ssh child: its exit, or
+        None when it did not end in time (killed then)."""
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            return self.p.wait(timeout=GATE_END_S)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+            return None
+
+    def finish(self):
+        if self.done:
+            return
+        self.done = True
+        if SUSPENDS is None or SUSPENDS.calls is None:
+            self.close()  # no timed call began: nothing to void
+            return
+        lost = self.lost()
+        rc = self.close()
+        if lost:
+            self.void.append(lost)
+        if rc != 0:
+            self.void.append("the laptop's gate was not held to the end ("
+                             + (f"exit {rc}" if rc is not None else f"no exit in {GATE_END_S:g} s")
+                             + ")")
+        if why := off_mains():
+            self.void.append(f"{why} after the last call")
+        if (kills := memory_kills()) != self.kills:
+            self.cannot.append("a process was killed for memory during the timing, or the count "
+                               f"can't be read ({self.kills} -> {kills})")
+        if host_suspended() is None or suspend_log.window_check(*SUSPENDS.window)[0] == 1:
+            self.cannot.append("whether the host slept during the timing can't be read")
+        for why in self.cannot:
+            log(f"CANNOT RUN: {why}")
+
+
+def timed_hold(repo, ids_file=None):
     """⟨TLS-89⟩ Mark the CDO slot's hold timed for the rest of this run (after its
     builds, before the first timed call), so no build runs beside the timing: the
     guard refuses new ones, and cdo-slot waits for running ones and refuses (exit 6)
     when they do not end. Inside a hold (cdo-gate's or land's token, `cdo-slot run`,
     or this Claude session's hand hold) it shares it; outside any it takes the slot
     itself, waiting its turn (review r1, sol: a run with no token went unguarded).
-    Bound to this process: the mark, and a hold it took, end with it."""
+    Bound to this process: the mark, and a hold it took, end with it. ⟨TLS-323⟩
+    `ids_file` (off x86-64): returns the ids of exactly this hold and timing; a timing
+    that already ran, which this run would only share, stops it."""
     rc = subprocess.run(["bash", os.path.join(repo, "scripts", "cdo-slot"), "acquire",
                          os.environ.get("CDO_SLOT_OWNER", "cdo-speed"), "cdo-speed timing",
-                         "--wait", "--bind", str(os.getpid()), "--timed"]).returncode
+                         "--wait", "--bind", str(os.getpid()), "--timed",
+                         *(["--caller-will-hold-gate", ids_file] if ids_file else [])]).returncode
     if rc == 6:
         log("the timed hold was refused (scripts/cdo-slot --timed exit 6: see the reason "
             "above): timed nothing")
@@ -1608,6 +1829,14 @@ def timed_hold(repo):
     if rc not in (0, 4):
         log(f"the timed CDO slot hold was not taken (cdo-slot exit {rc})")
         sys.exit(2)
+    if ids_file:
+        ids = (read_text(ids_file) or "").split()
+        if len(ids) != 3:
+            refuse("the CDO slot gave this run no timing of its own (one it would share already "
+                   "runs): timed nothing")
+        os.remove(ids_file)
+        return ids
+    return None
 
 
 # ⟨ENG-110⟩ The dependency IR cache's variables are kept on purpose (every other ALSEM_*
@@ -3743,7 +3972,20 @@ def main():
                          "sides (--base-exe = --head-exe), --rounds 3 --max-rounds 3 "
                          "--warm-samples 2, the watch on or off; prints `A/A (not a gate "
                          "verdict)`, never PASS, FAIL or VOID")
+    ap.add_argument("--timed-host", action="store_true",
+                    help="TLS-323: only say whether this machine may run timed work: exit 0 yes "
+                         "(every x86-64 host; elsewhere an open entry in master's "
+                         "scripts/timed-hosts), 3 only a trial by hand, anything else no, and why")
     args = ap.parse_args()
+    if args.timed_host:
+        if (elsewhere := no_timed_host()) is None:
+            return 0
+        host, why = timed_host(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        if host is None:
+            log(f"{elsewhere}: {why}")
+            return 1
+        log(f"timed host: {json.dumps(host)}")
+        return 0 if host["state"] == "open" else 3
     # TLS-25: each round times a routine no round timed before, so there are at most as many
     # rounds as routines. Refused here, before anything is built or started: a run asked for
     # more once timed the warm-up and every round (minutes on CDO), then stopped with an
@@ -3771,9 +4013,18 @@ def main():
     if not sys.platform.startswith("linux"):
         log("this gate reads /proc: Linux only")
         return 2
-    if why := no_timed_host():
-        log(f"REFUSED: {why}: built and timed nothing")
-        return 2
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    host = None
+    if elsewhere := no_timed_host():
+        host, why = timed_host(repo)
+        if host and host["state"] == "trial":
+            why = f"{host['machine']} is in trial: only a run by hand with --trial"
+        elif host and not under_test():
+            why = next((f"{k} is a test hook: unset it for a real run"
+                        for k in GATE_TEST_HOOKS if k in os.environ), None)
+        if why:
+            log(f"REFUSED: {elsewhere}: {why}: built and timed nothing")
+            return 2
     # ⟨TLS-311⟩ A stand-in zone folder only under a test (defence in depth: an
     # older land, whose hook list lacks it, must not pass one through to a gate).
     # ⟨TLS-312⟩ And the heat watch's hooks: any of them could switch the watch off
@@ -3792,7 +4043,6 @@ def main():
     if os.environ.get("ALSEM_IR_CACHE_VERIFY"):
         log("ALSEM_IR_CACHE_VERIFY is set: a timed run never verifies (unset it)")
         return 2
-    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if args.warm:
         # The gate's own builder and cache key, so the next gate finds exactly the binary it
         # would have built (and waits on the cache lock if this build is still running).
@@ -3990,14 +4240,17 @@ def main():
     # ⟨TLS-307⟩ Built: quiet for the rest of the run, else a holder's drain counts this
     # entry while it queues for the slot below, and refuses (exit 6) as a cycle.
     quiet(repo, "on", "before the timed hold")
-    timed_hold(repo)
-    global INSTR_EVENTS, INSTR_WHY
+    ids = timed_hold(repo, os.path.join(outdir, f".slot-ids-{os.getpid()}") if host else None)
+    global INSTR_EVENTS, INSTR_WHY, GATE
     INSTR_EVENTS, INSTR_WHY = instr_probe()
     if INSTR_EVENTS:
         log(f"instructions: counted per call ({', '.join(INSTR_EVENTS)}); limit "
             f"x{INSTR_LIMIT} judges CLOCK rows, advisory on other rows")
     else:
         log(f"instructions: NOT counted, CPU and wall only: {INSTR_WHY}")
+    if host:
+        GATE = GateHold(repo, ids)
+        GATE.start()
 
     log(f"base {base_sha[:10]} ({base_rev}) against head {head_label}; workspace {ws}")
     # ⟨TLS-293⟩ Which binary the head is, said here and before the verdict.
@@ -4179,8 +4432,13 @@ def main():
         # FAIL (the call after a resume runs cold; a re-run shows a real failure again).
         # ⟨TLS-312⟩ And so is one in a run the heat rule voids (the blocks' watches
         # were finished in their own `finally`, before this).
+        if GATE:
+            for s in servers.values():  # before the gate hold ends (void_now)
+                s.close()
+            servers = {}
         void_line, void = void_now()
-        log(f"{'call failed' if void_line or AA_MODE else 'FAIL'}: {what}; "
+        cannot = GATE.cannot if GATE else []
+        log(f"{'call failed' if void_line or AA_MODE or cannot else 'FAIL'}: {what}; "
             "nothing is judged on a failed call")
         for line in err or ["(no stderr)"]:
             log(f"  | {line}")
@@ -4192,6 +4450,10 @@ def main():
             write_partial("VOID", [f"call failed: {what}", void_line], void)
             log(void_line + hot_label() + watch_label())
             return suspend_log.VOID_EXIT
+        if cannot:  # ⟨TLS-323⟩ a memory kill is one way a call fails
+            write_partial("CANNOT RUN", [f"call failed: {what}", *cannot])
+            log(f"CANNOT RUN: {'; '.join(cannot)}")
+            return 2
         write_partial("FAIL", [f"call failed: {what}"])
         label = under_load_label(calm, blocks) + hot_label() + SUSPENDS.label() + watch_label()
         if label:
@@ -4202,9 +4464,10 @@ def main():
             s.close()
 
     # ⟨ENG-110⟩ The IR cache rows: untimed fills, reported builds; a label, never a failure.
+    # ⟨TLS-323⟩ Not off x86-64: the gate hold ends with the judged timing.
     try:
-        ir_label = ir_build_rows({"base": base_exe, "head": head_exe}, ws, outdir,
-                                 args.ir_cold)
+        ir_label = "" if GATE else ir_build_rows({"base": base_exe, "head": head_exe}, ws, outdir,
+                                                 args.ir_cold)
     except (Exception, SystemExit) as e:
         # Anything here (a server that cannot start or answer, a dead pipe) is a label,
         # never the verdict: the judged timing is done (Fable r1).
@@ -4374,8 +4637,11 @@ def main():
     void_line, void = void_now()
     if void_line:
         failed.append(void_line)
-    verdict = ("VOID" if void_line else "HOST UNSTABLE" if unstable else "FAIL" if failed
-               else "PASS")
+    # ⟨TLS-323⟩ Off x86-64: what leaves the run without a verdict (exit 2).
+    cannot = GATE.cannot if GATE else []
+    failed += cannot
+    verdict = ("VOID" if void_line else "CANNOT RUN" if cannot
+               else "HOST UNSTABLE" if unstable else "FAIL" if failed else "PASS")
     aa = None
     if AA_MODE:
         # ⟨TLS-312⟩ The A/A judges nothing: what it records for the eligibility
@@ -4432,7 +4698,7 @@ def main():
     # Every failure is printed, a HOST UNSTABLE run's too (a memory failure stays one).
     for line in failed:
         if line != void_line:
-            log(f"{'not judged' if void_line or AA_MODE else 'FAIL'}: {line}")
+            log(f"{'not judged' if void_line or AA_MODE or cannot else 'FAIL'}: {line}")
     if AA_MODE:
         log(f"A/A (not a gate verdict): watch {AA_MODE}, would be {aa['would_be']}{label}; "
             f"{instr_text}")
@@ -4440,6 +4706,9 @@ def main():
     if void_line:
         log(void_line + hot_label() + watch_label())
         return suspend_log.VOID_EXIT
+    if cannot:
+        log(f"CANNOT RUN: {'; '.join(cannot)}{label}; {instr_text}")
+        return 2
     if unstable:
         log(f"HOST UNSTABLE{label}; {instr_text}")
         return 2
@@ -4451,7 +4720,8 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
+def run():
+    """main(), and what a "cannot run" stop still says; always ends in an exit."""
     try:
         try:
             sys.exit(main())
@@ -4486,3 +4756,12 @@ if __name__ == "__main__":
             write_partial("CANNOT RUN", [msg])
             sys.exit(2)
         raise
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    finally:
+        # ⟨TLS-323⟩ Whatever way the run went: the laptop's gate let go, its ssh reaped.
+        if GATE and GATE.p:
+            GATE.close()

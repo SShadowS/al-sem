@@ -1,0 +1,637 @@
+//! ⟨TLS-323⟩ Timed runs off x86-64: which machine may time (`cdo-speed --timed-host`),
+//! and cdo-speed holding the laptop's gate still from before its first timed call until
+//! its servers are closed.
+//!
+//! The scripts are copies in a scratch repo whose own `master` carries the entry, `uname -m`
+//! says aarch64, the servers and the clocks are `gate_scripts`' stubs, and `ssh` is a stub
+//! that runs `$STUB_SSH` (what gate-cmd would do) and logs each call to `ssh-calls`.
+//! Nothing here reaches a real gate, the real slot or the machine's power files.
+//!
+//! Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls323/proofs.md.
+
+use crate::gate_scripts::{copy_gate_scripts, speed_with_stub_of};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+/// gate-cmd's `hold` that is granted and ends well.
+const HELD: &str = "echo 'gate-cmd: held'; cat >/dev/null";
+
+/// A granted hold that then waits until the first timed call has ended.
+const MID: &str = "echo 'gate-cmd: held'
+until grep -qhs '^[1-9]' \"$STUB_DIR\"/cpuns.*; do sleep 0.05; done
+";
+
+/// This process's CPUs as the kernel lists them (an entry's `cpus`).
+fn my_cpus() -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status
+        .lines()
+        .find(|l| l.starts_with("Cpus_allowed_list:"))
+        .unwrap();
+    line.split_whitespace().nth(1).unwrap().to_owned()
+}
+
+fn entry(state: &str, decision: &str) -> String {
+    format!(
+        r#"{{"machine": "host:test", "state": "{state}", "floor_gb": 1, "jobs": 2, "cpus": "{}", "decision": "{decision}"}}"#,
+        my_cpus()
+    )
+}
+
+struct Laptop {
+    dir: tempfile::TempDir,
+    repo: PathBuf,
+}
+
+impl Drop for Laptop {
+    fn drop(&mut self) {
+        crate::cdo_slot::teardown_slot(&self.dir.path().join("slot"));
+    }
+}
+
+impl Laptop {
+    /// A laptop approved for timed runs.
+    fn new() -> Laptop {
+        Laptop::with(&format!("[{}]", entry("open", "q-1")))
+    }
+
+    /// `json`: the entries in master's scripts/timed-hosts.
+    fn with(json: &str) -> Laptop {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        copy_gate_scripts(&repo);
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/remote-gate");
+        std::fs::copy(from, repo.join("scripts/remote-gate")).unwrap();
+        std::fs::write(
+            repo.join("scripts/timed-hosts"),
+            format!("# a line\n{json}\n"),
+        )
+        .unwrap();
+        crate::git::run(&repo, &["init", "-q", "-b", "master"]);
+        crate::git::run(&repo, &["add", "-A"]);
+        crate::git::run(&repo, &["commit", "-qm", "base"]);
+        let l = Laptop { dir, repo };
+        l.put("cgroup/memory.max", "17179869184");
+        l.put("cgroup/memory.events", "oom 0\noom_kill 3");
+        l.put("power/ucsi-source-psy-a/online", "0");
+        l.put("power/ucsi-source-psy-b/online", "1");
+        l.put("power/qcom-battmgr-ac/online", "0");
+        l.put("bin/ssh", "#!/bin/bash\necho \"$*\" >> \"$STUB_DIR/ssh-calls\"\neval \"$STUB_SSH\"\necho end >> \"$STUB_DIR/ssh-calls\"");
+        let ssh = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(l.path("bin/ssh"), ssh).unwrap();
+        l
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+
+    fn put(&self, rel: &str, text: &str) {
+        let p = self.path(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, format!("{text}\n")).unwrap();
+    }
+
+    /// The environment every run here has, `ssh` as gate-cmd's answer.
+    fn env(&self, ssh: &str) -> Vec<(String, String)> {
+        let host_path = std::env::var("PATH").unwrap();
+        let file = |rel: &str| self.path(rel).display().to_string();
+        [
+            ("KRAKEN_TARGET", "host:test".to_owned()),
+            ("CDO_GATE_CGROUP", file("cgroup")),
+            ("CDO_SPEED_POWER_DIR", file("power")),
+            ("CDO_SLOT_TIMED_GRACE_S", "0".to_owned()),
+            ("LAPTOP", file("")),
+            ("STUB_SSH", ssh.to_owned()),
+            ("PATH", format!("{}:{host_path}", file("bin"))),
+        ]
+        .map(|(k, v)| (k.to_owned(), v))
+        .to_vec()
+    }
+
+    /// One cdo-speed run on the laptop: (exit, stdout + stderr).
+    fn speed(&self, ssh: &str, env: &[(&str, &str)]) -> (Option<i32>, String) {
+        self.speed_by(&self.repo.join("scripts/cdo-speed"), "aarch64", ssh, env)
+    }
+
+    fn speed_by(
+        &self,
+        script: &Path,
+        machine: &str,
+        ssh: &str,
+        env: &[(&str, &str)],
+    ) -> (Option<i32>, String) {
+        let mine = self.env(ssh);
+        let mut all: Vec<(&str, &str)> =
+            mine.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        all.extend(env);
+        speed_with_stub_of(
+            self.dir.path(),
+            script,
+            machine,
+            "0.5 0.5 0.5 1/100 1",
+            &[],
+            &all,
+        )
+    }
+
+    /// `python3 scripts/cdo-speed --timed-host`.
+    fn timed_host(&self, machine: &str, env: &[(&str, &str)]) -> (Option<i32>, String) {
+        let mut cmd = crate::clean_env::command("python3");
+        cmd.arg(self.repo.join("scripts/cdo-speed"))
+            .arg("--timed-host")
+            .env("KRAKEN_TARGET", "host:test");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        said(crate::on_host(&mut cmd, machine))
+    }
+
+    /// `bash scripts/cdo-slot <args>` on the laptop, with its private slot.
+    fn slot(&self, args: &[&str]) -> (Option<i32>, String) {
+        let mut cmd = crate::clean_env::command("bash");
+        crate::cdo_slot::owned(&mut cmd)
+            .arg(self.repo.join("scripts/cdo-slot"))
+            .args(args)
+            .env("CDO_SLOT_DIR", self.path("slot"))
+            .env("CDO_SLOT_POLL_S", "1")
+            .env("CDO_SLOT_TOKEN", "tok")
+            .envs(self.env(""));
+        said(crate::on_host(&mut cmd, "aarch64"))
+    }
+
+    fn state(&self, rel: &str) -> PathBuf {
+        self.path("state-").join(rel)
+    }
+
+    /// The ssh stub's log: each call's arguments, `end` for one that ended by itself.
+    fn ssh_calls(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.state("ssh-calls")).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    /// Whether any stub server ever started (a timed call may have begun).
+    fn served(&self) -> bool {
+        self.state("live").exists()
+    }
+
+    fn verdict(&self) -> String {
+        let text = std::fs::read_to_string(self.state("out/speed.json")).unwrap_or_default();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        v["verdict"].as_str().unwrap_or("none").to_owned()
+    }
+}
+
+fn said(cmd: &mut std::process::Command) -> (Option<i32>, String) {
+    let out = cmd.output().unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.code(), text)
+}
+
+/// Which machine may time: x86-64 without reading anything; elsewhere only one whole,
+/// unique entry for this machine's name and CPUs in MASTER's file. Any doubt is a no
+/// (neither 0 nor 3), and a branch can't approve itself.
+#[test]
+fn timed_host_needs_a_whole_entry_on_master() {
+    let open = entry("open", "q-1");
+    let mut bad = Vec::new();
+    let mut no = |json: &str, env: &[(&str, &str)], why: &str| {
+        let (code, text) = Laptop::with(json).timed_host("aarch64", env);
+        if code != Some(1) || !text.contains(why) {
+            bad.push(format!("{json} {env:?}: {code:?}, not \"{why}\": {text}"));
+        }
+    };
+    let whole = format!("[{open}]");
+    no("[]", &[], "host:test has no entries");
+    no(&whole, &[("KRAKEN_TARGET", "")], "KRAKEN_TARGET is not set");
+    no(
+        &whole,
+        &[("KRAKEN_TARGET", "host:other")],
+        "host:other has no entries",
+    );
+    no(&format!("[{open}, {open}]"), &[], "host:test has 2 entries");
+    let changed = |from: &str, to: &str| {
+        let json = whole.replace(from, to);
+        assert_ne!(json, whole, "{from} is not in {whole}");
+        json
+    };
+    for (from, to, why) in [
+        (r#""jobs": 2, "#, "", "an entry needs exactly"),
+        (
+            r#""jobs": 2, "#,
+            r#""jobs": 2, "note": "x", "#,
+            "an entry needs exactly",
+        ),
+        (
+            r#""jobs": 2, "#,
+            r#""jobs": 2, "jobs": 2, "#,
+            "a field given twice",
+        ),
+        (
+            r#""jobs": 2, "#,
+            r#""jobs": "2", "#,
+            "an entry needs exactly",
+        ),
+        (r#""jobs": 2, "#, r#""jobs": 0, "#, "at least 1"),
+        (r#""open""#, r#""Open""#, "state is trial or open"),
+        (r#""q-1""#, r#"" ""#, "needs the owner's decision"),
+        (
+            r#""cpus": ""#,
+            r#""cpus": "77,"#,
+            "this process may use CPUs",
+        ),
+        ("[{", "{", "can't be read or used"),
+    ] {
+        no(&changed(from, to), &[], why);
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+
+    // The entry on a branch and in the working tree only.
+    let l = Laptop::with("[]");
+    crate::git::run(&l.repo, &["checkout", "-qb", "mine"]);
+    std::fs::write(l.repo.join("scripts/timed-hosts"), &whole).unwrap();
+    crate::git::run(&l.repo, &["commit", "-qam", "approve myself"]);
+    let (code, text) = l.timed_host("aarch64", &[]);
+    assert_eq!(code, Some(1), "a branch approved itself: {text}");
+
+    assert_eq!(Laptop::new().timed_host("aarch64", &[]).0, Some(0));
+    let trial = Laptop::with(&format!("[{}]", entry("trial", "")));
+    assert_eq!(trial.timed_host("aarch64", &[]).0, Some(3));
+    let (code, text) = trial.speed(HELD, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("host:test is in trial") && trial.ssh_calls().is_empty(),
+        "{text}"
+    );
+
+    // A stand-in for the power files or the container's memory is no real run's.
+    let open = Laptop::new();
+    let (code, text) = open.speed(HELD, &[("CDO_SLOT_TEST_KEEPER_OWNER", "")]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("CDO_SPEED_POWER_DIR is a test hook") && open.ssh_calls().is_empty(),
+        "{text}"
+    );
+
+    // x86-64: yes, and git is never asked.
+    l.put(
+        "bin/git",
+        "#!/bin/sh\necho asked >> \"$LAPTOP/git-calls\"\nexit 1",
+    );
+    let exe = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(l.path("bin/git"), exe).unwrap();
+    let env = l.env("");
+    let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (code, text) = l.timed_host("x86_64", &env);
+    assert_eq!((code, text.as_str()), (Some(0), ""));
+    assert!(!l.path("git-calls").exists(), "x86-64 read the entry");
+}
+
+/// On x86-64 a whole run asks neither the laptop's gate nor its files, whatever the
+/// environment names.
+#[test]
+fn x86_runs_never_ask_the_laptops_gate() {
+    let l = Laptop::new();
+    l.put("cgroup/memory.events", "garbage");
+    l.put("power/ucsi-source-psy-b/online", "0");
+    let script = l.repo.join("scripts/cdo-speed");
+    let (code, text) = l.speed_by(&script, "x86_64", "exit 64", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(l.ssh_calls().is_empty(), "{text}");
+}
+
+/// The slot lets only the caller that holds the gate time, on an approved machine: without
+/// the option, or under `run`, no; without an entry, no. The ids it writes name exactly its
+/// hold and its timing, and `probe --ids` sees them end while another timing of the same
+/// token runs. A start that would only share a running timing gets no ids.
+#[test]
+fn laptop_slot_times_only_for_a_caller_holding_the_gate() {
+    let me = std::process::id().to_string();
+    let l = Laptop::new();
+    let ids = l.path("ids").display().to_string();
+    let flag = "--caller-will-hold-gate";
+    let (code, text) = l.slot(&["run", "a", "b", "--timed", flag, &ids, "--", "true"]);
+    assert_eq!(code, Some(2), "{text}");
+    let acquire = ["acquire", "a", "b", "--bind", &me, "--timed", flag, &ids];
+    let (code, text) = l.slot(&acquire[..6]);
+    assert_eq!(code, Some(6), "{text}");
+
+    let none = Laptop::with("[]");
+    let (code, text) = none.slot(&acquire);
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("host:test has no entries"), "{text}");
+
+    let (code, text) = l.slot(&acquire);
+    assert_eq!(code, Some(0), "{text}");
+    let first = std::fs::read_to_string(&ids).unwrap();
+    let probe = |ids: &str| {
+        let mut args = vec!["probe", "--ids"];
+        args.extend(ids.split_whitespace());
+        l.slot(&args)
+    };
+    assert_eq!(probe(&first), (Some(0), String::new()));
+
+    std::fs::remove_file(&ids).unwrap();
+    let (code, text) = l.slot(&acquire);
+    assert_eq!(code, Some(4), "{text}");
+    assert!(
+        !Path::new(&ids).exists(),
+        "a shared timing gave ids: {text}"
+    );
+    // cdo-speed beside a running timing of its own token times nothing.
+    let (code, text) = l.speed(HELD, &[("CDO_SLOT_TOKEN", "tok")]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("nothing taken"), "{text}");
+    assert!(l.ssh_calls().is_empty() && !l.served(), "{text}");
+
+    // The timing's keeper ends, and the same token starts another timing.
+    let tid = first.split_whitespace().nth(1).unwrap();
+    kill_holder(&l.path(&format!("slot/id/timed.{tid}")));
+    let (code, text) = l.slot(&acquire);
+    assert_eq!(code, Some(4), "{text}");
+    let second = std::fs::read_to_string(&ids).unwrap();
+    assert_eq!(probe(&second).0, Some(0));
+    assert_eq!(probe(&first), (Some(1), "its timing ended\n".to_owned()));
+    let mut mixed: Vec<&str> = second.split_whitespace().collect();
+    mixed[2] = "0123456789abcdef";
+    assert_eq!(probe(&mixed.join(" ")).0, Some(1), "no commit mark");
+    assert_eq!(probe("a b c").0, Some(2));
+}
+
+/// Kill whoever has the lock file `f` open, and wait until nobody has.
+fn kill_holder(f: &Path) {
+    let f = f.canonicalize().unwrap();
+    crate::gate_scripts::until(30, "the lock's holders end", || {
+        let mut found = false;
+        for p in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Some(pid) = p.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
+                continue;
+            };
+            let fds = std::fs::read_dir(p.path().join("fd"));
+            if fds.is_ok_and(|fds| {
+                fds.flatten()
+                    .any(|e| std::fs::read_link(e.path()).is_ok_and(|t| t == f))
+            }) {
+                found = true;
+                // SAFETY: a process of this test's own slot folder.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+        !found
+    });
+}
+
+/// A whole run: the gate is asked once, at the laptop's own address with its pinned key,
+/// held before the first server starts, and let go when the servers are gone. Only this
+/// process has the pipe's writing end, so its death alone ends the hold.
+#[test]
+fn laptop_run_holds_its_gate_from_first_to_last_call() {
+    let l = Laptop::new();
+    // gate-cmd's side: is a server alive as it says `held`, and once stdin closed; who has
+    // the writing end of our stdin while the servers run.
+    let ssh = format!(
+        r#"ls "$STUB_DIR"/cpuns.* >/dev/null 2>&1 && echo early >> "$LAPTOP/bad"
+{MID}pipe=$(readlink /proc/$$/fd/0)
+for f in /proc/[0-9]*/fd/*; do
+    [ "$(readlink "$f" 2>/dev/null)" = "$pipe" ] || continue
+    p=${{f#/proc/}}; p=${{p%%/*}}
+    grep -q '^flags:.*1$' "/proc/$p/fdinfo/${{f##*/}}" && tr '\0' ' ' </proc/$p/cmdline >> "$LAPTOP/writers" && echo >> "$LAPTOP/writers"
+done
+cat >/dev/null
+for f in "$STUB_DIR"/live/[0-9]*; do
+    [ -e "$f" ] && kill -0 "${{f##*/}}" 2>/dev/null && echo "late ${{f##*/}}" >> "$LAPTOP/bad"
+done
+true"#
+    );
+    let (code, text) = l.speed(&ssh, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(l.verdict(), "PASS", "{text}");
+    let calls = l.ssh_calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls[0].contains("StrictHostKeyChecking=yes")
+            && calls[0].contains(" gate@192.168.2.164 hold 11"),
+        "{calls:?}"
+    );
+    assert_eq!(calls[1], "end");
+    let bad = std::fs::read_to_string(l.path("bad")).unwrap_or_default();
+    assert_eq!(bad, "", "{text}");
+    let writers = std::fs::read_to_string(l.path("writers")).unwrap();
+    assert_eq!(writers.lines().count(), 1, "{writers}");
+    assert!(writers.contains("/scripts/cdo-speed "), "{writers}");
+}
+
+/// Any answer but the exact line `gate-cmd: held` starts nothing: exit 2, no server. Only
+/// ssh's 255 tries the other address, and never after `held`.
+#[test]
+fn laptop_run_starts_nothing_without_the_exact_held() {
+    let silent = [("CDO_SPEED_GATE_START_S", "31.5")];
+    let cases: [(&str, &[(&str, &str)], usize, &str); 8] = [
+        (
+            "echo 'gate-cmd: held now'; cat >/dev/null",
+            &silent,
+            1,
+            "did not answer within 31.5 s",
+        ),
+        ("printf 'gate-cmd: held'", &[], 1, "(exit 0)"),
+        ("echo 'gate-cmd: refused: x'; exit 64", &[], 1, "(exit 64)"),
+        ("echo 'gate-cmd: busy'; exit 75", &[], 1, "(exit 75)"),
+        ("exit 255", &[], 2, "at either address"),
+        ("cat >/dev/null", &silent, 1, "did not answer within 31.5 s"),
+        (
+            "exit 255",
+            &[("CDO_SPEED_GATE_START_S", "30")],
+            0,
+            "not held within 30 s",
+        ),
+        (
+            "echo 'gate-cmd: held'; exit 255",
+            &[],
+            1,
+            "had ended (exit 255)",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (ssh, env, calls, why) in cases {
+            s.spawn(move || {
+                let l = Laptop::new();
+                let (code, text) = l.speed(ssh, env);
+                assert_eq!(code, Some(2), "{ssh}: {text}");
+                assert!(text.contains(why), "{ssh}: {text}");
+                assert!(!l.served(), "{ssh}: a server started: {text}");
+                let asked = l.ssh_calls().iter().filter(|c| *c != "end").count();
+                assert_eq!(asked, calls, "{ssh}: {text}");
+            });
+        }
+        s.spawn(|| {
+            let l = Laptop::new();
+            let ssh = format!(r#"case "$*" in *@192.*) exit 255 ;; esac; {HELD}"#);
+            let (code, text) = l.speed(&ssh, &[]);
+            assert_eq!(code, Some(0), "the second address: {text}");
+            assert!(l.ssh_calls()[1].contains("@172.17.0.1 hold 1"), "{text}");
+        });
+    });
+}
+
+/// The laptop's own state before the first call: no mains power, no memory limit or count
+/// of memory kills, no suspend clock: exit 2, nothing timed, and a hold that was granted is
+/// let go.
+#[test]
+fn laptop_run_needs_power_memory_and_clock_readings() {
+    let cases: [(&str, &str, &str); 7] = [
+        ("power/ucsi-source-psy-b/online", "0", "no mains power"),
+        ("power/ucsi-source-psy-b/online", "", "no mains power"),
+        ("cgroup/memory.max", "max", "no memory limit"),
+        ("cgroup/memory.max", "", "no memory limit"),
+        ("cgroup/memory.events", "oom 0", "no count of memory kills"),
+        ("suspended", "x", "the suspend clock can't be read"),
+        ("power", "", "no mains power"),
+    ];
+    std::thread::scope(|s| {
+        for (file, text, why) in cases {
+            s.spawn(move || {
+                let l = Laptop::new();
+                l.put("suspended", "0");
+                match text {
+                    "" if file == "power" => std::fs::remove_dir_all(l.path(file)).unwrap(),
+                    "" => std::fs::remove_file(l.path(file)).unwrap(),
+                    _ => l.put(file, text),
+                }
+                let clock = l.path("suspended").display().to_string();
+                let (code, said) = l.speed(HELD, &[("CDO_HOST_SUSPENDED_FILE", &clock)]);
+                assert_eq!(code, Some(2), "{file} {text}: {said}");
+                assert!(said.contains(why) && !l.served(), "{file} {text}: {said}");
+                let calls = l.ssh_calls();
+                if why == "no mains power" {
+                    assert!(calls.is_empty(), "{file}: {calls:?}");
+                } else {
+                    assert_eq!(calls.last().unwrap(), "end", "{file}: {calls:?}");
+                }
+            });
+        }
+    });
+}
+
+/// After the first timed call a lost proof wins over any verdict: VOID (66) when the gate,
+/// our own timing or mains power did not last; no verdict (2) when a process was killed for
+/// memory or the host's sleep can't be read. speed.json says the same.
+#[test]
+fn laptop_run_has_no_verdict_when_a_proof_is_lost() {
+    // Our timing's keeper killed, then a second timing of the same token and hold.
+    let other_timing = format!(
+        r#"{MID}for f in /proc/[0-9]*/fd/*; do
+    case "$(readlink "$f" 2>/dev/null)" in "$CDO_SLOT_DIR"/id/timed.*) p=${{f#/proc/}}; kill -9 "${{p%%/*}}" ;; esac
+done
+bash "$LAPTOP/repo/scripts/cdo-slot" acquire x y --bind $$ --timed --caller-will-hold-gate "$LAPTOP/ids2" >&2
+cat >/dev/null"#
+    );
+    let mid = |what: &str| format!("{MID}{what}\ncat >/dev/null");
+    let cases = [
+        (format!("{MID}exit 75"), 66, "held to the end (exit 75)"),
+        (format!("{HELD}; exit 75"), 66, "held to the end (exit 75)"),
+        (format!("{HELD}; exec sleep 60"), 66, "(no exit in 3 s)"),
+        (other_timing, 66, "its timing ended"),
+        (
+            mid("echo 0 > \"$LAPTOP/power/ucsi-source-psy-b/online\""),
+            66,
+            "no mains power seen",
+        ),
+        (
+            mid("echo 'oom_kill 4' > \"$LAPTOP/cgroup/memory.events\""),
+            2,
+            "(3 -> 4)",
+        ),
+        (
+            mid("echo 'oom_kill 2' > \"$LAPTOP/cgroup/memory.events\""),
+            2,
+            "(3 -> 2)",
+        ),
+        (mid("rm \"$LAPTOP/cgroup/memory.events\""), 2, "(3 -> None)"),
+        (
+            mid("echo x > \"$LAPTOP/suspended\""),
+            2,
+            "whether the host slept during the timing can't be read",
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (ssh, exit, why) in &cases {
+            s.spawn(move || {
+                let l = Laptop::new();
+                l.put("suspended", "0");
+                let clock = l.path("suspended").display().to_string();
+                let env = [
+                    ("CDO_SPEED_GATE_END_S", "3"),
+                    ("CDO_SLOT_TOKEN", "tok"),
+                    ("CDO_HOST_SUSPENDED_FILE", clock.as_str()),
+                ];
+                let (code, text) = l.speed(ssh, &env);
+                assert_eq!(code, Some(*exit), "{ssh}: {text}");
+                assert!(text.contains(why), "{ssh}: {text}");
+                assert!(!text.contains("cdo-speed: PASS"), "{ssh}: {text}");
+                let want = if *exit == 66 { "VOID" } else { "CANNOT RUN" };
+                assert_eq!(l.verdict(), want, "{ssh}: {text}");
+                if ssh.contains("ids2") {
+                    assert!(l.path("ids2").exists(), "no second timing: {text}");
+                }
+            });
+        }
+    });
+}
+
+/// However a run stops, the hold ends with it and nothing reads as a verdict it did not
+/// earn: a failed call (FAIL only with every proof whole), a server that dies, an
+/// exception, an exception while a server is closed.
+#[test]
+fn laptop_run_lets_the_gate_go_however_it_stops() {
+    let lost = format!("{HELD}; echo end >> \"$STUB_DIR/ssh-calls\"; exit 75");
+    let killed =
+        format!("{MID}echo 'oom_kill 4' > \"$LAPTOP/cgroup/memory.events\"\ncat >/dev/null");
+    let fail = ("STUB_FAIL_CALL_HEAD", "2");
+    let cases: [(&str, (&str, &str), Option<&str>, i32); 6] = [
+        (HELD, fail, None, 1),
+        (&lost, fail, None, 66),
+        (&killed, fail, None, 2),
+        (HELD, ("STUB_INIT_FAIL_HEAD", "1"), None, 2),
+        (&lost, ("STUB_INIT_FAIL_HEAD", "1"), None, 66),
+        // An exception in the cleanup: a server's own folder can't be removed.
+        (
+            HELD,
+            fail,
+            Some(
+                "import os, runpy, shutil, sys
+def boom(*a, **k):
+    raise RuntimeError('cleanup')
+shutil.rmtree = boom
+sys.argv = [os.environ['LAPTOP'] + '/repo/scripts/cdo-speed', *sys.argv[1:]]
+runpy.run_path(sys.argv[0], run_name='__main__')",
+            ),
+            1,
+        ),
+    ];
+    std::thread::scope(|s| {
+        for (ssh, stop, driver, exit) in cases {
+            s.spawn(move || {
+                let l = Laptop::new();
+                let script = if let Some(text) = driver {
+                    l.put("driver.py", text);
+                    l.path("driver.py")
+                } else {
+                    l.repo.join("scripts/cdo-speed")
+                };
+                let (code, text) = l.speed_by(&script, "aarch64", ssh, &[stop]);
+                assert_eq!(code, Some(exit), "{stop:?} {ssh}: {text}");
+                assert_eq!(
+                    l.ssh_calls().last().unwrap(),
+                    "end",
+                    "{stop:?} {ssh}: {text}"
+                );
+                assert!(!text.contains("cdo-speed: PASS"), "{stop:?} {ssh}: {text}");
+                if driver.is_some() {
+                    assert!(text.contains("RuntimeError: cleanup"), "{text}");
+                    assert_eq!(l.verdict(), "none", "{text}");
+                }
+            });
+        }
+    });
+}
