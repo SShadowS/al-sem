@@ -5666,10 +5666,10 @@ fn cdo_slot_timed_waits_for_builds_and_refuses_beside_one() {
         .unwrap(),
     );
     until("the drain naps", &|| {
-        nap_of(&clock, "cdo-slot:timed_start_now", 0).is_some()
+        nap_of(&clock, "cdo-slot:wait_builds", 0).is_some()
     });
     assert_eq!(
-        nap_of(&clock, "cdo-slot:timed_start_now", 0),
+        nap_of(&clock, "cdo-slot:wait_builds", 0),
         Some(10_000_000),
         "the nap was not capped to the time left: {}",
         text()
@@ -11060,4 +11060,156 @@ fn cdo_slot_small_container_shares_by_token_only() {
         let (got, text) = s.run("A", args, &[at48]);
         assert_eq!(got, Some(code), "{args:?}: {text}");
     }
+}
+
+/// ⟨TLS-325⟩ In a small container a bound acquire and a `run` take the slot first (the
+/// guard then refuses new builds), then wait for the cargo builds already running. With
+/// a floor of 0 (land's) and without `--timeout` too. A build still there at the cap:
+/// exit 6, the hold given back, the command not run. Not waited for: the bound
+/// process's own line, a build script or a recorded entry without a cargo (one that
+/// waits on the remote gate), a hold taken by hand, a shared hold, a large container.
+#[test]
+fn cdo_slot_small_hold_waits_for_running_builds() {
+    let s = Slot::new();
+    let (c17, c48) = (container_of(17), container_of(48));
+    let at17 = ("CDO_GATE_CGROUP", c17.path().to_str().unwrap());
+    let at48 = ("CDO_GATE_CGROUP", c48.path().to_str().unwrap());
+    let (build_name, script_name) = (
+        format!("t325b{}", std::process::id()),
+        format!("t325s{}", std::process::id()),
+    );
+    let [build, script] = [&build_name, &script_name].map(|name| {
+        let fake = s.0.path().join(name);
+        std::os::unix::fs::symlink("/bin/bash", &fake).unwrap();
+        fake
+    });
+    let sleep: [&std::ffi::OsStr; 2] = ["-c".as_ref(), "sleep 600; true".as_ref()];
+    let names = ("CDO_SLOT_BUILD_NAMES", build_name.as_str());
+    let scripts = ("CDO_SLOT_BUILD_SCRIPTS", script_name.as_str());
+    let cap = ("CDO_SLOT_TIMED_WAIT_S", "2");
+    let worker = sleeper();
+    let pid = worker.id().to_string();
+    let bound = ["acquire", "cdo-gate", "gate", "--bind", &pid];
+    let run = ["run", "lane", "cmd", "--", "echo", "ran"];
+
+    // A script that waits on the gate, and its entry record: no build.
+    let _script = stand_in(&s, &script, &sleep);
+    let entry = stand_in(
+        &s,
+        "bash",
+        &[
+            "-c".as_ref(),
+            format!("{RECORD_SELF} sleep 600; true").as_ref(),
+        ],
+    );
+    until("the entry is recorded", &|| {
+        std::fs::read_dir(s.dir().join("entries")).is_ok_and(|d| d.count() == 1)
+    });
+    let env = [at17, names, scripts, cap];
+    assert_eq!(s.run("A", &run, &env).0, Some(0), "waited for a script");
+    drop(entry);
+
+    let running_build = stand_in(&s, &build, &sleep);
+    let bpid = running_build.id().to_string();
+    for args in [&bound[..], &run[..]] {
+        let (code, text) = s.run("A", args, &env);
+        assert_eq!(code, Some(6), "{args:?}: {text}");
+        let want = format!("build processes still running after 2 s: PID {bpid} ({build_name})");
+        assert!(text.contains(&want), "{text}");
+        assert!(!text.contains("\nran"), "{text}");
+        assert_eq!(s.probe(), "held=0 own=0 timed=0", "the hold was kept");
+    }
+    let own = ["acquire", "cdo-gate", "gate", "--bind", &bpid];
+    for (why, args, env) in [
+        ("its own build", &own[..], env),
+        ("by hand", &["acquire", "lane", "by hand"], env),
+        ("a large container", &bound, [at48, names, scripts, cap]),
+    ] {
+        let (code, text) = s.run("A", args, &env);
+        assert_eq!(code, Some(0), "{why}: {text}");
+        assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+        assert!(s.wait_free());
+    }
+    // A step of the holder's (its token) does not wait again.
+    let token = ("CDO_SLOT_TOKEN", "t325");
+    assert_eq!(s.run("L", &bound, &[at48, token]).0, Some(0));
+    let (code, text) = s.run("A", &bound, &[at17, names, cap, token]);
+    assert_eq!(code, Some(4), "{text}");
+    assert_eq!(s.run("L", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // The build ends: the acquire goes on, with its hold.
+    let log = s.0.path().join("wait.log");
+    let waiting = || {
+        let out = log_file(&log);
+        let wait = ("CDO_SLOT_TIMED_WAIT_S", "300");
+        let child = s
+            .cmd("A", &bound, &[at17, names, wait])
+            .stdout(out.try_clone().unwrap())
+            .stderr(out)
+            .spawn()
+            .unwrap();
+        until("it waits for the build, holding the slot", &|| {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .contains("waiting for build processes to end: PID")
+        });
+        assert_eq!(s.probe(), "held=1 own=0 timed=0");
+        Reap(child)
+    };
+    // Killed while it waits: its keeper ends with it.
+    drop(waiting());
+    assert!(s.wait_free(), "a killed acquire left its hold");
+    let mut acquire = waiting();
+    drop(running_build);
+    assert_eq!(acquire.wait().unwrap().code(), Some(0));
+    assert_eq!(s.probe(), "held=1 own=0 timed=0");
+}
+
+/// ⟨TLS-325⟩ A build whose child waits for this slot never ends while the hold waits for
+/// the build: the acquire is refused as a timing's is (TLS-289), long before its cap,
+/// and gives the hold back.
+#[test]
+fn cdo_slot_small_hold_refuses_a_build_that_waits_for_it() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let c17 = container_of(17);
+    let at17 = ("CDO_GATE_CGROUP", c17.path().to_str().unwrap());
+    let body = format!(
+        "CLAUDE_CODE_SESSION_ID=B CDO_SLOT_POLL_S=1 bash '{SLOT}' acquire queued second --wait \
+         >/dev/null 2>&1; echo $? >'{}/rc'; sleep 600; true",
+        t.display(),
+    );
+    let (build, name) = cycle_build(&s, "h", &body);
+    let worker = sleeper();
+    let pid = worker.id().to_string();
+    let out = log_file(&t.join("hold.log"));
+    let mut hold = Reap(
+        s.cmd(
+            "A",
+            &["acquire", "land", "first", "--bind", &pid],
+            &[
+                at17,
+                ("CDO_SLOT_BUILD_NAMES", &name),
+                ("CDO_SLOT_TIMED_WAIT_S", "300"),
+            ],
+        )
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap(),
+    );
+    until("held", &|| s.probe() == "held=1 own=0 timed=0");
+    std::fs::write(t.join("go"), "").unwrap();
+    let code = hold.wait().unwrap().code();
+    let text = std::fs::read_to_string(t.join("hold.log")).unwrap_or_default();
+    assert_eq!(code, Some(6), "{text}");
+    let want = format!(
+        "build processes and this hold wait on each other: PID {} ({name})",
+        build.id()
+    );
+    assert!(text.contains(&want), "{text}");
+    until("the queued waiter gets the slot", &|| {
+        std::fs::read_to_string(t.join("rc")).is_ok_and(|r| r == "0\n")
+    });
 }

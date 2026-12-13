@@ -33,7 +33,12 @@
 #       ⟨TLS-325⟩ In a small container (scripts/mem-floor `mem_small`) only the token
 #       shares a hold: a bound acquire or a `run` under this session's hand hold is
 #       refused (exit 1: release it, then run again), since two of them would start
-#       their heavy work side by side.
+#       their heavy work side by side. There a bound acquire and a `run` that take the
+#       slot also wait, holding it, for the cargo builds already running
+#       (CDO_SLOT_BUILD_NAMES, outside the bound process's own line), as --timed does
+#       below: the same grace, the same cap (CDO_SLOT_TIMED_WAIT_S), exit 6 and the hold
+#       given back when one still runs or waits on this slot. A build that starts its
+#       next cargo more than the grace later is not seen: card TLS-98.
 #       --timed (needs --bind; TLS-89): a timing runs in the hold, taken or
 #       shared, while the bound process lives, so no build may. It takes the
 #       timing lock first (the guard then refuses new builds and tests), then
@@ -1816,6 +1821,33 @@ timed_start_now() {
         echo "cdo-slot: --timed refused: $*" >&2
         return 6
     }
+    wait_builds "$3" timing || { refuse "$wait_why"; return; }
+    # The hold it was to run in must still be there (released, or ended, while
+    # it waited: review r1, sol): one probe of its id lock.
+    if ! probe s "$ids/hold.$4"; then
+        refuse "the hold ended while it waited for builds"
+        return
+    fi
+    # Test hook: the window in which a timing keeper may be killed before its go.
+    [[ -z "${CDO_SLOT_TEST_PAUSE_GO_S:-}" ]] || test_pause "$CDO_SLOT_TEST_PAUSE_GO_S"
+    if [[ -n "$tkpid" ]] && ! go "$tid" "$ids/timed.$tid"; then
+        refuse "its timing keeper ended before the timing began"
+        return
+    fi
+    echo "cdo-slot: timed by $1 ($2)"
+}
+
+# wait_builds <pid> <timing|hold>: wait until no build process (foreign_builds, outside
+# <pid>'s own line) is seen for CDO_SLOT_TIMED_GRACE_S in a row. 1: it gave up, and
+# wait_why says why (CDO_SLOT_TIMED_WAIT_S passed, <pid> ended, a cycle). ⟨TLS-325⟩ A
+# hold in a small container waits only for the cargo builds (CDO_SLOT_BUILD_NAMES): a
+# ci-steps or a recorded entry without one may be waiting for the remote gate, and looks
+# at the slot itself before it builds (scripts/build-entry `build_slot_check`). A build
+# that starts its next cargo after the grace is not caught here: card TLS-98.
+wait_why=""
+wait_builds() {
+    local label=""
+    [[ "$2" == hold ]] || label=" timed:"
     # Microseconds: the deadline holds below a second too.
     # ⟨TLS-104⟩ The wall clock keeps counting through a host suspend: a laptop
     # that slept 33 min would "wait" its 1800 s in a few real seconds and refuse
@@ -1829,10 +1861,14 @@ timed_start_now() {
     while :; do
         # Every round: the process it times still lives (review r11, Fable: a
         # timing sat through its whole drain for a dead one).
-        alive "$3" "$bind_start" || { refuse "the process it was to time (PID $3) ended or was replaced while it waited for builds"; return; }
-        b=$(foreign_builds "$3")
+        if ! alive "$1" "$bind_start"; then
+            wait_why="the process it was to $([[ "$2" == hold ]] && echo bind || echo time) (PID $1) ended or was replaced while it waited for builds"
+            return 1
+        fi
+        b=$(foreign_builds "$1")
+        [[ "$2" != hold ]] || b=$(awk -v n=" $build_names " 'index(n, " " $2 " ")' <<<"$b")
         awake_read
-        [[ -z "$awake_msg" ]] || echo "cdo-slot: timed: $awake_msg"
+        [[ -z "$awake_msg" ]] || echo "cdo-slot:$label $awake_msg"
         now=$awake_us
         if [[ -n "$b" ]]; then
             quiet=""
@@ -1845,15 +1881,15 @@ timed_start_now() {
             [[ -z "$cyc" || -z "$prev_cyc" ]] || seen=$(grep -Fx -f <(printf '%s\n' "$prev_cyc") <<<"$cyc" || true)
             prev_cyc=$cyc
             list=$(awk 'NF >= 5 { printf "%sPID %s (%s), whose descendant PID %s waits in this slot (enter --wait or acquire --wait)", (n++ ? ", " : ""), $1, $2, $3 }' <<<"$seen")
-            [[ -z "$list" ]] || { refuse "build processes and this timing wait on each other: $list"; return; }
+            [[ -z "$list" ]] || { wait_why="build processes and this $2 wait on each other: $list"; return 1; }
             # A build once, however many waiters it has.
             list=$(awk '!d[$1]++ { printf "%sPID %s (%s)", (n++ ? ", " : ""), $1, $2 }' <<<"$b")
             left_us=$((wait_us - now))
             # A build seen at (or past) the deadline refuses; the sleeps below
             # never pass the deadline, so a scan always lands on it.
-            ((left_us > 0)) || { refuse "build processes still running after ${timed_wait} s: $list"; return; }
+            ((left_us > 0)) || { wait_why="build processes still running after ${timed_wait} s: $list"; return 1; }
             if ((SECONDS - last >= 60)); then
-                echo "cdo-slot: timed: waiting for build processes to end: $list"
+                echo "cdo-slot:$label waiting for build processes to end: $list"
                 last=$SECONDS
             fi
             nap_us=$((left_us < poll * 1000000 ? left_us : poll * 1000000))
@@ -1873,19 +1909,6 @@ timed_start_now() {
         fi
         awake_nap "$nap_us"
     done
-    # The hold it was to run in must still be there (released, or ended, while
-    # it waited: review r1, sol): one probe of its id lock.
-    if ! probe s "$ids/hold.$4"; then
-        refuse "the hold ended while it waited for builds"
-        return
-    fi
-    # Test hook: the window in which a timing keeper may be killed before its go.
-    [[ -z "${CDO_SLOT_TEST_PAUSE_GO_S:-}" ]] || test_pause "$CDO_SLOT_TEST_PAUSE_GO_S"
-    if [[ -n "$tkpid" ]] && ! go "$tid" "$ids/timed.$tid"; then
-        refuse "its timing keeper ended before the timing began"
-        return
-    fi
-    echo "cdo-slot: timed by $1 ($2)"
 }
 
 # ⟨TLS-88⟩ The waiters' queue: a waiting acquire holds a ticket, and a free slot
@@ -2149,11 +2172,12 @@ case "$cmd" in
             exit 6
         fi
         # Every acquire may give a keeper its go; a run waits with a deadline
-        # only with --timed or --timeout.
+        # only with --timed or --timeout, or for builds in a small container (TLS-325).
         if [[ "$cmd" == acquire ]] || ((timed)) || [[ -n "$timeout" ]]; then
             load_awake
         fi
         load_mem
+        [[ "$(type -t awake_start)" == function ]] || ((!small)) || load_awake
         if [[ "$cmd" == acquire ]]; then
             (($# == 0)) || { echo "cdo-slot: acquire takes no command" >&2; exit 2; }
             ((!timed)) || [[ -n "$bind" ]] || { echo "cdo-slot: --timed needs --bind PID (the timing process)" >&2; exit 2; }
@@ -2184,6 +2208,13 @@ case "$cmd" in
                         || kept_warn "$ids/hold.$taken_hid"
                     exit "$trc"
                 fi
+            fi
+            # ⟨TLS-325⟩ The hold is seen already, so no new build starts; the running
+            # ones end first. Not for a hold taken by hand: it starts no work itself.
+            if ((small && !timed)) && [[ "$rc" == 0 && -n "$bind" ]] && ! wait_builds "$bind" hold; then
+                end_keeper "$ids/hold.$taken_hid" || kept_warn "$ids/hold.$taken_hid"
+                echo "cdo-slot: not taken: $wait_why" >&2
+                exit 6
             fi
             # Test hook: the window between the timing's go and the hold's.
             [[ -z "${CDO_SLOT_TEST_PAUSE_HOLDGO_S:-}" ]] \
@@ -2244,6 +2275,11 @@ case "$cmd" in
             exit "$rc"
         fi
         [[ "$rc" == 0 || "$rc" == 4 ]] || exit "$rc"
+        # ⟨TLS-325⟩ As a bound acquire; this process's end gives the hold back.
+        if ((small && !timed && rc == 0)) && ! wait_builds "$$" hold; then
+            echo "cdo-slot: not taken: $wait_why" >&2
+            exit 6
+        fi
         if ((timed)); then
             rc=0
             timed_start "$owner" "$reason" "$$" "$taken_hid" here || rc=$?
