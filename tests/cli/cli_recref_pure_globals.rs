@@ -3,7 +3,8 @@
 //! may be kept elsewhere (ENG-159's sound rule). Every other bare call still does: `Format` (its
 //! one-argument form on a field with `AutoFormatType` raises `OnResolveAutoFormat`, measured on
 //! BC 28.4, /work/.al-sem/engine-notes/eng191-probe/RESULTS.md), `Message`, a procedure, and a
-//! pure function's name that a routine of the program declares.
+//! pure function's name the resolver does not bind to the platform: one a declaration takes, one
+//! a base object that is not loaded may declare, and one nobody asks it about (ENG-585).
 
 use std::path::Path;
 use std::process::Command;
@@ -13,10 +14,10 @@ const SOURCE: &str = r#"table 50000 "PA Doc"
     fields { field(1; Code; Code[20]) { } }
     keys { key(PK; Code) { } }
 
-    // A table's procedure may be a bare call's target anywhere (an implicit `Rec` or `with`).
-    procedure Abs(X: Decimal): Decimal
+    // A bare call's target in a page over this table (the implicit `Rec`), not in codeunit PA.
+    procedure CopyStr(S: Text): Text
     begin
-        exit(X);
+        exit(S);
     end;
 }
 // Another codeunit's procedure is a bare call's target only inside that codeunit.
@@ -47,6 +48,26 @@ table 50002 "PA Log"
 page 50020 "PA Card"
 {
     SourceTable = "PA Doc";
+
+    procedure RootTableShadowed()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        VTableShadowed(R);
+    end;
+
+    local procedure VTableShadowed(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+        T: Text;
+    begin
+        T := CopyStr('abc');
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
 }
 codeunit 50010 "PA"
 {
@@ -93,26 +114,6 @@ codeunit 50010 "PA"
         R.Insert();
     end;
 
-    procedure RootTableShadowed()
-    var
-        R: RecordRef;
-        E: Record "PA Entry";
-    begin
-        R.GetTable(E);
-        VTableShadowed(R);
-    end;
-
-    local procedure VTableShadowed(var A: RecordRef)
-    var
-        Log: Record "PA Log";
-        D: Decimal;
-    begin
-        D := Abs(-1);
-        if A.Number <> Database::"PA Doc" then
-            exit;
-        Log.Insert();
-    end;
-
     local procedure VClearAll(var A: RecordRef)
     var
         Log: Record "PA Log";
@@ -154,7 +155,8 @@ codeunit 50010 "PA"
     end;
 
     // sol r1 (BC 28.4, engine-notes/eng191-round): `Round` with its precision omitted raises
-    // GetDefaultRoundingPrecision and OnReadRounding, so AL code runs; with one it raises none.
+    // GetDefaultRoundingPrecision and OnReadRounding, so AL code runs; with one it raises none,
+    // but the resolver is not asked about `Round`, so that call stays a place too (ENG-585).
     procedure RootRoundDefault()
     var
         R: RecordRef;
@@ -368,52 +370,114 @@ fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
     })
 }
 
+/// Writes `root/ws` (`deps`: the app.json dependencies, `""` for none) and returns its routine
+/// inventory.
+fn workspace(root: &Path, deps: &str, source: &str) -> serde_json::Value {
+    let ws = root.join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"19119119-0000-4000-8000-000000000191","name":"E191","publisher":"t","version":"1.0.0.0","dependencies":[{deps}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/a.al"), source).unwrap();
+    alsem(
+        root,
+        &["fingerprint", "ws", "--inventory-only", "--format", "json"],
+    )
+}
+
+/// Whether routine `name` of `root/ws` writes `PA Log`, by `prove`.
+fn answer(root: &Path, inv: &serde_json::Value, name: &str) -> String {
+    let id = inv["payload"]["routineInventory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["routineName"] == name)
+        .unwrap_or_else(|| panic!("precondition: {name} is in the inventory"))["stableRoutineId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    alsem(
+        root,
+        &["prove", "ws", &id, "writes-table:PA Log", "--deterministic"],
+    )["payload"]["result"]["answer"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// A page extension whose base page is in an app that is not loaded.
+const UNLOADED_BASE: &str = r#"table 50000 "PA Doc"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+table 50001 "PA Entry"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+table 50002 "PA Log"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+pageextension 50021 "PA Ext" extends "PA Unloaded Page"
+{
+    procedure Root()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        Victim(R);
+    end;
+
+    local procedure Victim(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+        T: Text;
+    begin
+        T := CopyStr('abc');
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+}
+"#;
+
+/// sol r2 on ENG-191: the base page may declare a protected `CopyStr(S: Text)`, which may move A's
+/// record, so the write stays reachable (`yes`, as for any procedure). `!= "no"` would miss the
+/// break: without the resolver's verdict the answer is `unknown`.
+#[test]
+fn a_name_an_unloaded_base_may_declare_is_a_user_code_place() {
+    let t = tempfile::tempdir().unwrap();
+    let inv = workspace(
+        t.path(),
+        r#"{"id":"19119119-0000-4000-8000-0000000001b0","name":"PA Base","publisher":"t","version":"1.0.0.0"}"#,
+        UNLOADED_BASE,
+    );
+    assert_eq!(answer(t.path(), &inv, "Root"), "yes");
+}
+
 /// Discrimination (2026-11-23, each break then restored, green): `may_run_user_code` without the
 /// pure functions (a bare call always user code) fails `RootStrSubstNo` (`yes`); `Format` in
 /// `PURE_GLOBALS` fails `RootFormat` (`no`); the program's own `SelectStr` not shadowing the list
 /// fails `RootShadowed` (`no`); `may_keep_argument` without the pure functions fails
 /// `RootLocalPassed` (`yes`); `may_keep_argument` exempting `Clear` too fails
 /// `RootTempAfterClear` (`no`); `Clear` pure whatever its argument's type fails `RootClearPage`
-/// (`no`); a codeunit's own name shadowing program-wide (`in_object` read as `globals`) fails
-/// `RootStrSubstNo` (`yes`, `PA Other` declares `CopyStr`); a table's name shadowing only its own
-/// object fails `RootTableShadowed` (`no`). sol r1 (2026-11-25): `round` pure whatever its
-/// argument count fails `RootRoundDefault` (`no`). `RootWith` is held by the readers' own handling of a
-/// routine with a `with` (opaque to names), not by `pure_global`: a `with` check there made no row
-/// fail when removed, so it is not kept.
+/// (`no`). 2026-12-13: `pure_global` taking an undecided call as the platform's fails
+/// `RootTableShadowed` and the unloaded base's test (`unknown`); taking a declared one fails
+/// `RootShadowed` (`no`). `RootWith` is held by the readers' own handling of a routine with a `with` (opaque to
+/// names), not by `pure_global`.
 #[test]
 fn a_pure_platform_function_is_no_user_code_place() {
     let t = tempfile::tempdir().unwrap();
-    let ws = t.path().join("ws");
-    std::fs::create_dir_all(ws.join("src")).unwrap();
-    std::fs::write(
-        ws.join("app.json"),
-        r#"{"id":"19119119-0000-4000-8000-000000000191","name":"E191","publisher":"t","version":"1.0.0.0"}"#,
-    )
-    .unwrap();
-    std::fs::write(ws.join("src/a.al"), SOURCE).unwrap();
-    let inv = alsem(
-        t.path(),
-        &["fingerprint", "ws", "--inventory-only", "--format", "json"],
-    );
-    let answer = |name: &str| -> String {
-        let id = inv["payload"]["routineInventory"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["routineName"] == name)
-            .unwrap_or_else(|| panic!("precondition: {name} is in the inventory"))
-            ["stableRoutineId"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        alsem(
-            t.path(),
-            &["prove", "ws", &id, "writes-table:PA Log", "--deterministic"],
-        )["payload"]["result"]["answer"]
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
+    let inv = workspace(t.path(), "", SOURCE);
+    let answer = |name: &str| answer(t.path(), &inv, name);
     for root in [
         "RootFormat",
         "RootMessage",
@@ -424,15 +488,11 @@ fn a_pure_platform_function_is_no_user_code_place() {
         "RootClearAll",
         "RootTableShadowed",
         "RootRoundDefault",
+        "RootRoundPrecision",
     ] {
         assert_eq!(answer(root), "yes", "control: {root}");
     }
-    for root in [
-        "RootStrSubstNo",
-        "RootClearEvaluate",
-        "RootLocalPassed",
-        "RootRoundPrecision",
-    ] {
+    for root in ["RootStrSubstNo", "RootClearEvaluate", "RootLocalPassed"] {
         assert_eq!(answer(root), "no", "{root}");
     }
     assert_ne!(

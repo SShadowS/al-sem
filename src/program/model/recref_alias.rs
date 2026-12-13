@@ -136,7 +136,7 @@ pub fn may_keep_argument(
         // `Clear(R)` runs no user code but rebinds (detaches) its argument: readers of this
         // answer take it as "R may be rebound here" (record_types' temp pass; Fable r1 on ENG-191).
         let clear = matches!(&cs.callee, PCallee::Bare { name } if name.trim().trim_matches('"').eq_fold_identifier("clear"));
-        return clear || !pure_global(r, cs, shadowed);
+        return clear || !pure_global(r, cs);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);
@@ -176,9 +176,7 @@ fn record_like_builtin(ty: &str, method: &str, shadowed: &ShadowedBuiltins) -> O
         "recordref" => MemberCatalogKind::RecordRef,
         "fieldref" => MemberCatalogKind::FieldRef,
         t if t.starts_with("record ") => {
-            return Some(
-                member_builtin(MemberCatalogKind::Record, &m) && !shadowed.record.contains(&m),
-            );
+            return Some(member_builtin(MemberCatalogKind::Record, &m) && !shadowed.0.contains(&m));
         }
         _ => return None,
     };
@@ -189,61 +187,37 @@ fn record_like_builtin(ty: &str, method: &str, shadowed: &ShadowedBuiltins) -> O
 /// its own procedure (alc binds `T.RecordId()` to the procedure, with warning AL0524; sol on
 /// ENG-159). On a record, such a name may run that procedure: user code, which may keep an
 /// argument. Built from every routine of the model, dependency routines from symbols included.
-/// Also the [`PURE_GLOBALS`] names (and `Clear`) a routine of the program declares (ENG-191): a
-/// bare call of such a name may be that procedure. Declared by a table, page or report or an
-/// extension of one, the name may be reached from anywhere (an implicit `Rec` or `with`, a
-/// dataitem's record, an extension calling its base), so it is never pure; declared by another
-/// object (a codeunit, an xmlport, a query), only a bare call in that object may reach it (Fable r1
-/// on ENG-191: CDO's dependencies declare 10 codeunit procedures named `Clear`). A control add-in's
-/// or an interface's method is never a bare call's target.
 #[derive(Debug, Clone, Default)]
-pub struct ShadowedBuiltins {
-    record: std::collections::HashSet<String>,
-    globals: std::collections::HashSet<String>,
-    /// (object id, name): a name an object of another kind declares.
-    in_object: std::collections::HashSet<(String, String)>,
-}
+pub struct ShadowedBuiltins(std::collections::HashSet<String>);
 
 impl ShadowedBuiltins {
-    /// The record built-in names among `routines`' table and table extension procedures, and the
-    /// pure global names (and `Clear`) `routines` declare: program-wide for a table, page or
-    /// report or an extension of one, by object for a codeunit, xmlport, query or enum.
+    /// The names among `routines`' table and table extension procedures.
     #[must_use]
     pub fn of<'a>(routines: impl IntoIterator<Item = &'a ModelRoutine>) -> Self {
         use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
-        let mut s = Self::default();
-        for r in routines {
-            let n = r.name.fold_identifier();
-            if PURE_GLOBALS.contains(&n.as_str()) || n == "clear" {
-                match r.object_type.fold_identifier().as_str() {
-                    "controladdin" | "interface" => {}
-                    "codeunit" | "xmlport" | "query" | "enum" | "enumextension" => {
-                        s.in_object.insert((r.object_id.clone(), n.clone()));
-                    }
-                    _ => {
-                        s.globals.insert(n.clone());
-                    }
-                }
-            }
-            if matches!(
-                r.object_type.fold_identifier().as_str(),
-                "table" | "tableextension"
-            ) && member_builtin(MemberCatalogKind::Record, &n)
-            {
-                s.record.insert(n);
-            }
-        }
-        s
+        Self(
+            routines
+                .into_iter()
+                .filter(|r| {
+                    matches!(
+                        r.object_type.fold_identifier().as_str(),
+                        "table" | "tableextension"
+                    )
+                })
+                .map(|r| r.name.fold_identifier())
+                .filter(|n| member_builtin(MemberCatalogKind::Record, n))
+                .collect(),
+        )
     }
 
-    /// No name is shadowed: for a caller that states no routine declares one.
+    /// No name is shadowed: for a caller that states no table declares one.
     #[must_use]
     pub fn none() -> Self {
         Self::default()
     }
 
     fn contains(&self, name: &str) -> bool {
-        self.record.contains(&name.fold_identifier())
+        self.0.contains(&name.fold_identifier())
     }
 }
 
@@ -251,12 +225,12 @@ impl ShadowedBuiltins {
 /// event, no method of an interface or a record that runs either) and keep no argument. A POSITIVE
 /// list: a name is here only when it provably runs none. Measured on BC 28.4
 /// (/work/.al-sem/engine-notes/eng191-probe/RESULTS.md): `StrSubstNo` and `Error` formatting a
-/// field with `AutoFormatType`, `Evaluate` into fields, a `WorkDate` set, and, with a caption class
-/// field filtered and a caption class subscriber shown to fire, `GetFilters`, `GetFilter`,
-/// `SetView`, `GetRangeMin`, `TableCaption`, `FilterGroup`, `FieldNo`. The rest are plain functions
-/// of text, numbers, dates, the session, the last error and arrays, and read methods of the
-/// implicit `Rec`. `Clear` is pure only of a variable that holds no page-like object
-/// ([`clears_no_object`]).
+/// field with `AutoFormatType`, `Evaluate` into fields. The rest are plain functions of text, the
+/// session, the last error and arrays. `Clear` is pure only of a variable that holds no page-like
+/// object ([`clears_no_object`]).
+/// Every name is in `full::BARE_VERDICT_NAMES`: the resolver says whether a call of it is the
+/// platform's ([`pure_global`]). 48 more names are pure but not asked about, so a procedure of an
+/// object that is not loaded could hide behind one (`StrPos`, `Abs`, `GetFilter`, …): ENG-585.
 /// NOT here: `Format` (its one-argument form on a field with `AutoFormatType` raises
 /// `OnResolveAutoFormat`, measured), `Clear` as a bare name and `ClearAll` (clearing an open
 /// `TestPage` ran its close triggers, measured), `Message`/`Confirm`/`StrMenu` (test handlers),
@@ -264,98 +238,35 @@ impl ShadowedBuiltins {
 /// `TestField`, a bare `Insert`/`Modify`/`Validate`/… (the implicit `Rec` fires triggers), `Run`/
 /// `RunModal`/`SaveAs*`/`Update` (object triggers), `GlobalLanguage` (its set is not measured).
 const PURE_GLOBALS: &[&str] = &[
-    "abs",
-    "arraylen",
-    "calcdate",
-    "clearlasterror",
-    "closingdate",
-    "companyname",
-    "compressarray",
     "convertstr",
     "copyarray",
     "copystr",
-    "createdatetime",
-    "createguid",
-    "currentclienttype",
-    "currentdatetime",
-    "date2dmy",
-    "date2dwy",
-    "defaultclienttype",
     "delchr",
-    "delstr",
-    "dmy2date",
-    "dt2date",
-    "dt2time",
-    "dwy2date",
     "error",
     "evaluate",
-    "fieldno",
-    "filtergroup",
-    "getfilter",
-    "getfilters",
-    "getlasterrorcallstack",
-    "getlasterrorcode",
     "getlasterrortext",
-    "getrangemax",
-    "getrangemin",
     "guiallowed",
     "incstr",
-    "insstr",
-    "isinwritetransaction",
-    "isnullguid",
     "lowercase",
-    "maxstrlen",
-    "normaldate",
     "padstr",
-    "power",
-    "round",
-    "secretstrsubstno",
     "selectstr",
-    "serviceinstanceid",
-    "sessionid",
-    "setview",
-    "strlen",
-    "strpos",
     "strsubstno",
-    "tablecaption",
-    "tablename",
-    "tenantid",
-    "time",
-    "today",
     "uppercase",
-    "userid",
-    "usersecurityid",
-    "workdate",
 ];
 
 /// Whether `cs` in `r` is a bare call of a [`PURE_GLOBALS`] name (or a `Clear` of a variable that
-/// holds no page-like object, [`clears_no_object`]) that no procedure the call may reach declares
-/// ([`ShadowedBuiltins`]). Under a `with` a bare name may be the receiver's procedure: such a
-/// routine is opaque to names (`features::names_opaque`), and every reader of this answer already
-/// reads nothing in it by name (the RecordRef flow's facts are `top`, the exit and field guards
-/// take none, record_types' temp state is unknown), so no check here (Fable r2 on ENG-191: one made
-/// no test fail; `cli_recref_pure_globals`' `RootWith` pins the outcome).
-fn pure_global(r: &ModelRoutine, cs: &PCallSite, shadowed: &ShadowedBuiltins) -> bool {
+/// holds no page-like object, [`clears_no_object`]) that the resolver bound to the platform
+/// (ENG-266). `platform_firm` is not enough: a call nobody asked about, one a declaration takes
+/// and one the resolver could not decide (a `with`, a base object that is not loaded) may each run
+/// a user procedure.
+fn pure_global(r: &ModelRoutine, cs: &PCallSite) -> bool {
+    use crate::program::body::features::PlatformBinding;
     let PCallee::Bare { name } = &cs.callee else {
         return false;
     };
     let n = name.trim().trim_matches('"').fold_identifier();
-    if shadowed.globals.contains(&n)
-        || shadowed
-            .in_object
-            .contains(&(r.object_id.clone(), n.clone()))
-    {
-        return false;
-    }
-    // `Round(Number)` with the precision omitted asks the application for its default: it raises
-    // the platform's `"UI Helper Triggers".GetDefaultRoundingPrecision` and the System
-    // Application's `"Auto Format".OnReadRounding`, so AL code runs (sol r1; measured on BC 28.4,
-    // `/work/.al-sem/engine-notes/eng191-round/MEASURED.md`). With a precision it raises none,
-    // and no other listed function raises a hook (`.../eng191-pure/MEASURED.md`).
-    if n == "round" && cs.argument_texts.len() < 2 {
-        return false;
-    }
-    PURE_GLOBALS.contains(&n.as_str()) || (n == "clear" && clears_no_object(r, cs))
+    cs.platform() == PlatformBinding::Platform
+        && (PURE_GLOBALS.contains(&n.as_str()) || (n == "clear" && clears_no_object(r, cs)))
 }
 
 /// `Clear(X)` of a variable whose type runs no trigger when cleared: a record, RecordRef, FieldRef,
@@ -548,7 +459,7 @@ pub fn may_run_user_code(
 ) -> bool {
     use crate::program::body::features::PCallee;
     let PCallee::Member { receiver, method } = &cs.callee else {
-        return !pure_global(r, cs, shadowed);
+        return !pure_global(r, cs);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);
@@ -963,6 +874,12 @@ mod tests {
         ];
         for n in NEVER {
             assert!(!PURE_GLOBALS.contains(n), "{n} may run user code");
+        }
+        for n in PURE_GLOBALS {
+            assert!(
+                crate::program::resolve::full::BARE_VERDICT_NAMES.contains(n),
+                "{n}: the resolver is not asked about it, so no call of it is ever pure"
+            );
         }
         let mut sorted = PURE_GLOBALS.to_vec();
         sorted.sort_unstable();
