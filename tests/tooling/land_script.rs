@@ -329,7 +329,7 @@ fn repo() -> Repo {
                  d=$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed; mkdir -p \"$d\"\n\
                  t=$(git rev-parse 'HEAD^{tree}')\n\
                  echo \"speed-passed base=$(git rev-parse master) tree=$t entry=x86_64 \
-                 host=${KRAKEN_TARGET:-x86_64} grammar=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\" > \"$d/$t\"\n\
+                 host=x86_64 grammar=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\" > \"$d/$t\"\n\
                  fi ;; esac\n";
     for (stub, var, extra) in [
         ("ci-steps", "CI_STEPS", ci_own),
@@ -799,10 +799,20 @@ fn land_gates_in_order_and_pushes_only_on_request() {
     r.reset_calls();
     let (code, text) = r.land(
         &["--push", "tools/tls-59-x"],
-        &[("STUB_MERGE_AND_PUSH_RC", "1")],
+        &[
+            ("STUB_MERGE_AND_PUSH_RC", "1"),
+            (
+                "STUB_MERGE_AND_PUSH_HOOK",
+                "echo 'merge-and-push: first'; echo 'merge-and-push: MASTER ALREADY HAS THE CODE'",
+            ),
+        ],
     );
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("FAIL at push"), "{text}");
+    assert!(
+        text.contains("push.log\nmerge-and-push: MASTER ALREADY HAS THE CODE"),
+        "{text}"
+    );
 
     // merge-and-push leaves a background job behind (its speed-check warm-up);
     // the job must not hold the lock, or the next landing is refused (review
@@ -1677,8 +1687,34 @@ fn land_refuses_and_leaves_nothing_behind() {
     assert!(text.contains("is behind (or off) origin/master"), "{text}");
     git::run(&r.main, &["update-ref", "-d", "refs/remotes/origin/master"]);
 
-    let (code, text) = r.land(&["--push", "--dry-run", "tools/tls-58-x"], &[]);
-    assert_eq!(code, Some(2), "{text}");
+    // ⟨TLS-330⟩ A dry run of a pushing run reads origin itself; it merges and pushes nothing,
+    // runs no gate and takes no slot.
+    let state = || {
+        let origin = r.root.join("origin.git");
+        [
+            r.refs(),
+            r.git(&origin, &["for-each-ref"]),
+            r.git(&r.main, &["status", "--porcelain"]),
+            r.git(&r.gate, &["rev-parse", "HEAD"]),
+            r.git(&r.gate, &["status", "--porcelain"]),
+        ]
+    };
+    let before = state();
+    for args in [
+        ["--push", "--dry-run", "tools/tls-58-x"],
+        ["--dry-run", "--push", "tools/tls-58-x"],
+    ] {
+        let (code, text) = r.land(&args, &[]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(text.contains("DRY RUN: a real run would"), "{text}");
+        assert!(!text.contains("judged against"), "{text}");
+        assert_eq!(state(), before, "{text}");
+        assert!(r.calls().is_empty(), "{:?}", r.calls());
+        assert!(
+            !r.root.join("slot").exists() && !r.root.join("logs").exists(),
+            "{text}"
+        );
+    }
     // Not a number, octal-looking (`08` is no bash number, `035` is 29), or a
     // CDO_WS cdo-gate would read as an option and exit 0 with nothing gated.
     for env in [
@@ -2591,6 +2627,15 @@ fn land_dry_run_reads_the_shared_grammar_only() {
     let (code, text) = r.land(&["tools/tls-59-x"], &[]);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("has uncommitted changes"), "{text}");
+    // ⟨TLS-330⟩ Nor one with an untracked file, which merge-and-push would refuse at the end.
+    git::run(&r.grammar(), &["checkout", "-q", "."]);
+    std::fs::write(r.grammar().join("stray"), "x").unwrap();
+    let (code, text) = r.land(&["tools/tls-59-x"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("or untracked files:\n?? stray") && r.calls().len() == 2,
+        "{text}"
+    );
     assert_eq!(r.landing_branches(), ["landing/tls58"]);
 }
 
@@ -3792,17 +3837,23 @@ fn land_off_x86_64_refuses_product_code() {
     git::run(&r.main, &["push", "-q", "origin", "master"]);
 
     // origin is ahead by a commit this repository has not got, tagged: fetched to
-    // compare, and no ref moves or appears.
+    // compare, and no ref moves or appears. Not the owner's question its timed-hosts change
+    // would ask for, which would be about taking it back.
     let other = r.root.join("other");
     git::run(
         &r.root,
         &["clone", "-q", "-b", "master", "origin.git", "other"],
     );
-    std::fs::write(other.join("a.txt"), "elsewhere\n").unwrap();
-    git::run(&other, &["commit", "-qam", "elsewhere"]);
+    std::fs::write(other.join("scripts/timed-hosts"), "[]\n").unwrap();
+    git::run(&other, &["add", "-A"]);
+    git::run(&other, &["commit", "-qm", "elsewhere"]);
     git::run(&other, &["tag", "v9"]);
     git::run(&other, &["push", "-q", "origin", "master", "v9"]);
-    refused("tools/tls-61-docs", "a.txt", "local master ");
+    refused_with(
+        &[&["--dry-run"], &[], &["--no-speed=docs only"]],
+        "tools/tls-61-docs",
+        "is not in this landing: bring local master up to date first",
+    );
     git::run(&r.main, &["push", "-qf", "origin", "master"]);
 
     let (code, text) = arm_land(&r, &["--gh-ci", "tools/tls-61-docs"]);
@@ -3944,17 +3995,22 @@ fn land_lets_unproven_product_code_out_only_on_the_owners_yes() {
     assert!(text.contains("--target 'entry "), "{text}");
     untouched(&text);
 
-    // origin can't be read: a run that pushes refuses, one that doesn't goes by the last
-    // fetch and says so.
+    // origin can't be read: a run that pushes, and its dry run, refuse; one that doesn't
+    // never reads it, goes by the last fetch and says so.
     let origin = r.root.join("origin.git").display().to_string();
     git::run(&r.main, &["remote", "set-url", "origin", "/nowhere"]);
-    let (code, text) = land(&["--push", "tools/tls-58-x"], &[]);
-    assert_eq!(code, Some(1), "{text}");
-    assert!(
-        text.contains("cannot compare the landing with origin's master"),
-        "{text}"
-    );
-    untouched(&text);
+    for args in [
+        &["--push", "tools/tls-58-x"][..],
+        &["--push", "--dry-run", "tools/tls-58-x"],
+    ] {
+        let (code, text) = land(args, &[]);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(
+            text.contains("cannot compare the landing with origin's master"),
+            "{args:?}: {text}"
+        );
+        untouched(&text);
+    }
     let (code, text) = land(&["tools/tls-58-x"], &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(
@@ -3964,10 +4020,16 @@ fn land_lets_unproven_product_code_out_only_on_the_owners_yes() {
     git::run(&r.main, &["remote", "set-url", "origin", &origin]);
     std::fs::remove_file(proofs.join(&tree)).unwrap();
 
-    // The gates passed and left no proof: no hand-off either.
+    // The gates passed and left no proof: no hand-off either, and cdo-gate's own reason.
     r.reset_calls();
-    let (code, text) = land(&["tools/tls-58-x"], &[("STUB_NO_PROOF", "1")]);
+    let reason = "cdo-gate: no proof of the speed PASS written (a test)";
+    let says = format!("echo '{reason}'");
+    let (code, text) = land(
+        &["tools/tls-58-x"],
+        &[("STUB_NO_PROOF", "1"), ("STUB_CDO_GATE_HOOK", &says)],
+    );
     assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(&format!("\n{reason}\n")), "{text}");
     assert!(
         text.contains("FAIL before push: nothing pushed (landing/tls58-2 kept): refused: f58.txt is product code, and no proof says"),
         "{text}"
@@ -4022,6 +4084,20 @@ fn land_lets_unproven_product_code_out_only_on_the_owners_yes() {
         let want = format!("merge-and-push {OWNER_YES} landing/tls58+tls59-2");
         assert_eq!(pushed, push.map(|_| want.as_str()), "{calls:?}");
     }
+    // The same yes where the speed was measured after all, and failed.
+    let failed = [
+        ("STUB_CDO_GATE_RC", "1"),
+        (
+            "STUB_CDO_GATE_HOOK",
+            "echo 'cdo-gate: [speed] FAILED, exit 1 (9 s)'",
+        ),
+    ];
+    let (code, text) = land(&[&[OWNER_YES][..], &batch].concat(), &failed);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("doesn't cover this measured failure: fix it, or ask anew"),
+        "{text}"
+    );
 
     // A machine without an open entry: one yes for an unmeasured profile change, and the CDO
     // phases run with --no-speed by themselves.
@@ -4179,7 +4255,7 @@ fn merge_and_push_needs_the_speed_proof_on_every_host() {
     assert_eq!((rev("master"), remote()), (before.clone(), before.clone()));
     let x86_proof = |base: &str, tree: &str| {
         let line = format!(
-            "speed-passed base={base} tree={tree} entry=x86_64 host=host:test grammar={grammar}\n"
+            "speed-passed base={base} tree={tree} entry=x86_64 host=x86_64 grammar={grammar}\n"
         );
         std::fs::write(proofs.join(tree), line).unwrap();
     };
@@ -4259,6 +4335,25 @@ fn merge_and_push_needs_the_speed_proof_on_every_host() {
     }
     assert_eq!(remote(), rev("master"));
     assert_eq!(rev("master^1"), before);
+
+    // Another push of this very commit came first: not "this push moved it".
+    r.branch("tools/tls-74-d", &[("f74.txt", b"x")]);
+    x86_proof(&rev("master"), &gated("tools/tls-74-d"));
+    let first = format!(
+        "git push -q '{}' master:refs/heads/master",
+        origin.display()
+    );
+    let (code, text) = push_with(
+        "x86_64",
+        &["tools/tls-74-d"],
+        &[("MERGE_AND_PUSH_TEST_AFTER_CAS", &first)],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    let already = format!(
+        "MASTER ALREADY HAS THE CODE, ON A BASE NOBODY CHECKED: origin's master was already at {}",
+        rev("master")
+    );
+    assert!(text.contains(&already), "{already}: {text}");
 }
 
 /// ⟨TLS-228⟩ Only a run for exactly the landing commit counts: a run for

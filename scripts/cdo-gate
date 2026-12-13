@@ -73,8 +73,9 @@
 # starts. ⟨TLS-330⟩ On every host a passing full gate on a clean, committed tree whose speed
 # phase passed writes the proof `<git common dir>/speed-passed/<tree>`: `speed-passed base=<the
 # base it timed against> tree=<tree> entry=<blob of scripts/timed-hosts; on x86-64: x86_64>
-# host=<the entry's machine; on x86-64: KRAKEN_TARGET, or x86_64> grammar=<the one grammar
-# commit cdo-speed built both sides with>`. No proof when a side was built from more than its
+# host=<the entry's machine; on x86-64: x86_64> grammar=<the one grammar
+# commit cdo-speed built both sides with>`. No proof when cdo-speed judged with a test hook set
+# (its speed.json's `test_hooks`), when a side was built from more than its
 # commit, that grammar and the compilers (cdo-speed's build key), or the two from different
 # grammars. `--may-publish` reads it; only an entry that the published master has too counts
 # there. The proof stops mistakes: whoever can write it by hand can also push. What may go out
@@ -351,8 +352,9 @@ product_paths() {
 # Prints the path it is about, then on 1 why not, else the owner's yes when one was used.
 # `--no-speed`: the caller will run no speed check.
 # The path rule is land's `presubmit_exempt` (`land_and_cdo_gate_have_one_publish_rule`), all
-# of tests/ and the nextest config, which can't change speed. Not `product_paths` above: the
-# speed check itself must be fixable from a host that can't pass it yet.
+# of tests/, the nextest config and the root .gitignore and .mcp.json, which can't change
+# speed (.gitattributes can: it decides what `git archive` hands a build). Not `product_paths`
+# above: the speed check itself must be fixable from a host that can't pass it yet.
 # Never, not with a yes either (landing the two apart is free):
 #   - product code with a change under scripts/: the landing's own scripts time it and write
 #     the proof, so they must be the published master's;
@@ -381,7 +383,7 @@ publish_check() {
         && p_tree=$(git rev-parse --verify -q "$2^{tree}") || return 2
     # Only grep's own exit 1 means "no such path". A pipe, not `<<<`: a here-string
     # bash can't make (a full disk) is an exit 1 too.
-    product=$(printf '%s\n' "$paths" | grep -vE "$publish_exempt|^tests/|^\.config/nextest\.toml\$|^\$") || rc=$?
+    product=$(printf '%s\n' "$paths" | grep -vE "$publish_exempt|^tests/|^\.config/nextest\.toml\$|^\.gitignore\$|^\.mcp\.json\$|^\$") || rc=$?
     case "$rc" in
         0)
             p_path=${product%%$'\n'*}
@@ -434,7 +436,7 @@ publish_check() {
     elif ! said=$("$(dirname "$0")/cdo-speed" --timed-host 2>&1); then
         why="product landings need a speed check, which this host can't give: ${said#cdo-speed: }"
     elif [[ "$(uname -m)" == x86_64 ]]; then
-        p_blob=x86_64 p_host=${KRAKEN_TARGET:-x86_64}
+        p_blob=x86_64 p_host=x86_64
     else
         p_blob=$(sed -n 's/.*"blob": "\([0-9a-f]\{40\}\)".*/\1/p' <<<"$said")
         p_host=$(sed -n 's/.*"machine": "\([^"]*\)".*/\1/p' <<<"$said")
@@ -455,15 +457,18 @@ publish_check() {
 }
 # Every build profile that can reach what ships, with its parts, as each of cargo's files says
 # it at <commit> (cargo still reads the old name .cargo/config): all but the named ones, so a
-# new one counts by itself.
+# new one counts by itself, and a named one too when one that counts inherits it.
 shipped_profiles() {
     local f
     for f in Cargo.toml .cargo/config.toml .cargo/config; do
-        { git show "$1:$f" 2>/dev/null || [[ -z "$(git ls-tree --name-only "$1" -- "$f")" ]]; } \
-            | python3 -c 'import json, sys, tomllib
-p = tomllib.load(sys.stdin.buffer).get("profile", {})
-print(json.dumps({k: v for k, v in p.items() if k not in ("dev", "test", "cdo", "profiling")}, sort_keys=True))' 2>/dev/null || return 1
-    done
+        git show "$1:$f" 2>/dev/null || [[ -z "$(git ls-tree --name-only "$1" -- "$f")" ]] || exit 1
+        printf '\0'
+    done | python3 -c 'import json, sys, tomllib
+files = [tomllib.loads(t.decode()).get("profile", {}) for t in sys.stdin.buffer.read().split(b"\0")]
+kept = {k for p in files for k in p} - {"dev", "test", "cdo", "profiling"}
+while more := {p[k].get("inherits", k) for p in files for k in kept & p.keys()} - kept:
+    kept |= more
+print(json.dumps([{k: v for k, v in p.items() if k in kept} for p in files], sort_keys=True))' 2>/dev/null
 }
 # ⟨TLS-330⟩ owner_sentence <reasons> <base> <tree>: what a question to the owner must start
 # with, so the owner reads what this script checks; 1 for reasons it doesn't know.
@@ -496,7 +501,7 @@ Then land nothing else, and give the answered question's id: --owner-yes=<id>"
 # Constant on purpose: no variable, option or test hook may name another folder.
 owner_yes_dir=/run/kraken-secrets/owner-yes
 owner_yes() {
-    local q target reasons sentence file said
+    local q target reasons sentence file
     p_why="the owner's yes '$1' doesn't count: "
     [[ "$1" =~ ^q-[0-9]{8}T[0-9]{6}-[0-9a-f]{8}$ ]] || { p_why+="that is no coord question id"; return 1; }
     q=$(timeout 30 env CG_COORD_ROOT=/coord kraken coord question "$1" 2>/dev/null) \
@@ -510,9 +515,9 @@ owner_yes() {
     jq -e '.answer == "Owner: yes" or .answer == "Owner: yes\n"' <<<"$q" >/dev/null 2>&1 \
         || { p_why+="its answer is not exactly 'Owner: yes'"; return 1; }
     file=$owner_yes_dir/$1
-    [[ -f "$file" && ! -L "$file" ]] && said=$(cat "$file" 2>/dev/null && echo .) \
+    [[ -f "$file" && ! -L "$file" && -r "$file" ]] \
         || { p_why+="kraken's host side has not confirmed it: no regular file $file that can be read"; return 1; }
-    [[ "$said" == "$reasons $2..$3"$'\n.' ]] \
+    cmp -s "$file" <(echo "$reasons $2..$3") \
         || { p_why+="kraken's host side confirmed something else: $file doesn't hold just '$reasons $2..$3'"; return 1; }
     p_why="" p_allowed=$reasons
     p_yes="owner-yes $1 $reasons ${2:0:8}..${3:0:8}: $(jq -r '.text | gsub("[[:cntrl:]]"; " ")' <<<"$q")"
@@ -1722,12 +1727,12 @@ psub_tree=""
 record_speed_passed() {
     ((speed == 1)) || return 0
     local line dir entry="" host=""
-    [[ "$arch" != x86_64 ]] || entry=x86_64 host=${KRAKEN_TARGET:-x86_64}
-    line=$(jq -r --arg tree "$psub_tree" --arg entry "$entry" --arg host "$host" 'select(.verdict == "PASS")
+    [[ "$arch" != x86_64 ]] || entry=x86_64 host=x86_64
+    line=$(jq -r --arg tree "$psub_tree" --arg entry "$entry" --arg host "$host" 'select(.verdict == "PASS" and .test_hooks == [])
         | "speed-passed base=\(.base) tree=\($tree) entry=\(.timed_host.blob // $entry) host=\(.timed_host.machine // $host) grammar=\(.grammar)"' \
         "$logs/speed/speed.json" 2>/dev/null) || line=""
     if [[ ! "$line" =~ ^speed-passed\ base=[0-9a-f]{40}\ tree=[0-9a-f]{40}\ entry=([0-9a-f]{40}|x86_64)\ host=[^[:space:]]+\ grammar=[0-9a-f]{40}$ ]]; then
-        echo "cdo-gate: no proof of the speed PASS written (no clean tree, or in $logs/speed/speed.json no PASS or no grammar: a side was built from more than its commit, or the two with different grammars): product code can't be published from here on this run"
+        echo "cdo-gate: no proof of the speed PASS written (no clean tree, or in $logs/speed/speed.json no PASS, or test hooks set ($(jq -r '.test_hooks // ["not said"] | join(" ") | if . == "" then "none" else . end' "$logs/speed/speed.json" 2>/dev/null)), or no grammar: a side was built from more than its commit, or the two with different grammars): product code can't be published from here on this run"
         return 0
     fi
     dir="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/speed-passed"

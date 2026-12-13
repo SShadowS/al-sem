@@ -1003,6 +1003,13 @@ fn laptop_run_needs_whole_counts_and_every_judged_row() {
     assert_eq!(code, Some(0), "{text}");
     let json = l.json("state-/out/speed.json");
     assert!(json.get("timed_host").is_none(), "{json}");
+    // ⟨TLS-330⟩ It says which test hooks it judged under: cdo-gate then writes no proof.
+    let hooks = json["test_hooks"].as_array().unwrap();
+    assert!(
+        hooks.contains(&"CDO_SPEED_WARM_MIN_SECONDS".into()),
+        "{json}"
+    );
+    assert!(!hooks.contains(&"CDO_SPEED_LOADAVG_FILE".into()), "{json}");
 }
 
 /// cdo-gate's two questions. `--publishes-product`: 0 with the path, 3 without one, 1 with
@@ -1027,6 +1034,8 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
         ("scripts/new", "x"),
         ("README.md", "x"),
         (".config/nextest.toml", "x"),
+        (".gitignore", "none"),
+        (".mcp.json", "{}"),
     ]);
     let ask = |args: &[&str]| l.gate_says("aarch64", args);
     let publishes = "--publishes-product";
@@ -1059,6 +1068,17 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
         assert_eq!(code, Some(want), "{files:?}: {text}");
         assert!(text.contains(why), "{files:?}: {text}");
     }
+    // One of our own that what ships inherits, here through another and from another file,
+    // counts like it.
+    branch("inherits");
+    let from = "[profile.release-ship]\ninherits = \"profiling\"";
+    let through = "[profile.profiling]\ninherits = \"cdo\"\n[profile.cdo]\ninherits = \"release\"";
+    let files = [("Cargo.toml", from), (".cargo/config.toml", through)];
+    let before = l.commit(&files);
+    let after = l.commit(&[(".cargo/config.toml", &format!("{through}\nopt-level = 1"))]);
+    let (code, text) = ask(&[publishes, &before, &after]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(alone), "{text}");
 
     branch("product");
     let product = l.commit(&[("src/a.rs", "x"), ("docs/a.md", "x")]);
@@ -1291,6 +1311,8 @@ fn only_the_owners_exact_yes_lifts_a_refusal() {
             ),
             ("two lines", format!("{target}\n{target}\n")),
             ("more on the line", format!("{target} x\n")),
+            ("a NUL", format!("{target}\0\n")),
+            ("no line break", target.to_owned()),
         ] {
             std::fs::write(&confirmed, line).unwrap();
             unconfirmed(what, "confirmed something else");
@@ -1324,13 +1346,13 @@ fn only_the_owners_exact_yes_lifts_a_refusal() {
 
         // With the proof of a PASS a profile needs its own yes only, and code none, but for
         // a run that will not check the speed.
-        let blob = match machine {
-            "x86_64" => machine.to_owned(),
-            _ => l.rev("master:scripts/timed-hosts"),
+        let (blob, host) = match machine {
+            "x86_64" => (machine.to_owned(), machine),
+            _ => (l.rev("master:scripts/timed-hosts"), "host:test"),
         };
         for tree in [&code.1, &profile.1] {
             let proof = format!(
-                "speed-passed base={base} tree={tree} entry={blob} host=host:test grammar={of_grammar}"
+                "speed-passed base={base} tree={tree} entry={blob} host={host} grammar={of_grammar}"
             );
             l.put(&format!("repo/.git/speed-passed/{tree}"), &proof);
         }
@@ -1348,17 +1370,18 @@ fn only_the_owners_exact_yes_lifts_a_refusal() {
 }
 
 /// The real cdo-gate looks for the owner's yes in the one folder only kraken's host side can
-/// write, set once and by nothing a caller gives (every other test runs a copy with its own).
+/// write, set once and used once, both with nothing a caller gives (every other test runs a
+/// copy with its own).
 #[test]
 fn the_folder_of_the_owners_yes_is_a_constant() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cdo-gate");
     let text = std::fs::read_to_string(script).unwrap();
     let line = format!("owner_yes_dir={}", crate::gate_scripts::OWNER_YES_DIR);
-    let set: Vec<&str> = text
+    let lines: Vec<&str> = text
         .lines()
-        .filter(|l| !l.starts_with('#') && l.contains("owner_yes_dir") && !l.contains("$owner_"))
+        .filter(|l| !l.starts_with('#') && l.contains("owner_yes_dir"))
         .collect();
-    assert_eq!(set, [line.as_str()]);
+    assert_eq!(lines, [line.as_str(), "    file=$owner_yes_dir/$1"]);
     assert_eq!(
         crate::gate_scripts::OWNER_YES_DIR,
         "/run/kraken-secrets/owner-yes"

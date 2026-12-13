@@ -1759,7 +1759,7 @@ echo "cdo-speed: PASS"
     let built_with = "c".repeat(40);
     let json = |verdict: &str| {
         format!(
-            r#"{{"verdict": "{verdict}", "base": "{base}", "grammar": "{built_with}", "timed_host": {{"machine": "host:test", "blob": "{blob}"}}}}"#
+            r#"{{"verdict": "{verdict}", "base": "{base}", "grammar": "{built_with}", "test_hooks": [], "timed_host":{{"machine": "host:test", "blob": "{blob}"}}}}"#
         )
     };
     let gate = |machine: &str, args: &[&str], more: &[(&str, &str)]| {
@@ -1799,9 +1799,11 @@ echo "cdo-speed: PASS"
 
     let unstable = json("HOST UNSTABLE");
     let no_grammar = json("PASS").replace(&format!("\"{built_with}\""), "null");
-    let no_proof: [(&[&str], (&str, &str)); 4] = [
+    let unsaid = json("PASS").replace("\"test_hooks\": [], ", "");
+    let no_proof: [(&[&str], (&str, &str)); 5] = [
         (&[], ("STUB_JSON", &unstable)),
         (&[], ("STUB_JSON", &no_grammar)),
+        (&[], ("STUB_JSON", &unsaid)),
         (&[], ("STUB_NAME", "speed-trial.json")),
         (&["--no-speed"], ("STUB", "1")),
     ];
@@ -1817,7 +1819,9 @@ echo "cdo-speed: PASS"
     assert_eq!(proof, "", "{}", r.text);
 
     let plain = |verdict: &str| {
-        format!(r#"{{"verdict": "{verdict}", "base": "{base}", "grammar": "{built_with}"}}"#)
+        format!(
+            r#"{{"verdict": "{verdict}", "base": "{base}", "grammar": "{built_with}", "test_hooks": []}}"#
+        )
     };
     let pass = plain("PASS");
     let (r, order, proof) = gate("x86_64", &[], &[("STUB_JSON", &pass)]);
@@ -1828,9 +1832,20 @@ echo "cdo-speed: PASS"
         r.text
     );
     let want = format!(
-        "speed-passed base={base} tree={tree} entry=x86_64 host=host:test grammar={built_with}\n"
+        "speed-passed base={base} tree={tree} entry=x86_64 host=x86_64 grammar={built_with}\n"
     );
     assert_eq!(proof, want, "{}", r.text);
+    // Nor with a test hook that changes what cdo-speed judges; the line names it.
+    let hook = "CDO_SPEED_WARM_MIN_SECONDS";
+    let hooked = pass.replace("[]", &format!("[\"{hook}\"]"));
+    let (r, _, proof) = gate("x86_64", &[], &[("STUB_JSON", &hooked)]);
+    let r = r.ok();
+    assert_eq!(proof, "", "{}", r.text);
+    assert!(
+        r.text.contains(&format!("or test hooks set ({hook})")),
+        "{}",
+        r.text
+    );
     // No proof without a timing that passed.
     let (fail, void) = (plain("FAIL"), plain("VOID"));
     let no_proof: [(&[&str], &str); 3] = [(&[], &fail), (&[], &void), (&["--no-speed"], &pass)];

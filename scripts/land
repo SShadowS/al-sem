@@ -35,7 +35,7 @@
 #             taken), so a refused or interrupted merge leaves nothing behind
 #             (the worktree is then on a clean, detached master).
 #             ⟨TLS-322, TLS-330⟩ A landing that would publish product code (the
-#             merged tree against origin's master, read afresh) needs a real speed
+#             merged tree against origin's master) needs a real speed
 #             check, on every host. ⟨TLS-323⟩ So it is refused here, before
 #             landing/<name>, any push and the slot (on the local path on the
 #             predicted merge, before the wait for the slot, and again after the
@@ -44,9 +44,10 @@
 #             build profile, or when the landing as a whole also changes scripts/
 #             (they time it: land them first); and at the end unless cdo-gate's
 #             proof of the speed PASS is there (`cdo-gate --may-publish`, which
-#             merge-and-push asks again). Without --push or --gh-ci an origin that
-#             can't be read is no reason to stop: it is judged by what this
-#             repository last saw of it, and at the push again.
+#             merge-and-push asks again). Without --push or --gh-ci origin is not
+#             read: it is judged by what this repository last saw of it, and at
+#             the push again. An origin's master that is not in the landing
+#             refuses it: bring local master up to date first.
 #   owner-yes ⟨TLS-330⟩ --owner-yes=<a coord question's id> lifts what only the
 #             owner may: no speed check, a changed build profile, a changed
 #             scripts/timed-hosts. It must be about exactly this tree on this
@@ -174,7 +175,9 @@
 # predicted merges are loose objects only) and exits 1 when a real run would
 # refuse at the merge. It cannot predict a pre-commit hook's verdict. In a
 # batch, a later prediction builds on the earlier one's tree with its CHANGELOG
-# resolved, as the real run does.
+# resolved, as the real run does. ⟨TLS-330⟩ With --push it judges against origin's
+# master read now, as the pushing run will (nothing is pushed): so a question to the
+# owner that it prints names the right master.
 #
 # Environment: LAND_WORKTREE (default /work/alsem-wt/orchestrator-gate), CDO_WS
 # (default /work/src/cdo-baseline/Cloud), LAND_LOGS, FLOW_LOG, LAND_MEM_MIN_GB
@@ -208,7 +211,8 @@ usage() {
     echo "             both pass on that commit"
     echo "  --name     landing name (default: the task ids in the branch names, e.g. tls58+eng30)"
     echo "  --worktree gate worktree (default \$LAND_WORKTREE or /work/alsem-wt/orchestrator-gate)"
-    echo "  --dry-run  check and predict the merges; change nothing"
+    echo "  --dry-run  check and predict the merges; change nothing (with --push too: that reads"
+    echo "             origin's master itself, and nothing is pushed)"
     echo "  --push     land it on master with scripts/merge-and-push after a PASS"
     echo "  --full-cdo run every cdo-gate phase (without it, cdo-gate --skip-proven skips a"
     echo "             phase a recorded passing run proves: identical binaries and inputs)"
@@ -289,7 +293,6 @@ while (($#)); do
     shift
 done
 ((${#branches[@]})) || bad_usage "no branch given"
-((push && dry_run)) && bad_usage "--push and --dry-run exclude each other"
 # ⟨TLS-322⟩ Named, never switched on silently: --gh-ci pushes a branch to GitHub.
 arch=$(uname -m)
 [[ "$arch" == x86_64 ]] || ((gh_ci)) \
@@ -560,8 +563,9 @@ fi
 GS() { git -C "$grammar_shared" "$@" 7>&- 8>&- 9>&-; }
 grammar=$(GS rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) \
     || die "no grammar clone at $grammar_shared (TREE_SITTER_AL_PATH)"
-gstatus=$(GS status --porcelain --untracked-files=no) || die "git status failed in $grammar_shared"
-[[ -z "$gstatus" ]] || die "the grammar clone $grammar_shared has uncommitted changes:
+# ⟨TLS-330⟩ Untracked files too: merge-and-push takes no proof of speed beside one.
+gstatus=$(GS status --porcelain --untracked-files=normal) || die "git status failed in $grammar_shared"
+[[ -z "$gstatus" ]] || die "the grammar clone $grammar_shared has uncommitted changes or untracked files:
 $gstatus"
 echo "land: grammar ${grammar:0:8} (from $grammar_shared)"
 
@@ -726,13 +730,15 @@ ci_yml_refusal() {
         *) echo "cannot compare the landing with origin's master, so whether it changes .github/workflows/ci.yml is not known" ;;
     esac
 }
-# ⟨TLS-330⟩ The same for product_refusal, on every path. A run that pushes nothing can do
-# without the network: then `pub` is origin's master as this repository last saw it.
+# ⟨TLS-330⟩ The same for product_refusal, on every path. A run with neither --push nor --gh-ci
+# reads no network: then `pub` is origin's master as this repository last saw it.
 read_base() {
-    read_published
-    [[ -z "$pub" ]] && ((!gh_ci && !push)) || return 0
+    if ((push || gh_ci)); then
+        read_published
+        return 0
+    fi
     pub=${origin:-$master}
-    echo "land: origin can't be read: judged against ${origin:+its master as last fetched, }${pub:0:8}; whether product code may go out is checked against origin itself at the push"
+    echo "land: judged against ${origin:+the published }master ${pub:0:8}${origin:+ as last fetched} (--push, with --dry-run too, reads origin itself); whether product code may go out is checked against origin itself at the push"
 }
 # product_refusal <merged commit>: sets `refusal`, why the landing is refused, or nothing, and
 # `owner_said`, the line of the owner's yes when one was used.
@@ -753,6 +759,12 @@ product_refusal() {
     said=${said#$'\n'}
     if ((rc != 0 && rc != 1 && rc != 3 && rc != 4)); then
         refusal="refused: cannot compare the landing with origin's master, so whether it holds product code is not known"
+        return 0
+    fi
+    # Against a master the landing has not got, every change there reads as its own revert: no
+    # question to the owner about that.
+    if ! G merge-base --is-ancestor "$pub" "$1"; then
+        refusal="refused: origin's master ${pub:0:8} is not in this landing: bring local master up to date first (in $main: git pull --ff-only), then land again"
         return 0
     fi
     if [[ "$rc" != 3 && -n "$path" && "$path" != scripts/* && "$master" != "$pub" ]]; then
@@ -1102,6 +1114,14 @@ if [[ -n "$owner_said" ]]; then
     echo "$owner_said" >>"$run/verdict"
     yes_note=" ($owner_said)"
 fi
+
+# ⟨TLS-330⟩ speed_failed_note: for a red cdo-gate, when the speed was measured and failed in a
+# landing with the owner's yes for unmeasured code.
+speed_failed_note() {
+    [[ "$owner_said" =~ ^owner-yes\ [^\ ]+\ speed ]] \
+        && grep -qE '^cdo-gate: \[speed\] FAILED, exit 1 ' "$run/cdo.log" || return 0
+    echo "; the owner's yes was for code whose speed was never measured, and doesn't cover this measured failure: fix it, or ask anew with the figures"
+}
 
 # recheck <after>: the gated tree is still the one merge-and-push would land.
 recheck() {
@@ -1533,7 +1553,7 @@ if ((gh_ci)); then
                         stop_why=cdo
                         void_stop cdo "nothing pushed"
                     fi
-                    ((rc == 0)) || fail cdo "cdo-gate failed"
+                    ((rc == 0)) || fail cdo "cdo-gate failed$(speed_failed_note)"
                     cdo_proven
                     # ⟨TLS-267⟩ Nothing after a passing cdo-gate needs the slot
                     # (docs/superpowers/notes/2026-12-08-tls267-land-slot-release.md):
@@ -1756,7 +1776,7 @@ else
     verdict cdo "$rc" "$start"
     ((no_speed_given == 0)) || echo "cdo no-speed: $no_speed" >>"$run/verdict"
     ((rc == 0)) || ! step_void cdo "$rc" || void_stop cdo "nothing pushed"
-    ((rc == 0)) || die "FAIL at cdo: nothing pushed ($landing kept)"
+    ((rc == 0)) || die "FAIL at cdo: nothing pushed ($landing kept)$(speed_failed_note)"
     cdo_proven
     recheck cdo
 fi
@@ -1764,7 +1784,12 @@ fi
 # ⟨TLS-323, TLS-330⟩ Product code goes on only with cdo-gate's proof that this exact tree
 # passed the speed check against origin's master, or the owner's yes. merge-and-push asks again.
 why=$(cd "$worktree" && bash "$land_scripts/cdo-gate" --may-publish "$pub" "$landed" ${owner_yes:+"$owner_yes"} 2>&1 7>&- 8>&- 9>&-) \
-    || die "FAIL before push: nothing pushed ($landing kept): ${why#cdo-gate: }"
+    || {
+        # Why this run's speed phase wrote no proof, in cdo-gate's own words.
+        said=$(grep '^cdo-gate: no proof of the speed PASS' "$run/cdo.log" | tail -n 1) || said=""
+        die "FAIL before push: nothing pushed ($landing kept): ${why#cdo-gate: }${said:+
+$said}"
+    }
 
 if ((!push)); then
     keep_remote=1
@@ -1790,7 +1815,8 @@ rc=0
     scripts/merge-and-push ${owner_yes:+"$owner_yes"} "$landing") \
     >"$run/push.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
 verdict push "$rc" "$start"
-((rc == 0)) || die "FAIL at push: see $run/push.log"
+((rc == 0)) || die "FAIL at push: see $run/push.log
+$(grep '^merge-and-push:' "$run/push.log" | tail -n 1)"
 # ⟨TLS-229⟩ Landed: delete each landed branch's worktree target/ (build output
 # only; a worktree with a live process inside keeps it). Best effort: a failure
 # warns and never fails the landing, which is already on master. ⟨TLS-246⟩ The

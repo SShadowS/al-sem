@@ -242,9 +242,9 @@ why=$(TREE_SITTER_AL_PATH="$main/tree-sitter-al" bash "$main/scripts/cdo-gate" -
 
 # ⟨TLS-330⟩ origin's master again, before anything moves: the proof, the yes and the paths
 # were judged against $published.
-now=$(git ls-remote origin refs/heads/master | cut -f 1) || now=""
+now=$(timeout -k 5 120 git ls-remote origin refs/heads/master | cut -f 1) || now=""
 [ "$now" = "$published" ] \
-    || die "origin's master is at ${now:-an unreadable commit} now, not at $published as checked; nothing merged, nothing pushed: run it again on the new master"
+    || die "origin's master is at ${now:-an unreadable commit (git ls-remote failed, or gave no answer in 120 s)} now, not at $published as checked; nothing merged, nothing pushed: run it again on the new master"
 
 # ⟨TLS-299⟩ Only now does master move, and only from the master read at the start.
 # ⟨TLS-299 r1⟩ refs/heads/master itself, compare-and-swap; the checkout must still be
@@ -276,8 +276,12 @@ said=$(git -c core.abbrev=40 push --porcelain origin "$merged:refs/heads/master"
 $said"
 # ⟨TLS-330⟩ The commit git moved origin's master from (none when it was already there).
 old=$(sed -n 's/^.\t[^\t]*:refs\/heads\/master\t\([0-9a-f]\{40\}\)\.\..*/\1/p' <<<"$said")
+moved="this push moved origin's master from ${old:-a commit git did not name} to $merged"
+# (git's flag `=`: up to date.)
+! grep -q $'^=\t[^\t]*:refs/heads/master\t' <<<"$said" \
+    || moved="origin's master was already at $merged when this push came (another push put it there), so what it moved from is not known"
 [[ "$old" == "$published" || "$merged" == "$published" ]] \
-    || die "MASTER ALREADY HAS THE CODE, ON A BASE NOBODY CHECKED: this push moved origin's master from ${old:-a commit git did not name} to $merged, and the checks were made against $published. Nothing was forced and nothing is undone: tell the owner, and look at what came in between"
+    || die "MASTER ALREADY HAS THE CODE, ON A BASE NOBODY CHECKED: $moved, and the checks were made against $published. Nothing was forced and nothing is undone: tell the owner, and look at what came in between"
 echo "merge-and-push: pushed master at ${merged:0:8}"
 
 # ⟨TLS-18⟩ The next branch's gate times its tree against this master (the merge

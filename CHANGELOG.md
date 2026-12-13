@@ -43,7 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   TLS-323; its entry reads `x86_64`), and `land` and `merge-and-push` ask for it when the merged change
   has product code. `land --no-speed` is refused for product code on every host, also when a proof
   exists, and product code never lands together with `scripts/`. `land` takes product code only when
-  local master is origin's. Docs, scripts and tests land as before, with or without `--no-speed`.
+  local master is origin's. Docs, scripts and tests land as before, with or without `--no-speed`, and so
+  do the root files `.gitignore` and `.mcp.json`. Every other root file but `*.md` counts as product code
+  (`.gitattributes`, `rust-toolchain.toml`, `rustfmt.toml`, `Cross.toml` and `LICENSE` too), and so does
+  `benches/`: such a change needs the proof and lands apart from `scripts/`.
+- **No proof from a run with a test hook.** `cdo-speed` writes the test variables it ran with into
+  `speed.json` (`test_hooks`), and `cdo-gate` writes a proof only when there are none. When a landing stops
+  for a missing proof, `land` repeats `cdo-gate`'s own line that says why none was written.
 - **The owner's yes.** `land --owner-yes=<question id>` and `merge-and-push --owner-yes=<question id>
   <branch>` lift three refusals: no speed check (`speed`), a changed build profile (`profile`) and any
   change to `scripts/timed-hosts` (`entry`). The refusal, also in `land --dry-run`, prints the coord
@@ -52,20 +58,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   measured. The yes counts only for exactly that question with exactly the answer `Owner: yes`, and
   for one landing: land nothing else while it is open, or master moves and it must be asked again. It
   is in the output, in `land`'s verdict file and in its PASS line. On a machine that may not time, a
-  landing with a `speed` yes runs the CDO phases with `--no-speed` by itself.
+  landing with a `speed` yes runs the CDO phases with `--no-speed` by itself. Where the speed is measured
+  after all and fails, `land` says that the yes does not cover that.
 - **Who wrote the yes.** Any process in our container can write into coord, so the answer alone does not
   count. After a plain yes kraken's host side also writes `/run/kraken-secrets/owner-yes/<question id>`,
   in a folder that is read-only for us, and its one line must be exactly the question's target. No
   option or variable names another folder. The file proves that kraken's host side wrote it, not more.
 - **Build profiles.** Every profile counts but `dev`, `test`, `cdo` and `profiling`, so a new one does by
-  itself. A change to one lands apart from other product code and needs the owner's yes.
+  itself, and one of those four too when a counted profile inherits it. A change to one lands apart from other product code and needs the owner's yes.
 - **`merge-and-push` keeps to the master it checked.** It reads origin's master again right before
   anything moves, and refuses if it is another commit. After the push it compares the commit git moved
   master from; if that is another one, it exits 1, names both commits and says that master already has
   the code. Nothing is ever forced.
 - **`land` checks before it waits.** The local path predicts the merge and refuses a landing that may not
-  go out before it takes the CDO slot or makes a branch. Without `--push` it needs no network: it then
-  goes by origin's master as last fetched and says that the push checks again. Off x86-64 a landing
+  go out before it takes the CDO slot or makes a branch. Without `--push` or `--gh-ci` it reads no
+  network: it then goes by origin's master as last fetched and says that the push checks again.
+  `--dry-run` can now be given with `--push`: it judges against origin's master as it is now and pushes
+  nothing. A landing without origin's newest master is told to bring local master up to date, and one
+  beside a grammar clone with untracked files is refused at the start. Off x86-64 a landing
   that edits `ci.yml` is sent to a pull request, which may hold `.github/` changes and nothing else.
 
 ### Added (TLS-323: timed runs off x86-64, on an approved machine that holds its gate still)
