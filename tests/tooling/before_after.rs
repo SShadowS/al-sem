@@ -1630,6 +1630,85 @@ fn before_after_compares_without_seconds_off_x86_64() {
     assert_eq!(code, Some(0), "{text}");
 }
 
+/// ⟨TLS-323⟩ On a machine off x86-64 with an entry in master's scripts/timed-hosts, every
+/// build uses the entry's number of jobs, and cdo-speed starts none beside another run's
+/// hold (exit 69); cdo-before-after still times nothing. On x86-64 neither is so.
+#[test]
+fn laptop_builds_use_the_entrys_jobs_and_never_start_beside_a_hold() {
+    let t = Ba::new();
+    let entry = crate::timed_host::entry("open", "q-1");
+    std::fs::write(
+        t.path("repo/scripts/timed-hosts"),
+        format!("# x\n[{entry}]\n"),
+    )
+    .unwrap();
+    let c3 = t.commit("repo");
+    t.git("repo", &["branch", "-M", "master"]);
+    std::fs::rename(t.path("bin/cargo"), t.path("bin/cargo.real")).unwrap();
+    let wrapper = "#!/bin/sh\necho \"$1 ${CARGO_BUILD_JOBS:-none}\" >> \"$BA_LOG.jobs\"\nexec \"$0.real\" \"$@\"\n";
+    std::fs::write(t.path("bin/cargo"), wrapper).unwrap();
+    let exe = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(t.path("bin/cargo"), exe).unwrap();
+    let jobs = || -> Vec<String> {
+        let text = t.read("calls.log.jobs");
+        let _ = std::fs::remove_file(t.path("calls.log.jobs"));
+        let builds = text.lines().filter(|l| l.starts_with("build "));
+        builds.map(str::to_owned).collect()
+    };
+    let c17 = crate::cdo_slot::container_of(17);
+    let env = [
+        ("CDO_GATE_CGROUP", c17.path().to_str().unwrap()),
+        ("KRAKEN_TARGET", "host:test"),
+    ];
+    // `cdo-speed --warm <c3>` with cdo-before-after's environment.
+    let warm = |machine: &str| {
+        let like = t.cmd(machine, "repo", &[], &env);
+        let mut cmd = crate::clean_env::command("python3");
+        for (k, v) in like.get_envs() {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            };
+        }
+        let out = cmd
+            .arg(t.path("repo/scripts/cdo-speed"))
+            .args(["--warm", &c3])
+            .current_dir(t.path("repo"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.code(), text)
+    };
+
+    let hold = Hold::new(&t, "");
+    let (code, text) = warm("aarch64");
+    assert_eq!(code, Some(69), "{text}");
+    assert!(text.contains("cdo-speed: NOT RUN: "), "{text}");
+    assert_eq!(jobs(), Vec::<String>::new(), "{text}");
+    drop(hold);
+    let (mut code, mut text) = (None, String::new());
+    until(20, "the hold never ended", || {
+        (code, text) = warm("aarch64");
+        code != Some(69)
+    });
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(jobs(), ["build 2"], "{text}");
+
+    let out = t.out("out");
+    let args = ["--out", &out, &t.c1, &t.c2];
+    let (code, text) = t.run_on("aarch64", "repo", &args, &env);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(jobs(), ["build 2", "build 2"], "{text}");
+    assert_eq!(t.report("out")["base"]["timed"], json!(false));
+
+    t.forget_cached();
+    let _hold = Hold::new(&t, "");
+    let (code, text) = warm("x86_64");
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(jobs(), ["build none"], "{text}");
+}
+
 /// A slot hold by "other", bound to a sleeper; `token` ("" for none) is the
 /// holder's token. The sleeper is killed at `end` or drop, which ends the hold.
 struct Hold(std::process::Child);

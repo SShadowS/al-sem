@@ -3856,16 +3856,16 @@ exec bash "$(dirname "$0")/check-goldens.real" "$@""#,
     ));
     std::fs::write(lane.join(stamp), format!("{staged}\n")).unwrap();
     let log = f.root.join("hook.log");
-    let out = crate::git::scratch(&lane)
-        .args(["commit", "-qm", "y"])
+    let mut cmd = crate::git::scratch(&lane);
+    cmd.args(["commit", "-qm", "y"])
         .env("PATH", &f.path)
         .env("HOME", &f.root)
         .env("TREE_SITTER_AL_PATH", f.root.join("grammar"))
         .env("CARGO_TARGET_DIR", f.root.join("target"))
+        // TLS-323: no slot folder is fine on x86-64; the laptop's lanes must have one.
         .env("CDO_SLOT_DIR", "/proc/no-slot-here")
-        .env("LOCAL_LOG", &log)
-        .output()
-        .unwrap();
+        .env("LOCAL_LOG", &log);
+    let out = crate::on_host(&mut cmd, "x86_64").output().unwrap();
     let said =
         String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{said}");

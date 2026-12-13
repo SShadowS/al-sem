@@ -34,9 +34,14 @@
 #             taken), so a refused or interrupted merge leaves nothing behind
 #             (the worktree is then on a clean, detached master).
 #             ⟨TLS-322⟩ Off x86-64 a landing that would publish product code
-#             (the merged tree against origin's master, read afresh) is refused
-#             here, before landing/<name>, any push and the slot: it needs a speed
-#             check, which such a host can't give until TLS-323.
+#             (the merged tree against origin's master, read afresh) needs a real
+#             speed check. ⟨TLS-323⟩ So it is refused here, before landing/<name>,
+#             any push and the slot, with --no-speed, on a machine without an open
+#             entry (`cdo-speed --timed-host`), while local master is not origin's,
+#             or when the landing as a whole also changes scripts/ (they time it:
+#             land them first) or a release profile beside other product
+#             paths; and at the end unless cdo-gate's proof of the speed PASS is
+#             there (`cdo-gate --may-publish`, which merge-and-push asks again).
 #   ci        `bash scripts/ci-steps all` (stops here on a failure: cdo-gate
 #             never runs after a red ci).
 #   mem-wait  LAND_MEM_MIN_GB free on the host and in the container
@@ -90,8 +95,7 @@
 # ⟨TLS-228⟩ --gh-ci: CI's checks on GitHub instead of a local `ci-steps all`
 # (server1 is short of cores; GitHub's ci.yml runs the same ci-steps steps).
 # ⟨TLS-322⟩ Off x86-64 (`uname -m`) it is required, --dry-run included: `ci-steps
-# all` can't run there. A landing with product code is refused there, and one whose
-# cdo-gate would run its speed phase needs --no-speed=<reason> (product_refusal).
+# all` can't run there. What else it needs there: product_refusal.
 # check also needs gh logged in and origin, and takes a name origin does not
 # have either; the CDO slot is taken later. After the merge, in place of ci:
 #   ci-yml    a landing whose .github/workflows/ci.yml differs from origin's master
@@ -273,7 +277,11 @@ arch=$(uname -m)
     || bad_usage "this host ($arch) can't run 'ci-steps all': land with --gh-ci (CI's checks run on GitHub)"
 # How a landing that changes ci.yml, which --gh-ci refuses, gets in.
 ci_yml_way="land it without --gh-ci"
-[[ "$arch" == x86_64 ]] || ci_yml_way="the owner merges it through a GitHub pull request (TLS-324)"
+if [[ "$arch" != x86_64 ]]; then
+    ci_yml_way="the owner merges it through a GitHub pull request (TLS-324)"
+    # ⟨TLS-323⟩ Its own copies of cdo-gate and cdo-speed, from any folder (product_refusal).
+    land_scripts=$(cd "$(dirname "$0")" && pwd) || die "cannot resolve $0"
+fi
 # ⟨TLS-113⟩ The skip goes on cdo-gate's command line only (see `cdo` above).
 [[ -z "${CDO_GATE_NO_SPEED+set}" ]] \
     || bad_usage "CDO_GATE_NO_SPEED is set: it would reach every step; unset it and give --no-speed=<reason>"
@@ -758,26 +766,33 @@ ci_yml_refusal() {
         *) echo "cannot compare the landing with origin's master, so whether it changes .github/workflows/ci.yml is not known" ;;
     esac
 }
-# product_refusal <merged commit>: off x86-64, why the landing is refused, or nothing:
-# it would publish product code, or cdo-gate would run its speed phase. Product code is
-# the presubmit loop's first rule (all of tests/ left out: it cannot change speed). Not
-# knowing is a refusal. TLS-323 deletes it.
+# product_refusal <merged commit>: off x86-64, why the landing is refused, or nothing.
+# ⟨TLS-323⟩ With product code (cdo-gate's `--publishes-product`, whose path rule is the
+# presubmit loop's, and which says why that may not go out from here) it needs a speed check
+# here, against origin's master; without, only a cdo-gate that can run whatever speed phase
+# it wants. Not knowing is a refusal.
 product_refusal() {
     [[ "$arch" != x86_64 ]] || return 0
-    local paths path rc=2
-    # Only grep's own exit 1 means "no product path". A pipe, not `<<<`: a here-string
-    # bash can't make (a full disk) is an exit 1 too.
-    [[ -n "$pub" ]] \
-        && paths=$(G diff -z --no-renames --ignore-submodules=none --name-only "$pub" "$1" | tr '\n\0' '\001\n') \
-        && { path=$(printf '%s\n' "$paths" | grep -vE "$presubmit_exempt|^tests/|^\$") && rc=0 || rc=$?; }
-    if ((rc > 1)); then
+    local said="" paths path rc=2
+    [[ -z "$pub" ]] || { said=$(cd "$worktree" && bash "$land_scripts/cdo-gate" --publishes-product \
+        "$pub" "$1" 7>&- 8>&- 9>&-) && rc=0 || rc=$?; }
+    path=${said%%$'\n'*}
+    if ((rc != 0 && rc != 1 && rc != 3)); then
         echo "refused: cannot compare the landing with origin's master, so whether it holds product code is not known"
         return 0
-    elif ((rc == 0)); then
-        echo "refused: ${path%%$'\n'*} is product code (or local master is behind origin), and product landings need a speed check, which this host ($arch) can't give until TLS-323 lands"
+    fi
+    if ((rc != 3)); then
+        if ((no_speed_given)); then
+            echo "refused: $path is product code, and off x86-64 ($arch) it lands only with its speed checked: not with --no-speed"
+        elif [[ "$master" != "$pub" ]]; then
+            echo "refused: $path is product code, and local master ${master:0:8} is not origin's ${pub:0:8}, which the speed check must compare with"
+        elif ((rc == 1)); then
+            echo "refused: $path is product code, and ${said#*$'\n'}"
+        fi
         return 0
     fi
     ((!no_speed_given)) || return 0
+    ! "$land_scripts/cdo-speed" --timed-host >/dev/null 2>&1 7>&- 8>&- 9>&- || return 0
     # cdo-gate's own question with its own rule: the paths changed since local master;
     # none at all keeps its speed phase too. It exits 0 with or without a product path
     # (the text tells), so any other exit is a failure.
@@ -786,7 +801,7 @@ product_refusal() {
         || { echo "refused: cannot tell whether cdo-gate would run its speed phase"; return 0; }
     [[ -n "$path" || -z "$paths" ]] || return 0
     path=${path%%$'\n'*}
-    echo "refused: cdo-gate would run its speed phase (for ${path:-a landing that changes nothing}), which this host ($arch) can't until TLS-323 lands: give --no-speed=<reason>"
+    echo "refused: cdo-gate would run its speed phase (for ${path:-a landing that changes nothing}), which this host ($arch) can't: give --no-speed=<reason>"
 }
 # Test hook: a command run right after the checks (a branch moving now must not
 # change what is merged).
@@ -1677,6 +1692,13 @@ else
     ((rc == 0)) || die "FAIL at cdo: nothing pushed ($landing kept)"
     cdo_proven
     recheck cdo
+fi
+
+# ⟨TLS-323⟩ Off x86-64: product code goes on only with cdo-gate's proof that this exact
+# tree passed the speed check against origin's master. merge-and-push asks again.
+if [[ "$arch" != x86_64 ]]; then
+    why=$(cd "$worktree" && bash "$land_scripts/cdo-gate" --may-publish "$pub" "$landed" 2>&1 7>&- 8>&- 9>&-) \
+        || die "FAIL before push: nothing pushed ($landing kept): ${why#cdo-gate: }"
 fi
 
 if ((!push)); then

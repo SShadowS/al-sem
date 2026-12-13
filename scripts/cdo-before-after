@@ -57,9 +57,11 @@ starts no build beside another's hold, timed or not (TLS-325): exit 69, not run.
 binaries cached nothing is built, so nothing is refused there. Elsewhere the builds
 can load the machine beside another's untimed hold.
 
-⟨TLS-327⟩ Off x86-64 nothing can be timed yet (TLS-323). The run takes an ordinary,
+⟨TLS-327⟩ Off x86-64 it times nothing, also on a machine approved for timed runs
+(scripts/timed-hosts: that is cdo-speed's alone, TLS-323). The run takes an ordinary,
 untimed hold and compares the outputs as everywhere; meta.json has `seconds: null` for
-every step, `timed: false` and `timing: "not timed on this host"`, and no `void`.
+every step, `timed: false` and `timing: "not timed on this host"`, and no `void`. Its
+builds use the number of jobs in this machine's entry, if it has one.
 
 Limits (review r1, Fable): the equal-binaries check guards two revisions; a
 working-tree head always differs in bytes (its build path is embedded). The VOID check
@@ -664,6 +666,8 @@ def main():
     a = ap.parse_args()
     timed = speed.no_timed_host() is None
     repo = os.path.dirname(HERE)
+    if not timed and (host := speed.timed_host(repo)[0]):
+        os.environ["CARGO_BUILD_JOBS"] = str(host["jobs"])
     for p in a.pattern:
         try:
             re.compile(p)
