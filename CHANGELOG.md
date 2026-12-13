@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-338: the test build ran out of memory on the gate container)
+
+- `scripts/ci-steps` builds the libraries' tests on their own before the other tests. al-sem's takes 5 GB
+  by itself, and cargo ran its library, then linkers and other tests beside it: after a change in the
+  parser crate that was more than the gate container's 10 GiB, and the kernel killed the compiler, twice in
+  two runs. With our own crates rebuilt the peak is now 5.6 GB (it was 8.6); the build takes 221 s
+  (it was 135).
+
 ### Fixed (TLS-337: what the Snapdragon's first whole trial run found)
 
 - The host's suspend log has two new kinds of line, `boot` and `shutdown`. `scripts/suspend_log.py`

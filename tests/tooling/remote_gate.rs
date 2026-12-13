@@ -1266,6 +1266,7 @@ exit "$rc""#,
 /// two at once need too much memory), with exactly what the suite's own call is given,
 /// so it finds them built. A failed build of the tests is a failed `test` step: no test
 /// runs, the release build still runs and reports, and the steps count as before.
+/// ⟨TLS-338⟩ Each time the libs' test builds go first, alone.
 #[test]
 fn ci_steps_builds_the_tests_before_the_release_build() {
     let f = Fixture::new();
@@ -1304,19 +1305,23 @@ fn ci_steps_builds_the_tests_before_the_release_build() {
         assert_eq!(last_line(&r.text), pass, "{}", r.text);
         let lines: Vec<&str> = calls.lines().collect();
         assert!(
-            lines.len() == 4
-                && lines[0].starts_with("start nextest run --workspace --no-run |")
-                && lines[1].starts_with("end nextest run --workspace --no-run |"),
-            "{step}: the tests' build runs alone, first: {calls}"
+            lines.len() == 8
+                && lines[0].starts_with("start nextest run --workspace --lib --no-run |")
+                && lines[1].starts_with("end nextest run --workspace --lib --no-run |")
+                && lines[2].starts_with("start nextest run --workspace --no-run |")
+                && lines[3].starts_with("end nextest run --workspace --no-run |"),
+            "{step}: the tests' build runs alone, first, the libs' before the rest: {calls}"
         );
-        let suite = lines[0].replace(" --no-run", "");
+        let suite = lines[2].replace(" --no-run", "");
         assert!(suite.ends_with(" cdo=unset"), "{calls}");
+        // ⟨TLS-338⟩ The `test` step has no other build before its suite.
+        let at = |line: &str| lines[4..].iter().position(|l| *l == line);
         assert!(
-            lines[2..].contains(&suite.as_str()),
-            "{step}: the suite is given what its build was: {calls}"
+            at(lines[1]).is_some_and(|libs| at(&suite).is_some_and(|suite| libs < suite)),
+            "{step}: the suite is given what its build was, after the libs' build: {calls}"
         );
         assert!(
-            lines[2..]
+            lines[4..]
                 .iter()
                 .any(|l| l.starts_with("start build --profile release-fast |")),
             "{step}: {calls}"
