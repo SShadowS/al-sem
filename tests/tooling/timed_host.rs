@@ -1009,7 +1009,8 @@ fn laptop_run_needs_whole_counts_and_every_judged_row() {
         hooks.contains(&"CDO_SPEED_WARM_MIN_SECONDS".into()),
         "{json}"
     );
-    assert!(!hooks.contains(&"CDO_SPEED_LOADAVG_FILE".into()), "{json}");
+    // (One this test doesn't set.)
+    assert!(!hooks.contains(&"CDO_SPEED_HEAT_WATCH".into()), "{json}");
 }
 
 /// cdo-gate's two questions. `--publishes-product`: 0 with the path, 3 without one, 1 with
