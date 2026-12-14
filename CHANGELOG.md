@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-348: the Snapdragon may judge speed)
+
+- `scripts/timed-hosts`: the Snapdragon's entry (`host:snapdragon`) goes from `trial` to `open`, and its
+  free-memory floor before a timing from 15 to 13 GB, with the owner's yes for exactly this tree
+  (TLS-330). Its own speed check now counts for a landing, as server1's does.
+- The evidence (TLS-323's trials, 2026-12-13/14, on master 9b25c02b0). Equal code passed in the 3 judged
+  runs; a fourth gave no verdict because of a sleep-log reader bug, fixed in TLS-337. With the top clock
+  of every core switched between 2.19 and 3.42 GHz every 40 s, equal code still passed: the one row
+  whose sides ran at different clocks was judged on instructions (x1.0002). A planted x1.5 slowdown
+  failed on the round total (CPU x1.48, wall x1.49), and 1.2 GB of planted memory failed on peak memory
+  (x1.34). Container peaks were 13.7-13.9 GiB on normal code and 15.8 with the planted memory, in a
+  17 GB container, with no memory kill.
+- Not caught by its own row: the planted slowdown left the model build (CPU x1.27, wall x1.53) and the
+  test universe (CPU x1.25, wall x1.56) inside their limits (x1.30, x1.60). TLS-347 measures that and
+  proposes limits.
+
 ### Fixed (TLS-344: sessions ran weeks-old copies of the slot guard)
 
 - Each session runs the CDO slot guard from its own worktree, and those don't follow master. On
