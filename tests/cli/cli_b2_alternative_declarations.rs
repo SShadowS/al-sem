@@ -1100,6 +1100,108 @@ fn an_unreadable_subscriber_never_gives_a_definite_no() {
     }
 }
 
+/// ENG-592: `commit-between` looked at no coverage, so an unreadable subscriber of the
+/// event raised between the two sites left a definite `no`. And `@'OnX'`, which alc
+/// accepts, is read: it names its event, so the answer is definite both ways.
+/// Proofs: without the blocker the first case says `no`; with `@` stripped from an
+/// identifier too, the quoted name says `yes`.
+#[test]
+fn commit_between_sees_unreadable_and_verbatim_subscribers() {
+    let root = "codeunit 50482 \"AD Root\"\n{\n    procedure Go()\n    var W: Record \"AD W\"; P: Codeunit \"AD Pub\";\n    begin\n        W.Insert();\n        P.OnX();\n        W.Modify();\n    end;\n}\n";
+    for (attr, want) in [
+        (PARENS_ON_X, "unknown"),
+        (
+            "ObjectType::Codeunit, Codeunit::\"AD Pub\", @'OnX', '', false, false",
+            "yes",
+        ),
+        (
+            "ObjectType::Codeunit, Codeunit::\"AD Pub\", @'OnY', '', false, false",
+            "no",
+        ),
+        // A quoted identifier is not a verbatim string: another event's name.
+        (
+            "ObjectType::Codeunit, Codeunit::\"AD Pub\", \"@'OnX'\", '', false, false",
+            "no",
+        ),
+        // Two in a row reach the engine as one argument: unreadable.
+        (
+            "ObjectType::Codeunit, Codeunit::\"AD Pub\", @'OnX', @'', false, false",
+            "unknown",
+        ),
+    ] {
+        let sub = sub_with_attr(attr, "        Commit();\n");
+        let t = workspace(&[
+            ("s.al", &sub),
+            ("p.al", PUB_XY),
+            ("w.al", W_TABLE),
+            ("r.al", root),
+        ]);
+        let sites = ["--after", "src/r.al:6", "--before", "src/r.al:8"];
+        let r = prove_with(t.path(), "AD Root::Go", "commit-between", &sites);
+        assert_eq!(r["answer"], want, "{attr}: {r:#}");
+        let kind = r["blockedBy"][0]["kind"].as_str();
+        assert_eq!(
+            kind,
+            (want == "unknown").then_some("unreadable-event-subscriber"),
+            "{attr}: {r:#}"
+        );
+    }
+}
+
+/// ENG-592, a table event: a record operation raises it, so the gap sits on that
+/// operation. The table's name holds a quote, which the attribute writes doubled; read
+/// as another name, the gap was lost (proof: `same_name` without the unescape says `no`).
+/// `Amt` is validated, so a gap on `Name` is none.
+#[test]
+fn commit_between_sees_an_unreadable_table_subscriber() {
+    let tables = VAL_TABLES.replace("\"AD T\"", "\"AD \"\"T\"");
+    let root = "codeunit 50482 \"AD Root\"\n{\n    procedure Go()\n    var W: Record \"AD Other\"; R: Record \"AD \"\"T\";\n    begin\n        W.Insert();\n        R.Validate(Amt, 1);\n        W.Modify();\n    end;\n}\n";
+    for (table, element, want) in [
+        ("Database::\"AD \"\"T\"", "(Amt)", "unknown"),
+        ("(Database::\"AD \"\"T\")", "Amt", "unknown"),
+        ("(Database::\"AD \"\"T\")", "Name", "no"),
+    ] {
+        let sub = sub_with_attr(
+            &format!("ObjectType::Table, {table}, 'OnAfterValidateEvent', {element}, false, false"),
+            "        Commit();\n",
+        );
+        let t = workspace(&[("s.al", &sub), ("t.al", &tables), ("r.al", root)]);
+        let sites = ["--after", "src/r.al:6", "--before", "src/r.al:8"];
+        let r = prove_with(t.path(), "AD Root::Go", "commit-between", &sites);
+        assert_eq!(r["answer"], want, "{table} {element}: {r:#}");
+    }
+}
+
+/// ENG-592: a text's `''` is one `'`, and a quoted name's `""` is one `"`. Read as two, the
+/// subscriber was bound to no field, and a validate of it was a definite `no`. alc compiles
+/// these. Proofs: without the `''` replace in `name_arg_text`, or without the unescape in
+/// `element_arg_text`, the validate says `no`.
+#[test]
+fn a_quote_in_a_field_name_binds() {
+    for (field, text) in [
+        ("\"Cust's No.\"", "'Cust''s No.'"),
+        ("\"Cust's No.\"", "@'Cust''s No.'"),
+        ("\"Qty \"\"A\"\"\"", "'Qty \"A\"'"),
+        ("\"Qty \"\"A\"\"\"", "\"Qty \"\"A\"\"\""),
+    ] {
+        let tables = VAL_TABLES
+            .replace("3; Name;", &format!("3; {field};"))
+            .replace("R.Validate(Name", &format!("R.Validate({field}"));
+        assert_eq!(tables.matches(field).count(), 2, "{tables}");
+        let sub = sub_with_attr(
+            &format!(
+                "ObjectType::Table, Database::\"AD T\", 'OnAfterValidateEvent', {text}, false, false"
+            ),
+            "        Commit();\n",
+        );
+        let t = workspace(&[("s.al", &sub), ("t.al", &tables)]);
+        answers(
+            t.path(),
+            &[("AD W::DoValidate", "no"), ("AD W::DoValidateName", "yes")],
+        );
+    }
+}
+
 /// The gap reaches explain, digest and the queries too: `RaiseX` shows no
 /// effect there, and none of them says the answer is complete.
 #[test]
@@ -1320,6 +1422,24 @@ fn an_unreadable_element_is_a_gap_on_validate() {
         t.path(),
         &[("AD W::DoValidate", "yes"), ("AD W::DoValidateName", "no")],
     );
+}
+
+/// ENG-592: a field written `@'Amt'` is that field, also as the last argument, where the
+/// grammar leaves it outside the argument list. Read as "no field given", `DoValidate`
+/// would be a definite `no`.
+#[test]
+fn a_verbatim_element_is_its_field() {
+    for tail in [", false, false", ""] {
+        let sub = sub_with_attr(
+            &format!("ObjectType::Table, Database::\"AD T\", 'OnAfterValidateEvent', @'Amt'{tail}"),
+            "        Commit();\n",
+        );
+        let t = workspace(&[("s.al", &sub), ("t.al", VAL_TABLES)]);
+        answers(
+            t.path(),
+            &[("AD W::DoValidate", "yes"), ("AD W::DoValidateName", "no")],
+        );
+    }
 }
 
 /// A readable element narrows the gap when another part is not readable:

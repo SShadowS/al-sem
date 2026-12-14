@@ -271,9 +271,7 @@ impl UnreadableGap<'_> {
             && (!publisher_known
                 || extension
                 || self.publisher_id == Some(number)
-                || self
-                    .publisher_name_lc
-                    .is_some_and(|n| n.fold_identifier() == name.fold_identifier()))
+                || self.publisher_name_lc.is_some_and(|n| same_name(n, name)))
             && self
                 .event_lc
                 .is_none_or(|e| e.fold_identifier() == event.fold_identifier())
@@ -305,16 +303,22 @@ impl UnreadableGap<'_> {
             })
             && match (table, self.publisher_id, self.publisher_name_lc) {
                 (Some(t), Some(n), _) => n == t.number,
-                (Some(t), None, Some(want)) => want.fold_identifier() == t.name.fold_identifier(),
+                (Some(t), None, Some(want)) => same_name(want, t.name),
                 _ => true,
             }
             && match (stem, self.element_lc, field) {
-                ("validate", Some(want), Some(f)) => {
-                    want.fold_identifier() == f.trim().trim_matches('"').fold_identifier()
-                }
+                ("validate", Some(want), Some(f)) => same_name(want, f.trim().trim_matches('"')),
                 _ => true,
             }
     }
+}
+
+/// Whether two names may be one object or field. Either side may still hold a quoted
+/// name's `""` for one `"` (ENG-592), so both are read as one.
+fn same_name(a: &str, b: &str) -> bool {
+    let logical =
+        |s: &str| crate::program::body::scope::unescape_al_identifier(s).fold_identifier();
+    logical(a) == logical(b)
 }
 
 /// The gap an `unreadable` edge states; `None` for any other edge.

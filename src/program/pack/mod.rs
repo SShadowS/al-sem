@@ -96,7 +96,8 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// 27: `PackedFile::recovery` (ENG-593, was `parse_status_recovered`).
 /// 28: `ObjectNode::source_table_unknown` (ENG-595, a page's table not known for every
 /// build).
-pub const PACK_SCHEMA: u32 = 28;
+/// 29: a subscriber's `@'…'` argument is read (ENG-592; an older pack holds it unreadable).
+pub const PACK_SCHEMA: u32 = 29;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
@@ -580,10 +581,11 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 28 (ENG-595): `ObjectNode::source_table_unknown` (schema 27,
-            // ENG-593: `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167: `5b5f4a8f…`;
+            // Schema 29 (ENG-592): the subscriber arguments read otherwise, same bytes
+            // but the number (schema 28, ENG-595: `d1972cde…`; 27, ENG-593:
+            // `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167: `5b5f4a8f…`;
             // 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05: `0c347209…`).
-            "d1972cde62284bf073d2160775cf01dcca99227251a2f7fdd190d40389bddd63",
+            "0dd09023c8930900582613ffcef3582eb75f43b22f87a9c2b895e32d98acee48",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
@@ -598,7 +600,7 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 28);
+        assert_eq!(PACK_SCHEMA, 29);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
         pack.files[0].routines[0].publisher_isolated = true;

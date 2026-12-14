@@ -1649,12 +1649,21 @@ pub(crate) fn compute<'a>(
     }
     // ENG-593: the root's coverage holds the reasons of its whole cone. Code the
     // parser lost there has no site to place, so no route pair is decided `no`.
-    if tree.coverage.iter().any(|c| {
-        c.subject == root
-            && c.reasons
-                .iter()
-                .any(|r| r == crate::engine::l4::combined_graph::SOURCE_LOST)
-    }) {
+    // ENG-592: nor has a subscriber whose attribute the engine could not read.
+    let root_has = |reason: &str| {
+        tree.coverage
+            .iter()
+            .any(|c| c.subject == root && c.reasons.iter().any(|r| r == reason))
+    };
+    if root_has(crate::engine::l4::combined_graph::UNREADABLE_SUBSCRIBER) {
+        w.out.blockers.push((
+            "unreadable-event-subscriber",
+            "an [EventSubscriber] the engine could not read may run for an event raised in the \
+             root's cone; it may commit between A and B"
+                .to_string(),
+        ));
+    }
+    if root_has(crate::engine::l4::combined_graph::SOURCE_LOST) {
         let files = model.events.graph.lost_code.named().unwrap_or_default();
         w.out.blockers.push((
             "source-lost",
