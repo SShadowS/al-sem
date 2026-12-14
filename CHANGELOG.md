@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-344: sessions ran weeks-old copies of the slot guard)
+
+- Each session runs the CDO slot guard from its own worktree, and those don't follow master. On
+  2026-12-14 a November copy without TLS-325's rule let a build start beside a CDO hold, and the kernel
+  killed a 13.8 GB aldump. The guard now first compares the three files that decide (itself, and the
+  `cdo-slot` and `mem-floor` beside it) with those at `refs/remotes/origin/master`. Git runs without any
+  outside `GIT_*` variable and without replace objects, 1 s per call, inside the guard's 10 s deadline; a
+  git warning or a broken ref fails the check. A copy whose own file is an older master version, or is
+  master's while a file beside it is not, runs the main checkout's copy instead when that checkout's
+  three files are master's, and a copy never hands over twice. Any other copy (an old one that can't hand
+  over, one being worked on, or one the check could not place: git missing, failing, warning or slow, a
+  shallow clone, a broken worktree link) keeps its own verdict and also refuses every command with a
+  hazard left after reading its scripts, under any hold but the session's own untimed hold in a large
+  container, and under a timing; a copy whose `cdo-slot` or `mem-floor` is not master's counts the
+  container as small, whatever that `mem-floor` says. It never allows more than the guard's own rules. A command with no
+  hazard (`cdo-slot release`, `ls`, a script that only echoes, the fixing merge) always passes. Such
+  refusals are logged as `stale-copy`, `unknown-copy` or `copy-check`, and a copy being worked on writes
+  one line per call to `guard-copies.log` (best effort). The guard tests now run the guard from a private
+  repository where it is origin/master's copy.
+
 ### Fixed (TLS-338: the test build ran out of memory on the gate container)
 
 - `scripts/ci-steps` builds the libraries' tests on their own before the other tests. al-sem's takes 5 GB
