@@ -92,14 +92,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `if R.Number <> Database::X then exit` after it decided nothing.
 - 14 platform functions now count as running no user code and keeping no argument: `ConvertStr`,
   `CopyArray`, `CopyStr`, `DelChr`, `Error`, `Evaluate`, `GetLastErrorText`, `GuiAllowed`, `IncStr`,
-  `LowerCase`, `PadStr`, `SelectStr`, `StrSubstNo` and `UpperCase`. `Clear(X)` runs no user code when X
-  is a record, RecordRef, FieldRef, enum or plain value, but it still counts as rebinding X.
+  `LowerCase`, `PadStr`, `SelectStr`, `StrSubstNo` and `UpperCase`.
 - Only a call the resolver bound to the platform for sure counts. One that a declared procedure takes,
   or that a procedure in an app that is not loaded may take (ENG-584), is still user code. So is a
   pure function the resolver is not asked about (`StrPos`, `Abs`, `GetFilter`, ...): ENG-585.
 - `Format` is not on the list: on a field with `AutoFormatType` it raises `OnResolveAutoFormat`
-  (measured on BC 28.4). Nor are `ClearAll` and a `Clear` of a page: clearing an open `TestPage` ran
-  its close triggers (also measured).
+  (measured on BC 28.4). Nor are `Clear` and `ClearAll`: clearing an open `TestPage` ran its close
+  triggers (also measured).
 
 ### Fixed (TLS-338: the test build ran out of memory on the gate container)
 

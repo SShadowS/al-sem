@@ -133,10 +133,7 @@ pub fn may_keep_argument(
 ) -> bool {
     use crate::program::body::features::PCallee;
     let PCallee::Member { receiver, method } = &cs.callee else {
-        // `Clear(R)` runs no user code but rebinds (detaches) its argument: readers of this
-        // answer take it as "R may be rebound here" (record_types' temp pass; Fable r1 on ENG-191).
-        let clear = matches!(&cs.callee, PCallee::Bare { name } if name.trim().trim_matches('"').eq_fold_identifier("clear"));
-        return clear || !pure_global(r, cs);
+        return !pure_global(cs);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);
@@ -226,14 +223,13 @@ impl ShadowedBuiltins {
 /// list: a name is here only when it provably runs none. Measured on BC 28.4
 /// (/work/.al-sem/engine-notes/eng191-probe/RESULTS.md): `StrSubstNo` and `Error` formatting a
 /// field with `AutoFormatType`, `Evaluate` into fields. The rest are plain functions of text, the
-/// session, the last error and arrays. `Clear` is pure only of a variable that holds no page-like
-/// object ([`clears_no_object`]).
+/// session, the last error and arrays.
 /// Every name is in `full::BARE_VERDICT_NAMES`: the resolver says whether a call of it is the
 /// platform's ([`pure_global`]). 48 more names are pure but not asked about, so a procedure of an
 /// object that is not loaded could hide behind one (`StrPos`, `Abs`, `GetFilter`, …): ENG-585.
 /// NOT here: `Format` (its one-argument form on a field with `AutoFormatType` raises
-/// `OnResolveAutoFormat`, measured), `Clear` as a bare name and `ClearAll` (clearing an open
-/// `TestPage` ran its close triggers, measured), `Message`/`Confirm`/`StrMenu` (test handlers),
+/// `OnResolveAutoFormat`, measured), `Clear` and `ClearAll` (clearing an open `TestPage` ran its
+/// close triggers, measured; `Clear(R)` also rebinds R), `Message`/`Confirm`/`StrMenu` (test handlers),
 /// `FieldCaption` (raises `OnResolveCaptionClass`, measured), `FieldError`/`CaptionClassTranslate`/
 /// `TestField`, a bare `Insert`/`Modify`/`Validate`/… (the implicit `Rec` fires triggers), `Run`/
 /// `RunModal`/`SaveAs*`/`Update` (object triggers), `GlobalLanguage` (its set is not measured).
@@ -254,73 +250,17 @@ const PURE_GLOBALS: &[&str] = &[
     "uppercase",
 ];
 
-/// Whether `cs` in `r` is a bare call of a [`PURE_GLOBALS`] name (or a `Clear` of a variable that
-/// holds no page-like object, [`clears_no_object`]) that the resolver bound to the platform
+/// Whether `cs` is a bare call of a [`PURE_GLOBALS`] name that the resolver bound to the platform
 /// (ENG-266). `platform_firm` is not enough: a call nobody asked about, one a declaration takes
 /// and one the resolver could not decide (a `with`, a base object that is not loaded) may each run
 /// a user procedure.
-fn pure_global(r: &ModelRoutine, cs: &PCallSite) -> bool {
+fn pure_global(cs: &PCallSite) -> bool {
     use crate::program::body::features::PlatformBinding;
     let PCallee::Bare { name } = &cs.callee else {
         return false;
     };
     let n = name.trim().trim_matches('"').fold_identifier();
-    cs.platform() == PlatformBinding::Platform
-        && (PURE_GLOBALS.contains(&n.as_str()) || (n == "clear" && clears_no_object(r, cs)))
-}
-
-/// `Clear(X)` of a variable whose type runs no trigger when cleared: a record, RecordRef, FieldRef,
-/// enum or value type (an array of one included). Clearing an open page, test page, report or
-/// xmlport variable closes it and runs its triggers (BC 28.4: `Clear(TP)` of an open `TestPage`
-/// ran `OnQueryClosePage` and `OnClosePage`), so any other or unknown type is user code.
-fn clears_no_object(r: &ModelRoutine, cs: &PCallSite) -> bool {
-    let [arg] = cs.argument_texts.as_slice() else {
-        return false;
-    };
-    let scope = HolderScope::of(r);
-    let Some(h) = scope.text(arg).filter(|h| !h.indexed) else {
-        return false;
-    };
-    let ty = scope.variable(h.key).declared_type.trim().fold_identifier();
-    let ty = match ty.strip_prefix("array") {
-        Some(rest) => rest
-            .split_once(" of ")
-            .map_or("", |(_, t)| t)
-            .trim()
-            .to_string(),
-        None => ty,
-    };
-    if ty.starts_with("record ") || ty.starts_with("enum ") {
-        return true;
-    }
-    const SAFE: &[&str] = &[
-        "recordref",
-        "fieldref",
-        "text",
-        "code",
-        "integer",
-        "biginteger",
-        "decimal",
-        "boolean",
-        "date",
-        "time",
-        "datetime",
-        "duration",
-        "guid",
-        "char",
-        "byte",
-        "option",
-        "label",
-        "bigtext",
-        "textbuilder",
-        "secrettext",
-        "jsonobject",
-        "jsonarray",
-        "jsontoken",
-        "jsonvalue",
-    ];
-    let base = ty.split(['[', ' ', '(']).next().unwrap_or(&ty);
-    SAFE.contains(&base)
+    cs.platform() == PlatformBinding::Platform && PURE_GLOBALS.contains(&n.as_str())
 }
 
 /// The record methods that may run user code: they fire a table trigger or a table event (the
@@ -459,7 +399,7 @@ pub fn may_run_user_code(
 ) -> bool {
     use crate::program::body::features::PCallee;
     let PCallee::Member { receiver, method } = &cs.callee else {
-        return !pure_global(r, cs);
+        return !pure_global(cs);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);

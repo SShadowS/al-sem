@@ -1,4 +1,4 @@
-//! ENG-191: a bare call of a pure platform function (`StrSubstNo`, `CopyStr`, `Clear`, …) runs
+//! ENG-191: a bare call of a pure platform function (`StrSubstNo`, `CopyStr`, …) runs
 //! no user code and keeps no argument, so it no longer ends what is known about a RecordRef that
 //! may be kept elsewhere (ENG-159's sound rule). Every other bare call still does: `Format` (its
 //! one-argument form on a field with `AutoFormatType` raises `OnResolveAutoFormat`, measured on
@@ -136,13 +136,13 @@ codeunit 50010 "PA"
         VStrSubstNo(R);
     end;
 
-    procedure RootClearEvaluate()
+    procedure RootEvaluate()
     var
         R: RecordRef;
         E: Record "PA Entry";
     begin
         R.GetTable(E);
-        VClearEvaluate(R);
+        VEvaluate(R);
     end;
 
     procedure RootFormat()
@@ -260,13 +260,12 @@ codeunit 50010 "PA"
         Log.Insert();
     end;
 
-    local procedure VClearEvaluate(var A: RecordRef)
+    local procedure VEvaluate(var A: RecordRef)
     var
         Log: Record "PA Log";
         T: Text;
         I: Integer;
     begin
-        Clear(T);
         Evaluate(I, '1');
         T := LowerCase(T) + UpperCase(T);
         if A.Number <> Database::"PA Doc" then
@@ -467,12 +466,10 @@ fn a_name_an_unloaded_base_may_declare_is_a_user_code_place() {
 /// pure functions (a bare call always user code) fails `RootStrSubstNo` (`yes`); `Format` in
 /// `PURE_GLOBALS` fails `RootFormat` (`no`); the program's own `SelectStr` not shadowing the list
 /// fails `RootShadowed` (`no`); `may_keep_argument` without the pure functions fails
-/// `RootLocalPassed` (`yes`); `may_keep_argument` exempting `Clear` too fails
-/// `RootTempAfterClear` (`no`); `Clear` pure whatever its argument's type fails `RootClearPage`
-/// (`no`). 2026-12-13: `pure_global` taking an undecided call as the platform's fails
-/// `RootTableShadowed` and the unloaded base's test (`unknown`); taking a declared one fails
-/// `RootShadowed` (`no`). `RootWith` is held by the readers' own handling of a routine with a `with` (opaque to
-/// names), not by `pure_global`.
+/// `RootLocalPassed` (`yes`). 2026-12-13: `pure_global` taking an undecided call as the platform's
+/// fails `RootTableShadowed` and the unloaded base's test (`unknown`); taking a declared one fails
+/// `RootShadowed` (`no`). `RootWith` is held by the readers' own handling of a routine with a
+/// `with` (opaque to names), not by `pure_global`.
 #[test]
 fn a_pure_platform_function_is_no_user_code_place() {
     let t = tempfile::tempdir().unwrap();
@@ -492,7 +489,7 @@ fn a_pure_platform_function_is_no_user_code_place() {
     ] {
         assert_eq!(answer(root), "yes", "control: {root}");
     }
-    for root in ["RootStrSubstNo", "RootClearEvaluate", "RootLocalPassed"] {
+    for root in ["RootStrSubstNo", "RootEvaluate", "RootLocalPassed"] {
         assert_eq!(answer(root), "no", "{root}");
     }
     assert_ne!(
