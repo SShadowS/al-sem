@@ -634,10 +634,21 @@ with the IR cache off.
   build and `perf-bounds` run in GitHub CI.
 - Land only with `scripts/land --gh-ci`. A landing that changes `.github/workflows/ci.yml` goes
   through a GitHub pull request that the owner merges (TLS-324).
-- No timed run there until TLS-323 has landed and the owner has approved it: `cdo-slot --timed`,
-  `cdo-speed` and `ci-steps perf-bounds` refuse, and `cdo-before-after` compares outputs without
-  seconds (TLS-327). **Product landings wait for that too**, and `land` refuses them.
-  `--no-speed=<reason>` is only for landings without product code (tooling, docs, test data).
+- **The Snapdragon may judge speed (TLS-323, TLS-348, the owner's yes on 2026-12-14, question
+  q-20261214T084951-d399de5f):** master's `scripts/timed-hosts` has an `open` entry for it
+  (`host:snapdragon`, floor 13 GB free before a timing, 4 build jobs, cores 0-11).
+  `scripts/cdo-speed --timed-host` says whether that entry is in force, or why not. The trial data
+  are in `/work/.al-sem/tools-notes/tls323/fault-runs.md`.
+  - Only `cdo-speed` times there. It holds the machine's gate still while it measures.
+    `cdo-slot run --timed` and `ci-steps perf-bounds` stay refused, and `cdo-before-after` compares
+    outputs without seconds (TLS-327).
+  - **A product landing needs a speed PASS for exactly its tree** (or the owner's yes for that tree,
+    TLS-330); `land` and `merge-and-push` ask for that proof. `--no-speed=<reason>` is only for
+    landings without product code (tooling, docs, test data).
+  - Its speed check does not catch, on their own rows, a slowdown confined to the model build or the
+    test universe: TLS-347 (open) measures that and proposes limits.
+  - Changing the entry in any way (state, floor, jobs, cores) needs the owner's yes for exactly that
+    tree (TLS-330).
 - `ALSEM_REMOTE_GATE=1` still goes over ssh to the gate container on the same machine. Only its
   receipts are trusted; a local run is not.
 - "OUT OF MEMORY" from a gate means: run it again. Never score it as a test failure.
