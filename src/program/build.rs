@@ -146,7 +146,12 @@ pub(crate) fn build_dep_layer_cached(
     // Both are pure manifest data (declared_deps / internalsVisibleTo), so
     // they belong on the immutable dep layer even though the wiring loops
     // below also touch the primary app's OWN outbound edges/grants.
-    let topology = wire_dependency_topology(snap, &app_refs);
+    let mut topology = wire_dependency_topology(snap, &app_refs);
+    // ENG-595: an app whose symbols did not parse is not loaded, as `FreshCoverage::
+    // a_package_not_loaded` reads its ledger: an app that sees it cannot know its members.
+    for e in &dep_nodes.abi_ingest_errors {
+        topology.add_missing_dependency(e.app);
+    }
     let friends = wire_friend_authorizations(snap, &app_refs);
 
     DepLayer {

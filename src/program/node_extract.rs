@@ -405,6 +405,11 @@ pub struct ObjectNode {
     /// marker (`SourceTable = X, Temporary` / `SourceTable = X temporary`).
     /// Always `false` when `source_table` is `None`.
     pub source_table_temporary: bool,
+    /// ENG-595: a page's `SourceTable` is not known for every build: some builds set none
+    /// ([`al_syntax::ir::ObjectDecl::source_table_in_some_builds`]) or two `#if` arms name
+    /// different tables (`source_table` is then `None`). A page extension's fallback to it
+    /// cannot be searched. Always `false` from symbols.
+    pub source_table_unknown: bool,
     /// Page/PageExtension layout controls (`part`/`systempart`/`usercontrol`),
     /// document order. Empty for every other object kind.
     pub page_controls: Vec<PageControlNode>,
@@ -1132,22 +1137,34 @@ fn singular_property_value(
     obj: &al_syntax::ir::ObjectDecl,
     name: &str,
 ) -> Option<(ObjectRef, bool)> {
-    let mut values = obj
-        .properties
-        .iter()
-        .filter(|p| p.name == name)
-        // A table reference may be namespace-qualified; it names its last
-        // segment (S9.0e).
-        .map(|p| {
-            parse_object_ref_value(crate::program::resolve::receiver::strip_namespace(&p.value))
-        });
-    let first = values.next()?;
+    one_object_ref(
+        obj.properties
+            .iter()
+            .filter(|p| p.name == name)
+            .map(|p| p.value.as_str()),
+    )
+    .ok()
+    .flatten()
+}
+
+/// The one object a singular property's values (every `#if` arm's) name: `Ok(None)` when
+/// there is none, `Err(())` when two arms name different objects (ENG-595: such a place
+/// cannot be searched, which is not the same as no place).
+pub(crate) fn one_object_ref<'a>(
+    values: impl Iterator<Item = &'a str>,
+) -> Result<Option<(ObjectRef, bool)>, ()> {
+    // A table reference may be namespace-qualified; it names its last segment (S9.0e).
+    let mut values = values
+        .map(|v| parse_object_ref_value(crate::program::resolve::receiver::strip_namespace(v)));
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
     for v in values {
         if object_ref_pair_conflicts(&v, &first) {
-            return None; // conflicting #if-branch values — degrade, never guess
+            return Err(()); // conflicting #if-branch values — degrade, never guess
         }
     }
-    Some(first)
+    Ok(Some(first))
 }
 
 /// Semantic-identity conflict check for two parsed `(ObjectRef, is_temporary)`
@@ -1238,6 +1255,12 @@ pub fn extract_nodes(
             (None, false)
         };
 
+        // ENG-595: a page's table some build lacks, or that two arms disagree on.
+        let source_table_unknown = obj.kind == ObjectKind::Page
+            && (obj.source_table_in_some_builds
+                || (source_table.is_none()
+                    && obj.properties.iter().any(|p| p.name == "sourcetable")));
+
         // TableNo — Codeunit only. Same fail-closed conflict degrade as
         // SourceTable above.
         let table_no = if obj.kind == ObjectKind::Codeunit {
@@ -1321,6 +1344,7 @@ pub fn extract_nodes(
             source_table,
             table_no,
             source_table_temporary,
+            source_table_unknown,
             page_controls,
             fields,
             dataitems,
@@ -1548,6 +1572,7 @@ pub(crate) mod test_fixtures {
             }),
             table_no: Some(ObjectRef::Id(18)),
             source_table_temporary: true,
+            source_table_unknown: true,
             page_controls: vec![PageControlNode {
                 name_lc: "lines".into(),
                 kind: PageControlKind::Part,

@@ -8766,11 +8766,13 @@ fn ws_bare_implicit_rec_pageext_base_precedes_step3_source_table() {
 /// compiler binds a bare call there to the dataitem table's procedure (probe,
 /// alc 18.0.41.45789: compiles in `OnAfterGetRecord`; the same call in a report
 /// procedure fails with `AL0118: The name 'IsSpecial' does not exist in the
-/// current context`). So it now resolves to the table's `Foo`. The
-/// Codeunit+TableNo case still never resolves bare: its implicit Rec is typed
-/// for EXPLICIT `Rec.Foo()` calls only.
+/// current context`). So it now resolves to the table's `Foo`.
+///
+/// REBASELINE (ENG-595): a `TableNo` codeunit's `OnRun` binds a bare call to the
+/// record's table too (alc 18.0.41, SCOPES.md "Places"), so the codeunit's call
+/// resolves to the table's `Foo` as well.
 #[test]
-fn ws_bare_implicit_rec_report_dataitem_resolves_codeunit_tableno_stays_unknown() {
+fn ws_bare_implicit_rec_report_dataitem_and_codeunit_tableno_resolve() {
     let report = ws_bare_implicit_rec_report();
 
     let report_edges = edges_for_object_routine(&report, 50991, "onaftergetrecord");
@@ -8793,12 +8795,11 @@ fn ws_bare_implicit_rec_report_dataitem_resolves_codeunit_tableno_stays_unknown(
         "IR Strict Kind CU2.OnRun has 1 call obligation"
     );
     let cu_route = &cu_edges[0].edge.routes[0];
-    assert_eq!(cu_route.target, RouteTarget::Unresolved);
-    assert!(
-        matches!(cu_route.evidence, Evidence::Unknown(_)),
-        "Codeunit is structurally excluded from Step 3 even WITH a matching \
-         TableNo; got {cu_route:?}"
-    );
+    let RouteTarget::Routine(ref rid) = cu_route.target else {
+        panic!("a TableNo OnRun's bare call reaches the table; got {cu_route:?}");
+    };
+    assert_eq!(rid.name_lc, "foo");
+    assert_eq!(rid.object.kind, ObjectKind::Table);
 }
 
 // ---------------------------------------------------------------------------

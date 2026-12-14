@@ -61,7 +61,7 @@ pub(super) fn collect(
 /// Property `name` is set in some builds and not in others (review sol r9,
 /// finding 1: a build without a `SourceTable` has no host, so a bare name or
 /// a variable reads otherwise there).
-fn some_builds_only(members: &[RawNode], source: &str, name: &str) -> bool {
+pub(super) fn some_builds_only(members: &[RawNode], source: &str, name: &str) -> bool {
     let mut vals = Vec::new();
     values_of(members, source, name, None, &mut vals);
     !vals.is_empty() && !every_build_sets(members, source, name, None)
@@ -954,7 +954,7 @@ fn every_build_sets(
 /// the link (`at`) can take: in a chain with an arm holding the link, that
 /// arm's only, as a sibling arm cannot coexist with it (review sol r7,
 /// finding 2). Without `at`, every arm's.
-fn values_of(
+pub(super) fn values_of(
     nodes: &[RawNode],
     source: &str,
     name: &str,

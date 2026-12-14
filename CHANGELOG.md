@@ -152,6 +152,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `alsem graph` can have an edge into `h:any` from every routine (`via` `parseRecovered` in a broken
     file, the new `codeLost` elsewhere), so a selection takes every test.
 
+### Fixed (ENG-595: a bare call is searched in every place the compiler searches)
+
+- Two more implicit records take a bare call's name before the calling object, as in alc 18.0.41: a
+  `TableNo` codeunit's `OnRun` record, and a report's or XMLport's request page `SourceTable` (in every
+  trigger and procedure of the object and its request page, but not in a report extension). Implicit
+  `with` off switches them off, as it does a page's.
+- A page extension or report extension also finds a procedure of another extension of the same base
+  (in its own app or an app its app.json names), after its own object and the base.
+- A place that exists but cannot be searched now leaves the call undecided instead of guessing: a
+  `SourceTable` that two `#if` arms set differently or that only some builds set (a page's, a request
+  page's, or a page extension's base page's), a dataitem or record table that is not loaded, and, for
+  the platform names a verdict reads, an extension whose base or sibling may sit in a package that is
+  not loaded, is loaded below the version required, or whose symbols did not parse.
+- The IR keeps the request page tables (`ObjectDecl::request_page_tables`, IR cache format 6) and the
+  graph whether a page's table is known in every build (pack schema 27).
+- This moves no answer on the pinned CDO workspace or on DO today: no bare call changes its target or
+  its verdict's scope (12,304 and 12,622 calls in the workspace, 323,607 and 321,268 in the
+  dependencies). The new places either do not occur there (no two-arm or some-builds `SourceTable`, no
+  request page table in an XMLport, no sibling extension declaring a called name) or their tables
+  declare none of the names called (the `TableNo` tables of the `OnRun` triggers); the request page
+  tables that do occur sit in apps with implicit `with` off.
+
 ### Fixed (ENG-595: a bare call asks the page's or dataitem's table before the calling object)
 
 - In a page with a source table, a page extension, a report's dataitem trigger and other places where

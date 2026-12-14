@@ -967,15 +967,25 @@ pub(crate) enum ImplicitWith {
 }
 
 impl ImplicitWith {
-    /// The state for `obj`, declared in `app`: [`Self::On`] for every kind but a page or page
-    /// extension; the app's feature wins over the object's pragma
-    /// (`ObjectDecl::implicit_with_off`).
+    /// The state for `obj`, declared in `app`: for a page, page extension, codeunit (`TableNo`
+    /// `OnRun`), report and XMLport (request page), the app's feature, then the object's pragma
+    /// (`ObjectDecl::implicit_with_off`); [`Self::On`] for every other kind. A report's dataitem
+    /// record is never switched off (alc 18.0.41); [`implicit_rec_of`]'s readers skip it there.
+    /// A request page reads the pragma at `requestpage`, but `implicit_with_off` is `None`
+    /// whenever a pragma sits inside the object, so the object's state is the request page's too.
     pub(crate) fn of(
         graph: &dyn GraphReads,
         app: crate::program::node::AppRef,
         obj: &al_syntax::ir::ObjectDecl,
     ) -> Self {
-        if !matches!(obj.kind, ObjectKind::Page | ObjectKind::PageExtension) {
+        if !matches!(
+            obj.kind,
+            ObjectKind::Page
+                | ObjectKind::PageExtension
+                | ObjectKind::Codeunit
+                | ObjectKind::Report
+                | ObjectKind::XmlPort
+        ) {
             return Self::On;
         }
         if graph.no_implicit_with(app) {
@@ -987,23 +997,187 @@ impl ImplicitWith {
             None => Self::NotKnown,
         }
     }
+}
 
-    /// [`Self::of`] for `from_object`, whose declaration is in `file`: the reader a type lookup
-    /// uses, so it answers as the call search does (ENG-595). [`Self::NotKnown`] when `file` holds
-    /// no declaration of it.
-    pub(crate) fn of_node(graph: &dyn GraphReads, from_object: &ObjectNode, file: &AlFile) -> Self {
-        use crate::program::node::ObjKey;
-        let id = &from_object.id;
-        file.objects
-            .iter()
-            .find(|o| {
-                o.kind == id.kind
-                    && match &id.key {
-                        ObjKey::Id(n) => o.id == Some(*n),
-                        ObjKey::Name(name) => o.name.fold_identifier() == name.fold_identifier(),
-                    }
-            })
-            .map_or(Self::NotKnown, |o| Self::of(graph, id.app, o))
+/// `from_object`'s declaration in `file`, if `file` holds it.
+pub(crate) fn decl_of<'f>(
+    from_object: &ObjectNode,
+    file: &'f AlFile,
+) -> Option<&'f al_syntax::ir::ObjectDecl> {
+    use crate::program::node::ObjKey;
+    let id = &from_object.id;
+    file.objects.iter().find(|o| {
+        o.kind == id.kind
+            && match &id.key {
+                ObjKey::Id(n) => o.id == Some(*n),
+                ObjKey::Name(name) => o.name.fold_identifier() == name.fold_identifier(),
+            }
+    })
+}
+
+/// Where a routine's implicit record comes from (alc 18.0.41, ENG-595 SCOPES.md "Places").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecSource {
+    Page,
+    Dataitem,
+    TableNo,
+    RequestPage,
+}
+
+/// A routine's implicit record: the place a bare call looks in before the calling object
+/// (ENG-595, [`implicit_rec_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ImplicitRec {
+    /// No implicit record in this routine.
+    None,
+    /// The record's table, found.
+    Table {
+        table: ObjectNodeId,
+        source: RecSource,
+    },
+    /// A record exists, but its table cannot be searched: not resolved or not loaded, or two
+    /// `#if` arms name different tables.
+    Unsearchable { source: RecSource },
+}
+
+impl ImplicitRec {
+    /// The record's source, `None` for [`Self::None`].
+    pub(crate) fn source(&self) -> Option<RecSource> {
+        match self {
+            Self::None => None,
+            Self::Table { source, .. } | Self::Unsearchable { source } => Some(*source),
+        }
+    }
+
+    /// The record a page or page extension has from its node alone (no declaration at hand,
+    /// so two `#if` arms that disagree read as no `SourceTable`, as the node holds them);
+    /// [`Self::None`] for every other kind.
+    pub(crate) fn of_page_node(
+        from_object: &ObjectNode,
+        graph: &dyn GraphReads,
+        index: &dyn IndexReads,
+    ) -> Self {
+        if !matches!(
+            from_object.id.kind,
+            ObjectKind::Page | ObjectKind::PageExtension
+        ) {
+            return Self::None;
+        }
+        page_rec(
+            from_object,
+            Ok(from_object.source_table.clone()),
+            graph,
+            index,
+        )
+    }
+}
+
+/// ENG-595: where `routine`'s implicit record comes from, first match wins: a dataitem (report,
+/// report extension), `TableNo` (a codeunit's `OnRun`), the request page's `SourceTable` (any
+/// routine of a report or XMLport but a dataitem trigger), the page's `SourceTable` (page, page
+/// extension). Implicit `with` is not read here: its readers skip a record it switches off.
+pub(crate) fn implicit_rec_of(
+    routine: &RoutineDecl,
+    obj: &al_syntax::ir::ObjectDecl,
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> ImplicitRec {
+    use crate::program::node_extract::one_object_ref;
+    let found = |table: Option<ObjectNodeId>, source| match table {
+        Some(table) => ImplicitRec::Table { table, source },
+        None => ImplicitRec::Unsearchable { source },
+    };
+    match from_object.id.kind {
+        ObjectKind::Report | ObjectKind::ReportExtension
+            if routine.dataitem_source_table().is_some()
+                || (routine.in_dataset_modify_context && routine.enclosing_member.is_some()) =>
+        {
+            found(
+                resolve_report_implicit_rec_table(routine, from_object, graph, index),
+                RecSource::Dataitem,
+            )
+        }
+        ObjectKind::Codeunit if crate::program::body::ir_walk::tableno_rec(obj, routine) => {
+            // `from_object.table_no` is `None` when two `#if` arms disagree.
+            found(
+                from_object.table_no.as_ref().and_then(|r| {
+                    resolve_source_table_ref(from_object.id.clone(), r, graph, index)
+                }),
+                RecSource::TableNo,
+            )
+        }
+        ObjectKind::Report | ObjectKind::XmlPort => {
+            match one_object_ref(obj.request_page_tables.iter().map(String::as_str)) {
+                Ok(None) => ImplicitRec::None,
+                // A build may have no request page table.
+                Ok(Some(_)) if obj.source_table_in_some_builds => ImplicitRec::Unsearchable {
+                    source: RecSource::RequestPage,
+                },
+                Ok(Some((r, _))) => found(
+                    resolve_source_table_ref(from_object.id.clone(), &r, graph, index),
+                    RecSource::RequestPage,
+                ),
+                Err(()) => ImplicitRec::Unsearchable {
+                    source: RecSource::RequestPage,
+                },
+            }
+        }
+        // Read from the declaration: the node's `source_table` is `None` when two arms disagree.
+        // A `SourceTable` some builds lack reads as `Err` too: which one holds is not known.
+        ObjectKind::Page | ObjectKind::PageExtension => page_rec(
+            from_object,
+            if obj.source_table_in_some_builds {
+                Err(())
+            } else {
+                one_object_ref(
+                    obj.properties
+                        .iter()
+                        .filter(|p| p.name == "sourcetable")
+                        .map(|p| p.value.as_str()),
+                )
+                .map(|v| v.map(|(r, _)| r))
+            },
+            graph,
+            index,
+        ),
+        _ => ImplicitRec::None,
+    }
+}
+
+/// A page's or page extension's record from its own `SourceTable` (`Err`: two `#if` arms
+/// disagree, or some build has none), else (page extension) its base page's (unsearchable
+/// when the base's is not known for every build: `ObjectNode::source_table_unknown`).
+fn page_rec(
+    from_object: &ObjectNode,
+    own: Result<Option<ObjectRef>, ()>,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> ImplicitRec {
+    let source = RecSource::Page;
+    let table = match own {
+        Err(()) => return ImplicitRec::Unsearchable { source },
+        Ok(Some(r)) => resolve_source_table_ref(from_object.id.clone(), &r, graph, index),
+        Ok(None) if from_object.id.kind == ObjectKind::PageExtension => {
+            // As `resolve_pageext_base_source_table`, but a base not found is a place unsearched.
+            let Some(base) = resolve_pageext_base_page(from_object, graph, index)
+                .and_then(|id| graph.object_first(&id))
+            else {
+                return ImplicitRec::Unsearchable { source };
+            };
+            if base.source_table_unknown {
+                return ImplicitRec::Unsearchable { source };
+            }
+            let Some(r) = base.source_table.as_ref() else {
+                return ImplicitRec::None;
+            };
+            resolve_source_table_ref(from_object.id.clone(), r, graph, index)
+        }
+        Ok(None) => return ImplicitRec::None,
+    };
+    match table {
+        Some(table) => ImplicitRec::Table { table, source },
+        None => ImplicitRec::Unsearchable { source },
     }
 }
 
@@ -3341,7 +3515,7 @@ fn resolve_dataitem_source_table(
 /// (ambiguous, out-of-closure, unresolved) — never guess. Mirrors
 /// [`resolve_pageext_base_page`]'s template, `ObjectKind::Report` instead of
 /// `ObjectKind::Page`.
-fn resolve_reportext_base_report(
+pub(crate) fn resolve_reportext_base_report(
     from_object: &ObjectNode,
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
@@ -4169,6 +4343,7 @@ mod tests {
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -4316,6 +4491,7 @@ mod tests {
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],

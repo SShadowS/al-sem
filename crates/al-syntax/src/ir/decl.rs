@@ -78,6 +78,16 @@ pub struct ObjectDecl {
     /// placed inside a page (AL0604 on each bare source-table call, probe
     /// `fr4/inside`); `None` reads such a page as undecided, the safe side.
     pub implicit_with_off: Option<bool>,
+    /// ENG-595: a report's or XMLport's request-page `SourceTable` value(s) as written (quotes
+    /// and any namespace kept), one per `#if` arm; empty for every other kind and when the
+    /// request page declares none. A bare call in the object looks in that table first (alc
+    /// 18.0.41). For a report, the same values as [`ObjectDeclaredRefs::request_page_tables`]
+    /// (which skips XMLports), read without that pass.
+    pub request_page_tables: Vec<String>,
+    /// ENG-595: some build may have no implicit record table: a page's `SourceTable`, or a
+    /// report's or XMLport's request page `SourceTable`, is set in some `#if` arms only (for a
+    /// request page also: the request page sits in an arm). A bare call there is undecided.
+    pub source_table_in_some_builds: bool,
     /// ENG-163: parallel to `keys`: the key's member list holds an `#if` group,
     /// or its header is split across arms, or it sits in an arm, so some
     /// builds may declare other members (review sol r11).
@@ -929,12 +939,15 @@ impl ObjectDecl {
             using_namespaces,
             using_namespaces_in_arms,
             implicit_with_off: _,
+            request_page_tables,
+            source_table_in_some_builds: _,
             keys_conditional,
             dataitem_tables_written,
             conditional: _,
             origin: _,
         } = self;
         exact_size(using_namespaces_in_arms);
+        exact_size(request_page_tables);
         exact_size(dataitem_tables_written);
         exact_size(using_namespaces);
         exact_size(keys_conditional);

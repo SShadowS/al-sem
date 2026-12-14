@@ -897,6 +897,8 @@ fn lower_object(
     let mut properties = Vec::new();
     let mut protected_globals = Vec::new();
     let mut enum_values = Vec::new();
+    let mut request_page_tables = Vec::new();
+    let mut source_table_in_some_builds = false;
     VARS_INCOMPLETE.with(|f| f.set(false));
     if let Some(body) = node.field(FieldName::Body) {
         for member in body.named_children() {
@@ -906,6 +908,20 @@ fn lower_object(
             if matches!(kind, ObjectKind::Enum | ObjectKind::EnumExtension) {
                 collect_enum_values(member, source, &mut enum_values);
             }
+            if matches!(kind, ObjectKind::Report | ObjectKind::XmlPort) {
+                collect_request_page_tables(
+                    member,
+                    source,
+                    false,
+                    &mut request_page_tables,
+                    &mut source_table_in_some_builds,
+                );
+            }
+        }
+        if kind == ObjectKind::Page {
+            let members: Vec<RawNode> = body.named_children().collect();
+            source_table_in_some_builds =
+                declared_refs::some_builds_only(&members, source, "sourcetable");
         }
     }
     if kind == ObjectKind::XmlPort {
@@ -983,6 +999,8 @@ fn lower_object(
         using_namespaces: Vec::new(),
         using_namespaces_in_arms: Vec::new(),
         implicit_with_off: Some(false),
+        request_page_tables,
+        source_table_in_some_builds,
         keys_conditional,
         implements,
         interface_extends,
@@ -2101,6 +2119,36 @@ fn property_arm_values(v: RawNode, source: &str, out: &mut Vec<String>) {
         }
     } else {
         out.push(v.text(source).trim().to_string());
+    }
+}
+
+/// ENG-595: a report's or XMLport's member's request-page `SourceTable` values, every `#if`
+/// arm's, as [`crate::ir::ObjectDecl::request_page_tables`] holds them (the same read as
+/// `declared_refs`' request page, without its walk of every column). `in_some_builds` is set
+/// when a build may have no such table: the property is in some arms only, or the request page
+/// itself sits in an `#if` arm (also when an `#else` names the same table: undecided, never a
+/// guess).
+fn collect_request_page_tables(
+    node: RawNode,
+    source: &str,
+    in_arm: bool,
+    out: &mut Vec<String>,
+    in_some_builds: &mut bool,
+) {
+    if node.kind() == RawKind::RequestpageSection {
+        let members: Vec<RawNode> = node
+            .field(FieldName::Body)
+            .map(|b| b.named_children().collect())
+            .unwrap_or_default();
+        let before = out.len();
+        declared_refs::values_of(&members, source, "sourcetable", None, out);
+        *in_some_builds |= (in_arm && out.len() > before)
+            || declared_refs::some_builds_only(&members, source, "sourcetable");
+    } else if is_preproc_wrapper(node) || node.kind() == RawKind::PreprocSplitVarSectionTail {
+        // A request page in an `#if`, or in a split var-section tail (as ENG-80 found).
+        for c in node.named_children() {
+            collect_request_page_tables(c, source, true, out, in_some_builds);
+        }
     }
 }
 

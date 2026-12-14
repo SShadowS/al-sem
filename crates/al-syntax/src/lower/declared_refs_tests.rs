@@ -111,6 +111,68 @@ fn page_columns_by_expression_shape() {
     );
 }
 
+/// ENG-595: a report's request page tables are read twice, by this pass and by the lowerer
+/// (`ObjectDecl::request_page_tables`, for the resolver). Both copies agree on every report of
+/// the corpus fixtures and on each `#if` shape (an arm around the property, around the request
+/// page, in the value, in a split declaration, in a var-section tail). Break: in
+/// `lower/mod.rs`, drop the `PreprocSplitVarSectionTail` descent -> the var-tail shape fails.
+#[test]
+fn the_lowerer_reads_the_same_request_page_tables() {
+    let shapes = [
+        "namespace My.Ns;\nreport 50100 \"R A\"\n{\n    requestpage\n    {\n#if CLEAN\n        SourceTable = \"Sales Header\";\n#else\n        SourceTable = Ns.\"Sales Line\";\n#endif\n    }\n}\n",
+        "report 50101 \"R B\"\n{\n#if CLEAN\n    requestpage\n    {\n        SourceTable = Customer;\n    }\n#else\n    requestpage\n    {\n        SourceTable = Vendor;\n    }\n#endif\n}\n",
+        "#if CLEAN\nreport 50102 \"R C\"\n#else\nreport 50102 \"R C Old\"\n#endif\n{\n    requestpage\n    {\n        SourceTable = \"Item\";\n    }\n}\n",
+        "report 50105 \"R F\"\n{\n    var\n        X: Integer;\n#if CLEAN\n        Y: Integer;\n\n    requestpage\n    {\n        SourceTable = \"Item\";\n    }\n#else\n        Y: Decimal;\n\n    requestpage\n    {\n        SourceTable = \"Vendor\";\n    }\n#endif\n}\n",
+        "report 50107 \"R H\"\n{\n    requestpage\n    {\n        SourceTable =\n#if CLEAN\n            \"Item\"\n#else\n            \"Vendor\"\n#endif\n            ;\n    }\n}\n",
+    ];
+    let mut sources: Vec<(String, String)> = shapes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (format!("shape {i}"), s.to_string()))
+        .collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
+    let mut dirs = vec![root.join("r0-corpus"), root.join("fixtures")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).expect("a readable dir") {
+            let p = e.expect("an entry").path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "al")
+                && let Ok(src) = std::fs::read_to_string(&p)
+            {
+                sources.push((p.display().to_string(), src));
+            }
+        }
+    }
+    let (mut reports, mut with_tables, mut wrong) = (0, 0, Vec::new());
+    for (name, src) in &sources {
+        let refs = decl(src);
+        for o in parse(src).objects {
+            if o.kind != crate::ir::ObjectKind::Report {
+                continue;
+            }
+            reports += 1;
+            let pass = refs
+                .iter()
+                .find(|d| d.kind == o.kind && d.start == o.origin.byte().start)
+                .map(|d| d.request_page_tables.clone())
+                .unwrap_or_default();
+            with_tables += usize::from(!pass.is_empty());
+            if pass != o.request_page_tables {
+                wrong.push(format!(
+                    "{name}: pass {pass:?}, lowerer {:?}",
+                    o.request_page_tables
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    assert!(
+        with_tables > shapes.len() && reports > with_tables,
+        "precondition: reports with and without a request page table ({reports}, {with_tables})"
+    );
+}
+
 #[test]
 fn request_page_columns_and_their_source_table() {
     let src = r#"report 50104 R

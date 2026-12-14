@@ -304,6 +304,7 @@ mod cli_eng499_validate_writes;
 mod cli_eng584_unseen_table_members;
 mod cli_eng593_lost_code;
 mod cli_eng595_bare_call_order;
+mod cli_eng595_places;
 mod cli_eng80_error_scope;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;

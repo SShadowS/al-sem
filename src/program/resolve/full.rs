@@ -1929,17 +1929,10 @@ fn resolve_call_site_obligation(
             // Complete`, so this is behavior-preserving for every other
             // shape.
             let (shape, routes) = if let Some(obj_node) = obj_node_opt {
-                // A report dataitem trigger's implicit Rec (S9.0e).
-                let report_rec_table = matches!(
-                    obj_node.id.kind,
-                    ObjectKind::Report | ObjectKind::ReportExtension
-                )
-                .then(|| {
-                    crate::program::resolve::receiver::resolve_report_implicit_rec_table(
-                        routine, obj_node, graph, index,
-                    )
-                })
-                .flatten();
+                // The routine's implicit record (ENG-595).
+                let rec = crate::program::resolve::receiver::implicit_rec_of(
+                    routine, obj, obj_node, graph, index,
+                );
                 resolve_bare_with_args(
                     obj_node,
                     &name_lc,
@@ -1950,7 +1943,7 @@ fn resolve_call_site_obligation(
                     with_state,
                     &args_info,
                     build,
-                    report_rec_table.as_ref(),
+                    &rec,
                     crate::program::resolve::receiver::ImplicitWith::of(
                         graph,
                         obj_node.id.app,
@@ -2734,16 +2727,9 @@ fn resolve_call_site_obligation(
             // one, at its real arity and with its scope recorded; the caller records the
             // verdict (`PlatformVerdict::of`), and a declared one is no commit.
             let (shape, routes) = if let Some(obj_node) = obj_node_opt {
-                let report_rec_table = matches!(
-                    obj_node.id.kind,
-                    ObjectKind::Report | ObjectKind::ReportExtension
-                )
-                .then(|| {
-                    crate::program::resolve::receiver::resolve_report_implicit_rec_table(
-                        routine, obj_node, graph, index,
-                    )
-                })
-                .flatten();
+                let rec = crate::program::resolve::receiver::implicit_rec_of(
+                    routine, obj, obj_node, graph, index,
+                );
                 resolve_bare_with_args(
                     obj_node,
                     "commit",
@@ -2754,7 +2740,7 @@ fn resolve_call_site_obligation(
                     with_state,
                     &args_info,
                     build,
-                    report_rec_table.as_ref(),
+                    &rec,
                     crate::program::resolve::receiver::ImplicitWith::of(
                         graph,
                         obj_node.id.app,

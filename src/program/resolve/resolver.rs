@@ -1923,7 +1923,7 @@ pub fn resolve_bare(
         with_state,
         &[],
         &[],
-        None,
+        &crate::program::resolve::receiver::ImplicitRec::of_page_node(from_object, graph, index),
         crate::program::resolve::receiver::ImplicitWith::On,
         &mut true,
     )
@@ -1944,13 +1944,13 @@ pub(crate) fn resolve_bare_in_routine(
     surface: &dyn SurfaceReads,
     with_state: WithState,
 ) -> (DispatchShape, Vec<Route>) {
-    use crate::program::resolve::receiver::{ImplicitWith, resolve_report_implicit_rec_table};
-    let report_rec_table = matches!(
-        from_object.id.kind,
-        ObjectKind::Report | ObjectKind::ReportExtension
-    )
-    .then(|| resolve_report_implicit_rec_table(routine, from_object, graph, index))
-    .flatten();
+    use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith, decl_of, implicit_rec_of};
+    let decl = decl_of(from_object, file);
+    // No declaration in `file`: the page's record from its node, as `resolve_bare` reads it.
+    let rec = decl.map_or_else(
+        || ImplicitRec::of_page_node(from_object, graph, index),
+        |o| implicit_rec_of(routine, o, from_object, graph, index),
+    );
     resolve_bare_with_args(
         from_object,
         name_lc,
@@ -1961,8 +1961,10 @@ pub(crate) fn resolve_bare_in_routine(
         with_state,
         &[],
         &[],
-        report_rec_table.as_ref(),
-        ImplicitWith::of_node(graph, from_object, file),
+        &rec,
+        decl.map_or(ImplicitWith::NotKnown, |o| {
+            ImplicitWith::of(graph, from_object.id.app, o)
+        }),
         &mut true,
     )
 }
@@ -2042,6 +2044,83 @@ fn resolve_in_extension_base(
     }
 }
 
+/// ENG-595: a page or report extension's bare call in the base's OTHER extensions (alc 18.0.41,
+/// SCOPES.md "Access"): a sibling of the caller's app or of an app the caller's app.json names,
+/// whose procedure is public, `protected`, or `internal` and visible to the caller's app. One
+/// such sibling takes the call; two are an ambiguous overload. Asked only after the own object
+/// and the base missed (the own object wins over a sibling; base and sibling is AL0196).
+#[allow(clippy::too_many_arguments)] // the bare call's own identity/lookup inputs.
+fn resolve_in_sibling_extensions(
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    args: &[ArgDispatchInfo],
+    build: &[(String, bool)],
+) -> Option<(DispatchShape, Vec<Route>)> {
+    // The base by `resolve_object_ref`. A base not unique is a miss here, as in Step 2: one not
+    // loaded leaves the verdict's scope incomplete through the closure check after this call;
+    // two bases of one name do not compile.
+    use crate::program::resolve::receiver::{
+        resolve_pageext_base_page, resolve_reportext_base_report,
+    };
+    let page = match from_object.id.kind {
+        ObjectKind::PageExtension => true,
+        ObjectKind::ReportExtension => false,
+        _ => return None,
+    };
+    let base = if page {
+        resolve_pageext_base_page(from_object, graph, index)
+    } else {
+        resolve_reportext_base_report(from_object, graph, index)
+    };
+    let base = graph.object_first(&base?)?;
+    let base_lc = base.name.fold_identifier();
+    let extensions = if page {
+        index.page_extensions_of(&base_lc)
+    } else {
+        index.report_extensions_of(&base_lc)
+    };
+    let app = from_object.id.app;
+    // A sibling's procedure the caller sees: `local` never, `internal` from its app or a friend.
+    let visible = |rid: &RoutineNodeId| match lookup_routine_access(graph, rid) {
+        Some(Access::Public | Access::Protected) => true,
+        Some(Access::Internal) => internal_visible_across(rid.object.app, app, graph),
+        Some(Access::Local) | None => false,
+    };
+    let siblings: Vec<(&ObjectNodeId, TrustTier)> = extensions
+        .iter()
+        .filter(|e| **e != from_object.id && (e.app == app || graph.depends_directly(app, e.app)))
+        .filter_map(|e| graph.object_first(e).map(|o| (e, o.tier)))
+        .filter(|(e, tier)| {
+            // A symbol-only sibling's arity is checked by `resolve_in_object`, as for a base.
+            index
+                .routines_in_object(graph, e, name_lc)
+                .filter(|rid| *tier == TrustTier::SymbolOnly || rid.params_count == arity)
+                .any(&visible)
+        })
+        .collect();
+    match siblings.as_slice() {
+        [] => None,
+        [(e, tier)] => {
+            // `resolve_in_object` reads access from the caller's identity, which never sees a
+            // peer's `protected`; from the sibling's own, every candidate is visible, so that
+            // identity is used only when `visible` passes every candidate of the name.
+            let all_visible = index.routines_in_object(graph, e, name_lc).all(&visible);
+            let viewer = if all_visible { *e } else { &from_object.id };
+            resolve_in_object(
+                e, *tier, name_lc, arity, viewer, graph, index, surface, args, build,
+            )
+        }
+        _ => Some((
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::OverloadAmbiguous)],
+        )),
+    }
+}
+
 /// The arg-typed variant of [`resolve_bare`] — `resolve_full_program`'s real
 /// call-site resolution uses this so Task 2's fail-closed pick
 /// (`resolve_in_object`'s `_` arm) has the call's typed arguments available.
@@ -2051,10 +2130,11 @@ fn resolve_in_extension_base(
 /// empty `args` slice is behavior-neutral (Task 2's pick never fires without
 /// arguments to type).
 ///
-/// `report_rec_table` (S9.0e): in a report dataitem trigger, the dataitem's
-/// table (`receiver::resolve_report_implicit_rec_table` of the calling
-/// routine). A bare call there binds to that table's procedures before the
-/// report's own, as a page's binds to its SourceTable's (ENG-595). `None` elsewhere.
+/// `rec` (ENG-595): the calling routine's implicit record (`receiver::implicit_rec_of`): a
+/// page's source table, a dataitem's table, a `TableNo` codeunit's `OnRun` record, a report's
+/// request page table. A bare call binds to that table's procedures before the calling
+/// object's own; a record whose table cannot be searched leaves the call undecided. A table or
+/// table extension has none: its own table is searched as the own object.
 ///
 /// `scope_complete` (ENG-80, spec §4.1 rule 3): cleared when a scope before the
 /// catalog could not be searched in full, so a `Catalog` route then does NOT prove
@@ -2071,12 +2151,12 @@ fn resolve_in_extension_base(
 /// access ([`is_access_exclusion`]) counts as searched: the search goes on to the
 /// catalog, as alc's does.
 ///
-/// ENG-266 (Fable r3 P1-2): `implicit_with` is the calling page's
-/// ([`crate::program::resolve::receiver::ImplicitWith`]): off, Step 3 (the source table)
-/// is skipped, as alc skips it; not known, it runs as on: a source-table procedure named
+/// ENG-266 (Fable r3 P1-2): `implicit_with` is the calling object's
+/// ([`crate::program::resolve::receiver::ImplicitWith`]): off, Step 3 (the record's table,
+/// a dataitem's excepted) is skipped, as alc skips it; not known, it runs as on: a procedure named
 /// like a builtin already reads undecided (`BuiltinPrecedenceCollision`), and no other
 /// bare name is asked a verdict.
-#[allow(clippy::too_many_arguments)] // 7 pre-existing params + `args` (Task 2, argtype-dispatch-and-page-catalog plan) + `report_rec_table` + `implicit_with` + `scope_complete`.
+#[allow(clippy::too_many_arguments)] // 7 pre-existing params + `args` (Task 2, argtype-dispatch-and-page-catalog plan) + `rec` + `implicit_with` + `scope_complete`.
 pub(crate) fn resolve_bare_with_args(
     from_object: &ObjectNode,
     name_lc: &str,
@@ -2087,11 +2167,21 @@ pub(crate) fn resolve_bare_with_args(
     with_state: WithState,
     args: &[ArgDispatchInfo],
     build: &[(String, bool)],
-    report_rec_table: Option<&ObjectNodeId>,
+    rec: &crate::program::resolve::receiver::ImplicitRec,
     implicit_with: crate::program::resolve::receiver::ImplicitWith,
     scope_complete: &mut bool,
 ) -> (DispatchShape, Vec<Route>) {
-    use crate::program::resolve::receiver::ImplicitWith;
+    use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith, RecSource};
+    // ENG-595: implicit `with` off switches every record off but a dataitem's (alc 18.0.41).
+    let not_dataitem = rec.source().is_some_and(|s| s != RecSource::Dataitem);
+    let no_rec = ImplicitRec::None;
+    let rec = if not_dataitem && implicit_with == ImplicitWith::Off {
+        &no_rec
+    } else {
+        rec
+    };
+    // The record or the own object takes the name, as the implicit `with` decides, not known.
+    let with_unknown = not_dataitem && implicit_with == ImplicitWith::NotKnown;
     *scope_complete = with_state == WithState::NoWithProven;
     // ENG-81: only the names a reader asks the verdict of (`full::BARE_VERDICT_NAMES`) read
     // `scope_complete` (`full::PlatformVerdict`), so only they pay for its scope checks; every
@@ -2164,18 +2254,35 @@ pub(crate) fn resolve_bare_with_args(
             ExtensionBase::Miss => {}
         }
     }
+    // ENG-595: the base's other extensions are one overload set with the own object and base.
+    if own_hit.is_none() {
+        own_hit = resolve_in_sibling_extensions(
+            from_object,
+            name_lc,
+            arity,
+            graph,
+            index,
+            surface,
+            args,
+            build,
+        );
+    }
+    // ENG-595: own object, base and siblings miss, and a package is missing or below the
+    // version an app needs: the base or a sibling it would load may declare the name.
+    if wants_scope
+        && own_hit.is_none()
+        && extension_base_kind(from_object.id.kind).is_some()
+        && !graph.closure_complete(from_object.id.app)
+    {
+        *scope_complete = false;
+    }
 
     // ENG-595: an implicit record takes a name BEFORE the calling object and its base do (alc
-    // 18.0.41, /work/.al-sem/engine-notes/eng595/SCOPES.md): a page's source table unless
-    // implicit `with` is off, and a dataitem's table always. In a table or a table extension the
-    // own object and the base come first.
-    let record_first = match from_object.id.kind {
-        ObjectKind::Page | ObjectKind::PageExtension => {
-            implicit_with != ImplicitWith::Off
-                && !page_has_no_source_table(from_object, graph, index)
-        }
-        _ => is_report && report_rec_table.is_some(),
-    };
+    // 18.0.41, /work/.al-sem/engine-notes/eng595/SCOPES.md): a page's source table, a `TableNo`
+    // `OnRun`'s record and a report's request page table unless implicit `with` is off, and a
+    // dataitem's table always. In a table or a table extension the own object and the base
+    // come first.
+    let record_first = !matches!(rec, ImplicitRec::None);
     // A call synthesized by method id names its routine; no scope can take it.
     let by_id = crate::program::resolve::method_id::synthesized_call_id(name_lc).is_some();
     if by_id || (!record_first && with_state == WithState::NoWithProven) {
@@ -2194,22 +2301,21 @@ pub(crate) fn resolve_bare_with_args(
     // independently fail-closed; any of them declining routes straight past
     // this step to Step 4/5 rather than guessing.
     //
-    // (0) STRICT ObjectKind guard: bare-implicit-Rec dispatch is a Page/Table
-    // source-record mechanism, plus (S9.0e) a report dataitem trigger's
-    // dataitem record (`report_rec_table`; the AL compiler binds a bare call
-    // there to the dataitem table, and rejects it from a report procedure with
-    // AL0118). Every other kind (Codeunit/XmlPort/Query/…), and a report
-    // routine with no dataitem record, skips this step. Task 3: tag WHY it's
-    // skipped for the two named, high-volume excluded kinds
-    // (Codeunit/Report(Extension)) so the eventual Step 5 Unknown carries that
-    // context rather than the generic `MemberNotFound` default.
-    if matches!(
+    // (0) Kind guard: a table or table extension searches its own (or base) table here; every
+    // other kind its routine's implicit record (`rec`, ENG-595), when it has one. A page runs
+    // this step with no record too, so a call inside a `with` keeps `WithScopeGuard`. A
+    // codeunit or report routine with no record skips it, tagged WHY (Task 3) so the eventual
+    // Step 5 Unknown carries that context rather than the generic `MemberNotFound` default.
+    let table_kind = matches!(
         from_object.id.kind,
-        ObjectKind::Table
-            | ObjectKind::Page
-            | ObjectKind::TableExtension
-            | ObjectKind::PageExtension
-    ) || (is_report && report_rec_table.is_some())
+        ObjectKind::Table | ObjectKind::TableExtension
+    );
+    if table_kind
+        || record_first
+        || matches!(
+            from_object.id.kind,
+            ObjectKind::Page | ObjectKind::PageExtension
+        )
     {
         // (1) with-guard: Step 3 runs ONLY on a proven with-free call site.
         // `InsideWith`/`Unknown` (the AST places the site inside a `with`, or
@@ -2217,15 +2323,11 @@ pub(crate) fn resolve_bare_with_args(
         // `Source` inside an unrepresented `with` is the fatal case this
         // guards against (see `WithState`'s doc).
         if with_state == WithState::NoWithProven {
-            // (2) Compute the implicit-Rec table id by kind (a report's is its
-            // dataitem's, passed in); no unique in-closure table → fall through.
-            // A page whose implicit `with` is off has no implicit Rec to search.
-            let table_id = if is_report {
-                report_rec_table.cloned()
-            } else if implicit_with == ImplicitWith::Off {
-                None
-            } else {
-                implicit_rec_table_id(from_object, graph, index)
+            // (2) The table to search; none → fall through.
+            let table_id = match rec {
+                _ if table_kind => implicit_rec_table_id(from_object, graph, index),
+                ImplicitRec::Table { table, .. } => Some(table.clone()),
+                ImplicitRec::Unsearchable { .. } | ImplicitRec::None => None,
             };
             let table_scope_searched = if let Some(table_id) = table_id {
                 // ENG-266: a symbol-only table (or extension of it) counts as searched;
@@ -2263,8 +2365,7 @@ pub(crate) fn resolve_bare_with_args(
                         // guard back (`scope_complete = false` for `NotKnown`).
                         // ENG-595: the own object declares the name too, and which of the
                         // two takes it depends on the implicit `with`.
-                        let with_decides =
-                            own_hit.is_some() && implicit_with == ImplicitWith::NotKnown;
+                        let with_decides = own_hit.is_some() && with_unknown;
                         if with_decides || is_bare_builtin_or_page_intrinsic(name_lc) {
                             return (
                                 DispatchShape::Exact,
@@ -2304,15 +2405,21 @@ pub(crate) fn resolve_bare_with_args(
                     }
                 }
             } else {
-                if implicit_with != ImplicitWith::Off
-                    && !page_has_no_source_table(from_object, graph, index)
-                {
+                if table_kind || matches!(rec, ImplicitRec::Unsearchable { .. }) {
                     // No unique in-closure implicit-Rec table (ambiguous
-                    // cross-app name, out-of-closure, or unresolved). A page with
-                    // no `SourceTable` at all has no implicit Rec to miss, so it
-                    // keeps `MemberNotFound` and reaches Step 4a (S9.0e).
+                    // cross-app name, out-of-closure, unresolved, or two `#if` arms
+                    // that disagree). A routine with no record at all has none to
+                    // miss, so it keeps `MemberNotFound` and a page reaches Step 4a.
                     reason = UnknownReason::ReceiverOutOfClosure;
                     *scope_complete = false;
+                    // ENG-595: the record comes before the own object, so the own
+                    // object's procedure of the name is no answer either.
+                    if own_hit.is_some() {
+                        return (
+                            DispatchShape::Exact,
+                            vec![unresolved_route(UnknownReason::ReceiverOutOfClosure)],
+                        );
+                    }
                 }
                 false
             };
@@ -2335,7 +2442,7 @@ pub(crate) fn resolve_bare_with_args(
             //   not put on a receiver by the extractor (a reportextension `modify(<DataItem>)`
             //   trigger, ENG-520), and `Record::modify` would read its write as one the
             //   record op stands for.
-            let with_decides = own_hit.is_some() && implicit_with == ImplicitWith::NotKnown;
+            let with_decides = own_hit.is_some() && with_unknown;
             if table_scope_searched
                 && !with_decides
                 && crate::record_ops::record_op_type(name_lc).is_none()
@@ -2362,10 +2469,10 @@ pub(crate) fn resolve_bare_with_args(
             reason = UnknownReason::WithScopeGuard;
         }
     } else if matches!(from_object.id.kind, ObjectKind::Codeunit) {
+        // Not a `TableNo` codeunit's `OnRun` (or implicit `with` is off): no implicit Rec.
         reason = UnknownReason::CodeunitTableNoExcluded;
     } else if is_report {
-        // A report routine outside a dataitem trigger (a procedure, a request
-        // page trigger): no implicit Rec.
+        // A report routine with no dataitem and no request page table: no implicit Rec.
         reason = UnknownReason::ReportRecExcluded;
     }
     // ENG-595: no implicit record took the name, so the own object or its base does.
@@ -5923,6 +6030,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -5949,6 +6057,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6112,6 +6221,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6138,6 +6248,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6328,6 +6439,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6354,6 +6466,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6745,6 +6858,7 @@ codeunit 50612 "MixedCU2"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6771,6 +6885,7 @@ codeunit 50612 "MixedCU2"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6999,6 +7114,7 @@ codeunit 50612 "MixedCU2"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -7159,6 +7275,7 @@ codeunit 50612 "MixedCU2"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7185,6 +7302,7 @@ codeunit 50612 "MixedCU2"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7777,6 +7895,7 @@ codeunit 50203 "NoTriggerCU"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -8083,6 +8202,7 @@ codeunit 50300 "OverloadCU"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -12449,6 +12569,7 @@ codeunit 50000 "Caller"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -14728,6 +14849,7 @@ codeunit 53971 "OverloadNCaller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -14754,6 +14876,7 @@ codeunit 53971 "OverloadNCaller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -15139,6 +15262,7 @@ codeunit 53975 "Overload3Caller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -15165,6 +15289,7 @@ codeunit 53975 "Overload3Caller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -15356,6 +15481,7 @@ codeunit 53975 "Overload3Caller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -15382,6 +15508,7 @@ codeunit 53975 "Overload3Caller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -16116,7 +16243,11 @@ tableextension 50103 "UX" extends "T2"
                 WithState::NoWithProven,
                 &[],
                 &[],
-                None,
+                &crate::program::resolve::receiver::ImplicitRec::of_page_node(
+                    find_obj(&graph, "P"),
+                    &graph,
+                    &index,
+                ),
                 crate::program::resolve::receiver::ImplicitWith::On,
                 &mut scope_complete,
             );

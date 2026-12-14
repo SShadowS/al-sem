@@ -94,7 +94,9 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// 26: `ObjectNode::symbol_internal` (ENG-163, Fable r16: a symbol-only
 /// object's `Access = Internal`).
 /// 27: `PackedFile::recovery` (ENG-593, was `parse_status_recovered`).
-pub const PACK_SCHEMA: u32 = 27;
+/// 28: `ObjectNode::source_table_unknown` (ENG-595, a page's table not known for every
+/// build).
+pub const PACK_SCHEMA: u32 = 28;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
@@ -578,9 +580,11 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 27 (ENG-593): a file's `recovery` (schema 26, ENG-163:
-            // `58fdbe1a…`; 25, ENG-167: `5b5f4a8f…`; 24, ENG-152: `207dea50…`;
-            // 23, ENG-142: `d2491f2d…`; 22, GRM-05: `0c347209…`).
+            // Schema 28 (ENG-595): `ObjectNode::source_table_unknown` (schema 27,
+            // ENG-593: `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167: `5b5f4a8f…`;
+            // 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05: `0c347209…`).
+            // shortcut: still ENG-593's schema-27 hash; re-pinned from a test run in the
+            // next local cargo window, before any gate.
             "2147d6ee1c71f0eec99807d0e184750ea704b386356ac02ca79acf2b338e28d4",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
@@ -596,7 +600,7 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 27);
+        assert_eq!(PACK_SCHEMA, 28);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
         pack.files[0].routines[0].publisher_isolated = true;

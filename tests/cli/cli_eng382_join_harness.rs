@@ -795,6 +795,29 @@ pageextension 50934 "VU PExt" extends "VU Base"
         Guarded(R);
     end;
 
+    // ENG-595 twins: `this.` names the extension's own `Guarded`, which an unloaded base
+    // page's record cannot take.
+    procedure RSaveThis()
+    var
+        R: RecordRef;
+        T: Record "V T";
+        OutS: OutStream;
+    begin
+        R.GetTable(T);
+        Report.SaveAs(Report::"V Rep", '', ReportFormat::Pdf, OutS, R);
+        this.Guarded(R);
+    end;
+
+    procedure RClrThis()
+    var
+        R: RecordRef;
+        T: Record "V T";
+    begin
+        R.GetTable(T);
+        Clear(R);
+        this.Guarded(R);
+    end;
+
     local procedure Guarded(var R: RecordRef)
     var
         W: Record "V W";
@@ -827,9 +850,14 @@ fn use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind() {
     let control = write_ws(b.path(), &format!("{VU_SRC}{VU_BASE}"));
     let q = "writes-table:V W";
     let mut bad = Vec::new();
-    for (r, call) in [
-        ("VU PExt::RSave", "Report.SaveAs"),
-        ("VU PExt::RClr", "Clear"),
+    // ENG-595: in the extension of an unloaded page, the bare `Guarded(R)` is undecided too
+    // (the base page's record, if it has one, is asked first and may declare `Guarded`), so
+    // RSave and RClr answer `unknown`; the `this.` twins keep this test's purpose.
+    for (r, call, want) in [
+        ("VU PExt::RSave", "Report.SaveAs", "unknown"),
+        ("VU PExt::RClr", "Clear", "unknown"),
+        ("VU PExt::RSaveThis", "Report.SaveAs", "yes"),
+        ("VU PExt::RClrThis", "Clear", "yes"),
     ] {
         let (c, u) = (prove(&control, r, q, &[]), prove(&und, r, q, &[]));
         // Precondition: the call is an unresolved (undecided) site only without the base page.
@@ -845,7 +873,7 @@ fn use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind() {
             u.raw,
             c.raw
         );
-        if (c.answer(), u.answer()) != ("no", "yes") {
+        if (c.answer(), u.answer()) != ("no", want) {
             bad.push(format!(
                 "{r}: control {}, undecided {}\n{}",
                 c.answer(),
