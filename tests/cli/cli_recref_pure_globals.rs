@@ -558,7 +558,7 @@ fn a_pure_platform_function_is_no_user_code_place() {
     assert_ne!(
         answer("RootTempAfterClear"),
         "no",
-        "Clear rebinds its argument"
+        "control: the physical Insert before Clear writes PA Log"
     );
     assert_ne!(
         answer("RootWith"),
