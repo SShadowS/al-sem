@@ -12103,6 +12103,48 @@ fn cdo_slot_guard_copy_history_shapes() {
         text.contains("of unknown standing") && text.contains("a broken worktree link"),
         "{text}"
     );
+    // The same with GitHub's wording, from a git whose rev-parse says it: still the
+    // error kind, never "no repository" (the lane's .git file is above).
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let fake = s.0.path().join("fake-git");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(
+        fake.join("git"),
+        format!(
+            "#!/bin/sh\ncase \"$1\" in rev-parse) echo \"fatal: gitfile does not point to a \
+             valid repository: $PWD/.git\" >&2; exit 128;; esac\nexec '{}' \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        fake.join("git"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(fake.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let (code, text) = ask_copy(
+        &s,
+        &lane,
+        "B",
+        "cargo test",
+        &c48,
+        &[("PATH", path.to_str().unwrap())],
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("of unknown standing")
+            && text.contains("does not point to a valid repository")
+            && text.contains("a broken worktree link"),
+        "{text}"
+    );
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
 }
 
