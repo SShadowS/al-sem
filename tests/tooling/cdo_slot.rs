@@ -54,6 +54,27 @@ pub(crate) fn checkout() -> &'static std::path::Path {
     })
 }
 
+/// ⟨TLS-349⟩ cdo-slot's compared set, read from its `SLOT_FILES` array (one path per
+/// line, the path first, as scripts/land reads it), as names under `scripts/`. A fixture
+/// that copies cdo-slot copies these too, so it never falls behind the set.
+pub(crate) fn slot_files() -> Vec<String> {
+    let text = std::fs::read_to_string(SLOT).unwrap();
+    let names: Vec<String> = text
+        .lines()
+        .skip_while(|l| *l != "SLOT_FILES=(")
+        .skip(1)
+        .take_while(|l| *l != ")")
+        .map(|l| {
+            let path = l.split_whitespace().next().unwrap_or_default();
+            path.strip_prefix("scripts/")
+                .unwrap_or_else(|| panic!("SLOT_FILES entry outside scripts/: {l:?}"))
+                .to_string()
+        })
+        .collect();
+    assert!(names.len() >= 2, "no SLOT_FILES array in {SLOT}: {names:?}");
+    names
+}
+
 /// The guard in [`checkout`] (origin/master's own copy there).
 pub(crate) fn guard_path() -> std::path::PathBuf {
     checkout().join("scripts/claude-hooks/cdo-slot-guard")
@@ -3887,8 +3908,9 @@ fn guard_repo(root: &std::path::Path, files: &[(&str, &str, bool)]) -> std::path
         hooks.join("cdo-slot-guard"),
     )
     .unwrap();
-    for f in ["cdo-slot", "mem-floor"] {
-        std::fs::copy(src.join(f), root.join("scripts").join(f)).unwrap();
+    // ⟨TLS-349⟩ cdo-slot with its whole compared set (mem-floor among it).
+    for f in slot_files() {
+        std::fs::copy(src.join(&f), root.join("scripts").join(&f)).unwrap();
     }
     for (name, text, exec) in files {
         let p = root.join(name);
@@ -7075,6 +7097,12 @@ fn gate_folder(s: &Slot) -> (std::path::PathBuf, String) {
         "require-rttime",
     ] {
         std::os::unix::fs::symlink(real.join(f), bin.join(f)).unwrap();
+    }
+    // ⟨TLS-349⟩ The rest of cdo-slot's compared set.
+    for f in slot_files() {
+        if !bin.join(&f).exists() {
+            std::os::unix::fs::symlink(real.join(&f), bin.join(&f)).unwrap();
+        }
     }
     let t = s.0.path().display().to_string();
     let cargo = bin.join("cargo");
@@ -12195,4 +12223,712 @@ fn cdo_slot_guard_checks_the_files_beside_it() {
     let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c17, &[]);
     assert_eq!(code, Some(0), "no master, the old mem-floor alone: {text}");
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
+// ---- ⟨TLS-349⟩ the copy check ---------------------------------------------
+
+/// ⟨TLS-349⟩ The files one file of the set names beside itself. Bash:
+/// `$(dirname "$0")/<f>`, `$(dirname "$self")/<f>` and `$(dirname "${BASH_SOURCE[0]}")/<f>`
+/// (sourced, run or read), and `"$v/<f>"` after `v=$(dirname "$0")` (or `$self`,
+/// `${BASH_SOURCE[0]}`). Python: `import <m>` or `from <m> import` where
+/// `scripts/<m>.py` exists, `os.path.join(...__file__..., "<f>")` and
+/// `os.path.join(<repo>, "scripts", "<f>")`. Comment lines aside.
+fn names_reached(text: &str, python: bool, scripts: &std::path::Path) -> Vec<String> {
+    let here = r#"\$\(dirname "(?:\$0|\$self|\$\{BASH_SOURCE\[0\]\})"\)"#;
+    let bash = regex::Regex::new(&format!(r#"{here}/([A-Za-z0-9_.-]+)"#)).unwrap();
+    // A folder variable set to the script's own folder (`here=$(dirname "$0")`).
+    let var = regex::Regex::new(&format!(
+        r#"(?m)^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)=(?:"{here}"|{here})\s*(?:#.*)?$"#
+    ))
+    .unwrap();
+    let import = regex::Regex::new(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
+    let joined = regex::Regex::new(r#"__file__[)\s]*,\s*"([^"]+)""#).unwrap();
+    let in_scripts = regex::Regex::new(r#""scripts",\s*"([^"]+)""#).unwrap();
+    let vars: Vec<regex::Regex> = var
+        .captures_iter(text)
+        .map(|c| {
+            let v = regex::escape(&c[1]);
+            regex::Regex::new(&format!(r#"\$(?:{v}\b|\{{{v}\}})/([A-Za-z0-9_.-]+)"#)).unwrap()
+        })
+        .collect();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        if python {
+            if let Some(c) = import.captures(line) {
+                let module = format!("{}.py", &c[1]);
+                if scripts.join(&module).is_file() {
+                    out.push(module);
+                }
+            }
+            out.extend(joined.captures_iter(line).map(|c| c[1].to_string()));
+            out.extend(in_scripts.captures_iter(line).map(|c| c[1].to_string()));
+        } else {
+            out.extend(bash.captures_iter(line).map(|c| c[1].to_string()));
+            for v in &vars {
+                out.extend(v.captures_iter(line).map(|c| c[1].to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// ⟨TLS-349⟩ The compared set is exactly what cdo-slot reaches: from cdo-slot, every
+/// file a file of the set names beside itself ([`names_reached`]), to the end of the
+/// chain, equals `SLOT_FILES`. A file cdo-slot starts using without joining the set
+/// would run unchecked on the shared slot; a dead entry would hand over for nothing.
+///
+/// Proofs: see /work/.al-sem/tools-notes/tls349/proofs-v2.md (cdo-speed dropped from
+/// SLOT_FILES -> red; a dead entry added -> red; a sibling named through a folder
+/// variable, and one through `os.path.join(repo, "scripts", ...)`, each -> red).
+#[test]
+fn cdo_slot_compared_set_covers_every_file_it_reaches() {
+    // Named by a set file in a part cdo-slot never runs, so not followed: (file, why).
+    const NOT_REACHED: [(&str, &str); 1] = [(
+        "remote-gate",
+        "cdo-speed's GateHold (the speed run's laptop hold); cdo-slot runs only `cdo-speed --timed-host`, which returns before it",
+    )];
+    let scripts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let mut reached = std::collections::BTreeSet::from(["cdo-slot".to_string()]);
+    let mut skipped = std::collections::BTreeSet::new();
+    let mut todo = vec!["cdo-slot".to_string()];
+    while let Some(f) = todo.pop() {
+        let text = std::fs::read_to_string(scripts.join(&f))
+            .unwrap_or_else(|e| panic!("scripts/{f}, reached from cdo-slot, cannot be read: {e}"));
+        let python =
+            f.ends_with(".py") || text.lines().next().is_some_and(|l| l.contains("python"));
+        for n in names_reached(&text, python, &scripts) {
+            if NOT_REACHED.iter().any(|(s, _)| *s == n) {
+                skipped.insert(n);
+            } else if reached.insert(n.clone()) {
+                todo.push(n);
+            }
+        }
+    }
+    let listed_skips = NOT_REACHED.iter().map(|(s, _)| s.to_string()).collect();
+    assert_eq!(
+        skipped, listed_skips,
+        "a NOT_REACHED entry no set file names"
+    );
+    let listed: std::collections::BTreeSet<String> = slot_files().into_iter().collect();
+    assert_eq!(
+        listed, reached,
+        "cdo-slot's SLOT_FILES (left) against the files it reaches (right)"
+    );
+}
+
+/// The byte offset of `needle` in `text` (`what` names the file), asserting it occurs
+/// exactly once.
+fn once(text: &str, needle: &str, what: &str) -> usize {
+    assert_eq!(
+        text.matches(needle).count(),
+        1,
+        "{what}: {needle:?} not exactly once"
+    );
+    text.find(needle).unwrap()
+}
+
+/// ⟨TLS-349⟩ Why the drift test's NOT_REACHED holds: cdo-slot runs only `cdo-speed
+/// --timed-host`, and that branch returns before cdo-speed's one GateHold is made,
+/// and remote-gate is named only inside class GateHold.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls349/proofs-v2.md (the --timed-host return
+/// moved after the GateHold -> red).
+#[test]
+fn cdo_slot_timed_host_returns_before_gate_hold() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cdo-speed");
+    let text = std::fs::read_to_string(path).unwrap();
+    let w = "scripts/cdo-speed";
+    let start = once(&text, "    if args.timed_host:\n", w);
+    let ret = once(&text, "        return 0 if is_open else 3\n", w);
+    let made = once(&text, "GateHold(", w);
+    assert!(
+        start < ret && ret < made,
+        "--timed-host must return before GateHold( is made"
+    );
+    let block = &text[start..ret];
+    assert!(
+        !block.contains("GateHold") && !block.contains("remote-gate"),
+        "{block}"
+    );
+    let class = once(&text, "\nclass GateHold:\n", w);
+    let named = once(&text, "\"scripts\", \"remote-gate\"", w);
+    let rest = &text[class + 1..];
+    let end = [rest.find("\nclass "), rest.find("\ndef ")]
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or(text.len(), |e| class + 1 + e);
+    assert!(
+        class < named && named < end,
+        "remote-gate named outside class GateHold"
+    );
+}
+
+/// ⟨TLS-349⟩ The seam only adds a real folder: cdo-slot's check tests the fixed
+/// /work/.al-sem/cdo-slot first, once, and the CDO_SLOT_TEST_REAL_DIR branch after it.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls349/proofs-v2.md (the fixed-folder term
+/// deleted -> red).
+#[test]
+fn cdo_slot_check_tests_the_fixed_real_folder_before_the_seam() {
+    let w = "scripts/cdo-slot";
+    let text = std::fs::read_to_string(SLOT).unwrap();
+    let fixed = once(&text, "slot_same \"$dir\" /work/.al-sem/cdo-slot", w);
+    let seam = once(&text, "slot_same \"$dir\" \"$CDO_SLOT_TEST_REAL_DIR\"", w);
+    assert!(
+        fixed < seam,
+        "the seam branch comes before the fixed folder's test"
+    );
+}
+
+/// ⟨TLS-349⟩ The line the test copy of cdo-slot carries after its check: each run that
+/// got past it appends its own path to `$TLS349_MARK`.
+const CHECK_END: &str = "\nunset CDO_SLOT_HANDED\n";
+
+/// ⟨TLS-349⟩ A main checkout holding the set (its cdo-slot marked after the check, see
+/// [`CHECK_END`]), one commit, origin/master at it, the designation naming it; a lane
+/// worktree of it; the slot folder made, empty, and named the real one
+/// (`CDO_SLOT_TEST_REAL_DIR`).
+struct Copies {
+    s: Slot,
+    root: std::path::PathBuf,
+    main: std::path::PathBuf,
+    lane: std::path::PathBuf,
+    /// The slot folder's entries as the last [`Copies::run`] started.
+    before: std::cell::RefCell<Option<std::collections::BTreeSet<String>>>,
+}
+
+/// Every path under `dir`, relative to it, folders included; `None` when `dir` is
+/// no folder.
+fn slot_tree(dir: &std::path::Path) -> Option<std::collections::BTreeSet<String>> {
+    fn walk(
+        d: &std::path::Path,
+        top: &std::path::Path,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            out.insert(p.strip_prefix(top).unwrap().display().to_string());
+            if e.file_type().unwrap().is_dir() {
+                walk(&p, top, out);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    dir.is_dir().then(|| {
+        walk(dir, dir, &mut out);
+        out
+    })
+}
+
+/// (exit, stdout + stderr, the copies that got past the check).
+type CheckRun = (Option<i32>, String, Vec<String>);
+
+impl Copies {
+    fn new() -> Copies {
+        let s = Slot::new();
+        let root = std::fs::canonicalize(s.0.path()).unwrap();
+        let (main, lane) = (root.join("main"), root.join("lane"));
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+        std::fs::create_dir_all(main.join("scripts")).unwrap();
+        for f in slot_files() {
+            let to = main.join("scripts").join(&f);
+            std::fs::copy(src.join(&f), &to).unwrap();
+            if f == "cdo-slot" {
+                let text = std::fs::read_to_string(&to).unwrap();
+                assert_eq!(text.matches(CHECK_END).count(), 1, "the check's end moved");
+                let mark = "[[ -z \"${TLS349_MARK:-}\" ]] || echo \"$self\" >>\"$TLS349_MARK\"\n";
+                std::fs::write(&to, text.replace(CHECK_END, &format!("{CHECK_END}{mark}")))
+                    .unwrap();
+            }
+        }
+        repo_git(&main, &["init", "-q", "-b", "master"]);
+        repo_git(&main, &["add", "scripts"]);
+        repo_git(&main, &["commit", "-qm", "the set"]);
+        repo_git(&main, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        let c = Copies {
+            s,
+            root,
+            main,
+            lane,
+            before: Default::default(),
+        };
+        c.designate(Some(&format!("main={}\n", c.main.display())));
+        let lane_s = c.lane.to_str().unwrap();
+        repo_git(
+            &c.main,
+            &["worktree", "add", "-q", "--detach", lane_s, "HEAD"],
+        );
+        std::fs::create_dir(c.s.dir()).unwrap();
+        c
+    }
+    /// Writes the designation file (`Some`) or removes it (`None`).
+    fn designate(&self, text: Option<&str>) {
+        let p = self.main.join(".git/alsem-designated");
+        match text {
+            Some(t) => std::fs::write(&p, t).unwrap(),
+            None => std::fs::remove_file(&p).unwrap(),
+        }
+    }
+    fn mark(&self) -> std::path::PathBuf {
+        self.root.join("mark")
+    }
+    /// The cdo-slot of `checkout`.
+    fn copy_of(&self, checkout: &std::path::Path) -> String {
+        checkout.join("scripts/cdo-slot").display().to_string()
+    }
+    /// Appends a line to `checkout`'s `scripts/<f>`.
+    fn edit(&self, checkout: &std::path::Path, f: &str) {
+        let p = checkout.join("scripts").join(f);
+        let mut text = std::fs::read(&p).unwrap();
+        text.extend_from_slice(b"\n# edited\n");
+        std::fs::write(&p, text).unwrap();
+    }
+    /// A `cdo-slot <args>` command from `checkout`'s copy on the real folder, as
+    /// session `session`, then `env`.
+    fn cmd(
+        &self,
+        checkout: &std::path::Path,
+        session: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+    ) -> std::process::Command {
+        let mut cmd = self
+            .s
+            .cmd_at(&checkout.join("scripts/cdo-slot"), session, args, &[]);
+        cmd.env("CDO_SLOT_TEST_REAL_DIR", self.s.dir())
+            .env("TLS349_MARK", self.mark());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd
+    }
+    /// The copies the mark file names, in order.
+    fn marks(&self) -> Vec<String> {
+        std::fs::read_to_string(self.mark())
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+    /// `cdo-slot <args>` from `checkout`'s copy on the real folder as session A, then
+    /// `env`, run to its end (the mark file emptied first).
+    fn run(&self, checkout: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> CheckRun {
+        let _ = std::fs::remove_file(self.mark());
+        *self.before.borrow_mut() = slot_tree(&self.s.dir());
+        let out = self.cmd(checkout, "A", args, env).output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code(), text, self.marks())
+    }
+    /// The last run made nothing: the slot folder (or its absence) has the entries it
+    /// had as the run started, no ticket or entry added, and the slot is free.
+    fn assert_untouched(&self) {
+        let now = slot_tree(&self.s.dir());
+        assert_eq!(*self.before.borrow(), now, "the slot folder was written");
+        if now.is_some() {
+            assert_eq!(self.s.probe(), "held=0 own=0 timed=0");
+        }
+    }
+    /// A refusal: exit 6, one line with `words`, no copy got past the check, nothing made.
+    fn assert_refused(&self, got: &CheckRun, words: &[&str]) {
+        let (code, text, marks) = got;
+        assert_eq!(*code, Some(6), "{text}");
+        assert!(
+            text.contains("cdo-slot: refused: ") && text.contains("nothing was taken"),
+            "{text}"
+        );
+        for w in words {
+            assert!(text.contains(w), "{w:?} missing: {text}");
+        }
+        assert!(marks.is_empty(), "a copy ran: {marks:?}");
+        self.assert_untouched();
+    }
+    /// The copy of `ran` got past the check, and only it (exit 2: `x` is no command).
+    fn assert_ran(&self, got: &CheckRun, ran: &std::path::Path) {
+        let (code, text, marks) = got;
+        assert_eq!(*code, Some(2), "{text}");
+        assert_eq!(marks.as_slice(), [self.copy_of(ran)], "{text}");
+        assert!(!text.contains("cdo-slot: refused:"), "{text}");
+        self.assert_untouched();
+    }
+    /// acquire, run and enter from `checkout`, each refused with `words`, nothing made
+    /// ([`Copies::assert_refused`]).
+    fn assert_all_refused(&self, checkout: &std::path::Path, env: &[(&str, &str)], words: &[&str]) {
+        for args in SLOT_COMMANDS {
+            let got = self.run(checkout, args, env);
+            assert!(!got.1.contains("usage"), "{args:?}: {}", got.1);
+            self.assert_refused(&got, words);
+        }
+    }
+    /// A real acquire from `checkout` takes the slot through `ran`'s copy (the acquire
+    /// and its keeper both past the check as it, no other copy), and session A's
+    /// release frees it again.
+    fn assert_takes(&self, checkout: &std::path::Path, ran: &std::path::Path) -> String {
+        let (code, text, marks) = self.run(checkout, SLOT_COMMANDS[0], &[]);
+        assert_eq!(code, Some(0), "{text}");
+        let want = self.copy_of(ran);
+        assert_eq!(
+            marks,
+            [want.clone(), want],
+            "the acquire and its keeper: {text}"
+        );
+        assert_eq!(self.s.probe(), "held=1 own=0 timed=0", "{text}");
+        let (code, out, _) = self.run(checkout, &["release"], &[]);
+        assert_eq!(code, Some(0), "{out}");
+        until("free", &|| self.s.probe() == "held=0 own=0 timed=0");
+        text
+    }
+}
+
+/// ⟨TLS-349⟩ The commands the check stands in front of, spelled so each would take the
+/// slot (or enter it) once past it.
+const SLOT_COMMANDS: [&[&str]; 3] = [
+    &["acquire", "tls349", "check"],
+    &["run", "tls349", "check", "--", "true"],
+    &["enter", "tls349"],
+];
+
+/// ⟨TLS-349⟩ A lane copy whose set equals origin/master's takes the slot itself; one
+/// whose cdo-speed differs takes it through main's copy instead (main current, its
+/// keeper main's too), saying which file differed.
+#[test]
+fn check_runs_an_equal_copy_and_hands_a_differing_one_to_main() {
+    let c = Copies::new();
+    let text = c.assert_takes(&c.lane, &c.lane);
+    assert!(!text.contains("running main's"), "{text}");
+    c.edit(&c.lane, "cdo-speed");
+    let text = c.assert_takes(&c.lane, &c.main);
+    assert!(
+        text.contains("scripts/cdo-speed here differ") && text.contains("running main's cdo-slot"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-349⟩ Lane and main both differ from origin/master: refused, naming both sides'
+/// files, nothing made. Main itself, a commit ahead of origin/master and clean, runs:
+/// it is held to its own HEAD.
+#[test]
+fn check_refuses_when_lane_and_main_differ() {
+    let c = Copies::new();
+    c.edit(&c.lane, "cdo-speed");
+    c.edit(&c.main, "mem-floor");
+    repo_git(&c.main, &["commit", "-qam", "ahead"]);
+    c.assert_all_refused(
+        &c.lane,
+        &[],
+        &[
+            "scripts/cdo-speed here",
+            "main's scripts/mem-floor",
+            "rebase",
+        ],
+    );
+    c.assert_takes(&c.main, &c.main);
+}
+
+/// ⟨TLS-349⟩ Main runs only when its set equals its HEAD: an edit in main refuses,
+/// naming the file; so does a set file main's HEAD does not track (an untracked copy).
+#[test]
+fn check_refuses_a_main_dirty_in_the_set() {
+    let c = Copies::new();
+    c.assert_takes(&c.main, &c.main);
+    let speed = c.main.join("scripts/cdo-speed");
+    let before = std::fs::read(&speed).unwrap();
+    c.edit(&c.main, "cdo-speed");
+    c.assert_all_refused(
+        &c.main,
+        &[],
+        &["differs from its HEAD in scripts/cdo-speed"],
+    );
+    std::fs::write(&speed, before).unwrap();
+    c.assert_ran(&c.run(&c.main, &["x"], &[]), &c.main);
+    repo_git(
+        &c.main,
+        &["rm", "-q", "--cached", "scripts/ir-cache-report-check"],
+    );
+    repo_git(&c.main, &["commit", "-qm", "untracked"]);
+    assert!(c.main.join("scripts/ir-cache-report-check").is_file());
+    c.assert_all_refused(
+        &c.main,
+        &[],
+        &["scripts/ir-cache-report-check not a file at main's HEAD"],
+    );
+}
+
+/// ⟨TLS-349⟩ No designation, a relative `main=`, a `main=` naming no folder, or no
+/// `main=` at all: refused, nothing made.
+#[test]
+fn check_refuses_without_a_good_designation() {
+    let c = Copies::new();
+    c.designate(None);
+    c.assert_all_refused(&c.lane, &[], &["names no main="]);
+    let gone = format!("main={}\n", c.root.join("gone").display());
+    for text in ["main=main\n", gone.as_str(), "land-worktree=/x\n"] {
+        c.designate(Some(text));
+        c.assert_all_refused(&c.lane, &[], &["main=", "alsem-designated"]);
+    }
+}
+
+/// ⟨TLS-349⟩ No origin/master, or a set file origin/master lacks: refused.
+#[test]
+fn check_refuses_without_origin_master_or_a_set_file_in_it() {
+    let c = Copies::new();
+    repo_git(&c.main, &["update-ref", "-d", "refs/remotes/origin/master"]);
+    c.assert_all_refused(&c.lane, &[], &["cannot read origin/master"]);
+    // origin/master at a commit without target_heal.py; the lane keeps the file.
+    let heal = c.lane.join("scripts/target_heal.py");
+    let text = std::fs::read(&heal).unwrap();
+    repo_git(&c.lane, &["rm", "-q", "scripts/target_heal.py"]);
+    repo_git(&c.lane, &["commit", "-qm", "no heal"]);
+    repo_git(
+        &c.lane,
+        &["update-ref", "refs/remotes/origin/master", "HEAD"],
+    );
+    std::fs::write(&heal, text).unwrap();
+    c.assert_all_refused(
+        &c.lane,
+        &[],
+        &["scripts/target_heal.py not a file at origin/master"],
+    );
+}
+
+/// ⟨TLS-349⟩ A git that fails, and one that hangs past the check's git timeout
+/// (shortened by its seam): refused, and the hang cut off.
+#[test]
+fn check_refuses_when_git_fails_or_hangs() {
+    use std::os::unix::fs::PermissionsExt;
+    let c = Copies::new();
+    let bin = c.root.join("fake-git");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    for body in ["exit 128", "exec sleep 60"] {
+        let git = bin.join("git");
+        std::fs::write(&git, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = std::time::Instant::now();
+        c.assert_all_refused(
+            &c.lane,
+            &[("PATH", &path), ("CDO_SLOT_TEST_GIT_TIMEOUT_S", "1")],
+            &["git cannot read the repository"],
+        );
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "{body}: {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+/// ⟨TLS-349⟩ A handed-over run (`CDO_SLOT_HANDED=1`) runs only as main's copy: a lane
+/// copy refuses it, even one equal to origin/master; main's runs.
+#[test]
+fn check_refuses_a_handover_to_a_copy_not_main() {
+    let c = Copies::new();
+    let handed = [("CDO_SLOT_HANDED", "1")];
+    c.assert_all_refused(&c.lane, &handed, &["handed over", "not main's"]);
+    c.assert_ran(&c.run(&c.main, &["x"], &handed), &c.main);
+}
+
+/// ⟨TLS-349⟩ status, probe, release and --help always run the called copy, on the real
+/// folder too: here a lane copy that differs, with main differing and no designation.
+#[test]
+fn check_skips_status_probe_release_and_help() {
+    let c = Copies::new();
+    c.edit(&c.lane, "cdo-speed");
+    c.edit(&c.main, "cdo-speed");
+    c.designate(None);
+    for args in [
+        &["status"][..],
+        &["probe"],
+        &["release"],
+        &["--help"],
+        &["-h"],
+    ] {
+        let (code, text, _) = c.run(&c.lane, args, &[]);
+        assert_eq!(code, Some(0), "{args:?}: {text}");
+        assert!(!text.contains("cdo-slot: refused:"), "{args:?}: {text}");
+    }
+}
+
+/// ⟨TLS-349⟩ A set file that is a symlink (to identical bytes) or a FIFO counts as
+/// different, never read through: the lane hands over to main.
+#[test]
+fn check_counts_a_symlink_or_fifo_sibling_as_different() {
+    use std::os::unix::ffi::OsStrExt;
+    let c = Copies::new();
+    let floor = c.lane.join("scripts/mem-floor");
+    std::fs::remove_file(&floor).unwrap();
+    std::os::unix::fs::symlink(c.main.join("scripts/mem-floor"), &floor).unwrap();
+    let got = c.run(&c.lane, &["x"], &[]);
+    c.assert_ran(&got, &c.main);
+    assert!(got.1.contains("scripts/mem-floor here"), "{}", got.1);
+    repo_git(&c.lane, &["checkout", "--", "scripts/mem-floor"]);
+    c.assert_ran(&c.run(&c.lane, &["x"], &[]), &c.lane);
+    let clock = c.lane.join("scripts/awake-clock");
+    std::fs::remove_file(&clock).unwrap();
+    let name = std::ffi::CString::new(clock.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a valid NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o644) }, 0, "mkfifo");
+    let got = c.run(&c.lane, &["x"], &[]);
+    c.assert_ran(&got, &c.main);
+    assert!(got.1.contains("scripts/awake-clock here"), "{}", got.1);
+}
+
+/// ⟨TLS-349, TLS-351⟩ The real folder is a folder, not a spelling: named through a
+/// symlinked parent, it still counts as real (a differing copy hands over).
+#[test]
+fn check_finds_the_real_folder_through_a_symlinked_parent() {
+    let c = Copies::new();
+    let link = c.root.join("link");
+    std::os::unix::fs::symlink(&c.root, &link).unwrap();
+    c.edit(&c.lane, "cdo-speed");
+    let real = link.join("slot");
+    let got = c.run(
+        &c.lane,
+        &["x"],
+        &[("CDO_SLOT_TEST_REAL_DIR", real.to_str().unwrap())],
+    );
+    c.assert_ran(&got, &c.main);
+}
+
+/// ⟨TLS-349⟩ A private slot folder (not the real one, or no real one at all) runs the
+/// called copy, differing or not, as before.
+#[test]
+fn check_leaves_a_private_folder_alone() {
+    let c = Copies::new();
+    c.edit(&c.lane, "cdo-speed");
+    c.designate(None);
+    let other = c.root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let gone = c.root.join("gone");
+    for real in [&other, &gone] {
+        let got = c.run(
+            &c.lane,
+            &["x"],
+            &[("CDO_SLOT_TEST_REAL_DIR", real.to_str().unwrap())],
+        );
+        c.assert_ran(&got, &c.lane);
+    }
+}
+
+/// ⟨TLS-349⟩ A lane `scripts/cdo-slot` that is a symlink to main's copy is refused on
+/// the real folder: it would run main's code with the lane's unchecked siblings (they
+/// are sourced from beside the link). Nothing is made.
+#[test]
+fn check_refuses_a_cdo_slot_linked_from_another_folder() {
+    let c = Copies::new();
+    let link = c.lane.join("scripts/cdo-slot");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(c.main.join("scripts/cdo-slot"), &link).unwrap();
+    c.assert_all_refused(&c.lane, &[], &["is a link from another folder"]);
+}
+
+/// ⟨TLS-349⟩ The keeper checks again and never hands over: a lane `acquire --wait`
+/// that passed the check while the slot was held, whose cdo-speed is edited while it
+/// waits, takes nothing once the slot frees (its keeper refused, no hold left).
+#[test]
+fn check_the_keeper_refuses_a_set_edited_during_a_wait() {
+    let c = Copies::new();
+    let held = c
+        .cmd(&c.main, "s1", SLOT_COMMANDS[0], &[])
+        .output()
+        .unwrap();
+    assert_eq!(held.status.code(), Some(0), "{held:?}");
+    let _ = std::fs::remove_file(c.mark());
+    let mut waiter = Reap(
+        c.cmd(
+            &c.lane,
+            "s2",
+            &["acquire", "tls349", "waits", "--wait"],
+            &[],
+        )
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap(),
+    );
+    let queue = c.s.dir().join("queue");
+    until("the waiter's ticket", &|| {
+        std::fs::read_dir(&queue).is_ok_and(|mut d| d.next().is_some())
+    });
+    assert_eq!(
+        c.marks(),
+        [c.copy_of(&c.lane)],
+        "the waiter passed the check"
+    );
+    c.edit(&c.lane, "cdo-speed");
+    // Its own mark file: release passes the check by name, so it marks too.
+    let elsewhere = c.root.join("release-mark");
+    let elsewhere = [("TLS349_MARK", elsewhere.to_str().unwrap())];
+    let freed = c
+        .cmd(&c.main, "s1", &["release"], &elsewhere)
+        .output()
+        .unwrap();
+    assert_eq!(freed.status.code(), Some(0), "{freed:?}");
+    let (code, ended, text) = end_within(&mut waiter);
+    assert!(ended, "the waiter never ended: {text}");
+    assert_ne!(code, Some(0), "{text}");
+    assert!(
+        text.contains("its keeper ended (exit 6)")
+            && text.contains("the keeper's scripts/cdo-speed here differ"),
+        "{text}"
+    );
+    assert_eq!(
+        c.marks(),
+        [c.copy_of(&c.lane)],
+        "the keeper got past its check"
+    );
+    until("free", &|| c.s.probe() == "held=0 own=0 timed=0");
+}
+
+/// ⟨TLS-349⟩ A bad CDO_SLOT_TEST_GIT_TIMEOUT_S is judged only where the check uses it:
+/// status, probe, release and --help run; acquire, run and enter are refused.
+#[test]
+fn check_judges_the_git_timeout_only_in_the_check() {
+    let c = Copies::new();
+    let bad = [("CDO_SLOT_TEST_GIT_TIMEOUT_S", "abc")];
+    for args in [&["status"][..], &["probe"], &["release"], &["--help"]] {
+        let (code, text, _) = c.run(&c.lane, args, &bad);
+        assert_eq!(code, Some(0), "{args:?}: {text}");
+    }
+    c.assert_all_refused(&c.lane, &bad, &["CDO_SLOT_TEST_GIT_TIMEOUT_S 'abc'"]);
+}
+
+/// ⟨TLS-349⟩ A real folder not made yet is still the real one (compared by resolved
+/// path): a first acquire that would make it is checked, refused here, and the folder
+/// is not made.
+#[test]
+fn check_covers_a_real_folder_not_made_yet() {
+    let c = Copies::new();
+    std::fs::remove_dir(c.s.dir()).unwrap();
+    c.designate(None);
+    c.assert_all_refused(&c.lane, &[], &["names no main="]);
+    assert!(!c.s.dir().exists(), "the folder was made");
+}
+
+/// ⟨TLS-349⟩ An entry Python would import instead of a set module (a package folder
+/// `suspend_log/`, an extension `target_heal.so`), in the lane or in main: refused,
+/// naming it. Python's own `__pycache__` is no such entry (TLS-354).
+#[test]
+fn check_refuses_a_module_shadow() {
+    let c = Copies::new();
+    let pycache = c.lane.join("scripts/__pycache__");
+    std::fs::create_dir(&pycache).unwrap();
+    c.assert_takes(&c.lane, &c.lane);
+    let package = c.lane.join("scripts/suspend_log");
+    std::fs::create_dir(&package).unwrap();
+    c.assert_all_refused(&c.lane, &[], &["holds suspend_log,", "Python would import"]);
+    std::fs::remove_dir(&package).unwrap();
+    std::fs::write(c.main.join("scripts/target_heal.so"), "").unwrap();
+    c.assert_all_refused(&c.main, &[], &["holds target_heal.so"]);
 }

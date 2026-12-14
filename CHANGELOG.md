@@ -23,6 +23,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test universe (CPU x1.25, wall x1.56) inside their limits (x1.30, x1.60). TLS-347 measures that and
   proposes limits.
 
+### Fixed (TLS-349: lanes ran old or edited copies of cdo-slot on the shared slot)
+
+- Every lane runs `scripts/cdo-slot` from its own worktree (ci-steps, cdo-gate, cdo-speed, land and the
+  rest start the copy beside them), so a lane behind on a slot fix, or one with a slot file edited by
+  hand, used the shared slot with other rules. Now, on the real slot folder (the same folder, by device
+  and inode, as `/work/.al-sem/cdo-slot`; by resolved path while it is not made yet, so the first
+  acquire that makes it is checked too), cdo-slot first compares itself and every file it sources or
+  runs (its new `SLOT_FILES` list: cdo-slot, awake-clock, host-suspended, suspend_log.py, mem-floor,
+  cdo-speed, target_heal.py, ir-cache-report-check) with origin/master's, byte for byte. All equal: it
+  runs. Any different: it runs the main checkout's copy (named `main=` in `alsem-designated`) when main's
+  files equal origin/master's, and says which files differed; otherwise it refuses with exit 6. Main's
+  own copy runs when its set files equal its HEAD. A missing designation or origin/master, a git call
+  that fails or takes over 10 s, a set file that is a symlink, FIFO or folder, and a cdo-slot called
+  through a link from another folder (whose siblings there would run unchecked) all refuse or count as
+  different. So does an entry in `scripts/` that Python would import instead of a set module (a
+  `suspend_log/` package, a `target_heal.so`; Python's own `__pycache__` is TLS-354). Every refusal
+  comes before any slot file, lock, ticket or keeper is made. The keeper runs the same comparison and
+  never hands over: a set file edited while an `acquire --wait` waits makes its keeper refuse, and no
+  hold is taken. `status`, `probe`, `release` and `--help` always run the called copy (a bad
+  `CDO_SLOT_TEST_GIT_TIMEOUT_S` is judged only by the check), and a private slot folder works as
+  before. A test checks that `SLOT_FILES` is exactly the set of files cdo-slot reaches (a sibling
+  named beside the script, through a folder variable, or as `os.path.join(repo, "scripts", ...)`), and
+  every general test fixture that copies cdo-slot copies the whole set.
+- So a direct `scripts/cdo-gate` (or any cdo-slot run) on the real slot folder now needs
+  `<git common dir>/alsem-designated` with an absolute `main=`, as land and merge-and-push have since
+  TLS-299. Without it, cdo-slot refuses with exit 6 and says why.
+
+### Changed (TLS-349: the two-step rule for slot files)
+
+- `scripts/land` refuses a landing that changes a `SLOT_FILES` file together with one of cdo-slot's
+  callers outside the set (build-entry, ci-steps, cdo-gate, cdo-before-after, land,
+  ir-cache-acceptance), before it merges anything or takes the slot, naming the files. A cdo-gate edit
+  that stays inside its pass_scripts table is no caller change, and anything else (gate-env,
+  gate-inert, tests, docs) may land beside a slot file. Until a slot change lands, every lane runs
+  master's cdo-slot, so a caller that needs the new slot code would fail: a slot-file change lands
+  before those callers, in a landing of its own. land reads the set from the `SLOT_FILES` list of the
+  cdo-slot beside it, the changed paths NUL-delimited, and cdo-gate's hunks with colour off (a changed
+  cdo-gate whose hunks can't be read counts as a caller change). This change itself changes slot files beside
+  land, which its own rule would refuse. It lands because land runs master's copy, which does not have
+  the rule yet. That is not a hole: every later landing meets the rule.
+
 ### Fixed (TLS-344: sessions ran weeks-old copies of the slot guard)
 
 - Each session runs the CDO slot guard from its own worktree, and those don't follow master. On

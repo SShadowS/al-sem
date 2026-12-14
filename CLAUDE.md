@@ -168,6 +168,20 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # that releases and asks again goes behind them, and an acquire without
                                # --wait refuses while anyone waits; a waiter short of memory steps
                                # aside until it has it. Tickets: $CDO_SLOT_DIR/queue/
+                               # **The copy check (TLS-349).** On the real slot folder, every command but
+                               # status, probe, release and --help first compares cdo-slot and the files it
+                               # sources or runs (its `SLOT_FILES` list) with origin/master's. Equal: it
+                               # runs. Different: it runs the main checkout's copy, when main's files are
+                               # origin/master's, and names the files that differed. Otherwise it refuses
+                               # (exit 6, "nothing was taken"): rebase the worktree. Main's own copy runs
+                               # when its set files equal its HEAD. The keeper checks again and never hands
+                               # over (a set file edited during an `acquire --wait` takes nothing). A
+                               # package or other file in scripts/ that Python would import instead of a
+                               # set module refuses too. **The two-step rule:** a change to a `SLOT_FILES`
+                               # file lands before the callers that need it, in a landing of its own:
+                               # `scripts/land` refuses it beside build-entry, ci-steps, cdo-gate (but an
+                               # edit inside its pass_scripts table), cdo-before-after, land or
+                               # ir-cache-acceptance, because until it lands every lane runs master's cdo-slot
 scripts/cdo-before-after <base> [<head>|.]  # What a change moves on CDO (TLS-61): builds each side's
                                # release-fast alsem + aldump (a revision once per commit, in cdo-speed's
                                # cache beside its alsem; `.` = the working tree, in target/before-after-head),

@@ -126,7 +126,9 @@ impl Ba {
         for r in ["repo/scripts", "grammar", "ws", "bin", "fix"] {
             std::fs::create_dir_all(p(r)).unwrap();
         }
-        for s in SCRIPTS {
+        // ⟨TLS-349⟩ With cdo-slot, its whole compared set.
+        let set = crate::cdo_slot::slot_files();
+        for s in SCRIPTS.into_iter().chain(set.iter().map(String::as_str)) {
             let to = p(&format!("repo/scripts/{s}"));
             std::fs::copy(format!("{}/scripts/{s}", env!("CARGO_MANIFEST_DIR")), &to).unwrap();
         }

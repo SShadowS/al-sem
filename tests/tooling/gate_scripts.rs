@@ -422,7 +422,13 @@ pub(crate) fn copy_gate_scripts(repo: &std::path::Path) {
         "build-entry",
         // TLS-308: cdo-gate's heal_target and cdo-speed run it.
         "target_heal.py",
-    ] {
+    ]
+    .into_iter()
+    .map(String::from)
+    // ⟨TLS-349⟩ cdo-slot's whole compared set.
+    .chain(crate::cdo_slot::slot_files())
+    {
+        let f = f.as_str();
         let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("scripts")
             .join(f);
@@ -2745,18 +2751,16 @@ impl Throwaway {
         // CDO_SLOT_DIR (the 2026-12-10 incident) lands there, where
         // `speed_tests_see_no_host_timing` watches. ⟨TLS-307⟩ cdo-speed names no
         // slot folder of its own any more: it only runs the cdo-slot beside it.
-        let real_default = "/work/.al-sem/cdo-slot";
-        let own_default = t.path("default-slot").display().to_string();
-        for f in [
-            "cdo-speed",
-            "suspend_log.py",
-            // TLS-308: cdo-speed imports it.
-            "target_heal.py",
-            "cdo-slot",
-            "awake-clock",
-            "mem-floor",
-            "host-suspended",
-        ] {
+        // ⟨TLS-349⟩ Only the folder's default is replaced, not the real folder the copy
+        // check compares with (the copy's `default-slot` is then never "real"). The copy
+        // carries cdo-slot's whole compared set.
+        let real_default = "${CDO_SLOT_DIR:-/work/.al-sem/cdo-slot}";
+        let own_default = format!("${{CDO_SLOT_DIR:-{}}}", t.path("default-slot").display());
+        let set = crate::cdo_slot::slot_files();
+        for f in ["cdo-speed", "suspend_log.py", "target_heal.py"]
+            .into_iter()
+            .chain(set.iter().map(String::as_str))
+        {
             let text =
                 std::fs::read_to_string(format!("{}/scripts/{f}", env!("CARGO_MANIFEST_DIR")))
                     .unwrap();
@@ -7736,12 +7740,17 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             "build-entry",
             // TLS-308: the full gate's heal_target runs it.
             "target_heal.py",
-        ] {
+        ]
+        .into_iter()
+        .map(String::from)
+        // ⟨TLS-349⟩ cdo-slot's whole compared set (cdo-speed: the stub below).
+        .chain(crate::cdo_slot::slot_files())
+        {
             std::fs::copy(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("scripts")
-                    .join(s),
-                r.join("scripts").join(s),
+                    .join(&s),
+                r.join("scripts").join(&s),
             )
             .unwrap();
         }
@@ -16963,17 +16972,14 @@ fn run_pre_commit(repo_name: &str, real_check_goldens: bool, stage: impl FnOnce(
         stub(repo.join("scripts/require-rttime"), "require-rttime");
         // ⟨TLS-135⟩ check-goldens' entry check (scripts/build-entry) and
         // what it runs, against a private slot folder (CDO_SLOT_DIR below).
-        for f in [
-            "build-entry",
-            "target_heal.py",
-            "cdo-slot",
-            "awake-clock",
-            "mem-floor",
-            "host-suspended",
-        ] {
+        // ⟨TLS-349⟩ With cdo-slot, its whole compared set.
+        for f in ["build-entry".to_string()]
+            .into_iter()
+            .chain(crate::cdo_slot::slot_files())
+        {
             std::fs::copy(
-                manifest.join("scripts").join(f),
-                repo.join("scripts").join(f),
+                manifest.join("scripts").join(&f),
+                repo.join("scripts").join(&f),
             )
             .unwrap();
         }

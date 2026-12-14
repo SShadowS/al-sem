@@ -848,6 +848,61 @@ predict() {
     rm -rf "$tmp"
     trap - EXIT
 }
+# ⟨TLS-349⟩ The two-step rule (scripts/cdo-slot's header): a landing that changes a
+# file of cdo-slot's SLOT_FILES (read from land's own cdo-slot: one list) together with
+# one of cdo-slot's callers outside that set is refused. On the shared slot every lane's
+# caller gets master's cdo-slot until the slot change lands, so a caller that needs the
+# new slot code lands after it. A cdo-gate change inside its pass_scripts table only
+# (from its "# Section 2's table" comment to the pass_scripts_none line, on both sides)
+# is no caller change. Judged on each branch's changes since its merge base with
+# origin/master as last fetched (local master without that ref); paths read NUL-delimited.
+two_step=""
+slot_set=$(awk '/^SLOT_FILES=\($/ { f = 1; next } f && /^\)$/ { exit } f { print $1 }' "$land_scripts/cdo-slot") \
+    && [[ -n "$slot_set" ]] || die "cannot read SLOT_FILES from $land_scripts/cdo-slot"
+slot_callers=$'scripts/build-entry\nscripts/ci-steps\nscripts/cdo-gate\nscripts/cdo-before-after\nscripts/land\nscripts/ir-cache-acceptance'
+# table_lines <rev>: "<first> <last>": the lines of cdo-gate's pass_scripts table at <rev>.
+table_lines() {
+    G show "$1:scripts/cdo-gate" 2>/dev/null \
+        | awk '/^# Section 2.s table:/ { s = NR } s && /^pass_scripts_none=\(/ { print s, NR; exit }'
+}
+# table_only <base> <tip>: every line cdo-gate's change touches lies inside that table, on both sides.
+table_only() {
+    local old new hunks h a b c d
+    read -r -a old <<<"$(table_lines "$1")"
+    read -r -a new <<<"$(table_lines "$2")"
+    ((${#old[@]} == 2 && ${#new[@]} == 2)) || return 1
+    # --no-color: a user's color.diff=always would hide every hunk header and pass any change.
+    hunks=$(G diff --no-color --no-ext-diff -U0 --no-renames "$1" "$2" -- scripts/cdo-gate) || return 1
+    local seen=0
+    while IFS= read -r h; do
+        [[ "$h" == @@* ]] || continue
+        seen=1
+        [[ "$h" =~ ^@@\ -([0-9]+)(,([0-9]+))?\ \+([0-9]+)(,([0-9]+))?\ @@ ]] || return 1
+        a=${BASH_REMATCH[1]} b=${BASH_REMATCH[3]:-1} c=${BASH_REMATCH[4]} d=${BASH_REMATCH[6]:-1}
+        ((b == 0 || (a >= old[0] && a + b - 1 <= old[1]))) || return 1
+        ((d == 0 || (c >= new[0] && c + d - 1 <= new[1]))) || return 1
+    done <<<"$hunks"
+    # A changed cdo-gate with no hunk read (a mode change, an unread format) is not table-only.
+    ((seen))
+}
+slot_hit="" caller_hit=""
+for t in "${tips[@]}"; do
+    mb=$(G merge-base "${origin:-$master}" "$t") || die "no merge base of ${t:0:8} and ${origin:+origin/}master"
+    files=()
+    mapfile -d '' -t files < <(G diff -z --no-renames --name-only "$mb" "$t")
+    wait $! || die "cannot list the files ${t:0:8} changes since ${origin:+origin/}master"
+    for f in "${files[@]}"; do
+        if [[ $'\n'"$slot_set"$'\n' == *$'\n'"$f"$'\n'* ]]; then
+            slot_hit+="$f"$'\n'
+        elif [[ $'\n'"$slot_callers"$'\n' == *$'\n'"$f"$'\n'* ]] \
+            && ! { [[ "$f" == scripts/cdo-gate ]] && table_only "$mb" "$t"; }; then
+            caller_hit+="$f"$'\n'
+        fi
+    done
+done
+if [[ -n "$slot_hit" && -n "$caller_hit" ]]; then
+    two_step="refused: the landing changes the slot file(s) $(sort -u <<<"$slot_hit" | xargs) together with cdo-slot's caller(s) $(sort -u <<<"$caller_hit" | xargs): a slot-file change lands before the callers that need it, in a landing of its own (beside it anything but those callers; in cdo-gate only its pass_scripts table; the two-step rule, scripts/cdo-slot's header)"
+fi
 # Test hook: a command run right after the checks (a branch moving now must not
 # change what is merged).
 [[ -z "${LAND_TEST_AFTER_CHECK:-}" ]] || bash -c "$LAND_TEST_AFTER_CHECK"
@@ -855,6 +910,7 @@ predict() {
 # ---- dry run -----------------------------------------------------------
 if ((dry_run)); then
     predict
+    [[ -z "$two_step" ]] || { echo "land:   REFUSE: $two_step"; refuse=1; }
     if ((!refuse)); then
         read_base
         if ((gh_ci)) && why=$(ci_yml_refusal "$prev") && [[ -n "$why" ]]; then
@@ -881,6 +937,8 @@ if ((dry_run)); then
     echo "land: DRY RUN: a real run would merge every branch"
     exit 0
 fi
+[[ -z "$two_step" ]] || die "$two_step
+land: nothing was merged, and the CDO slot was not taken"
 
 if ((!gh_ci)); then
     # ⟨TLS-330⟩ A landing that may not go out is refused before it waits for the slot or
