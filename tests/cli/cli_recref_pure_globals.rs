@@ -35,6 +35,18 @@ codeunit 50011 "PA Other"
         R.Open(Database::"PA Log");
     end;
 }
+// ENG-191 r3: an interface call inside a pure function's argument is still user code.
+interface "PA Namer"
+{
+    procedure GetName(): Text;
+}
+codeunit 50012 "PA Namer Impl" implements "PA Namer"
+{
+    procedure GetName(): Text
+    begin
+        exit('x');
+    end;
+}
 table 50001 "PA Entry"
 {
     fields { field(1; Code; Code[20]) { } }
@@ -145,6 +157,26 @@ codeunit 50010 "PA"
         VEvaluate(R);
     end;
 
+    // Review r3: `StrSubstNo` is pure, but the interface call in its argument (written without
+    // parentheses) may run user code, so the guard after it decides nothing. Twin: with `()`.
+    procedure RootIfaceArgParenless()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        VIfaceArgParenless(R);
+    end;
+
+    procedure RootIfaceArgCall()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        VIfaceArgCall(R);
+    end;
+
     procedure RootFormat()
     var
         R: RecordRef;
@@ -237,8 +269,9 @@ codeunit 50010 "PA"
         Log.Insert();
     end;
 
-    // `Clear(R)` rebinds R: the temp pass must not give the later temporary `Open` to the
-    // physical `Insert` before it (Fable r1 on ENG-191, F1). The write reaches PA Log.
+    // `Clear(R)` is user code and rebinds R (r3: `Clear` is off the pure list; ENG-622 tracks a
+    // pure `Clear` of a record): the write reaches PA Log. A control only: the temp pass reads the
+    // last bind before the `Insert`, so this row does not pin the rebind on its own (sol r3).
     procedure RootTempAfterClear()
     var
         R: RecordRef;
@@ -255,6 +288,30 @@ codeunit 50010 "PA"
         T: Text;
     begin
         T := StrSubstNo('%1 %2', 1, CopyStr('ab', 1, 1));
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+
+    local procedure VIfaceArgParenless(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+        Namer: Interface "PA Namer";
+        T: Text;
+    begin
+        T := StrSubstNo('%1', Namer.GetName);
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+
+    local procedure VIfaceArgCall(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+        Namer: Interface "PA Namer";
+        T: Text;
+    begin
+        T := StrSubstNo('%1', Namer.GetName());
         if A.Number <> Database::"PA Doc" then
             exit;
         Log.Insert();
@@ -449,8 +506,11 @@ pageextension 50021 "PA Ext" extends "PA Unloaded Page"
 "#;
 
 /// sol r2 on ENG-191: the base page may declare a protected `CopyStr(S: Text)`, which may move A's
-/// record, so the write stays reachable (`yes`, as for any procedure). `!= "no"` would miss the
-/// break: without the resolver's verdict the answer is `unknown`.
+/// record, so the write is never ruled out. Was `yes`; since ENG-595/ENG-613 (master b726db336)
+/// a bare call in an extension whose base is not loaded is unresolved (`ReceiverOutOfClosure`),
+/// so `prove` answers `unknown`: still not `no`, and more honest (the base's procedure is not
+/// known). This row now pins the resolver's side. `pure_global` taking an undecided call as the
+/// platform's reads `unknown` here too, so `RootTableShadowed` holds that guard (r3 proof).
 #[test]
 fn a_name_an_unloaded_base_may_declare_is_a_user_code_place() {
     let t = tempfile::tempdir().unwrap();
@@ -459,7 +519,7 @@ fn a_name_an_unloaded_base_may_declare_is_a_user_code_place() {
         r#"{"id":"19119119-0000-4000-8000-0000000001b0","name":"PA Base","publisher":"t","version":"1.0.0.0"}"#,
         UNLOADED_BASE,
     );
-    assert_eq!(answer(t.path(), &inv, "Root"), "yes");
+    assert_eq!(answer(t.path(), &inv, "Root"), "unknown");
 }
 
 /// Discrimination (2026-11-23, each break then restored, green): `may_run_user_code` without the
@@ -467,7 +527,8 @@ fn a_name_an_unloaded_base_may_declare_is_a_user_code_place() {
 /// `PURE_GLOBALS` fails `RootFormat` (`no`); the program's own `SelectStr` not shadowing the list
 /// fails `RootShadowed` (`no`); `may_keep_argument` without the pure functions fails
 /// `RootLocalPassed` (`yes`). 2026-12-13: `pure_global` taking an undecided call as the platform's
-/// fails `RootTableShadowed` and the unloaded base's test (`unknown`); taking a declared one fails
+/// fails `RootTableShadowed` (`unknown`; proved again 2026-12-14 on master b726db336, where the
+/// unloaded base's test reads `unknown` either way); taking a declared one fails
 /// `RootShadowed` (`no`). `RootWith` is held by the readers' own handling of a routine with a
 /// `with` (opaque to names), not by `pure_global`.
 #[test]
@@ -486,6 +547,8 @@ fn a_pure_platform_function_is_no_user_code_place() {
         "RootTableShadowed",
         "RootRoundDefault",
         "RootRoundPrecision",
+        "RootIfaceArgCall",
+        "RootIfaceArgParenless",
     ] {
         assert_eq!(answer(root), "yes", "control: {root}");
     }
@@ -501,5 +564,121 @@ fn a_pure_platform_function_is_no_user_code_place() {
         answer("RootWith"),
         "no",
         "under a `with` a bare name may be the receiver's procedure"
+    );
+}
+
+/// The tables shared by the review r3 rows: both may declare a bare call's `CopyStr`.
+const R3_TABLES: &str = r#"table 50000 "PA Doc"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+
+    procedure CopyStr(S: Text): Text
+    begin
+        exit(S);
+    end;
+}
+table 50003 "PA Other Doc"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+
+    procedure CopyStr(S: Text): Text
+    begin
+        exit(S);
+    end;
+}
+table 50001 "PA Entry"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+table 50002 "PA Log"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+"#;
+
+/// Review r3 (a): the page's `SourceTable` differs between `#if` arms. Either arm's table may
+/// take the bare `CopyStr`, so it is no platform call (ENG-595: the place cannot be searched).
+/// The helpers are called as `this.X(R)`: in this page every BARE name is undecided (either table
+/// may declare it), which would end the row before the pure name is reached.
+const R3_COND_SOURCE_TABLE: &str = r#"page 50020 "PA Card"
+{
+#if CLEAN
+    SourceTable = "PA Doc";
+#else
+    SourceTable = "PA Other Doc";
+#endif
+
+    procedure Root()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        this.Victim(R);
+    end;
+
+    procedure RootNoCall()
+    var
+        R: RecordRef;
+        E: Record "PA Entry";
+    begin
+        R.GetTable(E);
+        this.Guarded(R);
+    end;
+
+    local procedure Victim(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+        T: Text;
+    begin
+        T := CopyStr('abc');
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+
+    local procedure Guarded(var A: RecordRef)
+    var
+        Log: Record "PA Log";
+    begin
+        if A.Number <> Database::"PA Doc" then
+            exit;
+        Log.Insert();
+    end;
+}
+"#;
+
+/// Review r3 (a), on master after ENG-595: a bare pure name that a table of the routine's implicit
+/// record may declare never counts as the platform's. The control has no call and must answer
+/// `no` (else the row shows nothing). The row pins the OUTCOME: the call is binding-undecided, an
+/// `Unknown` edge in the cone (ENG-382), so prove says `unknown` whatever `pure_global` decides
+/// (checked 2026-12-14: Root stays `unknown` with `pure_global` taking any binding).
+/// `pure_global`'s own Undecided check is pinned by `RootTableShadowed`.
+///
+/// Review r3 (b), a `TableNo` codeunit's `OnRun`, has no row here: the guard needs a `var`
+/// RecordRef parameter (an inline guard on a local is not read), and the implicit `TableNo` record
+/// exists only in `OnRun`, which takes none. ENG-595's `(50150, "OnRun", TABLE)` row in
+/// `cli_eng595_places` pins that the bare name binds to the `TableNo` table there, and
+/// `pure_global` takes only a `Platform` binding (`RootShadowed` above).
+#[test]
+fn a_pure_name_an_implicit_record_may_declare_stays_user_code() {
+    let case = |source: &str, name: &str| {
+        let t = tempfile::tempdir().unwrap();
+        let inv = workspace(t.path(), "", &format!("{R3_TABLES}{source}"));
+        answer(t.path(), &inv, name)
+    };
+    assert_eq!(
+        case(R3_COND_SOURCE_TABLE, "RootNoCall"),
+        "no",
+        "control (a)"
+    );
+    assert_ne!(
+        case(R3_COND_SOURCE_TABLE, "Root"),
+        "no",
+        "(a) #if SourceTable"
     );
 }
