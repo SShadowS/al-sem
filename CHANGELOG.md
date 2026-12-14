@@ -219,8 +219,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A symbol page's `SourceTable` written as a name is read whole: a dot in it is the name's (`Cust.
     Ledger Entry`), not a namespace's, and a value written qualified names no table, so the place
     cannot be searched.
-- The IR keeps the request page tables (`ObjectDecl::request_page_tables`, IR cache format 6) and the
-  graph whether a page's table is known in every build (pack schema 27).
+- The IR keeps the request page tables (`ObjectDecl::request_page_tables`, IR cache format 7) and the
+  graph whether a page's table is known in every build (pack schema 28).
 - This moves no answer on the pinned CDO workspace or on DO today: no bare call changes its target or
   its verdict's scope (12,304 and 12,622 calls in the workspace, 323,607 and 321,268 in the
   dependencies). The new places either do not occur there (no two-arm or some-builds `SourceTable`, no
