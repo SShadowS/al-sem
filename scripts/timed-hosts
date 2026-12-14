@@ -11,4 +11,4 @@
 #     "floor_gb": <free memory before a timing, GB>, "jobs": <build jobs there>,
 #     "cpus": "<the Cpus_allowed_list a run must have>",
 #     "decision": "<where the trial's data and the owner's decision are; may be empty in a trial>" }
-[{ "machine": "host:snapdragon", "state": "trial", "floor_gb": 15, "jobs": 4, "cpus": "0-11", "decision": "" }]
+[{ "machine": "host:snapdragon", "state": "open", "floor_gb": 13, "jobs": 4, "cpus": "0-11", "decision": "TLS-323 trials: /work/.al-sem/tools-notes/tls323/fault-runs.md; the owner's yes: coord task TLS-348" }]
