@@ -1137,8 +1137,9 @@ impl RecPlace {
 /// extension never sees its base's request page table (AL0135).
 ///
 /// The one source of a BARE call's implicit records (the call search, `Commit`, and the
-/// type queries through `resolver::resolve_bare_in_routine`). The declared-value path
-/// ([`declared_value_steps`] and the field readers) still names the record its own way.
+/// type queries through `resolver::resolve_bare_in_routine`) and of the binding step's
+/// declared-value lookup (ENG-624, [`declared_value_steps`]). Typing without the declaration
+/// at hand (`infer_receiver_type`) and the field readers still name the record their own way.
 pub(crate) fn implicit_rec_of(
     routine: &RoutineDecl,
     obj: &al_syntax::ir::ObjectDecl,
@@ -1259,7 +1260,7 @@ pub(crate) fn declared_value_lookup(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     bare_ctx: Option<(&dyn SurfaceReads, WithState)>,
-    implicit_with: ImplicitWith,
+    obj: &al_syntax::ir::ObjectDecl,
 ) -> DeclaredValue {
     declared_value_steps(
         receiver_lc,
@@ -1269,7 +1270,7 @@ pub(crate) fn declared_value_lookup(
         graph,
         index,
         bare_ctx,
-        Some(implicit_with),
+        Some(obj),
     )
     .1
 }
@@ -1278,8 +1279,9 @@ pub(crate) fn declared_value_lookup(
 /// types it (`None` for an untyped declaration, which `infer_receiver_type` passes on to
 /// its later steps, as it always did), and what the steps say about the name. The
 /// `Unsearchable` checks cost index reads, so they run only when `verdict` is set (the
-/// binding step's listed sites, ENG-81's discipline, with the calling page's
-/// [`ImplicitWith`]); otherwise the verdict reads `NotDeclared` where it would be
+/// binding step's listed sites, ENG-81's discipline, with the declaration of the calling
+/// object that holds `routine`: its implicit records and their [`ImplicitWith`] states,
+/// [`implicit_rec_of`]); otherwise the verdict reads `NotDeclared` where it would be
 /// `Unsearchable`, and the implicit `Rec` binds as it always did.
 #[allow(clippy::too_many_arguments)]
 fn declared_value_steps(
@@ -1290,10 +1292,10 @@ fn declared_value_steps(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     bare_ctx: Option<(&dyn SurfaceReads, WithState)>,
-    verdict: Option<ImplicitWith>,
+    verdict: Option<&al_syntax::ir::ObjectDecl>,
 ) -> (Option<ReceiverType>, DeclaredValue) {
     let want_verdict = verdict.is_some();
-    let implicit_with = verdict.unwrap_or(ImplicitWith::On);
+    let decl = verdict;
     let lookup_lc: String = step2_lookup_key(receiver_lc);
     // The name is declared (Step 2 found it untyped): later steps may still type it.
     let mut declared = false;
@@ -1511,117 +1513,130 @@ fn declared_value_steps(
     // bare `rec`/`xrec` spelling Step 3b matches on.
     // -----------------------------------------------------------------------
 
-    // ENG-266 (Fable r3 P1-2): a page whose implicit `with` is off binds no source-table
-    // member to a bare name; one where it is not known is not searched (below).
-    let page_kind = matches!(
-        from_object.id.kind,
-        ObjectKind::Page | ObjectKind::PageExtension
-    );
-    let implicit_rec_kind = is_atomic_receiver_token(receiver_lc)
-        && (receiver_lc.starts_with('"') || (receiver_lc != "rec" && receiver_lc != "xrec"))
-        && matches!(
-            from_object.id.kind,
-            ObjectKind::Table
-                | ObjectKind::TableExtension
-                | ObjectKind::Page
-                | ObjectKind::PageExtension
-                | ObjectKind::Report
-                | ObjectKind::ReportExtension
-        )
-        && !(page_kind && implicit_with == ImplicitWith::Off);
-    // A report's implicit Rec is its dataitem's, so only inside a dataitem
-    // trigger (S9.0e): `resolve_report_implicit_rec_table` is routine-contextual.
-    let is_report = matches!(
-        from_object.id.kind,
-        ObjectKind::Report | ObjectKind::ReportExtension
-    );
-    // ENG-266: whether this routine has an implicit `Rec` whose fields could declare the
-    // name (a page with no `SourceTable`, or a report routine outside a dataitem, has none).
-    let has_implicit_rec = || {
-        if is_report {
-            routine.dataitem_source_table().is_some()
-                || (routine.in_dataset_modify_context && routine.enclosing_member.is_some())
-        } else {
-            !crate::program::resolve::resolver::page_has_no_source_table(from_object, graph, index)
+    let atomic = is_atomic_receiver_token(receiver_lc)
+        && (receiver_lc.starts_with('"') || (receiver_lc != "rec" && receiver_lc != "xrec"));
+    // The implicit records whose members may take the name, in alc's order, each with its
+    // implicit `with` state (`None` table: a record whose table cannot be searched). A table's
+    // own record first. ENG-624: with the declaration at hand (the binding step), every other
+    // kind's records come from `implicit_rec_of`, the one list the call search reads (a
+    // `TableNo` `OnRun`, a request page and a dataitem falling through to it were missing:
+    // a parens-less call there read as the platform's). Without it (typing only), the record
+    // the object kind always named.
+    let mut places: Vec<(Option<ObjectNodeId>, ImplicitWith)> = Vec::new();
+    if atomic {
+        let kind = from_object.id.kind;
+        let is_report = matches!(kind, ObjectKind::Report | ObjectKind::ReportExtension);
+        let is_table = matches!(kind, ObjectKind::Table | ObjectKind::TableExtension);
+        match decl {
+            Some(obj) if !is_table => places.extend(
+                implicit_rec_of(routine, obj, from_object, graph, index)
+                    .into_iter()
+                    .map(|p| match p.rec {
+                        ImplicitRec::Table { table, .. } => (Some(table), p.with),
+                        ImplicitRec::Unsearchable { .. } => (None, p.with),
+                    }),
+            ),
+            _ if is_table
+                || matches!(kind, ObjectKind::Page | ObjectKind::PageExtension)
+                || is_report =>
+            {
+                // A report's implicit Rec is its dataitem's, so only inside a dataitem
+                // trigger (S9.0e): `resolve_report_implicit_rec_table` is routine-contextual.
+                let table = if is_report {
+                    resolve_report_implicit_rec_table(routine, from_object, graph, index)
+                } else {
+                    implicit_rec_table_id(from_object, graph, index)
+                };
+                // ENG-266: a page with no `SourceTable`, or a report routine outside a
+                // dataitem, has no implicit `Rec`.
+                let has_implicit_rec = if is_report {
+                    routine.dataitem_source_table().is_some()
+                        || (routine.in_dataset_modify_context && routine.enclosing_member.is_some())
+                } else {
+                    !crate::program::resolve::resolver::page_has_no_source_table(
+                        from_object,
+                        graph,
+                        index,
+                    )
+                };
+                if table.is_some() || has_implicit_rec {
+                    places.push((table, ImplicitWith::On));
+                }
+            }
+            _ => {}
         }
-    };
+    }
+    // ENG-266 (Fable r3 P1-2): a record whose implicit `with` is off binds no member to a bare
+    // name; one where it is not known is not searched (below).
+    places.retain(|(_, with)| *with != ImplicitWith::Off);
     match bare_ctx {
         Some((_, WithState::NoWithProven)) => {}
         // Inside a `with` (or a routine whose text holds one): the `with` record's fields
         // come first and were not searched, in ANY object kind (a codeunit's `with L do
         // IsolatedStorage.Get(…)` may read `L`'s field `IsolatedStorage`).
         Some(_) => {
-            let atomic = is_atomic_receiver_token(receiver_lc)
-                && (receiver_lc.starts_with('"')
-                    || (receiver_lc != "rec" && receiver_lc != "xrec"));
             if want_verdict && !declared && atomic {
                 unsearchable = true;
             }
         }
         // No site context to tell: the implicit `Rec`'s fields were not searched.
         None => {
-            if want_verdict && !declared && implicit_rec_kind && has_implicit_rec() {
+            if want_verdict && !declared && !places.is_empty() {
                 unsearchable = true;
             }
         }
     }
-    if implicit_rec_kind
-        && let Some((_, with_state)) = bare_ctx
-        && with_state == WithState::NoWithProven
-    {
-        let table_id = if is_report {
-            resolve_report_implicit_rec_table(routine, from_object, graph, index)
-        } else {
-            implicit_rec_table_id(from_object, graph, index)
-        };
-        if want_verdict && !declared && table_id.is_none() && has_implicit_rec() {
-            // The source table is not found.
-            unsearchable = true;
-        }
-        if let Some(table_id) = table_id {
-            let field_lc = unquote_identifier(receiver_lc);
-            // A ReportExtension reaches its base report's procedures bare too.
-            let base_report = (from_object.id.kind == ObjectKind::ReportExtension)
-                .then(|| resolve_reportext_base_report(from_object, graph, index))
-                .flatten();
-            let routine_shadowed =
-                index.table_scope_has_routine(graph, from_object, &table_id, &field_lc)
-                    || index
-                        .routines_in_object(graph, &from_object.id, &field_lc)
-                        .next()
-                        .is_some()
-                    || base_report.is_some_and(|b| {
-                        index
-                            .routines_in_object(graph, &b, &field_lc)
-                            .next()
-                            .is_some()
-                    });
+    if let Some((_, WithState::NoWithProven)) = bare_ctx {
+        let field_lc = unquote_identifier(receiver_lc);
+        // A ReportExtension reaches its base report's procedures bare too.
+        let base_report = (from_object.id.kind == ObjectKind::ReportExtension)
+            .then(|| resolve_reportext_base_report(from_object, graph, index))
+            .flatten();
+        let own_routine = index
+            .routines_in_object(graph, &from_object.id, &field_lc)
+            .next()
+            .is_some()
+            || base_report.is_some_and(|b| {
+                index
+                    .routines_in_object(graph, &b, &field_lc)
+                    .next()
+                    .is_some()
+            });
+        // The name binds at the first place with a member of that name; a place not searched
+        // ends the search (a later place's member is not known to take it).
+        for (table, with) in &places {
+            let Some(table_id) = table else {
+                // The record's table is not found.
+                unsearchable |= want_verdict && !declared;
+                break;
+            };
+            let routine_shadowed = own_routine
+                || index.table_scope_has_routine(graph, from_object, table_id, &field_lc);
             if !routine_shadowed
-                && let Some(field) = index.field_in_table(graph, from_object, &table_id, &field_lc)
+                && let Some(field) = index.field_in_table(graph, from_object, table_id, &field_lc)
             {
-                if page_kind && implicit_with == ImplicitWith::NotKnown {
+                if *with == ImplicitWith::NotKnown {
                     // The field takes the name only if implicit `with` is on here.
                     unsearchable |= !declared;
-                } else {
-                    return (
-                        Some(parsed_type_to_receiver(
-                            classify_type_text(&field.type_text),
-                            from_object,
-                            graph,
-                            index,
-                        )),
-                        DeclaredValue::Declared,
-                    );
+                    break;
                 }
+                return (
+                    Some(parsed_type_to_receiver(
+                        classify_type_text(&field.type_text),
+                        from_object,
+                        graph,
+                        index,
+                    )),
+                    DeclaredValue::Declared,
+                );
             }
             // A same-named routine (a field read and a parens-less call cannot be told
             // apart), or a field name the table scope may hold more than once.
-            if want_verdict
-                && !declared
-                && (routine_shadowed
-                    || index.table_scope_may_have_field(graph, from_object, &table_id, &field_lc))
+            if routine_shadowed
+                || index.table_scope_may_have_field(graph, from_object, table_id, &field_lc)
             {
-                unsearchable = true;
+                unsearchable |= want_verdict && !declared;
+                break;
             }
         }
     }
