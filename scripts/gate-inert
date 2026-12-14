@@ -87,8 +87,8 @@ _MENTIONS_ONLY = {
     # TLS-323: publish_check answers a landing's question; no phase runs, skips or records there.
     ("scripts/cdo-gate", "| grep '^scripts/') || rc=$?"): "publish_check's path rule names the folder; reads none",
     ("scripts/cdo-gate", "land the scripts first"): "publish_check's message",
-    # TLS-349: both of cdo-slot's copy-check lines (main's own check and the handover check).
-    ("scripts/cdo-slot", 'slot_differs "$main/scripts" ""'): (
+    # TLS-349: the copy check's name for main's scripts folder.
+    ("scripts/cdo-slot", 'mdir=$main/scripts'): (
         "hashes the SLOT_FILES entries, each listed in cdo-gate's table"),
     ("scripts/cdo-gate", "grep -x 'scripts/timed[-]hosts')"): "publish_check looks for the name in a diff (TLS-330)",
     ("scripts/cdo-gate", '--format=\'%(objectname)\' "$1:scripts" $hosts)'):"publish_check compares a blob id in git; reads no file",
