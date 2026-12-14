@@ -1846,6 +1846,23 @@ fn is_bare_builtin_or_page_intrinsic(name_lc: &str) -> bool {
         )
 }
 
+/// Whether a table extension in `from_object`'s closure whose target table is not known (none,
+/// or GUID-targeted: `#<guid>#T`, indexed under that string, not `T`) declares `name_lc`: it may
+/// extend any table (ENG-492 sol r2). Its access is not read: the copies of two `#if` arms are
+/// one row with the first arm's access, so a `local` row may stand for a public procedure.
+fn unplaced_extension_declares(
+    from_object: &ObjectNode,
+    name_lc: &str,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    index
+        .untargeted_table_extensions_in(graph, from_object)
+        .into_iter()
+        .chain(index.guid_targeted_table_extensions_in(graph, from_object))
+        .any(|e| graph.routines_named(e, name_lc).next().is_some())
+}
+
 /// ENG-492: whether the platform Record method `name_lc` can take a bare call of `arity`
 /// arguments typed `args` (`platform_record_fit::Fit::May`). A literal is never a field; any
 /// other argument may be one (no expression here).
@@ -2005,7 +2022,9 @@ fn resolve_in_extension_base(
 /// catalog could not be searched in full, so a `Catalog` route then does NOT prove
 /// the builtin runs: the call sits inside a `with` (its frame's record may declare
 /// the name), the extension base is not resolved, the implicit-`Rec` table is out
-/// of closure, or a candidate was set aside for a reason other than access.
+/// of closure, that table is another app's and a dependency is not loaded as declared, or
+/// an extension with no known target declares the name (ENG-584), or a candidate was set
+/// aside for a reason other than access.
 ///
 /// ENG-266: a symbol-only base or table counts as searched. Its symbols omit only
 /// `local` procedures, and a base's `local` procedure never takes a bare call from
@@ -2154,6 +2173,7 @@ pub(crate) fn resolve_bare_with_args(
                 // clean Source/Abi/Opaque route; `Ambiguous` is an honest
                 // ambiguous Unknown (>1 visible candidate — never pick-first,
                 // never falls through to the catalog).
+                let table_app = table_id.app;
                 match resolve_in_table_scope(
                     from_object,
                     table_id,
@@ -2195,6 +2215,21 @@ pub(crate) fn resolve_bare_with_args(
                     TableScopeOutcome::NotVisible { access_excluded } => {
                         if let Some(r) = access_excluded {
                             note_excluded(r, &mut reason, scope_complete);
+                        }
+                        // ENG-584: the search held every loaded procedure of the table, but
+                        // one it cannot see may take the call: a dependency not loaded as
+                        // declared may extend the table (or declare it newer), or a loaded
+                        // extension with no readable target declares the name. A table of the
+                        // caller's own app is safe from the first: no app it depends on can
+                        // extend it. For another app's table, which app is missing decides
+                        // nothing: it may need a newer version of a loaded app, with other
+                        // dependencies than the loaded one lists (sol r2).
+                        if wants_scope
+                            && ((table_app != from_object.id.app
+                                && !graph.closure_complete(from_object.id.app))
+                                || unplaced_extension_declares(from_object, name_lc, graph, index))
+                        {
+                            *scope_complete = false;
                         }
                         // ENG-266: an access-excluded candidate never takes the call (alc
                         // binds the builtin); any other set-aside (`IndexIntegrationGap`) may.
@@ -2238,11 +2273,7 @@ pub(crate) fn resolve_bare_with_args(
                 && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc)
                 && platform_takes_bare_call(name_lc, arity, args)
                 && graph.closure_complete(from_object.id.app)
-                && !index
-                    .untargeted_table_extensions_in(graph, from_object)
-                    .into_iter()
-                    .chain(index.guid_targeted_table_extensions_in(graph, from_object))
-                    .any(|e| graph.routines_named(e, name_lc).next().is_some())
+                && !unplaced_extension_declares(from_object, name_lc, graph, index)
             {
                 return member_catalog_route(bid);
             }
@@ -15948,6 +15979,73 @@ tableextension 50104 "LX" extends "T"
             bare(&graph, "getfilters", 0),
             "getfilters",
             "a dependency not loaded"
+        );
+    }
+
+    /// ENG-584: a loaded table extension that declares `CopyStr` and whose target is not known
+    /// (none, or `#<guid>#T`) may extend page `P`'s table, so the bare `CopyStr` is undecided.
+    /// With its own target known (`T2`) it cannot take the call, and the platform's is sure.
+    #[test]
+    fn eng584_an_extension_with_no_known_target_leaves_the_table_scope_open() {
+        let src: &'static str = r#"
+table 50100 "T"
+{
+    fields { field(1; Id; Integer) { } }
+}
+table 50101 "T2"
+{
+    fields { field(1; Id; Integer) { } }
+}
+page 50102 "P"
+{
+    SourceTable = "T";
+}
+tableextension 50103 "UX" extends "T2"
+{
+    procedure CopyStr(S: Text): Text
+    begin
+    end;
+
+    local procedure PadStr(S: Text): Text
+    begin
+    end;
+}
+"#;
+        let units = [make_unit(make_app_id("TestApp"), "P.al", src)];
+        let complete = |target: Option<&str>, name: &str| -> bool {
+            let mut graph = build_graph(&units, None);
+            for o in graph.objects.iter_mut() {
+                if al_syntax::eq_fold_identifier(&o.name, "ux") {
+                    o.extends_target = target.map(Into::into);
+                }
+            }
+            let index = ResolveIndex::build(&graph);
+            let surface = DeclSurface::build(&graph, &units);
+            let mut scope_complete = true;
+            resolve_bare_with_args(
+                find_obj(&graph, "P"),
+                name,
+                1,
+                &graph,
+                &index,
+                &surface,
+                WithState::NoWithProven,
+                &[],
+                &[],
+                None,
+                crate::program::resolve::receiver::ImplicitWith::On,
+                &mut scope_complete,
+            );
+            scope_complete
+        };
+        let by_guid = "#58400000-0000-4000-8000-0000000000aa#T";
+        assert!(complete(Some("T2"), "copystr"), "UX extends another table");
+        assert!(!complete(None, "copystr"), "untargeted UX");
+        assert!(!complete(Some(by_guid), "copystr"), "#guid#T UX");
+        assert!(complete(Some(by_guid), "uppercase"), "another name");
+        assert!(
+            !complete(Some(by_guid), "padstr"),
+            "a local procedure: its other `#if` arm may be public"
         );
     }
 }

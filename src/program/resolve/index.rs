@@ -1440,7 +1440,12 @@ impl ResolveIndex {
         from_app: AppRef,
     ) -> impl Iterator<Item = &'a ObjectNodeId> + use<'a> {
         crate::program::resolve::reads::probe();
-        let closure = graph.topology.closure(from_app);
+        // Nearly always empty, and asked per bare call of a common name (ENG-584).
+        let closure = if self.untargeted_table_extensions.is_empty() {
+            Default::default()
+        } else {
+            graph.topology.closure(from_app)
+        };
         self.untargeted_table_extensions
             .iter()
             .filter(move |ext_id| closure.contains(&ext_id.app))
@@ -1465,7 +1470,11 @@ impl ResolveIndex {
         from_app: AppRef,
     ) -> impl Iterator<Item = &'a ObjectNodeId> + use<'a> {
         crate::program::resolve::reads::probe();
-        let closure = graph.topology.closure(from_app);
+        let closure = if self.guid_targeted_table_extensions.is_empty() {
+            Default::default()
+        } else {
+            graph.topology.closure(from_app)
+        };
         self.guid_targeted_table_extensions
             .iter()
             .filter(move |ext_id| closure.contains(&ext_id.app))

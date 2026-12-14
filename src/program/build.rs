@@ -613,12 +613,13 @@ pub fn build_program_graph(snap: &AppSetSnapshot, abi_cache: &AbiCache) -> Progr
 }
 
 /// Wire the real dependency topology from each unit's `declared_deps`
-/// (GUID-match preferred; name+version fallback; deps absent from the
-/// snapshot are silently skipped — open-world assumption). Shared by
+/// (GUID-match preferred; name+version fallback; a dep absent from the
+/// snapshot gets no edge, and its app's closure is not complete). Shared by
 /// [`build_dep_layer`] — pure manifest data, unaffected by which workspace
 /// source files changed.
 fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> DependencyGraph {
     let mut topology = DependencyGraph::default();
+    let mut too_old: Vec<(AppRef, AppRef)> = Vec::new();
 
     for (i, unit) in snap.apps.iter().enumerate() {
         let from_ref = app_refs[i];
@@ -662,10 +663,23 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
                 topology.add_dependency(from_ref, *dep_ref);
                 if crate::dependencies::version_below(&dep_unit.id.version, &dep.version) {
                     topology.add_missing_dependency(from_ref);
+                    too_old.push((from_ref, *dep_ref));
                 }
             } else {
                 // Not in the snapshot: no edge (open-world), but the closure is not complete.
                 topology.add_missing_dependency(from_ref);
+            }
+        }
+    }
+
+    // ENG-584 (sol r3): a too-old app is not complete itself either. Another app that needs only
+    // the loaded version also runs against the newer one. Only a requirement in the workspace's
+    // closure counts: a leftover package nothing needs decides no version.
+    if let Some(ws) = snap.apps.iter().position(|u| u.id == snap.workspace_app) {
+        let needed = topology.closure(app_refs[ws]);
+        for (from, dep) in too_old {
+            if needed.contains(&from) {
+                topology.add_missing_dependency(dep);
             }
         }
     }

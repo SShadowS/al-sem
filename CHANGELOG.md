@@ -152,6 +152,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `alsem graph` can have an edge into `h:any` from every routine (`via` `parseRecovered` in a broken
     file, the new `codeLost` elsewhere), so a selection takes every test.
 
+### Fixed (ENG-584: a dependency that is not loaded may hold the procedure a bare call means)
+
+- A bare call such as `CopyStr('abc')` in a page or table runs a procedure of the source table, or of
+  an extension of it, when one takes the call. When a dependency that is not loaded could add such a
+  procedure, the resolver still said "the platform's function", so `prove` could answer a false `no`
+  for what that procedure writes. The call is now undecided (`bindingUndecided`) and the answer
+  `unknown`, for the platform names the engine asks about (`full::BARE_VERDICT_NAMES`).
+- The rule, for a source table of another app: every app the caller's app needs, directly or not, must
+  be loaded, and in a version no older than any app the workspace needs requires. A table of the
+  caller's own app keeps its definite answer, since no app it depends on can extend it. A loaded table
+  extension that declares the name and whose target table cannot be read leaves the call undecided too.
+- The warning about undecided calls now names the apps that are missing, too old or unreadable, and
+  says that loading them can give definite answers. A loaded app that is new enough for the first app
+  that declares it, but too old for a later one, gets the "present only at version" warning too.
+- `alsem impact` does not reuse a saved base answer from before this change.
+- With every package loaded nothing changes. With one package left out, 0.4 % of the workspace's calls
+  become undecided; calls inside packages do not change in any of the three:
+
+  | Workspace | Calls in the workspace | Undecided before | Undecided after |
+  |---|---|---|---|
+  | CDO (pinned) | 21,276 | 0 | 0 |
+  | DO | 21,976 | 0 | 0 |
+  | CDO copy without one package it needs | 21,276 | 4 | 84 |
+
+- `analyze --scope all` on that copy: 29,111 findings instead of 29,112. Only
+  `d9-transaction-span-summary` changes (39 to 38): an undecided `Commit` no longer ends a
+  transaction. 33 findings now say that they go through an undecided call (d1, d3, d5, d10, d16, d34),
+  and 6 of them drop from "likely" to "possible".
+- alc 18.0.41 binds the call to the extension's procedure, and rejects it (AL0135) without that app.
+
 ### Fixed (TLS-332: land accepts CARGO_BUILD_JOBS)
 
 - `.kraken/project.yaml` sets `CARGO_BUILD_JOBS` for the whole container, and `scripts/land` refused

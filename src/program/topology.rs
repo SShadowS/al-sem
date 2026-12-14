@@ -10,7 +10,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 #[derive(Default, Clone)]
 pub struct DependencyGraph {
     direct: HashMap<AppRef, Vec<AppRef>>,
-    /// ENG-492: the apps that declare a dependency the snapshot does not hold.
+    /// ENG-492: the apps that declare a dependency the snapshot does not hold as declared, and
+    /// (ENG-584) the apps loaded below a version an app the workspace needs declares.
     missing_dep: HashSet<AppRef>,
 }
 
@@ -22,7 +23,8 @@ impl DependencyGraph {
         }
     }
 
-    /// `from` declares a dependency the snapshot does not hold.
+    /// `from` is not loaded as declared: a dependency of it is missing or too old, or it is
+    /// itself the app that is too old.
     pub fn add_missing_dependency(&mut self, from: AppRef) {
         self.missing_dep.insert(from);
     }
@@ -30,9 +32,12 @@ impl DependencyGraph {
     /// Whether every app of `from`'s closure has each declared dependency loaded:
     /// then no unloaded app can add a member `from` sees (a table extension's procedure).
     pub fn closure_complete(&self, from: AppRef) -> bool {
-        self.closure(from)
-            .iter()
-            .all(|a| !self.missing_dep.contains(a))
+        // Asked per bare call of a common name (ENG-584): no walk when nothing is missing.
+        self.missing_dep.is_empty()
+            || self
+                .closure(from)
+                .iter()
+                .all(|a| !self.missing_dep.contains(a))
     }
 
     /// `from` + all transitively reachable dependencies. Cycle-safe.
