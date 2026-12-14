@@ -8349,25 +8349,11 @@ fn resolve_module_pick_first_base_function_callers_are_a_known_allowlist() {
 
     // (file_name, expected trimmed production call-site line).
     let expected: Vec<(&str, &str)> = vec![
-        // `resolve_bare_with_args`'s scope check (ENG-80; ENG-266 moved it into the
-        // `if` condition, so the line lost its `;`): only an unresolved base is unsearched.
-        (
-            "resolver.rs",
-            ".and_then(|t| graph.resolve_object(from_object.id.app, base_kind, t))",
-        ),
-        (
-            "resolver.rs",
-            "&& let Some(base_obj) = graph.resolve_object(from_object.id.app, base_kind, extends_target)",
-        ),
-        // ENG-595 (reviews r1): the same base lookup as `resolve_in_extension_base`'s, in the
-        // one overload set over own object, base and siblings (`resolve_in_extension_set`) and
-        // in the check whether a page extension's bare record operation is a call
-        // (`bare_record_op_is_a_call`); a collision fails closed (no base candidate).
-        ("resolver.rs", "graph.resolve_object(app, k, target)"),
-        (
-            "resolver.rs",
-            ".and_then(|t| graph.resolve_object(from_object.id.app, ObjectKind::Page, t))",
-        ),
+        // (ENG-613: an extension's base, for the bare call's scope check, Step 2
+        // (`resolve_in_extension_base`, also `this.X()`), the one overload set
+        // (`resolve_in_extension_set`) and `bare_record_op_is_a_call`, goes through
+        // `resolver::extension_base`, i.e. `resolve_object_ref`: a base that is not one
+        // object leaves the call undecided, never "no candidate".)
         (
             "resolver.rs",
             "graph.resolve_object(from, object_kind, target_ref)",

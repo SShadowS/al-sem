@@ -134,6 +134,162 @@ fn extension_base_kind(kind: ObjectKind) -> Option<ObjectKind> {
     }
 }
 
+/// ENG-613: an extension's base, by the fail-closed [`IndexReads::resolve_object_ref`] (as
+/// `receiver::resolve_pageext_base_page` finds a page extension's; the index drops an
+/// `ObsoleteState` `Moved`/`Removed` copy where a live one exists, as `resolve_object` does).
+/// `None`: not an extension kind. `Some(None)`: the base is not known and may declare any
+/// name: the target is no one object (two of the name, outside the closure, or not loaded at
+/// all; code that compiles has a base), or it cannot be read (`#if` copies that extend
+/// different objects).
+fn extension_base<'g>(
+    from_object: &ObjectNode,
+    graph: &'g dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Option<Option<&'g ObjectNode>> {
+    use crate::program::node_extract::ObjectRef;
+    use crate::program::resolve::index::ObjectRefResolution;
+    let kind = extension_base_kind(from_object.id.kind)?;
+    let Some(target) = from_object.extends_target.as_deref() else {
+        return Some(None);
+    };
+    let base_ref = ObjectRef::Name {
+        raw: target.into(),
+        normalized_lc: target.fold_identifier(),
+    };
+    Some(
+        match index.resolve_object_ref(graph, from_object.id.clone(), kind, &base_ref) {
+            ObjectRefResolution::Unique(id) => graph.object_first(&id),
+            ObjectRefResolution::Ambiguous
+            | ObjectRefResolution::OutOfClosure
+            | ObjectRefResolution::Unresolved => None,
+        },
+    )
+}
+
+/// ENG-613: whether a hit in an extension whose base is not known still stands. Own object,
+/// base and siblings are one overload set (SCOPES.md "After sol's review"), so an unknown base
+/// may hold a better fit. Two hits cannot lose:
+/// - a call with no arguments: a base procedure that takes it has the same (empty) parameters;
+/// - the own object's one candidate of the call's arity, every argument exactly its parameter
+///   ([`arg_is_exact`]).
+///
+/// An extension's procedure with its base's exact parameters binds the bare call (alc 18.0.41,
+/// probes `owneq`/`owneqx`, SCOPES.md "Own and base with identical parameters": error AL0440 in
+/// one app, only warning AL0523 across apps), as does one that differs from the base's only by
+/// `var` (probe `xvar`, both directions, no diagnostic), and own wins over a sibling (SCOPES.md,
+/// the sibling table). Only a hit that binds routines stands; a miss or an unknown is the base's.
+#[allow(clippy::too_many_arguments)] // the bare call's own identity/lookup inputs.
+fn hit_stands_over_unknown_base(
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    hit: Option<&(DispatchShape, Vec<Route>)>,
+    args: &[ArgDispatchInfo],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+) -> bool {
+    let Some((_, routes)) = hit else {
+        return false;
+    };
+    let binds = |r: &Route| {
+        matches!(
+            r.target,
+            RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
+        )
+    };
+    if routes.is_empty() || !routes.iter().all(binds) {
+        return false;
+    }
+    if arity == 0 {
+        return true;
+    }
+    let mut own = graph
+        .routines_named(&from_object.id, name_lc)
+        .filter(|r| !r.is_trigger && r.id.params_count == arity);
+    let (Some(only), None) = (own.next(), own.next()) else {
+        return false;
+    };
+    // The calling object has code, so its candidate is a source one with declared parameters.
+    let Some(meta) = surface.get(&only.id) else {
+        return false;
+    };
+    matches!(routes.as_slice(), [r] if matches!(&r.target, RouteTarget::Routine(rid) if *rid == only.id))
+        && !meta.parse_incomplete
+        && args.len() == arity
+        && meta.params.len() == arity
+        && meta.params.iter().zip(args).all(|(p, a)| {
+            p.ty.as_deref()
+                .is_some_and(|ty| arg_is_exact(a, ty, p.by_ref, &from_object.id, graph, index))
+        })
+}
+
+/// ENG-613: an argument that is exactly its parameter (declared type text `ty`): not a literal
+/// (a literal converts), a `var` parameter given a var-passable argument, and the same type:
+/// canonical and full text (length included) equal; or, for a `Record` whose table does not
+/// resolve on one side or both, the same table as written ([`written_record`]): two names that
+/// resolve in the same scope denote the same table, loaded or not. Anything not read is not
+/// exact.
+fn arg_is_exact(
+    a: &ArgDispatchInfo,
+    ty: &str,
+    by_ref: bool,
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    use crate::program::resolve::arg_dispatch::dispatch_canonical_type_text;
+    if a.literal_kind.is_some() || (by_ref && !a.var_passable) {
+        return false;
+    }
+    if let (Some(arg), Some(param)) = (
+        &a.canonical,
+        dispatch_canonical_type_text(ty, from, graph, index),
+    ) {
+        // An object type's identity is the object; a scalar's text carries its length.
+        return *arg == param
+            && (matches!(
+                param,
+                crate::program::resolve::arg_dispatch::CanonicalArgType::Object(_)
+            ) || a.exact_text.as_deref()
+                == Some(crate::program::sig_fp::normalize_type_text(ty).as_str()));
+    }
+    matches!(
+        (a.exact_text.as_deref().and_then(written_record), written_record(ty)),
+        (Some(arg), Some(param)) if arg == param
+    )
+}
+
+/// ENG-613: a `Record` type's table as written: its name's segments (unquoted, folded; more
+/// than one when a namespace qualifies it, never stripped: two namespaces may hold one name),
+/// and whether it is `temporary`. `None`: not a `Record`, or no name (a number, or nothing).
+fn written_record(text: &str) -> Option<(Vec<String>, bool)> {
+    let (keyword, rest) = text.trim().split_once(char::is_whitespace)?;
+    if !keyword.eq_ignore_ascii_case("record") {
+        return None;
+    }
+    let rest = rest.trim();
+    let (name, temporary) = match rest.rsplit_once(char::is_whitespace) {
+        Some((head, last)) if last.eq_ignore_ascii_case("temporary") => (head.trim(), true),
+        _ => (rest, false),
+    };
+    let mut segments = vec![String::new()];
+    let mut quoted = false;
+    for c in name.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '.' if !quoted => segments.push(String::new()),
+            _ => segments.last_mut()?.push(c),
+        }
+    }
+    let segments: Vec<String> = segments
+        .iter()
+        .map(|s| s.trim().fold_identifier())
+        .collect();
+    let number = !name.starts_with('"') && name.parse::<i64>().is_ok();
+    (!number && segments.iter().all(|s| !s.is_empty())).then_some((segments, temporary))
+}
+
 /// Build a `Route` for a resolved routine.
 ///
 /// - If the routine is in the `DeclSurface` (source-bearing): `Evidence::Source` +
@@ -2026,8 +2182,10 @@ enum ExtensionBase {
     Resolved(DispatchShape, Vec<Route>),
     /// A candidate exists but access excludes it, with the reason.
     Excluded(UnknownReason),
-    /// Not an extension, base unresolved, or no candidate.
+    /// Not an extension, or no candidate.
     Miss,
+    /// ENG-613: the base is not known ([`extension_base`]): it may hold any name.
+    Unknown,
 }
 
 /// An extension's (access-filtered) base-object lookup — the bare call's
@@ -2052,15 +2210,10 @@ fn resolve_in_extension_base(
     args: &[ArgDispatchInfo],
     build: &[(String, bool)],
 ) -> ExtensionBase {
-    // The same audited call site the bare call's Step 2 always had
-    // (`resolve_module_pick_first_base_function_callers_are_a_known_allowlist`).
-    let base_obj = if let Some(base_kind) = extension_base_kind(from_object.id.kind)
-        && let Some(extends_target) = from_object.extends_target.as_deref()
-        && let Some(base_obj) = graph.resolve_object(from_object.id.app, base_kind, extends_target)
-    {
-        base_obj
-    } else {
-        return ExtensionBase::Miss;
+    let base_obj = match extension_base(from_object, graph, index) {
+        Some(Some(base_obj)) => base_obj,
+        Some(None) => return ExtensionBase::Unknown,
+        None => return ExtensionBase::Miss,
     };
     let base_id = base_obj.id.clone();
     let base_tier = base_obj.tier;
@@ -2221,11 +2374,12 @@ pub(crate) fn bare_record_op_is_a_call(
             .routines_named(o, name_lc)
             .any(|r| !r.is_trigger && r.access != Access::Local)
     };
-    let base_declares = from_object
-        .extends_target
-        .as_deref()
-        .and_then(|t| graph.resolve_object(from_object.id.app, ObjectKind::Page, t))
-        .is_some_and(|b| declares(&b.id));
+    // ENG-613: a base that is not known may declare it.
+    let base_declares = match extension_base(from_object, graph, index) {
+        Some(Some(b)) => declares(&b.id),
+        Some(None) => true,
+        None => false,
+    };
     let siblings = sibling_extensions(from_object, name_lc, arity, graph, index);
     base_declares || siblings.undecided || siblings.found.iter().any(|(e, _)| declares(e))
 }
@@ -2271,12 +2425,8 @@ fn resolve_in_extension_set(
     add(caller, from_object.tier, true, &|rid: &RoutineNodeId| {
         routine_candidate_is_visible(rid, caller, graph, index)
     });
-    // The base, by the same audited call site Step 2 always had
-    // (`resolve_module_pick_first_base_function_callers_are_a_known_allowlist`).
-    let base = extension_base_kind(caller.kind).and_then(|k| {
-        let target = from_object.extends_target.as_deref()?;
-        graph.resolve_object(app, k, target)
-    });
+    // The base, as Step 2 finds it; one not known is the caller's to handle (ENG-613).
+    let base = extension_base(from_object, graph, index).flatten();
     if let Some(base) = base {
         add(&base.id, base.tier, false, &|rid: &RoutineNodeId| {
             object_access_visible_from(
@@ -2436,16 +2586,11 @@ pub(crate) fn resolve_bare_with_args(
     // `scope_complete` (`full::PlatformVerdict`), so only they pay for its scope checks; every
     // other bare call skips them (each was a recorded index query per call site in a session).
     let wants_scope = crate::program::resolve::full::BARE_VERDICT_NAMES.contains(&name_lc);
-    if wants_scope
-        && let Some(base_kind) = extension_base_kind(from_object.id.kind)
-        && from_object
-            .extends_target
-            .as_deref()
-            .and_then(|t| graph.resolve_object(from_object.id.app, base_kind, t))
-            .is_none()
-    {
-        // ENG-266: only an unresolved base is unsearched; a symbol-only one lists every
-        // member a bare call from here can bind to.
+    // ENG-613 (was ENG-80's verdict names only): a base that is not known is unsearched, for
+    // every name. ENG-266: a symbol-only base is searched; it lists every member a bare call
+    // from here can bind to.
+    let base_unknown = matches!(extension_base(from_object, graph, index), Some(None));
+    if base_unknown {
         *scope_complete = false;
     }
     let is_report = matches!(
@@ -2538,8 +2683,28 @@ pub(crate) fn resolve_bare_with_args(
         ) {
             ExtensionBase::Resolved(shape, routes) => own_hit = Some((shape, routes)),
             ExtensionBase::Excluded(r) => note_excluded(r, &mut reason, scope_complete),
-            ExtensionBase::Miss => {}
+            // `base_unknown` (below).
+            ExtensionBase::Miss | ExtensionBase::Unknown => {}
         }
+    }
+    // ENG-613: the base the extension names is not known; it may take the call.
+    if base_unknown
+        && !by_id
+        && !hit_stands_over_unknown_base(
+            from_object,
+            name_lc,
+            arity,
+            own_hit.as_ref(),
+            args,
+            graph,
+            index,
+            surface,
+        )
+    {
+        own_hit = Some((
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::ReceiverOutOfClosure)],
+        ));
     }
     // ENG-595: own object, base and siblings miss, and a package is missing or below the
     // version an app needs: the base or a sibling it would load may declare the name.
@@ -4525,7 +4690,7 @@ pub(crate) fn resolve_member_with_args(
         }
         ReceiverType::SelfObject => {
             // Dispatch to the calling object's own declared procedures.
-            if let Some((shape, routes)) = resolve_in_object(
+            let own = resolve_in_object(
                 &from_object.id,
                 from_object.tier,
                 method_lc,
@@ -4536,7 +4701,24 @@ pub(crate) fn resolve_member_with_args(
                 surface,
                 args,
                 build,
-            ) {
+            );
+            // ENG-613: an extension's base that is not known may take `this.X()` as it may a
+            // bare call.
+            if matches!(extension_base(from_object, graph, index), Some(None))
+                && !hit_stands_over_unknown_base(
+                    from_object,
+                    method_lc,
+                    arity,
+                    own.as_ref(),
+                    args,
+                    graph,
+                    index,
+                    surface,
+                )
+            {
+                return member_unknown_route(UnknownReason::ReceiverOutOfClosure);
+            }
+            if let Some((shape, routes)) = own {
                 (shape, routes)
             } else {
                 // Not declared by the object itself: an extension's `this`
@@ -4553,6 +4735,10 @@ pub(crate) fn resolve_member_with_args(
                 ) {
                     ExtensionBase::Resolved(shape, routes) => (shape, routes),
                     ExtensionBase::Excluded(r) => member_unknown_route(r),
+                    // Returned above already; kept for the match.
+                    ExtensionBase::Unknown => {
+                        member_unknown_route(UnknownReason::ReceiverOutOfClosure)
+                    }
                     // Method not found — the receiver (from_object itself) IS
                     // resolved by construction; tag its tier (reason-split
                     // Task 2).

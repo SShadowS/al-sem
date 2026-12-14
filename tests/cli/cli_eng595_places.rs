@@ -1127,14 +1127,59 @@ fn a_table_not_known_for_every_build_and_the_dataitem_then_request_page() {
     let e = edges(&ws);
     assert_eq!(
         e.unknown_by_reason,
-        serde_json::json!({"bindingUndecided": 1, "receiverOutOfClosure": 3}),
-        "the TableNo, the copies' record, the two-table page's StrLen; CallsP's CopyStr"
+        // ENG-613: CallsP's `P(...)` is the fourth `receiverOutOfClosure`: the base it may
+        // find a better `P` in is not loaded. It was `ambiguousResolved` (6c, below); the twin
+        // `a_platform_call_whose_scope_is_open_types_no_overload` keeps that pin.
+        serde_json::json!({"bindingUndecided": 1, "receiverOutOfClosure": 4}),
+        "the TableNo, the copies' record, the two-table page's StrLen, CallsP's P; CallsP's \
+         CopyStr"
     );
     // Reviews r1 6c: the report extension's base is not loaded, so it may declare a `CopyStr`
     // of another return type. The call is undecided (its verdict's scope is open: ENG-382's
-    // `bindingUndecided` above), and its type is no answer either: `P(...)` cannot pick
-    // `P(Text)` by it and stays between its two overloads.
+    // `bindingUndecided` above).
     assert_eq!(e.catalog, 0, "no platform call is sure");
+    // ENG-613: was 1 (`P` between its two overloads); now `P` is undecided as a whole.
+    assert_eq!(e.ambiguous, 0, "CallsP's P: its base is not loaded");
+}
+
+/// Reviews r1 6c (twin of the CallsP row above, whose base ENG-613 makes undecided): a loaded
+/// base, and a declared dependency not loaded, which leaves `CopyStr`'s scope open. Its type is
+/// no answer: `P(...)` cannot pick `P(Text)` by it and stays between its two overloads.
+#[test]
+fn a_platform_call_whose_scope_is_open_types_no_overload() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let missing = r#"{"id":"59500000-0000-4000-8000-000000000199","name":"UT Missing","publisher":"t","version":"1.0.0.0"}"#;
+    write(
+        &ws.join("app.json"),
+        &app_json("61", "UT Open", "", &[missing.to_string()]),
+    );
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(
+        &ws.join("src/Objects.al"),
+        &expand(
+            r#"report 50640 "UT C Open Report"
+{
+}
+reportextension 50641 "UT C Open Ext" extends "UT C Open Report"
+{
+    procedure CallsP()
+    begin
+        P(CopyStr('abc', 1));
+    end;
+
+    %P(T: Text)%
+    @P(I: Integer)@
+}
+"#,
+        ),
+    );
+    let e = edges(&ws);
+    assert_eq!(
+        e.unknown_by_reason,
+        serde_json::json!({"bindingUndecided": 1}),
+        "CallsP's CopyStr: a missing package may extend the base with one"
+    );
     assert_eq!(e.ambiguous, 1, "CallsP's P: its argument is not typed");
 }
 
@@ -1395,5 +1440,274 @@ fn implicit_with_is_read_where_the_object_and_its_request_page_start() {
         e.unknown_by_reason,
         serde_json::json!({}),
         "every state decided"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// ENG-613: an extension whose base is not one object
+// ---------------------------------------------------------------------------
+
+/// A page extension over a page no loaded app declares, implicit `with` off (so no record
+/// place answers first; the base page's table is not known either).
+const GONE: &str = r#"#pragma implicitwith disable
+pageextension 50800 "UT Gone Ext" extends "UT Gone Page"
+{
+    procedure CallsG1()
+    begin
+        G(1);
+    end;
+
+    procedure CallsH0()
+    begin
+        H();
+    end;
+
+    procedure CallsLen()
+    var
+        I: Integer;
+    begin
+        I := StrLen('abc');
+    end;
+
+    procedure CallsInsert()
+    begin
+        Insert(true);
+    end;
+
+    procedure CallsXExact()
+    var
+        J: Integer;
+    begin
+        X(J);
+    end;
+
+    procedure CallsYType()
+    var
+        J: Integer;
+    begin
+        Y(J);
+    end;
+
+    procedure CallsWVar()
+    begin
+        W(Database::"UT Tab");
+    end;
+
+    procedure CallsZUnknown()
+    var
+        J: Integer;
+    begin
+        Z(J + 1);
+    end;
+
+    @G(I: Integer)@
+    @H@
+    @X(N: Integer)@
+    @Y(N: Decimal)@
+    @W(var N: Integer)@
+    @Z(N: Integer)@
+}
+"#;
+
+/// A table extension over a table name two dependencies declare (the extension names neither
+/// app's object by namespace).
+const AMB_EXT: &str = r#"tableextension 50812 "UT Amb Ext" extends "UT Amb Tab"
+{
+    procedure CallsF1()
+    begin
+        F(1);
+    end;
+
+    procedure CallsK0()
+    begin
+        K();
+    end;
+
+    procedure CallsThisF1()
+    begin
+        this.F(1);
+    end;
+
+    procedure CallsThisK0()
+    begin
+        this.K();
+    end;
+
+    @F(I: Integer)@
+    @K@
+}
+"#;
+
+/// An extension whose base is not one object (not loaded, or two of the name) may find any
+/// name there: a bare call or `this.X()` is undecided, the own object's hit included, but for
+/// a call with no arguments, or one whose every argument is exactly the own object's one
+/// candidate's parameter (alc 18.0.41 `owneq`/`owneqx`: the base cannot beat it).
+#[test]
+fn an_extension_whose_base_is_not_one_object_leaves_its_calls_undecided() {
+    // Not loaded (Step 2 in the one overload set, `resolve_in_extension_set`; and
+    // `bare_record_op_is_a_call`). Precondition: no app declares "UT Gone Page".
+    let gone = tempfile::tempdir().unwrap();
+    let ws = gone.path().join("ws");
+    write(&ws.join("app.json"), &app_json("33", "UT Gone", "", &[]));
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/Gone.al"), &expand(GONE));
+    check(
+        &ws,
+        &[
+            // The own `G(Integer)`: the base may hold a better fit.
+            (50800, "CallsG1", UNDECIDED),
+            // The own `H()` takes a call with no arguments.
+            (50800, "CallsH0", OWN),
+            // Every name, not only the ones a verdict reads (`StrLen` is not one).
+            (50800, "CallsLen", UNDECIDED),
+            // The own one `X(Integer)`, given an Integer variable: exact, it stands.
+            (50800, "CallsXExact", OWN),
+            // The own one `Y(Decimal)`, given an Integer: the base may hold `Y(Integer)`.
+            (50800, "CallsYType", UNDECIDED),
+            // The own one `W(var Integer)`, given a number no `var` can take: not exact.
+            (50800, "CallsWVar", UNDECIDED),
+            // `J + 1` is not typed here: not exact.
+            (50800, "CallsZUnknown", UNDECIDED),
+        ],
+    );
+    let e = edges(&ws);
+    assert_eq!(
+        e.unknown_by_reason,
+        serde_json::json!({"receiverOutOfClosure": 6}),
+        "CallsG1, CallsLen, CallsYType, CallsWVar, CallsZUnknown and CallsInsert: `Insert(true)` \
+         may be the base's procedure, so it is a call, undecided"
+    );
+    assert_eq!(e.catalog, 0, "no platform function is sure");
+
+    // Two of the name (Step 2 in `resolve_in_extension_base`, a table extension's path, and
+    // `this.X()`). Precondition: apps A30 and A31 each declare "UT Amb Tab"; W names both. With
+    // `obsolete`, A31's copy is `ObsoleteState = Moved` and gives way to A30's live one.
+    let amb_ws = |root: &Path, obsolete: bool| {
+        for (end, id) in [("30", 50810), ("31", 50811)] {
+            let state = if obsolete && end == "31" {
+                "    ObsoleteState = Moved;\n"
+            } else {
+                ""
+            };
+            write(
+                &root.join(format!("a{end}/app.json")),
+                &app_json(end, &format!("UT A{end}"), "", &[]),
+            );
+            write(
+                &root.join(format!("a{end}/src/A.al")),
+                &format!(
+                    "table {id} \"UT Amb Tab\"\n{{\n{state}    fields {{ field(1; Code; Code[20]) {{ }} }}\n    keys {{ key(PK; Code) {{ }} }}\n}}\n"
+                ),
+            );
+        }
+        let ws = root.join("ws");
+        write(
+            &ws.join("app.json"),
+            &app_json(
+                "32",
+                "UT Amb",
+                "",
+                &[
+                    dep("30", "UT A30", "1.0.0.0"),
+                    dep("31", "UT A31", "1.0.0.0"),
+                ],
+            ),
+        );
+        write(
+            &ws.join("al-sem.dependencies.json"),
+            r#"{"sources":["../a30","../a31"]}"#,
+        );
+        write(&ws.join("src/Tables.al"), TABLES);
+        write(&ws.join("src/Ext.al"), &expand(AMB_EXT));
+        ws
+    };
+    let amb = tempfile::tempdir().unwrap();
+    check(
+        &amb_ws(amb.path(), false),
+        &[
+            (50812, "CallsF1", UNDECIDED),
+            (50812, "CallsK0", OWN),
+            (50812, "CallsThisF1", UNDECIDED),
+            (50812, "CallsThisK0", OWN),
+        ],
+    );
+
+    // A live base and an obsolete (`Moved`) copy of its name: the live one is the base, it has
+    // no `F`, so the own `F(Integer)` takes the call, decided.
+    let obsolete = tempfile::tempdir().unwrap();
+    check(
+        &amb_ws(obsolete.path(), true),
+        &[(50812, "CallsF1", OWN), (50812, "CallsThisF1", OWN)],
+    );
+
+    // No target to read: the extension's `#if` copies extend two tables, so the base is not
+    // known. Precondition: both copies declare the same procedures.
+    let no_target = tempfile::tempdir().unwrap();
+    let ws = no_target.path().join("ws");
+    write(
+        &ws.join("app.json"),
+        &app_json("34", "UT NoTarget", "", &[]),
+    );
+    write(&ws.join("src/Tables.al"), TABLES);
+    let copy = |table: &str| expand(AMB_EXT).replace("\"UT Amb Tab\"", &format!("\"{table}\""));
+    write(
+        &ws.join("src/Ext.al"),
+        &format!(
+            "#if CLEAN\n{}#else\n{}#endif\n",
+            copy("UT Tab"),
+            copy("UT Tab2")
+        ),
+    );
+    check(
+        &ws,
+        &[(50812, "CallsF1", UNDECIDED), (50812, "CallsK0", OWN)],
+    );
+}
+
+/// A table extension over a table no loaded app declares (r0-corpus/ws-d40's shape): `Rec` is a
+/// `Record` of the target as written.
+const LOST_EXT: &str = r#"tableextension 50820 "UT Lost Ext" extends "UT Lost Tab"
+{
+    trigger OnAfterInsert()
+    begin
+        TouchSame(Rec);
+    end;
+
+    trigger OnAfterModify()
+    begin
+        TouchOther(Rec);
+    end;
+
+    trigger OnAfterDelete()
+    begin
+        TouchQualified(Rec);
+    end;
+
+    @local TouchSame(var C: Record "UT Lost Tab")@
+    @local TouchOther(var C: Record "UT Other Tab")@
+    @local TouchQualified(var C: Record Lost.Ns."UT Lost Tab")@
+}
+"#;
+
+/// ENG-613: a `Record` argument and parameter whose tables do not resolve are exact when the
+/// tables as written are the same name: both unqualified and equal, or both qualified and equal
+/// (a namespace is never stripped: two namespaces may hold one name), `temporary` alike.
+#[test]
+fn a_record_of_a_table_not_loaded_is_exact_by_its_written_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(&ws.join("app.json"), &app_json("35", "UT Lost", "", &[]));
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/Lost.al"), &expand(LOST_EXT));
+    check(
+        &ws,
+        &[
+            // `Rec` is `Record "UT Lost Tab"`, the parameter's type as written: OWN.
+            (50820, "OnAfterInsert", OWN),
+            // Another name: the base may hold a better fit.
+            (50820, "OnAfterModify", UNDECIDED),
+            // Qualified against unqualified: not the same name as written.
+            (50820, "OnAfterDelete", UNDECIDED),
+        ],
     );
 }

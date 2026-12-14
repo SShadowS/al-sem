@@ -877,7 +877,22 @@ fn type_one_arg(
                             literal_kind: None,
                             var_passable: true,
                         },
-                        _ => ArgDispatchInfo::untyped(),
+                        // ENG-613: a table extension's record whose table does not resolve
+                        // is still a `Record` of its target as written (only
+                        // `resolver::written_record` reads it; untyped for every pick).
+                        _ => match object_by_id(graph, from)
+                            .filter(|o| o.id.kind == ObjectKind::TableExtension)
+                            .and_then(|o| o.extends_target.as_deref())
+                        {
+                            Some(target) => ArgDispatchInfo {
+                                exact_text: Some(normalize_type_text(&format!(
+                                    "Record \"{target}\""
+                                ))),
+                                var_passable: true,
+                                ..ArgDispatchInfo::untyped()
+                            },
+                            None => ArgDispatchInfo::untyped(),
+                        },
                     }
                 }
                 // Not in caller scope, inside an object with an implicit

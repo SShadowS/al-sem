@@ -186,6 +186,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page's, or a page extension's base page's), a dataitem or record table that is not loaded, and, for
   the platform names a verdict reads, an extension whose base or sibling may sit in a package that is
   not loaded, is loaded below the version required, or whose symbols did not parse.
+- ENG-613: an extension whose base is not one object (no loaded app declares it, two apps declare
+  that name, or its `#if` copies extend different objects) now leaves a bare call or `this.X()`
+  undecided for every name, not only the platform names a verdict reads. Before, the call bound to
+  the own object, another extension or the platform as if the base held nothing. The own object's
+  procedure still takes a call with no arguments, and a call whose every argument is exactly the
+  parameter of its one procedure of that many parameters (same type, a variable for a `var`
+  parameter; a literal never counts): alc binds the extension's own procedure even when the base
+  declares the same parameters. A record whose table is not loaded counts as the same type when
+  the table is written with the same name (namespace included); a table extension's `Rec` is a
+  record of its target as written. A bare record operation in a page extension whose base is not
+  known is resolved as a call too.
 - The IR keeps the request page tables (`ObjectDecl::request_page_tables`, IR cache format 6) and the
   graph whether a page's table is known in every build (pack schema 27).
 - This moves no answer on the pinned CDO workspace or on DO today: no bare call changes its target or
