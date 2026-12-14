@@ -124,7 +124,7 @@ use crate::program::resolve::receiver::{
     unquote_identifier,
 };
 use crate::program::resolve::resolver::{
-    resolve_bare, resolve_member, routine_node_for_type_query,
+    resolve_bare_in_routine, resolve_member, routine_node_for_type_query,
 };
 use crate::program::sig_fp::normalize_type_text;
 
@@ -1248,6 +1248,7 @@ fn type_one_arg(
         } => match &file.ir.expr(*function).kind {
             ExprKind::Identifier(fname) | ExprKind::QuotedIdentifier(fname) => {
                 type_call_result_arg_bare(
+                    file,
                     fname,
                     inner_args.len(),
                     routine,
@@ -1478,6 +1479,7 @@ fn type_one_arg(
 ///    / an unproven builtin-precedence collision).
 #[allow(clippy::too_many_arguments)]
 fn type_call_result_arg_bare(
+    file: &AlFile,
     fname: &str,
     inner_arity: usize,
     routine: &RoutineDecl,
@@ -1506,7 +1508,9 @@ fn type_call_result_arg_bare(
     let Some(from_object) = object_by_id(graph, from) else {
         return ArgDispatchInfo::untyped();
     };
-    let (_shape, routes) = resolve_bare(
+    let (_shape, routes) = resolve_bare_in_routine(
+        file,
+        routine,
         from_object,
         &fname_lc,
         inner_arity,

@@ -872,7 +872,15 @@ const H3_WS: &str = r#"codeunit 54910 "H3 Use"
 /// `notes.guards = Some(set.guards)` → `let _ = set.guards`) → no `D1` guard; this fails.
 #[test]
 fn shape3_a_dependency_witness_prints_its_guard_from_the_terminal_route() {
-    for pre in ["with L do ", ""] {
+    // ENG-595: in `with L do ... Show()`, `L` takes the bare name `Show` before the codeunit
+    // does (alc 18.0.41) and the call site does not carry L, so that call is undecided (ENG-605
+    // makes it definite) and there is no witness: unknown. `this.Show()`, which no `with` can
+    // take, keeps the undecided guard's printout.
+    for (pre, call) in [
+        ("with L do ", "Show();"),
+        ("", "Show();"),
+        ("with L do ", "this.Show();"),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(ws.join("src")).unwrap();
@@ -888,7 +896,10 @@ fn shape3_a_dependency_witness_prints_its_guard_from_the_terminal_route() {
             r#"{{"RuntimeVersion":"15.0","Tables":[{{"Id":50860,"Name":"H3 T","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}],"Codeunits":[{{"Id":50861,"Name":"H3 Dep","Methods":[{{"Name":"D1","Parameters":[]}}]}}],"AppId":"{H3_DEP_GUID}","Name":"H3Dep","Publisher":"t","Version":"1.0.0.0"}}"#
         );
         assert_eq!(H3_DEP.matches("PRE").count(), 1);
-        let dep = H3_DEP.replace("PRE", pre);
+        assert_eq!(H3_DEP.matches("then Show();").count(), 1);
+        let dep = H3_DEP
+            .replace("PRE", pre)
+            .replace("then Show();", &format!("then {call}"));
         crate::symbol_app::write_source_app(
             &ws.join(".alpackages/t_H3Dep_1.0.0.0.app"),
             H3_DEP_GUID,
@@ -899,7 +910,11 @@ fn shape3_a_dependency_witness_prints_its_guard_from_the_terminal_route() {
             "",
         );
         let p = prove(&ws, "H3 Use::W", "reaches-ui", &[]);
-        assert_eq!(p.answer(), "yes", "{pre:?}: {}", p.raw);
+        if pre == "with L do " && call == "Show();" {
+            assert_eq!(p.answer(), "unknown", "{pre:?} {call}: {}", p.raw);
+            continue;
+        }
+        assert_eq!(p.answer(), "yes", "{pre:?} {call}: {}", p.raw);
         let g = &p.v["payload"]["result"]["evidence"][0]["routeGuards"];
         assert!(
             g.as_array()

@@ -173,7 +173,7 @@ use crate::program::resolve::recordref_returns::{
     RecordRefFamilyKind, recordref_family_return_kind,
 };
 use crate::program::resolve::resolver::{
-    implicit_rec_table_id, resolve_bare, resolve_member, routine_node_for_type_query,
+    implicit_rec_table_id, resolve_bare_in_routine, resolve_member, routine_node_for_type_query,
 };
 
 // ---------------------------------------------------------------------------
@@ -986,6 +986,24 @@ impl ImplicitWith {
             Some(false) => Self::On,
             None => Self::NotKnown,
         }
+    }
+
+    /// [`Self::of`] for `from_object`, whose declaration is in `file`: the reader a type lookup
+    /// uses, so it answers as the call search does (ENG-595). [`Self::NotKnown`] when `file` holds
+    /// no declaration of it.
+    pub(crate) fn of_node(graph: &dyn GraphReads, from_object: &ObjectNode, file: &AlFile) -> Self {
+        use crate::program::node::ObjKey;
+        let id = &from_object.id;
+        file.objects
+            .iter()
+            .find(|o| {
+                o.kind == id.kind
+                    && match &id.key {
+                        ObjKey::Id(n) => o.id == Some(*n),
+                        ObjKey::Name(name) => o.name.fold_identifier() == name.fold_identifier(),
+                    }
+            })
+            .map_or(Self::NotKnown, |o| Self::of(graph, id.app, o))
     }
 }
 
@@ -3006,7 +3024,9 @@ fn infer_call_result_receiver(
     //    has no single unambiguous return type to type-query, so the
     //    `[route]` slice pattern's `else` arm already declines correctly —
     //    no explicit shape check needed.
-    let (_shape, routes) = resolve_bare(
+    let (_shape, routes) = resolve_bare_in_routine(
+        file,
+        routine,
         from_object,
         &function_lc,
         args.len(),

@@ -7308,8 +7308,13 @@ report 50805 RX
                 .find(|c| c.subject == r.stable_routine_id)
                 .unwrap_or_else(|| panic!("{caller}: a coverage record"));
             let reasons: Vec<&str> = cov.reasons.iter().map(|s| &**s).collect();
+            // ENG-595: `Parenless` also calls `BareMessage()` inside `with L do`. A `with`'s
+            // variable takes a bare name before the codeunit does (alc 18.0.41), and the call site
+            // does not carry L, so that call is undecided too: an unresolved call of its own.
+            let other_unresolved = caller == "Parenless";
             assert!(
-                reasons.contains(&BINDING_UNDECIDED) && !reasons.contains(&"unresolved-call"),
+                reasons.contains(&BINDING_UNDECIDED)
+                    && reasons.contains(&"unresolved-call") == other_unresolved,
                 "{caller}: coverage reasons {reasons:?}"
             );
         }

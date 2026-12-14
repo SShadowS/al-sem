@@ -1894,8 +1894,8 @@ fn platform_takes_bare_call(name_lc: &str, arity: usize, args: &[ArgDispatchInfo
 /// `with_state` is the call site's [`WithState`] (beyond-1B.3b Task 3): Step 3
 /// (implicit-Rec) only runs when this is `NoWithProven` — see the module doc
 /// and [`WithState`] itself for the two-signal fail-closed soundness
-/// argument. Every OTHER precedence step is unaffected by `with_state` (a
-/// `with` block does not change own-object/extension-base/builtin lookup).
+/// argument. Inside a `with` a name the own object or its base declares is
+/// undecided: the `with`'s variable takes it when it has one (ENG-595).
 ///
 /// Returns `(DispatchShape, Vec<Route>)` (Task 4, sigfp-and-ambiguous-
 /// reclassification plan — the file's own tuple convention, mirroring
@@ -1925,6 +1925,44 @@ pub fn resolve_bare(
         &[],
         None,
         crate::program::resolve::receiver::ImplicitWith::On,
+        &mut true,
+    )
+}
+
+/// [`resolve_bare`] for a reader that asks what a bare call in `routine` (declared in `file`)
+/// returns: the same places in the same order as the call search, the dataitem's table and the
+/// object's implicit `with` included (ENG-595).
+#[allow(clippy::too_many_arguments)] // `resolve_bare`'s inputs plus the routine and its file.
+pub(crate) fn resolve_bare_in_routine(
+    file: &al_syntax::ir::AlFile,
+    routine: &al_syntax::ir::RoutineDecl,
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    with_state: WithState,
+) -> (DispatchShape, Vec<Route>) {
+    use crate::program::resolve::receiver::{ImplicitWith, resolve_report_implicit_rec_table};
+    let report_rec_table = matches!(
+        from_object.id.kind,
+        ObjectKind::Report | ObjectKind::ReportExtension
+    )
+    .then(|| resolve_report_implicit_rec_table(routine, from_object, graph, index))
+    .flatten();
+    resolve_bare_with_args(
+        from_object,
+        name_lc,
+        arity,
+        graph,
+        index,
+        surface,
+        with_state,
+        &[],
+        &[],
+        report_rec_table.as_ref(),
+        ImplicitWith::of_node(graph, from_object, file),
         &mut true,
     )
 }
@@ -2015,8 +2053,8 @@ fn resolve_in_extension_base(
 ///
 /// `report_rec_table` (S9.0e): in a report dataitem trigger, the dataitem's
 /// table (`receiver::resolve_report_implicit_rec_table` of the calling
-/// routine). A bare call there falls back to that table's procedures, as a
-/// page's falls back to its SourceTable. `None` elsewhere.
+/// routine). A bare call there binds to that table's procedures before the
+/// report's own, as a page's binds to its SourceTable's (ENG-595). `None` elsewhere.
 ///
 /// `scope_complete` (ENG-80, spec §4.1 rule 3): cleared when a scope before the
 /// catalog could not be searched in full, so a `Catalog` route then does NOT prove
@@ -2071,8 +2109,12 @@ pub(crate) fn resolve_bare_with_args(
         // member a bare call from here can bind to.
         *scope_complete = false;
     }
+    let is_report = matches!(
+        from_object.id.kind,
+        ObjectKind::Report | ObjectKind::ReportExtension
+    );
     // 1. Own object.
-    if let Some((shape, routes)) = resolve_in_object(
+    let mut own_hit = resolve_in_object(
         &from_object.id,
         from_object.tier,
         name_lc,
@@ -2083,9 +2125,7 @@ pub(crate) fn resolve_bare_with_args(
         surface,
         args,
         build,
-    ) {
-        return (shape, routes);
-    }
+    );
 
     // Task 3: running diagnostic reason for the eventual Step 5 fallback, in
     // case no earlier step resolves. Steps 2/3 below OVERWRITE this with a
@@ -2108,19 +2148,46 @@ pub(crate) fn resolve_bare_with_args(
     // declines entirely (no `resolve_in_object` call) and falls through to
     // Step 3/4/5, exactly like the pre-existing "no candidate at all"
     // fallthrough shape.
-    match resolve_in_extension_base(
-        from_object,
-        name_lc,
-        arity,
-        graph,
-        index,
-        surface,
-        args,
-        build,
-    ) {
-        ExtensionBase::Resolved(shape, routes) => return (shape, routes),
-        ExtensionBase::Excluded(r) => note_excluded(r, &mut reason, scope_complete),
-        ExtensionBase::Miss => {}
+    if own_hit.is_none() {
+        match resolve_in_extension_base(
+            from_object,
+            name_lc,
+            arity,
+            graph,
+            index,
+            surface,
+            args,
+            build,
+        ) {
+            ExtensionBase::Resolved(shape, routes) => own_hit = Some((shape, routes)),
+            ExtensionBase::Excluded(r) => note_excluded(r, &mut reason, scope_complete),
+            ExtensionBase::Miss => {}
+        }
+    }
+
+    // ENG-595: an implicit record takes a name BEFORE the calling object and its base do (alc
+    // 18.0.41, /work/.al-sem/engine-notes/eng595/SCOPES.md): a page's source table unless
+    // implicit `with` is off, and a dataitem's table always. In a table or a table extension the
+    // own object and the base come first.
+    let record_first = match from_object.id.kind {
+        ObjectKind::Page | ObjectKind::PageExtension => {
+            implicit_with != ImplicitWith::Off
+                && !page_has_no_source_table(from_object, graph, index)
+        }
+        _ => is_report && report_rec_table.is_some(),
+    };
+    // A call synthesized by method id names its routine; no scope can take it.
+    let by_id = crate::program::resolve::method_id::synthesized_call_id(name_lc).is_some();
+    if by_id || (!record_first && with_state == WithState::NoWithProven) {
+        if let Some(hit) = own_hit {
+            return hit;
+        }
+    } else if own_hit.is_some() && with_state != WithState::NoWithProven {
+        // `with X do Name();` is X's `Name` when X has one, and X is not known here.
+        return (
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::WithScopeGuard)],
+        );
     }
 
     // 3. Implicit-Rec (beyond-1B.3b Task 3). Every guard below is
@@ -2136,10 +2203,6 @@ pub(crate) fn resolve_bare_with_args(
     // skipped for the two named, high-volume excluded kinds
     // (Codeunit/Report(Extension)) so the eventual Step 5 Unknown carries that
     // context rather than the generic `MemberNotFound` default.
-    let is_report = matches!(
-        from_object.id.kind,
-        ObjectKind::Report | ObjectKind::ReportExtension
-    );
     if matches!(
         from_object.id.kind,
         ObjectKind::Table
@@ -2198,7 +2261,11 @@ pub(crate) fn resolve_bare_with_args(
                         // is NOT KNOWN relies on this rule to read undecided (no
                         // guard of its own; red X10b). Narrowing it needs that
                         // guard back (`scope_complete = false` for `NotKnown`).
-                        if is_bare_builtin_or_page_intrinsic(name_lc) {
+                        // ENG-595: the own object declares the name too, and which of the
+                        // two takes it depends on the implicit `with`.
+                        let with_decides =
+                            own_hit.is_some() && implicit_with == ImplicitWith::NotKnown;
+                        if with_decides || is_bare_builtin_or_page_intrinsic(name_lc) {
                             return (
                                 DispatchShape::Exact,
                                 vec![unresolved_route(UnknownReason::BuiltinPrecedenceCollision)],
@@ -2268,7 +2335,9 @@ pub(crate) fn resolve_bare_with_args(
             //   not put on a receiver by the extractor (a reportextension `modify(<DataItem>)`
             //   trigger, ENG-520), and `Record::modify` would read its write as one the
             //   record op stands for.
+            let with_decides = own_hit.is_some() && implicit_with == ImplicitWith::NotKnown;
             if table_scope_searched
+                && !with_decides
                 && crate::record_ops::record_op_type(name_lc).is_none()
                 && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc)
                 && platform_takes_bare_call(name_lc, arity, args)
@@ -2276,6 +2345,17 @@ pub(crate) fn resolve_bare_with_args(
                 && !unplaced_extension_declares(from_object, name_lc, graph, index)
             {
                 return member_catalog_route(bid);
+            }
+            // ENG-595: the record's method takes the name from the own object too (`Count()` in
+            // a page that declares `Count`), but the bind above was not certain: undecided.
+            if own_hit.is_some()
+                && record_first
+                && member_builtin(MemberCatalogKind::Record, name_lc)
+            {
+                return (
+                    DispatchShape::Exact,
+                    vec![unresolved_route(UnknownReason::BuiltinPrecedenceCollision)],
+                );
             }
         } else {
             // Lexically inside a `with` block (or with-freedom unproven).
@@ -2287,6 +2367,10 @@ pub(crate) fn resolve_bare_with_args(
         // A report routine outside a dataitem trigger (a procedure, a request
         // page trigger): no implicit Rec.
         reason = UnknownReason::ReportRecExcluded;
+    }
+    // ENG-595: no implicit record took the name, so the own object or its base does.
+    if let Some(hit) = own_hit {
+        return hit;
     }
 
     // 4a. The page's own instance methods (S9.0e). Inside a Page or

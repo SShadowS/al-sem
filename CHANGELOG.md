@@ -152,6 +152,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `alsem graph` can have an edge into `h:any` from every routine (`via` `parseRecovered` in a broken
     file, the new `codeLost` elsewhere), so a selection takes every test.
 
+### Fixed (ENG-595: a bare call asks the page's or dataitem's table before the calling object)
+
+- In a page with a source table, a page extension, a report's dataitem trigger and other places where
+  a record is implicit, the AL compiler (alc 18.0.41) looks for a bare call's name in that table, its
+  extensions and the Record type's methods first, and in the calling object only after. The resolver
+  asked the calling object first, so `prove` could follow the page's own procedure where the table's
+  runs. It now asks in the compiler's order; with implicit `with` switched off (`NoImplicitWith` or the
+  pragma) a page asks its own object first again, a report dataitem still asks its table.
+- Inside an explicit `with X do`, X takes a bare name before the calling object. The call site does not
+  record X, so a call there whose name the calling object also declares is now undecided instead of
+  the object's procedure.
+- A call after a `with` statement in the same routine is now read as outside every `with` when the
+  file parses clean, as alc reads it. Before, any `with` in a routine made all its other bare calls
+  and its `GuiAllowed` guards undecided; that safety net now applies only to a file whose parse
+  recovered from an error. It also no longer counts a preprocessor symbol named `with` (`#if with`).
+- The type of a bare call's result (`GetCu().Go()`, an argument, a `case` over an enum) is looked up
+  with the same places and order as the call itself.
+- On the pinned CDO workspace and on DO no call and no type lookup changes: 46,688 and 47,294 calls,
+  none unknown, in the workspace and in the dependencies alike.
+
 ### Fixed (ENG-584: a dependency that is not loaded may hold the procedure a bare call means)
 
 - A bare call such as `CopyStr('abc')` in a page or table runs a procedure of the source table, or of

@@ -42,7 +42,7 @@ use crate::program::resolve::receiver::{
     extension_base_object, infer_receiver_type, name_shadows_bare_call, parse_object_kind_type,
     unquote_identifier,
 };
-use crate::program::resolve::resolver::resolve_bare;
+use crate::program::resolve::resolver::resolve_bare_in_routine;
 
 /// What [`closed_enum_sources`] reads about the call site.
 pub(crate) struct ClosedEnumCx<'a> {
@@ -497,7 +497,9 @@ fn call_enum(cx: &ClosedEnumCx, f_lc: &str, arity: usize) -> Option<ObjectNodeId
     if in_scope(cx, f_lc) {
         return None;
     }
-    let (_shape, routes) = resolve_bare(
+    let (_shape, routes) = resolve_bare_in_routine(
+        cx.file,
+        cx.routine,
         cx.from_object,
         f_lc,
         arity,
