@@ -125,6 +125,7 @@ fn build_indexes_subscribers_sorted_and_unresolved_excluded() {
 #[test]
 fn build_indexes_keeps_every_publisher_of_a_shared_event_id() {
     let g = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             ev("E1", Some("PInt"), "OnIf", "integration"),
             ev("E1", Some("PText"), "OnIf", "integration"),
