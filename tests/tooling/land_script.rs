@@ -1841,6 +1841,8 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
         ("PRUNE_WORKTREES_TEST_PIDS", ""),
         // TLS-349: the copy check's git timeout seam (cdo-slot's `# test-hooks:` line).
         ("CDO_SLOT_TEST_GIT_TIMEOUT_S", "1"),
+        // TLS-349: the copy check's extra real folder (same line): a landing never names one.
+        ("CDO_SLOT_TEST_REAL_DIR", "/tmp/x"),
     ] {
         let (code, text) = r.land(&["tools/tls-58-x"], &[env]);
         assert_eq!(code, Some(2), "{env:?}: {text}");
@@ -5727,7 +5729,8 @@ fn land_refuses_a_slot_file_change_beside_its_callers() {
             ("scripts/cdo-gate", b"gate\n"),
         ],
     );
-    let named = "the slot file(s) scripts/cdo-slot together with scripts/cdo-gate";
+    let named =
+        "the slot file(s) scripts/cdo-slot together with cdo-slot's caller(s) scripts/cdo-gate";
     let (code, text) = r.land(&["--dry-run", "tools/tls-349-a"], &[]);
     assert_eq!(code, Some(1), "{text}");
     assert!(
@@ -5735,7 +5738,9 @@ fn land_refuses_a_slot_file_change_beside_its_callers() {
         "{text}"
     );
     assert!(
-        text.contains("a slot-file change lands alone, before the callers that need it"),
+        text.contains(
+            "a slot-file change lands before the callers that need it, in a landing of its own"
+        ),
         "{text}"
     );
     let (code, text) = r.land(&["tools/tls-349-a"], &[]);
@@ -5771,4 +5776,92 @@ fn land_lets_a_slot_file_change_land_with_tests_and_docs() {
     r.branch("tools/tls-349-c", &[("scripts/cdo-gate", b"gate\n")]);
     let (_, text) = r.land(&["--dry-run", "tools/tls-349-c"], &[]);
     assert!(!text.contains("slot file"), "{text}");
+}
+
+/// ⟨TLS-349⟩ Only the callers count: a slot-file change lands beside gate-env,
+/// gate-inert and an edit inside cdo-gate's pass_scripts table; an edit of cdo-gate
+/// outside that table, beside a slot file, is refused naming cdo-gate.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls349/proofs-v2.md.
+#[test]
+fn land_lets_a_slot_file_change_land_beside_non_callers_and_the_table() {
+    let r = repo();
+    // Master's cdo-gate gets the table's two bounds (and origin and the gate follow).
+    let gate = |all: &str, after: &str| {
+        format!(
+            "#!/bin/sh\necho \"cdo-gate $*\" >> \"$STUB_LOG\"\n\
+             # Section 2's table: the scripts a test phase runs.\n\
+             pass_scripts_all=({all})\npass_scripts_output=()\n\
+             pass_scripts_none=(scripts/cdo-speed)\n# {after}\nexit 0\n"
+        )
+    };
+    std::fs::write(
+        r.main.join("scripts/cdo-gate"),
+        gate("scripts/cdo-gate", "after"),
+    )
+    .unwrap();
+    git::run(&r.main, &["commit", "-qam", "cdo-gate with its table"]);
+    git::run(&r.main, &["push", "-q", "origin", "master"]);
+    git::run(&r.gate, &["checkout", "-q", "--detach", "master"]);
+    let inside = gate("scripts/cdo-gate scripts/x", "after");
+    r.branch(
+        "tools/tls-349-d",
+        &[
+            ("scripts/cdo-slot", b"slot\n"),
+            ("scripts/gate-env", b"env\n"),
+            ("scripts/gate-inert", b"inert\n"),
+            ("scripts/cdo-gate", inside.as_bytes()),
+        ],
+    );
+    let (code, text) = r.land(&["--dry-run", "tools/tls-349-d"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("slot file"), "{text}");
+    let outside = gate("scripts/cdo-gate", "later");
+    r.branch(
+        "tools/tls-349-e",
+        &[
+            ("scripts/cdo-slot", b"slot\n"),
+            ("scripts/cdo-gate", outside.as_bytes()),
+        ],
+    );
+    let (code, text) = r.land(&["--dry-run", "tools/tls-349-e"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("with cdo-slot's caller(s) scripts/cdo-gate:"),
+        "{text}"
+    );
+}
+
+/// ⟨TLS-349⟩ The changed paths are read NUL-delimited: a non-ASCII docs path (which
+/// git quotes on a line) lands beside a slot file, and beside a slot file and a
+/// caller the refusal still names exactly those two.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls349/proofs-v2.md.
+#[test]
+fn land_reads_changed_paths_nul_delimited() {
+    let r = repo();
+    let odd = "docs/naïve résumé.md";
+    r.branch(
+        "tools/tls-349-f",
+        &[("scripts/cdo-slot", b"slot\n"), (odd, b"x\n")],
+    );
+    let (code, text) = r.land(&["--dry-run", "tools/tls-349-f"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("slot file"), "{text}");
+    r.branch(
+        "tools/tls-349-g",
+        &[
+            (odd, b"x\n"),
+            ("scripts/cdo-slot", b"slot\n"),
+            ("scripts/ci-steps", b"steps\n"),
+        ],
+    );
+    let (code, text) = r.land(&["--dry-run", "tools/tls-349-g"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(
+            "the slot file(s) scripts/cdo-slot together with cdo-slot's caller(s) scripts/ci-steps:"
+        ),
+        "{text}"
+    );
 }
