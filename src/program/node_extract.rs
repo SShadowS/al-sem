@@ -407,8 +407,10 @@ pub struct ObjectNode {
     pub source_table_temporary: bool,
     /// ENG-595: a page's `SourceTable` is not known for every build: some builds set none
     /// ([`al_syntax::ir::ObjectDecl::source_table_in_some_builds`]) or two `#if` arms name
-    /// different tables (`source_table` is then `None`). A page extension's fallback to it
-    /// cannot be searched. Always `false` from symbols.
+    /// different tables (`source_table` is then `None`; also when two whole-object `#if`
+    /// copies disagree, `build::dedup_objects`). From symbols: a `SourceTable` value that
+    /// names no table reference. A bare call that reads it (the page's own, a page
+    /// extension's fallback to it) cannot search the table.
     pub source_table_unknown: bool,
     /// Page/PageExtension layout controls (`part`/`systempart`/`usercontrol`),
     /// document order. Empty for every other object kind.
@@ -1050,7 +1052,7 @@ fn ref_text(s: &str) -> Option<String> {
 /// else → [`ObjectRef::Name`] with quotes stripped (mirrors the unquoting
 /// [`crate::program::resolve::receiver::classify_type_text`] applies to a
 /// `Record <name>` type).
-fn parse_object_ref_value(value: &str) -> (ObjectRef, bool) {
+pub(crate) fn parse_object_ref_value(value: &str) -> (ObjectRef, bool) {
     let (base, is_temporary) = strip_temporary_marker(value.trim());
     let base = base.trim();
     if let Ok(n) = base.parse::<i64>() {

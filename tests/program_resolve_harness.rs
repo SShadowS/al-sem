@@ -8359,6 +8359,15 @@ fn resolve_module_pick_first_base_function_callers_are_a_known_allowlist() {
             "resolver.rs",
             "&& let Some(base_obj) = graph.resolve_object(from_object.id.app, base_kind, extends_target)",
         ),
+        // ENG-595 (reviews r1): the same base lookup as `resolve_in_extension_base`'s, in the
+        // one overload set over own object, base and siblings (`resolve_in_extension_set`) and
+        // in the check whether a page extension's bare record operation is a call
+        // (`bare_record_op_is_a_call`); a collision fails closed (no base candidate).
+        ("resolver.rs", "graph.resolve_object(app, k, target)"),
+        (
+            "resolver.rs",
+            ".and_then(|t| graph.resolve_object(from_object.id.app, ObjectKind::Page, t))",
+        ),
         (
             "resolver.rs",
             "graph.resolve_object(from, object_kind, target_ref)",

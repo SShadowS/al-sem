@@ -969,10 +969,9 @@ pub(crate) enum ImplicitWith {
 impl ImplicitWith {
     /// The state for `obj`, declared in `app`: for a page, page extension, codeunit (`TableNo`
     /// `OnRun`), report and XMLport (request page), the app's feature, then the object's pragma
-    /// (`ObjectDecl::implicit_with_off`); [`Self::On`] for every other kind. A report's dataitem
-    /// record is never switched off (alc 18.0.41); [`implicit_rec_of`]'s readers skip it there.
-    /// A request page reads the pragma at `requestpage`, but `implicit_with_off` is `None`
-    /// whenever a pragma sits inside the object, so the object's state is the request page's too.
+    /// at its header (`ObjectDecl::implicit_with_off`); [`Self::On`] for every other kind. A
+    /// report's dataitem record is never switched off (alc 18.0.41). A request page has a state
+    /// of its own, read at `requestpage` ([`Self::of_place`]).
     pub(crate) fn of(
         graph: &dyn GraphReads,
         app: crate::program::node::AppRef,
@@ -991,10 +990,46 @@ impl ImplicitWith {
         if graph.no_implicit_with(app) {
             return Self::Off;
         }
-        match obj.implicit_with_off {
+        Self::of_pragma(obj.implicit_with_off)
+    }
+
+    fn of_pragma(off: Option<bool>) -> Self {
+        match off {
             Some(true) => Self::Off,
             Some(false) => Self::On,
             None => Self::NotKnown,
+        }
+    }
+
+    /// ENG-595: the state that applies to `routine`'s implicit record from `source` (alc
+    /// 18.0.41, probe `partial2`): a dataitem's is never switched off; a request page's, in a
+    /// routine inside the request page (its own triggers, its controls'), is on when the
+    /// request page's state (`ObjectDecl::request_page_implicit_with_off`) OR the object's is
+    /// on, and anywhere else the object's ([`Self::of`]); every other record's the object's.
+    pub(crate) fn of_place(
+        graph: &dyn GraphReads,
+        app: crate::program::node::AppRef,
+        obj: &al_syntax::ir::ObjectDecl,
+        routine: &RoutineDecl,
+        source: RecSource,
+    ) -> Self {
+        let object = Self::of(graph, app, obj);
+        let in_request_page = || {
+            obj.request_pages
+                .iter()
+                .any(|rp| rp.byte().contains(&routine.origin.byte().start))
+        };
+        match source {
+            RecSource::Dataitem => Self::On,
+            // The app's `NoImplicitWith` switches both off (`object` is then `Off`).
+            RecSource::RequestPage if !graph.no_implicit_with(app) && in_request_page() => {
+                match (object, Self::of_pragma(obj.request_page_implicit_with_off)) {
+                    (Self::On, _) | (_, Self::On) => Self::On,
+                    (Self::Off, Self::Off) => Self::Off,
+                    _ => Self::NotKnown,
+                }
+            }
+            _ => object,
         }
     }
 }
@@ -1024,108 +1059,134 @@ pub(crate) enum RecSource {
     RequestPage,
 }
 
-/// A routine's implicit record: the place a bare call looks in before the calling object
+/// A routine's implicit record: one place a bare call looks in before the calling object
 /// (ENG-595, [`implicit_rec_of`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ImplicitRec {
-    /// No implicit record in this routine.
-    None,
     /// The record's table, found.
     Table {
         table: ObjectNodeId,
         source: RecSource,
     },
     /// A record exists, but its table cannot be searched: not resolved or not loaded, or two
-    /// `#if` arms name different tables.
+    /// `#if` arms name different tables, or some build has none.
     Unsearchable { source: RecSource },
 }
 
 impl ImplicitRec {
-    /// The record's source, `None` for [`Self::None`].
-    pub(crate) fn source(&self) -> Option<RecSource> {
+    /// Where the record comes from.
+    pub(crate) fn source(&self) -> RecSource {
         match self {
-            Self::None => None,
-            Self::Table { source, .. } | Self::Unsearchable { source } => Some(*source),
+            Self::Table { source, .. } | Self::Unsearchable { source } => *source,
         }
     }
 
-    /// The record a page or page extension has from its node alone (no declaration at hand,
-    /// so two `#if` arms that disagree read as no `SourceTable`, as the node holds them);
-    /// [`Self::None`] for every other kind.
+    fn found(table: Option<ObjectNodeId>, source: RecSource) -> Self {
+        match table {
+            Some(table) => Self::Table { table, source },
+            None => Self::Unsearchable { source },
+        }
+    }
+}
+
+/// One place of a bare call's search before the calling object: an implicit record and the
+/// implicit `with` state that applies to it ([`ImplicitWith::of_place`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecPlace {
+    pub(crate) rec: ImplicitRec,
+    pub(crate) with: ImplicitWith,
+}
+
+impl RecPlace {
+    /// The record a page or page extension has from its node alone (no declaration at hand;
+    /// `ObjectNode::source_table_unknown` reads as unsearchable), under `with`; none for every
+    /// other kind.
     pub(crate) fn of_page_node(
         from_object: &ObjectNode,
         graph: &dyn GraphReads,
         index: &dyn IndexReads,
-    ) -> Self {
+        with: ImplicitWith,
+    ) -> Vec<Self> {
         if !matches!(
             from_object.id.kind,
             ObjectKind::Page | ObjectKind::PageExtension
         ) {
-            return Self::None;
+            return Vec::new();
         }
-        page_rec(
-            from_object,
-            Ok(from_object.source_table.clone()),
-            graph,
-            index,
-        )
+        let own = if from_object.source_table_unknown {
+            Err(())
+        } else {
+            Ok(from_object.source_table.clone())
+        };
+        page_rec(from_object, own, graph, index)
+            .map(|rec| Self { rec, with })
+            .into_iter()
+            .collect()
     }
 }
 
-/// ENG-595: where `routine`'s implicit record comes from, first match wins: a dataitem (report,
-/// report extension), `TableNo` (a codeunit's `OnRun`), the request page's `SourceTable` (any
-/// routine of a report or XMLport but a dataitem trigger), the page's `SourceTable` (page, page
-/// extension). Implicit `with` is not read here: its readers skip a record it switches off.
+/// ENG-595: the implicit records `routine` searches, in alc's order (18.0.41, SCOPES.md
+/// "Places"), each with its implicit `with` state ([`ImplicitWith::of_place`]): a dataitem's
+/// table (report, report extension), then, in a report, the request page's `SourceTable`
+/// (probe `scopes2`: a name the dataitem's table lacks binds there); `TableNo` (a codeunit's
+/// `OnRun`); the request page's `SourceTable` (any other routine of a report or XMLport);
+/// the page's `SourceTable` (page, page extension). Empty: no implicit record. A report
+/// extension never sees its base's request page table (AL0135).
+///
+/// The one source of a BARE call's implicit records (the call search, `Commit`, and the
+/// type queries through `resolver::resolve_bare_in_routine`). The declared-value path
+/// ([`declared_value_steps`] and the field readers) still names the record its own way.
 pub(crate) fn implicit_rec_of(
     routine: &RoutineDecl,
     obj: &al_syntax::ir::ObjectDecl,
     from_object: &ObjectNode,
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
-) -> ImplicitRec {
+) -> Vec<RecPlace> {
     use crate::program::node_extract::one_object_ref;
-    let found = |table: Option<ObjectNodeId>, source| match table {
-        Some(table) => ImplicitRec::Table { table, source },
-        None => ImplicitRec::Unsearchable { source },
-    };
-    match from_object.id.kind {
-        ObjectKind::Report | ObjectKind::ReportExtension
-            if routine.dataitem_source_table().is_some()
-                || (routine.in_dataset_modify_context && routine.enclosing_member.is_some()) =>
-        {
-            found(
-                resolve_report_implicit_rec_table(routine, from_object, graph, index),
-                RecSource::Dataitem,
-            )
-        }
+    let mut recs: Vec<ImplicitRec> = Vec::new();
+    let kind = from_object.id.kind;
+    let dataitem = matches!(kind, ObjectKind::Report | ObjectKind::ReportExtension)
+        && (routine.dataitem_source_table().is_some()
+            || (routine.in_dataset_modify_context && routine.enclosing_member.is_some()));
+    if dataitem {
+        recs.push(ImplicitRec::found(
+            resolve_report_implicit_rec_table(routine, from_object, graph, index),
+            RecSource::Dataitem,
+        ));
+    }
+    match kind {
         ObjectKind::Codeunit if crate::program::body::ir_walk::tableno_rec(obj, routine) => {
-            // `from_object.table_no` is `None` when two `#if` arms disagree.
-            found(
-                from_object.table_no.as_ref().and_then(|r| {
-                    resolve_source_table_ref(from_object.id.clone(), r, graph, index)
-                }),
-                RecSource::TableNo,
-            )
+            // `from_object.table_no` is `None` when two `#if` arms disagree; a `TableNo` some
+            // builds lack leaves the record unknown too.
+            let table = if obj.source_table_in_some_builds {
+                None
+            } else {
+                from_object
+                    .table_no
+                    .as_ref()
+                    .and_then(|r| resolve_source_table_ref(from_object.id.clone(), r, graph, index))
+            };
+            recs.push(ImplicitRec::found(table, RecSource::TableNo));
         }
         ObjectKind::Report | ObjectKind::XmlPort => {
+            let source = RecSource::RequestPage;
             match one_object_ref(obj.request_page_tables.iter().map(String::as_str)) {
-                Ok(None) => ImplicitRec::None,
+                Ok(None) => {}
                 // A build may have no request page table.
-                Ok(Some(_)) if obj.source_table_in_some_builds => ImplicitRec::Unsearchable {
-                    source: RecSource::RequestPage,
-                },
-                Ok(Some((r, _))) => found(
+                Ok(Some(_)) if obj.source_table_in_some_builds => {
+                    recs.push(ImplicitRec::Unsearchable { source });
+                }
+                Ok(Some((r, _))) => recs.push(ImplicitRec::found(
                     resolve_source_table_ref(from_object.id.clone(), &r, graph, index),
-                    RecSource::RequestPage,
-                ),
-                Err(()) => ImplicitRec::Unsearchable {
-                    source: RecSource::RequestPage,
-                },
+                    source,
+                )),
+                Err(()) => recs.push(ImplicitRec::Unsearchable { source }),
             }
         }
         // Read from the declaration: the node's `source_table` is `None` when two arms disagree.
         // A `SourceTable` some builds lack reads as `Err` too: which one holds is not known.
-        ObjectKind::Page | ObjectKind::PageExtension => page_rec(
+        ObjectKind::Page | ObjectKind::PageExtension => recs.extend(page_rec(
             from_object,
             if obj.source_table_in_some_builds {
                 Err(())
@@ -1140,45 +1201,47 @@ pub(crate) fn implicit_rec_of(
             },
             graph,
             index,
-        ),
-        _ => ImplicitRec::None,
+        )),
+        _ => {}
     }
+    recs.into_iter()
+        .map(|rec| RecPlace {
+            with: ImplicitWith::of_place(graph, from_object.id.app, obj, routine, rec.source()),
+            rec,
+        })
+        .collect()
 }
 
 /// A page's or page extension's record from its own `SourceTable` (`Err`: two `#if` arms
 /// disagree, or some build has none), else (page extension) its base page's (unsearchable
-/// when the base's is not known for every build: `ObjectNode::source_table_unknown`).
+/// when the base's is not known for every build: `ObjectNode::source_table_unknown`, a base
+/// read from symbols included). `None`: no record.
 fn page_rec(
     from_object: &ObjectNode,
     own: Result<Option<ObjectRef>, ()>,
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
-) -> ImplicitRec {
+) -> Option<ImplicitRec> {
     let source = RecSource::Page;
     let table = match own {
-        Err(()) => return ImplicitRec::Unsearchable { source },
+        Err(()) => return Some(ImplicitRec::Unsearchable { source }),
         Ok(Some(r)) => resolve_source_table_ref(from_object.id.clone(), &r, graph, index),
         Ok(None) if from_object.id.kind == ObjectKind::PageExtension => {
             // As `resolve_pageext_base_source_table`, but a base not found is a place unsearched.
             let Some(base) = resolve_pageext_base_page(from_object, graph, index)
                 .and_then(|id| graph.object_first(&id))
             else {
-                return ImplicitRec::Unsearchable { source };
+                return Some(ImplicitRec::Unsearchable { source });
             };
             if base.source_table_unknown {
-                return ImplicitRec::Unsearchable { source };
+                return Some(ImplicitRec::Unsearchable { source });
             }
-            let Some(r) = base.source_table.as_ref() else {
-                return ImplicitRec::None;
-            };
+            let r = base.source_table.as_ref()?;
             resolve_source_table_ref(from_object.id.clone(), r, graph, index)
         }
-        Ok(None) => return ImplicitRec::None,
+        Ok(None) => return None,
     };
-    match table {
-        Some(table) => ImplicitRec::Table { table, source },
-        None => ImplicitRec::Unsearchable { source },
-    }
+    Some(ImplicitRec::found(table, source))
 }
 
 /// ENG-266: the binding step's lookup of a receiver name (`CurrPage`, `Page`, `Codeunit`,

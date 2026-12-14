@@ -159,7 +159,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trigger and procedure of the object and its request page, but not in a report extension). Implicit
   `with` off switches them off, as it does a page's.
 - A page extension or report extension also finds a procedure of another extension of the same base
-  (in its own app or an app its app.json names), after its own object and the base.
+  (in its own app or an app its app.json names). Its own object, the base and those extensions are one
+  set of overloads, as in alc: the arguments pick among them (`F()` in the extension and `F(Integer)` in
+  another extension: `F(1)` is the other's), and the own object's procedure wins over another place's
+  with the same parameters. Each place keeps its own access rule (another extension's `protected`
+  procedures are seen, its `internal` ones only from its app or a friend, its `local` ones never).
+  Another extension counts only when its target is the caller's base itself; one whose target is not
+  known (two `#if` copies, a `#<guid>#Name` target) and that declares the name leaves the call
+  undecided. Report extensions read from symbols now keep their target and procedures.
+- A dataitem trigger asks the dataitem's table, then the report's request page table (alc probe).
+- `#pragma implicitwith` is read where alc reads it: an object's state is the one in force where the
+  object starts (a pragma inside the object changes nothing), and a request page has its own, read at
+  `requestpage`. A routine inside the request page sees the request page table when either state is
+  on; the report's other routines only when the report's is. Pages and codeunits with a pragma inside
+  them were read as not known; they now get a definite state (`ObjectDecl::request_pages`,
+  `request_page_implicit_with_off`).
+- A page read from symbols now has its `SourceTable` (and `SourceTableTemporary`), so a page extension
+  of it searches that table. A page whose whole-object `#if` copies name different tables, and a
+  `TableNo` that only some builds set, leave the call undecided.
+- A bare record operation in a page extension whose record is switched off (`Insert(true)` with
+  implicit `with` off), where the base page or another extension declares that name, is now resolved
+  as the call it is spelled as. A bare call's return type is no longer the platform's when a place
+  before the platform could not be searched.
 - A place that exists but cannot be searched now leaves the call undecided instead of guessing: a
   `SourceTable` that two `#if` arms set differently or that only some builds set (a page's, a request
   page's, or a page extension's base page's), a dataitem or record table that is not loaded, and, for

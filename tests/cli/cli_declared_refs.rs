@@ -5096,7 +5096,9 @@ fn review_r15_probes() {
     assert_eq!(by_holder(&p), [m("C1")], "restored: {p}");
     let p = touches(d.path(), "I Glob", "Zed", &[]);
     assert!(by_holder(&p).is_empty(), "restored: {p}");
-    // A pragma inside the page: not known which reading applies.
+    // A pragma inside the page. ENG-595 (reviews r1, alc probe `partial2`): alc reads the state
+    // where the object starts, so the inner `restore` changes nothing: the pragma before the
+    // page holds, and `Pic` is the global (was: not known, a candidate).
     let inside = R15_I1.replacen(
         "    var\n        Pic",
         "#pragma implicitwith restore\n    var\n        Pic",
@@ -5105,10 +5107,21 @@ fn review_r15_probes() {
     assert_ne!(inside, R15_I1, "fixture: the inner pragma is placed");
     let d = r12_ws(&[("i1.al", &inside)]);
     let p = touches(d.path(), "I Glob", "Zed", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "inside: {p}");
+    // ENG-595 twin: a pragma in an `#if` arm before the page: which state holds where the page
+    // starts depends on the build, so which reading applies is not known: a candidate.
+    let in_arm = R15_I1.replacen(
+        "page 50102",
+        "#if X\n#pragma implicitwith restore\n#endif\npage 50102",
+        1,
+    );
+    assert_ne!(in_arm, R15_I1, "fixture: the pragma in an arm is placed");
+    let d = r12_ws(&[("i1.al", &in_arm)]);
+    let p = touches(d.path(), "I Glob", "Zed", &[]);
     assert_eq!(
         by_holder(&p),
         [("C1".to_string(), "implicit-with-not-decided".to_string())],
-        "inside: {p}"
+        "in an arm: {p}"
     );
 }
 

@@ -78,7 +78,21 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
         implicit_with_pragmas(root, source, false, &mut pragmas);
     }
     for o in &mut objects {
-        o.implicit_with_off = implicit_with_over(&pragmas, o.origin.byte());
+        o.implicit_with_off = implicit_with_at(&pragmas, o.origin.byte().start); // ENG-595: each request page reads the state at its own `requestpage` keyword.
+        let mut states = o
+            .request_pages
+            .iter()
+            .map(|rp| implicit_with_at(&pragmas, rp.byte().start));
+        o.request_page_implicit_with_off = match states.next() {
+            None => o.implicit_with_off,
+            Some(first) => {
+                if states.all(|s| s == first) {
+                    first
+                } else {
+                    None
+                }
+            }
+        };
     }
     ir.mark_conditional_vars(CONDITIONAL_VARS.with(|v| std::mem::take(&mut *v.borrow_mut())));
     let comments = collect_comments(root, source);
@@ -484,7 +498,7 @@ fn implicit_with_pragmas(
             }
         }
     }
-    // The stack visits out of document order; `implicit_with_over` reads it in order.
+    // The stack visits out of document order; `implicit_with_at` reads it in order.
     out.sort_by_key(|p| p.at);
 }
 
@@ -500,19 +514,15 @@ fn mentions_implicit_with(source: &str) -> bool {
         .any(|w| w.eq_ignore_ascii_case(b"implicitwith"))
 }
 
-/// The `implicitwith` state over an object spanning `span`: the last pragma
-/// before it decides (`Some(false)` with none). That pragma in an `#if` arm,
-/// or naming no known state, or a pragma inside the object, leaves it not
-/// known (`None`).
-fn implicit_with_over(
-    pragmas: &[ImplicitWithPragma],
-    span: std::ops::Range<usize>,
-) -> Option<bool> {
-    if pragmas.iter().any(|p| span.contains(&p.at)) {
-        return None;
-    }
+/// The `implicitwith` state in force at byte `at` (an object's header, a
+/// `requestpage` keyword): the last pragma before it decides (`Some(false)`
+/// with none). That pragma in an `#if` arm, or naming no known state, leaves it
+/// not known (`None`). ENG-595: alc 18.0.41 reads an object's state at its
+/// header and a request page's at `requestpage` (probe `partial2`), so a pragma
+/// later in the object does not count for either.
+fn implicit_with_at(pragmas: &[ImplicitWithPragma], at: usize) -> Option<bool> {
     let mut state = Some(false);
-    for p in pragmas.iter().filter(|p| p.at < span.start) {
+    for p in pragmas.iter().filter(|p| p.at < at) {
         state = if p.in_arm { None } else { p.off };
     }
     state
@@ -918,12 +928,19 @@ fn lower_object(
                 );
             }
         }
-        if kind == ObjectKind::Page {
+        // ENG-595: a page's `SourceTable` and a codeunit's `TableNo` alike.
+        let implicit_rec_property = match kind {
+            ObjectKind::Page => Some("sourcetable"),
+            ObjectKind::Codeunit => Some("tableno"),
+            _ => None,
+        };
+        if let Some(property) = implicit_rec_property {
             let members: Vec<RawNode> = body.named_children().collect();
             source_table_in_some_builds =
-                declared_refs::some_builds_only(&members, source, "sourcetable");
+                declared_refs::some_builds_only(&members, source, property);
         }
     }
+    let mut request_pages = Vec::new();
     if kind == ObjectKind::XmlPort {
         collect_xmlport_text_nodes(node, source, &mut globals);
     }
@@ -949,6 +966,9 @@ fn lower_object(
                 stack.extend(c.named_children());
             }
         }
+        // ENG-595: in document order (the stack visits out of it).
+        pages.sort_by_key(|c| c.byte_range().start);
+        request_pages = pages.iter().map(|c| origin_of(*c)).collect();
         for rp in pages
             .into_iter()
             .filter(|c| contains_kind(*c, RawKind::VarSection))
@@ -999,6 +1019,8 @@ fn lower_object(
         using_namespaces: Vec::new(),
         using_namespaces_in_arms: Vec::new(),
         implicit_with_off: Some(false),
+        request_pages,
+        request_page_implicit_with_off: Some(false),
         request_page_tables,
         source_table_in_some_builds,
         keys_conditional,

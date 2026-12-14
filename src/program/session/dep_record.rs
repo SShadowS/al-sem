@@ -229,6 +229,14 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
                 .collect();
             ids.classify(&mut h);
         }
+        Query::UnplacedPageReportExtensionsIn(app) => {
+            let ids: Vec<_> = s
+                .index
+                .unplaced_page_report_extensions_from(s.graph, *app)
+                .cloned()
+                .collect();
+            ids.classify(&mut h);
+        }
         Query::ObjectExtends(from, target) => ix.object_extends(g, from, target).classify(&mut h),
         Query::SurfaceGet(rid) => match s.surface.get_local(rid) {
             Some(m) => {

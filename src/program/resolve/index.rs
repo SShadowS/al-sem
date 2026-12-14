@@ -235,6 +235,11 @@ pub struct ResolveIndex {
     /// symbol-only extension): `table_extensions` keys them by that raw string, so a
     /// lookup by `T`'s name misses them (ENG-492 sol r2).
     guid_targeted_table_extensions: Vec<ObjectNodeId>,
+    /// ENG-595: the `PageExtension`s and `ReportExtension`s that `page_extensions` /
+    /// `report_extensions` list under no base's name: no `extends_target` (`#if` arms that
+    /// extend different objects) or a GUID-qualified one (`#<guid>#Name`, a symbol-only
+    /// extension). A sibling search must read them for every base.
+    unplaced_page_report_extensions: Vec<ObjectNodeId>,
     /// Lowercased `extends_target` of a `PageExtension` → all extension ids
     /// (pageext-merge-and-final-residual plan, Task 1 — the `Page` analog of
     /// `table_extensions`, needed to close the engine gap: a `PageExtension`'s
@@ -613,6 +618,7 @@ impl ResolveIndex {
         let mut table_extensions: HashMap<String, Vec<ObjectNodeId>> = HashMap::new();
         let mut untargeted_table_extensions: Vec<ObjectNodeId> = Vec::new();
         let mut guid_targeted_table_extensions: Vec<ObjectNodeId> = Vec::new();
+        let mut unplaced_page_report_extensions: Vec<ObjectNodeId> = Vec::new();
         let mut page_extensions: HashMap<String, Vec<ObjectNodeId>> = HashMap::new();
         let mut report_extensions: HashMap<String, Vec<ObjectNodeId>> = HashMap::new();
 
@@ -646,6 +652,17 @@ impl ResolveIndex {
                     }
                     None => untargeted_table_extensions.push(obj.id.clone()),
                 }
+            }
+
+            if matches!(
+                obj.id.kind,
+                ObjectKind::PageExtension | ObjectKind::ReportExtension
+            ) && obj
+                .extends_target
+                .as_deref()
+                .is_none_or(|t| t.starts_with('#'))
+            {
+                unplaced_page_report_extensions.push(obj.id.clone());
             }
 
             // PageExtension → base page name (lowercased) — the Task 1 analog
@@ -709,6 +726,7 @@ impl ResolveIndex {
             table_extensions,
             untargeted_table_extensions,
             guid_targeted_table_extensions,
+            unplaced_page_report_extensions,
             page_extensions,
             report_extensions,
             interfaces,
@@ -728,6 +746,7 @@ impl ResolveIndex {
             table_extensions,
             untargeted_table_extensions,
             guid_targeted_table_extensions,
+            unplaced_page_report_extensions,
             page_extensions,
             report_extensions,
             interfaces,
@@ -744,6 +763,10 @@ impl ResolveIndex {
             (
                 "guid_targeted_table_extensions",
                 Box::new(guid_targeted_table_extensions),
+            ),
+            (
+                "unplaced_page_report_extensions",
+                Box::new(unplaced_page_report_extensions),
             ),
             ("page_extensions", Box::new(page_extensions)),
             ("report_extensions", Box::new(report_extensions)),
@@ -1476,6 +1499,35 @@ impl ResolveIndex {
             graph.topology.closure(from_app)
         };
         self.guid_targeted_table_extensions
+            .iter()
+            .filter(move |ext_id| closure.contains(&ext_id.app))
+    }
+
+    /// ENG-595: the page and report extensions in `from_object`'s closure that are listed
+    /// under no base's name (no target, or a `#<guid>#Name` one): each may extend any page
+    /// or report, so a sibling search must read them for every base.
+    pub fn unplaced_page_report_extensions_in<'a>(
+        &'a self,
+        graph: &ProgramGraph,
+        from_object: &ObjectNode,
+    ) -> impl Iterator<Item = &'a ObjectNodeId> {
+        self.unplaced_page_report_extensions_from(graph, from_object.id.app)
+    }
+
+    /// [`Self::unplaced_page_report_extensions_in`] from an app (all it reads of
+    /// `from_object`).
+    pub fn unplaced_page_report_extensions_from<'a>(
+        &'a self,
+        graph: &ProgramGraph,
+        from_app: AppRef,
+    ) -> impl Iterator<Item = &'a ObjectNodeId> + use<'a> {
+        crate::program::resolve::reads::probe();
+        let closure = if self.unplaced_page_report_extensions.is_empty() {
+            Default::default()
+        } else {
+            graph.topology.closure(from_app)
+        };
+        self.unplaced_page_report_extensions
             .iter()
             .filter(move |ext_id| closure.contains(&ext_id.app))
     }

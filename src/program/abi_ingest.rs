@@ -693,6 +693,27 @@ fn ingest_abi_objects(
             Vec::new()
         };
 
+        // ENG-595 (reviews r1): a page's `SourceTable` as the symbols write it (the table's
+        // number in alc's symbol files, e.g. "18"), read as the source path reads one, with
+        // its temporary flag (`SourceTableTemporary`). A value that names no reference is a
+        // table not known.
+        let (source_table, source_table_temporary, source_table_unknown) =
+            match abi_obj.source_table_name.as_deref().map(str::trim) {
+                Some(v) if kind == ObjectKind::Page => {
+                    if v.is_empty() {
+                        (None, false, true)
+                    } else {
+                        let (r, temp) = crate::program::node_extract::parse_object_ref_value(
+                            crate::program::resolve::receiver::strip_namespace(v),
+                        );
+                        let temp =
+                            temp || abi_obj.page_props.source_table_temporary.unwrap_or(false);
+                        (Some(r), temp, false)
+                    }
+                }
+                _ => (None, false, false),
+            };
+
         objects.push(ObjectNode {
             id: obj_id.clone(),
             name: abi_obj.name.as_str().into(),
@@ -712,13 +733,12 @@ fn ingest_abi_objects(
                 &own_guid,
             ),
             tier: TrustTier::SymbolOnly,
-            // ABI/SymbolOnly ingestion does not (yet) project SourceTable/TableNo/
-            // page-control data from the dependency symbol reference — additive gap,
-            // not a regression (Task 4 scope is the source `extract_nodes` path).
-            source_table: None,
+            // A page's `SourceTable` (above). The symbols' codeunit `TableNo` and page
+            // controls are not projected (yet).
+            source_table,
             table_no: None,
-            source_table_temporary: false,
-            source_table_unknown: false,
+            source_table_temporary,
+            source_table_unknown,
             page_controls: vec![],
             fields,
             // ABI/SymbolOnly ingestion does not (yet) project report dataitems either —

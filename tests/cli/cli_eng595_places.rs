@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::symbol_app::write_symbol_app;
+use crate::symbol_app::{write_source_app, write_symbol_app};
 
 const TABLES: &str = r#"table 50100 "UT Tab"
 {
@@ -260,11 +260,21 @@ fn write(p: &Path, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-/// `text` with each `@Name@` and `%Name%` written out.
+/// `text` with each `@Name@` and `%Name%` written out. A name may carry an access word and a
+/// parameter list (`%protected V(I: Integer)%`); with no list it takes none.
 fn expand(text: &str) -> String {
-    let body = |name: &str, log: &str| {
+    let body = |sig: &str, log: &str| {
+        let (access, sig) = match sig.split_once(' ') {
+            Some((a @ ("local" | "protected" | "internal"), rest)) => (format!("{a} "), rest),
+            _ => (String::new(), sig),
+        };
+        let sig = if sig.contains('(') {
+            sig.to_string()
+        } else {
+            format!("{sig}()")
+        };
         format!(
-            "procedure {name}()\n    var\n        L: Record \"{log}\";\n    begin\n        L.Insert();\n    end;\n"
+            "{access}procedure {sig}\n    var\n        L: Record \"{log}\";\n    begin\n        L.Insert();\n    end;\n"
         )
     };
     let mut own = String::new();
@@ -349,6 +359,40 @@ fn check(ws: &Path, rows: &[(u64, &str, &str)]) {
         })
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The workspace's own call edges (`aldump --program-call-graph-stats`, `primaryScoped`): the
+/// reason of every unknown one (which guard left a row undecided), and how many bound to a
+/// platform function (`resolvedCatalog`, a `no no` row's target) or to a symbol-only routine
+/// (`resolvedAbiExternal`).
+struct Edges {
+    unknown_by_reason: serde_json::Value,
+    catalog: u64,
+    abi: u64,
+    /// Calls left between several candidates (`ambiguousResolved`).
+    ambiguous: u64,
+}
+
+fn edges(ws: &Path) -> Edges {
+    let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+        .arg("--program-call-graph-stats")
+        .arg(ws)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "aldump: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("stats JSON");
+    let s = &v["primaryScoped"];
+    Edges {
+        unknown_by_reason: s["unknownByReason"].clone(),
+        catalog: s["resolvedCatalog"].as_u64().unwrap(),
+        abi: s["resolvedAbiExternal"].as_u64().unwrap(),
+        ambiguous: s["ambiguousResolved"].as_u64().unwrap(),
+    }
 }
 
 #[test]
@@ -479,15 +523,20 @@ const W_SRC: &str = r#"pageextension 50220 "UT Ws Ext" extends "UT Dep Base"
 
 /// A workspace `ws` beside source apps D (and S when `with_sibling`), its dependencies `deps`.
 fn dep_workspace(root: &Path, deps: &[String], with_sibling: bool) -> std::path::PathBuf {
+    dep_workspace_with(root, deps, with_sibling.then_some(S_SRC))
+}
+
+/// [`dep_workspace`] with the sibling app's source `sibling`.
+fn dep_workspace_with(root: &Path, deps: &[String], sibling: Option<&str>) -> std::path::PathBuf {
     write(&root.join("d/app.json"), &app_json("20", "UT D", "", &[]));
     write(&root.join("d/src/D.al"), D_SRC);
     let mut sources = vec!["\"../d\""];
-    if with_sibling {
+    if let Some(sibling) = sibling {
         write(
             &root.join("s/app.json"),
             &app_json("21", "UT S", "", &[dep("20", "UT D", "1.0.0.0")]),
         );
-        write(&root.join("s/src/S.al"), S_SRC);
+        write(&root.join("s/src/S.al"), sibling);
         sources.push("\"../s\"");
     }
     let ws = root.join("ws");
@@ -498,6 +547,51 @@ fn dep_workspace(root: &Path, deps: &[String], with_sibling: bool) -> std::path:
     );
     write(&ws.join("src/W.al"), W_SRC);
     ws
+}
+
+/// A sibling whose app is loaded only through another dependency (the workspace names D and
+/// M, M names S) is not found (alc 18.0.41, probes `xtrans`/`xmid`: AL0118, for a public and a
+/// protected procedure): the platform's `CopyStr` runs, decided, not undecided.
+#[test]
+fn a_sibling_loaded_only_through_another_dependency_is_not_found() {
+    for access in ["", "protected "] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ws = dep_workspace_with(
+            root,
+            &[dep("20", "UT D", "1.0.0.0"), dep("23", "UT M", "1.0.0.0")],
+            Some(
+                S_SRC
+                    .replace(
+                        "    procedure CopyStr",
+                        &format!("    {access}procedure CopyStr"),
+                    )
+                    .as_str(),
+            ),
+        );
+        // M: names S (and D), declares nothing the call could take.
+        write(
+            &root.join("m/app.json"),
+            &app_json(
+                "23",
+                "UT M",
+                "",
+                &[dep("20", "UT D", "1.0.0.0"), dep("21", "UT S", "1.0.0.0")],
+            ),
+        );
+        write(
+            &root.join("m/src/M.al"),
+            "codeunit 50230 \"UT M Cu\"\n{\n}\n",
+        );
+        write(
+            &ws.join("al-sem.dependencies.json"),
+            r#"{"sources":["../d","../s","../m"]}"#,
+        );
+        check(&ws, &[(50220, "CallsCopy", PLATFORM)]);
+        let e = edges(&ws);
+        assert_eq!(e.catalog, 1, "{access:?}: the platform's CopyStr");
+        assert_eq!(e.unknown_by_reason, serde_json::json!({}), "{access:?}");
+    }
 }
 
 /// A sibling in another app is found only when the caller's app.json names that app (alc:
@@ -615,5 +709,691 @@ table 50102 "UT Own Log"
             // Control: a loaded dataitem table without `Same`.
             (50300, "OnPreDataItem", OWN),
         ],
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Fix round (reviews r1)
+// ---------------------------------------------------------------------------
+
+/// A page extension's own object, its base and the base's other extensions: ONE set of
+/// overloads (SCOPES.md "After sol's review"), each place by its own access rule, a sibling
+/// found by the base its target resolves to.
+const SIBLINGS: &str = r#"page 50400 "UT S Base"
+{
+    %G(I: Integer)%
+}
+page 50401 "UT S Other"
+{
+}
+pageextension 50402 "UT S Caller" extends "UT S Base"
+{
+    procedure CallsG0()
+    begin
+        G();
+    end;
+
+    procedure CallsG1()
+    begin
+        G(1);
+    end;
+
+    procedure CallsF0()
+    begin
+        F();
+    end;
+
+    procedure CallsF1()
+    begin
+        F(1);
+    end;
+
+    procedure CallsProt()
+    begin
+        ProtSib();
+    end;
+
+    procedure CallsView()
+    begin
+        V(1);
+    end;
+
+    procedure CallsLocal()
+    var
+        S: Text;
+    begin
+        S := CopyStr('abc', 1);
+    end;
+
+    procedure CallsTwo0()
+    begin
+        Two();
+    end;
+
+    procedure CallsTwo1()
+    begin
+        Two(1);
+    end;
+
+    procedure CallsUnplaced()
+    var
+        I: Integer;
+    begin
+        I := StrLen('abc');
+    end;
+
+    @G@
+    @F@
+}
+pageextension 50403 "UT S Sib B" extends "UT S Base"
+{
+    %F(I: Integer)%
+    %protected ProtSib%
+    %protected V(I: Integer)%
+    @local V(T: Text)@
+    %local CopyStr(S: Text; P: Integer): Text%
+    %Two%
+}
+pageextension 50404 "UT S Sib C" extends "UT S Base"
+{
+    %Two(I: Integer)%
+}
+#if CLEAN
+pageextension 50405 "UT S Unplaced" extends "UT S Base"
+{
+    %StrLen(S: Text): Integer%
+}
+#else
+pageextension 50405 "UT S Unplaced" extends "UT S Other"
+{
+    %StrLen(S: Text): Integer%
+}
+#endif
+report 50410 "UT S Rep"
+{
+    dataset
+    {
+        dataitem(D1; "UT Table Log") { }
+    }
+}
+reportextension 50411 "UT S RepExt A" extends "UT S Rep"
+{
+    procedure CallsR()
+    begin
+        RSib();
+    end;
+}
+reportextension 50412 "UT S RepExt B" extends "UT S Rep"
+{
+    %RSib%
+}
+"#;
+
+#[test]
+fn own_base_and_siblings_are_one_overload_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(&ws.join("app.json"), &app_json("40", "UT Sib", "", &[]));
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/Objects.al"), &expand(SIBLINGS));
+    check(
+        &ws,
+        &[
+            // The own `G()` and the base's `G(Integer)`: the arguments pick.
+            (50402, "CallsG0", OWN),
+            (50402, "CallsG1", TABLE),
+            // The own `F()` and a sibling's `F(Integer)`: the arguments pick (the own object's
+            // arity miss stopped the search).
+            (50402, "CallsF0", OWN),
+            (50402, "CallsF1", TABLE),
+            // A sibling's `protected` procedure is visible.
+            (50402, "CallsProt", TABLE),
+            // Its `protected V(Integer)` beside a `local V(Text)`: the local one is no candidate,
+            // and the protected one takes `V(1)` (the viewer swap dropped it).
+            (50402, "CallsView", TABLE),
+            // Its `local CopyStr` is no candidate: the platform's runs (one catalog edge below).
+            (50402, "CallsLocal", PLATFORM),
+            // Two siblings, one overload each.
+            (50402, "CallsTwo0", TABLE),
+            (50402, "CallsTwo1", TABLE),
+            // An extension whose `#if` copies extend two pages declares `StrLen`: it may be a
+            // sibling, so the platform's `StrLen` is not sure (`receiverOutOfClosure` below).
+            (50402, "CallsUnplaced", UNDECIDED),
+            // A report extension finds its base's other extension.
+            (50411, "CallsR", TABLE),
+        ],
+    );
+    let e = edges(&ws);
+    assert_eq!(
+        e.unknown_by_reason,
+        serde_json::json!({"receiverOutOfClosure": 1}),
+        "only the unplaced sibling leaves a call undecided"
+    );
+    assert_eq!(e.catalog, 1, "the one platform call: CallsLocal's CopyStr");
+}
+
+/// A sibling in another app: its `protected` procedure is visible, its `internal` one only
+/// from its own app or a friend, its `local` one never (alc 18.0.41, SCOPES.md "Access").
+#[test]
+fn a_sibling_of_another_app_is_seen_by_its_access() {
+    for (access, want, catalog) in [
+        ("protected", TABLE, 0),
+        ("internal", PLATFORM, 1),
+        ("local", PLATFORM, 1),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dep_workspace_with(
+            dir.path(),
+            &[dep("20", "UT D", "1.0.0.0"), dep("21", "UT S", "1.0.0.0")],
+            Some(
+                S_SRC
+                    .replace(
+                        "    procedure CopyStr",
+                        &format!("    {access} procedure CopyStr"),
+                    )
+                    .as_str(),
+            ),
+        );
+        check(&ws, &[(50220, "CallsCopy", want)]);
+        let e = edges(&ws);
+        assert_eq!(e.catalog, catalog, "{access}: the platform's CopyStr");
+        assert_eq!(e.unknown_by_reason, serde_json::json!({}), "{access}");
+    }
+}
+
+const SYM_D: &str = "59500000-0000-4000-8000-000000000150";
+const SYM_S: &str = "59500000-0000-4000-8000-000000000151";
+
+/// A base page and a sibling read from symbols only. D's page `UT Sym Base` has `SourceTable`
+/// as alc's symbol files write it (the table's number), and the table declares `TabProc` (a
+/// name the platform lacks: a table procedure named like a builtin reads undecided by the
+/// ENG-266 collision rule); S extends D's other page and report, each with a `StrLen`.
+#[test]
+fn a_symbol_only_base_page_and_sibling_are_searched() {
+    let text = r#"{"Name":"S","TypeDefinition":{"Name":"Text"}}"#;
+    let strlen = format!(
+        r#"{{"Name":"StrLen","Parameters":[{text}],"ReturnTypeDefinition":{{"Name":"Integer"}}}}"#
+    );
+    let d_symbols = format!(
+        r#"{{"RuntimeVersion":"15.0","Tables":[{{"Id":50500,"Name":"UT Sym Tab","Fields":[{{"Id":1,"Name":"Code","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"TabProc","Parameters":[]}}]}}],"Pages":[{{"Id":50501,"Name":"UT Sym Base","Properties":[{{"Name":"SourceTable","Value":"50500"}}]}},{{"Id":50502,"Name":"UT Sym Base2"}}],"Reports":[{{"Id":50503,"Name":"UT Sym Rep"}}],"AppId":"{SYM_D}","Name":"UT Sym D","Publisher":"t","Version":"1.0.0.0"}}"#
+    );
+    let s_symbols = format!(
+        r#"{{"RuntimeVersion":"15.0","PageExtensions":[{{"Id":50510,"Name":"UT Sym Sib","TargetObject":"UT Sym Base2","Methods":[{strlen}]}}],"ReportExtensions":[{{"Id":50511,"Name":"UT Sym RepSib","TargetObject":"UT Sym Rep","Methods":[{strlen}]}}],"AppId":"{SYM_S}","Name":"UT Sym S","Publisher":"t","Version":"1.0.0.0"}}"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let d = format!(r#"{{"id":"{SYM_D}","name":"UT Sym D","publisher":"t","version":"1.0.0.0"}}"#);
+    let s = format!(r#"{{"id":"{SYM_S}","name":"UT Sym S","publisher":"t","version":"1.0.0.0"}}"#);
+    write(
+        &ws.join("app.json"),
+        &app_json("52", "UT Sym W", "", &[d, s]),
+    );
+    write_symbol_app(
+        &ws.join(".alpackages/t_UT Sym D_1.0.0.0.app"),
+        SYM_D,
+        "UT Sym D",
+        "1.0.0.0",
+        &d_symbols,
+    );
+    write_source_app(
+        &ws.join(".alpackages/t_UT Sym S_1.0.0.0.app"),
+        SYM_S,
+        "UT Sym S",
+        "1.0.0.0",
+        &s_symbols,
+        &[],
+        &format!(
+            r#"<Dependencies><Dependency Id="{SYM_D}" Name="UT Sym D" Publisher="t" MinVersion="1.0.0.0" /></Dependencies>"#
+        ),
+    );
+    write(
+        &ws.join("src/W.al"),
+        r#"pageextension 50520 "UT W Ext" extends "UT Sym Base"
+{
+    procedure CallsTab()
+    begin
+        TabProc();
+    end;
+}
+pageextension 50521 "UT W Ext2" extends "UT Sym Base2"
+{
+    procedure CallsLen()
+    var
+        I: Integer;
+    begin
+        I := StrLen('abc');
+    end;
+}
+reportextension 50522 "UT W RepExt" extends "UT Sym Rep"
+{
+    procedure CallsLen()
+    var
+        I: Integer;
+    begin
+        I := StrLen('abc');
+    end;
+}
+"#,
+    );
+    let e = edges(&ws);
+    // Each call binds to the symbol-only procedure: the base page's table's `TabProc` (the
+    // symbols' `SourceTable`, ENG-595 reviews r1 item 1), the page sibling's and the report
+    // sibling's `StrLen` (a report extension's target and methods read from symbols).
+    assert_eq!(e.abi, 3, "three calls to symbol-only procedures");
+    assert_eq!(e.catalog, 0, "no platform call");
+    assert_eq!(e.unknown_by_reason, serde_json::json!({}));
+}
+
+/// More places: a `TableNo` some builds lack, a page's whole-object `#if` copies that name
+/// two tables (`build::dedup_objects`), and a dataitem trigger that searches its table, then
+/// the request page's (probe `scopes2`).
+const PLACES2: &str = r#"codeunit 50600 "UT C Some"
+{
+#if CLEAN
+    TableNo = "UT Tab";
+#endif
+    trigger OnRun()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+#if CLEAN
+page 50610 "UT C Copies"
+{
+    SourceTable = "UT Tab";
+    @Same@
+}
+#else
+page 50610 "UT C Copies"
+{
+    SourceTable = "UT Tab2";
+    @Same@
+}
+#endif
+pageextension 50611 "UT C Copies Ext" extends "UT C Copies"
+{
+    procedure CallsSame()
+    begin
+        Same();
+    end;
+}
+page 50612 "UT C Two Len"
+{
+#if CLEAN
+    SourceTable = "UT Tab";
+#else
+    SourceTable = "UT Tab2";
+#endif
+    procedure CallsLen()
+    var
+        I: Integer;
+    begin
+        I := StrLen('abc');
+    end;
+}
+reportextension 50630 "UT C Lost Ext" extends "UT C Lost Report"
+{
+    procedure CallsP()
+    begin
+        P(CopyStr('abc', 1));
+    end;
+
+    %P(T: Text)%
+    @P(I: Integer)@
+}
+report 50620 "UT C DiRp"
+{
+    dataset
+    {
+        dataitem(D1; "UT Table Log")
+        {
+            trigger OnAfterGetRecord()
+            begin
+                Same();
+            end;
+        }
+    }
+    requestpage
+    {
+        SourceTable = "UT Tab";
+    }
+    @Same@
+}
+#pragma implicitwith disable
+report 50621 "UT C DiRp Off"
+{
+    dataset
+    {
+        dataitem(D1; "UT Table Log")
+        {
+            trigger OnAfterGetRecord()
+            begin
+                Same();
+            end;
+        }
+    }
+    requestpage
+    {
+        SourceTable = "UT Tab";
+    }
+    @Same@
+}
+report 50622 "UT C Di Off"
+{
+    dataset
+    {
+        dataitem(D2; "UT Tab2")
+        {
+            trigger OnAfterGetRecord()
+            begin
+                Same();
+            end;
+        }
+    }
+    @Same@
+}
+#pragma implicitwith restore
+"#;
+
+#[test]
+fn a_table_not_known_for_every_build_and_the_dataitem_then_request_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(&ws.join("app.json"), &app_json("60", "UT Places2", "", &[]));
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/Objects.al"), &expand(PLACES2));
+    check(
+        &ws,
+        &[
+            // A `TableNo` only some builds set: which record `OnRun` has is not known.
+            (50600, "OnRun", UNDECIDED),
+            // The page's copies name two tables: its extension cannot search the base's record
+            // (it took the base page's own `Same`).
+            (50611, "CallsSame", UNDECIDED),
+            // The dataitem's table lacks `Same`, the request page's table has it.
+            (50620, "OnAfterGetRecord", TABLE),
+            // Implicit `with` off at the header: the request page's record is off for a
+            // dataitem trigger, the dataitem's never is.
+            (50621, "OnAfterGetRecord", OWN),
+            (50622, "OnAfterGetRecord", TABLE),
+            // Reviews r1 6b (option A): a record whose table is not known takes every name it
+            // could hold, a platform one no verdict reads included (`StrLen` was the
+            // platform's, "no no").
+            (50612, "CallsLen", UNDECIDED),
+        ],
+    );
+    let e = edges(&ws);
+    assert_eq!(
+        e.unknown_by_reason,
+        serde_json::json!({"bindingUndecided": 1, "receiverOutOfClosure": 3}),
+        "the TableNo, the copies' record, the two-table page's StrLen; CallsP's CopyStr"
+    );
+    // Reviews r1 6c: the report extension's base is not loaded, so it may declare a `CopyStr`
+    // of another return type. The call is undecided (its verdict's scope is open: ENG-382's
+    // `bindingUndecided` above), and its type is no answer either: `P(...)` cannot pick
+    // `P(Text)` by it and stays between its two overloads.
+    assert_eq!(e.catalog, 0, "no platform call is sure");
+    assert_eq!(e.ambiguous, 1, "CallsP's P: its argument is not typed");
+}
+
+/// Where alc reads `#pragma implicitwith` (probe `partial2`, alc 18.0.41): an object's state
+/// is the one in force where the object starts; a pragma inside it changes nothing. A request
+/// page has its own, read at `requestpage`, and a routine inside it sees the request page's
+/// table when either state is on. Then a bare record operation in a page extension whose
+/// record is off (sol finding 6a).
+const PRAGMAS: &str = r#"#pragma implicitwith disable
+page 50720 "UT P1"
+#pragma implicitwith restore
+{
+    SourceTable = "UT Tab";
+    procedure A()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+page 50721 "UT P2"
+#pragma implicitwith disable
+{
+    SourceTable = "UT Tab";
+    procedure A()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+#pragma implicitwith restore
+page 50722 "UT P3"
+{
+#pragma implicitwith disable
+    SourceTable = "UT Tab";
+#pragma implicitwith restore
+    procedure A()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+#pragma implicitwith disable
+codeunit 50710 "UT C1"
+{
+#pragma implicitwith restore
+    TableNo = "UT Tab";
+    trigger OnRun()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+codeunit 50711 "UT C2"
+{
+    TableNo = "UT Tab";
+#pragma implicitwith disable
+    trigger OnRun()
+    begin
+        Same();
+    end;
+#pragma implicitwith restore
+
+    @Same@
+}
+#pragma implicitwith disable
+report 50730 "UT R1"
+{
+#pragma implicitwith restore
+    requestpage
+    {
+        SourceTable = "UT Tab";
+        trigger OnOpenPage()
+        begin
+            Same();
+        end;
+    }
+    trigger OnPreReport()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+report 50731 "UT R2"
+{
+#pragma implicitwith disable
+    requestpage
+    {
+        SourceTable = "UT Tab";
+        trigger OnOpenPage()
+        begin
+            Same();
+        end;
+    }
+#pragma implicitwith restore
+    trigger OnPreReport()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+page 50723 "UT B On"
+{
+    SourceTable = "UT Tab";
+}
+#pragma implicitwith disable
+page 50724 "UT B Off"
+{
+    SourceTable = "UT Tab";
+}
+pageextension 50725 "UT E Off" extends "UT B On"
+{
+    trigger OnOpenPage()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+#pragma implicitwith restore
+pageextension 50726 "UT E On" extends "UT B Off"
+{
+    trigger OnOpenPage()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+page 50740 "UT Op Base"
+{
+    SourceTable = "UT Tab";
+    %Insert(B: Boolean)%
+}
+#pragma implicitwith disable
+pageextension 50741 "UT Op Off" extends "UT Op Base"
+{
+    procedure CallsInsert()
+    begin
+        Insert(true);
+    end;
+}
+#pragma implicitwith restore
+pageextension 50742 "UT Op On" extends "UT Op Base"
+{
+    procedure CallsInsert()
+    begin
+        Insert(true);
+    end;
+}
+#pragma implicitwith disable
+report 50732 "UT R3"
+{
+    requestpage
+    {
+        SourceTable = "UT Tab";
+        trigger OnOpenPage()
+        begin
+            Same();
+        end;
+    }
+    trigger OnPreReport()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+xmlport 50750 "UT X1"
+{
+#pragma implicitwith restore
+    schema
+    {
+        textelement(Root) { }
+    }
+    requestpage
+    {
+        SourceTable = "UT Tab";
+        trigger OnOpenPage()
+        begin
+            Same();
+        end;
+    }
+    trigger OnPreXmlPort()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+xmlport 50751 "UT X2"
+{
+#pragma implicitwith disable
+    schema
+    {
+        textelement(Root) { }
+    }
+    requestpage
+    {
+        SourceTable = "UT Tab";
+        trigger OnOpenPage()
+        begin
+            Same();
+        end;
+    }
+#pragma implicitwith restore
+    trigger OnPreXmlPort()
+    begin
+        Same();
+    end;
+
+    @Same@
+}
+"#;
+
+#[test]
+fn implicit_with_is_read_where_the_object_and_its_request_page_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(&ws.join("app.json"), &app_json("70", "UT Pragmas", "", &[]));
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/Objects.al"), &expand(PRAGMAS));
+    check(
+        &ws,
+        &[
+            // alc's answer at each probe line (partial2 line in brackets).
+            (50720, "A", OWN),     // off before the header, restored after it (20)
+            (50721, "A", TABLE),   // off after the header line (35)
+            (50722, "A", TABLE),   // off around the SourceTable property (52)
+            (50710, "OnRun", OWN), // off at the header, restored inside (68)
+            (50711, "OnRun", TABLE), // off around OnRun only (83)
+            (50730, "OnOpenPage", TABLE), // report off, request page on (102)
+            (50730, "OnPreReport", OWN), // ... a report trigger (109)
+            (50731, "OnOpenPage", TABLE), // report on, request page off (126)
+            (50731, "OnPreReport", TABLE), // ... a report trigger (134)
+            (50725, "OnOpenPage", OWN), // the extension off, its base on (156)
+            (50726, "OnOpenPage", TABLE), // the extension on, its base off (170)
+            // `Insert(true)` with the record off is the base page's `Insert`; with it on, the
+            // record's (it writes neither log).
+            (50741, "CallsInsert", TABLE),
+            (50742, "CallsInsert", PLATFORM),
+            // Probe `xpragma`: both off (R3); an XMLport as a report (X1 off/on, X2 on/off).
+            (50732, "OnOpenPage", OWN),
+            (50732, "OnPreReport", OWN),
+            (50750, "OnOpenPage", TABLE),
+            (50750, "OnPreXmlPort", OWN),
+            (50751, "OnOpenPage", TABLE),
+            (50751, "OnPreXmlPort", TABLE),
+        ],
+    );
+    let e = edges(&ws);
+    assert_eq!(
+        e.unknown_by_reason,
+        serde_json::json!({}),
+        "every state decided"
     );
 }

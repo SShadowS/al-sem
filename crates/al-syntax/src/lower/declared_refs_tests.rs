@@ -973,8 +973,9 @@ table 50100 T
 }
 
 /// Fable r15: `#pragma implicitwith disable` / `restore` decide each object's
-/// implicit-`with` state where it starts; a pragma inside an object, or in an
-/// `#if` arm before it, leaves it not known.
+/// implicit-`with` state where it starts; a pragma in an `#if` arm before it
+/// leaves it not known. ENG-595: a pragma inside an object does not change that
+/// object's state (it does count for the objects after it).
 ///
 /// The walk that finds the pragmas is a loop (a recursive one overflowed
 /// `parse::tests`' 1 MiB-stack deep-expression tests from r15 to r17, found by
@@ -1012,10 +1013,100 @@ table 50105 F { }
             ("A".to_string(), Some(false)),
             ("B".to_string(), Some(true)),
             ("C".to_string(), Some(false)),
-            ("D".to_string(), None),
+            // ENG-595: a pragma inside the object leaves its header's state (alc 18.0.41,
+            // probe `partial2`); was `None`.
+            ("D".to_string(), Some(false)),
             ("E".to_string(), None),
             ("F".to_string(), Some(true)),
         ]
+    );
+}
+
+/// ENG-595 (alc 18.0.41, probe `partial2`): the object's state is the one at its
+/// header, the request page's the one at `requestpage`, and the request pages
+/// are recorded. Shapes R1 (off at the header, restored before `requestpage`),
+/// R2 (on at the header, off before `requestpage`), P2 (a pragma between the
+/// header and `{`), and two request pages in `#if` arms that read differently.
+#[test]
+fn implicit_with_state_at_header_and_request_page() {
+    let src = r#"#pragma implicitwith disable
+report 50130 R1
+{
+#pragma implicitwith restore
+    requestpage
+    {
+    }
+}
+report 50131 R2
+{
+#pragma implicitwith disable
+    requestpage
+    {
+    }
+#pragma implicitwith restore
+}
+page 50121 P2
+#pragma implicitwith disable
+{
+}
+#pragma implicitwith restore
+report 50132 R3
+{
+#if X
+    requestpage
+    {
+    }
+#else
+#pragma implicitwith disable
+    requestpage
+    {
+    }
+#endif
+}
+"#;
+    let af = parse(src);
+    let got: Vec<(&str, Option<bool>, Option<bool>, usize)> = af
+        .objects
+        .iter()
+        .map(|o| {
+            (
+                o.name.as_str(),
+                o.implicit_with_off,
+                o.request_page_implicit_with_off,
+                o.request_pages.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("R1", Some(true), Some(false), 1),
+            ("R2", Some(false), Some(true), 1),
+            // The `disable` after P2's header is in force from there on.
+            ("P2", Some(false), Some(false), 0),
+            ("R3", Some(false), None, 2),
+        ]
+    );
+}
+
+/// ENG-595: a codeunit's `TableNo` set in some builds only is marked as a page's
+/// `SourceTable` is (`ObjectDecl::source_table_in_some_builds`); set in every
+/// build, or not at all, it is not.
+#[test]
+fn a_table_no_in_some_builds_is_marked() {
+    let marked = |props: &str| {
+        parse(&format!("codeunit 50100 C\n{{\n{props}\n}}\n")).objects[0]
+            .source_table_in_some_builds
+    };
+    assert!(!marked("    TableNo = \"T\";"), "unconditional");
+    assert!(!marked(""), "none");
+    assert!(
+        marked("#if X\n    TableNo = \"T\";\n#endif"),
+        "#if, no #else"
+    );
+    assert!(
+        !marked("#if X\n    TableNo = \"T\";\n#else\n    TableNo = \"U\";\n#endif"),
+        "every arm"
     );
 }
 
