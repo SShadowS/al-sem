@@ -46,7 +46,7 @@ pub(crate) fn checkout() -> &'static std::path::Path {
                 std::fs::copy(&from, &to).unwrap(); // its mode too
             }
         }
-        repo_git(&root, &["init", "-q"]);
+        repo_git(&root, &["init", "-q", "-b", "master"]);
         repo_git(&root, &["add", "-A", "."]);
         repo_git(&root, &["commit", "-qm", "x"]);
         repo_git(&root, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
@@ -3906,7 +3906,7 @@ fn guard_repo(root: &std::path::Path, files: &[(&str, &str, bool)]) -> std::path
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
     };
-    git(&["init", "-q"]);
+    git(&["init", "-q", "-b", "master"]);
     git(&["add", "-A", "."]);
     git(&[
         "-c",
@@ -11682,23 +11682,25 @@ fn calm(text: &str) -> String {
     parts.join(" min)")
 }
 
-/// CLOCK_MONOTONIC now, as the guard's CDO_SLOT_GUARD_HANDOFF_AT holds it.
-fn monotonic() -> String {
+/// CLOCK_MONOTONIC `ago` seconds back, as the guard's CDO_SLOT_GUARD_HANDOFF_AT holds it.
+fn monotonic(ago: i64) -> String {
     // SAFETY: an all-zero timespec is valid; then a valid clock id and a live pointer.
     let mut t: libc::timespec = unsafe { std::mem::zeroed() };
     assert_eq!(
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) },
         0
     );
-    format!("{}.{:09}", t.tv_sec, t.tv_nsec)
+    format!("{}.{:09}", t.tv_sec as i64 - ago, t.tv_nsec)
 }
 
 /// ⟨TLS-344⟩ A stale copy (an older origin/master version, without TLS-325's rule) whose
 /// main checkout holds origin/master's copy hands the call over: beside another
 /// session's hold in a small container its `cargo test` is refused with exactly the
 /// message master's copy gives when run itself, and nothing is logged as a copy refusal.
-/// The same copy with no origin/master to compare with judges itself and allows it
-/// (the handover, not the copy, refused it).
+/// So it does with GIT_DIR/GIT_WORK_TREE naming an empty repository (git's children
+/// never see them), and reached through symlinks from a folder outside any repository
+/// (the check reads the real file's folder). The same copy with no origin/master to
+/// compare with judges itself and allows it (the handover, not the copy, refused it).
 #[test]
 fn cdo_slot_guard_stale_copy_hands_over() {
     let s = Slot::new();
@@ -11713,6 +11715,25 @@ fn cdo_slot_guard_stale_copy_hands_over() {
     assert!(master.contains("This container is small"), "{master}");
     let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c17, &[]);
     assert_eq!((code, calm(&text)), (Some(2), calm(&master)));
+    let empty = s.0.path().join("empty");
+    repo_git(s.0.path(), &["init", "-q", "-b", "master", "empty"]);
+    let outside = [
+        ("GIT_DIR", empty.join(".git")),
+        ("GIT_WORK_TREE", empty.clone()),
+    ];
+    let outside: Vec<(&str, &str)> = outside
+        .iter()
+        .map(|(k, v)| (*k, v.to_str().unwrap()))
+        .collect();
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c17, &outside);
+    assert_eq!((code, calm(&text)), (Some(2), calm(&master)), "GIT_DIR");
+    let link = s.0.path().join("link");
+    std::fs::create_dir_all(link.join("scripts/claude-hooks")).unwrap();
+    for f in [HOOK, "scripts/cdo-slot", "scripts/mem-floor"] {
+        std::os::unix::fs::symlink(lane.join(f), link.join(f)).unwrap();
+    }
+    let (code, text) = ask_copy(&s, &link, "B", "cargo test", &c17, &[]);
+    assert_eq!((code, calm(&text)), (Some(2), calm(&master)), "symlinked");
     let log = std::fs::read_to_string(s.dir().join("guard-refusals.log")).unwrap();
     assert!(!log.contains("copy"), "{log}");
     repo_git(&main, &["update-ref", "-d", "refs/remotes/origin/master"]);
@@ -11724,9 +11745,11 @@ fn cdo_slot_guard_stale_copy_hands_over() {
 /// origin/master's never hands over again, and neither can a stale copy whose main
 /// checkout is old too. Both refuse a hazard under another's hold in a large container
 /// (where master allows `cargo test`), logged `stale-copy`, and say how to fix it. No
-/// lockout: a line with no hazard passes (`ls`, `cdo-slot status`, the fixing merge, the
-/// holder's own `cdo-slot release` in a small container). Slot free: decide's verdict,
-/// so `cargo test` passes and a build into `gate-release` is refused (TLS-308).
+/// lockout: a line with no hazard passes (`ls`, `cdo-slot status`, the fixing merge, a
+/// script read and found harmless, the holder's own `cdo-slot release` in a small
+/// container). Slot free: decide's verdict, so `cargo test` passes and a build into
+/// `gate-release` is refused (TLS-308); a marker 12 s old, or one in the future, leaves
+/// no time: refused.
 #[test]
 fn cdo_slot_guard_stale_copy_never_allows_more() {
     let s = Slot::new();
@@ -11746,7 +11769,7 @@ fn cdo_slot_guard_stale_copy_never_allows_more() {
         s.run("A", &["acquire", "lane-a", "by hand"], &[]).0,
         Some(0)
     );
-    let (code, text) = handed(&monotonic());
+    let (code, text) = handed(&monotonic(0));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("never a second handover"), "{text}");
     std::fs::write(main.join(HOOK), &older).unwrap();
@@ -11754,15 +11777,17 @@ fn cdo_slot_guard_stale_copy_never_allows_more() {
     assert_eq!(code, Some(2), "{text}");
     let fix = format!("git -C {} merge --ff-only origin/master", main.display());
     assert!(
-        text.contains("is not origin/master's either") && text.contains(&fix),
+        text.contains("not all origin/master's either") && text.contains(&fix),
         "{text}"
     );
     let log = std::fs::read_to_string(s.dir().join("guard-refusals.log")).unwrap();
     assert_eq!(log.matches("reason=stale-copy").count(), 2, "{log}");
+    std::fs::write(lane.join("ok.sh"), "echo hi\n").unwrap();
     for (who, cmd, cg) in [
         ("B", "ls", &c48),
         ("B", "scripts/cdo-slot status", &c48),
         ("B", fix.as_str(), &c48),
+        ("B", "bash ok.sh", &c48),
         ("A", "scripts/cdo-slot release", &c17),
     ] {
         let (code, text) = ask_copy(&s, &lane, who, cmd, cg, &[]);
@@ -11771,7 +11796,12 @@ fn cdo_slot_guard_stale_copy_never_allows_more() {
     assert_eq!(ask_copy(&s, &lane, "A", "cargo test", &c17, &[]).0, Some(2));
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
     assert!(s.wait_free());
-    assert_eq!(handed(&monotonic()).0, Some(0));
+    assert_eq!(handed(&monotonic(0)).0, Some(0));
+    for stale_marker in [monotonic(12), "1e12".to_string()] {
+        let (code, text) = handed(&stale_marker);
+        assert_eq!(code, Some(2), "marker {stale_marker}: {text}");
+        assert!(text.contains("no time was left"), "{text}");
+    }
     assert_eq!(ask_copy(&s, &lane, "B", "cargo test", &c48, &[]).0, Some(0));
     let publish = format!(
         "cargo build --target-dir {}/gate-release",
@@ -11827,9 +11857,11 @@ fn cdo_slot_guard_copy_being_worked_on() {
 /// ⟨TLS-344⟩ Master's own copy with a git that hangs, or answers past the 1 s limit,
 /// decides as with a working git: slot free, `cargo test` and `ls` pass and a build into
 /// `gate-release` is refused; beside another's hold in a small container `cargo test` is
-/// refused with the same message. A stale copy with the hung git is the error kind: it
-/// never allows more than master (free: `cargo test` passes, `gate-release` refused;
-/// another's hold, large container: refused as `of unknown standing`).
+/// refused with the same message. Where the error kind does change the verdict (another's
+/// hold in a large container, where master allows `cargo test`), both git stubs really
+/// take the error path: refused as `of unknown standing`, git timed out. A stale copy with
+/// the hung git is the error kind too: slot free, it keeps decide's verdict (`cargo test`
+/// passes, `gate-release` refused); beside another's hold it refuses more.
 #[test]
 fn cdo_slot_guard_hung_git_allows_nothing_more() {
     use std::os::unix::fs::PermissionsExt;
@@ -11885,9 +11917,20 @@ fn cdo_slot_guard_hung_git_allows_nothing_more() {
         let (code, text) = ask_copy(&s, master, "B", "cargo test", &c17, &[("PATH", p)]);
         assert_eq!((code, calm(&text)), (Some(2), calm(&want)), "{p}");
     }
-    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c48, &hang);
-    assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("of unknown standing"), "{text}");
+    assert_eq!(
+        ask_copy(&s, master, "B", "cargo test", &c48, &[]).0,
+        Some(0)
+    );
+    for p in &paths[1..] {
+        for root in [master, lane.as_path()] {
+            let (code, text) = ask_copy(&s, root, "B", "cargo test", &c48, &[("PATH", p)]);
+            assert_eq!(code, Some(2), "{p} {}: {text}", root.display());
+            assert!(
+                text.contains("of unknown standing") && text.contains("TimeoutExpired"),
+                "{p}: {text}"
+            );
+        }
+    }
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
 }
 
@@ -11895,8 +11938,9 @@ fn cdo_slot_guard_hung_git_allows_nothing_more() {
 /// only through the merge's own diff, `-m`) is stale and hands over (allowed beside
 /// another's hold in a large container, as master; a copy taken for one being worked on
 /// would refuse). A plain clone's main checkout is the clone itself: an old one cannot
-/// hand over. A bare main repository has no main checkout. A broken worktree link is the
-/// error kind, not "no repository".
+/// hand over. A bare main repository has no main checkout. A shallow clone is the error
+/// kind; in a sha256 repository master's own copy is "same". A broken worktree link is
+/// the error kind, not "no repository".
 #[test]
 fn cdo_slot_guard_copy_history_shapes() {
     let s = Slot::new();
@@ -11948,6 +11992,41 @@ fn cdo_slot_guard_copy_history_shapes() {
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("the main repository is bare"), "{text}");
 
+    // A shallow clone (history cut short) is the error kind, never "being worked on".
+    let shallow = s.0.path().join("shallow");
+    let url = format!("file://{}", main.display());
+    repo_git(
+        s.0.path(),
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            &url,
+            shallow.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(shallow.join(HOOK), &older).unwrap();
+    let (code, text) = ask_copy(&s, &shallow, "B", "cargo test", &c48, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("of unknown standing"), "{text}");
+
+    // A sha256 repository: master's own copy is "same" (allowed here, as master).
+    let s256 = s.0.path().join("s256");
+    for f in [HOOK, "scripts/cdo-slot", "scripts/mem-floor"] {
+        std::fs::create_dir_all(s256.join(f).parent().unwrap()).unwrap();
+        std::fs::copy(checkout().join(f), s256.join(f)).unwrap();
+    }
+    repo_git(
+        &s256,
+        &["init", "-q", "-b", "master", "--object-format=sha256"],
+    );
+    repo_git(&s256, &["add", "-A", "."]);
+    repo_git(&s256, &["commit", "-qm", "x"]);
+    repo_git(&s256, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    let (code, text) = ask_copy(&s, &s256, "B", "cargo test", &c48, &[]);
+    assert_eq!(code, Some(0), "sha256, master's copy: {text}");
+
     std::fs::remove_dir_all(main.join(".git/worktrees/lane")).unwrap();
     let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c48, &[]);
     assert_eq!(code, Some(2), "{text}");
@@ -11955,5 +12034,48 @@ fn cdo_slot_guard_copy_history_shapes() {
         text.contains("of unknown standing") && text.contains("not a git repository"),
         "{text}"
     );
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
+/// ⟨TLS-344, Fable r1⟩ The check covers the files beside the guard that decide too. A
+/// lane whose guard is master's but whose mem-floor is older (a 16 GiB small-container
+/// line, so 17 GiB reads as large) hands over: beside another session's hold in a 17 GiB
+/// container its `cargo test` is refused as master refuses it. With the main checkout's
+/// mem-floor old too it cannot hand over: the error kind, refused. With no origin/master
+/// the lane alone allows it (the old mem-floor is what would have allowed it).
+#[test]
+fn cdo_slot_guard_checks_the_files_beside_it() {
+    let s = Slot::new();
+    let today = std::fs::read_to_string(checkout().join("scripts/mem-floor")).unwrap();
+    let line = "((max < 24 * 1024))";
+    assert_eq!(today.matches(line).count(), 1, "the line to change");
+    let older = today.replacen(line, "((max < 16 * 1024))", 1);
+    let (main, lane) = (s.0.path().join("main"), s.0.path().join("lane"));
+    guard_repo(&main, &[("scripts/mem-floor", older.as_str(), true)]);
+    std::fs::write(main.join("scripts/mem-floor"), &today).unwrap();
+    repo_git(&main, &["commit", "-qam", "master"]);
+    repo_git(&main, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    let lane_s = lane.to_str().unwrap();
+    repo_git(&main, &["worktree", "add", "-q", lane_s, "HEAD~1"]);
+    let c17 = container_of(17);
+    assert_eq!(
+        s.run("A", &["acquire", "lane-a", "by hand"], &[]).0,
+        Some(0)
+    );
+    let (code, master) = ask_copy(&s, &main, "B", "cargo test", &c17, &[]);
+    assert_eq!(code, Some(2), "{master}");
+    assert!(master.contains("This container is small"), "{master}");
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c17, &[]);
+    assert_eq!((code, calm(&text)), (Some(2), calm(&master)));
+    std::fs::write(main.join("scripts/mem-floor"), &older).unwrap();
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c17, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("of unknown standing") && text.contains("mem-floor beside it"),
+        "{text}"
+    );
+    repo_git(&main, &["update-ref", "-d", "refs/remotes/origin/master"]);
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c17, &[]);
+    assert_eq!(code, Some(0), "no master, the old mem-floor alone: {text}");
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
 }

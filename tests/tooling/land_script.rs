@@ -1407,7 +1407,8 @@ fn land_holds_the_cdo_slot_from_start_to_end() {
         "{size} CLAUDE_CODE_SESSION_ID=other CDO_SLOT_TOKEN= bash {slot} status >> \"$STUB_LOG\" 2>&1; \
          printf '%s' '{{\"tool_name\":\"Bash\",\"session_id\":\"other\",\
          \"tool_input\":{{\"command\":\"scripts/cdo-gate /ws\"}}}}' \
-         | {guard} 2>/dev/null; echo \"guard $?\" >> \"$STUB_LOG\""
+         | {guard} 2>\"$STUB_LOG.guard\"; echo \"guard $? $(grep -c \
+         'the CDO slot is held by land.*Not run: scripts/cdo-gate' \"$STUB_LOG.guard\")\" >> \"$STUB_LOG\""
     );
     let cdo = format!(
         // No session id: only land's exported token can make it "yours" (a
@@ -1431,7 +1432,8 @@ fn land_holds_the_cdo_slot_from_start_to_end() {
         calls[1].contains("session land-test, for PID "),
         "bound to the land run: {calls:?}"
     );
-    assert_eq!(calls[2], "guard 2", "the hook refuses the other session");
+    // ⟨TLS-344⟩ Refused for land's hold and the cdo-gate run, not by the copy check.
+    assert_eq!(calls[2], "guard 2 1", "the hook refuses the other session");
     assert_eq!(calls[3], "cdo-gate --skip-proven /cdo-ws");
     assert_eq!(
         calls[4], "nested 4",
