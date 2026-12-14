@@ -174,10 +174,14 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # runs. Different: it runs the main checkout's copy, when main's files are
                                # origin/master's, and names the files that differed. Otherwise it refuses
                                # (exit 6, "nothing was taken"): rebase the worktree. Main's own copy runs
-                               # when its set files equal its HEAD. **The two-step rule:** a change to a
-                               # `SLOT_FILES` file lands alone, before the callers that need it (beside it
-                               # only tests/, docs/, CHANGELOG.md, CLAUDE.md); `scripts/land` refuses
-                               # anything else, because until it lands every lane runs master's cdo-slot
+                               # when its set files equal its HEAD. The keeper checks again and never hands
+                               # over (a set file edited during an `acquire --wait` takes nothing). A
+                               # package or other file in scripts/ that Python would import instead of a
+                               # set module refuses too. **The two-step rule:** a change to a `SLOT_FILES`
+                               # file lands before the callers that need it, in a landing of its own:
+                               # `scripts/land` refuses it beside build-entry, ci-steps, cdo-gate (but an
+                               # edit inside its pass_scripts table), cdo-before-after, land or
+                               # ir-cache-acceptance, because until it lands every lane runs master's cdo-slot
 scripts/cdo-before-after <base> [<head>|.]  # What a change moves on CDO (TLS-61): builds each side's
                                # release-fast alsem + aldump (a revision once per commit, in cdo-speed's
                                # cache beside its alsem; `.` = the working tree, in target/before-after-head),
