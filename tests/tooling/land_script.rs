@@ -1396,10 +1396,8 @@ fn land_push_reclaims_the_landed_worktrees_target() {
 fn land_holds_the_cdo_slot_from_start_to_end() {
     let r = repo();
     let slot = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-slot");
-    let guard = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/scripts/claude-hooks/cdo-slot-guard"
-    );
+    // ⟨TLS-344⟩ The guard from a repository where it is origin/master's own copy.
+    let guard = crate::cdo_slot::guard_path().display().to_string();
     // ⟨TLS-325⟩ The stub gates start the real slot and guard: they state the container.
     let size = format!(
         "export CDO_GATE_CGROUP='{}';",

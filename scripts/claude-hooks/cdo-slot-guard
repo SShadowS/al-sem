@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
-# cdo-slot-guard: none skip=build,cdo,scripts,dynamic reason=the hook itself: its text names every guarded command, and it runs only cdo-slot probe and git worktree list
+# cdo-slot-guard: none skip=build,cdo,scripts,dynamic reason=the hook itself: its text names every guarded command, and it runs only cdo-slot probe and read-only git commands
 __doc__ = """scripts/claude-hooks/cdo-slot-guard: a Claude Code PreToolUse hook (Bash tool).
 
 What it refuses, by the slot's state (TLS-256: one matrix, one parse):
@@ -160,6 +160,24 @@ script path included, for as long as it lasts: `scripts/cdo-slot status` tells
 whether the slot itself answers. The decision runs in a forked worker (review
 r2): a worker killed by a signal, or ending with no verdict, refuses. Claude
 Code's own 30 s hook timeout, which kills the hook itself, is out of its reach.
+Which copy judges (TLS-344): each session runs the copy in its own worktree, which
+may be weeks behind master. First (before stdin is read, inside the deadline) it
+compares its own git blob with `refs/remotes/origin/master`'s copy (git with no
+outside GIT_* variable, 1 s per call). Same, or no repository, no such ref or no
+guard there (each established, never assumed): judged as above. An older master
+version (in that ref's history of the file, merges included): it runs the main
+checkout's copy instead (exec, stdin unread, CDO_SLOT_GUARD_HANDOFF=<its blob>,
+CDO_SLOT_GUARD_HANDOFF_AT=<its start>, so the two keep one deadline) when that copy
+is origin/master's; a handed-over copy never hands over again. A stale copy that
+cannot hand over, a copy on no master commit (being worked on: one line per call in
+`$CDO_SLOT_DIR/guard-copies.log`) and a check that fails (git missing, failing or
+slow, a shallow or broken repository, another object format) are all judged by the
+stricter of two verdicts: the matrix above, and "any hazard is refused under any
+hold but this session's own untimed hold in a large container, or with the slot's
+state unknown". A line with no hazard passes as always. Such a refusal is logged
+as `stale-copy`, `unknown-copy` or `copy-check`. A marker
+CDO_SLOT_GUARD_HANDOFF_AT that is missing, in the future or older than the bound
+leaves no time: refused.
 Exit: 0 allow; 2 refuse (the message on stderr goes back to Claude).
 """
 # test-hooks: CDO_SLOT_GUARD_TEST_DEADLINE_S CDO_SLOT_GUARD_TEST_STALL
@@ -167,6 +185,7 @@ Exit: 0 allow; 2 refuse (the message on stderr goes back to Claude).
 import contextlib
 import fnmatch
 import functools
+import hashlib
 import itertools
 import json
 import math
@@ -180,6 +199,7 @@ import sys
 import time
 from collections import namedtuple
 
+T0 = time.monotonic()  # this copy's start (TLS-344)
 HERE = os.path.dirname(os.path.abspath(__file__))
 SLOT = os.path.join(HERE, "..", "cdo-slot")
 
@@ -3503,14 +3523,20 @@ def slot_dir():
     return os.path.realpath(os.environ.get("CDO_SLOT_DIR") or "/work/.al-sem/cdo-slot")
 
 
-def log_refusal(state, kind, code, in_run=False):
+def log_refusal(state, kind, code, in_run=False, extra=""):
     """⟨TLS-256⟩ One line per refusal, never the command, so Q1's cost can be counted.
-    Never blocks (sol r1): opened non-blocking, written only to a regular file (a
-    FIFO with no reader, or any other kind of file, is skipped)."""
-    text = (f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} state={state}"
-            f" hazard={kind} reason={code}{' in-run' if in_run else ''}\n")
+    ⟨TLS-344⟩ `extra`: more ` key=value` fields (which copy of the guard ran)."""
+    append_log("guard-refusals.log", f"state={state} hazard={kind} reason={code}"
+               f"{' in-run' if in_run else ''}{extra}")
+
+
+def append_log(name, text):
+    """One timestamped line to `name` in the slot folder. Never blocks (sol r1): opened
+    non-blocking, written only to a regular file (a FIFO with no reader, or any other
+    kind of file, is skipped); a missing folder or any error skips it."""
+    text = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {text}\n"
     try:
-        fd = os.open(os.path.join(slot_dir(), "guard-refusals.log"),
+        fd = os.open(os.path.join(slot_dir(), name),
                      os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW, 0o644)
     except OSError:
         return
@@ -3541,7 +3567,7 @@ def decide(data, limit, start):
     cwd = data.get("cwd")
     global STATE
     state = None
-    hazards = []
+    hazards = found = []
     try:
         CTX.scope = Scope(cwd if isinstance(cwd, str) and os.path.isabs(cwd) else os.getcwd())
         try:
@@ -3552,6 +3578,7 @@ def decide(data, limit, start):
             hazards = file_unknown("internal", f"the guard failed reading this command ({e!r})")
         if not hazards:
             return 0
+        found = hazards  # ⟨TLS-344⟩ the line's own hazards, before any script is read
         if any(h.kind == "publish" for h in hazards):
             signal.setitimer(signal.ITIMER_REAL, 0)
             log_refusal("any", "publish", "cargo-publishing-target")
@@ -3591,6 +3618,10 @@ def decide(data, limit, start):
     held, own, timed, said, small = state
     stall("verdict")  # a test hook: a bug after the probe answered
     refused = [h for h in hazards if counts(h, held, own, timed, small)]
+    if not refused and COPY is not None:
+        # ⟨TLS-344⟩ Not origin/master's copy: the line had a hazard, and here (a timing,
+        # another's hold, or this session's own in a small container) any hazard refuses.
+        return copy_refused(COPY, (hazards or found)[0], state)
     if not refused:
         return 0
     # ⟨TLS-276 r1⟩ A known hazard before an unknown one: the reason said and logged is
@@ -3714,21 +3745,22 @@ def main():
             print(f"cdo-slot-guard --check-headers: {p}", file=sys.stderr)
         return 1 if problems else 0
     global SESSION
-    start = time.monotonic()
-    # The test hook may only shorten the deadline (Fable r1: never past the 30 s hook timeout).
-    try:
-        limit = min(float(os.environ.get("CDO_SLOT_GUARD_TEST_DEADLINE_S") or DEADLINE_S), DEADLINE_S)
-    except ValueError:
-        limit = DEADLINE_S
-    limit = limit if limit > 0 else DEADLINE_S
+    # ⟨TLS-344⟩ The deadline counts from this call's start, the copy check (and a
+    # handing copy's time) included.
+    start, limit = START, deadline_limit()
+    left = limit - (time.monotonic() - start)
+    if left <= 0:
+        return undecided(limit, "no time was left for a verdict after telling which copy runs")
     signal.signal(signal.SIGALRM, on_alarm)
-    signal.setitimer(signal.ITIMER_REAL, limit)
+    signal.setitimer(signal.ITIMER_REAL, left)
     try:
         try:
             data = json.load(sys.stdin)
         except Exception as e:
+            note_copy(None)
             SESSION = ""  # judged as a crash: allowed only where the slot is free
             return crashed(RuntimeError(f"unreadable hook input ({e})"))
+        note_copy(data)
         if not isinstance(data, dict) or data.get("tool_name") != "Bash":
             return 0
         SESSION = data.get("session_id") or ""
@@ -3741,6 +3773,16 @@ def main():
 
 
 SESSION = None  # the hook input's session id, once read (the crash fallback's probe)
+
+
+def deadline_limit():
+    """The deadline in seconds: the test hook may only shorten it (Fable r1: never past
+    the 30 s hook timeout)."""
+    try:
+        limit = min(float(os.environ.get("CDO_SLOT_GUARD_TEST_DEADLINE_S") or DEADLINE_S), DEADLINE_S)
+    except ValueError:
+        limit = DEADLINE_S
+    return limit if limit > 0 else DEADLINE_S
 
 
 def crashed(e):
@@ -3805,7 +3847,12 @@ def supervise():
     except ValueError:
         wait_s = WAIT_S
     wait_s = wait_s if wait_s > 0 else WAIT_S
-    end = time.monotonic() + wait_s
+    end = START + wait_s  # ⟨TLS-344⟩ from this call's start, the copy check included
+    if end <= time.monotonic():
+        print("cdo-slot-guard: no time was left for a verdict (the copy check, or a handover"
+              " marker CDO_SLOT_GUARD_HANDOFF_AT that is missing, in the future or too old)."
+              " Not run: the guard could not judge this command.", file=sys.stderr)
+        return 2
     r, w = os.pipe()
     try:
         pid = os.fork()
@@ -3884,7 +3931,212 @@ def detached(fn):
                 os._exit(0)
 
 
+# --- ⟨TLS-344⟩ Which copy runs. Each session runs the guard from its own worktree, and
+# a lane worktree does not follow master: on 2026-12-14 a November copy without
+# TLS-325's rule let a build start beside a CDO hold. So, before stdin is read and
+# inside the deadline, the guard compares its own git blob with origin/master's:
+#   same, or no repository / no origin/master ref / no guard there (each established
+#     positively): COPY is None, judged as always;
+#   in origin/master's history of the file (stale): it execs the main checkout's copy
+#     when that one is exactly origin/master's (never a second time);
+#   else a Copy (stale | unknown | error): decide()'s verdict, and copy_refused()'s
+#     stricter one where decide would allow a line with a hazard.
+GUARD_PATH = "scripts/claude-hooks/cdo-slot-guard"  # its path in the repository
+MASTER_REF = "refs/remotes/origin/master"
+GIT_S = 1  # each git call's own bound (the whole check also runs under the deadline)
+HASHES = {"sha1": hashlib.sha1, "sha256": hashlib.sha256}
+# kind: stale | unknown | error; path, own: this copy and its blob (None: not known);
+# master: origin/master's blob; main: the main checkout; why: what went wrong, or None.
+Copy = namedtuple("Copy", "kind path own master main why")
+COPY = None  # checked_copy's answer (decide and main read it); None: judged as always
+START = T0  # when this call began (start_time)
+REASONS = {"stale": "stale-copy", "unknown": "unknown-copy", "error": "copy-check"}
+
+
+def start_time():
+    """When this call began: this copy's start, or for a copy handed the call
+    (CDO_SLOT_GUARD_HANDOFF set) the handing copy's, CDO_SLOT_GUARD_HANDOFF_AT
+    (CLOCK_MONOTONIC, one clock for every process). A marker that is missing,
+    unreadable, in the future or older than WAIT_S is not trusted: no time is left
+    (the safe side: refused, never more time than the bound)."""
+    if not os.environ.get("CDO_SLOT_GUARD_HANDOFF"):
+        return T0
+    try:
+        at = float(os.environ.get("CDO_SLOT_GUARD_HANDOFF_AT") or "nan")
+    except ValueError:
+        at = math.nan
+    return at if T0 - WAIT_S <= at <= T0 else -math.inf
+
+
+def git(*args):
+    """Read-only git in this copy's folder: (exit code, stdout bytes, stderr text). No
+    GIT_* variable from outside (it could name another repository), no stdin, the C
+    locale (its messages are matched); a git that cannot start or runs past GIT_S raises."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.pop("LANGUAGE", None)
+    env["LC_ALL"] = "C"
+    p = subprocess.run(["git", *args], cwd=HERE, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=GIT_S)
+    return p.returncode, p.stdout, p.stderr.decode("utf-8", "replace").strip()[:200]
+
+
+def read_regular(path):
+    """The bytes of `path` if it is a regular file (a FIFO never blocks: OSError)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
+def git_above():
+    """Whether a `.git` (a folder or a worktree's link file) is in this folder or above."""
+    d = HERE
+    while True:
+        if os.path.lexists(os.path.join(d, ".git")):
+            return True
+        up = os.path.dirname(d)
+        if up == d:
+            return False
+        d = up
+
+
+def copy_check():
+    """None (judged as always), a Copy, or no return (master's copy runs instead)."""
+    path = os.path.abspath(__file__)
+
+    def error(why, own=None, master=None):
+        return Copy("error", path, own, master, None, why)
+
+    try:
+        rc, out, err = git("rev-parse", "--show-object-format", "--is-shallow-repository")
+        if rc == 128 and "not a git repository" in err and not git_above():
+            return None  # no repository at all: proven
+        fmt, shallow = (out.decode("utf-8", "replace").split("\n") + ["", ""])[:2]
+        if rc != 0 or fmt not in HASHES or shallow != "false":
+            return error(f"git rev-parse: exit {rc}, {out[:80]!r} {err}"
+                         " (a broken worktree link, a shallow clone or another object format)")
+        hexlen = HASHES[fmt]().digest_size * 2
+        rc, out, err = git("for-each-ref", "--format=%(refname)%00%(objectname)", MASTER_REF)
+        if rc != 0:
+            return error(f"git for-each-ref: exit {rc}, {err}")
+        tips = [r.split(b"\0")[1] for r in out.split(b"\n") if r.startswith(MASTER_REF.encode() + b"\0")]
+        if not tips:
+            return None  # no origin/master ref: proven (the listing ran and it is not there)
+        tip = tips[0].decode("ascii", "replace")
+        if len(tips) != 1 or not re.fullmatch(f"[0-9a-f]{{{hexlen}}}", tip):
+            return error(f"unexpected {MASTER_REF}: {out[:200]!r}")
+        rc, out, err = git("ls-tree", "-z", "--full-tree", tip, "--", GUARD_PATH)
+        if rc != 0:
+            return error(f"git ls-tree {MASTER_REF}: exit {rc}, {err}")
+        if not out:
+            return None  # origin/master has no guard: proven
+        m = re.fullmatch(rb"[0-7]+ blob ([0-9a-f]+)\t" + re.escape(GUARD_PATH.encode()) + rb"\0", out)
+        if not m or len(m.group(1)) != hexlen:
+            return error(f"unexpected git ls-tree output: {out[:200]!r}")
+        master = m.group(1).decode()
+        data = read_regular(path)
+        own = HASHES[fmt](b"blob %d\0" % len(data) + data).hexdigest()
+        if own == master:
+            return None
+        if os.environ.get("CDO_SLOT_GUARD_HANDOFF"):
+            return Copy("stale", path, own, master, None, "it was handed the call by a stale copy"
+                        " and is not origin/master's copy either (never a second handover)")
+        # --full-history -m: every version on the ref, those a merge made too; `:/` the
+        # path from the repository's top.
+        rc, out, err = git("log", "--full-history", "-m", "--format=", "--raw", "--no-abbrev",
+                           MASTER_REF, "--", ":/" + GUARD_PATH)
+        if rc != 0:
+            return error(f"git log {MASTER_REF}: exit {rc}, {err}", own, master)
+        versions = {f[3] for f in (r.split(b"\t")[0].decode("ascii", "replace").split(" ")
+                                   for r in out.split(b"\n") if r.startswith(b":")) if len(f) > 4}
+        if own not in versions:
+            return Copy("unknown", path, own, master, None, None)
+        # Stale. The main checkout: the first entry of the shared repository's worktrees.
+        rc, out, err = git("worktree", "list", "--porcelain", "-z")
+        if rc != 0:
+            return error(f"git worktree list: exit {rc}, {err}", own, master)
+        first = out.split(b"\0\0", 1)[0].split(b"\0")
+        if not first[0].startswith(b"worktree "):
+            return error(f"unexpected git worktree list output: {out[:200]!r}", own, master)
+        if b"bare" in first[1:]:
+            return Copy("stale", path, own, master, None, "the main repository is bare: no main"
+                        " checkout to hand over to")
+        main = os.fsdecode(first[0][len(b"worktree "):])
+    except Exception as e:  # git missing, hung, slow; this file unreadable
+        return error(f"could not tell which copy runs ({e!r})")
+    copy = os.path.join(main, GUARD_PATH)
+    try:
+        theirs = read_regular(copy)
+        if HASHES[fmt](b"blob %d\0" % len(theirs) + theirs).hexdigest() != master:
+            return Copy("stale", path, own, master, main, f"the main checkout's copy ({copy}) is"
+                        " not origin/master's either")
+        if os.path.samefile(copy, path):
+            return Copy("stale", path, own, master, main, "it is the main checkout's copy")
+    except OSError as e:
+        return Copy("stale", path, own, master, main, f"the main checkout's copy is unreadable ({e})")
+    signal.setitimer(signal.ITIMER_REAL, 0)  # an alarm would kill the new program
+    try:
+        os.execve(sys.executable, [sys.executable, copy, *sys.argv[1:]],
+                  dict(os.environ, CDO_SLOT_GUARD_HANDOFF=own, CDO_SLOT_GUARD_HANDOFF_AT=repr(START)))
+    except OSError as e:
+        return Copy("stale", path, own, master, main, f"could not run the main checkout's copy ({e})")
+
+
+def checked_copy():
+    """copy_check under the deadline (an alarm, from this call's start)."""
+    signal.signal(signal.SIGALRM, on_alarm)
+    try:
+        left = deadline_limit() - (time.monotonic() - START)
+        if left <= 0:
+            raise Deadline()
+        signal.setitimer(signal.ITIMER_REAL, left)
+        return copy_check()
+    except Deadline:
+        return Copy("error", os.path.abspath(__file__), None, None, None,
+                    "the deadline passed while telling which copy runs")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def note_copy(data):
+    """⟨TLS-344⟩ A copy being worked on: one line per call in guard-copies.log."""
+    if COPY is None or COPY.kind != "unknown":
+        return
+    cwd = data.get("cwd") if isinstance(data, dict) else None
+    append_log("guard-copies.log", f"copy={json.dumps(COPY.path)} blob={COPY.own}"
+               f" cwd={json.dumps(cwd if isinstance(cwd, str) else os.getcwd())} kind=unknown")
+
+
+def copy_refused(c, h, state):
+    """⟨TLS-344⟩ The stricter verdict of a copy that is not origin/master's: refused,
+    with which copy runs and how to fix it."""
+    held, own, timed, said, small = state
+    log_refusal("timed" if timed else "held", h.kind, REASONS[c.kind], h.in_run,
+                extra=f" copy={json.dumps(c.path)} blob={c.own}")
+    what = {"stale": "an older origin/master version", "unknown": "on no origin/master commit"
+            " (being worked on)", "error": "of unknown standing"}[c.kind]
+    print(f"cdo-slot-guard: the CDO slot: {said}. Not run: {message(h)}.", file=sys.stderr)
+    print(f"This copy of the guard ({c.path}, blob {c.own}) is {what}, not origin/master's (blob"
+          f" {c.master}){': ' + c.why if c.why else ''}. A copy that is not origin/master's refuses"
+          " every guarded command under any hold but this session's own untimed hold in a large"
+          " container, and under a timing (TLS-344). Fix: `git -C"
+          f" {c.main or '<the main checkout>'} merge --ff-only origin/master`; for a lane worktree,"
+          " fast-forward it too.", file=sys.stderr)
+    return 2
+
+
 if __name__ == "__main__":
     if sys.argv[1:2] in (["-h"], ["--help"], ["--check-headers"]):
         sys.exit(worker())
+    try:
+        START = start_time()
+        COPY = checked_copy()  # before stdin is read: may run master's copy instead
+    except BaseException as e:  # an alarm landing past checked_copy's own handler
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        COPY = Copy("error", os.path.abspath(__file__), None, None, None,
+                    f"could not tell which copy runs ({e!r})")
     sys.exit(supervised())

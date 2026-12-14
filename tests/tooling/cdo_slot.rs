@@ -8,10 +8,69 @@
 //! check that the next probe sees exactly what the locks say.
 
 const SLOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-slot");
-const GUARD: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/scripts/claude-hooks/cdo-slot-guard"
-);
+
+/// ⟨TLS-344⟩ The repository the guard tests run the guard from: a private git
+/// repository holding this tree's tracked `scripts/` (as they are on disk), one commit,
+/// with `refs/remotes/origin/master` at it. The guard there is origin/master's own copy,
+/// so it judges as always, whatever this worktree's branch holds (from the worktree
+/// itself it would be a copy being worked on, and refuse more). It stands in for this
+/// repository in the tests: their `@REPO@`, their default `cwd`, and the scripts they
+/// name through it. Made once per test process, removed when it exits.
+pub(crate) fn checkout() -> &'static std::path::Path {
+    static ROOT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let tmp = tempfile::Builder::new()
+            .prefix("alsem-guard-checkout.")
+            .tempdir()
+            .unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let _ = tmp.keep();
+        extern "C" fn remove() {
+            if let Some(d) = ROOT.get() {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        }
+        // SAFETY: registers a plain `extern "C"` function with no state.
+        unsafe { libc::atexit(remove) };
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let listed = repo_git(src, &["ls-files", "-z", "scripts"]);
+        for name in listed.split('\0').filter(|n| !n.is_empty()) {
+            let (from, to) = (src.join(name), root.join(name));
+            let Ok(meta) = std::fs::symlink_metadata(&from) else {
+                continue; // deleted in the worktree: not part of this tree
+            };
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            if meta.file_type().is_symlink() {
+                std::os::unix::fs::symlink(std::fs::read_link(&from).unwrap(), &to).unwrap();
+            } else {
+                std::fs::copy(&from, &to).unwrap(); // its mode too
+            }
+        }
+        repo_git(&root, &["init", "-q"]);
+        repo_git(&root, &["add", "-A", "."]);
+        repo_git(&root, &["commit", "-qm", "x"]);
+        repo_git(&root, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        root
+    })
+}
+
+/// The guard in [`checkout`] (origin/master's own copy there).
+pub(crate) fn guard_path() -> std::path::PathBuf {
+    checkout().join("scripts/claude-hooks/cdo-slot-guard")
+}
+
+/// `git -C <root> <args>` with a fixed author; it must succeed. Its stdout.
+fn repo_git(root: &std::path::Path, args: &[&str]) -> String {
+    let out = scrubbed(std::process::Command::new("git"))
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
 
 /// A slot folder. When it drops, every process whose environment names it
 /// (holders, keepers, waiters) is killed. Its watchdog does the same after
@@ -481,8 +540,9 @@ impl Slot {
     /// The hook, for a Bash call `command` from session `session`, run in the
     /// repository (the hook input's `cwd`). `@REPO@` in it is the repository,
     /// `@T@` this slot's own temporary folder (TLS-256: script files it reads).
+    /// ⟨TLS-344⟩ The repository is [`checkout`], where the guard is origin/master's.
     fn guard(&self, session: &str, command: &str) -> (Option<i32>, String) {
-        self.guard_at(session, command, env!("CARGO_MANIFEST_DIR").as_ref())
+        self.guard_at(session, command, checkout())
     }
     /// [`Slot::guard`] with the hook input's `cwd` at `cwd`.
     fn guard_at(
@@ -492,7 +552,7 @@ impl Slot {
         cwd: &std::path::Path,
     ) -> (Option<i32>, String) {
         let command = command
-            .replace("@REPO@", env!("CARGO_MANIFEST_DIR"))
+            .replace("@REPO@", &checkout().display().to_string())
             .replace("@T@", &self.0.path().display().to_string());
         let input = serde_json::json!({
             "tool_name": "Bash",
@@ -506,7 +566,7 @@ impl Slot {
         self.guard_raw_env(input, &[])
     }
     fn guard_raw_env(&self, input: &str, env: &[(&str, &str)]) -> (Option<i32>, String) {
-        self.guard_raw_env_at(GUARD.as_ref(), input, env)
+        self.guard_raw_env_at(&guard_path(), input, env)
     }
     /// [`Slot::guard_raw_env`] with the hook at `guard` (a copy in another repository).
     fn guard_raw_env_at(
@@ -522,6 +582,8 @@ impl Slot {
         }
         let mut child = cmd
             .env("CDO_SLOT_DIR", self.dir())
+            // ⟨TLS-344⟩ An input with no `cwd` is read from here: the repository.
+            .current_dir(checkout())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -668,7 +730,7 @@ fn keepers(s: &Slot, kind: &[u8]) -> Vec<i32> {
 /// time: each call is its own python and bash, and one after another the guard
 /// test's ~400 passed its watchdog under a landing's load (TLS-102).
 fn guard_many(s: &Slot, who: &str, cmds: &[&str]) -> Vec<(Option<i32>, String)> {
-    guard_many_at(s, who, cmds, env!("CARGO_MANIFEST_DIR").as_ref())
+    guard_many_at(s, who, cmds, checkout())
 }
 
 /// [`guard_many`] with the hook input's `cwd` at `cwd`.
@@ -2522,11 +2584,9 @@ fn script_fixtures(t: &std::path::Path) {
     std::fs::set_permissions(t.join("locked.sh"), std::fs::Permissions::from_mode(0o000)).unwrap();
     std::fs::create_dir_all(t.join("dir.sh")).unwrap();
     std::os::unix::fs::symlink(t.join("build.sh"), t.join("link.sh")).unwrap();
-    std::os::unix::fs::symlink(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/check-goldens"),
-        t.join("cg-link"),
-    )
-    .unwrap();
+    // ⟨TLS-344⟩ A link into the guard's own repository ([`checkout`]): a repo script.
+    std::os::unix::fs::symlink(checkout().join("scripts/check-goldens"), t.join("cg-link"))
+        .unwrap();
 }
 
 /// ⟨TLS-256⟩ The guard reads the scripts a command runs (D3-D5): a scratch
@@ -3477,7 +3537,7 @@ fn cdo_slot_guard_real_commands() {
         .collect();
     assert!(rows.len() >= 100, "{}", rows.len());
     let s = Slot::new();
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo = checkout(); // ⟨TLS-344⟩ the guard's repository stands in for this one
     let cmds: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
     let check = |state: &str, who: &str, refused: &dyn Fn(&str) -> bool| {
         let answers = guard_many_at(&s, who, &cmds, repo);
@@ -3882,8 +3942,13 @@ fn check_headers(guard: &std::path::Path, root: &std::path::Path) -> (Option<i32
 /// repository's own scripts pass it.
 #[test]
 fn cdo_slot_guard_repo_script_headers() {
+    // This repository's own guard and scripts (`--check-headers` runs no copy check).
     let (code, text) = check_headers(
-        GUARD.as_ref(),
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/claude-hooks/cdo-slot-guard"
+        )
+        .as_ref(),
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
     );
     assert_eq!(code, Some(0), "this repository's headers: {text}");
@@ -11249,7 +11314,7 @@ fn cdo_slot_guard_small_container_refuses_builds_beside_a_hold() {
     let (c17, c48) = (container_of(17), container_of(48));
     let ask = |who: &str, cmd: &str, cgroup: &tempfile::TempDir, stall: &str| {
         let input = serde_json::json!({"tool_name": "Bash", "session_id": who,
-            "cwd": env!("CARGO_MANIFEST_DIR"), "tool_input": {"command": cmd}});
+            "cwd": checkout(), "tool_input": {"command": cmd}});
         let mut env = vec![
             ("CDO_GATE_CGROUP", cgroup.path().to_str().unwrap()),
             ("CDO_SLOT_GUARD_TEST_STALL", stall),
@@ -11556,4 +11621,339 @@ fn cdo_slot_small_hold_refuses_a_build_that_waits_for_it() {
     until("the queued waiter gets the slot", &|| {
         std::fs::read_to_string(t.join("rc")).is_ok_and(|r| r == "0\n")
     });
+}
+
+// --- ⟨TLS-344⟩ Which copy of the guard judges.
+
+const HOOK: &str = "scripts/claude-hooks/cdo-slot-guard";
+
+/// An older guard: today's with TLS-325's small-container rule turned off (it still has
+/// TLS-344's copy check, so it hands over).
+fn older_guard() -> String {
+    let today = std::fs::read_to_string(guard_path()).unwrap();
+    let rule = "    if small and held and not timed and not h.in_run and (";
+    assert_eq!(today.matches(rule).count(), 1, "the rule to turn off");
+    today.replacen(
+        rule,
+        "    if False and small and held and not timed and not h.in_run and (",
+        1,
+    )
+}
+
+/// `<t>/main`: a repository whose first commit holds the guard `older`, its second
+/// today's, with origin/master at the second; and `<t>/lane`, a worktree of it at the
+/// first. (main, lane).
+fn guard_copies(s: &Slot, older: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (main, lane) = (s.0.path().join("main"), s.0.path().join("lane"));
+    guard_repo(&main, &[(HOOK, older, true)]);
+    std::fs::copy(guard_path(), main.join(HOOK)).unwrap();
+    repo_git(&main, &["commit", "-qam", "master"]);
+    repo_git(&main, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    repo_git(
+        &main,
+        &["worktree", "add", "-q", lane.to_str().unwrap(), "HEAD~1"],
+    );
+    (main, lane)
+}
+
+/// The guard of the checkout at `root`, for a Bash call `command` from `who` there, in
+/// the container `cg`, with `env`.
+fn ask_copy(
+    s: &Slot,
+    root: &std::path::Path,
+    who: &str,
+    command: &str,
+    cg: &tempfile::TempDir,
+    env: &[(&str, &str)],
+) -> (Option<i32>, String) {
+    let input = serde_json::json!({"tool_name": "Bash", "session_id": who, "cwd": root,
+        "tool_input": {"command": command}});
+    let mut all = vec![("CDO_GATE_CGROUP", cg.path().to_str().unwrap())];
+    all.extend_from_slice(env);
+    s.guard_raw_env_at(&root.join(HOOK), &input.to_string(), &all)
+}
+
+/// A message without its ticking parts (the hold's age in minutes).
+fn calm(text: &str) -> String {
+    let parts: Vec<&str> = text
+        .split(" min)")
+        .map(|p| p.rsplit_once(" (").map_or(p, |x| x.0))
+        .collect();
+    parts.join(" min)")
+}
+
+/// CLOCK_MONOTONIC now, as the guard's CDO_SLOT_GUARD_HANDOFF_AT holds it.
+fn monotonic() -> String {
+    // SAFETY: an all-zero timespec is valid; then a valid clock id and a live pointer.
+    let mut t: libc::timespec = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) },
+        0
+    );
+    format!("{}.{:09}", t.tv_sec, t.tv_nsec)
+}
+
+/// ⟨TLS-344⟩ A stale copy (an older origin/master version, without TLS-325's rule) whose
+/// main checkout holds origin/master's copy hands the call over: beside another
+/// session's hold in a small container its `cargo test` is refused with exactly the
+/// message master's copy gives when run itself, and nothing is logged as a copy refusal.
+/// The same copy with no origin/master to compare with judges itself and allows it
+/// (the handover, not the copy, refused it).
+#[test]
+fn cdo_slot_guard_stale_copy_hands_over() {
+    let s = Slot::new();
+    let (main, lane) = guard_copies(&s, &older_guard());
+    let c17 = container_of(17);
+    assert_eq!(
+        s.run("A", &["acquire", "lane-a", "by hand"], &[]).0,
+        Some(0)
+    );
+    let (code, master) = ask_copy(&s, &main, "B", "cargo test", &c17, &[]);
+    assert_eq!(code, Some(2), "{master}");
+    assert!(master.contains("This container is small"), "{master}");
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c17, &[]);
+    assert_eq!((code, calm(&text)), (Some(2), calm(&master)));
+    let log = std::fs::read_to_string(s.dir().join("guard-refusals.log")).unwrap();
+    assert!(!log.contains("copy"), "{log}");
+    repo_git(&main, &["update-ref", "-d", "refs/remotes/origin/master"]);
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c17, &[]);
+    assert_eq!(code, Some(0), "no master, the older copy alone: {text}");
+}
+
+/// ⟨TLS-344⟩ A copy handed the call (CDO_SLOT_GUARD_HANDOFF) that is still not
+/// origin/master's never hands over again, and neither can a stale copy whose main
+/// checkout is old too. Both refuse a hazard under another's hold in a large container
+/// (where master allows `cargo test`), logged `stale-copy`, and say how to fix it. No
+/// lockout: a line with no hazard passes (`ls`, `cdo-slot status`, the fixing merge, the
+/// holder's own `cdo-slot release` in a small container). Slot free: decide's verdict,
+/// so `cargo test` passes and a build into `gate-release` is refused (TLS-308).
+#[test]
+fn cdo_slot_guard_stale_copy_never_allows_more() {
+    let s = Slot::new();
+    let older = older_guard();
+    let (main, lane) = guard_copies(&s, &older);
+    let (c17, c48) = (container_of(17), container_of(48));
+    // As a stale copy hands over: the marker and its start (the guard trusts a start
+    // within its bound only, so each call takes a fresh one).
+    let handed = |at: &str| -> (Option<i32>, String) {
+        let env = [
+            ("CDO_SLOT_GUARD_HANDOFF", "0123abc"),
+            ("CDO_SLOT_GUARD_HANDOFF_AT", at),
+        ];
+        ask_copy(&s, &lane, "B", "cargo test", &c48, &env)
+    };
+    assert_eq!(
+        s.run("A", &["acquire", "lane-a", "by hand"], &[]).0,
+        Some(0)
+    );
+    let (code, text) = handed(&monotonic());
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("never a second handover"), "{text}");
+    std::fs::write(main.join(HOOK), &older).unwrap();
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c48, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    let fix = format!("git -C {} merge --ff-only origin/master", main.display());
+    assert!(
+        text.contains("is not origin/master's either") && text.contains(&fix),
+        "{text}"
+    );
+    let log = std::fs::read_to_string(s.dir().join("guard-refusals.log")).unwrap();
+    assert_eq!(log.matches("reason=stale-copy").count(), 2, "{log}");
+    for (who, cmd, cg) in [
+        ("B", "ls", &c48),
+        ("B", "scripts/cdo-slot status", &c48),
+        ("B", fix.as_str(), &c48),
+        ("A", "scripts/cdo-slot release", &c17),
+    ] {
+        let (code, text) = ask_copy(&s, &lane, who, cmd, cg, &[]);
+        assert_eq!(code, Some(0), "{who} {cmd}: {text}");
+    }
+    assert_eq!(ask_copy(&s, &lane, "A", "cargo test", &c17, &[]).0, Some(2));
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+    assert_eq!(handed(&monotonic()).0, Some(0));
+    assert_eq!(ask_copy(&s, &lane, "B", "cargo test", &c48, &[]).0, Some(0));
+    let publish = format!(
+        "cargo build --target-dir {}/gate-release",
+        s.0.path().display()
+    );
+    let (code, text) = ask_copy(&s, &lane, "B", &publish, &c48, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("TLS-308"), "{text}");
+}
+
+/// ⟨TLS-344⟩ A copy on no origin/master commit (a task branch's) judges itself and
+/// leaves one line per call in guard-copies.log (copy, blob, cwd). Under another's hold
+/// in a large container it refuses `cargo test`, which master's copy allows there,
+/// logged `unknown-copy`; a line with no hazard passes. guard-refusals.log holds only
+/// the refusal.
+#[test]
+fn cdo_slot_guard_copy_being_worked_on() {
+    let s = Slot::new();
+    let (main, lane) = guard_copies(&s, &older_guard());
+    let c48 = container_of(48);
+    let mine = format!("{}# a task branch's change\n", older_guard());
+    std::fs::write(lane.join(HOOK), &mine).unwrap();
+    std::fs::create_dir_all(s.dir()).unwrap(); // the log's folder, before any slot call
+    let blob = repo_git(&lane, &["hash-object", "--no-filters", HOOK]);
+    assert_eq!(ask_copy(&s, &lane, "B", "git status", &c48, &[]).0, Some(0));
+    assert_eq!(
+        s.run("A", &["acquire", "lane-a", "by hand"], &[]).0,
+        Some(0)
+    );
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c48, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("being worked on"), "{text}");
+    assert_eq!(ask_copy(&s, &main, "B", "cargo test", &c48, &[]).0, Some(0));
+    assert_eq!(ask_copy(&s, &lane, "B", "echo hi", &c48, &[]).0, Some(0));
+    let copies = std::fs::read_to_string(s.dir().join("guard-copies.log")).unwrap();
+    let line = format!(
+        " copy={:?} blob={} cwd={:?} kind=unknown",
+        lane.join(HOOK).display().to_string(),
+        blob.trim(),
+        lane.display().to_string()
+    );
+    assert_eq!(copies.lines().count(), 3, "{copies}");
+    assert!(
+        copies.lines().all(|l| l.ends_with(&line)),
+        "{copies}\nwant: {line}"
+    );
+    let log = std::fs::read_to_string(s.dir().join("guard-refusals.log")).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("hazard=build reason=unknown-copy"), "{log}");
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
+/// ⟨TLS-344⟩ Master's own copy with a git that hangs, or answers past the 1 s limit,
+/// decides as with a working git: slot free, `cargo test` and `ls` pass and a build into
+/// `gate-release` is refused; beside another's hold in a small container `cargo test` is
+/// refused with the same message. A stale copy with the hung git is the error kind: it
+/// never allows more than master (free: `cargo test` passes, `gate-release` refused;
+/// another's hold, large container: refused as `of unknown standing`).
+#[test]
+fn cdo_slot_guard_hung_git_allows_nothing_more() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Slot::new();
+    let (_, lane) = guard_copies(&s, &older_guard());
+    let (c17, c48) = (container_of(17), container_of(48));
+    let path = std::env::var("PATH").unwrap_or_default();
+    let real = std::env::split_paths(&path)
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let mut paths = vec![path.clone()];
+    for (name, body) in [
+        ("hang", "exec sleep 30".to_string()),
+        (
+            "slow",
+            format!("sleep 1.5\nexec '{}' \"$@\"", real.display()),
+        ),
+    ] {
+        let bin = s.0.path().join(name);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("git"), format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        paths.push(format!("{}:{path}", bin.display()));
+    }
+    let master = checkout();
+    let publish = format!(
+        "cargo build --target-dir {}/gate-release",
+        s.0.path().display()
+    );
+    let free = [("cargo test", 0), ("ls", 0), (publish.as_str(), 2)];
+    for p in &paths {
+        for (cmd, want) in free {
+            let (code, text) = ask_copy(&s, master, "B", cmd, &c48, &[("PATH", p)]);
+            assert_eq!(code, Some(want), "{p} {cmd}: {text}");
+        }
+    }
+    let hang = [("PATH", paths[1].as_str())];
+    for (cmd, want) in free {
+        assert_eq!(
+            ask_copy(&s, &lane, "B", cmd, &c48, &hang).0,
+            Some(want),
+            "{cmd}"
+        );
+    }
+    assert_eq!(
+        s.run("A", &["acquire", "lane-a", "by hand"], &[]).0,
+        Some(0)
+    );
+    let (_, want) = ask_copy(&s, master, "B", "cargo test", &c17, &[]);
+    assert!(want.contains("This container is small"), "{want}");
+    for p in &paths[1..] {
+        let (code, text) = ask_copy(&s, master, "B", "cargo test", &c17, &[("PATH", p)]);
+        assert_eq!((code, calm(&text)), (Some(2), calm(&want)), "{p}");
+    }
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c48, &hang);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("of unknown standing"), "{text}");
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
+/// ⟨TLS-344⟩ History and repository shapes. A version made by a merge (on origin/master
+/// only through the merge's own diff, `-m`) is stale and hands over (allowed beside
+/// another's hold in a large container, as master; a copy taken for one being worked on
+/// would refuse). A plain clone's main checkout is the clone itself: an old one cannot
+/// hand over. A bare main repository has no main checkout. A broken worktree link is the
+/// error kind, not "no repository".
+#[test]
+fn cdo_slot_guard_copy_history_shapes() {
+    let s = Slot::new();
+    let older = older_guard();
+    let today = std::fs::read_to_string(guard_path()).unwrap();
+    let (main, lane) = guard_copies(&s, &older);
+    let c48 = container_of(48);
+    let merged = format!("{older}# merged\n");
+    repo_git(&main, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    std::fs::write(main.join(HOOK), format!("{older}# side\n")).unwrap();
+    repo_git(&main, &["commit", "-qam", "side"]);
+    repo_git(&main, &["checkout", "-q", "-"]);
+    repo_git(&main, &["merge", "-q", "--no-commit", "-s", "ours", "side"]);
+    std::fs::write(main.join(HOOK), &merged).unwrap();
+    repo_git(&main, &["commit", "-qam", "merge"]);
+    std::fs::write(main.join(HOOK), &today).unwrap();
+    repo_git(&main, &["commit", "-qam", "today"]);
+    repo_git(&main, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    std::fs::write(lane.join(HOOK), &merged).unwrap();
+    assert_eq!(
+        s.run("A", &["acquire", "lane-a", "by hand"], &[]).0,
+        Some(0)
+    );
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c48, &[]);
+    assert_eq!(code, Some(0), "a merge's version hands over: {text}");
+
+    let clone = s.0.path().join("clone");
+    repo_git(&main, &["clone", "-q", ".", clone.to_str().unwrap()]);
+    repo_git(&clone, &["checkout", "-q", "HEAD~3"]); // the first commit: the older guard
+    let (code, text) = ask_copy(&s, &clone, "B", "cargo test", &c48, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    let fix = format!("git -C {} merge --ff-only", clone.display());
+    assert!(
+        text.contains("an older origin/master version") && text.contains(&fix),
+        "{text}"
+    );
+
+    let (bare, wt) = (s.0.path().join("bare.git"), s.0.path().join("bare-lane"));
+    repo_git(
+        &main,
+        &["clone", "-q", "--bare", ".", bare.to_str().unwrap()],
+    );
+    repo_git(&bare, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    repo_git(
+        &bare,
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "HEAD~3"],
+    );
+    let (code, text) = ask_copy(&s, &wt, "B", "cargo test", &c48, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("the main repository is bare"), "{text}");
+
+    std::fs::remove_dir_all(main.join(".git/worktrees/lane")).unwrap();
+    let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c48, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("of unknown standing") && text.contains("not a git repository"),
+        "{text}"
+    );
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
 }
