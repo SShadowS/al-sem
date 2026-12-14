@@ -208,7 +208,9 @@ impl Fx {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let repo = root.join("repo");
-        for s in SCRIPTS {
+        // ⟨TLS-349⟩ With cdo-slot, its whole compared set.
+        let set = crate::cdo_slot::slot_files();
+        for s in SCRIPTS.into_iter().chain(set.iter().map(String::as_str)) {
             let from = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("scripts")
                 .join(s);

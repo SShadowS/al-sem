@@ -1839,6 +1839,8 @@ fn land_no_speed_takes_a_reason_and_passes_the_flag() {
         // TLS-246: the reclaim's pid hook comes only from a fixture's own
         // prune-worktrees, never from land's environment (empty is still set).
         ("PRUNE_WORKTREES_TEST_PIDS", ""),
+        // TLS-349: the copy check's git timeout seam (cdo-slot's `# test-hooks:` line).
+        ("CDO_SLOT_TEST_GIT_TIMEOUT_S", "1"),
     ] {
         let (code, text) = r.land(&["tools/tls-58-x"], &[env]);
         assert_eq!(code, Some(2), "{env:?}: {text}");
@@ -4793,10 +4795,16 @@ fn wrapped_land(r: &Repo, body: &str) -> PathBuf {
         }
     }
     let slot = w.join("cdo-slot");
+    // ⟨TLS-349⟩ land reads cdo-slot's SLOT_FILES from the cdo-slot beside it: the
+    // wrapper carries the real one's list.
+    let set: String = crate::cdo_slot::slot_files()
+        .iter()
+        .map(|f| format!("    scripts/{f}\n"))
+        .collect();
     std::fs::write(
         &slot,
         format!(
-            "#!/bin/bash\nreal='{}'\nW='{}'\n{body}\nexec bash \"$real\" \"$@\"\n",
+            "#!/bin/bash\nSLOT_FILES=(\n{set})\nreal='{}'\nW='{}'\n{body}\nexec bash \"$real\" \"$@\"\n",
             real.join("cdo-slot").display(),
             w.display()
         ),
@@ -5702,4 +5710,65 @@ fn land_gh_ci_cleanup_finds_cdo_gate_by_its_pid_file() {
         ["cdo-gate --skip-proven /cdo-ws", "cdo-got-TERM"],
         "{text}"
     );
+}
+
+/// ⟨TLS-349⟩ The two-step rule: a landing that changes a file of cdo-slot's
+/// SLOT_FILES together with a caller (here scripts/cdo-gate) is refused, naming the
+/// files, in a dry run, and in a real run before anything is merged or the slot taken.
+///
+/// Proof: see /work/.al-sem/tools-notes/tls349/proofs-v2.md.
+#[test]
+fn land_refuses_a_slot_file_change_beside_its_callers() {
+    let r = repo();
+    r.branch(
+        "tools/tls-349-a",
+        &[
+            ("scripts/cdo-slot", b"slot\n"),
+            ("scripts/cdo-gate", b"gate\n"),
+        ],
+    );
+    let named = "the slot file(s) scripts/cdo-slot together with scripts/cdo-gate";
+    let (code, text) = r.land(&["--dry-run", "tools/tls-349-a"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(&format!("REFUSE: refused: the landing changes {named}")),
+        "{text}"
+    );
+    assert!(
+        text.contains("a slot-file change lands alone, before the callers that need it"),
+        "{text}"
+    );
+    let (code, text) = r.land(&["tools/tls-349-a"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(named), "{text}");
+    assert!(
+        text.contains("nothing was merged, and the CDO slot was not taken"),
+        "{text}"
+    );
+    assert!(r.calls().is_empty() && r.landing_branches().is_empty());
+}
+
+/// ⟨TLS-349⟩ A slot-file change lands with tests, docs, CHANGELOG.md and CLAUDE.md
+/// beside it; a caller changed without any slot file meets no such rule.
+#[test]
+fn land_lets_a_slot_file_change_land_with_tests_and_docs() {
+    let r = repo();
+    let entry = changelog("### Fixed (TLS-349)\n\n- slot\n\n", "- old");
+    r.branch(
+        "tools/tls-349-b",
+        &[
+            ("scripts/cdo-slot", b"slot\n"),
+            ("scripts/mem-floor", b"floor\n"),
+            ("tests/tooling/x.rs", b"x\n"),
+            ("docs/n.md", b"x\n"),
+            ("CHANGELOG.md", entry.as_bytes()),
+            ("CLAUDE.md", b"x\n"),
+        ],
+    );
+    let (code, text) = r.land(&["--dry-run", "tools/tls-349-b"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("slot file"), "{text}");
+    r.branch("tools/tls-349-c", &[("scripts/cdo-gate", b"gate\n")]);
+    let (_, text) = r.land(&["--dry-run", "tools/tls-349-c"], &[]);
+    assert!(!text.contains("slot file"), "{text}");
 }
