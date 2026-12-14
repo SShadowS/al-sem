@@ -1452,6 +1452,38 @@ fn starters_without_the_slot_refuse_off_x86_64() {
 
 /// No slot folder is no reason to go on only where nothing else says this is the laptop's
 /// agent container (off x86-64, KRAKEN_TARGET set): there the run is refused.
+/// ⟨TLS-348⟩ The repo's real scripts/timed-hosts is valid by cdo-speed's own reader: put on a
+/// master as it is, every machine it names gets its entry read, never "can't be read or used"
+/// (a state that is unknown, a floor that is no number, an open entry with no decision) nor
+/// more or fewer than one entry. Not a pin of the values: only that a typo can't land unseen.
+#[test]
+fn the_real_timed_hosts_reads_as_valid() {
+    let real =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/timed-hosts"))
+            .unwrap();
+    let json: String = real
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let entries: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+    assert!(!entries.is_empty(), "no entry in scripts/timed-hosts");
+    let l = Laptop::with(&real);
+    for e in &entries {
+        let machine = e["machine"].as_str().unwrap();
+        let (code, text) = l.timed_host("aarch64", &[("KRAKEN_TARGET", machine)]);
+        assert!(
+            !text.contains("can't be read or used") && !text.contains("entries in"),
+            "{machine}: {code:?} {text}"
+        );
+        // Read and found: 0 (open), 3 (trial), or a no that names this process's CPUs only.
+        assert!(
+            matches!(code, Some(0 | 3)) || text.contains("this process may use CPUs"),
+            "{machine}: {code:?} {text}"
+        );
+    }
+}
+
 #[test]
 fn an_agent_container_without_a_slot_folder_refuses() {
     let l = Laptop::new();
