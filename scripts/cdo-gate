@@ -532,13 +532,21 @@ owner_yes() {
 # a clean clone's root (a folder in a clone, a changed or added file, a file git does not
 # compare), or ⟨TLS-357 review, L1⟩ the head's grammar is not the clone's HEAD (the grammar
 # land and ci-steps build with): a proof is for the grammar as it is now.
+# cdo-speed's `--revision-grammar` for <rev>, read from clone <g>. cdo-speed prints its
+# refusal on stdout (its `log`), which `$(...)` would drop: passed on to stderr here.
+revision_grammar_of() { # <g> <rev>
+    local out
+    out=$(TREE_SITTER_AL_PATH=$1 python3 "$(dirname "$0")/cdo-speed" --revision-grammar "$PWD" "$2") \
+        && { printf '%s\n' "$out"; return 0; }
+    printf '%s\n' "$out" >&2
+    return 1
+}
 speed_grammar() { # <base> <head>
     local g st b h now
     g=$(pass_grammar_dir) && [[ "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" == "$g" ]] \
         && st=$(git -C "$g" status --porcelain --untracked-files=normal 2>/dev/null) && [[ -z "$st" ]] \
         && [[ -z "$(pass_flagged "$g")" ]] \
-        && b=$(TREE_SITTER_AL_PATH=$g python3 "$(dirname "$0")/cdo-speed" --revision-grammar "$PWD" "$1") \
-        && h=$(TREE_SITTER_AL_PATH=$g python3 "$(dirname "$0")/cdo-speed" --revision-grammar "$PWD" "$2") \
+        && b=$(revision_grammar_of "$g" "$1") && h=$(revision_grammar_of "$g" "$2") \
         && now=$(git -C "$g" rev-parse HEAD 2>/dev/null) || return 0
     if [[ "$h" != "$now" ]]; then
         echo "cdo-gate: ${2:0:8} names grammar ${h:0:12}, but the grammar clone $g is at ${now:0:12}" >&2
