@@ -610,6 +610,7 @@ fn coverage_policy_native_oracle() {
         zero_subscriber_events: 0,
         hot_events: 0,
         coverage_partial_events: 1,
+        parse_errors: None,
     };
 
     // --- strict: filter partial, emit stderr line, elevate exit, summary passthrough. ---
@@ -696,6 +697,7 @@ fn cycle_native_oracle() {
 
     // Graph: P publishes E1 → S1 subscribes. S1 publishes E2 → P subscribes.
     let event_graph = EventGraph {
+        lost_code: Default::default(),
         events: vec![
             EventSymbol {
                 id: "E1".to_string(),

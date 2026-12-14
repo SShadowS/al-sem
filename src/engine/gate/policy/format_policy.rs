@@ -405,7 +405,14 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
     }
     lines.push(String::new());
     if result.findings.is_empty() {
-        lines.push("No policy findings.".to_string());
+        lines.push(
+            if result.diagnostics.is_empty() {
+                "No policy findings."
+            } else {
+                "No policy findings in the code that could be checked."
+            }
+            .to_string(),
+        );
     } else {
         lines.push(format!("Findings ({}):", result.findings.len()));
         for f in &result.findings {
@@ -416,6 +423,9 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
             };
             lines.push(format!("\t[{}] {} — {}", f.severity, f.detector, label));
         }
+    }
+    for d in &result.diagnostics {
+        lines.push(format!("{}: {}", d.severity, d.message));
     }
     format!("{}\n", lines.join("\n"))
 }

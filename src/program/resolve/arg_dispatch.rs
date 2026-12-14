@@ -3688,6 +3688,7 @@ mod tests {
             ir: al_syntax::ir::Ir::new(),
             issues: vec![],
             parse_status: al_syntax::ir::ParseStatus::Clean,
+            recovery: None,
             comments: vec![],
         }
     }

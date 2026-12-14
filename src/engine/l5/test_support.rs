@@ -477,10 +477,7 @@ pub fn empty_artifacts(
         demanded: 0,
         graph: std::sync::Arc::new(graph),
         cone: std::sync::Arc::new(Vec::new()),
-        event_graph: crate::program::model::events::EventGraph {
-            events: vec![],
-            edges: vec![],
-        },
+        event_graph: Default::default(),
         reverse_call_graph: std::collections::BTreeMap::new(),
         entry_points: std::collections::BTreeSet::new(),
         transaction_spans: vec![],

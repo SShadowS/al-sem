@@ -264,7 +264,7 @@ fn build_dep_nodes(
     let mut objects: Vec<ObjectNode> = Vec::with_capacity(object_total);
     let mut routines: Vec<RoutineNode> = Vec::with_capacity(routine_total);
     let mut dep_meta: Vec<(RoutineNodeId, RoutineMeta)> = Vec::with_capacity(meta_total);
-    let mut recovered: Vec<String> = Vec::new();
+    let mut recovered: Vec<crate::snapshot::parse::RecoveredFile> = Vec::new();
     // Issue #103: every dependency file is its own source unit, numbered
     // across all apps (one app read twice is two units). The step 4 dedup
     // unions the event facts of every stamped copy (`EventFacts::of_arms`).
@@ -306,10 +306,11 @@ fn build_dep_nodes(
                 meta.share_strings(&mut pool);
                 (id, meta)
             }));
-            if file.parse_status_recovered {
-                recovered.push(crate::snapshot::parse::recovered_path(
+            if let Some(r) = file.recovery {
+                recovered.push(crate::snapshot::parse::RecoveredFile::new(
                     &unit.app.name,
                     &file.virtual_path,
+                    r,
                 ));
             }
         }

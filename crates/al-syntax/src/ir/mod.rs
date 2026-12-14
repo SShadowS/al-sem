@@ -450,6 +450,23 @@ pub enum ParseStatus {
     Recovered,
 }
 
+/// What a [`ParseStatus::Recovered`] file may have lost (ENG-593). Recovery drops
+/// more code than it marks as an error, whole procedures included.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Recovery {
+    /// 1-based line of the first error.
+    pub line: u32,
+    /// Code may be lost. `false` only when every error lies inside the arguments
+    /// of an `[EventSubscriber]` whose procedure parsed whole: that subscriber is
+    /// in the model, its unread arguments a gap of their own.
+    pub lost: bool,
+    /// The lost code may run from code in other files that does not name it: the
+    /// file speaks of an event subscriber, an extension object or `implements`,
+    /// or an error is in no object's body. Otherwise only what the file's own
+    /// objects do is in doubt.
+    pub anywhere: bool,
+}
+
 /// A syntactic problem the lowerer recorded (recovery node, or an `Unknown` it
 /// could not classify). Never silently dropped — surfaced as data.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -465,6 +482,8 @@ pub struct AlFile {
     pub ir: Ir,
     pub issues: Vec<SyntaxIssue>,
     pub parse_status: ParseStatus,
+    /// `Some` exactly when [`Self::parse_status`] is `Recovered`.
+    pub recovery: Option<Recovery>,
     /// Every comment in the file, in source order, as written. Comments are
     /// grammar `extras`, so the parse tree hangs them on whatever node is open,
     /// not on the declaration they describe; position (line numbers) is what

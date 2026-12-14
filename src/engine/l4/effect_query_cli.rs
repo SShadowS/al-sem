@@ -1903,6 +1903,12 @@ fn query_scope_json(payload: &Value, deps: &LoadedDependencies) -> Value {
             "an [EventSubscriber] the engine could not read may also run for these routines".into(),
         ]);
     }
+    if !failed && let Some(files) = payload.get("parseErrors").and_then(Value::as_str) {
+        h.analysis =
+            std::mem::replace(&mut h.analysis, Analysis::Complete).and(Analysis::Partial(vec![
+                crate::snapshot::parse::lost_code_reason(files),
+            ]));
+    }
     // TLS-49: one home for the scope text. The body records each `  scope:`
     // line it prints (`push_scope`, `result.scope.lines`); the header joins
     // them with the dependencies clause exactly as the human header does
@@ -2466,11 +2472,29 @@ fn finish_human(
         families.as_ref(),
     );
     // Engine limits B2: the header says what `payload.result.scope` says.
+    let mut gaps: Vec<String> = Vec::new();
     if r.json_text.contains("\"unreadableEventSubscribers\"") {
+        gaps.push(
+            "an [EventSubscriber] the engine could not read may also run for these routines".into(),
+        );
+    }
+    if r.json_text.contains("\"parseErrors\"")
+        && let Ok(doc) = serde_json::from_str::<Value>(&r.json_text)
+        && let Some(files) = doc.pointer("/payload/parseErrors").and_then(Value::as_str)
+    {
+        gaps.push(crate::snapshot::parse::lost_code_reason(files));
+    }
+    if hc.effects && !gaps.is_empty() {
+        // The families' counts already made it partial.
+        r.human_text = r.human_text.replacen(
+            "analysis partial (",
+            &format!("analysis partial ({}; ", gaps.join("; ")),
+            1,
+        );
+    } else if !gaps.is_empty() {
         r.human_text = r.human_text.replacen(
             "analysis complete",
-            "analysis partial (an [EventSubscriber] the engine could not read may also run for \
-             these routines)",
+            &format!("analysis partial ({})", gaps.join("; ")),
             1,
         );
     }
@@ -3228,6 +3252,10 @@ fn render_query_touches_body(
         .count();
     if unreadable > 0 {
         payload.insert("unreadableEventSubscribers".into(), unreadable.into());
+    }
+    // ENG-593: a procedure the parser lost may touch the table and is not listed.
+    if let Some(files) = substrate.resolved().events.graph.lost_code.named() {
+        payload.insert("parseErrors".into(), files.into());
     }
     let summary = touches_summary(&payload);
     QueryRunResult {
@@ -5491,10 +5519,12 @@ fn render_query_effects_body(
             .count();
         // An `[EventSubscriber]` the engine cannot read is one more thing the
         // cone could not follow (engine limits B2), and so is a record
-        // operation on a table not known (ENG-06).
-        let has = |k: &str| usize::from(b.entry.coverage_reasons.iter().any(|r| r == k));
+        // operation on a table not known (ENG-06), and code the parser lost
+        // (ENG-593; its reason goes on with the files).
+        let has = |k: &str| usize::from(b.entry.coverage_reasons.iter().any(|r| r.starts_with(k)));
         let unreadable = has(crate::engine::l4::combined_graph::UNREADABLE_SUBSCRIBER)
-            + has(crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED);
+            + has(crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED)
+            + has(crate::engine::l4::combined_graph::SOURCE_LOST);
         (b.entry.unresolved.len() - open + unreadable, open)
     });
     // Engine limits B8: the operations are inventoried one dependency
@@ -5587,6 +5617,16 @@ fn render_query_effects_body(
     let mut payload = payload;
     if effects.is_empty() {
         payload["result"]["scope"]["covers"] = ZERO_OPS_SCOPE.into();
+    }
+    // ENG-593: the count above says that something is missing; this names where.
+    let lost = beyond.as_ref().is_some_and(|b| {
+        b.entry
+            .coverage_reasons
+            .iter()
+            .any(|r| r.starts_with(crate::engine::l4::combined_graph::SOURCE_LOST))
+    });
+    if lost && let Some(files) = substrate.resolved().events.graph.lost_code.named() {
+        payload["parseErrors"] = files.into();
     }
 
     // Human (design §4.5): summary first, then the buckets; every row with
@@ -6896,6 +6936,15 @@ fn render_field_touches(
         }
     }
 
+    // ENG-593: a use of the field in code the parser lost is not listed.
+    let lost = model.events.graph.lost_code.named();
+    if let Some(files) = &lost {
+        reasons.push((
+            json!({"kind": crate::engine::l4::combined_graph::SOURCE_LOST, "files": files}),
+            crate::snapshot::parse::lost_code_reason(files),
+        ));
+    }
+
     // JSON.
     let site_json: Vec<Value> = sites
         .iter()
@@ -7075,6 +7124,9 @@ fn render_field_touches(
         "filters".into(),
         json!({"sites": sites.iter().filter(|(s, _, _)| s.uses.contains(&FieldUse::Filter)).count()}),
     );
+    if let Some(files) = lost {
+        payload.insert("parseErrors".into(), files.into());
+    }
     payload.insert("fieldTouches".into(), Value::Array(site_json));
     payload.insert("declaredKeys".into(), Value::Array(keys_json));
     payload.insert(

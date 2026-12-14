@@ -49,6 +49,7 @@ pub(crate) const VIAS: &[&str] = &[
     "backgroundStart",
     "clientEvent",
     "tableEvent",
+    "codeLost",
 ];
 
 /// Every route condition, in name order: a condition mask's bits, read low
@@ -294,6 +295,9 @@ pub struct SitedGraph {
     configured_arms: Vec<(u32, ConfiguredArm)>,
     /// The configured-dispatch catalog's outcome in this program.
     catalog: super::configured_dispatch::CatalogReport,
+    /// ENG-593: the files the parser lost code in, named
+    /// ([`crate::snapshot::parse::name_recovered`]).
+    pub(crate) parse_errors: Option<String>,
 }
 
 impl SitedGraph {
@@ -329,6 +333,7 @@ impl SitedGraph {
             isolated_publishers,
             configured_arms,
             catalog,
+            parse_errors: _,
         } = self;
         vec![
             ("sited.nodes", Box::new(nodes)),
@@ -1352,6 +1357,7 @@ impl SitedBuilder {
             isolated_publishers,
             configured_arms: self.configured_arms,
             catalog: inp.facts.catalog.clone(),
+            parse_errors: None,
         }
     }
 }

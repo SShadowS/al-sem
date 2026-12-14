@@ -93,10 +93,10 @@ pub struct DepNodes {
     /// `RoutineMeta`, built with the nodes. Every consumer reads dependency
     /// metadata from here, never from dependency `ParsedUnit`s.
     pub dep_meta: Arc<DepMeta>,
-    /// `"<app name>::<virtual path>"` of every dependency file whose parse
-    /// was `Recovered`, sorted. Held here so a shared-tier hit (which does
-    /// not parse the dependencies) still reports them.
-    pub recovered: Vec<String>,
+    /// Every dependency file whose parse was `Recovered`, sorted. Held here so
+    /// a shared-tier hit (which does not parse the dependencies) still reports
+    /// them.
+    pub recovered: Vec<crate::snapshot::parse::RecoveredFile>,
     /// The dependency `ParsedUnit`s, in `snap.apps` order: `Some` only when
     /// the tier was built from a `Keep` build parse (`DepInput::Built` under
     /// `DependencyBodies::Keep`). A `DepInput::Parsed` input never keeps

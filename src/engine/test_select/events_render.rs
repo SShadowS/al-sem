@@ -295,6 +295,16 @@ struct Universe<'p> {
     analyzed: Result<&'p Value, String>,
 }
 
+/// ENG-593: what the product and each test universe lost to parse errors, as text.
+fn lost_code(roots: &Value, us: &[Universe<'_>]) -> BTreeSet<String> {
+    us.iter()
+        .filter_map(|u| u.analyzed.as_ref().ok().copied())
+        .chain([roots])
+        .filter_map(|v| v["parseErrors"].as_str())
+        .map(crate::snapshot::parse::lost_code_reason)
+        .collect()
+}
+
 fn universes<'p>(roots: &Value, parts: &'p [Part]) -> Vec<Universe<'p>> {
     let expected = raiser_args(roots);
     let expected_publishers: Vec<&str> = roots["publishers"]
@@ -547,6 +557,7 @@ fn verdict(roots: &Value, k: usize, p: &Value, us: &[Universe<'_>]) -> Verdict {
         "reached-conditional"
     } else if product_raisers.is_empty()
         && !product_any_callers
+        && roots["parseErrors"].is_null()
         && roots["productionGraph"] == json!(true)
         && !agreement_failed
     {
@@ -562,6 +573,11 @@ fn verdict(roots: &Value, k: usize, p: &Value, us: &[Universe<'_>]) -> Verdict {
                     ""
                 }
             ));
+        }
+        // ENG-593: a lost routine may raise it, or be a test that reaches it.
+        // `no-resolved-path` says so already.
+        if !product_any_only {
+            reasons.extend(lost_code(roots, us));
         }
         if !reasons.is_empty() {
             "analysis-incomplete"
@@ -639,6 +655,9 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
                     .flatten()
                     .map(|(via, n)| format!("{via} {n}"))
                     .collect();
+                if by.is_empty() {
+                    return format!("code lost to parse errors in \"{}\"", u.name);
+                }
                 format!(
                     "{} into it in \"{}\" ({})",
                     n_of(
@@ -843,8 +862,9 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
             e.as_str().unwrap_or("")
         ));
     }
+    let lost = lost_code(roots, &us);
     let text = if opts.json {
-        let doc = json!({
+        let mut doc = json!({
             "schema": SCHEMA,
             "dependencies": roots["dependencies"],
             "productionSourceStamp": roots["productionSourceStamp"],
@@ -856,6 +876,9 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
             "publishers": rows,
             "diagnostics": diagnostics,
         });
+        if !lost.is_empty() {
+            doc["parseErrors"] = json!(lost);
+        }
         serde_json::to_string_pretty(&doc).expect("serializes") + "\n"
     } else {
         let mut out: Vec<String> = Vec::new();
@@ -864,6 +887,7 @@ pub fn render_events(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendere
         }
         let (scope_text, _) = scope_line(roots, parts, opts.surface);
         out.push(scope_text);
+        out.extend(lost.iter().map(|why| format!("analysis partial ({why})")));
         if !scoped {
             out.push(format!(
                 "alsem tests --events: no test code found: no [Test] procedure in the workspace app and no test app ({}). Pass --test-app <folder>.",

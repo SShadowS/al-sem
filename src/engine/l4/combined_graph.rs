@@ -544,6 +544,8 @@ pub(crate) fn assemble(
 
     // --- unreadable [EventSubscriber]s: a coverage gap wherever one may apply ---
     unreadable_subscriber_gaps(workspace, event_graph, &mut uncertainty_edges);
+    // --- code the parser lost: a coverage gap wherever it may run ---
+    source_lost_gaps(workspace, &event_graph.lost_code, &mut uncertainty_edges);
 
     // --- assemble: sorted nodes, sorted per-from edge lists, sorted uncertainties ---
     let mut nodes: Vec<String> = workspace.routines.iter().map(|r| r.id.clone()).collect();
@@ -639,6 +641,81 @@ pub(crate) const RECORD_TABLE_UNRESOLVED: &str = "record-table-unresolved";
 /// the coverage reason (every uncertainty kind is a coverage hole) and the
 /// blocker and note readers print.
 pub const BINDING_UNDECIDED: &str = "binding-undecided";
+
+/// The uncertainty kind of a routine that may run, or be, code the parser lost
+/// (ENG-593, [`crate::program::model::events::LostCode`]).
+pub const SOURCE_LOST: &str = "source-lost";
+
+/// ENG-593: a [`SOURCE_LOST`] uncertainty on every routine when the lost code
+/// may run from anywhere; otherwise on each routine of a file with parse errors
+/// or of an extension of its pages and reports, and on each record operation that
+/// may run a lost trigger of its tables. A run of an object that has no trigger
+/// left, and no extension with one, is an unresolved call already.
+fn source_lost_gaps(
+    workspace: &ModelEntities,
+    lost: &crate::program::model::events::LostCode,
+    uncertainty_edges: &mut Vec<UncertaintyEdge>,
+) {
+    use crate::program::model::events::{OpTable, UnreadableGap};
+    use al_syntax::IdentifierFoldExt;
+    if lost.files.is_empty() {
+        return;
+    }
+    let anywhere = lost.anywhere();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for r in &workspace.routines {
+        if (anywhere || lost.objects.contains(&r.object_id)) && seen.insert(&r.id) {
+            uncertainty_edges.push(UncertaintyEdge {
+                from: r.id.clone(),
+                uncertainty: Uncertainty {
+                    kind: SOURCE_LOST.to_string(),
+                    callsite_id: None,
+                    operation_id: None,
+                    routine_id: None,
+                    interface_name: None,
+                },
+            });
+        }
+    }
+    if anywhere || lost.tables_lc.is_empty() {
+        return;
+    }
+    let tables: HashMap<&str, OpTable<'_>> = workspace
+        .tables
+        .iter()
+        .filter(|t| lost.tables_lc.contains(&t.name.fold_identifier()))
+        .map(|t| {
+            let of = OpTable {
+                name: &t.name,
+                number: t.table_number,
+            };
+            (t.id.as_str(), of)
+        })
+        .collect();
+    // Any operation that raises a table event can run a table trigger.
+    let any = UnreadableGap {
+        object_type_lc: None,
+        publisher_id: None,
+        publisher_name_lc: None,
+        event_lc: None,
+        element_lc: None,
+    };
+    let mut seen_ops: HashSet<(&str, &str)> = HashSet::new();
+    for r in &workspace.routines {
+        for op in &r.record_operations {
+            let table = op.table_id.as_deref().and_then(|t| tables.get(t)).copied();
+            if table.is_some()
+                && any.may_match_table_op(&op.op, table, None)
+                && seen_ops.insert((&r.id, &op.id))
+            {
+                uncertainty_edges.push(UncertaintyEdge {
+                    from: r.id.clone(),
+                    uncertainty: simple_uncertainty_op(SOURCE_LOST, &op.id),
+                });
+            }
+        }
+    }
+}
 
 /// Engine limits B2: an uncertainty on each publisher routine, and each record
 /// operation (its table events), an `unreadable` subscription may be for

@@ -91,13 +91,95 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
     objects
         .iter_mut()
         .for_each(crate::ir::ObjectDecl::exact_size);
+    let recovery = root.has_error().then(|| recovery_of(root, source));
     AlFile {
         objects,
         ir,
         issues,
         parse_status,
+        recovery,
         comments,
     }
+}
+
+/// [`crate::ir::Recovery`] of a file whose parse has errors (ENG-593). The whole
+/// text is searched, not the error nodes' alone: recovery also reads good code
+/// after an error as something else. A word in a comment counts too; that only
+/// makes the answer more careful.
+fn recovery_of(root: RawNode, source: &str) -> crate::ir::Recovery {
+    let is_object = |n: RawNode| object_kind_of(n.kind()).is_some();
+    let spots = root.recovery_spots(&is_object, &|_| false);
+    let line = spots.first().map_or(1, |(row, _)| *row as u32 + 1);
+    if !spots.is_empty()
+        && root
+            .recovery_spots(&is_object, &|n| is_whole_subscriber(n, source))
+            .is_empty()
+    {
+        return crate::ir::Recovery {
+            line,
+            lost: false,
+            anywhere: false,
+        };
+    }
+    let text = source.to_ascii_lowercase();
+    // An extension or implementer that is still there may have lost a trigger or a
+    // procedure, which code in other files runs without naming it.
+    let anywhere = spots.is_empty()
+        || spots.iter().any(|(_, in_body)| !in_body)
+        || [
+            "eventsubscriber",
+            "tableextension",
+            "pageextension",
+            "reportextension",
+            "enumextension",
+            "implements",
+        ]
+        .iter()
+        .any(|word| text.contains(word));
+    crate::ir::Recovery {
+        line,
+        lost: true,
+        anywhere,
+    }
+}
+
+/// Whether `n` is an `[EventSubscriber(…)]` whose own errors lost no code: it is on
+/// one line, its brackets are its own and the only ones (so no procedure or second
+/// attribute was swallowed), and it is on a procedure. The subscriber is then in the
+/// model, with the arguments that could not be read as a gap
+/// (`ParsedSubscriberArgs::is_unreadable`). An error in that procedure, or in an
+/// attribute between, is an error of its own to the caller.
+fn is_whole_subscriber(n: RawNode, source: &str) -> bool {
+    if !n.is_named() || n.kind() != RawKind::AttributeItem {
+        return false;
+    }
+    let name = n
+        .field(FieldName::Attribute)
+        .and_then(|a| a.field(FieldName::Name))
+        .is_some_and(|name| name.text(source).eq_ignore_ascii_case("eventsubscriber"));
+    let closed = n
+        .last_child()
+        .is_some_and(|c| c.kind_str() == "]" && !c.is_missing());
+    let text = n.text(source);
+    if !name
+        || !closed
+        || n.start_position().row != n.end_position().row
+        || text.matches('[').count() != 1
+        || text.matches(']').count() != 1
+    {
+        return false;
+    }
+    let mut next = n.next_named_sibling();
+    while let Some(s) = next {
+        match s.kind() {
+            RawKind::AttributeItem | RawKind::Comment | RawKind::MultilineComment => {
+                next = s.next_named_sibling();
+            }
+            RawKind::Procedure => return true,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Every comment in the file, in source order (see [`AlFile::comments`]).

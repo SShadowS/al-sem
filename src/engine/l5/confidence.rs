@@ -192,6 +192,8 @@ fn alias_capped_by(kind: &str) -> &'static [&'static str] {
         "unreadable-event-subscriber" => &["dynamic-dispatch"],
         // ENG-06: a record op on a table not known may run any table's triggers.
         "record-table-unresolved" => &["dynamic-dispatch"],
+        // ENG-593: code the parser lost may run here.
+        "source-lost" => &["parse-incomplete"],
         _ => &[],
     }
 }
@@ -385,6 +387,7 @@ mod tests {
             ("record-table-unresolved", vec!["dynamic-dispatch"]),
             ("unreadable-event-subscriber", vec!["dynamic-dispatch"]),
             ("parse-incomplete", vec!["parse-incomplete"]),
+            ("source-lost", vec!["parse-incomplete"]),
             ("coverage-partial", vec![]),
             ("coverage-unknown", vec![]),
             ("fixpoint-capped", vec![]),

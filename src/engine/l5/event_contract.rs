@@ -201,6 +201,8 @@ pub struct Contract {
     /// Calls that may raise an event (ambiguous overload, interface dispatch) whose caller row or
     /// call site this model does not hold (r3 P3-3): counted in the summary, not dropped silently.
     pub inexact_unplaced: usize,
+    /// ENG-593: a parse error lost code, which may raise any of the events.
+    pub code_lost: bool,
 }
 
 /// The contract of `model`'s workspace publishers. `cone` is the model's exec relation's typed
@@ -264,6 +266,7 @@ pub fn contract(
     let no_ids = std::collections::BTreeSet::new();
     let mut out = Contract {
         inexact_unplaced,
+        code_lost: !graph.lost_code.files.is_empty(),
         ..Contract::default()
     };
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
@@ -821,7 +824,8 @@ pub fn to_json(c: &Contract) -> Value {
             "raiseSites": sites,
             "mayRaiseSites": may,
             "mayRaisesWithoutCallerRow": c.inexact_unplaced,
-            "neverRaised": never,
+            // Unknown beside lost code.
+            "neverRaised": (!c.code_lost).then_some(never),
             "dependencyEventsRaised": c.dependency_events_raised.iter().map(|(e, p, n)| json!({
                 "event": e, "publisher": p, "workspaceRaiseSites": n,
                 "note": "its other raise sites are not loaded",
@@ -851,8 +855,14 @@ pub fn to_human(c: &Contract) -> String {
         );
         if p.sites.is_empty() {
             out.push_str(&format!(
-                "{} ({}, {subs}): never raised in the loaded code\n",
-                p.publisher_display, p.event_kind
+                "{} ({}, {subs}): {}\n",
+                p.publisher_display,
+                p.event_kind,
+                if c.code_lost {
+                    "no raise found; the code lost to a parse error may raise it"
+                } else {
+                    "never raised in the loaded code"
+                }
             ));
             continue;
         }

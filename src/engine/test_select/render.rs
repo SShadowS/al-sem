@@ -1080,6 +1080,19 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
             "a cone reaches the universal hub (a call no static target resolves): any test may reach the change".into(),
         );
     }
+    // ENG-593: a test, or a call on the way to one, may be in code the parser lost.
+    let lost: std::collections::BTreeSet<&str> = ok_parts
+        .iter()
+        .filter_map(|p| p["parseErrors"].as_str())
+        .chain(roots["parseErrors"].as_str())
+        .collect();
+    for files in &lost {
+        add(
+            "parse-errors",
+            1,
+            crate::snapshot::parse::lost_code_reason(files),
+        );
+    }
     let mut hidden: Vec<Value> = Vec::new();
     for p in &ok_parts {
         hidden.extend(p["hidden"].as_array().cloned().unwrap_or_default());
@@ -1425,6 +1438,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
                     }
                     "discovery-incomplete" => "test app discovery incomplete".to_string(),
                     "test-app-not-analyzed" => "a test app not analyzed".to_string(),
+                    "parse-errors" => s(f, "detail").to_string(),
                     _ => return None,
                 })
             })
