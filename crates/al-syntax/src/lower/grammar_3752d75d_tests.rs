@@ -1,0 +1,152 @@
+//! GRM-06: what tree-sitter-al `main` 3752d75d (PRs #53-#55, package still v5.4.0)
+//! lets the lowerer read. Every shape here was an ERROR or a wrong association on
+//! 88bb6871: an attribute cut by `#if` through its brackets (#52), a namespace-
+//! qualified or numeric part source (#49, #51), a namespace-qualified name after
+//! `Database::` and the other object-type prefixes (#48, #50).
+//!
+//! DISCRIMINATIONS (2026-12-14), each red with the break, green restored: see each test.
+
+use crate::ir::{AlFile, ExprId, ExprKind, Literal, ParseStatus, RoutineDecl};
+use crate::parse;
+
+fn routine<'a>(af: &'a AlFile, name: &str) -> &'a RoutineDecl {
+    af.objects
+        .iter()
+        .flat_map(|o| &o.routines)
+        .find(|r| r.name == name)
+        .unwrap_or_else(|| panic!("routine {name}"))
+}
+
+fn text_literal(af: &AlFile, e: ExprId) -> String {
+    match &af.ir.expr(e).kind {
+        ExprKind::Literal(Literal::Text(t)) => t.clone(),
+        k => panic!("not a text literal: {k:?}"),
+    }
+}
+
+fn split_issues(af: &AlFile) -> usize {
+    af.issues
+        .iter()
+        .filter(|i| i.message.contains("attribute cut by `#if`"))
+        .count()
+}
+
+/// An attribute whose `)]` is in every arm (#52's first example, tail form after the
+/// shared `[Name(`), and one whose arms open it and a shared tail closes it (head
+/// form): each routine keeps its attribute, read as the FIRST arm a build can take
+/// (the policy of an `#if` group among the arguments), conditional, with one
+/// `SyntaxIssue` per split attribute. The procedure after each is not lost.
+///
+/// DISCRIMINATIONS: `PreprocSplitAttribute` removed from `collect_routines`' attribute
+/// arm -> "OnA's attribute" 0, not 1; `split_attribute_arm` taking the LAST live arm
+/// (no `run.join`: a join after the first arm's rules out every later one, so a
+/// `.filter(join).last()` break still reads the first, measured green) -> `OnA`'s
+/// arguments `[true, true]`; `|| split` dropped from the selection -> `OnA`'s
+/// attribute not conditional.
+#[test]
+fn a_split_attribute_reads_the_first_arm() {
+    let af = parse(
+        "codeunit 50100 \"Sample\"\n{\n    [IntegrationEvent(\n#if OLD\n    false, false)]\n#else\n    true, true)]\n#endif\n    procedure OnA()\n    begin\n    end;\n\n#if OLD\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"A\",\n#else\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"B\",\n#endif\n        'OnA', '', false, false)]\n    procedure Sub()\n    begin\n    end;\n\n    procedure After()\n    begin\n    end;\n}\n",
+    );
+    assert_eq!(af.parse_status, ParseStatus::Clean);
+    let on_a = routine(&af, "OnA");
+    assert_eq!(on_a.attributes_parsed.len(), 1, "OnA's attribute");
+    let a = &on_a.attributes_parsed[0];
+    assert_eq!(a.name, "IntegrationEvent");
+    assert!(a.conditional, "a split attribute is conditional");
+    let bools: Vec<bool> = a
+        .args
+        .iter()
+        .map(|e| match &af.ir.expr(*e).kind {
+            ExprKind::Literal(Literal::Bool(b)) => *b,
+            k => panic!("not a bool: {k:?}"),
+        })
+        .collect();
+    assert_eq!(bools, vec![false, false], "the #if arm's arguments");
+
+    let sub = routine(&af, "Sub");
+    assert_eq!(sub.attributes_parsed.len(), 1, "Sub's attribute");
+    let s = &sub.attributes_parsed[0];
+    assert_eq!(s.name, "EventSubscriber");
+    assert!(s.conditional);
+    assert_eq!(s.args.len(), 6, "the arm's two and the shared tail's four");
+    assert!(
+        matches!(&af.ir.expr(s.args[1]).kind, ExprKind::DatabaseReference(t) if t == "Codeunit::\"A\""),
+        "the #if arm's publisher"
+    );
+    assert_eq!(text_literal(&af, s.args[2]), "'OnA'");
+
+    routine(&af, "After");
+    assert_eq!(split_issues(&af), 2, "one per split attribute");
+}
+
+/// A shared head with arguments before the cut (`[Name(a, b,` then `#if`): the
+/// lead list's arguments come first, then the arm's, in order.
+///
+/// DISCRIMINATION: `attribute_arg_selection` skipping a split's first list (the
+/// shared lead before `#if`) -> 4 arguments, not 6.
+#[test]
+fn a_split_attribute_keeps_the_shared_arguments_first() {
+    let af = parse(
+        "codeunit 50101 \"Sample 2\"\n{\n    [EventSubscriber(ObjectType::Table, Database::\"T\",\n#if OLD\n        'OnAfterInsertEvent', '', false, false)]\n#else\n        'OnAfterModifyEvent', '', false, false)]\n#endif\n    procedure Sub()\n    begin\n    end;\n}\n",
+    );
+    assert_eq!(af.parse_status, ParseStatus::Clean);
+    let s = &routine(&af, "Sub").attributes_parsed[0];
+    assert_eq!(s.args.len(), 6);
+    assert!(
+        matches!(&af.ir.expr(s.args[1]).kind, ExprKind::DatabaseReference(t) if t == "Database::\"T\"")
+    );
+    assert_eq!(text_literal(&af, s.args[2]), "'OnAfterInsertEvent'");
+}
+
+/// A namespace-qualified name after an object-type prefix is one reference whose
+/// text keeps the last segment as written (objects carry no namespace), so every
+/// reader that splits at `::` reads the object's own name.
+///
+/// DISCRIMINATION: `database_reference_text` returning the node's whole text ->
+/// `Database::KA.T`, `Database::"A"."B"."T"`, `Codeunit::KA.X`.
+#[test]
+fn a_qualified_database_reference_reads_its_last_segment() {
+    let af = parse(
+        "codeunit 50102 U\n{\n    procedure G()\n    var\n        N: Integer;\n    begin\n        N := Database::KA.T;\n        N := Database::\"A\".\"B\".\"T\";\n        Codeunit.Run(Codeunit::KA.X);\n        N := Database::Customer;\n    end;\n}\n",
+    );
+    assert_eq!(af.parse_status, ParseStatus::Clean);
+    let refs: Vec<String> = af
+        .ir
+        .iter_exprs()
+        .filter_map(|e| match &e.kind {
+            ExprKind::DatabaseReference(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        refs,
+        vec![
+            "Database::T".to_string(),
+            "Database::\"T\"".to_string(),
+            "Codeunit::X".to_string(),
+            "Database::Customer".to_string(),
+        ]
+    );
+}
+
+/// A part's source page namespace-qualified (#49) names the page by its last
+/// segment; by number (#51) it stays the number. The table after the page is no
+/// longer swallowed.
+///
+/// DISCRIMINATION: `collect_page_controls` reading the source with `ident_text`
+/// -> the qualified part's target is `KA.P`.
+#[test]
+fn a_qualified_or_numeric_part_source_names_its_page() {
+    let af = parse(
+        "page 50163 \"P Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n            part(Sub; KA.P) { }\n            part(\"Sub 2\"; 50162) { }\n        }\n    }\n}\n\ntable 50164 \"T Next\"\n{\n    fields { field(1; Id; Code[10]) { } }\n}\n",
+    );
+    assert_eq!(af.parse_status, ParseStatus::Clean);
+    let targets: Vec<&str> = af.objects[0]
+        .page_controls
+        .iter()
+        .map(|c| c.target.as_str())
+        .collect();
+    assert_eq!(targets, vec!["P", "50162"]);
+    assert_eq!(af.objects.len(), 2, "the table after the page");
+}

@@ -186,7 +186,10 @@ fn is_whole_subscriber(n: RawNode, source: &str) -> bool {
     let mut next = n.next_named_sibling();
     while let Some(s) = next {
         match s.kind() {
-            RawKind::AttributeItem | RawKind::Comment | RawKind::MultilineComment => {
+            RawKind::AttributeItem
+            | RawKind::PreprocSplitAttribute
+            | RawKind::Comment
+            | RawKind::MultilineComment => {
                 next = s.next_named_sibling();
             }
             RawKind::Procedure => return true,
@@ -1423,7 +1426,7 @@ fn collect_page_controls(
                 out.push(crate::ir::PageControl {
                     name: ident_text(name, source),
                     kind: kind.to_string(),
-                    target: ident_text(src, source),
+                    target: reference_name(src, source),
                 });
             }
         }
@@ -1441,7 +1444,9 @@ fn collect_page_controls(
         out.push(crate::ir::PageControl {
             name: ident_text(name, source),
             kind: kind.to_string(),
-            target: ident_text(src, source),
+            // A qualified source (`part(Sub; KA.P)`, grammar 3752d75d, #49) names the
+            // page by its last segment; a number (`part(Sub; 50162)`, #51) stays its text.
+            target: reference_name(src, source),
         });
     }
     if node.kind() == RawKind::CodeBlock {
@@ -2275,7 +2280,9 @@ fn collect_routines<'t>(
 ) -> Vec<PendingAttr<'t>> {
     for child in children {
         match child.kind() {
-            RawKind::AttributeItem => {
+            // A split attribute (grammar 3752d75d, #52) is one attribute of the
+            // routine after it; `lower_routine` reads the arm each build takes.
+            RawKind::AttributeItem | RawKind::PreprocSplitAttribute => {
                 if let Some(guard) = consistent(&[], ctx) {
                     pending.push(PendingAttr {
                         node: child,
@@ -3578,33 +3585,80 @@ fn verbatim_arg<'t>(arg: RawNode<'t>, source: &str) -> Option<RawNode<'t>> {
     .then_some(text)
 }
 
+/// The arm of a `preproc_split_attribute` (an attribute whose brackets `#if` cuts,
+/// grammar 3752d75d, tree-sitter-al #52) that the build `guard` takes: the attribute
+/// name it reads and its pieces in order (the shared part before `#if`, that arm, the
+/// shared part after `#endif`). The first arm `guard` does not rule out, the policy of
+/// an `#if` group among an attribute's arguments; `None` when no arm is consistent with
+/// it (the grammar requires `#else`, so only a contradictory guard) or no name is read.
+fn split_attribute_arm<'t>(
+    item: RawNode<'t>,
+    guard: &[(String, bool)],
+    source: &str,
+) -> Option<(RawNode<'t>, Vec<RawNode<'t>>)> {
+    let (directives, contents) = chain_parts(item);
+    let mut run = Run::new(guard);
+    let mut branches = branches_of(&directives, contents, source, &|s| run.get(s));
+    // Entry 0 is the shared part before `#if`, the last the shared part after `#endif`.
+    let (_, _, post) = branches.pop()?;
+    let mut branches = branches.into_iter();
+    let (_, _, pre) = branches.next()?;
+    let (_, _, arm) = branches
+        .filter(|(_, live, _)| *live)
+        .find(|(syms, _, _)| run.join(syms))?;
+    let pieces: Vec<RawNode<'t>> = pre.into_iter().chain(arm).chain(post).collect();
+    let name = pieces
+        .iter()
+        .copied()
+        .find(|p| p.kind() == RawKind::Identifier)?;
+    Some((name, pieces))
+}
+
 /// The argument lists of attribute `item` as the build `guard` reads them, before any
 /// lowering. H-8: a comment interleaved between args never occupies a positional slot
 /// (see `structural_children`'s doc: the `[EventSubscriber(...)]` silent-unregister
 /// case). An `#if` group among the args (grammar 8682cb5f) gives the args of the arm
 /// that build reads, for the same reason, with one running context per list started
-/// from `guard`.
+/// from `guard`. A split attribute ([`split_attribute_arm`]) reads the lists of the
+/// pieces its build takes, in order.
 fn attribute_arg_selection<'t>(
     item: RawNode<'t>,
     guard: &[(String, bool)],
     source: &str,
 ) -> Vec<AttributeArgList<'t>> {
-    let Some(args_node) = item
-        .field(FieldName::Attribute)
-        .and_then(|c| c.field(FieldName::Arguments))
-    else {
-        return Vec::new();
+    // The argument nodes in order: the lists, and the `ERROR`s the grammar leaves beside them.
+    let raw: Vec<RawNode<'t>> = if item.kind() == RawKind::PreprocSplitAttribute {
+        let Some((_, pieces)) = split_attribute_arm(item, guard, source) else {
+            return Vec::new();
+        };
+        pieces
+            .into_iter()
+            .flat_map(|p| match p.kind() {
+                RawKind::AttributeArgumentList => vec![p],
+                RawKind::AttributeArguments => p.named_children().collect(),
+                // An argument the grammar cannot read (ENG-592's `@'…'`) is a piece of its own.
+                _ if p.is_error() => vec![p],
+                _ => Vec::new(),
+            })
+            .collect()
+    } else {
+        let Some(args_node) = item
+            .field(FieldName::Attribute)
+            .and_then(|c| c.field(FieldName::Arguments))
+        else {
+            return Vec::new();
+        };
+        args_node.named_children().collect()
     };
-    let mut lists: Vec<_> = args_node
-        .named_children()
-        .filter(|l| l.kind() == RawKind::AttributeArgumentList)
-        .map(|list| {
+    let mut lists: Vec<AttributeArgList<'t>> = Vec::new();
+    for n in raw {
+        if n.kind() == RawKind::AttributeArgumentList {
             let mut out = AttributeArgList {
                 groups: Vec::new(),
                 items: Vec::new(),
             };
             let mut run = Run::new(guard);
-            for arg in structural_children(list) {
+            for arg in structural_children(n) {
                 if arg.kind() == RawKind::PreprocConditionalAttributeArgs {
                     out.groups.push(arg);
                     conditional_list_arm(arg, source, &mut run, &mut out.items);
@@ -3612,19 +3666,18 @@ fn attribute_arg_selection<'t>(
                     out.items.push(arg);
                 }
             }
-            out
-        })
-        .collect();
-    // ENG-592: a last argument the grammar cannot read is an `ERROR` after the list. It
-    // stays an argument: a field filter that is there must not read as "every field". One
-    // with nothing named in it is a stray token (`'a',)`), not an argument.
-    if let Some(last) = lists.last_mut() {
-        last.items.extend(
-            args_node
-                .named_children()
-                .skip_while(|n| n.kind() != RawKind::AttributeArgumentList)
-                .filter(|n| n.is_error() && n.named_children().next().is_some()),
-        );
+            lists.push(out);
+        } else if n.is_error()
+            && n.named_children().next().is_some()
+            && let Some(last) = lists.last_mut()
+        {
+            // ENG-592: a last argument the grammar cannot read is an `ERROR` after its list.
+            // It stays an argument of that list (the one before it: a split attribute has
+            // one per piece): a field filter that is there must not read as "every field".
+            // One with nothing named in it is a stray token (`'a',)`), not an argument; one
+            // before any list is not this list's.
+            last.items.push(n);
+        }
     }
     for arg in lists.iter_mut().flat_map(|l| &mut l.items) {
         *arg = verbatim_arg(*arg, source).unwrap_or(*arg);
@@ -3774,14 +3827,31 @@ fn lower_routine<'t>(
     // brought it is (`collect_routines` gives every path of one node the same
     // answer, so this only joins equal flags), or when its arguments hold an
     // `#if` group (one build's arguments are read, another build's differ).
-    let mut seen: std::collections::HashMap<(usize, Vec<Vec<usize>>), usize> =
+    //
+    // A split attribute (`preproc_split_attribute`) is read per build like an `#if`
+    // group among the arguments: its name and arguments are the arm the build takes,
+    // so its key carries the name too (`#if X [A #else [B #endif (1)]`), and it is
+    // always conditional.
+    let mut seen: std::collections::HashMap<(usize, usize, Vec<Vec<usize>>), usize> =
         std::collections::HashMap::new();
     let mut reported: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut selected = Vec::new();
     for e in &attr_items {
+        let split = e.node.kind() == RawKind::PreprocSplitAttribute;
+        let name_node = if split {
+            split_attribute_arm(e.node, &e.guard, source).map(|(name, _)| name)
+        } else {
+            e.node
+                .field(FieldName::Attribute)
+                .and_then(|c| c.field(FieldName::Name))
+        };
+        let Some(name_node) = name_node else {
+            continue;
+        };
         let lists = attribute_arg_selection(e.node, &e.guard, source);
         let key = (
             e.node.id(),
+            name_node.id(),
             lists
                 .iter()
                 .map(|l| l.items.iter().map(|n| n.id()).collect())
@@ -3789,12 +3859,12 @@ fn lower_routine<'t>(
         );
         match seen.entry(key) {
             std::collections::hash_map::Entry::Occupied(at) => {
-                let kept: &mut (_, _, bool) = &mut selected[*at.get()];
-                kept.2 |= e.conditional;
+                let kept: &mut (_, _, _, bool) = &mut selected[*at.get()];
+                kept.3 |= e.conditional;
             }
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(selected.len());
-                selected.push((e.node, lists, e.conditional));
+                selected.push((e.node, name_node, lists, e.conditional || split));
             }
         }
     }
@@ -3803,14 +3873,17 @@ fn lower_routine<'t>(
     // the full parsed form (name + raw text + lowered argument exprs).
     let mut attributes: Vec<String> = Vec::new();
     let mut attributes_parsed: Vec<crate::ir::AttributeIr> = Vec::new();
-    for (item, lists, path_conditional) in selected {
-        let Some(content) = item.field(FieldName::Attribute) else {
-            continue;
-        };
+    for (item, name_node, lists, path_conditional) in selected {
+        if item.kind() == RawKind::PreprocSplitAttribute && reported.insert(item.id()) {
+            issues.push(SyntaxIssue {
+                message: "attribute cut by `#if` through its brackets — the first arm \
+                          this routine's build does not rule out is read (the other arms \
+                          are not modelled)"
+                    .to_string(),
+                origin: origin_of(item),
+            });
+        }
         let conditional = path_conditional || lists.iter().any(|l| !l.groups.is_empty());
-        let Some(name_node) = content.field(FieldName::Name) else {
-            continue;
-        };
         let raw_name = name_node.text(source).trim().to_string();
         attributes.push(raw_name.fold_identifier());
         let mut args = Vec::new();
@@ -5788,7 +5861,9 @@ fn lower_expr(
                 .map(|c| lower_expr(c, ir, issues, source, depth + 1))
                 .collect(),
         ),
-        RawKind::DatabaseReference => ExprKind::DatabaseReference(node.text(source).to_string()),
+        RawKind::DatabaseReference => {
+            ExprKind::DatabaseReference(database_reference_text(node, source))
+        }
         RawKind::Boolean => ExprKind::Literal(Literal::Bool(
             node.text(source).eq_ignore_ascii_case("true"),
         )),
@@ -6027,6 +6102,30 @@ fn ident_text(n: RawNode, source: &str) -> String {
     }
 }
 
+/// The text of a `database_reference` (`Database::"T"`, `Codeunit::50100`). A
+/// namespace-qualified name (`Database::KA.T`, `Database::"A"."B"."T"`; grammar 3752d75d,
+/// tree-sitter-al #48/#50) keeps only its last segment, as written: objects carry no
+/// namespace (see [`reference_name`]), and every reader splits the text at `::` and
+/// unquotes the rest as one name.
+fn database_reference_text(node: RawNode, source: &str) -> String {
+    let text = node.text(source);
+    let Some(name) = node
+        .field(FieldName::TableName)
+        .filter(|n| n.kind() == RawKind::QualifiedName)
+    else {
+        return text.to_string();
+    };
+    let Some(last) = structural_children(name).into_iter().next_back() else {
+        return text.to_string();
+    };
+    let start = node.byte_range().start;
+    format!(
+        "{}{}",
+        &source[start..name.byte_range().start],
+        last.text(source)
+    )
+}
+
 /// A routine name node — either a plain `(quoted_)identifier` or a scoped
 /// `member_trigger_name` (`Object::Member`). For the scoped form, join the two
 /// (each unescaped) as `Object::Member` so the full qualified trigger name is kept
@@ -6068,6 +6167,8 @@ pub(crate) fn origin_of(n: RawNode) -> Origin {
 mod declared_refs;
 #[cfg(test)]
 mod declared_refs_tests;
+#[cfg(test)]
+mod grammar_3752d75d_tests;
 #[cfg(test)]
 mod grammar_v4_tests;
 #[cfg(test)]
@@ -10252,6 +10353,57 @@ pageextension 50117 PE extends P
         let src = "codeunit 50100 T\n{\n    [Obsolete(@'Use New', '25.0')]\n    procedure H()\n    begin\n    end;\n}\n";
         let af = parse(src);
         assert_eq!(af.objects[0].routines[0].attributes_parsed[0].args.len(), 1);
+    }
+
+    /// GRM-06 × ENG-592: a split attribute (an `#if` cutting its brackets, grammar 3752d75d)
+    /// reads `@'…'` in its own place too. On that grammar (checked with `tree-sitter
+    /// parse`) an arm's LAST `@'…'` is an `ERROR` piece of the split node beside the arm's
+    /// list, not in it; in the head form it sits between the arm's list and the shared list
+    /// after `#endif`, and stays before that list's arguments. Proofs (each red, 2026-12-15):
+    /// `ERROR` pieces dropped by the split path; an `ERROR` joining the LAST list instead of
+    /// the one before it (the head-form row).
+    #[test]
+    fn a_split_attribute_reads_a_verbatim_argument_in_its_place() {
+        let read = |src: &str| {
+            let af = parse(src);
+            let a = &af.objects[0].routines[0].attributes_parsed[0];
+            a.args[2..]
+                .iter()
+                .map(|id| match &af.ir.expr(*id).kind {
+                    crate::ir::ExprKind::Literal(crate::ir::Literal::Text(t)) => t.clone(),
+                    crate::ir::ExprKind::Literal(crate::ir::Literal::Bool(b)) => b.to_string(),
+                    _ => "?".to_string(),
+                })
+                .collect::<Vec<_>>()
+        };
+        // Tail form: the arm the build reads ends with `@'…'`.
+        assert_eq!(
+            read(
+                "codeunit 50100 T\n{\n    [EventSubscriber(\n#if X\n    ObjectType::Table, Database::T, 'OnE', @'My Field')]\n#else\n    ObjectType::Table, Database::T, 'OnE', 'F')]\n#endif\n    procedure H()\n    begin\n    end;\n}\n"
+            ),
+            names(&["'OnE'", "@'My Field'"])
+        );
+        // Head form: `@'…'` ends the arm, the shared arguments follow `#endif`.
+        assert_eq!(
+            read(
+                "codeunit 50100 T\n{\n#if X\n    [EventSubscriber(ObjectType::Table, Database::T, 'OnE', @'My Field',\n#else\n    [EventSubscriber(ObjectType::Table, Database::T, 'OnE', 'F',\n#endif\n    false, true)]\n    procedure H()\n    begin\n    end;\n}\n"
+            ),
+            names(&["'OnE'", "@'My Field'", "false", "true"])
+        );
+        // Head form, `@'…'` last in the shared part after `#endif` (sol's review).
+        assert_eq!(
+            read(
+                "codeunit 50100 T\n{\n#if X\n    [EventSubscriber(ObjectType::Table, Database::T,\n#else\n    [EventSubscriber(ObjectType::Table, Database::U,\n#endif\n    'OnE', @'My Field')]\n    procedure H()\n    begin\n    end;\n}\n"
+            ),
+            names(&["'OnE'", "@'My Field'"])
+        );
+        // The arm the build does not read keeps its own `@'…'` (sol's review).
+        assert_eq!(
+            read(
+                "codeunit 50100 T\n{\n    [EventSubscriber(\n#if X\n    ObjectType::Table, Database::T, 'OnE', 'F')]\n#else\n    ObjectType::Table, Database::T, 'OnE', @'My Field')]\n#endif\n    procedure H()\n    begin\n    end;\n}\n"
+            ),
+            names(&["'OnE'", "'F'"])
+        );
     }
 
     /// A1 (#80): a line comment, `///` doc comments and a same-line trailing

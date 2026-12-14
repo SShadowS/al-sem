@@ -91,6 +91,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   this, by TLS-349's two-step rule. Until then `cdo-before-after` still builds its working-tree side
   and its census against the live clone.
 
+### Changed (GRM-06: grammar tree-sitter-al `main` at `3752d75d`, package still v5.4.0)
+
+- **Grammar:** `main` moved 88bb6871 → 3752d75d (tree-sitter-al PRs #53-#55, fixes for issues
+  #47-#52 we filed). The build stopped on the `node-types.json` hash, so master's push CI was red
+  from the TLS-348 merge. `gen-syntax` regenerated the vocabulary; `CACHE_VERSION_GRAMMAR` is
+  `tree-sitter-al-v5.4.0-3752d75d-native` (and the two cache fixtures' stamps, `cafecafe…`'s
+  content hash recomputed); `PACK_SCHEMA` 29 → 30, since the new kind shifts the positional kind
+  index; `NAMED_KIND_COUNT` 518 → 519.
+- **New node `preproc_split_attribute` (#52):** an attribute whose brackets `#if` cuts (`[A(x,
+  #if X y)] #else z)] #endif`, or arms that open it and a shared tail that closes it). It was an
+  ERROR that dropped the procedures after it. The lowerer reads it as the routine's attribute, as
+  an `#if` group among the arguments is read: the name and arguments of the first arm the build
+  does not rule out, the shared pieces around it in order, marked conditional, with a
+  `SyntaxIssue` that the other arms are not modelled (`split_attribute_arm`). The conditional
+  mark stops at the IR: an `[EventSubscriber]` only some builds have (this shape and the older
+  ones) still reads as every build's subscription. That is older than GRM-06 and is carded as
+  ENG-618; `event::tests::a_conditional_subscriber_attribute_reads_as_every_build` pins where it
+  stops. ENG-592's `@'…'` arguments read the same there: checked with `tree-sitter parse`, an
+  arm's last `@'…'` is an ERROR piece of the split node beside the arm's list, so the split path
+  keeps ERROR pieces, and each one joins the list just before it (in the head form that keeps it
+  ahead of the shared arguments after `#endif`)
+  (`a_split_attribute_reads_a_verbatim_argument_in_its_place`).
+- **`Database::KA.T`, `Codeunit::KA.X` (#48, #50):** a namespace-qualified name after an
+  object-type prefix is now one reference (was `Database::KA` with a member `T`). Its IR text keeps
+  the last segment as written (`Database::T`, `Database::"T"`), since objects carry no namespace
+  and every reader splits the text at `::`.
+- **`part(Sub; KA.P)`, `part(Sub; 50162)` (#49, #51):** a part's source page may be qualified or
+  a number (both were an ERROR; the number swallowed the next object). The page control's target
+  is the last segment of a qualified name, and a number stays a number (`ObjectRef::Id`).
+- An enum's `Implementation` pairs with a qualified interface (#47) now parse; they are read
+  from the property text as before.
+- **ENG-593's tests:** their broken file was the split attribute this grammar now reads, so no
+  code was lost and one test said `yes`. The broken shape is now an attribute whose `#if` arms
+  never close it (not valid AL in either build), and every use checks first that the parser
+  recovered and the routine after it is gone.
+
 ### Changed (TLS-348: the Snapdragon may judge speed)
 
 - `scripts/timed-hosts`: the Snapdragon's entry (`host:snapdragon`) goes from `trial` to `open`, and its
