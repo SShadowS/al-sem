@@ -179,7 +179,9 @@ fails (git missing, failing, warning or slow, a shallow or broken repository, an
 object format) are all judged by the stricter of two verdicts: the matrix above, and
 "any hazard left after the scripts were read (an unread one is an unknown) is refused
 under any hold but this session's own untimed hold in a large container, or with the
-slot's state unknown". A line with no hazard passes as always. Such a refusal is logged
+slot's state unknown"; a copy whose cdo-slot or mem-floor is not master's counts
+the container as small, whatever that mem-floor says. A line with no hazard passes as
+always. Such a refusal is logged
 as `stale-copy`, `unknown-copy` or `copy-check`. A marker
 CDO_SLOT_GUARD_HANDOFF_AT that is missing, in the future or older than the bound
 leaves no time: refused.
@@ -3604,8 +3606,9 @@ def decide(data, limit, start):
         held, own, timed, _, small = state
         # Free, or this session's own untimed hold (a bound one, its land or
         # cdo-gate, included): nothing is refused, and no file is read. In a small
-        # container its own hold refuses builds too (TLS-325).
-        if not timed and (not held or (own and not small)):
+        # container its own hold refuses builds too (TLS-325). ⟨TLS-344⟩ A copy whose
+        # cdo-slot or mem-floor (which judged the size) is not master's counts as small.
+        if not timed and (not held or (own and not small and not ODD_SIBLINGS)):
             return 0
         try:
             stall("read")
@@ -3959,6 +3962,7 @@ HASHES = {"sha1": hashlib.sha1, "sha256": hashlib.sha256}
 # master: origin/master's blob; main: the main checkout; why: what went wrong, or None.
 Copy = namedtuple("Copy", "kind path own master main why")
 COPY = None  # checked_copy's answer (decide and main read it); None: judged as always
+ODD_SIBLINGS = False  # the cdo-slot or mem-floor beside this copy is not origin/master's
 START = T0  # when this call began (start_time)
 REASONS = {"stale": "stale-copy", "unknown": "unknown-copy", "error": "copy-check"}
 
@@ -4023,6 +4027,7 @@ def git_above():
 
 def copy_check():
     """None (judged as always), a Copy, or no return (master's copy runs instead)."""
+    global ODD_SIBLINGS
     path = os.path.realpath(__file__)
     handed = bool(os.environ.get("CDO_SLOT_GUARD_HANDOFF"))
     own = mg = None
@@ -4080,6 +4085,7 @@ def copy_check():
         here = (path, SLOT, os.path.join(os.path.dirname(SLOT), "mem-floor"))
         mine = {f: blob_id(fmt, read_regular(p)) for f, p in zip(FILES, here)}
         own = mine[GUARD_PATH]
+        ODD_SIBLINGS = any(mine[f] != master.get(f) for f in FILES[1:])
         if all(mine[f] == master.get(f) for f in FILES):
             return None
         if handed:

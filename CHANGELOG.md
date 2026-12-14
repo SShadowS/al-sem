@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over, one being worked on, or one the check could not place: git missing, failing, warning or slow, a
   shallow clone, a broken worktree link) keeps its own verdict and also refuses every command with a
   hazard left after reading its scripts, under any hold but the session's own untimed hold in a large
-  container, and under a timing. It never allows more than the guard's own rules. A command with no
+  container, and under a timing; a copy whose `cdo-slot` or `mem-floor` is not master's counts the
+  container as small, whatever that `mem-floor` says. It never allows more than the guard's own rules. A command with no
   hazard (`cdo-slot release`, `ls`, a script that only echoes, the fixing merge) always passes. Such
   refusals are logged as `stale-copy`, `unknown-copy` or `copy-check`, and a copy being worked on writes
   one line per call to `guard-copies.log` (best effort). The guard tests now run the guard from a private
