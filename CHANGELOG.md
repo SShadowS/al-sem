@@ -117,6 +117,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one line per call to `guard-copies.log` (best effort). The guard tests now run the guard from a private
   repository where it is origin/master's copy.
 
+### Fixed (ENG-602: `commit-between` and a record write on a table not known)
+
+- `prove commit-between` said a definite `no` although a record write on a table the engine can't
+  place (`RR.Modify(true)` on a RecordRef) may run between the two places; its triggers and table
+  events may commit. It is now `unknown`, with the blocker `record-table-unresolved`, when the write
+  can run between them: at a site between them, in what those call, or in a trigger or subscriber
+  their operations fire, a `case` label included. Such a write only before the first place or
+  after the second still allows a `no`, except in dependency code on the route between them: the
+  engine does not keep that code's calls, so such a write anywhere in a routine there gives
+  `unknown`. When no code runs between the two places (the second is never reached, or dead under the
+  literals), any such write the routine reaches gives `unknown`, as an unresolved call already
+  does. Counted before the change on a sample (every second place pair in routines that reach such
+  a write, answered ones only): of its `no` answers, at most 4 of 128 (CDO) and 6 of 73 (DO) have
+  the write between the two places.
+
 ### Fixed (ENG-592: `commit-between` and a subscriber the engine can't read)
 
 - `prove commit-between` could say a definite `no` although an `[EventSubscriber]` the engine can't read
