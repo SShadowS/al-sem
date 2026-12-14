@@ -3,6 +3,13 @@
 //! in 0.01 s on both sides, and the phase printed PASS on the ratios of those
 //! failures), and `scripts/cdo-gate` fails a test phase that ran no test.
 
+/// ⟨TLS-357⟩ The grammar clone every run of THIS checkout's cdo-speed or cdo-gate gets: a
+/// path under `/dev/null`, never a git folder, so no such run reads the host's clone (its
+/// fallback, the main checkout's `tree-sitter-al`, differs between server1, the gate
+/// container and GitHub CI). A run that derives a grammar is refused the same way on every
+/// host; a test that needs one runs on a throwaway checkout with its own clone (`Throwaway`).
+const NO_HOST_GRAMMAR: &str = "/dev/null/no-host-grammar";
+
 /// ⟨TLS-89⟩ A cdo-speed run takes the CDO slot timed before it times: give it a
 /// slot of its own under `dir` (never the tentacle's, never an inherited hold's
 /// token), no memory floor, and build names no real process has (a peer lane's
@@ -43,6 +50,7 @@ fn speed_gate_fails_when_a_timed_call_fails() {
     let exe = env!("CARGO_BIN_EXE_alsem");
     let run = private_slot(&mut crate::clean_env::command("python3"), out.path())
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(ws.path())
         .args(["--base-exe", exe, "--head-exe", exe, "--out"])
         .arg(out.path())
@@ -121,6 +129,7 @@ fn speed_gate_times_nothing_beside_a_build() {
     let mut speed = crate::clean_env::command("python3");
     let run = crate::on_host(crate::cdo_slot::owned(&mut speed), "x86_64")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(ws.path())
         .args(["--base-exe", exe, "--head-exe", exe, "--out"])
         .arg(out.path())
@@ -172,6 +181,7 @@ fn speed_gate_refuses_more_rounds_than_routines() {
     let run = |rounds: &str| {
         let r = private_slot(&mut crate::clean_env::command("python3"), out.path())
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg(ws.path())
             .args([
                 "--base-exe",
@@ -244,6 +254,7 @@ fn cdo_gate_fails_a_phase_that_ran_no_test() {
         }
         let out = crate::clean_env::command("bash")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg(format!("--summary={}", run.path().display()))
             .output()
             .expect("spawn bash scripts/cdo-gate");
@@ -287,6 +298,7 @@ fn cdo_gate_only_runs_and_judges_just_its_subset() {
         let out = crate::clean_env::command("bash")
             .arg(gate)
             .args(args)
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .output()
             .expect("spawn bash scripts/cdo-gate");
         let text = format!(
@@ -1600,6 +1612,7 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
     );
     let out = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .args(["--only", "harness,l4,lsp,output"])
         .arg(ws.path())
         .env("PATH", path)
@@ -1682,51 +1695,12 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
     }
 }
 
-/// ⟨TLS-357⟩ The real grammar clone this checkout builds with (`TREE_SITTER_AL_PATH`, else
-/// the main checkout's, as cdo-speed's `grammar_clone` finds it) and the full grammar commit
-/// `head`'s stamp names in it: a `--warm` of a real commit reads exactly that grammar.
-#[cfg(target_os = "linux")]
-fn real_grammar(head: &str) -> (std::path::PathBuf, String) {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let read = |dir: &std::path::Path, args: &[&str]| {
-        let out = crate::git::reader(dir).args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?} in {}: {out:?}",
-            dir.display()
-        );
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    };
-    let clone = std::env::var_os("TREE_SITTER_AL_PATH")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            let common = read(
-                repo,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            );
-            std::path::Path::new(&common).join("../tree-sitter-al")
-        });
-    let stamp = read(
-        repo,
-        &["show", &format!("{head}:src/engine/gate/cache_prune.rs")],
-    );
-    let named = stamp
-        .lines()
-        .find_map(|l| l.strip_prefix("pub const CACHE_VERSION_GRAMMAR: &str = \""))
-        .and_then(|v| v.strip_suffix("-native\";"))
-        .and_then(|v| v.rsplit('-').next())
-        .expect("HEAD's CACHE_VERSION_GRAMMAR stamp");
-    let commit = read(&clone, &["rev-parse", &format!("{named}^{{commit}}")]);
-    (clone, commit)
-}
-
 /// TLS-18: `cdo-speed --warm REV` (what `merge-and-push` runs after a landing)
 /// fills exactly the cache entry a gate reads for its base: with that entry
 /// present (a speed cache in a temporary folder, `ALSEM_SPEED_CACHE`, holding
 /// a placeholder binary at `bin/<HEAD's sha>-g<grammar commit>-r<compilers>/alsem`,
-/// TLS-198's key, with ⟨TLS-357⟩ the real grammar clone, an empty `CARGO_HOME` and stub
-/// compilers), it finds it and builds nothing. A `cargo` that always fails (but
+/// TLS-198's key, in ⟨TLS-357⟩ a throwaway checkout with its own grammar clone (never the
+/// host's) and stub compilers), it finds it and builds nothing. A `cargo` that always fails (but
 /// answers `-V`) is first on `PATH`, so a warm that looked anywhere else would try
 /// to build and fail.
 ///
@@ -1735,67 +1709,27 @@ fn real_grammar(head: &str) -> (std::path::PathBuf, String) {
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_warm_reads_the_gates_own_cache_entry() {
-    use std::os::unix::fs::PermissionsExt;
-    let repo = env!("CARGO_MANIFEST_DIR");
-    let head = String::from_utf8(
-        crate::git::reader(std::path::Path::new(repo))
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .expect("git rev-parse")
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_string();
-    let cache = tempfile::tempdir().unwrap();
-    // TLS-198: the key names the grammar commit; ⟨TLS-357⟩ the one HEAD's stamp names, in
-    // the real clone (a throwaway one cannot hold that commit).
-    let (grammar, g) = real_grammar(&head);
+    // ⟨TLS-357⟩ The throwaway checkout and its own grammar clone: never the host's.
+    let t = Throwaway::new();
+    let head = t.git("repo", &["rev-parse", "HEAD"]);
+    let cache = t.path("cache");
     // Stub compilers (the key's `-r` part): fixed outputs, never the host's.
     let (rustc_v, cc_v) = ("rustc 1.96.0 (stub)\n", "cc (stub) 14\n");
-    let r = toolchain_digest(&[rustc_v.as_bytes(), CARGO_V_OUT.as_bytes(), cc_v.as_bytes()]);
-    let bin = cache
-        .path()
-        .join("bin")
-        .join(format!("{head}-g{}{r}", &g[..12]));
+    let r = toolchain_digest(&[
+        format!("{rustc_v}{TOOLCHAIN_FILE}").as_bytes(),
+        CARGO_V_OUT.as_bytes(),
+        cc_v.as_bytes(),
+    ]);
+    let g = t.named_grammar("HEAD");
+    let bin = cache.join("bin").join(format!("{head}-g{}{r}", &g[..12]));
+    assert_eq!(bin, t.bin(&cache), "the key restated");
     std::fs::create_dir_all(&bin).unwrap();
     write_elf(&bin.join("alsem"), "placeholder");
     // ⟨TLS-308⟩ An entry is used only with the digest it was published with.
     keep_digest(&bin.join("alsem"));
-    let stub = tempfile::tempdir().unwrap();
-    for (tool, script) in [
-        ("cargo", format!("#!/bin/sh\n{CARGO_V}exit 1\n")),
-        ("rustc", format!("#!/bin/sh\nprintf '{rustc_v}'\n")),
-        ("cc", format!("#!/bin/sh\nprintf '{cc_v}'\n")),
-        ("rustup", "#!/bin/sh\necho 'no overrides'\n".to_string()),
-    ] {
-        let p = stub.path().join(tool);
-        std::fs::write(&p, script).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = format!(
-        "{}:{}",
-        stub.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .args(["--warm", &head])
-        .env("ALSEM_SPEED_CACHE", cache.path())
-        .env("TREE_SITTER_AL_PATH", &grammar)
-        // No Cargo config there (one would make the build private).
-        .env("CARGO_HOME", stub.path())
-        .env("PATH", path)
-        .env("HOME", stub.path());
-    let run = crate::on_host(&mut cmd, "x86_64")
-        .output()
-        .expect("spawn python3 scripts/cdo-speed");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(run.status.code(), Some(0), "{text}");
+    // The failing cargo (it answers `-V` only).
+    let (code, text) = t.speed(&["--warm", &head], &cache, false, &[]);
+    assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("cached binary"), "{text}");
     assert!(
         text.contains(&format!("warm: {head} = {}", &head[..10])),
@@ -1816,48 +1750,21 @@ fn speed_warm_reads_the_gates_own_cache_entry() {
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_warm_waits_for_a_timing_before_its_build() {
-    use std::os::unix::fs::PermissionsExt;
-    let repo = env!("CARGO_MANIFEST_DIR");
-    let head = String::from_utf8(
-        crate::git::reader(std::path::Path::new(repo))
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .expect("git rev-parse")
-            .stdout,
+    // ⟨TLS-357⟩ The throwaway checkout and its own grammar clone: never the host's.
+    let t = Throwaway::new();
+    let head = t.git("repo", &["rev-parse", "HEAD"]);
+    let cache = t.path("cache");
+    // Its failing cargo, which also logs each build.
+    let builds = t.path("builds");
+    std::fs::write(
+        t.path("bin-fail/cargo"),
+        format!(
+            "#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && exit 0\necho \"$*\" >> '{}'\nexit 1\n",
+            builds.display()
+        ),
     )
-    .unwrap()
-    .trim()
-    .to_string();
-    let cache = tempfile::tempdir().unwrap();
-    // ⟨TLS-357⟩ The real clone: HEAD names a commit only it holds.
-    let (grammar, _) = real_grammar(&head);
-    let stub = tempfile::tempdir().unwrap();
-    let builds = stub.path().join("builds");
-    for (tool, script) in [
-        (
-            "cargo",
-            format!(
-                "#!/bin/sh\n{CARGO_V}echo \"$*\" >> '{}'\nexit 1\n",
-                builds.display()
-            ),
-        ),
-        (
-            "rustc",
-            "#!/bin/sh\nprintf 'rustc 1.96.0 (stub)\\n'\n".to_string(),
-        ),
-        ("cc", "#!/bin/sh\nprintf 'cc (stub) 14\\n'\n".to_string()),
-        ("rustup", "#!/bin/sh\necho 'no overrides'\n".to_string()),
-    ] {
-        let p = stub.path().join(tool);
-        std::fs::write(&p, script).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = format!(
-        "{}:{}",
-        stub.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let slot_dir = stub.path().join("slot");
+    .unwrap();
+    let slot_dir = t.path("slot");
     let slot = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-slot");
     let slot_env = [
         ("CDO_SLOT_DIR", slot_dir.to_str().unwrap()),
@@ -1884,17 +1791,12 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
     assert!(take.status.success(), "{take:?}");
     // Fable r2 N3: a check that refuses (here `enter --wait` past its 1 s
     // deadline, exit 6) is no admission: nothing is built.
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .args(["--warm", &head])
-        .envs(slot_env)
-        .env("CDO_SLOT_ENTRY_WAIT_S", "1")
-        .env("ALSEM_SPEED_CACHE", cache.path())
-        .env("TREE_SITTER_AL_PATH", &grammar)
-        .env("CARGO_HOME", stub.path())
-        .env("PATH", &path)
-        .env("HOME", stub.path());
-    let refused = crate::on_host(&mut cmd, "x86_64").output().unwrap();
+    let mut once = slot_env.to_vec();
+    once.push(("CDO_SLOT_ENTRY_WAIT_S", "1"));
+    let refused = t
+        .speed_cmd(&["--warm", &head], &cache, false, &once)
+        .output()
+        .unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&refused.stdout),
@@ -1908,20 +1810,14 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
         "{text}"
     );
     assert!(!builds.exists(), "a refused warm built: {text}");
-    let out_path = stub.path().join("out");
+    let out_path = t.path("out");
     let out = std::fs::File::create(&out_path).unwrap();
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .args(["--warm", &head])
-        .envs(slot_env)
-        .env("ALSEM_SPEED_CACHE", cache.path())
-        .env("TREE_SITTER_AL_PATH", &grammar)
-        .env("CARGO_HOME", stub.path())
-        .env("PATH", &path)
-        .env("HOME", stub.path())
+    let mut warm = t
+        .speed_cmd(&["--warm", &head], &cache, false, &slot_env)
         .stdout(out.try_clone().unwrap())
-        .stderr(out);
-    let mut warm = crate::on_host(&mut cmd, "x86_64").spawn().unwrap();
+        .stderr(out)
+        .spawn()
+        .unwrap();
     let t0 = std::time::Instant::now();
     while !std::fs::read_to_string(&out_path)
         .unwrap_or_default()
@@ -1986,60 +1882,42 @@ fn built() -> Vec<u8> {
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_build_uses_the_gate_release_folder() {
-    use std::os::unix::fs::PermissionsExt;
-    let target = tempfile::tempdir().unwrap();
-    let ws = tempfile::tempdir().unwrap();
-    let stub = tempfile::tempdir().unwrap();
-    let record = stub.path().join("target-dir");
-    let cargo = stub.path().join("cargo");
+    // ⟨TLS-357⟩ A throwaway checkout with its own grammar clone: never the host's.
+    let t = Throwaway::new();
+    let record = t.path("target-dir");
     std::fs::write(
-        &cargo,
+        t.path("bin-ok/cargo"),
         format!(
             // TLS-198: `-V` (the keep key's compilers) records nothing.
-            "#!/bin/sh\n{CARGO_V}printf '%s' \"$CARGO_TARGET_DIR\" > '{}'\n{}",
+            "#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && exit 0\nprintf '%s' \"$CARGO_TARGET_DIR\" > '{}'\n{}",
             record.display(),
             build_built()
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let base = stub.path().join("base-alsem");
-    std::fs::write(&base, b"placeholder").unwrap();
-    let path = format!(
-        "{}:{}",
-        stub.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
     // ⟨TLS-308⟩ A use pin: an empty rlib planted in gate-release's profile is gone
     // (target_heal reset the folder before the build).
-    let planted = target
-        .path()
-        .join("gate-release/release-fast/deps/libz-1.rlib");
+    let planted = t.path("target/gate-release/release-fast/deps/libz-1.rlib");
     std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
     std::fs::write(&planted, b"").unwrap();
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .arg(ws.path())
-        .args(["--build-only", "--base-exe"])
-        .arg(&base)
-        .arg("--out")
-        .arg(target.path().join("out"))
-        .env("CARGO_TARGET_DIR", target.path())
-        .env("ALSEM_SPEED_CACHE", target.path().join("speed-cache"))
-        .env("PATH", path)
-        .env("HOME", stub.path());
-    let run = crate::on_host(&mut cmd, "x86_64")
-        .output()
-        .expect("spawn python3 scripts/cdo-speed");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let (code, text) = t.speed(
+        &[
+            ws.to_str().unwrap(),
+            "--build-only",
+            "--base-exe",
+            base.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &t.path("cache"),
+        true,
+        &[],
     );
-    assert_eq!(run.status.code(), Some(0), "{text}");
+    assert_eq!(code, Some(0), "{text}");
     assert_eq!(
         std::fs::read_to_string(&record).expect("the stub cargo ran"),
-        target.path().join("gate-release").display().to_string(),
+        t.path("target/gate-release").display().to_string(),
         "the working tree is built in ci-steps' folder: {text}"
     );
     assert!(!planted.exists(), "built on an empty output: {text}");
@@ -2053,48 +1931,31 @@ fn speed_build_uses_the_gate_release_folder() {
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_build_keeps_only_an_elf_working_tree_binary() {
-    use std::os::unix::fs::PermissionsExt;
-    let target = tempfile::tempdir().unwrap();
-    let ws = tempfile::tempdir().unwrap();
-    let stub = tempfile::tempdir().unwrap();
-    let cargo = stub.path().join("cargo");
+    // ⟨TLS-357⟩ A throwaway checkout with its own grammar clone: never the host's (the
+    // gate container's is no git folder, so the run stopped before the ELF check).
+    let t = Throwaway::new();
     std::fs::write(
-        &cargo,
+        t.path("bin-ok/cargo"),
         format!(
-            "#!/bin/sh\n{CARGO_V}mkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf '#!/bin/sh\\nexit 0\\n' > \"$CARGO_TARGET_DIR/release-fast/alsem\" && chmod +x \"$CARGO_TARGET_DIR/release-fast/alsem\"\n"
+            "#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && exit 0\nmkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf '#!/bin/sh\\nexit 0\\n' > \"$CARGO_TARGET_DIR/release-fast/alsem\" && chmod +x \"$CARGO_TARGET_DIR/release-fast/alsem\"\n"
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let base = stub.path().join("base-alsem");
-    std::fs::write(&base, b"placeholder").unwrap();
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .arg(ws.path())
-        .args(["--build-only", "--base-exe"])
-        .arg(&base)
-        .arg("--out")
-        .arg(target.path().join("out"))
-        .env("CARGO_TARGET_DIR", target.path())
-        .env("ALSEM_SPEED_CACHE", target.path().join("speed-cache"))
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                stub.path().display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
-        )
-        .env("HOME", stub.path());
-    let run = crate::on_host(&mut cmd, "x86_64")
-        .output()
-        .expect("spawn python3 scripts/cdo-speed");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let (code, text) = t.speed(
+        &[
+            ws.to_str().unwrap(),
+            "--build-only",
+            "--base-exe",
+            base.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &t.path("cache"),
+        true,
+        &[],
     );
-    assert_eq!(run.status.code(), Some(2), "{text}");
+    assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("is not an ELF file"), "{text}");
 }
 
@@ -2281,6 +2142,7 @@ fn cdo_gate_summary_names_each_phases_peak_memory() {
     }
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", logs.display()))
         .output()
         .expect("spawn bash scripts/cdo-gate --summary");
@@ -2360,6 +2222,7 @@ fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
         .unwrap();
         let mut cmd = crate::clean_env::command("bash");
         cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg("--layout")
             .env("CDO_GATE_MEMINFO", case.join("meminfo"))
             .env("CDO_GATE_CGROUP", &case)
@@ -2397,6 +2260,7 @@ fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
     let unknown = |dir: &std::path::Path| {
         let out = crate::clean_env::command("bash")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg("--layout")
             .env("CDO_GATE_MEMINFO", &meminfo)
             .env("CDO_GATE_CGROUP", dir)
@@ -2588,6 +2452,7 @@ fn cdo_gate_stops_at_once_on_term_during_its_build() {
     use std::os::unix::process::CommandExt;
     let mut gate = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg("--no-speed")
         .arg(ws.path())
         .env("PATH", path)
@@ -5432,6 +5297,7 @@ fn cdo_gate_summary_says_refused_for_a_refused_speed_run() {
     }
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", dir.display()))
         .output()
         .expect("spawn bash scripts/cdo-gate --summary");
@@ -6164,6 +6030,7 @@ fn cdo_gate_pins_lane_two_by_core_type() {
     let layout = |sys: &std::path::Path, want: Option<&str>| {
         let mut cmd = crate::clean_env::command("bash");
         cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg("--layout")
             .env("CDO_GATE_MEMINFO", dir.path().join("meminfo"))
             .env("CDO_GATE_CGROUP", dir.path())
@@ -6299,6 +6166,7 @@ fn lib_cdo_fails_when_a_long_test_is_not_found_by_name() {
             .arg("bash")
             .arg(dir.path())
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .env("HOME", dir.path())
             .env("LONG_FOUND", found)
             .env("SIBLING", if extra == "SIBLING" { "1" } else { "" })
@@ -6349,6 +6217,7 @@ fn cdo_gate_is_serial_unless_parallel_is_asked() {
     let layout = |asked: Option<&str>| {
         let mut cmd = crate::clean_env::command("bash");
         cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg("--layout")
             .env("CDO_GATE_MEMINFO", dir.path().join("meminfo"))
             .env("CDO_GATE_CGROUP", dir.path());
@@ -7946,6 +7815,7 @@ fn product_paths(paths: &[&str]) -> Vec<String> {
     use std::io::Write;
     let mut child = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg("--product-paths")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -8038,6 +7908,7 @@ fn cdo_gate_skips_speed_only_when_no_product_code_changed() {
     }
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", run.path().display()))
         .output()
         .expect("spawn bash scripts/cdo-gate");
@@ -8996,6 +8867,7 @@ pub(crate) fn speed_with_stub_of(
         .arg(state.join("out"))
         .args(extra)
         .env("ALSEM_SPEED_CACHE", dir.join("cache"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .env("STUB_DIR", &state)
         .env("STUB_BUILD_S", "0.4")
         .env("CDO_SPEED_WARM_MIN_SECONDS", "0.2")
@@ -9404,6 +9276,7 @@ print("can" if events else f"cannot: {why}")
     let mut cmd = crate::clean_env::command("python3");
     cmd.args(["-c", probe])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache");
     if let Some(perf) = perf {
         cmd.env("CDO_SPEED_PERF", perf);
@@ -9848,6 +9721,7 @@ print("ok")
     let out = crate::clean_env::command("python3")
         .args(["-c", py])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache")
         .output()
         .unwrap();
@@ -10668,6 +10542,7 @@ print("ok")
         let out = cmd
             .args(["-c", py])
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg(ZOMBIE_WAIT_CHILD)
             .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache")
             .output()
@@ -10862,6 +10737,7 @@ print("ok")
     let out = crate::clean_env::command("python3")
         .args(["-c", py])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         // Only imported (nothing runs), but the rule above holds for every use.
         .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache")
         .output()
@@ -11021,6 +10897,7 @@ fn speed_adds_one_flipped_pair_on_a_contradicted_failure() {
     }
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", logs.display()))
         .output()
         .unwrap();
@@ -12969,6 +12846,7 @@ print("ok")
     let out = crate::clean_env::command("python3")
         .args(["-c", py])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache")
         .output()
         .unwrap();
@@ -13430,6 +13308,7 @@ fn speed_stub_verdicts_ignore_the_hosts_wall_time() {
     // target: a refusal that regressed ends at "no binary at", never in cargo.
     let out = crate::clean_env::command("python3")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(dir.path().join("ws"))
         .arg("--base-exe")
         .arg(dir.path().join("alsem"))
@@ -13769,6 +13648,7 @@ fn speed_runs_under_load_and_says_so() {
     std::fs::write(logs.join("speed.log"), text.as_bytes()).unwrap();
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", logs.display()))
         .output()
         .unwrap();
@@ -14284,6 +14164,7 @@ fn speed_says_hot_when_it_cannot_run() {
         std::fs::write(logs.join("speed.log"), text.as_bytes()).unwrap();
         let out = crate::clean_env::command("bash")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg(format!("--summary={}", logs.display()))
             .output()
             .unwrap();
@@ -14309,6 +14190,7 @@ fn speed_says_hot_on_a_failed_call() {
     let exe = env!("CARGO_BIN_EXE_alsem");
     let run = private_slot(&mut crate::clean_env::command("python3"), out.path())
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(ws.path())
         .args(["--base-exe", exe, "--head-exe", exe, "--out"])
         .arg(out.path().join("run"))
@@ -14466,6 +14348,7 @@ fn speed_cool_settings_are_gate_env_names() {
 fn speed_refusal(env: &[(&str, &str)], remove: &[&str]) -> (Option<i32>, String) {
     let mut cmd = crate::clean_env::command("python3");
     cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .args(["/dev/null/no-workspace", "--build-only"]);
     for (k, v) in env {
         cmd.env(k, v);
@@ -14602,6 +14485,7 @@ fn speed_aa_mode_needs_one_binary_and_fixed_calls() {
         let mut cmd = crate::clean_env::command("python3");
         let out = crate::on_host(&mut cmd, "x86_64")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .args([
                 "/dev/null/no-workspace",
                 "--build-only",
@@ -15676,6 +15560,7 @@ fn gate_summary_quotes_the_void_reason() {
     std::fs::write(logs.join("speed.void"), format!("{line}\n")).unwrap();
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", logs.display()))
         .output()
         .unwrap();
@@ -17159,6 +17044,7 @@ fn env_probe_child() {
     std::fs::write(dir.path().join("memory.max"), "max\n").unwrap();
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg("--layout")
         .env(
             "PATH",
