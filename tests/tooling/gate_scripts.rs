@@ -3,6 +3,13 @@
 //! in 0.01 s on both sides, and the phase printed PASS on the ratios of those
 //! failures), and `scripts/cdo-gate` fails a test phase that ran no test.
 
+/// ⟨TLS-357⟩ The grammar clone every run of THIS checkout's cdo-speed or cdo-gate gets: a
+/// path under `/dev/null`, never a git folder, so no such run reads the host's clone (its
+/// fallback, the main checkout's `tree-sitter-al`, differs between server1, the gate
+/// container and GitHub CI). A run that derives a grammar is refused the same way on every
+/// host; a test that needs one runs on a throwaway checkout with its own clone (`Throwaway`).
+const NO_HOST_GRAMMAR: &str = "/dev/null/no-host-grammar";
+
 /// ⟨TLS-89⟩ A cdo-speed run takes the CDO slot timed before it times: give it a
 /// slot of its own under `dir` (never the tentacle's, never an inherited hold's
 /// token), no memory floor, and build names no real process has (a peer lane's
@@ -43,6 +50,7 @@ fn speed_gate_fails_when_a_timed_call_fails() {
     let exe = env!("CARGO_BIN_EXE_alsem");
     let run = private_slot(&mut crate::clean_env::command("python3"), out.path())
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(ws.path())
         .args(["--base-exe", exe, "--head-exe", exe, "--out"])
         .arg(out.path())
@@ -121,6 +129,7 @@ fn speed_gate_times_nothing_beside_a_build() {
     let mut speed = crate::clean_env::command("python3");
     let run = crate::on_host(crate::cdo_slot::owned(&mut speed), "x86_64")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(ws.path())
         .args(["--base-exe", exe, "--head-exe", exe, "--out"])
         .arg(out.path())
@@ -172,6 +181,7 @@ fn speed_gate_refuses_more_rounds_than_routines() {
     let run = |rounds: &str| {
         let r = private_slot(&mut crate::clean_env::command("python3"), out.path())
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg(ws.path())
             .args([
                 "--base-exe",
@@ -244,6 +254,7 @@ fn cdo_gate_fails_a_phase_that_ran_no_test() {
         }
         let out = crate::clean_env::command("bash")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg(format!("--summary={}", run.path().display()))
             .output()
             .expect("spawn bash scripts/cdo-gate");
@@ -287,6 +298,7 @@ fn cdo_gate_only_runs_and_judges_just_its_subset() {
         let out = crate::clean_env::command("bash")
             .arg(gate)
             .args(args)
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .output()
             .expect("spawn bash scripts/cdo-gate");
         let text = format!(
@@ -1600,6 +1612,7 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
     );
     let out = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .args(["--only", "harness,l4,lsp,output"])
         .arg(ws.path())
         .env("PATH", path)
@@ -1686,8 +1699,8 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
 /// fills exactly the cache entry a gate reads for its base: with that entry
 /// present (a speed cache in a temporary folder, `ALSEM_SPEED_CACHE`, holding
 /// a placeholder binary at `bin/<HEAD's sha>-g<grammar commit>-r<compilers>/alsem`,
-/// TLS-198's key, with a throwaway grammar clone, an empty `CARGO_HOME` and stub
-/// compilers), it finds it and builds nothing. A `cargo` that always fails (but
+/// TLS-198's key, in ⟨TLS-357⟩ a throwaway checkout with its own grammar clone (never the
+/// host's) and stub compilers), it finds it and builds nothing. A `cargo` that always fails (but
 /// answers `-V`) is first on `PATH`, so a warm that looked anywhere else would try
 /// to build and fail.
 ///
@@ -1696,72 +1709,27 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_warm_reads_the_gates_own_cache_entry() {
-    use std::os::unix::fs::PermissionsExt;
-    let repo = env!("CARGO_MANIFEST_DIR");
-    let head = String::from_utf8(
-        crate::git::reader(std::path::Path::new(repo))
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .expect("git rev-parse")
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_string();
-    let cache = tempfile::tempdir().unwrap();
-    // TLS-198: the key names the grammar clone's commit; a throwaway clone.
-    let grammar = tempfile::tempdir().unwrap();
-    std::fs::write(grammar.path().join("a.txt"), "one\n").unwrap();
-    crate::git::run(grammar.path(), &["init", "-q"]);
-    crate::git::run(grammar.path(), &["add", "-A"]);
-    crate::git::run(grammar.path(), &["commit", "-q", "-m", "c"]);
-    let g =
-        String::from_utf8(crate::git::run(grammar.path(), &["rev-parse", "HEAD"]).stdout).unwrap();
+    // ⟨TLS-357⟩ The throwaway checkout and its own grammar clone: never the host's.
+    let t = Throwaway::new();
+    let head = t.git("repo", &["rev-parse", "HEAD"]);
+    let cache = t.path("cache");
     // Stub compilers (the key's `-r` part): fixed outputs, never the host's.
     let (rustc_v, cc_v) = ("rustc 1.96.0 (stub)\n", "cc (stub) 14\n");
-    let r = toolchain_digest(&[rustc_v.as_bytes(), CARGO_V_OUT.as_bytes(), cc_v.as_bytes()]);
-    let bin = cache
-        .path()
-        .join("bin")
-        .join(format!("{head}-g{}{r}", &g.trim()[..12]));
+    let r = toolchain_digest(&[
+        format!("{rustc_v}{TOOLCHAIN_FILE}").as_bytes(),
+        CARGO_V_OUT.as_bytes(),
+        cc_v.as_bytes(),
+    ]);
+    let g = t.named_grammar("HEAD");
+    let bin = cache.join("bin").join(format!("{head}-g{}{r}", &g[..12]));
+    assert_eq!(bin, t.bin(&cache), "the key restated");
     std::fs::create_dir_all(&bin).unwrap();
     write_elf(&bin.join("alsem"), "placeholder");
     // ⟨TLS-308⟩ An entry is used only with the digest it was published with.
     keep_digest(&bin.join("alsem"));
-    let stub = tempfile::tempdir().unwrap();
-    for (tool, script) in [
-        ("cargo", format!("#!/bin/sh\n{CARGO_V}exit 1\n")),
-        ("rustc", format!("#!/bin/sh\nprintf '{rustc_v}'\n")),
-        ("cc", format!("#!/bin/sh\nprintf '{cc_v}'\n")),
-        ("rustup", "#!/bin/sh\necho 'no overrides'\n".to_string()),
-    ] {
-        let p = stub.path().join(tool);
-        std::fs::write(&p, script).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = format!(
-        "{}:{}",
-        stub.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .args(["--warm", &head])
-        .env("ALSEM_SPEED_CACHE", cache.path())
-        .env("TREE_SITTER_AL_PATH", grammar.path())
-        // No Cargo config there (one would make the build private).
-        .env("CARGO_HOME", stub.path())
-        .env("PATH", path)
-        .env("HOME", stub.path());
-    let run = crate::on_host(&mut cmd, "x86_64")
-        .output()
-        .expect("spawn python3 scripts/cdo-speed");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(run.status.code(), Some(0), "{text}");
+    // The failing cargo (it answers `-V` only).
+    let (code, text) = t.speed(&["--warm", &head], &cache, false, &[]);
+    assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("cached binary"), "{text}");
     assert!(
         text.contains(&format!("warm: {head} = {}", &head[..10])),
@@ -1782,51 +1750,21 @@ fn speed_warm_reads_the_gates_own_cache_entry() {
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_warm_waits_for_a_timing_before_its_build() {
-    use std::os::unix::fs::PermissionsExt;
-    let repo = env!("CARGO_MANIFEST_DIR");
-    let head = String::from_utf8(
-        crate::git::reader(std::path::Path::new(repo))
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .expect("git rev-parse")
-            .stdout,
+    // ⟨TLS-357⟩ The throwaway checkout and its own grammar clone: never the host's.
+    let t = Throwaway::new();
+    let head = t.git("repo", &["rev-parse", "HEAD"]);
+    let cache = t.path("cache");
+    // Its failing cargo, which also logs each build.
+    let builds = t.path("builds");
+    std::fs::write(
+        t.path("bin-fail/cargo"),
+        format!(
+            "#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && exit 0\necho \"$*\" >> '{}'\nexit 1\n",
+            builds.display()
+        ),
     )
-    .unwrap()
-    .trim()
-    .to_string();
-    let cache = tempfile::tempdir().unwrap();
-    let grammar = tempfile::tempdir().unwrap();
-    std::fs::write(grammar.path().join("a.txt"), "one\n").unwrap();
-    crate::git::run(grammar.path(), &["init", "-q"]);
-    crate::git::run(grammar.path(), &["add", "-A"]);
-    crate::git::run(grammar.path(), &["commit", "-q", "-m", "c"]);
-    let stub = tempfile::tempdir().unwrap();
-    let builds = stub.path().join("builds");
-    for (tool, script) in [
-        (
-            "cargo",
-            format!(
-                "#!/bin/sh\n{CARGO_V}echo \"$*\" >> '{}'\nexit 1\n",
-                builds.display()
-            ),
-        ),
-        (
-            "rustc",
-            "#!/bin/sh\nprintf 'rustc 1.96.0 (stub)\\n'\n".to_string(),
-        ),
-        ("cc", "#!/bin/sh\nprintf 'cc (stub) 14\\n'\n".to_string()),
-        ("rustup", "#!/bin/sh\necho 'no overrides'\n".to_string()),
-    ] {
-        let p = stub.path().join(tool);
-        std::fs::write(&p, script).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = format!(
-        "{}:{}",
-        stub.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let slot_dir = stub.path().join("slot");
+    .unwrap();
+    let slot_dir = t.path("slot");
     let slot = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-slot");
     let slot_env = [
         ("CDO_SLOT_DIR", slot_dir.to_str().unwrap()),
@@ -1853,17 +1791,12 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
     assert!(take.status.success(), "{take:?}");
     // Fable r2 N3: a check that refuses (here `enter --wait` past its 1 s
     // deadline, exit 6) is no admission: nothing is built.
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .args(["--warm", &head])
-        .envs(slot_env)
-        .env("CDO_SLOT_ENTRY_WAIT_S", "1")
-        .env("ALSEM_SPEED_CACHE", cache.path())
-        .env("TREE_SITTER_AL_PATH", grammar.path())
-        .env("CARGO_HOME", stub.path())
-        .env("PATH", &path)
-        .env("HOME", stub.path());
-    let refused = crate::on_host(&mut cmd, "x86_64").output().unwrap();
+    let mut once = slot_env.to_vec();
+    once.push(("CDO_SLOT_ENTRY_WAIT_S", "1"));
+    let refused = t
+        .speed_cmd(&["--warm", &head], &cache, false, &once)
+        .output()
+        .unwrap();
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&refused.stdout),
@@ -1877,20 +1810,14 @@ fn speed_warm_waits_for_a_timing_before_its_build() {
         "{text}"
     );
     assert!(!builds.exists(), "a refused warm built: {text}");
-    let out_path = stub.path().join("out");
+    let out_path = t.path("out");
     let out = std::fs::File::create(&out_path).unwrap();
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .args(["--warm", &head])
-        .envs(slot_env)
-        .env("ALSEM_SPEED_CACHE", cache.path())
-        .env("TREE_SITTER_AL_PATH", grammar.path())
-        .env("CARGO_HOME", stub.path())
-        .env("PATH", &path)
-        .env("HOME", stub.path())
+    let mut warm = t
+        .speed_cmd(&["--warm", &head], &cache, false, &slot_env)
         .stdout(out.try_clone().unwrap())
-        .stderr(out);
-    let mut warm = crate::on_host(&mut cmd, "x86_64").spawn().unwrap();
+        .stderr(out)
+        .spawn()
+        .unwrap();
     let t0 = std::time::Instant::now();
     while !std::fs::read_to_string(&out_path)
         .unwrap_or_default()
@@ -1955,60 +1882,42 @@ fn built() -> Vec<u8> {
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_build_uses_the_gate_release_folder() {
-    use std::os::unix::fs::PermissionsExt;
-    let target = tempfile::tempdir().unwrap();
-    let ws = tempfile::tempdir().unwrap();
-    let stub = tempfile::tempdir().unwrap();
-    let record = stub.path().join("target-dir");
-    let cargo = stub.path().join("cargo");
+    // ⟨TLS-357⟩ A throwaway checkout with its own grammar clone: never the host's.
+    let t = Throwaway::new();
+    let record = t.path("target-dir");
     std::fs::write(
-        &cargo,
+        t.path("bin-ok/cargo"),
         format!(
             // TLS-198: `-V` (the keep key's compilers) records nothing.
-            "#!/bin/sh\n{CARGO_V}printf '%s' \"$CARGO_TARGET_DIR\" > '{}'\n{}",
+            "#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && exit 0\nprintf '%s' \"$CARGO_TARGET_DIR\" > '{}'\n{}",
             record.display(),
             build_built()
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let base = stub.path().join("base-alsem");
-    std::fs::write(&base, b"placeholder").unwrap();
-    let path = format!(
-        "{}:{}",
-        stub.path().display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
     // ⟨TLS-308⟩ A use pin: an empty rlib planted in gate-release's profile is gone
     // (target_heal reset the folder before the build).
-    let planted = target
-        .path()
-        .join("gate-release/release-fast/deps/libz-1.rlib");
+    let planted = t.path("target/gate-release/release-fast/deps/libz-1.rlib");
     std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
     std::fs::write(&planted, b"").unwrap();
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .arg(ws.path())
-        .args(["--build-only", "--base-exe"])
-        .arg(&base)
-        .arg("--out")
-        .arg(target.path().join("out"))
-        .env("CARGO_TARGET_DIR", target.path())
-        .env("ALSEM_SPEED_CACHE", target.path().join("speed-cache"))
-        .env("PATH", path)
-        .env("HOME", stub.path());
-    let run = crate::on_host(&mut cmd, "x86_64")
-        .output()
-        .expect("spawn python3 scripts/cdo-speed");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let (code, text) = t.speed(
+        &[
+            ws.to_str().unwrap(),
+            "--build-only",
+            "--base-exe",
+            base.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &t.path("cache"),
+        true,
+        &[],
     );
-    assert_eq!(run.status.code(), Some(0), "{text}");
+    assert_eq!(code, Some(0), "{text}");
     assert_eq!(
         std::fs::read_to_string(&record).expect("the stub cargo ran"),
-        target.path().join("gate-release").display().to_string(),
+        t.path("target/gate-release").display().to_string(),
         "the working tree is built in ci-steps' folder: {text}"
     );
     assert!(!planted.exists(), "built on an empty output: {text}");
@@ -2022,48 +1931,31 @@ fn speed_build_uses_the_gate_release_folder() {
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_build_keeps_only_an_elf_working_tree_binary() {
-    use std::os::unix::fs::PermissionsExt;
-    let target = tempfile::tempdir().unwrap();
-    let ws = tempfile::tempdir().unwrap();
-    let stub = tempfile::tempdir().unwrap();
-    let cargo = stub.path().join("cargo");
+    // ⟨TLS-357⟩ A throwaway checkout with its own grammar clone: never the host's (the
+    // gate container's is no git folder, so the run stopped before the ELF check).
+    let t = Throwaway::new();
     std::fs::write(
-        &cargo,
+        t.path("bin-ok/cargo"),
         format!(
-            "#!/bin/sh\n{CARGO_V}mkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf '#!/bin/sh\\nexit 0\\n' > \"$CARGO_TARGET_DIR/release-fast/alsem\" && chmod +x \"$CARGO_TARGET_DIR/release-fast/alsem\"\n"
+            "#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && exit 0\nmkdir -p \"$CARGO_TARGET_DIR/release-fast\" && printf '#!/bin/sh\\nexit 0\\n' > \"$CARGO_TARGET_DIR/release-fast/alsem\" && chmod +x \"$CARGO_TARGET_DIR/release-fast/alsem\"\n"
         ),
     )
     .unwrap();
-    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let base = stub.path().join("base-alsem");
-    std::fs::write(&base, b"placeholder").unwrap();
-    let mut cmd = crate::clean_env::command("python3");
-    cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
-        .arg(ws.path())
-        .args(["--build-only", "--base-exe"])
-        .arg(&base)
-        .arg("--out")
-        .arg(target.path().join("out"))
-        .env("CARGO_TARGET_DIR", target.path())
-        .env("ALSEM_SPEED_CACHE", target.path().join("speed-cache"))
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                stub.path().display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
-        )
-        .env("HOME", stub.path());
-    let run = crate::on_host(&mut cmd, "x86_64")
-        .output()
-        .expect("spawn python3 scripts/cdo-speed");
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let (code, text) = t.speed(
+        &[
+            ws.to_str().unwrap(),
+            "--build-only",
+            "--base-exe",
+            base.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &t.path("cache"),
+        true,
+        &[],
     );
-    assert_eq!(run.status.code(), Some(2), "{text}");
+    assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("is not an ELF file"), "{text}");
 }
 
@@ -2250,6 +2142,7 @@ fn cdo_gate_summary_names_each_phases_peak_memory() {
     }
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", logs.display()))
         .output()
         .expect("spawn bash scripts/cdo-gate --summary");
@@ -2329,6 +2222,7 @@ fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
         .unwrap();
         let mut cmd = crate::clean_env::command("bash");
         cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg("--layout")
             .env("CDO_GATE_MEMINFO", case.join("meminfo"))
             .env("CDO_GATE_CGROUP", &case)
@@ -2366,6 +2260,7 @@ fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
     let unknown = |dir: &std::path::Path| {
         let out = crate::clean_env::command("bash")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg("--layout")
             .env("CDO_GATE_MEMINFO", &meminfo)
             .env("CDO_GATE_CGROUP", dir)
@@ -2557,6 +2452,7 @@ fn cdo_gate_stops_at_once_on_term_during_its_build() {
     use std::os::unix::process::CommandExt;
     let mut gate = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg("--no-speed")
         .arg(ws.path())
         .env("PATH", path)
@@ -2774,9 +2670,11 @@ impl Throwaway {
         // ⟨TLS-198⟩ The stub rustc prints the toolchain file of the folder it runs
         // in, as rustup resolves one: the key's probe folder must hold the commit's.
         std::fs::write(t.path("repo/rust-toolchain.toml"), TOOLCHAIN_FILE).unwrap();
-        for repo in ["repo", "grammar"] {
-            t.commit(repo);
-        }
+        // ⟨TLS-357⟩ The repo names the grammar's commit (stamp and sidecar), as every
+        // revision cdo-speed builds must.
+        let g1 = crate::grammar_commit(&t.path("grammar"), "g1", "g1");
+        crate::stamp_grammar(&t.path("repo"), &g1[..8], "g1");
+        t.commit("repo");
         std::fs::create_dir_all(t.path("ws")).unwrap();
         std::fs::create_dir_all(t.path("bin-ok")).unwrap();
         std::fs::create_dir_all(t.path("bin-fail")).unwrap();
@@ -2881,10 +2779,29 @@ impl Throwaway {
         cache.join("bin").join(self.key_of("HEAD"))
     }
 
+    /// ⟨TLS-357⟩ The grammar part is the commit HEAD's stamp names (the repo's own
+    /// commits never change it unless a test restamps), not the clone's HEAD.
     fn key_of(&self, rev: &str) -> String {
         let name = self.git("repo", &["rev-parse", rev]);
-        let grammar = self.git("grammar", &["rev-parse", "HEAD"]);
-        format!("{name}-g{}{}", &grammar[..12], self.rid())
+        format!(
+            "{name}-g{}{}",
+            &self.named_grammar("HEAD")[..12],
+            self.rid()
+        )
+    }
+
+    /// ⟨TLS-357⟩ The full grammar commit `rev`'s stamp names, resolved in the clone.
+    fn named_grammar(&self, rev: &str) -> String {
+        let stamp = self.git(
+            "repo",
+            &["show", &format!("{rev}:src/engine/gate/cache_prune.rs")],
+        );
+        let hex = stamp
+            .rsplit("-native")
+            .nth(1)
+            .and_then(|s| s.rsplit('-').next())
+            .unwrap();
+        self.git("grammar", &["rev-parse", &format!("{hex}^{{commit}}")])
     }
 
     /// ⟨TLS-198⟩ The key's `-r` part for the stub compilers' current text.
@@ -3081,8 +2998,11 @@ impl Throwaway {
 }
 
 /// TLS-34: the working tree's build keeps its binary under (tree, grammar)
-/// only when nothing else went into it: a clean work tree, an unmodified
-/// grammar clone, no Rust flags. Each case in a throwaway checkout.
+/// only when nothing else went into it: a clean work tree, no Rust flags. Each
+/// case in a throwaway checkout. ⟨TLS-357⟩ The grammar clone's own state (a
+/// change, an untracked or ignored file, a relative path) is no input any more:
+/// the build reads a snapshot of the commit the tree names, so those rows keep
+/// (the grammar mutations below are TLS-198's, of code TLS-357 removed).
 ///
 /// Mutations (2026-11-13): `working_tree_key` without its status check -> the
 /// tracked change keeps a binary; the grammar's status with
@@ -3128,11 +3048,12 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
         "an untracked file kept a binary"
     );
     std::fs::remove_file(t.path("repo/new.txt")).unwrap();
-    // A modified grammar clone.
+    // ⟨TLS-357⟩ A modified grammar clone keeps: the build reads a snapshot of the
+    // commit the tree names, never the clone's files (each grammar row below too).
     std::fs::write(t.path("grammar/a.txt"), "two\n").unwrap();
     assert!(
-        !t.build_keeps(&cache("grammar"), &[]),
-        "a modified grammar kept a binary"
+        t.build_keeps(&cache("grammar"), &[]),
+        "a modified grammar clone stopped the keeping"
     );
     t.git("grammar", &["checkout", "-q", "--", "a.txt"]);
     // Rust flags or a profile override.
@@ -3153,17 +3074,18 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
             "-Copt-level=0"
         )]
     ));
-    // An untracked file in the grammar clone (an added scanner.c is compiled).
+    // An untracked file in the grammar clone: no input of the snapshot.
     std::fs::write(t.path("grammar/scanner.c"), "int x;\n").unwrap();
     assert!(
-        !t.build_keeps(&cache("grammar-untracked"), &[]),
-        "an untracked grammar file kept a binary"
+        t.build_keeps(&cache("grammar-untracked"), &[]),
+        "an untracked grammar file stopped the keeping"
     );
     std::fs::remove_file(t.path("grammar/scanner.c")).unwrap();
-    // A relative grammar path (git and the build would resolve it differently).
+    // A relative grammar path: the clone is found from the run's folder, and only its
+    // objects are read.
     assert!(
-        !t.build_keeps(&cache("relative"), &[("TREE_SITTER_AL_PATH", "grammar")]),
-        "a relative grammar path kept a binary"
+        t.build_keeps(&cache("relative"), &[("TREE_SITTER_AL_PATH", "grammar")]),
+        "a relative grammar path stopped the keeping"
     );
     // Another toolchain than the tree's pin (review r1, Opus).
     assert!(!t.build_keeps(&cache("toolchain"), &[("RUSTUP_TOOLCHAIN", "nightly")]));
@@ -3182,19 +3104,32 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
     std::fs::write(t.path("not-a-folder"), "x").unwrap();
     assert!(!t.build_keeps(&t.path("not-a-folder"), &[]));
     // ⟨TLS-198⟩ An ignored file under the grammar's `src/` (build.rs compiles an
-    // added `src/scanner.cc`; git status leaves it out; review r2, sol).
+    // added `src/scanner.cc`): ⟨TLS-357⟩ not in the snapshot, so it keeps, and the
+    // snapshot the build got holds no such file.
     std::fs::write(t.path("grammar/.gitignore"), "src/scanner.cc\n").unwrap();
     t.commit("grammar");
-    std::fs::create_dir_all(t.path("grammar/src")).unwrap();
     std::fs::write(t.path("grammar/src/scanner.cc"), "int x;\n").unwrap();
     assert_eq!(
         t.git("grammar", &["status", "--porcelain"]),
         "",
         "precondition: the file is ignored"
     );
+    let seen = t.path("seen-ignored");
     assert!(
-        !t.build_keeps(&cache("grammar-ignored"), &[]),
-        "an ignored grammar src file kept a binary"
+        t.build_keeps(
+            &cache("grammar-ignored"),
+            &[("SEEN", seen.to_str().unwrap())]
+        ),
+        "an ignored grammar src file stopped the keeping"
+    );
+    let snap = std::fs::read_to_string(&seen).unwrap();
+    let snap = std::path::Path::new(snap.trim());
+    assert!(
+        snap.starts_with(cache("grammar-ignored").join("grammar"))
+            && snap.join("src/node-types.json").exists()
+            && !snap.join("src/scanner.cc").exists(),
+        "the build read {}",
+        snap.display()
     );
     std::fs::remove_file(t.path("grammar/src/scanner.cc")).unwrap();
     // ⟨TLS-198⟩ cc changed during the working tree's build, with the folder
@@ -3355,14 +3290,12 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
 }
 
 /// TLS-34: `cdo-speed --warm REV` seeds REV's entry from a binary kept for
-/// REV's tree and grammar and builds nothing (the stub cargo fails); with a
-/// new grammar commit the kept binary does not match, so it builds (and the
-/// stub fails).
+/// REV's tree and grammar and builds nothing (the stub cargo fails); ⟨TLS-357⟩
+/// also after the grammar clone moved on (the commit names its grammar).
 ///
 /// Mutations (2026-11-13): `cached_binary` without its seeding step -> the
-/// first warm builds, the stub fails, the exit-code assert fails; the key
-/// without its grammar part (`f"{tree}"`) -> the moved grammar is seeded and
-/// the `assert_ne` fails.
+/// first warm builds, the stub fails, the exit-code assert fails. (The key's
+/// grammar part is pinned by `speed_json_names_each_sides_own_grammar`.)
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
@@ -3377,16 +3310,16 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("seeded from a gate's build"), "{text}");
     assert_eq!(std::fs::read(t.bin(&cache).join("alsem")).unwrap(), built());
-    // The grammar moved: the kept binary is not this build's.
+    // ⟨TLS-357⟩ The grammar clone moved on: the commit still names its own grammar, so
+    // the kept binary is still this build's (seeded, nothing built).
     let t2 = Throwaway::new();
     let cache2 = t2.path("cache");
     assert!(t2.build_keeps(&cache2, &[]));
-    std::fs::write(t2.path("grammar/a.txt"), "next\n").unwrap();
-    t2.commit("grammar");
+    crate::grammar_commit(&t2.path("grammar"), "g2", "g2");
     let head2 = t2.git("repo", &["rev-parse", "HEAD"]);
     let (code, text) = t2.speed(&["--warm", &head2], &cache2, false, &[]);
-    assert_ne!(code, Some(0), "{text}");
-    assert!(text.contains("building alsem (once per commit)"), "{text}");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("seeded from a gate's build"), "{text}");
 }
 
 /// ⟨TLS-308⟩ Write the digest a cache entry is published with (`<entry>.sha256`),
@@ -3662,14 +3595,20 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     );
     std::fs::remove_file(t.path("repo/new.txt")).unwrap();
     // No key: an assume-unchanged or a skip-worktree entry hides an edit from
-    // `git status`, in the repo (review r1, sol) or in the grammar clone the
-    // build reads (review r2, sol): neither reused nor kept.
-    for (clone, flag) in [
-        ("repo", "--assume-unchanged"),
-        ("repo", "--skip-worktree"),
-        ("grammar", "--assume-unchanged"),
-        ("grammar", "--skip-worktree"),
-    ] {
+    // `git status`, in the repo (review r1, sol): neither reused nor kept.
+    // ⟨TLS-357⟩ In the grammar clone (review r2, sol) it is no input any more: the
+    // build reads a snapshot of the commit the tree names, so the binary is reused.
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        t.git("grammar", &["update-index", flag, "a.txt"]);
+        std::fs::write(t.path("grammar/a.txt"), "hidden\n").unwrap();
+        let (code, text) = head_build(&[]);
+        assert_eq!(code, Some(0), "grammar {flag}: {text}");
+        assert!(text.contains("): no build"), "grammar {flag}: {text}");
+        let undo = flag.replace("--", "--no-");
+        t.git("grammar", &["update-index", &undo, "a.txt"]);
+        t.git("grammar", &["checkout", "-q", "--", "a.txt"]);
+    }
+    for (clone, flag) in [("repo", "--assume-unchanged"), ("repo", "--skip-worktree")] {
         t.git(clone, &["update-index", flag, "a.txt"]);
         std::fs::write(t.path(&format!("{clone}/a.txt")), "hidden\n").unwrap();
         assert_eq!(
@@ -3736,17 +3675,21 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     assert!(text.contains("head binary: built, "), "{text}");
 }
 
-/// ⟨TLS-323⟩ speed.json's `grammar`, which cdo-gate puts into the proof of a speed PASS: the
-/// grammar commit of both sides, and null when a side was built from more than its commit,
-/// that grammar and the compilers, or the two from different grammars. Run as cdo-gate runs
-/// it (`--build-only`, then `--no-build`), from a linked worktree, so a Cargo config above it
-/// reaches the head's build only, and without `TREE_SITTER_AL_PATH` each side has a grammar
-/// clone of its own.
+/// ⟨TLS-323⟩ speed.json's `grammar`, which cdo-gate puts into the proof of a speed PASS:
+/// ⟨TLS-357⟩ the head's grammar, and `grammars` {base, head}, each the commit that side's own
+/// tree names, both null
+/// when a side was built from more than its commit, that grammar and the compilers. Run as
+/// cdo-gate runs it (`--build-only`, then `--no-build`), from a linked worktree, so a Cargo
+/// config above it reaches the head's build only. ⟨TLS-357⟩ A base and a head on two grammars
+/// (another node-types.json) both build, each from the snapshot of its own grammar commit,
+/// keyed by it, and are timed (TLS-357 rows 1 and 5); the grammar clone's own state and
+/// HEAD play no part.
 ///
-/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls323/proofs.md.
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls323/proofs.md,
+/// /work/.al-sem/tools-notes/tls357/proofs.md.
 #[cfg(target_os = "linux")]
 #[test]
-fn speed_json_names_the_grammar_only_of_two_keyed_builds() {
+fn speed_json_names_each_sides_own_grammar() {
     let t = Throwaway::new();
     let timed = t.timed_env();
     // The stub cargo "builds" a server; with EDIT it changes that file meanwhile.
@@ -3755,7 +3698,7 @@ fn speed_json_names_the_grammar_only_of_two_keyed_builds() {
         &format!("exec '{}' \"$@\"\n", t.path("stub-base").display()),
     );
     let cargo = format!(
-        "#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && exit 0\n[ -z \"$EDIT\" ] || echo edit >> \"$EDIT\"\nmkdir -p \"$CARGO_TARGET_DIR/release-fast\" && cp '{}' \"$CARGO_TARGET_DIR/release-fast/alsem\"\n",
+        "#!/bin/sh\n{CARGO_V}[ \"$1\" = metadata ] && exit 0\n[ -z \"$EDIT\" ] || echo edit >> \"$EDIT\"\n[ -z \"$SEEN\" ] || echo \"$TREE_SITTER_AL_PATH\" >> \"$SEEN\"\nmkdir -p \"$CARGO_TARGET_DIR/release-fast\" && cp '{}' \"$CARGO_TARGET_DIR/release-fast/alsem\"\n",
         t.path("server").display()
     );
     std::fs::write(t.path("bin-ok/cargo"), cargo).unwrap();
@@ -3797,18 +3740,39 @@ fn speed_json_names_the_grammar_only_of_two_keyed_builds() {
         let json = std::fs::read_to_string(out.join("speed.json")).unwrap_or_default();
         let json: serde_json::Value =
             serde_json::from_str(&json).unwrap_or_else(|e| panic!("{what}: {e}: {text}"));
-        json.get("grammar")
-            .unwrap_or_else(|| panic!("{what}: no grammar in {json}: {text}"))
-            .clone()
+        let field = |k: &str| {
+            json.get(k)
+                .unwrap_or_else(|| panic!("{what}: no {k} in {json}: {text}"))
+                .clone()
+        };
+        (field("grammar"), field("grammars"))
     };
     let nothing = || ();
-    let null = serde_json::Value::Null;
-    assert_eq!(grammar("one clone", &[], &nothing), shared.as_str());
+    let null = (serde_json::Value::Null, serde_json::Value::Null);
+    // ⟨TLS-357 step 1⟩ `grammar` keeps master's shape (the head's, one sha); `grammars` names
+    // both sides.
+    let pair = |b: &str, h: &str| {
+        (
+            serde_json::json!(h),
+            serde_json::json!({"base": b, "head": h}),
+        )
+    };
+    let one = pair(&shared, &shared);
+    assert_eq!(grammar("one clone", &[], &nothing), one);
+    // ⟨TLS-357 step 1⟩ The cdo-gate of this tree (master's, until step 2) writes its proof from
+    // this speed.json: its own record_speed_passed, run as it is in the file.
+    let json = std::fs::read_to_string(out.join("speed.json")).unwrap();
+    let proof = gate_proof_from(&json, &t.path("proof"));
+    assert!(
+        proof.ends_with(&format!(" grammar={shared}\n")),
+        "this tree's cdo-gate wrote no proof from step 1's speed.json: {proof:?}"
+    );
 
-    // An edit git does not show, in the clone the head's build reads.
+    // ⟨TLS-357⟩ An edit git does not show, in the grammar clone: no build reads the clone's
+    // files (TLS-323 had null here, when the head's build read the live clone).
     t.git("grammar", &["update-index", "--assume-unchanged", "a.txt"]);
     std::fs::write(t.path("grammar/a.txt"), "hidden\n").unwrap();
-    assert_eq!(grammar("a hidden edit", &[], &nothing), null);
+    assert_eq!(grammar("a hidden edit", &[], &nothing), one);
     t.git(
         "grammar",
         &["update-index", "--no-assume-unchanged", "a.txt"],
@@ -3833,12 +3797,239 @@ fn speed_json_names_the_grammar_only_of_two_keyed_builds() {
     let edited = grammar("edited during the build", &[("EDIT", &edit)], &put_back);
     assert_eq!(edited, null);
 
-    // Each side's own clone: the base's is the main checkout's.
+    // Without TREE_SITTER_AL_PATH both sides read the main checkout's clone (⟨TLS-357⟩ the
+    // worktree's own clone, moved on here, is not read).
     let own = [("TREE_SITTER_AL_PATH", "")];
-    assert_eq!(grammar("two clones", &own, &nothing), shared.as_str());
-    std::fs::write(t.path("lane/wt/tree-sitter-al/a.txt"), "two\n").unwrap();
-    t.commit("lane/wt/tree-sitter-al");
-    assert_eq!(grammar("two grammars", &own, &nothing), null);
+    crate::grammar_commit(&t.path("lane/wt/tree-sitter-al"), "moved", "moved");
+    assert_eq!(grammar("the main clone", &own, &nothing), one);
+
+    // ⟨TLS-357⟩ Two grammars: the head restamped to g2 (another node-types.json), the base
+    // still naming g1. Both build, each from the snapshot of its own grammar commit and keyed
+    // by it, and are timed.
+    let g2 = crate::grammar_commit(&t.path("grammar"), "g2", "g2");
+    crate::stamp_grammar(&t.path("lane/wt"), &g2[..8], "g2");
+    t.commit("lane/wt");
+    let seen = t.path("seen-two");
+    let both = grammar(
+        "two grammars",
+        &[("SEEN", seen.to_str().unwrap())],
+        &nothing,
+    );
+    assert_eq!(both, pair(&shared, &g2));
+    let snap = |g: &str| cache.join("grammar").join(&g[..12]);
+    // The base was built (and cached) by the rows above, from g1's snapshot; the head now
+    // from g2's.
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("{}\n", snap(&g2).display())
+    );
+    for (g, types) in [(&shared, "g1"), (&g2, "g2")] {
+        assert_eq!(
+            std::fs::read_to_string(snap(g).join("src/node-types.json")).unwrap(),
+            crate::node_types(types)
+        );
+    }
+    // Row 5: the keys name each side's own grammar.
+    let names = |dir: &str| listing(&cache.join(dir));
+    let (rid, tree) = (t.rid(), t.git("lane/wt", &["rev-parse", "HEAD^{tree}"]));
+    assert!(
+        names("bin").contains(&format!("{base}-g{}{rid}", &shared[..12])),
+        "{:?}",
+        names("bin")
+    );
+    assert!(
+        names("trees").contains(&format!("{tree}-g{}{rid}", &g2[..12])),
+        "{:?}",
+        names("trees")
+    );
+}
+
+/// ⟨TLS-357⟩ A revision's grammar is derived from its own tree and checked, never guessed
+/// (`revision_grammar`, asked here through `--revision-grammar`): exactly one
+/// CACHE_VERSION_GRAMMAR stamp naming a commit, that commit found exactly once in the
+/// grammar clone's objects, and its `src/node-types.json` hashing to the sidecar. Each
+/// refusal (exit 2) names the side, the commit or hash, and what to do (rows 2-4 and the
+/// ambiguous short hash). A real run refuses before it builds: `--warm` of such a commit, and
+/// a working tree that names no commit.
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls357/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_refuses_a_grammar_it_cannot_derive() {
+    use sha2::{Digest, Sha256};
+    let t = Throwaway::new();
+    let cache = t.path("cache");
+    let repo = t.path("repo");
+    let grammar_of = |rev: &str| {
+        t.speed(
+            &["--revision-grammar", repo.to_str().unwrap(), rev],
+            &cache,
+            true,
+            &[],
+        )
+    };
+    let g1 = t.git("grammar", &["rev-parse", "HEAD"]);
+    assert_eq!(grammar_of("HEAD"), (Some(0), format!("{g1}\n")));
+    // ⟨TLS-357, Fable F5⟩ A grammar path that is no git folder says so.
+    std::fs::create_dir_all(t.path("not-git")).unwrap();
+    let not_git = t.path("not-git").display().to_string();
+    let (code, text) = t.speed(
+        &["--revision-grammar", repo.to_str().unwrap(), "HEAD"],
+        &cache,
+        true,
+        &[("TREE_SITTER_AL_PATH", not_git.as_str())],
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains(&format!("the grammar clone {not_git} is not a git folder")),
+        "{text}"
+    );
+    // ⟨TLS-357, sol #2⟩ A kept snapshot is checked on every use: one whose node-types are
+    // not its commit's, or a link (to a folder that holds the right ones), is refused
+    // before any build.
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let build_with = |cache: &std::path::Path| {
+        t.speed(
+            &[
+                ws.to_str().unwrap(),
+                "--build-only",
+                "--base-exe",
+                base.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+            cache,
+            true,
+            &[],
+        )
+    };
+    let bad = t.path("cache-bad");
+    let snap = bad.join("grammar").join(&g1[..12]);
+    std::fs::create_dir_all(snap.join("src")).unwrap();
+    std::fs::write(snap.join("src/node-types.json"), crate::node_types("other")).unwrap();
+    let good = t.path("good-snap");
+    std::fs::create_dir_all(good.join("src")).unwrap();
+    std::fs::write(good.join("src/node-types.json"), crate::node_types("g1")).unwrap();
+    for what in ["other node-types", "a link"] {
+        if what == "a link" {
+            std::fs::remove_dir_all(&snap).unwrap();
+            std::os::unix::fs::symlink(&good, &snap).unwrap();
+        }
+        let (code, text) = build_with(&bad);
+        assert_eq!(code, Some(2), "{what}: {text}");
+        assert!(
+            text.contains("is not a folder holding grammar")
+                && !text.contains("building the working tree"),
+            "{what}: {text}"
+        );
+    }
+    let restamp = |named: &str, types: &str| {
+        crate::stamp_grammar(&repo, named, types);
+        t.commit("repo");
+        t.git("repo", &["rev-parse", "HEAD"])
+    };
+    let refused = |rev: &str, says: &[&str]| {
+        let (code, text) = grammar_of(rev);
+        assert_eq!(code, Some(2), "{text}");
+        for s in says {
+            assert!(text.contains(s), "{s:?} not said: {text}");
+        }
+    };
+    // Row 2: a commit the clone does not have.
+    let missing = restamp("abcdef12", "g1");
+    refused(
+        &missing,
+        &[
+            &format!("revision ({missing}) names grammar abcdef12"),
+            "does not have: fetch the grammar clone",
+        ],
+    );
+    // A short hash two commits share (messages found offline: their ids both start
+    // 37d1de2 with this identity and date).
+    for msg in ["a1579", "a14581"] {
+        let out = crate::git::scratch(&t.path("grammar"))
+            .env("GIT_AUTHOR_DATE", "1700000000 +0000")
+            .env("GIT_COMMITTER_DATE", "1700000000 +0000")
+            .args([
+                "commit-tree",
+                "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                "-m",
+                msg,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&out.stdout).starts_with("37d1de2"),
+            "precondition: {out:?}"
+        );
+    }
+    let ambiguous = restamp("37d1de2", "g1");
+    refused(
+        &ambiguous,
+        &["names grammar 37d1de2, which is ambiguous", "(2 commits)"],
+    );
+    // Row 3: the commit's node-types.json is not the sidecar's.
+    let hex = |types: &str| -> String {
+        Sha256::digest(crate::node_types(types).as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let other = restamp(&g1[..8], "other");
+    refused(
+        &other,
+        &[
+            &format!("names grammar {}", &g1[..12]),
+            &format!(
+                "hashes {}, but its sidecar says {}",
+                hex("g1"),
+                hex("other")
+            ),
+        ],
+    );
+    // Row 4: no stamp, two, one with no commit.
+    let stamp = repo.join("src/engine/gate/cache_prune.rs");
+    let line = std::fs::read_to_string(&stamp).unwrap();
+    std::fs::write(&stamp, "// none\n").unwrap();
+    t.commit("repo");
+    refused(
+        "HEAD",
+        &["has 0 CACHE_VERSION_GRAMMAR stamps", "fix the stamp"],
+    );
+    std::fs::write(&stamp, format!("{line}{line}")).unwrap();
+    t.commit("repo");
+    refused("HEAD", &["has 2 CACHE_VERSION_GRAMMAR stamps"]);
+    let named_none = restamp("v5", "g1");
+    refused(&named_none, &["names no grammar commit"]);
+
+    // A real run: `--warm` of a commit whose grammar is missing refuses before it builds.
+    let (code, text) = t.speed(&["--warm", &missing], &cache, true, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains(&format!("REFUSED: warm {missing}")) && !text.contains("building"),
+        "{text}"
+    );
+    // The working tree names no commit: `--build-only` refuses, nothing built.
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let (code, text) = t.speed(
+        &[
+            ws.to_str().unwrap(),
+            "--build-only",
+            "--base-exe",
+            base.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &cache,
+        true,
+        &[],
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("REFUSED: the head (the working tree)")
+            && !text.contains("building the working tree"),
+        "{text}"
+    );
 }
 
 /// ⟨TLS-298⟩ cdo-speed's wait for its build lock is bounded
@@ -4364,6 +4555,32 @@ fn speed_reads_the_compilers_under_the_build_lock() {
     );
 }
 
+/// ⟨TLS-357, sol #4⟩ The working tree's grammar is derived again under the build lock: a
+/// tree restamped to another grammar commit while the run waited for the lock is refused
+/// (exit 2), never built from the snapshot made before the wait.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_refuses_a_tree_that_names_another_grammar_after_the_lock_wait() {
+    let a = Admit::new();
+    let g2 = crate::grammar_commit(&a.t.path("grammar"), "g2", "g2");
+    let holder = a.hold(&a.build_lock(), "holder-go");
+    let mut speed = a.spawn(&a.build_only(), &a.t.path("cache"), &[], "speed.log");
+    until(60, "cdo-speed never waited for the build lock", || {
+        a.read("speed.log").contains("waiting for the build lock")
+    });
+    crate::stamp_grammar(&a.t.path("repo"), &g2, "g2");
+    std::fs::write(a.t.path("holder-go"), "").unwrap();
+    let status = speed.wait().unwrap();
+    drop(holder);
+    let text = a.read("speed.log");
+    assert_eq!(status.code(), Some(2), "{text}");
+    assert!(
+        text.contains(&format!("and names {} now", &g2[..12])),
+        "{text}"
+    );
+    assert_eq!(a.builds(), "", "it built: {text}");
+}
+
 /// ⟨TLS-307⟩ (T2) A wait for the build lock is quiet, so a timing starts meanwhile
 /// (its drain does not count the parked run); once the lock is free the run takes
 /// it, is admitted again, sees the timing, lets the lock go and waits for the
@@ -4504,14 +4721,18 @@ fn speed_head_lookup_waits_outside_the_build_lock() {
 
 /// ⟨TLS-307⟩ (T2p) A built head is kept (published to `trees/`) after the build
 /// lock is let go: parked on the cache lock to publish, the build lock is free.
+/// ⟨TLS-357⟩ The cache lock is taken once the build runs: the run takes it before the
+/// build too, for its grammar snapshot.
 #[cfg(target_os = "linux")]
 #[test]
 fn speed_keeps_its_binary_outside_the_build_lock() {
     let a = Admit::new();
     let cache = a.t.path("cache");
-    let holder = a.hold(&cache.join("lock"), "holder-go");
+    std::fs::remove_file(a.t.path("build-go")).unwrap();
     let mut speed = a.spawn(&a.build_only(), &cache, &[], "speed.log");
     until(60, "no build", || !a.builds().is_empty());
+    let holder = a.hold(&cache.join("lock"), "holder-go");
+    std::fs::write(a.t.path("build-go"), "").unwrap();
     parked(&a.t.path("slot"), speed.id(), &cache.join("lock"));
     assert!(
         lock_free(&a.build_lock()),
@@ -5076,6 +5297,7 @@ fn cdo_gate_summary_says_refused_for_a_refused_speed_run() {
     }
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", dir.display()))
         .output()
         .expect("spawn bash scripts/cdo-gate --summary");
@@ -5098,6 +5320,38 @@ fn cdo_gate_summary_says_refused_for_a_refused_speed_run() {
         !text.contains("UNSTABLE") && !row.contains("FAIL"),
         "{text}"
     );
+}
+
+/// ⟨TLS-357 step 1⟩ The proof line this tree's `scripts/cdo-gate` writes from cdo-speed's
+/// speed.json `json` (made a PASS with no test hooks: only its other fields are judged), or
+/// "" when it writes none. Its own `record_speed_passed`, cut from the file as it is (never a
+/// copied pattern), run in a throwaway git folder `dir` as on x86-64.
+#[cfg(target_os = "linux")]
+fn gate_proof_from(json: &str, dir: &std::path::Path) -> String {
+    let src =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate")).unwrap();
+    let start = src
+        .find("\nrecord_speed_passed() {\n")
+        .expect("record_speed_passed");
+    let body = &src[start..];
+    let func = &body[..body.find("\n}\n").expect("its end") + 3];
+    let mut v: serde_json::Value = serde_json::from_str(json).unwrap();
+    v["verdict"] = "PASS".into();
+    v["test_hooks"] = serde_json::json!([]);
+    std::fs::create_dir_all(dir.join("logs/speed")).unwrap();
+    std::fs::write(dir.join("logs/speed/speed.json"), v.to_string()).unwrap();
+    crate::git::run(dir, &["init", "-q"]);
+    let tree = "e".repeat(40);
+    let out = crate::clean_env::command("bash")
+        .arg("-c")
+        .arg(format!(
+            "{func}\nspeed=1 arch=x86_64 psub_tree={tree} logs=logs repo=.\nrecord_speed_passed >&2\n\
+             cat .git/speed-passed/{tree} 2>/dev/null || true\n"
+        ))
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap()
 }
 
 /// Every path under `dir`, relative, sorted (an absent folder: none).
@@ -5244,11 +5498,12 @@ fn speed_tests_see_no_host_timing() {
 }
 
 /// TLS-198: the base binary cache (`bin/`) is keyed by the commit AND every other
-/// build input: the grammar clone's commit and the compilers (`rustc -vV`,
+/// build input: the grammar commit (⟨TLS-357⟩ the one the commit names; the clone's
+/// HEAD, folder and state are no input, rows 10, 11, 14) and the compilers (`rustc -vV`,
 /// `cargo -V`, `cc --version`; here stubs, the first and last printing
 /// `tools/<tool>.txt`). A build with more inputs (a build override, set even to
 /// "", a Cargo config in `$CARGO_HOME` or above the build folder, a rustup
-/// directory override, a grammar folder that is not a clone's root, compilers
+/// directory override, compilers
 /// that changed during the build) is built for its run alone under `private/`,
 /// and neither reads nor writes `bin/`. Keyed by the commit alone before, one
 /// override build (a lower opt-level) left a slower base that every later gate
@@ -5419,7 +5674,8 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
     assert_eq!(code, Some(0), "an unrelated rustup override: {text}");
     write("tools/rustup.txt", "no overrides\n");
 
-    // 10. A grammar folder inside the clone, not its root: private.
+    // 10. ⟨TLS-357⟩ A grammar folder inside the clone, not its root: only the clone's
+    // objects are read (the commit the revision names, from a snapshot), so it is keyed.
     std::fs::create_dir_all(t.path("grammar/sub")).unwrap();
     write("grammar/sub/b.txt", "x\n");
     t.commit("grammar");
@@ -5431,16 +5687,14 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         &[("TREE_SITTER_AL_PATH", sub.to_str().unwrap())],
     );
     assert_eq!(code, Some(0), "{text}");
-    assert!(
-        text.contains(private),
-        "a grammar subfolder was keyed: {text}"
-    );
-    assert_eq!(entries(&c10, "bin"), 0, "{text}");
+    assert!(!text.contains(private), "{text}");
+    assert_eq!(entries(&c10, "bin"), 1, "{text}");
 
-    // 11. A new grammar commit (row 10 made one): not that build's binary.
+    // 11. ⟨TLS-357⟩ The clone moved to a new commit (row 10 made one): the revision
+    // still names its grammar, so the entry is still that build's binary.
     let (code, text) = base_build(&c, false, &[]);
-    assert_ne!(code, Some(0), "a moved grammar reused the entry: {text}");
-    assert!(text.contains(builds), "{text}");
+    assert_eq!(code, Some(0), "a moved clone missed the entry: {text}");
+    assert!(text.contains("cached binary"), "{text}");
 
     // 12. A Cargo config above the cache's build folder (cargo reads it there),
     // not above the repo.
@@ -5471,7 +5725,8 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
     // snapshot, `<cache>/grammar/<rev12>`, so the binary is that commit's and
     // is cached.
     let c = t.path("cache-snapshot");
-    let g12 = t.git("grammar", &["rev-parse", "HEAD"])[..12].to_string();
+    // ⟨TLS-357⟩ The commit the revision names (the clone's HEAD moved on in row 10).
+    let g12 = t.named_grammar("HEAD")[..12].to_string();
     let (a, seen) = (t.path("grammar/a.txt"), t.path("seen"));
     let (code, text) = base_build(
         &c,
@@ -5775,6 +6030,7 @@ fn cdo_gate_pins_lane_two_by_core_type() {
     let layout = |sys: &std::path::Path, want: Option<&str>| {
         let mut cmd = crate::clean_env::command("bash");
         cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg("--layout")
             .env("CDO_GATE_MEMINFO", dir.path().join("meminfo"))
             .env("CDO_GATE_CGROUP", dir.path())
@@ -5910,6 +6166,7 @@ fn lib_cdo_fails_when_a_long_test_is_not_found_by_name() {
             .arg("bash")
             .arg(dir.path())
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .env("HOME", dir.path())
             .env("LONG_FOUND", found)
             .env("SIBLING", if extra == "SIBLING" { "1" } else { "" })
@@ -5960,6 +6217,7 @@ fn cdo_gate_is_serial_unless_parallel_is_asked() {
     let layout = |asked: Option<&str>| {
         let mut cmd = crate::clean_env::command("bash");
         cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg("--layout")
             .env("CDO_GATE_MEMINFO", dir.path().join("meminfo"))
             .env("CDO_GATE_CGROUP", dir.path());
@@ -7557,6 +7815,7 @@ fn product_paths(paths: &[&str]) -> Vec<String> {
     use std::io::Write;
     let mut child = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg("--product-paths")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -7649,6 +7908,7 @@ fn cdo_gate_skips_speed_only_when_no_product_code_changed() {
     }
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", run.path().display()))
         .output()
         .expect("spawn bash scripts/cdo-gate");
@@ -8607,6 +8867,7 @@ pub(crate) fn speed_with_stub_of(
         .arg(state.join("out"))
         .args(extra)
         .env("ALSEM_SPEED_CACHE", dir.join("cache"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .env("STUB_DIR", &state)
         .env("STUB_BUILD_S", "0.4")
         .env("CDO_SPEED_WARM_MIN_SECONDS", "0.2")
@@ -9015,6 +9276,7 @@ print("can" if events else f"cannot: {why}")
     let mut cmd = crate::clean_env::command("python3");
     cmd.args(["-c", probe])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache");
     if let Some(perf) = perf {
         cmd.env("CDO_SPEED_PERF", perf);
@@ -9459,6 +9721,7 @@ print("ok")
     let out = crate::clean_env::command("python3")
         .args(["-c", py])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache")
         .output()
         .unwrap();
@@ -10279,6 +10542,7 @@ print("ok")
         let out = cmd
             .args(["-c", py])
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg(ZOMBIE_WAIT_CHILD)
             .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache")
             .output()
@@ -10473,6 +10737,7 @@ print("ok")
     let out = crate::clean_env::command("python3")
         .args(["-c", py])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         // Only imported (nothing runs), but the rule above holds for every use.
         .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache")
         .output()
@@ -10632,6 +10897,7 @@ fn speed_adds_one_flipped_pair_on_a_contradicted_failure() {
     }
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", logs.display()))
         .output()
         .unwrap();
@@ -12580,6 +12846,7 @@ print("ok")
     let out = crate::clean_env::command("python3")
         .args(["-c", py])
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .env("ALSEM_SPEED_CACHE", "/nonexistent/cdo-speed-cache")
         .output()
         .unwrap();
@@ -13041,6 +13308,7 @@ fn speed_stub_verdicts_ignore_the_hosts_wall_time() {
     // target: a refusal that regressed ends at "no binary at", never in cargo.
     let out = crate::clean_env::command("python3")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(dir.path().join("ws"))
         .arg("--base-exe")
         .arg(dir.path().join("alsem"))
@@ -13380,6 +13648,7 @@ fn speed_runs_under_load_and_says_so() {
     std::fs::write(logs.join("speed.log"), text.as_bytes()).unwrap();
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", logs.display()))
         .output()
         .unwrap();
@@ -13895,6 +14164,7 @@ fn speed_says_hot_when_it_cannot_run() {
         std::fs::write(logs.join("speed.log"), text.as_bytes()).unwrap();
         let out = crate::clean_env::command("bash")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .arg(format!("--summary={}", logs.display()))
             .output()
             .unwrap();
@@ -13920,6 +14190,7 @@ fn speed_says_hot_on_a_failed_call() {
     let exe = env!("CARGO_BIN_EXE_alsem");
     let run = private_slot(&mut crate::clean_env::command("python3"), out.path())
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(ws.path())
         .args(["--base-exe", exe, "--head-exe", exe, "--out"])
         .arg(out.path().join("run"))
@@ -14077,6 +14348,7 @@ fn speed_cool_settings_are_gate_env_names() {
 fn speed_refusal(env: &[(&str, &str)], remove: &[&str]) -> (Option<i32>, String) {
     let mut cmd = crate::clean_env::command("python3");
     cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .args(["/dev/null/no-workspace", "--build-only"]);
     for (k, v) in env {
         cmd.env(k, v);
@@ -14213,6 +14485,7 @@ fn speed_aa_mode_needs_one_binary_and_fixed_calls() {
         let mut cmd = crate::clean_env::command("python3");
         let out = crate::on_host(&mut cmd, "x86_64")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-speed"))
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
             .args([
                 "/dev/null/no-workspace",
                 "--build-only",
@@ -15287,6 +15560,7 @@ fn gate_summary_quotes_the_void_reason() {
     std::fs::write(logs.join("speed.void"), format!("{line}\n")).unwrap();
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg(format!("--summary={}", logs.display()))
         .output()
         .unwrap();
@@ -16770,6 +17044,7 @@ fn env_probe_child() {
     std::fs::write(dir.path().join("memory.max"), "max\n").unwrap();
     let out = crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg("--layout")
         .env(
             "PATH",

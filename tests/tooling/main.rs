@@ -82,6 +82,49 @@ pub(crate) fn on_host<'a>(
     )
 }
 
+/// ⟨TLS-357⟩ The `src/node-types.json` a fixture grammar commit of node-types `types` holds.
+#[cfg(unix)]
+pub(crate) fn node_types(types: &str) -> String {
+    format!("[{{\"type\": \"{types}\"}}]\n")
+}
+
+/// ⟨TLS-357⟩ Commit `node_types(types)` (and `src/parser.c` = `tag`, so one node-types text
+/// can make two commits) in the fixture grammar clone `grammar`; its commit.
+#[cfg(unix)]
+pub(crate) fn grammar_commit(grammar: &std::path::Path, tag: &str, types: &str) -> String {
+    std::fs::create_dir_all(grammar.join("src")).unwrap();
+    std::fs::write(grammar.join("src/node-types.json"), node_types(types)).unwrap();
+    std::fs::write(grammar.join("src/parser.c"), tag).unwrap();
+    git::run(grammar, &["add", "-A"]);
+    git::run(grammar, &["commit", "-qm", tag]);
+    let out = git::run(grammar, &["rev-parse", "HEAD"]).stdout;
+    String::from_utf8(out).unwrap().trim().to_owned()
+}
+
+/// ⟨TLS-357⟩ Write into checkout `repo` (not committed) the two files a revision names its
+/// grammar by: the CACHE_VERSION_GRAMMAR stamp naming `named` (a commit, or a hex prefix of
+/// one) and the node-types sidecar of `node_types(types)`.
+#[cfg(unix)]
+pub(crate) fn stamp_grammar(repo: &std::path::Path, named: &str, types: &str) {
+    use sha2::{Digest, Sha256};
+    let stamp = repo.join("src/engine/gate/cache_prune.rs");
+    std::fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+    std::fs::write(
+        &stamp,
+        format!(
+            "pub const CACHE_VERSION_GRAMMAR: &str = \"tree-sitter-al-test-{named}-native\";\n"
+        ),
+    )
+    .unwrap();
+    let sidecar = repo.join("crates/al-syntax/src/raw/generated/node-types.sha256");
+    std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+    let hex: String = Sha256::digest(node_types(types).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(sidecar, format!("{hex}\n")).unwrap();
+}
+
 // ⟨TLS-308 r2⟩ Linux only: every test builds ELF stubs (`elf_stub`, Linux only), and
 // cdo-before-after runs cdo-speed, which reads /proc.
 #[cfg(target_os = "linux")]

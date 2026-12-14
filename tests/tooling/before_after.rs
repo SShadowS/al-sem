@@ -193,10 +193,12 @@ impl Ba {
             c1: String::new(),
             c2: String::new(),
         };
-        for r in ["grammar", "ws"] {
-            std::fs::write(ba.path(r).join("a.txt"), "one\n").unwrap();
-            ba.commit(r);
-        }
+        std::fs::write(ba.path("ws/a.txt"), "one\n").unwrap();
+        ba.commit("ws");
+        // ⟨TLS-357⟩ Every revision names its grammar: g1, a commit of the clone.
+        ba.git("grammar", &["init", "-q"]);
+        let g1 = crate::grammar_commit(&ba.path("grammar"), "g1", "g1");
+        crate::stamp_grammar(&ba.path("repo"), &g1[..8], "g1");
         ba.c1 = ba.commit_side("A", "untrusted in app X: 9");
         ba.c2 = ba.commit_side("B", "untrusted in app X: 8");
         ba
@@ -231,7 +233,19 @@ impl Ba {
     /// the one `cache/bin/<commit>-g<grammar commit>-r<compilers>` (`run` gives an
     /// empty `CARGO_HOME` and stub compilers; `gate_scripts` pins the digest).
     fn bin(&self, commit: &str) -> String {
-        let g = self.git("grammar", &["rev-parse", "HEAD"]);
+        // ⟨TLS-357⟩ The grammar the commit names (its stamp), resolved in the clone.
+        let stamp = self.git(
+            "repo",
+            &["show", &format!("{commit}:src/engine/gate/cache_prune.rs")],
+        );
+        let named = stamp
+            .split("-test-")
+            .nth(1)
+            .unwrap()
+            .split("-native")
+            .next()
+            .unwrap();
+        let g = self.git("grammar", &["rev-parse", &format!("{named}^{{commit}}")]);
         let prefix = format!("{commit}-g{}-r", &g[..12]);
         let found: Vec<String> = std::fs::read_dir(self.path("cache/bin"))
             .unwrap()
