@@ -1314,9 +1314,20 @@ pageextension 50726 "UT E On" extends "UT B Off"
 
     @Same@
 }
+table 50743 "UT Op Tab"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+    trigger OnInsert()
+    var
+        L: Record "UT Own Log";
+    begin
+        L.Insert();
+    end;
+}
 page 50740 "UT Op Base"
 {
-    SourceTable = "UT Tab";
+    SourceTable = "UT Op Tab";
     %Insert(B: Boolean)%
 }
 #pragma implicitwith disable
@@ -1423,9 +1434,10 @@ fn implicit_with_is_read_where_the_object_and_its_request_page_start() {
             (50725, "OnOpenPage", OWN), // the extension off, its base on (156)
             (50726, "OnOpenPage", TABLE), // the extension on, its base off (170)
             // `Insert(true)` with the record off is the base page's `Insert`; with it on, the
-            // record's (it writes neither log).
+            // record's, which runs "UT Op Tab"'s `OnInsert` (reviews r2, sol checklist 6: was
+            // `PLATFORM` over a table with no trigger, which a dropped operation also gave).
             (50741, "CallsInsert", TABLE),
-            (50742, "CallsInsert", PLATFORM),
+            (50742, "CallsInsert", OWN),
             // Probe `xpragma`: both off (R3); an XMLport as a report (X1 off/on, X2 on/off).
             (50732, "OnOpenPage", OWN),
             (50732, "OnPreReport", OWN),
@@ -1579,8 +1591,8 @@ fn an_extension_whose_base_is_not_one_object_leaves_its_calls_undecided() {
     );
     assert_eq!(e.catalog, 0, "no platform function is sure");
 
-    // Two of the name (Step 2 in `resolve_in_extension_base`, a table extension's path, and
-    // `this.X()`). Precondition: apps A30 and A31 each declare "UT Amb Tab"; W names both. With
+    // Two of the name (a table extension's one overload set, reviews r2 sol 4c; and
+    // `this.X()`, `resolve_in_extension_base`). Precondition: apps A30 and A31 each declare "UT Amb Tab"; W names both. With
     // `obsolete`, A31's copy is `ObsoleteState = Moved` and gives way to A30's live one.
     let amb_ws = |root: &Path, obsolete: bool| {
         for (end, id) in [("30", 50810), ("31", 50811)] {
@@ -1710,4 +1722,429 @@ fn a_record_of_a_table_not_loaded_is_exact_by_its_written_name() {
             (50820, "OnAfterDelete", UNDECIDED),
         ],
     );
+}
+
+// ---------------------------------------------------------------------------
+// ENG-595 fix round (reviews r2)
+// ---------------------------------------------------------------------------
+
+/// A base page whose `SourceTable` only some builds set (`ObjectNode::source_table_unknown`),
+/// with a procedure `Insert(Boolean)`, and an extension of it with implicit `with` on.
+const OP_UNKNOWN: &str = r#"page 50870 "UT OpU Base"
+{
+#if CLEAN
+    SourceTable = "UT Tab";
+#endif
+    %Insert(B: Boolean)%
+}
+pageextension 50871 "UT OpU Ext" extends "UT OpU Base"
+{
+    procedure CallsInsert()
+    begin
+        Insert(true);
+    end;
+
+    procedure CallsRecSame()
+    begin
+        Rec.Same();
+    end;
+}
+"#;
+
+/// Reviews r2 (sol 1): a record that cannot be searched does not take a bare record operation
+/// for sure (the base page's `Insert(Boolean)` may, in a build with no table), and the base's
+/// table some builds lack types no `Rec`. The twin with a known table is row 50742.
+#[test]
+fn a_base_page_table_not_known_for_every_build_decides_no_record_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(&ws.join("app.json"), &app_json("80", "UT OpU", "", &[]));
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/OpU.al"), &expand(OP_UNKNOWN));
+    check(
+        &ws,
+        &[
+            // Was `PLATFORM`: the record operation on the retained "UT Tab".
+            (50871, "CallsInsert", UNDECIDED),
+            // Was `TABLE`: "UT Tab"'s `Same`, though some builds have no table.
+            (50871, "CallsRecSame", UNDECIDED),
+        ],
+    );
+}
+
+/// A page extension over a page no loaded app declares (as `GONE`): each call passes a
+/// `Record "UT Tab"` variable to the own object's one candidate.
+const GONE_REC: &str = r#"#pragma implicitwith disable
+pageextension 50830 "UT Gone Rec" extends "UT Gone Page2"
+{
+    procedure CallsRecSame()
+    var
+        R: Record "UT Tab";
+    begin
+        RS(R);
+    end;
+
+    procedure CallsRecTemp()
+    var
+        R: Record "UT Tab";
+    begin
+        RT(R);
+    end;
+
+    procedure CallsRecNs()
+    var
+        R: Record "UT Tab";
+    begin
+        RN(R);
+    end;
+
+    @RS(var C: Record "UT Tab")@
+    @RT(var C: Record "UT Tab" temporary)@
+    @RN(var C: Record Other.Ns."UT Tab")@
+}
+"#;
+
+/// A table extension over a table no loaded app declares, its target written qualified.
+const LOST_QUALIFIED: &str = r#"tableextension 50821 "UT Lost Q" extends Lost.Ns."UT Lost Tab"
+{
+    trigger OnAfterInsert()
+    begin
+        TouchSame(Rec);
+    end;
+
+    @local TouchSame(var C: Record "UT Lost Tab")@
+}
+"#;
+
+/// Reviews r2 (sol 3, Fable N2): a `Record` argument is exact only when its table as written is
+/// the parameter's, namespace and `temporary` included, even where both resolve to one table;
+/// and a table extension's `Rec` has no written name when its target was written qualified.
+#[test]
+fn a_record_argument_is_exact_only_as_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(&ws.join("app.json"), &app_json("81", "UT GoneRec", "", &[]));
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/Gone.al"), &expand(GONE_REC));
+    write(&ws.join("src/Lost.al"), &expand(LOST_QUALIFIED));
+    check(
+        &ws,
+        &[
+            // Same table, same text: exact, it stands.
+            (50830, "CallsRecSame", OWN),
+            // The parameter is `temporary`, the argument not (was `OWN`, by table id).
+            (50830, "CallsRecTemp", UNDECIDED),
+            // The parameter names another namespace's "UT Tab" (was `OWN`: the canonical id
+            // drops the namespace).
+            (50830, "CallsRecNs", UNDECIDED),
+            // `Rec` of `Lost.Ns."UT Lost Tab"` against an unqualified parameter (was `OWN`: the
+            // synthesized `Record "UT Lost Tab"` had lost the namespace).
+            (50821, "OnAfterInsert", UNDECIDED),
+        ],
+    );
+}
+
+/// The own object's `F(Integer)` only in builds with `X`, the base's in every build.
+const BUILD_TIE: &str = r#"page 50840 "UT Bld Base"
+{
+    %F(I: Integer)%
+}
+pageextension 50841 "UT Bld Ext" extends "UT Bld Base"
+{
+    procedure CallsF()
+    begin
+#if not X
+        F(1);
+#endif
+    end;
+
+    procedure CallsFX()
+    begin
+#if X
+        F(1);
+#endif
+    end;
+
+#if X
+    @F(I: Integer)@
+#endif
+}
+"#;
+
+/// Reviews r2 (sol 4a): the call's build is read before the own object's procedure hides the
+/// base's with the same parameters, so the tie never drops the one copy the call's build has.
+#[test]
+fn the_calls_build_is_read_before_the_own_object_hides_the_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(&ws.join("app.json"), &app_json("82", "UT Bld", "", &[]));
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/Bld.al"), &expand(BUILD_TIE));
+    check(
+        &ws,
+        &[
+            // Without `X` only the base's `F` exists (was `OWN`, a routine not in the build).
+            (50841, "CallsF", TABLE),
+            // With `X` both: the own one hides the base's.
+            (50841, "CallsFX", OWN),
+        ],
+    );
+}
+
+/// A table, an extension of it with `F(Decimal)`, `G()` and `S(Decimal)`, and a sibling
+/// extension in the same app with `S(Integer)`; the table has `F(Integer)` and `G(Integer)`.
+const TABLE_SET: &str = r#"table 50880 "UT Set Tab"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+    %F(I: Integer)%
+    %G(I: Integer)%
+}
+tableextension 50881 "UT Set Ext" extends "UT Set Tab"
+{
+    procedure CallsFJ()
+    var
+        J: Integer;
+    begin
+        F(J);
+    end;
+
+    procedure CallsF1()
+    begin
+        F(1);
+    end;
+
+    procedure CallsG1()
+    begin
+        G(1);
+    end;
+
+    procedure CallsSJ()
+    var
+        J: Integer;
+    begin
+        S(J);
+    end;
+
+    @F(D: Decimal)@
+    @G@
+    @S(D: Decimal)@
+}
+tableextension 50882 "UT Set Sib" extends "UT Set Tab"
+{
+    %S(I: Integer)%
+}
+"#;
+
+/// Reviews r2 (sol 4c): a table extension's own object, base table and sibling extensions are
+/// one overload set (SCOPES.md "After sol's review"), as a page extension's are: the best fit
+/// takes the call, wherever it is declared.
+#[test]
+fn a_table_extension_own_base_and_siblings_are_one_overload_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(&ws.join("app.json"), &app_json("83", "UT TSet", "", &[]));
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/Set.al"), &expand(TABLE_SET));
+    check(
+        &ws,
+        &[
+            // The base's `F(Integer)` fits an `Integer` variable exactly, the own `F(Decimal)`
+            // by conversion (was `OWN`).
+            (50881, "CallsFJ", TABLE),
+            // A literal `1`: the overload pick does not rank the two fits, so it is never the
+            // own one alone (was `OWN`).
+            (50881, "CallsF1", UNDECIDED),
+            // The own `G()` does not stop the search for the base's `G(Integer)`.
+            (50881, "CallsG1", TABLE),
+            // The sibling's `S(Integer)` fits exactly, the own `S(Decimal)` by conversion (was
+            // `OWN`).
+            (50881, "CallsSJ", TABLE),
+        ],
+    );
+}
+
+/// Two whole-report `#if` copies whose request pages name two tables, `GetValue` returning an
+/// `Integer` in one and a `Text` in the other; `P(Integer)` writes the own log, `P(Text)` the
+/// table log.
+const REPORT_COPIES: &str = r#"table 50860 "UT Rq A"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+    procedure GetValue(): Integer
+    begin
+        exit(1);
+    end;
+}
+table 50861 "UT Rq B"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+    procedure GetValue(): Text
+    begin
+        exit('a');
+    end;
+}
+#if CLEAN
+report 50862 "UT Rq Copies"
+{
+    requestpage
+    {
+        SourceTable = "UT Rq A";
+    }
+    procedure CallsP()
+    begin
+        P(GetValue());
+    end;
+
+    @P(I: Integer)@
+    %P(T: Text)%
+}
+#else
+report 50862 "UT Rq Copies"
+{
+    requestpage
+    {
+        SourceTable = "UT Rq B";
+    }
+    procedure CallsP()
+    begin
+        P(GetValue());
+    end;
+
+    @P(I: Integer)@
+    %P(T: Text)%
+}
+#endif
+"#;
+
+/// Reviews r2 (sol 5): a call's argument typed by a bare call reads the request page of the
+/// copy that holds the routine, not the first copy of the object's id: each copy's `CallsP`
+/// takes its own `P`, so the routine writes both logs (was `"no yes"`: both copies read
+/// "UT Rq A", an `Integer`).
+#[test]
+fn each_copy_of_a_report_types_its_calls_with_its_own_request_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(
+        &ws.join("app.json"),
+        &app_json("84", "UT RqCopies", "", &[]),
+    );
+    write(&ws.join("src/Tables.al"), TABLES);
+    write(&ws.join("src/Rq.al"), &expand(REPORT_COPIES));
+    check(&ws, &[(50862, "CallsP", "yes yes")]);
+}
+
+/// An extension of D's page (which declares nothing): `F(Decimal)` given a literal, `G(Integer)`
+/// given an `Integer` variable, `H()`.
+const OLD_BASE: &str = r#"pageextension 50890 "UT Old Ext" extends "UT Dep Base"
+{
+    procedure CallsF1()
+    begin
+        F(1);
+    end;
+
+    procedure CallsGJ()
+    var
+        J: Integer;
+    begin
+        G(J);
+    end;
+
+    procedure CallsH()
+    begin
+        H();
+    end;
+
+    @F(D: Decimal)@
+    @G(N: Integer)@
+    @H@
+}
+"#;
+
+/// Reviews r2 (sol 6): a base whose app is loaded below the version the workspace requires may
+/// gain a better overload in the version that runs, so the own hit stands only as over a base
+/// not known (ENG-613's rule): with no arguments, or as the one exact candidate. Only the base's
+/// app itself being too old counts: a dependency of the base's app that is missing cannot extend
+/// the base object (a cycle), so the base is known and the answer definite.
+#[test]
+fn a_base_below_the_required_version_is_not_known() {
+    // (D's version required, D's own dependency missing, CallsF1)
+    for (version, d_dep_missing, f1) in [
+        ("1.0.0.0", false, OWN),
+        ("2.0.0.0", false, UNDECIDED),
+        ("1.0.0.0", true, OWN),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dep_workspace(dir.path(), &[dep("20", "UT D", version)], false);
+        if d_dep_missing {
+            // Precondition: D declares "UT Gone D", which no source or package holds.
+            write(
+                &dir.path().join("d/app.json"),
+                &app_json("20", "UT D", "", &[dep("36", "UT Gone D", "1.0.0.0")]),
+            );
+        }
+        write(&ws.join("src/Old.al"), &expand(OLD_BASE));
+        check(
+            &ws,
+            &[
+                (50890, "CallsF1", f1),
+                (50890, "CallsGJ", OWN),
+                (50890, "CallsH", OWN),
+            ],
+        );
+    }
+}
+
+const SYM_N: &str = "59500000-0000-4000-8000-000000000152";
+
+/// Reviews r2 (Fable N1): a symbol page's `SourceTable` written as a name is read whole. A dot
+/// in a quoted name is the name's (`"UT Sym. Tab"` is that table: was `Tab`, no table, so the
+/// extension's `TabProc()` read undecided); a value written qualified names no table, so the
+/// place cannot be searched (was: its last segment, "UT Sym. Tab", a definite answer).
+#[test]
+fn a_symbol_page_source_table_written_by_name_is_read_whole() {
+    for (value, abi, unknown) in [
+        (r#"\"UT Sym. Tab\""#, 1, serde_json::json!({})),
+        (
+            r#"Other.Ns.\"UT Sym. Tab\""#,
+            0,
+            serde_json::json!({"receiverOutOfClosure": 1}),
+        ),
+    ] {
+        symbol_page_source_table_case(value, abi, unknown);
+    }
+}
+
+/// One case of [`a_symbol_page_source_table_written_by_name_is_read_whole`]: symbol page "UT
+/// Sym Base" with `SourceTable` `value` (JSON-escaped), table "UT Sym. Tab" with `TabProc`.
+fn symbol_page_source_table_case(value: &str, abi: u64, unknown: serde_json::Value) {
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"15.0","Tables":[{{"Id":50500,"Name":"UT Sym. Tab","Fields":[{{"Id":1,"Name":"Code","TypeDefinition":{{"Name":"Code"}}}}],"Methods":[{{"Name":"TabProc","Parameters":[]}}]}}],"Pages":[{{"Id":50501,"Name":"UT Sym Base","Properties":[{{"Name":"SourceTable","Value":"{value}"}}]}}],"AppId":"{SYM_N}","Name":"UT Sym N","Publisher":"t","Version":"1.0.0.0"}}"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let n = format!(r#"{{"id":"{SYM_N}","name":"UT Sym N","publisher":"t","version":"1.0.0.0"}}"#);
+    write(&ws.join("app.json"), &app_json("85", "UT Sym NW", "", &[n]));
+    write_symbol_app(
+        &ws.join(".alpackages/t_UT Sym N_1.0.0.0.app"),
+        SYM_N,
+        "UT Sym N",
+        "1.0.0.0",
+        &symbols,
+    );
+    write(
+        &ws.join("src/W.al"),
+        r#"pageextension 50895 "UT N Ext" extends "UT Sym Base"
+{
+    procedure CallsTab()
+    begin
+        TabProc();
+    end;
+}
+"#,
+    );
+    let e = edges(&ws);
+    assert_eq!(e.abi, abi, "{value}: the table's symbol-only `TabProc`");
+    assert_eq!(e.unknown_by_reason, unknown, "{value}");
 }

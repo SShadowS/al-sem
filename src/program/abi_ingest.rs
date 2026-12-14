@@ -696,16 +696,16 @@ fn ingest_abi_objects(
         // ENG-595 (reviews r1): a page's `SourceTable` as the symbols write it (the table's
         // number in alc's symbol files, e.g. "18"), read as the source path reads one, with
         // its temporary flag (`SourceTableTemporary`). A value that names no reference is a
-        // table not known.
+        // table not known. Reviews r2 (Fable N1): the value is read whole. Its quotes are gone
+        // (`unquote_abi_name`), so a dot may be the name's own (`Cust. Ledger Entry`); a value
+        // written qualified then names no table, and the place reads as not searchable.
         let (source_table, source_table_temporary, source_table_unknown) =
             match abi_obj.source_table_name.as_deref().map(str::trim) {
                 Some(v) if kind == ObjectKind::Page => {
                     if v.is_empty() {
                         (None, false, true)
                     } else {
-                        let (r, temp) = crate::program::node_extract::parse_object_ref_value(
-                            crate::program::resolve::receiver::strip_namespace(v),
-                        );
+                        let (r, temp) = crate::program::node_extract::parse_object_ref_value(v);
                         let temp =
                             temp || abi_obj.page_props.source_table_temporary.unwrap_or(false);
                         (Some(r), temp, false)

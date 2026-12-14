@@ -160,6 +160,7 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
             c.classify(&mut h);
         }
         Query::ClosureComplete(app) => g.closure_complete(*app).classify(&mut h),
+        Query::AppTooOld(app) => g.app_too_old(*app).classify(&mut h),
         Query::DependsDirectly(a, b) => g.depends_directly(*a, *b).classify(&mut h),
         Query::IsFriend(a, b) => g.is_friend(*a, *b).classify(&mut h),
         Query::WorkspaceFriendless => g.workspace_friendless().classify(&mut h),

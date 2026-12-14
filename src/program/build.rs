@@ -684,7 +684,7 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
         let needed = topology.closure(app_refs[ws]);
         for (from, dep) in too_old {
             if needed.contains(&from) {
-                topology.add_missing_dependency(dep);
+                topology.add_too_old(dep);
             }
         }
     }

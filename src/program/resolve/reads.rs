@@ -149,6 +149,8 @@ pub trait GraphReads {
     fn closure(&self, app: AppRef) -> BTreeSet<AppRef>;
     /// [`crate::program::topology::DependencyGraph::closure_complete`].
     fn closure_complete(&self, app: AppRef) -> bool;
+    /// [`crate::program::topology::DependencyGraph::app_too_old`].
+    fn app_too_old(&self, app: AppRef) -> bool;
     /// Whether `from` declares `on` a dependency itself (its app.json, not transitively;
     /// [`crate::program::topology::DependencyGraph::direct_of`]).
     fn depends_directly(&self, from: AppRef, on: AppRef) -> bool;
@@ -332,6 +334,9 @@ impl GraphReads for ProgramGraph {
     }
     fn closure_complete(&self, app: AppRef) -> bool {
         self.topology.closure_complete(app)
+    }
+    fn app_too_old(&self, app: AppRef) -> bool {
+        self.topology.app_too_old(app)
     }
     fn depends_directly(&self, from: AppRef, on: AppRef) -> bool {
         self.topology.direct_of(from).contains(&on)
@@ -590,6 +595,7 @@ pub enum Query {
     ResolveObjectByNumber(AppRef, ObjectKind, i64),
     Closure(AppRef),
     ClosureComplete(AppRef),
+    AppTooOld(AppRef),
     DependsDirectly(AppRef, AppRef),
     IsFriend(AppRef, AppRef),
     WorkspaceFriendless,
@@ -714,6 +720,10 @@ impl GraphReads for Recorder<'_> {
     fn closure_complete(&self, app: AppRef) -> bool {
         let _g = self.note(Query::ClosureComplete(app));
         GraphReads::closure_complete(self.graph, app)
+    }
+    fn app_too_old(&self, app: AppRef) -> bool {
+        let _g = self.note(Query::AppTooOld(app));
+        GraphReads::app_too_old(self.graph, app)
     }
     fn depends_directly(&self, from: AppRef, on: AppRef) -> bool {
         let _g = self.note(Query::DependsDirectly(from, on));

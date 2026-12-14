@@ -879,9 +879,15 @@ fn type_one_arg(
                         },
                         // ENG-613: a table extension's record whose table does not resolve
                         // is still a `Record` of its target as written (only
-                        // `resolver::written_record` reads it; untyped for every pick).
+                        // `resolver::written_record` reads it; untyped for every pick). Not
+                        // when the target was written qualified (reviews r2, Fable N2): the
+                        // node keeps only its last segment, and a namespace is never dropped.
                         _ => match object_by_id(graph, from)
                             .filter(|o| o.id.kind == ObjectKind::TableExtension)
+                            .filter(|o| {
+                                crate::program::resolve::receiver::decl_of(o, file, routine)
+                                    .is_some_and(|d| d.extends_namespace.is_none())
+                            })
                             .and_then(|o| o.extends_target.as_deref())
                         {
                             Some(target) => ArgDispatchInfo {

@@ -1034,10 +1034,12 @@ impl ImplicitWith {
     }
 }
 
-/// `from_object`'s declaration in `file`, if `file` holds it.
+/// `from_object`'s declaration in `file` that holds `routine`, if `file` holds one. Reviews r2
+/// (sol 5): two whole-object `#if` copies share the object's id; each routine is one copy's.
 pub(crate) fn decl_of<'f>(
     from_object: &ObjectNode,
     file: &'f AlFile,
+    routine: &RoutineDecl,
 ) -> Option<&'f al_syntax::ir::ObjectDecl> {
     use crate::program::node::ObjKey;
     let id = &from_object.id;
@@ -1047,6 +1049,7 @@ pub(crate) fn decl_of<'f>(
                 ObjKey::Id(n) => o.id == Some(*n),
                 ObjKey::Name(name) => o.name.fold_identifier() == name.fold_identifier(),
             }
+            && o.routines.iter().any(|r| r.origin == routine.origin)
     })
 }
 
@@ -3691,6 +3694,10 @@ pub(crate) fn resolve_pageext_base_source_table(
 ) -> Option<ObjectNodeId> {
     let base_id = resolve_pageext_base_page(from_object, graph, index)?;
     let base_page = graph.object_first(&base_id)?;
+    // Reviews r2 (sol 1): a table some build of the base lacks is no table (`page_rec`).
+    if base_page.source_table_unknown {
+        return None;
+    }
     resolve_source_table_ref(
         from_object.id.clone(),
         base_page.source_table.as_ref()?,

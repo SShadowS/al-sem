@@ -166,6 +166,23 @@ fn extension_base<'g>(
     )
 }
 
+/// ENG-613: whether an extension's base may hold more than the engine sees: it is not one
+/// object ([`extension_base`] `Some(None)`), or (reviews r2, sol 6) it is another app's whose
+/// app is itself loaded below a version an app needs, so the version that runs may add a better
+/// overload. A missing dependency of the base's app cannot add to the base object (it would
+/// extend its own dependent: a cycle), so the base is known then.
+fn base_not_known(
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    match extension_base(from_object, graph, index) {
+        Some(None) => true,
+        Some(Some(b)) => b.id.app != from_object.id.app && graph.app_too_old(b.id.app),
+        None => false,
+    }
+}
+
 /// ENG-613: whether a hit in an extension whose base is not known still stands. Own object,
 /// base and siblings are one overload set (SCOPES.md "After sol's review"), so an unknown base
 /// may hold a better fit. Two hits cannot lose:
@@ -242,33 +259,45 @@ fn arg_is_exact(
     if a.literal_kind.is_some() || (by_ref && !a.var_passable) {
         return false;
     }
+    let same_written = || {
+        matches!(
+            (a.exact_text.as_deref().and_then(written_record), written_record(ty)),
+            (Some(arg), Some(param)) if arg == param
+        )
+    };
+    // Reviews r2 (sol 3): a `Record` is exact only by its written name too. The canonical id
+    // drops a namespace (`Record B.T` reads as the loaded `A.T`) and `temporary`.
+    let record = record_type_rest(ty).is_some();
     if let (Some(arg), Some(param)) = (
         &a.canonical,
         dispatch_canonical_type_text(ty, from, graph, index),
     ) {
         // An object type's identity is the object; a scalar's text carries its length.
         return *arg == param
-            && (matches!(
-                param,
-                crate::program::resolve::arg_dispatch::CanonicalArgType::Object(_)
-            ) || a.exact_text.as_deref()
-                == Some(crate::program::sig_fp::normalize_type_text(ty).as_str()));
+            && if record {
+                same_written()
+            } else {
+                matches!(
+                    param,
+                    crate::program::resolve::arg_dispatch::CanonicalArgType::Object(_)
+                ) || a.exact_text.as_deref()
+                    == Some(crate::program::sig_fp::normalize_type_text(ty).as_str())
+            };
     }
-    matches!(
-        (a.exact_text.as_deref().and_then(written_record), written_record(ty)),
-        (Some(arg), Some(param)) if arg == param
-    )
+    same_written()
+}
+
+/// What follows the `Record` keyword of a type's text; `None`: not a `Record` type.
+fn record_type_rest(text: &str) -> Option<&str> {
+    let (keyword, rest) = text.trim().split_once(char::is_whitespace)?;
+    keyword.eq_ignore_ascii_case("record").then_some(rest)
 }
 
 /// ENG-613: a `Record` type's table as written: its name's segments (unquoted, folded; more
 /// than one when a namespace qualifies it, never stripped: two namespaces may hold one name),
 /// and whether it is `temporary`. `None`: not a `Record`, or no name (a number, or nothing).
 fn written_record(text: &str) -> Option<(Vec<String>, bool)> {
-    let (keyword, rest) = text.trim().split_once(char::is_whitespace)?;
-    if !keyword.eq_ignore_ascii_case("record") {
-        return None;
-    }
-    let rest = rest.trim();
+    let rest = record_type_rest(text)?.trim();
     let (name, temporary) = match rest.rsplit_once(char::is_whitespace) {
         Some((head, last)) if last.eq_ignore_ascii_case("temporary") => (head.trim(), true),
         _ => (rest, false),
@@ -2143,7 +2172,7 @@ pub(crate) fn resolve_bare_in_routine(
     with_state: WithState,
 ) -> (DispatchShape, Vec<Route>) {
     use crate::program::resolve::receiver::{ImplicitWith, RecPlace, decl_of, implicit_rec_of};
-    let decl = decl_of(from_object, file);
+    let decl = decl_of(from_object, file, routine);
     // No declaration in `file`: the page's record from its node, its `with` not known.
     let places = decl.map_or_else(
         || RecPlace::of_page_node(from_object, graph, index, ImplicitWith::NotKnown),
@@ -2248,7 +2277,7 @@ fn resolve_in_extension_base(
     }
 }
 
-/// ENG-595: the base's OTHER extensions a page or report extension's bare call searches (alc
+/// ENG-595: the base's OTHER extensions a page, report or table extension's bare call searches (alc
 /// 18.0.41, SCOPES.md "Access"): each in the caller's app or in an app the caller's app.json
 /// names, and proven to extend the caller's own base (its target resolves to that base, by
 /// identity). `undecided`: an extension that may be such a sibling cannot be placed and may
@@ -2268,23 +2297,23 @@ fn sibling_extensions<'a>(
     index: &'a dyn IndexReads,
 ) -> Siblings<'a> {
     use crate::program::resolve::receiver::{
-        resolve_pageext_base_page, resolve_reportext_base_report,
+        resolve_pageext_base_page, resolve_reportext_base_report, resolve_tableext_base_table,
     };
     let mut out = Siblings {
         found: Vec::new(),
         undecided: false,
     };
-    let page = match from_object.id.kind {
-        ObjectKind::PageExtension => true,
-        ObjectKind::ReportExtension => false,
-        _ => return out,
-    };
-    let base_of = |o: &ObjectNode| {
-        if page {
-            resolve_pageext_base_page(o, graph, index)
-        } else {
-            resolve_reportext_base_report(o, graph, index)
-        }
+    let kind = from_object.id.kind;
+    if !matches!(
+        kind,
+        ObjectKind::PageExtension | ObjectKind::ReportExtension | ObjectKind::TableExtension
+    ) {
+        return out;
+    }
+    let base_of = |o: &ObjectNode| match kind {
+        ObjectKind::PageExtension => resolve_pageext_base_page(o, graph, index),
+        ObjectKind::ReportExtension => resolve_reportext_base_report(o, graph, index),
+        _ => resolve_tableext_base_table(o, graph, index),
     };
     let caller_base = base_of(from_object);
     let app = from_object.id.app;
@@ -2313,10 +2342,10 @@ fn sibling_extensions<'a>(
     }
     let mut seen: Vec<&ObjectNodeId> = Vec::new();
     for key in &keys {
-        let bucket = if page {
-            index.page_extensions_of(key)
-        } else {
-            index.report_extensions_of(key)
+        let bucket = match kind {
+            ObjectKind::PageExtension => index.page_extensions_of(key),
+            ObjectKind::ReportExtension => index.report_extensions_of(key),
+            _ => index.table_extensions_of(key),
         };
         for e in bucket.iter().filter(|e| reachable(e)) {
             if seen.contains(&e) {
@@ -2335,7 +2364,16 @@ fn sibling_extensions<'a>(
         }
     }
     // An extension the index lists under no base's name may extend this one.
-    for e in index.unplaced_page_report_extensions_in(graph, from_object) {
+    let unplaced: Vec<&ObjectNodeId> = if kind == ObjectKind::TableExtension {
+        index
+            .untargeted_table_extensions_in(graph, from_object)
+            .into_iter()
+            .chain(index.guid_targeted_table_extensions_in(graph, from_object))
+            .collect()
+    } else {
+        index.unplaced_page_report_extensions_in(graph, from_object)
+    };
+    for e in unplaced {
         if reachable(e)
             && !seen.contains(&e)
             && let Some(node) = graph.object_first(e)
@@ -2361,12 +2399,17 @@ pub(crate) fn bare_record_op_is_a_call(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> bool {
-    use crate::program::resolve::receiver::{ImplicitWith, implicit_rec_of};
+    use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith, implicit_rec_of};
     if from_object.id.kind != ObjectKind::PageExtension {
         return false;
     }
     let places = implicit_rec_of(routine, obj, from_object, graph, index);
-    if places.first().is_some_and(|p| p.with == ImplicitWith::On) {
+    // Reviews r2 (sol 1): only a record whose table is known surely takes the op; one that
+    // cannot be searched (no table in some build) may leave it to the base or a sibling.
+    if places
+        .first()
+        .is_some_and(|p| p.with == ImplicitWith::On && matches!(p.rec, ImplicitRec::Table { .. }))
+    {
         return false;
     }
     let declares = |o: &ObjectNodeId| {
@@ -2384,8 +2427,8 @@ pub(crate) fn bare_record_op_is_a_call(
     base_declares || siblings.undecided || siblings.found.iter().any(|(e, _)| declares(e))
 }
 
-/// ENG-595: what the own object, its base and the base's other extensions hold for a page or
-/// report extension's bare call: ONE set of overloads (alc 18.0.41, SCOPES.md "After sol's
+/// ENG-595: what the own object, its base and the base's other extensions hold for a page,
+/// report or table extension's bare call: ONE set of overloads (alc 18.0.41, SCOPES.md "After sol's
 /// review": when only the base's or a sibling's parameters fit, that one takes the call). Each
 /// place admits its candidates by its own access rule: the own object all; the base its
 /// non-`local` ones visible to the caller ([`object_access_visible_from`], `protected`
@@ -2497,6 +2540,16 @@ fn resolve_in_extension_set(
             base.and_then(|b| access_exclusion_reason(&b.id, name_lc, arity, caller, graph, index));
         return miss(excluded);
     }
+    // The call's build first, as `select_overload` narrows (reviews r2, sol 4a): the tie below
+    // must not drop the one copy the call's build has.
+    if visible.len() > 1
+        && !build.is_empty()
+        && visible
+            .iter()
+            .any(|v| !routine_outside_build(v.0, build, graph))
+    {
+        visible.retain(|v| !routine_outside_build(v.0, build, graph));
+    }
     // The own object's procedure hides another place's with the same parameters.
     if visible.iter().any(|v| v.2) && visible.iter().any(|v| !v.2) {
         let params = |rid: &RoutineNodeId| candidate_param_infos_either(rid, graph, index, surface);
@@ -2588,8 +2641,8 @@ pub(crate) fn resolve_bare_with_args(
     let wants_scope = crate::program::resolve::full::BARE_VERDICT_NAMES.contains(&name_lc);
     // ENG-613 (was ENG-80's verdict names only): a base that is not known is unsearched, for
     // every name. ENG-266: a symbol-only base is searched; it lists every member a bare call
-    // from here can bind to.
-    let base_unknown = matches!(extension_base(from_object, graph, index), Some(None));
+    // from here can bind to. A base whose app is not loaded as declared is as unknown here.
+    let base_unknown = base_not_known(from_object, graph, index);
     if base_unknown {
         *scope_complete = false;
     }
@@ -2606,13 +2659,13 @@ pub(crate) fn resolve_bare_with_args(
     // survives when nothing more specific was found — genuine absence.
     let mut reason = UnknownReason::MemberNotFound;
 
-    // 1-2. ENG-595: a page or report extension's own object, base and the base's other
-    // extensions are one overload set.
+    // 1-2. ENG-595: a page, report or (reviews r2, sol 4c) table extension's own object, base
+    // and the base's other extensions are one overload set (SCOPES.md).
     let mut own_hit = None;
     let one_set = !by_id
         && matches!(
             from_object.id.kind,
-            ObjectKind::PageExtension | ObjectKind::ReportExtension
+            ObjectKind::PageExtension | ObjectKind::ReportExtension | ObjectKind::TableExtension
         );
     if one_set {
         let set = resolve_in_extension_set(
@@ -4703,8 +4756,8 @@ pub(crate) fn resolve_member_with_args(
                 build,
             );
             // ENG-613: an extension's base that is not known may take `this.X()` as it may a
-            // bare call.
-            if matches!(extension_base(from_object, graph, index), Some(None))
+            // bare call (one whose app is not loaded as declared too, reviews r2 sol 6).
+            if base_not_known(from_object, graph, index)
                 && !hit_stands_over_unknown_base(
                     from_object,
                     method_lc,

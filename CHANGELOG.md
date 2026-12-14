@@ -197,6 +197,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the table is written with the same name (namespace included); a table extension's `Rec` is a
   record of its target as written. A bare record operation in a page extension whose base is not
   known is resolved as a call too.
+- Reviews r2, each a guess this branch could still make:
+  - A report's declared field references (`query touches --field`) in its request page read the
+    request page's own implicit `with` state, on when it or the report's is on. A report under
+    `#pragma implicitwith disable` with a `restore` before `requestpage` read "not the host's field".
+  - A page extension's base page whose `SourceTable` only some builds set types no `Rec`, and a bare
+    record operation there (`Insert(true)`) that the base page may declare is resolved as a call.
+  - A `Record` argument is exact for the rule above only when its table as written is the
+    parameter's, namespace and `temporary` included, even where both resolve to one loaded table; a
+    table extension whose target is written qualified gives its `Rec` no written name.
+  - The call's `#if` build is read before the own object's procedure hides the base's with the same
+    parameters, so a base copy that is the only one in the call's build is no longer dropped.
+  - A table extension's own object, base table and sibling table extensions are one set of overloads,
+    as a page extension's are (`F(Decimal)` in the extension no longer takes `F(1)` from the base's
+    `F(Integer)`).
+  - In a report with whole-object `#if` copies, a call's argument typed by a bare call reads the
+    request page of the copy that holds the routine, not the first copy's.
+  - A base whose app is itself loaded below the version required is treated as a base not known:
+    the own object's procedure stands only by the rule above. A missing dependency of the base's app
+    leaves the base known (it cannot extend the base object).
+  - A symbol page's `SourceTable` written as a name is read whole: a dot in it is the name's (`Cust.
+    Ledger Entry`), not a namespace's, and a value written qualified names no table, so the place
+    cannot be searched.
 - The IR keeps the request page tables (`ObjectDecl::request_page_tables`, IR cache format 6) and the
   graph whether a page's table is known in every build (pack schema 27).
 - This moves no answer on the pinned CDO workspace or on DO today: no bare call changes its target or
