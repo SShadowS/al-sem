@@ -149,6 +149,11 @@ pub trait GraphReads {
     fn closure(&self, app: AppRef) -> BTreeSet<AppRef>;
     /// [`crate::program::topology::DependencyGraph::closure_complete`].
     fn closure_complete(&self, app: AppRef) -> bool;
+    /// [`crate::program::topology::DependencyGraph::app_too_old`].
+    fn app_too_old(&self, app: AppRef) -> bool;
+    /// Whether `from` declares `on` a dependency itself (its app.json, not transitively;
+    /// [`crate::program::topology::DependencyGraph::direct_of`]).
+    fn depends_directly(&self, from: AppRef, on: AppRef) -> bool;
     /// Whether `exposing` names `caller` an `internalsVisibleTo` friend.
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool;
     /// [`ProgramGraph::workspace_friendless`].
@@ -255,6 +260,12 @@ pub trait IndexReads {
         graph: &dyn GraphReads,
         from_object: &ObjectNode,
     ) -> Vec<&ObjectNodeId>;
+    /// [`ResolveIndex::unplaced_page_report_extensions_in`] (ENG-595).
+    fn unplaced_page_report_extensions_in(
+        &self,
+        graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+    ) -> Vec<&ObjectNodeId>;
     fn object_extends(
         &self,
         graph: &dyn GraphReads,
@@ -323,6 +334,12 @@ impl GraphReads for ProgramGraph {
     }
     fn closure_complete(&self, app: AppRef) -> bool {
         self.topology.closure_complete(app)
+    }
+    fn app_too_old(&self, app: AppRef) -> bool {
+        self.topology.app_too_old(app)
+    }
+    fn depends_directly(&self, from: AppRef, on: AppRef) -> bool {
+        self.topology.direct_of(from).contains(&on)
     }
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool {
         self.friends
@@ -501,6 +518,14 @@ impl IndexReads for ResolveIndex {
         ResolveIndex::guid_targeted_table_extensions_in(self, graph.raw(Token(())), from_object)
             .collect()
     }
+    fn unplaced_page_report_extensions_in(
+        &self,
+        graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+    ) -> Vec<&ObjectNodeId> {
+        ResolveIndex::unplaced_page_report_extensions_in(self, graph.raw(Token(())), from_object)
+            .collect()
+    }
     fn object_extends(
         &self,
         graph: &dyn GraphReads,
@@ -570,6 +595,8 @@ pub enum Query {
     ResolveObjectByNumber(AppRef, ObjectKind, i64),
     Closure(AppRef),
     ClosureComplete(AppRef),
+    AppTooOld(AppRef),
+    DependsDirectly(AppRef, AppRef),
     IsFriend(AppRef, AppRef),
     WorkspaceFriendless,
     NoImplicitWith(AppRef),
@@ -595,6 +622,7 @@ pub enum Query {
     TableScopeMayHaveField(AppRef, ObjectNodeId, String),
     UntargetedTableExtensionsIn(AppRef),
     GuidTargetedTableExtensionsIn(AppRef),
+    UnplacedPageReportExtensionsIn(AppRef),
     ObjectExtends(ObjectNodeId, ObjectNodeId),
     SurfaceGet(RoutineNodeId),
 }
@@ -692,6 +720,14 @@ impl GraphReads for Recorder<'_> {
     fn closure_complete(&self, app: AppRef) -> bool {
         let _g = self.note(Query::ClosureComplete(app));
         GraphReads::closure_complete(self.graph, app)
+    }
+    fn app_too_old(&self, app: AppRef) -> bool {
+        let _g = self.note(Query::AppTooOld(app));
+        GraphReads::app_too_old(self.graph, app)
+    }
+    fn depends_directly(&self, from: AppRef, on: AppRef) -> bool {
+        let _g = self.note(Query::DependsDirectly(from, on));
+        GraphReads::depends_directly(self.graph, from, on)
     }
     fn is_friend(&self, exposing: AppRef, caller: AppRef) -> bool {
         let _g = self.note(Query::IsFriend(exposing, caller));
@@ -884,6 +920,14 @@ impl IndexReads for Recorder<'_> {
     ) -> Vec<&ObjectNodeId> {
         let _g = self.note(Query::GuidTargetedTableExtensionsIn(from_object.id.app));
         IndexReads::guid_targeted_table_extensions_in(self.index, self.graph, from_object)
+    }
+    fn unplaced_page_report_extensions_in(
+        &self,
+        _graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+    ) -> Vec<&ObjectNodeId> {
+        let _g = self.note(Query::UnplacedPageReportExtensionsIn(from_object.id.app));
+        IndexReads::unplaced_page_report_extensions_in(self.index, self.graph, from_object)
     }
     fn object_extends(
         &self,

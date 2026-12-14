@@ -5096,7 +5096,9 @@ fn review_r15_probes() {
     assert_eq!(by_holder(&p), [m("C1")], "restored: {p}");
     let p = touches(d.path(), "I Glob", "Zed", &[]);
     assert!(by_holder(&p).is_empty(), "restored: {p}");
-    // A pragma inside the page: not known which reading applies.
+    // A pragma inside the page. ENG-595 (reviews r1, alc probe `partial2`): alc reads the state
+    // where the object starts, so the inner `restore` changes nothing: the pragma before the
+    // page holds, and `Pic` is the global (was: not known, a candidate).
     let inside = R15_I1.replacen(
         "    var\n        Pic",
         "#pragma implicitwith restore\n    var\n        Pic",
@@ -5105,11 +5107,59 @@ fn review_r15_probes() {
     assert_ne!(inside, R15_I1, "fixture: the inner pragma is placed");
     let d = r12_ws(&[("i1.al", &inside)]);
     let p = touches(d.path(), "I Glob", "Zed", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "inside: {p}");
+    // ENG-595 twin: a pragma in an `#if` arm before the page: which state holds where the page
+    // starts depends on the build, so which reading applies is not known: a candidate.
+    let in_arm = R15_I1.replacen(
+        "page 50102",
+        "#if X\n#pragma implicitwith restore\n#endif\npage 50102",
+        1,
+    );
+    assert_ne!(in_arm, R15_I1, "fixture: the pragma in an arm is placed");
+    let d = r12_ws(&[("i1.al", &in_arm)]);
+    let p = touches(d.path(), "I Glob", "Zed", &[]);
     assert_eq!(
         by_holder(&p),
         [("C1".to_string(), "implicit-with-not-decided".to_string())],
-        "inside: {p}"
+        "in an arm: {p}"
     );
+}
+
+/// ENG-595 (reviews r2, F1): a report's columns sit in its request page, where implicit `with`
+/// is on when the request page's state OR the report's is on (alc 18.0.41, probe `partial2`).
+/// Hand-stated precondition: the pragma before the report disables it, a `restore` before
+/// `requestpage` turns it back on there, so the request page's `C2` (`Code`) and `C1`
+/// (`Pic.Zed`, `Pic` also a host field) bind the host table "I Host".
+#[test]
+fn eng595_a_request_page_reads_its_own_implicit_with() {
+    let by_holder = |p: &Value| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> =
+            r12_rows(p).into_iter().map(|(_, h, _, c)| (h, c)).collect();
+        v.sort();
+        v
+    };
+    let m = |h: &str| (h.to_string(), String::new());
+    let report = |restore: &str| {
+        format!(
+            "{}report 50103 \"I Rep\"\n{{\n{restore}    requestpage\n    {{\n        SourceTable = \"I Host\";\n        layout {{ area(Content) {{ field(C1; Pic.Zed) {{ }} field(C2; Code) {{ }} }} }}\n    }}\n    var\n        Pic: Record \"I Glob\";\n}}\n",
+            R15_I1.split("page 50102").next().unwrap()
+        )
+    };
+    // Report off, request page on: on in the request page.
+    let d = r12_ws(&[("i1.al", &report("#pragma implicitwith restore\n"))]);
+    let p = touches(d.path(), "I Host", "Code", &[]);
+    assert!(by_holder(&p).contains(&m("C2")), "request page on: {p}");
+    let p = touches(d.path(), "I Host", "Pic", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "request page on: {p}");
+    // Twin: both off, the request page too: the global's field, never the host's.
+    let d = r12_ws(&[("i1.al", &report(""))]);
+    let p = touches(d.path(), "I Host", "Code", &[]);
+    assert!(
+        by_holder(&p).iter().all(|(h, _)| h != "C2"),
+        "both off: {p}"
+    );
+    let p = touches(d.path(), "I Glob", "Zed", &[]);
+    assert_eq!(by_holder(&p), [m("C1")], "both off: {p}");
 }
 
 /// Fable r15's probe `i1.al`, with a bare column `C2` added.

@@ -111,6 +111,68 @@ fn page_columns_by_expression_shape() {
     );
 }
 
+/// ENG-595: a report's request page tables are read twice, by this pass and by the lowerer
+/// (`ObjectDecl::request_page_tables`, for the resolver). Both copies agree on every report of
+/// the corpus fixtures and on each `#if` shape (an arm around the property, around the request
+/// page, in the value, in a split declaration, in a var-section tail). Break: in
+/// `lower/mod.rs`, drop the `PreprocSplitVarSectionTail` descent -> the var-tail shape fails.
+#[test]
+fn the_lowerer_reads_the_same_request_page_tables() {
+    let shapes = [
+        "namespace My.Ns;\nreport 50100 \"R A\"\n{\n    requestpage\n    {\n#if CLEAN\n        SourceTable = \"Sales Header\";\n#else\n        SourceTable = Ns.\"Sales Line\";\n#endif\n    }\n}\n",
+        "report 50101 \"R B\"\n{\n#if CLEAN\n    requestpage\n    {\n        SourceTable = Customer;\n    }\n#else\n    requestpage\n    {\n        SourceTable = Vendor;\n    }\n#endif\n}\n",
+        "#if CLEAN\nreport 50102 \"R C\"\n#else\nreport 50102 \"R C Old\"\n#endif\n{\n    requestpage\n    {\n        SourceTable = \"Item\";\n    }\n}\n",
+        "report 50105 \"R F\"\n{\n    var\n        X: Integer;\n#if CLEAN\n        Y: Integer;\n\n    requestpage\n    {\n        SourceTable = \"Item\";\n    }\n#else\n        Y: Decimal;\n\n    requestpage\n    {\n        SourceTable = \"Vendor\";\n    }\n#endif\n}\n",
+        "report 50107 \"R H\"\n{\n    requestpage\n    {\n        SourceTable =\n#if CLEAN\n            \"Item\"\n#else\n            \"Vendor\"\n#endif\n            ;\n    }\n}\n",
+    ];
+    let mut sources: Vec<(String, String)> = shapes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (format!("shape {i}"), s.to_string()))
+        .collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
+    let mut dirs = vec![root.join("r0-corpus"), root.join("fixtures")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).expect("a readable dir") {
+            let p = e.expect("an entry").path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "al")
+                && let Ok(src) = std::fs::read_to_string(&p)
+            {
+                sources.push((p.display().to_string(), src));
+            }
+        }
+    }
+    let (mut reports, mut with_tables, mut wrong) = (0, 0, Vec::new());
+    for (name, src) in &sources {
+        let refs = decl(src);
+        for o in parse(src).objects {
+            if o.kind != crate::ir::ObjectKind::Report {
+                continue;
+            }
+            reports += 1;
+            let pass = refs
+                .iter()
+                .find(|d| d.kind == o.kind && d.start == o.origin.byte().start)
+                .map(|d| d.request_page_tables.clone())
+                .unwrap_or_default();
+            with_tables += usize::from(!pass.is_empty());
+            if pass != o.request_page_tables {
+                wrong.push(format!(
+                    "{name}: pass {pass:?}, lowerer {:?}",
+                    o.request_page_tables
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    assert!(
+        with_tables > shapes.len() && reports > with_tables,
+        "precondition: reports with and without a request page table ({reports}, {with_tables})"
+    );
+}
+
 #[test]
 fn request_page_columns_and_their_source_table() {
     let src = r#"report 50104 R
@@ -911,8 +973,9 @@ table 50100 T
 }
 
 /// Fable r15: `#pragma implicitwith disable` / `restore` decide each object's
-/// implicit-`with` state where it starts; a pragma inside an object, or in an
-/// `#if` arm before it, leaves it not known.
+/// implicit-`with` state where it starts; a pragma in an `#if` arm before it
+/// leaves it not known. ENG-595: a pragma inside an object does not change that
+/// object's state (it does count for the objects after it).
 ///
 /// The walk that finds the pragmas is a loop (a recursive one overflowed
 /// `parse::tests`' 1 MiB-stack deep-expression tests from r15 to r17, found by
@@ -950,10 +1013,100 @@ table 50105 F { }
             ("A".to_string(), Some(false)),
             ("B".to_string(), Some(true)),
             ("C".to_string(), Some(false)),
-            ("D".to_string(), None),
+            // ENG-595: a pragma inside the object leaves its header's state (alc 18.0.41,
+            // probe `partial2`); was `None`.
+            ("D".to_string(), Some(false)),
             ("E".to_string(), None),
             ("F".to_string(), Some(true)),
         ]
+    );
+}
+
+/// ENG-595 (alc 18.0.41, probe `partial2`): the object's state is the one at its
+/// header, the request page's the one at `requestpage`, and the request pages
+/// are recorded. Shapes R1 (off at the header, restored before `requestpage`),
+/// R2 (on at the header, off before `requestpage`), P2 (a pragma between the
+/// header and `{`), and two request pages in `#if` arms that read differently.
+#[test]
+fn implicit_with_state_at_header_and_request_page() {
+    let src = r#"#pragma implicitwith disable
+report 50130 R1
+{
+#pragma implicitwith restore
+    requestpage
+    {
+    }
+}
+report 50131 R2
+{
+#pragma implicitwith disable
+    requestpage
+    {
+    }
+#pragma implicitwith restore
+}
+page 50121 P2
+#pragma implicitwith disable
+{
+}
+#pragma implicitwith restore
+report 50132 R3
+{
+#if X
+    requestpage
+    {
+    }
+#else
+#pragma implicitwith disable
+    requestpage
+    {
+    }
+#endif
+}
+"#;
+    let af = parse(src);
+    let got: Vec<(&str, Option<bool>, Option<bool>, usize)> = af
+        .objects
+        .iter()
+        .map(|o| {
+            (
+                o.name.as_str(),
+                o.implicit_with_off,
+                o.request_page_implicit_with_off,
+                o.request_pages.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("R1", Some(true), Some(false), 1),
+            ("R2", Some(false), Some(true), 1),
+            // The `disable` after P2's header is in force from there on.
+            ("P2", Some(false), Some(false), 0),
+            ("R3", Some(false), None, 2),
+        ]
+    );
+}
+
+/// ENG-595: a codeunit's `TableNo` set in some builds only is marked as a page's
+/// `SourceTable` is (`ObjectDecl::source_table_in_some_builds`); set in every
+/// build, or not at all, it is not.
+#[test]
+fn a_table_no_in_some_builds_is_marked() {
+    let marked = |props: &str| {
+        parse(&format!("codeunit 50100 C\n{{\n{props}\n}}\n")).objects[0]
+            .source_table_in_some_builds
+    };
+    assert!(!marked("    TableNo = \"T\";"), "unconditional");
+    assert!(!marked(""), "none");
+    assert!(
+        marked("#if X\n    TableNo = \"T\";\n#endif"),
+        "#if, no #else"
+    );
+    assert!(
+        !marked("#if X\n    TableNo = \"T\";\n#else\n    TableNo = \"U\";\n#endif"),
+        "every arm"
     );
 }
 

@@ -72,12 +72,37 @@ pub struct ObjectDecl {
     /// ENG-163 (Fable r15): `#pragma implicitwith disable` in effect for the
     /// whole object (`Some(true)`: a bare name never binds the host's field,
     /// as under the app's `NoImplicitWith`), not in effect (`Some(false)`, the
-    /// default), or not known (`None`: an `implicitwith` pragma inside the
-    /// object, or in an `#if` arm before it). ENG-266 (Fable r4 P3-2): alc
-    /// 18.0.41 keeps implicit `with` on after a `#pragma implicitwith disable`
-    /// placed inside a page (AL0604 on each bare source-table call, probe
-    /// `fr4/inside`); `None` reads such a page as undecided, the safe side.
+    /// default), or not known (`None`: the last `implicitwith` pragma before the
+    /// object sits in an `#if` arm, or names no known state). ENG-595: the state
+    /// in force at the object's header, read from the last pragma BEFORE the
+    /// object; a pragma inside the object does not change it (alc 18.0.41, probes
+    /// `fr4/inside`, `partial`, `partial2`: a page, a `TableNo` `OnRun` and a
+    /// report's own triggers keep the header's state). A request page has its
+    /// own: [`Self::request_page_implicit_with_off`].
     pub implicit_with_off: Option<bool>,
+    /// ENG-595: the `requestpage` sections (report, XMLport, report extension), every `#if`
+    /// arm's, document order; empty for every other kind. A routine whose origin starts
+    /// inside one is the request page's (its own triggers and its controls' triggers).
+    pub request_pages: Vec<Origin>,
+    /// ENG-595: the `implicitwith` state in force at the `requestpage` keyword (the last
+    /// pragma before it, inside the object or before it), read as [`Self::implicit_with_off`]
+    /// reads the header's: `None` when that pragma sits in an `#if` arm or names no known
+    /// state, or when two request pages (`#if` arms) read differently. alc 18.0.41 (probe
+    /// `partial2`): a request page's routines see its table when this state OR the object's
+    /// is on; the object's other routines only when the object's is on. Equal to
+    /// [`Self::implicit_with_off`] when there is no request page.
+    pub request_page_implicit_with_off: Option<bool>,
+    /// ENG-595: a report's or XMLport's request-page `SourceTable` value(s) as written (quotes
+    /// and any namespace kept), one per `#if` arm; empty for every other kind and when the
+    /// request page declares none. A bare call in the object looks in that table first (alc
+    /// 18.0.41). For a report, the same values as [`ObjectDeclaredRefs::request_page_tables`]
+    /// (which skips XMLports), read without that pass.
+    pub request_page_tables: Vec<String>,
+    /// ENG-595: some build may have no implicit record table: a page's `SourceTable`, a
+    /// codeunit's `TableNo`, or a report's or XMLport's request page `SourceTable`, is set in
+    /// some `#if` arms only (for a request page also: the request page sits in an arm). A bare
+    /// call there is undecided.
+    pub source_table_in_some_builds: bool,
     /// ENG-163: parallel to `keys`: the key's member list holds an `#if` group,
     /// or its header is split across arms, or it sits in an arm, so some
     /// builds may declare other members (review sol r11).
@@ -929,12 +954,18 @@ impl ObjectDecl {
             using_namespaces,
             using_namespaces_in_arms,
             implicit_with_off: _,
+            request_pages,
+            request_page_implicit_with_off: _,
+            request_page_tables,
+            source_table_in_some_builds: _,
             keys_conditional,
             dataitem_tables_written,
             conditional: _,
             origin: _,
         } = self;
         exact_size(using_namespaces_in_arms);
+        exact_size(request_page_tables);
+        exact_size(request_pages);
         exact_size(dataitem_tables_written);
         exact_size(using_namespaces);
         exact_size(keys_conditional);

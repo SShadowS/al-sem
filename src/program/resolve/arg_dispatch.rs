@@ -124,7 +124,7 @@ use crate::program::resolve::receiver::{
     unquote_identifier,
 };
 use crate::program::resolve::resolver::{
-    resolve_bare, resolve_member, routine_node_for_type_query,
+    resolve_bare_in_routine, resolve_member, routine_node_for_type_query,
 };
 use crate::program::sig_fp::normalize_type_text;
 
@@ -877,7 +877,28 @@ fn type_one_arg(
                             literal_kind: None,
                             var_passable: true,
                         },
-                        _ => ArgDispatchInfo::untyped(),
+                        // ENG-613: a table extension's record whose table does not resolve
+                        // is still a `Record` of its target as written (only
+                        // `resolver::written_record` reads it; untyped for every pick). Not
+                        // when the target was written qualified (reviews r2, Fable N2): the
+                        // node keeps only its last segment, and a namespace is never dropped.
+                        _ => match object_by_id(graph, from)
+                            .filter(|o| o.id.kind == ObjectKind::TableExtension)
+                            .filter(|o| {
+                                crate::program::resolve::receiver::decl_of(o, file, routine)
+                                    .is_some_and(|d| d.extends_namespace.is_none())
+                            })
+                            .and_then(|o| o.extends_target.as_deref())
+                        {
+                            Some(target) => ArgDispatchInfo {
+                                exact_text: Some(normalize_type_text(&format!(
+                                    "Record \"{target}\""
+                                ))),
+                                var_passable: true,
+                                ..ArgDispatchInfo::untyped()
+                            },
+                            None => ArgDispatchInfo::untyped(),
+                        },
                     }
                 }
                 // Not in caller scope, inside an object with an implicit
@@ -1248,6 +1269,7 @@ fn type_one_arg(
         } => match &file.ir.expr(*function).kind {
             ExprKind::Identifier(fname) | ExprKind::QuotedIdentifier(fname) => {
                 type_call_result_arg_bare(
+                    file,
                     fname,
                     inner_args.len(),
                     routine,
@@ -1478,6 +1500,7 @@ fn type_one_arg(
 ///    / an unproven builtin-precedence collision).
 #[allow(clippy::too_many_arguments)]
 fn type_call_result_arg_bare(
+    file: &AlFile,
     fname: &str,
     inner_arity: usize,
     routine: &RoutineDecl,
@@ -1506,7 +1529,9 @@ fn type_call_result_arg_bare(
     let Some(from_object) = object_by_id(graph, from) else {
         return ArgDispatchInfo::untyped();
     };
-    let (_shape, routes) = resolve_bare(
+    let (_shape, routes) = resolve_bare_in_routine(
+        file,
+        routine,
         from_object,
         &fname_lc,
         inner_arity,
@@ -4207,6 +4232,7 @@ mod tests {
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![FieldNode {
                 name_lc: field_name_lc.into(),
@@ -4241,6 +4267,7 @@ mod tests {
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -4980,6 +5007,7 @@ codeunit 50100 "C"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -5006,6 +5034,7 @@ codeunit 50100 "C"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -5180,6 +5209,7 @@ codeunit 50700 "Caller"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -5230,6 +5260,7 @@ codeunit 50700 "Caller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -5316,6 +5347,7 @@ codeunit 50700 "Caller"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],

@@ -160,6 +160,8 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
             c.classify(&mut h);
         }
         Query::ClosureComplete(app) => g.closure_complete(*app).classify(&mut h),
+        Query::AppTooOld(app) => g.app_too_old(*app).classify(&mut h),
+        Query::DependsDirectly(a, b) => g.depends_directly(*a, *b).classify(&mut h),
         Query::IsFriend(a, b) => g.is_friend(*a, *b).classify(&mut h),
         Query::WorkspaceFriendless => g.workspace_friendless().classify(&mut h),
         Query::NoImplicitWith(app) => g.no_implicit_with(*app).classify(&mut h),
@@ -224,6 +226,14 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
             let ids: Vec<_> = s
                 .index
                 .guid_targeted_table_extensions_from(s.graph, *app)
+                .cloned()
+                .collect();
+            ids.classify(&mut h);
+        }
+        Query::UnplacedPageReportExtensionsIn(app) => {
+            let ids: Vec<_> = s
+                .index
+                .unplaced_page_report_extensions_from(s.graph, *app)
                 .cloned()
                 .collect();
             ids.classify(&mut h);

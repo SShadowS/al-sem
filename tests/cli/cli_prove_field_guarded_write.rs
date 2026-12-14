@@ -1012,7 +1012,16 @@ fn a_bare_table_method_under_with_runs_on_the_with_record() {
         Some("unknown"),
         "RefWith: {v:#}"
     );
-    for routine in ["DoIt", "DoGlobal", "BareWith"] {
+    // ENG-595: `Outer`'s `ClearBuffer()` sits inside `with Phys do`; the call site does not
+    // carry Phys, and the table declares `ClearBuffer` itself, so the call is undecided (both
+    // readings bind the same routine here; ENG-605 carries X and makes it definite): unknown.
+    let v = answer("DoIt");
+    assert_eq!(
+        v["payload"]["result"]["answer"].as_str(),
+        Some("unknown"),
+        "DoIt: {v:#}"
+    );
+    for routine in ["DoGlobal", "BareWith"] {
         let v = answer(routine);
         let r = &v["payload"]["result"];
         assert_eq!(r["answer"].as_str(), Some("yes"), "{routine}: {v:#}");

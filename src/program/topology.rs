@@ -13,9 +13,23 @@ pub struct DependencyGraph {
     /// ENG-492: the apps that declare a dependency the snapshot does not hold as declared, and
     /// (ENG-584) the apps loaded below a version an app the workspace needs declares.
     missing_dep: HashSet<AppRef>,
+    /// ENG-595 (reviews r2, sol 6): the apps loaded below a version an app the workspace needs
+    /// declares (ENG-584's rule): the version that runs may declare more than this one.
+    too_old: HashSet<AppRef>,
 }
 
 impl DependencyGraph {
+    /// `app` is itself loaded below a version required (and so not loaded as declared).
+    pub fn add_too_old(&mut self, app: AppRef) {
+        self.too_old.insert(app);
+        self.missing_dep.insert(app);
+    }
+
+    /// Whether `app` itself is loaded below a version an app the workspace needs declares.
+    pub fn app_too_old(&self, app: AppRef) -> bool {
+        self.too_old.contains(&app)
+    }
+
     pub fn add_dependency(&mut self, from: AppRef, on: AppRef) {
         let deps = self.direct.entry(from).or_default();
         if !deps.contains(&on) {

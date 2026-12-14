@@ -8349,16 +8349,11 @@ fn resolve_module_pick_first_base_function_callers_are_a_known_allowlist() {
 
     // (file_name, expected trimmed production call-site line).
     let expected: Vec<(&str, &str)> = vec![
-        // `resolve_bare_with_args`'s scope check (ENG-80; ENG-266 moved it into the
-        // `if` condition, so the line lost its `;`): only an unresolved base is unsearched.
-        (
-            "resolver.rs",
-            ".and_then(|t| graph.resolve_object(from_object.id.app, base_kind, t))",
-        ),
-        (
-            "resolver.rs",
-            "&& let Some(base_obj) = graph.resolve_object(from_object.id.app, base_kind, extends_target)",
-        ),
+        // (ENG-613: an extension's base, for the bare call's scope check, Step 2
+        // (`resolve_in_extension_base`, also `this.X()`), the one overload set
+        // (`resolve_in_extension_set`) and `bare_record_op_is_a_call`, goes through
+        // `resolver::extension_base`, i.e. `resolve_object_ref`: a base that is not one
+        // object leaves the call undecided, never "no candidate".)
         (
             "resolver.rs",
             "graph.resolve_object(from, object_kind, target_ref)",
@@ -8545,6 +8540,11 @@ fn ws_bare_implicit_rec_page_source_table_proc_resolves_via_step3() {
 /// declares its OWN `GetName`. Step 1 (own object) must win — the bare call
 /// must resolve to THIS PAGE's `GetName`, never reaching Step 3, even though
 /// Step 3 would have found a matching candidate too.
+///
+/// ENG-595: reversed. alc 18.0.41 looks a bare name up in the page's source table before
+/// the page itself (`/work/.al-sem/engine-notes/eng595/SCOPES.md`), so the call is the
+/// TABLE's `GetDisplayText`. The test's name is the pre-ENG-595 claim; the sample is
+/// unchanged.
 #[test]
 fn ws_bare_implicit_rec_own_object_shadows_step3() {
     let report = ws_bare_implicit_rec_report();
@@ -8558,13 +8558,13 @@ fn ws_bare_implicit_rec_own_object_shadows_step3() {
     assert_eq!(rid.name_lc, "getdisplaytext");
     assert_eq!(
         rid.object.kind,
-        ObjectKind::Page,
-        "must resolve to the PAGE's own GetName, not the table's; got {:?}",
+        ObjectKind::Table,
+        "ENG-595: the source table's GetName before the page's own (alc); got {:?}",
         rid.object
     );
     assert!(
-        rid.object.id_equals_number(50972),
-        "must resolve to IR Page B itself (id 50972); got {:?}",
+        rid.object.id_equals_number(50970),
+        "must resolve to \"IR Table A\" (id 50970); got {:?}",
         rid.object
     );
 }
@@ -8725,6 +8725,11 @@ fn ws_bare_implicit_rec_table_own_trigger_resolves_via_step1_not_step3() {
 /// (implicit-Rec) in `resolve_bare`'s precedence order. This pins
 /// PRE-EXISTING ordering (Task 3 does not change Steps 1-2); Step 3 merely
 /// stays unreached here.
+///
+/// ENG-595: reversed. alc 18.0.41 looks a bare name up in the base page's source table
+/// before the page extension and its base page (`/work/.al-sem/engine-notes/eng595/
+/// SCOPES.md`), so the call is the SOURCE TABLE's `Foo`. The test's name is the pre-ENG-595
+/// claim; the sample is unchanged.
 #[test]
 fn ws_bare_implicit_rec_pageext_base_precedes_step3_source_table() {
     let report = ws_bare_implicit_rec_report();
@@ -8738,15 +8743,13 @@ fn ws_bare_implicit_rec_pageext_base_precedes_step3_source_table() {
     assert_eq!(rid.name_lc, "foo");
     assert_eq!(
         rid.object.kind,
-        ObjectKind::Page,
-        "must resolve to the BASE PAGE's Foo (Step 2), not the SourceTable's \
-         (Step 3); got {:?}",
+        ObjectKind::Table,
+        "ENG-595: the source table's Foo before the base page's (alc); got {:?}",
         rid.object
     );
     assert!(
-        rid.object.id_equals_number(50988),
-        "must resolve to \"IR PageExt Base Page\" (id 50988), NOT \
-         \"IR PageExt Src Table\" (id 50987); got {:?}",
+        rid.object.id_equals_number(50987),
+        "must resolve to \"IR PageExt Src Table\" (id 50987); got {:?}",
         rid.object
     );
 }
@@ -8758,11 +8761,13 @@ fn ws_bare_implicit_rec_pageext_base_precedes_step3_source_table() {
 /// compiler binds a bare call there to the dataitem table's procedure (probe,
 /// alc 18.0.41.45789: compiles in `OnAfterGetRecord`; the same call in a report
 /// procedure fails with `AL0118: The name 'IsSpecial' does not exist in the
-/// current context`). So it now resolves to the table's `Foo`. The
-/// Codeunit+TableNo case still never resolves bare: its implicit Rec is typed
-/// for EXPLICIT `Rec.Foo()` calls only.
+/// current context`). So it now resolves to the table's `Foo`.
+///
+/// REBASELINE (ENG-595): a `TableNo` codeunit's `OnRun` binds a bare call to the
+/// record's table too (alc 18.0.41, SCOPES.md "Places"), so the codeunit's call
+/// resolves to the table's `Foo` as well.
 #[test]
-fn ws_bare_implicit_rec_report_dataitem_resolves_codeunit_tableno_stays_unknown() {
+fn ws_bare_implicit_rec_report_dataitem_and_codeunit_tableno_resolve() {
     let report = ws_bare_implicit_rec_report();
 
     let report_edges = edges_for_object_routine(&report, 50991, "onaftergetrecord");
@@ -8785,12 +8790,11 @@ fn ws_bare_implicit_rec_report_dataitem_resolves_codeunit_tableno_stays_unknown(
         "IR Strict Kind CU2.OnRun has 1 call obligation"
     );
     let cu_route = &cu_edges[0].edge.routes[0];
-    assert_eq!(cu_route.target, RouteTarget::Unresolved);
-    assert!(
-        matches!(cu_route.evidence, Evidence::Unknown(_)),
-        "Codeunit is structurally excluded from Step 3 even WITH a matching \
-         TableNo; got {cu_route:?}"
-    );
+    let RouteTarget::Routine(ref rid) = cu_route.target else {
+        panic!("a TableNo OnRun's bare call reaches the table; got {cu_route:?}");
+    };
+    assert_eq!(rid.name_lc, "foo");
+    assert_eq!(rid.object.kind, ObjectKind::Table);
 }
 
 // ---------------------------------------------------------------------------

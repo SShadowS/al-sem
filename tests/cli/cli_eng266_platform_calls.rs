@@ -414,6 +414,23 @@ codeunit 50703 "M Rows"
         Commit();
     end;
 
+    // M12W (ENG-595): M12 with the commit itself inside the `with`.
+    procedure A12W()
+    var
+        L: Record "M T";
+    begin
+        L.Insert(); // M12WA
+        Mid12W();
+        L.Modify(); // M12WB
+    end;
+
+    procedure Mid12W()
+    var
+        L: Record "M T";
+    begin
+        with L do Commit();
+    end;
+
     // M13: the other callers questions through a marked caller.
     procedure Mid13()
     var
@@ -670,6 +687,8 @@ fn m3_callers_walk_through_a_marked_caller_is_unknown() {
 /// M4 (§3.2 down: admission and coverage): `R4` calls `Mid4`, whose `Message` is decided but
 /// which is marked. The witness's path passes `Mid4`: `reaches-ui` unknown; nothing commits,
 /// yet `may-commit` reads unknown through the coverage. Control: yes / no.
+/// ENG-595: the `Message` is before the `with` in a clean parse, so `reaches-ui` reads yes
+/// (the witness ran before the undecided code); `may-commit` stays unknown.
 ///
 /// Red: "admit witnesses from marked routines" gives `reaches-ui` yes; "the coverage reason
 /// omitted" gives `may-commit` no.
@@ -686,20 +705,24 @@ fn m4_a_marked_callee_reaches_its_root() {
         "no",
         "control commit",
     );
-    assert_undecided(&prove(&marked, "M Rows::R4", "reaches-ui"), "reaches-ui");
+    // ENG-595: `Mid4`'s `Message` comes before its `with` and the file parses clean, so it is
+    // the platform's: the witness stands (it ran before the undecided `Clear`).
+    let ui = prove(&marked, "M Rows::R4", "reaches-ui");
+    assert_eq!(ui.answer(), "yes", "reaches-ui: {}", ui.raw);
     assert_undecided(&prove(&marked, "M Rows::R4", "may-commit"), "may-commit");
 }
 
-/// M6 (listing label). ENG-382 (design §2): `Mid4`'s `Message` inside `with` is unknown code,
-/// so no `UI_MESSAGE` row is listed at all; `digest` and `explain` of `R4` name
-/// `binding-undecided` as the coverage reason instead. Control: the row, no reason.
+/// M6 (listing label). ENG-382 (design §2): `Mid4`'s `with` holds unknown code (its
+/// `Clear`), so `digest` and `explain` of `R4` name `binding-undecided` as the coverage
+/// reason. Control: no reason. ENG-595: `Mid4`'s `Message` is before the `with` (in a clean
+/// parse), so the `UI_MESSAGE` row is listed on both sides (it read undecided before).
 ///
 /// Red: "drop the coverage reason".
 #[test]
 fn m6_digest_and_explain_label_the_marked_row() {
     let (_a, marked, _b, control) = m_pair();
     let d = digest(&marked, "M Rows::R4");
-    assert!(!d.contains("UI_MESSAGE") && d.contains(MARK), "{d}");
+    assert!(d.contains("UI_MESSAGE") && d.contains(MARK), "{d}");
     let c = digest(&control, "M Rows::R4");
     assert!(
         c.contains("UI_MESSAGE") && !c.contains(MARK),
@@ -729,8 +752,9 @@ fn m6_digest_and_explain_label_the_marked_row() {
 }
 
 /// M7 (coverage): `fingerprint` of `R4` names `binding-undecided` (its coverage is partial).
-/// ENG-382 (design §2): `Mid4`'s undecided `Message`/`Confirm` give no platform fact, so R4
-/// has no facts where the control has its UI facts. A `policy check` rule that
+/// ENG-595: `Mid4`'s `Message` is before its `with` in a clean parse, so it is the
+/// platform's and R4 has its UI fact, as the control does (ENG-382 read it undecided: no
+/// fact). A `policy check` rule that
 /// R4 has no `Confirm`, under `requireCoverage: complete` and `onUnknown: fail-closed`, is
 /// not satisfied (a coverage finding); the control satisfies it (no finding).
 ///
@@ -748,7 +772,7 @@ fn m7_fingerprint_and_policy_read_the_coverage() {
         !cfacts.is_empty(),
         "precondition: the control's facts: {craw}"
     );
-    assert!(facts.is_empty(), "no platform fact: {raw}");
+    assert!(!facts.is_empty(), "the Message's platform fact: {raw}");
 
     const POLICY: &str = r#"version: 1
 defaults:
@@ -887,6 +911,8 @@ fn m10_a_marked_side_cone_blocks_a_yes() {
 /// M12 (`commit_between`, route and side cone): `A12` inserts (A), calls `Mid12` (marked,
 /// committing), then modifies (B). The commit row reads the label `binding-undecided` (and is
 /// blocked), not committed or pending. Control: no mark in the answer.
+/// ENG-595: `Mid12`'s `Commit` follows its `with` in a clean parse, so it is decided: the
+/// control's answer. `A12W`/`Mid12W` (the `Commit` inside the `with`) keep the undecided row.
 ///
 /// Red: "the same in `commit_between`".
 #[test]
@@ -899,8 +925,18 @@ fn m12_commit_between_reads_the_mark() {
     assert!(!c.rests_on_unknown_code(), "control: {}", c.raw);
     assert_ne!(c.answer(), "?", "precondition: answered: {}", c.raw);
     let m = prove_with(&marked, "M Rows::A12", "commit-between", &args);
+    // ENG-595: `Mid12`'s commit is after its `with` in a clean parse, so it is the platform's:
+    // the control's answer. The undecided commit: `A12W` below.
+    assert_eq!(m.answer(), c.answer(), "marked: {}", m.raw);
+    let a = format!("m.al:{}", line_of(M_SRC, "M12WA"));
+    let b = format!("m.al:{}", line_of(M_SRC, "M12WB"));
+    let args = ["--after", a.as_str(), "--before", b.as_str()];
+    let c = prove_with(&control, "M Rows::A12W", "commit-between", &args);
+    assert!(!c.rests_on_unknown_code(), "control W: {}", c.raw);
+    assert_ne!(c.answer(), "?", "precondition: answered: {}", c.raw);
+    let m = prove_with(&marked, "M Rows::A12W", "commit-between", &args);
     // ENG-382: no mark; the undecided commit is unknown code in the region.
-    assert_undecided(&m, "marked");
+    assert_undecided(&m, "marked W");
 }
 
 /// M16 (`commit_between`, a marked callee in a region cone): `A16` inserts (A), calls `Mid16`,
@@ -927,9 +963,9 @@ fn m16_commit_between_reads_a_marked_callee_in_the_cone() {
 /// then calls `Helper13` under `if GuiAllowed then` and under `asserterror`. ENG-382: the
 /// routine mark is gone; unknown code before the calls cannot undo an `asserterror` or a guard,
 /// so each answer is the control's. Blockers: `callers-intercept-errors` has the control's;
-/// `callers-may-run-noninteractive` swaps the control's `unresolved-background-target` (T3's
-/// start, unknown code here: see t3b) for `unrecognized-guard` (ENG-431: the `GuiAllowed`
-/// outside `with` reads undecided).
+/// `callers-may-run-noninteractive` lacks the control's `unresolved-background-target` (T3's
+/// start, unknown code here: see t3b). ENG-595: on a clean parse the `GuiAllowed` outside the
+/// `with` is the platform's, so no `unrecognized-guard` (ENG-431 read it undecided).
 ///
 /// Weaker than the design row: the control's answers are not pinned (HEAD's are read under
 /// "publication data not loaded" too).
@@ -942,12 +978,44 @@ fn m13_other_callers_questions_block_on_a_marked_caller() {
         assert_eq!(m.answer(), c.answer(), "{q}: {}\ncontrol: {}", m.raw, c.raw);
         let mut want = c.blockers();
         if q == "callers-may-run-noninteractive" {
+            // `StartInWith`'s `StartSession` is inside its `with`: undecided, no background start.
             assert!(want.remove("unresolved-background-target"), "{}", c.raw);
-            // ENG-431: a `with` in Mid13 makes its `GuiAllowed` undecided.
-            want.insert("unrecognized-guard".into());
+            // ENG-595: no `unrecognized-guard` any more. The file parses clean, so the tree is
+            // trusted: the `GuiAllowed` after the `with` is the platform's (alc reads it so),
+            // not undecided as under ENG-431. A recovered parse: `..._after_a_parse_error` below.
         }
         assert_eq!(m.blockers(), want, "{q}: {}", m.raw);
     }
+}
+
+/// M13 after a parse error (ENG-595): the same `M_SRC` with one broken procedure added, so
+/// the file's parse recovers from an error and the tree is not trusted alone. `Mid13`'s
+/// `with` token then makes the calls after it `Unknown`: the `GuiAllowed` reads undecided
+/// (`unrecognized-guard`) and the answer is unknown. Control: the clean `M_SRC` (m13).
+///
+/// Red: count the scan on a clean parse too (`extract.rs` `WithCtx::for_routine`) → m13
+/// fails; never count it → this test fails.
+#[test]
+fn m13_other_callers_questions_after_a_parse_error() {
+    let at = "    procedure Helper13()";
+    assert_eq!(M_SRC.matches(at).count(), 1, "precondition: one Helper13");
+    let broken = M_SRC.replace(
+        at,
+        "    procedure Broken13()\n    var\n        X: Integer;\n    begin\n        X := ;\n    end;\n\n    procedure Helper13()",
+    );
+    let a = tempfile::tempdir().unwrap();
+    let ws = write_ws(a.path(), M_GUID, "M266", &[("m.al", broken.as_str())], "");
+    let (_b, clean, _c, _) = m_pair();
+    let q = "callers-may-run-noninteractive";
+    let c = prove(&clean, "M Rows::Helper13", q);
+    assert!(
+        !c.blockers().contains("unrecognized-guard"),
+        "clean: {}",
+        c.raw
+    );
+    let m = prove(&ws, "M Rows::Helper13", q);
+    assert_eq!(m.answer(), "unknown", "{}", m.raw);
+    assert!(m.blockers().contains("unrecognized-guard"), "{}", m.raw);
 }
 
 /// `commit-between` of `routine` from the site tagged `a` to the one tagged `b` (both in `m.al`).
@@ -964,7 +1032,9 @@ fn between(ws: &Path, routine: &str, a: &str, b: &str) -> Proved {
 
 /// M17 (sol r3 P1-1): `A17` inserts (A), then `with L do Error('x')`, a commit and B. Control:
 /// the decided `Error` makes B dead, so "no". Marked: `Error` may be `L`'s procedure, which
-/// returns, so B may run after the commit: unknown, blocked binding-undecided.
+/// returns, so B may run after the commit: unknown, blocked binding-undecided. ENG-595: the
+/// commit itself is outside the `with` (a clean parse), so it is decided: B, when reached,
+/// follows it: yes.
 ///
 /// Not a red proof of `between_result`'s root-mark blocker: with that blocker off the answer
 /// stays unknown (X1 green), because the region code already blocks this shape (the marked
@@ -978,8 +1048,9 @@ fn m17_a_tentative_error_gives_no_no_over_a_marked_cone() {
         "control",
     );
     let m = between(&marked, "M Rows::A17", "M17A", "M17B");
-    assert_undecided(&m, "marked");
-    assert!(m.rests_on_unknown_code(), "{}", m.raw);
+    // ENG-595: the commit is after the `with` in a clean parse, so it is the platform's: if
+    // L's `Error` returns, B runs only after that commit. Yes, never the false "no".
+    assert_eq!(m.answer(), "yes", "marked: {}", m.raw);
 }
 
 /// M18 (sol r3 P1-2): A is in `M Run18`'s `OnRun`, run checked by `R18`; B follows the run.
@@ -3187,6 +3258,72 @@ fn f_an_undecided_gui_allowed_guard_on_an_install_path_is_unrecognized() {
     let c = prove(&control, "FI Install::Target", q);
     assert!(c.stopped().contains("gui-allowed"), "control: {}", c.raw);
     let m = prove(&ws, "FI Install::Target", q);
+    // ENG-595: `Target()` is called inside `with L do` too. A `with`'s variable takes a bare
+    // name before the codeunit does (alc 18.0.41), and the call site does not carry L, so the
+    // call itself is undecided and the answer is unknown (ENG-605 makes it definite). The guard
+    // is still read as unrecognized. ENG-382 F's `yes`: the `..._before_a_qualified_call_...`
+    // test below.
+    assert_eq!(m.answer(), "unknown", "{}", m.raw);
+    assert!(m.blockers().contains("unrecognized-guard"), "{}", m.raw);
+    assert!(
+        m.raw.contains("past a GuiAllowed condition not recognized"),
+        "{}",
+        m.raw
+    );
+}
+
+const F_INSTALL_QUALIFIED: &str = r#"table 50780 "FI T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+
+codeunit 50781 "FI Install"
+{
+    Subtype = Install;
+
+    trigger OnInstallAppPerCompany()
+    var
+        L: Record "FI T";
+        H: Codeunit "FI Helper";
+    begin
+        with L do if GuiAllowed then
+            H.Target();
+    end;
+}
+
+codeunit 50782 "FI Helper"
+{
+    procedure Target()
+    begin
+    end;
+}
+"#;
+
+/// ENG-382 review F with a call no `with` can take (ENG-595): the install entry reaches
+/// `Target` only behind an undecided `GuiAllowed` guard, so the unrecognized guard's rule holds:
+/// `yes` with the `unrecognized-guard` blocker and the witness note. Control (no `with`): the
+/// platform's guard stops the path.
+/// DISCRIMINATION: as `f_an_undecided_gui_allowed_guard_on_an_install_path_is_unrecognized`.
+#[test]
+fn f_an_undecided_gui_allowed_guard_before_a_qualified_call_is_unrecognized() {
+    let guid = "e2660000-0000-4000-8000-0000000002f2";
+    let a = tempfile::tempdir().unwrap();
+    let ws = write_ws(
+        a.path(),
+        guid,
+        "FI382Q",
+        &[("f.al", F_INSTALL_QUALIFIED)],
+        "",
+    );
+    let b = tempfile::tempdir().unwrap();
+    let control = write_ws(
+        b.path(),
+        guid,
+        "FI382Q",
+        &[("f.al", without_with(F_INSTALL_QUALIFIED).as_str())],
+        "",
+    );
+    let q = "callers-may-run-noninteractive";
+    let c = prove(&control, "FI Helper::Target", q);
+    assert!(c.stopped().contains("gui-allowed"), "control: {}", c.raw);
+    let m = prove(&ws, "FI Helper::Target", q);
     // ENG-382 F: an unrecognized guard's rule (yes + blocker), not a clean yes.
     assert_eq!(m.answer(), "yes", "{}", m.raw);
     assert!(m.blockers().contains("unrecognized-guard"), "{}", m.raw);

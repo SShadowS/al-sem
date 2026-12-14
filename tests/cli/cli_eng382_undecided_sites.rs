@@ -624,8 +624,8 @@ fn m17_an_undecided_error_keeps_the_insert_error() {
 /// M17's commit-between, its own test (review O: it never ran behind the first row). The
 /// platform `Error` (P) raises, so P does not return from the site and binds no `yes`: the
 /// variants (P=no, the returning U variants yes) allow `yes` or `unknown`.
-// ENG-431: S17's own `Commit()` reads undecided (a `with` in the routine), so the engine says
-// `unknown` (region-unresolved-call) where the rule would allow `yes`.
+// ENG-595: S17's own `Commit()` is after its `with` in a clean parse, so it is decided (under
+// ENG-431 it read undecided and the engine said `unknown`): `yes`, which the rule allows.
 #[test]
 fn m17_an_undecided_error_then_a_commit() {
     row_while(
@@ -634,8 +634,8 @@ fn m17_an_undecided_error_then_a_commit() {
         "commit-between",
         Some(("S17A", "S17B")),
         Kind::May,
-        "unknown",
-        Some("ENG-431"),
+        "yes",
+        None,
         true,
     );
 }
@@ -727,17 +727,15 @@ fn nowrite_unknown_code_before_the_target_is_no_no() {
 fn ui_an_undecided_message_is_no_witness() {
     let f = fixture();
     row(&f, "J Rows::Ui", "reaches-ui", None, Kind::May, "unknown");
-    // ENG-431: UiDecided's decided `Message('y')` reads undecided too (a `with` in the
-    // routine), so the engine says `unknown` where every variant says `yes`.
-    row_while(
+    // ENG-595: UiDecided's `Message('y')` is after its `with` in a clean parse, so it is the
+    // platform's (under ENG-431 it read undecided: `unknown`): `yes`, as every variant says.
+    row(
         &f,
         "J Rows::UiDecided",
         "reaches-ui",
         None,
         Kind::May,
-        "unknown",
-        Some("ENG-431"),
-        false,
+        "yes",
     );
 }
 

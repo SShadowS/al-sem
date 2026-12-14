@@ -1,16 +1,24 @@
 //! Bare-call resolution: resolve an unqualified `Foo()` call to its [`Route`]
 //! target(s), topology-scoped, with evidence and witness.
 //!
-//! # Precedence (first hit wins)
+//! # Precedence (alc 18.0.41, ENG-595; the first place that has the name takes it)
 //!
+//! 0. **Implicit records** — the routine's implicit records, in order
+//!    (`receiver::implicit_rec_of`): a report dataitem's table (then the
+//!    report's request page table), a `TableNo` codeunit's `OnRun` record, a
+//!    report's or XMLport's request page table, a page's (or a page
+//!    extension's base page's) source table. Each is searched BEFORE the own
+//!    object, unless implicit `with` switches it off (a dataitem's never). A
+//!    record whose table cannot be searched leaves the call undecided. This is
+//!    step 3 below, run first for these callers; a table or table extension
+//!    searches its own table after steps 1-2.
 //! 1. **Own object** — a procedure named `name_lc` declared in `from_object`.
 //! 2. **Extension base** — if `from_object` is a `*Extension`, search the base
-//!    object (`TableExtension`→`Table`, `PageExtension`→`Page`, …).
-//! 3. **Implicit-Rec** (beyond-1B.3b Task 3) — a bare call inside a `Table`/
-//!    `Page`/`TableExtension`/`PageExtension` implicitly dispatches to `Rec` as
-//!    a LAST-RESORT fallback, after Steps 1-2 have had first refusal. Every
-//!    other object kind (Codeunit/Report/XmlPort/Query/…) structurally skips
-//!    this step. Gated on `WithState::NoWithProven` (a bare call lexically
+//!    object (`TableExtension`→`Table`, `PageExtension`→`Page`, …). For a page
+//!    or report extension, steps 1-2 and the base's other (sibling) extensions
+//!    are ONE overload set ([`resolve_in_extension_set`]).
+//! 3. **Implicit-Rec** (beyond-1B.3b Task 3) — the record's table search.
+//!    Gated on `WithState::NoWithProven` (a bare call lexically
 //!    inside a `with X do` is NEVER eligible — see [`crate::program::resolve::
 //!    extract::WithState`]) and on [`resolve_in_table_scope`] (Task 2's
 //!    visibility-scoped table∪extensions search). A table-scope candidate that
@@ -124,6 +132,191 @@ fn extension_base_kind(kind: ObjectKind) -> Option<ObjectKind> {
         ObjectKind::PermissionSetExtension => Some(ObjectKind::PermissionSet),
         _ => None,
     }
+}
+
+/// ENG-613: an extension's base, by the fail-closed [`IndexReads::resolve_object_ref`] (as
+/// `receiver::resolve_pageext_base_page` finds a page extension's; the index drops an
+/// `ObsoleteState` `Moved`/`Removed` copy where a live one exists, as `resolve_object` does).
+/// `None`: not an extension kind. `Some(None)`: the base is not known and may declare any
+/// name: the target is no one object (two of the name, outside the closure, or not loaded at
+/// all; code that compiles has a base), or it cannot be read (`#if` copies that extend
+/// different objects).
+fn extension_base<'g>(
+    from_object: &ObjectNode,
+    graph: &'g dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Option<Option<&'g ObjectNode>> {
+    use crate::program::node_extract::ObjectRef;
+    use crate::program::resolve::index::ObjectRefResolution;
+    let kind = extension_base_kind(from_object.id.kind)?;
+    let Some(target) = from_object.extends_target.as_deref() else {
+        return Some(None);
+    };
+    let base_ref = ObjectRef::Name {
+        raw: target.into(),
+        normalized_lc: target.fold_identifier(),
+    };
+    Some(
+        match index.resolve_object_ref(graph, from_object.id.clone(), kind, &base_ref) {
+            ObjectRefResolution::Unique(id) => graph.object_first(&id),
+            ObjectRefResolution::Ambiguous
+            | ObjectRefResolution::OutOfClosure
+            | ObjectRefResolution::Unresolved => None,
+        },
+    )
+}
+
+/// ENG-613: whether an extension's base may hold more than the engine sees: it is not one
+/// object ([`extension_base`] `Some(None)`), or (reviews r2, sol 6) it is another app's whose
+/// app is itself loaded below a version an app needs, so the version that runs may add a better
+/// overload. A missing dependency of the base's app cannot add to the base object (it would
+/// extend its own dependent: a cycle), so the base is known then.
+fn base_not_known(
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    match extension_base(from_object, graph, index) {
+        Some(None) => true,
+        Some(Some(b)) => b.id.app != from_object.id.app && graph.app_too_old(b.id.app),
+        None => false,
+    }
+}
+
+/// ENG-613: whether a hit in an extension whose base is not known still stands. Own object,
+/// base and siblings are one overload set (SCOPES.md "After sol's review"), so an unknown base
+/// may hold a better fit. Two hits cannot lose:
+/// - a call with no arguments: a base procedure that takes it has the same (empty) parameters;
+/// - the own object's one candidate of the call's arity, every argument exactly its parameter
+///   ([`arg_is_exact`]).
+///
+/// An extension's procedure with its base's exact parameters binds the bare call (alc 18.0.41,
+/// probes `owneq`/`owneqx`, SCOPES.md "Own and base with identical parameters": error AL0440 in
+/// one app, only warning AL0523 across apps), as does one that differs from the base's only by
+/// `var` (probe `xvar`, both directions, no diagnostic), and own wins over a sibling (SCOPES.md,
+/// the sibling table). Only a hit that binds routines stands; a miss or an unknown is the base's.
+#[allow(clippy::too_many_arguments)] // the bare call's own identity/lookup inputs.
+fn hit_stands_over_unknown_base(
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    hit: Option<&(DispatchShape, Vec<Route>)>,
+    args: &[ArgDispatchInfo],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+) -> bool {
+    let Some((_, routes)) = hit else {
+        return false;
+    };
+    let binds = |r: &Route| {
+        matches!(
+            r.target,
+            RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
+        )
+    };
+    if routes.is_empty() || !routes.iter().all(binds) {
+        return false;
+    }
+    if arity == 0 {
+        return true;
+    }
+    let mut own = graph
+        .routines_named(&from_object.id, name_lc)
+        .filter(|r| !r.is_trigger && r.id.params_count == arity);
+    let (Some(only), None) = (own.next(), own.next()) else {
+        return false;
+    };
+    // The calling object has code, so its candidate is a source one with declared parameters.
+    let Some(meta) = surface.get(&only.id) else {
+        return false;
+    };
+    matches!(routes.as_slice(), [r] if matches!(&r.target, RouteTarget::Routine(rid) if *rid == only.id))
+        && !meta.parse_incomplete
+        && args.len() == arity
+        && meta.params.len() == arity
+        && meta.params.iter().zip(args).all(|(p, a)| {
+            p.ty.as_deref()
+                .is_some_and(|ty| arg_is_exact(a, ty, p.by_ref, &from_object.id, graph, index))
+        })
+}
+
+/// ENG-613: an argument that is exactly its parameter (declared type text `ty`): not a literal
+/// (a literal converts), a `var` parameter given a var-passable argument, and the same type:
+/// canonical and full text (length included) equal; or, for a `Record` whose table does not
+/// resolve on one side or both, the same table as written ([`written_record`]): two names that
+/// resolve in the same scope denote the same table, loaded or not. Anything not read is not
+/// exact.
+fn arg_is_exact(
+    a: &ArgDispatchInfo,
+    ty: &str,
+    by_ref: bool,
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    use crate::program::resolve::arg_dispatch::dispatch_canonical_type_text;
+    if a.literal_kind.is_some() || (by_ref && !a.var_passable) {
+        return false;
+    }
+    let same_written = || {
+        matches!(
+            (a.exact_text.as_deref().and_then(written_record), written_record(ty)),
+            (Some(arg), Some(param)) if arg == param
+        )
+    };
+    // Reviews r2 (sol 3): a `Record` is exact only by its written name too. The canonical id
+    // drops a namespace (`Record B.T` reads as the loaded `A.T`) and `temporary`.
+    let record = record_type_rest(ty).is_some();
+    if let (Some(arg), Some(param)) = (
+        &a.canonical,
+        dispatch_canonical_type_text(ty, from, graph, index),
+    ) {
+        // An object type's identity is the object; a scalar's text carries its length.
+        return *arg == param
+            && if record {
+                same_written()
+            } else {
+                matches!(
+                    param,
+                    crate::program::resolve::arg_dispatch::CanonicalArgType::Object(_)
+                ) || a.exact_text.as_deref()
+                    == Some(crate::program::sig_fp::normalize_type_text(ty).as_str())
+            };
+    }
+    same_written()
+}
+
+/// What follows the `Record` keyword of a type's text; `None`: not a `Record` type.
+fn record_type_rest(text: &str) -> Option<&str> {
+    let (keyword, rest) = text.trim().split_once(char::is_whitespace)?;
+    keyword.eq_ignore_ascii_case("record").then_some(rest)
+}
+
+/// ENG-613: a `Record` type's table as written: its name's segments (unquoted, folded; more
+/// than one when a namespace qualifies it, never stripped: two namespaces may hold one name),
+/// and whether it is `temporary`. `None`: not a `Record`, or no name (a number, or nothing).
+fn written_record(text: &str) -> Option<(Vec<String>, bool)> {
+    let rest = record_type_rest(text)?.trim();
+    let (name, temporary) = match rest.rsplit_once(char::is_whitespace) {
+        Some((head, last)) if last.eq_ignore_ascii_case("temporary") => (head.trim(), true),
+        _ => (rest, false),
+    };
+    let mut segments = vec![String::new()];
+    let mut quoted = false;
+    for c in name.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '.' if !quoted => segments.push(String::new()),
+            _ => segments.last_mut()?.push(c),
+        }
+    }
+    let segments: Vec<String> = segments
+        .iter()
+        .map(|s| s.trim().fold_identifier())
+        .collect();
+    let number = !name.starts_with('"') && name.parse::<i64>().is_ok();
+    (!number && segments.iter().all(|s| !s.is_empty())).then_some((segments, temporary))
 }
 
 /// Build a `Route` for a resolved routine.
@@ -562,6 +755,39 @@ fn resolve_in_object(
         .copied()
         .filter(|rid| routine_candidate_is_visible(rid, from_object, graph, index))
         .collect();
+    if visible.is_empty() {
+        let reason = access_exclusion_reason(obj_id, name_lc, arity, from_object, graph, index)
+            .unwrap_or(UnknownReason::IndexIntegrationGap);
+        return Some((DispatchShape::Exact, vec![unresolved_route(reason)]));
+    }
+    Some(select_overload(
+        visible.into_iter().map(|rid| (rid, obj_tier)).collect(),
+        graph,
+        index,
+        surface,
+        args,
+        build,
+    ))
+}
+
+/// The pick among a call's visible, arity-matched candidates `visible` (each with its
+/// object's trust tier), as [`resolve_in_object`] makes it for one object and
+/// [`resolve_in_extension_set`] for one overload set over several (ENG-595).
+fn select_overload(
+    visible: Vec<(&RoutineNodeId, TrustTier)>,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    args: &[ArgDispatchInfo],
+    build: &[(String, bool)],
+) -> (DispatchShape, Vec<Route>) {
+    let tier_of = |rid: &RoutineNodeId| {
+        visible
+            .iter()
+            .find(|(r, _)| *r == rid)
+            .map_or(TrustTier::SymbolOnly, |(_, t)| *t)
+    };
+    let visible: Vec<&RoutineNodeId> = visible.iter().map(|(r, _)| *r).collect();
 
     // Build narrowing (S9.0e): overloads that exist only under `#if` arms are
     // candidates only in a build where their arm compiles. A candidate whose
@@ -587,11 +813,6 @@ fn resolve_in_object(
     };
 
     match visible.len() {
-        0 => {
-            let reason = access_exclusion_reason(obj_id, name_lc, arity, from_object, graph, index)
-                .unwrap_or(UnknownReason::IndexIntegrationGap);
-            Some((DispatchShape::Exact, vec![unresolved_route(reason)]))
-        }
         // The lone visible candidate, whether or not access narrowed a larger
         // same-arity set down to it. S9.0e: AL leaves an inaccessible overload
         // out of overload resolution (alc 18.0.41.45789: with `P(Integer)`
@@ -639,15 +860,15 @@ fn resolve_in_object(
             // `routine_is_collapse_marked` call sites enumerated above are
             // unchanged by Task 2 and still emit `OverloadAmbiguous`).
             if routine_is_collapse_marked(rid0, graph) {
-                return Some((
+                return (
                     DispatchShape::Exact,
                     vec![unresolved_route(UnknownReason::AbiCollapsedOverload)],
-                ));
+                );
             }
-            Some((
+            (
                 DispatchShape::Exact,
-                vec![make_routine_route(rid0, obj_tier, surface, graph)],
-            ))
+                vec![make_routine_route(rid0, tier_of(rid0), surface, graph)],
+            )
         }
         // >1 visible: genuine unresolved ambiguity (sigfp-and-ambiguous-
         // reclassification plan, Task 4 — round-2 closer #1 PREVALIDATION):
@@ -689,10 +910,10 @@ fn resolve_in_object(
                     routine_is_collapse_marked(rid, graph) || routine_is_source_aliased(rid, graph)
                 });
             if degraded {
-                return Some((
+                return (
                     DispatchShape::Exact,
                     vec![unresolved_route(UnknownReason::OverloadAmbiguous)],
-                ));
+                );
             }
 
             // Task 2 (argtype-dispatch-and-page-catalog plan; lifted off
@@ -736,25 +957,25 @@ fn resolve_in_object(
                         })
                 {
                     let rid0 = visible[picked_idx];
-                    return Some((
+                    return (
                         DispatchShape::Exact,
-                        vec![make_routine_route(rid0, obj_tier, surface, graph)],
-                    ));
+                        vec![make_routine_route(rid0, tier_of(rid0), surface, graph)],
+                    );
                 }
             }
 
             let candidate_routes: Vec<Route> = visible
                 .iter()
-                .map(|rid| make_routine_route(rid, obj_tier, surface, graph))
+                .map(|rid| make_routine_route(rid, tier_of(rid), surface, graph))
                 .collect();
             if candidate_routes
                 .iter()
                 .any(|r| r.evidence.kind() == EvidenceKind::Unknown)
             {
-                return Some((
+                return (
                     DispatchShape::Exact,
                     vec![unresolved_route(UnknownReason::OverloadAmbiguous)],
-                ));
+                );
             }
             let routes = candidate_routes
                 .into_iter()
@@ -763,7 +984,7 @@ fn resolve_in_object(
                     r
                 })
                 .collect();
-            Some((DispatchShape::AmbiguousOverload, routes))
+            (DispatchShape::AmbiguousOverload, routes)
         }
     }
 }
@@ -1894,8 +2115,8 @@ fn platform_takes_bare_call(name_lc: &str, arity: usize, args: &[ArgDispatchInfo
 /// `with_state` is the call site's [`WithState`] (beyond-1B.3b Task 3): Step 3
 /// (implicit-Rec) only runs when this is `NoWithProven` — see the module doc
 /// and [`WithState`] itself for the two-signal fail-closed soundness
-/// argument. Every OTHER precedence step is unaffected by `with_state` (a
-/// `with` block does not change own-object/extension-base/builtin lookup).
+/// argument. Inside a `with` a name the own object or its base declares is
+/// undecided: the `with`'s variable takes it when it has one (ENG-595).
 ///
 /// Returns `(DispatchShape, Vec<Route>)` (Task 4, sigfp-and-ambiguous-
 /// reclassification plan — the file's own tuple convention, mirroring
@@ -1923,10 +2144,65 @@ pub fn resolve_bare(
         with_state,
         &[],
         &[],
-        None,
-        crate::program::resolve::receiver::ImplicitWith::On,
+        &crate::program::resolve::receiver::RecPlace::of_page_node(
+            from_object,
+            graph,
+            index,
+            crate::program::resolve::receiver::ImplicitWith::On,
+        ),
         &mut true,
     )
+}
+
+/// [`resolve_bare`] for a reader that asks what a bare call in `routine` (declared in `file`)
+/// returns: the same places in the same order as the call search, the dataitem's table and the
+/// object's implicit `with` included (ENG-595). A platform function is no answer when a scope
+/// before it could not be searched (`scope_complete`, review sol finding 6c): the readers type
+/// a value by the answer, and the platform's type would be a guess there.
+#[allow(clippy::too_many_arguments)] // `resolve_bare`'s inputs plus the routine and its file.
+pub(crate) fn resolve_bare_in_routine(
+    file: &al_syntax::ir::AlFile,
+    routine: &al_syntax::ir::RoutineDecl,
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    with_state: WithState,
+) -> (DispatchShape, Vec<Route>) {
+    use crate::program::resolve::receiver::{ImplicitWith, RecPlace, decl_of, implicit_rec_of};
+    let decl = decl_of(from_object, file, routine);
+    // No declaration in `file`: the page's record from its node, its `with` not known.
+    let places = decl.map_or_else(
+        || RecPlace::of_page_node(from_object, graph, index, ImplicitWith::NotKnown),
+        |o| implicit_rec_of(routine, o, from_object, graph, index),
+    );
+    let mut scope_complete = true;
+    let (shape, routes) = resolve_bare_with_args(
+        from_object,
+        name_lc,
+        arity,
+        graph,
+        index,
+        surface,
+        with_state,
+        &[],
+        &[],
+        &places,
+        &mut scope_complete,
+    );
+    if !scope_complete
+        && routes
+            .iter()
+            .any(|r| matches!(r.target, RouteTarget::Builtin(_)))
+    {
+        return (
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::BindingUndecided)],
+        );
+    }
+    (shape, routes)
 }
 
 /// What an extension's base object holds for a member (see
@@ -1935,8 +2211,10 @@ enum ExtensionBase {
     Resolved(DispatchShape, Vec<Route>),
     /// A candidate exists but access excludes it, with the reason.
     Excluded(UnknownReason),
-    /// Not an extension, base unresolved, or no candidate.
+    /// Not an extension, or no candidate.
     Miss,
+    /// ENG-613: the base is not known ([`extension_base`]): it may hold any name.
+    Unknown,
 }
 
 /// An extension's (access-filtered) base-object lookup — the bare call's
@@ -1961,15 +2239,10 @@ fn resolve_in_extension_base(
     args: &[ArgDispatchInfo],
     build: &[(String, bool)],
 ) -> ExtensionBase {
-    // The same audited call site the bare call's Step 2 always had
-    // (`resolve_module_pick_first_base_function_callers_are_a_known_allowlist`).
-    let base_obj = if let Some(base_kind) = extension_base_kind(from_object.id.kind)
-        && let Some(extends_target) = from_object.extends_target.as_deref()
-        && let Some(base_obj) = graph.resolve_object(from_object.id.app, base_kind, extends_target)
-    {
-        base_obj
-    } else {
-        return ExtensionBase::Miss;
+    let base_obj = match extension_base(from_object, graph, index) {
+        Some(Some(base_obj)) => base_obj,
+        Some(None) => return ExtensionBase::Unknown,
+        None => return ExtensionBase::Miss,
     };
     let base_id = base_obj.id.clone();
     let base_tier = base_obj.tier;
@@ -2004,6 +2277,306 @@ fn resolve_in_extension_base(
     }
 }
 
+/// ENG-595: the base's OTHER extensions a page, report or table extension's bare call searches (alc
+/// 18.0.41, SCOPES.md "Access"): each in the caller's app or in an app the caller's app.json
+/// names, and proven to extend the caller's own base (its target resolves to that base, by
+/// identity). `undecided`: an extension that may be such a sibling cannot be placed and may
+/// declare `name_lc` (one that could take a call of `arity`): its target does not resolve
+/// uniquely, it has none (`#if` arms that extend different objects) or a `#<guid>#Name` one, or
+/// the caller's own base does not resolve uniquely (then no sibling can be proven).
+struct Siblings<'a> {
+    found: Vec<(&'a ObjectNodeId, TrustTier)>,
+    undecided: bool,
+}
+
+fn sibling_extensions<'a>(
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    graph: &'a dyn GraphReads,
+    index: &'a dyn IndexReads,
+) -> Siblings<'a> {
+    use crate::program::resolve::receiver::{
+        resolve_pageext_base_page, resolve_reportext_base_report, resolve_tableext_base_table,
+    };
+    let mut out = Siblings {
+        found: Vec::new(),
+        undecided: false,
+    };
+    let kind = from_object.id.kind;
+    if !matches!(
+        kind,
+        ObjectKind::PageExtension | ObjectKind::ReportExtension | ObjectKind::TableExtension
+    ) {
+        return out;
+    }
+    let base_of = |o: &ObjectNode| match kind {
+        ObjectKind::PageExtension => resolve_pageext_base_page(o, graph, index),
+        ObjectKind::ReportExtension => resolve_reportext_base_report(o, graph, index),
+        _ => resolve_tableext_base_table(o, graph, index),
+    };
+    let caller_base = base_of(from_object);
+    let app = from_object.id.app;
+    let reachable = |e: &ObjectNodeId| {
+        *e != from_object.id
+            && e.kind == from_object.id.kind
+            && (e.app == app || graph.depends_directly(app, e.app))
+    };
+    // May `e` hold a candidate of the call (a symbol-only one's arity may be a sentinel)?
+    let declares = |e: &ObjectNodeId, tier: TrustTier| {
+        graph
+            .routines_named(e, name_lc)
+            .any(|r| !r.is_trigger && (tier == TrustTier::SymbolOnly || r.id.params_count == arity))
+    };
+    // The index keys an extension by its target as written: the base's name, or the caller's
+    // own target text when the base is not found.
+    let mut keys: Vec<String> = Vec::new();
+    if let Some(base) = caller_base.as_ref().and_then(|id| graph.object_first(id)) {
+        keys.push(base.name.fold_identifier());
+    }
+    if let Some(t) = from_object.extends_target.as_deref() {
+        let t = t.fold_identifier();
+        if !keys.contains(&t) {
+            keys.push(t);
+        }
+    }
+    let mut seen: Vec<&ObjectNodeId> = Vec::new();
+    for key in &keys {
+        let bucket = match kind {
+            ObjectKind::PageExtension => index.page_extensions_of(key),
+            ObjectKind::ReportExtension => index.report_extensions_of(key),
+            _ => index.table_extensions_of(key),
+        };
+        for e in bucket.iter().filter(|e| reachable(e)) {
+            if seen.contains(&e) {
+                continue;
+            }
+            seen.push(e);
+            let Some(node) = graph.object_first(e) else {
+                continue;
+            };
+            match (&caller_base, base_of(node)) {
+                (Some(caller), Some(b)) if *caller == b => out.found.push((e, node.tier)),
+                // Another object of the same name (namespaces): no sibling.
+                (Some(_), Some(_)) => {}
+                _ => out.undecided |= declares(e, node.tier),
+            }
+        }
+    }
+    // An extension the index lists under no base's name may extend this one.
+    let unplaced: Vec<&ObjectNodeId> = if kind == ObjectKind::TableExtension {
+        index
+            .untargeted_table_extensions_in(graph, from_object)
+            .into_iter()
+            .chain(index.guid_targeted_table_extensions_in(graph, from_object))
+            .collect()
+    } else {
+        index.unplaced_page_report_extensions_in(graph, from_object)
+    };
+    for e in unplaced {
+        if reachable(e)
+            && !seen.contains(&e)
+            && let Some(node) = graph.object_first(e)
+        {
+            out.undecided |= declares(e, node.tier);
+        }
+    }
+    out
+}
+
+/// ENG-595 (review sol finding 6a): whether a bare record operation (`Insert(true)`: the
+/// extractor's `RecordOp` with no receiver, typed on the implicit `Rec`) in a page extension's
+/// `routine` may be no operation of that record: its place is not known to be on (implicit
+/// `with` off or not known), and the base page or a sibling extension declares the name (the
+/// extractor read only the own object's procedures). Then the caller resolves it as the bare
+/// call it is spelled as, which decides between the two or leaves it undecided.
+pub(crate) fn bare_record_op_is_a_call(
+    routine: &al_syntax::ir::RoutineDecl,
+    obj: &al_syntax::ir::ObjectDecl,
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith, implicit_rec_of};
+    if from_object.id.kind != ObjectKind::PageExtension {
+        return false;
+    }
+    let places = implicit_rec_of(routine, obj, from_object, graph, index);
+    // Reviews r2 (sol 1): only a record whose table is known surely takes the op; one that
+    // cannot be searched (no table in some build) may leave it to the base or a sibling.
+    if places
+        .first()
+        .is_some_and(|p| p.with == ImplicitWith::On && matches!(p.rec, ImplicitRec::Table { .. }))
+    {
+        return false;
+    }
+    let declares = |o: &ObjectNodeId| {
+        graph
+            .routines_named(o, name_lc)
+            .any(|r| !r.is_trigger && r.access != Access::Local)
+    };
+    // ENG-613: a base that is not known may declare it.
+    let base_declares = match extension_base(from_object, graph, index) {
+        Some(Some(b)) => declares(&b.id),
+        Some(None) => true,
+        None => false,
+    };
+    let siblings = sibling_extensions(from_object, name_lc, arity, graph, index);
+    base_declares || siblings.undecided || siblings.found.iter().any(|(e, _)| declares(e))
+}
+
+/// ENG-595: what the own object, its base and the base's other extensions hold for a page,
+/// report or table extension's bare call: ONE set of overloads (alc 18.0.41, SCOPES.md "After sol's
+/// review": when only the base's or a sibling's parameters fit, that one takes the call). Each
+/// place admits its candidates by its own access rule: the own object all; the base its
+/// non-`local` ones visible to the caller ([`object_access_visible_from`], `protected`
+/// included); a sibling its public and `protected` ones, and `internal` from its app or a
+/// friend ([`sibling_extensions`]). Where the own object and another place declare the same
+/// parameters, the own object's takes the call (alc: own over sibling; base and sibling is
+/// AL0196, not in code that compiles). Then [`select_overload`] picks among them.
+struct ExtensionSet {
+    hit: Option<(DispatchShape, Vec<Route>)>,
+    /// The base held a candidate that access excludes.
+    excluded: Option<UnknownReason>,
+    /// A sibling that cannot be placed may declare the name ([`Siblings::undecided`]).
+    undecided: bool,
+}
+
+#[allow(clippy::too_many_arguments)] // the bare call's own identity/lookup inputs.
+fn resolve_in_extension_set(
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    args: &[ArgDispatchInfo],
+    build: &[(String, bool)],
+) -> ExtensionSet {
+    let caller = &from_object.id;
+    let app = caller.app;
+    // (candidate, its object's tier, from the own object, visible to the caller)
+    let mut named: Vec<(&RoutineNodeId, TrustTier, bool, bool)> = Vec::new();
+    let mut add =
+        |obj: &ObjectNodeId, tier: TrustTier, own: bool, seen: &dyn Fn(&RoutineNodeId) -> bool| {
+            for r in graph.routines_named(obj, name_lc).filter(|r| !r.is_trigger) {
+                named.push((&r.id, tier, own, seen(&r.id)));
+            }
+        };
+    add(caller, from_object.tier, true, &|rid: &RoutineNodeId| {
+        routine_candidate_is_visible(rid, caller, graph, index)
+    });
+    // The base, as Step 2 finds it; one not known is the caller's to handle (ENG-613).
+    let base = extension_base(from_object, graph, index).flatten();
+    if let Some(base) = base {
+        add(&base.id, base.tier, false, &|rid: &RoutineNodeId| {
+            object_access_visible_from(
+                &base.id,
+                lookup_routine_access(graph, rid),
+                caller,
+                graph,
+                index,
+            )
+        });
+    }
+    let siblings = sibling_extensions(from_object, name_lc, arity, graph, index);
+    // A sibling's procedure the caller sees: `local` never, `internal` from its app or a friend.
+    let sibling_sees = |rid: &RoutineNodeId| match lookup_routine_access(graph, rid) {
+        Some(Access::Public | Access::Protected) => true,
+        Some(Access::Internal) => internal_visible_across(rid.object.app, app, graph),
+        Some(Access::Local) | None => false,
+    };
+    for (e, tier) in &siblings.found {
+        add(e, *tier, false, &sibling_sees);
+    }
+    let undecided = siblings.undecided;
+    let miss = |excluded| ExtensionSet {
+        hit: None,
+        excluded,
+        undecided,
+    };
+    if named.is_empty() {
+        return miss(None);
+    }
+    let matched: Vec<_> = named
+        .iter()
+        .filter(|(rid, ..)| rid.params_count == arity)
+        .copied()
+        .collect();
+    let exact = |r: UnknownReason| ExtensionSet {
+        hit: Some((DispatchShape::Exact, vec![unresolved_route(r)])),
+        excluded: None,
+        undecided,
+    };
+    if matched.is_empty() {
+        // As each place answered alone: the name in the own object, or a visible one in a
+        // symbol-only base or sibling, stops the search; a source base's or sibling's other
+        // arity is no candidate.
+        let stops = named
+            .iter()
+            .any(|(_, tier, own, seen)| *own || (*seen && *tier == TrustTier::SymbolOnly));
+        return if stops {
+            exact(UnknownReason::ArityMismatch)
+        } else {
+            miss(None)
+        };
+    }
+    // The own object's candidates none of which is visible (an access lookup miss) stop the
+    // search, as they did alone.
+    if matched.iter().any(|m| m.2) && !matched.iter().any(|m| m.2 && m.3) {
+        let reason = access_exclusion_reason(caller, name_lc, arity, caller, graph, index)
+            .unwrap_or(UnknownReason::IndexIntegrationGap);
+        return exact(reason);
+    }
+    let mut visible: Vec<(&RoutineNodeId, TrustTier, bool)> = matched
+        .iter()
+        .filter(|m| m.3)
+        .map(|(rid, tier, own, _)| (*rid, *tier, *own))
+        .collect();
+    if visible.is_empty() {
+        let excluded =
+            base.and_then(|b| access_exclusion_reason(&b.id, name_lc, arity, caller, graph, index));
+        return miss(excluded);
+    }
+    // The call's build first, as `select_overload` narrows (reviews r2, sol 4a): the tie below
+    // must not drop the one copy the call's build has.
+    if visible.len() > 1
+        && !build.is_empty()
+        && visible
+            .iter()
+            .any(|v| !routine_outside_build(v.0, build, graph))
+    {
+        visible.retain(|v| !routine_outside_build(v.0, build, graph));
+    }
+    // The own object's procedure hides another place's with the same parameters.
+    if visible.iter().any(|v| v.2) && visible.iter().any(|v| !v.2) {
+        let params = |rid: &RoutineNodeId| candidate_param_infos_either(rid, graph, index, surface);
+        let own_params: Vec<_> = visible
+            .iter()
+            .filter(|v| v.2)
+            .filter_map(|v| params(v.0))
+            .collect();
+        visible.retain(|v| v.2 || params(v.0).is_none_or(|p| !own_params.contains(&p)));
+    }
+    ExtensionSet {
+        hit: Some(select_overload(
+            visible
+                .into_iter()
+                .map(|(rid, tier, _)| (rid, tier))
+                .collect(),
+            graph,
+            index,
+            surface,
+            args,
+            build,
+        )),
+        excluded: None,
+        undecided,
+    }
+}
+
 /// The arg-typed variant of [`resolve_bare`] — `resolve_full_program`'s real
 /// call-site resolution uses this so Task 2's fail-closed pick
 /// (`resolve_in_object`'s `_` arm) has the call's typed arguments available.
@@ -2013,10 +2586,13 @@ fn resolve_in_extension_base(
 /// empty `args` slice is behavior-neutral (Task 2's pick never fires without
 /// arguments to type).
 ///
-/// `report_rec_table` (S9.0e): in a report dataitem trigger, the dataitem's
-/// table (`receiver::resolve_report_implicit_rec_table` of the calling
-/// routine). A bare call there falls back to that table's procedures, as a
-/// page's falls back to its SourceTable. `None` elsewhere.
+/// `places` (ENG-595): the calling routine's implicit records in alc's order, each with its
+/// implicit `with` state (`receiver::implicit_rec_of`): a page's source table, a dataitem's
+/// table and then a report's request page table, a `TableNo` codeunit's `OnRun` record, a
+/// report's or XMLport's request page table. A bare call binds to their tables' procedures
+/// before the calling object's own; a record whose table cannot be searched leaves the call
+/// undecided, and no later place is asked. A table or table extension has none: its own table
+/// is searched as the own object.
 ///
 /// `scope_complete` (ENG-80, spec §4.1 rule 3): cleared when a scope before the
 /// catalog could not be searched in full, so a `Catalog` route then does NOT prove
@@ -2033,12 +2609,12 @@ fn resolve_in_extension_base(
 /// access ([`is_access_exclusion`]) counts as searched: the search goes on to the
 /// catalog, as alc's does.
 ///
-/// ENG-266 (Fable r3 P1-2): `implicit_with` is the calling page's
-/// ([`crate::program::resolve::receiver::ImplicitWith`]): off, Step 3 (the source table)
-/// is skipped, as alc skips it; not known, it runs as on: a source-table procedure named
+/// ENG-266 (Fable r3 P1-2): each place's `with` state
+/// ([`crate::program::resolve::receiver::ImplicitWith::of_place`]): off, the place is skipped
+/// (a dataitem's never is), as alc skips it; not known, it runs as on: a procedure named
 /// like a builtin already reads undecided (`BuiltinPrecedenceCollision`), and no other
 /// bare name is asked a verdict.
-#[allow(clippy::too_many_arguments)] // 7 pre-existing params + `args` (Task 2, argtype-dispatch-and-page-catalog plan) + `report_rec_table` + `implicit_with` + `scope_complete`.
+#[allow(clippy::too_many_arguments)] // 7 pre-existing params + `args` (Task 2, argtype-dispatch-and-page-catalog plan) + `places` + `scope_complete`.
 pub(crate) fn resolve_bare_with_args(
     from_object: &ObjectNode,
     name_lc: &str,
@@ -2049,49 +2625,88 @@ pub(crate) fn resolve_bare_with_args(
     with_state: WithState,
     args: &[ArgDispatchInfo],
     build: &[(String, bool)],
-    report_rec_table: Option<&ObjectNodeId>,
-    implicit_with: crate::program::resolve::receiver::ImplicitWith,
+    places: &[crate::program::resolve::receiver::RecPlace],
     scope_complete: &mut bool,
 ) -> (DispatchShape, Vec<Route>) {
-    use crate::program::resolve::receiver::ImplicitWith;
+    use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith};
+    // ENG-595: implicit `with` off switches a record off (`of_place` never does for a dataitem's).
+    let places: Vec<&crate::program::resolve::receiver::RecPlace> = places
+        .iter()
+        .filter(|p| p.with != ImplicitWith::Off)
+        .collect();
     *scope_complete = with_state == WithState::NoWithProven;
     // ENG-81: only the names a reader asks the verdict of (`full::BARE_VERDICT_NAMES`) read
     // `scope_complete` (`full::PlatformVerdict`), so only they pay for its scope checks; every
     // other bare call skips them (each was a recorded index query per call site in a session).
     let wants_scope = crate::program::resolve::full::BARE_VERDICT_NAMES.contains(&name_lc);
-    if wants_scope
-        && let Some(base_kind) = extension_base_kind(from_object.id.kind)
-        && from_object
-            .extends_target
-            .as_deref()
-            .and_then(|t| graph.resolve_object(from_object.id.app, base_kind, t))
-            .is_none()
-    {
-        // ENG-266: only an unresolved base is unsearched; a symbol-only one lists every
-        // member a bare call from here can bind to.
+    // ENG-613 (was ENG-80's verdict names only): a base that is not known is unsearched, for
+    // every name. ENG-266: a symbol-only base is searched; it lists every member a bare call
+    // from here can bind to. A base whose app is not loaded as declared is as unknown here.
+    let base_unknown = base_not_known(from_object, graph, index);
+    if base_unknown {
         *scope_complete = false;
     }
-    // 1. Own object.
-    if let Some((shape, routes)) = resolve_in_object(
-        &from_object.id,
-        from_object.tier,
-        name_lc,
-        arity,
-        &from_object.id,
-        graph,
-        index,
-        surface,
-        args,
-        build,
-    ) {
-        return (shape, routes);
-    }
+    let is_report = matches!(
+        from_object.id.kind,
+        ObjectKind::Report | ObjectKind::ReportExtension
+    );
+    // A call synthesized by method id names its routine; no scope can take it.
+    let by_id = crate::program::resolve::method_id::synthesized_call_id(name_lc).is_some();
 
     // Task 3: running diagnostic reason for the eventual Step 5 fallback, in
     // case no earlier step resolves. Steps 2/3 below OVERWRITE this with a
     // more specific finding as they run; the DEFAULT (`MemberNotFound`)
     // survives when nothing more specific was found — genuine absence.
     let mut reason = UnknownReason::MemberNotFound;
+
+    // 1-2. ENG-595: a page, report or (reviews r2, sol 4c) table extension's own object, base
+    // and the base's other extensions are one overload set (SCOPES.md).
+    let mut own_hit = None;
+    let one_set = !by_id
+        && matches!(
+            from_object.id.kind,
+            ObjectKind::PageExtension | ObjectKind::ReportExtension | ObjectKind::TableExtension
+        );
+    if one_set {
+        let set = resolve_in_extension_set(
+            from_object,
+            name_lc,
+            arity,
+            graph,
+            index,
+            surface,
+            args,
+            build,
+        );
+        own_hit = set.hit;
+        if let Some(r) = set.excluded {
+            note_excluded(r, &mut reason, scope_complete);
+        }
+        if set.undecided {
+            // A sibling that cannot be placed may take the call, with this or another
+            // overload: no answer, and no platform verdict.
+            *scope_complete = false;
+            own_hit = Some((
+                DispatchShape::Exact,
+                vec![unresolved_route(UnknownReason::ReceiverOutOfClosure)],
+            ));
+        }
+    }
+    // 1. Own object.
+    if !one_set {
+        own_hit = resolve_in_object(
+            &from_object.id,
+            from_object.tier,
+            name_lc,
+            arity,
+            &from_object.id,
+            graph,
+            index,
+            surface,
+            args,
+            build,
+        );
+    }
 
     // 2. Extension base (Task 1.5 — access-filtered). `resolve_in_object`
     // itself does ZERO access filtering, so gate it behind the SAME
@@ -2108,45 +2723,89 @@ pub(crate) fn resolve_bare_with_args(
     // declines entirely (no `resolve_in_object` call) and falls through to
     // Step 3/4/5, exactly like the pre-existing "no candidate at all"
     // fallthrough shape.
-    match resolve_in_extension_base(
-        from_object,
-        name_lc,
-        arity,
-        graph,
-        index,
-        surface,
-        args,
-        build,
-    ) {
-        ExtensionBase::Resolved(shape, routes) => return (shape, routes),
-        ExtensionBase::Excluded(r) => note_excluded(r, &mut reason, scope_complete),
-        ExtensionBase::Miss => {}
+    if !one_set && own_hit.is_none() {
+        match resolve_in_extension_base(
+            from_object,
+            name_lc,
+            arity,
+            graph,
+            index,
+            surface,
+            args,
+            build,
+        ) {
+            ExtensionBase::Resolved(shape, routes) => own_hit = Some((shape, routes)),
+            ExtensionBase::Excluded(r) => note_excluded(r, &mut reason, scope_complete),
+            // `base_unknown` (below).
+            ExtensionBase::Miss | ExtensionBase::Unknown => {}
+        }
+    }
+    // ENG-613: the base the extension names is not known; it may take the call.
+    if base_unknown
+        && !by_id
+        && !hit_stands_over_unknown_base(
+            from_object,
+            name_lc,
+            arity,
+            own_hit.as_ref(),
+            args,
+            graph,
+            index,
+            surface,
+        )
+    {
+        own_hit = Some((
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::ReceiverOutOfClosure)],
+        ));
+    }
+    // ENG-595: own object, base and siblings miss, and a package is missing or below the
+    // version an app needs: the base or a sibling it would load may declare the name.
+    if wants_scope
+        && own_hit.is_none()
+        && extension_base_kind(from_object.id.kind).is_some()
+        && !graph.closure_complete(from_object.id.app)
+    {
+        *scope_complete = false;
+    }
+
+    // ENG-595: an implicit record takes a name BEFORE the calling object and its base do (alc
+    // 18.0.41, /work/.al-sem/engine-notes/eng595/SCOPES.md): a page's source table, a `TableNo`
+    // `OnRun`'s record and a report's request page table unless implicit `with` is off, and a
+    // dataitem's table always. In a table or a table extension the own object and the base
+    // come first.
+    let record_first = !places.is_empty();
+    if by_id || (!record_first && with_state == WithState::NoWithProven) {
+        if let Some(hit) = own_hit {
+            return hit;
+        }
+    } else if own_hit.is_some() && with_state != WithState::NoWithProven {
+        // `with X do Name();` is X's `Name` when X has one, and X is not known here.
+        return (
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::WithScopeGuard)],
+        );
     }
 
     // 3. Implicit-Rec (beyond-1B.3b Task 3). Every guard below is
     // independently fail-closed; any of them declining routes straight past
     // this step to Step 4/5 rather than guessing.
     //
-    // (0) STRICT ObjectKind guard: bare-implicit-Rec dispatch is a Page/Table
-    // source-record mechanism, plus (S9.0e) a report dataitem trigger's
-    // dataitem record (`report_rec_table`; the AL compiler binds a bare call
-    // there to the dataitem table, and rejects it from a report procedure with
-    // AL0118). Every other kind (Codeunit/XmlPort/Query/…), and a report
-    // routine with no dataitem record, skips this step. Task 3: tag WHY it's
-    // skipped for the two named, high-volume excluded kinds
-    // (Codeunit/Report(Extension)) so the eventual Step 5 Unknown carries that
-    // context rather than the generic `MemberNotFound` default.
-    let is_report = matches!(
+    // (0) Kind guard: a table or table extension searches its own (or base) table here; every
+    // other kind its routine's implicit records (`places`, ENG-595), when it has any. A page runs
+    // this step with no record too, so a call inside a `with` keeps `WithScopeGuard`. A
+    // codeunit or report routine with no record skips it, tagged WHY (Task 3) so the eventual
+    // Step 5 Unknown carries that context rather than the generic `MemberNotFound` default.
+    let table_kind = matches!(
         from_object.id.kind,
-        ObjectKind::Report | ObjectKind::ReportExtension
+        ObjectKind::Table | ObjectKind::TableExtension
     );
-    if matches!(
-        from_object.id.kind,
-        ObjectKind::Table
-            | ObjectKind::Page
-            | ObjectKind::TableExtension
-            | ObjectKind::PageExtension
-    ) || (is_report && report_rec_table.is_some())
+    if table_kind
+        || record_first
+        || matches!(
+            from_object.id.kind,
+            ObjectKind::Page | ObjectKind::PageExtension
+        )
     {
         // (1) with-guard: Step 3 runs ONLY on a proven with-free call site.
         // `InsideWith`/`Unknown` (the AST places the site inside a `with`, or
@@ -2154,139 +2813,194 @@ pub(crate) fn resolve_bare_with_args(
         // `Source` inside an unrepresented `with` is the fatal case this
         // guards against (see `WithState`'s doc).
         if with_state == WithState::NoWithProven {
-            // (2) Compute the implicit-Rec table id by kind (a report's is its
-            // dataitem's, passed in); no unique in-closure table → fall through.
-            // A page whose implicit `with` is off has no implicit Rec to search.
-            let table_id = if is_report {
-                report_rec_table.cloned()
-            } else if implicit_with == ImplicitWith::Off {
-                None
+            // (2) The tables to search, in order (ENG-595: a dataitem's, then a report's
+            // request page's), each with whether its implicit `with` is not known; `None`: a
+            // record whose table cannot be searched. A table or table extension searches its
+            // own (or base) table; `None` there: not found.
+            let steps: Vec<(Option<ObjectNodeId>, bool)> = if table_kind {
+                vec![(implicit_rec_table_id(from_object, graph, index), false)]
             } else {
-                implicit_rec_table_id(from_object, graph, index)
+                places
+                    .iter()
+                    .map(|p| {
+                        let table = match &p.rec {
+                            ImplicitRec::Table { table, .. } => Some(table.clone()),
+                            ImplicitRec::Unsearchable { .. } => None,
+                        };
+                        (table, p.with == ImplicitWith::NotKnown)
+                    })
+                    .collect()
             };
-            let table_scope_searched = if let Some(table_id) = table_id {
-                // ENG-266: a symbol-only table (or extension of it) counts as searched;
-                // its symbols omit only `local` procedures, which never take this call.
-                // (3) Visibility-scoped table ∪ extensions search (Task 2):
-                // `NotVisible` falls through to Step 4/5 (tagging WHY when a
-                // candidate existed but was access-excluded); `Resolved` is a
-                // clean Source/Abi/Opaque route; `Ambiguous` is an honest
-                // ambiguous Unknown (>1 visible candidate — never pick-first,
-                // never falls through to the catalog).
-                let table_app = table_id.app;
-                match resolve_in_table_scope(
-                    from_object,
-                    table_id,
-                    name_lc,
-                    arity,
-                    graph,
-                    index,
-                    surface,
-                    args,
-                    build,
-                ) {
-                    TableScopeOutcome::Resolved(shape, routes) => {
-                        // (4) Builtin/intrinsic PROBE-THEN-DECIDE: the probe
-                        // (step 3) already ran; a same-name+arity table-scope
-                        // candidate exists AND `name_lc` is also a global
-                        // builtin or a bare-callable page/instance intrinsic
-                        // is an UNPROVEN precedence collision — fail closed
-                        // to `Unknown` rather than assume the table wins
-                        // (never emit `Catalog` here; Step 4 below is the
-                        // only place that does).
-                        // ENG-266 (Fable r4 P3-1): a page whose implicit `with`
-                        // is NOT KNOWN relies on this rule to read undecided (no
-                        // guard of its own; red X10b). Narrowing it needs that
-                        // guard back (`scope_complete = false` for `NotKnown`).
-                        if is_bare_builtin_or_page_intrinsic(name_lc) {
+            for (table_id, with_unknown) in steps {
+                let table_scope_searched = if let Some(table_id) = table_id {
+                    // ENG-266: a symbol-only table (or extension of it) counts as searched;
+                    // its symbols omit only `local` procedures, which never take this call.
+                    // (3) Visibility-scoped table ∪ extensions search (Task 2):
+                    // `NotVisible` falls through to Step 4/5 (tagging WHY when a
+                    // candidate existed but was access-excluded); `Resolved` is a
+                    // clean Source/Abi/Opaque route; `Ambiguous` is an honest
+                    // ambiguous Unknown (>1 visible candidate — never pick-first,
+                    // never falls through to the catalog).
+                    let table_app = table_id.app;
+                    match resolve_in_table_scope(
+                        from_object,
+                        table_id,
+                        name_lc,
+                        arity,
+                        graph,
+                        index,
+                        surface,
+                        args,
+                        build,
+                    ) {
+                        TableScopeOutcome::Resolved(shape, routes) => {
+                            // (4) Builtin/intrinsic PROBE-THEN-DECIDE: the probe
+                            // (step 3) already ran; a same-name+arity table-scope
+                            // candidate exists AND `name_lc` is also a global
+                            // builtin or a bare-callable page/instance intrinsic
+                            // is an UNPROVEN precedence collision — fail closed
+                            // to `Unknown` rather than assume the table wins
+                            // (never emit `Catalog` here; Step 4 below is the
+                            // only place that does).
+                            // ENG-266 (Fable r4 P3-1): a page whose implicit `with`
+                            // is NOT KNOWN relies on this rule to read undecided (no
+                            // guard of its own; red X10b). Narrowing it needs that
+                            // guard back (`scope_complete = false` for `NotKnown`).
+                            // ENG-595: the own object declares the name too, and which of the
+                            // two takes it depends on the implicit `with`.
+                            let with_decides = own_hit.is_some() && with_unknown;
+                            if with_decides || is_bare_builtin_or_page_intrinsic(name_lc) {
+                                return (
+                                    DispatchShape::Exact,
+                                    vec![unresolved_route(
+                                        UnknownReason::BuiltinPrecedenceCollision,
+                                    )],
+                                );
+                            }
+                            return (shape, routes);
+                        }
+                        TableScopeOutcome::Ambiguous => {
                             return (
                                 DispatchShape::Exact,
-                                vec![unresolved_route(UnknownReason::BuiltinPrecedenceCollision)],
+                                vec![unresolved_route(UnknownReason::OverloadAmbiguous)],
                             );
                         }
-                        return (shape, routes);
-                    }
-                    TableScopeOutcome::Ambiguous => {
-                        return (
-                            DispatchShape::Exact,
-                            vec![unresolved_route(UnknownReason::OverloadAmbiguous)],
-                        );
-                    }
-                    TableScopeOutcome::NotVisible { access_excluded } => {
-                        if let Some(r) = access_excluded {
-                            note_excluded(r, &mut reason, scope_complete);
+                        TableScopeOutcome::NotVisible { access_excluded } => {
+                            if let Some(r) = access_excluded {
+                                note_excluded(r, &mut reason, scope_complete);
+                            }
+                            // ENG-584: the search held every loaded procedure of the table, but
+                            // one it cannot see may take the call: a dependency not loaded as
+                            // declared may extend the table (or declare it newer), or a loaded
+                            // extension with no readable target declares the name. A table of the
+                            // caller's own app is safe from the first: no app it depends on can
+                            // extend it. For another app's table, which app is missing decides
+                            // nothing: it may need a newer version of a loaded app, with other
+                            // dependencies than the loaded one lists (sol r2).
+                            if wants_scope
+                                && ((table_app != from_object.id.app
+                                    && !graph.closure_complete(from_object.id.app))
+                                    || unplaced_extension_declares(
+                                        from_object,
+                                        name_lc,
+                                        graph,
+                                        index,
+                                    ))
+                            {
+                                *scope_complete = false;
+                            }
+                            // ENG-266: an access-excluded candidate never takes the call (alc
+                            // binds the builtin); any other set-aside (`IndexIntegrationGap`) may.
+                            access_excluded.is_none_or(is_access_exclusion)
                         }
-                        // ENG-584: the search held every loaded procedure of the table, but
-                        // one it cannot see may take the call: a dependency not loaded as
-                        // declared may extend the table (or declare it newer), or a loaded
-                        // extension with no readable target declares the name. A table of the
-                        // caller's own app is safe from the first: no app it depends on can
-                        // extend it. For another app's table, which app is missing decides
-                        // nothing: it may need a newer version of a loaded app, with other
-                        // dependencies than the loaded one lists (sol r2).
-                        if wants_scope
-                            && ((table_app != from_object.id.app
-                                && !graph.closure_complete(from_object.id.app))
-                                || unplaced_extension_declares(from_object, name_lc, graph, index))
-                        {
-                            *scope_complete = false;
-                        }
-                        // ENG-266: an access-excluded candidate never takes the call (alc
-                        // binds the builtin); any other set-aside (`IndexIntegrationGap`) may.
-                        access_excluded.is_none_or(is_access_exclusion)
                     }
-                }
-            } else {
-                if implicit_with != ImplicitWith::Off
-                    && !page_has_no_source_table(from_object, graph, index)
-                {
-                    // No unique in-closure implicit-Rec table (ambiguous
-                    // cross-app name, out-of-closure, or unresolved). A page with
-                    // no `SourceTable` at all has no implicit Rec to miss, so it
-                    // keeps `MemberNotFound` and reaches Step 4a (S9.0e).
+                } else {
+                    // No unique in-closure implicit-Rec table (ambiguous cross-app name,
+                    // out-of-closure, unresolved, or two `#if` arms that disagree). A routine
+                    // with no record at all has no step, so it keeps `MemberNotFound` and a page
+                    // reaches Step 4a.
                     reason = UnknownReason::ReceiverOutOfClosure;
                     *scope_complete = false;
+                    // ENG-595: the record comes before the own object, so the own
+                    // object's procedure of the name is no answer either. Reviews r1 6b
+                    // (orchestrator, option A): nor is the platform's, for every name, not only
+                    // the ones a verdict reads: the table may declare it. A call synthesized by
+                    // method id, or a name with no bare-call form ([`is_proven_never_bare_call`]),
+                    // is no table procedure's, so it keeps its path. A table or table extension's
+                    // own table is no record place: it keeps the old path.
+                    if own_hit.is_some()
+                        || (!table_kind && !by_id && !is_proven_never_bare_call(name_lc))
+                    {
+                        return (
+                            DispatchShape::Exact,
+                            vec![unresolved_route(UnknownReason::ReceiverOutOfClosure)],
+                        );
+                    }
+                    // Nor is a later place's: this one may hold the name.
+                    break;
+                };
+                // ENG-492: no table procedure took the name, so a platform Record method binds
+                // to the implicit Rec, as `Rec.<name>` does (`resolve_member`'s Record arm).
+                // Step 4's global catalog is the union of every type's methods, so it gave a
+                // kindless id (`readisolation`) that the Record readers
+                // (`member_catalog::builtin_write_txn_class`) never see. No Record method
+                // shares a name with a bare-callable kind or `PageInstance` (Step 4a), so no
+                // other binding moves. Only when the bind is certain; otherwise master's path:
+                // - the table's procedures were all searched: the table is in the closure, no
+                //   candidate set aside but for access (`is_access_exclusion`), every app of
+                //   the closure has its declared dependencies loaded (an unloaded one may extend
+                //   the table with a procedure of the name), and no untargeted or GUID-targeted
+                //   (`#<guid>#T`, indexed under that string, not `T`) table extension declares
+                //   the name;
+                // - the platform method can take the arguments (`platform_record_fit`; bare
+                //   `GetFilters(42)` is no platform call: `GetFilters()` takes none);
+                // - not a record operation (`Modify`, `FindSet`, ...): one that reaches here was
+                //   not put on a receiver by the extractor (a reportextension `modify(<DataItem>)`
+                //   trigger, ENG-520), and `Record::modify` would read its write as one the
+                //   record op stands for.
+                let with_decides = own_hit.is_some() && with_unknown;
+                if table_scope_searched
+                    && !with_decides
+                    && crate::record_ops::record_op_type(name_lc).is_none()
+                    && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc)
+                    && platform_takes_bare_call(name_lc, arity, args)
+                    && graph.closure_complete(from_object.id.app)
+                    && !unplaced_extension_declares(from_object, name_lc, graph, index)
+                {
+                    return member_catalog_route(bid);
                 }
-                false
-            };
-            // ENG-492: no table procedure took the name, so a platform Record method binds
-            // to the implicit Rec, as `Rec.<name>` does (`resolve_member`'s Record arm).
-            // Step 4's global catalog is the union of every type's methods, so it gave a
-            // kindless id (`readisolation`) that the Record readers
-            // (`member_catalog::builtin_write_txn_class`) never see. No Record method
-            // shares a name with a bare-callable kind or `PageInstance` (Step 4a), so no
-            // other binding moves. Only when the bind is certain; otherwise master's path:
-            // - the table's procedures were all searched: the table is in the closure, no
-            //   candidate set aside but for access (`is_access_exclusion`), every app of
-            //   the closure has its declared dependencies loaded (an unloaded one may extend
-            //   the table with a procedure of the name), and no untargeted or GUID-targeted
-            //   (`#<guid>#T`, indexed under that string, not `T`) table extension declares
-            //   the name;
-            // - the platform method can take the arguments (`platform_record_fit`; bare
-            //   `GetFilters(42)` is no platform call: `GetFilters()` takes none);
-            // - not a record operation (`Modify`, `FindSet`, ...): one that reaches here was
-            //   not put on a receiver by the extractor (a reportextension `modify(<DataItem>)`
-            //   trigger, ENG-520), and `Record::modify` would read its write as one the
-            //   record op stands for.
-            if table_scope_searched
-                && crate::record_ops::record_op_type(name_lc).is_none()
-                && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc)
-                && platform_takes_bare_call(name_lc, arity, args)
-                && graph.closure_complete(from_object.id.app)
-                && !unplaced_extension_declares(from_object, name_lc, graph, index)
-            {
-                return member_catalog_route(bid);
+                // ENG-595: the record's method takes the name from the own object too (`Count()` in
+                // a page that declares `Count`), but the bind above was not certain: undecided.
+                if own_hit.is_some()
+                    && record_first
+                    && member_builtin(MemberCatalogKind::Record, name_lc)
+                {
+                    return (
+                        DispatchShape::Exact,
+                        vec![unresolved_route(UnknownReason::BuiltinPrecedenceCollision)],
+                    );
+                }
+                // ENG-595: the next place is asked only when this one surely lacks the name: its
+                // record's own method takes a name it has, and a candidate set aside for another
+                // reason than access may take it.
+                if !table_scope_searched || member_builtin(MemberCatalogKind::Record, name_lc) {
+                    break;
+                }
             }
         } else {
             // Lexically inside a `with` block (or with-freedom unproven).
             reason = UnknownReason::WithScopeGuard;
         }
     } else if matches!(from_object.id.kind, ObjectKind::Codeunit) {
+        // Not a `TableNo` codeunit's `OnRun` (or implicit `with` is off): no implicit Rec.
         reason = UnknownReason::CodeunitTableNoExcluded;
     } else if is_report {
-        // A report routine outside a dataitem trigger (a procedure, a request
-        // page trigger): no implicit Rec.
+        // A report routine with no dataitem and no request page table: no implicit Rec.
         reason = UnknownReason::ReportRecExcluded;
+    }
+    // ENG-595: no implicit record took the name, so the own object or its base does.
+    if let Some(hit) = own_hit {
+        return hit;
     }
 
     // 4a. The page's own instance methods (S9.0e). Inside a Page or
@@ -4029,7 +4743,7 @@ pub(crate) fn resolve_member_with_args(
         }
         ReceiverType::SelfObject => {
             // Dispatch to the calling object's own declared procedures.
-            if let Some((shape, routes)) = resolve_in_object(
+            let own = resolve_in_object(
                 &from_object.id,
                 from_object.tier,
                 method_lc,
@@ -4040,7 +4754,24 @@ pub(crate) fn resolve_member_with_args(
                 surface,
                 args,
                 build,
-            ) {
+            );
+            // ENG-613: an extension's base that is not known may take `this.X()` as it may a
+            // bare call (one whose app is not loaded as declared too, reviews r2 sol 6).
+            if base_not_known(from_object, graph, index)
+                && !hit_stands_over_unknown_base(
+                    from_object,
+                    method_lc,
+                    arity,
+                    own.as_ref(),
+                    args,
+                    graph,
+                    index,
+                    surface,
+                )
+            {
+                return member_unknown_route(UnknownReason::ReceiverOutOfClosure);
+            }
+            if let Some((shape, routes)) = own {
                 (shape, routes)
             } else {
                 // Not declared by the object itself: an extension's `this`
@@ -4057,6 +4788,10 @@ pub(crate) fn resolve_member_with_args(
                 ) {
                     ExtensionBase::Resolved(shape, routes) => (shape, routes),
                     ExtensionBase::Excluded(r) => member_unknown_route(r),
+                    // Returned above already; kept for the match.
+                    ExtensionBase::Unknown => {
+                        member_unknown_route(UnknownReason::ReceiverOutOfClosure)
+                    }
                     // Method not found — the receiver (from_object itself) IS
                     // resolved by construction; tag its tier (reason-split
                     // Task 2).
@@ -5839,6 +6574,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -5865,6 +6601,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6028,6 +6765,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6054,6 +6792,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6244,6 +6983,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6270,6 +7010,7 @@ pageextension 52911 "ExtA" extends BasePage
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6661,6 +7402,7 @@ codeunit 50612 "MixedCU2"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6687,6 +7429,7 @@ codeunit 50612 "MixedCU2"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -6915,6 +7658,7 @@ codeunit 50612 "MixedCU2"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -7075,6 +7819,7 @@ codeunit 50612 "MixedCU2"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7101,6 +7846,7 @@ codeunit 50612 "MixedCU2"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7693,6 +8439,7 @@ codeunit 50203 "NoTriggerCU"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -7999,6 +8746,7 @@ codeunit 50300 "OverloadCU"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -12365,6 +13113,7 @@ codeunit 50000 "Caller"
             source_table: None,
             table_no: None,
             source_table_temporary: false,
+            source_table_unknown: false,
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -14644,6 +15393,7 @@ codeunit 53971 "OverloadNCaller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -14670,6 +15420,7 @@ codeunit 53971 "OverloadNCaller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -15055,6 +15806,7 @@ codeunit 53975 "Overload3Caller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -15081,6 +15833,7 @@ codeunit 53975 "Overload3Caller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -15272,6 +16025,7 @@ codeunit 53975 "Overload3Caller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -15298,6 +16052,7 @@ codeunit 53975 "Overload3Caller"
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -16032,8 +16787,12 @@ tableextension 50103 "UX" extends "T2"
                 WithState::NoWithProven,
                 &[],
                 &[],
-                None,
-                crate::program::resolve::receiver::ImplicitWith::On,
+                &crate::program::resolve::receiver::RecPlace::of_page_node(
+                    find_obj(&graph, "P"),
+                    &graph,
+                    &index,
+                    crate::program::resolve::receiver::ImplicitWith::On,
+                ),
                 &mut scope_complete,
             );
             scope_complete
@@ -16047,5 +16806,61 @@ tableextension 50103 "UX" extends "T2"
             !complete(Some(by_guid), "padstr"),
             "a local procedure: its other `#if` arm may be public"
         );
+    }
+
+    /// ENG-595 (reviews r1 item 1): a page read from its node alone (`RecPlace::of_page_node`,
+    /// the reader with no declaration at hand) whose `SourceTable` is not known for every build
+    /// (`ObjectNode::source_table_unknown`, set by `build::dedup_objects` and the symbol reader)
+    /// cannot search its record: the platform's `CopyStr` is not sure (`scope_complete`
+    /// cleared, which `full::PlatformVerdict` reads as undecided).
+    #[test]
+    fn eng595_a_page_node_whose_table_is_not_known_leaves_a_bare_call_undecided() {
+        let src: &'static str = r#"
+table 50100 "T"
+{
+    fields { field(1; Id; Integer) { } }
+}
+page 50102 "P"
+{
+    SourceTable = "T";
+}
+"#;
+        let units = [make_unit(make_app_id("TestApp"), "P.al", src)];
+        let complete = |unknown: bool| -> bool {
+            let mut graph = build_graph(&units, None);
+            for o in graph.objects.iter_mut() {
+                if al_syntax::eq_fold_identifier(&o.name, "p") {
+                    o.source_table_unknown = unknown;
+                }
+            }
+            let index = ResolveIndex::build(&graph);
+            let surface = DeclSurface::build(&graph, &units);
+            let p = find_obj(&graph, "P");
+            let mut scope_complete = true;
+            resolve_bare_with_args(
+                p,
+                "copystr",
+                2,
+                &graph,
+                &index,
+                &surface,
+                WithState::NoWithProven,
+                &[],
+                &[],
+                &crate::program::resolve::receiver::RecPlace::of_page_node(
+                    p,
+                    &graph,
+                    &index,
+                    crate::program::resolve::receiver::ImplicitWith::On,
+                ),
+                &mut scope_complete,
+            );
+            scope_complete
+        };
+        assert!(
+            complete(false),
+            "control: T searched, the platform's is sure"
+        );
+        assert!(!complete(true), "T not known");
     }
 }

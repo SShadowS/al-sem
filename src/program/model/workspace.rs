@@ -187,7 +187,8 @@ pub struct ModelDeclaredRefs {
     /// pragma, outside the shared rows.
     pub no_implicit_with: bool,
     /// The object's `#pragma implicitwith` state, from its file
-    /// (`ObjectDecl::implicit_with_off`; `None`: not known).
+    /// (`ObjectDecl::implicit_with_off`, joined with its request page's for a report;
+    /// `None`: not known).
     pub pragma_implicit_with_off: Option<bool>,
     /// Whether implicit `with` is in effect is not known (a pragma switching
     /// inside the object, or in an `#if` arm before it) and the app does not
@@ -1921,7 +1922,15 @@ fn project_declared_refs(
             host_absent: d.host_table_absent,
         }),
         no_implicit_with: false,
-        pragma_implicit_with_off: o.implicit_with_off,
+        // ENG-595 (reviews r2, F1): a report's (XMLport's) bare rows sit in its request page
+        // (the lowerer reads columns there only), where implicit `with` is on when the request
+        // page's state OR the object's is on (alc 18.0.41, probe `partial2`). With no request
+        // page the two states are one.
+        pragma_implicit_with_off: match (o.implicit_with_off, o.request_page_implicit_with_off) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        },
         implicit_with_not_known: false,
     }))
 }

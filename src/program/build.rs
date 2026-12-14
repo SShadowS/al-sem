@@ -146,7 +146,12 @@ pub(crate) fn build_dep_layer_cached(
     // Both are pure manifest data (declared_deps / internalsVisibleTo), so
     // they belong on the immutable dep layer even though the wiring loops
     // below also touch the primary app's OWN outbound edges/grants.
-    let topology = wire_dependency_topology(snap, &app_refs);
+    let mut topology = wire_dependency_topology(snap, &app_refs);
+    // ENG-595: an app whose symbols did not parse is not loaded, as `FreshCoverage::
+    // a_package_not_loaded` reads its ledger: an app that sees it cannot know its members.
+    for e in &dep_nodes.abi_ingest_errors {
+        topology.add_missing_dependency(e.app);
+    }
     let friends = wire_friend_authorizations(snap, &app_refs);
 
     DepLayer {
@@ -679,7 +684,7 @@ fn wire_dependency_topology(snap: &AppSetSnapshot, app_refs: &[AppRef]) -> Depen
         let needed = topology.closure(app_refs[ws]);
         for (from, dep) in too_old {
             if needed.contains(&from) {
-                topology.add_missing_dependency(dep);
+                topology.add_too_old(dep);
             }
         }
     }
@@ -964,7 +969,9 @@ pub(crate) fn inject_platform_event_publishers(graph: &mut ProgramGraph) {
 /// first arm's type (identical copies add nothing). The object-context facts
 /// `source_table` (with its temporary marker), `table_no` and `extends_target`
 /// are cleared when the copies disagree (#264 N2-1): keeping the first arm's
-/// would type the implicit `Rec` of every arm by one build.
+/// would type the implicit `Rec` of every arm by one build. A page whose copies
+/// disagree on `source_table` has it not known (`source_table_unknown`, ENG-595),
+/// as has one whose copy has it not known.
 fn dedup_objects(objects: &mut Vec<ObjectNode>) {
     use crate::program::node_extract::object_ref_pair_conflicts;
     use al_syntax::IdentifierFoldExt;
@@ -988,7 +995,12 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
         ) {
             kept.source_table = None;
             kept.source_table_temporary = false;
+            // ENG-595 (reviews r1): a page's table is then not known, not absent.
+            if kept.id.kind == al_syntax::ir::ObjectKind::Page {
+                kept.source_table_unknown = true;
+            }
         }
+        kept.source_table_unknown |= dup.source_table_unknown;
         if refs_disagree(&kept.table_no, false, &dup.table_no, false) {
             kept.table_no = None;
         }
