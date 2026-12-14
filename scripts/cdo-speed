@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
-# cdo-slot-guard: build cdo info-any=-h,--help,--timed-host values=--warm,--base,--head,--base-exe,--head-exe,--rounds,--max-rounds,--out,--warm-samples
+# cdo-slot-guard: build cdo info-any=-h,--help,--timed-host,--revision-grammar values=--warm,--base,--head,--base-exe,--head-exe,--rounds,--max-rounds,--out,--warm-samples
 __doc__ = """scripts/cdo-speed: the CDO speed and memory gate (docs/engine-limits.md L14).
 
 Usage:
@@ -10,6 +10,8 @@ Usage:
                                    `scripts/merge-and-push` runs it after a landing, so
                                    the next gate finds its base cached)
   scripts/cdo-speed <cdo-workspace> --trial    (off x86-64 only, by hand: no verdict)
+  scripts/cdo-speed --revision-grammar <repo> <rev>    (TLS-357: print the grammar commit
+                                   <rev> names, checked as below; for land and cdo-gate)
 
 It compares two `alsem` binaries, both built with the `release-fast` profile, on
 a fixed set of CDO calls:
@@ -33,10 +35,18 @@ under `${ALSEM_SPEED_CACHE:-~/.cache/al-sem/cdo-speed}/bin/<sha>-g<grammar commi
 resolves them), so each master commit is built once per machine, whatever worktree asks
 for it; the grammar is read from a read-only snapshot of its commit (`grammar/<rev12>/`),
 and each compilers identity builds in its own target folder (`build/target-r<compilers>/`:
-cargo does not rebuild C code when `cc` changes). A build
+cargo does not rebuild C code when `cc` changes).
+TLS-357: each side (base, head, the working tree) builds with the grammar ITS OWN tree
+names, so a base and a head on two grammars both build: the commit in its
+CACHE_VERSION_GRAMMAR stamp (src/engine/gate/cache_prune.rs), found in the grammar clone's
+objects (TREE_SITTER_AL_PATH, else the main checkout's tree-sitter-al; its HEAD and files
+play no part) as exactly one commit, whose src/node-types.json must hash to the side's
+crates/al-syntax/src/raw/generated/node-types.sha256. Any doubt (no stamp or two, a stamp
+with no commit, a commit the clone lacks or that is ambiguous, another hash) refuses
+(exit 2), naming the side and the hash. A build
 with more inputs (a build override such as RUSTFLAGS or CARGO_PROFILE_*, set even to "",
 a Cargo config file in `$CARGO_HOME` or above the build folder, a rustup directory
-override, a modified or non-root grammar clone) is built for its run alone under
+override) is built for its run alone under
 `private/` and never cached: one such build kept under the commit made later gates time
 against a slower base.
 
@@ -2137,8 +2147,10 @@ def take_build_lock(f, path, outdir):
         time.sleep(min(1.0, left))
 
 
-def build_working_tree(repo, logf, dst):
+def build_working_tree(repo, logf, dst, grammar):
     """Build the working tree's alsem (release-fast) in ci-steps' optimized build folder,
+    ⟨TLS-357⟩ against `grammar`, the snapshot of the grammar commit it names (a path ci-steps'
+    own build does not use, so al-syntax is built again there when the two alternate),
     copy it to the private `dst` and return the copy's sha256. ⟨TLS-33⟩ A landing gate
     runs `ci-steps all` first, which builds the same profile and features there, so cargo
     finds every artifact fresh and builds nothing (in the main target it rebuilt al-sem:
@@ -2154,6 +2166,7 @@ def build_working_tree(repo, logf, dst):
     t0 = time.monotonic()
     env = dict(os.environ)
     env["CARGO_TARGET_DIR"] = gate_release_dir(repo)
+    env["TREE_SITTER_AL_PATH"] = grammar
     rc = subprocess.run(["cargo", "build", "--profile", "release-fast", "--bin", "alsem"],
                         cwd=repo, env=env, stdout=logf, stderr=subprocess.STDOUT).returncode
     built = os.path.join(gate_release_dir(repo), "release-fast", "alsem")
@@ -2301,17 +2314,117 @@ def cache_root():
 TREE_ENTRY_DAYS = 7
 
 
+def grammar_clone(repo):
+    """⟨TLS-357⟩ The grammar clone every side's grammar commit is read from:
+    `TREE_SITTER_AL_PATH` when set, else the main checkout's `tree-sitter-al`. Only its
+    object store is read (`revision_grammar`, `grammar_snapshot`), never its HEAD, files
+    or index, so where it points and what it holds beside its objects change no build
+    and no key (TLS-198 keyed its HEAD and refused a dirty one: every build reads a
+    snapshot of a commit now)."""
+    if os.environ.get("TREE_SITTER_AL_PATH"):
+        return os.path.abspath(os.environ["TREE_SITTER_AL_PATH"])
+    return os.path.normpath(os.path.join(
+        git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+        "..", "tree-sitter-al"))
+
+
 def grammar_dir(repo, archive):
-    """The grammar clone a build uses: `TREE_SITTER_AL_PATH` when set; else the
-    working tree's own `tree-sitter-al` (al-syntax's build.rs fallback) or, for an
-    archive build (`cached_binary`), the main checkout's."""
+    """The live grammar clone, for master's cdo-before-after census build only.
+    shortcut: kept so that caller works with this cdo-speed (TLS-349's two-step rule);
+    TLS-357 step 2 moves it to its side's snapshot and deletes this."""
     if os.environ.get("TREE_SITTER_AL_PATH"):
         return os.environ["TREE_SITTER_AL_PATH"]
     if archive:
-        return os.path.normpath(os.path.join(
-            git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"),
-            "..", "tree-sitter-al"))
+        return grammar_clone(repo)
     return os.path.join(repo, "tree-sitter-al")
+
+
+# ⟨TLS-357⟩ Where a revision names its grammar: the commit in its CACHE_VERSION_GRAMMAR
+# stamp (`...-<hex>-native`, the grammar-upgrade skill sets it) and the sha256 of that
+# commit's `src/node-types.json` in the sidecar (al-syntax's build.rs checks the same).
+GRAMMAR_STAMP = "src/engine/gate/cache_prune.rs"
+GRAMMAR_SIDECAR = "crates/al-syntax/src/raw/generated/node-types.sha256"
+STAMP_LINE = re.compile(r'^pub const CACHE_VERSION_GRAMMAR: &str = "([^"\n]*)";', re.M)
+
+
+def revision_grammar(repo, rev, side):
+    """⟨TLS-357⟩ The full grammar commit revision `rev` names (`None`: the working tree,
+    its files read from disk), derived and checked twice, never chosen: (1) the one
+    CACHE_VERSION_GRAMMAR stamp's commit and the one sha256 in the sidecar, from that
+    revision's own tree; (2) that commit resolved in the grammar clone's objects
+    (`grammar_clone`), exactly one commit; (3) the sha256 of its `src/node-types.json`
+    equal to the sidecar's. Any doubt refuses (exit 2), naming `side`, the revision and
+    the hash, and what to do. Each side of a run is built from a snapshot of its own
+    grammar (`grammar_snapshot`), so a base and a head on two grammars both build."""
+    clone = grammar_clone(repo)
+    where = f"{side} ({'the working tree' if rev is None else rev})"
+
+    def read(path):
+        if rev is None:
+            try:
+                with open(os.path.join(repo, path)) as f:
+                    return f.read()
+            except (OSError, UnicodeDecodeError):
+                return ""
+        r = subprocess.run(["git", "-C", repo, "show", f"{rev}:{path}"], capture_output=True,
+                           text=True, errors="replace")
+        return r.stdout if r.returncode == 0 else ""
+
+    stamps = STAMP_LINE.findall(read(GRAMMAR_STAMP))
+    if len(stamps) != 1:
+        refuse(f"{where} has {len(stamps)} CACHE_VERSION_GRAMMAR stamps in {GRAMMAR_STAMP}, "
+               "one expected: fix the stamp (the grammar-upgrade skill, step 4)")
+    named = re.fullmatch(r".*-([0-9a-f]{7,40})-native", stamps[0])
+    if not named:
+        refuse(f"{where}: its stamp {stamps[0]!r} names no grammar commit (a revision from "
+               "before the stamp carried one): time it against a revision that names one")
+    named = named.group(1)
+    sidecar = re.fullmatch(r"([0-9a-f]{64})\n?", read(GRAMMAR_SIDECAR))
+    if not sidecar:
+        refuse(f"{where}: {GRAMMAR_SIDECAR} holds no one sha256 line: fix the sidecar")
+    if subprocess.run(["git", "-C", clone, "rev-parse", "--git-dir"],
+                      capture_output=True).returncode != 0:
+        refuse(f"{where}: the grammar clone {clone} is not a git folder (TREE_SITTER_AL_PATH, "
+               "else the main checkout's tree-sitter-al): point it at a clone of tree-sitter-al")
+    r = subprocess.run(["git", "-C", clone, "rev-parse", f"--disambiguate={named}"],
+                       capture_output=True, text=True)
+    commits = [o for o in r.stdout.split() if subprocess.run(
+        ["git", "-C", clone, "cat-file", "-t", o], capture_output=True,
+        text=True).stdout.strip() == "commit"]
+    if len(commits) > 1:
+        refuse(f"{where} names grammar {named}, which is ambiguous in {clone} "
+               f"({len(commits)} commits): name the commit in full in the stamp")
+    if not commits:
+        refuse(f"{where} names grammar {named}, which {clone} does not have: fetch the "
+               "grammar clone")
+    nt = subprocess.run(["git", "-C", clone, "show", f"{commits[0]}:src/node-types.json"],
+                        capture_output=True)
+    have = hashlib.sha256(nt.stdout).hexdigest() if nt.returncode == 0 else "none"
+    if have != sidecar.group(1):
+        refuse(f"{where} names grammar {commits[0][:12]}, whose src/node-types.json hashes "
+               f"{have}, but its sidecar says {sidecar.group(1)}: fix the stamp or the sidecar")
+    return commits[0]
+
+
+def locked_snapshot(repo, commit, spare=None):
+    """⟨TLS-357⟩ `grammar_snapshot` of grammar `commit` (from `revision_grammar`) for a
+    build outside `cached_binary` (the working tree's here, cdo-before-after's), made
+    under the cache lock (never under the build lock: TLS-307). A cache that can't be
+    written only costs the sharing: with `spare` (a folder of this run's) the snapshot is
+    made there instead, writable so the folder can be removed later."""
+    root = cache_root()
+    try:
+        os.makedirs(root, exist_ok=True)
+        lock = open(os.path.join(root, "lock"), "w")
+    except OSError as e:
+        if spare is None:
+            raise
+        log(f"cdo-speed: the cache {root} can't be written ({e!r}): the grammar snapshot "
+            f"goes into {spare}")
+        return grammar_snapshot(spare, grammar_clone(repo), commit, read_only=False)
+    with lock:
+        take_cache_lock(repo, lock)
+        return grammar_snapshot(root, grammar_clone(repo), commit)
 
 
 # Environment that changes what a build compiles, beyond the sources and the
@@ -2359,31 +2472,6 @@ def build_overrides(repo):
         if parent == d:
             return found
         d = parent
-
-
-def grammar_rev(grammar):
-    """The commit of the grammar clone at `grammar`, or `None` when a build from that
-    folder would read more than that commit: a relative path (git and the build would
-    resolve it from different folders), ⟨TLS-198⟩ a folder that is not the clone's
-    root (two folders of one clone share a HEAD; review r1, sol), local changes or
-    untracked files (an added `scanner.c` is compiled), or no commit. The key holds
-    the commit only, never the path (review r1, Fable): `merge-and-push --warm` and a
-    landing's gate (`LAND_GRAMMAR`) name one commit from two clones."""
-    if not os.path.isabs(grammar):
-        return None
-    try:
-        top = subprocess.run(["git", "-C", grammar, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, check=True).stdout.strip()
-        rev = subprocess.run(["git", "-C", grammar, "rev-parse", "HEAD"], capture_output=True,
-                             text=True, check=True).stdout.strip()
-        dirty = subprocess.run(["git", "-C", grammar, "status", "--porcelain",
-                                "--untracked-files=normal"], capture_output=True, text=True,
-                               check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    if os.path.realpath(top) != os.path.realpath(grammar) or dirty or not rev:
-        return None
-    return rev
 
 
 def rustup_overrides(build_dir):
@@ -2452,29 +2540,16 @@ def commit_toolchain_id(repo, sha, root):
 def build_suffix(build_dir, rev, toolchain):
     """⟨TLS-34, TLS-198⟩ A kept binary's key past its name (the source tree for
     `trees/`, the commit for `bin/`): `-g<grammar commit>-r<compilers>`, given the
-    grammar's commit `rev` (`grammar_rev`) and the compilers' `toolchain`
-    (`toolchain_id`). `None` when the build has more inputs than those: build
-    overrides (`build_overrides`, read for `build_dir`, the folder cargo runs in), a
-    rustup directory override at or above it, a grammar folder that is not a clean
-    clone's root (`rev` None), compilers that could not be run. No binary is kept,
-    seeded or cached then. The caller reads each input once and keys every name it
-    looks up or publishes with the one suffix (review r1, sol)."""
-    if (rev is None or toolchain is None or build_overrides(build_dir)
+    grammar commit `rev` the side names (`revision_grammar`, ⟨TLS-357⟩ per side) and the
+    compilers' `toolchain` (`toolchain_id`). `None` when the build has more inputs than
+    those: build overrides (`build_overrides`, read for `build_dir`, the folder cargo
+    runs in), a rustup directory override at or above it, compilers that could not be
+    run. No binary is kept, seeded or cached then. The caller reads each input once and
+    keys every name it looks up or publishes with the one suffix (review r1, sol)."""
+    if (toolchain is None or build_overrides(build_dir)
             or rustup_overrides(build_dir) != []):
         return None
     return f"-g{rev[:12]}{toolchain}"
-
-
-def grammar_src_ignored(grammar):
-    """⟨TLS-198⟩ Ignored files under the grammar clone's `src/` (git status leaves
-    them out, but `crates/al-syntax/build.rs` compiles any `src/scanner.cc`; review
-    r2, sol); "" when there is none, True when git cannot say."""
-    try:
-        return subprocess.run(["git", "-C", grammar, "status", "--porcelain", "--ignored",
-                               "--untracked-files=all", "--", "src"], capture_output=True,
-                              text=True, check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return True
 
 
 def hidden_index_flags(repo):
@@ -2485,24 +2560,26 @@ def hidden_index_flags(repo):
                for line in git(repo, "ls-files", "-v").splitlines())
 
 
-def working_tree_key(repo, toolchain):
+HEAD_SIDE = "the head"
+
+
+def working_tree_key(repo, toolchain, grammar=None):
     """The build key of the working tree when it is clean (no tracked change and
     no untracked file outside .gitignore, as ci-steps' gate-pass record asks);
     `None` otherwise. ⟨TLS-198⟩ `toolchain` is the caller's one read of
     `toolchain_id(repo)`, never probed here (the key before the build names the
-    compilers the stamp was checked against; review r3, sol). The working tree's
-    build reads the live grammar clone (not a snapshot: it shares ci-steps' build
-    folder, TLS-33), so the clone must also hold no ignored file under `src/`
-    (`grammar_src_ignored`)."""
+    compilers the stamp was checked against; review r3, sol). ⟨TLS-357⟩ The grammar
+    part is the commit the tree names (`revision_grammar`); the build reads that
+    commit's snapshot, not the live clone, so the clone's own state (changes, ignored
+    files, index flags: TLS-198, TLS-293) is no input any more. `grammar`: the commit a
+    build used; a tree that names another one now has no key."""
     if git(repo, "status", "--porcelain", "--untracked-files=normal"):
         return None
     if hidden_index_flags(repo):
         return None
-    grammar = grammar_dir(repo, archive=False)
-    rev = grammar_rev(grammar)
-    # ⟨TLS-293 r2, sol⟩ The grammar clone's index too: the build reads it live.
-    if rev is not None and (grammar_src_ignored(grammar) or hidden_index_flags(grammar)):
-        rev = None
+    rev = revision_grammar(repo, None, HEAD_SIDE)
+    if grammar is not None and rev != grammar:
+        return None
     suffix = build_suffix(repo, rev, toolchain)
     return suffix and git(repo, "rev-parse", "HEAD^{tree}") + suffix
 
@@ -2532,10 +2609,12 @@ def record_tree_binary(repo, built, key_before, digest):
     card TLS-317).
 
     ⟨TLS-198⟩ The key after the build is read in full (`working_tree_key`: build
-    overrides and Cargo config files, rustup overrides, compilers, the grammar clone),
-    so any input that appeared or changed during the build keeps the binary out. Not
-    seen: a live grammar clone changed and changed back during the build (the build
-    reads the clone, not a snapshot); card TLS-241. ⟨TLS-302⟩ A build folder whose
+    overrides and Cargo config files, rustup overrides, compilers, ⟨TLS-357⟩ the grammar
+    the tree names), so any input that appeared or changed during the build keeps the
+    binary out. The build reads a snapshot of its grammar commit, never the live clone
+    (TLS-241's blind spot, a clone changed and changed back during the build, is gone).
+    A tree whose grammar can no longer be derived stops the run (exit 2, never 1).
+    ⟨TLS-302⟩ A build folder whose
     compilers stamp did not match is cleaned first (`gate_release_toolchain`), so its
     binary is kept like a stamped folder's; no binary is kept when that folder could
     not be removed (the caller passes no key and leaves it unstamped). Compilers that
@@ -2546,8 +2625,8 @@ def record_tree_binary(repo, built, key_before, digest):
     cache-lock wait the CDO slot refused (SlotRefused, TLS-307 r1), only logs. It never
     fails the speed check, whose exit 1 means "slower" (review r1, Opus)."""
     if key_before is None:
-        log("the work tree has changes, a modified grammar, an assume-unchanged or "
-            "skip-worktree entry (here or in the grammar clone), build overrides, compilers "
+        log("the work tree has changes, an assume-unchanged or skip-worktree entry, "
+            "build overrides, compilers "
             "that changed or cannot be run, or a build folder that could not be cleaned: "
             "its binary is not kept for a later base")
         return
@@ -2605,8 +2684,9 @@ def cached_tree_binary(repo, toolchain, dst, wait=True):
     """⟨TLS-293⟩ The working tree's binary from `trees/`, when an earlier run kept one
     under its key (`record_tree_binary`; a lane's speed run on the head a landing then
     times), copied to `dst`; nothing is built. The TLS-34 rules for a kept binary hold
-    here too: no key (`working_tree_key`: a changed tree, a modified grammar, build
-    overrides; `toolchain` is the caller's one read) means no reuse; the copy is taken
+    here too: no key (`working_tree_key`: a changed tree, build overrides; ⟨TLS-357⟩ the
+    key names the grammar the tree names; `toolchain` is the caller's one read) means no
+    reuse; the copy is taken
     under the cache lock (a prune cannot remove it midway); the key read again after the
     copy must be the key before it, else the copy goes and the caller builds.
     ⟨TLS-308⟩ The copy is verified against the digest kept with the entry
@@ -2785,38 +2865,52 @@ def archive_src(root):
     return os.path.join(root, "build", "src")
 
 
-def commit_inputs(repo, sha):
+def commit_inputs(repo, sha, side):
     """⟨TLS-198⟩ (grammar commit, compilers, suffix) of an archive build of commit
-    `sha`: cargo runs in `archive_src`, from the grammar clone `cached_binary` builds
-    from. Each input read once; the suffix is `None` when the build has no key."""
+    `sha`: cargo runs in `archive_src`, from a snapshot of ⟨TLS-357⟩ the grammar commit
+    `sha` names (`revision_grammar`, which refuses for `side`). Each input read once;
+    the suffix is `None` when the build has no key."""
     root = cache_root()
-    rev = grammar_rev(grammar_dir(repo, archive=True))
+    rev = revision_grammar(repo, sha, side)
     toolchain = commit_toolchain_id(repo, sha, root)
     return rev, toolchain, build_suffix(archive_src(root), rev, toolchain)
 
 
-def bin_dir(repo, sha):
+def bin_dir(repo, sha, side="the side"):
     """⟨TLS-198⟩ The cache folder of commit `sha`'s release-fast binaries:
     `bin/<sha>-g<grammar commit>-r<compilers>` (`commit_inputs`), or `None` when that
     build has more inputs than those (`build_suffix`): `cached_binary` then builds for
     the run alone and caches nothing. Keyed by the commit alone before, one override
     build (a lower opt-level) left a slower base that every later gate reused, so a
     regression could pass."""
-    suffix = commit_inputs(repo, sha)[2]
+    suffix = commit_inputs(repo, sha, side)[2]
     return suffix and os.path.join(cache_root(), "bin", sha + suffix)
 
 
-def grammar_snapshot(root, grammar, rev):
+def grammar_snapshot(root, grammar, rev, read_only=True):
     """⟨TLS-198⟩ `<root>/grammar/<rev12>/`: `git archive` of the grammar clone's
     commit `rev`, made once (extracted beside it, then renamed into place) and never
-    changed. A keyed build reads it, not the live clone, so the binary comes from
+    changed. ⟨TLS-357⟩ Every build reads it, not the live clone, so the binary comes from
     exactly `rev` whatever happens to the clone during the build (a change and its
     revert, untracked or ignored files; review r1, sol). One path per commit, so the
     grammar's C code is not compiled again each run. Called under the cache lock.
     Made read-only (every file and folder) before the rename, so "never changed" is
     enforced (review r2, Fable); a prune must give write access back first (TLS-216)."""
     snap = os.path.join(root, "grammar", rev[:12])
-    if os.path.isdir(snap):
+    if os.path.lexists(snap):
+        # ⟨TLS-357, sol #2⟩ Checked on every use: a real folder whose node-types equal the
+        # commit's (which `revision_grammar` checked against the side's sidecar).
+        want = subprocess.run(["git", "-C", grammar, "show", f"{rev}:src/node-types.json"],
+                              capture_output=True)
+        try:
+            with open(os.path.join(snap, "src", "node-types.json"), "rb") as f:
+                have = hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            have = "unreadable"
+        if (os.path.islink(snap) or not os.path.isdir(snap) or want.returncode != 0
+                or have != hashlib.sha256(want.stdout).hexdigest()):
+            refuse(f"the grammar snapshot {snap} is not a folder holding grammar {rev[:12]}'s "
+                   "src/node-types.json: remove it (chmod -R u+w first) and run again")
         return snap
     os.makedirs(os.path.dirname(snap), exist_ok=True)
     tmp = tempfile.mkdtemp(dir=os.path.dirname(snap), prefix=".incoming-")
@@ -2827,7 +2921,7 @@ def grammar_snapshot(root, grammar, rev):
     if archive.wait() != 0 or untar.returncode != 0:
         shutil.rmtree(tmp, ignore_errors=True)
         raise SystemExit(f"cdo-speed: git archive of the grammar {rev} failed")
-    for d, _, files in os.walk(tmp, topdown=False):
+    for d, _, files in os.walk(tmp, topdown=False) if read_only else ():
         for p in [os.path.join(d, n) for n in files] + [d]:
             if not os.path.islink(p):
                 os.chmod(p, os.stat(p).st_mode & ~0o222)
@@ -2854,14 +2948,15 @@ def private_bin_dir(root, sha):
     return tempfile.mkdtemp(dir=priv, prefix=f"{sha[:10]}-")
 
 
-def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None):
+def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the base"):
     """The release-fast alsem of commit `rev`, built once per commit and build
     inputs and cached (`bin_dir`); ⟨TLS-198⟩ with no key, built for this run alone
     (`private_bin_dir`), in its own target folder (an override build would make the
     next normal one rebuild everything). The key's inputs are read once, under the
     cache lock, and name the `bin/` folder, the `trees/` seed and the post-build
-    check alike (review r1, sol). A keyed build reads the grammar from its snapshot
-    (`grammar_snapshot`) and builds in a target folder of its compilers
+    check alike (review r1, sol). Every build reads ⟨TLS-357⟩ the grammar `rev` names
+    (`revision_grammar`, refusing for `side`) from its snapshot
+    (`grammar_snapshot`); a keyed build builds in a target folder of its compilers
     (`build/target-r<compilers>`); the overrides, Cargo config files and compilers are
     read again after the build, and a change keeps the binary out of the cache. A
     keyed build whose inputs changed (failed or not) resets its target folder; an
@@ -2888,16 +2983,14 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None):
     # One build at a time per cache (two gates may want the same commit).
     with open(os.path.join(root, "lock"), "w") as lock:
         take_cache_lock(repo, lock)
-        grammar_commit, toolchain, suffix = commit_inputs(repo, sha)
+        grammar_commit, toolchain, suffix = commit_inputs(repo, sha, f"{side} {rev}")
         private = suffix is None
         d = None if private else os.path.join(root, "bin", sha + suffix)
         # This run's copies (pruned with `private/` after PRIVATE_DAYS).
         run_dir = private_bin_dir(root, sha)
         if private:
             why = (", ".join(build_overrides(src))
-                   or "a relative, modified or non-root grammar clone "
-                   f"({grammar_dir(repo, archive=True)}), a rustup directory override, or "
-                   "a compiler that could not be run")
+                   or "a rustup directory override, or a compiler that could not be run")
             d = run_dir
             log(f"{rev} = {sha[:10]}: not cached, its build has more inputs than the commit "
                 f"and grammar ({why}): building for this run only in {d}")
@@ -2956,12 +3049,9 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None):
         # compiler's grammar library into a new key.
         env["CARGO_TARGET_DIR"] = os.path.join(root, "private-target" if private
                                                else os.path.join("build", "target" + toolchain))
-        # The archive has no grammar clone; the checkout's own (or TREE_SITTER_AL_PATH)
-        # is the one this repository builds against, the clone the key read (review
-        # r1, Opus). ⟨TLS-198⟩ A keyed build reads its commit's snapshot instead.
-        env["TREE_SITTER_AL_PATH"] = (grammar_dir(repo, archive=True) if private else
-                                      grammar_snapshot(root, grammar_dir(repo, archive=True),
-                                                       grammar_commit))
+        # ⟨TLS-357⟩ Every build, keyed or not, reads a snapshot of the grammar commit
+        # this commit names (TLS-198's for keyed builds only).
+        env["TREE_SITTER_AL_PATH"] = grammar_snapshot(root, grammar_clone(repo), grammar_commit)
         target = env["CARGO_TARGET_DIR"]
 
         # ⟨TLS-198⟩ A keyed build whose inputs changed during it (rejected, below) may
@@ -3011,15 +3101,12 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None):
             rejected = not private and (build_overrides(src) or rustup_overrides(src) != []
                                         or toolchain_id(src) != toolchain)
             if rc != 0:
-                # An ordinary failure (a grammar mismatch) keeps the warm folder (review
-                # r3, Fable); one whose inputs changed resets it.
+                # An ordinary failure keeps the warm folder (review r3, Fable); one whose
+                # inputs changed resets it.
                 if rejected:
                     drop_target()
                 raise SystemExit(
-                    f"cdo-speed: building {rev} ({sha[:10]}) failed (log: {logf.name}). A "
-                    "grammar change since that commit stops its build (node-types.sha256); "
-                    "then pass a --base that builds against the current grammar, or skip the "
-                    "speed check.")
+                    f"cdo-speed: building {rev} ({sha[:10]}) failed (log: {logf.name}).")
             if rejected and len(missing) <= len(extra):
                 # Some binaries came from the cache under the old inputs: never mix.
                 drop_target()
@@ -4180,6 +4267,14 @@ def ir_build_rows(exes, ws, outdir, ir_cold):
 
 
 def main():
+    # ⟨TLS-357⟩ An info mode for land and cdo-gate: the grammar commit REV names, checked as
+    # every build here checks it (revision_grammar; exit 2 with why on any doubt).
+    if sys.argv[1:2] == ["--revision-grammar"]:
+        if len(sys.argv) != 4:
+            log("usage: cdo-speed --revision-grammar <repo> <rev>")
+            return 2
+        print(revision_grammar(os.path.abspath(sys.argv[2]), sys.argv[3], "revision"))
+        return 0
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("workspace", nargs="?")
@@ -4343,10 +4438,11 @@ def main():
         # The gate's own builder and cache key, so the next gate finds exactly the binary it
         # would have built (and waits on the cache lock if this build is still running).
         # ⟨TLS-198⟩ A build with no key would be private to this run: nothing to warm.
-        if bin_dir(repo, git(repo, "rev-parse", "--verify", f"{args.warm}^{{commit}}")) is None:
+        if bin_dir(repo, git(repo, "rev-parse", "--verify", f"{args.warm}^{{commit}}"),
+                   f"warm {args.warm}") is None:
             log(f"warm: {args.warm}: nothing warmed, its build has more inputs than the commit, "
                 "grammar and compilers (build overrides, a Cargo config, a rustup directory "
-                "override, a modified grammar clone); a gate with them builds its own base")
+                "override); a gate with them builds its own base")
             return 0
         # ⟨TLS-267⟩ Started detached after a landing, when the landing may no longer
         # hold the CDO slot: it builds only when no timing runs, as a build entry.
@@ -4354,7 +4450,7 @@ def main():
             return 1
         os.makedirs(cache_root(), exist_ok=True)
         with open(os.path.join(cache_root(), "warm.log"), "a") as logf:
-            exe, sha = cached_binary(repo, args.warm, logf, may_build=may_build)
+            exe, sha = cached_binary(repo, args.warm, logf, may_build=may_build, side="warm")
         log(f"warm: {args.warm} = {sha[:10]} cached at {exe}")
         return 0
     if not args.workspace:
@@ -4404,7 +4500,8 @@ def main():
             head_exe, head_label = args.head_exe, args.head_exe
             head_binary = dict(source="given", path=head_exe, key=None)
         elif args.head:
-            head_exe, head_sha = cached_binary(repo, args.head, logf, may_build=may_build)
+            head_exe, head_sha = cached_binary(repo, args.head, logf, may_build=may_build,
+                                               side=HEAD_SIDE)
             head_label = head_sha[:10]
             head_binary = dict(source="commit", path=head_exe, key=None)
         else:
@@ -4465,12 +4562,17 @@ def main():
                     f"its checked copy {private}")
             else:
                 head_exe = os.path.join(tempfile.mkdtemp(dir=outdir, prefix=".head-"), "alsem")
+                # ⟨TLS-357⟩ The grammar the working tree names, read once: the build reads
+                # its snapshot, and a key that names another one is no key of this build.
+                head_grammar = revision_grammar(repo, None, HEAD_SIDE)
                 # ⟨TLS-293⟩ A binary kept for this exact key: no build. ⟨TLS-307⟩ Looked
                 # up (and, after a build, kept) outside the build lock: a wait for the
                 # cache lock never happens under it. This compilers read serves the
                 # lookup only (cached_tree_binary reads them again after its copy).
                 cached = cached_tree_binary(repo, toolchain_id(repo), head_exe)
                 if not cached:
+                    head_snap = locked_snapshot(repo, head_grammar,
+                                                spare=os.path.dirname(head_exe))
                     os.makedirs(gate_release_dir(repo), exist_ok=True)
                     lock_path = os.path.join(gate_release_dir(repo), ".cdo-speed-build.lock")
                     try:
@@ -4494,12 +4596,22 @@ def main():
                             fresh, heal_fds = gate_release_toolchain(repo, toolchain)
                             try:
                                 may_build()  # again: that waited for the folder's lock
-                                key_before = working_tree_key(repo, toolchain) if fresh else None
+                                # ⟨TLS-357, sol #4⟩ The tree may name another grammar now
+                                # (edited during the lock waits): never build the old
+                                # snapshot for it.
+                                now = revision_grammar(repo, None, HEAD_SIDE)
+                                if now != head_grammar:
+                                    refuse(f"{HEAD_SIDE} (the working tree) named grammar "
+                                           f"{head_grammar[:12]} when its snapshot was made, "
+                                           f"and names {now[:12]} now: run again once the "
+                                           "tree is settled")
+                                key_before = (working_tree_key(repo, toolchain, head_grammar)
+                                              if fresh else None)
                                 # No stamp while the folder is being built: a failed or
                                 # killed build leaves none, so the next run resets it
                                 # (review r4, sol).
                                 stamp_gate_release(repo, None)
-                                digest = build_working_tree(repo, logf, head_exe)
+                                digest = build_working_tree(repo, logf, head_exe, head_snap)
                             finally:
                                 # Ended normally (cargo returned): the record goes.
                                 heal_end(gate_release_dir(repo))
@@ -4522,8 +4634,8 @@ def main():
                                        sha256=digest)
                 # ⟨TLS-323⟩ Only a key that still holds after the build: an input changed
                 # during it may be back by the time --no-build reads the key again.
-                if key and working_tree_key(repo, toolchain_id(repo)) == key:
-                    KEYED[head_exe] = grammar_rev(grammar_dir(repo, archive=False))
+                if key and working_tree_key(repo, toolchain_id(repo), head_grammar) == key:
+                    KEYED[head_exe] = head_grammar
                 if args.build_only:
                     publish_head(head_exe, handoff, digest)
                     write_json_atomic(record, dict(token=args.run_token, key=key,
@@ -4967,11 +5079,14 @@ def main():
                   block_s=dict(BLOCK_S),
                   heat_void=[dict(block=b, why=w) for b, w in heat_void()])
         verdict = "A/A"
-    # ⟨TLS-323⟩ The one grammar both sides were built with, or null: then a PASS proves nothing
-    # about their commits (cdo-gate writes no proof).
-    grammar = KEYED.get(base_exe) if KEYED.get(base_exe) == KEYED.get(head_exe) else None
+    # ⟨TLS-323⟩ The grammars the two sides were built with, ⟨TLS-357⟩ each the one its commit
+    # names: `grammars` {base, head}, and `grammar` the head's (the shape cdo-gate's proof has
+    # read since TLS-323); both null when a side's build key did not hold: then a PASS proves
+    # nothing about their commits (cdo-gate writes no proof).
+    grammars = (dict(base=KEYED[base_exe], head=KEYED[head_exe])
+                if KEYED.get(base_exe) and KEYED.get(head_exe) else None)
     name, value = result(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
-                       grammar=grammar,
+                       grammar=grammars and grammars["head"], grammars=grammars,
                        # ⟨TLS-330⟩ Judged under one, a PASS proves nothing either.
                        test_hooks=[k for k in (*TEST_HOOKS, "CDO_GATE_CGROUP", "CDO_GATE_MEMINFO")
                                    if k in os.environ],

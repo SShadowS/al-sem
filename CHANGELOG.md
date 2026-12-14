@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-357 step 1: the speed check built every side with the grammar clone's HEAD)
+
+- `scripts/cdo-speed` built the base, the head and the working tree all against the shared grammar
+  clone as it was. A revision whose own grammar differs (a grammar landing, or a lane branched before
+  one) was then built against the wrong grammar: al-syntax's build stops on the node-types mismatch,
+  or the two sides of a timing were built from other grammars than their trees name. Now each side's
+  grammar is derived from that side's own tree: the commit in its `CACHE_VERSION_GRAMMAR` stamp
+  (`src/engine/gate/cache_prune.rs`), found in the grammar clone's objects, whose
+  `src/node-types.json` must hash to the side's `node-types.sha256`. Every cdo-speed build (keyed,
+  private, the working tree's, `--warm`) reads a snapshot of exactly that commit, so the clone's
+  checkout state (a change, an untracked or ignored file, its HEAD) does not reach those builds.
+  The snapshot is kept read-only in the cache (`grammar/<commit12>`); when the cache can't be
+  written, the working tree's build makes a writable one in the run's own folder instead.
+- Each use of a kept snapshot checks it first: a real folder (not a link) whose
+  `src/node-types.json` is its commit's. Anything else is refused (exit 2): remove it and run again.
+- The working tree's grammar is read again after the wait for the build lock: a tree that names
+  another grammar by then is refused (exit 2) rather than built against the old snapshot.
+- A cost, chosen on purpose: on the x86 hosts, cdo-speed's head build in `gate-release` now rebuilds
+  al-syntax and everything after it, because its `TREE_SITTER_AL_PATH` (the snapshot) differs from
+  the one ci-steps builds with (land's `LAND_GRAMMAR`). One code path for every build was chosen over
+  a check of the live clone's state that would have let it reuse ci-steps' build.
+- No override. A side whose grammar can't be derived is refused (exit 2) before any build, naming the
+  side, the commit or hash and what to do: no stamp or two, a stamp with no commit in it, a short
+  hash that matches more than one commit, a commit the clone does not have (fetch it), a node-types
+  hash that differs from the sidecar, or a grammar path that is not a git folder.
+- `speed.json` keeps `grammar` (the head's commit, as before, so master's `cdo-gate` reads it
+  unchanged) and adds `grammars: {"base": ..., "head": ...}`.
+- New: `scripts/cdo-speed --revision-grammar <repo> <rev>` prints the grammar commit a revision
+  names (or refuses).
+- Step 2 (the callers: `cdo-gate`, `land`, `cdo-before-after`, `ir-cache-acceptance`) lands after
+  this, by TLS-349's two-step rule. Until then `cdo-before-after` still builds its working-tree side
+  and its census against the live clone.
+
 ### Changed (TLS-348: the Snapdragon may judge speed)
 
 - `scripts/timed-hosts`: the Snapdragon's entry (`host:snapdragon`) goes from `trial` to `open`, and its

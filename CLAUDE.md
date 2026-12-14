@@ -369,7 +369,11 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 - **`cdo-gate` checks speed and memory first (since 2026-11-09, engine limits L14).**
   Phase `speed` (`scripts/cdo-speed`, read its doc) builds the working tree's `alsem`
   with `release-fast` and compares it with the merge base's (built once per commit,
-  cached in `~/.cache/al-sem/cdo-speed/`). **A head already built is not built again
+  cached in `~/.cache/al-sem/cdo-speed/`). **Each side builds against its own grammar
+  (TLS-357):** the commit its tree's `CACHE_VERSION_GRAMMAR` stamp names, checked against its
+  `node-types.sha256` in the grammar clone's objects and read from a snapshot of that commit (the
+  clone's checkout state does not reach cdo-speed's builds); a side it can't derive is refused
+  before any build. `scripts/cdo-speed --revision-grammar <repo> <rev>` prints it. **A head already built is not built again
   (TLS-293):** a clean working tree whose build key (tree, grammar, compilers, build
   overrides) has a binary kept in the cache's `trees/` (a lane's own speed run on the
   same tree) is timed with that binary; the log, the line before the verdict and
