@@ -583,9 +583,7 @@ mod tests {
             // Schema 28 (ENG-595): `ObjectNode::source_table_unknown` (schema 27,
             // ENG-593: `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167: `5b5f4a8f…`;
             // 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05: `0c347209…`).
-            // shortcut: still ENG-593's schema-27 hash; re-pinned from a test run in the
-            // next local cargo window, before any gate.
-            "2147d6ee1c71f0eec99807d0e184750ea704b386356ac02ca79acf2b338e28d4",
+            "d1972cde62284bf073d2160775cf01dcca99227251a2f7fdd190d40389bddd63",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
