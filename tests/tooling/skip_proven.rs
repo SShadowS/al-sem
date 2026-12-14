@@ -1758,10 +1758,14 @@ echo "cdo-speed: PASS"
     write(&fx.root.join("cg/memory.max"), "17179869184\n");
     let cg = fx.root.join("cg").display().to_string();
     // Not the clone's commit: the proof says what cdo-speed says.
-    let built_with = "c".repeat(40);
+    // ⟨TLS-357⟩ Each side's own: `<base's>/<head's>`.
+    let (gb, gh) = ("c".repeat(40), "d".repeat(40));
+    let built_with = format!("{gb}/{gh}");
+    // speed.json's shape (TLS-357 step 1): `grammar` the head's, `grammars` both.
+    let grammars = format!(r#""grammar": "{gh}", "grammars": {{"base": "{gb}", "head": "{gh}"}}"#);
     let json = |verdict: &str| {
         format!(
-            r#"{{"verdict": "{verdict}", "base": "{base}", "grammar": "{built_with}", "test_hooks": [], "timed_host":{{"machine": "host:test", "blob": "{blob}"}}}}"#
+            r#"{{"verdict": "{verdict}", "base": "{base}", {grammars}, "test_hooks": [], "timed_host":{{"machine": "host:test", "blob": "{blob}"}}}}"#
         )
     };
     let gate = |machine: &str, args: &[&str], more: &[(&str, &str)]| {
@@ -1800,11 +1804,14 @@ echo "cdo-speed: PASS"
     assert_eq!(proof, want, "{}", r.text);
 
     let unstable = json("HOST UNSTABLE");
-    let no_grammar = json("PASS").replace(&format!("\"{built_with}\""), "null");
+    let no_grammar = json("PASS").replace(&grammars, r#""grammar": null, "grammars": null"#);
     let unsaid = json("PASS").replace("\"test_hooks\": [], ", "");
-    let no_proof: [(&[&str], (&str, &str)); 5] = [
+    // ⟨TLS-357⟩ One grammar for both sides (the old shape, no `grammars`) proves nothing now.
+    let one_grammar = json("PASS").replace(&grammars, &format!(r#""grammar": "{gh}""#));
+    let no_proof: [(&[&str], (&str, &str)); 6] = [
         (&[], ("STUB_JSON", &unstable)),
         (&[], ("STUB_JSON", &no_grammar)),
+        (&[], ("STUB_JSON", &one_grammar)),
         (&[], ("STUB_JSON", &unsaid)),
         (&[], ("STUB_NAME", "speed-trial.json")),
         (&["--no-speed"], ("STUB", "1")),
@@ -1821,9 +1828,7 @@ echo "cdo-speed: PASS"
     assert_eq!(proof, "", "{}", r.text);
 
     let plain = |verdict: &str| {
-        format!(
-            r#"{{"verdict": "{verdict}", "base": "{base}", "grammar": "{built_with}", "test_hooks": []}}"#
-        )
+        format!(r#"{{"verdict": "{verdict}", "base": "{base}", {grammars}, "test_hooks": []}}"#)
     };
     let pass = plain("PASS");
     let (r, order, proof) = gate("x86_64", &[], &[("STUB_JSON", &pass)]);

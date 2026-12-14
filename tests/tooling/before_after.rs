@@ -38,6 +38,7 @@ for f in "$CARGO_TARGET_DIR"/.before-after*.lock; do
 done
 [ -n "$BA_CARGO_FAIL" ] && exit 1
 side=$(cat side.txt)
+echo "$1 $side $TREE_SITTER_AL_PATH" >> "$BA_LOG.grammar"
 case "$1" in
 build)
   mkdir -p "$CARGO_TARGET_DIR/release-fast"
@@ -263,6 +264,7 @@ impl Ba {
     fn clear_log(&self) {
         let _ = std::fs::remove_file(self.path("calls.log"));
         let _ = std::fs::remove_file(self.path("calls.log.versions"));
+        let _ = std::fs::remove_file(self.path("calls.log.grammar"));
     }
 
     /// ⟨TLS-327⟩ `scripts/cdo-slot <sub>` runs `sh` from now on; every other call is real.
@@ -682,6 +684,65 @@ fn before_after_head_defaults_to_the_working_tree() {
         json!(t.path("repo/out/head-bin/alsem").to_str().unwrap()),
     );
     assert_eq!(rep["findings"]["analyze-primary"]["moved"], json!({}));
+}
+
+/// ⟨TLS-357⟩ Each side builds against the grammar its own revision names: the base (c1,
+/// grammar g1) and a head naming g2, their binaries and their census builds alike, and
+/// the working tree against the grammar its own stamp names, never the clone's HEAD.
+#[test]
+fn before_after_builds_each_side_against_its_own_grammar() {
+    let t = Ba::new();
+    let g1 = t.git("grammar", &["rev-parse", "HEAD"]);
+    let g2 = crate::grammar_commit(&t.path("grammar"), "g2", "g2");
+    crate::stamp_grammar(&t.path("repo"), &g2[..8], "g2");
+    let c3 = t.commit_side("B", "untrusted in app X: 8");
+    let snap = |g: &str| {
+        t.path(&format!("cache/grammar/{}", &g[..12]))
+            .display()
+            .to_string()
+    };
+    // The clone's HEAD (g2) is neither side's grammar for the base.
+    let (code, text) = t.run(&["--census", "--out", &t.out("o1"), &t.c1, &c3], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let mut seen: Vec<String> = t
+        .read("calls.log.grammar")
+        .lines()
+        .map(String::from)
+        .collect();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(
+        seen,
+        [
+            format!("build A {}", snap(&g1)),
+            format!("build B {}", snap(&g2)),
+            format!("test A {}", snap(&g1)),
+            format!("test B {}", snap(&g2)),
+        ],
+        "{text}"
+    );
+    for (c, g) in [(&t.c1, &g1), (&c3, &g2)] {
+        assert!(t.bin(c).contains(&format!("-g{}-r", &g[..12])), "{c}");
+    }
+    // The working tree, stamped back to g1, against g1 (the clone's HEAD is g2).
+    t.clear_log();
+    crate::stamp_grammar(&t.path("repo"), &g1[..8], "g1");
+    std::fs::write(t.path("repo/side.txt"), "C\n").unwrap();
+    let (code, text) = t.run(&["--census", "--out", &t.out("o2"), &c3], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let seen = t.read("calls.log.grammar");
+    for l in [
+        format!("build C {}", snap(&g1)),
+        format!("test C {}", snap(&g1)),
+    ] {
+        assert!(seen.lines().any(|s| s == l), "{l} not in {seen}");
+    }
+    assert!(
+        !seen
+            .lines()
+            .any(|s| s.contains(" C ") && s.contains(&snap(&g2))),
+        "{seen}"
+    );
 }
 
 /// The default output folder under a relative `CARGO_TARGET_DIR` (the run's
