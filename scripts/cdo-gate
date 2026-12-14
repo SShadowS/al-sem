@@ -621,7 +621,8 @@ pass_fail=""
 # Section 2's table: the scripts a test phase runs, keyed by content for it.
 # Every other file under scripts/ is inert for content (its name is still
 # keyed). `skip_proven::script_map_is_complete` checks that every script these
-# run or source is listed; scripts/gate-inert reads the three lists.
+# run or source is listed; scripts/gate-inert reads the three lists. ⟨TLS-349⟩ cdo-slot
+# also hashes every SLOT_FILES entry (its copy check), each listed here; that is on purpose.
 pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/mem-floor scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py scripts/target_heal.py)
 pass_scripts_output=(scripts/ir-cache-report-check)
 # Ends before the first test phase starts: keyed for no phase.

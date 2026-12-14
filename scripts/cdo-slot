@@ -132,6 +132,27 @@
 # 5 s by load or a suspend read as an unknown holder). Five review rounds found race windows
 # in the earlier file-and-liveness design (TLS-89 CHANGELOG); a lock probe has
 # no window: the kernel answers for that instant.
+#
+# ⟨TLS-349⟩ The copy check. On the real slot folder (the same folder, by device
+# and inode, as /work/.al-sem/cdo-slot), every command but status, probe,
+# release, -h/--help and _keep first compares this file and every file it
+# sources or runs (SLOT_FILES, below) with origin/master's, byte for byte. All
+# equal: it runs. Any different: it runs main's cdo-slot instead (the checkout
+# `main=` names in <git common dir>/alsem-designated), when main's copies equal
+# origin/master's, saying on stderr which files differed. Otherwise it refuses,
+# exit 6, before it makes any slot file, lock, ticket or keeper. Main's own copy
+# runs when its set files equal its HEAD (main may be a merge ahead of
+# origin/master while it pushes). A missing designation, a missing origin/master,
+# a git call that fails or takes over 10 s, and a set file that is a symlink,
+# FIFO or folder refuse or count as different, and so does a cdo-slot called
+# through a link from another folder (its siblings there would run unchecked). So a lane's old or hand-edited
+# copy never runs on the shared slot. A private folder (CDO_SLOT_DIR elsewhere)
+# runs the called copy, as before.
+# The two-step rule: a change to a SLOT_FILES file lands alone, before the
+# callers that need it (scripts/land refuses a landing that changes a set file
+# together with any file outside the set, tests/, CHANGELOG.md, CLAUDE.md and
+# docs/). Until a slot change lands, every lane runs master's copy, so a caller
+# that needs the new slot code would fail on master's.
 set -euo pipefail
 
 usage() {
@@ -144,6 +165,22 @@ die() {
     echo "cdo-slot: $*" >&2
     exit 1
 }
+# ⟨TLS-349⟩ The compared set (header, slot_check): this file, every file it sources
+# or runs, and the files those reach. One per line, the path first:
+# tests/tooling/cdo_slot.rs checks the list against the code, and scripts/land
+# reads it (the two-step rule). The empty assignment first is for scripts/gate-env,
+# which sees a one-word assignment, never a list over lines, as one made before any read.
+SLOT_FILES=()
+SLOT_FILES=(
+    scripts/cdo-slot              # itself; `_keep` runs it again (`exec setsid bash "$self" _keep`)
+    scripts/awake-clock           # load_awake sources it
+    scripts/host-suspended        # host_suspended and mono_us run it; awake-clock runs it too
+    scripts/suspend_log.py        # host-suspended runs it; cdo-speed imports it
+    scripts/mem-floor             # load_mem and `probe` source it
+    scripts/cdo-speed             # an arm64 timed acquire runs `cdo-speed --timed-host`
+    scripts/target_heal.py        # cdo-speed imports it
+    scripts/ir-cache-report-check # cdo-speed names it beside itself
+)
 
 self=$(realpath "$0")
 # One spelling of the folder (a trailing slash or a symlink must not make two
@@ -2136,6 +2173,105 @@ release() {
     fi
     echo "cdo-slot: released"
 }
+
+# test-hooks: CDO_SLOT_TEST_REAL_DIR CDO_SLOT_TEST_GIT_TIMEOUT_S
+slot_git_s=${CDO_SLOT_TEST_GIT_TIMEOUT_S:-10}
+[[ "$slot_git_s" =~ ^[1-9][0-9]?$ ]] || die "CDO_SLOT_TEST_GIT_TIMEOUT_S '$slot_git_s': whole seconds, 1 to 99"
+slot_refuse() {
+    echo "cdo-slot: refused: $*; nothing was taken" >&2
+    exit 6
+}
+# slot_git <args>: git with no outside repository, index or replacement steering it, cut after slot_git_s.
+slot_git() {
+    timeout -k 1 "$slot_git_s" env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+        -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE GIT_NO_REPLACE_OBJECTS=1 \
+        git "$@" 2>/dev/null
+}
+# slot_blobs <dir> <commit> <what>: slot_want = each set file's blob id at <commit>, in
+# SLOT_FILES order; refuses when one is no regular file there.
+slot_blobs() {
+    local out line f re=$'^(100644|100755) blob ([0-9a-f]{40,64})\t(.+)$' missing=()
+    local -A got=()
+    out=$(slot_git -C "$1" ls-tree --full-tree "$2" -- "${SLOT_FILES[@]}") || slot_refuse "git cannot list the set files at $3"
+    while IFS= read -r line; do
+        [[ "$line" =~ $re ]] && got[${BASH_REMATCH[3]}]=${BASH_REMATCH[2]}
+    done <<<"$out"
+    slot_want=()
+    for f in "${SLOT_FILES[@]}"; do
+        if [[ -n "${got[$f]:-}" ]]; then slot_want+=("${got[$f]}"); else missing+=("$f"); fi
+    done
+    ((${#missing[@]} == 0)) || slot_refuse "${missing[*]} not a file at $3"
+}
+# slot_differs <dir> <self or empty>: slot_bad = the set files in <dir> (cdo-slot: <self>
+# when given) that are not a regular file with slot_want's bytes. A symlink, FIFO or
+# folder differs and is never read.
+slot_differs() {
+    local i p out paths=() idx=() got=()
+    slot_bad=()
+    for ((i = 0; i < ${#SLOT_FILES[@]}; i++)); do
+        p="$1/${SLOT_FILES[i]##*/}"
+        [[ "${SLOT_FILES[i]}" != scripts/cdo-slot || -z "$2" ]] || p=$2
+        if [[ -f "$p" && ! -L "$p" ]]; then
+            paths+=("$p")
+            idx+=("$i")
+        else
+            slot_bad+=("${SLOT_FILES[i]}")
+        fi
+    done
+    if ((${#paths[@]})); then
+        out=$(slot_git hash-object --no-filters -- "${paths[@]}") || slot_refuse "git cannot hash the set files in $1"
+        mapfile -t got <<<"$out"
+        ((${#got[@]} == ${#paths[@]})) || slot_refuse "git hashed ${#got[@]} of the ${#paths[@]} set files in $1"
+        for ((i = 0; i < ${#idx[@]}; i++)); do
+            [[ "${got[i]}" == "${slot_want[${idx[i]}]}" ]] || slot_bad+=("${SLOT_FILES[${idx[i]}]}")
+        done
+    fi
+}
+# slot_check <args>: the copy check (header); returns only when this copy may run.
+slot_check() {
+    local real a b here common desig line main head origin bad
+    real=$(realpath -m -- "${CDO_SLOT_TEST_REAL_DIR:-/work/.al-sem/cdo-slot}")
+    [[ -d "$real" && -d "$dir" ]] || return 0
+    { a=$(stat -L -c %d:%i -- "$dir") && b=$(stat -L -c %d:%i -- "$real"); } || slot_refuse "cannot read the slot folder's device and inode"
+    [[ "$a" == "$b" ]] || return 0
+    here=$(dirname "$self")
+    # The siblings are sourced and run from beside "$0": they must be the ones checked beside $self.
+    [[ "$(realpath -e -- "$(dirname "$0")" 2>/dev/null)" == "$here" ]] \
+        || slot_refuse "$0 is a link from another folder: its siblings there would run unchecked; run $self itself"
+    common=$(slot_git -C "$here" rev-parse --path-format=absolute --git-common-dir) \
+        || slot_refuse "git cannot read the repository of $here"
+    desig="$common/alsem-designated"
+    line=$(grep -m 1 '^main=' "$desig" 2>/dev/null) || slot_refuse "$desig names no main= (the TLS-299 operator step)"
+    main=${line#main=}
+    [[ "$main" == /* && -d "$main" ]] || slot_refuse "main= in $desig is no absolute path of a folder: '$main'"
+    main=$(realpath -e -- "$main") || slot_refuse "cannot resolve main= $main"
+    if [[ "$self" == "$(realpath -m -- "$main/scripts/cdo-slot")" ]]; then
+        head=$(slot_git -C "$main" rev-parse --verify -q 'HEAD^{commit}') || slot_refuse "git cannot read main's HEAD ($main)"
+        slot_blobs "$main" "$head" "main's HEAD"
+        slot_differs "$main/scripts" ""
+        ((${#slot_bad[@]} == 0)) || slot_refuse "main ($main) differs from its HEAD in ${slot_bad[*]}: commit or restore them"
+        return 0
+    fi
+    [[ -z "${CDO_SLOT_HANDED:-}" ]] || slot_refuse "handed over by another cdo-slot, but this copy ($self) is not main's"
+    origin=$(slot_git -C "$here" rev-parse --verify -q 'refs/remotes/origin/master^{commit}') \
+        || slot_refuse "git cannot read origin/master in $here"
+    slot_blobs "$here" "$origin" "origin/master ${origin:0:12}"
+    slot_differs "$here" "$self"
+    ((${#slot_bad[@]})) || return 0
+    bad="${slot_bad[*]}"
+    slot_differs "$main/scripts" ""
+    ((${#slot_bad[@]} == 0)) \
+        || slot_refuse "$bad here differ from origin/master ${origin:0:12}, and main's ${slot_bad[*]} too: rebase this worktree onto origin/master (or bring main to it)"
+    echo "cdo-slot: $bad here differ from origin/master ${origin:0:12}: running main's cdo-slot ($main/scripts/cdo-slot) instead" >&2
+    shopt -s execfail
+    CDO_SLOT_HANDED=1 exec bash "$main/scripts/cdo-slot" "$@"
+    slot_refuse "cannot run main's cdo-slot ($main/scripts/cdo-slot)"
+}
+case "${1:-}" in
+    status | probe | release | -h | --help | _keep) ;;
+    *) slot_check "$@" ;;
+esac
+unset CDO_SLOT_HANDED
 
 cmd=${1:-}
 [[ $# -gt 0 ]] && shift

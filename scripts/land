@@ -848,6 +848,28 @@ predict() {
     rm -rf "$tmp"
     trap - EXIT
 }
+# ⟨TLS-349⟩ The two-step rule (scripts/cdo-slot's header): a landing that changes a
+# file of cdo-slot's SLOT_FILES (read from land's own cdo-slot: one list) together with
+# any file outside that set, tests/, CHANGELOG.md, CLAUDE.md and docs/ is refused. On
+# the shared slot every lane runs master's cdo-slot until the change lands, so a caller
+# that needs the new slot code lands after it. Judged on each branch's changes since its
+# merge base with origin/master as last fetched (local master without that ref).
+two_step=""
+slot_set=$(awk '/^SLOT_FILES=\($/ { f = 1; next } f && /^\)$/ { exit } f { print $1 }' "$land_scripts/cdo-slot") \
+    && [[ -n "$slot_set" ]] || die "cannot read SLOT_FILES from $land_scripts/cdo-slot"
+changed=""
+for t in "${tips[@]}"; do
+    c=$(G diff --no-renames --name-only "${origin:-$master}...$t") \
+        || die "cannot list the files ${t:0:8} changes since ${origin:+origin/}master"
+    changed+="$c"$'\n'
+done
+slot_hit=$(grep -Fx -f <(echo "$slot_set") <<<"$changed" | sort -u || true)
+if [[ -n "$slot_hit" ]]; then
+    others=$(grep -vFx -f <(echo "$slot_set") <<<"$changed" | grep -vE '^(tests/|docs/|CHANGELOG\.md$|CLAUDE\.md$)' \
+        | sed '/^$/d' | sort -u || true)
+    [[ -z "$others" ]] \
+        || two_step="refused: the landing changes the slot file(s) $(echo $slot_hit) together with $(echo $others): a slot-file change lands alone, before the callers that need it (beside it only tests/, docs/, CHANGELOG.md and CLAUDE.md; the two-step rule, scripts/cdo-slot's header)"
+fi
 # Test hook: a command run right after the checks (a branch moving now must not
 # change what is merged).
 [[ -z "${LAND_TEST_AFTER_CHECK:-}" ]] || bash -c "$LAND_TEST_AFTER_CHECK"
@@ -855,6 +877,7 @@ predict() {
 # ---- dry run -----------------------------------------------------------
 if ((dry_run)); then
     predict
+    [[ -z "$two_step" ]] || { echo "land:   REFUSE: $two_step"; refuse=1; }
     if ((!refuse)); then
         read_base
         if ((gh_ci)) && why=$(ci_yml_refusal "$prev") && [[ -n "$why" ]]; then
@@ -881,6 +904,8 @@ if ((dry_run)); then
     echo "land: DRY RUN: a real run would merge every branch"
     exit 0
 fi
+[[ -z "$two_step" ]] || die "$two_step
+land: nothing was merged, and the CDO slot was not taken"
 
 if ((!gh_ci)); then
     # ⟨TLS-330⟩ A landing that may not go out is refused before it waits for the slot or
