@@ -12093,11 +12093,14 @@ fn cdo_slot_guard_copy_history_shapes() {
         "{text}"
     );
 
+    // A broken worktree link: the error kind. The guard's own words, not git's: git
+    // 2.53 says "not a git repository", others "gitfile does not point to a valid
+    // repository" (GitHub's runner, 2026-12-14).
     std::fs::remove_dir_all(main.join(".git/worktrees/lane")).unwrap();
     let (code, text) = ask_copy(&s, &lane, "B", "cargo test", &c48, &[]);
     assert_eq!(code, Some(2), "{text}");
     assert!(
-        text.contains("of unknown standing") && text.contains("not a git repository"),
+        text.contains("of unknown standing") && text.contains("a broken worktree link"),
         "{text}"
     );
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
