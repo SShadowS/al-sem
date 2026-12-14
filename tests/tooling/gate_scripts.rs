@@ -3759,13 +3759,13 @@ fn speed_json_names_each_sides_own_grammar() {
     };
     let one = pair(&shared, &shared);
     assert_eq!(grammar("one clone", &[], &nothing), one);
-    // ⟨TLS-357 step 1⟩ The cdo-gate of this tree (master's, until step 2) writes its proof from
-    // this speed.json: its own record_speed_passed, run as it is in the file.
+    // ⟨TLS-357⟩ This tree's cdo-gate writes its proof from this speed.json's `grammars`
+    // (`<base's>/<head's>`): its own record_speed_passed, run as it is in the file.
     let json = std::fs::read_to_string(out.join("speed.json")).unwrap();
     let proof = gate_proof_from(&json, &t.path("proof"));
     assert!(
-        proof.ends_with(&format!(" grammar={shared}\n")),
-        "this tree's cdo-gate wrote no proof from step 1's speed.json: {proof:?}"
+        proof.ends_with(&format!(" grammar={shared}/{shared}\n")),
+        "this tree's cdo-gate wrote no proof from this speed.json: {proof:?}"
     );
 
     // ⟨TLS-357⟩ An edit git does not show, in the grammar clone: no build reads the clone's
@@ -3816,6 +3816,12 @@ fn speed_json_names_each_sides_own_grammar() {
         &nothing,
     );
     assert_eq!(both, pair(&shared, &g2));
+    let json = std::fs::read_to_string(out.join("speed.json")).unwrap();
+    let proof = gate_proof_from(&json, &t.path("proof2"));
+    assert!(
+        proof.ends_with(&format!(" grammar={shared}/{g2}\n")),
+        "{proof:?}"
+    );
     let snap = |g: &str| cache.join("grammar").join(&g[..12]);
     // The base was built (and cached) by the rows above, from g1's snapshot; the head now
     // from g2's.
@@ -5322,7 +5328,7 @@ fn cdo_gate_summary_says_refused_for_a_refused_speed_run() {
     );
 }
 
-/// ⟨TLS-357 step 1⟩ The proof line this tree's `scripts/cdo-gate` writes from cdo-speed's
+/// ⟨TLS-357⟩ The proof line this tree's `scripts/cdo-gate` writes from cdo-speed's
 /// speed.json `json` (made a PASS with no test hooks: only its other fields are judged), or
 /// "" when it writes none. Its own `record_speed_passed`, cut from the file as it is (never a
 /// copied pattern), run in a throwaway git folder `dir` as on x86-64.

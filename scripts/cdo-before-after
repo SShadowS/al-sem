@@ -16,7 +16,9 @@ Usage:
    shared target folder: a revision through scripts/cdo-speed's cache (one build
    per commit and build inputs per machine, `bin/<sha>-g<grammar>-r<compilers>/` beside
    cdo-speed's own alsem; what is cached is not built again; a build with overrides
-   is built for the run alone, TLS-198); `.` in `<target>/before-after-head`. Then the two
+   is built for the run alone, TLS-198); `.` in `<target>/before-after-head`. Each side
+   (and its census build) reads a snapshot of the grammar its own tree names (TLS-357:
+   cdo-speed's `revision_grammar`, which refuses on any doubt). Then the two
    alsem binaries must differ (sha256), unless --allow-same: equal binaries mean
    a build that did nothing, and a report of no change would be a lie.
 3. With --census: build each side's lib tests (`cdo` profile; a revision from a
@@ -208,21 +210,30 @@ def head_target(repo):
     return os.path.join(speed.target_dir(repo), "before-after-head")
 
 
-def build_side(repo, side, logf, out):
+def side_grammar(repo, name, side):
+    """⟨TLS-357⟩ The read-only snapshot of the grammar this side names (cdo-speed's
+    `revision_grammar`, which refuses on any doubt; `.` reads the working tree's files),
+    for a build outside cdo-speed's `cached_binary`."""
+    rev = None if side["rev"] == "." else side["sha"]
+    return speed.locked_snapshot(repo, speed.revision_grammar(repo, rev, f"the {name}"))
+
+
+def build_side(repo, name, side, logf, out):
     """The folder holding this side's alsem and aldump. A revision's are the cache's
     (never rewritten once there); the working tree's are copied into `out/head-bin`
     under a lock on its target, so a second run that rebuilds that target while this
     one waits for the slot cannot swap them (review r1, sol). ⟨TLS-308⟩ A revision's
     are this run's verified copies (cdo-speed's `cached_binary`); the working tree's
     target is checked first (`heal`) and its binaries copied only as cargo left them
-    (target_heal.snapshot)."""
+    (target_heal.snapshot). ⟨TLS-357⟩ Each side builds with the grammar it names."""
     if side["rev"] != ".":
         exe, _ = speed.cached_binary(repo, side["sha"], logf, extra=("aldump",),
-                                     may_build=lambda: may_build(repo))
+                                     may_build=lambda: may_build(repo), side=f"the {name}")
         return os.path.dirname(exe)
     log("building the working tree (release-fast, alsem + aldump)")
     target = head_target(repo)
-    env = dict(os.environ, CARGO_TARGET_DIR=target)
+    env = dict(os.environ, CARGO_TARGET_DIR=target,
+               TREE_SITTER_AL_PATH=side_grammar(repo, name, side))
     built = os.path.join(target, "release-fast")
     kept = os.path.join(out, "head-bin")
     os.makedirs(target, exist_ok=True)
@@ -298,15 +309,16 @@ def _extract(repo, sha, src):
         open(os.path.join(src, ".extracted"), "w").close()
 
 
-def build_census(name, src, repo, logf, out):
+def build_census(name, side, src, repo, logf, out):
     """Build this side's lib tests (`cdo` profile) from `src` and copy the test
     executable into `out/census-bin/<name>`: the census later runs that copy, so
     sources that change while the run waits for the slot cannot reach it (review r2,
-    sol: `cargo test` at measure time rebuilt the live checkout)."""
+    sol: `cargo test` at measure time rebuilt the live checkout). ⟨TLS-357⟩ With the
+    grammar this side names (`side_grammar`)."""
     env = dict(speed.child_env())
+    env["TREE_SITTER_AL_PATH"] = side_grammar(repo, name, side)
     if src != repo:
         env["CARGO_TARGET_DIR"] = os.path.join(os.path.dirname(src), "target")
-        env.setdefault("TREE_SITTER_AL_PATH", speed.grammar_dir(repo, archive=True))
     log(f"{name}: building the census test in {src}")
     # Build and copy under one lock on the target (review r3, sol): another run
     # rebuilding it between this build and the copy would swap the executable.
@@ -702,12 +714,12 @@ def main():
                     f"release-fast --bin alsem --bin aldump in {head_target(repo)}")
             else:
                 # ⟨TLS-198⟩ The cache's own key (commit, grammar, compilers).
-                d = speed.bin_dir(repo, side["sha"])
+                d = speed.bin_dir(repo, side["sha"], f"the {name}")
                 have = [b for b in ("alsem", "aldump")
                         if d and os.path.exists(os.path.join(d, b))]
                 log(f"{name} = {side['rev']} ({side['label']}): "
                     + ("builds alsem, aldump for this run only (build overrides, a Cargo "
-                       "config or a modified grammar clone: never cached)" if d is None else
+                       "config or a rustup override: never cached)" if d is None else
                        "cached in " + d if len(have) == 2 else
                        f"builds {', '.join(b for b in ('alsem', 'aldump') if b not in have)} "
                        f"into {d}"))
@@ -736,8 +748,8 @@ def main():
         if os.path.exists(os.path.join(out, old)):
             os.remove(os.path.join(out, old))
     with open(os.path.join(out, "build.log"), "a") as logf:
-        dirs = {"base": build_side(repo, base, logf, out),
-                "head": build_side(repo, head, logf, out)}
+        dirs = {"base": build_side(repo, "base", base, logf, out),
+                "head": build_side(repo, "head", head, logf, out)}
         sums = {k: sha256(os.path.join(d, "alsem")) for k, d in dirs.items()}
         if sums["base"] == sums["head"] and not a.allow_same:
             fail(f"the two alsem binaries are the same ({sums['base'][:12]}): the build "
@@ -747,7 +759,7 @@ def main():
         if a.census:
             for name, side in (("base", base), ("head", head)):
                 src = census_src(repo, side)
-                census[name] = (build_census(name, src, repo, logf, out), src)
+                census[name] = (build_census(name, side, src, repo, logf, out), src)
 
     # ⟨TLS-327⟩ Built: quiet for the rest of the run (as cdo-speed), or a holder's drain
     # counts this entry while it queues for the slot that holder has.

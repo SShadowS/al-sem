@@ -285,15 +285,16 @@ impl Laptop {
         said(crate::on_host(&mut cmd, machine))
     }
 
-    /// The grammar clone, with one commit; its id.
+    /// The grammar clone, with one commit, which ⟨TLS-357⟩ a new commit of the repo names
+    /// (stamp and sidecar); the proof's grammar: `<base's>/<head's>`, both that commit.
     fn grammar(&self) -> String {
         let grammar = self.path("grammar");
-        self.put("grammar/a", "x");
+        std::fs::create_dir_all(&grammar).unwrap();
         crate::git::run(&grammar, &["init", "-q", "-b", "main"]);
-        crate::git::run(&grammar, &["add", "a"]);
-        crate::git::run(&grammar, &["commit", "-qm", "g"]);
-        let out = crate::git::run(&grammar, &["rev-parse", "HEAD"]).stdout;
-        String::from_utf8(out).unwrap().trim().to_owned()
+        let g = crate::grammar_commit(&grammar, "g", "g");
+        crate::stamp_grammar(&self.repo, &g, "g");
+        self.commit(&[]);
+        format!("{g}/{g}")
     }
 
     fn rev(&self, what: &str) -> String {
@@ -1022,8 +1023,8 @@ fn laptop_run_needs_whole_counts_and_every_judged_row() {
 #[test]
 fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     let l = Laptop::new();
-    let base = l.rev("HEAD");
     let of_grammar = l.grammar();
+    let base = l.rev("HEAD");
     let grammar = l.path("grammar");
     let branch = |name: &str| {
         crate::git::run(&l.repo, &["checkout", "-qb", name, &base]);
@@ -1124,6 +1125,12 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
             good.replace("host=host:test", "host=host:other"),
         ),
         ("another grammar", good.replace(&of_grammar, &tree)),
+        // ⟨TLS-357⟩ The head's grammar other than the one its commit names, or the old shape.
+        (
+            "another head grammar",
+            good.replace(&of_grammar, &format!("{}/{tree}", &of_grammar[..40])),
+        ),
+        ("one grammar", good.replace(&of_grammar, &of_grammar[..40])),
         ("two lines", format!("{good}\n{good}")),
         ("a trial", format!("{good} trial")),
     ] {
@@ -1132,9 +1139,10 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     }
     l.put(&file, &good);
     assert_eq!(may(&base, &product), (Some(0), String::new()));
-    crate::git::run(&grammar, &["update-index", "--assume-unchanged", "a"]);
+    let a = "src/parser.c";
+    crate::git::run(&grammar, &["update-index", "--assume-unchanged", a]);
     refused("a grammar file git does not compare", "no proof says");
-    crate::git::run(&grammar, &["update-index", "--no-assume-unchanged", "a"]);
+    crate::git::run(&grammar, &["update-index", "--no-assume-unchanged", a]);
     let (code, text) = may("nothing", &product);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("can't be told"), "{text}");
@@ -1182,6 +1190,54 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     refused("back in trial", "for a trial by hand only");
 }
 
+/// ⟨TLS-357⟩ A grammar landing (GRM-06's case): the base names g1, the head g2, and the
+/// grammar clone was moved to g2 before its land. The proof `g1/g2` lets it out; one whose base
+/// half is the head's (review F2) does not; and (review L1) once the clone has moved on from
+/// the head's grammar, no proof matches, with the reason said.
+#[test]
+fn publishing_a_grammar_landing_needs_each_sides_grammar_and_the_clone_at_the_heads() {
+    let l = Laptop::new();
+    let g1 = l.grammar()[..40].to_owned();
+    let base = l.rev("HEAD");
+    let grammar = l.path("grammar");
+    crate::git::run(&l.repo, &["checkout", "-qb", "grm", &base]);
+    let g2 = crate::grammar_commit(&grammar, "g2", "g2");
+    crate::stamp_grammar(&l.repo, &g2, "g2");
+    let head = l.commit(&[("src/a.rs", "x")]);
+    let tree = l.rev("HEAD^{tree}");
+    let blob = l.rev("master:scripts/timed-hosts");
+    let file = format!("repo/.git/speed-passed/{tree}");
+    let proof = |grammars: &str| {
+        format!(
+            "speed-passed base={base} tree={tree} entry={blob} host=host:test grammar={grammars}"
+        )
+    };
+    let may = || l.gate_says("aarch64", &["--may-publish", &base, &head]);
+    l.put(&file, &proof(&format!("{g1}/{g2}")));
+    assert_eq!(may(), (Some(0), String::new()));
+    // F2: only the base half differs.
+    l.put(&file, &proof(&format!("{g2}/{g2}")));
+    let (code, text) = may();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("no proof says"), "{text}");
+    // L1: the clone moved on (to g3) since the proof.
+    l.put(&file, &proof(&format!("{g1}/{g2}")));
+    let g3 = crate::grammar_commit(&grammar, "g3", "g2");
+    let (code, text) = may();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("no proof says")
+            && text.contains(&format!(
+                "names grammar {}, but the grammar clone",
+                &g2[..12]
+            ))
+            && text.contains(&format!(" is at {}", &g3[..12])),
+        "{text}"
+    );
+    crate::git::run(&grammar, &["checkout", "-q", &g2]);
+    assert_eq!(may(), (Some(0), String::new()), "back at g2");
+}
+
 /// ⟨TLS-330⟩ What only the owner may let out (no speed check, a changed build profile, a
 /// changed timed-hosts list), on both hosts: the refusal prints the question to ask, and the
 /// yes counts only for exactly that question, about exactly this tree on this base and every
@@ -1189,8 +1245,8 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
 #[test]
 fn only_the_owners_exact_yes_lifts_a_refusal() {
     let l = Laptop::new();
-    let base = l.rev("HEAD");
     let of_grammar = l.grammar();
+    let base = l.rev("HEAD");
     let landing = |name: &str, files: &[Var]| {
         crate::git::run(&l.repo, &["checkout", "-qb", name, &base]);
         (l.commit(files), l.rev("HEAD^{tree}"))

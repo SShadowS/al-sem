@@ -19,7 +19,11 @@
 #             merge in progress; local master is not behind origin/master (as of
 #             the last fetch: no fetch here, merge-and-push fetches and checks
 #             again); every branch exists, is not master, is not yet in master
-#             and is given once; with --push, the main checkout is clean. Prints
+#             and is given once; ⟨TLS-357⟩ every branch names exactly that grammar
+#             commit (its CACHE_VERSION_GRAMMAR stamp, verified against its
+#             node-types.sha256 in the shared clone's objects: `cdo-speed
+#             --revision-grammar`), and origin's master names one that verifies
+#             there too; with --push, the main checkout is clean. Prints
 #             master's sha and the merge order. ⟨TLS-87⟩ Each branch that
 #             changes product code (or the CDO subset's own tests) has a
 #             pre-submit CDO record for its head tree (`cdo-gate --only
@@ -593,6 +597,24 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
         ids+=("$b")
     fi
 done
+# ⟨TLS-357⟩ Every gate builds the landing against land's grammar checkout, put on $grammar
+# (the shared clone's HEAD) below, so each branch must name exactly that grammar (cdo-speed
+# --revision-grammar: its stamp's commit, verified against its sidecar in the shared clone's
+# objects, which land's checkout shares); a stale stamp or an unmoved clone would test it
+# against another one. The base (origin's master) must resolve and verify there too, or the
+# speed phase's base build stops late.
+grammar_of() { # <commit>: its grammar commit, or why not
+    TREE_SITTER_AL_PATH="$grammar_shared" "$land_scripts/cdo-speed" --revision-grammar "$worktree" "$1" 2>&1 7>&- 8>&- 9>&-
+}
+for ((i = 0; i < ${#branches[@]}; i++)); do
+    g=$(grammar_of "${tips[i]}") || die "${branches[i]} (${tips[i]:0:8}): $g
+land: nothing was merged, and the CDO slot was not taken"
+    [[ "$g" == "$grammar" ]] || die "${branches[i]} (${tips[i]:0:8}) names grammar ${g:0:8}, but land's grammar checkout goes to ${grammar:0:8} (the shared clone's HEAD): rebase onto the grammar landing first (or, for a grammar landing, move the shared clone first; or fix the stamp)
+land: nothing was merged, and the CDO slot was not taken"
+done
+g=$(grammar_of "${origin:-$master}") || die "the base ${origin:+origin/}master (${origin:-$master}): $g (its speed build would stop)
+land: the way out: fix master's stamp or sidecar, or fetch the commit it names into the shared clone ($grammar_shared); when master itself must change, that goes through a pull request the owner merges
+land: nothing was merged, and the CDO slot was not taken"
 if [[ -z "$name" ]]; then
     name=$(IFS=+; echo "${parts[*]}")
 fi

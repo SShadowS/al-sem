@@ -138,7 +138,7 @@ def setup(args):
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "build.log"), "a") as logf:
         base_exe, _ = speed.cached_binary(repo, base, logf, extra=("aldump",))
-        head_exe, _ = speed.cached_binary(repo, head, logf, extra=("aldump",))
+        head_exe, _ = speed.cached_binary(repo, head, logf, extra=("aldump",), side="the head")
     record = {
         "mode": args.mode, "master": base, "head": head, "workspace": ws,
         "workspace_sha": git(ws, "rev-parse", "HEAD"),

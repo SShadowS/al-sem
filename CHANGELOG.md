@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-357 step 2: cdo-speed's callers use each side's own grammar)
+
+- `scripts/cdo-before-after` builds each side's binaries and its census against that side's grammar,
+  read from a snapshot of the commit that side's tree names (the working tree's too), as cdo-speed
+  does since step 1.
+- `scripts/cdo-gate`'s proof of a speed PASS now says `grammar=<base's>/<head's>` (speed.json's
+  `grammars`, each side's grammar as derived from its tree). `--may-publish` derives the two again
+  for the commits it is asked about, and also requires the head's to be the grammar clone's HEAD
+  (the grammar land and ci-steps build with): a proof is for the grammar as it is now. When a side's
+  grammar can't be derived, or the clone has moved on from the head's, the refusal says why
+  (cdo-speed's reason is no longer thrown away).
+- `scripts/land` refuses, before any merge and before it takes the CDO slot (dry run too), a branch
+  that names another grammar than the shared clone's HEAD (the commit land's grammar checkout goes
+  to), and an origin/master whose grammar the shared clone can't resolve or verify. That refusal
+  names the way out: fix master's stamp or sidecar, or fetch the commit into the shared clone; a
+  change to master itself goes through a pull request the owner merges. So after the orchestrator
+  moves the shared clone for a grammar landing, any branch still stamped with the old grammar is
+  refused at land: rebase onto the grammar landing first.
+- So the grammar clone's state still matters in two places: `--may-publish` and land check it.
+  Only cdo-speed's and cdo-before-after's builds never read it.
+- `scripts/ir-cache-acceptance` names each side in cdo-speed's refusals.
+- `scripts/cdo-speed` keeps `grammar_dir` and `bin_dir`'s default side label, now unused, because a
+  change to it must land on its own (TLS-349): they go with its next change.
+
 ### Fixed (TLS-357 step 1: the speed check built every side with the grammar clone's HEAD)
 
 - `scripts/cdo-speed` built the base, the head and the working tree all against the shared grammar
