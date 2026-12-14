@@ -1915,6 +1915,34 @@ fn resolve_call_site_obligation(
         None => Vec::new(),
     };
 
+    // ENG-595 (review sol finding 6a): a bare record operation in a page extension whose
+    // record may be switched off, where the base page or a sibling declares the name, is
+    // resolved as the bare call it is spelled as.
+    let as_bare;
+    let mut record_op_as_call = false;
+    let shape = match (shape, obj_node_opt) {
+        (
+            CalleeShape::RecordOp {
+                op, receiver: None, ..
+            },
+            Some(obj_node),
+        ) if crate::program::resolve::resolver::bare_record_op_is_a_call(
+            routine,
+            obj,
+            obj_node,
+            &op.fold_identifier(),
+            arity,
+            graph,
+            index,
+        ) =>
+        {
+            as_bare = CalleeShape::Bare { name: op.clone() };
+            record_op_as_call = true;
+            &as_bare
+        }
+        _ => shape,
+    };
+
     match shape {
         CalleeShape::Bare { name } => {
             let name_lc = name.fold_identifier();
@@ -1929,17 +1957,10 @@ fn resolve_call_site_obligation(
             // Complete`, so this is behavior-preserving for every other
             // shape.
             let (shape, routes) = if let Some(obj_node) = obj_node_opt {
-                // A report dataitem trigger's implicit Rec (S9.0e).
-                let report_rec_table = matches!(
-                    obj_node.id.kind,
-                    ObjectKind::Report | ObjectKind::ReportExtension
-                )
-                .then(|| {
-                    crate::program::resolve::receiver::resolve_report_implicit_rec_table(
-                        routine, obj_node, graph, index,
-                    )
-                })
-                .flatten();
+                // The routine's implicit records (ENG-595).
+                let places = crate::program::resolve::receiver::implicit_rec_of(
+                    routine, obj, obj_node, graph, index,
+                );
                 resolve_bare_with_args(
                     obj_node,
                     &name_lc,
@@ -1950,12 +1971,7 @@ fn resolve_call_site_obligation(
                     with_state,
                     &args_info,
                     build,
-                    report_rec_table.as_ref(),
-                    crate::program::resolve::receiver::ImplicitWith::of(
-                        graph,
-                        obj_node.id.app,
-                        obj,
-                    ),
+                    &places,
                     &mut facts_out.bare_scope_complete,
                 )
             } else {
@@ -1964,6 +1980,15 @@ fn resolve_call_site_obligation(
                     vec![unknown_route(UnknownReason::IndexIntegrationGap)],
                 )
             };
+            if record_op_as_call {
+                // The body walk classed the site a record operation; ENG-173's facts make it a
+                // call to these routes. When they name procedures only, the record is not the
+                // receiver: no record operation runs. Otherwise (undecided) both may.
+                facts_out.rare_mut().table_procedure = routes.clone();
+                facts_out.rare_mut().platform_cannot = routes
+                    .iter()
+                    .all(|r| matches!(r.target, RouteTarget::Routine(_)));
+            }
             (
                 EdgeKind::Call,
                 shape,
@@ -2734,16 +2759,9 @@ fn resolve_call_site_obligation(
             // one, at its real arity and with its scope recorded; the caller records the
             // verdict (`PlatformVerdict::of`), and a declared one is no commit.
             let (shape, routes) = if let Some(obj_node) = obj_node_opt {
-                let report_rec_table = matches!(
-                    obj_node.id.kind,
-                    ObjectKind::Report | ObjectKind::ReportExtension
-                )
-                .then(|| {
-                    crate::program::resolve::receiver::resolve_report_implicit_rec_table(
-                        routine, obj_node, graph, index,
-                    )
-                })
-                .flatten();
+                let places = crate::program::resolve::receiver::implicit_rec_of(
+                    routine, obj, obj_node, graph, index,
+                );
                 resolve_bare_with_args(
                     obj_node,
                     "commit",
@@ -2754,12 +2772,7 @@ fn resolve_call_site_obligation(
                     with_state,
                     &args_info,
                     build,
-                    report_rec_table.as_ref(),
-                    crate::program::resolve::receiver::ImplicitWith::of(
-                        graph,
-                        obj_node.id.app,
-                        obj,
-                    ),
+                    &places,
                     &mut facts_out.bare_scope_complete,
                 )
             } else {
@@ -7308,8 +7321,13 @@ report 50805 RX
                 .find(|c| c.subject == r.stable_routine_id)
                 .unwrap_or_else(|| panic!("{caller}: a coverage record"));
             let reasons: Vec<&str> = cov.reasons.iter().map(|s| &**s).collect();
+            // ENG-595: `Parenless` also calls `BareMessage()` inside `with L do`. A `with`'s
+            // variable takes a bare name before the codeunit does (alc 18.0.41), and the call site
+            // does not carry L, so that call is undecided too: an unresolved call of its own.
+            let other_unresolved = caller == "Parenless";
             assert!(
-                reasons.contains(&BINDING_UNDECIDED) && !reasons.contains(&"unresolved-call"),
+                reasons.contains(&BINDING_UNDECIDED)
+                    && reasons.contains(&"unresolved-call") == other_unresolved,
                 "{caller}: coverage reasons {reasons:?}"
             );
         }
@@ -7970,14 +7988,14 @@ codeunit 50003 \"Check Dimensions\"
     /// to the implicit Rec (`Record::<name>`), the id `Rec.<name>` gets; the global catalog
     /// gave a kindless id the Record readers never see. A table procedure of the name still
     /// takes the call; a codeunit and a page with no `SourceTable` have no implicit Rec.
-    /// Master's kindless id stays where the bind is not certain (sol r1): a source table out
-    /// of the closure (`O`: its procedures were not searched), and arguments the platform
+    /// Master's kindless id stays where the bind is not certain (sol r1): arguments the platform
     /// method cannot take (`F`: `GetFilters()` takes none, so `GetFilters(42)` is no platform
     /// call). The collision control (`G`, sol r1 P3): over a table declaring
     /// `GetFilters(N: Integer)`, bare `GetFilters(42)` finds the table procedure first and
     /// reads `BuiltinPrecedenceCollision` (`Unknown`), as on master; a bind before the table
     /// search would read `Record::getfilters`. `GetFilters()` there binds the platform method.
-    /// A bare record operation that reaches the resolver keeps the global catalog's id: in a
+    /// A source table out of the closure (`O`: its procedures were not searched) leaves the
+    /// call undecided (ENG-595 reviews r1 6b). A bare record operation that reaches the resolver keeps the global catalog's id: in a
     /// report extension's `modify(<DataItem>)` trigger the resolver knows the implicit Rec
     /// (`Consistent` binds) but the extractor does not (ENG-520), so `Modify()` is a bare
     /// call there; as `Record::modify` its write would read as one the record op stands for.
@@ -8139,7 +8157,10 @@ page 50012 Fit
                 ("g", "Unknown"),
                 ("g", "Record::getfilters"),
                 ("n", "readisolation"),
-                ("o", "consistent"),
+                // ENG-595 (reviews r1 6b, option A): a source table out of the closure may
+                // declare `Consistent`, so the call is undecided, no longer the kindless catalog
+                // id. Twin: `cli_eng595_places` 50612 `CallsLen`.
+                ("o", "Unknown"),
                 ("onafteraftergetrecord", "Record::consistent"),
                 ("onafteraftergetrecord", "modify"),
                 ("onaftergetrecord", "Record::consistent"),

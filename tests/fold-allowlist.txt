@@ -125,7 +125,7 @@
 1 src/program/resolve/interface_holder.rs
 4 src/program/resolve/method_id.rs
 58 src/program/resolve/receiver.rs
-8 src/program/resolve/resolver.rs
+10 src/program/resolve/resolver.rs
 5 src/program/resolve/semantic_golden.rs
 1 src/program/session/workspace_tests.rs
 3 src/program/source_deps.rs

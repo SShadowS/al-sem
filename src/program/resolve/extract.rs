@@ -220,6 +220,11 @@ pub struct RawSiteV2 {
 /// AST signal. The two-signal ANDed design itself is UNCHANGED — only the
 /// text signal's precision improved; an uncertain (unterminated) comment/
 /// string/quoted-identifier still conservatively counts as a hit.
+///
+/// ENG-595: the scan counts only in a file whose parse recovered from an error
+/// (`ParseStatus::Recovered`). On a clean parse the tree is authoritative: a call it
+/// places outside every `with` is outside, as alc reads it, even when the routine has a
+/// `with` elsewhere (before, every call outside it was `Unknown`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WithState {
     /// Both the AST-depth walk and the raw-text scan agree: this call site is
@@ -229,10 +234,10 @@ pub enum WithState {
     /// The AST-depth walk places this call site inside at least one
     /// `StmtKind::With` body. `resolve_bare` Step 3 must skip.
     InsideWith,
-    /// The AST says depth 0 (not inside a `with`) but the routine's raw
-    /// source text still contains a `with` token — the two signals disagree,
-    /// so the AST placement is not trusted alone. `resolve_bare` Step 3 must
-    /// skip (fail closed).
+    /// The AST says depth 0 (not inside a `with`) but the file's parse recovered
+    /// from an error and the routine's raw source text contains a `with` token —
+    /// the two signals disagree, so the AST placement is not trusted alone.
+    /// `resolve_bare` Step 3 must skip (fail closed).
     Unknown,
 }
 
@@ -610,7 +615,9 @@ impl WithCtx {
         ) || routine.dataitem_source_table().is_some();
         WithCtx {
             depth: 0,
-            scan_hit: routine_has_with_token(src, routine.origin.byte()),
+            // ENG-595: a clean parse is trusted; the scan only guards a recovered one.
+            scan_hit: file.parse_status == al_syntax::ir::ParseStatus::Recovered
+                && routine_has_with_token(src, routine.origin.byte()),
             implicit: if rec {
                 ImplicitRecv::Rec
             } else {
@@ -678,7 +685,8 @@ fn is_al_ident_byte(b: u8) -> bool {
 /// hand-rolled LEXER-LITE over the raw bytes, excluding exactly the four AL
 /// lexical shapes that can hide a "with" substring without it being the real
 /// keyword:
-/// - `// ...` line comments (to end of line).
+/// - `// ...` line comments (to end of line), and preprocessor directive lines
+///   (`#if with`, ENG-595: a symbol named `with`, which alc accepts).
 /// - `/* ... */` block comments — NON-NESTED (AL, like C#, does not nest
 ///   block comments; the first `*/` closes it).
 /// - `'...'` string literals, with AL's `''` doubled-quote escape for a
@@ -706,8 +714,9 @@ fn routine_has_with_token(src: &str, routine_span: std::ops::Range<usize>) -> bo
     let len = bytes.len();
     let mut i = 0;
     while i < len {
-        // `// ...` line comment — skip to end of line (or end of text).
-        if bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+        // `// ...` line comment, or a preprocessor directive (`#if with`: a symbol, not the
+        // keyword; ENG-595) — skip to end of line (or end of text).
+        if bytes[i] == b'#' || (bytes[i] == b'/' && i + 1 < len && bytes[i + 1] == b'/') {
             while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
@@ -1530,6 +1539,17 @@ codeunit 50100 "C"
         assert!(!routine_has_with_token(src, 0..src.len()));
     }
 
+    /// ENG-595: a preprocessor symbol named `with` is not the keyword (alc 18.0.41 compiles
+    /// `#if with` clean: `/work/.al-sem/engine-notes/eng595/alc/withsym`). A real `with`
+    /// after the directive line still hits.
+    #[test]
+    fn with_token_preprocessor_line_excluded() {
+        let src = "begin\n#if with\n  Message('a');\n#endif\n  Q();\nend;";
+        assert!(!routine_has_with_token(src, 0..src.len()));
+        let src = "begin\n#if with\n  with Rec do X := 1;\n#endif\nend;";
+        assert!(routine_has_with_token(src, 0..src.len()));
+    }
+
     /// A REAL `with` keyword outside every excluded shape still hits.
     #[test]
     fn with_token_real_keyword_still_hits() {
@@ -1608,6 +1628,40 @@ codeunit 50100 "C"
         );
     }
 
+    /// ENG-595: the twin of the test above in a file whose parse recovered (a broken
+    /// procedure beside it), where the scan does run: the comment's "with" must still not
+    /// count. (On a clean parse the scan is not asked, so the test above no longer reaches it.)
+    #[test]
+    fn comment_with_no_real_with_block_is_no_with_proven_in_a_recovered_file() {
+        let src = r#"
+codeunit 50100 "C"
+{
+    procedure UseSomeAuth()
+    var
+        Auth: Codeunit "Auth Helper";
+    begin
+        // Callers running inside a TryFunction must share the same instance
+        // with an outside-TryFunction warmup call so this short-circuit
+        // takes effect.
+        Auth.Authorize(Auth, false);
+    end;
+    procedure Broken() var X: Integer; begin X := ; end;
+}
+"#;
+        let file = al_syntax::parse(src);
+        assert_eq!(
+            file.parse_status,
+            al_syntax::ir::ParseStatus::Recovered,
+            "precondition: the parse recovered"
+        );
+        let sites = extract_sites(&file, src, &"C.al".into(), &FxHashSet::default());
+        let site = sites
+            .iter()
+            .find(|s| s.caller_routine == "usesomeauth")
+            .expect("must find the Authorize call site");
+        assert_eq!(site.with_state, WithState::NoWithProven);
+    }
+
     /// Control: a REAL `with` block still gates end-to-end (the two-signal
     /// design is unchanged — only the text signal's precision improved).
     #[test]
@@ -1632,5 +1686,54 @@ codeunit 50100 "C"
             .find(|s| matches!(&s.shape, CalleeShape::Bare { name } if name.eq_ignore_ascii_case("foo")))
             .expect("must find the Foo() call site");
         assert_eq!(site.with_state, WithState::InsideWith);
+    }
+
+    /// ENG-595: a call after a `with` statement in the same routine. On a clean parse the
+    /// tree is trusted: `NoWithProven`. The same routine in a file whose parse recovered
+    /// from an error (`Broken`'s `X := ;`): the scan counts, `Unknown`.
+    #[test]
+    fn a_call_after_a_with_is_outside_unless_the_parse_recovered() {
+        let run = r#"
+codeunit 50100 "C"
+{
+    procedure Run()
+    var
+        Rec: Record Item;
+    begin
+        with Rec do
+            Foo();
+        Foo();
+    end;
+    procedure Foo() begin end;
+"#;
+        let state_of_second_foo = |src: &str| {
+            let file = al_syntax::parse(src);
+            let sites = extract_sites(&file, src, &"C.al".into(), &FxHashSet::default());
+            let foo: Vec<_> = sites
+                .iter()
+                .filter(|s| matches!(&s.shape, CalleeShape::Bare { name } if name.eq_fold_identifier("foo")))
+                .collect();
+            assert_eq!(foo.len(), 2, "precondition: both Foo() sites");
+            (file.parse_status, foo[0].with_state, foo[1].with_state)
+        };
+        let clean = format!("{run}}}\n");
+        assert_eq!(
+            state_of_second_foo(&clean),
+            (
+                al_syntax::ir::ParseStatus::Clean,
+                WithState::InsideWith,
+                WithState::NoWithProven
+            )
+        );
+        let recovered =
+            format!("{run}    procedure Broken() var X: Integer; begin X := ; end;\n}}\n");
+        assert_eq!(
+            state_of_second_foo(&recovered),
+            (
+                al_syntax::ir::ParseStatus::Recovered,
+                WithState::InsideWith,
+                WithState::Unknown
+            )
+        );
     }
 }

@@ -152,6 +152,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `alsem graph` can have an edge into `h:any` from every routine (`via` `parseRecovered` in a broken
     file, the new `codeLost` elsewhere), so a selection takes every test.
 
+### Fixed (ENG-595: a bare call is searched in every place the compiler searches)
+
+- Two more implicit records take a bare call's name before the calling object, as in alc 18.0.41: a
+  `TableNo` codeunit's `OnRun` record, and a report's or XMLport's request page `SourceTable` (in every
+  trigger and procedure of the object and its request page, but not in a report extension). Implicit
+  `with` off switches them off, as it does a page's.
+- A page extension or report extension also finds a procedure of another extension of the same base
+  (in its own app or an app its app.json names). Its own object, the base and those extensions are one
+  set of overloads, as in alc: the arguments pick among them (`F()` in the extension and `F(Integer)` in
+  another extension: `F(1)` is the other's), and the own object's procedure wins over another place's
+  with the same parameters. Each place keeps its own access rule (another extension's `protected`
+  procedures are seen, its `internal` ones only from its app or a friend, its `local` ones never).
+  Another extension counts only when its target is the caller's base itself; one whose target is not
+  known (two `#if` copies, a `#<guid>#Name` target) and that declares the name leaves the call
+  undecided. Report extensions read from symbols now keep their target and procedures.
+- A dataitem trigger asks the dataitem's table, then the report's request page table (alc probe).
+- `#pragma implicitwith` is read where alc reads it: an object's state is the one in force where the
+  object starts (a pragma inside the object changes nothing), and a request page has its own, read at
+  `requestpage`. A routine inside the request page sees the request page table when either state is
+  on; the report's other routines only when the report's is. Pages and codeunits with a pragma inside
+  them were read as not known; they now get a definite state (`ObjectDecl::request_pages`,
+  `request_page_implicit_with_off`).
+- A page read from symbols now has its `SourceTable` (and `SourceTableTemporary`), so a page extension
+  of it searches that table. A page whose whole-object `#if` copies name different tables, and a
+  `TableNo` that only some builds set, leave the call undecided.
+- A bare record operation in a page extension whose record is switched off (`Insert(true)` with
+  implicit `with` off), where the base page or another extension declares that name, is now resolved
+  as the call it is spelled as. A bare call's return type is no longer the platform's when a place
+  before the platform could not be searched.
+- A place that exists but cannot be searched now leaves the call undecided instead of guessing: a
+  `SourceTable` that two `#if` arms set differently or that only some builds set (a page's, a request
+  page's, or a page extension's base page's), a dataitem or record table that is not loaded, and, for
+  the platform names a verdict reads, an extension whose base or sibling may sit in a package that is
+  not loaded, is loaded below the version required, or whose symbols did not parse.
+- ENG-613: an extension whose base is not one object (no loaded app declares it, two apps declare
+  that name, or its `#if` copies extend different objects) now leaves a bare call or `this.X()`
+  undecided for every name, not only the platform names a verdict reads. Before, the call bound to
+  the own object, another extension or the platform as if the base held nothing. The own object's
+  procedure still takes a call with no arguments, and a call whose every argument is exactly the
+  parameter of its one procedure of that many parameters (same type, a variable for a `var`
+  parameter; a literal never counts): alc binds the extension's own procedure even when the base
+  declares the same parameters. A record whose table is not loaded counts as the same type when
+  the table is written with the same name (namespace included); a table extension's `Rec` is a
+  record of its target as written. A bare record operation in a page extension whose base is not
+  known is resolved as a call too.
+- Reviews r2, each a guess this branch could still make:
+  - A report's declared field references (`query touches --field`) in its request page read the
+    request page's own implicit `with` state, on when it or the report's is on. A report under
+    `#pragma implicitwith disable` with a `restore` before `requestpage` read "not the host's field".
+  - A page extension's base page whose `SourceTable` only some builds set types no `Rec`, and a bare
+    record operation there (`Insert(true)`) that the base page may declare is resolved as a call.
+  - A `Record` argument is exact for the rule above only when its table as written is the
+    parameter's, namespace and `temporary` included, even where both resolve to one loaded table; a
+    table extension whose target is written qualified gives its `Rec` no written name.
+  - The call's `#if` build is read before the own object's procedure hides the base's with the same
+    parameters, so a base copy that is the only one in the call's build is no longer dropped.
+  - A table extension's own object, base table and sibling table extensions are one set of overloads,
+    as a page extension's are (`F(Decimal)` in the extension no longer takes `F(1)` from the base's
+    `F(Integer)`).
+  - In a report with whole-object `#if` copies, a call's argument typed by a bare call reads the
+    request page of the copy that holds the routine, not the first copy's.
+  - A base whose app is itself loaded below the version required is treated as a base not known:
+    the own object's procedure stands only by the rule above. A missing dependency of the base's app
+    leaves the base known (it cannot extend the base object).
+  - A symbol page's `SourceTable` written as a name is read whole: a dot in it is the name's (`Cust.
+    Ledger Entry`), not a namespace's, and a value written qualified names no table, so the place
+    cannot be searched.
+- The IR keeps the request page tables (`ObjectDecl::request_page_tables`, IR cache format 7) and the
+  graph whether a page's table is known in every build (pack schema 28).
+- This moves no answer on the pinned CDO workspace or on DO today: no bare call changes its target or
+  its verdict's scope (12,304 and 12,622 calls in the workspace, 323,607 and 321,268 in the
+  dependencies). The new places either do not occur there (no two-arm or some-builds `SourceTable`, no
+  request page table in an XMLport, no sibling extension declaring a called name) or their tables
+  declare none of the names called (the `TableNo` tables of the `OnRun` triggers); the request page
+  tables that do occur sit in apps with implicit `with` off.
+
+### Fixed (ENG-595: a bare call asks the page's or dataitem's table before the calling object)
+
+- In a page with a source table, a page extension, a report's dataitem trigger and other places where
+  a record is implicit, the AL compiler (alc 18.0.41) looks for a bare call's name in that table, its
+  extensions and the Record type's methods first, and in the calling object only after. The resolver
+  asked the calling object first, so `prove` could follow the page's own procedure where the table's
+  runs. It now asks in the compiler's order; with implicit `with` switched off (`NoImplicitWith` or the
+  pragma) a page asks its own object first again, a report dataitem still asks its table.
+- Inside an explicit `with X do`, X takes a bare name before the calling object. The call site does not
+  record X, so a call there whose name the calling object also declares is now undecided instead of
+  the object's procedure.
+- A call after a `with` statement in the same routine is now read as outside every `with` when the
+  file parses clean, as alc reads it. Before, any `with` in a routine made all its other bare calls
+  and its `GuiAllowed` guards undecided; that safety net now applies only to a file whose parse
+  recovered from an error. It also no longer counts a preprocessor symbol named `with` (`#if with`).
+- The type of a bare call's result (`GetCu().Go()`, an argument, a `case` over an enum) is looked up
+  with the same places and order as the call itself.
+- On the pinned CDO workspace and on DO no call and no type lookup changes: 46,688 and 47,294 calls,
+  none unknown, in the workspace and in the dependencies alike.
+
 ### Fixed (ENG-584: a dependency that is not loaded may hold the procedure a bare call means)
 
 - A bare call such as `CopyStr('abc')` in a page or table runs a procedure of the source table, or of

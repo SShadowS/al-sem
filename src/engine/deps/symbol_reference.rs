@@ -1563,9 +1563,12 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
     }
 
     // EXTENSION_ROUTINE_BEARING
-    const EXTENSION_ROUTINE_BEARING: [(&str, &str); 2] = [
+    // ENG-595 (review sol): a report extension's target and procedures too; a sibling
+    // report extension's bare call reads them (it was read as BARE, with neither).
+    const EXTENSION_ROUTINE_BEARING: [(&str, &str); 3] = [
         ("TableExtensions", "TableExtension"),
         ("PageExtensions", "PageExtension"),
+        ("ReportExtensions", "ReportExtension"),
     ];
     for (key, object_type) in EXTENSION_ROUTINE_BEARING {
         for (o, ns) in raw_objects(root, key) {
@@ -1657,7 +1660,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
     }
 
     // BARE
-    const BARE: [(&str, &str); 7] = [
+    const BARE: [(&str, &str); 6] = [
         ("EnumTypes", "Enum"),
         // T4-C medium (b): the legacy `app_package.rs` parser has always read
         // `EnumExtensionTypes` (`enum_extension_types` → `ObjectType::EnumExtension`
@@ -1671,7 +1674,6 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
         ("ControlAddIns", "ControlAddIn"),
         ("PermissionSets", "PermissionSet"),
         ("PermissionSetExtensions", "PermissionSetExtension"),
-        ("ReportExtensions", "ReportExtension"),
         ("DotNetPackages", "DotNetPackage"),
     ];
     for (key, object_type) in BARE {

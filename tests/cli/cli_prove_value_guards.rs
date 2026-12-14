@@ -825,6 +825,74 @@ codeunit 50283 "EH Text"
         Error('RuleWithCallee: the record is flagged.');
     end;
 
+    // ENG-595: the twins of the `with` rows above with a call no `with` can take (`this.`):
+    // inside `with R do` a bare `Name()` may be R's procedure (undecided, ENG-605), so the
+    // rows above read unknown; these keep what they test (`T`/`Flag` may be R's field).
+    procedure TxtWithFwdThis()
+    begin
+        OnWithFwdThis('A');
+    end;
+
+    local procedure OnWithFwdThis(T: Text)
+    var
+        R: Record "EH With Rec";
+    begin
+        R.FindFirst();
+        with R do
+            this.WithLeaf(T);
+    end;
+
+    procedure VarWithThis()
+    var
+        R: Record "EH With Rec";
+        T: Boolean;
+    begin
+        R.FindFirst();
+        with R do
+            this.VarWithCheck(T);
+    end;
+
+    procedure TabWithThis()
+    var
+        R: Record "EH With Rec";
+        T: Record "EH Tab A";
+    begin
+        R.FindFirst();
+        with R do
+            this.TabWithCheck(T);
+    end;
+
+    procedure TabWithUntrustedThis()
+    var
+        R: Record "EH With Rec";
+        T: Record "EH Tab A";
+        B: Boolean;
+    begin
+        R.FindFirst();
+        if B then
+#if PW_X
+            exit;
+            B := true;
+#endif
+        with R do
+            this.TabWithCheck(T);
+    end;
+
+    procedure RuleWithRootThis()
+    begin
+        RuleWithCalleeThis(false);
+    end;
+
+    local procedure RuleWithCalleeThis(Flag: Boolean)
+    var
+        R: Record "EH Flag Rec";
+    begin
+        R.FindFirst();
+        with R do
+            if Flag then
+                this.FailFlagged();
+    end;
+
     // sol round 10 on ENG-30: `Tmp` is found temporary by its NAME, which an opaque routine
     // cannot trust, so `Tmp.Insert()` is a write and the error after it is no pre-write check.
     procedure TmpRuleRoot()
@@ -1223,13 +1291,20 @@ fn a_text_parameter_something_writes_binds_nothing() {
         ("TxtWith", "EH Txt With Else", "yes"),
         ("CodeIn", "EH Code In Lower", "yes"),
         ("CodeIn", "EH Code In XY", "no"),
-        ("TxtWithFwd", "EH Txt WFwd A", "yes"),
-        ("TxtWithFwd", "EH Txt WFwd Else", "yes"),
+        // ENG-595: inside `with R do` the bare callee may be R's procedure (undecided until
+        // ENG-605): unknown. The `...This` twins call through `this.` and keep the binding.
+        ("TxtWithFwd", "EH Txt WFwd A", "unknown"),
+        ("TxtWithFwd", "EH Txt WFwd Else", "unknown"),
+        ("TxtWithFwdThis", "EH Txt WFwd A", "yes"),
+        ("TxtWithFwdThis", "EH Txt WFwd Else", "yes"),
         ("TxtWithWrite", "EH Txt WWr A", "yes"),
         ("TxtWithWrite", "EH Txt WWr Else", "yes"),
-        ("VarWith", "EH Var With", "yes"),
-        ("TabWith", "EH Tab Else Log", "yes"),
-        ("TabWithUntrusted", "EH Tab Else Log", "yes"),
+        ("VarWith", "EH Var With", "unknown"),
+        ("VarWithThis", "EH Var With", "yes"),
+        ("TabWith", "EH Tab Else Log", "unknown"),
+        ("TabWithThis", "EH Tab Else Log", "yes"),
+        ("TabWithUntrusted", "EH Tab Else Log", "unknown"),
+        ("TabWithUntrustedThis", "EH Tab Else Log", "yes"),
     ]);
 }
 
@@ -1319,7 +1394,8 @@ fn an_event_whose_listed_paths_were_dropped_is_no_extension_point() {
 
 /// sol round 5 on ENG-30: a callee's own `with` makes its rules opaque. `RuleWithCallee` tests
 /// `Flag` inside `with R do`, where `Flag` is R's field; `RuleWithRoot` passes `false` for the
-/// parameter `Flag`, which decides nothing, so its card keeps the error.
+/// parameter `Flag`, which decides nothing, so its card keeps the error. ENG-595: the bare
+/// `FailFlagged()` inside the `with` is undecided now; `RuleWithRootThis` carries the check.
 #[test]
 fn a_callee_with_keeps_its_rule() {
     let dir = tempfile::tempdir().unwrap();
@@ -1337,6 +1413,25 @@ fn a_callee_with_keeps_its_rule() {
             "ws",
             "--routine",
             "Codeunit \"EH Text\"::RuleWithRoot",
+        ])
+        .current_dir(dir.path())
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let card = String::from_utf8_lossy(&out.stdout);
+    // ENG-595: `FailFlagged()` is called inside `with R do`, so it may be R's procedure
+    // (undecided until ENG-605): the card shows no `ERROR_THROW` but says the search is partial,
+    // never "no errors". `RuleWithRootThis` (`this.FailFlagged()`) keeps the error.
+    assert!(
+        !card.contains("ERROR_THROW") && card.contains("analysis partial (unresolved-call)"),
+        "the error is not dropped silently: {card}"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args([
+            "explain",
+            "ws",
+            "--routine",
+            "Codeunit \"EH Text\"::RuleWithRootThis",
         ])
         .current_dir(dir.path())
         .env("RUST_LOG", "off")

@@ -420,6 +420,7 @@ impl Classify for ObjectNode {
             source_table,
             table_no,
             source_table_temporary,
+            source_table_unknown,
             page_controls,
             fields,
             dataitems,
@@ -446,6 +447,7 @@ impl Classify for ObjectNode {
         source_table.classify(h);
         table_no.classify(h);
         source_table_temporary.classify(h);
+        source_table_unknown.classify(h);
         page_controls.classify(h);
         fields.classify(h);
         dataitems.classify(h);

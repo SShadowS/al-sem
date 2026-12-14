@@ -69,14 +69,15 @@ const ERROR_SITE: &[&str] = &["J Rows::S17"];
 
 /// Cells a carded gap breaks: (routine, question, card). A waived cell must still break the
 /// rule, so the waiver goes when the card lands.
+/// ENG-595 dropped ENG-432's `J Install::TargetGI` waiver: `TargetGI()` is called inside
+/// `with L do`, so the call itself is undecided now (ENG-605) and the rule holds. ENG-432's
+/// case (an undecided guard before a call no `with` can take) is
+/// `cli_eng266_platform_calls::f_an_undecided_gui_allowed_guard_before_a_qualified_call_...`.
 const WAIVED: &[(&str, &str, &str)] = &[
-    // An undecided `GuiAllowed()` guard is read as an unrecognized guard: `yes` with the
-    // `unrecognized-guard` blocker, where `p` (the platform guard) answers `unknown`.
-    (
-        "J Install::TargetGI",
-        "callers-may-run-noninteractive",
-        "ENG-432",
-    ),
+    // explain reads a site that may not return (S17's undecided `Error`) as returning: a MUST
+    // commit where P (the platform's `Error`) answers no. On master without `with` too (a
+    // callee that always raises); ENG-595 uncovered it here (S17's `Commit` was undecided).
+    ("J Rows::S17", "explain commits", "ENG-606"),
 ];
 
 /// One question asked in every variant: the undecided form's answer and the variants'.
@@ -794,6 +795,29 @@ pageextension 50934 "VU PExt" extends "VU Base"
         Guarded(R);
     end;
 
+    // ENG-595 twins: `this.` names the extension's own `Guarded`, which an unloaded base
+    // page's record cannot take.
+    procedure RSaveThis()
+    var
+        R: RecordRef;
+        T: Record "V T";
+        OutS: OutStream;
+    begin
+        R.GetTable(T);
+        Report.SaveAs(Report::"V Rep", '', ReportFormat::Pdf, OutS, R);
+        this.Guarded(R);
+    end;
+
+    procedure RClrThis()
+    var
+        R: RecordRef;
+        T: Record "V T";
+    begin
+        R.GetTable(T);
+        Clear(R);
+        this.Guarded(R);
+    end;
+
     local procedure Guarded(var R: RecordRef)
     var
         W: Record "V W";
@@ -826,9 +850,14 @@ fn use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind() {
     let control = write_ws(b.path(), &format!("{VU_SRC}{VU_BASE}"));
     let q = "writes-table:V W";
     let mut bad = Vec::new();
-    for (r, call) in [
-        ("VU PExt::RSave", "Report.SaveAs"),
-        ("VU PExt::RClr", "Clear"),
+    // ENG-595: in the extension of an unloaded page, the bare `Guarded(R)` is undecided too
+    // (the base page's record, if it has one, is asked first and may declare `Guarded`), so
+    // RSave and RClr answer `unknown`; the `this.` twins keep this test's purpose.
+    for (r, call, want) in [
+        ("VU PExt::RSave", "Report.SaveAs", "unknown"),
+        ("VU PExt::RClr", "Clear", "unknown"),
+        ("VU PExt::RSaveThis", "Report.SaveAs", "yes"),
+        ("VU PExt::RClrThis", "Clear", "yes"),
     ] {
         let (c, u) = (prove(&control, r, q, &[]), prove(&und, r, q, &[]));
         // Precondition: the call is an unresolved (undecided) site only without the base page.
@@ -844,7 +873,7 @@ fn use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind() {
             u.raw,
             c.raw
         );
-        if (c.answer(), u.answer()) != ("no", "yes") {
+        if (c.answer(), u.answer()) != ("no", want) {
             bad.push(format!(
                 "{r}: control {}, undecided {}\n{}",
                 c.answer(),

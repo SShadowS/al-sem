@@ -1795,6 +1795,7 @@ pub(crate) mod tests {
                 source_table: None,
                 table_no: None,
                 source_table_temporary: false,
+                source_table_unknown: false,
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
