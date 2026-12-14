@@ -72,6 +72,8 @@ _MENTIONS_ONLY = {
     ("tests/tooling/land_script.rs", '("docs/café.md", b"x\\n")'): "a file in a fixture commit",
     ("tests/tooling/land_script.rs", '("docs/tab\\there.md", b"x\\n")'): "a file in a fixture commit",
     ("tests/tooling/land_script.rs", '("docs/late-ok.md", b"x\\n")'): "a file in a fixture commit",
+    # TLS-349: a non-ASCII prose path in a fixture branch (land reads paths NUL-delimited).
+    ("tests/tooling/land_script.rs", 'let odd = "docs/naïve résumé.md";'): "a file in a fixture commit",
     ("tests/tooling/changelog_merge.rs", 'p.join("CHANGELOG.md")'): _FIXTURE,
     ("tests/tooling/changelog_merge.rs", 'dir.path().join("CHANGELOG.md")'): _FIXTURE,
     ("tests/tooling/changelog_merge.rs", '"CHANGELOG.md merge=changelog\\n"'): "a fixture repo's .gitattributes",

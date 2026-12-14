@@ -5830,6 +5830,16 @@ fn land_lets_a_slot_file_change_land_beside_non_callers_and_the_table() {
         text.contains("with cdo-slot's caller(s) scripts/cdo-gate:"),
         "{text}"
     );
+    // A user's color.diff=always colours the hunk headers: the outside edit must
+    // still be refused, never read as "no hunk outside the table" (sol r2 #1). In
+    // the repo's config: land unsets git's per-command config variables at start.
+    git::run(&r.gate, &["config", "color.diff", "always"]);
+    let (code, text) = r.land(&["--dry-run", "tools/tls-349-e"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("with cdo-slot's caller(s) scripts/cdo-gate:"),
+        "{text}"
+    );
 }
 
 /// ⟨TLS-349⟩ The changed paths are read NUL-delimited: a non-ASCII docs path (which

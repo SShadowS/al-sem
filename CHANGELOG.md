@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before. A test checks that `SLOT_FILES` is exactly the set of files cdo-slot reaches (a sibling
   named beside the script, through a folder variable, or as `os.path.join(repo, "scripts", ...)`), and
   every general test fixture that copies cdo-slot copies the whole set.
+- So a direct `scripts/cdo-gate` (or any cdo-slot run) on the real slot folder now needs
+  `<git common dir>/alsem-designated` with an absolute `main=`, as land and merge-and-push have since
+  TLS-299. Without it, cdo-slot refuses with exit 6 and says why.
 
 ### Changed (TLS-349: the two-step rule for slot files)
 
@@ -56,7 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gate-inert, tests, docs) may land beside a slot file. Until a slot change lands, every lane runs
   master's cdo-slot, so a caller that needs the new slot code would fail: a slot-file change lands
   before those callers, in a landing of its own. land reads the set from the `SLOT_FILES` list of the
-  cdo-slot beside it, and the changed paths NUL-delimited. This change itself changes slot files beside
+  cdo-slot beside it, the changed paths NUL-delimited, and cdo-gate's hunks with colour off (a changed
+  cdo-gate whose hunks can't be read counts as a caller change). This change itself changes slot files beside
   land, which its own rule would refuse. It lands because land runs master's copy, which does not have
   the rule yet. That is not a hole: every later landing meets the rule.
 

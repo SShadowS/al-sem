@@ -871,14 +871,19 @@ table_only() {
     read -r -a old <<<"$(table_lines "$1")"
     read -r -a new <<<"$(table_lines "$2")"
     ((${#old[@]} == 2 && ${#new[@]} == 2)) || return 1
-    hunks=$(G diff -U0 --no-renames "$1" "$2" -- scripts/cdo-gate) || return 1
+    # --no-color: a user's color.diff=always would hide every hunk header and pass any change.
+    hunks=$(G diff --no-color --no-ext-diff -U0 --no-renames "$1" "$2" -- scripts/cdo-gate) || return 1
+    local seen=0
     while IFS= read -r h; do
         [[ "$h" == @@* ]] || continue
+        seen=1
         [[ "$h" =~ ^@@\ -([0-9]+)(,([0-9]+))?\ \+([0-9]+)(,([0-9]+))?\ @@ ]] || return 1
         a=${BASH_REMATCH[1]} b=${BASH_REMATCH[3]:-1} c=${BASH_REMATCH[4]} d=${BASH_REMATCH[6]:-1}
         ((b == 0 || (a >= old[0] && a + b - 1 <= old[1]))) || return 1
         ((d == 0 || (c >= new[0] && c + d - 1 <= new[1]))) || return 1
     done <<<"$hunks"
+    # A changed cdo-gate with no hunk read (a mode change, an unread format) is not table-only.
+    ((seen))
 }
 slot_hit="" caller_hit=""
 for t in "${tips[@]}"; do

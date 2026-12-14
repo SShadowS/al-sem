@@ -2302,7 +2302,7 @@ slot_check() {
     ((${#slot_bad[@]})) || return 0
     bad="${slot_bad[*]}"
     [[ "$mode" != keep ]] \
-        || slot_refuse "the keeper's ${bad} here differ from origin/master ${origin:0:12} (changed since the acquire's check): no hold was taken"
+        || slot_refuse "the keeper's ${bad} here differ from origin/master ${origin:0:12} (the files or origin/master changed since the acquire's check): no hold was taken"
     slot_shadow "$mdir"
     slot_differs "$mdir" ""
     ((${#slot_bad[@]} == 0)) \
