@@ -42,6 +42,7 @@
       "opaque-callee": 2,
       "parse-incomplete": 1,
       "record-table-unresolved": 8,
+      "source-lost": 1,
       "unresolved-call": 14
     },
     "parameterRolesWithCrossCallExitEffect": 52,
@@ -160,6 +161,7 @@
         "uncertaintyKinds": {
           "dynamic-dispatch": 2,
           "parse-incomplete": 1,
+          "source-lost": 1,
           "unresolved-call": 1
         },
         "parameterRolesWithCrossCallExitEffect": 0,

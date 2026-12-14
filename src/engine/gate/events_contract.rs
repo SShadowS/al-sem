@@ -75,6 +75,8 @@ impl Job for EventsContractJob<'_> {
         // raise sites' one rule (`raise_sites`) reads its typed edges, as d43 does.
         let rel = crate::engine::session::relation_of(view.target());
         let c = contract(model, rel.cone_shared(), &self.req.events);
+        // ENG-593: a raise site or subscriber the parser lost is not in `c`.
+        let lost = model.events.graph.lost_code.named();
         let unknown: Vec<&String> = self
             .req
             .events
@@ -103,9 +105,18 @@ impl Job for EventsContractJob<'_> {
                     .map(|f| format!("no workspace event '{f}'"))
                     .collect::<Vec<_>>()
             );
+            if let Some(files) = &lost {
+                doc["parseErrors"] = json!(files);
+            }
             serde_json::to_string_pretty(&doc).expect("json") + "\n"
         } else {
-            let mut text = to_human(&c);
+            let mut text = lost
+                .map(|f| {
+                    let why = crate::snapshot::parse::lost_code_reason(&f);
+                    format!("analysis partial ({why})\n")
+                })
+                .unwrap_or_default();
+            text.push_str(&to_human(&c));
             for f in &unknown {
                 text.push_str(&format!("{CMD}: no workspace event '{f}'\n"));
             }

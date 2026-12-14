@@ -35,7 +35,7 @@
       "table-event": 5
     },
     "combinedEdgeCount": 208,
-    "uncertaintyEdgeCount": 40,
+    "uncertaintyEdgeCount": 41,
     "eventDispatchEdgeCount": 41,
     "typedEdgeCount": 217,
     "typedEventDispatchCount": 41,
@@ -141,7 +141,7 @@
           "method": 2
         },
         "combinedEdgeCount": 4,
-        "uncertaintyEdgeCount": 2,
+        "uncertaintyEdgeCount": 3,
         "eventDispatchEdgeCount": 0,
         "typedEdgeCount": 5,
         "typedEventDispatchCount": 0,

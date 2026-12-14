@@ -26,7 +26,9 @@ use crate::engine::batch::output::{JobOutput, WriteAction};
 use crate::engine::gate::policy::format_policy::{
     format_policy_human, format_policy_json, format_policy_sarif,
 };
-use crate::engine::gate::policy::policy_engine::{PolicyModel, PolicyRunResult, run_policy_engine};
+use crate::engine::gate::policy::policy_engine::{
+    PolicyDiagnostic, PolicyModel, PolicyRunResult, run_policy_engine,
+};
 use crate::engine::gate::policy::policy_loader::{
     BUNDLED_DEFAULT_POLICY_YAML, LoadResult, load_policy_from_file, load_policy_from_input,
     load_policy_from_string,
@@ -363,7 +365,7 @@ impl PolicyJob<'_> {
         // the default detector set, so detector-stage diagnostics surface
         // exactly as al-sem does; the run is taken once read.
         let key = cx.keys()[0].clone();
-        let diag_lines = diagnostic_lines(&analyzer_diagnostics_of_view(cx.view(), &key));
+        let mut diag_lines = diagnostic_lines(&analyzer_diagnostics_of_view(cx.view(), &key));
         drop(cx.take_run(&key));
 
         // --strict: any error-severity diagnostic → exit 1 (stderr the diagnostics).
@@ -432,6 +434,17 @@ impl PolicyJob<'_> {
                     crate::engine::l5::registry::uncertainty_of(det),
                     &mut out.findings,
                 );
+                // ENG-593: a routine the parser lost was never evaluated.
+                if let Some(files) = resolved.events.graph.lost_code.named() {
+                    out.diagnostics.push(PolicyDiagnostic {
+                        severity: "warning".into(),
+                        stage: "parse".into(),
+                        message: format!(
+                            "no rule checked the code lost to a parse error: {}",
+                            crate::snapshot::parse::lost_code_reason(&files)
+                        ),
+                    });
+                }
                 PolicyRunResult {
                     policy_source: source,
                     policy_version: policy.version,
@@ -452,7 +465,16 @@ impl PolicyJob<'_> {
                 opts.driver_version,
                 opts.deterministic,
             ),
-            "sarif" => format_policy_sarif(&result, opts.driver_version),
+            "sarif" => {
+                // This SARIF has no place for a diagnostic.
+                diag_lines.extend(
+                    result
+                        .diagnostics
+                        .iter()
+                        .map(|d| format!("{}: {}", d.severity, d.message)),
+                );
+                format_policy_sarif(&result, opts.driver_version)
+            }
             _ => dependencies.prefix_human(format_policy_human(&result)),
         };
 

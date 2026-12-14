@@ -38,6 +38,9 @@ pub struct Inputs<'a> {
     pub missing_obligations: &'a [ObligationId],
     /// `"<app name>::<virtual path>"` of every recovered file.
     pub recovered_files: &'a HashSet<String>,
+    /// ENG-593: a file lost code. A lost caller has no node to carry its open edge,
+    /// so every routine gets one, whatever the file holds.
+    pub code_lost: bool,
 }
 
 /// What the projection produced, before pruning counts are taken.
@@ -1257,13 +1260,17 @@ impl<'a> Builder<'a> {
                             path
                         ))
                 });
-            if parse_bad {
+            if parse_bad || inp.code_lost {
                 self.simple(
                     Key::Routine(r.id.clone()),
                     Key::Hub(Hub::Any),
                     Kind::Direct,
                     Conf::Open,
-                    "parseRecovered",
+                    if parse_bad {
+                        "parseRecovered"
+                    } else {
+                        "codeLost"
+                    },
                 );
             }
         }
@@ -2023,6 +2030,7 @@ pub(crate) mod tests {
                 facts: &self.facts,
                 missing_obligations: &self.missing,
                 recovered_files: &recovered,
+                code_lost: false,
             })
         }
     }

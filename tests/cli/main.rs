@@ -301,6 +301,7 @@ mod cli_eng491_application_tier;
 mod cli_eng493_inherited_protected_labels;
 mod cli_eng494_dual_event_detectors;
 mod cli_eng499_validate_writes;
+mod cli_eng593_lost_code;
 mod cli_eng80_error_scope;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;

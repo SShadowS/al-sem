@@ -73,6 +73,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Four tests that need a run to wait for a certain lock now check that it waits for that one. On a busy
   machine they could take two other short waits for it, and a gate failed.
 
+### Fixed (ENG-593: no definite answer beside code a parse error lost)
+
+- When a file does not parse, the parser's recovery can drop whole procedures. The answers did not
+  say so: `prove` said a definite `no` although a lost subscriber commits, and the other commands
+  called themselves complete. Now what the lost code may change is `unknown` or `partial`, with the
+  file and line named, and the text says the answers are definite again once that file parses. A
+  `yes` with a witness stays.
+- *Which answers.* If the file mentions `EventSubscriber`, an extension object or `implements`, or
+  has an error in no object's body, the lost code may run from anywhere: what every routine does is
+  in doubt. Otherwise only the file's own routines, those in extensions of its pages and reports, and
+  record operations on its tables are. Who calls
+  a routine, who raises an event and which tests reach a change is in doubt with any lost code.
+- *Not counted as lost.* Every error in the file lies inside an `[EventSubscriber(…)]` that is whole,
+  on one line, and followed by a procedure that parsed without an error. That subscriber is in the
+  model, and only answers about the events it may be for are `unknown`, as before.
+- *Where it shows.* A new coverage reason, `source-lost`, reaches `prove` (also `commit-between`),
+  `explain`, `digest`, `query effects`, `impact`, `fingerprint`, `policy check` and `diff`. `query
+  touches`, `query effects`, `events fanout`, `events chains`, `events contract` and `tests` get a
+  `parseErrors` text (only there when a file lost code). `policy check` also gives a warning (on
+  stderr for SARIF), because no rule reads a lost routine. `events table` lists the file as one that
+  may subscribe. `events contract` and `tests --events` no longer say "never raised" beside lost
+  code. `alsem graph` gives every routine outside the broken files an edge of the new `via` `codeLost`.
+- *Not fixed yet.* `diff` and `impact` can still report a routine as removed when the new side only
+  lost it to a parse error (ENG-598).
+- A workspace and dependencies that parse clean give the same output as before. The dependency pack
+  format is 27 and the `impact` base cache's is 22: the first run builds them again.
+- **Outside readers to update** (bc-dev-mcp, ConTinAI, CI scripts), only for a program with parse errors:
+  - a coverage reason can be `source-lost: parse errors at <app>::<file>:<line>, …` (text after the
+    colon in `prove`, `explain`, `digest`, `impact` and `query effects`; the bare `source-lost` in
+    `fingerprint` and snapshots). Match it by its start;
+  - the new key `parseErrors` in the JSON of `query touches`, `query effects`, `events fanout`,
+    `events chains` and `events contract`, in a `tests` part, and as a list of reasons in
+    `tests --events`; `tests` has the new fallback reason
+    `parse-errors`; `neverRaised` in `events contract` is `null`;
+  - `diagnostics` in the JSON of `policy check` can hold an entry of stage `parse`; it was always empty;
+  - `alsem graph` can have an edge into `h:any` from every routine (`via` `parseRecovered` in a broken
+    file, the new `codeLost` elsewhere), so a selection takes every test.
+
 ### Fixed (TLS-332: land accepts CARGO_BUILD_JOBS)
 
 - `.kraken/project.yaml` sets `CARGO_BUILD_JOBS` for the whole container, and `scripts/land` refused

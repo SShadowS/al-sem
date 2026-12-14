@@ -1647,6 +1647,23 @@ pub(crate) fn compute<'a>(
     if sites.knobs.search_stopped {
         w.live = None;
     }
+    // ENG-593: the root's coverage holds the reasons of its whole cone. Code the
+    // parser lost there has no site to place, so no route pair is decided `no`.
+    if tree.coverage.iter().any(|c| {
+        c.subject == root
+            && c.reasons
+                .iter()
+                .any(|r| r == crate::engine::l4::combined_graph::SOURCE_LOST)
+    }) {
+        let files = model.events.graph.lost_code.named().unwrap_or_default();
+        w.out.blockers.push((
+            "source-lost",
+            format!(
+                "{}; it may run between A and B",
+                crate::snapshot::parse::lost_code_reason(&files)
+            ),
+        ));
+    }
     if w.live.is_none() {
         w.out.blockers.push((
             "route-graph-stopped",

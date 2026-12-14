@@ -164,7 +164,7 @@ pub(crate) fn production_header(
         .and_then(|v| v.as_ref().ok())
         .cloned()
         .unwrap_or(Value::Null);
-    json!({
+    let mut header = json!({
         "version": 1,
         "workspace": inputs.workspace.to_string_lossy(),
         "appId": primary,
@@ -172,7 +172,11 @@ pub(crate) fn production_header(
         "productionSourceStamp": primary.as_deref().and_then(|p| production_source_stamp(inputs, p)),
         "workspaceTests": workspace_tests,
         "scope": scope_json(&scope),
-    })
+    });
+    if let Some(files) = model.events.graph.lost_code.named() {
+        header["parseErrors"] = json!(files);
+    }
+    header
 }
 
 pub(crate) fn part_output(doc: Doc) -> JobOutput {

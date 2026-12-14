@@ -50,6 +50,115 @@ mod tests {
         assert_eq!(f.parse_status, ParseStatus::Recovered);
     }
 
+    /// ENG-593: `recovery` is there exactly for a recovered file, and `anywhere`
+    /// only when the lost code may run from code in other files.
+    /// DISCRIMINATION (2026-12-13): the `eventsubscriber`, "in no object's body" and
+    /// `tableextension` conditions, each removed alone, fail it.
+    #[test]
+    fn recovery_says_where_the_lost_code_may_run() {
+        assert_eq!(parse("codeunit 50000 Foo\n{\n}\n").recovery, None);
+        let anywhere = |src: &str| {
+            let f = parse(src);
+            assert_eq!(f.parse_status, ParseStatus::Recovered, "{src}");
+            f.recovery.expect("recovered").anywhere
+        };
+        let broken = "procedure Bar()\n    begin\n        @@@;\n    end;\n";
+        let cu = |head: &str, extra: &str| {
+            format!("codeunit 50000 Foo{head}\n{{\n    {extra}{broken}}}\n")
+        };
+        assert!(!anywhere(&cu("", "")), "only Foo's own code is in doubt");
+        assert!(
+            anywhere(&cu("", "// [EventSubscriber(\n    ")),
+            "subscriber"
+        );
+        for word in [
+            "tableextension",
+            "pageextension",
+            "reportextension",
+            "enumextension",
+            "implements",
+        ] {
+            assert!(anywhere(&cu("", &format!("// {word}\n    "))), "{word}");
+        }
+        assert!(
+            anywhere(&format!("{}@@@ {{ (\n", cu("", ""))),
+            "an error in no object's body"
+        );
+    }
+
+    /// ENG-593: an error inside an `[EventSubscriber]`'s arguments loses no code when the
+    /// attribute and its procedure are whole; the subscriber reader has that gap. Any
+    /// doubt about that, or any other error in the file, keeps the wide rule.
+    /// DISCRIMINATION (2026-12-13): each condition of `is_whole_subscriber` removed
+    /// alone (the real `]`, one line, one pair of brackets, the attribute's name, a
+    /// procedure after it), and the "no other error" test, fails on its own row.
+    #[test]
+    fn an_error_inside_a_whole_subscriber_attribute_loses_no_code() {
+        let odd = "[EventSubscriber(ObjectType::Codeunit, (Codeunit::X), 'OnX', '', false, false)";
+        let proc = "procedure H()\n    begin\n    end;\n";
+        let lost = |body: &str| {
+            let src = format!("codeunit 50000 Foo\n{{\n    {body}}}\n");
+            let f = parse(&src);
+            assert_eq!(f.parse_status, ParseStatus::Recovered, "{src}");
+            let r = f.recovery.expect("recovered");
+            assert_eq!(r.lost, r.anywhere, "the wide rule, or nothing: {src}");
+            r.lost
+        };
+        assert!(!lost(&format!("{odd}]\n    {proc}")), "whole");
+        assert!(
+            !lost(&format!(
+                "{odd}]\n    // note\n    [Scope('OnPrem')]\n    {proc}"
+            )),
+            "a comment and another attribute between"
+        );
+        for (why, body) in [
+            ("no closing bracket", format!("{odd}\n    {proc}")),
+            (
+                "the parser put the closing bracket in",
+                format!("{odd}\n    [Scope('OnPrem')]\n    {proc}"),
+            ),
+            (
+                "the same, with another `]` in the text",
+                format!(
+                    "{}\n    [Scope('OnPrem')]\n    {proc}",
+                    odd.replace("'OnX'", "'On]X'")
+                ),
+            ),
+            (
+                "the procedure's head is broken",
+                format!("{odd}]\n    procedure H(\n    begin\n    end;\n"),
+            ),
+            (
+                "the procedure's body is broken",
+                format!("{odd}]\n    procedure H()\n    begin\n        @@@;\n    end;\n"),
+            ),
+            (
+                "no procedure follows",
+                format!("{odd}]\n    var\n        I: Integer;\n"),
+            ),
+            (
+                "over two lines",
+                format!("{}]\n    {proc}", odd.replace("'OnX',", "'OnX',\n       ")),
+            ),
+            (
+                "a bracket inside",
+                format!("{}]\n    {proc}", odd.replace("'OnX'", "'On[X]'")),
+            ),
+            (
+                "another attribute has the error",
+                format!("[Scope((OnPrem::X))]\n    {proc}\n    // EventSubscriber\n"),
+            ),
+            (
+                "another error in the file",
+                format!(
+                    "{odd}]\n    {proc}\n    procedure Bar()\n    begin\n        @@@;\n    end;\n"
+                ),
+            ),
+        ] {
+            assert!(lost(&body), "{why}");
+        }
+    }
+
     #[test]
     fn lowers_outer_structure() {
         use crate::ir::{ObjectKind, RoutineKind};

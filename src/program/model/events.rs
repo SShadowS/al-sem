@@ -105,6 +105,83 @@ pub struct EventEdge {
 pub struct EventGraph {
     pub events: Vec<EventSymbol>,
     pub edges: Vec<EventEdge>,
+    /// Code the parser lost, subscribers included (ENG-593).
+    pub lost_code: LostCode,
+}
+
+/// ENG-593: the source files whose parse has errors. Recovery drops whole
+/// procedures without a trace in the model, so an answer their code may change
+/// is `unknown`, never a definite `no`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LostCode {
+    /// Sorted by path.
+    pub files: Vec<crate::snapshot::parse::RecoveredFile>,
+    /// Model ids of the objects declared in those files, and of the extensions of
+    /// their pages and reports.
+    pub objects: std::collections::BTreeSet<String>,
+    /// Folded names of the tables whose record operations may run a trigger
+    /// those files lost: the tables in them, and the ones they extend.
+    pub tables_lc: std::collections::BTreeSet<String>,
+}
+
+impl LostCode {
+    /// The lost code may run from any routine of the program.
+    #[must_use]
+    pub fn anywhere(&self) -> bool {
+        self.files.iter().any(|f| f.anywhere)
+    }
+
+    /// The files to name beside an `unknown`; `None` when nothing was lost.
+    #[must_use]
+    pub fn named(&self) -> Option<String> {
+        crate::snapshot::parse::name_recovered(&self.files)
+    }
+
+    pub(crate) fn of(ctx: &crate::program::resolve::full::ProgramContext) -> Self {
+        let files = ctx.lost_files();
+        if files.is_empty() {
+            return Self::default();
+        }
+        // shortcut: an object knows only that its file has errors, so beside a file that
+        // lost code the objects of one that did not are in doubt too; keep the file on
+        // `ObjectNode` if that shows on real code.
+        let graph = ctx.graph();
+        let mut out = Self {
+            files,
+            ..Self::default()
+        };
+        for o in graph.objects.iter().filter(|o| o.parse_incomplete) {
+            out.objects.insert(super::model_object_id(graph, &o.id));
+            let table = match o.id.kind {
+                al_syntax::ir::ObjectKind::Table => Some(o.name.as_str()),
+                al_syntax::ir::ObjectKind::TableExtension => o.extends_target.as_deref(),
+                _ => None,
+            };
+            out.tables_lc.extend(table.map(al_syntax::fold_identifier));
+            // A run of a page or report that lost its triggers still goes into its
+            // extensions' triggers, so it looks resolved: those are in doubt too. By name
+            // only: another app's page of that name makes the answer more careful.
+            let by = match o.id.kind {
+                al_syntax::ir::ObjectKind::Page => al_syntax::ir::ObjectKind::PageExtension,
+                al_syntax::ir::ObjectKind::Report => al_syntax::ir::ObjectKind::ReportExtension,
+                _ => continue,
+            };
+            let name = al_syntax::fold_identifier(&o.name);
+            out.objects.extend(
+                graph
+                    .objects
+                    .iter()
+                    .filter(|x| x.id.kind == by)
+                    .filter(|x| {
+                        x.extends_target
+                            .as_deref()
+                            .is_some_and(|t| al_syntax::fold_identifier(t) == name)
+                    })
+                    .map(|x| super::model_object_id(graph, &x.id)),
+            );
+        }
+        out
+    }
 }
 
 /// Determine the event kind from a publisher routine's structured attributes.
@@ -841,7 +918,11 @@ pub fn program_event_graph(
         super::table_events::build(ctx, &index, &model_ids)
     });
     ProgramEvents {
-        graph: EventGraph { events, edges },
+        graph: EventGraph {
+            events,
+            edges,
+            lost_code: LostCode::of(ctx),
+        },
         census: c,
         table_events,
     }

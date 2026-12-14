@@ -93,16 +93,17 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// 25: `ParsedSubscriberArgs::element_text` (ENG-167, the element as written).
 /// 26: `ObjectNode::symbol_internal` (ENG-163, Fable r16: a symbol-only
 /// object's `Access = Internal`).
-pub const PACK_SCHEMA: u32 = 26;
+/// 27: `PackedFile::recovery` (ENG-593, was `parse_status_recovered`).
+pub const PACK_SCHEMA: u32 = 27;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
     pub virtual_path: String,
-    /// `AlFile::parse_status == ParseStatus::Recovered` for this file. Stored
-    /// rather than recomputed: on a pack hit the file is never parsed, and
-    /// `snapshot::parse::recovered_file_paths` is the load-bearing
-    /// absence-proof diagnostic that must still see it (spec §11.2).
-    pub parse_status_recovered: bool,
+    /// `AlFile::recovery` of this file. Stored rather than recomputed: on a
+    /// pack hit the file is never parsed, and `snapshot::parse::recovered_files`
+    /// is the load-bearing absence-proof diagnostic that must still see it
+    /// (spec §11.2).
+    pub recovery: Option<al_syntax::ir::Recovery>,
     pub objects: Vec<ObjectNode>,
     pub routines: Vec<RoutineNode>,
     /// Per-routine decl metadata, keyed as `DeclSurface` keys it. NOT derivable
@@ -533,7 +534,11 @@ mod tests {
             app_version: "28.2.0.0".to_string(),
             files: vec![PackedFile {
                 virtual_path: "src/Sales/SalesPost.Codeunit.al".to_string(),
-                parse_status_recovered: true,
+                recovery: Some(al_syntax::ir::Recovery {
+                    line: 7,
+                    lost: true,
+                    anywhere: true,
+                }),
                 // Fix round 1 (#M-2): real nodes, not `vec![]`. These are the
                 // bulk of what the spec §13 gate prices, and postcard is not
                 // self-describing — Task 4's JSON round trip is not evidence
@@ -556,7 +561,7 @@ mod tests {
         assert_eq!(back.app_guid, pack.app_guid);
         assert_eq!(back.files.len(), 1);
         assert_eq!(back.files[0].virtual_path, pack.files[0].virtual_path);
-        assert!(back.files[0].parse_status_recovered);
+        assert_eq!(back.files[0].recovery, pack.files[0].recovery);
         // Total, not field-by-field: a field added to `DepPack`/`PackedFile`/
         // `RoutineMeta` later is covered without editing this assertion.
         assert_eq!(back, pack);
@@ -573,10 +578,10 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 26 (ENG-163): a symbol object's `Access = Internal` (schema
-            // 25, ENG-167: `5b5f4a8f…`; 24, ENG-152: `207dea50…`; 23, ENG-142:
-            // `d2491f2d…`; 22, GRM-05: `0c347209…`).
-            "58fdbe1a5c4856d852f6d2bbc6ca6afb466963976a17f76e79252b972bb13ced",
+            // Schema 27 (ENG-593): a file's `recovery` (schema 26, ENG-163:
+            // `58fdbe1a…`; 25, ENG-167: `5b5f4a8f…`; 24, ENG-152: `207dea50…`;
+            // 23, ENG-142: `d2491f2d…`; 22, GRM-05: `0c347209…`).
+            "2147d6ee1c71f0eec99807d0e184750ea704b386356ac02ca79acf2b338e28d4",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
@@ -591,7 +596,7 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 26);
+        assert_eq!(PACK_SCHEMA, 27);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
         pack.files[0].routines[0].publisher_isolated = true;
@@ -963,7 +968,7 @@ mod tests {
             (|p: &mut DepPack| p.app_guid.push('x')) as fn(&mut DepPack),
             |p: &mut DepPack| p.app_version.push('x'),
             |p: &mut DepPack| p.files[0].virtual_path.push('x'),
-            |p: &mut DepPack| p.files[0].parse_status_recovered = false,
+            |p: &mut DepPack| p.files[0].recovery = None,
             |p: &mut DepPack| {
                 let name = &mut p.files[0].routine_meta[0].1.name;
                 *name = format!("{name}x").into();

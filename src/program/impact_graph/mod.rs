@@ -66,7 +66,8 @@
 //! - `Event` `testHandler` — a test -> the handlers it lists; `Run` `testRunner`
 //!   — a test -> its codeunit (its `OnRun` runs first);
 //! - `Open` edges: `unresolved`, `dynamic`, `dispatchingBuiltin` (into a hub),
-//!   `parseRecovered`, `coverageMiss` (into `h:any`), `opaqueBody` (symbol-only
+//!   `parseRecovered`, `codeLost` (every other routine, when a file lost code:
+//!   ENG-593), `coverageMiss` (into `h:any`), `opaqueBody` (symbol-only
 //!   code -> its app's callbacks hub), `hubExpansion` (hub -> what it stands for).
 //!
 //! `confidence`: `Resolved` (runs whenever the caller runs the site),
@@ -375,10 +376,15 @@ pub fn sited_from_program(
             facts: &facts,
             missing_obligations: &pm.coverage_contract.missing,
             recovered_files: &recovered,
+            code_lost: !ctx.lost_files().is_empty(),
         },
         &friended,
         cancel,
     )
+    .map(|mut g| {
+        g.parse_errors = crate::snapshot::parse::name_recovered(&ctx.lost_files());
+        g
+    })
 }
 
 /// [`export_from_program`], its errors naming the workspace as `workspace`.
@@ -448,6 +454,7 @@ fn export_as(
             facts: &facts,
             missing_obligations: &pm.coverage_contract.missing,
             recovered_files: &recovered,
+            code_lost: !ctx.lost_files().is_empty(),
         },
         keep_local,
     );

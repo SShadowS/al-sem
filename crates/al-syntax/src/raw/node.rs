@@ -201,6 +201,53 @@ impl<'t> RawNode<'t> {
         self.node.has_error()
     }
 
+    /// The outermost `ERROR` and `MISSING` nodes of this subtree, document order:
+    /// each one's row (0-based), and whether it lies in the body of an object
+    /// `is_object` accepts, i.e. after the object's own `{`. Not descended into:
+    /// a node `skip` accepts.
+    pub(crate) fn recovery_spots(
+        self,
+        is_object: &dyn Fn(RawNode<'t>) -> bool,
+        skip: &dyn Fn(RawNode<'t>) -> bool,
+    ) -> Vec<(usize, bool)> {
+        let mut out = Vec::new();
+        let mut stack = vec![(self, false)];
+        while let Some((n, in_body)) = stack.pop() {
+            if n.is_error() || n.is_missing() {
+                out.push((n.start_position().row, in_body));
+                continue;
+            }
+            if skip(n) {
+                continue;
+            }
+            let object = n.is_named() && is_object(n);
+            let mut opened = in_body;
+            let first = stack.len();
+            let mut cursor = n.node.walk();
+            for c in n.node.children(&mut cursor) {
+                // A missing `{` has no text: the object was never opened. No test: today's
+                // grammar gives a top-level `ERROR` instead, so no input reaches it.
+                opened |= object && c.kind() == "{" && !c.is_missing();
+                if c.has_error() || c.is_error() || c.is_missing() {
+                    stack.push((RawNode::new(c), opened));
+                }
+            }
+            stack[first..].reverse();
+        }
+        out
+    }
+
+    /// The next sibling that is a named node.
+    pub(crate) fn next_named_sibling(self) -> Option<RawNode<'t>> {
+        self.node.next_named_sibling().map(RawNode::new)
+    }
+
+    /// The last child, anonymous tokens included.
+    pub(crate) fn last_child(self) -> Option<RawNode<'t>> {
+        let last = self.node.child_count().checked_sub(1)?;
+        self.node.child(last).map(RawNode::new)
+    }
+
     /// Source text of this node.
     pub fn text(self, src: &str) -> &str {
         &src[self.node.byte_range()]

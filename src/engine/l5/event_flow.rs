@@ -344,7 +344,9 @@ pub fn compute_fanout(
         // "complete" : "partial"` — i.e. complete unless there is an unresolved
         // edge. Collapsed (clippy if_same_then_else) to the logically identical
         // single predicate; zero edges ⇒ zero unresolved ⇒ "complete".
-        let dispatch_edges: &'static str = if unresolved_edges == 0 {
+        // ENG-593: a subscriber the parser lost has no edge at all.
+        let lost = event_graph.lost_code.anywhere();
+        let dispatch_edges: &'static str = if unresolved_edges == 0 && !lost {
             "complete"
         } else {
             "partial"
@@ -604,6 +606,8 @@ pub struct FanoutReport {
     pub zero_subscriber_events: usize,
     pub hot_events: usize,
     pub coverage_partial_events: usize,
+    /// The files the parser lost code in (`LostCode::named`).
+    pub parse_errors: Option<String>,
 }
 
 /// Compute the fan-out report. `scope = Primary` keeps only entries where the
@@ -657,6 +661,7 @@ pub fn compute_fanout_report(
         zero_subscriber_events: zero,
         hot_events: hot,
         coverage_partial_events: partial,
+        parse_errors: event_graph.lost_code.named(),
         entries,
     }
 }
@@ -673,6 +678,9 @@ pub struct ChainReport {
     pub depth_truncated_nodes: usize,
     /// ENG-257: nodes whose children the node cap cut.
     pub node_truncated_nodes: usize,
+    /// The files the parser lost code in (`LostCode::named`); the caller sets
+    /// it, the indexes do not hold it.
+    pub parse_errors: Option<String>,
 }
 
 struct ChainStatsAcc {
@@ -769,6 +777,7 @@ pub fn compute_chain_report(
         cycles_detected: acc.cycles,
         depth_truncated_nodes: acc.depth_truncated,
         node_truncated_nodes: acc.node_truncated,
+        parse_errors: None,
         chains,
     }
 }

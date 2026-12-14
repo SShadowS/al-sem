@@ -209,7 +209,7 @@ pub fn format_fanout_json(
 
     let entries = Jv::Arr(report.entries.iter().map(fanout_entry_to_jv).collect());
 
-    let envelope = Jv::Obj(vec![
+    let mut envelope = vec![
         ("al_sem_version".to_string(), Jv::s(driver_version)),
         ("generated_at".to_string(), Jv::s(&generated_at)),
         ("kind".to_string(), Jv::s("events.fanout")),
@@ -219,9 +219,25 @@ pub fn format_fanout_json(
         ),
         ("summary".to_string(), summary),
         ("entries".to_string(), entries),
-    ]);
+    ];
+    envelope.extend(parse_errors_jv(report.parse_errors.as_deref()));
 
-    serialize_jv(&envelope)
+    serialize_jv(&Jv::Obj(envelope))
+}
+
+/// ENG-593: the `parseErrors` member, only when the parser lost code.
+fn parse_errors_jv(files: Option<&str>) -> Option<(String, Jv)> {
+    files.map(|f| ("parseErrors".to_string(), Jv::s(f)))
+}
+
+/// ENG-593: the human line of [`parse_errors_jv`].
+fn parse_errors_line(files: Option<&str>) -> Option<String> {
+    files.map(|f| {
+        format!(
+            "analysis partial ({})",
+            crate::snapshot::parse::lost_code_reason(f)
+        )
+    })
 }
 
 /// Serialize the chain report to the insertion-order JSON envelope.
@@ -257,7 +273,7 @@ pub fn format_chains_json(
 
     let chains = Jv::Arr(report.chains.iter().map(chain_node_to_jv).collect());
 
-    let envelope = Jv::Obj(vec![
+    let mut envelope = vec![
         ("al_sem_version".to_string(), Jv::s(driver_version)),
         ("generated_at".to_string(), Jv::s(&generated_at)),
         ("kind".to_string(), Jv::s("events.chains")),
@@ -267,9 +283,10 @@ pub fn format_chains_json(
         ),
         ("summary".to_string(), summary),
         ("chains".to_string(), chains),
-    ]);
+    ];
+    envelope.extend(parse_errors_jv(report.parse_errors.as_deref()));
 
-    serialize_jv(&envelope)
+    serialize_jv(&Jv::Obj(envelope))
 }
 
 // ---------------------------------------------------------------------------
@@ -291,6 +308,7 @@ pub fn format_fanout_human(report: &FanoutReport) -> String {
         "Event fanout report  ({} publishers, {} events, {} hot)",
         report.total_publishers, report.total_events, report.hot_events
     ));
+    lines.extend(parse_errors_line(report.parse_errors.as_deref()));
     lines.push(String::new());
     for e in &report.entries {
         let cov = format!(
@@ -348,6 +366,7 @@ pub fn format_chains_human(report: &ChainReport) -> String {
         report.depth_truncated_nodes,
         report.node_truncated_nodes
     ));
+    lines.extend(parse_errors_line(report.parse_errors.as_deref()));
     lines.push(String::new());
     for c in &report.chains {
         render_chain(c, 0, &mut lines);
@@ -710,7 +729,9 @@ fn chains_report(
         max_depth: opts.max_depth,
         max_nodes: opts.max_nodes,
     };
-    let report = compute_chain_report(&cx.view().det().event_flow_indexes, &walk_opts, opts.scope);
+    let mut report =
+        compute_chain_report(&cx.view().det().event_flow_indexes, &walk_opts, opts.scope);
+    report.parse_errors = cx.view().model().events.graph.lost_code.named();
     release_cells(cx);
 
     let dependencies = cx.view().target().dependencies();
@@ -847,6 +868,7 @@ mod tests {
     #[test]
     fn cycle_oracle_human_and_json() {
         let event_graph = EventGraph {
+            lost_code: Default::default(),
             events: vec![
                 ev_sym("E1", Some("P"), "Ev1"),
                 ev_sym("E2", Some("S1"), "Ev2"),
@@ -897,6 +919,7 @@ mod tests {
     #[test]
     fn depth_truncation_rendering() {
         let event_graph = EventGraph {
+            lost_code: Default::default(),
             events: vec![ev_sym("E1", Some("P"), "OnP")],
             edges: vec![ev_edge("E1", "S1")],
         };
@@ -935,6 +958,7 @@ mod tests {
     #[test]
     fn root_and_subscriber_cut_marks_render() {
         let event_graph = EventGraph {
+            lost_code: Default::default(),
             events: vec![
                 ev_sym("E1", Some("P"), "OnP"),
                 ev_sym("E2", Some("S1"), "OnS"),
@@ -960,6 +984,7 @@ mod tests {
                 cycles_detected: 0,
                 depth_truncated_nodes: 0,
                 node_truncated_nodes: 0,
+                parse_errors: None,
             };
             let json = format_chains_json(&report, &LoadedDependencies::default(), "v", true);
             let doc: serde_json::Value = serde_json::from_str(&json).expect("json");
@@ -984,6 +1009,7 @@ mod tests {
     #[test]
     fn fanout_json_key_order() {
         let event_graph = EventGraph {
+            lost_code: Default::default(),
             events: vec![ev_sym("E1", Some("P"), "OnP")],
             edges: vec![],
         };
@@ -1013,6 +1039,7 @@ mod tests {
     #[test]
     fn chains_json_key_order() {
         let event_graph = EventGraph {
+            lost_code: Default::default(),
             events: vec![ev_sym("E1", Some("P"), "OnP")],
             edges: vec![],
         };
