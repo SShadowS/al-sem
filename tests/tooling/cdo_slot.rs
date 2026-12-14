@@ -11772,7 +11772,7 @@ fn cdo_slot_guard_stale_copy_hands_over() {
     );
     // A FIFO at the main checkout's copy: refused in time, never a blocked read.
     std::fs::remove_file(main.join(HOOK)).unwrap();
-    let fifo = std::process::Command::new("mkfifo")
+    let fifo = scrubbed(std::process::Command::new("mkfifo"))
         .arg(main.join(HOOK))
         .status()
         .unwrap();
