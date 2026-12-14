@@ -23,6 +23,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   test universe (CPU x1.25, wall x1.56) inside their limits (x1.30, x1.60). TLS-347 measures that and
   proposes limits.
 
+### Fixed (TLS-349: lanes ran old or edited copies of cdo-slot on the shared slot)
+
+- Every lane runs `scripts/cdo-slot` from its own worktree (ci-steps, cdo-gate, cdo-speed, land and the
+  rest start the copy beside them), so a lane behind on a slot fix, or one with a slot file edited by
+  hand, used the shared slot with other rules. Now, on the real slot folder (the same folder, by device
+  and inode, as `/work/.al-sem/cdo-slot`), cdo-slot first compares itself and every file it sources or
+  runs (its new `SLOT_FILES` list: cdo-slot, awake-clock, host-suspended, suspend_log.py, mem-floor,
+  cdo-speed, target_heal.py, ir-cache-report-check) with origin/master's, byte for byte. All equal: it
+  runs. Any different: it runs the main checkout's copy (named `main=` in `alsem-designated`) when main's
+  files equal origin/master's, and says which files differed; otherwise it refuses with exit 6. Main's
+  own copy runs when its set files equal its HEAD. A missing designation or origin/master, a git call
+  that fails or takes over 10 s, a set file that is a symlink, FIFO or folder, and a cdo-slot called
+  through a link from another folder (whose siblings there would run unchecked) all refuse or count as
+  different. Every refusal comes before any slot file, lock, ticket or keeper is made. `status`,
+  `probe`, `release`, `--help` and the keeper always run the called copy, and a private slot folder
+  works as before. A test checks that `SLOT_FILES` is exactly the set of files cdo-slot reaches, and
+  every general test fixture that copies cdo-slot copies the whole set.
+
+### Changed (TLS-349: the two-step rule for slot files)
+
+- `scripts/land` refuses a landing that changes a `SLOT_FILES` file together with any file outside the
+  set, `tests/`, `docs/`, `CHANGELOG.md` and `CLAUDE.md`, before it merges anything or takes the slot,
+  naming the files. Until a slot change lands, every lane runs master's cdo-slot, so a caller that needs
+  the new slot code would fail: a slot-file change lands alone, before the callers that need it. land
+  reads the set from the `SLOT_FILES` list of the cdo-slot beside it.
+
 ### Fixed (TLS-344: sessions ran weeks-old copies of the slot guard)
 
 - Each session runs the CDO slot guard from its own worktree, and those don't follow master. On
