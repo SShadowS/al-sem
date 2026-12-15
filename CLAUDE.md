@@ -93,7 +93,9 @@ scripts/land [--push] [--dry-run] [--gh-ci] [--full-cdo] <branch>...  # The land
                                # /work/.al-sem/land/; timings in flow-timings.jsonl. One land at a
                                # time (a lock in the git common dir); it builds with its OWN grammar
                                # checkout, /work/.al-sem/land-grammar (LAND_GRAMMAR), set each run to
-                               # the shared clone's HEAD. Nothing but land writes the gate worktree or
+                               # the shared clone's HEAD; a branch whose grammar stamp names another
+                               # commit is refused before any merge (TLS-357: after a grammar landing
+                               # moves the shared clone, rebase onto it). Nothing but land writes the gate worktree or
                                # $LAND_GRAMMAR. `--gh-ci` (TLS-228, opt-in for now) runs CI's checks on
                                # GitHub instead of `ci-steps all`: it pushes landing/<name> (approved for
                                # landing/* only), dispatches ci.yml on it with the grammar commit and
@@ -373,7 +375,9 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   (TLS-357):** the commit its tree's `CACHE_VERSION_GRAMMAR` stamp names, checked against its
   `node-types.sha256` in the grammar clone's objects and read from a snapshot of that commit (the
   clone's checkout state does not reach cdo-speed's builds); a side it can't derive is refused
-  before any build. `scripts/cdo-speed --revision-grammar <repo> <rev>` prints it. **A head already built is not built again
+  before any build. `scripts/cdo-speed --revision-grammar <repo> <rev>` prints it. cdo-gate's
+  speed proof says `grammar=<base's>/<head's>`, as derived; `--may-publish` and land still check
+  the clone itself (the head's grammar must be the clone's HEAD). **A head already built is not built again
   (TLS-293):** a clean working tree whose build key (tree, grammar, compilers, build
   overrides) has a binary kept in the cache's `trees/` (a lane's own speed run on the
   same tree) is timed with that binary; the log, the line before the verdict and

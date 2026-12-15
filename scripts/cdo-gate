@@ -73,11 +73,12 @@
 # starts. ⟨TLS-330⟩ On every host a passing full gate on a clean, committed tree whose speed
 # phase passed writes the proof `<git common dir>/speed-passed/<tree>`: `speed-passed base=<the
 # base it timed against> tree=<tree> entry=<blob of scripts/timed-hosts; on x86-64: x86_64>
-# host=<the entry's machine; on x86-64: x86_64> grammar=<the one grammar
-# commit cdo-speed built both sides with>`. No proof when cdo-speed judged with a test hook set
-# (its speed.json's `test_hooks`), when a side was built from more than its
-# commit, that grammar and the compilers (cdo-speed's build key), or the two from different
-# grammars. `--may-publish` reads it; only an entry that the published master has too counts
+# host=<the entry's machine; on x86-64: x86_64> grammar=<base's grammar commit>/<head's>`
+# (⟨TLS-357⟩ each side's own, as cdo-speed derived it from that side's tree). No proof when
+# cdo-speed judged with a test hook set (its speed.json's `test_hooks`), or when a side was
+# built from more than its commit, its grammar and the compilers (cdo-speed's build key).
+# `--may-publish` reads it, with the two grammars derived again for the two commits it is
+# asked about, and the head's must be the grammar clone's HEAD; only an entry that the published master has too counts
 # there. The proof stops mistakes: whoever can write it by hand can also push. What may go out
 # without it, and how the owner says so: `publish_check`, `owner_yes`.
 #
@@ -524,15 +525,34 @@ owner_yes() {
     p_why="" p_allowed=$reasons
     p_yes="owner-yes $1 $reasons ${2:0:8}..${3:0:8}: $(jq -r '.text | gsub("[[:cntrl:]]"; " ")' <<<"$q")"
 }
-# The commit of the grammar clone the builds here read, or nothing when they read more than
-# that commit (cdo-speed's `grammar_rev`: a folder in a clone, a changed or added file; and a
-# file git does not compare).
-speed_grammar() {
-    local g st
+# ⟨TLS-357⟩ `<base grammar>/<head grammar>` for the commits <base> and <head> of the checkout
+# here: the grammar commit each names, as cdo-speed derives it for its builds
+# (`--revision-grammar`, in the grammar clone's objects) and names the two in speed.json;
+# nothing when a side's can't be derived (cdo-speed's reason goes to stderr), the clone is not
+# a clean clone's root (a folder in a clone, a changed or added file, a file git does not
+# compare), or ⟨TLS-357 review, L1⟩ the head's grammar is not the clone's HEAD (the grammar
+# land and ci-steps build with): a proof is for the grammar as it is now.
+# cdo-speed's `--revision-grammar` for <rev>, read from clone <g>. cdo-speed prints its
+# refusal on stdout (its `log`), which `$(...)` would drop: passed on to stderr here.
+revision_grammar_of() { # <g> <rev>
+    local out
+    out=$(TREE_SITTER_AL_PATH=$1 python3 "$(dirname "$0")/cdo-speed" --revision-grammar "$PWD" "$2") \
+        && { printf '%s\n' "$out"; return 0; }
+    printf '%s\n' "$out" >&2
+    return 1
+}
+speed_grammar() { # <base> <head>
+    local g st b h now
     g=$(pass_grammar_dir) && [[ "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" == "$g" ]] \
         && st=$(git -C "$g" status --porcelain --untracked-files=normal 2>/dev/null) && [[ -z "$st" ]] \
         && [[ -z "$(pass_flagged "$g")" ]] \
-        && git -C "$g" rev-parse --verify -q 'HEAD^{commit}' 2>/dev/null
+        && b=$(revision_grammar_of "$g" "$1") && h=$(revision_grammar_of "$g" "$2") \
+        && now=$(git -C "$g" rev-parse HEAD 2>/dev/null) || return 0
+    if [[ "$h" != "$now" ]]; then
+        echo "cdo-gate: ${2:0:8} names grammar ${h:0:12}, but the grammar clone $g is at ${now:0:12}" >&2
+        return 0
+    fi
+    echo "$b/$h"
 }
 # `--may-publish <origin's master> <commit> [--owner-yes=<id>]`, asked by land and
 # merge-and-push: exit 0 only when <commit> publishes no product code, or it may (above) and a
@@ -545,7 +565,7 @@ may_publish() {
     case "$rc" in
         0)
             file="$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed/$p_tree"
-            if [[ "$(cat "$file" 2>/dev/null; echo .)" != "speed-passed base=$1 tree=$p_tree entry=$p_blob host=$p_host grammar=$(speed_grammar)"$'\n.' ]]; then
+            if [[ "$(cat "$file" 2>/dev/null; echo .)" != "speed-passed base=$1 tree=$p_tree entry=$p_blob host=$p_host grammar=$(speed_grammar "$1" "$2")"$'\n.' ]]; then
                 refuse_for_yes "speed$p_profile" "$1" "$p_path is product code, and no proof says that tree ${p_tree:0:8} passed the speed check against origin's master ${1:0:8} on this machine, as it is approved now and with this grammar (a clean clone): run land (or a full cdo-gate) on it"
                 rc=1
             fi
@@ -1724,18 +1744,18 @@ record_presubmit() { # <phase>...
 # ⟨TLS-323⟩ After a passing full gate that ran its speed phase: the proof `may_publish` asks
 # for (see the header), for the tree record_presubmit found clean and unchanged. Base, entry,
 # machine and grammar are the ones this run's own cdo-speed judged with (⟨TLS-330⟩ on x86-64,
-# which needs no entry, the words publish_check has for entry and machine); its grammar is null
-# when a side was built from more than its commit.
+# which needs no entry, the words publish_check has for entry and machine); its grammar
+# (⟨TLS-357⟩ `<base>/<head>`) is null when a side was built from more than its commit.
 psub_tree=""
 record_speed_passed() {
     ((speed == 1)) || return 0
     local line dir entry="" host=""
     [[ "$arch" != x86_64 ]] || entry=x86_64 host=x86_64
     line=$(jq -r --arg tree "$psub_tree" --arg entry "$entry" --arg host "$host" 'select(.verdict == "PASS" and .test_hooks == [])
-        | "speed-passed base=\(.base) tree=\($tree) entry=\(.timed_host.blob // $entry) host=\(.timed_host.machine // $host) grammar=\(.grammar)"' \
+        | "speed-passed base=\(.base) tree=\($tree) entry=\(.timed_host.blob // $entry) host=\(.timed_host.machine // $host) grammar=\(.grammars.base)/\(.grammars.head)"' \
         "$logs/speed/speed.json" 2>/dev/null) || line=""
-    if [[ ! "$line" =~ ^speed-passed\ base=[0-9a-f]{40}\ tree=[0-9a-f]{40}\ entry=([0-9a-f]{40}|x86_64)\ host=[^[:space:]]+\ grammar=[0-9a-f]{40}$ ]]; then
-        echo "cdo-gate: no proof of the speed PASS written (no clean tree, or in $logs/speed/speed.json no PASS, or test hooks set ($(jq -r '.test_hooks // ["not said"] | join(" ") | if . == "" then "none" else . end' "$logs/speed/speed.json" 2>/dev/null)), or no grammar: a side was built from more than its commit, or the two with different grammars): product code can't be published from here on this run"
+    if [[ ! "$line" =~ ^speed-passed\ base=[0-9a-f]{40}\ tree=[0-9a-f]{40}\ entry=([0-9a-f]{40}|x86_64)\ host=[^[:space:]]+\ grammar=[0-9a-f]{40}/[0-9a-f]{40}$ ]]; then
+        echo "cdo-gate: no proof of the speed PASS written (no clean tree, or in $logs/speed/speed.json no PASS, or test hooks set ($(jq -r '.test_hooks // ["not said"] | join(" ") | if . == "" then "none" else . end' "$logs/speed/speed.json" 2>/dev/null)), or no grammar: a side was built from more than its commit): product code can't be published from here on this run"
         return 0
     fi
     dir="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/speed-passed"

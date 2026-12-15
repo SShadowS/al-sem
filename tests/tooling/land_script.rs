@@ -283,6 +283,14 @@ impl Repo {
         git::run(&self.main, &["commit", "-qm", name]);
         git::run(&self.main, &["switch", "-q", "master"]);
     }
+    /// ⟨TLS-357⟩ Branch `name` from master, its stamp and sidecar naming grammar `named`
+    /// (a commit or a prefix) with the node-types of tag `types`.
+    fn grammar_branch(&self, name: &str, named: &str, types: &str) {
+        git::run(&self.main, &["switch", "-qc", name, "master"]);
+        crate::stamp_grammar(&self.main, named, types);
+        git::run(&self.main, &["commit", "-qam", name]);
+        git::run(&self.main, &["switch", "-q", "master"]);
+    }
 }
 
 fn changelog(entries: &str, old: &str) -> String {
@@ -303,17 +311,18 @@ fn repo() -> Repo {
     std::fs::create_dir_all(main.join("scripts")).unwrap();
     std::fs::create_dir_all(root.join("cdo-ws")).unwrap();
     // ⟨TLS-228⟩ A grammar clone with two commits (`v1`, then HEAD `v2`), each
-    // writing `src/parser.c`.
+    // writing `src/parser.c`; ⟨TLS-357⟩ and its own `src/node-types.json`. Master names
+    // `v2` (its stamp and sidecar), so every branch does.
     let grammar = root.join("grammar");
     std::fs::create_dir_all(grammar.join("src")).unwrap();
     git::run(&grammar, &["init", "-q", "-b", "main"]);
+    let mut v2 = String::new();
     for v in ["v1", "v2"] {
-        std::fs::write(grammar.join("src/parser.c"), v).unwrap();
-        git::run(&grammar, &["add", "-A"]);
-        git::run(&grammar, &["commit", "-qm", v]);
+        v2 = crate::grammar_commit(&grammar, v, v);
         git::run(&grammar, &["tag", v]);
     }
     git::run(&main, &["init", "-q", "-b", "master"]);
+    crate::stamp_grammar(&main, &v2[..8], "v2");
     // ⟨TLS-299 r2⟩ A passing `ci-steps all` stub writes land's handoff file
     // (CI_STEPS_RESULT, with land's CI_STEPS_TOKEN and the tree), as the real one does,
     // unless STUB_CI_NO_OWN is set; STUB_CI_OWN_TOKEN / STUB_CI_OWN_TREE replace them.
@@ -327,9 +336,9 @@ fn repo() -> Repo {
     let proof = "case \" $* \" in *' --no-speed '*|*' --may-publish '*) ;; *)\n\
                  if [ \"$(uname -m)\" = x86_64 ] && [ \"${STUB_CDO_GATE_RC:-0}\" = 0 ] && [ -z \"$STUB_NO_PROOF\" ]; then\n\
                  d=$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed; mkdir -p \"$d\"\n\
-                 t=$(git rev-parse 'HEAD^{tree}')\n\
+                 t=$(git rev-parse 'HEAD^{tree}'); g=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\n\
                  echo \"speed-passed base=$(git rev-parse master) tree=$t entry=x86_64 \
-                 host=x86_64 grammar=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\" > \"$d/$t\"\n\
+                 host=x86_64 grammar=$g/$g\" > \"$d/$t\"\n\
                  fi ;; esac\n";
     for (stub, var, extra) in [
         ("ci-steps", "CI_STEPS", ci_own),
@@ -1085,7 +1094,12 @@ fn link_scripts(r: &Repo, with: &[&str]) -> PathBuf {
         ("cdo-gate", "--publishes-product", 3),
         ("cdo-speed", "--timed-host", 0),
     ] {
-        let body = format!("#!/bin/sh\n[ \"$1\" = {asked} ] && exit {rc}\nexit 99\n");
+        // ⟨TLS-357⟩ cdo-speed's grammar answer is the real one's (it reads no host state).
+        let body = format!(
+            "#!/bin/sh\n[ \"$1\" = {asked} ] && exit {rc}\n\
+             [ \"$1\" = --revision-grammar ] && exec python3 {:?} \"$@\"\nexit 99\n",
+            real.join("cdo-speed")
+        );
         std::fs::write(bin.join(name), body).unwrap();
         let exe = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(bin.join(name), exe).unwrap();
@@ -2553,6 +2567,57 @@ fn land_gates_build_its_own_grammar_checkout() {
     );
 }
 
+/// ⟨TLS-357⟩ land reads the shared clone's HEAD once: the branches' grammar check and land's
+/// grammar checkout use that one commit. Here the shared clone (a second clone, so the main
+/// checkout's clone stays on v2 and its recheck passes) moves to v1 while cdo-speed derives
+/// the branch's grammar: land's checkout still ends on v2.
+#[test]
+fn land_checks_out_the_grammar_it_read_once() {
+    let r = repo();
+    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
+    let shared = r.root.join("grammar-shared");
+    git::run(
+        &r.root,
+        &[
+            "clone",
+            "-q",
+            r.grammar().to_str().unwrap(),
+            shared.to_str().unwrap(),
+        ],
+    );
+    git::run(&shared, &["checkout", "-q", "--detach", "v2"]);
+    let land = wrapped_land(&r, "");
+    let speed = land.with_file_name("cdo-speed");
+    std::fs::remove_file(&speed).unwrap();
+    std::fs::write(
+        &speed,
+        // Python: cdo-gate runs it with `python3` (land runs it directly).
+        format!(
+            "#!/usr/bin/env python3\nimport os, subprocess, sys\n\
+             if sys.argv[1:2] == ['--revision-grammar']:\n    \
+             subprocess.run(['git', '-C', {:?}, 'checkout', '-q', '--detach', 'v1'], check=True)\n\
+             os.execvp('python3', ['python3', {:?}, *sys.argv[1:]])\n",
+            shared.display().to_string(),
+            r.scripts().join("cdo-speed").display().to_string()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&speed, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let env = [("TREE_SITTER_AL_PATH", shared.to_str().unwrap())];
+    let (code, text) = run_out(r.land_cmd(&land, &["tools/tls-58-x"], &env));
+    assert_ne!(
+        r.git(&shared, &["rev-parse", "HEAD"]),
+        v2,
+        "the clone never moved: {text}"
+    );
+    assert_eq!(
+        r.git(&r.land_grammar(), &["rev-parse", "HEAD"]),
+        v2,
+        "{text}"
+    );
+    assert_eq!(code, Some(0), "{text}");
+}
+
 /// ⟨TLS-228, Fable r3⟩ A replaced shared clone (TREE_SITTER_AL_PATH names a
 /// new clone; the old one is still a repository) leaves land's checkout a
 /// worktree of the OLD one: land remakes it from the new clone. A folder there that was never a git
@@ -2626,7 +2691,9 @@ fn land_dry_run_reads_the_shared_grammar_only() {
     let before = parser_mtime(&r);
     git::run(&r.grammar(), &["checkout", "-q", "v1"]);
     let v1 = r.git(&r.grammar(), &["rev-parse", "v1"]);
-    let (code, text) = r.land(&["--dry-run", "tools/tls-59-x"], &[]);
+    // ⟨TLS-357⟩ A branch naming v1 (tls-59 names v2: refused now, `land_refuses_...`).
+    r.grammar_branch("tools/tls-61-v1", &v1, "v1");
+    let (code, text) = r.land(&["--dry-run", "tools/tls-61-v1"], &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&format!("grammar {}", &v1[..8])), "{text}");
     assert_eq!(r.git(&r.land_grammar(), &["rev-parse", "HEAD"]), v2);
@@ -2659,6 +2726,65 @@ fn land_dry_run_reads_the_shared_grammar_only() {
         assert!(text.contains(says) && r.calls().len() == 2, "{text}");
     }
     assert_eq!(r.landing_branches(), ["landing/tls58"]);
+}
+
+/// ⟨TLS-357⟩ Every branch must name the grammar land's checkout goes to (the shared clone's
+/// HEAD), and origin's master one the shared clone has and verifies: else refused before
+/// any merge, with the CDO slot never taken, dry run or not.
+#[test]
+fn land_refuses_a_branch_or_base_naming_another_grammar() {
+    let r = repo();
+    let v1 = r.git(&r.grammar(), &["rev-parse", "v1"]);
+    r.grammar_branch("tools/tls-61-v1", &v1[..8], "v1");
+    let untouched = |text: &str| {
+        assert!(r.landing_branches().is_empty(), "{text}");
+        assert!(r.calls().is_empty(), "a gate ran: {text}");
+        assert!(!r.root.join("slot").exists(), "it took the slot: {text}");
+    };
+    // A branch naming v1 while the shared clone is on v2, alone or after a good one.
+    for args in [
+        &["tools/tls-61-v1"][..],
+        &["--dry-run", "tools/tls-61-v1"],
+        &["tools/tls-58-x", "tools/tls-61-v1"],
+    ] {
+        let (code, text) = r.land(args, &[]);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(
+            text.contains("tools/tls-61-v1 (")
+                && text.contains(&format!(
+                    "names grammar {}, but land's grammar checkout goes to",
+                    &v1[..8]
+                ))
+                && text.contains("rebase onto the grammar landing first"),
+            "{text}"
+        );
+        untouched(&text);
+    }
+    // A branch whose stamp names a commit the shared clone does not have.
+    r.grammar_branch("tools/tls-62-gone", "abcdef12", "v2");
+    let (code, text) = r.land(&["tools/tls-62-gone"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("names grammar abcdef12, which") && text.contains("does not have"),
+        "{text}"
+    );
+    untouched(&text);
+
+    // origin's master naming a grammar the shared clone does not have (tls-58 still names
+    // v2: it branched before).
+    crate::stamp_grammar(&r.main, "abcdef12", "v2");
+    git::run(&r.main, &["commit", "-qam", "stamp gone"]);
+    git::run(&r.main, &["push", "-q", "origin", "master"]);
+    let (code, text) = r.land(&["--dry-run", "tools/tls-58-x"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("the base origin/master (")
+            && text.contains("its speed build would stop")
+            && text.contains("land: the way out: fix master's stamp or sidecar, or fetch")
+            && text.contains("a pull request the owner merges"),
+        "{text}"
+    );
+    untouched(&text);
 }
 
 /// ⟨TLS-228, Fable P2-3⟩ One land at a time, by the land lock (the CDO slot is
@@ -3915,9 +4041,9 @@ fn land_off_x86_64_lands_product_code_with_its_speed_proven() {
     std::fs::write(r.root.join(".git"), "gitdir: main/.git\n").unwrap();
     let host = ("KRAKEN_TARGET", "host:test");
     let prove = "d=$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed; mkdir -p \"$d\"; \
-         t=$(git rev-parse 'HEAD^{tree}'); \
+         t=$(git rev-parse 'HEAD^{tree}'); g=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD); \
          echo \"speed-passed base=$(git rev-parse master) tree=$t entry=$(git rev-parse master:scripts/timed-hosts) \
-host=host:test grammar=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\" > \"$d/$t\"";
+host=host:test grammar=$g/$g\" > \"$d/$t\"";
     let land = |args: &[&str], hook: &str| {
         let mut all = vec!["--gh-ci"];
         all.extend_from_slice(args);
@@ -3987,7 +4113,9 @@ fn land_lets_unproven_product_code_out_only_on_the_owners_yes() {
     // --no-speed is refused with a good proof for this very tree in place, dry run or not.
     let proofs = r.main.join(".git/speed-passed");
     std::fs::create_dir_all(&proofs).unwrap();
+    // ⟨TLS-357⟩ `<base's grammar>/<head's>`: both name the clone's HEAD here.
     let grammar = r.git(&r.grammar(), &["rev-parse", "HEAD"]);
+    let grammar = format!("{grammar}/{grammar}");
     let proof = format!(
         "speed-passed base={master} tree={tree} entry=x86_64 host=x86_64 grammar={grammar}\n"
     );
@@ -4255,6 +4383,7 @@ fn merge_and_push_needs_the_speed_proof_on_every_host() {
     std::fs::create_dir_all(&proofs).unwrap();
     let blob = rev("master:scripts/timed-hosts");
     let grammar = r.git(&r.grammar(), &["rev-parse", "HEAD"]);
+    let grammar = format!("{grammar}/{grammar}"); // ⟨TLS-357⟩ base's/head's
     let prove = |tree: &str| {
         let line = format!(
             "speed-passed base={before} tree={tree} entry={blob} host=host:test grammar={grammar}\n"
