@@ -2518,6 +2518,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   `with Other do LoadMe(); Rec.Modify();`. As a WRITE it stays a maybe, as on master: ENG-499 follows a bare
   call under `with` as a possible write of the validated record, so `with Rec do SaveMe();` in an OnValidate
   stays reported (and `with Other do SaveMe();` too, until ENG-576 binds the name through the `with` target).
+  Since ENG-595 the resolver leaves such a call unresolved when the calling object declares the name, so the
+  write path now follows that object's own procedure of the name for a bare call under `with` the resolver left
+  unresolved (orchestrator ruling); it also keeps `with E do SaveMe();` where `E`'s table has no `SaveMe`.
 - Not covered, carded:
   - pages (ENG-510): a page's bare call to a page procedure that loads the page's `Rec` is not read as a load.
 - Measured with `cdo-before-after` from eebc3002b to 012a7d76b (the reviewed head): 0 findings added or removed

@@ -253,8 +253,8 @@ table 50510 "B Valid"
             end;
         }
         // ENG-509: `SaveMe()` inside `with Other do` binds to `Other`'s `SaveMe` and writes `Other`. The write path
-        // cannot tell the `with` target yet, so it reads a possible write of the validated record (master's
-        // reading; precise binding ENG-576).
+        // cannot tell the `with` target yet (ENG-595 leaves the call unresolved), so it follows the own `SaveMe`: a
+        // possible write of the validated record (precise binding ENG-576).
         field(3; WithSave; Integer)
         {
             trigger OnValidate()
@@ -271,6 +271,19 @@ table 50510 "B Valid"
             trigger OnValidate()
             begin
                 with Rec do
+                    SaveMe();
+            end;
+        }
+        // ENG-508 (orch ruling, after ENG-595): "B Entry" has no `SaveMe`, so AL binds the bare name to this table's
+        // own `SaveMe`, which writes the validated record. The resolver leaves the call unresolved under `with`;
+        // the write path follows the own procedure.
+        field(5; WithEntrySave; Integer)
+        {
+            trigger OnValidate()
+            var
+                E: Record "B Entry";
+            begin
+                with E do
                     SaveMe();
             end;
         }
@@ -353,6 +366,15 @@ codeunit 50509 "B Mgt"
         A.K := 1;
         A.Validate(WithRecSave, 5);
     end;
+
+    // Reported: the `with E do SaveMe();` in the OnValidate runs this table's `SaveMe` on the unloaded record.
+    procedure WithEntrySaveInValidate()
+    var
+        A: Record "B Valid";
+    begin
+        A.K := 1;
+        A.Validate(WithEntrySave, 5);
+    end;
 }
 "#;
 
@@ -391,7 +413,9 @@ fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
 /// `CaseLabelAfterWrite`; the bare summary hop without its whole-`Rec`-assignment check drops `RestoredField`;
 /// `bare_call_record` ignoring `with` drops `WithOtherLoads` (before the orchestrator's ruling it also reported
 /// the then-silent `WithSaveField`); ENG-499's write path using `bare_call_record` (no write under `with`)
-/// drops `WithRecSaveInValidate` and `WithSaveField`; the bare tier's
+/// drops `WithRecSaveInValidate` and `WithSaveField`; after ENG-595 (2026-12-15, restored and green), the write
+/// path's arm for a bare call under `with` left unresolved (the own object's procedure) off drops
+/// `WithEntrySaveInValidate`, `WithRecSaveInValidate` and `WithSaveField`; the bare tier's
 /// identity guard (`== Some(var_lc)` as `.is_some()`) drops `BareLoadThenOtherModify`. `WalkOtherAfterBare` is a
 /// regression row only: the walk now asks that same tier, so no break of its own reaches it. Fable r3: the
 /// fallback without its check for a whole `Rec` assignment between call and op drops `CaseLabelThenKill`. sol r2:
@@ -430,6 +454,7 @@ fn a_bare_call_in_a_table_routine_loads_its_own_rec() {
                 "ViaWrapperNoLoad",
                 "ViaWrapperRestore",
                 "WalkOtherAfterBare",
+                "WithEntrySaveInValidate",
                 "WithOtherLoads",
                 "WithRecSaveInValidate",
                 "WithSaveField"
