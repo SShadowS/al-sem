@@ -122,8 +122,9 @@ pub fn strip_parens(raw: &str) -> &str {
 /// Whether call `cs` in `r` may keep (or rebind) a RecordRef or Variant passed to it, so the
 /// holder escapes (ENG-145). A platform method cannot: a method of a RecordRef, FieldRef or
 /// record variable, or a platform keyword's method (`Report.SaveAs(Id, …, RecRef)`: the report's
-/// triggers get their own record, B6). Anything else may (a procedure, an object's method, a
-/// List or Dictionary storing a Variant, anything unresolved).
+/// triggers get their own record, B6), or a pure platform function ([`PURE_GLOBALS`], ENG-191).
+/// Anything else may (a procedure, an object's method, a List or Dictionary storing a Variant,
+/// anything unresolved).
 #[must_use]
 pub fn may_keep_argument(
     r: &ModelRoutine,
@@ -132,7 +133,7 @@ pub fn may_keep_argument(
 ) -> bool {
     use crate::program::body::features::PCallee;
     let PCallee::Member { receiver, method } = &cs.callee else {
-        return true;
+        return !pure_global(cs);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);
@@ -215,6 +216,51 @@ impl ShadowedBuiltins {
     fn contains(&self, name: &str) -> bool {
         self.0.contains(&name.fold_identifier())
     }
+}
+
+/// ENG-191: the platform functions a bare call may name that run no user code (no trigger, no
+/// event, no method of an interface or a record that runs either) and keep no argument. A POSITIVE
+/// list: a name is here only when it provably runs none. Measured on BC 28.4
+/// (/work/.al-sem/engine-notes/eng191-probe/RESULTS.md): `StrSubstNo` and `Error` formatting a
+/// field with `AutoFormatType`, `Evaluate` into fields. The rest are plain functions of text, the
+/// session, the last error and arrays.
+/// Every name is in `full::BARE_VERDICT_NAMES`: the resolver says whether a call of it is the
+/// platform's ([`pure_global`]). 48 more names are pure but not asked about, so a procedure of an
+/// object that is not loaded could hide behind one (`StrPos`, `Abs`, `GetFilter`, …): ENG-585.
+/// NOT here: `Format` (its one-argument form on a field with `AutoFormatType` raises
+/// `OnResolveAutoFormat`, measured), `Clear` and `ClearAll` (clearing an open `TestPage` ran its
+/// close triggers, measured; `Clear(R)` also rebinds R), `Message`/`Confirm`/`StrMenu` (test handlers),
+/// `FieldCaption` (raises `OnResolveCaptionClass`, measured), `FieldError`/`CaptionClassTranslate`/
+/// `TestField`, a bare `Insert`/`Modify`/`Validate`/… (the implicit `Rec` fires triggers), `Run`/
+/// `RunModal`/`SaveAs*`/`Update` (object triggers), `GlobalLanguage` (its set is not measured).
+const PURE_GLOBALS: &[&str] = &[
+    "convertstr",
+    "copyarray",
+    "copystr",
+    "delchr",
+    "error",
+    "evaluate",
+    "getlasterrortext",
+    "guiallowed",
+    "incstr",
+    "lowercase",
+    "padstr",
+    "selectstr",
+    "strsubstno",
+    "uppercase",
+];
+
+/// Whether `cs` is a bare call of a [`PURE_GLOBALS`] name that the resolver bound to the platform
+/// (ENG-266). `platform_firm` is not enough: a call nobody asked about, one a declaration takes
+/// and one the resolver could not decide (a `with`, a base object that is not loaded) may each run
+/// a user procedure.
+fn pure_global(cs: &PCallSite) -> bool {
+    use crate::program::body::features::PlatformBinding;
+    let PCallee::Bare { name } = &cs.callee else {
+        return false;
+    };
+    let n = name.trim().trim_matches('"').fold_identifier();
+    cs.platform() == PlatformBinding::Platform && PURE_GLOBALS.contains(&n.as_str())
 }
 
 /// The record methods that may run user code: they fire a table trigger or a table event (the
@@ -340,9 +386,11 @@ impl UserCodePoint<'_> {
 /// subscriber, a table trigger), which may rebind a RecordRef retained elsewhere (ENG-145, sol
 /// round 2). Only a method of a variable of a type whose methods run no user code says no: a
 /// RecordRef, FieldRef or record method that fires no trigger or table event, or a method of a
-/// value type (Text, List, Json…). A bare call, an object's method, an interface, an implicit
-/// `Rec`, `Insert`/`Modify`/`Delete`/`Rename`/`ModifyAll`/`DeleteAll`/`Validate`/`Init` (triggers
-/// and table events fire even with `RunTrigger` false) and anything unresolved say yes.
+/// value type (Text, List, Json…), or a bare call of a pure platform function ([`PURE_GLOBALS`],
+/// ENG-191: `StrSubstNo`, `CopyStr`, `Error`, …). Any other bare call, an object's method, an
+/// interface, an implicit `Rec`, `Insert`/`Modify`/`Delete`/`Rename`/`ModifyAll`/`DeleteAll`/
+/// `Validate`/`Init` (triggers and table events fire even with `RunTrigger` false) and anything
+/// unresolved say yes.
 #[must_use]
 pub fn may_run_user_code(
     r: &ModelRoutine,
@@ -351,7 +399,7 @@ pub fn may_run_user_code(
 ) -> bool {
     use crate::program::body::features::PCallee;
     let PCallee::Member { receiver, method } = &cs.callee else {
-        return true;
+        return !pure_global(cs);
     };
     // ENG-176: the receiver by the routine's scope (`this.X` is the global).
     let scope = HolderScope::of(r);
@@ -707,6 +755,77 @@ fn whole_variable(scope: HolderScope<'_>, text: &str) -> Option<HolderKey> {
 mod tests {
     use super::*;
     use crate::program::body::features::PAnchor;
+
+    /// ENG-191 (Fable r1, F4): names that may run user code or rebind a record never enter
+    /// [`PURE_GLOBALS`]. `Format` raises `OnResolveAutoFormat` (measured); the caption calls raise
+    /// the caption class event; the record operations fire triggers through the implicit `Rec`;
+    /// the runs run object triggers; the dialogs run test handlers. Discrimination: adding
+    /// `"fieldcaption"` to the list fails this test (recorded in the CHANGELOG).
+    #[test]
+    fn pure_globals_hold_no_name_that_may_run_user_code() {
+        const NEVER: &[&str] = &[
+            "format",
+            "clear",
+            "clearall",
+            "message",
+            "confirm",
+            "strmenu",
+            "fieldcaption",
+            "fielderror",
+            "captionclasstranslate",
+            "testfield",
+            "insert",
+            "modify",
+            "delete",
+            "rename",
+            "modifyall",
+            "deleteall",
+            "validate",
+            "init",
+            "get",
+            "find",
+            "findfirst",
+            "findlast",
+            "findset",
+            "next",
+            "calcfields",
+            "calcsums",
+            "run",
+            "runmodal",
+            "update",
+            "saveas",
+            "saveaspdf",
+            "print",
+            "execute",
+            "close",
+            "open",
+            "gettable",
+            "settable",
+            "copy",
+            "transferfields",
+            "globallanguage",
+            "hyperlink",
+            "commit",
+            "selectlatestversion",
+            "sleep",
+            "startsession",
+            "bindsubscription",
+            "unbindsubscription",
+        ];
+        for n in NEVER {
+            assert!(!PURE_GLOBALS.contains(n), "{n} may run user code");
+        }
+        for n in PURE_GLOBALS {
+            assert!(
+                crate::program::resolve::full::BARE_VERDICT_NAMES.contains(n),
+                "{n}: the resolver is not asked about it, so no call of it is ever pure"
+            );
+        }
+        let mut sorted = PURE_GLOBALS.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), PURE_GLOBALS.len(), "no name twice");
+    }
 
     fn assign(l: &str, r: Option<&str>, line: u32) -> PVarAssignment {
         PVarAssignment {
