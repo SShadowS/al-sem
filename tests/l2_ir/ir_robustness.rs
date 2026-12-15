@@ -358,6 +358,18 @@ fn two_arms_spelled_with_micro_and_mu_are_one_routine_for_the_attribute_check() 
     );
 }
 
+/// ENG-592: an attribute argument's `value` is the string's content, without a verbatim
+/// string's `@`; its `text` stays as written.
+#[test]
+fn a_verbatim_attribute_value_has_no_at_sign() {
+    let src = "codeunit 50100 X\n{\n    [Obsolete('Use New', @'25.0')]\n    procedure P()\n    begin\n    end;\n}\n";
+    let f = al_syntax::parse(src);
+    let routine = &f.objects[0].routines[0];
+    let (_, attrs) = al_sem::program::body::ir_walk::ir_attributes(routine, &f, src);
+    assert_eq!(attrs[0]["args"][1]["value"], "25.0", "{attrs:#?}");
+    assert_eq!(attrs[0]["args"][1]["text"], "@'25.0'", "{attrs:#?}");
+}
+
 /// ENG-131 (sol): an attribute's text holds literals, which keep their own spelling: two arms
 /// of one routine whose `Obsolete` messages differ only in micro `µ` against Greek `μ` write
 /// two different attributes, so each lacks in the other arm.

@@ -768,6 +768,9 @@ struct Walk<'a, 'w> {
     cones: HashMap<ConeKey<'a>, Rc<Cone<'a>>>,
     /// Region cones whose side effects (reached routines, blockers) are in.
     region_folded: HashSet<ConeKey<'a>>,
+    /// The routines a region statement's cone reaches: each runs whole between A and B
+    /// (ENG-602). The routines on the route itself run only in part, so they are not here.
+    region_cone: HashSet<&'a str>,
     /// Whether a routine can reach itself over the edge graph (review r3
     /// item 1), memoized.
     self_reach: HashMap<&'a str, bool>,
@@ -947,6 +950,7 @@ impl<'a, 'w> Walk<'a, 'w> {
                 ));
             }
             for &r in &cone.visited {
+                self.region_cone.insert(r);
                 if self.out.region_routines.insert(r.to_string()) {
                     let opaque = self.reach.routine(r).is_none_or(|row| !row.body_available);
                     if opaque {
@@ -1568,6 +1572,62 @@ fn maybe_fire_edges(tree: &CapabilitySnapshot) -> HashSet<(&str, &str, &str)> {
         .collect()
 }
 
+/// ENG-602: a record operation on a table not known (`record-table-unresolved`) may run
+/// any table's triggers and table events, and so may commit. It blocks when it can run
+/// between A and B: a region statement of a route routine is one (the model's open edge
+/// names it), or a routine a region cone reaches holds one anywhere in its own cone
+/// (its coverage says so; that covers dependency code, which keeps no edges here, and
+/// the triggers and subscribers the cone walk follows). A route routine the model keeps
+/// no calls of (dependency code) blocks on its coverage alone. Elsewhere in the root's
+/// cone it does not block; with no region at all, prove's `between_result` blocks on the
+/// root's coverage, as it does for an unresolved call.
+fn record_table_unresolved_in_region(w: &mut Walk<'_, '_>, model: &Model) {
+    use crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED;
+    use crate::program::model::calls::UnknownReason;
+    use crate::program::model::taxonomy::Resolution;
+    let at_site = model.calls.edges.iter().find(|e| {
+        e.resolution == Resolution::Unknown(UnknownReason::RecordTableUnresolved)
+            && (w.out.region_sites.contains(&e.callsite_id)
+                || w.out.region_sites.contains(&e.operation_id))
+    });
+    // A route routine whose calls the model does not keep (dependency code) can't be read
+    // by site: it fails closed on its own coverage, which covers more than its region part.
+    let with_edges: HashSet<&str> = model.calls.edges.iter().map(|e| e.from.as_str()).collect();
+    let stable_with_edges: HashSet<&str> = model
+        .workspace
+        .routines
+        .iter()
+        .filter(|r| with_edges.contains(r.id.as_str()))
+        .map(|r| r.stable_routine_id.as_str())
+        .collect();
+    let in_cone = w.tree.coverage.iter().find(|c| {
+        let s = c.subject.as_str();
+        (w.region_cone.contains(s)
+            || (w.out.region_routines.contains(s) && !stable_with_edges.contains(s)))
+            && c.reasons.iter().any(|r| r == RECORD_TABLE_UNRESOLVED)
+    });
+    let display = match (at_site, in_cone) {
+        (Some(e), _) => {
+            let stable = model
+                .workspace
+                .routines
+                .iter()
+                .find(|r| r.id == e.from)
+                .map_or(e.from.as_str(), |r| r.stable_routine_id.as_str());
+            w.display(stable)
+        }
+        (None, Some(c)) => w.display(&c.subject),
+        (None, None) => return,
+    };
+    w.out.blockers.push((
+        "record-table-unresolved",
+        format!(
+            "a record operation or FieldRef.Validate on a table not known, in or under {display}, \
+             may run between A and B; the triggers and table events it runs are not known"
+        ),
+    ));
+}
+
 /// The answer of `commit-between` for `root` (module doc).
 pub(crate) fn compute<'a>(
     tree: &'a CapabilitySnapshot,
@@ -1621,6 +1681,7 @@ pub(crate) fn compute<'a>(
         cfgs: HashMap::new(),
         cones: HashMap::new(),
         region_folded: HashSet::new(),
+        region_cone: HashSet::new(),
         self_reach: HashMap::new(),
         maybe_fire: maybe_fire_edges(tree),
         conditional_subscribers: conditional_subscribers(model),
@@ -1649,12 +1710,21 @@ pub(crate) fn compute<'a>(
     }
     // ENG-593: the root's coverage holds the reasons of its whole cone. Code the
     // parser lost there has no site to place, so no route pair is decided `no`.
-    if tree.coverage.iter().any(|c| {
-        c.subject == root
-            && c.reasons
-                .iter()
-                .any(|r| r == crate::engine::l4::combined_graph::SOURCE_LOST)
-    }) {
+    // ENG-592: nor has a subscriber whose attribute the engine could not read.
+    let root_has = |reason: &str| {
+        tree.coverage
+            .iter()
+            .any(|c| c.subject == root && c.reasons.iter().any(|r| r == reason))
+    };
+    if root_has(crate::engine::l4::combined_graph::UNREADABLE_SUBSCRIBER) {
+        w.out.blockers.push((
+            "unreadable-event-subscriber",
+            "an [EventSubscriber] the engine could not read may run for an event raised in the \
+             root's cone; it may commit between A and B"
+                .to_string(),
+        ));
+    }
+    if root_has(crate::engine::l4::combined_graph::SOURCE_LOST) {
         let files = model.events.graph.lost_code.named().unwrap_or_default();
         w.out.blockers.push((
             "source-lost",
@@ -1768,6 +1838,7 @@ pub(crate) fn compute<'a>(
             }
         }
     }
+    record_table_unresolved_in_region(&mut w, model);
     let pairs = w.out.pairs_examined;
     if w.out.between.is_empty() && w.out.blockers.is_empty() {
         if other_build == pairs {
@@ -2254,14 +2325,26 @@ fn check_complete<'a>(w: &mut Walk<'a, '_>, routine: &'a str, row: &'a ModelRout
             missing.push(&c.source_anchor);
         }
     }
+    // ENG-602: an unplaced operation too (a `case` label's expression is not in the
+    // tree), so a write on a table not known there is read as a region site: an
+    // operation site, or an operation appended after assembly (a call result's, a
+    // dataset's), which has no operation site. Kept only when no held site shares its
+    // place (below): a placed call's appended operation is its call's.
+    let mut unplaced_ops: Vec<(&str, &PAnchor)> = Vec::new();
     for o in &row.record_operations {
-        if !held.contains(o.id.as_str()) && matters(&o.id) {
-            missing.push(&o.source_anchor);
+        if !held.contains(o.id.as_str()) {
+            unplaced_ops.push((&o.id, &o.source_anchor));
+            if matters(&o.id) {
+                missing.push(&o.source_anchor);
+            }
         }
     }
     for o in &row.operation_sites {
-        if !held.contains(o.id.as_str()) && matters(&o.id) {
-            missing.push(&o.source_anchor);
+        if !held.contains(o.id.as_str()) {
+            unplaced_ops.push((&o.id, &o.source_anchor));
+            if matters(&o.id) {
+                missing.push(&o.source_anchor);
+            }
         }
     }
     // A site that shares its place with one the graph holds is held.
@@ -2278,6 +2361,12 @@ fn check_complete<'a>(w: &mut Walk<'a, '_>, routine: &'a str, row: &'a ModelRout
         )
         .collect();
     missing.retain(|a| !held_places.iter().any(|h| same_place(h, a)));
+    unplaced.extend(
+        unplaced_ops
+            .into_iter()
+            .filter(|(_, a)| !held_places.iter().any(|h| same_place(h, a)))
+            .map(|(id, _)| id.to_string()),
+    );
     w.out.region_sites.extend(unplaced);
     if let Some(a) = missing.first() {
         let d = w.display(routine);

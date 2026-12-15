@@ -120,14 +120,15 @@ pub fn read_event_subscriber_ir(attr: &AttributeIr, ir: &Ir) -> ParsedSubscriber
     let event_name = arg(2)
         .filter(|_| attr.args.len() <= 6)
         .and_then(|id| name_arg_text(ir, id))
+        .map(|s| s.fold_identifier())
         .unwrap_or_default();
 
     // Arg 3 (optional): element filter, in the same two forms — absent or empty
     // → None. On a table's validate event the element says which field's event
     // this is, so one present but not readable is unknown, not "no element":
     // no other event's dispatch reads the element.
-    let element = arg(3).and_then(|id| match name_arg_text(ir, id) {
-        Some(v) => Some(v).filter(|v| !v.is_empty()),
+    let element = arg(3).and_then(|id| match element_arg_text(ir, id) {
+        Some(v) => Some(v.fold_identifier()).filter(|v| !v.is_empty()),
         None if matches!(publisher_object_type.as_str(), "table" | "tableextension")
             && matches!(
                 event_name.as_str(),
@@ -143,12 +144,7 @@ pub fn read_event_subscriber_ir(attr: &AttributeIr, ir: &Ir) -> ParsedSubscriber
         .as_deref()
         .filter(|e| *e != UNREADABLE_ELEMENT)
         .and_then(|_| arg(3))
-        .and_then(|id| match &ir.expr(id).kind {
-            ExprKind::Literal(Literal::Text(s))
-            | ExprKind::Identifier(s)
-            | ExprKind::QuotedIdentifier(s) => Some(strip_al_string(s).to_string()),
-            _ => None,
-        });
+        .and_then(|id| element_arg_text(ir, id));
 
     // Arg 4 (optional): skip_on_missing_license; absent → false.
     let skip_on_missing_license = attr
@@ -208,13 +204,29 @@ impl ParsedSubscriberArgs {
 /// engine could not read. Not a field name: AL names have no control character.
 pub const UNREADABLE_ELEMENT: &str = "\u{1}unreadable";
 
-/// The text of an event-name or element argument, unquoted and folded: a text
-/// literal (`'OnAfterX'`) or an identifier (`OnAfterX` / `"On After X"`).
+/// The field an element argument names: [`name_arg_text`] with a quoted identifier's `""`
+/// read as one `"`, as the validate side reads its field.
+fn element_arg_text(ir: &Ir, id: ExprId) -> Option<String> {
+    let text = name_arg_text(ir, id)?;
+    Some(match &ir.expr(id).kind {
+        ExprKind::QuotedIdentifier(_) => crate::program::body::scope::unescape_al_identifier(&text),
+        _ => text,
+    })
+}
+
+/// The text of an event-name or element argument, unquoted: a text literal
+/// (`'OnAfterX'`, `@'OnAfterX'`; its `''` is one `'`, ENG-592) or an identifier
+/// (`OnAfterX` / `"On After X"`).
+/// `""` of a quoted identifier stays, as it does in a publisher's routine name.
 fn name_arg_text(ir: &Ir, id: ExprId) -> Option<String> {
     match &ir.expr(id).kind {
-        ExprKind::Literal(Literal::Text(s))
-        | ExprKind::Identifier(s)
-        | ExprKind::QuotedIdentifier(s) => Some(strip_al_string(s).fold_identifier()),
+        ExprKind::Literal(Literal::Text(s)) => {
+            let s = s.trim();
+            Some(strip_al_string(s.strip_prefix('@').unwrap_or(s)).replace("''", "'"))
+        }
+        ExprKind::Identifier(s) | ExprKind::QuotedIdentifier(s) => {
+            Some(strip_al_string(s).to_string())
+        }
         _ => None,
     }
 }

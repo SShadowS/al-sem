@@ -141,6 +141,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one line per call to `guard-copies.log` (best effort). The guard tests now run the guard from a private
   repository where it is origin/master's copy.
 
+### Fixed (ENG-602: `commit-between` and a record write on a table not known)
+
+- `prove commit-between` said a definite `no` although a record write on a table the engine can't
+  place (`RR.Modify(true)` on a RecordRef) may run between the two places; its triggers and table
+  events may commit. It is now `unknown`, with the blocker `record-table-unresolved`, when the write
+  can run between them: at a site between them, in what those call, or in a trigger or subscriber
+  their operations fire, a `case` label included. Such a write only before the first place or
+  after the second still allows a `no`, except in dependency code on the route between them: the
+  engine does not keep that code's calls, so such a write anywhere in a routine there gives
+  `unknown`. When no code runs between the two places (the second is never reached, or dead under the
+  literals), any such write the routine reaches gives `unknown`, as an unresolved call already
+  does. Counted before the change on a sample (every second place pair in routines that reach such
+  a write, answered ones only): of its `no` answers, at most 4 of 128 (CDO) and 6 of 73 (DO) have
+  the write between the two places.
+
+### Fixed (ENG-592: `commit-between` and a subscriber the engine can't read)
+
+- `prove commit-between` could say a definite `no` although an `[EventSubscriber]` the engine can't read
+  may commit between the two places. It is now `unknown`, with the new blocker
+  `unreadable-event-subscriber`, as `may-commit` already was.
+- An event or field name written as a verbatim string (`@'OnPost'`) is read. The AL compiler accepts it,
+  and the engine counted such a subscriber as unreadable. Two verbatim strings right after each other
+  still count as unreadable: the grammar hands them over as one argument.
+- A last attribute argument the grammar can't read was dropped, so a field filter written there read as
+  "every field". It now counts as an argument. A stray comma at the end does not.
+- A subscriber of a field with an apostrophe or a quote in its name (`'Cust''s No.'` for `"Cust's No."`,
+  or `"Qty ""A"""`) was bound to no field, so `prove` could say a definite `no` about a validate of it.
+  Likewise an unreadable subscriber of a table with a quote in its name was left out.
+- The dependency pack format is 28 and the `impact` base cache's is 23: the first run builds them again.
+
 ### Fixed (TLS-338: the test build ran out of memory on the gate container)
 
 - `scripts/ci-steps` builds the libraries' tests on their own before the other tests. al-sem's takes 5 GB

@@ -5104,6 +5104,18 @@ pub(crate) fn between_result(
             }),
         });
     }
+    // ENG-602: with no region, a record write on a table not known anywhere in the root's
+    // cone blocks too, as an unresolved call does above (it may fire code that reaches B).
+    let rtu = crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED;
+    if no_region && entry.coverage_reasons.iter().any(|r| r == rtu) {
+        blockers.push(ProveBlocker {
+            kind: rtu,
+            detail: "a record operation or FieldRef.Validate on a table not known in the root's \
+                     cone may run triggers and table events that reach A or B"
+                .to_string(),
+            anchor: None,
+        });
+    }
     ProveResult {
         answer: if blockers.is_empty() {
             ProveAnswer::No

@@ -4940,7 +4940,8 @@ fn ir_attr_arg(file: &AlFile, eid: ExprId, source: &str) -> serde_json::Value {
             obj.insert("value".into(), json!(text));
         }
         "string_literal" | "quoted_identifier" => {
-            obj.insert("value".into(), json!(strip(&text)));
+            // A verbatim string's `@` is not part of its value (ENG-592).
+            obj.insert("value".into(), json!(strip(text.trim_start_matches('@'))));
         }
         "qualified_enum_value" => {
             if let ExprKind::QualifiedEnum { enum_type, value } = &e.kind {
