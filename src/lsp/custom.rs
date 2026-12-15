@@ -965,6 +965,7 @@ mod tests {
                 dependencies: vec![],
                 internals_visible_to: vec![],
                 features: vec![],
+                preprocessor_symbols: None,
             },
             objects: vec![ExternalObject {
                 name: "H13DepCu".to_string(),

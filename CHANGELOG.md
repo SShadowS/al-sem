@@ -144,6 +144,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   this, by TLS-349's two-step rule. Until then `cdo-before-after` still builds its working-tree side
   and its census against the live clone.
 
+### Fixed (ENG-618: a subscriber only some builds have is no definite subscription)
+
+- **The bug:** an `[EventSubscriber]` inside an `#if` arm (`#if SYM [EventSubscriber(…)] #endif
+  local procedure P()`) was a subscription of every build, so `explain`, `prove`, the call graph
+  and `alsem events table` could say an event always runs a subscriber that a build does not
+  have. On CDO and DO the dependency code has four such attributes, all in arms their app was not
+  compiled with, so each made a phantom edge.
+- **Lowerer:** each attribute now records the builds it is in (`AttributeIr::guards`): one guard
+  per `#if` path that brings it to its procedure, every arm literal kept (not projected to the
+  procedure's own guard), joined with the arms of the `#if` groups among its arguments that its
+  reading takes. More than 16 paths, a split attribute (ENG-621) or a file that `#define`s or
+  `#undef`s reads as not known. `ParsedSubscriberArgs::builds` (`Every`, `Guarded`, `Unknown`)
+  carries it into the pack: `PACK_SCHEMA` 31 → 32.
+- **Which builds an app has:** a dependency's manifest lists the symbols it was compiled with
+  (`<PreprocessorSymbols>`, `/define` ones included: alc 18.0.41 probe), read into
+  `AppMetadata::preprocessor_symbols`. A guarded subscriber of such an app is decided: ruled out,
+  it is no subscription; holding, a plain one. Otherwise (the workspace, whose build is ours to
+  choose; an undecided condition) it gets the new `Condition::SomeBuilds`.
+- **`SomeBuilds` never reaches a definite claim:** it is not in `fires_by_default` (no "must
+  run" or "always runs"), it is in the may set, an all-`SomeBuilds` edge is
+  `ConditionalResolved`, and `alsem events table` reads such a subscriber as `may`, never `runs`.
+  Readings of one subscription whose builds together cover every build (`#if Y` one spelling,
+  `#else` another) are one plain subscription (`covers_every_build`).
+- **Output:** the condition is named `someBuilds` in the call-graph export (`alsem graph`), and
+  `some_builds` in the integration report and graphify. bc-dev-mcp 0.5.0 reads an edge's
+  `conditions` as plain strings and passes them through (its `dist/index.js`); it checks only
+  `confidence` against a list, so it needs no change. d2's direct-subscriber rule ignores the
+  condition, as it already did for `ManualBinding`: ENG-503's scope.
+- **Tests:** `cli_attribute_trivia` A3c's two readings name two events, each in some builds
+  only, so each route now carries `SomeBuilds` (was none). The GRM-06 pin
+  `a_conditional_subscriber_attribute_reads_as_every_build` became
+  `a_split_subscriber_attribute_reads_as_some_builds`. New: the index's compiled-symbols rows,
+  the edge's must/may row, the lowerer's arm, argument-arm and next-arm rows, and the
+  events-table row, each with a discrimination proof.
+- The lowerer's own-define check runs once per file (a per-attribute scan of the file made
+  `attribute_flow_scales_linearly` take 299 s; 59 s after).
+
 ### Changed (GRM-06: grammar tree-sitter-al `main` at `3752d75d`, package still v5.4.0)
 
 - **Grammar:** `main` moved 88bb6871 → 3752d75d (tree-sitter-al PRs #53-#55, fixes for issues

@@ -319,6 +319,14 @@ impl SubscriberIndex {
             }
             let sub_app = sub_routine.id.object.app;
             let sub_params = sub_routine.id.params_count;
+            // ENG-618: per entry, whether its build has it: `None` in no build
+            // (the app's compiled symbols rule every guard out), else whether only
+            // some builds have it.
+            let present: Vec<Option<bool>> = sub_routine
+                .event_subscribers
+                .iter()
+                .map(|a| some_builds(graph, sub_app, &a.builds))
+                .collect();
 
             // Pass 1 (#104): take every entry through object resolution and
             // candidate selection WITHOUT recording, and key it by the event it
@@ -505,6 +513,10 @@ impl SubscriberIndex {
             // those and the routine's own arity.
             let mut groups: Vec<Vec<usize>> = Vec::new();
             for i in 0..keys.len() {
+                // ENG-618: an entry no build of the app has is no subscription.
+                if present[i].is_none() {
+                    continue;
+                }
                 match groups.iter_mut().find(|g| keys[g[0]] == keys[i]) {
                     Some(g) => g.push(i),
                     None => groups.push(vec![i]),
@@ -522,14 +534,27 @@ impl SubscriberIndex {
                 if args.is_unreadable() {
                     continue;
                 }
-                let mut entry = build_entry(sub_routine, args);
+                // ENG-618: readings of one subscription whose builds together are
+                // every build are a subscription of every build.
+                let every = covers_every_build(
+                    group
+                        .iter()
+                        .map(|&i| &sub_routine.event_subscribers[i].builds),
+                );
+                let present_of = |i: usize| if every { Some(false) } else { present[i] };
+                let mut entry = build_entry(sub_routine, args, present_of(ordinal));
                 // OR, taken before the `retain` below narrows `conditions`.
                 let mut conditional_any = !entry.conditions.is_empty();
                 // AND the skip flags: a condition holds for the one edge only
                 // when every entry carries it. If some build does not skip, the
-                // edge may run without the license/permission.
+                // edge may run without the license/permission; if one entry is
+                // in every build, the edge is (ENG-618).
                 for &other in &group[1..] {
-                    let other = build_entry(sub_routine, &sub_routine.event_subscribers[other]);
+                    let other = build_entry(
+                        sub_routine,
+                        &sub_routine.event_subscribers[other],
+                        present_of(other),
+                    );
                     conditional_any |= !other.conditions.is_empty();
                     entry.conditions.retain(|c| other.conditions.contains(c));
                 }
@@ -1653,12 +1678,81 @@ impl ResolveIndex {
 // Private helpers
 // ---------------------------------------------------------------------------
 
-/// Build a [`SubscriberEntry`] from a resolved subscriber routine + parsed args.
+/// Whether a subscriber entry of app `app` with `builds` is in the build
+/// (ENG-618): `None` in no build, `Some(true)` in some builds only (which, not
+/// known), `Some(false)` in every build. Decided only by the symbols the app was
+/// compiled with; without them a guarded entry is `Some(true)`.
+fn some_builds(
+    graph: &ProgramGraph,
+    app: crate::program::node::AppRef,
+    builds: &crate::program::resolve::event::SubscriberBuilds,
+) -> Option<bool> {
+    use crate::program::resolve::event::SubscriberBuilds;
+    let guards = match builds {
+        SubscriberBuilds::Every => return Some(false),
+        SubscriberBuilds::Unknown => return Some(true),
+        SubscriberBuilds::Guarded(guards) => guards,
+    };
+    let Some(symbols) = graph.compiled_symbols.get(&app) else {
+        return Some(true);
+    };
+    let mut undecided = false;
+    for g in guards {
+        match crate::snapshot::compilation::preproc_holds(g, symbols) {
+            Some(true) => return Some(false),
+            Some(false) => {}
+            None => undecided = true,
+        }
+    }
+    undecided.then_some(true)
+}
+
+/// Whether readings with `builds` together are in every build (ENG-618): one
+/// is `Every`, or the guards of all of them hold under every value of the
+/// symbols they name (at most 12 symbols; more reads as not known, `false`).
+/// A guard literal that names a whole condition (`"(A or B)"`) is one more
+/// symbol here: it has one value per build, so the answer stays sound.
+fn covers_every_build<'a>(
+    builds: impl IntoIterator<Item = &'a crate::program::resolve::event::SubscriberBuilds>,
+) -> bool {
+    use crate::program::resolve::event::SubscriberBuilds;
+    let mut guards: Vec<&al_syntax::ir::PreprocSymbols> = Vec::new();
+    for b in builds {
+        match b {
+            SubscriberBuilds::Every => return true,
+            SubscriberBuilds::Unknown => return false,
+            SubscriberBuilds::Guarded(g) => guards.extend(g),
+        }
+    }
+    let mut names: Vec<&str> = guards
+        .iter()
+        .flat_map(|g| g.iter().map(|(s, _)| s.as_str()))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    if guards.is_empty() || names.len() > 12 {
+        return false;
+    }
+    (0u32..1 << names.len()).all(|bits| {
+        let value = |s: &str| {
+            let i = names.binary_search(&s).expect("named");
+            bits & (1 << i) != 0
+        };
+        guards.iter().any(|g| g.iter().all(|(s, v)| value(s) == *v))
+    })
+}
+
+/// Build a [`SubscriberEntry`] from a resolved subscriber routine + parsed args;
+/// `present` is [`some_builds`]' answer for the entry.
 fn build_entry(
     sub_routine: &crate::program::node_extract::RoutineNode,
     args: &ParsedSubscriberArgs,
+    present: Option<bool>,
 ) -> SubscriberEntry {
     let mut conditions = Vec::new();
+    if present == Some(true) {
+        conditions.push(Condition::SomeBuilds);
+    }
     if sub_routine.subscriber_instance_manual {
         conditions.push(Condition::ManualBinding);
     }
@@ -1907,10 +2001,11 @@ mod tests {
     use crate::program::node::{AppRef, AppRegistry, ObjKey, ObjectNodeId, RoutineNodeId};
     use crate::program::node_extract::{AbiParams, Access, ObjectNode, RoutineNode};
     use crate::program::resolve::edge::Condition;
-    use crate::program::resolve::event::{ParsedSubscriberArgs, PublisherKind};
+    use crate::program::resolve::event::{ParsedSubscriberArgs, PublisherKind, SubscriberBuilds};
     use crate::program::topology::DependencyGraph;
     use crate::snapshot::{AppId, TrustTier};
     use al_syntax::ir::ObjectKind;
+    use std::collections::BTreeSet;
 
     fn make_app_id(name: &str) -> AppId {
         AppId {
@@ -2108,6 +2203,7 @@ mod tests {
             skip_on_missing_license: false,
             skip_on_missing_permission: false,
             element_text: None,
+            builds: Default::default(),
         }
     }
 
@@ -3392,6 +3488,111 @@ mod tests {
         assert_eq!(subs[0].element, None);
     }
 
+    /// ENG-618: an `[EventSubscriber]` only some builds of its declaration have
+    /// (`#if SYM [EventSubscriber(…)] #endif local procedure P()`). The app's
+    /// compiled symbols (its manifest's `<PreprocessorSymbols>`) decide it: alc
+    /// leaves a ruled-out arm out of the compiled app and the manifest records
+    /// every symbol it compiled with, `/define` ones included (alc 18.0.41,
+    /// `/work/.al-sem/engine-notes/eng618/define-probe/`). Without them it is a
+    /// subscription of some builds, which never fires by default. Hand-stated:
+    /// CDO/DO have no "listed" case (their four hits are all ruled out).
+    ///
+    /// DISCRIMINATION: `some_builds` ignoring `compiled_symbols` (known = false)
+    /// -> row 1 keeps a `SomeBuilds` subscriber, not none; reading a guarded
+    /// entry as `Every` -> row 1 keeps a definite subscriber.
+    #[test]
+    fn a_guarded_subscriber_is_decided_by_the_apps_compiled_symbols() {
+        let app = AppRef(0);
+        let pub_id = ObjectNodeId {
+            app,
+            kind: ObjectKind::Codeunit,
+            key: ObjKey::Id(1),
+        };
+        let sub_id = ObjectNodeId {
+            app,
+            kind: ObjectKind::Codeunit,
+            key: ObjKey::Id(2),
+        };
+        let pub_onafterx_id = RoutineNodeId {
+            object: pub_id.clone(),
+            name_lc: "onafterx".into(),
+            enclosing_member_lc: None,
+            params_count: 0,
+            sig_fp: 0,
+            request_page: false,
+        };
+        let guarded = |builds: SubscriberBuilds| ParsedSubscriberArgs {
+            builds,
+            ..sub_args("pub", "onafterx")
+        };
+        let sym = || SubscriberBuilds::Guarded(vec![vec![("SYM".to_string(), true)]]);
+        let symbols =
+            |s: &[&str]| -> BTreeSet<String> { s.iter().map(|x| x.to_string()).collect() };
+        for (row, subs, compiled, want) in [
+            // 1. compiled without SYM: no build of the app has it.
+            (1, vec![guarded(sym())], Some(symbols(&["OTHER"])), None),
+            // 2. compiled with SYM: every build of the app has it.
+            (
+                2,
+                vec![guarded(sym())],
+                Some(symbols(&["SYM"])),
+                Some(vec![]),
+            ),
+            // 3. symbols not known (the workspace, a manifest without the element).
+            (
+                3,
+                vec![guarded(sym())],
+                None,
+                Some(vec![Condition::SomeBuilds]),
+            ),
+            // 4. builds not recorded: compiled symbols cannot decide it.
+            (
+                4,
+                vec![guarded(SubscriberBuilds::Unknown)],
+                Some(symbols(&["SYM"])),
+                Some(vec![Condition::SomeBuilds]),
+            ),
+            // 5. one reading in every build: the edge is in every build.
+            (
+                5,
+                vec![guarded(sym()), sub_args("pub", "onafterx")],
+                None,
+                Some(vec![]),
+            ),
+            // 6. a guard of a whole condition (`#if (A or B)`) is not decided.
+            (
+                6,
+                vec![guarded(SubscriberBuilds::Guarded(vec![vec![(
+                    "(A or B)".to_string(),
+                    true,
+                )]]))],
+                Some(symbols(&["A"])),
+                Some(vec![Condition::SomeBuilds]),
+            ),
+        ] {
+            let (mut graph, _, _) = build_event_fixture(
+                vec![make_publisher(
+                    pub_id.clone(),
+                    "OnAfterX",
+                    0,
+                    PublisherKind::Integration,
+                    Some(false),
+                )],
+                vec![make_subscriber(sub_id.clone(), "Handler", 0, subs, false)],
+            );
+            if let Some(c) = compiled {
+                graph.compiled_symbols.insert(app, c);
+            }
+            let idx = SubscriberIndex::build(&graph);
+            let got: Option<Vec<Condition>> = match idx.subscribers_of(&pub_onafterx_id) {
+                [] => None,
+                [one] => Some(one.conditions.clone()),
+                many => panic!("row {row}: {} subscribers", many.len()),
+            };
+            assert_eq!(got, want, "row {row}");
+        }
+    }
+
     // (b) One handler subscribing to two different events --------------------
 
     #[test]
@@ -4121,6 +4322,7 @@ mod tests {
             event_name: event.into(),
             element: None,
             element_text: None,
+            builds: Default::default(),
             skip_on_missing_license: false,
             skip_on_missing_permission: false,
         }

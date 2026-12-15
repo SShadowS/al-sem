@@ -41,6 +41,34 @@ pub struct ParsedSubscriberArgs {
     /// spell one field differently are one subscription (`PartialEq` leaves
     /// it out). `None` with `element` (or not readable).
     pub element_text: Option<SharedStr>,
+    /// The builds of its declaration that have the attribute (ENG-618, from
+    /// [`AttributeIr::conditional`] and [`AttributeIr::guards`]). Decided only
+    /// where the subscriber's app has compiled symbols
+    /// (`ProgramGraph::compiled_symbols`), in `SubscriberIndex::build`.
+    pub builds: SubscriberBuilds,
+}
+
+/// The builds in which a declaration has its `[EventSubscriber]` (ENG-618).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubscriberBuilds {
+    /// Every build of the declaration.
+    #[default]
+    Every,
+    /// The builds in which one of these guards holds (`AttributeIr::guards`).
+    Guarded(Vec<al_syntax::ir::PreprocSymbols>),
+    /// Some builds, which ones not known: read as "may".
+    Unknown,
+}
+
+impl SubscriberBuilds {
+    /// The builds of `attr`.
+    pub fn of(attr: &AttributeIr) -> Self {
+        match (&attr.guards, attr.conditional) {
+            (_, false) => Self::Every,
+            (Some(g), true) => Self::Guarded(g.clone()),
+            (None, true) => Self::Unknown,
+        }
+    }
 }
 
 impl PartialEq for ParsedSubscriberArgs {
@@ -55,6 +83,7 @@ impl PartialEq for ParsedSubscriberArgs {
             skip_on_missing_license,
             skip_on_missing_permission,
             element_text: _,
+            builds,
         } = self;
         *publisher_object_type == other.publisher_object_type
             && *publisher_name == other.publisher_name
@@ -63,6 +92,7 @@ impl PartialEq for ParsedSubscriberArgs {
             && *element == other.element
             && *skip_on_missing_license == other.skip_on_missing_license
             && *skip_on_missing_permission == other.skip_on_missing_permission
+            && *builds == other.builds
     }
 }
 
@@ -167,6 +197,7 @@ pub fn read_event_subscriber_ir(attr: &AttributeIr, ir: &Ir) -> ParsedSubscriber
         skip_on_missing_license,
         skip_on_missing_permission,
         element_text: element_text.map(SharedStr::from),
+        builds: SubscriberBuilds::of(attr),
     }
 }
 
@@ -563,6 +594,7 @@ mod tests {
                 skip_on_missing_license: true,
                 skip_on_missing_permission: false,
                 element_text: None,
+                builds: SubscriberBuilds::Every,
             })
         );
     }
@@ -601,6 +633,7 @@ mod tests {
             skip_on_missing_license: false,
             skip_on_missing_permission: false,
             element_text: Some("No.".into()),
+            builds: SubscriberBuilds::Every,
         };
         let b = ParsedSubscriberArgs {
             element_text: Some("NO.".into()),
@@ -707,26 +740,80 @@ mod tests {
         assert_eq!(parse_event_subscriber_ir(attr, &af.ir), None);
     }
 
-    /// WHERE THE BUILD MARK STOPS (GRM-06; card ENG-618 turns this around). An
-    /// `[EventSubscriber]` cut by `#if` through its brackets (grammar 3752d75d,
+    /// An `[EventSubscriber]` cut by `#if` through its brackets (grammar 3752d75d,
     /// `preproc_split_attribute`) reaches the IR as the first arm's attribute, marked
-    /// `conditional` (only some builds have it). The subscription read from it has no
-    /// field for that mark: `ParsedSubscriberArgs` carries the first arm's publisher
-    /// alone, and every consumer downstream reads it as every build's subscription.
+    /// `conditional` (only some builds have it). Its arm is read under the routine's
+    /// own guard, not the app's build, so its builds are not known: the subscription
+    /// carries `SubscriberBuilds::Unknown` (ENG-618; GRM-06 pinned it as every
+    /// build's). The other arm's publisher is not read (ENG-621).
     ///
     /// DISCRIMINATION: `|| split` dropped from `lower_routine`'s selection -> the
-    /// attribute is not conditional.
+    /// attribute is not conditional (GRM-06); `SubscriberBuilds::of` reading every
+    /// attribute as `Every` -> the last assertion fails (ENG-618).
     #[test]
-    fn a_conditional_subscriber_attribute_reads_as_every_build() {
+    fn a_split_subscriber_attribute_reads_as_some_builds() {
         let src = "codeunit 50106 Sub\n{\n#if OLD\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"PubA\",\n#else\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"PubB\",\n#endif\n        'OnAfterX', '', false, false)]\n    local procedure OnAfterX()\n    begin\n    end;\n}\n";
         let af = al_syntax::parse(src);
         let attrs = &af.objects[0].routines[0].attributes_parsed;
         assert_eq!(attrs.len(), 1, "one attribute: the arm the build takes");
         assert!(attrs[0].conditional, "the IR says only some builds have it");
         let parsed = parse_event_subscriber_ir(&attrs[0], &af.ir).expect("the arm parses");
-        // The stop: a definite subscription to the first arm's publisher only.
         assert_eq!(parsed.publisher_name, "puba");
         assert_eq!(parsed.event_name, "onafterx");
+        assert_eq!(parsed.builds, SubscriberBuilds::Unknown);
+    }
+
+    /// ENG-618: an `[EventSubscriber]` in a `#if` arm its procedure is not in (the
+    /// shape of the four CDO/DO dependency hits) carries the arm's guard, so the
+    /// app's compiled symbols can decide it.
+    ///
+    /// DISCRIMINATION (2026-12-14, each red, then green on revert): a new
+    /// attribute's origin not taken from its arm (`collect_routines`,
+    /// `Some(vec![Vec::new()])`) -> `Guarded([[]])` at the first row. The other
+    /// rows name their own.
+    #[test]
+    fn a_subscriber_attribute_in_an_arm_carries_the_arms_guard() {
+        let src = "codeunit 50107 Sub\n{\n#if SYM\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"Pub\", 'OnAfterX', '', false, false)]\n#endif\n    local procedure OnAfterX()\n    begin\n    end;\n}\n";
+        let af = al_syntax::parse(src);
+        let attrs = &af.objects[0].routines[0].attributes_parsed;
+        assert_eq!(attrs.len(), 1);
+        assert!(attrs[0].conditional);
+        let parsed = parse_event_subscriber_ir(&attrs[0], &af.ir).expect("parses");
+        assert_eq!(
+            parsed.builds,
+            SubscriberBuilds::Guarded(vec![vec![("SYM".to_string(), true)]])
+        );
+        // An unguarded one is in every build.
+        let src = src.replace("#if SYM\n", "").replace("#endif\n", "");
+        let af = al_syntax::parse(&src);
+        let attr = &af.objects[0].routines[0].attributes_parsed[0];
+        assert!(!attr.conditional);
+        let parsed = parse_event_subscriber_ir(attr, &af.ir).expect("parses");
+        assert_eq!(parsed.builds, SubscriberBuilds::Every);
+        // An `#if` among the arguments: the reading taken (the `Y` arm) is in the
+        // `Y` builds only. DISCRIMINATION: not joining a reading's origins with its
+        // argument arms (`lower_routine`'s fold) -> `Guarded([[]])`, every build.
+        let src = "codeunit 50107 Sub\n{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"Pub\",\n#if Y\n    'OnAfterX',\n#else\n    'OnAfterZ',\n#endif\n    '', false, false)]\n    local procedure OnAfterX()\n    begin\n    end;\n}\n";
+        let af = al_syntax::parse(src);
+        let attr = &af.objects[0].routines[0].attributes_parsed[0];
+        let parsed = parse_event_subscriber_ir(attr, &af.ir).expect("parses");
+        assert_eq!(parsed.event_name, "onafterx");
+        assert_eq!(
+            parsed.builds,
+            SubscriberBuilds::Guarded(vec![vec![("Y".to_string(), true)]])
+        );
+        // An attribute of an `#if A` arm that goes on into the `#if B` arm of
+        // its procedure: the builds of both. DISCRIMINATION: `admit` keeping
+        // `e.origins` -> `[[A]]`, which a build without `B` would read as holding.
+        let src = "codeunit 50107 Sub\n{\n#if A\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"Pub\", 'OnAfterX', '', false, false)]\n#endif\n#if B\n    local procedure OnAfterX()\n    begin\n    end;\n#endif\n}\n";
+        let af = al_syntax::parse(src);
+        let attr = &af.objects[0].routines[0].attributes_parsed[0];
+        assert!(attr.conditional);
+        let parsed = parse_event_subscriber_ir(attr, &af.ir).expect("parses");
+        assert_eq!(
+            parsed.builds,
+            SubscriberBuilds::Guarded(vec![vec![("A".to_string(), true), ("B".to_string(), true)]])
+        );
     }
 
     #[test]
@@ -787,6 +874,7 @@ mod tests {
                 skip_on_missing_license: false,
                 skip_on_missing_permission: false,
                 element_text: None,
+                builds: SubscriberBuilds::Every,
             }),
             "the subscriber must still be registered despite the inline comment"
         );

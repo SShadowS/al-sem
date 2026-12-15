@@ -615,6 +615,16 @@ pub struct AttributeIr {
     /// direction only: an attribute whose arms together cover every build
     /// (`#if X [A] #else [A] #endif`) is still conditional.
     pub conditional: bool,
+    /// For a [`Self::conditional`] attribute only: the builds that have it, when
+    /// the paths that brought it to this declaration are what makes it
+    /// conditional (ENG-618). It holds in a build of this declaration exactly when
+    /// one of these guards holds (each a conjunction of symbol values, every
+    /// `#if` arm crossed, the declaration's own context included; a condition
+    /// that decides no symbol is an entry named by its text, as in
+    /// [`super::PreprocSymbols`]). `None`: not known (not conditional, a split
+    /// attribute or `#if` among its arguments, a file with its own
+    /// `#define`/`#undef`, too many paths); a reader then keeps "may".
+    pub guards: Option<Vec<super::PreprocSymbols>>,
     /// `true` when the routine is declared more than once (two `#if` arms of a
     /// member list, of a whole object, or two files) and ANOTHER declaration
     /// does not carry the same attribute (engine limits B2, wave 2 final
@@ -1073,9 +1083,14 @@ impl AttributeIr {
             args,
             origin: _,
             conditional: _,
+            guards,
             another_declaration_lacks: _,
         } = self;
         exact_size(args);
+        if let Some(g) = guards {
+            g.iter_mut().for_each(exact_size);
+            exact_size(g);
+        }
     }
 }
 

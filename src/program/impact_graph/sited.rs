@@ -65,6 +65,7 @@ pub(crate) const CONDITIONS: &[&str] = &[
     "runTriggerGuarded",
     "skipOnMissingLicense",
     "skipOnMissingPermission",
+    "someBuilds",
 ];
 
 /// The record operations a trigger boundary names.

@@ -79,6 +79,12 @@ pub struct ProgramGraph {
     /// (alc 18.0.41). Empty in dependency-only and in-memory test graphs (implicit `with`
     /// on, the default).
     pub no_implicit_with_apps: HashSet<AppRef>,
+    /// ENG-618: the preprocessor symbols each app WAS compiled with, for the apps
+    /// whose package manifest records them
+    /// (`CompilationContext::preproc_symbols_compiled`). An `#if` in such an app's
+    /// code is decided by them; an app not here (the workspace, a manifest without
+    /// `<PreprocessorSymbols>`) decides none. Empty in test graphs.
+    pub compiled_symbols: HashMap<AppRef, BTreeSet<String>>,
     /// Per-app dependency-ABI ingest diagnostics (Tier-1 remediation, H-3):
     /// one entry per SymbolOnly dep whose `SymbolReference.json` could not
     /// be read or parsed. Previously this signal (`SymbolReferenceAbi::
