@@ -43,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   land now derives the landing tree's grammar too and refuses unless it is the clone's HEAD: in the
   dry run and before the CDO slot on the predicted merge, and again on the real merge commit.
 
+### Fixed (TLS-364: cdo-gate said only at publish time that its speed proof would not count)
+
+- `scripts/cdo-gate` writes the proof of a speed PASS with the head's grammar as cdo-speed built it.
+  `--may-publish` accepts it only while that grammar is the grammar clone's HEAD, so a proof written
+  while the clone sat elsewhere was refused much later, at land or merge-and-push. The gate run now
+  warns as it writes such a proof, naming both commits.
+
 ### Fixed (TLS-357 step 2: cdo-speed's callers use each side's own grammar)
 
 - `scripts/cdo-before-after` builds each side's binaries and its census against that side's grammar,

@@ -1758,6 +1758,13 @@ record_speed_passed() {
         echo "cdo-gate: no proof of the speed PASS written (no clean tree, or in $logs/speed/speed.json no PASS, or test hooks set ($(jq -r '.test_hooks // ["not said"] | join(" ") | if . == "" then "none" else . end' "$logs/speed/speed.json" 2>/dev/null)), or no grammar: a side was built from more than its commit): product code can't be published from here on this run"
         return 0
     fi
+    # ⟨TLS-364⟩ `--may-publish` takes a proof only when its head grammar is the grammar
+    # clone's HEAD (speed_grammar, the same clone): said now, not first at publish time.
+    local head=${line##*/} g now
+    g=$(pass_grammar_dir) || g=""
+    now=$(git -C "${g:-/nonexistent}" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || now=""
+    [[ "$head" == "$now" ]] \
+        || echo "cdo-gate: warning: this proof names head grammar ${head:0:12}, but the grammar clone ${g:-${TREE_SITTER_AL_PATH:-../../tree-sitter-al} (not found)} is at ${now:-no commit}: --may-publish (land, merge-and-push) will refuse the proof while the clone is not on ${head:0:12}" >&2
     dir="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/speed-passed"
     if mkdir -p "$dir" && echo "$line" >"$dir/$psub_tree.$$" && mv -f "$dir/$psub_tree.$$" "$dir/$psub_tree"; then
         echo "cdo-gate: the speed PASS is proven for tree ${psub_tree:0:12}"
