@@ -1421,6 +1421,49 @@ impl ResolveIndex {
         self.table_scope_may_have_field_from(graph, from_object.id.app, base, field_lc)
     }
 
+    /// ENG-625 (reviews r2): `base`'s table scope declares a field `field_lc` in EVERY build:
+    /// some declaration of it, on the table or a visible name-targeted extension, is not
+    /// [`FieldNode::conditional`]. Duplicates do not matter here: the name is a field either way.
+    pub fn table_scope_field_in_every_build(
+        &self,
+        graph: &ProgramGraph,
+        from_object: &ObjectNode,
+        base: &ObjectNodeId,
+        field_lc: &str,
+    ) -> bool {
+        self.table_scope_field_in_every_build_from(graph, from_object.id.app, base, field_lc)
+    }
+
+    /// [`Self::table_scope_field_in_every_build`] from an app (all it reads of
+    /// `from_object`).
+    pub fn table_scope_field_in_every_build_from(
+        &self,
+        graph: &ProgramGraph,
+        from_app: AppRef,
+        base: &ObjectNodeId,
+        field_lc: &str,
+    ) -> bool {
+        let closure = graph.topology.closure(from_app);
+        if !closure.contains(&base.app) {
+            return false;
+        }
+        let Some(base_obj) = Self::find_object(graph, base) else {
+            return false;
+        };
+        let declares = |o: &ObjectNode| {
+            o.fields
+                .iter()
+                .any(|f| f.name_lc.as_ref() == field_lc && !f.conditional)
+        };
+        declares(base_obj)
+            || self
+                .table_extensions_of(&base_obj.name.fold_identifier())
+                .iter()
+                .filter(|ext_id| closure.contains(&ext_id.app))
+                .filter_map(|ext_id| Self::find_object(graph, ext_id))
+                .any(declares)
+    }
+
     /// [`Self::table_scope_may_have_field`] from an app (all it reads of
     /// `from_object`).
     pub fn table_scope_may_have_field_from(

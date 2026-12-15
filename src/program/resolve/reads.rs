@@ -250,6 +250,13 @@ pub trait IndexReads {
         base: &ObjectNodeId,
         field_lc: &str,
     ) -> bool;
+    fn table_scope_field_in_every_build(
+        &self,
+        graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+        base: &ObjectNodeId,
+        field_lc: &str,
+    ) -> bool;
     fn untargeted_table_extensions_in(
         &self,
         graph: &dyn GraphReads,
@@ -502,6 +509,21 @@ impl IndexReads for ResolveIndex {
             field_lc,
         )
     }
+    fn table_scope_field_in_every_build(
+        &self,
+        graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+        base: &ObjectNodeId,
+        field_lc: &str,
+    ) -> bool {
+        ResolveIndex::table_scope_field_in_every_build(
+            self,
+            graph.raw(Token(())),
+            from_object,
+            base,
+            field_lc,
+        )
+    }
     fn untargeted_table_extensions_in(
         &self,
         graph: &dyn GraphReads,
@@ -620,6 +642,7 @@ pub enum Query {
     FieldNumberedInTable(AppRef, ObjectNodeId, i64),
     TableScopeHasRoutine(AppRef, ObjectNodeId, String),
     TableScopeMayHaveField(AppRef, ObjectNodeId, String),
+    TableScopeFieldInEveryBuild(AppRef, ObjectNodeId, String),
     UntargetedTableExtensionsIn(AppRef),
     GuidTargetedTableExtensionsIn(AppRef),
     UnplacedPageReportExtensionsIn(AppRef),
@@ -904,6 +927,26 @@ impl IndexReads for Recorder<'_> {
             field_lc.to_string(),
         ));
         IndexReads::table_scope_may_have_field(self.index, self.graph, from_object, base, field_lc)
+    }
+    fn table_scope_field_in_every_build(
+        &self,
+        _graph: &dyn GraphReads,
+        from_object: &ObjectNode,
+        base: &ObjectNodeId,
+        field_lc: &str,
+    ) -> bool {
+        let _g = self.note(Query::TableScopeFieldInEveryBuild(
+            from_object.id.app,
+            base.clone(),
+            field_lc.to_string(),
+        ));
+        IndexReads::table_scope_field_in_every_build(
+            self.index,
+            self.graph,
+            from_object,
+            base,
+            field_lc,
+        )
     }
     fn untargeted_table_extensions_in(
         &self,

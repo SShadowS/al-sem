@@ -283,8 +283,8 @@ table 50002 "UT Item"
 }
 
 /// sol r1 P1: a parens-less record operation (`if Delete then`) is a field read only where
-/// every build declares the field; in the build without it, `Delete` runs. Kept, it answers as
-/// the field-free table does (`unknown`); before ENG-625 the arm read `no`.
+/// every build declares the field; in the build without it, `Delete` runs. The site is one
+/// unresolved call (`unknown`, as the field-free table); before ENG-625 the arm read `no`.
 #[test]
 fn a_parensless_record_operation_runs_where_the_field_is_missing() {
     let source = |field: &str| {
@@ -317,6 +317,90 @@ fn a_parensless_record_operation_runs_where_the_field_is_missing() {
             ("arm", "unknown".to_string()),
             ("plain", "no".to_string()),
             ("absent", "unknown".to_string()),
+        ]
+    );
+}
+
+/// "UT Log" with `{FIELDS}` after its key field, and `{PROC}` as a procedure.
+fn log_table(fields: &str, proc: &str) -> String {
+    format!(
+        "table 50001 \"UT Log\"\n{{\n    fields\n    {{\n        field(1; Code; Code[20]) {{ }}\n{fields}\n    }}\n    keys {{ key(PK; Code) {{ }} }}\n{proc}\n}}\n"
+    )
+}
+
+/// sol and Opus r2: a field-named record operation is a field read only where the field is
+/// declared in every build; anywhere else it is the field or the operation, so `unknown`.
+/// - Two `Delete` fields in separate arms (no `#else`): the lookup declines (two fields), so
+///   r1 still dropped the operation (`no`), though the build with neither field deletes.
+/// - One `Delete` field in both arms, read as `R.Delete` on a local record: r1 kept it as the
+///   operation, a certain write (`yes`), though every build reads the field. (Every field in
+///   an arm is cautiously `conditional`, ENG-629, so `unknown`, not `no`.)
+/// - ENG-26's protected record in a page extension (`Other.Delete`), field in an arm.
+#[test]
+fn a_field_some_build_may_declare_makes_a_record_operation_unresolved() {
+    const P_IMPLICIT: &str =
+        "    procedure P()\n    begin\n        if Delete then\n            exit;\n    end;";
+    let two_arms = log_table(
+        "#if A\n        field(2; Delete; Boolean) { }\n#endif\n#if B\n        field(3; Delete; Boolean) { }\n#endif",
+        P_IMPLICIT,
+    );
+    let both_arms = format!(
+        "{}{}",
+        log_table(
+            "#if CLEAN\n        field(2; Delete; Boolean) { }\n#else\n        field(2; Delete; Boolean) { }\n#endif",
+            "",
+        ),
+        r#"codeunit 50150 "UT Run"
+{
+    procedure P()
+    var
+        R: Record "UT Log";
+    begin
+        if R.Delete then
+            exit;
+    end;
+}
+"#
+    );
+    let protected = |field: &str| {
+        format!(
+            "{}{}",
+            log_table(field, ""),
+            r#"page 50160 "UT Page"
+{
+    var
+        Dummy: Integer;
+    protected var
+        Other: Record "UT Log";
+}
+pageextension 50161 "UT Page Ext" extends "UT Page"
+{
+    procedure P()
+    begin
+        if Other.Delete then
+            exit;
+    end;
+}
+"#
+        )
+    };
+    let field = "        field(2; Delete; Boolean) { }";
+    let got = [
+        ("two arms, no else", answer(&two_arms, "P")),
+        ("both arms, local record", answer(&both_arms, "P")),
+        (
+            "protected record, arm",
+            answer(&protected(&format!("#if CLEAN\n{field}\n#endif")), "P"),
+        ),
+        ("protected record, plain", answer(&protected(field), "P")),
+    ];
+    assert_eq!(
+        got,
+        [
+            ("two arms, no else", "unknown".to_string()),
+            ("both arms, local record", "unknown".to_string()),
+            ("protected record, arm", "unknown".to_string()),
+            ("protected record, plain", "no".to_string()),
         ]
     );
 }

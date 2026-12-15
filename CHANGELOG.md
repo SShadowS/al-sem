@@ -42,9 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name (which may write) was then dropped in the builds without the field, and `prove` could say
   `no`. Now such a field makes the lookup unsure, so the answer is `unknown`.
 - Two more places took such a field for every build:
-  - A parens-less record operation (`if Delete then`) on a table with a `Delete` field was read
-    as the field and dropped. Now the operation is dropped only when every build declares the
-    field; otherwise it is kept, since it runs in the builds without the field.
+  - A parens-less record operation (`if Delete then`, `R.Delete`, a base page's protected
+    `Other.Delete`) on a table that may have a `Delete` field was read as the field and dropped.
+    Now it is a field read only when some declaration of the field is in every build. When the
+    field is only in some builds, or the field lookup declines, the site is one unresolved call
+    (`unknown`). It is never a dropped call, and never a certain write.
   - A bare argument typed by such a field picked one overload. Now it is untyped, so every
     overload stays a candidate.
 - Typing alone (no binding verdict asked) still uses the field's type, as before.
