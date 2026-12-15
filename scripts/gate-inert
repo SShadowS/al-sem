@@ -71,6 +71,8 @@ _MENTIONS_ONLY = {
     ("tests/tooling/land_script.rs", '("docs/n.md", b"x\\n")'): "a file in a fixture commit",
     ("tests/tooling/land_script.rs", '("docs/café.md", b"x\\n")'): "a file in a fixture commit",
     ("tests/tooling/land_script.rs", '("docs/tab\\there.md", b"x\\n")'): "a file in a fixture commit",
+    # TLS-358: the docs-only branch whose merged landing tree names another grammar.
+    ("tests/tooling/land_script.rs", '("docs.md", b"docs")'): "a file in a fixture commit",
     ("tests/tooling/land_script.rs", '("docs/late-ok.md", b"x\\n")'): "a file in a fixture commit",
     # TLS-349: a non-ASCII prose path in a fixture branch (land reads paths NUL-delimited).
     ("tests/tooling/land_script.rs", 'let odd = "docs/naïve résumé.md";'): "a file in a fixture commit",
