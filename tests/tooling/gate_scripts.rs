@@ -4007,6 +4007,24 @@ fn speed_refuses_a_grammar_it_cannot_derive() {
     refused("HEAD", &["has 2 CACHE_VERSION_GRAMMAR stamps"]);
     let named_none = restamp("v5", "g1");
     refused(&named_none, &["names no grammar commit"]);
+    // ⟨TLS-360⟩ Row 5: an old stamp left in a block comment and the real item over two
+    // lines: only the real one counts. A stamp found only in a comment is no stamp.
+    restamp(&g1[..8], "g1");
+    std::fs::write(
+        &stamp,
+        format!(
+            "/* old:\npub const CACHE_VERSION_GRAMMAR: &str = \
+             \"tree-sitter-al-test-abcdef12-native\";\n*/\n\
+             pub const CACHE_VERSION_GRAMMAR: &str =\n    \"tree-sitter-al-test-{}-native\";\n",
+            &g1[..8]
+        ),
+    )
+    .unwrap();
+    t.commit("repo");
+    assert_eq!(grammar_of("HEAD"), (Some(0), format!("{g1}\n")));
+    std::fs::write(&stamp, format!("// {line}")).unwrap();
+    t.commit("repo");
+    refused("HEAD", &["has 0 CACHE_VERSION_GRAMMAR stamps"]);
 
     // A real run: `--warm` of a commit whose grammar is missing refuses before it builds.
     let (code, text) = t.speed(&["--warm", &missing], &cache, true, &[]);

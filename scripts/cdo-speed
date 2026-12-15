@@ -2344,7 +2344,59 @@ def grammar_dir(repo, archive):
 # commit's `src/node-types.json` in the sidecar (al-syntax's build.rs checks the same).
 GRAMMAR_STAMP = "src/engine/gate/cache_prune.rs"
 GRAMMAR_SIDECAR = "crates/al-syntax/src/raw/generated/node-types.sha256"
-STAMP_LINE = re.compile(r'^pub const CACHE_VERSION_GRAMMAR: &str = "([^"\n]*)";', re.M)
+# ⟨TLS-360⟩ The item itself, matched in the file with its comments blanked
+# (`rust_code_only`): a stamp left inside a comment is not the stamp, and the real item
+# may be spread over lines.
+STAMP_ITEM = re.compile(r'\bpub(?:\([^)]*\))?\s+const\s+CACHE_VERSION_GRAMMAR\s*:\s*&\s*'
+                        r'(?:\'static\s+)?str\s*=\s*"([^"\\]*)"\s*;')
+
+
+def rust_code_only(text):
+    """⟨TLS-360⟩ `text`, a Rust source file, with every comment (`//`, nested `/* */`)
+    replaced by spaces (its line breaks kept); string, raw string and char literals are
+    stepped over whole, so a `//` or `/*` inside one is no comment."""
+    out, i, n = [], 0, len(text)
+
+    def blank(s):
+        return "".join(c if c == "\n" else " " for c in s)
+
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(blank(text[i:j]))
+            i = j
+        elif text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            out.append(blank(text[i:j]))
+            i = j
+        elif (m := re.match(r'b?r(#*)"', text[i:])) and (i == 0 or not (text[i - 1].isalnum()
+                                                                        or text[i - 1] == "_")):
+            end = text.find('"' + m.group(1), i + m.end())
+            j = n if end < 0 else end + 1 + len(m.group(1))
+            out.append(text[i:j])
+            i = j
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif c == "'" and (m := re.match(r"'(?:\\(?:[^u]|u\{[0-9a-fA-F]*\})|[^\\'])'", text[i:])):
+            out.append(m.group(0))  # a char literal; a lifetime ('a) falls through
+            i += m.end()
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def revision_grammar(repo, rev, side):
@@ -2370,7 +2422,7 @@ def revision_grammar(repo, rev, side):
                            text=True, errors="replace")
         return r.stdout if r.returncode == 0 else ""
 
-    stamps = STAMP_LINE.findall(read(GRAMMAR_STAMP))
+    stamps = STAMP_ITEM.findall(rust_code_only(read(GRAMMAR_STAMP)))
     if len(stamps) != 1:
         refuse(f"{where} has {len(stamps)} CACHE_VERSION_GRAMMAR stamps in {GRAMMAR_STAMP}, "
                "one expected: fix the stamp (the grammar-upgrade skill, step 4)")
