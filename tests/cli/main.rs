@@ -311,6 +311,7 @@ mod cli_eng595_places;
 mod cli_eng602_record_table_between;
 mod cli_eng624_value_places;
 mod cli_eng625_conditional_fields;
+mod cli_eng628_old_version_hits;
 mod cli_eng80_error_scope;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;
