@@ -2071,7 +2071,7 @@ fn is_bare_builtin_or_page_intrinsic(name_lc: &str) -> bool {
 /// or GUID-targeted: `#<guid>#T`, indexed under that string, not `T`) declares `name_lc`: it may
 /// extend any table (ENG-492 sol r2). Its access is not read: the copies of two `#if` arms are
 /// one row with the first arm's access, so a `local` row may stand for a public procedure.
-fn unplaced_extension_declares(
+pub(crate) fn unplaced_extension_declares(
     from_object: &ObjectNode,
     name_lc: &str,
     graph: &dyn GraphReads,

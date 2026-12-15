@@ -174,6 +174,7 @@ use crate::program::resolve::recordref_returns::{
 };
 use crate::program::resolve::resolver::{
     implicit_rec_table_id, resolve_bare_in_routine, resolve_member, routine_node_for_type_query,
+    unplaced_extension_declares,
 };
 
 // ---------------------------------------------------------------------------
@@ -1604,7 +1605,7 @@ fn declared_value_steps(
             });
         // The name binds at the first place with a member of that name; a place not searched
         // ends the search (a later place's member is not known to take it).
-        for (table, with) in &places {
+        for (at, (table, with)) in places.iter().enumerate() {
             let Some(table_id) = table else {
                 // The record's table is not found.
                 unsearchable |= want_verdict && !declared;
@@ -1634,6 +1635,18 @@ fn declared_value_steps(
             // apart), or a field name the table scope may hold more than once.
             if routine_shadowed
                 || index.table_scope_may_have_field(graph, from_object, table_id, &field_lc)
+            {
+                unsearchable |= want_verdict && !declared;
+                break;
+            }
+            // ENG-584 (sol r1 on ENG-624): a procedure of the name this place cannot see (a
+            // dependency not loaded may extend another app's table, or an extension with no
+            // readable target declares it) ends the search: a later place's member may not take
+            // the name. The last place is judged by the call's own scope check (`full.rs`).
+            if at + 1 < places.len()
+                && ((table_id.app != from_object.id.app
+                    && !graph.closure_complete(from_object.id.app))
+                    || unplaced_extension_declares(from_object, &field_lc, graph, index))
             {
                 unsearchable |= want_verdict && !declared;
                 break;

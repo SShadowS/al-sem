@@ -39,7 +39,7 @@ const PROC: &str = r#"
 "#;
 
 /// Each holder's object (`{CALL}`: the bare call) and the routine that calls.
-const HOLDERS: [(&str, &str, &str); 5] = [
+const HOLDERS: [(&str, &str, &str); 6] = [
     (
         "TableNo OnRun",
         "OnRun",
@@ -132,6 +132,34 @@ const HOLDERS: [(&str, &str, &str); 5] = [
             exit;
     end;
 }
+"#,
+    ),
+    // Opus r1 P3-1: two whole-object `#if` copies of a page whose `SourceTable`s differ. The
+    // routine's own copy's `SourceTable` is read now (it was the merged node's, none).
+    (
+        "page copies with two SourceTables",
+        "P",
+        r#"#if CLEAN
+page 50161 "UT Page If"
+{
+    SourceTable = "UT Tab";
+    procedure P()
+    begin
+        if {CALL} then
+            exit;
+    end;
+}
+#else
+page 50161 "UT Page If"
+{
+    SourceTable = "UT Item";
+    procedure P()
+    begin
+        if {CALL} then
+            exit;
+    end;
+}
+#endif
 "#,
     ),
 ];
@@ -243,8 +271,116 @@ fn a_misbound_parensless_name_is_no_pure_call_for_a_kept_recordref() {
     );
 }
 
+/// Sol r1 P1: the dataitem's table lacks the name, the request page's has a FIELD of it, and a
+/// table extension whose `#if` copies extend two tables (it may extend `UT Item` too) declares
+/// `GuiAllowed`, which writes. The search cannot pass the dataitem's table for the request page's
+/// field. `{EXT}`: the extension, or nothing in the control.
+const UNSEEN_FIRST_PLACE: &str = r#"table 50003 "UT Req"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; GuiAllowed; Boolean) { }
+    }
+    keys { key(PK; Code) { } }
+}
+table 50004 "UT Other"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+report 50172 "UT Report Unseen"
+{
+    dataset
+    {
+        dataitem(D; "UT Item")
+        {
+            trigger OnAfterGetRecord()
+            begin
+                if GuiAllowed then
+                    exit;
+            end;
+        }
+    }
+    requestpage
+    {
+        SourceTable = "UT Req";
+    }
+}
+{EXT}"#;
+
+const UNPLACED_EXT: &str = r#"#if CLEAN
+tableextension 50300 "UT Ext" extends "UT Item"
+{
+    procedure GuiAllowed(): Boolean
+    var
+        Log: Record "UT Log";
+    begin
+        Log.Insert();
+        exit(true);
+    end;
+}
+#else
+tableextension 50300 "UT Ext" extends "UT Other"
+{
+    procedure GuiAllowed(): Boolean
+    var
+        Log: Record "UT Log";
+    begin
+        Log.Insert();
+        exit(true);
+    end;
+}
+#endif
+"#;
+
+#[test]
+fn a_place_an_unseen_procedure_may_extend_ends_the_search() {
+    let source = |ext: &str| {
+        format!(
+            "{}{}",
+            TABLES.replace("{PROC}", ""),
+            UNSEEN_FIRST_PLACE.replace("{EXT}", ext)
+        )
+    };
+    // Control: the request page's field takes the name; nothing writes.
+    assert_eq!(answer(&source(""), "OnAfterGetRecord"), "no", "control");
+    assert_ne!(
+        answer(&source(UNPLACED_EXT), "OnAfterGetRecord"),
+        "no",
+        "an extension may give the dataitem's table GuiAllowed"
+    );
+}
+
+/// Opus r1 P3-3: a place that cannot be searched (the dataitem's table is not found) ends the
+/// search: the request page's field does not decide the name.
+#[test]
+fn a_place_not_found_ends_the_search() {
+    let source = |dataitem_table: &str| {
+        format!(
+            "{}{}",
+            TABLES.replace("{PROC}", ""),
+            UNSEEN_FIRST_PLACE
+                .replace("{EXT}", "")
+                .replace(r#"dataitem(D; "UT Item")"#, dataitem_table)
+        )
+    };
+    assert_eq!(
+        answer(&source(r#"dataitem(D; "UT Item")"#), "OnAfterGetRecord"),
+        "no",
+        "control"
+    );
+    assert_eq!(
+        answer(&source(r#"dataitem(D; "UT Missing")"#), "OnAfterGetRecord"),
+        "unknown",
+        "the dataitem's table is not found"
+    );
+}
+
 #[test]
 fn a_parensless_name_the_implicit_record_declares_is_no_platform_call() {
+    // Every holder's three answers, so one run shows each holder (sol r1 P3).
+    let mut got = Vec::new();
     for (holder, routine, object) in HOLDERS {
         let source = |proc: &str, call: &str| {
             format!(
@@ -253,22 +389,28 @@ fn a_parensless_name_the_implicit_record_declares_is_no_platform_call() {
                 object.replace("{CALL}", call)
             )
         };
-        // Control: no table declares the name, so it is the platform's, which writes nothing.
-        assert_eq!(
+        got.push((
+            holder,
+            // Control: no table declares the name, so it is the platform's, which writes nothing.
             answer(&source("", "GuiAllowed"), routine),
-            "no",
-            "control: {holder}"
-        );
-        // The table's procedure may take the name, and it writes `UT Log`.
-        assert_ne!(
+            // The table's procedure may take the name, and it writes `UT Log`: the binding is
+            // undecided (ENG-382), so prove says `unknown`.
             answer(&source(PROC, "GuiAllowed"), routine),
-            "no",
-            "{holder}, parens-less"
-        );
-        assert_ne!(
+            // With parentheses the call search's builtin-collision rule (ENG-266) already says
+            // unresolved; a control for the same place, not evidence for ENG-624.
             answer(&source(PROC, "GuiAllowed()"), routine),
-            "no",
-            "{holder}, with parentheses"
-        );
+        ));
     }
+    let want: Vec<_> = HOLDERS
+        .iter()
+        .map(|(holder, ..)| (*holder, "no", "unknown", "unknown"))
+        .collect();
+    let got: Vec<_> = got
+        .iter()
+        .map(|(h, c, p, q)| (*h, c.as_str(), p.as_str(), q.as_str()))
+        .collect();
+    assert_eq!(
+        got, want,
+        "(holder, control, parens-less, with parentheses)"
+    );
 }

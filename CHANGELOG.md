@@ -180,7 +180,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ENG-191 would have counted the call as running no user code. Older than ENG-595.
 - The binding step now takes a routine's implicit records from the same list the call search uses
   (`implicit_rec_of`, in alc's order): such a name is not decided, so the answer is `unknown`. A
-  page's and a table's records are read as before.
+  page now reads the `SourceTable` of the routine's own `#if` copy, so a page whose copies name
+  different tables (or that some builds lack) is not searched either. A table's own record is read
+  as before.
+- The search stops at a table it cannot search (one not found, or one a dependency that is not
+  loaded, or an extension with no known target, may extend with the name) instead of going on to
+  the next record's field.
 
 ### Fixed (ENG-191: a pure platform function no longer ends what is known about a RecordRef)
 
