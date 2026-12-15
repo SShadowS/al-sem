@@ -181,6 +181,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Likewise an unreadable subscriber of a table with a quote in its name was left out.
 - The dependency pack format is 28 and the `impact` base cache's is 23: the first run builds them again.
 
+### Fixed (ENG-624: a parens-less name the implicit record declares is no platform call)
+
+- In a `TableNo` codeunit's `OnRun`, a report's or XMLport's request page, and a report dataitem
+  whose own table lacks the name, a parens-less bare name such as `if GuiAllowed then` read as the
+  platform's even when the implicit record's table declares a procedure of that name. The call to
+  the table's procedure was dropped, so `prove` could answer a false `no` for what it writes, and
+  ENG-191 would have counted the call as running no user code. Older than ENG-595.
+- The binding step now takes a routine's implicit records from the same list the call search uses
+  (`implicit_rec_of`, in alc's order): such a name is not decided, so the answer is `unknown`. A
+  page now reads the `SourceTable` of the routine's own `#if` copy, so a page whose copies name
+  different tables (or that some builds lack) is not searched either. A table's own record is read
+  as before.
+- The search stops at a table it cannot search (one not found, or one a dependency that is not
+  loaded, or an extension with no known target, may extend with the name) instead of going on to
+  the next record's field.
+
 ### Fixed (ENG-191: a pure platform function no longer ends what is known about a RecordRef)
 
 - A bare call such as `StrSubstNo(...)`, `CopyStr(...)` or `Error(...)` counted as user code that may
