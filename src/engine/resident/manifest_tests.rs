@@ -577,3 +577,101 @@ fn the_stamp_moves_with_the_engine_and_the_grammar() {
         assert_ne!(base.stamp(), other.stamp(), "{key} moves the stamp");
     }
 }
+
+/// ENG-635: a freshness check keeps the published revision's `meta:` entries
+/// (`check_against`). The engine and grammar that built a revision are not
+/// disk inputs, and the checker (the MCP front end, `mcp/freshness.rs`) may
+/// be another binary than the engine child that built it: a revision built
+/// by another engine version or grammar is still fresh when no file moved.
+/// The published manifest is the real read's with synthetic values, by
+/// assignment, for `meta:engine` and `meta:grammar` (each derived from this
+/// binary's own, so it differs), plus a `meta:` key this binary does not
+/// write (a newer binary's). Each revision without one of its `meta:` keys
+/// (an older engine child's descriptor, read by a front end whose binary
+/// writes a key that one did not; read back through `from_descriptor_entries`
+/// as the front end reads it) is fresh too: the check must not add the
+/// checker's own value for a key the revision lacks. The published manifest
+/// has no stats, so both `verify` runs hash every file; the stat-cached path
+/// is `mcp::freshness`'s `a_revision_another_binary_built_is_fresh_when_no_file_moved`.
+/// (`mcp::freshness`'s same-binary test already fails when the insert loop
+/// is deleted; this one covers meta values and keys that differ.)
+///
+/// DISCRIMINATION (2026-12-15), each break run and reverted, then green:
+/// deleting the loop that puts the published `meta:` entries back fails it
+/// ("published, verify true"); deleting the `retain` that drops the
+/// observation's fails it ("without meta:engine, verify true"); a `retain`
+/// of `meta:grammar` only fails it ("without meta:engine, verify true"); an
+/// insert of today's three keys only fails it ("published, verify true":
+/// meta:newer).
+#[test]
+fn a_freshness_check_keeps_the_revisions_engine_and_grammar() {
+    let dir = copy_fixture("tests/fixtures/lsp-diff-deps");
+    let ws = dir.path();
+    let observed = observe_all(ws);
+    let mut published = Manifest::consumed(&WorkspaceInputs::read(ws, &READ), false);
+    for key in ["meta:engine", "meta:grammar"] {
+        let Some(Ident::Text(own)) = observed.entries.get(key) else {
+            panic!("precondition: an observation has {key} as text");
+        };
+        published
+            .entries
+            .insert(key.into(), Ident::Text(format!("{own} (another binary)")))
+            .unwrap_or_else(|| panic!("precondition: the read's manifest has {key}"));
+    }
+    published.entries.insert(
+        "meta:newer".into(),
+        Ident::Text("a newer binary's key".into()),
+    );
+    let meta = |m: &Manifest| -> Vec<(String, Ident)> {
+        m.entries()
+            .iter()
+            .filter(|(k, _)| k.starts_with("meta:"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    };
+    let details = |a: &Manifest, b: &Manifest| -> Vec<(&'static str, Option<String>)> {
+        a.changes(b, ws)
+            .into_iter()
+            .map(|c| (c.category, c.detail))
+            .collect()
+    };
+    assert_eq!(
+        details(&published, &observed),
+        vec![
+            ("meta", Some("meta:engine".to_string())),
+            ("meta", Some("meta:grammar".to_string())),
+            ("meta", Some("meta:newer".to_string())),
+        ],
+        "precondition: an observation differs from the revision in its meta entries only"
+    );
+    let mut revisions = vec![("published".to_string(), published.clone())];
+    for (key, _) in meta(&published) {
+        let entries: Vec<ManifestEntry> = published
+            .descriptor_entries()
+            .into_iter()
+            .filter(|e| e.key != key)
+            .collect();
+        let without = Manifest::from_descriptor_entries(&entries).expect("a descriptor");
+        assert!(
+            !without.entries().contains_key(&key)
+                && without.entries().len() + 1 == published.entries().len(),
+            "precondition: the revision lacks {key} only"
+        );
+        revisions.push((format!("without {key}"), without));
+    }
+    for (what, rev) in &revisions {
+        for verify in [true, false] {
+            let checked = Manifest::check_against(rev, ws, false, verify);
+            assert_eq!(
+                details(rev, &checked),
+                Vec::new(),
+                "{what}, verify {verify}: no file moved, so the revision is fresh"
+            );
+            assert_eq!(
+                meta(&checked),
+                meta(rev),
+                "{what}, verify {verify}: the check carries the revision's own meta entries"
+            );
+        }
+    }
+}

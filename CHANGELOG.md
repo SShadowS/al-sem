@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-635: a test pins that a freshness check keeps the revision's engine and grammar)
+
+- `Manifest::check_against` (the freshness check the MCP front end runs) drops the observation's `meta:`
+  entries and keeps the published revision's: the engine and grammar that built a revision are not disk
+  inputs, and the front end may be another binary than the engine child. Without that, a revision built by
+  another engine version or grammar would read as stale when no file moved. The existing tests use one
+  binary on both sides, so they caught only a deleted insert, never meta values or keys that differ. Two
+  lib tests now do. `mcp::freshness::tests::a_revision_another_binary_built_is_fresh_when_no_file_moved`
+  pins the use: the front end's own check, stat-cached and with `verify`, of a descriptor whose
+  `meta:engine` and `meta:grammar` differ from the checker's. And
+  `engine::resident::manifest::tests::a_freshness_check_keeps_the_revisions_engine_and_grammar` pins the
+  rule key by key: a revision with synthetic meta values and a newer binary's `meta:` key is fresh and
+  keeps its meta entries; so is one whose descriptor lacks any one `meta:` key (an older engine child's,
+  read by a newer front end, which must not add its own value). Tests only; the binary does not change.
+
 ### Added (ENG-634: tests pin that a revision's stamp names its engine and grammar)
 
 - The resident engine's inputs stamp (`al-sem-manifest-v1:...`) hashes the build's `meta:engine` (the
