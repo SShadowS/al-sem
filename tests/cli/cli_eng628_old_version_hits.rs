@@ -1,0 +1,377 @@
+//! ENG-628: a parens-less name that another app's table takes, while the caller's closure is not
+//! complete (that app loaded below the version the workspace requires), is not decided by the
+//! loaded version: the version that runs may hold a field where the loaded one holds a procedure,
+//! or the reverse (alc 18.0.41 compiles `if R.Ping then` and a page's bare `if Ping then`
+//! against both; probe `/work/.al-sem/engine-notes/eng628/probe-routine-hits.md`). Each row
+//! reads `unknown` with B loaded at 1.0.0.0 and required at 2.0.0.0, and its definite answer
+//! when 1.0.0.0 is required (the control).
+
+use std::path::Path;
+use std::process::Command;
+
+const B_LOG: &str = r#"table 50001 "B Log"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+"#;
+
+/// "B Tab" with `members` (fields or procedures) beside its key field.
+fn b_tab(fields: &str, procedures: &str) -> String {
+    format!(
+        r#"table 50000 "B Tab"
+{{
+    fields
+    {{
+        field(1; Code; Code[20]) {{ }}
+{fields}
+    }}
+    keys {{ key(PK; Code) {{ }} }}
+{procedures}
+}}
+"#
+    )
+}
+
+/// `Ping` as a procedure that inserts into "B Log".
+const PING_WRITES: &str = r#"
+    procedure Ping(): Boolean
+    var
+        L: Record "B Log";
+    begin
+        L.Insert();
+        exit(true);
+    end;"#;
+
+const W_SRC: &str = r#"codeunit 50100 "W Run"
+{
+    procedure P()
+    var
+        R: Record "B Tab";
+    begin
+        if R.Ping then
+            exit;
+    end;
+
+    procedure D()
+    var
+        R: Record "B Tab";
+    begin
+        if R.Delete then
+            exit;
+    end;
+
+    procedure PP()
+    var
+        R: Record "B Tab";
+    begin
+        if R.Ping() then
+            exit;
+    end;
+
+    procedure O()
+    var
+        WR: Record "W Req";
+    begin
+        if WR.GuiAllowed then
+            exit;
+    end;
+}
+page 50101 "W Page"
+{
+    SourceTable = "B Tab";
+    trigger OnOpenPage()
+    begin
+        if Ping then
+            exit;
+    end;
+}
+table 50103 "W Req"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+
+    procedure GuiAllowed(): Boolean
+    var
+        L: Record "B Log";
+    begin
+        L.Insert();
+        exit(true);
+    end;
+}
+report 50102 "W Report"
+{
+    dataset
+    {
+        dataitem(Item; "B Tab")
+        {
+            trigger OnAfterGetRecord()
+            begin
+                if GuiAllowed then
+                    exit;
+            end;
+        }
+    }
+    requestpage
+    {
+        SourceTable = "W Req";
+    }
+}
+tableextension 50104 "W Ext" extends "B Tab"
+{
+    procedure Q()
+    begin
+        if Ping then
+            exit;
+    end;
+}
+"#;
+
+fn write(p: &Path, text: &str) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+const B_ID: &str = "62862862-0000-4000-8000-000000000628";
+
+const C_ID: &str = "62862862-0000-4000-8000-000000000630";
+
+/// A workspace requiring B at `required` beside B's source at 1.0.0.0, holding `b_src`.
+fn workspace(root: &Path, b_src: &str, required: &str) -> std::path::PathBuf {
+    workspace_with(root, b_src, required, None)
+}
+
+/// [`workspace`], plus (`c_table_exts`) a symbol-only app C 1.0.0.0, required too, whose
+/// symbols hold these `TableExtensions` entries.
+fn workspace_with(
+    root: &Path,
+    b_src: &str,
+    required: &str,
+    c_table_exts: Option<&str>,
+) -> std::path::PathBuf {
+    write(
+        &root.join("b/app.json"),
+        &format!(
+            r#"{{"id":"{B_ID}","name":"B628","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[]}}"#
+        ),
+    );
+    write(&root.join("b/src/B.al"), &format!("{B_LOG}{b_src}"));
+    let ws = root.join("ws");
+    let c_dep = match c_table_exts {
+        None => String::new(),
+        Some(exts) => {
+            crate::symbol_app::write_symbol_app(
+                &ws.join(".alpackages/t_C628_1.0.0.0.app"),
+                C_ID,
+                "C628",
+                "1.0.0.0",
+                &format!(
+                    r#"{{"RuntimeVersion":"15.0","AppId":"{C_ID}","Name":"C628","Publisher":"t","Version":"1.0.0.0","TableExtensions":[{exts}]}}"#
+                ),
+            );
+            format!(r#",{{"id":"{C_ID}","name":"C628","publisher":"t","version":"1.0.0.0"}}"#)
+        }
+    };
+    write(
+        &ws.join("app.json"),
+        &format!(
+            r#"{{"id":"62862862-0000-4000-8000-000000000629","name":"W628","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[{{"id":"{B_ID}","name":"B628","publisher":"t","version":"{required}"}}{c_dep}]}}"#
+        ),
+    );
+    write(
+        &ws.join("al-sem.dependencies.json"),
+        r#"{"sources":["../b"]}"#,
+    );
+    write(&ws.join("src/W.al"), W_SRC);
+    ws
+}
+
+fn alsem(args: &[&str]) -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(args)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{args:?}: {e}; {}", String::from_utf8_lossy(&out.stderr)))
+}
+
+/// prove's answer for `routine` of object `object` writing `table`.
+fn answer(ws: &Path, object: u64, routine: &str, table: &str) -> String {
+    let ws = ws.to_str().unwrap();
+    let inv = alsem(&["fingerprint", ws, "--inventory-only", "--format", "json"]);
+    let id = inv["payload"]["routineInventory"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["objectNumber"] == object && r["routineName"] == routine)
+        .unwrap_or_else(|| panic!("precondition: {object} {routine} is in the inventory"))
+        ["stableRoutineId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let target = format!("writes-table:{table}");
+    alsem(&["prove", ws, &id, &target, "--deterministic"])["payload"]["result"]["answer"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// For B's source `b_src`: each `(object, routine, table)`'s answer with B required at 2.0.0.0
+/// (too old) and at 1.0.0.0 (the control).
+fn rows(b_src: &str, cases: &[(u64, &str, &str)]) -> Vec<(String, String, String)> {
+    cases
+        .iter()
+        .map(|(object, routine, table)| {
+            let old = tempfile::tempdir().unwrap();
+            let ok = tempfile::tempdir().unwrap();
+            (
+                format!("{object} {routine}"),
+                answer(
+                    &workspace(old.path(), b_src, "2.0.0.0"),
+                    *object,
+                    routine,
+                    table,
+                ),
+                answer(
+                    &workspace(ok.path(), b_src, "1.0.0.0"),
+                    *object,
+                    routine,
+                    table,
+                ),
+            )
+        })
+        .collect()
+}
+
+fn row(name: &str, old: &str, ok: &str) -> (String, String, String) {
+    (name.to_string(), old.to_string(), ok.to_string())
+}
+
+/// Probe row 1: the loaded B has `procedure Ping()` that writes; in the required version `Ping`
+/// may be a field. Before ENG-628 both read a definite `yes`.
+#[test]
+fn a_procedure_of_an_old_version_table_does_not_take_a_parensless_name() {
+    let got = rows(
+        &b_tab("", PING_WRITES),
+        &[
+            (50100, "P", "B Log"),
+            (50101, "OnOpenPage", "B Log"),
+            (50100, "PP", "B Log"),
+            (50100, "O", "B Log"),
+        ],
+    );
+    // Controls: with parentheses every version holds a procedure (`PP`); the workspace's own
+    // table's procedure is the one that runs (`O`).
+    assert_eq!(
+        got,
+        [
+            row("50100 P", "unknown", "yes"),
+            row("50101 OnOpenPage", "unknown", "yes"),
+            row("50100 PP", "yes", "yes"),
+            row("50100 O", "yes", "yes"),
+        ]
+    );
+}
+
+/// Opus r1: a record operation's trigger routes (B's `OnDelete`) are no procedure the name
+/// binds. B declares no field `Delete`, so `if R.Delete then` deletes in either version.
+#[test]
+fn a_record_operation_with_an_old_version_trigger_stays_decided() {
+    let got = rows(
+        &b_tab(
+            "",
+            "\n    trigger OnDelete()\n    var\n        L: Record \"B Log\";\n    begin\n        L.Insert();\n    end;",
+        ),
+        &[(50100, "D", "B Tab")],
+    );
+    assert_eq!(got, [row("50100 D", "yes", "yes")]);
+}
+
+/// Probe row 2: the loaded B has a field `Ping`; in the required version `Ping` may be a
+/// procedure that writes. Before ENG-628 both read a definite `no`.
+#[test]
+fn a_field_of_an_old_version_table_does_not_take_a_parensless_name() {
+    let got = rows(
+        &b_tab("        field(2; Ping; Boolean) { }", ""),
+        &[(50100, "P", "B Log"), (50101, "OnOpenPage", "B Log")],
+    );
+    assert_eq!(
+        got,
+        [
+            row("50100 P", "unknown", "no"),
+            row("50101 OnOpenPage", "unknown", "no"),
+        ]
+    );
+}
+
+/// ENG-25's record-op rule: the loaded B has a field `Delete`, so `if R.Delete then` reads it
+/// (`no`); in the required version the field may be gone and `Delete` deletes.
+#[test]
+fn a_record_operation_named_like_an_old_version_field_is_unresolved() {
+    let got = rows(
+        &b_tab("        field(2; Delete; Boolean) { }", ""),
+        &[(50100, "D", "B Tab")],
+    );
+    assert_eq!(got, [row("50100 D", "unknown", "no")]);
+}
+
+/// The card's value-lookup shape: a report dataitem over B's table, which declares a field
+/// `GuiAllowed`. The field takes the bare name before the request page table's `GuiAllowed()`,
+/// which writes (`no`). In the required version the field may be gone, and that procedure runs.
+#[test]
+fn a_listed_name_an_old_version_field_takes_is_undecided() {
+    let got = rows(
+        &b_tab("        field(2; GuiAllowed; Boolean) { }", ""),
+        &[(50102, "OnAfterGetRecord", "B Log")],
+    );
+    assert_eq!(got, [row("50102 OnAfterGetRecord", "unknown", "no")]);
+}
+
+/// sol r2 (b): a bare name in a table extension of B's table reads B's field; the required
+/// version may hold a procedure there. The extension's own record is no implicit-record place.
+#[test]
+fn a_bare_name_in_an_extension_of_an_old_version_table_is_undecided() {
+    let got = rows(
+        &b_tab("        field(2; Ping; Boolean) { }", ""),
+        &[(50104, "Q", "B Log")],
+    );
+    assert_eq!(got, [row("50104 Q", "unknown", "no")]);
+}
+
+/// sol r2 (c): two `#if` declarations of `Ping` with different numbers, so the field lookup
+/// names no one field; the name is still a field of the loaded B, not of the required one.
+#[test]
+fn a_field_declared_twice_in_an_old_version_table_is_undecided() {
+    let got = rows(
+        &b_tab(
+            "#if A\n        field(2; Ping; Boolean) { }\n#else\n        field(3; Ping; Boolean) { }\n#endif",
+            "",
+        ),
+        &[(50100, "P", "B Log")],
+    );
+    assert_eq!(got[0].1, "unknown", "{got:?}");
+}
+
+/// The card's GUID item (sol r2): a symbol-only extension targeting `#<B's id>#B Tab` (not
+/// found by the table's name) declares a field `Delete`, so `if R.Delete then` may read it.
+/// Every closure here is complete. Control: no such extension, the operation deletes.
+#[test]
+fn a_field_of_a_guid_targeted_extension_leaves_a_record_operation_unresolved() {
+    let answer_with = |exts: Option<&str>| {
+        let t = tempfile::tempdir().unwrap();
+        answer(
+            &workspace_with(t.path(), &b_tab("", ""), "1.0.0.0", exts),
+            50100,
+            "D",
+            "B Tab",
+        )
+    };
+    let ext = format!(
+        r##"{{"Id":50900,"Name":"C Ext","TargetObject":"#{B_ID}#B Tab","Fields":[{{"Id":50900,"Name":"Delete","TypeDefinition":{{"Name":"Boolean"}}}}]}}"##
+    );
+    assert_eq!(
+        (answer_with(Some(&ext)), answer_with(None)),
+        ("unknown".to_string(), "yes".to_string())
+    );
+}

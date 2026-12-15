@@ -1518,6 +1518,106 @@ pub(crate) fn can_fire_trigger(op: &str) -> bool {
     )
 }
 
+/// ENG-628: a declaration in app `decl` may not be the one that runs for a caller in `from`:
+/// another app's, while `from`'s closure is not complete (a dependency missing or loaded below
+/// the version required; ENG-584's condition). A parens-less name it takes may be a field in one
+/// version and a procedure in another.
+fn version_unsure(decl: AppRef, from: AppRef, graph: &dyn GraphReads) -> bool {
+    decl != from && !graph.closure_complete(from)
+}
+
+/// ENG-628: a parens-less site's routes all bind procedures, one of them a table's or a table
+/// extension's in a [`version_unsure`] app: the version that runs may hold a field there.
+fn binds_version_unsure_table_procedure(
+    routes: &[Route],
+    from: AppRef,
+    graph: &dyn GraphReads,
+) -> bool {
+    let table_kind =
+        |kind: ObjectKind| matches!(kind, ObjectKind::Table | ObjectKind::TableExtension);
+    !routes.is_empty()
+        && routes.iter().all(|r| {
+            matches!(
+                r.target,
+                RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
+            )
+        })
+        && routes.iter().any(|r| match &r.target {
+            RouteTarget::Routine(rid) => {
+                table_kind(rid.object.kind) && version_unsure(rid.object.app, from, graph)
+            }
+            RouteTarget::AbiSymbol { key } => {
+                table_kind(crate::program::abi_ingest::object_kind_from_abi_type(
+                    &key.object_type,
+                )) && version_unsure(key.app, from, graph)
+            }
+            _ => false,
+        })
+}
+
+/// ENG-628: a parens-less member or bare read takes a field of a table it reaches, declared
+/// in a [`version_unsure`] app: the version that runs may hold a procedure of the name there.
+/// A member's table is its record receiver's; a bare name's is a table's or table extension's
+/// own record, else the first implicit record (ENG-595's places, in order, those with implicit
+/// `with` off skipped as the resolver skips them) whose table scope may have the field. A field
+/// whose declaring object is not known (two `#if` declarations, an extension not targeted by
+/// name) counts as unsure.
+fn reads_version_unsure_field(
+    shape: &CalleeShape,
+    facts: &SiteFacts,
+    routine: &al_syntax::ir::RoutineDecl,
+    obj: &al_syntax::ir::ObjectDecl,
+    from: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    if graph.closure_complete(from.id.app) {
+        return false;
+    }
+    let unsure = |table: &ObjectNodeId, name_lc: &str| {
+        index
+            .table_scope_may_have_field(graph, from, table, name_lc)
+            .then(|| {
+                version_unsure(table.app, from.id.app, graph)
+                    || index
+                        .field_with_owner_in_table(graph, from, table, name_lc)
+                        .is_none_or(|(_, owner)| version_unsure(owner.app, from.id.app, graph))
+            })
+    };
+    match shape {
+        CalleeShape::Member { method, .. } => match facts.receiver.as_ref().map(|r| &r.ty) {
+            Some(ReceiverFactType::Record { table: Some(t) }) => {
+                unsure(t, &method.fold_identifier()).unwrap_or(false)
+            }
+            _ => false,
+        },
+        CalleeShape::Bare { name } => {
+            use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith, implicit_rec_of};
+            let name_lc = name.fold_identifier();
+            if matches!(from.id.kind, ObjectKind::Table | ObjectKind::TableExtension) {
+                return crate::program::resolve::resolver::implicit_rec_table_id(
+                    from, graph, index,
+                )
+                .and_then(|t| unsure(&t, &name_lc))
+                .unwrap_or(false);
+            }
+            for place in implicit_rec_of(routine, obj, from, graph, index) {
+                if place.with == ImplicitWith::Off {
+                    continue;
+                }
+                let ImplicitRec::Table { table, .. } = &place.rec else {
+                    return false;
+                };
+                if let Some(u) = unsure(table, &name_lc) {
+                    return u;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Inline helper: an Unknown-evidence Unresolved route (resolution failure).
 /// Task 3: `reason` is REQUIRED — every call site supplies a diagnostic
 /// [`UnknownReason`].
@@ -3154,6 +3254,20 @@ pub(crate) fn resolve_file_obligations(
                                         )
                                 })
                             })
+                        })
+                        // ENG-628: a procedure or a field of a table whose app may not be the
+                        // version that runs: the other one may hold the name there.
+                        || obj_node_opt.is_some_and(|from| {
+                            binds_version_unsure_table_procedure(&routes, from.id.app, graph)
+                                || reads_version_unsure_field(
+                                    &site.shape,
+                                    &facts,
+                                    routine,
+                                    obj,
+                                    from,
+                                    graph,
+                                    index,
+                                )
                         }));
                 let mut parenless_undecided = false;
                 if site.parenless
