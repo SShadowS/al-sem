@@ -2581,6 +2581,43 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   jobs ran in instructions x0.70 of master's (measured on the earlier head 54b8368f8 against 449ebcbd0,
   two readings each side, within 0.03 %), with the same peak memory.
 
+### Fixed (ENG-243: d11 and d21 read a by-value RecordRef as the caller's own record)
+
+- AL does not copy a RecordRef. A user procedure that takes one by value works on the caller's record, so a
+  procedure that loads it loads the caller's. A by-value `Record` is a copy. Both were measured on BC 28.4
+  (`tests/bc-probes/eng187-record-state`, P15a-c). A callee that opens a RecordRef the caller never opened
+  shares it too (P15d-e). A callee that replaces its handle (`R := Other`, `R.Close()`, `Clear(R)`) does not:
+  the caller's RecordRef is as before the call (P15f-h, added after Fable r1).
+- d11 (Modify without Get) and d21 (read without load) used to count only a `var` parameter as a load of the
+  caller's record (`takes_by_var`). The path walk already said "may load" for a RecordRef argument, so the two
+  halves of the shared answer disagreed and `Load(RR); RR.Modify();` stayed a false d11.
+- The rule is now `detectors::shares_argument`: a `var` parameter, or a RecordRef parameter taken by value
+  that the callee never assigns, closes or clears (`rebinds_record_ref`: `R := X`, `R.Close` with or without
+  parentheses, `Clear(R)` bare or as `System.Clear(R)`; order is ignored, which keeps the finding).
+  The source-order rule and the per-run summary (`param_loads`) both read it, so a load two by-value hops deep
+  counts too. ENG-499's `validate_writes` reads the same rule for its writes. No `Validate` finding can reach a
+  RecordRef that way today, because d11 judges `Validate` on a `Record` only.
+- After sol r1, four narrow rules keep findings the first version silenced:
+  - an argument spelled `this.X` names the global `X`, so it credits no load to a local `X` that shadows it
+    (`binding_source`);
+  - a load or call that no path runs (`if false then R.FindFirst()`, after an `exit`) seeds nothing in the
+    per-run summary (`may_load::never_run_ids`, one walk per routine). This applies to `var` parameters too;
+  - a callee that hands its by-value RecordRef on to a `var` parameter may have it replaced there, so it shares
+    nothing (ENG-511's summaries will read what the receiver does);
+  - a caller that may rebind its own RecordRef anywhere (`Find(RR); RR.Close(); RR.Open(..)`) gets no credit
+    from a by-value call either.
+- After sol r2: only a RecordRef the caller declares (a local or parameter) is shared by value. Any routine of
+  the object may reopen a global, so a global gets no credit. A call no path runs credits no load in the
+  source-order rule either, and an operation the statement tree holds no node for (a `case` label) counts
+  as never run when it sits in dead code.
+- `gap_eng187_pin_today`'s `ByValueRecordRef` row (design row ENG-243, step 4a's cell) loses its d11 marker:
+  an intended removal of a false d11.
+- Tests: `tests/cli/cli_eng243_byvalue_recordref.rs` (d11 rows only: d21 judges `TestField` and `CalcFields`,
+  which the rows do not use on a RecordRef). Its doc comment lists the discrimination proofs.
+- Measured (`scripts/cdo-before-after 52ff923da 2d42f4406`, 2026-12-08): nothing moves on CDO (2,138 primary
+  and 31,216 `--scope all` findings, 0 fingerprints added or removed) or on the DO workspace (2,187 and 31,189,
+  0 added or removed); the call graph is unchanged on both.
+
 ### Fixed (ENG-508: d11 and d21 read a bare table-procedure call as a call on the routine's own `Rec`)
 
 - In a table routine, a bare call to a table procedure (`LoadMe();`) runs on the routine's own `Rec`, just as

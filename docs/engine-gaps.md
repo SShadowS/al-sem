@@ -531,7 +531,8 @@ or (b) a record `:=` assignment from a loaded var (`Cust := Rec`, `EmailLog2 := 
 Get/Find anywhere in the wrapper's transitive body on the by-var arg; (b) treat `RecB := RecA` as
 RecB loaded when RecA is loaded (a load event in the intraprocedural load scan).
 **Status: FIXED (commit `fix(engine-g16): recognize multi-hop load-wrappers + record-assign-as-load (G-16)`).**
-(a) The G-10 callee-load summary (`record_loaded_by_call_before` / `callee_loads_by_var_arg`
+(a) The G-10 callee-load summary (`record_loaded_by_call_before` / `callee_loads_shared_arg`, named
+`callee_loads_by_var_arg` until ENG-243,
 in `src/engine/l5/detectors/mod.rs`) now recurses through `callee_loads_param` bounded at
 `MAX_LOAD_WRAPPER_HOPS = 3` callee hops — every hop reuses the SAME resolved-binding by-`var`
 join (`callee_applies_op_to_by_var_arg`), and a wrapper-internal `<param>.GetBySystemId(...)`

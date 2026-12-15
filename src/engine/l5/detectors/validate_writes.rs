@@ -6,12 +6,13 @@
 //!
 //! [`RecordPersists`] answers "may routine R persist its record variable V" (`record_state::l4_role` =
 //! `persistsCurrent`: `Modify`, `Insert`, `Rename`) for every (routine, variable) pair at once: the direct
-//! persists, propagated backwards over a resolved by-`var` binding and a resolved table procedure called on
-//! a record, bare or as `V.Proc()`. A worklist, so cycle-safe with no depth bound, as
+//! persists, propagated backwards over a resolved binding that shares the caller's record (`shares_argument`:
+//! by `var`, or a by-value RecordRef the callee does not replace, ENG-243) and a resolved table procedure
+//! called on a record, bare or as `V.Proc()`. A worklist, so cycle-safe with no depth bound, as
 //! `record_loaded::param_loads`. A "may" fact: branching is ignored, except that an operation no path reaches
 //! (`may_load::op_never_runs`) writes nothing. Every uncertainty (no body, an incomplete parse, a callee not
 //! `Resolved` (except a bare call under `with` the resolver leaves unresolved because the calling object declares
-//! the name: its own procedure is followed, a maybe-write), a by-value argument) proves nothing, so no finding. Not followed (cards): a write by a subscriber
+//! the name: its own procedure is followed, a maybe-write), a by-value `Record` argument) proves nothing, so no finding. Not followed (cards): a write by a subscriber
 //! of an event the OnValidate raises; a call inside dependency code, which has no call edges in the detectors'
 //! model, so a dependency OnValidate is seen through its own operations only.
 
@@ -23,7 +24,7 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::may_load::op_never_runs;
 use crate::engine::l5::detectors::{
     anchor_of, before_anchor, binding_source, call_site_loads, callee_loads_param,
-    receiver_name_lc, takes_by_var,
+    receiver_name_lc, shares_argument,
 };
 use crate::engine::l5::finding::EvidenceStep;
 use crate::program::body::features::{PAnchor, PCallSite, PCallee};
@@ -150,12 +151,17 @@ impl RecordPersists {
                     // sol r1 (4): one record handed to two `var` parameters is one record under two names; the
                     // callee may load it through one and write it through the other, which the per-parameter
                     // summary cannot see. Such a source is handed nothing. Fable r3 (P2-B): the receiver of a
-                    // table procedure is a name too (`LoadAndSave(Rec)` loads `O`, writes `Rec`).
+                    // table procedure is a name too (`LoadAndSave(Rec)` loads `O`, writes `Rec`). ENG-243: a
+                    // by-value RecordRef the callee does not rebind shares its record too, so it is one of these
+                    // names. That arm reaches no finding today: the chain starts at a `Record` (a trigger's or
+                    // subscriber's `Rec`), which cannot bind a RecordRef parameter.
                     let by_var: Vec<Option<String>> = cs
                         .argument_bindings
                         .iter()
                         .enumerate()
-                        .map(|(i, b)| takes_by_var(c, b).then(|| binding_source(cs, i)).flatten())
+                        .map(|(i, b)| {
+                            binding_source(r, cs, i).filter(|s| shares_argument(ctx, r, s, c, b))
+                        })
                         .collect();
                     // A table procedure run on a record: `V.Proc()`, or a bare `Proc()` on the caller's own `Rec`.
                     let run_on = on.clone().filter(|_| receiver_name_lc(c).is_some());

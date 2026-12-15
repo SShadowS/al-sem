@@ -128,7 +128,7 @@ fn walk_to<'a>(
     ctx: &'a DetectorContext<'a>,
     op: &'a ModelRecordOperation,
 ) -> Option<Walk<'a>> {
-    let tree = routine.statement_tree.as_deref()?;
+    routine.statement_tree.as_deref()?;
     let target = op.record_variable_name.fold_identifier();
     // The tracked variables: the target, then (closing over whole-variable copies) every variable
     // copied into a tracked one.
@@ -157,6 +157,57 @@ fn walk_to<'a>(
             })
         })
         .collect();
+    walk(routine, ctx, &op.id, vars, entry)
+}
+
+/// ENG-243 (sol r1 (2)): the ids of `routine`'s operations and call sites that no path runs (after an `exit`, a
+/// terminating `Error`, a constant condition's other branch), as [`op_never_runs`] answers one operation. Empty
+/// with no tree, or when the walk gave up. One walk tracking no variable, so it asks no call summary: the
+/// summary's own builder may call it.
+pub(crate) fn never_run_ids<'a>(
+    routine: &'a ModelRoutine,
+    ctx: &'a DetectorContext<'a>,
+) -> HashSet<&'a str> {
+    let Some(w) = walk(routine, ctx, "", Vec::new(), Vec::new()).filter(|w| !w.gave_up) else {
+        return HashSet::new();
+    };
+    // An operation or call the tree holds no node for (a `case` label) never runs when it lies in a
+    // node no path reaches.
+    let in_dead = |a: &crate::program::body::features::PAnchor| {
+        let at = (a.start_line, a.start_column);
+        w.dead_ranges
+            .iter()
+            .any(|&(sl, sc, el, ec)| (sl, sc) <= at && at < (el, ec))
+    };
+    let unseen_dead = routine
+        .record_operations
+        .iter()
+        .map(|o| (o.id.as_str(), &o.source_anchor))
+        .chain(
+            routine
+                .call_sites
+                .iter()
+                .map(|c| (c.id.as_str(), &c.source_anchor)),
+        )
+        .filter(|(id, a)| !w.seen.contains(id) && in_dead(a))
+        .map(|(id, _)| id);
+    w.seen
+        .difference(&w.live)
+        .copied()
+        .chain(unseen_dead)
+        .collect()
+}
+
+/// The walk over `routine`'s tree from `entry` (one state per tracked variable in `vars`), stopping
+/// state at `target_id`. `None` with no tree.
+fn walk<'a>(
+    routine: &'a ModelRoutine,
+    ctx: &'a DetectorContext<'a>,
+    target_id: &'a str,
+    vars: Vec<String>,
+    entry: Vec<bool>,
+) -> Option<Walk<'a>> {
+    let tree = routine.statement_tree.as_deref()?;
     let mut rows: HashMap<(u32, u32), Vec<&PVarAssignment>> = HashMap::new();
     for a in &routine.var_assignments {
         if vars.contains(&a.lhs_name) {
@@ -168,7 +219,7 @@ fn walk_to<'a>(
         ctx,
         routine,
         vars,
-        target_id: &op.id,
+        target_id,
         ops: routine
             .record_operations
             .iter()
@@ -183,6 +234,8 @@ fn walk_to<'a>(
         at_target: None,
         loops: Vec::new(),
         seen: HashSet::new(),
+        live: HashSet::new(),
+        dead_ranges: Vec::new(),
         gave_up: false,
         branch: None,
     };
@@ -209,6 +262,10 @@ struct Walk<'a> {
     loops: Vec<LoopFrame>,
     /// The operation and call-site ids the walk reached.
     seen: HashSet<&'a str>,
+    /// Those of [`Self::seen`] reached on a path that runs (ENG-243, sol r1 (2)).
+    live: HashSet<&'a str>,
+    /// The source ranges of the nodes no path reaches (sol r2 (4): a `case` label is no node).
+    dead_ranges: Vec<(u32, u32, u32, u32)>,
     gave_up: bool,
     /// While a [`PathHint::CondOp`] condition is walked for one branch: `true` for
     /// `then`, `false` for `else`. A leaf missed on that branch loads nothing.
@@ -291,6 +348,7 @@ impl<'a> Walk<'a> {
 
     /// Code no path reaches loads nothing: its operations and calls count as seen.
     fn mark_seen(&mut self, n: &PCFNNode) {
+        self.dead_ranges.extend(n.source_range);
         for id in [&n.operation_id, &n.callsite_id].into_iter().flatten() {
             if let Some(o) = self.ops.get(id.as_str()) {
                 self.seen.insert(o.id.as_str());
@@ -369,6 +427,7 @@ impl<'a> Walk<'a> {
                 // (Fable r2).
                 if let Some(cs) = n.callsite_id.as_deref().and_then(|id| self.calls.get(id)) {
                     self.seen.insert(cs.id.as_str());
+                    self.live.insert(cs.id.as_str());
                 }
                 self.leaves(n, st, depth);
                 None
@@ -384,6 +443,9 @@ impl<'a> Walk<'a> {
                     .and_then(|id| self.ops.get(id).copied())
                 {
                     self.seen.insert(op.id.as_str());
+                    if st.is_some() {
+                        self.live.insert(op.id.as_str());
+                    }
                     if op.id == self.target_id {
                         self.at_target = join(self.at_target.take(), &st);
                     }
@@ -420,6 +482,7 @@ impl<'a> Walk<'a> {
                 {
                     self.seen.insert(cs.id.as_str());
                     if let Some(s) = st.as_mut() {
+                        self.live.insert(cs.id.as_str());
                         for (i, v) in self.vars.iter().enumerate() {
                             if self.call_may_load(cs, v) {
                                 s[i] = true;

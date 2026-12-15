@@ -40,6 +40,11 @@ seeds its own rows: `P187 T` K=1 V=10 and K=2 V=20; `P187 B` K=1 V=100; `P187 L`
 | P15a | by-value `RecordRef` loaded by `FindFirst` in the callee | caller sees K = 1, V = 10 | ENG-243: a by-value RecordRef shares its record with the caller |
 | P15b | then the caller sets V := 12 and `RR.Modify` | row 1 V = 12 | as P15a |
 | P15c | control: by-value `Record` loaded in the callee | caller K = 0 | a by-value Record is a copy |
+| P15d | the caller never opens `RR`; the callee does `R.Open(T); R.FindFirst()` (added 2026-12-08, ENG-243 Fable r1 F1) | caller sees table T, K = 1, V = 10 | the callee's `Open` reaches the caller too |
+| P15e | as P15d, then the caller sets V := 13 and `RR.Modify` | row 1 V = 13 | as P15d |
+| P15f | the caller opens `RR` on T; the callee does `Other.Open(T); Other.FindLast(); R := Other` | caller: table T, K = 0 (not loaded) | an assignment to the parameter ends the sharing |
+| P15g | the caller opens `RR` on B; the callee does `R.Close(); R.Open(T); R.FindFirst()` | caller: table B, K = 0 | `Close` ends the sharing |
+| P15h | as P15g with `Clear(R)` instead of `Close` | caller: table B, K = 0 | `Clear` ends the sharing |
 | P16 | `A.Get(1); A.V := 42; Message('%1', A); Format(A); StrSubstNo('%1', A)` | A still K = 1, V = 42 | ENG-182 (3): these leave the record unchanged |
 | P21 | `[TryFunction]` doing `R.Get(2)` then `Error` on a by-var R; caller tests the result | false; caller R = row 2 | a TryFunction's load survives its failure |
 

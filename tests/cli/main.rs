@@ -284,6 +284,7 @@ mod cli_eng20_request_page_twin;
 mod cli_eng22_checked_run_pending_write;
 mod cli_eng23_commit_arms;
 mod cli_eng241_platform_tier;
+mod cli_eng243_byvalue_recordref;
 mod cli_eng246_framework_names;
 mod cli_eng24_pending_writes;
 mod cli_eng25_parenless_record_ops;
