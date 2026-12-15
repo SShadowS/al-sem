@@ -3103,6 +3103,54 @@ fn speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar() {
     // still exits 0 (`build_keeps` asserts it; review r1, Opus).
     std::fs::write(t.path("not-a-folder"), "x").unwrap();
     assert!(!t.build_keeps(&t.path("not-a-folder"), &[]));
+    // ⟨TLS-359⟩ The lock can be written but `grammar/` can't: the snapshot goes into the
+    // run's own folder (exit 0, asserted by `build_keeps`), the binary is still kept, and
+    // nothing lands in `grammar/`.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro = cache("ro-grammar");
+        std::fs::create_dir_all(ro.join("grammar")).unwrap();
+        std::fs::set_permissions(ro.join("grammar"), std::fs::Permissions::from_mode(0o555))
+            .unwrap();
+        assert!(
+            t.build_keeps(&ro, &[]),
+            "a read-only grammar/ stopped the keeping"
+        );
+        assert_eq!(std::fs::read_dir(ro.join("grammar")).unwrap().count(), 0);
+        std::fs::set_permissions(ro.join("grammar"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        // A full disk: tar's extract into this cache's `grammar/` fails (a stub `tar` on
+        // PATH; every other extract is the real tar's). The same way out, and no
+        // half-made `.incoming-*` folder stays (an empty `grammar/` also shows the stub
+        // fired: else the snapshot would be there).
+        let full = cache("full-disk");
+        let real_tar = std::env::var("PATH")
+            .unwrap_or_default()
+            .split(':')
+            .map(|d| std::path::Path::new(d).join("tar"))
+            .find(|p| p.is_file())
+            .expect("a tar on PATH");
+        let stub = t.path("tools/tar");
+        std::fs::create_dir_all(stub.parent().unwrap()).unwrap();
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *{:?}*) cat >/dev/null; exit 1 ;; esac\nexec {:?} \"$@\"\n",
+                format!("{}/grammar/", full.display()),
+                real_tar
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let kept = t.build_keeps(&full, &[]);
+        std::fs::remove_file(&stub).unwrap();
+        assert!(kept, "a failed extract stopped the keeping");
+        assert_eq!(
+            std::fs::read_dir(full.join("grammar")).unwrap().count(),
+            0,
+            "a half-made snapshot stayed, or the stub never fired"
+        );
+    }
     // ⟨TLS-198⟩ An ignored file under the grammar's `src/` (build.rs compiles an
     // added `src/scanner.cc`): ⟨TLS-357⟩ not in the snapshot, so it keeps, and the
     // snapshot the build got holds no such file.
