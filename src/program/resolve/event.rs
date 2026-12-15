@@ -707,6 +707,28 @@ mod tests {
         assert_eq!(parse_event_subscriber_ir(attr, &af.ir), None);
     }
 
+    /// WHERE THE BUILD MARK STOPS (GRM-06; card ENG-618 turns this around). An
+    /// `[EventSubscriber]` cut by `#if` through its brackets (grammar 3752d75d,
+    /// `preproc_split_attribute`) reaches the IR as the first arm's attribute, marked
+    /// `conditional` (only some builds have it). The subscription read from it has no
+    /// field for that mark: `ParsedSubscriberArgs` carries the first arm's publisher
+    /// alone, and every consumer downstream reads it as every build's subscription.
+    ///
+    /// DISCRIMINATION: `|| split` dropped from `lower_routine`'s selection -> the
+    /// attribute is not conditional.
+    #[test]
+    fn a_conditional_subscriber_attribute_reads_as_every_build() {
+        let src = "codeunit 50106 Sub\n{\n#if OLD\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"PubA\",\n#else\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"PubB\",\n#endif\n        'OnAfterX', '', false, false)]\n    local procedure OnAfterX()\n    begin\n    end;\n}\n";
+        let af = al_syntax::parse(src);
+        let attrs = &af.objects[0].routines[0].attributes_parsed;
+        assert_eq!(attrs.len(), 1, "one attribute: the arm the build takes");
+        assert!(attrs[0].conditional, "the IR says only some builds have it");
+        let parsed = parse_event_subscriber_ir(&attrs[0], &af.ir).expect("the arm parses");
+        // The stop: a definite subscription to the first arm's publisher only.
+        assert_eq!(parsed.publisher_name, "puba");
+        assert_eq!(parsed.event_name, "onafterx");
+    }
+
     #[test]
     fn two_event_subscriber_attributes_both_parsed() {
         let src = r#"codeunit 50104 Sub

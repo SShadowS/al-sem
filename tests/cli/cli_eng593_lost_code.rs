@@ -1,17 +1,45 @@
 //! ENG-593: where the parser's recovery dropped code, an answer that code may
 //! change is `unknown` and names the file and line, never a definite `no`.
 //!
-//! The broken shape is an attribute whose argument list an `#if` splits: alc
-//! compiles it in both builds, the grammar does not read it, and recovery drops
-//! whole procedures after it.
+//! The broken shape is an attribute whose `#if` arms never close it: not valid AL
+//! in either build, and the parser's recovery drops every routine after it. (Until
+//! grammar 3752d75d it was an attribute an `#if` split through its brackets, which
+//! alc compiles and that grammar now reads.)
+//! Every use states its precondition with [`lost`].
 
 use std::path::Path;
 use std::process::Command;
 
 use serde_json::Value;
 
-/// An attribute recovery trips on. No procedure after it can be relied on.
-const SPLIT: &str = "    [IntegrationEvent(\n#if OLD\n    false, false)]\n#else\n    true, false)]\n#endif\n    local procedure OnLost() begin end;\n";
+/// An attribute recovery trips on. No routine after it survives.
+const SPLIT: &str =
+    "    [IntegrationEvent(\n#if OLD\n    false, false\n#else\n    true, false\n#endif\n";
+
+/// The precondition: the parser recovered in `text`, and the routine `name` is gone.
+/// DISCRIMINATION (GRM-06, 2026-12-14): `SPLIT` as the closed `[IntegrationEvent(false,
+/// false)]` fails all six of its uses here ("no recovery"); with this check also
+/// off, each of the six fails on its own answer assertion instead. The same for
+/// `LOST_SUB` with both arms closed by `)]`: its four tests fail here, and with the
+/// check off each fails on its own assertion.
+fn lost<'a>(text: &'a str, name: &str) -> &'a str {
+    let file = al_syntax::parse(text);
+    assert!(file.recovery.is_some(), "no recovery:\n{text}");
+    assert!(
+        !file
+            .objects
+            .iter()
+            .flat_map(|o| &o.routines)
+            .any(|r| r.name == name),
+        "{name} survived:\n{text}"
+    );
+    text
+}
+
+/// [`LOST_SUB`], its precondition checked.
+fn lost_sub() -> &'static str {
+    lost(LOST_SUB, "Op")
+}
 
 const MAIN: &str = r#"table 50930 "L Log" { fields { field(1; A; Integer) { } } keys { key(PK; A) { } } }
 codeunit 50931 "L Pub"
@@ -42,14 +70,14 @@ fn table(split: &str, trigger: &str) -> String {
     format!("{TABLE_HEAD}{split}{trigger}}}\n")
 }
 
-/// A subscriber of `OnE` that commits, its attribute split by an `#if`.
+/// A subscriber of `OnE` that commits, its attribute never closed.
 const LOST_SUB: &str = r#"codeunit 50933 "L Sub"
 {
     [EventSubscriber(ObjectType::Codeunit, Codeunit::"L Pub", 'OnE',
 #if OLD
- '', false, false)]
+ '', false, false
 #else
- '', false, false)]
+ '', false, false
 #endif
     local procedure Op()
     begin
@@ -111,7 +139,11 @@ fn may_commit(ws: &Path, routine: &str, extra: &[&str]) -> (String, String) {
 #[test]
 fn a_file_that_lost_a_subscriber_makes_every_no_unknown() {
     let whole = table("", "");
-    let t = workspace(&[("main.al", MAIN), ("tab.al", &whole), ("sub.al", LOST_SUB)]);
+    let t = workspace(&[
+        ("main.al", MAIN),
+        ("tab.al", &whole),
+        ("sub.al", lost_sub()),
+    ]);
     for extra in [&["--single-app"][..], &[]] {
         for routine in ["L Pub::Root", "L Pub::Other"] {
             let (answer, blockers) = may_commit(t.path(), routine, extra);
@@ -134,7 +166,7 @@ fn every_command_names_the_file_with_the_lost_code() {
     let t = workspace(&[
         ("main.al", MAIN),
         ("tab.al", &whole),
-        ("sub.al", LOST_SUB),
+        ("sub.al", lost_sub()),
         ("test.al", TEST),
     ]);
     let root = "L Pub::Root";
@@ -185,7 +217,7 @@ fn lost_code_may_commit_between_two_sites() {
     for (files, want) in [
         (&[("main.al", MAIN), ("two.al", two)][..], "no"),
         (
-            &[("main.al", MAIN), ("two.al", two), ("sub.al", LOST_SUB)],
+            &[("main.al", MAIN), ("two.al", two), ("sub.al", lost_sub())],
             "unknown",
         ),
     ] {
@@ -217,7 +249,11 @@ fn lost_code_may_commit_between_two_sites() {
 #[test]
 fn the_graph_opens_every_routine_when_a_subscriber_is_lost() {
     let whole = table("", "");
-    let t = workspace(&[("main.al", MAIN), ("tab.al", &whole), ("sub.al", LOST_SUB)]);
+    let t = workspace(&[
+        ("main.al", MAIN),
+        ("tab.al", &whole),
+        ("sub.al", lost_sub()),
+    ]);
     let out = text(t.path(), &["graph", "."]);
     // No test code at all: the lost code may hold a test.
     let tests = text(t.path(), &["tests", ".", "--routine", "L Pub::Root"]);
@@ -236,7 +272,7 @@ fn the_graph_opens_every_routine_when_a_subscriber_is_lost() {
 #[test]
 fn a_table_that_lost_code_only_clouds_operations_on_it() {
     let broken = table(SPLIT, "    trigger OnInsert() begin Commit(); end;\n");
-    let t = workspace(&[("main.al", MAIN), ("tab.al", &broken)]);
+    let t = workspace(&[("main.al", MAIN), ("tab.al", lost(&broken, "OnInsert"))]);
     for extra in [&["--single-app"][..], &[]] {
         let (ins, blockers) = may_commit(t.path(), "L Pub::Ins", extra);
         assert_eq!(ins, "unknown", "{extra:?}: {blockers}");
@@ -258,9 +294,10 @@ fn an_extension_that_lost_a_trigger_clouds_a_run_of_its_base() {
     let ext = format!(
         "pageextension 50938 \"L Ext\" extends \"L Page\"\n{{\n{SPLIT}    trigger OnOpenPage() begin Commit(); end;\n}}\n"
     );
-    let t = workspace(&[("base.al", base), ("run.al", run), ("ext.al", &ext)]);
+    let ext = lost(&ext, "OnOpenPage");
+    let t = workspace(&[("base.al", base), ("run.al", run), ("ext.al", ext)]);
     let (answer, blockers) = may_commit(t.path(), "L Run::Go", &[]);
-    assert_ne!(answer, "no", "{blockers}");
+    assert_eq!(answer, "unknown", "{blockers}");
     assert!(blockers.contains("src/ext.al:"), "{blockers}");
 }
 
@@ -272,6 +309,7 @@ fn a_base_page_that_lost_a_trigger_clouds_a_run_through_its_extension() {
     let base = format!(
         "page 50936 \"L Page\"\n{{\n{SPLIT}    trigger OnOpenPage() begin Commit(); end;\n}}\n"
     );
+    lost(&base, "OnOpenPage");
     let other = "page 50941 \"L Other Page\"\n{\n}\n";
     let ext = |id: u32, page: &str| {
         format!(
@@ -313,6 +351,9 @@ fn a_lookup_page_that_lost_its_trigger_clouds_a_run_by_its_table() {
         ),
     ] {
         let page = format!("page 50936 \"L Page\"\n{{\n{split}{trigger}}}\n");
+        if !split.is_empty() {
+            lost(&page, "OnOpenPage");
+        }
         let t = workspace(&[("tab.al", &looked_up), ("page.al", &page), ("run.al", run)]);
         let (answer, blockers) = may_commit(t.path(), "L Run::Go", &[]);
         assert_eq!(answer, want, "{blockers}");
@@ -327,6 +368,7 @@ fn a_routine_left_in_a_broken_file_is_in_doubt() {
     let half = format!(
         "codeunit 50943 \"L Half\"\n{{\n    procedure Kept() begin end;\n\n{SPLIT}    procedure Lost() begin Commit(); end;\n}}\n"
     );
+    lost(&half, "Lost");
     let t = workspace(&[
         ("main.al", MAIN),
         ("tab.al", &table("", "")),
@@ -351,6 +393,7 @@ fn a_lost_caller_clouds_who_calls_and_who_raises() {
     let caller = format!(
         "codeunit 50939 \"L Caller\"\n{{\n{SPLIT}    procedure Lost()\n    var R: Record \"L Log\"; P: Codeunit \"L Pub\";\n    begin\n        R.A := 1;\n        R.Insert(false);\n        P.Other();\n    end;\n}}\n"
     );
+    lost(&caller, "Lost");
     let whole = table("", "");
     let t = workspace(&[
         ("main.al", MAIN),
