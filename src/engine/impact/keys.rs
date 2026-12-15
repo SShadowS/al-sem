@@ -102,7 +102,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 21 (ENG-482): a `Truncate` raises an error on a temporary record or a table
 /// with a loaded delete-event subscriber (own key `error|error-implicit|truncate-…`).
 /// 22 (ENG-593): code a parse error lost makes the coverage partial (`source-lost`).
-pub const SUMMARY_SCHEMA: u32 = 22;
+/// 23 (ENG-592): a subscriber whose event or field is written `@'…'` is bound, so its
+/// publisher's effects may grow.
+pub const SUMMARY_SCHEMA: u32 = 23;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -3561,6 +3561,23 @@ struct AttributeArgList<'t> {
     items: Vec<RawNode<'t>>,
 }
 
+/// The verbatim string (`@'…'`) of one attribute argument (ENG-592). The grammar has no
+/// verbatim string there, so one argument arrives as an `ERROR`, with its comma or (next
+/// to an `#if` group) without. Two in a row arrive in ONE `ERROR`: that is `None`, and the
+/// argument stays unreadable.
+fn verbatim_arg<'t>(arg: RawNode<'t>, source: &str) -> Option<RawNode<'t>> {
+    if !arg.is_error() {
+        return None;
+    }
+    let mut parts = arg.named_children();
+    let text = parts.next()?;
+    let rest = arg.text(source).replacen(text.text(source), "", 1);
+    (text.kind() == RawKind::VerbatimString
+        && parts.next().is_none()
+        && matches!(rest.trim(), "" | ","))
+    .then_some(text)
+}
+
 /// The argument lists of attribute `item` as the build `guard` reads them, before any
 /// lowering. H-8: a comment interleaved between args never occupies a positional slot
 /// (see `structural_children`'s doc: the `[EventSubscriber(...)]` silent-unregister
@@ -3578,7 +3595,7 @@ fn attribute_arg_selection<'t>(
     else {
         return Vec::new();
     };
-    args_node
+    let mut lists: Vec<_> = args_node
         .named_children()
         .filter(|l| l.kind() == RawKind::AttributeArgumentList)
         .map(|list| {
@@ -3597,7 +3614,22 @@ fn attribute_arg_selection<'t>(
             }
             out
         })
-        .collect()
+        .collect();
+    // ENG-592: a last argument the grammar cannot read is an `ERROR` after the list. It
+    // stays an argument: a field filter that is there must not read as "every field". One
+    // with nothing named in it is a stray token (`'a',)`), not an argument.
+    if let Some(last) = lists.last_mut() {
+        last.items.extend(
+            args_node
+                .named_children()
+                .skip_while(|n| n.kind() != RawKind::AttributeArgumentList)
+                .filter(|n| n.is_error() && n.named_children().next().is_some()),
+        );
+    }
+    for arg in lists.iter_mut().flat_map(|l| &mut l.items) {
+        *arg = verbatim_arg(*arg, source).unwrap_or(*arg);
+    }
+    lists
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -10171,6 +10203,55 @@ pageextension 50117 PE extends P
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// ENG-592: `@'…'` is one argument in its own place, and the ones after it keep
+    /// theirs. Two in a row reach the lowerer as one `ERROR` and stay unreadable.
+    /// Proofs (each red): no check that the string is alone in its `ERROR`; `ERROR`s
+    /// after the list dropped; a stray comma kept; `ERROR`s before the list kept.
+    #[test]
+    fn a_verbatim_attribute_argument_is_read_alone_only() {
+        let read = |args: &str| {
+            let src = format!(
+                "codeunit 50100 T\n{{\n    [EventSubscriber(ObjectType::Table, Database::T, {args})]\n    procedure H()\n    begin\n    end;\n}}\n"
+            );
+            let af = parse(&src);
+            let a = &af.objects[0].routines[0].attributes_parsed[0];
+            a.args[2..]
+                .iter()
+                .map(|id| match &af.ir.expr(*id).kind {
+                    crate::ir::ExprKind::Literal(crate::ir::Literal::Text(t)) => t.clone(),
+                    crate::ir::ExprKind::Literal(crate::ir::Literal::Bool(b)) => b.to_string(),
+                    _ => "?".to_string(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read("@'OnE', '', false, true"),
+            names(&["@'OnE'", "''", "false", "true"])
+        );
+        assert_eq!(
+            read("'OnE', @'My Field', false, true"),
+            names(&["'OnE'", "@'My Field'", "false", "true"])
+        );
+        assert_eq!(
+            read("@'OnE', @'My Field', false, true"),
+            names(&["?", "false", "true"])
+        );
+        // The last argument: its `ERROR` is after the list, not in it.
+        assert_eq!(read("'OnE', @'My Field'"), names(&["'OnE'", "@'My Field'"]));
+        assert_eq!(read("@'OnE', @'My Field'"), names(&["?"]));
+        // A stray comma is an `ERROR` there too, and no argument.
+        assert_eq!(read("'OnE',"), names(&["'OnE'"]));
+        // Beside an `#if` group the `ERROR` has no comma.
+        assert_eq!(
+            read("\n#if X\n 'OnE',\n#else\n 'OnF',\n#endif\n @'My Field', false, true"),
+            names(&["'OnE'", "@'My Field'", "false", "true"])
+        );
+        // One BEFORE the list must not move to its end.
+        let src = "codeunit 50100 T\n{\n    [Obsolete(@'Use New', '25.0')]\n    procedure H()\n    begin\n    end;\n}\n";
+        let af = parse(src);
+        assert_eq!(af.objects[0].routines[0].attributes_parsed[0].args.len(), 1);
     }
 
     /// A1 (#80): a line comment, `///` doc comments and a same-line trailing

@@ -657,7 +657,8 @@ fn extract_subscriber_display(
     let raw_name = a1.split("::").last().unwrap_or(a1).trim();
     let object_name = raw_name.trim_matches('"').to_string();
 
-    let event_name = a2.trim().trim_matches('\'').to_string();
+    let event_name = a2.trim().trim_start_matches('@').trim_matches('\'');
+    let event_name = event_name.to_string();
 
     if object_name.is_empty() || event_name.is_empty() {
         return None;
@@ -1417,6 +1418,18 @@ mod tests {
         assert_eq!(object_type, "Table");
         assert_eq!(object_name, "Some Table");
         assert_eq!(event_name, "OnAfterInsertEvent");
+    }
+
+    /// ENG-592: the `@` of a verbatim string is not part of the event's name.
+    #[test]
+    fn a_verbatim_event_name_shows_without_its_at_sign() {
+        let src =
+            "[EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, @'OnX', '', false, false)]";
+        let source = file_source(src);
+        let file = al_syntax::parse(&source);
+        let attr = &file.objects[0].routines[0].attributes_parsed[0];
+        let (_, _, event_name) = extract_subscriber_display(&source, &file.ir, attr).expect("read");
+        assert_eq!(event_name, "OnX");
     }
 
     /// Reconstructs the exact source text `two_app_snapshot`'s parse used for

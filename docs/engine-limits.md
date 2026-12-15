@@ -256,8 +256,10 @@ CHANGELOG "B2 per-arm ids").
 - *An `[EventSubscriber]` the engine cannot read* (0 of 3,629 on CDO and its dependencies) is a
   coverage gap, never a definite `no`:
   - `read_event_subscriber_ir` keeps its readable parts. Every publisher routine and record
-    operation they allow carries the `unreadable-event-subscriber` uncertainty, so prove, explain,
-    digest and query say `unknown` or `partial`.
+    operation they allow carries the `unreadable-event-subscriber` uncertainty, so prove (also
+    `commit-between`, anywhere in the root's cone), explain, digest and query say `unknown` or `partial`.
+  - The grammar has no verbatim string (`@'OnX'`) in an attribute. One is read all the same (ENG-592).
+    Two in a row reach the engine as one argument, so that subscriber is an unreadable one.
   - A table validate event's field in no readable form is one too. A readable field narrows the
     gap to a `Validate` of that field.
   - A declaration with one counts as subscribing differently only when its readable parts rule out
