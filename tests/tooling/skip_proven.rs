@@ -1761,8 +1761,8 @@ echo "cdo-speed: PASS"
     // ⟨TLS-357⟩ Each side's own: `<base's>/<head's>`.
     let (gb, gh) = ("c".repeat(40), "d".repeat(40));
     let built_with = format!("{gb}/{gh}");
-    // speed.json's shape (TLS-357 step 1): `grammar` the head's, `grammars` both.
-    let grammars = format!(r#""grammar": "{gh}", "grammars": {{"base": "{gb}", "head": "{gh}"}}"#);
+    // speed.json's shape (⟨TLS-361⟩ `grammars` only, both sides).
+    let grammars = format!(r#""grammars": {{"base": "{gb}", "head": "{gh}"}}"#);
     let json = |verdict: &str| {
         format!(
             r#"{{"verdict": "{verdict}", "base": "{base}", {grammars}, "test_hooks": [], "timed_host":{{"machine": "host:test", "blob": "{blob}"}}}}"#
@@ -1804,7 +1804,7 @@ echo "cdo-speed: PASS"
     assert_eq!(proof, want, "{}", r.text);
 
     let unstable = json("HOST UNSTABLE");
-    let no_grammar = json("PASS").replace(&grammars, r#""grammar": null, "grammars": null"#);
+    let no_grammar = json("PASS").replace(&grammars, r#""grammars": null"#);
     let unsaid = json("PASS").replace("\"test_hooks\": [], ", "");
     // ⟨TLS-357⟩ One grammar for both sides (the old shape, no `grammars`) proves nothing now.
     let one_grammar = json("PASS").replace(&grammars, &format!(r#""grammar": "{gh}""#));
