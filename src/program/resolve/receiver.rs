@@ -1616,8 +1616,10 @@ fn declared_value_steps(
             if !routine_shadowed
                 && let Some(field) = index.field_in_table(graph, from_object, table_id, &field_lc)
             {
-                if *with == ImplicitWith::NotKnown {
-                    // The field takes the name only if implicit `with` is on here.
+                if *with == ImplicitWith::NotKnown || (field.conditional && want_verdict) {
+                    // The field takes the name only if implicit `with` is on here, or
+                    // (ENG-625) only in the builds that declare it. Typing alone (no
+                    // verdict asked) still takes the field's type, as before.
                     unsearchable |= !declared;
                     break;
                 }
@@ -5804,6 +5806,7 @@ mod tests {
             name_lc: "session".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -8887,6 +8890,7 @@ codeunit 50100 "C"
             name_lc: "blobfield".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![var_decl("Rec", "Record Customer")]);
@@ -8943,6 +8947,7 @@ codeunit 50100 "C"
             name_lc: "doc status".into(),
             type_text: "Enum \"DS\"".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
@@ -9020,6 +9025,7 @@ codeunit 50100 "C"
             name_lc: "linked to table".into(),
             type_text: "Enum \"Linked To Table Type\"".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
@@ -9090,6 +9096,7 @@ codeunit 50100 "C"
             name_lc: "legacy status".into(),
             type_text: "Option Open,Closed".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
@@ -9649,6 +9656,7 @@ codeunit 50100 "C"
             name_lc: "file blob".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         let index = ResolveIndex::build(&graph);
@@ -9696,6 +9704,7 @@ codeunit 50100 "C"
             name_lc: "file blob".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9743,6 +9752,7 @@ codeunit 50100 "C"
             name_lc: "req page (xml)".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9784,6 +9794,7 @@ codeunit 50100 "C"
             name_lc: "base blob".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let mut ext_obj = make_object_node(
             app,
@@ -9796,6 +9807,7 @@ codeunit 50100 "C"
             name_lc: "ext note".into(),
             type_text: "Text[100]".into(),
             number: None,
+            conditional: false,
         });
         graph.objects.push(ext_obj);
         graph.objects.sort_by(|a, b| a.id.cmp(&b.id));
@@ -9861,6 +9873,7 @@ codeunit 50100 "C"
             name_lc: "view (blob)".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9907,6 +9920,7 @@ codeunit 50100 "C"
             name_lc: "view (blob)".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9977,6 +9991,7 @@ codeunit 50100 "C"
             name_lc: "view (blob)".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10029,6 +10044,7 @@ codeunit 50100 "C"
             name_lc: "view (blob)".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
@@ -10087,6 +10103,7 @@ codeunit 50100 "C"
             name_lc: "view (blob)".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let mut page = make_object_node(
             w,
@@ -10195,6 +10212,7 @@ codeunit 50100 "C"
             name_lc: "file blob".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10235,6 +10253,7 @@ codeunit 50100 "C"
             name_lc: "file blob".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10276,6 +10295,7 @@ codeunit 50100 "C"
             name_lc: "file blob".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         // `make_routine_node`'s name arg mirrors `RoutineDecl.name` (already
@@ -10342,6 +10362,7 @@ codeunit 50100 "C"
             name_lc: "getthing".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
@@ -10752,6 +10773,7 @@ codeunit 50100 "C"
             name_lc: "attachment".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10785,6 +10807,7 @@ codeunit 50100 "C"
             name_lc: "baseblob".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let mut ext_obj = make_object_node(
             app,
@@ -10797,6 +10820,7 @@ codeunit 50100 "C"
             name_lc: "extnote".into(),
             type_text: "Text[100]".into(),
             number: None,
+            conditional: false,
         });
         graph.objects.push(ext_obj);
         graph.objects.sort_by(|a, b| a.id.cmp(&b.id));
@@ -10851,6 +10875,7 @@ codeunit 50100 "C"
             name_lc: "attachment".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
@@ -10917,6 +10942,7 @@ codeunit 50100 "C"
             name_lc: "attachment".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10958,6 +10984,7 @@ codeunit 50100 "C"
             name_lc: "rec".into(),
             type_text: "Text[50]".into(),
             number: None,
+            conditional: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         let index = ResolveIndex::build(&graph);
@@ -10999,6 +11026,7 @@ codeunit 50100 "C"
             name_lc: "view (blob)".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);

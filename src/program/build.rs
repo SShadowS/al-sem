@@ -1008,6 +1008,8 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
         if extends_lc(kept) != extends_lc(dup) {
             kept.extends_target = None;
         }
+        // ENG-625: whole-object copies sit in `#if` arms, so the lowerer marks every field of
+        // each one `conditional` (ENG-163); a field one copy lacks is marked already.
         for field in std::mem::take(&mut dup.fields) {
             if !kept.fields.contains(&field) {
                 kept.fields.push(field);

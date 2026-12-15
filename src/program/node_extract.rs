@@ -310,6 +310,11 @@ pub struct FieldNode {
     /// `Id`); `None` when it is not known. Read by `FieldRef` resolution
     /// (`RecRef.Field(<no>)`, ENG-06).
     pub number: Option<i64>,
+    /// ENG-625: some build may lack the field ([`al_syntax::ir::FieldDecl::conditional`]: it is
+    /// declared in an `#if` arm, or its object is, which covers whole-object copies). A bare
+    /// name it would take may then be something else in that build. Always `false` from
+    /// symbols (one build).
+    pub conditional: bool,
 }
 
 /// An interface reference (`implements` entry, `extends` base; ENG-152): the
@@ -1298,6 +1303,7 @@ pub fn extract_nodes(
                     name_lc: f.name.fold_identifier().into(),
                     type_text: f.data_type.as_str().into(),
                     number: Some(f.number),
+                    conditional: f.conditional,
                 })
                 .collect()
         } else {
@@ -1587,6 +1593,7 @@ pub(crate) mod test_fixtures {
                 name_lc: "no.".into(),
                 type_text: "Code[20]".into(),
                 number: Some(1),
+                conditional: false,
             }],
             dataitems: vec![DataitemNode {
                 name_lc: "customer".into(),

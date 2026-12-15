@@ -2653,10 +2653,14 @@ fn resolve_call_site_obligation(
             let (shape, completeness, routes) = if let Some(table_node) = table_node_opt {
                 // ENG-25: a field of the method's name on a Record makes a
                 // parens-less read of it a field read, not this call. Any
-                // declaration counts, ambiguous or in an extension.
+                // declaration counts, ambiguous or in an extension, except
+                // (ENG-625) a field some build lacks: the call runs there, so it is kept.
                 facts_out.record_op_field_named = record_receiver
                     && obj_node_opt.is_some_and(|from| {
                         index.table_scope_may_have_field(graph, from, &table_node.id, &op_lc)
+                            && !index
+                                .field_in_table(graph, from, &table_node.id, &op_lc)
+                                .is_some_and(|f| f.conditional)
                     });
                 let (shape, completeness, mut routes) =
                     resolve_implicit_trigger(&op_lc, table_node, graph, index, surface);
