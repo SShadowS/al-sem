@@ -540,6 +540,10 @@ fn begin_file(root: RawNode, source: &str) {
     BUILD_CONTEXT.with(|s| s.borrow_mut().clear());
     PREPROC_WALK.with(|f| f.set(root.has_error()));
     PREPROC_RANGES.with(|s| *s.borrow_mut() = preproc_ranges(root, source));
+    FILE_DEFINES.with(|f| {
+        let t = source.to_ascii_lowercase();
+        f.set(t.contains("#define") || t.contains("#undef"));
+    });
 }
 
 /// The top-level object declarations, document order: each node, its kind
@@ -781,6 +785,7 @@ fn lower_object(
                                 node: e.node,
                                 guard,
                                 conditional: e.conditional,
+                                origins: join_origins(&e.origins, &a_syms),
                             })
                     })
                     .collect(),
@@ -2286,6 +2291,7 @@ fn collect_routines<'t>(
                 if let Some(guard) = consistent(&[], ctx) {
                     pending.push(PendingAttr {
                         node: child,
+                        origins: Some(vec![guard.clone()]),
                         guard,
                         conditional: false,
                     });
@@ -2539,12 +2545,14 @@ fn collect_routines<'t>(
                 }
                 let mut falls: Vec<usize> = Vec::new();
                 pending.extend(incoming.iter().zip(chains).filter_map(|(e, c)| {
-                    let guard = consistent(&e.guard, c.1.last()?.as_ref()?)?;
+                    let none_taken = c.1.last()?.as_ref()?;
+                    let guard = consistent(&e.guard, none_taken)?;
                     falls.push(e.node.id());
                     Some(PendingAttr {
                         guard,
                         node: e.node,
                         conditional: e.conditional,
+                        origins: join_origins(&e.origins, none_taken),
                     })
                 }));
                 // An attribute from before the chain is still in every build
@@ -2704,11 +2712,56 @@ struct PendingAttr<'t> {
     /// that every build reaching this point still has it pending. See
     /// [`crate::ir::AttributeIr::conditional`].
     conditional: bool,
+    /// The builds this entry stands for, never projected (ENG-618): one guard per
+    /// path that brought it here, every literal of every arm it crossed, the
+    /// entry's builds being those in which one of them holds. `None` once that is
+    /// no longer known exactly (more than [`ORIGIN_CAP`] paths). Read only into
+    /// [`crate::ir::AttributeIr::guards`].
+    origins: Option<Vec<Syms>>,
 }
 
 /// More distinct guards than this for one attribute in one `pending` list being
 /// settled: those paths are dropped, with a `SyntaxIssue` (see [`settle_pending`]).
 const PENDING_PATH_CAP: usize = 64;
+
+/// More origin guards than this for one attribute: its builds are no longer
+/// recorded ([`PendingAttr::origins`] `None`, read as undecided).
+const ORIGIN_CAP: usize = 16;
+
+/// `origins` joined with the arm literals `syms`: the paths that go on into the arm.
+/// A path that contradicts the arm does not go there and is left out; none left, or
+/// too many, is `None` (not known).
+fn join_origins(origins: &Option<Vec<Syms>>, syms: &[(String, bool)]) -> Option<Vec<Syms>> {
+    let joined: Vec<Syms> = origins
+        .as_ref()?
+        .iter()
+        .filter_map(|g| consistent(g, syms))
+        .collect();
+    (!joined.is_empty() && joined.len() <= ORIGIN_CAP).then_some(joined)
+}
+
+/// Two entries of one attribute merged: the builds of either. `None` (not known)
+/// wins, and so does an overflow.
+fn union_origins(a: &mut Option<Vec<Syms>>, b: &Option<Vec<Syms>>) {
+    let (Some(x), Some(y)) = (a.as_mut(), b.as_ref()) else {
+        *a = None;
+        return;
+    };
+    for g in y {
+        let mut g = g.clone();
+        g.sort();
+        if !x.iter().any(|h| {
+            let mut h = h.clone();
+            h.sort();
+            h == g
+        }) {
+            x.push(g);
+        }
+    }
+    if x.len() > ORIGIN_CAP {
+        *a = None;
+    }
+}
 
 /// A wrapper with exactly one `#if` … `#endif` chain, the only shape an attribute
 /// crosses (ledger P16: every wrapper that can hold an attribute has it).
@@ -2727,6 +2780,7 @@ fn admit<'t>(e: &PendingAttr<'t>, (syms, live): &(Syms, bool)) -> Option<Pending
         node: e.node,
         guard: consistent(&e.guard, syms)?,
         conditional: e.conditional,
+        origins: join_origins(&e.origins, syms),
     })
 }
 
@@ -2762,8 +2816,22 @@ fn settle_pending(
         });
         e.guard.sort();
     }
-    let mut seen: HashSet<(usize, Syms)> = HashSet::new();
-    pending.retain(|e| seen.insert((e.node.id(), e.guard.clone())));
+    // A duplicate is dropped, its builds kept on the first (ENG-618: the projected
+    // guards are equal, the paths need not be).
+    let mut seen: HashMap<(usize, Syms), usize> = HashMap::new();
+    let mut kept: Vec<PendingAttr> = Vec::with_capacity(pending.len());
+    for e in pending.drain(..) {
+        match seen.entry((e.node.id(), e.guard.clone())) {
+            std::collections::hash_map::Entry::Occupied(at) => {
+                union_origins(&mut kept[*at.get()].origins, &e.origins);
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(kept.len());
+                kept.push(e);
+            }
+        }
+    }
+    *pending = kept;
     let mut paths: HashMap<usize, usize> = HashMap::new();
     for e in pending.iter() {
         *paths.entry(e.node.id()).or_default() += 1;
@@ -3117,6 +3185,9 @@ thread_local! {
     /// sorted by start ([`holds_preproc`]); set by `lower_file`.
     static PREPROC_RANGES: std::cell::RefCell<Vec<(usize, usize)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// ENG-618: the file being lowered sets symbols itself (`#define`/`#undef`, any
+    /// case); set once per file by `begin_file` (a per-attribute scan was quadratic).
+    static FILE_DEFINES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// ENG-81 (sol r1): the file being lowered has parse errors, so [`holds_preproc`] walks
     /// (`holds_preproc_walk`) instead of reading `PREPROC_RANGES`; set by `lower_file`.
     static PREPROC_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -3566,6 +3637,9 @@ struct AttributeArgList<'t> {
     groups: Vec<RawNode<'t>>,
     /// The positional arguments that build reads, in order.
     items: Vec<RawNode<'t>>,
+    /// ENG-618: the build's guard joined with the literals of every arm read, sorted:
+    /// the builds that read these `items`.
+    syms: Syms,
 }
 
 /// The verbatim string (`@'…'`) of one attribute argument (ENG-592). The grammar has no
@@ -3656,6 +3730,7 @@ fn attribute_arg_selection<'t>(
             let mut out = AttributeArgList {
                 groups: Vec::new(),
                 items: Vec::new(),
+                syms: Vec::new(),
             };
             let mut run = Run::new(guard);
             for arg in structural_children(n) {
@@ -3666,6 +3741,8 @@ fn attribute_arg_selection<'t>(
                     out.items.push(arg);
                 }
             }
+            out.syms = run.index.into_iter().collect();
+            out.syms.sort();
             lists.push(out);
         } else if n.is_error()
             && n.named_children().next().is_some()
@@ -3811,6 +3888,7 @@ fn lower_routine<'t>(
                         // In the routine's own header arm: every build of
                         // this routine has it.
                         conditional: false,
+                        origins: Some(vec![guard.clone()]),
                     }),
             );
         }
@@ -3849,6 +3927,12 @@ fn lower_routine<'t>(
             continue;
         };
         let lists = attribute_arg_selection(e.node, &e.guard, source);
+        // ENG-618: the builds of this reading: the paths that bring it, in the
+        // arms of its argument groups it reads.
+        let origins = lists
+            .iter()
+            .filter(|l| !l.groups.is_empty())
+            .fold(e.origins.clone(), |o, l| join_origins(&o, &l.syms));
         let key = (
             e.node.id(),
             name_node.id(),
@@ -3859,12 +3943,13 @@ fn lower_routine<'t>(
         );
         match seen.entry(key) {
             std::collections::hash_map::Entry::Occupied(at) => {
-                let kept: &mut (_, _, _, bool) = &mut selected[*at.get()];
+                let kept: &mut (_, _, _, bool, Option<Vec<Syms>>) = &mut selected[*at.get()];
                 kept.3 |= e.conditional;
+                union_origins(&mut kept.4, &origins);
             }
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert(selected.len());
-                selected.push((e.node, name_node, lists, e.conditional || split));
+                selected.push((e.node, name_node, lists, e.conditional || split, origins));
             }
         }
     }
@@ -3873,7 +3958,10 @@ fn lower_routine<'t>(
     // the full parsed form (name + raw text + lowered argument exprs).
     let mut attributes: Vec<String> = Vec::new();
     let mut attributes_parsed: Vec<crate::ir::AttributeIr> = Vec::new();
-    for (item, name_node, lists, path_conditional) in selected {
+    // A file that sets symbols itself (`#define`/`#undef`) decides no guard from
+    // the app's symbols alone (as `alsem events table` reads it).
+    let defines_own = || FILE_DEFINES.with(std::cell::Cell::get);
+    for (item, name_node, lists, path_conditional, origins) in selected {
         if item.kind() == RawKind::PreprocSplitAttribute && reported.insert(item.id()) {
             issues.push(SyntaxIssue {
                 message: "attribute cut by `#if` through its brackets — the first arm \
@@ -3883,7 +3971,14 @@ fn lower_routine<'t>(
                 origin: origin_of(item),
             });
         }
-        let conditional = path_conditional || lists.iter().any(|l| !l.groups.is_empty());
+        let arg_groups = lists.iter().any(|l| !l.groups.is_empty());
+        let conditional = path_conditional || arg_groups;
+        // ENG-618: the builds of a conditional attribute (its reading's paths and
+        // arms). A split attribute's are not recorded yet (ENG-621).
+        let guards =
+            (conditional && item.kind() != RawKind::PreprocSplitAttribute && !defines_own())
+                .then_some(origins)
+                .flatten();
         let raw_name = name_node.text(source).trim().to_string();
         attributes.push(raw_name.fold_identifier());
         let mut args = Vec::new();
@@ -3909,6 +4004,7 @@ fn lower_routine<'t>(
             args,
             origin: origin_of(item),
             conditional,
+            guards,
             another_declaration_lacks: false,
         });
     }

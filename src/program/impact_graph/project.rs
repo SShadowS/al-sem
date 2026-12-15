@@ -159,6 +159,7 @@ fn condition_str(c: Condition) -> &'static str {
         Condition::SkipOnMissingPermission => "skipOnMissingPermission",
         Condition::AmbiguousDispatch => "ambiguousDispatch",
         Condition::OnTaskFailure => "onTaskFailure",
+        Condition::SomeBuilds => "someBuilds",
     }
 }
 
@@ -1767,6 +1768,7 @@ pub(crate) mod tests {
             skip_on_missing_license: false,
             skip_on_missing_permission: false,
             element_text: None,
+            builds: Default::default(),
         }
     }
 

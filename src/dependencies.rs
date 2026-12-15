@@ -1280,6 +1280,7 @@ mod tests {
                 dependencies: vec![],
                 internals_visible_to: vec![],
                 features: vec![],
+                preprocessor_symbols: None,
             },
         }
     }

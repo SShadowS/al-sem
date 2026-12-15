@@ -1530,6 +1530,7 @@ pub(crate) mod test_fixtures {
                 skip_on_missing_license: true,
                 skip_on_missing_permission: false,
                 element_text: Some("No.".into()),
+                builds: Default::default(),
             }],
             subscriber_instance_manual: true,
             publisher_kind: Some(PublisherKind::Business),

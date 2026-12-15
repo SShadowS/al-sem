@@ -832,7 +832,10 @@ fn a2_control_sender_in_the_first_reading_binds_the_sender_subscriber() {
 
 /// The A3/A3b assertions: `G` is wired to `OnFoo` ONCE (one route, with no
 /// skip condition: a flag set in only some readings does not hold for the
-/// edge), one model edge, counted once in `bound_model`.
+/// edge), one model edge, counted once in `bound_model`. The readings' builds
+/// cover every build, so no `SomeBuilds` either (ENG-618). DISCRIMINATION
+/// (2026-12-14): `covers_every_build` always `false` -> A3, A3b and A3e red
+/// with `[SomeBuilds]`; green on revert.
 fn assert_one_subscription_of_onfoo(al: &str) {
     let (edges, _) = program_edges(al);
     assert_eq!(
@@ -869,10 +872,13 @@ fn a3b_readings_naming_the_publisher_by_name_and_by_number_are_one_subscription(
 }
 
 /// A3c (#104): readings naming two DIFFERENT events stay two subscriptions:
-/// both `OnFoo`'s and `OnBar`'s flows reach `g`. CONTROL: expected to hold on
-/// master as well.
+/// both `OnFoo`'s and `OnBar`'s flows reach `g`. Each reading is in some builds
+/// only (ENG-618: `OnFoo`'s under `Y`, `OnBar`'s under `not Y`), so each route
+/// carries `SomeBuilds`; A3's readings of ONE event cover every build and carry
+/// none.
 #[test]
 fn a3c_control_readings_naming_two_events_keep_both_subscriptions() {
+    use al_sem::program::resolve::edge::Condition;
     let al = subscriber_readings(
         "ObjectType::Codeunit, Codeunit::\"Pub\",\n#if Y\n    'OnFoo',\n#else\n    'OnBar',\n#endif\n    '', false, false",
     );
@@ -880,7 +886,7 @@ fn a3c_control_readings_naming_two_events_keep_both_subscriptions() {
     for event in ["onfoo", "onbar"] {
         assert_eq!(
             event_flow_routes(&edges, event),
-            [("g".to_string(), vec![])],
+            [("g".to_string(), vec![Condition::SomeBuilds])],
             "{event}'s event-flow routes"
         );
     }

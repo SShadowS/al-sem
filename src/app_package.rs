@@ -26,10 +26,7 @@ pub struct AppMetadata {
     pub publisher: String,
     pub version: String,
     /// Runtime/platform/application version basis (`App@Runtime/Platform/Application`).
-    /// Empty when the attribute is absent. NOTE: the manifest does NOT carry the
-    /// source-level preprocessor symbols active at compile time — those are not
-    /// recoverable from the `.app`; per-app `#if` soundness needs SymbolReference
-    /// reconciliation (a later phase), not this metadata.
+    /// Empty when the attribute is absent.
     pub runtime: String,
     pub platform: String,
     pub application: String,
@@ -45,6 +42,12 @@ pub struct AppMetadata {
     /// The manifest's `<Features><Feature>…</Feature></Features>` texts, as written
     /// (`NOIMPLICITWITH`, `TRANSLATIONFILE`, …). ENG-163 reads `NoImplicitWith`.
     pub features: Vec<String>,
+    /// The preprocessor symbols the app was compiled with: the manifest's
+    /// `<PreprocessorSymbols><PreprocessorSymbol Name=…/>` (ENG-618). alc writes
+    /// every active symbol there, `app.json`'s and `/define`'s alike (alc 18.0.41,
+    /// `engine-notes/eng618/define-probe`). `None` when the element is absent
+    /// (unknown), `Some(empty)` when it lists none (none defined).
+    pub preprocessor_symbols: Option<Vec<String>>,
 }
 
 /// A friend app declared in this app's manifest `<InternalsVisibleTo>` —
@@ -442,6 +445,17 @@ fn parse_manifest_xml(content: &str) -> Result<AppMetadata> {
             .filter_map(|n| n.text())
             .map(|t| t.trim().to_string())
             .collect(),
+        preprocessor_symbols: doc
+            .descendants()
+            .find(|n| n.has_tag_name("PreprocessorSymbols"))
+            .map(|e| {
+                e.children()
+                    .filter(|s| s.has_tag_name("PreprocessorSymbol"))
+                    .filter_map(|s| s.attribute("Name"))
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            }),
     })
 }
 
@@ -790,6 +804,46 @@ mod tests {
 "#;
         let meta = parse_manifest_xml(manifest).expect("parse manifest");
         assert!(meta.internals_visible_to.is_empty());
+    }
+
+    /// ENG-618: `<PreprocessorSymbols>` is the symbols the app was compiled with
+    /// (alc 18.0.41 writes `app.json`'s and `/define`'s there; the listing below
+    /// is that probe's manifest, `engine-notes/eng618/define-probe/with-define.app`).
+    /// Present and empty is "none defined"; absent is not known.
+    #[test]
+    fn parse_manifest_xml_reads_the_compiled_preprocessor_symbols() {
+        let with = |body: &str| {
+            format!(
+                r#"<Package xmlns="http://schemas.microsoft.com/navx/2015/manifest">
+  <App Id="9b4e2c71-5f3a-4d1e-9a72-618000000001" Name="P618" Publisher="p" Version="1.0.0.0" />
+  <Features />
+{body}
+</Package>"#
+            )
+        };
+        let listed = with(
+            r#"  <PreprocessorSymbols>
+    <PreprocessorSymbol Name="CMDLINE_SYM" />
+    <PreprocessorSymbol Name="APPJSON_SYM" />
+  </PreprocessorSymbols>"#,
+        );
+        let meta = parse_manifest_xml(&listed).expect("parse");
+        assert_eq!(
+            meta.preprocessor_symbols,
+            Some(vec!["CMDLINE_SYM".to_string(), "APPJSON_SYM".to_string()])
+        );
+        let meta = parse_manifest_xml(&with("  <PreprocessorSymbols />")).expect("parse");
+        assert_eq!(meta.preprocessor_symbols, Some(vec![]));
+        let meta = parse_manifest_xml(&with("")).expect("parse");
+        assert_eq!(meta.preprocessor_symbols, None);
+        // Known and compiled only from a manifest that has the element.
+        let c = crate::snapshot::compilation::context_from_metadata(
+            &parse_manifest_xml(&listed).expect("parse"),
+        );
+        assert!(c.preproc_symbols_known && c.preproc_symbols_compiled);
+        assert!(c.preproc_symbols.contains("CMDLINE_SYM"));
+        let c = crate::snapshot::compilation::context_from_metadata(&meta);
+        assert!(!c.preproc_symbols_known && !c.preproc_symbols_compiled);
     }
 
     #[test]
