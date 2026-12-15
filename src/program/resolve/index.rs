@@ -1492,10 +1492,13 @@ impl ResolveIndex {
             return true;
         }
         let base_name_lc = base_obj.name.fold_identifier();
+        // ENG-628 (sol r2): a GUID-targeted extension is not found by the table's name, so it
+        // may extend this table, as the procedure checks read it (`resolver.rs`).
         self.table_extensions_of(&base_name_lc)
             .iter()
             .filter(|ext_id| closure.contains(&ext_id.app))
             .chain(self.untargeted_table_extensions_from(graph, from_app))
+            .chain(self.guid_targeted_table_extensions_from(graph, from_app))
             .any(|ext_id| Self::find_object(graph, ext_id).is_none_or(declares))
     }
 

@@ -1557,8 +1557,11 @@ fn binds_version_unsure_table_procedure(
 
 /// ENG-628: a parens-less member or bare read takes a field of a table it reaches, declared
 /// in a [`version_unsure`] app: the version that runs may hold a procedure of the name there.
-/// A member's table is its record receiver's; a bare name's is the first implicit record
-/// (ENG-595's places, in order) whose table scope has the field.
+/// A member's table is its record receiver's; a bare name's is a table's or table extension's
+/// own record, else the first implicit record (ENG-595's places, in order, those with implicit
+/// `with` off skipped as the resolver skips them) whose table scope may have the field. A field
+/// whose declaring object is not known (two `#if` declarations, an extension not targeted by
+/// name) counts as unsure.
 fn reads_version_unsure_field(
     shape: &CalleeShape,
     facts: &SiteFacts,
@@ -1572,12 +1575,14 @@ fn reads_version_unsure_field(
         return false;
     }
     let unsure = |table: &ObjectNodeId, name_lc: &str| {
-        index.field_in_table(graph, from, table, name_lc).map(|_| {
-            version_unsure(table.app, from.id.app, graph)
-                || index
-                    .field_with_owner_in_table(graph, from, table, name_lc)
-                    .is_none_or(|(_, owner)| version_unsure(owner.app, from.id.app, graph))
-        })
+        index
+            .table_scope_may_have_field(graph, from, table, name_lc)
+            .then(|| {
+                version_unsure(table.app, from.id.app, graph)
+                    || index
+                        .field_with_owner_in_table(graph, from, table, name_lc)
+                        .is_none_or(|(_, owner)| version_unsure(owner.app, from.id.app, graph))
+            })
     };
     match shape {
         CalleeShape::Member { method, .. } => match facts.receiver.as_ref().map(|r| &r.ty) {
@@ -1587,13 +1592,20 @@ fn reads_version_unsure_field(
             _ => false,
         },
         CalleeShape::Bare { name } => {
+            use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith, implicit_rec_of};
             let name_lc = name.fold_identifier();
-            for place in
-                crate::program::resolve::receiver::implicit_rec_of(routine, obj, from, graph, index)
-            {
-                let crate::program::resolve::receiver::ImplicitRec::Table { table, .. } =
-                    &place.rec
-                else {
+            if matches!(from.id.kind, ObjectKind::Table | ObjectKind::TableExtension) {
+                return crate::program::resolve::resolver::implicit_rec_table_id(
+                    from, graph, index,
+                )
+                .and_then(|t| unsure(&t, &name_lc))
+                .unwrap_or(false);
+            }
+            for place in implicit_rec_of(routine, obj, from, graph, index) {
+                if place.with == ImplicitWith::Off {
+                    continue;
+                }
+                let ImplicitRec::Table { table, .. } = &place.rec else {
                     return false;
                 };
                 if let Some(u) = unsure(table, &name_lc) {

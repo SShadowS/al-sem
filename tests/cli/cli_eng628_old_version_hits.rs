@@ -60,6 +60,22 @@ const W_SRC: &str = r#"codeunit 50100 "W Run"
         if R.Delete then
             exit;
     end;
+
+    procedure PP()
+    var
+        R: Record "B Tab";
+    begin
+        if R.Ping() then
+            exit;
+    end;
+
+    procedure O()
+    var
+        WR: Record "W Req";
+    begin
+        if WR.GuiAllowed then
+            exit;
+    end;
 }
 page 50101 "W Page"
 {
@@ -101,6 +117,14 @@ report 50102 "W Report"
         SourceTable = "W Req";
     }
 }
+tableextension 50104 "W Ext" extends "B Tab"
+{
+    procedure Q()
+    begin
+        if Ping then
+            exit;
+    end;
+}
 "#;
 
 fn write(p: &Path, text: &str) {
@@ -110,8 +134,21 @@ fn write(p: &Path, text: &str) {
 
 const B_ID: &str = "62862862-0000-4000-8000-000000000628";
 
+const C_ID: &str = "62862862-0000-4000-8000-000000000630";
+
 /// A workspace requiring B at `required` beside B's source at 1.0.0.0, holding `b_src`.
 fn workspace(root: &Path, b_src: &str, required: &str) -> std::path::PathBuf {
+    workspace_with(root, b_src, required, None)
+}
+
+/// [`workspace`], plus (`c_table_exts`) a symbol-only app C 1.0.0.0, required too, whose
+/// symbols hold these `TableExtensions` entries.
+fn workspace_with(
+    root: &Path,
+    b_src: &str,
+    required: &str,
+    c_table_exts: Option<&str>,
+) -> std::path::PathBuf {
     write(
         &root.join("b/app.json"),
         &format!(
@@ -120,10 +157,25 @@ fn workspace(root: &Path, b_src: &str, required: &str) -> std::path::PathBuf {
     );
     write(&root.join("b/src/B.al"), &format!("{B_LOG}{b_src}"));
     let ws = root.join("ws");
+    let c_dep = match c_table_exts {
+        None => String::new(),
+        Some(exts) => {
+            crate::symbol_app::write_symbol_app(
+                &ws.join(".alpackages/t_C628_1.0.0.0.app"),
+                C_ID,
+                "C628",
+                "1.0.0.0",
+                &format!(
+                    r#"{{"RuntimeVersion":"15.0","AppId":"{C_ID}","Name":"C628","Publisher":"t","Version":"1.0.0.0","TableExtensions":[{exts}]}}"#
+                ),
+            );
+            format!(r#",{{"id":"{C_ID}","name":"C628","publisher":"t","version":"1.0.0.0"}}"#)
+        }
+    };
     write(
         &ws.join("app.json"),
         &format!(
-            r#"{{"id":"62862862-0000-4000-8000-000000000629","name":"W628","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[{{"id":"{B_ID}","name":"B628","publisher":"t","version":"{required}"}}]}}"#
+            r#"{{"id":"62862862-0000-4000-8000-000000000629","name":"W628","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[{{"id":"{B_ID}","name":"B628","publisher":"t","version":"{required}"}}{c_dep}]}}"#
         ),
     );
     write(
@@ -202,15 +254,38 @@ fn row(name: &str, old: &str, ok: &str) -> (String, String, String) {
 fn a_procedure_of_an_old_version_table_does_not_take_a_parensless_name() {
     let got = rows(
         &b_tab("", PING_WRITES),
-        &[(50100, "P", "B Log"), (50101, "OnOpenPage", "B Log")],
+        &[
+            (50100, "P", "B Log"),
+            (50101, "OnOpenPage", "B Log"),
+            (50100, "PP", "B Log"),
+            (50100, "O", "B Log"),
+        ],
     );
+    // Controls: with parentheses every version holds a procedure (`PP`); the workspace's own
+    // table's procedure is the one that runs (`O`).
     assert_eq!(
         got,
         [
             row("50100 P", "unknown", "yes"),
             row("50101 OnOpenPage", "unknown", "yes"),
+            row("50100 PP", "yes", "yes"),
+            row("50100 O", "yes", "yes"),
         ]
     );
+}
+
+/// Opus r1: a record operation's trigger routes (B's `OnDelete`) are no procedure the name
+/// binds. B declares no field `Delete`, so `if R.Delete then` deletes in either version.
+#[test]
+fn a_record_operation_with_an_old_version_trigger_stays_decided() {
+    let got = rows(
+        &b_tab(
+            "",
+            "\n    trigger OnDelete()\n    var\n        L: Record \"B Log\";\n    begin\n        L.Insert();\n    end;",
+        ),
+        &[(50100, "D", "B Tab")],
+    );
+    assert_eq!(got, [row("50100 D", "yes", "yes")]);
 }
 
 /// Probe row 2: the loaded B has a field `Ping`; in the required version `Ping` may be a
@@ -251,4 +326,52 @@ fn a_listed_name_an_old_version_field_takes_is_undecided() {
         &[(50102, "OnAfterGetRecord", "B Log")],
     );
     assert_eq!(got, [row("50102 OnAfterGetRecord", "unknown", "no")]);
+}
+
+/// sol r2 (b): a bare name in a table extension of B's table reads B's field; the required
+/// version may hold a procedure there. The extension's own record is no implicit-record place.
+#[test]
+fn a_bare_name_in_an_extension_of_an_old_version_table_is_undecided() {
+    let got = rows(
+        &b_tab("        field(2; Ping; Boolean) { }", ""),
+        &[(50104, "Q", "B Log")],
+    );
+    assert_eq!(got, [row("50104 Q", "unknown", "no")]);
+}
+
+/// sol r2 (c): two `#if` declarations of `Ping` with different numbers, so the field lookup
+/// names no one field; the name is still a field of the loaded B, not of the required one.
+#[test]
+fn a_field_declared_twice_in_an_old_version_table_is_undecided() {
+    let got = rows(
+        &b_tab(
+            "#if A\n        field(2; Ping; Boolean) { }\n#else\n        field(3; Ping; Boolean) { }\n#endif",
+            "",
+        ),
+        &[(50100, "P", "B Log")],
+    );
+    assert_eq!(got[0].1, "unknown", "{got:?}");
+}
+
+/// The card's GUID item (sol r2): a symbol-only extension targeting `#<B's id>#B Tab` (not
+/// found by the table's name) declares a field `Delete`, so `if R.Delete then` may read it.
+/// Every closure here is complete. Control: no such extension, the operation deletes.
+#[test]
+fn a_field_of_a_guid_targeted_extension_leaves_a_record_operation_unresolved() {
+    let answer_with = |exts: Option<&str>| {
+        let t = tempfile::tempdir().unwrap();
+        answer(
+            &workspace_with(t.path(), &b_tab("", ""), "1.0.0.0", exts),
+            50100,
+            "D",
+            "B Tab",
+        )
+    };
+    let ext = format!(
+        r##"{{"Id":50900,"Name":"C Ext","TargetObject":"#{B_ID}#B Tab","Fields":[{{"Id":50900,"Name":"Delete","TypeDefinition":{{"Name":"Boolean"}}}}]}}"##
+    );
+    assert_eq!(
+        (answer_with(Some(&ext)), answer_with(None)),
+        ("unknown".to_string(), "yes".to_string())
+    );
 }

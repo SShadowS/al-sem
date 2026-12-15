@@ -31,13 +31,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a field hit, which was dropped as a value read;
   - a record operation named like such a field (ENG-25's rule, through ENG-625's);
   - a listed name like `GuiAllowed` that such a field takes (in a report dataitem, over the request
-    page table's writing `GuiAllowed()`). The field-hit rule holds it. A separate stop in the value
-    lookup was tried and dropped: it guarded no row the field-hit rule does not. With both off, the
-    row read a false `no`; with the field-hit rule alone, `unknown`.
+    page table's writing `GuiAllowed()`);
+  - a bare name in a table extension of such a table (its own record, not an implicit-record
+    place);
+  - a field such a table declares twice under `#if` with different numbers (the lookup names no
+    one field, which read as no field).
+  The bare-name check skips a record whose implicit `with` is off, as the resolver does. A record
+  operation's table triggers (`OnDelete`) are no procedure hit: `if R.Delete then` still deletes.
+- A field that a GUID-targeted table extension (`#<app id>#T`, from symbols) declares now counts
+  as a field the table may have, as such an extension's procedures already did. A parens-less record
+  operation of that name (`if R.Delete then`) is one unresolved call, not a certain delete. This
+  holds for complete closures too.
+- Not changed here: a bare name inside `with R do` never searches R's table (ENG-639, older than
+  this change).
 - Only names without parentheses: with parentheses, every version that compiles holds a procedure.
   The cost: with a dependency missing or too old, EVERY parens-less read of another app's table
   field (`if R.Blocked then`) is now `unknown`, because the version that runs may hold a procedure
-  of that name. A workspace whose dependencies are all loaded as declared (CDO, DO) is unchanged. Split out: a
+  of that name. Only the GUID-extension rule reaches a workspace whose dependencies are all loaded as declared (CDO, DO). Split out: a
   field ADDED in the required version (ENG-636), and the old version's procedure bodies (ENG-637).
 
 ### Fixed (TLS-360: cdo-speed's grammar-stamp reader could read a stamp inside a comment)
