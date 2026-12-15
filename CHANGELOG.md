@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-360: cdo-speed's grammar-stamp reader could read a stamp inside a comment)
+
+- `scripts/cdo-speed` found a revision's grammar by matching the one-line
+  `CACHE_VERSION_GRAMMAR` stamp text anywhere in `src/engine/gate/cache_prune.rs`. An old stamp left
+  in a comment, with the real constant written over two lines, made it name the commented-out commit
+  (and with equal node-types at both commits, the side built against the wrong parser). It now
+  blanks the file's `//` and `/* */` comments first (string, raw-string and char literals are read
+  whole, so a `/*` inside one is no comment) and matches the item itself over any spaces and line
+  breaks; it still refuses unless there is exactly one.
+
 ### Fixed (TLS-357 step 2: cdo-speed's callers use each side's own grammar)
 
 - `scripts/cdo-before-after` builds each side's binaries and its census against that side's grammar,
