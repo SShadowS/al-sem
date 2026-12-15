@@ -550,7 +550,23 @@ impl Classify for ParsedSubscriberArgs {
             skip_on_missing_license,
             skip_on_missing_permission,
             element_text,
+            builds,
         } = self;
+        match builds {
+            crate::program::resolve::event::SubscriberBuilds::Every => h.tag(0),
+            crate::program::resolve::event::SubscriberBuilds::Guarded(guards) => {
+                h.tag(1);
+                h.len(guards.len());
+                for g in guards {
+                    h.len(g.len());
+                    for (s, v) in g {
+                        s.classify(h);
+                        v.classify(h);
+                    }
+                }
+            }
+            crate::program::resolve::event::SubscriberBuilds::Unknown => h.tag(2),
+        }
         publisher_object_type.classify(h);
         publisher_name.classify(h);
         publisher_id.classify(h);

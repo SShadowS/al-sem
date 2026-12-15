@@ -10,9 +10,15 @@ pub struct CompilationContext {
     /// when [`Self::preproc_symbols_known`]: empty then means "none defined".
     pub preproc_symbols: BTreeSet<String>,
     /// Whether `preproc_symbols` is the app's real set: `true` from an
-    /// `app.json` (`preprocessorSymbols`), `false` from a package manifest,
-    /// which does not record them (never "none defined").
+    /// `app.json` (`preprocessorSymbols`) and from a package manifest that has
+    /// `<PreprocessorSymbols>`; `false` from a manifest without it (never
+    /// "none defined").
     pub preproc_symbols_known: bool,
+    /// The symbols are the ones the app WAS compiled with (a package manifest,
+    /// ENG-618), not a build that is still ours to choose (`app.json`: the
+    /// workspace may be built with other symbols, `alc /define`). Only then may
+    /// an `#if` be decided as a fact about the app's code.
+    pub preproc_symbols_compiled: bool,
     pub runtime: Option<String>,
     pub platform: Option<String>,
     pub application: Option<String>,
@@ -21,6 +27,23 @@ pub struct CompilationContext {
     /// `Rec` (alc 18.0.41, ENG-163 probe P1e). Read only by ENG-163's
     /// declared-reference resolver.
     pub no_implicit_with: bool,
+}
+
+/// Whether a `#if` context holds under a known symbol set. A condition the
+/// lowerer kept whole (`"(A or B)"`) is not decided here.
+pub(crate) fn preproc_holds(
+    context: &[(String, bool)],
+    symbols: &BTreeSet<String>,
+) -> Option<bool> {
+    let mut undecided = false;
+    for (sym, defined) in context {
+        if !sym.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            undecided = true;
+        } else if symbols.contains(sym) != *defined {
+            return Some(false);
+        }
+    }
+    (!undecided).then_some(true)
 }
 
 /// Whether a `features` list names `NoImplicitWith` (any case).
@@ -41,6 +64,7 @@ pub fn context_from_app_json(app_json: &serde_json::Value) -> CompilationContext
             })
             .unwrap_or_default(),
         preproc_symbols_known: true,
+        preproc_symbols_compiled: false,
         runtime: get("runtime"),
         platform: get("platform"),
         application: get("application"),
@@ -52,14 +76,20 @@ pub fn context_from_app_json(app_json: &serde_json::Value) -> CompilationContext
 }
 
 /// Build a dependency app's compilation context from its `.app` NavxManifest
-/// metadata (`Runtime`/`Platform`/`Application`). `preproc_symbols` stays empty —
-/// the manifest does not record the symbols active at compile time (recovering
-/// per-app `#if` activation needs SymbolReference reconciliation, a later phase).
+/// metadata (`Runtime`/`Platform`/`Application`), and the preprocessor symbols it
+/// was compiled with when the manifest records them (`<PreprocessorSymbols>`,
+/// ENG-618: alc writes `app.json`'s and `/define`'s symbols there).
 pub fn context_from_metadata(meta: &crate::app_package::AppMetadata) -> CompilationContext {
     let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_string());
     CompilationContext {
-        preproc_symbols: BTreeSet::new(),
-        preproc_symbols_known: false,
+        preproc_symbols: meta
+            .preprocessor_symbols
+            .iter()
+            .flatten()
+            .cloned()
+            .collect(),
+        preproc_symbols_known: meta.preprocessor_symbols.is_some(),
+        preproc_symbols_compiled: meta.preprocessor_symbols.is_some(),
         runtime: non_empty(&meta.runtime),
         platform: non_empty(&meta.platform),
         application: non_empty(&meta.application),
@@ -93,6 +123,8 @@ mod tests {
             serde_json::from_str(r#"{"preprocessorSymbols":["CLEAN24","Foo"]}"#).unwrap();
         let c = context_from_app_json(&v);
         assert!(c.preproc_symbols_known);
+        // ENG-618: a workspace's build is still ours to choose (`alc /define`).
+        assert!(!c.preproc_symbols_compiled);
         let got: Vec<&str> = c.preproc_symbols.iter().map(String::as_str).collect();
         assert_eq!(got, ["CLEAN24", "Foo"]);
     }

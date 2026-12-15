@@ -425,6 +425,13 @@ pub enum Condition {
     /// failure codeunit: it runs only when the task fails. Does NOT fire by
     /// default ([`Route::fires_by_default`]); a may-traversal follows it.
     OnTaskFailure,
+    /// The subscriber's `[EventSubscriber]` is in some builds of its declaration
+    /// only, and which build this is cannot be told (ENG-618: workspace source,
+    /// whose symbols are ours to choose, or a package whose manifest records none,
+    /// or a guard the engine cannot decide). It may run, it need not: it does NOT
+    /// fire by default ([`Route::fires_by_default`]), so no must/always answer
+    /// rests on it; a may-traversal follows it.
+    SomeBuilds,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -572,11 +579,12 @@ impl Route {
     /// bound; they may runtime-skip but are NOT deferred by a caller binding step).
     /// Only `ManualBinding`/`AmbiguousDispatch`/`OnTaskFailure` cause the route to
     /// not fire by default (`OnTaskFailure`: a failure codeunit runs only when its
-    /// task fails).
+    /// task fails; `SomeBuilds`: a subscriber only some builds have, ENG-618).
     pub fn fires_by_default(&self) -> bool {
         !self.conditions.contains(&Condition::ManualBinding)
             && !self.conditions.contains(&Condition::AmbiguousDispatch)
             && !self.conditions.contains(&Condition::OnTaskFailure)
+            && !self.conditions.contains(&Condition::SomeBuilds)
     }
 
     /// The program object this route's target routine belongs to: its own
@@ -1302,6 +1310,31 @@ mod tests {
         assert!(
             !r_both.fires_by_default(),
             "[ManualBinding, Skip*] must NOT fire by default"
+        );
+    }
+
+    /// ENG-618: a subscriber only some builds have never carries a must answer.
+    /// An event edge whose one route is `SomeBuilds`, even with a skip flag that
+    /// alone fires by default: not in the must set (`default_reachable_routes`), in
+    /// the may set, and `ConditionalResolved`, not `Resolved` (never `unknown`).
+    ///
+    /// DISCRIMINATION: `fires_by_default` without its `SomeBuilds` clause -> the
+    /// route is in the must set and the edge `Resolved`.
+    #[test]
+    fn a_some_builds_subscriber_is_never_a_must_route() {
+        let mut route = src_route();
+        route.conditions = vec![Condition::SomeBuilds, Condition::SkipOnMissingLicense];
+        let edge = edge_with(
+            EdgeKind::EventFlow,
+            DispatchShape::Multicast,
+            SetCompleteness::Complete,
+            vec![route],
+        );
+        assert_eq!(edge.default_reachable_routes().count(), 0, "must set");
+        assert_eq!(edge.may_reachable_routes().count(), 1, "may set");
+        assert_eq!(
+            classify_obligation(&edge),
+            ObligationOutcome::ConditionalResolved
         );
     }
 

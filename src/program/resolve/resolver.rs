@@ -5543,6 +5543,7 @@ mod tests {
             workspace_friendless: false,
             lookup_pages: Default::default(),
             no_implicit_with_apps: Default::default(),
+            compiled_symbols: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         }
@@ -7917,6 +7918,7 @@ codeunit 50612 "MixedCU2"
                 skip_on_missing_license: false,
                 skip_on_missing_permission: false,
                 element_text: None,
+                builds: Default::default(),
             }],
             subscriber_instance_manual: false,
             publisher_kind: None,

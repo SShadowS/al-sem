@@ -494,6 +494,38 @@ fn a_symbol_only_table_is_unknown_with_its_gap() {
     assert_eq!(op(table("T Doc"), "delete")["triggersUnseen"], false);
 }
 
+/// ENG-618: an `[EventSubscriber]` in an `#if` arm its procedure is not in, in
+/// the workspace, whose build is ours to choose (`app.json` lists `SYM`, and
+/// `alc /define` may add more): only some builds have it, so the insert never
+/// `runs` on it. The procedure itself is in every build.
+///
+/// DISCRIMINATION (2026-12-14): `at_most_may` never downgrading -> red, the
+/// insert answers `runs`; green on revert. `fires_by_default` without its
+/// `SomeBuilds` clause alone leaves it green: `at_most_may` decides here.
+#[test]
+fn a_subscriber_attribute_only_some_builds_have_never_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"id":"e6180000-0000-0000-0000-0000000000f1","name":"TE Some","publisher":"probe","version":"1.0.0.0","preprocessorSymbols":["SYM"],"idRanges":[{"from":50600,"to":50699}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("a.al"),
+        "table 50600 \"G T\"\n{\n    fields { field(1; \"No.\"; Code[20]) { } }\n    keys { key(PK; \"No.\") { } }\n}\n\ncodeunit 50601 \"G Subs\"\n{\n#if SYM\n    [EventSubscriber(ObjectType::Table, Database::\"G T\", 'OnAfterInsertEvent', '', false, false)]\n#endif\n    local procedure Guarded(var Rec: Record \"G T\"; RunTrigger: Boolean)\n    begin\n    end;\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["events", "table", "--table=G T", "--format=json", "--"])
+        .arg(dir.path())
+        .output()
+        .expect("spawn alsem");
+    let v: Value = serde_json::from_slice(&out.stdout).expect("json");
+    let insert = &v["tables"][0]["operations"]["insert"];
+    assert_ne!(insert["answer"], "runs", "{insert:#}");
+    assert_ne!(insert["answer"], "none-observed", "{insert:#}");
+}
+
 /// An `[EventSubscriber]` the engine cannot read makes the operation it may
 /// be for `unknown`, with the subscriber named (a workspace written here: the
 /// shape is not valid for alc, it stands for any unread attribute).

@@ -116,21 +116,17 @@ pub enum Presence {
     No,
 }
 
-/// Whether a `#if` context holds under a known symbol set. A condition the
-/// lowerer kept whole (`"(A or B)"`) is not decided here.
-fn preproc_holds(
-    context: &[(String, bool)],
-    symbols: &std::collections::BTreeSet<String>,
-) -> Option<bool> {
-    let mut undecided = false;
-    for (sym, defined) in context {
-        if !sym.chars().all(|c| c.is_alphanumeric() || c == '_') {
-            undecided = true;
-        } else if symbols.contains(sym) != *defined {
-            return Some(false);
-        }
+use crate::snapshot::compilation::preproc_holds;
+
+/// `presence`, never `Yes` for a subscription the index found in some builds
+/// only (`Condition::SomeBuilds`, ENG-618): the two read the `#if`s apart, and
+/// neither may make a definite answer of the other's "may".
+fn at_most_may(presence: Presence, conditions: &[Condition]) -> Presence {
+    if presence == Presence::Yes && conditions.contains(&Condition::SomeBuilds) {
+        Presence::May
+    } else {
+        presence
     }
-    (!undecided).then_some(true)
 }
 
 /// A table or table-extension trigger of a record-operation family.
@@ -1046,7 +1042,10 @@ pub fn build(
             }
             let subscriber = located(loc(&s.subscriber), &decls);
             let preproc = node_context(node);
-            let presence = decls.presence(&subscriber, &preproc_active, &preproc);
+            let presence = at_most_may(
+                decls.presence(&subscriber, &preproc_active, &preproc),
+                conditions,
+            );
             let event = graph
                 .routines
                 .find(&s.subscriber)
@@ -1134,7 +1133,10 @@ pub fn build(
             skip_on_missing_license: conditions.contains(&Condition::SkipOnMissingLicense),
             skip_on_missing_permission: conditions.contains(&Condition::SkipOnMissingPermission),
             mixed_readings: s.conditional_any && conditions.is_empty(),
-            presence: decls.presence(&subscriber, &preproc_active, &preproc),
+            presence: at_most_may(
+                decls.presence(&subscriber, &preproc_active, &preproc),
+                conditions,
+            ),
             preproc,
             subscriber,
         });

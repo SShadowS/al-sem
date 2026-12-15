@@ -882,6 +882,9 @@ fn dispatch_shape_str(s: DispatchShape) -> &'static str {
 fn condition_str(conditions: &[Condition]) -> Option<&'static str> {
     if conditions.contains(&Condition::ManualBinding) {
         Some("manual_binding")
+    } else if conditions.contains(&Condition::SomeBuilds) {
+        // Before the skip flags: those fire by default, this does not (ENG-618).
+        Some("some_builds")
     } else if conditions.contains(&Condition::SkipOnMissingLicense) {
         Some("skip_on_missing_license")
     } else if conditions.contains(&Condition::SkipOnMissingPermission) {
@@ -1200,6 +1203,7 @@ mod tests {
             workspace_friendless: false,
             lookup_pages: Default::default(),
             no_implicit_with_apps: Default::default(),
+            compiled_symbols: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         };
@@ -1375,6 +1379,7 @@ mod tests {
             workspace_friendless: false,
             lookup_pages: Default::default(),
             no_implicit_with_apps: Default::default(),
+            compiled_symbols: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         };

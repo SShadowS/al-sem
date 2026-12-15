@@ -547,6 +547,12 @@ pub fn assemble_program_graph(
             .filter(|u| u.compilation.no_implicit_with)
             .filter_map(|u| dep.apps.find(&u.id))
             .collect(),
+        compiled_symbols: snap
+            .apps
+            .iter()
+            .filter(|u| u.compilation.preproc_symbols_compiled)
+            .filter_map(|u| Some((dep.apps.find(&u.id)?, u.compilation.preproc_symbols.clone())))
+            .collect(),
         abi_ingest_errors: dep.abi_ingest_errors.clone(),
         workspace_rows,
     };
@@ -2980,6 +2986,7 @@ codeunit 50301 "Preproc Dup Sig"
             skip_on_missing_license,
             skip_on_missing_permission: false,
             element_text: None,
+            builds: Default::default(),
         }
     }
 
