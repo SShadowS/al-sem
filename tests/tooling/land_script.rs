@@ -2787,6 +2787,44 @@ fn land_refuses_a_branch_or_base_naming_another_grammar() {
     untouched(&text);
 }
 
+/// ⟨TLS-358⟩ The landing tree must name the shared clone's grammar too, not only each tip:
+/// a docs branch forked while master named v1, master then bumped to v2, and the shared
+/// clone moved back to v1 by hand. The tip names v1 and the base (origin's master) verifies,
+/// but the merge carries master's v2 stamp: refused on the predicted merge, dry run or not,
+/// before the CDO slot is taken.
+///
+/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls358-364/proofs.md.
+#[test]
+fn land_refuses_a_landing_tree_naming_another_grammar() {
+    let r = repo();
+    let v1 = r.git(&r.grammar(), &["rev-parse", "v1"]);
+    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
+    crate::stamp_grammar(&r.main, &v1[..8], "v1");
+    git::run(&r.main, &["commit", "-qam", "grammar v1"]);
+    r.branch("tools/tls-61-docs", &[("docs.md", b"docs")]);
+    crate::stamp_grammar(&r.main, &v2[..8], "v2");
+    git::run(&r.main, &["commit", "-qam", "grammar v2"]);
+    git::run(&r.grammar(), &["checkout", "-q", "--detach", "v1"]);
+    for args in [
+        &["--dry-run", "tools/tls-61-docs"][..],
+        &["tools/tls-61-docs"],
+    ] {
+        let (code, text) = r.land(args, &[]);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(
+            text.contains("the landing tree (")
+                && text.contains(&format!(
+                    "names grammar {}, but land's grammar checkout goes to {}",
+                    &v2[..8],
+                    &v1[..8]
+                )),
+            "{args:?}: {text}"
+        );
+        assert!(r.landing_branches().is_empty(), "{text}");
+        assert!(!r.root.join("slot").exists(), "it took the slot: {text}");
+    }
+}
+
 /// ⟨TLS-228, Fable P2-3⟩ One land at a time, by the land lock (the CDO slot is
 /// not held for a whole landing on every path): a land that finds it held waits,
 /// and gives up after LAND_SLOT_TIMEOUT_S having changed nothing; once it is

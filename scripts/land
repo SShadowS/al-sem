@@ -23,7 +23,8 @@
 #             commit (its CACHE_VERSION_GRAMMAR stamp, verified against its
 #             node-types.sha256 in the shared clone's objects: `cdo-speed
 #             --revision-grammar`), and origin's master names one that verifies
-#             there too; with --push, the main checkout is clean. Prints
+#             there too; ⟨TLS-358⟩ so does the landing tree (the predicted merge,
+#             and again the real one after the merge); with --push, the main checkout is clean. Prints
 #             master's sha and the merge order. ⟨TLS-87⟩ Each branch that
 #             changes product code (or the CDO subset's own tests) has a
 #             pre-submit CDO record for its head tree (`cdo-gate --only
@@ -606,6 +607,15 @@ done
 grammar_of() { # <commit>: its grammar commit, or why not
     TREE_SITTER_AL_PATH="$grammar_shared" "$land_scripts/cdo-speed" --revision-grammar "$worktree" "$1" 2>&1 7>&- 8>&- 9>&-
 }
+# ⟨TLS-358⟩ landing_grammar_why <commit>: why the landing tree <commit> (the tips merged onto
+# master: the tree that is gated and pushed) does not name $grammar, or nothing. Its stamp is
+# whichever side's changed it last, so each tip naming $grammar does not settle it (a branch
+# forked before master's grammar bump, with the shared clone moved back).
+landing_grammar_why() {
+    local g
+    g=$(grammar_of "$1") || { echo "the landing tree (${1:0:8}): $g"; return 0; }
+    [[ "$g" == "$grammar" ]] || echo "the landing tree (${1:0:8}, the branches merged onto master) names grammar ${g:0:8}, but land's grammar checkout goes to ${grammar:0:8} (the shared clone's HEAD): move the shared clone to the grammar master names, or fix the stamp"
+}
 for ((i = 0; i < ${#branches[@]}; i++)); do
     g=$(grammar_of "${tips[i]}") || die "${branches[i]} (${tips[i]:0:8}): $g
 land: nothing was merged, and the CDO slot was not taken"
@@ -933,6 +943,10 @@ fi
 if ((dry_run)); then
     predict
     [[ -z "$two_step" ]] || { echo "land:   REFUSE: $two_step"; refuse=1; }
+    if ((!refuse)) && gwhy=$(landing_grammar_why "$prev") && [[ -n "$gwhy" ]]; then
+        echo "land:   REFUSE: $gwhy"
+        refuse=1
+    fi
     if ((!refuse)); then
         read_base
         if ((gh_ci)) && why=$(ci_yml_refusal "$prev") && [[ -n "$why" ]]; then
@@ -967,6 +981,10 @@ if ((!gh_ci)); then
     # moves anything (asked again after the merge; a merge that fails says so itself there).
     predict >/dev/null
     if ((!refuse)); then
+        # ⟨TLS-358⟩ Asked again after the merge, on the real landing commit.
+        gwhy=$(landing_grammar_why "$prev")
+        [[ -z "$gwhy" ]] || die "refused: $gwhy
+land: nothing was merged, and the CDO slot was not taken"
         read_base
         product_refusal "$prev"
         [[ -z "$refusal" ]] || die "$refusal
@@ -1174,6 +1192,8 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
     echo "land:   ${ids[i]}: merged (CHANGELOG.md: both sides' entries kept)"
 done
 landed=$(G rev-parse HEAD) || merge_failed "cannot read the merged commit"
+gwhy=$(landing_grammar_why "$landed")
+[[ -z "$gwhy" ]] || merge_failed "refused: $gwhy"
 ci_yml_why=""
 read_base
 if ((gh_ci)); then
