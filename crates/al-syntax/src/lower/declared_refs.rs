@@ -3,7 +3,7 @@
 //! written; which table and field it names is the engine's question
 //! (`engine::l4::declared_refs`).
 //!
-//! Shapes read (grammar v5.4.0, `88bb6871`): `page_field` (`name`, `source`),
+//! Shapes read (grammar v5.4.0, `3752d75d`): `page_field` (`name`, `source`),
 //! `aggregate_formula` (`function`, `target`) / `lookup_formula` (`target`) with a
 //! `calc_field_reference` and a `where_clause`; `table_relation_value` holding
 //! `table_relation_expression`s, `else_table_relation_fragment`s and
@@ -339,11 +339,12 @@ impl<'s> Walk<'s> {
             return Box::default();
         };
         if matches!(l.kind(), RawKind::PartSection | RawKind::PreprocSplitPart) {
-            // A split part: one target per arm.
+            // A split part: one target per arm. A qualified source (`KA.P`, grammar
+            // 3752d75d) names the page by its last segment, as `reference_name` reads it.
             return l
                 .children_by_field(FieldName::Source)
                 .into_iter()
-                .map(|s| self.text(s))
+                .map(|s| super::reference_name(s, self.source).into())
                 .collect();
         }
         let members: Vec<RawNode> = l

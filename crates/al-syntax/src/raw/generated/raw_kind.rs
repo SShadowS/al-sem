@@ -356,6 +356,7 @@ pub enum RawKind {
     PreprocParenthesizedExpression,
     PreprocPragmaOnly,
     PreprocRegion,
+    PreprocSplitAttribute,
     PreprocSplitBegin,
     PreprocSplitBlockCloseAfterEndif,
     PreprocSplitBlockEndInElse,
@@ -916,6 +917,7 @@ impl RawKind {
             "preproc_parenthesized_expression" => Some(RawKind::PreprocParenthesizedExpression),
             "preproc_pragma_only" => Some(RawKind::PreprocPragmaOnly),
             "preproc_region" => Some(RawKind::PreprocRegion),
+            "preproc_split_attribute" => Some(RawKind::PreprocSplitAttribute),
             "preproc_split_begin" => Some(RawKind::PreprocSplitBegin),
             "preproc_split_block_close_after_endif" => {
                 Some(RawKind::PreprocSplitBlockCloseAfterEndif)
@@ -1471,6 +1473,7 @@ impl RawKind {
             RawKind::PreprocParenthesizedExpression => "preproc_parenthesized_expression",
             RawKind::PreprocPragmaOnly => "preproc_pragma_only",
             RawKind::PreprocRegion => "preproc_region",
+            RawKind::PreprocSplitAttribute => "preproc_split_attribute",
             RawKind::PreprocSplitBegin => "preproc_split_begin",
             RawKind::PreprocSplitBlockCloseAfterEndif => "preproc_split_block_close_after_endif",
             RawKind::PreprocSplitBlockEndInElse => "preproc_split_block_end_in_else",
@@ -2006,6 +2009,7 @@ impl RawKind {
         RawKind::PreprocParenthesizedExpression,
         RawKind::PreprocPragmaOnly,
         RawKind::PreprocRegion,
+        RawKind::PreprocSplitAttribute,
         RawKind::PreprocSplitBegin,
         RawKind::PreprocSplitBlockCloseAfterEndif,
         RawKind::PreprocSplitBlockEndInElse,
@@ -2185,7 +2189,7 @@ impl RawKind {
 /// `build.rs` asserts the checked-in grammar matches, so a silent grammar swap
 /// fails the build.
 pub const GRAMMAR_NODE_TYPES_HASH: &str =
-    "bd718ce0ade498f882dc06ffa0adc21d898ffad4fb21b8b9903365438aa91514";
+    "8183c47bf80f9398ec1f5c04c5f1e85b62bfe7a4fab7197bbc8ca96dca881c59";
 
 /// Count of NAMED kinds (excludes `Error`). Sanity anchor for the coverage test.
-pub const NAMED_KIND_COUNT: usize = 518;
+pub const NAMED_KIND_COUNT: usize = 519;

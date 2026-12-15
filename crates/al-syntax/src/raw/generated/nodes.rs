@@ -2725,10 +2725,10 @@ impl<'t> RawDatabaseReference<'t> {
             .field(FieldName::Keyword)
             .and_then(RawObjectTypeKeyword::cast)
     }
-    pub fn table_name(self) -> Option<IdentifierOrIntegerOrQuotedIdentifier<'t>> {
+    pub fn table_name(self) -> Option<IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier<'t>> {
         self.0
             .field(FieldName::TableName)
-            .and_then(IdentifierOrIntegerOrQuotedIdentifier::cast)
+            .and_then(IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier::cast)
     }
 }
 
@@ -4273,15 +4273,15 @@ impl<'t> RawImplementationValue<'t> {
     pub fn node(self) -> RawNode<'t> {
         self.0
     }
-    pub fn implementation(self) -> Option<IdentifierOrQuotedIdentifier<'t>> {
+    pub fn implementation(self) -> Option<IdentifierOrQualifiedNameOrQuotedIdentifier<'t>> {
         self.0
             .field(FieldName::Implementation)
-            .and_then(IdentifierOrQuotedIdentifier::cast)
+            .and_then(IdentifierOrQualifiedNameOrQuotedIdentifier::cast)
     }
-    pub fn interface(self) -> Option<IdentifierOrQuotedIdentifier<'t>> {
+    pub fn interface(self) -> Option<IdentifierOrQualifiedNameOrQuotedIdentifier<'t>> {
         self.0
             .field(FieldName::Interface)
-            .and_then(IdentifierOrQuotedIdentifier::cast)
+            .and_then(IdentifierOrQualifiedNameOrQuotedIdentifier::cast)
     }
 }
 
@@ -6159,10 +6159,10 @@ impl<'t> RawPartSection<'t> {
             .field(FieldName::Name)
             .and_then(IdentifierOrQuotedIdentifier::cast)
     }
-    pub fn source(self) -> Option<IdentifierOrQuotedIdentifier<'t>> {
+    pub fn source(self) -> Option<IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier<'t>> {
         self.0
             .field(FieldName::Source)
-            .and_then(IdentifierOrQuotedIdentifier::cast)
+            .and_then(IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier::cast)
     }
 }
 
@@ -7791,6 +7791,37 @@ impl<'t> RawPreprocRegion<'t> {
 }
 
 #[derive(Copy, Clone)]
+pub struct RawPreprocSplitAttribute<'t>(pub(super) RawNode<'t>);
+impl<'t> RawPreprocSplitAttribute<'t> {
+    #[inline]
+    pub fn cast(n: RawNode<'t>) -> Option<Self> {
+        if n.kind() == RawKind::PreprocSplitAttribute {
+            Some(Self(n))
+        } else {
+            None
+        }
+    }
+    #[inline]
+    pub fn node(self) -> RawNode<'t> {
+        self.0
+    }
+    pub fn arguments(self) -> Vec<RawAttributeArguments<'t>> {
+        self.0
+            .children_by_field(FieldName::Arguments)
+            .into_iter()
+            .filter_map(RawAttributeArguments::cast)
+            .collect()
+    }
+    pub fn name(self) -> Vec<RawIdentifier<'t>> {
+        self.0
+            .children_by_field(FieldName::Name)
+            .into_iter()
+            .filter_map(RawIdentifier::cast)
+            .collect()
+    }
+}
+
+#[derive(Copy, Clone)]
 pub struct RawPreprocSplitBegin<'t>(pub(super) RawNode<'t>);
 impl<'t> RawPreprocSplitBegin<'t> {
     #[inline]
@@ -8455,11 +8486,11 @@ impl<'t> RawPreprocSplitPart<'t> {
             .filter_map(IdentifierOrQuotedIdentifier::cast)
             .collect()
     }
-    pub fn source(self) -> Vec<IdentifierOrQuotedIdentifier<'t>> {
+    pub fn source(self) -> Vec<IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier<'t>> {
         self.0
             .children_by_field(FieldName::Source)
             .into_iter()
-            .filter_map(IdentifierOrQuotedIdentifier::cast)
+            .filter_map(IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier::cast)
             .collect()
     }
 }
@@ -11005,10 +11036,10 @@ impl<'t> RawUsercontrolSection<'t> {
             .field(FieldName::Name)
             .and_then(IdentifierOrQuotedIdentifier::cast)
     }
-    pub fn source(self) -> Option<IdentifierOrQuotedIdentifier<'t>> {
+    pub fn source(self) -> Option<IdentifierOrQualifiedNameOrQuotedIdentifier<'t>> {
         self.0
             .field(FieldName::Source)
-            .and_then(IdentifierOrQuotedIdentifier::cast)
+            .and_then(IdentifierOrQualifiedNameOrQuotedIdentifier::cast)
     }
 }
 
