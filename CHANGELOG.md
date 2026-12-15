@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-635: a test pins that a freshness check keeps the revision's engine and grammar)
+
+- `Manifest::check_against` (the freshness check the MCP front end runs) drops the observation's `meta:`
+  entries and keeps the published revision's: the engine and grammar that built a revision are not disk
+  inputs, and the front end may be another binary than the engine child. Without that, a revision built by
+  another engine version or grammar would read as stale when no file moved. The existing tests use one
+  binary on both sides, so they caught only a deleted insert, never meta values or keys that differ. Two
+  lib tests now do. `mcp::freshness::tests::a_revision_another_binary_built_is_fresh_when_no_file_moved`
+  pins the use: the front end's own check, stat-cached and with `verify`, of a descriptor whose
+  `meta:engine` and `meta:grammar` differ from the checker's. And
+  `engine::resident::manifest::tests::a_freshness_check_keeps_the_revisions_engine_and_grammar` pins the
+  rule key by key: a revision with synthetic meta values and a newer binary's `meta:` key is fresh and
+  keeps its meta entries; so is one whose descriptor lacks any one `meta:` key (an older engine child's,
+  read by a newer front end, which must not add its own value). Tests only; the binary does not change.
+
 ### Added (ENG-634: tests pin that a revision's stamp names its engine and grammar)
 
 - The resident engine's inputs stamp (`al-sem-manifest-v1:...`) hashes the build's `meta:engine` (the
@@ -17,6 +32,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `the_stamp_moves_with_the_engine_and_the_grammar`): both build paths' manifests, in both universes,
   carry this binary's engine and grammar, and a same-length change to either value alone moves the stamp.
   Tests only; the binary does not change.
+
+### Fixed (ENG-628: a name another app's table takes is not decided by a version that may not run)
+
+- When a dependency is missing or loaded below the version an app requires, the engine already
+  warned and made a MISS unsure (ENG-584). A HIT was still trusted. Take a parens-less name (no
+  parentheses): `if R.Ping then`, or a page's bare `if Ping then`. If another app's table took it as
+  a field or a procedure, the loaded version decided the answer. But the required version may hold a
+  field where the loaded one holds a procedure, or the reverse. alc 18.0.41 compiles both. So prove
+  gave a definite `yes` or `no` from code that may not run. Now such a site is one unresolved call
+  (`unknown`). This covers:
+  - a procedure hit;
+  - a field hit, which was dropped as a value read;
+  - a record operation named like such a field (ENG-25's rule, through ENG-625's);
+  - a listed name like `GuiAllowed` that such a field takes (in a report dataitem, over the request
+    page table's writing `GuiAllowed()`);
+  - a bare name in a table extension of such a table (its own record, not an implicit-record
+    place);
+  - a field such a table declares twice under `#if` with different numbers (the lookup names no
+    one field, which read as no field).
+  The bare-name check skips a record whose implicit `with` is off, as the resolver does. A record
+  operation's table triggers (`OnDelete`) are no procedure hit: `if R.Delete then` still deletes.
+- A field that a GUID-targeted table extension (`#<app id>#T`, from symbols) declares now counts
+  as a field the table may have, as such an extension's procedures already did. A parens-less record
+  operation of that name (`if R.Delete then`) is one unresolved call, not a certain delete. This
+  holds for complete closures too.
+- Not changed here: a bare name inside `with R do` never searches R's table (ENG-639, older than
+  this change).
+- Only names without parentheses: with parentheses, every version that compiles holds a procedure.
+  The cost: with a dependency missing or too old, EVERY parens-less read of another app's table
+  field (`if R.Blocked then`) is now `unknown`, because the version that runs may hold a procedure
+  of that name. Only the GUID-extension rule reaches a workspace whose dependencies are all loaded as declared (CDO, DO). Split out: a
+  field ADDED in the required version (ENG-636), and the old version's procedure bodies (ENG-637).
 
 ### Fixed (TLS-360: cdo-speed's grammar-stamp reader could read a stamp inside a comment)
 
