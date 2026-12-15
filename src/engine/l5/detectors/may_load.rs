@@ -38,7 +38,6 @@ use std::collections::{HashMap, HashSet};
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::call_site_loads;
 use crate::engine::record_state;
 use crate::program::body::features::{
     FlowFact, PCFNNode, PCallSite, PCallee, PVarAssignment, PathHint,
@@ -86,10 +85,23 @@ pub(crate) fn record_may_be_loaded_at(
         .record_operations
         .iter()
         .any(|o| !w.seen.contains(o.id.as_str()) && w.op_effect(o).is_some());
-    let unseen_call = routine
-        .call_sites
-        .iter()
-        .any(|c| !w.seen.contains(c.id.as_str()) && w.vars.iter().any(|v| w.call_may_load(c, v)));
+    // sol r1 (2) on ENG-508: a bare call loading the caller's own `Rec` counts here only before `op` (a `case`
+    // label call after the write is not in the tree either), and only with no whole assignment of it between
+    // the call and `op` (Fable r3: `case true of LoadLater(): ...; end; Rec := N; Modify();` stays reported).
+    // Other calls keep master's unordered rule.
+    let unseen_call = routine.call_sites.iter().any(|c| {
+        !w.seen.contains(c.id.as_str())
+            && w.vars.iter().any(|v| {
+                let bare_own = super::before_anchor(&c.source_anchor, &op.source_anchor)
+                    && !routine.var_assignments.iter().any(|a| {
+                        !a.lhs_is_member
+                            && a.lhs_name.eq_fold_identifier(v)
+                            && super::before_anchor(&c.source_anchor, &a.source_anchor)
+                            && super::before_anchor(&a.source_anchor, &op.source_anchor)
+                    });
+                call_may_load_with(ctx, routine, c, v, bare_own)
+            })
+    });
     if unseen_op || unseen_call {
         return true;
     }
@@ -154,6 +166,7 @@ fn walk_to<'a>(
     }
     let mut w = Walk {
         ctx,
+        routine,
         vars,
         target_id: &op.id,
         ops: routine
@@ -185,6 +198,8 @@ struct LoopFrame {
 
 struct Walk<'a> {
     ctx: &'a DetectorContext<'a>,
+    /// The walked routine: a bare call of it may run on its own `Rec` (ENG-508).
+    routine: &'a ModelRoutine,
     vars: Vec<String>,
     target_id: &'a str,
     ops: HashMap<&'a str, &'a ModelRecordOperation>,
@@ -439,7 +454,7 @@ impl<'a> Walk<'a> {
 
     /// [`call_may_load`] with this walk's context.
     fn call_may_load(&self, cs: &PCallSite, v: &str) -> bool {
-        call_may_load(self.ctx, cs, v)
+        call_may_load(self.ctx, self.routine, cs, v)
     }
 
     /// The assignment at `pos` (one row per value it may take: ENG-175's conditional leaves).
@@ -527,8 +542,27 @@ impl<'a> Walk<'a> {
 /// caller's record, Fable r1; never a platform method, Fable r2), or is handed it other than by
 /// a resolved by-value parameter (`Clear` leaves a well-defined state, as `Init`; a by-var out
 /// parameter, `GetCriterion(Edited)`, the callee's, unknown). Shared with the object-wide
-/// global rule ([`super::record_loaded::GlobalLoads`], ENG-179).
-pub(crate) fn call_may_load(ctx: &DetectorContext, cs: &PCallSite, v: &str) -> bool {
+/// global rule ([`super::record_loaded::GlobalLoads`], ENG-179). A bare call of a table routine
+/// `routine` to a table procedure runs on its own `Rec`, as `Rec.Proc()` does (ENG-508), and loads it only when
+/// the procedure's summary loads its `Rec` (`call_site_loads`' bare tier; sol r1 (1): `NoLoad()` is no reload).
+pub(crate) fn call_may_load(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    v: &str,
+) -> bool {
+    call_may_load_with(ctx, routine, cs, v, true)
+}
+
+/// [`call_may_load`], with ENG-508's bare tier (a bare call loading the caller's own `Rec`) counted only when
+/// `bare_own` holds.
+fn call_may_load_with(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    v: &str,
+    bare_own: bool,
+) -> bool {
     let named = |t: &str| {
         crate::record_ops::receiver_key_text(t)
             .trim_matches('"')
@@ -561,5 +595,5 @@ pub(crate) fn call_may_load(ctx: &DetectorContext, cs: &PCallSite, v: &str) -> b
             return true;
         }
     }
-    call_site_loads(ctx, cs, v)
+    super::call_site_loads_with(ctx, routine, cs, v, bare_own)
 }

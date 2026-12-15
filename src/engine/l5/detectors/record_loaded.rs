@@ -116,7 +116,7 @@ pub(crate) fn global_loads<'a>(ctx: &'a DetectorContext) -> &'a GlobalLoads {
                 })
                     // Loaded through a call (a `var` helper, a table procedure on it,
                     // `SetTable`): Fable r2 on ENG-179.
-                    && !r.call_sites.iter().any(|c| call_may_load(ctx, c, x))
+                    && !r.call_sites.iter().any(|c| call_may_load(ctx, r, c, x))
             };
             for a in &r.var_assignments {
                 if globals.contains(&a.lhs_name)
@@ -146,7 +146,8 @@ pub(crate) fn global_loads<'a>(ctx: &'a DetectorContext) -> &'a GlobalLoads {
                     let n = crate::record_ops::receiver_key_text(t)
                         .trim_matches('"')
                         .fold_identifier();
-                    if globals.contains(&n) && !touched.contains(&n) && call_may_load(ctx, c, &n) {
+                    if globals.contains(&n) && !touched.contains(&n) && call_may_load(ctx, r, c, &n)
+                    {
                         touched.insert(n);
                     }
                 }

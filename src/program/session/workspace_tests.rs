@@ -656,6 +656,65 @@ fn consistent_marks_follow_edits(mode: MemoryMode) {
     assert_eq!(kinds(&cold(&ws)), [Mark, Mark]);
 }
 
+const UW_USE: &str = "codeunit 50173 \"UW Use\"\n{\n    procedure Go()\n    var\n        R: Record \"CS Row\";\n    begin\n        with R do\n            Message('a');\n    end;\n}\n";
+
+/// ENG-508 (ENG-509): a call inside `with` carries `PCallSiteRare::under_with`, which, like `consistent`, is
+/// outside `PCallSite`'s `PartialEq` but inside the model text. So: the text sees a flipped flag; a refresh after
+/// an unrelated body edit (the `with` routine's rows come from the cache) and after an edit that removes the
+/// `with` equals a cold build; and the cold build holds the expected count each time. Proof (2026-12-11):
+/// `RowCache::rows_for` clearing `under_with` on the reused rows fails both modes at the unrelated edit; restored,
+/// green.
+fn under_with_follows_edits(mode: MemoryMode) {
+    let ws = Ws::new(&[
+        ("Row.Table.al", CS_ROW),
+        ("Use.Codeunit.al", UW_USE),
+        ("Other.Codeunit.al", CS_OTHER),
+    ]);
+    let under_with = |x: &CrossAppProgram| -> usize {
+        x.resolved
+            .workspace
+            .routines
+            .iter()
+            .flat_map(|r| r.call_sites.iter())
+            .filter(|c| c.under_with())
+            .count()
+    };
+    let cold = |ws: &Ws| {
+        assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+            .expect("cold model")
+    };
+    let mut a = cold(&ws);
+    assert_eq!(under_with(&a), 1, "precondition: one call under `with`");
+    let before = model_text(&a);
+    for r in &mut a.resolved.workspace.routines {
+        for c in &mut r.call_sites {
+            if let Some(rare) = c.rare.as_deref_mut() {
+                rare.under_with = !rare.under_with;
+            }
+        }
+    }
+    assert_ne!(before, model_text(&a), "the model text sees a flipped flag");
+
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.edit("Other.Codeunit.al", "Message('a')", "Message('b')");
+    let r = refresh_and_compare(&mut s, &ws, "an unrelated edit reuses the `with` rows");
+    assert_eq!(r.class, ChangeClass::BodyOnly);
+    assert!(
+        rows(&r).workspace_reused > 0,
+        "precondition: rows came from the cache"
+    );
+    assert_eq!(under_with(&cold(&ws)), 1);
+    ws.edit(
+        "Use.Codeunit.al",
+        "        with R do\n            Message('a');",
+        "        Message('a');",
+    );
+    let r = refresh_and_compare(&mut s, &ws, "the `with` is gone");
+    assert_eq!(r.class, ChangeClass::BodyOnly);
+    assert_eq!(under_with(&cold(&ws)), 0);
+}
+
 /// The harness itself: two cold builds of one workspace give the same text
 /// (so a difference below is the session's, not the build's), and the first
 /// refresh is a cold build (P).
@@ -2531,6 +2590,7 @@ in_both_modes!(
     dependency_text_is_extracted_once_per_package,
     background_starts_and_loaded_only_tables_follow_edits,
     consistent_marks_follow_edits,
+    under_with_follows_edits,
     declared_refs_follow_column_and_relation_edits,
     declared_rows_stay_shared_across_refreshes,
     a_duplicate_object_is_refused_then_built_again,
