@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-634: tests pin that a revision's stamp names its engine and grammar)
+
+- The resident engine's inputs stamp (`al-sem-manifest-v1:...`) hashes the build's `meta:engine` (the
+  driver version) and `meta:grammar` (the linked grammar's `node-types.sha256`) entries, so a change to
+  either moves every revision's stamp. GRM-06's speed check showed it: `alsem_impact`'s `revision` line was
+  the only part of its answer that moved with the grammar. No test held this. Two lib tests now do
+  (`engine::resident::manifest::tests::every_build_manifest_names_this_engine_and_grammar`,
+  `the_stamp_moves_with_the_engine_and_the_grammar`): both build paths' manifests, in both universes,
+  carry this binary's engine and grammar, and a same-length change to either value alone moves the stamp.
+  Tests only; the binary does not change.
+
 ### Fixed (TLS-360: cdo-speed's grammar-stamp reader could read a stamp inside a comment)
 
 - `scripts/cdo-speed` found a revision's grammar by matching the one-line
