@@ -3745,18 +3745,13 @@ fn speed_json_names_each_sides_own_grammar() {
                 .unwrap_or_else(|| panic!("{what}: no {k} in {json}: {text}"))
                 .clone()
         };
-        (field("grammar"), field("grammars"))
+        // ⟨TLS-361⟩ Only `grammars` (both sides); the old one-sha `grammar` is gone.
+        assert!(json.get("grammar").is_none(), "{what}: {json}");
+        field("grammars")
     };
     let nothing = || ();
-    let null = (serde_json::Value::Null, serde_json::Value::Null);
-    // ⟨TLS-357 step 1⟩ `grammar` keeps master's shape (the head's, one sha); `grammars` names
-    // both sides.
-    let pair = |b: &str, h: &str| {
-        (
-            serde_json::json!(h),
-            serde_json::json!({"base": b, "head": h}),
-        )
-    };
+    let null = serde_json::Value::Null;
+    let pair = |b: &str, h: &str| serde_json::json!({"base": b, "head": h});
     let one = pair(&shared, &shared);
     assert_eq!(grammar("one clone", &[], &nothing), one);
     // ⟨TLS-357⟩ This tree's cdo-gate writes its proof from this speed.json's `grammars`

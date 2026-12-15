@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole, so a `/*` inside one is no comment) and matches the item itself over any spaces and line
   breaks; it still refuses unless there is exactly one.
 
+### Removed (TLS-361: cdo-speed's TLS-357 step-1 compatibility pieces)
+
+- `scripts/cdo-speed` no longer has `grammar_dir` (the live grammar clone, kept only for an older
+  cdo-before-after), `bin_dir`'s side label is now required (its default served an older
+  ir-cache-acceptance), and speed.json no longer writes the old one-sha `grammar` field: cdo-gate's
+  proof reads `grammars` (both sides) since TLS-357 step 2, and no script or test read the old field.
+
 ### Fixed (TLS-357 step 2: cdo-speed's callers use each side's own grammar)
 
 - `scripts/cdo-before-after` builds each side's binaries and its census against that side's grammar,

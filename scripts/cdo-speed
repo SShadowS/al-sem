@@ -2328,17 +2328,6 @@ def grammar_clone(repo):
         "..", "tree-sitter-al"))
 
 
-def grammar_dir(repo, archive):
-    """The live grammar clone, for master's cdo-before-after census build only.
-    shortcut: kept so that caller works with this cdo-speed (TLS-349's two-step rule);
-    TLS-357 step 2 moves it to its side's snapshot and deletes this."""
-    if os.environ.get("TREE_SITTER_AL_PATH"):
-        return os.environ["TREE_SITTER_AL_PATH"]
-    if archive:
-        return grammar_clone(repo)
-    return os.path.join(repo, "tree-sitter-al")
-
-
 # ⟨TLS-357⟩ Where a revision names its grammar: the commit in its CACHE_VERSION_GRAMMAR
 # stamp (`...-<hex>-native`, the grammar-upgrade skill sets it) and the sha256 of that
 # commit's `src/node-types.json` in the sidecar (al-syntax's build.rs checks the same).
@@ -2928,7 +2917,7 @@ def commit_inputs(repo, sha, side):
     return rev, toolchain, build_suffix(archive_src(root), rev, toolchain)
 
 
-def bin_dir(repo, sha, side="the side"):
+def bin_dir(repo, sha, side):
     """⟨TLS-198⟩ The cache folder of commit `sha`'s release-fast binaries:
     `bin/<sha>-g<grammar commit>-r<compilers>` (`commit_inputs`), or `None` when that
     build has more inputs than those (`build_suffix`): `cached_binary` then builds for
@@ -5132,13 +5121,13 @@ def main():
                   heat_void=[dict(block=b, why=w) for b, w in heat_void()])
         verdict = "A/A"
     # ⟨TLS-323⟩ The grammars the two sides were built with, ⟨TLS-357⟩ each the one its commit
-    # names: `grammars` {base, head}, and `grammar` the head's (the shape cdo-gate's proof has
-    # read since TLS-323); both null when a side's build key did not hold: then a PASS proves
-    # nothing about their commits (cdo-gate writes no proof).
+    # names: `grammars` {base, head}; null when a side's build key did not hold: then a PASS
+    # proves nothing about their commits (cdo-gate writes no proof). ⟨TLS-361⟩ The old
+    # one-sha `grammar` field is gone: nothing reads it since TLS-357 step 2.
     grammars = (dict(base=KEYED[base_exe], head=KEYED[head_exe])
                 if KEYED.get(base_exe) and KEYED.get(head_exe) else None)
     name, value = result(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
-                       grammar=grammars and grammars["head"], grammars=grammars,
+                       grammars=grammars,
                        # ⟨TLS-330⟩ Judged under one, a PASS proves nothing either.
                        test_hooks=[k for k in (*TEST_HOOKS, "CDO_GATE_CGROUP", "CDO_GATE_MEMINFO")
                                    if k in os.environ],
