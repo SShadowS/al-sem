@@ -32,6 +32,15 @@
 //! (`ValidateModify`'s Validate, `FieldSetValidateInsert`, `TransferValidateInsert`). DISCRIMINATION:
 //! `Validate` put back in d11's `MUTATING_OPS` fails (1) with exactly those three lines "reported, not
 //! marked"; reverted, green.
+//!
+//! ENG-508 (2026-12-08): `param_loads` follows a table procedure's bare call to another procedure of its table,
+//! so `ReceiverBareCall` (design row ENG-186 (2), step 4a's cell) is no longer reported; its marker moved.
+//! DISCRIMINATION: `param_loads`' bare callers entry off reports exactly that line again (the same break
+//! reports `ViaWrapper` in `cli_eng508_bare_calls`).
+//!
+//! ENG-243 (2026-12-08): a by-value RecordRef shares the caller's record (BC 28.4, bc-probes P15), so
+//! `ByValueRecordRef` (design row ENG-243, step 4a's cell) is no longer reported; its marker moved.
+//! DISCRIMINATION: `shares_argument` without its RecordRef arm reports exactly that line again.
 
 use std::collections::BTreeSet;
 
@@ -691,20 +700,20 @@ codeunit 72130 "Pin Calls"
         A.Modify(); // @d11
     end;
 
-    // ENG-243; step 4a.
+    // ENG-243; fixed by ENG-243 (design step 4a's cell).
     procedure ByValueRecordRef()
     var RR: RecordRef;
     begin
         Load(RR);
-        RR.Modify(); // @d11
+        RR.Modify();
     end;
 
-    // ENG-186 (2); step 4a.
+    // ENG-186 (2); fixed by ENG-508 (design step 4a's cell).
     procedure ReceiverBareCall()
     var X: Record "Pin T";
     begin
         X.A();
-        X.Modify(); // @d11
+        X.Modify();
     end;
 
     // A callee pointing its by-var RecordRef at a record (`param_loads`' platform-loader seed, ENG-488).

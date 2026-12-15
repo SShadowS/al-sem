@@ -674,8 +674,8 @@ fn reported_with(dir: &Path, extra: &[&str]) -> BTreeSet<String> {
 /// `ByValueField`; the reload guard off reports `ReloadedField`; a bare call not run on the caller's `Rec` drops
 /// `TableProcWrite`; a validate-event subscriber's `var Rec` not read drops `SubscriberWrite`. Each restored,
 /// passes. Fable r1 round (2026-12-08), all restored and green: the `FieldRef.Validate` skip off reports
-/// `FieldRefLoaded`; `bare_call_loads_rec` off reports `ReloadByCallField` (found by this row: `call_site_loads`
-/// reads member calls only, ENG-508); the whole-record assignment clause off reports `ReloadByCopyField`;
+/// `FieldRefLoaded`; `bare_call_loads_rec` off reports `ReloadByCallField` (ENG-508 moved that rule into
+/// `call_site_loads`'s bare tier 3; its break reports `ReloadByCallField` again, 2026-12-08); the whole-record assignment clause off reports `ReloadByCopyField`;
 /// `op_never_runs` off reports `DeadWriteField`; the routines walked in `routine_by_id`'s hash order cites the
 /// trigger's own `Modify` instead of the helper's in 3 runs of 3 (`TwoWitnessWrite`'s evidence). Fable r2: a field
 /// write counted as a whole-record assignment (`!lhs_is_member` off) drops `FieldWriteThenWrite`; restored, green.

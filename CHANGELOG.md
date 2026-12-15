@@ -2581,6 +2581,88 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   jobs ran in instructions x0.70 of master's (measured on the earlier head 54b8368f8 against 449ebcbd0,
   two readings each side, within 0.03 %), with the same peak memory.
 
+### Fixed (ENG-243: d11 and d21 read a by-value RecordRef as the caller's own record)
+
+- AL does not copy a RecordRef. A user procedure that takes one by value works on the caller's record, so a
+  procedure that loads it loads the caller's. A by-value `Record` is a copy. Both were measured on BC 28.4
+  (`tests/bc-probes/eng187-record-state`, P15a-c). A callee that opens a RecordRef the caller never opened
+  shares it too (P15d-e). A callee that replaces its handle (`R := Other`, `R.Close()`, `Clear(R)`) does not:
+  the caller's RecordRef is as before the call (P15f-h, added after Fable r1).
+- d11 (Modify without Get) and d21 (read without load) used to count only a `var` parameter as a load of the
+  caller's record (`takes_by_var`). The path walk already said "may load" for a RecordRef argument, so the two
+  halves of the shared answer disagreed and `Load(RR); RR.Modify();` stayed a false d11.
+- The rule is now `detectors::shares_argument`: a `var` parameter, or a RecordRef parameter taken by value
+  that the callee never assigns, closes or clears (`rebinds_record_ref`: `R := X`, `R.Close` with or without
+  parentheses, `Clear(R)` bare or as `System.Clear(R)`; order is ignored, which keeps the finding).
+  The source-order rule and the per-run summary (`param_loads`) both read it, so a load two by-value hops deep
+  counts too. ENG-499's `validate_writes` reads the same rule for its writes. No `Validate` finding can reach a
+  RecordRef that way today, because d11 judges `Validate` on a `Record` only.
+- After sol r1, four narrow rules keep findings the first version silenced:
+  - an argument spelled `this.X` names the global `X`, so it credits no load to a local `X` that shadows it
+    (`binding_source`);
+  - a load or call that no path runs (`if false then R.FindFirst()`, after an `exit`) seeds nothing in the
+    per-run summary (`may_load::never_run_ids`, one walk per routine). This applies to `var` parameters too;
+  - a callee that hands its by-value RecordRef on to a `var` parameter may have it replaced there, so it shares
+    nothing (ENG-511's summaries will read what the receiver does);
+  - a caller that may rebind its own RecordRef anywhere (`Find(RR); RR.Close(); RR.Open(..)`) gets no credit
+    from a by-value call either.
+- After sol r2: only a RecordRef the caller declares (a local or parameter) is shared by value. Any routine of
+  the object may reopen a global, so a global gets no credit. A call no path runs credits no load in the
+  source-order rule either, and an operation the statement tree holds no node for (a `case` label) counts
+  as never run when it sits in dead code.
+- `gap_eng187_pin_today`'s `ByValueRecordRef` row (design row ENG-243, step 4a's cell) loses its d11 marker:
+  an intended removal of a false d11.
+- Tests: `tests/cli/cli_eng243_byvalue_recordref.rs` (d11 rows only: d21 judges `TestField` and `CalcFields`,
+  which the rows do not use on a RecordRef). Its doc comment lists the discrimination proofs.
+- Measured (`scripts/cdo-before-after 52ff923da 2d42f4406`, 2026-12-08): nothing moves on CDO (2,138 primary
+  and 31,216 `--scope all` findings, 0 fingerprints added or removed) or on the DO workspace (2,187 and 31,189,
+  0 added or removed); the call graph is unchanged on both.
+
+### Fixed (ENG-508: d11 and d21 read a bare table-procedure call as a call on the routine's own `Rec`)
+
+- In a table routine, a bare call to a table procedure (`LoadMe();`) runs on the routine's own `Rec`, just as
+  `Rec.LoadMe()` does. d11 (Modify without Get) and d21 (read without load) counted only the `Rec.LoadMe()`
+  spelling as a possible load. Now one helper, `detectors::bare_call_record`, gives the bare spelling the same
+  answer in every reader:
+  - the source-order rule (`call_site_loads`): `Rec := N; LoadMe(); Modify();` is no longer reported;
+  - the path walk (`call_may_load`): a bare table-procedure call reloads `Rec` only when the procedure loads its
+    own `Rec` (its load summary; sol r1: `Rec := N; NoLoad(); Modify();` stays reported). The walk's fallback
+    for calls its tree does not hold (a `case` label) counts such a bare call only before the operation and with
+    no whole assignment of `Rec` in between (sol r1, Fable r3: a reloading call after the write, or one whose
+    load `Rec := N` discards, does not hide it). The member spelling `Rec.NoLoad()` keeps master's
+    looser reading, carded ENG-575;
+  - the per-run summary (`param_loads`): a table procedure that loads its `Rec` through a bare call loads
+    its callers' record, so `X.Wrapper(); X.Modify();` is no longer reported. Not when the caller assigns its
+    whole `Rec` after that call (sol r1: `Saved := Rec; LoadMe(); Rec := Saved;` restores the unloaded record,
+    and ENG-499's `Validate` finding stays). A bare call reads a second summary, `param_loads_at_exit`, which
+    keeps a load only when the routine does not assign the whole variable after it (sol r2: a bare call to
+    `Saved := Rec; Rec.Get(1); Rec := Saved;` loads nothing for its caller, as on master, and `X.Wrapper()`
+    over such a callee neither). This is ENG-186 (2), a false
+    finding the d11/d21 design meant to fix in step 4a. Its row in `gap_eng187_pin_today` (`ReceiverBareCall`)
+    loses its d11 marker: an intended removal of a false d11. ENG-186 keeps only its part (1).
+- Only a call that resolves to a table procedure counts. A bare platform call (`Message('x')`) is no load, and in
+  dependency code, where calls have no edges, no bare call counts: without an edge `Message` looks like a table
+  procedure, and counting it would silence real findings. ENG-184 (b) gives dependency calls their edges; the
+  rule then reads them with no change.
+- ENG-499's `validate_writes` drops its own copy of this rule and uses `call_site_loads` for loads.
+- A bare call inside `with X do` is never read as a LOAD of `Rec` (ENG-509, folded in; sol r1): AL looks the
+  name up among `X`'s members first, so the call may run on `X`. The call site now records that it stands
+  under a `with` (`PCallSite::under_with`, kept in its rare part: CDO and DO have no `with`). d11 then keeps
+  `with Other do LoadMe(); Rec.Modify();`. As a WRITE it stays a maybe, as on master: ENG-499 follows a bare
+  call under `with` as a possible write of the validated record, so `with Rec do SaveMe();` in an OnValidate
+  stays reported (and `with Other do SaveMe();` too, until ENG-576 binds the name through the `with` target).
+  Since ENG-595 the resolver leaves such a call unresolved when the calling object declares the name, so the
+  write path now follows that object's own procedure of the name for a bare call under `with` the resolver left
+  unresolved (orchestrator ruling); it also keeps `with E do SaveMe();` where `E`'s table has no `SaveMe`.
+- Not covered, carded:
+  - pages (ENG-510): a page's bare call to a page procedure that loads the page's `Rec` is not read as a load.
+- Measured with `cdo-before-after` from eebc3002b to 012a7d76b (the reviewed head): 0 findings added or removed
+  on CDO (2138 primary, 31216 all) and on DO (2187 primary, 31189 all). No detector moved and the call graph did
+  not change. Neither workspace has the shape today, so the tests are the proof that the rule fires.
+- Tests: `tests/cli/cli_eng508_bare_calls.rs` (d11 and d21 rows) and a unit test in
+  `detectors::edge_unknown_tests`. Their doc comments list the discrimination proofs (each break red, then
+  restored and green).
+
 ### Fixed (ENG-499: d11 reports an unloaded `Validate` whose validation writes the record)
 
 - ENG-185 stopped d11 reporting `Validate`, because a `Validate` writes no row itself. But the field's
@@ -2625,7 +2707,6 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   - calls inside dependency code, which have no call edges in the detectors' model (ENG-184 (b)). A
     dependency OnValidate is seen through its own operations only, and a write after any call there that
     names the record counts as reloaded, because such a call "may load" it;
-  - a bare call inside `with` (ENG-508);
   - `#if` arms under different routine ids, a call dead only by a constant branch or `exit`, and a validate
     subscriber whose record parameter is not named `Rec` (ENG-573).
 - New module: `src/engine/l5/detectors/validate_writes.rs`. It works out "may this routine persist this record
@@ -2645,6 +2726,33 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     here.
   - The `Resolved` filter and the body checks have no proof of their own.
 - No fingerprint changed. The new findings get new ids (`d11/<routine>/<Validate op>`).
+
+### Removed (ENG-495: the event-flow maps that kept one publisher per event id)
+
+- `EventFlowIndexes.publisher_by_event` and `publishers_by_subscriber` (built from it), with their getters
+  `get_publisher_of_event` and `get_publishers_for_subscriber`, are gone. They kept the last publisher of an event
+  id only, and one id can have two publishers: two `#if` arms that declare the same event with different
+  parameters (alc 18.0.41 compiles each build; the model lists both publishers under one id, as `events fanout`
+  shows). Overloaded events in one build are not the cause: alc refuses them (AL0155), while plain overloads
+  compile (probes under `/work/.al-sem/engine-notes/eng495/`, kept in the container). Outside tests only the
+  memory tally read the maps, and the getters had no caller, so no analysis answer changes (findings,
+  `explain`/`prove`/`digest`, `events fanout`/`chains`); the next reader cannot pick them up by mistake. The
+  retained-census row `context.event_flow_indexes` (`ALSEM_RETAINED_CENSUS=1`, on stderr) no longer counts the
+  two maps, so it reports fewer bytes and allocations wherever an event has a publisher (sol r1). The publishers
+  of an event are the keys of `events_by_publisher` that list it (ENG-257's scope pass already reads it that
+  way).
+- Tests: `event_flow::tests::build_indexes_keeps_every_publisher_of_a_shared_event_id` pins both publishers of
+  one id in `events_by_publisher` (break: the builder keeping one publisher per event id fails it with
+  `["PInt"]`, and ENG-257's `compute_chain_report_primary_scope_keeps_every_publisher_of_a_shared_event` with
+  `[Some("depA")]`; reverted, green). The two tests of the removed maps and getters went with them; the getter
+  test keeps its `get_subscribers_of_event` half. `cli_eng495_shared_event_id` asks the source → model step for
+  the shape the unit tests state by hand (sol r1): an event declared in two `#if` arms reaches `alsem events
+  fanout` as two publishers with one event id (break: the model keeping one symbol per id fails it; reverted,
+  green).
+- Measured with `cdo-before-after` from master 6dd9f236d to fe554f97c: 0 findings added or removed on CDO
+  (2138 primary, 31216 all) and on DO (2187 primary, 31189 all), no detector moved, and unknown call edges stay
+  0, as the removal promises. `cdo-speed` over the same pair (pinned `taskset -c 0-5`): instructions x1.0003 for the model build and
+  x0.9996 for the rounds' total (PASS).
 
 ### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
 

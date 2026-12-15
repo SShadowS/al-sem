@@ -6,11 +6,13 @@
 //!
 //! [`RecordPersists`] answers "may routine R persist its record variable V" (`record_state::l4_role` =
 //! `persistsCurrent`: `Modify`, `Insert`, `Rename`) for every (routine, variable) pair at once: the direct
-//! persists, propagated backwards over a resolved by-`var` binding and a resolved table procedure called on
-//! a record, bare or as `V.Proc()`. A worklist, so cycle-safe with no depth bound, as
+//! persists, propagated backwards over a resolved binding that shares the caller's record (`shares_argument`:
+//! by `var`, or a by-value RecordRef the callee does not replace, ENG-243) and a resolved table procedure
+//! called on a record, bare or as `V.Proc()`. A worklist, so cycle-safe with no depth bound, as
 //! `record_loaded::param_loads`. A "may" fact: branching is ignored, except that an operation no path reaches
 //! (`may_load::op_never_runs`) writes nothing. Every uncertainty (no body, an incomplete parse, a callee not
-//! `Resolved`, a by-value argument) proves nothing, so no finding. Not followed (cards): a write by a subscriber
+//! `Resolved` (except a bare call under `with` the resolver leaves unresolved because the calling object declares
+//! the name: its own procedure is followed, a maybe-write), a by-value `Record` argument) proves nothing, so no finding. Not followed (cards): a write by a subscriber
 //! of an event the OnValidate raises; a call inside dependency code, which has no call edges in the detectors'
 //! model, so a dependency OnValidate is seen through its own operations only.
 
@@ -22,11 +24,11 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::may_load::op_never_runs;
 use crate::engine::l5::detectors::{
     anchor_of, before_anchor, binding_source, call_site_loads, callee_loads_param,
-    receiver_name_lc, receiver_procedure, takes_by_var,
+    receiver_name_lc, shares_argument,
 };
 use crate::engine::l5::finding::EvidenceStep;
 use crate::program::body::features::{PAnchor, PCallSite, PCallee};
-use crate::program::model::calls::CallEdge;
+use crate::program::model::calls::{CallEdge, UnknownReason};
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{Model, ModelRoutine};
 
@@ -67,6 +69,24 @@ impl RecordPersists {
         // callee pair → the caller pairs (with the call site) that hand it their record.
         let mut callers: HashMap<Key, Vec<(Key, String)>> = HashMap::new();
         let mut resets = Resets::default();
+        // (object id, lowercased name) → the object's procedures run on a record (a receiver row), for a bare
+        // call under `with` the resolver leaves unresolved.
+        let mut own_procedures: HashMap<(&str, String), Vec<&ModelRoutine>> = HashMap::new();
+        for p in model.workspace.routines.iter().filter(|p| usable(p)) {
+            if p.kind == "procedure" && receiver_name_lc(p).is_some() {
+                own_procedures
+                    .entry((p.object_id.as_str(), p.name.fold_identifier()))
+                    .or_default()
+                    .push(p);
+            }
+        }
+        let bare_unresolved: std::collections::HashSet<&str> = model
+            .calls
+            .edges
+            .iter()
+            .filter(|e| e.resolution == Resolution::Unknown(UnknownReason::BareUnresolved))
+            .map(|e| e.callsite_id.as_str())
+            .collect();
         for r in model.workspace.routines.iter().filter(|r| usable(r)) {
             for op in &r.record_operations {
                 let var = op.record_variable_name.fold_identifier();
@@ -93,64 +113,90 @@ impl RecordPersists {
                     PCallee::Member { receiver, .. } => {
                         Some(receiver.trim_matches('"').fold_identifier())
                     }
+                    // A write is a "maybe": inside `with X do` the bare call may still run on `Rec` (`with Rec do
+                    // SaveMe();`), so it is followed; `bare_call_record`'s `with` answer serves loads only.
                     PCallee::Bare { .. } => receiver_name_lc(r),
                     _ => None,
                 };
-                let Some(c) = ctx
-                    .resolved_call_edge_by_callsite
-                    .get(&cs.id)
-                    .filter(|e| e.resolution == Resolution::Resolved)
-                    .and_then(|e| e.to.as_deref())
-                    .and_then(|to| ctx.routine_by_id.get(to))
-                    .filter(|c| usable(c))
-                else {
-                    continue;
-                };
-                // sol r1 (4): one record handed to two `var` parameters is one record under two names; the
-                // callee may load it through one and write it through the other, which the per-parameter
-                // summary cannot see. Such a source is handed nothing. Fable r3 (P2-B): the receiver of a
-                // table procedure is a name too (`LoadAndSave(Rec)` loads `O`, writes `Rec`).
-                let by_var: Vec<Option<String>> = cs
-                    .argument_bindings
-                    .iter()
-                    .enumerate()
-                    .map(|(i, b)| takes_by_var(c, b).then(|| binding_source(cs, i)).flatten())
-                    .collect();
-                // A table procedure run on a record: `V.Proc()`, or a bare `Proc()` on the caller's own `Rec`.
-                let run_on = on.filter(|_| receiver_procedure(ctx, cs).is_some());
-                // The reload check last: it scans the routine's call sites (Fable r2: first, it ran for every
-                // resolved call, quadratic in a routine's call sites).
-                if let Some(on) = run_on.clone()
-                    && let Some(n) = receiver_name_lc(c)
-                    && !by_var.iter().flatten().any(|s| *s == on)
-                    && !resets.before(ctx, r, &on, &cs.source_anchor)
-                {
-                    callers
-                        .entry((c.id.clone(), n))
-                        .or_default()
-                        .push(((r.id.clone(), on), cs.id.clone()));
-                }
-                for (i, b) in cs.argument_bindings.iter().enumerate() {
-                    let Some(source) = by_var[i].clone() else {
-                        continue;
-                    };
-                    if by_var.iter().flatten().filter(|s| **s == source).count() > 1
-                        || run_on.as_ref() == Some(&source)
+                let edge = ctx.resolved_call_edge_by_callsite.get(&cs.id);
+                let callees: Vec<&ModelRoutine> = match (edge, &cs.callee) {
+                    (Some(e), _) if e.resolution == Resolution::Resolved => {
+                        e.to.as_deref()
+                            .and_then(|to| ctx.routine_by_id.get(to).copied())
+                            .filter(|c| usable(c))
+                            .into_iter()
+                            .collect()
+                    }
+                    // ENG-508 (orchestrator ruling, after ENG-595): a bare call under `with` whose name the
+                    // calling object declares is left unresolved (`WithScopeGuard`: AL binds the name to the
+                    // `with` target's members first). It may still run the own procedure on `Rec`, so it is a
+                    // maybe-write. The model edge does not keep the reason (`program_calls::map_unknown` folds
+                    // `WithScopeGuard` into `BareUnresolved`), so the route is told by its three conditions: under
+                    // `with`, `BareUnresolved`, and the own object declares the name (the lookup is empty
+                    // otherwise). shortcut: `with Other do SaveMe()` counts too, until ENG-576 binds the name
+                    // through the `with` target's members.
+                    // The context's edge map keeps targeted edges only, so the unresolved one is read from the
+                    // model's edges.
+                    (None, PCallee::Bare { name })
+                        if cs.under_with() && bare_unresolved.contains(cs.id.as_str()) =>
                     {
-                        continue;
+                        own_procedures
+                            .get(&(r.object_id.as_str(), name.fold_identifier()))
+                            .cloned()
+                            .unwrap_or_default()
                     }
-                    if resets.before(ctx, r, &source, &cs.source_anchor) {
-                        continue;
-                    }
-                    if let Some(p) =
-                        c.variables.own().iter().find(|v| {
-                            v.is_parameter && v.parameter_index == Some(b.parameter_index)
+                    _ => Vec::new(),
+                };
+                for c in callees {
+                    // sol r1 (4): one record handed to two `var` parameters is one record under two names; the
+                    // callee may load it through one and write it through the other, which the per-parameter
+                    // summary cannot see. Such a source is handed nothing. Fable r3 (P2-B): the receiver of a
+                    // table procedure is a name too (`LoadAndSave(Rec)` loads `O`, writes `Rec`). ENG-243: a
+                    // by-value RecordRef the callee does not rebind shares its record too, so it is one of these
+                    // names. That arm reaches no finding today: the chain starts at a `Record` (a trigger's or
+                    // subscriber's `Rec`), which cannot bind a RecordRef parameter.
+                    let by_var: Vec<Option<String>> = cs
+                        .argument_bindings
+                        .iter()
+                        .enumerate()
+                        .map(|(i, b)| {
+                            binding_source(r, cs, i).filter(|s| shares_argument(ctx, r, s, c, b))
                         })
+                        .collect();
+                    // A table procedure run on a record: `V.Proc()`, or a bare `Proc()` on the caller's own `Rec`.
+                    let run_on = on.clone().filter(|_| receiver_name_lc(c).is_some());
+                    // The reload check last: it scans the routine's call sites (Fable r2: first, it ran for every
+                    // resolved call, quadratic in a routine's call sites).
+                    if let Some(on) = run_on.clone()
+                        && let Some(n) = receiver_name_lc(c)
+                        && !by_var.iter().flatten().any(|s| *s == on)
+                        && !resets.before(ctx, r, &on, &cs.source_anchor)
                     {
                         callers
-                            .entry((c.id.clone(), p.name.fold_identifier()))
+                            .entry((c.id.clone(), n))
                             .or_default()
-                            .push(((r.id.clone(), source), cs.id.clone()));
+                            .push(((r.id.clone(), on), cs.id.clone()));
+                    }
+                    for (i, b) in cs.argument_bindings.iter().enumerate() {
+                        let Some(source) = by_var[i].clone() else {
+                            continue;
+                        };
+                        if by_var.iter().flatten().filter(|s| **s == source).count() > 1
+                            || run_on.as_ref() == Some(&source)
+                        {
+                            continue;
+                        }
+                        if resets.before(ctx, r, &source, &cs.source_anchor) {
+                            continue;
+                        }
+                        if let Some(p) = c.variables.own().iter().find(|v| {
+                            v.is_parameter && v.parameter_index == Some(b.parameter_index)
+                        }) {
+                            callers
+                                .entry((c.id.clone(), p.name.fold_identifier()))
+                                .or_default()
+                                .push(((r.id.clone(), source), cs.id.clone()));
+                        }
                     }
                 }
             }
@@ -264,11 +310,10 @@ fn first_reset(ctx: &DetectorContext, routine: &ModelRoutine, var_lc: &str) -> O
         // A field write (`X.R := 1`, `lhs_name` then the member's name) is no whole-record assignment.
         !a.lhs_is_member && a.lhs_name.eq_fold_identifier(var_lc)
     });
-    let calls = routine.call_sites.iter().filter(|cs| {
-        call_site_loads(ctx, cs, var_lc)
-            || bare_call_loads_rec(ctx, routine, cs, var_lc)
-            || firm_clear_of(cs, var_lc)
-    });
+    let calls = routine
+        .call_sites
+        .iter()
+        .filter(|cs| call_site_loads(ctx, routine, cs, var_lc) || firm_clear_of(cs, var_lc));
     ops.map(|o| &o.source_anchor)
         .chain(assigns.map(|a| &a.source_anchor))
         .chain(calls.map(|cs| &cs.source_anchor))
@@ -289,22 +334,6 @@ fn firm_clear_of(cs: &PCallSite, var_lc: &str) -> bool {
                 .fold_identifier()
                 == var_lc
         })
-}
-
-/// A bare call in a table routine to a table procedure, which runs on the caller's own `Rec` (`var_lc` names
-/// it), whose body loads its `Rec`: `ReloadMe(); Modify();` in an OnValidate. `call_site_loads` reads member
-/// calls only.
-fn bare_call_loads_rec(
-    ctx: &DetectorContext,
-    routine: &ModelRoutine,
-    cs: &PCallSite,
-    var_lc: &str,
-) -> bool {
-    matches!(cs.callee, PCallee::Bare { .. })
-        && receiver_name_lc(routine).as_deref() == Some(var_lc)
-        && receiver_procedure(ctx, cs)
-            .and_then(|c| receiver_name_lc(c).map(|n| (c, n)))
-            .is_some_and(|(c, n)| callee_loads_param(ctx, c, &n))
 }
 
 /// The routes a record operation runs (its trigger and table-event edges), by operation id, for the

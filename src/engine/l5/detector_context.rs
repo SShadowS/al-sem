@@ -1231,6 +1231,10 @@ pub struct DetectorContext<'v> {
     /// the resolved callees it hands the record to (`detectors::record_loaded::param_loads`).
     /// Built on first use (d11/d21), once per run.
     pub(crate) param_loads: std::sync::OnceLock<std::collections::HashSet<(String, String)>>,
+    /// ENG-508 (sol r2): the pairs a routine still holds loaded at its end (no whole assignment of the
+    /// variable after the load). Read for bare table-procedure calls.
+    pub(crate) param_loads_at_exit:
+        std::sync::OnceLock<std::collections::HashSet<(String, String)>>,
     /// ENG-179: the routines of each object that may load one of its globals
     /// (`detectors::record_loaded::global_loads`). Built on first use, once per run.
     pub(crate) global_loads:
@@ -1286,6 +1290,7 @@ impl<'v> DetectorContext<'v> {
             call_site_by_id,
             fingerprint_index,
             param_loads: std::sync::OnceLock::new(),
+            param_loads_at_exit: std::sync::OnceLock::new(),
             global_loads: std::sync::OnceLock::new(),
         };
         // #160 §4.1.5: the borrowed maps print as `context.*` here, under the
@@ -2373,17 +2378,11 @@ fn census_context(c: &DetectorArtifacts) {
     );
     let f = &c.event_flow_indexes;
     let mut flow = Tally::default();
-    flow.buf::<(String, String)>(f.publisher_by_event.len())
-        .strs(f.publisher_by_event.iter().flat_map(|(k, v)| [k, v]))
-        .buf::<(String, String)>(f.event_name_by_event.len())
+    flow.buf::<(String, String)>(f.event_name_by_event.len())
         .strs(f.event_name_by_event.iter().flat_map(|(k, v)| [k, v]))
         .buf::<String>(f.primary_routines.len())
         .strs(&f.primary_routines);
-    for m in [
-        &f.events_by_publisher,
-        &f.subscribers_by_event,
-        &f.publishers_by_subscriber,
-    ] {
+    for m in [&f.events_by_publisher, &f.subscribers_by_event] {
         flow.buf::<(String, Vec<String>)>(m.len())
             .strs(m.keys())
             .bufs(m.values())

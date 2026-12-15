@@ -554,6 +554,9 @@ pub struct PCallSiteRare {
     /// resolution, never by the body walk. Here, not on [`PCallSite`], because such calls are
     /// rare and a byte there is 0.7 MiB on CDO (`row_sizes_stay_put`).
     pub consistent: Option<crate::record_ops::ConsistentSite>,
+    /// ENG-509 (folded into ENG-508): the call stands inside a `with X do` (any `with`). AL looks a bare name up
+    /// among `X`'s members first, so a bare call there may run on `X`, not on the routine's own `Rec`.
+    pub under_with: bool,
 }
 
 /// The parameter index a table method's implicit `Rec` depends on: `Rec` is the
@@ -618,6 +621,12 @@ impl PCallSite {
     #[must_use]
     pub fn implicit_receiver(&self) -> Option<&str> {
         self.rare.as_deref()?.implicit_receiver.as_deref()
+    }
+
+    /// [`PCallSiteRare::under_with`].
+    #[must_use]
+    pub fn under_with(&self) -> bool {
+        self.rare.as_deref().is_some_and(|r| r.under_with)
     }
 
     /// [`PCallSiteRare::ternary_holders`], empty when there is none.

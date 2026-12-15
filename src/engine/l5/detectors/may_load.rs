@@ -38,7 +38,6 @@ use std::collections::{HashMap, HashSet};
 use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::call_site_loads;
 use crate::engine::record_state;
 use crate::program::body::features::{
     FlowFact, PCFNNode, PCallSite, PCallee, PVarAssignment, PathHint,
@@ -86,10 +85,23 @@ pub(crate) fn record_may_be_loaded_at(
         .record_operations
         .iter()
         .any(|o| !w.seen.contains(o.id.as_str()) && w.op_effect(o).is_some());
-    let unseen_call = routine
-        .call_sites
-        .iter()
-        .any(|c| !w.seen.contains(c.id.as_str()) && w.vars.iter().any(|v| w.call_may_load(c, v)));
+    // sol r1 (2) on ENG-508: a bare call loading the caller's own `Rec` counts here only before `op` (a `case`
+    // label call after the write is not in the tree either), and only with no whole assignment of it between
+    // the call and `op` (Fable r3: `case true of LoadLater(): ...; end; Rec := N; Modify();` stays reported).
+    // Other calls keep master's unordered rule.
+    let unseen_call = routine.call_sites.iter().any(|c| {
+        !w.seen.contains(c.id.as_str())
+            && w.vars.iter().any(|v| {
+                let bare_own = super::before_anchor(&c.source_anchor, &op.source_anchor)
+                    && !routine.var_assignments.iter().any(|a| {
+                        !a.lhs_is_member
+                            && a.lhs_name.eq_fold_identifier(v)
+                            && super::before_anchor(&c.source_anchor, &a.source_anchor)
+                            && super::before_anchor(&a.source_anchor, &op.source_anchor)
+                    });
+                call_may_load_with(ctx, routine, c, v, bare_own)
+            })
+    });
     if unseen_op || unseen_call {
         return true;
     }
@@ -116,7 +128,7 @@ fn walk_to<'a>(
     ctx: &'a DetectorContext<'a>,
     op: &'a ModelRecordOperation,
 ) -> Option<Walk<'a>> {
-    let tree = routine.statement_tree.as_deref()?;
+    routine.statement_tree.as_deref()?;
     let target = op.record_variable_name.fold_identifier();
     // The tracked variables: the target, then (closing over whole-variable copies) every variable
     // copied into a tracked one.
@@ -145,6 +157,57 @@ fn walk_to<'a>(
             })
         })
         .collect();
+    walk(routine, ctx, &op.id, vars, entry)
+}
+
+/// ENG-243 (sol r1 (2)): the ids of `routine`'s operations and call sites that no path runs (after an `exit`, a
+/// terminating `Error`, a constant condition's other branch), as [`op_never_runs`] answers one operation. Empty
+/// with no tree, or when the walk gave up. One walk tracking no variable, so it asks no call summary: the
+/// summary's own builder may call it.
+pub(crate) fn never_run_ids<'a>(
+    routine: &'a ModelRoutine,
+    ctx: &'a DetectorContext<'a>,
+) -> HashSet<&'a str> {
+    let Some(w) = walk(routine, ctx, "", Vec::new(), Vec::new()).filter(|w| !w.gave_up) else {
+        return HashSet::new();
+    };
+    // An operation or call the tree holds no node for (a `case` label) never runs when it lies in a
+    // node no path reaches.
+    let in_dead = |a: &crate::program::body::features::PAnchor| {
+        let at = (a.start_line, a.start_column);
+        w.dead_ranges
+            .iter()
+            .any(|&(sl, sc, el, ec)| (sl, sc) <= at && at < (el, ec))
+    };
+    let unseen_dead = routine
+        .record_operations
+        .iter()
+        .map(|o| (o.id.as_str(), &o.source_anchor))
+        .chain(
+            routine
+                .call_sites
+                .iter()
+                .map(|c| (c.id.as_str(), &c.source_anchor)),
+        )
+        .filter(|(id, a)| !w.seen.contains(id) && in_dead(a))
+        .map(|(id, _)| id);
+    w.seen
+        .difference(&w.live)
+        .copied()
+        .chain(unseen_dead)
+        .collect()
+}
+
+/// The walk over `routine`'s tree from `entry` (one state per tracked variable in `vars`), stopping
+/// state at `target_id`. `None` with no tree.
+fn walk<'a>(
+    routine: &'a ModelRoutine,
+    ctx: &'a DetectorContext<'a>,
+    target_id: &'a str,
+    vars: Vec<String>,
+    entry: Vec<bool>,
+) -> Option<Walk<'a>> {
+    let tree = routine.statement_tree.as_deref()?;
     let mut rows: HashMap<(u32, u32), Vec<&PVarAssignment>> = HashMap::new();
     for a in &routine.var_assignments {
         if vars.contains(&a.lhs_name) {
@@ -154,8 +217,9 @@ fn walk_to<'a>(
     }
     let mut w = Walk {
         ctx,
+        routine,
         vars,
-        target_id: &op.id,
+        target_id,
         ops: routine
             .record_operations
             .iter()
@@ -170,6 +234,8 @@ fn walk_to<'a>(
         at_target: None,
         loops: Vec::new(),
         seen: HashSet::new(),
+        live: HashSet::new(),
+        dead_ranges: Vec::new(),
         gave_up: false,
         branch: None,
     };
@@ -185,6 +251,8 @@ struct LoopFrame {
 
 struct Walk<'a> {
     ctx: &'a DetectorContext<'a>,
+    /// The walked routine: a bare call of it may run on its own `Rec` (ENG-508).
+    routine: &'a ModelRoutine,
     vars: Vec<String>,
     target_id: &'a str,
     ops: HashMap<&'a str, &'a ModelRecordOperation>,
@@ -194,6 +262,10 @@ struct Walk<'a> {
     loops: Vec<LoopFrame>,
     /// The operation and call-site ids the walk reached.
     seen: HashSet<&'a str>,
+    /// Those of [`Self::seen`] reached on a path that runs (ENG-243, sol r1 (2)).
+    live: HashSet<&'a str>,
+    /// The source ranges of the nodes no path reaches (sol r2 (4): a `case` label is no node).
+    dead_ranges: Vec<(u32, u32, u32, u32)>,
     gave_up: bool,
     /// While a [`PathHint::CondOp`] condition is walked for one branch: `true` for
     /// `then`, `false` for `else`. A leaf missed on that branch loads nothing.
@@ -276,6 +348,7 @@ impl<'a> Walk<'a> {
 
     /// Code no path reaches loads nothing: its operations and calls count as seen.
     fn mark_seen(&mut self, n: &PCFNNode) {
+        self.dead_ranges.extend(n.source_range);
         for id in [&n.operation_id, &n.callsite_id].into_iter().flatten() {
             if let Some(o) = self.ops.get(id.as_str()) {
                 self.seen.insert(o.id.as_str());
@@ -354,6 +427,7 @@ impl<'a> Walk<'a> {
                 // (Fable r2).
                 if let Some(cs) = n.callsite_id.as_deref().and_then(|id| self.calls.get(id)) {
                     self.seen.insert(cs.id.as_str());
+                    self.live.insert(cs.id.as_str());
                 }
                 self.leaves(n, st, depth);
                 None
@@ -369,6 +443,9 @@ impl<'a> Walk<'a> {
                     .and_then(|id| self.ops.get(id).copied())
                 {
                     self.seen.insert(op.id.as_str());
+                    if st.is_some() {
+                        self.live.insert(op.id.as_str());
+                    }
                     if op.id == self.target_id {
                         self.at_target = join(self.at_target.take(), &st);
                     }
@@ -405,6 +482,7 @@ impl<'a> Walk<'a> {
                 {
                     self.seen.insert(cs.id.as_str());
                     if let Some(s) = st.as_mut() {
+                        self.live.insert(cs.id.as_str());
                         for (i, v) in self.vars.iter().enumerate() {
                             if self.call_may_load(cs, v) {
                                 s[i] = true;
@@ -439,7 +517,7 @@ impl<'a> Walk<'a> {
 
     /// [`call_may_load`] with this walk's context.
     fn call_may_load(&self, cs: &PCallSite, v: &str) -> bool {
-        call_may_load(self.ctx, cs, v)
+        call_may_load(self.ctx, self.routine, cs, v)
     }
 
     /// The assignment at `pos` (one row per value it may take: ENG-175's conditional leaves).
@@ -527,8 +605,27 @@ impl<'a> Walk<'a> {
 /// caller's record, Fable r1; never a platform method, Fable r2), or is handed it other than by
 /// a resolved by-value parameter (`Clear` leaves a well-defined state, as `Init`; a by-var out
 /// parameter, `GetCriterion(Edited)`, the callee's, unknown). Shared with the object-wide
-/// global rule ([`super::record_loaded::GlobalLoads`], ENG-179).
-pub(crate) fn call_may_load(ctx: &DetectorContext, cs: &PCallSite, v: &str) -> bool {
+/// global rule ([`super::record_loaded::GlobalLoads`], ENG-179). A bare call of a table routine
+/// `routine` to a table procedure runs on its own `Rec`, as `Rec.Proc()` does (ENG-508), and loads it only when
+/// the procedure's summary loads its `Rec` (`call_site_loads`' bare tier; sol r1 (1): `NoLoad()` is no reload).
+pub(crate) fn call_may_load(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    v: &str,
+) -> bool {
+    call_may_load_with(ctx, routine, cs, v, true)
+}
+
+/// [`call_may_load`], with ENG-508's bare tier (a bare call loading the caller's own `Rec`) counted only when
+/// `bare_own` holds.
+fn call_may_load_with(
+    ctx: &DetectorContext,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    v: &str,
+    bare_own: bool,
+) -> bool {
     let named = |t: &str| {
         crate::record_ops::receiver_key_text(t)
             .trim_matches('"')
@@ -561,5 +658,5 @@ pub(crate) fn call_may_load(ctx: &DetectorContext, cs: &PCallSite, v: &str) -> b
             return true;
         }
     }
-    call_site_loads(ctx, cs, v)
+    super::call_site_loads_with(ctx, routine, cs, v, bare_own)
 }

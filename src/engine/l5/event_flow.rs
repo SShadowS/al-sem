@@ -6,9 +6,10 @@
 //!   - `EventKind` + `event_kind_of` (business/internal pass-through, else
 //!     integration default — "trigger"/"unknown"/"integration" all map to
 //!     "integration").
-//!   - `EventFlowIndexes` + `build_event_flow_indexes` — the six lookup tables.
-//!   - `get_subscribers_of_publisher` / `get_publishers_for_subscriber` /
-//!     `get_subscribers_of_event` / `get_publisher_of_event`.
+//!   - `EventFlowIndexes` + `build_event_flow_indexes` — the four lookup tables.
+//!   - `get_subscribers_of_publisher` / `get_subscribers_of_event`. (ENG-495 removed
+//!     `publisher_by_event` / `publishers_by_subscriber` and their getters: they kept
+//!     one publisher per event id, and `#if` arms can give one id two publishers.)
 //!   - `FanoutEntry` / `FanoutCoverage` + `compute_fanout` (the fan-out list with
 //!     the tri-state coverage states) + `compute_fanout_report`.
 //!   - `walk_event_chain` (the bounded transitive event-chain walk) +
@@ -29,8 +30,8 @@
 //! al-sem freezes every derived list with `[...set].sort(compareStrings)`
 //! (byte-order, ASCII). The Rust port uses `BTreeMap`/`BTreeSet` keyed by `String`
 //! (whose `Ord` is byte-order, matching `compareStrings`) so every value list and
-//! every key iteration is already sorted into output. `event_name_by_event` and
-//! `publisher_by_event` are `BTreeMap` too; `primary_routines` is a `BTreeSet`.
+//! every key iteration is already sorted into output. `event_name_by_event` is a
+//! `BTreeMap` too; `primary_routines` is a `BTreeSet`.
 //! No `HashMap` iteration order reaches output.
 //!
 //! === walk_event_chain bounds (LOCKED, mirrored from al-sem) ===
@@ -158,19 +159,17 @@ pub struct FanoutEntry {
     pub coverage: FanoutCoverage,
 }
 
-/// The six event-flow lookup tables. Every value list is SORTED (byte order); the
+/// The four event-flow lookup tables. Every value list is SORTED (byte order); the
 /// `BTreeMap`/`BTreeSet` keys iterate in byte order too — matching al-sem's
-/// `sortedFreeze`.
+/// `sortedFreeze`. An event id can have several publishers (`#if` arms with different
+/// signatures, ENG-495): the publishers of an event are the keys of `events_by_publisher`
+/// that list it.
 #[derive(Debug, Clone, Default)]
 pub struct EventFlowIndexes {
-    /// EventId → publisher RoutineId (when present).
-    pub publisher_by_event: BTreeMap<String, String>,
     /// Publisher RoutineId → sorted unique EventIds it publishes.
     pub events_by_publisher: BTreeMap<String, Vec<String>>,
     /// EventId → sorted unique subscriber RoutineIds.
     pub subscribers_by_event: BTreeMap<String, Vec<String>>,
-    /// Subscriber RoutineId → sorted unique publisher RoutineIds.
-    pub publishers_by_subscriber: BTreeMap<String, Vec<String>>,
     /// EventId → event name (node labels for `walk_event_chain`).
     pub event_name_by_event: BTreeMap<String, String>,
     /// RoutineIds whose analysis role is primary (NOT in the dep set).
@@ -180,12 +179,11 @@ pub struct EventFlowIndexes {
 /// Build the event-flow indexes from the L3 event graph + the routine set + the
 /// dependency-routine set (source-only ⇒ empty dep set ⇒ every routine primary).
 ///
-/// - `events_by_publisher` / `event_name_by_event` / `publisher_by_event` come
-///   from `event_graph.events` (publisher routine + name + kind label).
-/// - `subscribers_by_event` / `publishers_by_subscriber` come from
-///   `event_graph.edges` where `resolution == "resolved"` ONLY (unresolved edges
-///   are excluded — a maybe/unknown edge does NOT prove a subscriber/publisher
-///   relationship).
+/// - `events_by_publisher` / `event_name_by_event` come from `event_graph.events`
+///   (publisher routine + name + kind label).
+/// - `subscribers_by_event` comes from `event_graph.edges` where
+///   `resolution == "resolved"` ONLY (unresolved edges are excluded — a
+///   maybe/unknown edge does NOT prove a subscriber/publisher relationship).
 /// - `primary_routines` = routines whose id is NOT in `dep_routine_ids`
 ///   (al-sem `roleOf(r) != "dependency"`).
 pub fn build_event_flow_indexes(
@@ -193,7 +191,6 @@ pub fn build_event_flow_indexes(
     routines: &[ModelRoutine],
     dep_routine_ids: &BTreeSet<String>,
 ) -> EventFlowIndexes {
-    let mut publisher_by_event: BTreeMap<String, String> = BTreeMap::new();
     let mut events_by_publisher_set: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut event_name_by_event: BTreeMap<String, String> = BTreeMap::new();
 
@@ -207,7 +204,6 @@ pub fn build_event_flow_indexes(
     for ev in &event_graph.events {
         event_name_by_event.insert(ev.id.clone(), ev.event_name.clone());
         if let Some(pub_routine) = &ev.publisher_routine_id {
-            publisher_by_event.insert(ev.id.clone(), pub_routine.clone());
             events_by_publisher_set
                 .entry(pub_routine.clone())
                 .or_default()
@@ -216,7 +212,6 @@ pub fn build_event_flow_indexes(
     }
 
     let mut subscribers_by_event_set: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut publishers_by_subscriber_set: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for e in &event_graph.edges {
         if e.resolution != "resolved" {
             continue;
@@ -225,12 +220,6 @@ pub fn build_event_flow_indexes(
             .entry(e.event_id.clone())
             .or_default()
             .insert(e.subscriber_routine_id.clone());
-        if let Some(pubr) = publisher_by_event.get(&e.event_id) {
-            publishers_by_subscriber_set
-                .entry(e.subscriber_routine_id.clone())
-                .or_default()
-                .insert(pubr.clone());
-        }
     }
 
     // Freeze BTreeSet → sorted Vec (BTreeSet already iterates in byte order).
@@ -241,10 +230,8 @@ pub fn build_event_flow_indexes(
     };
 
     EventFlowIndexes {
-        publisher_by_event,
         events_by_publisher: freeze(events_by_publisher_set),
         subscribers_by_event: freeze(subscribers_by_event_set),
-        publishers_by_subscriber: freeze(publishers_by_subscriber_set),
         event_name_by_event,
         primary_routines,
     }
@@ -270,15 +257,6 @@ pub fn get_subscribers_of_publisher(publisher: &str, ix: &EventFlowIndexes) -> V
     out.into_iter().collect()
 }
 
-/// The publishers (already sorted) a subscriber routine listens to. Mirrors
-/// al-sem `getPublishersForSubscriber` (returns the frozen sorted list, or empty).
-pub fn get_publishers_for_subscriber(subscriber: &str, ix: &EventFlowIndexes) -> Vec<String> {
-    ix.publishers_by_subscriber
-        .get(subscriber)
-        .cloned()
-        .unwrap_or_default()
-}
-
 /// The subscribers (already sorted) of a single event. Mirrors al-sem
 /// `getSubscribersOfEvent`.
 pub fn get_subscribers_of_event(event_id: &str, ix: &EventFlowIndexes) -> Vec<String> {
@@ -286,12 +264,6 @@ pub fn get_subscribers_of_event(event_id: &str, ix: &EventFlowIndexes) -> Vec<St
         .get(event_id)
         .cloned()
         .unwrap_or_default()
-}
-
-/// The publisher routine of a single event, if any. Mirrors al-sem
-/// `getPublisherOfEvent`.
-pub fn get_publisher_of_event(event_id: &str, ix: &EventFlowIndexes) -> Option<String> {
-    ix.publisher_by_event.get(event_id).cloned()
 }
 
 // ---------------------------------------------------------------------------
@@ -710,8 +682,8 @@ fn chain_stats(node: &ChainNode, depth: usize, acc: &mut ChainStatsAcc) {
 
 /// The routines whose whole event chain a primary routine takes part in (itself, or any subscriber reached
 /// through events): one backward pass from the primary routines over the walker's own two maps
-/// (`events_by_publisher`, `subscribers_by_event`) reversed. Not `publishers_by_subscriber`: it goes through
-/// `publisher_by_event`, which keeps one publisher per event id, and overloads share an id. Read on the event
+/// (`events_by_publisher`, `subscribers_by_event`) reversed, so every publisher of an event id counts (`#if`
+/// arms with different signatures give one id several; ENG-495 removed the one-per-id map). Read on the event
 /// graph, not the walked tree, so a cap that cut the walk cannot hide the routine that keeps a root (ENG-257);
 /// without a cut it is what the walk shows.
 fn routines_reaching_primary(ix: &EventFlowIndexes) -> BTreeSet<&str> {
