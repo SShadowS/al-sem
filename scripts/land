@@ -328,7 +328,11 @@ done
 # jobs a build runs and not what it compiles (cdo-gate's and cdo-speed's lists say so too);
 # .kraken/project.yaml sets it for the whole container. Only as a plain number: cargo also
 # takes `default` and a negative one, which mean another count on every machine.
-overrides=$(compgen -e | grep -E '^(CARGO_PROFILE_|CARGO_BUILD_)|^(RUSTFLAGS|RUSTDOCFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_TARGET_DIR)$' \
+# ⟨TLS-333⟩ Every name cdo-speed (BUILD_ENV_*) and cdo-gate (pass_refused_re) call a build
+# override, the compilers, cc-rs's spellings and the toolchain pin included; there a set one
+# only voided a record, here it built the gates. `land_refuses_every_build_override` checks
+# that the three agree.
+overrides=$(compgen -e | grep -E '^(CARGO_PROFILE_|CARGO_BUILD_|CARGO_TARGET_|CFLAGS_|CXXFLAGS_|CC_|CXX_|AR_|CARGO_ENCODED_RUSTFLAGS)|^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|AR|HOST_CC|HOST_CXX|HOST_CFLAGS|HOST_CXXFLAGS|HOST_AR|TARGET_CC|TARGET_CXX|TARGET_CFLAGS|TARGET_CXXFLAGS|TARGET_AR|CRATE_CC_NO_DEFAULTS|RUSTUP_TOOLCHAIN|CARGO_INCREMENTAL|AL_CH_TELEMETRY_CONNECTION_STRING)$' \
     | grep -vx CARGO_BUILD_JOBS || true)
 [[ -z "$overrides" ]] || bad_usage "build overrides are set, which no landing may pass to its builds: $(echo $overrides)"
 [[ -z "${CARGO_BUILD_JOBS+set}" || "$CARGO_BUILD_JOBS" =~ ^[1-9][0-9]{0,3}$ ]] \

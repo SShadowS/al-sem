@@ -2073,6 +2073,65 @@ fn land_accepts_the_containers_own_environment() {
     );
 }
 
+/// ⟨TLS-333⟩ Every name cdo-speed calls a build override (its `BUILD_ENV_EXACT`, and one
+/// name per `BUILD_ENV_PREFIXES` entry; not its `BUILD_ENV_HARMLESS`), read from the script
+/// itself: cdo-gate's `--env-class` says `refused` for each, and land, with all of them set,
+/// refuses and names exactly these. A name added to cdo-speed's list and not to land's fails
+/// here.
+///
+/// Proofs: /work/.al-sem/tools-notes/tls333/proofs.md.
+#[test]
+fn land_refuses_every_build_override() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let code = "import importlib.machinery as m, importlib.util as u, os, sys\n\
+                sys.dont_write_bytecode = True\n\
+                sys.path.insert(0, sys.argv[1])\n\
+                l = m.SourceFileLoader('s', os.path.join(sys.argv[1], 'cdo-speed'))\n\
+                s = u.module_from_spec(u.spec_from_loader('s', l))\n\
+                l.exec_module(s)\n\
+                names = list(s.BUILD_ENV_EXACT) + [p + 'X' for p in s.BUILD_ENV_PREFIXES]\n\
+                print('\\n'.join(n for n in names if n not in s.BUILD_ENV_HARMLESS))\n";
+    let out = crate::clean_env::command("python3")
+        .arg("-c")
+        .arg(code)
+        .arg(root.join("scripts"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    names.sort();
+    names.dedup();
+    assert!(names.len() > 30, "{names:?}");
+
+    let out = crate::clean_env::command("bash")
+        .arg(root.join("scripts/cdo-gate"))
+        .arg("--env-class")
+        .args(&names)
+        .output()
+        .unwrap();
+    let classes = String::from_utf8_lossy(&out.stdout).into_owned();
+    let refused: Vec<String> = names.iter().map(|n| format!("{n} refused")).collect();
+    assert_eq!(classes.lines().collect::<Vec<_>>(), refused, "{classes}");
+
+    let r = repo();
+    let env: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "x")).collect();
+    let (code, text) = r.land(&["tools/tls-58-x"], &env);
+    assert_eq!(code, Some(2), "{text}");
+    let said = "build overrides are set, which no landing may pass to its builds: ";
+    let line = text.lines().find_map(|l| l.split_once(said));
+    let mut got: Vec<&str> = line.expect(&text).1.split_whitespace().collect();
+    got.sort();
+    assert_eq!(got, names, "{text}");
+    assert!(r.calls().is_empty(), "{:?}", r.calls());
+}
+
 /// ⟨TLS-232⟩ land passes `--skip-proven` to cdo-gate (the exact call `cdo-gate
 /// --skip-proven /cdo-ws`), `--full-cdo` leaves it out (the dry run says
 /// which), and the phases cdo-gate skipped as proven (its `skipped` summary
