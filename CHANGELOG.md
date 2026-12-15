@@ -50,6 +50,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while the clone sat elsewhere was refused much later, at land or merge-and-push. The gate run now
   warns as it writes such a proof, naming both commits.
 
+### Fixed (ENG-625: a field some build lacks no longer takes a bare name for every build)
+
+- A table field declared in an `#if` arm, or in a table written as whole-object `#if` copies,
+  is in some builds only. The bare-name value lookup took such a field as the name's value and
+  stopped searching. In a report dataitem trigger, the request page table's procedure of that
+  name (which may write) was then dropped in the builds without the field, and `prove` could say
+  `no`. Now such a field makes the lookup unsure, so the answer is `unknown`.
+- Two more places took such a field for every build:
+  - A parens-less record operation (`if Delete then`, `R.Delete`, a base page's protected
+    `Other.Delete`) on a table that may have a `Delete` field was read as the field and dropped.
+    Now it is a field read only when some declaration of the field is in every build. When the
+    field is only in some builds, or the field lookup declines, the site is one unresolved call
+    (`unknown`). It is never a dropped call, and never a certain write.
+  - A bare argument typed by such a field picked one overload. Now it is untyped, so every
+    overload stays a candidate.
+- Typing alone (no binding verdict asked) still uses the field's type, as before.
+- The field keeps the lowerer's flag (`FieldDecl::conditional`, ENG-163) as
+  `FieldNode::conditional`. The flag is cautious, and two cases are wider than "some build
+  lacks it" (ENG-629):
+  - every field of a table in an `#if` arm is marked, even when the copies together cover every
+    build;
+  - a dependency read from its embedded source is one compiled build, but its `#if` fields are
+    marked.
+  In both cases an answer that could be `no` reads `unknown`.
+- The dependency pack format is 31: the first run builds the packs again.
+
 ### Fixed (TLS-357 step 2: cdo-speed's callers use each side's own grammar)
 
 - `scripts/cdo-before-after` builds each side's binaries and its census against that side's grammar,

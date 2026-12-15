@@ -35,8 +35,8 @@ use crate::snapshot::TrustTier;
 /// Bumped whenever the encoding or [`EXCLUDED`] changes. Hashed first, so two
 /// versions never compare equal. 2 (ENG-152): interface references encode
 /// their app and `inferred`. 3 (ENG-167): a subscriber attribute encodes its
-/// `element_text`.
-pub const DECL_PROJECTION_VERSION: u32 = 3;
+/// `element_text`. 4 (ENG-625): a field encodes `conditional`.
+pub const DECL_PROJECTION_VERSION: u32 = 4;
 
 /// The fields the projection leaves out, and only these: the positions of a
 /// declaration (they move with every edit above it; the location domains of
@@ -374,10 +374,12 @@ impl Classify for FieldNode {
             name_lc,
             type_text,
             number,
+            conditional,
         } = self;
         name_lc.classify(h);
         type_text.classify(h);
         number.classify(h);
+        conditional.classify(h);
     }
 }
 

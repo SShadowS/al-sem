@@ -1272,26 +1272,32 @@ impl ResolveIndex {
         // Dedupe identical (declaring object, name, type) triples — see this
         // function's doc for why (harmless #if/#else re-parse duplication
         // must never manufacture an artificial ambiguity).
-        let mut deduped: Vec<(&ObjectNodeId, &FieldNode)> = Vec::new();
+        // Each kept field carries whether any of its equal copies is in some builds only
+        // (ENG-625): the fold must not lose that.
+        let mut deduped: Vec<(&ObjectNodeId, &FieldNode, bool)> = Vec::new();
         for m in matches {
-            if !deduped
-                .iter()
-                .any(|(oid, f): &(&ObjectNodeId, &FieldNode)| {
-                    // The name and number too (ENG-06): two `#if` declarations
-                    // of one number with different names, or of one name with
-                    // different numbers, are two fields.
-                    **oid == *m.0
-                        && f.type_text == m.1.type_text
-                        && f.name_lc == m.1.name_lc
-                        && f.number == m.1.number
-                })
-            {
-                deduped.push(m);
+            match deduped.iter_mut().find(|(oid, f, _)| {
+                // The name and number too (ENG-06): two `#if` declarations
+                // of one number with different names, or of one name with
+                // different numbers, are two fields.
+                **oid == *m.0
+                    && f.type_text == m.1.type_text
+                    && f.name_lc == m.1.name_lc
+                    && f.number == m.1.number
+            }) {
+                Some((_, _, conditional)) => *conditional |= m.1.conditional,
+                None => deduped.push((m.0, m.1, m.1.conditional)),
             }
         }
 
         match deduped.as_slice() {
-            [(owner, f)] => Some(((*f).clone(), (*owner).clone())),
+            [(owner, f, conditional)] => Some((
+                FieldNode {
+                    conditional: *conditional,
+                    ..(*f).clone()
+                },
+                (*owner).clone(),
+            )),
             [] => None,
             _ => {
                 log::debug!(
@@ -1299,7 +1305,7 @@ impl ResolveIndex {
                      (candidates: {:?})",
                     deduped
                         .iter()
-                        .map(|(oid, _)| (*oid).clone())
+                        .map(|(oid, _, _)| (*oid).clone())
                         .collect::<Vec<_>>()
                 );
                 None
@@ -1413,6 +1419,49 @@ impl ResolveIndex {
         field_lc: &str,
     ) -> bool {
         self.table_scope_may_have_field_from(graph, from_object.id.app, base, field_lc)
+    }
+
+    /// ENG-625 (reviews r2): `base`'s table scope declares a field `field_lc` in EVERY build:
+    /// some declaration of it, on the table or a visible name-targeted extension, is not
+    /// [`FieldNode::conditional`]. Duplicates do not matter here: the name is a field either way.
+    pub fn table_scope_field_in_every_build(
+        &self,
+        graph: &ProgramGraph,
+        from_object: &ObjectNode,
+        base: &ObjectNodeId,
+        field_lc: &str,
+    ) -> bool {
+        self.table_scope_field_in_every_build_from(graph, from_object.id.app, base, field_lc)
+    }
+
+    /// [`Self::table_scope_field_in_every_build`] from an app (all it reads of
+    /// `from_object`).
+    pub fn table_scope_field_in_every_build_from(
+        &self,
+        graph: &ProgramGraph,
+        from_app: AppRef,
+        base: &ObjectNodeId,
+        field_lc: &str,
+    ) -> bool {
+        let closure = graph.topology.closure(from_app);
+        if !closure.contains(&base.app) {
+            return false;
+        }
+        let Some(base_obj) = Self::find_object(graph, base) else {
+            return false;
+        };
+        let declares = |o: &ObjectNode| {
+            o.fields
+                .iter()
+                .any(|f| f.name_lc.as_ref() == field_lc && !f.conditional)
+        };
+        declares(base_obj)
+            || self
+                .table_extensions_of(&base_obj.name.fold_identifier())
+                .iter()
+                .filter(|ext_id| closure.contains(&ext_id.app))
+                .filter_map(|ext_id| Self::find_object(graph, ext_id))
+                .any(declares)
     }
 
     /// [`Self::table_scope_may_have_field`] from an app (all it reads of
@@ -2869,6 +2918,7 @@ mod tests {
                 name_lc: "no.".into(),
                 type_text: "Code[20]".into(),
                 number: None,
+                conditional: false,
             });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -2885,6 +2935,7 @@ mod tests {
                 name_lc: "no.".into(),
                 type_text: "Code[20]".into(),
                 number: None,
+                conditional: false,
             })
         );
     }
@@ -2899,6 +2950,7 @@ mod tests {
                 name_lc: "no.".into(),
                 type_text: "Code[20]".into(),
                 number: None,
+                conditional: false,
             });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -2926,6 +2978,7 @@ mod tests {
             name_lc: "ext blob".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let idx = ResolveIndex::build(&graph);
         // Referencing object lives in App A — sees both Customer (its dep,
@@ -2945,6 +2998,7 @@ mod tests {
                 name_lc: "ext blob".into(),
                 type_text: "Blob".into(),
                 number: None,
+                conditional: false,
             }),
             "an extension field visible in from_object's closure must fold into the base scope"
         );
@@ -2962,6 +3016,7 @@ mod tests {
             name_lc: "ext blob".into(),
             type_text: "Blob".into(),
             number: None,
+            conditional: false,
         });
         let idx = ResolveIndex::build(&graph);
         // Referencing object lives in App B — App B does NOT depend on App A
@@ -2998,11 +3053,13 @@ mod tests {
                 name_lc: "dup field".into(),
                 type_text: "Blob".into(),
                 number: None,
+                conditional: false,
             });
         find_obj_mut(&mut graph, &ext_id).fields.push(FieldNode {
             name_lc: "dup field".into(),
             type_text: "Text[50]".into(),
             number: None,
+            conditional: false,
         });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3034,11 +3091,13 @@ mod tests {
             name_lc: "no.".into(),
             type_text: "Code[20]".into(),
             number: None,
+            conditional: false,
         });
         obj.fields.push(FieldNode {
             name_lc: "no.".into(),
             type_text: "Code[20]".into(),
             number: None,
+            conditional: false,
         });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3055,9 +3114,39 @@ mod tests {
                 name_lc: "no.".into(),
                 type_text: "Code[20]".into(),
                 number: None,
+                conditional: false,
             }),
             "an identical (object, name, type) duplicate must dedupe to one candidate, not decline"
         );
+    }
+
+    /// ENG-625: the dedup keeps whether ANY of the equal entries is in some builds only.
+    /// Stated precondition: two equal entries by assignment, the first unconditional and
+    /// the second conditional (the first one wins the fold).
+    #[test]
+    fn field_in_table_dedup_keeps_a_conditional_copy() {
+        let (mut graph, _a, b) = build_fixture();
+        let customer_id = customer_table_id(b);
+        let obj = find_obj_mut(&mut graph, &customer_id);
+        for conditional in [false, true] {
+            obj.fields.push(FieldNode {
+                name_lc: "no.".into(),
+                type_text: "Code[20]".into(),
+                number: None,
+                conditional,
+            });
+        }
+        let idx = ResolveIndex::build(&graph);
+        let from_obj = graph
+            .objects
+            .iter()
+            .find(|o| o.name == "SomeImpl")
+            .unwrap()
+            .clone();
+        let found = idx
+            .field_in_table(&graph, &from_obj, &customer_id, "no.")
+            .expect("precondition: the equal entries fold to one field");
+        assert!(found.conditional, "the fold lost the conditional copy");
     }
 
     // -- table_scope_has_routine tests (round-2, Task 4) -----------------------
