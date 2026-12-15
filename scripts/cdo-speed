@@ -2328,17 +2328,6 @@ def grammar_clone(repo):
         "..", "tree-sitter-al"))
 
 
-def grammar_dir(repo, archive):
-    """The live grammar clone, for master's cdo-before-after census build only.
-    shortcut: kept so that caller works with this cdo-speed (TLS-349's two-step rule);
-    TLS-357 step 2 moves it to its side's snapshot and deletes this."""
-    if os.environ.get("TREE_SITTER_AL_PATH"):
-        return os.environ["TREE_SITTER_AL_PATH"]
-    if archive:
-        return grammar_clone(repo)
-    return os.path.join(repo, "tree-sitter-al")
-
-
 # ⟨TLS-357⟩ Where a revision names its grammar: the commit in its CACHE_VERSION_GRAMMAR
 # stamp (`...-<hex>-native`, the grammar-upgrade skill sets it) and the sha256 of that
 # commit's `src/node-types.json` in the sidecar (al-syntax's build.rs checks the same).
@@ -2458,25 +2447,34 @@ def revision_grammar(repo, rev, side):
     return commits[0]
 
 
+class CacheWriteError(OSError):
+    """⟨TLS-359⟩ `grammar_snapshot` could not write its snapshot: tar's extract failed (a
+    full disk, say). An OSError, so `locked_snapshot` takes its spare folder for it."""
+
+
 def locked_snapshot(repo, commit, spare=None):
     """⟨TLS-357⟩ `grammar_snapshot` of grammar `commit` (from `revision_grammar`) for a
     build outside `cached_binary` (the working tree's here, cdo-before-after's), made
     under the cache lock (never under the build lock: TLS-307). A cache that can't be
     written only costs the sharing: with `spare` (a folder of this run's) the snapshot is
-    made there instead, writable so the folder can be removed later."""
+    made there instead, writable so the folder can be removed later. ⟨TLS-359⟩ A failure
+    to write the snapshot itself (a read-only `grammar/` under a writable lock, a full
+    disk) counts as such a cache too, not only a lock that can't be opened."""
     root = cache_root()
     try:
         os.makedirs(root, exist_ok=True)
-        lock = open(os.path.join(root, "lock"), "w")
+        with open(os.path.join(root, "lock"), "w") as lock:
+            take_cache_lock(repo, lock)
+            return grammar_snapshot(root, grammar_clone(repo), commit)
     except OSError as e:
         if spare is None:
             raise
         log(f"cdo-speed: the cache {root} can't be written ({e!r}): the grammar snapshot "
             f"goes into {spare}")
+    try:
         return grammar_snapshot(spare, grammar_clone(repo), commit, read_only=False)
-    with lock:
-        take_cache_lock(repo, lock)
-        return grammar_snapshot(root, grammar_clone(repo), commit)
+    except CacheWriteError as e:
+        raise SystemExit(f"cdo-speed: {e}")
 
 
 # Environment that changes what a build compiles, beyond the sources and the
@@ -2928,7 +2926,7 @@ def commit_inputs(repo, sha, side):
     return rev, toolchain, build_suffix(archive_src(root), rev, toolchain)
 
 
-def bin_dir(repo, sha, side="the side"):
+def bin_dir(repo, sha, side):
     """⟨TLS-198⟩ The cache folder of commit `sha`'s release-fast binaries:
     `bin/<sha>-g<grammar commit>-r<compilers>` (`commit_inputs`), or `None` when that
     build has more inputs than those (`build_suffix`): `cached_binary` then builds for
@@ -2966,18 +2964,33 @@ def grammar_snapshot(root, grammar, rev, read_only=True):
         return snap
     os.makedirs(os.path.dirname(snap), exist_ok=True)
     tmp = tempfile.mkdtemp(dir=os.path.dirname(snap), prefix=".incoming-")
-    archive = subprocess.Popen(["git", "-C", grammar, "archive", "--format=tar", rev],
-                               stdout=subprocess.PIPE)
-    untar = subprocess.run(["tar", "-x", "-C", tmp], stdin=archive.stdout)
-    archive.stdout.close()
-    if archive.wait() != 0 or untar.returncode != 0:
+    try:
+        archive = subprocess.Popen(["git", "-C", grammar, "archive", "--format=tar", rev],
+                                   stdout=subprocess.PIPE)
+        untar = subprocess.run(["tar", "-x", "-C", tmp], stdin=archive.stdout)
+        archive.stdout.close()
+        # ⟨TLS-359⟩ tar's failure first: a full disk also ends git archive (a broken pipe).
+        if untar.returncode != 0:
+            archive.wait()
+            raise CacheWriteError(f"extracting the grammar {rev} into {tmp} failed "
+                                  f"(tar exit {untar.returncode})")
+        if archive.wait() != 0:
+            raise SystemExit(f"cdo-speed: git archive of the grammar {rev} failed")
+        for d, _, files in os.walk(tmp, topdown=False) if read_only else ():
+            for p in [os.path.join(d, n) for n in files] + [d]:
+                if not os.path.islink(p):
+                    os.chmod(p, os.stat(p).st_mode & ~0o222)
+        os.rename(tmp, snap)
+    except BaseException:
+        # ⟨TLS-359⟩ No half-made snapshot stays: write access back first (made read-only
+        # above), then removed.
+        for d, _, _ in os.walk(tmp):
+            try:
+                os.chmod(d, os.stat(d).st_mode | 0o700)
+            except OSError:
+                pass
         shutil.rmtree(tmp, ignore_errors=True)
-        raise SystemExit(f"cdo-speed: git archive of the grammar {rev} failed")
-    for d, _, files in os.walk(tmp, topdown=False) if read_only else ():
-        for p in [os.path.join(d, n) for n in files] + [d]:
-            if not os.path.islink(p):
-                os.chmod(p, os.stat(p).st_mode & ~0o222)
-    os.rename(tmp, snap)
+        raise
     return snap
 
 
@@ -3103,7 +3116,11 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the b
                                                else os.path.join("build", "target" + toolchain))
         # ⟨TLS-357⟩ Every build, keyed or not, reads a snapshot of the grammar commit
         # this commit names (TLS-198's for keyed builds only).
-        env["TREE_SITTER_AL_PATH"] = grammar_snapshot(root, grammar_clone(repo), grammar_commit)
+        try:
+            env["TREE_SITTER_AL_PATH"] = grammar_snapshot(root, grammar_clone(repo),
+                                                          grammar_commit)
+        except CacheWriteError as e:  # ⟨TLS-359⟩ a stop as before, not a traceback
+            raise SystemExit(f"cdo-speed: {e}")
         target = env["CARGO_TARGET_DIR"]
 
         # ⟨TLS-198⟩ A keyed build whose inputs changed during it (rejected, below) may
@@ -5132,13 +5149,13 @@ def main():
                   heat_void=[dict(block=b, why=w) for b, w in heat_void()])
         verdict = "A/A"
     # ⟨TLS-323⟩ The grammars the two sides were built with, ⟨TLS-357⟩ each the one its commit
-    # names: `grammars` {base, head}, and `grammar` the head's (the shape cdo-gate's proof has
-    # read since TLS-323); both null when a side's build key did not hold: then a PASS proves
-    # nothing about their commits (cdo-gate writes no proof).
+    # names: `grammars` {base, head}; null when a side's build key did not hold: then a PASS
+    # proves nothing about their commits (cdo-gate writes no proof). ⟨TLS-361⟩ The old
+    # one-sha `grammar` field is gone: nothing reads it since TLS-357 step 2.
     grammars = (dict(base=KEYED[base_exe], head=KEYED[head_exe])
                 if KEYED.get(base_exe) and KEYED.get(head_exe) else None)
     name, value = result(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
-                       grammar=grammars and grammars["head"], grammars=grammars,
+                       grammars=grammars,
                        # ⟨TLS-330⟩ Judged under one, a PASS proves nothing either.
                        test_hooks=[k for k in (*TEST_HOOKS, "CDO_GATE_CGROUP", "CDO_GATE_MEMINFO")
                                    if k in os.environ],
