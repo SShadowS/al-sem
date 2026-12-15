@@ -1605,7 +1605,7 @@ fn declared_value_steps(
             });
         // The name binds at the first place with a member of that name; a place not searched
         // ends the search (a later place's member is not known to take it).
-        for (at, (table, with)) in places.iter().enumerate() {
+        for (table, with) in &places {
             let Some(table_id) = table else {
                 // The record's table is not found.
                 unsearchable |= want_verdict && !declared;
@@ -1639,14 +1639,13 @@ fn declared_value_steps(
                 unsearchable |= want_verdict && !declared;
                 break;
             }
-            // ENG-584 (sol r1 on ENG-624): a procedure of the name this place cannot see (a
-            // dependency not loaded may extend another app's table, or an extension with no
-            // readable target declares it) ends the search: a later place's member may not take
-            // the name. The last place is judged by the call's own scope check (`full.rs`).
-            if at + 1 < places.len()
-                && ((table_id.app != from_object.id.app
-                    && !graph.closure_complete(from_object.id.app))
-                    || unplaced_extension_declares(from_object, &field_lc, graph, index))
+            // ENG-584 (sol r1 and r2 on ENG-624): a procedure of the name this place cannot see
+            // (a dependency not loaded may extend another app's table, or an extension with no
+            // readable target declares it) ends the search unsearched, the last place too: a
+            // later place's member may not take the name, and a member or object-run site
+            // (`full.rs`) takes this verdict with no scope check of its own.
+            if (table_id.app != from_object.id.app && !graph.closure_complete(from_object.id.app))
+                || unplaced_extension_declares(from_object, &field_lc, graph, index)
             {
                 unsearchable |= want_verdict && !declared;
                 break;

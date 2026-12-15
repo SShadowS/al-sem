@@ -345,10 +345,92 @@ fn a_place_an_unseen_procedure_may_extend_ends_the_search() {
     };
     // Control: the request page's field takes the name; nothing writes.
     assert_eq!(answer(&source(""), "OnAfterGetRecord"), "no", "control");
-    assert_ne!(
+    assert_eq!(
         answer(&source(UNPLACED_EXT), "OnAfterGetRecord"),
-        "no",
+        "unknown",
         "an extension may give the dataitem's table GuiAllowed"
+    );
+}
+
+/// Sol and Opus r2: the LAST place too. A page over another app's table calls
+/// `IsolatedStorage.Contains`; a member site takes the lookup's verdict with no scope check of its
+/// own. A declared dependency that is not loaded may extend the table with
+/// `procedure IsolatedStorage()`, so the receiver is not the platform's for sure.
+#[test]
+fn the_last_place_a_missing_dependency_may_extend_is_not_searched() {
+    const BASE: &str = r#"{"id":"62400000-0000-4000-8000-0000000000b0","name":"UT Base","publisher":"t","version":"1.0.0.0"}"#;
+    const MISSING: &str = r#"{"id":"62400000-0000-4000-8000-0000000000c0","name":"UT Missing","publisher":"t","version":"1.0.0.0"}"#;
+    let run = |deps: &[&str]| {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let write = |p: &str, text: &str| {
+            let p = root.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let app = |guid: &str, name: &str, deps: &[&str]| {
+            format!(
+                r#"{{"id":"{guid}","name":"{name}","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[{}]}}"#,
+                deps.join(",")
+            )
+        };
+        write(
+            "ws/app.json",
+            &app("62400000-0000-4000-8000-0000000000a0", "UT Ws", deps),
+        );
+        write("ws/al-sem.dependencies.json", r#"{"sources":["../base"]}"#);
+        write(
+            "ws/src/Ws.al",
+            r#"page 50101 "UT Base Page"
+{
+    SourceTable = "UT Base Table";
+
+    procedure Root()
+    begin
+        if IsolatedStorage.Contains('k') then
+            exit;
+    end;
+}
+"#,
+        );
+        write(
+            "base/app.json",
+            &app("62400000-0000-4000-8000-0000000000b0", "UT Base", &[]),
+        );
+        write(
+            "base/src/Base.al",
+            r#"table 50200 "UT Base Table"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+table 50201 "UT Log"
+{
+    fields { field(1; Id; Integer) { } }
+    keys { key(PK; Id) { } }
+}
+"#,
+        );
+        alsem(
+            root,
+            &[
+                "prove",
+                "ws",
+                "UT Base Page::Root",
+                "writes-table:UT Log",
+                "--deterministic",
+            ],
+        )["payload"]["result"]["answer"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // Control: every dependency is loaded, so the table's procedures were all seen.
+    assert_eq!(run(&[BASE]), "no", "control");
+    assert_eq!(
+        run(&[BASE, MISSING]),
+        "unknown",
+        "the missing app may give Base's table a procedure IsolatedStorage"
     );
 }
 
