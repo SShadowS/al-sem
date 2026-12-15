@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-335: a local test run in our container uses 4 test threads)
+
+- `.kraken/project.yaml` sets `NEXTEST_TEST_THREADS=4` and `RUST_TEST_THREADS=4` for the
+  whole container, next to `CARGO_BUILD_JOBS=4`. A plain `cargo test` or `cargo nextest run` used
+  one thread per core (12 on the Snapdragon); one lane's whole suite ran that way for half an hour
+  at a load over 100 beside the other lanes' work. A value given by hand or `--test-threads` still
+  wins. The gate container and GitHub's runners do not read this file and keep all their threads.
+  It takes effect at the container's next start.
+- `cdo-gate`'s `output_cdo`, `output_cdo_impact`, `lsp` and `l4_summary_differential` phases pass
+  no `--test-threads`, so in our container they now run 4 test threads, not one per core
+  (`program_resolve_harness` and `lib_cdo` pass their own count and are unchanged).
+- `RUST_TEST_THREADS` is part of the key of `cdo-gate`'s pass records (`--skip-proven`), so the
+  records made before the change miss once and the first landing after it runs those phases in
+  full. land, `cdo-gate` and `cdo-speed` accept both names (TLS-332's
+  `land_accepts_the_containers_own_environment` reads the file and checks).
+- The same file serves server1: a local `ci-steps all` there (a land without `--gh-ci`) also
+  tests at 4 threads.
+
 ### Fixed (TLS-360: cdo-speed's grammar-stamp reader could read a stamp inside a comment)
 
 - `scripts/cdo-speed` found a revision's grammar by matching the one-line
