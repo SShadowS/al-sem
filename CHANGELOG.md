@@ -17,6 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole, so a `/*` inside one is no comment) and matches the item itself over any spaces and line
   breaks; it still refuses unless there is exactly one.
 
+### Fixed (TLS-359: cdo-speed stopped on a read-only grammar/ folder in its cache)
+
+- `scripts/cdo-speed` puts a build's grammar snapshot into the run's own folder when the speed
+  cache can't be written. It did so only when the cache's lock file could not be opened: with the
+  lock writable but `<cache>/grammar/` not, or the disk full there, the run stopped (a Python
+  traceback, or "git archive of the grammar failed"). A failure to write the snapshot itself
+  (tar's extract included) now takes the same way out, with the same log line, and a half-made
+  `.incoming-*` folder is removed on any failure. A failed `git archive` of the grammar still
+  stops the run.
+
 ### Fixed (TLS-357 step 2: cdo-speed's callers use each side's own grammar)
 
 - `scripts/cdo-before-after` builds each side's binaries and its census against that side's grammar,
