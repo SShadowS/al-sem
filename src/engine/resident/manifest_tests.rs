@@ -495,3 +495,85 @@ fn a_consumed_b_between_two_observations_of_a_is_unstable() {
     assert_eq!(e.key, "al:Caller.al");
     assert!(e.to_string().contains("changed during the build"), "{e}");
 }
+
+/// ENG-634: the engine and the grammar that build a revision are part of its
+/// identity (§4.7). Both manifests the build path makes (the read's and an
+/// observation), in both universes, carry this binary's `meta:engine`
+/// (`driver_version()`) and `meta:grammar` (`grammar_sha()`, the linked
+/// grammar's `node-types.sha256`), so a change to either moves the stamp
+/// (`the_stamp_moves_with_the_engine_and_the_grammar`).
+///
+/// DISCRIMINATION (2026-12-15): deleting the `meta:grammar` insert in
+/// `meta()` fails this test ("consumed: meta:grammar"); reverted, it passes.
+#[test]
+fn every_build_manifest_names_this_engine_and_grammar() {
+    // `driver_version()` reads an env override that version.rs's tests set.
+    let _env = crate::engine::gate::version::tests::ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(
+        !crate::engine::host::grammar_sha().is_empty(),
+        "precondition: the linked grammar has a digest"
+    );
+    let dir = copy_fixture("tests/fixtures/lsp-diff-deps");
+    let ws = dir.path();
+    for single_app in [false, true] {
+        let consumed = Manifest::consumed(&WorkspaceInputs::read(ws, &READ), single_app);
+        let observed = Manifest::observe(ws, single_app, Hashing::All);
+        for (what, m) in [("consumed", &consumed), ("observed", &observed)] {
+            assert_eq!(
+                m.entries().get("meta:grammar"),
+                Some(&Ident::Text(crate::engine::host::grammar_sha().to_string())),
+                "{what} (single_app {single_app}): meta:grammar"
+            );
+            assert_eq!(
+                m.entries().get("meta:engine"),
+                Some(&Ident::Text(crate::engine::gate::version::driver_version())),
+                "{what} (single_app {single_app}): meta:engine"
+            );
+        }
+    }
+}
+
+/// ENG-634: the stamp hashes the `meta:` entries' values. Two manifests
+/// equal in every input and different only in the engine (or only in the
+/// grammar) have different stamps; equal manifests have equal stamps. The
+/// other side is the real read's manifest with that one value changed in
+/// its last character, so the two values have the same length: a stamp that
+/// hashed only keys or lengths would not tell them apart.
+///
+/// DISCRIMINATION (2026-12-15): making `stamp()` skip the `meta:` keys fails
+/// this test ("meta:grammar moves the stamp"; also
+/// `consumed_equals_an_observation_of_an_unchanged_disk`'s universe
+/// assert); making `stamp()` hash a `Text`'s length instead of its bytes
+/// fails it too; reverted, it passes.
+#[test]
+fn the_stamp_moves_with_the_engine_and_the_grammar() {
+    let dir = copy_fixture("tests/fixtures/lsp-diff-deps");
+    let base = Manifest::consumed(&WorkspaceInputs::read(dir.path(), &READ), false);
+    assert_eq!(
+        base.stamp(),
+        base.clone().stamp(),
+        "the same entries, the same stamp"
+    );
+    for key in ["meta:grammar", "meta:engine"] {
+        let Some(Ident::Text(was)) = base.entries.get(key) else {
+            panic!("precondition: the read's manifest has {key} as text");
+        };
+        let mut changed = was.clone();
+        let last = changed
+            .pop()
+            .unwrap_or_else(|| panic!("precondition: {key} is not empty"));
+        changed.push(if last == '0' { '1' } else { '0' });
+        assert_eq!(changed.len(), was.len(), "precondition: the same length");
+        assert_ne!(&changed, was, "precondition: {key} changed");
+        let mut other = base.clone();
+        other.entries.insert(key.into(), Ident::Text(changed));
+        assert_eq!(
+            base.entries.keys().collect::<Vec<_>>(),
+            other.entries.keys().collect::<Vec<_>>(),
+            "precondition: the same keys"
+        );
+        assert_ne!(base.stamp(), other.stamp(), "{key} moves the stamp");
+    }
+}
