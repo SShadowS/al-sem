@@ -46,6 +46,10 @@ env:
   TREE_SITTER_AL_PATH: /work/src/tree-sitter-al
   # 4 build jobs keep a build inside the 17g (TLS-322); kraken wants env numbers in quotes
   CARGO_BUILD_JOBS: "4"
+  # TLS-335: and 4 test threads, not one per core (12 on the Snapdragon); a hand value or
+  # --test-threads still wins. The gate container and GitHub do not read this file.
+  NEXTEST_TEST_THREADS: "4"
+  RUST_TEST_THREADS: "4"
 secret_files:
   # bc-dev-mcp against the bc sidecar (http://bc, instance BC; the API is on 7052 in this image),
   # and pi for the reviewer models (panel-review)
