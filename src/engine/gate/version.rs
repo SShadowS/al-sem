@@ -39,13 +39,14 @@ pub fn driver_version() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
     /// Serializes the tests that mutate the process-global env var so they do not race
-    /// under cargo's parallel test threads.
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    /// under cargo's parallel test threads. A test elsewhere that compares two
+    /// `driver_version()` reads holds it too (ENG-634).
+    pub(crate) static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     // --- pure-helper tests (no env state, never race) ---
 

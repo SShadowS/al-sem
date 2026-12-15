@@ -295,7 +295,8 @@ pub(crate) struct FileResolution {
     pub member_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)>,
     /// ENG-173: the record-operation calls a table procedure of their name may take
     /// ([`RareSiteFacts::table_procedure`]), with whether only it runs
-    /// ([`RareSiteFacts::platform_cannot`]).
+    /// ([`RareSiteFacts::platform_cannot`]). ENG-625: also, with `true`, a parens-less read
+    /// that is a field some build declares or the operation (an unresolved call, no operation).
     pub table_procedure: Vec<(al_syntax::ir::ExprId, bool)>,
     /// ENG-493: per extension object of the file (its index in the file), the `protected var`s
     /// of the base object it extends, as this resolution read them.
@@ -325,7 +326,8 @@ pub struct FileBindings {
     /// procedure overloads, or with exactly a platform overload's types hides, the platform
     /// method), with whether only the procedure runs. The body walk makes it an ordinary call
     /// site (and, when only the procedure runs, no record operation), so every reader of call
-    /// sites reads it: bindings, the statement tree, the operation order.
+    /// sites reads it: bindings, the statement tree, the operation order. ENG-625: `true` also
+    /// marks a parens-less read that is a field some build declares or the operation.
     pub table_procedure: HashMap<al_syntax::ir::ExprId, bool>,
     /// ENG-493: by object index in the file, the base object's `protected var`s an extension
     /// sees (`(name folded, type text)`): the list the resolver's own scope read. The model's
@@ -552,6 +554,11 @@ pub struct SiteFacts {
     /// name (`Count`, `Next`, …), so a parens-less `R.Count` there reads the
     /// field and is no call. `false` when the table is not known.
     pub record_op_field_named: bool,
+    /// ENG-625: that field is declared in every build
+    /// ([`crate::program::resolve::index::ResolveIndex::table_scope_field_in_every_build`]).
+    /// When only some builds may declare it, the read is the field or the call: one
+    /// unresolved call.
+    pub record_op_field_every_build: bool,
     /// ENG-26: the receiver is a base object's `protected var` in an
     /// extension, so a parens-less use of it is a record operation (kept by
     /// the parens-less filter even when its table did not resolve).
@@ -631,6 +638,7 @@ impl PartialEq for SiteFacts {
             request_page_may_cancel,
             bare_scope_complete,
             record_op_field_named,
+            record_op_field_every_build,
             inherited_protected,
             rare: _,
         } = self;
@@ -640,6 +648,7 @@ impl PartialEq for SiteFacts {
             && *request_page_may_cancel == other.request_page_may_cancel
             && *bare_scope_complete == other.bare_scope_complete
             && *record_op_field_named == other.record_op_field_named
+            && *record_op_field_every_build == other.record_op_field_every_build
             && *inherited_protected == other.inherited_protected
             && self.rare() == other.rare()
     }
@@ -658,6 +667,7 @@ impl std::fmt::Debug for SiteFacts {
             request_page_may_cancel,
             bare_scope_complete,
             record_op_field_named,
+            record_op_field_every_build,
             inherited_protected,
             rare: _,
         } = self;
@@ -706,6 +716,7 @@ impl std::fmt::Debug for SiteFacts {
             .field("field_ref_validate", field_ref_validate)
             .field("call_result_record", call_result_record)
             .field("record_op_field_named", record_op_field_named)
+            .field("record_op_field_every_build", record_op_field_every_build)
             .field("inherited_protected", inherited_protected)
             .field("record_table_unresolved", record_table_unresolved)
             .field("table_procedure", table_procedure)
@@ -2653,10 +2664,15 @@ fn resolve_call_site_obligation(
             let (shape, completeness, routes) = if let Some(table_node) = table_node_opt {
                 // ENG-25: a field of the method's name on a Record makes a
                 // parens-less read of it a field read, not this call. Any
-                // declaration counts, ambiguous or in an extension.
+                // declaration counts, ambiguous or in an extension. ENG-625: only a
+                // field declared in every build makes it no call; otherwise it is either.
                 facts_out.record_op_field_named = record_receiver
                     && obj_node_opt.is_some_and(|from| {
                         index.table_scope_may_have_field(graph, from, &table_node.id, &op_lc)
+                    });
+                facts_out.record_op_field_every_build = facts_out.record_op_field_named
+                    && obj_node_opt.is_some_and(|from| {
+                        index.table_scope_field_in_every_build(graph, from, &table_node.id, &op_lc)
                     });
                 let (shape, completeness, mut routes) =
                     resolve_implicit_trigger(&op_lc, table_node, graph, index, surface);
@@ -3116,10 +3132,34 @@ pub(crate) fn resolve_file_obligations(
                 let with_inherited = site.parenless
                     && matches!(site.shape, CalleeShape::Bare { .. })
                     && inside_inherited_with;
+                // ENG-625 (reviews r2): the table may declare a field of the name, but not in
+                // every build (an `#if` arm, or a lookup that declined): the read is the field
+                // or the operation, so the site is one unresolved call (`unknown`, never `no`
+                // and never a definite write), for ENG-25's rule and ENG-26's alike.
+                let field_maybe = site.parenless
+                    && ((matches!(site.shape, CalleeShape::RecordOp { .. })
+                        && kind == EdgeKind::ImplicitTrigger
+                        && facts.record_op_field_named
+                        && !facts.record_op_field_every_build)
+                        || facts.rare().call_result_record.as_ref().is_some_and(|cr| {
+                            let CalleeShape::Member { method, .. } = &site.shape else {
+                                return false;
+                            };
+                            let method_lc = method.fold_identifier();
+                            obj_node_opt.is_some_and(|from| {
+                                cr.table.as_ref().is_some_and(|t| {
+                                    index.table_scope_may_have_field(graph, from, t, &method_lc)
+                                        && !index.table_scope_field_in_every_build(
+                                            graph, from, t, &method_lc,
+                                        )
+                                })
+                            })
+                        }));
                 let mut parenless_undecided = false;
                 if site.parenless
                     && !parenless_record_op
                     && !with_inherited
+                    && !field_maybe
                     && (kind != EdgeKind::Call
                         || routes.is_empty()
                         || !routes.iter().all(|r| {
@@ -3190,13 +3230,30 @@ pub(crate) fn resolve_file_obligations(
                         completeness_for_shape(DispatchShape::Exact),
                         vec![unknown_route(UnknownReason::UntrackedReceiver)],
                     )
+                } else if field_maybe {
+                    // Not the operation's trigger events, nor (ENG-26) the operation the model
+                    // appends for a call-result record.
+                    table_events.clear();
+                    if facts.rare().call_result_record.is_some() {
+                        facts.rare_mut().call_result_record = None;
+                    }
+                    (
+                        EdgeKind::Call,
+                        DispatchShape::Exact,
+                        completeness_for_shape(DispatchShape::Exact),
+                        vec![unknown_route(UnknownReason::BindingUndecided)],
+                    )
                 } else {
                     (kind, shape, completeness, routes)
                 };
                 if site.parenless {
                     parenless.push(site.expr);
                 }
-                if !facts.rare().table_procedure.is_empty() {
+                // A field-or-operation read is an ordinary call site, never the operation (the
+                // body walk would take its write as certain): ENG-173's "only the call runs".
+                if field_maybe {
+                    table_procedure.push((site.expr, true));
+                } else if !facts.rare().table_procedure.is_empty() {
                     table_procedure.push((site.expr, facts.rare().platform_cannot));
                 }
                 // ENG-80, ENG-266: what a bare call to a listed name (or a `Commit`) binds to.
@@ -6541,6 +6598,7 @@ mod tests {
             "field_ref_validate:",
             "call_result_record:",
             "record_op_field_named:",
+            "record_op_field_every_build:",
             "inherited_protected:",
             "record_table_unresolved:",
         ];

@@ -942,6 +942,8 @@ fn type_one_arg(
                         return ArgDispatchInfo::untyped();
                     }
                     match index.field_in_table(graph, o, &id, &field_lc) {
+                        // ENG-625: a field some build lacks types the name in no build.
+                        Some(field) if field.conditional => ArgDispatchInfo::untyped(),
                         Some(field) => ArgDispatchInfo {
                             canonical: dispatch_canonical_type_text(
                                 &field.type_text,
@@ -4238,6 +4240,7 @@ mod tests {
                 name_lc: field_name_lc.into(),
                 type_text: field_type_text.into(),
                 number: None,
+                conditional: false,
             }],
             dataitems: vec![],
             query_columns: Vec::new(),

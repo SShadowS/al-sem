@@ -99,7 +99,8 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// 29: a subscriber's `@'…'` argument is read (ENG-592; an older pack holds it unreadable).
 /// 30: grammar main 3752d75d (GRM-06): the new `PreprocSplitAttribute` shifts the
 /// positional kind index.
-pub const PACK_SCHEMA: u32 = 30;
+/// 31: `FieldNode::conditional` (ENG-625, a field some build lacks).
+pub const PACK_SCHEMA: u32 = 31;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
@@ -583,11 +584,11 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 30 (GRM-06): the new `PreprocSplitAttribute` kind (schema 29,
-            // ENG-592: `0dd09023…`; 28, ENG-595: `d1972cde…`; 27, ENG-593: `2147d6ee…`;
+            // Schema 31 (ENG-625): `FieldNode::conditional` (schema 30, GRM-06: `fb7263c4…`;
+            // 29, ENG-592: `0dd09023…`; 28, ENG-595: `d1972cde…`; 27, ENG-593: `2147d6ee…`;
             // 26, ENG-163: `58fdbe1a…`; 25, ENG-167: `5b5f4a8f…`; 24, ENG-152:
             // `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05: `0c347209…`).
-            "fb7263c476a0dc4d1efa16e1e07808fd809deacd68828c3ac966f6d4257876ba",
+            "96d31180716417ff64c24c296b296a19775f1fc8158a429a65ecc7178918749d",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
@@ -602,7 +603,7 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 30);
+        assert_eq!(PACK_SCHEMA, 31);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
         pack.files[0].routines[0].publisher_isolated = true;

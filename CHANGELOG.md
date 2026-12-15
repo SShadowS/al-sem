@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-634: tests pin that a revision's stamp names its engine and grammar)
+
+- The resident engine's inputs stamp (`al-sem-manifest-v1:...`) hashes the build's `meta:engine` (the
+  driver version) and `meta:grammar` (the linked grammar's `node-types.sha256`) entries, so a change to
+  either moves every revision's stamp. GRM-06's speed check showed it: `alsem_impact`'s `revision` line was
+  the only part of its answer that moved with the grammar. No test held this. Two lib tests now do
+  (`engine::resident::manifest::tests::every_build_manifest_names_this_engine_and_grammar`,
+  `the_stamp_moves_with_the_engine_and_the_grammar`): both build paths' manifests, in both universes,
+  carry this binary's engine and grammar, and a same-length change to either value alone moves the stamp.
+  Tests only; the binary does not change.
+
 ### Fixed (TLS-360: cdo-speed's grammar-stamp reader could read a stamp inside a comment)
 
 - `scripts/cdo-speed` found a revision's grammar by matching the one-line
@@ -49,6 +60,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--may-publish` accepts it only while that grammar is the grammar clone's HEAD, so a proof written
   while the clone sat elsewhere was refused much later, at land or merge-and-push. The gate run now
   warns as it writes such a proof, naming both commits.
+
+### Fixed (ENG-625: a field some build lacks no longer takes a bare name for every build)
+
+- A table field declared in an `#if` arm, or in a table written as whole-object `#if` copies,
+  is in some builds only. The bare-name value lookup took such a field as the name's value and
+  stopped searching. In a report dataitem trigger, the request page table's procedure of that
+  name (which may write) was then dropped in the builds without the field, and `prove` could say
+  `no`. Now such a field makes the lookup unsure, so the answer is `unknown`.
+- Two more places took such a field for every build:
+  - A parens-less record operation (`if Delete then`, `R.Delete`, a base page's protected
+    `Other.Delete`) on a table that may have a `Delete` field was read as the field and dropped.
+    Now it is a field read only when some declaration of the field is in every build. When the
+    field is only in some builds, or the field lookup declines, the site is one unresolved call
+    (`unknown`). It is never a dropped call, and never a certain write.
+  - A bare argument typed by such a field picked one overload. Now it is untyped, so every
+    overload stays a candidate.
+- Typing alone (no binding verdict asked) still uses the field's type, as before.
+- The field keeps the lowerer's flag (`FieldDecl::conditional`, ENG-163) as
+  `FieldNode::conditional`. The flag is cautious, and two cases are wider than "some build
+  lacks it" (ENG-629):
+  - every field of a table in an `#if` arm is marked, even when the copies together cover every
+    build;
+  - a dependency read from its embedded source is one compiled build, but its `#if` fields are
+    marked.
+  In both cases an answer that could be `no` reads `unknown`.
+- The dependency pack format is 31: the first run builds the packs again.
 
 ### Fixed (TLS-357 step 2: cdo-speed's callers use each side's own grammar)
 

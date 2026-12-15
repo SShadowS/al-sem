@@ -214,6 +214,10 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
             .index
             .table_scope_may_have_field_from(s.graph, *app, base, field)
             .classify(&mut h),
+        Query::TableScopeFieldInEveryBuild(app, base, field) => s
+            .index
+            .table_scope_field_in_every_build_from(s.graph, *app, base, field)
+            .classify(&mut h),
         Query::UntargetedTableExtensionsIn(app) => {
             let ids: Vec<_> = s
                 .index
@@ -342,7 +346,8 @@ fn query_heap(q: &Query) -> usize {
         | Query::ReportExtensionsOf(s)
         | Query::FieldWithOwnerInTable(_, _, s)
         | Query::TableScopeHasRoutine(_, _, s)
-        | Query::TableScopeMayHaveField(_, _, s) => s.len(),
+        | Query::TableScopeMayHaveField(_, _, s)
+        | Query::TableScopeFieldInEveryBuild(_, _, s) => s.len(),
         Query::ResolveObjectRef(
             _,
             _,
