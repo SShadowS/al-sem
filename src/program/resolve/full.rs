@@ -3470,7 +3470,7 @@ fn member_site_verdict(
         graph,
         index,
         Some((surface, with_state)),
-        crate::program::resolve::receiver::ImplicitWith::of(graph, obj_node.id.app, obj),
+        obj,
     ))
 }
 
