@@ -170,3 +170,42 @@ fn a_check_past_its_deadline_is_incomplete_never_fresh() {
         "cross-app engine: the check did not finish (the check did not finish within 50 ms); freshness unknown."
     );
 }
+
+/// ENG-635: the check the front end runs ([`check`]) is fresh for a revision
+/// another binary built: the published descriptor's `meta:engine` and
+/// `meta:grammar` differ from this binary's, and no file moved. The front end
+/// may be another binary than the engine child that wrote the descriptor, so
+/// its own engine and grammar are not an input change
+/// (`Manifest::check_against`). Stat-cached and `verify` alike.
+///
+/// DISCRIMINATION (2026-12-15): [`check`] calling `Manifest::observe_scoped`
+/// (stat-cached against the descriptor) in place of `check_against` fails it
+/// ("stat-cached, no file moved": meta:engine and meta:grammar changes);
+/// deleting `check_against`'s insert loop fails it too; reverted, it passes.
+#[test]
+fn a_revision_another_binary_built_is_fresh_when_no_file_moved() {
+    let dir =
+        crate::engine::resident::manifest::tests::copy_fixture("tests/fixtures/lsp-diff-deps");
+    let ws = dir.path();
+    let mut d = descriptor_of(ws);
+    for key in ["meta:engine", "meta:grammar"] {
+        let e = d
+            .manifest
+            .iter_mut()
+            .find(|e| e.key == key)
+            .unwrap_or_else(|| panic!("precondition: the descriptor has {key}"));
+        assert_eq!(e.kind, "text", "precondition: {key} is text");
+        let own = e.value.clone().unwrap_or_default();
+        e.value = Some(format!("{own} (another binary)"));
+    }
+    let c = check(&d, CheckOptions::new(false));
+    assert_eq!(c["complete"], true, "{c}");
+    assert_eq!(
+        c["filesHashed"], 0,
+        "precondition: the stat-cached path: {c}"
+    );
+    assert_eq!(c["fresh"], true, "stat-cached, no file moved: {c}");
+    let v = check(&d, CheckOptions::new(true));
+    assert_eq!(v["complete"], true, "{v}");
+    assert_eq!(v["fresh"], true, "verify, no file moved: {v}");
+}
