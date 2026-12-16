@@ -63,6 +63,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cdo_slot_admission_tokens_do_not_pile_up` covers the spawner's removal and the sweep. The
   existing acquire, run and timed tests all go through the token.
 
+### Fixed (ENG-646: a call inside `with` that the `with` cannot decide read as a platform function)
+
+- Inside `with R do`, a call with parentheses to a name the AL platform also has as a function
+  (`S := GetFilters();`) read as that function when ENG-639's frame could not decide the name
+  and resolution fell through to the global catalog: for example when R's table declares a
+  `GetFilters` only under `#if`. In the build that declares it, R's procedure takes the call
+  (alc 18.0.41: a probe assigning `GetFilters()` to an Integer, where R's returns Integer and the
+  Record method Text, compiles with the symbol set and fails AL0122 without it), so a write in it
+  was lost: prove said a definite `no`. Such a call is now one unresolved
+  call (`WithScopeGuard`, `unknown`). Listed platform names (`Message`, `Error`, `GuiAllowed`, ...)
+  already read undecided there and keep their own rule; a call the frame decides is unchanged.
+  Measured (cdo-before-after, d1d5035b3 against the change): nothing moved on CDO or DO. CDO:
+  2138 primary and 31216 `--scope all` findings, no fingerprint added or removed, call-graph
+  unknown 0 in both scopes; DO: 2187 and 31189 findings, no fingerprint moved, unknown 0.
+
 ### Fixed (TLS-333: land let through build overrides that cdo-gate and cdo-speed name)
 
 - `scripts/land` refused `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `RUSTFLAGS`, `RUSTDOCFLAGS`,
@@ -170,8 +185,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   declares one in every build, and to the outer scope (the own `Name`) when it surely does not.
   In a table, `with Rec do SaveMe();` and `with Other do SaveMe();` read `yes` again. A call with
   parentheses that the `with` cannot decide (for example a procedure in some builds only, a field
-  of the name, nested `with`s, a receiver not typed) keeps its old reading; ENG-646 makes it one
-  unresolved call.
+  of the name, nested `with`s, a receiver not typed) is one unresolved call where it read a
+  platform function (ENG-646).
 
 ### Added (ENG-634: tests pin that a revision's stamp names its engine and grammar)
 

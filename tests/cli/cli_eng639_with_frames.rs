@@ -144,6 +144,14 @@ table 50010 "D Tab"
     begin
         exit(true);
     end;
+
+    procedure GetFilters(): Text
+    var
+        L: Record "W Log";
+    begin
+        L.Insert();
+        exit('');
+    end;
 #endif
 }
 table 50012 "F Tab"
@@ -216,6 +224,29 @@ report 50017 "G Report"
     {
         SourceTable = "G Req";
     }
+}
+codeunit 50150 "W Builtin"
+{
+    // ENG-646: R's `GetFilters` (it writes) exists only under `#if FEATURE`; without it the
+    // Record method takes the call (alc p8/p8n). With parentheses, never the builtin alone.
+    procedure WithCondBuiltin()
+    var
+        R: Record "D Tab";
+        S: Text;
+    begin
+        with R do
+            S := GetFilters();
+    end;
+
+    // Control: "C Tab" has no `GetFilters`, so the Record method takes it in every build.
+    procedure WithPlainBuiltin()
+    var
+        C: Record "C Tab";
+        S: Text;
+    begin
+        with C do
+            S := GetFilters();
+    end;
 }
 codeunit 50110 "W Cond"
 {
@@ -477,6 +508,25 @@ fn a_frame_the_with_cannot_decide_is_never_definite() {
             row("WithArity W Log", "unknown"),
             // An extension with no known table may give C a `Zed2`: never the own `yes`.
             row("WithExt W Log", "unknown"),
+        ]
+    );
+}
+
+/// ENG-646: a call with parentheses the frame cannot decide (R's `GetFilters`, which writes,
+/// only under `#if FEATURE`; alc p8 binds R's with FEATURE, p8n the Record method without) is
+/// one unresolved call, never the Record method alone (`no` before). Control: on a table without
+/// the procedure the Record method takes it (`no`).
+/// DISCRIMINATION: drop the parenthesized half of `with_inherited` → `WithCondBuiltin` `no`.
+#[test]
+fn a_call_the_with_cannot_decide_is_not_the_builtin() {
+    assert_eq!(
+        rows_of(
+            50150,
+            &[("WithCondBuiltin", "W Log"), ("WithPlainBuiltin", "W Log")]
+        ),
+        [
+            row("WithCondBuiltin W Log", "unknown"),
+            row("WithPlainBuiltin W Log", "no"),
         ]
     );
 }
