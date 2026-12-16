@@ -1205,6 +1205,7 @@ spawn_keeper() {
             ((krc == 75)) \
                 || why="its keeper ended (exit $krc) before it took its locks: $(tail -n 3 "$ready.err" 2>/dev/null | tr '\n' ' ')"
             rm -f "$ready" "$ready.err" "$dir/admit/$adm"
+            no_pidfd_stop
             return 1
         fi
         sleep 0.05
@@ -1213,9 +1214,15 @@ spawn_keeper() {
     # after it took its locks keeps them, and TERM does not wake a stopped
     # process (review r9, sol); KILL does, and the wait sees it gone.
     # ⟨TLS-365⟩ With its children: a stalled `mv` of it keeps its locks.
+    # ⟨TLS-366⟩ The keeper itself is our own child, not yet reaped (the subshell
+    # execs setsid, which does not fork: with job control off it leads no group),
+    # so its PID cannot be reused before the wait: a plain kill is safe for it
+    # alone, and without a pidfd the wait still ends. Its children go by pidfd.
+    kill -KILL -- "$child" 2>/dev/null || true
     signal_keeper KILL "$child" "$cstart" "CS_ADMIT=$adm"
     wait "$child" 2>/dev/null || true
     rm -f "$ready" "$ready.err" "$dir/admit/$adm"
+    no_pidfd_stop
     why="its keeper did not start"
     return 1
 }
@@ -1374,14 +1381,92 @@ session_members() {
         if member_of "$p" "$1" "$2"; then echo "$p"; fi
     done
 }
+# ⟨TLS-366⟩ pidfd_kill <TERM|KILL> <pid> <start> [<sid> <mark>]: signal that
+# process only while it is still the one checked, never a PID reused since. It
+# opens a pidfd on the PID, reads /proc (not a zombie; with <start>, that start
+# time; with <sid> <mark>, that session and <mark> as a whole environment entry,
+# as member_of), then signals 0 through the pidfd: the process it names still
+# ran, so the reads were of it. The signal itself goes through the pidfd too,
+# so it reaches that process or nothing (a pidfd never names a reused PID; it
+# does not keep the number from reuse, hence the probe). A check that fails, or
+# a process gone, sends nothing: exit 0. No pidfd (no python3, an old kernel):
+# nothing sent, said on stderr, exit 3; never a bare kill. Bad arguments: 2.
+# The one place cdo-slot signals another process; `_pidfd_kill` reaches it for
+# the tests. Test hook CDO_SLOT_TEST_PIDFD_SKEW=start|token: after the pidfd
+# opens, the read start time (or environment) does not match, as a reused PID's
+# would; =none: as if there were no pidfd (exit 3).
+# test-hooks: CDO_SLOT_TEST_PIDFD_SKEW
+pidfd_prog='
+import os, signal, sys
+name, pid, start, sid, mark, skew = sys.argv[1:7]
+sig = {"TERM": signal.SIGTERM, "KILL": signal.SIGKILL}.get(name)
+if sig is None or not pid.isdigit() or int(pid) < 1 or not (start or (sid and mark)):
+    print("cdo-slot: pidfd_kill: bad arguments", file=sys.stderr)
+    sys.exit(2)
+pid = int(pid)
+try:
+    if skew == "none":
+        raise OSError("test hook")
+    fd = os.pidfd_open(pid)
+except ProcessLookupError:
+    sys.exit(0)
+except (AttributeError, OSError) as e:
+    print(f"cdo-slot: cannot signal {pid} safely (no pidfd: {e}); nothing sent", file=sys.stderr)
+    sys.exit(3)
+env = []
+try:
+    with open(f"/proc/{pid}/stat", "rb") as f:
+        st = f.read().decode("ascii", "replace")
+    fields = st[st.rindex(") ") + 2:].split()
+    if mark:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            env = f.read().split(b"\0")
+except (OSError, ValueError):
+    sys.exit(0)
+if len(fields) < 20 or fields[0] == "Z":
+    sys.exit(0)
+if skew == "start":
+    fields[19] += "0"
+if skew == "token":
+    env = []
+if start and fields[19] != start:
+    sys.exit(0)
+if sid and (fields[3] != sid or mark.encode() not in env):
+    sys.exit(0)
+try:
+    signal.pidfd_send_signal(fd, 0)
+    signal.pidfd_send_signal(fd, sig)
+except ProcessLookupError:
+    pass
+'
+pidfd_kill() {
+    python3 -I -c "$pidfd_prog" "$1" "$2" "$3" "${4:-}" "${5:-}" "${CDO_SLOT_TEST_PIDFD_SKEW:-}"
+}
 # signal_keeper <signal> <pid> <start> <mark>: the keeper while it is still that
 # process (start time), and every member of its session that carries its mark,
-# each checked again just before its signal (as `alive` is before the keeper's).
+# each checked again at its signal (pidfd_kill). A helper that had no pidfd sets
+# no_pidfd=1 and adds the PID to no_pidfd_left (it sent nothing; the caller's
+# keeper may still hold).
+no_pidfd=0
+no_pidfd_left=()
+# no_pidfd_stop: after spawn_keeper's signals, stop loudly when one had no pidfd,
+# naming each process left unsignalled that still runs, for a person to end.
+no_pidfd_stop() {
+    ((no_pidfd)) || return 0
+    local p left=""
+    for p in "${no_pidfd_left[@]}"; do
+        if alive "$p"; then left+=" $p"; fi
+    done
+    die "a keeper that did not start could not be ended safely (no pidfd): its processes left unsignalled, which may keep its locks:${left:- none still running}; end them by hand, then check \`$0 status\`"
+}
 signal_keeper() {
-    local p
-    if alive "$2" "$3"; then kill -"$1" -- "$2" 2>/dev/null || true; fi
+    local p rc=0
+    pidfd_kill "$1" "$2" "$3" || rc=$?
+    ((rc != 3)) || { no_pidfd=1; no_pidfd_left+=("$2"); }
     for p in $(session_members "$2" "$4"); do
-        if member_of "$p" "$2" "$4"; then kill -"$1" -- "$p" 2>/dev/null || true; fi
+        rc=0
+        pidfd_kill "$1" "$p" "" "$2" "$4" || rc=$?
+        ((rc != 3)) || { no_pidfd=1; no_pidfd_left+=("$p"); }
     done
     return 0
 }
@@ -2743,6 +2828,12 @@ cmd=${1:-}
 case "$cmd" in
     _keep)
         keeper "${1:-}"
+        ;;
+    # ⟨TLS-366⟩ For the tests only: the one signal path (pidfd_kill), on its own.
+    _pidfd_kill)
+        rc=0
+        pidfd_kill "$@" || rc=$?
+        exit "$rc"
         ;;
     acquire | run)
         (($# >= 2)) || { usage >&2; exit 2; }
