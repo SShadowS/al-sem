@@ -767,6 +767,7 @@ fn resolve_in_object(
         surface,
         args,
         build,
+        from_object,
     ))
 }
 
@@ -780,6 +781,7 @@ fn select_overload(
     surface: &dyn SurfaceReads,
     args: &[ArgDispatchInfo],
     build: &[(String, bool)],
+    from: &ObjectNodeId,
 ) -> (DispatchShape, Vec<Route>) {
     let tier_of = |rid: &RoutineNodeId| {
         visible
@@ -797,11 +799,14 @@ fn select_overload(
     // (`#if not CLEAN27` array of Text[80], `#else` array of Text) is two such
     // arms; each call to it sits in one branch. If no candidate survives (a
     // call in a build none of them is in), the set is left as it was.
+    // ENG-653: judged only where the candidate and the call read the same symbols
+    // (`overload_outside_call_build`): a workspace file's own `#define` or another app's
+    // build decides otherwise (alc 18.0.41).
     let visible: Vec<&RoutineNodeId> = if visible.len() > 1 && !build.is_empty() {
         let in_build: Vec<&RoutineNodeId> = visible
             .iter()
             .copied()
-            .filter(|rid| !routine_outside_build(rid, build, graph))
+            .filter(|rid| !overload_outside_call_build(rid, build, from, graph))
             .collect();
         if in_build.is_empty() {
             visible
@@ -938,7 +943,15 @@ fn select_overload(
             // argument types cannot choose between them (with `CLEAN27` only
             // the `var array[15] of Text` arm exists, and a `Text[80]` array
             // binds it).
-            if !args.is_empty() && !has_build_alternatives(&visible, graph) {
+            // ENG-653 (sol r1): a candidate that may be absent from the call's build
+            // (`routine_build_unsure`) is never chosen by argument types: the one that fits best
+            // may be the one this build does not have.
+            if !args.is_empty()
+                && !has_build_alternatives(&visible, graph)
+                && !visible
+                    .iter()
+                    .any(|rid| routine_build_unsure(rid, build, from, graph))
+            {
                 let mut candidate_params = Vec::with_capacity(visible.len());
                 let mut all_known = true;
                 for rid in &visible {
@@ -1176,6 +1189,47 @@ fn routine_outside_call_build(
     graph: &dyn GraphReads,
 ) -> bool {
     same_symbols(rid, from, graph) && routine_outside_build(rid, build, graph)
+}
+
+/// ENG-653: whether overload narrowing may compare routine `rid`'s build conditions with a call
+/// site's in `from`. As [`same_symbols`], except that a call inside one dependency app is judged
+/// too, as before ENG-653: its guards and its call sites read the symbols that app was built
+/// with (Opus r1: Base App's `#if not CLEANxx` overload pairs). Its files are not scanned for
+/// `#define` (ENG-660), so this is narrowing only, never ENG-651's every-build verdict.
+fn overloads_judged_by_build(
+    rid: &RoutineNodeId,
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+) -> bool {
+    same_symbols(rid, from, graph)
+        || (rid.object.app == from.app
+            && graph
+                .object_first(&rid.object)
+                .is_some_and(|o| o.tier != TrustTier::Workspace))
+}
+
+/// ENG-653: whether overload `rid` exists in no build the call site in `from` allows, judged
+/// only where [`overloads_judged_by_build`] holds: elsewhere it stays a candidate.
+fn overload_outside_call_build(
+    rid: &RoutineNodeId,
+    build: &[(String, bool)],
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+) -> bool {
+    overloads_judged_by_build(rid, from, graph) && routine_outside_build(rid, build, graph)
+}
+
+/// ENG-653 (sol r1): whether overload `rid` may be absent from the call's build, unjudged: its
+/// guards contradict the call's `build`, but [`overload_outside_call_build`] keeps it. Such a
+/// candidate is never picked over another (by argument types or by the own object's tie):
+/// only the ambiguous set is honest.
+fn routine_build_unsure(
+    rid: &RoutineNodeId,
+    build: &[(String, bool)],
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+) -> bool {
+    !overloads_judged_by_build(rid, from, graph) && routine_outside_build(rid, build, graph)
 }
 
 /// ENG-651: whether routine `rid`'s build conditions and a call site's in `from` read the same
@@ -1692,46 +1746,57 @@ fn resolve_in_extendable_scope(
                 // `resolve_in_object`'s own initial `index.routines_in_object`
                 // check) exists anywhere in scope, so a genuine arity/access
                 // diagnostic is preserved rather than collapsed into a bare
-                // "not found". A deterministic (scope-order) pick among
-                // multiple name-bearing-but-non-matching objects is safe —
-                // none of them can produce a `Source` route: by construction,
-                // `resolve_in_object` on a name-bearing-but-non-arity-
-                // visible-matching object always returns an `Unknown`-shaped
-                // route (never a real match) — the arity+visibility scan
-                // above already proved no candidate on ANY scope object
-                // clears that bar, so this fallback object's own internal
-                // arity/visibility filter can only reach its `ArityMismatch`
-                // or `visible.len() == 0` (access-exclusion) branches.
-                // ENG-651: one more way to get here: the scan also drops a visible
+                // "not found". The first name-bearing object in scope order
+                // gives that diagnostic (deterministic): the scan above proved
+                // no object has a visible arity match in the call's build, so
+                // `resolve_in_object` there reaches its `ArityMismatch` or
+                // access-exclusion branch, except as below.
+                // ENG-651/653: one more way to get here: the scan also drops a visible
                 // exact match that is in no build of the call site. `resolve_in_object`
-                // then still binds that lone routine (its overload narrowing keeps a
-                // singleton), as it did before the build filter. That can shadow an
-                // instance builtin of the same name (sol r2): it predates ENG-651 and is
-                // ENG-653's to fix.
-                match scope.iter().find(|(oid, _)| {
-                    index
-                        .routines_in_object(graph, oid, name_lc)
-                        .next()
-                        .is_some()
-                }) {
-                    Some((oid, tier)) => match resolve_in_object(
-                        oid,
-                        *tier,
-                        name_lc,
-                        arity,
-                        &from_object.id,
-                        graph,
-                        index,
-                        surface,
-                        args,
-                        build,
-                    ) {
-                        Some((shape, routes)) => TableScopeOutcome::Resolved(shape, routes),
-                        None => TableScopeOutcome::NotVisible {
-                            access_excluded: None,
-                        },
-                    },
-                    None => TableScopeOutcome::NotVisible {
+                // would bind that lone routine again (its overload narrowing keeps a
+                // singleton), so a routine route from it means "absent in this build":
+                // the caller then falls through to the instance builtin of the same name
+                // (alc 18.0.41: a page's `SetTableView` under `#if FEATURE` leaves the
+                // platform method to a call under `#if not FEATURE`).
+                // An object whose hit is such an absent routine is skipped, so a later
+                // object's arity or access diagnostic still answers (sol r1). So is an object
+                // whose routines of that name are all absent from the call's build, whatever
+                // their arity: its diagnostic would block the builtin too (sol r2).
+                let hit = scope
+                    .iter()
+                    .filter(|(oid, _)| {
+                        let mut named = index.routines_in_object(graph, oid, name_lc).peekable();
+                        named.peek().is_some()
+                            && !named.all(|rid| {
+                                routine_outside_call_build(rid, build, &from_object.id, graph)
+                            })
+                    })
+                    .find_map(|(oid, tier)| {
+                        match resolve_in_object(
+                            oid,
+                            *tier,
+                            name_lc,
+                            arity,
+                            &from_object.id,
+                            graph,
+                            index,
+                            surface,
+                            args,
+                            build,
+                        ) {
+                            Some((_, routes))
+                                if routes
+                                    .iter()
+                                    .any(|r| matches!(r.target, RouteTarget::Routine(_))) =>
+                            {
+                                None
+                            }
+                            other => Some(other),
+                        }
+                    });
+                match hit {
+                    Some(Some((shape, routes))) => TableScopeOutcome::Resolved(shape, routes),
+                    Some(None) | None => TableScopeOutcome::NotVisible {
                         access_excluded: None,
                     },
                 }
@@ -2607,21 +2672,23 @@ fn resolve_in_extension_set(
         return miss(excluded);
     }
     // The call's build first, as `select_overload` narrows (reviews r2, sol 4a): the tie below
-    // must not drop the one copy the call's build has.
+    // must not drop the one copy the call's build has. ENG-653: judged as there, only where
+    // the candidate and the call read the same symbols.
     if visible.len() > 1
         && !build.is_empty()
         && visible
             .iter()
-            .any(|v| !routine_outside_build(v.0, build, graph))
+            .any(|v| !overload_outside_call_build(v.0, build, caller, graph))
     {
-        visible.retain(|v| !routine_outside_build(v.0, build, graph));
+        visible.retain(|v| !overload_outside_call_build(v.0, build, caller, graph));
     }
-    // The own object's procedure hides another place's with the same parameters.
+    // The own object's procedure hides another place's with the same parameters. ENG-653 (sol
+    // r1): only one sure to be in the call's build (`routine_build_unsure`) hides.
     if visible.iter().any(|v| v.2) && visible.iter().any(|v| !v.2) {
         let params = |rid: &RoutineNodeId| candidate_param_infos_either(rid, graph, index, surface);
         let own_params: Vec<_> = visible
             .iter()
-            .filter(|v| v.2)
+            .filter(|v| v.2 && !routine_build_unsure(v.0, build, caller, graph))
             .filter_map(|v| params(v.0))
             .collect();
         visible.retain(|v| v.2 || params(v.0).is_none_or(|p| !own_params.contains(&p)));
@@ -2637,6 +2704,7 @@ fn resolve_in_extension_set(
             surface,
             args,
             build,
+            caller,
         )),
         excluded: None,
         undecided,
