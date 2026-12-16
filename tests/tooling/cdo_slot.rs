@@ -788,6 +788,38 @@ fn sleeper() -> Reap {
     )
 }
 
+/// ⟨TLS-370⟩ Ends the slot's one hold as its keeper's end does (a bind gone):
+/// TERM to the hold keeper, then no hold. `release` refuses while a timing runs
+/// in the hold, so a row that ends a hold under a timing hand-states it so.
+fn end_hold_by_its_keeper(s: &Slot, session: &str) {
+    let st = std::process::Command::new("kill")
+        .args(["-TERM", &hold_keeper(s, session).to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    until("the hold ended", &|| s.probe().starts_with("held=0"));
+}
+
+/// The one hold keeper of `session` (its environment names the session).
+fn hold_keeper(s: &Slot, session: &str) -> i32 {
+    let want = format!("CLAUDE_CODE_SESSION_ID={session}");
+    let k: Vec<i32> = keepers(s, b"_keep\0hold\0")
+        .into_iter()
+        .filter(|p| {
+            std::fs::read(format!("/proc/{p}/environ"))
+                .unwrap_or_default()
+                .split(|b| *b == 0)
+                .any(|v| v == want.as_bytes())
+        })
+        .collect();
+    assert_eq!(
+        k.len(),
+        1,
+        "precondition: one hold keeper of session {session}"
+    );
+    k[0]
+}
+
 /// A stand-in process of slot `s` (a build, a build script, a lock holder): its
 /// output goes nowhere and its environment names the slot folder, so the
 /// slot's cleanup ends it and every child it started (a killed `bash -c
@@ -6926,7 +6958,7 @@ fn cdo_slot_timings_in_a_hand_hold() {
     );
     drop(t3);
 
-    // The hold it shares is released while it waits for a build.
+    // The hold it shares ends while it waits for a build.
     assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
     let t4 = sleeper();
     let t4pid = t4.id().to_string();
@@ -6937,7 +6969,11 @@ fn cdo_slot_timings_in_a_hand_hold() {
         &[names, ("CDO_SLOT_TIMED_WAIT_S", "300")],
     );
     until("the timing waits", &|| s.probe().ends_with("timed=1"));
-    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    // A draining timing is a running one to release (TLS-370).
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(6), "released under a draining timing: {text}");
+    assert!(text.contains("a timing runs in this hold"), "{text}");
+    end_hold_by_its_keeper(&s, "A");
     // A timing keeps every new hold out, its own hold gone or not.
     let (code, text) = s.run("B", &["acquire", "other", "beside"], &[]);
     assert_eq!(code, Some(1), "a hold was taken beside a timing: {text}");
@@ -7110,7 +7146,7 @@ fn cdo_slot_acquire_windows_hold_against_a_timing() {
         &[],
     );
     assert_eq!(code, Some(4), "{text}");
-    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    end_hold_by_its_keeper(&s, "A");
     assert_eq!(s.probe(), "held=0 own=0 timed=1", "precondition");
     s.resume();
     assert_eq!(
@@ -7989,8 +8025,10 @@ fn cdo_slot_timed_ignores_a_waiter_seen_once() {
     drop(build);
     let code = timing.0.wait().unwrap().code();
     assert_eq!(code, Some(0), "{}", text());
-    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    // ⟨TLS-370⟩ Its timing runs until t1 goes (release would refuse); the hold
+    // is bound to t1 too.
     drop(t1);
+    assert!(s.wait_free());
 }
 
 /// ⟨TLS-289 review r2⟩ A stand-in build with two children (`a`, `b`: sleepers
@@ -8099,8 +8137,10 @@ fn cdo_slot_timed_keys_a_cycle_on_its_waiter() {
     drop(build);
     let code = timing.0.wait().unwrap().code();
     assert_eq!(code, Some(0), "{}", text());
-    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    // ⟨TLS-370⟩ Its timing runs until t1 goes (release would refuse); the hold
+    // is bound to t1 too.
     drop(t1);
+    assert!(s.wait_free());
 }
 
 /// ⟨TLS-135, the orchestrator's review of the first design⟩ A finished gate
@@ -10010,6 +10050,8 @@ fn cdo_slot_the_timing_gate_is_not_held_across_a_drain() {
     drop(first);
     drop(t1);
     drop(t2);
+    // ⟨TLS-370⟩ Release refuses while the first timing still ends.
+    until("no timing", &|| s.probe().ends_with("timed=0"));
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
 }
 
@@ -10983,7 +11025,8 @@ fn cdo_slot_a_commit_checks_what_it_commits() {
     let s = Slot::new();
     let tm = sleeper();
     let tpid = tm.id().to_string();
-    // The hold released in the window.
+    // The hold ended in the window (by its bind: release refuses under a
+    // starting timing, TLS-370).
     assert_eq!(s.run("C", &["acquire", "lane", "by hand"], &[]).0, Some(0));
     let mut a = spawn_piped(
         &s,
@@ -10992,7 +11035,7 @@ fn cdo_slot_a_commit_checks_what_it_commits() {
         &[("CDO_SLOT_TEST_PAUSE_COMMIT_S", "60")],
     );
     s.wait_paused();
-    assert_eq!(s.run("C", &["release"], &[]).0, Some(0));
+    end_hold_by_its_keeper(&s, "C");
     s.resume();
     let (code, in_time, text) = end_within(&mut a);
     assert!(in_time, "{text}");
@@ -11100,7 +11143,7 @@ fn cdo_slot_a_timed_hold_is_final_only_at_its_commit() {
     assert_eq!(s.run("C", &["release"], &[]).0, Some(0));
     assert!(s.wait_free());
 
-    // "Already timed" after the timing's hold was released.
+    // "Already timed" after the timing's hold ended (by its bind: TLS-370).
     assert_eq!(s.run("D", &["acquire", "lane", "by hand"], &[]).0, Some(0));
     let (code, text) = s.run("D", &timed, &[]);
     assert_eq!(
@@ -11111,7 +11154,7 @@ fn cdo_slot_a_timed_hold_is_final_only_at_its_commit() {
     let (code, text) = s.run("D", &timed, &[]);
     assert_eq!(code, Some(4), "precondition: already timed: {text}");
     assert!(text.contains("already timed"), "{text}");
-    assert_eq!(s.run("D", &["release"], &[]).0, Some(0));
+    end_hold_by_its_keeper(&s, "D");
     assert_eq!(s.probe(), "held=0 own=0 timed=1", "precondition");
     let (code, text) = s.run("D", &timed, &[]);
     assert_eq!(code, Some(6), "already timed with no hold: {text}");
@@ -11164,11 +11207,12 @@ fn cdo_slot_a_timed_hold_is_final_only_at_its_commit() {
     );
     assert!(s.wait_free());
 
-    // A nested `run --timed` whose timing's hold was released: refused, its
-    // command not run.
+    // A nested `run --timed` whose timing's hold ended: refused, its command not
+    // run. The hold ends by its keeper (TLS-370: release refuses under a timing).
     assert_eq!(s.run("F", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let keeper = hold_keeper(&s, "F");
     let inner = format!(
-        "'{SLOT}' release >/dev/null && '{SLOT}' run lane inner --timed -- echo ran; echo inner=$?"
+        "kill -TERM {keeper} && for i in $(seq 200); do '{SLOT}' probe | grep -q '^held=0' && break; sleep 0.1; done; '{SLOT}' run lane inner --timed -- echo ran; echo inner=$?"
     );
     let (code, text) = s.run(
         "F",
@@ -11182,6 +11226,187 @@ fn cdo_slot_a_timed_hold_is_final_only_at_its_commit() {
     assert!(text.contains("has no hold standing"), "{text}");
     assert!(!text.contains("\nran"), "{text}");
     assert!(s.wait_free());
+}
+
+/// ⟨TLS-370⟩ `release` never ends a hold under a running timing: a start told
+/// "already timed" would go on with no hold. Under the timing gate it refuses (6)
+/// while a timing's id lock lives, and after the timing's process ends it releases.
+/// A start passing the gate makes it refuse after its bounded wait. A timed start
+/// queued at the gate behind a release refuses after it (its hold ended), its
+/// command not run. A refused release (land's EXIT trap) strands nothing: the hold
+/// still ends with its keeper's bind.
+///
+/// Proof: /work/.al-sem/tools-notes/tls370/proofs.md.
+#[test]
+fn cdo_slot_release_refuses_under_a_running_timing() {
+    let s = Slot::new();
+    // A hand hold shared by a timing: release refused, then allowed.
+    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let timed = ["acquire", "lane", "timed", "--bind", &tpid, "--timed"];
+    let (code, text) = s.run("A", &timed, &[]);
+    assert_eq!(
+        code,
+        Some(4),
+        "precondition: shares its session's hold: {text}"
+    );
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(6), "released under a timing: {text}");
+    assert!(
+        text.contains("not released: a timing runs in this hold"),
+        "{text}"
+    );
+    assert!(
+        text.contains("end the timing's process, then release"),
+        "{text}"
+    );
+    assert_eq!(
+        s.probe(),
+        "held=1 own=0 timed=1",
+        "the refusal changed something"
+    );
+    drop(tm);
+    until("the timing ends", &|| s.probe().ends_with("timed=0"));
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // A timed start passing the gate: release waits its bounded time, then refuses.
+    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let timed = ["acquire", "lane", "timed", "--bind", &tpid, "--timed"];
+    let mut start = spawn_piped(
+        &s,
+        "A",
+        &timed,
+        &[("CDO_SLOT_TEST_PAUSE_TIMED_GATE_S", "60")],
+    );
+    s.wait_paused();
+    let t0 = std::time::Instant::now();
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(6), "released beside a start in the gate: {text}");
+    assert!(text.contains("the timing gate stayed busy"), "{text}");
+    assert!(text.contains("nothing changed: try again"), "{text}");
+    // It names the start in the gate, never itself.
+    assert!(text.contains("acquire lane timed"), "{text}");
+    assert!(!text.contains("cdo-slot release"), "{text}");
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(30),
+        "an unbounded wait"
+    );
+    s.resume();
+    let (code, in_time, text) = end_within(&mut start);
+    assert!(in_time && code == Some(4), "{code:?}: {text}");
+    drop(tm);
+    until("the timing ends", &|| s.probe().ends_with("timed=0"));
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // A timed start queued at the gate behind a release: refused after it, its
+    // command not run.
+    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let mut release = spawn_piped(
+        &s,
+        "A",
+        &["release"],
+        &[("CDO_SLOT_TEST_PAUSE_RELEASE_S", "60")],
+    );
+    s.wait_paused();
+    let mut queued = spawn_piped(
+        &s,
+        "A",
+        &["run", "lane", "queued", "--timed", "--", "echo", "ran"],
+        &[],
+    );
+    // Queued at the gate: timing_gate runs `flock -x -w ...` as a child of the run's
+    // own shell, which blocks there while the release holds the gate.
+    let rpid = queued.0.id().to_string();
+    until("the run waits at the timing gate", &|| {
+        std::fs::read_dir("/proc").unwrap().flatten().any(|e| {
+            let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
+            let Some((head, rest)) = stat.rsplit_once(") ") else {
+                return false;
+            };
+            head.ends_with("(flock") && rest.split(' ').nth(1) == Some(rpid.as_str())
+        })
+    });
+    s.resume();
+    let (code, in_time, text) = end_within(&mut release);
+    assert!(in_time && code == Some(0), "{code:?}: {text}");
+    let (code, in_time, text) = end_within(&mut queued);
+    assert!(in_time, "{text}");
+    assert_eq!(code, Some(6), "{text}");
+    // Past the gate, before anything is published, its hold is found gone.
+    assert!(
+        text.contains("--timed refused: its hold ended before its timing started; nothing taken"),
+        "{text}"
+    );
+    assert!(!text.contains("\nran"), "{text}");
+    assert!(s.wait_free());
+
+    // land's EXIT trap releasing under a timing: refused, and the slot still frees
+    // when land exits (its hold is bound to land's PID).
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    // As scripts/land: a hold bound to its own PID, `release` in its EXIT trap.
+    let land = s.0.path().join("land-stand-in.sh");
+    std::fs::write(
+        &land,
+        format!(
+            "export CDO_SLOT_TOKEN=t370\n\
+             bash '{SLOT}' acquire land landing --wait --bind $$ || exit 9\n\
+             trap 'bash '\\''{SLOT}'\\'' release; echo trap=$?' EXIT\n\
+             bash '{SLOT}' acquire lane timed --bind {tpid} --timed; echo timed=$?\n"
+        ),
+    )
+    .unwrap();
+    let out = s.cmd_at(&land, "L", &[], &[]).output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains("timed=4"),
+        "precondition: the timing shares land's hold: {text}"
+    );
+    assert!(text.contains("not released: a timing runs"), "{text}");
+    assert!(text.contains("trap=6"), "{text}");
+    until("land's hold ends with land", &|| {
+        s.probe().starts_with("held=0")
+    });
+    drop(tm);
+    assert!(s.wait_free());
+}
+
+/// ⟨TLS-370⟩ A timed start's hold ends within a second of its bound process: its
+/// holder's own release is refused while its timing runs, so the hold ends with the
+/// bind, and its keeper polls the bind as often as the timing's (0.2 s). At the old
+/// 2 s, before-after's next run met the hold and was not run (TLS-370's gate).
+///
+/// Mutation (2026-12-16): the hold keeper's poll back at 2 s for a timed hold ->
+/// red; restored, green.
+#[test]
+fn cdo_slot_a_timed_hold_ends_within_a_second_of_its_bind() {
+    let s = Slot::new();
+    let t = sleeper();
+    let tpid = t.id().to_string();
+    let (code, text) = s.run(
+        "",
+        &["acquire", "lane", "bound", "--bind", &tpid, "--timed"],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(s.probe(), "held=1 own=0 timed=1", "precondition");
+    drop(t);
+    let t0 = std::time::Instant::now();
+    until("the hold ends", &|| s.probe() == "held=0 own=0 timed=0");
+    let took = t0.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "the hold outlived its bind by {took:?}"
+    );
 }
 
 /// ⟨TLS-135 review r12, sol⟩ The id locks decide whether a timing runs, not the
@@ -11225,6 +11450,10 @@ fn cdo_slot_a_worker_with_only_the_id_lock_keeps_the_timing() {
     );
     assert_eq!(code, Some(6), "a second timing beside it: {text}");
     drop(t2);
+    // ⟨TLS-370⟩ The id lock alone is a running timing to release too.
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(6), "released beside the worker's timing: {text}");
+    assert!(text.contains("a timing runs in this hold"), "{text}");
     // The slot's cleanup ends the worker.
 }
 
@@ -13764,6 +13993,39 @@ fn check_runs_an_equal_copy_and_hands_a_differing_one_to_main() {
     );
 }
 
+/// ⟨TLS-370 review r1, sol⟩ release is a guard now (it refuses under a timing), so it
+/// is checked too: a lane copy that differs releases through main's copy; with main
+/// differing too it refuses, the hold untouched (main's own copy then releases it).
+#[test]
+fn check_covers_release() {
+    let c = Copies::new();
+    let (code, text, _) = c.run(&c.lane, SLOT_COMMANDS[0], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    c.edit(&c.lane, "cdo-speed");
+    let (code, text, marks) = c.run(&c.lane, &["release"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("running main's cdo-slot"), "{text}");
+    assert_eq!(marks, [c.copy_of(&c.main)], "{text}");
+    until("free", &|| c.s.probe() == "held=0 own=0 timed=0");
+
+    let (code, text, _) = c.run(&c.main, SLOT_COMMANDS[0], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    c.edit(&c.main, "mem-floor");
+    repo_git(&c.main, &["commit", "-qam", "ahead"]);
+    let (code, text, marks) = c.run(&c.lane, &["release"], &[]);
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("cdo-slot: refused: "), "{text}");
+    assert!(marks.is_empty(), "a copy ran: {marks:?}");
+    assert_eq!(
+        c.s.probe(),
+        "held=1 own=0 timed=0",
+        "the refusal changed the hold"
+    );
+    let (code, text, _) = c.run(&c.main, &["release"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    until("free", &|| c.s.probe() == "held=0 own=0 timed=0");
+}
+
 /// ⟨TLS-349⟩ Lane and main both differ from origin/master: refused, naming both sides'
 /// files, nothing made. Main itself, a commit ahead of origin/master and clean, runs:
 /// it is held to its own HEAD.
@@ -13892,25 +14154,23 @@ fn check_refuses_a_handover_to_a_copy_not_main() {
     c.assert_ran(&c.run(&c.main, &["x"], &handed), &c.main);
 }
 
-/// ⟨TLS-349⟩ status, probe, release and --help always run the called copy, on the real
-/// folder too: here a lane copy that differs, with main differing and no designation.
+/// ⟨TLS-349⟩ status, probe and --help always run the called copy, on the real folder
+/// too: here a lane copy that differs, with main differing and no designation.
+/// ⟨TLS-370⟩ release no longer: it is checked, and refused here.
 #[test]
-fn check_skips_status_probe_release_and_help() {
+fn check_skips_status_probe_and_help() {
     let c = Copies::new();
     c.edit(&c.lane, "cdo-speed");
     c.edit(&c.main, "cdo-speed");
     c.designate(None);
-    for args in [
-        &["status"][..],
-        &["probe"],
-        &["release"],
-        &["--help"],
-        &["-h"],
-    ] {
+    for args in [&["status"][..], &["probe"], &["--help"], &["-h"]] {
         let (code, text, _) = c.run(&c.lane, args, &[]);
         assert_eq!(code, Some(0), "{args:?}: {text}");
         assert!(!text.contains("cdo-slot: refused:"), "{args:?}: {text}");
     }
+    let (code, text, _) = c.run(&c.lane, &["release"], &[]);
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("cdo-slot: refused:"), "{text}");
 }
 
 /// ⟨TLS-349⟩ A set file that is a symlink (to identical bytes) or a FIFO counts as
@@ -14045,16 +14305,19 @@ fn check_the_keeper_refuses_a_set_edited_during_a_wait() {
 }
 
 /// ⟨TLS-349⟩ A bad CDO_SLOT_TEST_GIT_TIMEOUT_S is judged only where the check uses it:
-/// status, probe, release and --help run; acquire, run and enter are refused.
+/// status, probe and --help run; acquire, run, enter and (TLS-370) release are refused.
 #[test]
 fn check_judges_the_git_timeout_only_in_the_check() {
     let c = Copies::new();
     let bad = [("CDO_SLOT_TEST_GIT_TIMEOUT_S", "abc")];
-    for args in [&["status"][..], &["probe"], &["release"], &["--help"]] {
+    for args in [&["status"][..], &["probe"], &["--help"]] {
         let (code, text, _) = c.run(&c.lane, args, &bad);
         assert_eq!(code, Some(0), "{args:?}: {text}");
     }
     c.assert_all_refused(&c.lane, &bad, &["CDO_SLOT_TEST_GIT_TIMEOUT_S 'abc'"]);
+    let (code, text, _) = c.run(&c.lane, &["release"], &bad);
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("CDO_SLOT_TEST_GIT_TIMEOUT_S 'abc'"), "{text}");
 }
 
 /// ⟨TLS-349⟩ A real folder not made yet is still the real one (compared by resolved

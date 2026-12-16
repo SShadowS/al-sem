@@ -80,6 +80,15 @@
 #   release
 #       Give the slot back: end its keeper. Only its holder may (its session or
 #       token). A hold taken by `run` ends with that run, never by `release`.
+#       ⟨TLS-370⟩ Not while a timing runs in it (exit 6, nothing changed): end
+#       every process that holds the timing (its command, and a worker that
+#       kept its id lock), then release. Also exit 6, nothing changed, when
+#       the timing gate stays busy for 5 s (a timed start passing it, another
+#       release): try again. Checked by the copy check too (TLS-349): a stale
+#       copy releases through main's, or is refused with nothing changed (a
+#       copy from before TLS-370 is not checked and still releases). The hold
+#       still ends when its keeper does (its bind, or its Claude session's
+#       process).
 #   status
 #       `free` (exit 0), or `held by ...` (exit 1). While a timing runs it adds a
 #       line `timed by <owner> since <time> (<reason>)` (exit 1, even when free).
@@ -146,8 +155,8 @@
 # ⟨TLS-349⟩ The copy check. On the real slot folder (the same folder as
 # /work/.al-sem/cdo-slot, or as the tests' CDO_SLOT_TEST_REAL_DIR: by device and
 # inode when both exist, else by resolved path, so a first acquire that will make
-# the folder is checked too), every command but status, probe, release and
-# -h/--help first compares this file and every file it sources or runs
+# the folder is checked too), every command except status, probe and -h/--help
+# (so release too, since TLS-370) first compares this file and every file it sources or runs
 # (SLOT_FILES, below) with origin/master's, byte for byte. All equal: it runs.
 # Any different: it runs main's cdo-slot instead (the checkout `main=` names in
 # <git common dir>/alsem-designated), when main's copies equal origin/master's,
@@ -162,8 +171,9 @@
 # not __pycache__, TLS-354) refuse or count as different. The keeper (`_keep`,
 # started by an acquire after a wait that may be long) runs the same comparison
 # again and refuses on any difference, with no handover, so an acquire whose
-# files changed while it waited takes nothing. Not covered: status, probe and
-# release run whatever copy is called; a copy older than this check has none;
+# files changed while it waited takes nothing. ⟨TLS-370⟩ release is checked too
+# (a stale copy would release under a timing). Not covered: status and probe
+# run whatever copy is called; a copy older than this check has none;
 # host-suspended is read again during an acquire's waits; and a separate clone
 # could name itself main= in its own designation file (lanes are worktrees of one
 # repository). A private folder (CDO_SLOT_DIR elsewhere) runs the called copy.
@@ -233,6 +243,9 @@ poll="${CDO_SLOT_POLL_S:-15}"
 timed_wait="${CDO_SLOT_TIMED_WAIT_S:-1800}"
 timed_grace="${CDO_SLOT_TIMED_GRACE_S:-3}"
 lock_wait="${CDO_SLOT_LOCK_WAIT_S:-30}"
+# ⟨TLS-370⟩ How long a release waits for the timing gate (a start passes it in
+# seconds; never as long as a timing).
+release_wait=5
 # An acquire's --timeout as a deadline in µs, so a take (in this process or its
 # keeper) waits for the publish lock only the awake time left of it at the lock
 # attempt: pub_deadline on CLOCK_MONOTONIC (stops in a suspend, never steps; one
@@ -330,6 +343,7 @@ glob_quote() { sed 's/[][*?\\]/\\&/g' <<<"$1"; }
 # test-hooks: CDO_SLOT_TEST_REFUSE_HOLDER CDO_SLOT_TEST_FDINFO_UNREADABLE
 # test-hooks: CDO_SLOT_TEST_KEEPER_OWNER
 # test-hooks: CDO_SLOT_TEST_SCAN_FAIL CDO_SLOT_TEST_UNREAD_PID
+# test-hooks: CDO_SLOT_TEST_PAUSE_RELEASE_S
 test_pause() {
     : >"$dir/paused.$$"
     local w go="$dir/${2:-resume}"
@@ -1064,8 +1078,12 @@ keeper() {
         # A timing ends within 0.2 s of its process: the step after a
         # perf-bounds finds it gone (review r10, Fable: at 2 s, a loaded host
         # missed timing_releasing's 3 s poll and parked a whole poll).
+        # ⟨TLS-370⟩ So does a timed start's hold (CS_COMMIT): its holder's own
+        # release is refused while its timing runs, so the hold ends with the
+        # bind; at 2 s a build started right after the bound process could
+        # meet it (before-after's next run: NOT RUN beside it).
         local every=2
-        [[ "$1" != timed ]] || every=0.2
+        [[ "$1" != timed && -z "${CS_COMMIT:-}" ]] || every=0.2
         while alive "$CS_BIND" "$CS_BIND_START"; do knap "$every"; done
     elif [[ -n "$CS_PID" ]]; then
         # A Claude PID counts only while it is still the same claude process.
@@ -2000,7 +2018,12 @@ enter_wait() {
 #   no lock; read again at most 3 times when the line moved), take_timed's
 #   wait for `timed.lock` (CDO_SLOT_LOCK_WAIT_S; a probe holds it exclusive
 #   for an instant) and its host-suspended read (at most 6 s). A start waits
-#   for the gate longer than all of these together (gate_wait).
+#   for the gate longer than all of these together (gate_wait). ⟨TLS-370⟩ Also
+#   timed_start_now's one probe of its hold's id lock, before take_timed.
+#   ⟨TLS-370⟩ `release` holds it too (waiting for it at most release_wait,
+#   5 s): across its scan of the timed id locks (lock probes) and end_keeper
+#   (TERM, KILL after 5 s, a few rounds: about 26 s at most), never across a
+#   wait on a timing; still within a start's gate_wait.
 # - Nothing waits for its own timing: a request related to a running timing
 #   is answered at once (request_verdict: 4 for a final one it holds, 6 for
 #   a provisional one, which may be draining for this very caller's entry).
@@ -2139,6 +2162,13 @@ timed_start() {
 }
 timed_start_now() {
     local tkpid="" rc=0
+    # ⟨TLS-370 review r1, sol⟩ Under the gate, before anything is published: a
+    # start queued behind a release finds its hold gone here, not after a drain
+    # that would leave the slot timed with no hold for its length.
+    if ! probe s "$ids/hold.$4"; then
+        echo "cdo-slot: --timed refused: its hold ended before its timing started; nothing taken" >&2
+        return 6
+    fi
     take_timed "$1" "$2" "$3" "$5" "$4" || rc=$?
     # The gate ends with the publication: its timing is now seen by any later
     # check, and the drain below sleeps on builds (THE RULE above timing_gate).
@@ -2535,10 +2565,39 @@ release() {
     if [[ "$(field holder_kind)" != keeper ]]; then
         die "$(describe): taken by a run (PID $holder_pid); it ends when that run ends"
     fi
+    # ⟨TLS-370⟩ Never under a running timing: a start told "already timed" (or a
+    # timed command) would go on with no hold. Under the timing gate, which every
+    # timed start holds from its verdict until its timing's id lock exists, no
+    # timing can start; a live id lock (a worker that kept only it too) refuses.
+    # A bounded wait (a start passes the gate in seconds); a refusal changes
+    # nothing: the hold still ends with its keeper's bind or session.
+    local gfd f
+    if ! exec {gfd}>"$dir/timing-gate.lock"; then
+        echo "cdo-slot: not released: cannot open $dir/timing-gate.lock" >&2
+        exit 6
+    fi
+    if ! flock -x -w "$release_wait" "$gfd"; then
+        # Closed first: holders_of would name this release (and its subshells) too.
+        exec {gfd}>&-
+        # A timed start passing it, or another release: no timing need exist yet.
+        echo "cdo-slot: not released: the timing gate stayed busy for ${release_wait} s (open by: $(holders_of "$dir/timing-gate.lock"), a holder or a waiter); nothing changed: try again (if a timing then runs, end its process first)" >&2
+        exit 6
+    fi
+    for f in "$ids"/timed.*; do
+        [[ -e "$f" ]] || continue
+        if probe s "$f"; then
+            echo "cdo-slot: not released: a timing runs in this hold ($(timed_describe | head -1)); it ends with its process: end the timing's process, then release" >&2
+            exit 6
+        fi
+    done
+    # Test hook: the window between the scan and the keeper's end, the gate
+    # still held (a timed start queues behind it).
+    [[ -z "${CDO_SLOT_TEST_PAUSE_RELEASE_S:-}" ]] || test_pause "$CDO_SLOT_TEST_PAUSE_RELEASE_S"
     if ! end_keeper "$ids/hold.$hid"; then
         kept_warn "$ids/hold.$hid"
         exit 1
     fi
+    exec {gfd}>&-
     echo "cdo-slot: released"
 }
 
@@ -2671,7 +2730,9 @@ slot_check() {
     slot_refuse "cannot run main's cdo-slot ($mdir/cdo-slot)"
 }
 case "${1:-}" in
-    status | probe | release | -h | --help) ;;
+    # ⟨TLS-370 review r1, sol⟩ Not release: it is a guard (it refuses under a
+    # timing), so a stale copy runs main's, or refuses with nothing changed.
+    status | probe | -h | --help) ;;
     _keep) slot_check keep "$@" ;;
     *) slot_check run "$@" ;;
 esac
