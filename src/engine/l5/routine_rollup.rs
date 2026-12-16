@@ -173,6 +173,18 @@ pub fn infer_member_kind(object_type: &str, trigger: &str) -> &'static str {
         t.as_str(),
         "onpredataitem" | "onaftergetrecord" | "onpostdataitem"
     ) || ty == "query"
+        // ENG-655: a report extension's `modify(<dataitem>)` triggers (a page control's event
+        // of the name stays a control's, sol r2).
+        || (ty == "reportextension"
+            && matches!(
+                t.as_str(),
+                "onbeforepredataitem"
+                    | "onafterpredataitem"
+                    | "onbeforeaftergetrecord"
+                    | "onafteraftergetrecord"
+                    | "onbeforepostdataitem"
+                    | "onafterpostdataitem"
+            ))
     {
         return "dataitem";
     }
@@ -4749,6 +4761,25 @@ pub fn workspace_gap_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENG-655 (Opus r1): a report extension's `modify(<dataitem>)` triggers are a dataitem's,
+    /// as the model's `member_detail` says, so a selector shown from a graph node
+    /// (`.dataitem(Item)`) names the same routine as one shown from the model.
+    #[test]
+    fn a_modify_trigger_of_a_report_extension_is_a_dataitem_member() {
+        for t in [
+            "OnBeforePreDataItem",
+            "OnAfterPreDataItem",
+            "OnBeforeAfterGetRecord",
+            "OnAfterAfterGetRecord",
+            "OnBeforePostDataItem",
+            "OnAfterPostDataItem",
+        ] {
+            assert_eq!(infer_member_kind("ReportExtension", t), "dataitem", "{t}");
+            // sol r2: a page user control's event of the name stays a control's.
+            assert_eq!(infer_member_kind("Page", t), "control", "Page {t}");
+        }
+    }
 
     /// §3.8 rule 4: the cap, or all when at most a quarter more; the full
     /// count and its unit survive the fold (T-W2-3).

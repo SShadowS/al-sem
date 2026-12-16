@@ -1152,8 +1152,7 @@ pub(crate) fn implicit_rec_of(
     let mut recs: Vec<ImplicitRec> = Vec::new();
     let kind = from_object.id.kind;
     let dataitem = matches!(kind, ObjectKind::Report | ObjectKind::ReportExtension)
-        && (routine.dataitem_source_table().is_some()
-            || (routine.in_dataset_modify_context && routine.enclosing_member.is_some()));
+        && routine.in_report_dataitem();
     if dataitem {
         recs.push(ImplicitRec::found(
             resolve_report_implicit_rec_table(routine, from_object, graph, index),
@@ -1551,8 +1550,7 @@ fn declared_value_steps(
                 // ENG-266: a page with no `SourceTable`, or a report routine outside a
                 // dataitem, has no implicit `Rec`.
                 let has_implicit_rec = if is_report {
-                    routine.dataitem_source_table().is_some()
-                        || (routine.in_dataset_modify_context && routine.enclosing_member.is_some())
+                    routine.in_report_dataitem()
                 } else {
                     !crate::program::resolve::resolver::page_has_no_source_table(
                         from_object,
@@ -3531,7 +3529,7 @@ pub(crate) fn resolve_report_implicit_rec_table(
 ///   `collect_dataitems` walks both branches, mirroring `globals`/
 ///   `locals`; see `ObjectDecl.dataitems`'s doc) are deduped first, so
 ///   they never manufacture an artificial ambiguity.
-fn resolve_dataitem_source_table(
+pub(crate) fn resolve_dataitem_source_table(
     name_lc: &str,
     from_object: &ObjectNode,
     graph: &dyn GraphReads,
@@ -3601,6 +3599,84 @@ fn resolve_dataitem_source_table(
         [only] => resolve_source_table_ref(from_object.id.clone(), only, graph, index),
         _ => None,
     }
+}
+
+/// ENG-655: whether the report dataitem `name_lc` that [`resolve_dataitem_source_table`] sees
+/// (the object's own, and a ReportExtension's base report's) is `UseTemporary`: `Some` when every
+/// declaration of that name says the same, `None` when they disagree (an `#if` arm, own against
+/// base) or none is known (a base known only by its symbols has no dataset).
+pub(crate) fn report_dataitem_temporary(
+    name_lc: &str,
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Option<bool> {
+    let mut seen: Option<Option<bool>> = None;
+    for item in report_dataitems_named(name_lc, from_object, graph, index) {
+        match seen {
+            None => seen = Some(item.use_temporary),
+            Some(t) if t != item.use_temporary => return None,
+            Some(_) => {}
+        }
+    }
+    seen.flatten()
+}
+
+/// ENG-655 (sol r1): whether `name_lc` is a report dataitem the object sees (its own, a
+/// ReportExtension's base report's), whatever its table.
+pub(crate) fn report_names_dataitem(
+    name_lc: &str,
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    report_dataitems_named(name_lc, from_object, graph, index)
+        .next()
+        .is_some()
+}
+
+/// The report dataitems named `name_lc` in the object's dataset and, for a ReportExtension, its
+/// base report's.
+fn report_dataitems_named<'g>(
+    name_lc: &'g str,
+    from_object: &'g ObjectNode,
+    graph: &'g dyn GraphReads,
+    index: &dyn IndexReads,
+) -> impl Iterator<Item = &'g crate::program::node_extract::DatasetItemNode> + 'g {
+    use crate::program::node_extract::DatasetItemKind;
+    let base = (from_object.id.kind == ObjectKind::ReportExtension)
+        .then(|| resolve_reportext_base_report(from_object, graph, index))
+        .flatten()
+        .and_then(|id| graph.object_first(&id));
+    std::iter::once(from_object)
+        .chain(base)
+        .flat_map(|o| o.dataset.items.iter())
+        .filter(move |i| {
+            i.kind == DatasetItemKind::ReportDataitem && i.name.eq_fold_identifier(name_lc)
+        })
+}
+
+/// ENG-655: a report (extension) dataitem trigger's implicit record, as the resolver binds it:
+/// its dataitem's table ([`resolve_report_implicit_rec_table`]) and `UseTemporary`
+/// ([`report_dataitem_temporary`]). `None` for a routine that is no dataitem's trigger.
+pub(crate) fn report_dataitem_rec(
+    routine: &RoutineDecl,
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Option<(Option<ObjectNodeId>, Option<bool>)> {
+    if !matches!(
+        from_object.id.kind,
+        ObjectKind::Report | ObjectKind::ReportExtension
+    ) || !routine.in_report_dataitem()
+    {
+        return None;
+    }
+    let table = resolve_report_implicit_rec_table(routine, from_object, graph, index);
+    let temporary = routine.enclosing_member.as_ref().and_then(|(name, _)| {
+        report_dataitem_temporary(&name.fold_identifier(), from_object, graph, index)
+    });
+    Some((table, temporary))
 }
 
 /// Resolve a ReportExtension's `extends_target` to the base Report's

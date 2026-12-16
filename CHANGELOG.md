@@ -26,6 +26,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record exists only while a timing started before this change is still running; it is never
   guessed final. Test: `cdo_slot_a_timed_hold_is_final_only_at_its_commit`.
 
+### Fixed (ENG-655, ENG-663, ENG-664: a report dataitem's record mis-typed in an extension's `modify` trigger and on a `UseTemporary` dataitem)
+
+- A report extension's dataset `modify(<dataitem>)` trigger runs its bare record operations on
+  the modified dataitem's record, as the base report's own dataitem trigger does (alc 18.0.41: in
+  `modify(Item)`, `I := Delete;` with `I: Integer` is AL0122 Boolean->Integer; `if Delete then`,
+  `Delete;`, `FindFirst;` compile). The body walk built no record operation there, so `prove`
+  read a false `no` for the dataitem's table (ENG-655). Every check of "this routine is a report
+  dataitem's trigger" now reads one rule, `RoutineDecl::in_report_dataitem` (a `dataitem(..)`
+  trigger, or a dataset `modify(..)` trigger; never a request page trigger).
+- `Item.Delete()` on the base report's dataitem, from a report extension, is a record operation
+  on it (ENG-663: a false `no` before). It joins ENG-26's path for a base's protected record
+  var: the resolver builds the operation (receiver Step 2b through the base), with the
+  dataitem's `UseTemporary`. A base protected codeunit var with a `procedure Delete` keeps its
+  procedure call.
+- A `UseTemporary` report dataitem's record is temporary: its trigger's operations write no table
+  (ENG-664: a false `yes` before; the implicit record was always seeded physical). The resolver
+  binds each dataitem trigger's implicit record once (`FileBindings::dataitem_rec`: the table,
+  also the base's for a `modify` trigger, and `UseTemporary`), and the body walk types the record
+  from it. A base known only by its symbols (no dataset) leaves the table unknown: `unknown`,
+  never `no`. A `UseTemporary` set in one `#if` arm, or a dataitem name two declarations take
+  with different `UseTemporary`, leaves the temp state unknown, which counts as a table write
+  (`yes`, as for any record; ENG-665 asks whether it should read `unknown`). With no resolver
+  bindings a `modify` trigger's record is of unknown temp state, never "not temporary". The incremental
+  session re-resolves an extension whose base report's dataitems change (a declaration change),
+  and equals a cold build in both memory modes.
+- The binding names the dataitem's table by its logical name, so `dataitem(Item; "A""B")` types
+  the record `A"B`, never a table named `A""B`. `if Item.Delete then` on a base dataitem whose table is not known stays one unresolved call
+  (`unknown`; it read as a value and gave a false `no`). A report extension's `OnBefore…`/`OnAfter…`
+  dataitem triggers show as `dataitem` members everywhere (a graph node showed `control`, so its
+  selector missed the routine); a page's control events of those names stay `control`. A bare `Delete` there is the record's method even with a base or
+  sibling `procedure Delete` (alc 18.0.41: AL0122 Boolean->Integer on `I := Delete`).
+- Measured (base 1f31f7a08): CDO and DO findings unchanged (no fingerprint added or removed,
+  unknown edges 0), and `cdo-speed` PASS with instructions x1.0003 on the model build and
+  x1.0010 on the round total.
+
 ### Fixed (TLS-369: a failed scan for build processes read as "no builds running")
 
 - `cdo-slot`'s wait for running builds (a timed start's drain, and a small container's hold)

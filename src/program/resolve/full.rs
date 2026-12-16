@@ -301,6 +301,20 @@ pub(crate) struct FileResolution {
     /// ENG-493: per extension object of the file (its index in the file), the `protected var`s
     /// of the base object it extends, as this resolution read them.
     pub inherited_protected: Vec<(usize, ProtectedVars)>,
+    /// ENG-655: per report (extension) dataitem trigger (`(object index, routine index)` in the
+    /// file), its implicit record as this resolution bound it ([`DataitemRec`]).
+    pub dataitem_rec: Vec<((usize, usize), DataitemRec)>,
+}
+
+/// ENG-655: a report (extension) dataitem trigger's implicit record
+/// ([`crate::program::resolve::receiver::report_dataitem_rec`]): its table's name (`None` when it
+/// does not resolve or is not known: a base known only by its symbols, a name two dataitems take)
+/// and its `UseTemporary` (`None` when not known or builds disagree). The body walk types the
+/// implicit `Rec` from it, so a `modify(<dataitem>)` trigger's record is the base dataitem's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataitemRec {
+    pub table: Option<crate::program::str_pool::SharedStr>,
+    pub temporary: Option<bool>,
 }
 
 /// An object's `protected var`s, `(name folded, type text)`: [`ObjectNode::protected_vars`].
@@ -333,6 +347,9 @@ pub struct FileBindings {
     /// sees (`(name folded, type text)`): the list the resolver's own scope read. The model's
     /// label scope takes them from here, so both read one source.
     pub inherited_protected: HashMap<usize, ProtectedVars>,
+    /// ENG-655: by `(object index, routine index)` in the file, a report (extension) dataitem
+    /// trigger's implicit record ([`DataitemRec`]).
+    pub dataitem_rec: HashMap<(usize, usize), DataitemRec>,
     /// ENG-266: the resolver built these bindings. A listed site with no verdict then reads
     /// [`PlatformVerdict::Undecided`]. `false` for [`FileBindings::default`] (a walk with no
     /// resolution: lib tests, `aldump --l2`'s fallback), where every listed site reads as it
@@ -350,6 +367,7 @@ impl FileBindings {
             && self.member.is_empty()
             && self.table_procedure.is_empty()
             && self.inherited_protected.is_empty()
+            && self.dataitem_rec.is_empty()
     }
 
     /// ENG-266: the verdict of a listed bare site (or a `Commit`) at `call`.
@@ -2394,6 +2412,58 @@ fn resolve_call_site_obligation(
                     .and_then(|id| crate::record_ops::receiver_variable(&file.ir, id))
                     .filter(|v| !v.starts_with("this."))
                     .and_then(|v| inherited_protected_type(&v, obj_node, graph, index));
+                // ENG-663: a report extension's base dataitem this receiver names (receiver
+                // Step 2b through the base; a protected var of the name comes first, as there),
+                // with its `UseTemporary`: like a protected var, no receiver set of this file
+                // holds it, so its operation is built here.
+                let base_dataitem: Option<Option<bool>> = receiver
+                    .filter(|_| {
+                        inherited.is_none()
+                            && obj_node.id.kind == ObjectKind::ReportExtension
+                            && matches!(recv, ReceiverType::Record { .. } | ReceiverType::RecordRef)
+                            && (trigger_op.is_some()
+                                || crate::record_ops::touches_table(&method_lc)
+                                || matches!(method_lc.as_str(), "setrange" | "setfilter"))
+                    })
+                    .and_then(|id| crate::record_ops::receiver_variable(&file.ir, id))
+                    .filter(|v| !v.starts_with("this."))
+                    .map(|v| v.fold_identifier())
+                    .filter(|v| {
+                        crate::program::resolve::receiver::resolve_dataitem_source_table(
+                            v, obj_node, graph, index,
+                        )
+                        .is_some()
+                    })
+                    .map(|v| {
+                        crate::program::resolve::receiver::report_dataitem_temporary(
+                            &v, obj_node, graph, index,
+                        )
+                    });
+                // ENG-655 (sol r1): a dataitem of the base the receiver names, whose table is
+                // not known (`#if` arms on different tables, a same-named procedure): the
+                // receiver is not typed, so a parens-less `if Item.Delete then` would read as a
+                // value and drop. Kept as one unresolved call (`unknown`, never `no`), as
+                // ENG-26 keeps a protected var of a table not loaded.
+                if inherited.is_none()
+                    && obj_node.id.kind == ObjectKind::ReportExtension
+                    && matches!(recv, ReceiverType::Unknown)
+                    && (trigger_op.is_some()
+                        || crate::record_ops::touches_table(&method_lc)
+                        || matches!(method_lc.as_str(), "setrange" | "setfilter"))
+                    && receiver
+                        .and_then(|id| crate::record_ops::receiver_variable(&file.ir, id))
+                        .filter(|v| !v.starts_with("this."))
+                        .is_some_and(|v| {
+                            crate::program::resolve::receiver::report_names_dataitem(
+                                &v.fold_identifier(),
+                                obj_node,
+                                graph,
+                                index,
+                            )
+                        })
+                {
+                    facts_out.inherited_protected = true;
+                }
                 // ENG-26 (review): a filter too, whose FlowField reads its
                 // source table (`Other.SetRange(Total, 1)`).
                 if (trigger_op.is_some()
@@ -2412,11 +2482,11 @@ fn resolve_call_site_obligation(
                         match crate::record_ops::receiver_variable(&file.ir, id) {
                             None => true,
                             Some(v) if v.starts_with("this.") => true,
-                            Some(_) => inherited.is_some(),
+                            Some(_) => inherited.is_some() || base_dataitem.is_some(),
                         }
                     })
                 {
-                    facts_out.inherited_protected = inherited.is_some();
+                    facts_out.inherited_protected = inherited.is_some() || base_dataitem.is_some();
                     let table_node = match &recv {
                         ReceiverType::Record { table: Some(tid) } => graph.object_first(tid),
                         _ => None,
@@ -2471,11 +2541,18 @@ fn resolve_call_site_obligation(
                                 // is temporary; a call's result does not.
                                 // The trailing modifier only, never a word of a
                                 // quoted table name (`Record "A temporary B"`).
-                                temporary: inherited.as_deref().map(|ty| {
-                                    crate::program::resolve::receiver::strip_trailing_temporary(ty)
+                                // ENG-663: a base dataitem's `UseTemporary` (unknown when
+                                // its declarations disagree).
+                                temporary: inherited
+                                    .as_deref()
+                                    .map(|ty| {
+                                        crate::program::resolve::receiver::strip_trailing_temporary(
+                                            ty,
+                                        )
                                         .len()
-                                        != ty.trim_end().len()
-                                }),
+                                            != ty.trim_end().len()
+                                    })
+                                    .or(base_dataitem.flatten()),
                                 triggers,
                                 table_events:
                                     crate::program::resolve::resolver::resolve_table_events(
@@ -3159,6 +3236,7 @@ pub(crate) fn resolve_file_obligations(
     let mut member_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)> = Vec::new();
     let mut table_procedure: Vec<(al_syntax::ir::ExprId, bool)> = Vec::new();
     let mut inherited_protected: Vec<(usize, ProtectedVars)> = Vec::new();
+    let mut dataitem_rec: Vec<((usize, usize), DataitemRec)> = Vec::new();
     // Each declaration's own node (a split subscriber's declarations have
     // one each, `program::split_decls`).
     let decl_nodes = crate::program::split_decls::file_declaration_nodes(
@@ -3232,6 +3310,30 @@ pub(crate) fn resolve_file_obligations(
 
         for (routine_idx, routine) in obj.routines.iter().enumerate() {
             let caller = decl_nodes[obj_idx][routine_idx].clone();
+
+            // ENG-655: a dataitem trigger's implicit record, for the body walk.
+            if let Some(obj_node) = obj_node_opt
+                && let Some((table, temporary)) =
+                    crate::program::resolve::receiver::report_dataitem_rec(
+                        routine, obj_node, graph, index,
+                    )
+            {
+                dataitem_rec.push((
+                    (obj_idx, routine_idx),
+                    DataitemRec {
+                        // The model's (logical) name: a source object's graph name is raw
+                        // (`A""B`, unescaped once), a symbol name already logical (#240).
+                        table: table.and_then(|t| graph.object_first(&t)).map(|t| {
+                            if t.tier == crate::snapshot::identity::TrustTier::SymbolOnly {
+                                t.name.clone()
+                            } else {
+                                crate::program::body::scope::unescape_al_identifier(&t.name).into()
+                            }
+                        }),
+                        temporary,
+                    },
+                ));
+            }
 
             let sites = extract_sites_for_routine(
                 &pf.file,
@@ -3882,6 +3984,7 @@ pub(crate) fn resolve_file_obligations(
         member_verdicts,
         table_procedure,
         inherited_protected,
+        dataitem_rec,
     }
 }
 
@@ -4403,6 +4506,7 @@ fn resolve_full_program_from_parts(
             member: file_res.member_verdicts.into_iter().collect(),
             table_procedure: file_res.table_procedure.into_iter().collect(),
             inherited_protected: file_res.inherited_protected.into_iter().collect(),
+            dataitem_rec: file_res.dataitem_rec.into_iter().collect(),
             resolved: true,
         };
         // ENG-266: every resolved file keeps its entry (`is_empty` is false once resolved).
@@ -5029,6 +5133,7 @@ impl ProgramContext {
                 member: r.member_verdicts.into_iter().collect(),
                 table_procedure: r.table_procedure.into_iter().collect(),
                 inherited_protected: r.inherited_protected.into_iter().collect(),
+                dataitem_rec: r.dataitem_rec.into_iter().collect(),
                 resolved: true,
             };
             if !bindings.is_empty() {
@@ -8461,10 +8566,9 @@ codeunit 50003 \"Check Dimensions\"
     /// reads `BuiltinPrecedenceCollision` (`Unknown`), as on master; a bind before the table
     /// search would read `Record::getfilters`. `GetFilters()` there binds the platform method.
     /// A source table out of the closure (`O`: its procedures were not searched) leaves the
-    /// call undecided (ENG-595 reviews r1 6b). A bare record operation that reaches the resolver keeps the global catalog's id: in a
-    /// report extension's `modify(<DataItem>)` trigger the resolver knows the implicit Rec
-    /// (`Consistent` binds) but the extractor does not (ENG-520), so `Modify()` is a bare
-    /// call there; as `Record::modify` its write would read as one the record op stands for.
+    /// call undecided (ENG-595 reviews r1 6b). In a report extension's `modify(<DataItem>)`
+    /// trigger `Modify()` is a record operation on the base dataitem's record (ENG-655), so it
+    /// is no call edge.
     #[test]
     fn a_bare_record_method_binds_to_the_implicit_rec() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -8628,7 +8732,6 @@ page 50012 Fit
                 // id. Twin: `cli_eng595_places` 50612 `CallsLen`.
                 ("o", "Unknown"),
                 ("onafteraftergetrecord", "Record::consistent"),
-                ("onafteraftergetrecord", "modify"),
                 ("onaftergetrecord", "Record::consistent"),
                 ("onopenpage", "Record::readisolation"),
                 ("p", "Record::readisolation"),

@@ -536,6 +536,10 @@ impl ResolvedProgram {
                 ids.inherited_protected.len(),
             )
             .bufs(ids.inherited_protected.values());
+            // ENG-655: the dataitem triggers' implicit records (table names are pooled).
+            r.buf::<((usize, usize), crate::program::resolve::full::DataitemRec)>(
+                ids.dataitem_rec.len(),
+            );
         }
         r
     }

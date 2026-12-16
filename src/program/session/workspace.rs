@@ -834,6 +834,14 @@ pub fn write_program(p: &ResolvedProgram, w: &mut dyn std::fmt::Write) -> std::f
                 })
                 .collect();
             inherited.sort_unstable();
+            // ENG-655: so does each dataitem trigger's implicit record, which a change to the
+            // base report's dataitems moves.
+            let mut dataitem_rec: Vec<((usize, usize), String)> = v
+                .dataitem_rec
+                .iter()
+                .map(|(k, r)| (*k, format!("{r:?}")))
+                .collect();
+            dataitem_rec.sort_unstable();
             (
                 k.clone(),
                 ids,
@@ -841,6 +849,7 @@ pub fn write_program(p: &ResolvedProgram, w: &mut dyn std::fmt::Write) -> std::f
                 member,
                 table_procedure,
                 inherited,
+                dataitem_rec,
                 v.resolved,
             )
         })
@@ -1114,7 +1123,9 @@ fn tally_resolution(t: &mut crate::engine::census::Tally, r: &FileResolution) {
         .buf::<al_syntax::ir::ExprId>(r.parenless.len())
         // ENG-493: the extensions' inherited protected vars (names and types are pooled).
         .buf::<(usize, crate::program::resolve::full::ProtectedVars)>(r.inherited_protected.len())
-        .bufs(r.inherited_protected.iter().map(|(_, v)| v));
+        .bufs(r.inherited_protected.iter().map(|(_, v)| v))
+        // ENG-655: the dataitem triggers' implicit records (table names are pooled).
+        .buf::<((usize, usize), crate::program::resolve::full::DataitemRec)>(r.dataitem_rec.len());
     // ENG-91: each site's rare facts are a box (an allocation) of their own.
     for _ in r.site_facts.iter().filter(|(_, f)| f.has_rare()) {
         t.buf::<crate::program::resolve::full::RareSiteFacts>(1);
@@ -1156,6 +1167,10 @@ fn tally_parenless(t: &mut crate::engine::census::Tally, d: &DependencyBodyResol
             ids.inherited_protected.len(),
         )
         .bufs(ids.inherited_protected.values());
+        // ENG-655: the dataitem triggers' implicit records (table names are pooled).
+        t.buf::<((usize, usize), crate::program::resolve::full::DataitemRec)>(
+            ids.dataitem_rec.len(),
+        );
     }
 }
 
