@@ -37,6 +37,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cdo_slot_a_keeper_is_launched_without_its_callers_descriptors`: a keeper held in its first
   moment has no descriptor of its caller's.
 
+### Fixed (ENG-651: a table procedure declared in another build hid the record operation)
+
+- A table that declares `procedure Insert()` only under `#if FEATURE` hid the platform `Insert`
+  for every call, also for `with R do Insert();` or `R.Insert();` under `#if not FEATURE`. The
+  insert, its trigger and its table events were lost, so `prove … writes-table:T` answered a
+  wrong `no`. alc 18.0.41 binds such a call to the platform `Insert`; under `#if FEATURE` the
+  procedure hides it (AL0524).
+- Now a table-scope procedure that exists only in builds the call site cannot be in is no
+  candidate (`resolve_in_extendable_scope`, with the existing `routine_outside_build`). A
+  procedure hides the platform method (ENG-173's AL0524 rule) only when it exists in every
+  build the site can have (`table_procedure_hides`, for a record operation and a call result
+  alike). A call with no `#if` against a conditional procedure keeps both readings: the
+  platform operation, and the procedure as an over-approximate call.
+- Build conditions are compared only where both sides read the same symbols: one app (a
+  source dependency's `#if` follows the symbols it was built with), the workspace's (only its
+  files are scanned for `#define`), and neither file sets symbols itself (`#define`/`#undef` are per file; alc 18.0.41 binds a `#if not FEATURE` call
+  to a procedure whose own file defines FEATURE). Elsewhere the procedure stays a reading.
+  The graph build now scans each workspace file's text for `#define`/`#undef` once
+  (`ProgramGraph::own_symbol_objects`): new work, judged by the speed check. The session's
+  declaration projection encodes the same bit (`DECL_PROJECTION_VERSION` 5), so adding a
+  `#define` re-resolves the calls that depend on it. The LSP server's definition fingerprint
+  (`lsp::def_surface`) now hashes each routine's `#if` condition and the same bit, so such an
+  edit takes the full rebuild (rung 2) there too, not a one-file re-resolve.
+- ENG-618's parenthesis-free verdict (`full.rs`) uses the same every-build rule.
+- A dependency's conditional table procedure called from the workspace is now one reading of
+  the call, not the only one. `prove` then reads `unknown` there (the site goes out
+  unresolved), where it read `yes` when the procedure hid the platform method in every build;
+  ENG-654 restores the answer.
+- Tests: `tests/cli/cli_eng651_conditional_table_procedure.rs` (with-do, member and call-result
+  calls, inside `#if not FEATURE`, inside `#if FEATURE` and with no `#if`; a file with its own
+  `#define`; a source dependency) and the session test `own_symbol_directives_follow_edits`
+  (both memory modes). Each new guard has a discrimination proof.
+- Not fixed here: routines of a whole object copied into `#if`/`#else` arms carry no build
+  condition, so they read as in every build. That was false before too; ENG-652 fixes it.
+  Overload selection still compares guards across files and apps that read different
+  symbols, and a page's or report's fallback can bind a routine no build of the call has:
+  both predate this; ENG-653 fixes them.
+
 ### Fixed (TLS-350: a cdo-slot keeper started by hand took the slot past every check)
 
 - `cdo-slot _keep hold` (the internal command an acquire starts detached to keep its hold) took

@@ -1149,6 +1149,48 @@ fn routine_outside_build(
         && nodes.all(|n| al_syntax::ir::preproc_contradicts(&n.preproc_context, build))
 }
 
+/// ENG-651: whether routine `rid` exists in every build the call site's build context
+/// `build` allows: some node carrying the id has only build conditions `build` fixes the
+/// same way. Only where the call site in `from` reads the same symbols
+/// ([`same_symbols`]); elsewhere only an unconditional copy counts.
+/// shortcut: `#if`/`#else` copies that together cover every build read as not every build
+/// (both readings, never a false definite answer); fold them if a site needs it.
+pub(crate) fn routine_in_every_build(
+    rid: &RoutineNodeId,
+    build: &[(String, bool)],
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+) -> bool {
+    let same = same_symbols(rid, from, graph);
+    graph
+        .routines_with_id(rid)
+        .any(|n| n.preproc_context.iter().all(|c| same && build.contains(c)))
+}
+
+/// ENG-651: whether routine `rid` exists in no build the call site in `from` allows, judged
+/// only where the two read the same symbols ([`same_symbols`]): elsewhere it stays.
+fn routine_outside_call_build(
+    rid: &RoutineNodeId,
+    build: &[(String, bool)],
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+) -> bool {
+    same_symbols(rid, from, graph) && routine_outside_build(rid, build, graph)
+}
+
+/// ENG-651: whether routine `rid`'s build conditions and a call site's in `from` read the same
+/// symbols: one app (another app's follow its own symbols; Opus r1), the workspace's (only its
+/// files are scanned for `#define`; a dependency's summaries keep no text; sol r2), and neither
+/// file sets symbols itself (`#define`/`#undef` are per file; sol r1).
+fn same_symbols(rid: &RoutineNodeId, from: &ObjectNodeId, graph: &dyn GraphReads) -> bool {
+    rid.object.app == from.app
+        && graph
+            .object_first(&rid.object)
+            .is_some_and(|o| o.tier == TrustTier::Workspace)
+        && !graph.sets_own_symbols(&rid.object)
+        && !graph.sets_own_symbols(from)
+}
+
 /// Look up the declared [`Access`] of `rid` in `graph.routines` (already
 /// sorted by `RoutineNodeId` — binary-searchable, mirroring
 /// `make_routine_route`'s existing `graph.routines.binary_search_by` lookup
@@ -1565,6 +1607,24 @@ fn resolve_in_extendable_scope(
                 graph,
                 index,
             )
+            // ENG-651: a procedure only builds the call site cannot be in declare is no
+            // candidate (alc 18.0.41: `#if FEATURE procedure Insert()` and a call under
+            // `#if not FEATURE` bind the platform `Insert`). Symbols carry no build context.
+            // The same routine must pass both tests (Opus r1: visible and in a build).
+            && (*tier == TrustTier::SymbolOnly
+                || index
+                    .routines_in_object(graph, oid, name_lc)
+                    .filter(|rid| rid.params_count == arity)
+                    .any(|rid| {
+                        !routine_outside_call_build(rid, build, &from_object.id, graph)
+                            && object_access_visible_from(
+                                oid,
+                                lookup_routine_access(graph, rid),
+                                &from_object.id,
+                                graph,
+                                index,
+                            )
+                    }))
         })
         .collect();
     // A TableExtension in the CALLER's own app wins over a same-signature
@@ -1642,6 +1702,12 @@ fn resolve_in_extendable_scope(
                 // clears that bar, so this fallback object's own internal
                 // arity/visibility filter can only reach its `ArityMismatch`
                 // or `visible.len() == 0` (access-exclusion) branches.
+                // ENG-651: one more way to get here: the scan also drops a visible
+                // exact match that is in no build of the call site. `resolve_in_object`
+                // then still binds that lone routine (its overload narrowing keeps a
+                // singleton), as it did before the build filter. That can shadow an
+                // instance builtin of the same name (sol r2): it predates ENG-651 and is
+                // ENG-653's to fix.
                 match scope.iter().find(|(oid, _)| {
                     index
                         .routines_in_object(graph, oid, name_lc)
@@ -5544,6 +5610,7 @@ mod tests {
             lookup_pages: Default::default(),
             no_implicit_with_apps: Default::default(),
             compiled_symbols: Default::default(),
+            own_symbol_objects: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         }

@@ -54,6 +54,10 @@
 //! 25. `conditional`, the object's `#if`-arm bit (ENG-268: wrapping a copy in
 //!     `#if` or unwrapping it makes or ends a definite duplicate, whose label
 //!     rung 2 recomputes; rung 1 forwards it unchanged)
+//! 26. per routine (after item 23), its `preproc_context` (ENG-651: a call in another file
+//!     binds a table procedure only in the builds that declare it)
+//! 27. last, whether the file sets symbols itself (`#define`/`#undef`; ENG-651: calls in
+//!     other files then stop comparing builds with its routines)
 //!
 //! Then, for each routine of that object, in `RoutineNodeId` order (sorted by
 //! `(name_lc, enclosing_member_lc, params_count, sig_fp)` — audit §4 item 3's
@@ -259,8 +263,15 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
             });
             write_bool(h, entry.raw.parse_incomplete); // 21
             write_bool(h, entry.node.is_trigger); // 23 (LSP-surface addition — see module doc)
+            write_list(h, &entry.node.preproc_context, |h, (s, v)| {
+                // 26 (ENG-651)
+                write_str(h, s);
+                write_bool(h, *v);
+            });
         });
     });
+    // 27 (ENG-651): whether the file sets symbols itself.
+    write_bool(&mut h, crate::program::build::sets_own_symbols(&pf.text));
 
     DefSurface(*h.finalize().as_bytes())
 }
@@ -551,6 +562,18 @@ mod tests {
         assert_eq!(plain_arms, [false], "precondition");
         assert_eq!(armed_arms, [true], "precondition");
         assert_ne!(fp(plain), fp(armed));
+    }
+
+    /// ENG-651 (Opus r2): a routine's `#if` condition and a file's own `#define` decide which
+    /// table procedure a call in ANOTHER file binds, so either edit must take rung 2.
+    /// Break: drop item 26 -> the first `assert_ne` fails; drop item 27 -> the second.
+    #[test]
+    fn a_routine_guard_or_a_file_define_changes_fingerprint() {
+        // Same lines, only the guard differs: nothing but item 26 can tell the two apart.
+        let guarded = "table 50100 T\n{\n    fields { field(1; K; Integer) { } }\n#if FEATURE\n    procedure Insert()\n    begin\n    end;\n#endif\n}\n";
+        let other = guarded.replace("#if FEATURE", "#if not FEATURE");
+        assert_ne!(fp(&other), fp(guarded));
+        assert_ne!(fp(guarded), fp(&format!("#define FEATURE\n{guarded}")));
     }
 
     // ── determinism (Step 3) ─────────────────────────────────────────────

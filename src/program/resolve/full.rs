@@ -1941,13 +1941,28 @@ fn record_arg_facts(
 /// ENG-173: whether the table procedure(s) `routes` resolved for a call of the record method
 /// `method_lc` HIDE the platform method ([`platform_record_fit::platform_hidden_by`]: exactly an
 /// overload's parameter types, alc AL0524). A symbol-only routine carries no parameter types, so
-/// only its parameter count can tell, and only zero parameters are certain.
+/// only its parameter count can tell, and only zero parameters are certain. ENG-651: it hides
+/// only in the builds that have it, so a procedure some build of the call site (`build`, in
+/// object `from`) lacks hides nothing for certain: the platform method is the other reading.
 ///
 /// [`platform_record_fit::platform_hidden_by`]: crate::program::resolve::platform_record_fit::platform_hidden_by
-fn table_procedure_hides(routes: &[Route], method_lc: &str, graph: &dyn GraphReads) -> bool {
+fn table_procedure_hides(
+    routes: &[Route],
+    method_lc: &str,
+    build: &[(String, bool)],
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+) -> bool {
     !routes.is_empty()
         && routes.iter().all(|r| {
             let types: Vec<String> = match &r.target {
+                RouteTarget::Routine(id)
+                    if !crate::program::resolve::resolver::routine_in_every_build(
+                        id, build, from, graph,
+                    ) =>
+                {
+                    return false;
+                }
                 RouteTarget::Routine(id) => match graph.routine(id) {
                     Some(node) if !node.param_sig_key.is_empty() => {
                         node.param_sig_key.split('|').map(str::to_string).collect()
@@ -2332,7 +2347,7 @@ fn resolve_call_site_obligation(
                     if crate::program::resolve::platform_record_fit::platform_can_take(
                         &method_lc, &facts,
                     ) == Some(crate::program::resolve::platform_record_fit::Fit::May)
-                        && !table_procedure_hides(&r, &method_lc, graph)
+                        && !table_procedure_hides(&r, &method_lc, build, &obj_node.id, graph)
                     {
                         r.push(platform);
                     }
@@ -2911,7 +2926,7 @@ fn resolve_call_site_obligation(
                 let cannot =
                     crate::program::resolve::platform_record_fit::platform_can_take(&op_lc, &facts)
                         == Some(crate::program::resolve::platform_record_fit::Fit::Cannot)
-                        || table_procedure_hides(&user, &op_lc, graph);
+                        || table_procedure_hides(&user, &op_lc, build, &obj_node.id, graph);
                 facts_out.rare_mut().table_procedure = user;
                 if cannot {
                     // Only the procedure runs: the site is an ordinary call to it (its edge holds
@@ -3609,11 +3624,16 @@ pub(crate) fn resolve_file_obligations(
                     // A target routine exists in every build of the call when some
                     // copy of it carries no build condition the call's own context
                     // does not already hold.
+                    // ENG-651 (Opus r1): the shared rule, which compares only where the routine
+                    // and the call read the same symbols.
                     let in_every_build = |r: &Route| match &r.target {
-                        RouteTarget::Routine(rid) => graph.routines_with_id(rid).any(|n| {
-                            n.preproc_context
-                                .iter()
-                                .all(|c| facts.rare().build_context.contains(c))
+                        RouteTarget::Routine(rid) => obj_node_opt.is_some_and(|o| {
+                            crate::program::resolve::resolver::routine_in_every_build(
+                                rid,
+                                &facts.rare().build_context,
+                                &o.id,
+                                graph,
+                            )
                         }),
                         _ => true,
                     };
