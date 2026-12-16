@@ -11857,7 +11857,7 @@ fn cdo_slot_signals_only_through_a_pidfd() {
         .filter(|l| {
             !l.starts_with('#')
                 && l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                    .any(|w| w == "kill")
+                    .any(|w| matches!(w, "kill" | "pkill" | "killall"))
         })
         .collect();
     assert_eq!(
@@ -11919,6 +11919,10 @@ fn cdo_slot_pidfd_kill_signals_only_what_it_checked() {
     let (code, text) = kill(&["TERM", &pid, &start], "none");
     assert_eq!(code, Some(3), "{text}");
     assert!(text.contains("no pidfd"), "{text}");
+    // Review r2, sol: /proc numbers its pidfd otherwise (another namespace).
+    let (code, text) = kill(&["TERM", &pid, &start], "ns");
+    assert_eq!(code, Some(3), "{text}");
+    assert!(text.contains("in /proc); nothing sent"), "{text}");
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(running(k.id()), "signalled on a start time it did not read");
     assert_eq!(kill(&["TERM", &pid, &start], ""), (Some(0), String::new()));
@@ -11959,11 +11963,15 @@ fn cdo_slot_pidfd_kill_signals_only_what_it_checked() {
     let st = m.wait().unwrap();
     assert_eq!(st.signal(), Some(libc::SIGTERM), "not signalled: {st:?}");
 
-    // Bad arguments: an unknown signal, no check at all.
+    // Bad arguments: an unknown signal, no check at all, a session without a
+    // token.
     let n = sleeper();
     let pid = n.id().to_string();
+    let (_, nsid) = group_and_session(n.id());
+    let nsid = nsid.to_string();
     assert_eq!(kill(&["HUP", &pid, "1"], "").0, Some(2));
     assert_eq!(kill(&["TERM", &pid, ""], "").0, Some(2));
+    assert_eq!(kill(&["TERM", &pid, "", &nsid, ""], "").0, Some(2));
     assert!(running(n.id()));
 }
 
@@ -11989,6 +11997,92 @@ fn cdo_slot_job_control_stays_off() {
     let (code, text) = s.run("A", &["release"], &monitor);
     assert_eq!(code, Some(0), "{text}");
     assert!(s.wait_free(), "the hold outlived its release");
+}
+
+/// ⟨TLS-366 review r2, sol and Opus⟩ A keeper whose start time the spawner did
+/// not read (test hook CDO_SLOT_TEST_NO_CSTART, as when the child had ended and
+/// been reaped by then) is still checked, by its session and token: the stopped
+/// timing keeper and its child are ended, nothing else (the bystander has another
+/// token), and the acquire says its keeper did not start (exit 5), never the loud
+/// stop of a keeper it could not signal.
+///
+/// Proof: /work/.al-sem/tools-notes/tls366/proofs.md.
+#[test]
+fn cdo_slot_a_keeper_with_no_start_read_is_checked_by_its_token() {
+    let s = Slot::new();
+    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let (code, text) = s.run(
+        "A",
+        &["acquire", "lane", "stopped", "--bind", &tpid, "--timed"],
+        &[
+            ("CDO_SLOT_TEST_KEEPER_STOP", "1"),
+            ("CDO_SLOT_TEST_SPAWN_STEPS", "40"),
+            ("CDO_SLOT_TEST_KEEPER_CHILD", "600"),
+            ("CDO_SLOT_TEST_NO_CSTART", "1"),
+        ],
+    );
+    assert_eq!(code, Some(5), "{text}");
+    assert!(text.contains("its keeper did not start"), "{text}");
+    let (keeper, child, other) = keeper_child(&s);
+    until("the keeper and its child ended", &|| {
+        !running(keeper) && !running(child)
+    });
+    assert_eq!(
+        s.probe(),
+        "held=1 own=0 timed=0",
+        "the stopped keeper kept its timing"
+    );
+    bystander_survived(keeper, other);
+    drop(tm);
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+}
+
+/// ⟨TLS-366 review r2, sol⟩ spawn_keeper waits for a keeper it signalled only once
+/// it has ended, and at most 10 s. Here the helper's check fails (test hook
+/// CDO_SLOT_TEST_PIDFD_SKEW=start: the start time read does not match), so it
+/// sends nothing and the stopped keeper never ends: the acquire stops loudly
+/// after the bound, naming it, instead of waiting for ever.
+///
+/// Proof: /work/.al-sem/tools-notes/tls366/proofs.md.
+#[test]
+fn cdo_slot_a_keeper_that_does_not_end_is_waited_for_at_most_10_s() {
+    let s = Slot::new();
+    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let t0 = std::time::Instant::now();
+    let (code, text) = s.run(
+        "A",
+        &["acquire", "lane", "stopped", "--bind", &tpid, "--timed"],
+        &[
+            ("CDO_SLOT_TEST_KEEPER_STOP", "1"),
+            ("CDO_SLOT_TEST_SPAWN_STEPS", "40"),
+            ("CDO_SLOT_TEST_PIDFD_SKEW", "start"),
+        ],
+    );
+    let took = t0.elapsed();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(took.as_secs() < 60, "took {took:?}");
+    let keeper = keepers(&s, b"_keep\0timed\0");
+    assert_eq!(keeper.len(), 1, "{keeper:?}");
+    assert!(
+        text.contains(&format!(
+            "a keeper ({}) that did not start still runs 10 s after its KILL",
+            keeper[0]
+        )),
+        "{text}"
+    );
+    // SAFETY: kill(2) on the stopped timing keeper just found.
+    unsafe { libc::kill(keeper[0], libc::SIGKILL) };
+    until("the timing ended with its keeper", &|| {
+        s.probe() == "held=1 own=0 timed=0"
+    });
+    drop(tm);
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
 }
 
 /// ⟨TLS-366, review r1 sol⟩ When the helper cannot signal (test hook
