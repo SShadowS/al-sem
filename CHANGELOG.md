@@ -40,6 +40,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cdo_slot_a_keeper_that_does_not_end_is_waited_for_at_most_10_s` and `cdo_slot_job_control_stays_off`.
   The kernel race itself cannot be forced in a test. TLS-373 carries the older early path's wait.
 
+### Fixed (ENG-674: a report or query procedure outside the call's build hid the platform run)
+
+- `R.SaveAsPdf(..)`, `R.Print(..)`, `R.Execute(..)`, `R.SaveAs(..)`, `R.RunRequestPage(..)`,
+  `Q.Open()` and `Q.SaveAs*(..)` bind the platform method (it runs the object: its dataset and
+  triggers) or a declared procedure of that name by AL's overload rule. The rule counted a
+  procedure that is in no build of the call (`#if FEATURE`, FEATURE not set), so its better
+  fit hid the platform method, the run was dropped, and `prove` answered a false `no` for what
+  the run writes. alc 18.0.41 binds the platform method there.
+- Now such a procedure is no candidate (as ENG-662 did for `Codeunit.Run`). One that may be
+  absent from the call's build (its file sets its own symbols, or another app's `#if`)
+  decides only where the call binds the same without it; otherwise the call is undecided
+  (`unknown`). Where the platform method cannot take the arguments, it is the only reading of
+  code that compiles and still binds.
+- ENG-662's page/report gate (a procedure that may be absent leaves the instance method as the
+  other reading) no longer overrides these run methods: their binding has weighed the platform
+  method already, build included. Before, it turned the binding's procedure into `unknown`.
+- `tests/cli/cli_eng674_run_other_name_build.rs` pins the rows with alc's answers (probes C1-C3,
+  N1/N2), each guard with a red/green proof. Its T1 control (a same-type `Text` procedure in
+  every build) still reads `unknown` where alc binds the platform method, as before: ENG-680.
+
 ### Fixed (TLS-370: `cdo-slot release` could end a hold while a timing ran in it)
 
 - A start told "already timed" (exit 4, or a nested `run --timed` running its command) then works under that
