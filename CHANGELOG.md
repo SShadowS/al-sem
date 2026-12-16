@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per-edge `reason`) and `aldump --graphify-export` (`unknown_reason`). The model reads it as
   an ambiguous call (as `overloadAmbiguous`), so `explain`, `prove`, `digest`, `query`,
   `alsem graph` and the detectors print no new value.
+- Measured (cdo-before-after and cdo-speed against master 0daca2edd, 2026-12-16): on CDO and
+  DO no finding, fingerprint or call-graph number moved (`unknown` 0 on both sides); the
+  dependency-body census of CDO (438,823 edges) has no `buildUnsure` edge and is byte-identical
+  to master's. Speed PASS: instructions x1.0010 for the model build, x0.9995 for the rounds;
+  peak memory x1.007.
 
 ### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 
