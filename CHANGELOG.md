@@ -21,6 +21,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `partial`, `filter`) and `CDO_SLOT_TEST_UNREAD_PID` (`argv|stat|entry:<pid>`). Test:
   `cdo_slot_a_failed_build_scan_refuses`.
 
+### Fixed (ENG-653: a call's build chose overloads by `#if` guards that read other symbols)
+
+- A call's build (the `#if` branches around it) narrows a set of same-arity overloads to the
+  ones in that build (`select_overload`; `resolve_in_extension_set` before its tie rule). Both
+  compared every candidate's guards with the call's, also where the two read different symbols.
+  - A file that sets `#define FEATURE` itself and declares `Calc(Integer)` under `#if FEATURE`
+    and `Calc(Text)` under `#else` has only `Calc(Integer)`. alc 18.0.41 binds a call
+    `R.Calc(1)` in another file, under `#if not FEATURE`, to it; a Text argument fails AL0133.
+  - The engine narrowed to `Calc(Text)` instead: an exact route to the wrong body.
+  - A source dependency's guards follow the symbols it was built with. One built without
+    FEATURE has only `Calc(Text)`, yet a workspace call under its own `#if FEATURE` narrowed to
+    `Calc(Integer)`.
+- Now both narrow only where ENG-651's `same_symbols` holds: the same app, the workspace, and no
+  file of either side with its own `#define`/`#undef` (`routine_outside_call_build`).
+  Elsewhere the overloads stay candidates. For the own-`#define` pair above, `prove` now reads
+  `unknown` where it read two definite false answers. alc's exact answer needs the file's own
+  `#define`s read, which ENG-660 adds.
+- A page's or report's procedure in no build of the call (`procedure SetTableView` under `#if
+  FEATURE`, called under `#if not FEATURE`) was bound again by the `PreserveArityMismatch`
+  fallback after the scan had dropped it. The platform `SetTableView` (alc: the one that binds
+  there) was never reached. Now such a fallback hit means "absent": the instance builtin
+  answers. A call whose build has the procedure still binds it.
+- Tests: `tests/cli/cli_eng653_overload_build.rs` (a table's and a table extension's own
+  `#define`, a source dependency's overloads, a page's and a report's `SetTableView` in and out
+  of the build), each guard with a discrimination proof.
+- Not fixed here: a page's or report's procedure under `#if` that hides a builtin binds a call
+  with no `#if` in every build, where the other build runs the platform method (ENG-659).
+
 ### Fixed (TLS-352: a hold taken by hand in a small container did not wait for running builds)
 
 - In a small container (`mem_small`, such as the Snapdragon's 17 GB), a bound `cdo-slot acquire`
