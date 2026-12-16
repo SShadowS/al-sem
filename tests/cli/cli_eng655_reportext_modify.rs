@@ -226,6 +226,27 @@ reportextension 50103 "W SymRep Ext" extends "C Rep"
             begin
                 Item.Delete();
             end;
+
+            trigger OnAfterPreDataItem()
+            begin
+                if Item.Delete then
+                    exit;
+            end;
+        }
+    }
+}
+
+reportextension 50111 "W NoRep Ext" extends "No Such Rep"
+{
+    dataset
+    {
+        modify(Item)
+        {
+            trigger OnAfterPreDataItem()
+            begin
+                if Item.Delete then
+                    exit;
+            end;
         }
     }
 }
@@ -332,6 +353,13 @@ reportextension 50110 "W WipeRep Ext" extends "B Rep"
             trigger OnAfterAfterGetRecord()
             begin
                 Wipe;
+            end;
+
+            // ENG-670's control: `Foo` names no dataitem of the base, whose dataset is known.
+            trigger OnBeforeAfterGetRecord()
+            begin
+                if Foo.Delete then
+                    exit;
             end;
         }
     }
@@ -574,6 +602,22 @@ fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
             // sol r1: `Item.Delete()` on a base dataitem whose table is not known.
             row("50104 OnBeforeAfterGetRecord B Tab", "unknown"),
             // Two whole-object `#if` copies of a base report: ENG-669.
+        ]
+    );
+    // ENG-670: a parens-less `if Item.Delete then` where the base's dataitems cannot be listed
+    // (symbol-only base 50103, a base that does not resolve 50111) is one unresolved call, not a
+    // value read (`no` before). The control: on a base whose dataset is known, a name that is
+    // no dataitem (`Foo`, 50110) still reads as a value, as before.
+    assert_eq!(
+        answers(&[
+            (50103, "OnAfterPreDataItem", "C Tab"),
+            (50111, "OnAfterPreDataItem", "C Tab"),
+            (50110, "OnBeforeAfterGetRecord", "B Tab"),
+        ]),
+        [
+            row("50103 OnAfterPreDataItem C Tab", "unknown"),
+            row("50111 OnAfterPreDataItem C Tab", "unknown"),
+            row("50110 OnBeforeAfterGetRecord B Tab", "no"),
         ]
     );
     // Both reviewers (r1): 50105's and 50106's `yes` is an unknown temp state's (ENG-665), not
