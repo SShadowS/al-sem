@@ -1068,13 +1068,6 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
         // builds (two `#if` arms, or two files), so the dataset is what any
         // of them may run.
         kept.dataset.merge(std::mem::take(&mut dup.dataset));
-        // ENG-655 (sol r1): so are its dataitems' tables: a name two copies type differently has
-        // no table one build can be told by (`resolve_dataitem_source_table` declines).
-        for d in std::mem::take(&mut dup.dataitems) {
-            if !kept.dataitems.contains(&d) {
-                kept.dataitems.push(d);
-            }
-        }
         // ENG-493 (sol r2): a protected var whose type differs between the copies, or that one
         // copy lacks, has no type one build can be told by: no type (every reader refuses), as
         // `node_extract` does for two `#if` arms inside one object.

@@ -171,17 +171,20 @@ pub fn infer_member_kind(object_type: &str, trigger: &str) -> &'static str {
     }
     if matches!(
         t.as_str(),
-        "onpredataitem"
-            | "onaftergetrecord"
-            | "onpostdataitem"
-            // ENG-655: a report extension's `modify(<dataitem>)` triggers.
-            | "onbeforepredataitem"
-            | "onafterpredataitem"
-            | "onbeforeaftergetrecord"
-            | "onafteraftergetrecord"
-            | "onbeforepostdataitem"
-            | "onafterpostdataitem"
+        "onpredataitem" | "onaftergetrecord" | "onpostdataitem"
     ) || ty == "query"
+        // ENG-655: a report extension's `modify(<dataitem>)` triggers (a page control's event
+        // of the name stays a control's, sol r2).
+        || (ty == "reportextension"
+            && matches!(
+                t.as_str(),
+                "onbeforepredataitem"
+                    | "onafterpredataitem"
+                    | "onbeforeaftergetrecord"
+                    | "onafteraftergetrecord"
+                    | "onbeforepostdataitem"
+                    | "onafterpostdataitem"
+            ))
     {
         return "dataitem";
     }
@@ -4773,6 +4776,8 @@ mod tests {
             "OnAfterPostDataItem",
         ] {
             assert_eq!(infer_member_kind("ReportExtension", t), "dataitem", "{t}");
+            // sol r2: a page user control's event of the name stays a control's.
+            assert_eq!(infer_member_kind("Page", t), "control", "Page {t}");
         }
     }
 

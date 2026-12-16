@@ -121,30 +121,6 @@ report 50014 "B EscRep"
         }
     }
 }
-
-#if CLEAN
-report 50015 "B DupRep"
-{
-    ProcessingOnly = true;
-    dataset
-    {
-        dataitem(Item; "B Tab")
-        {
-        }
-    }
-}
-#else
-report 50015 "B DupRep"
-{
-    ProcessingOnly = true;
-    dataset
-    {
-        dataitem(Item; "B Log")
-        {
-        }
-    }
-}
-#endif
 "#;
 
 const W_SRC: &str = r#"reportextension 50100 "W Rep Ext" extends "B Rep"
@@ -310,20 +286,6 @@ reportextension 50106 "W Clash Ext" extends "B Rep"
 }
 
 reportextension 50107 "W EscRep Ext" extends "B EscRep"
-{
-    dataset
-    {
-        modify(Item)
-        {
-            trigger OnAfterAfterGetRecord()
-            begin
-                Delete;
-            end;
-        }
-    }
-}
-
-reportextension 50108 "W DupRep Ext" extends "B DupRep"
 {
     dataset
     {
@@ -574,6 +536,15 @@ fn a_record_operation_on_a_temporary_dataitem_writes_no_table() {
         "{}",
         r[0].1
     );
+    // sol r2: `TItem.Delete()`'s `no` is its operation's, on the temporary record, not a dropped
+    // operation's (digest lists the operation, temporary).
+    assert_eq!(
+        temp_states(&[(50101, "OnAfterPreDataItem")]),
+        [(
+            "50101 OnAfterPreDataItem".to_string(),
+            vec!["temporary".to_string()]
+        )]
+    );
 }
 
 /// A base report known only by its symbols (no dataset), and a base whose dataitem `Item` is "B Tab"
@@ -593,8 +564,6 @@ fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
             (50105, "OnAfterAfterGetRecord", "B Tab"),
             (50106, "OnAfterAfterGetRecord", "B Tab"),
             (50104, "OnBeforeAfterGetRecord", "B Tab"),
-            (50108, "OnAfterAfterGetRecord", "B Tab"),
-            (50108, "OnAfterAfterGetRecord", "B Log"),
         ]),
         [
             row("50103 OnAfterAfterGetRecord C Tab", "unknown"),
@@ -604,9 +573,7 @@ fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
             row("50106 OnAfterAfterGetRecord B Tab", "yes"),
             // sol r1: `Item.Delete()` on a base dataitem whose table is not known.
             row("50104 OnBeforeAfterGetRecord B Tab", "unknown"),
-            // sol r1: two whole-object `#if` copies of the base report type `Item` differently.
-            row("50108 OnAfterAfterGetRecord B Tab", "unknown"),
-            row("50108 OnAfterAfterGetRecord B Log", "unknown"),
+            // Two whole-object `#if` copies of a base report: ENG-669.
         ]
     );
     // Both reviewers (r1): 50105's and 50106's `yes` is an unknown temp state's (ENG-665), not
