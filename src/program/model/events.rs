@@ -307,7 +307,17 @@ impl UnreadableGap<'_> {
                 _ => true,
             }
             && match (stem, self.element_lc, field) {
-                ("validate", Some(want), Some(f)) => same_name(want, f.trim().trim_matches('"')),
+                // ENG-604: the element is already the field's real name; the op's
+                // field is source text, read once: its outer quote pair off (not
+                // `trim_matches`, which ate the closing `"` of a `""`), then `""` as `"`.
+                // Not `same_name`, which would read a real `""` in the element again.
+                ("validate", Some(want), Some(f)) => {
+                    want.fold_identifier()
+                        == crate::program::body::scope::unescape_al_identifier(
+                            crate::program::body::node_util::strip_quotes(f.trim()),
+                        )
+                        .fold_identifier()
+                }
                 _ => true,
             }
     }
@@ -1272,5 +1282,32 @@ mod tests {
             (None, false),
             "InternalEvent(IncludeSender, Isolated = false)"
         );
+    }
+
+    /// ENG-604: an unreadable validate subscription to field `Qty "A"` may match
+    /// `Validate("Qty ""A""", …)` (the op's field as written); another field not.
+    ///
+    /// A field whose real name holds `""` (`A""B`, written `"A""""B"`) is read
+    /// once: it matches its own element, not the field `A"B`.
+    ///
+    /// DISCRIMINATION (2026-12-16): `trim_matches('"')` for `strip_quotes` in
+    /// `may_match_table_op` fails the first assert (`Qty ""A` is no field);
+    /// `same_name` (both sides unescaped) for the one-sided read fails the
+    /// `A""B` asserts.
+    #[test]
+    fn an_unreadable_validate_gap_matches_a_field_with_doubled_quotes() {
+        let gap = |element: &'static str| UnreadableGap {
+            object_type_lc: Some("table"),
+            publisher_id: None,
+            publisher_name_lc: None,
+            event_lc: Some("onaftervalidateevent"),
+            element_lc: Some(element),
+        };
+        let qty = gap(r#"qty "a""#);
+        assert!(qty.may_match_table_op("Validate", None, Some(r#""Qty ""A""""#)));
+        assert!(!qty.may_match_table_op("Validate", None, Some("B")));
+        let two = gap(r#"a""b"#);
+        assert!(two.may_match_table_op("Validate", None, Some(r#""A""""B""#)));
+        assert!(!two.may_match_table_op("Validate", None, Some(r#""A""B""#)));
     }
 }
