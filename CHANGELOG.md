@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-333: land let through build overrides that cdo-gate and cdo-speed name)
+
+- `scripts/land` refused `CARGO_PROFILE_*`, `CARGO_BUILD_*`, `RUSTFLAGS`, `RUSTDOCFLAGS`,
+  `CARGO_ENCODED_RUSTFLAGS` and `CARGO_TARGET_DIR`, but not the other names `cdo-gate` and
+  `cdo-speed` call a build override: `RUSTC`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CC`,
+  `CXX`, `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `AR`, cc-rs's `HOST_*`/`TARGET_*` and
+  `CC_*`/`CXX_*`/`AR_*`/`CFLAGS_*`/`CXXFLAGS_*` spellings, `CARGO_TARGET_*`,
+  `CRATE_CC_NO_DEFAULTS`, `RUSTUP_TOOLCHAIN`, `CARGO_INCREMENTAL` and
+  `AL_CH_TELEMETRY_CONNECTION_STRING`. A landing with one of them set built its gates with it
+  (`cdo-gate` then wrote no pass record, but land's PASS stood). land now refuses them all before
+  anything runs; `CARGO_BUILD_JOBS` stays accepted as a plain number (TLS-332). Neither the
+  container's environment nor `.kraken/project.yaml` sets any of them (checked 2026-12-15).
+  The new test `land_refuses_every_build_override` reads `cdo-speed`'s list and checks that
+  `cdo-gate` and land refuse each name.
+
 ### Added (ENG-635: a test pins that a freshness check keeps the revision's engine and grammar)
 
 - `Manifest::check_against` (the freshness check the MCP front end runs) drops the observation's `meta:`
