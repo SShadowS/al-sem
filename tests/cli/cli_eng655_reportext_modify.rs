@@ -123,6 +123,26 @@ report 50014 "B EscRep"
 }
 "#;
 
+/// ENG-670 (both reviewers r1): a source base report whose file did not parse cleanly (the
+/// trigger's `if then`): its dataitem list may have lost one; the coverage record makes every
+/// answer that depends on the file `unknown`.
+const B2_SRC: &str = r#"report 50015 "B BadRep"
+{
+    ProcessingOnly = true;
+    dataset
+    {
+        dataitem(Item; "B Tab")
+        {
+        }
+    }
+
+    trigger OnPreReport()
+    begin
+        if then;
+    end;
+}
+"#;
+
 const W_SRC: &str = r#"reportextension 50100 "W Rep Ext" extends "B Rep"
 {
     dataset
@@ -356,7 +376,30 @@ reportextension 50110 "W WipeRep Ext" extends "B Rep"
             end;
 
             // ENG-670's control: `Foo` names no dataitem of the base, whose dataset is known.
+            // `Foo` is declared nowhere on purpose (alc: AL0118): the row pins the guard.
             trigger OnBeforeAfterGetRecord()
+            begin
+                if Foo.Delete then
+                    exit;
+            end;
+
+            // ENG-670 r1: the statement form is a call statement, never a value read: kept
+            // unresolved whatever the base.
+            trigger OnAfterPreDataItem()
+            begin
+                Foo.Delete;
+            end;
+        }
+    }
+}
+
+reportextension 50112 "W BadRep Ext" extends "B BadRep"
+{
+    dataset
+    {
+        modify(Item)
+        {
+            trigger OnAfterPreDataItem()
             begin
                 if Foo.Delete then
                     exit;
@@ -381,6 +424,7 @@ fn workspace(root: &Path) -> std::path::PathBuf {
         ),
     );
     write(&root.join("b/src/B.al"), B_SRC);
+    write(&root.join("b/src/B2.al"), B2_SRC);
     let ws = root.join("ws");
     crate::symbol_app::write_symbol_app(
         &ws.join(".alpackages/t_C655_1.0.0.0.app"),
@@ -606,18 +650,26 @@ fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
     );
     // ENG-670: a parens-less `if Item.Delete then` where the base's dataitems cannot be listed
     // (symbol-only base 50103, a base that does not resolve 50111) is one unresolved call, not a
-    // value read (`no` before). The control: on a base whose dataset is known, a name that is
-    // no dataitem (`Foo`, 50110) still reads as a value, as before.
+    // value read (`no` before). A base whose file did not parse cleanly (50112) needs no such
+    // rule: the coverage record already blocks every answer that depends on the file
+    // (`coverage-incomplete`), so the row reads `unknown` with or without it. The control: on a cleanly parsed base whose dataset is known, a
+    // name that is no dataitem (`Foo`, 50110) still reads as a value in a condition, as before.
+    // The statement form `Foo.Delete;` is a call statement, kept unresolved there too (as on
+    // master): this filter drops value reads only.
     assert_eq!(
         answers(&[
             (50103, "OnAfterPreDataItem", "C Tab"),
             (50111, "OnAfterPreDataItem", "C Tab"),
+            (50112, "OnAfterPreDataItem", "B Tab"),
             (50110, "OnBeforeAfterGetRecord", "B Tab"),
+            (50110, "OnAfterPreDataItem", "B Tab"),
         ]),
         [
             row("50103 OnAfterPreDataItem C Tab", "unknown"),
             row("50111 OnAfterPreDataItem C Tab", "unknown"),
+            row("50112 OnAfterPreDataItem B Tab", "unknown"),
             row("50110 OnBeforeAfterGetRecord B Tab", "no"),
+            row("50110 OnAfterPreDataItem B Tab", "unknown"),
         ]
     );
     // Both reviewers (r1): 50105's and 50106's `yes` is an unknown temp state's (ENG-665), not

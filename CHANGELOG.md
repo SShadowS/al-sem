@@ -100,10 +100,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed (ENG-670: a parens-less record method on a base dataitem the engine cannot see read as a value)
 
 - In a report extension whose base report's dataitems cannot be listed (the base is known only
-  by its symbols, which carry no dataset, or it does not resolve), `if Item.Delete then` on the
-  base dataitem `Item` was dropped as a value read, so `prove writes-table` gave a false `no`.
-  It is now one unresolved call (`unknown`, never `no`), as `Item.Delete()` already was. A
-  base whose dataset is known keeps the old reading for a name that is no dataitem of it.
+  by its symbols, which carry no dataset; or it does not resolve, is ambiguous or is outside the
+  dependency closure), a parens-less record method on an
+  untyped name, `if Item.Delete then` on the base dataitem `Item`, was dropped as a value read,
+  so `prove writes-table` gave a false `no`. The site is now kept as one unresolved call, as
+  `Item.Delete()` already was. A base whose dataset is known keeps the old reading for a name
+  that is no dataitem of it.
 
 ### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 
