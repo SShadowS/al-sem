@@ -97,6 +97,7 @@ const LOGS: &[(u32, &str)] = &[
     (50689, "OG Zed2Log"),
     (50691, "OG Log7"),
     (50695, "OG ReqLog"),
+    (50699, "OG Log7b"),
 ];
 
 /// Two reports whose dataitem over `OG Tab` calls `Zed()` (maybe absent there); the request page
@@ -334,12 +335,33 @@ pageextension 50690 "OG PX7" extends "OG Missing"
     begin
         L.Insert();
     end;
+
+    procedure Foo2(): Integer
+    var
+        L: Record "OG Log7b";
+    begin
+        L.Insert();
+    end;
 #endif
 
     procedure Go7()
     begin
 #if not FEATURE
         Foo();
+#endif
+    end;
+
+    procedure Go7b(): Integer
+    begin
+#if not FEATURE
+        exit(Foo2);
+#endif
+    end;
+
+    procedure Go7c(): Integer
+    begin
+#if not FEATURE
+        exit(this.Foo2);
 #endif
     end;
 }
@@ -776,6 +798,18 @@ fn a_maybe_absent_own_procedure_does_not_stand_over_an_unknown_base() {
     let t = workspace();
     let got = answers(t.path(), &[("Go7", "OG Log7")]);
     assert_eq!(got, ["unknown"], "Go7");
+}
+
+/// sol r2 P1: the same extension's `exit(Foo2)` and `exit(this.Foo2)`, without parentheses: the
+/// maybe-absent `Foo2` makes each a call (`unknown`), never a value read dropped (`no`).
+///
+/// Discrimination (2026-12-16): the bare site's `buildUnsure` back to `receiverOutOfClosure`
+/// fails `Go7b` (`no`); the `this.` site's, `Go7c` (`no`); each restored, passes.
+#[test]
+fn a_call_without_parentheses_over_an_unknown_base_stays_a_call() {
+    let t = workspace();
+    let got = answers(t.path(), &[("Go7b", "OG Log7b"), ("Go7c", "OG Log7b")]);
+    assert_eq!(got, ["unknown", "unknown"], "Go7b, Go7c");
 }
 
 /// F9 (Opus r1 P3-5): `this.SetRecFilter()` in a table whose own `SetRecFilter` may be absent:

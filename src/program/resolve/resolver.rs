@@ -2951,10 +2951,16 @@ pub(crate) fn resolve_bare_with_args(
             surface,
         )
     {
-        own_hit = Some((
-            DispatchShape::Exact,
-            vec![unresolved_route(UnknownReason::ReceiverOutOfClosure)],
-        ));
+        // ENG-662 (sol r2 P1): a procedure was found, so a call without parentheses stays a
+        // call (`full.rs` keeps a `buildUnsure` site), never a value read to drop.
+        let reason = if own_hit.as_ref().is_some_and(|(_, routes)| {
+            routes_all_build_unsure(routes, build, &from_object.id, graph)
+        }) {
+            UnknownReason::BuildUnsure
+        } else {
+            UnknownReason::ReceiverOutOfClosure
+        };
+        own_hit = Some((DispatchShape::Exact, vec![unresolved_route(reason)]));
     }
     // ENG-595: own object, base and siblings miss, and a package is missing or below the
     // version an app needs: the base or a sibling it would load may declare the name.
@@ -5099,7 +5105,16 @@ pub(crate) fn resolve_member_with_args(
                     surface,
                 )
             {
-                return member_unknown_route(UnknownReason::ReceiverOutOfClosure);
+                // ENG-662 (sol r2 P1): as the bare call's.
+                return member_unknown_route(
+                    if own.as_ref().is_some_and(|(_, routes)| {
+                        routes_all_build_unsure(routes, build, &from_object.id, graph)
+                    }) {
+                        UnknownReason::BuildUnsure
+                    } else {
+                        UnknownReason::ReceiverOutOfClosure
+                    },
+                );
             }
             if let Some((shape, routes)) = own {
                 // ENG-662: an own procedure that may be absent from the call's build leaves the

@@ -37,8 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A record operation (`Modify`, `Get`, ...) whose table procedures are ambiguous now keeps an
   unresolved procedure reading; it read as the platform operation alone (a firm `no` from
   `prove`). Before ENG-662 that ambiguity was alc's AL0196, code that does not compile.
-- A call without parentheses to a build-unsure procedure stays a call; it was dropped as a
-  value read.
+- A call without parentheses to a build-unsure procedure stays a call, also in an extension
+  whose base is not known (`exit(Foo)`, `exit(this.Foo)`); it was dropped as a value read.
 - A build-unsure procedure that nothing else could replace still binds: the call compiles only
   in the build where it exists.
 - `tests/cli/cli_eng662_unsure_alone.rs` pins each row; every guard has a discrimination
