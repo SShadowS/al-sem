@@ -3678,8 +3678,12 @@ impl<'a> Converter<'a> {
             // model's own record operation (expected 0), and filters nothing.
             let applies = op.run_trigger != Some(false)
                 && (!is_validate
-                    || (field_lc.is_some()
-                        && id.enclosing_member_lc.as_deref() == field_lc.as_deref()));
+                    || field_lc.as_deref().is_some_and(|f| {
+                        crate::program::resolve::applicability::is_member_named(
+                            id.enclosing_member_lc.as_deref(),
+                            f,
+                        )
+                    }));
             if !applies {
                 c.adapter_trigger_routes_filtered += 1;
             }

@@ -430,9 +430,27 @@ fn validate_trigger_explains(routes: &[(&RoutineNodeId, Option<String>)]) -> boo
     !routes.is_empty()
         && routes.iter().all(|(t, field)| {
             crate::program::resolve::edge::trigger_family(&t.name_lc) == Some("validate")
-                && t.enclosing_member_lc
-                    .as_deref()
-                    .is_some_and(|m| field.as_deref() == Some(m))
+                && field.as_deref().is_some_and(|f| {
+                    crate::program::resolve::applicability::is_member_named(
+                        t.enclosing_member_lc.as_deref(),
+                        f,
+                    )
+                })
+        })
+}
+
+/// The field a site validates, as [`validate_trigger_explains`] compares it:
+/// its `""` read as `"`. A `Validate` argument already is; a FieldRef's
+/// `Decided.field` is as the source spells it, so it is read here (ENG-604).
+fn validate_site_field(f: &SiteFacts) -> Option<String> {
+    let f = f.rare();
+    f.validate_field
+        .clone()
+        .or_else(|| match &f.field_ref_validate {
+            Some(crate::program::resolve::full::FieldRefValidate::Decided { field, .. }) => {
+                Some(crate::program::body::scope::unescape_al_identifier(field))
+            }
+            _ => None,
         })
 }
 
@@ -462,25 +480,13 @@ fn classify_program_only(
             // `Validate` trigger edges at all (A10, A11). Only when every site
             // of the pair validates THAT field (sol round 3): a route to
             // another field's trigger is a resolver bug, never this limit.
-            let site_field = |f: &SiteFacts| -> Option<String> {
-                let f = f.rare();
-                f.validate_field
-                    .clone()
-                    .or_else(|| match &f.field_ref_validate {
-                        Some(crate::program::resolve::full::FieldRefValidate::Decided {
-                            field,
-                            ..
-                        }) => Some(field.clone()),
-                        _ => None,
-                    })
-            };
             // Every route of the pair into its (field-erased) target, each
             // with its OWN site's field (sol round 4): one pair can hold
             // `Validate(A)` and `Validate(B)`, or a wrong route beside a right
             // one.
             let mut routes: Vec<(&RoutineNodeId, Option<String>)> = Vec::new();
             for &i in &pair.edges {
-                let field = site_field(&facts(i));
+                let field = validate_site_field(&facts(i));
                 for r in &report.edges[i].edge.routes {
                     if let RouteTarget::Routine(id) = &r.target
                         && target_of_node(id, apps) == pair.target
@@ -765,5 +771,66 @@ mod tests {
             .map(String::as_str)
             .unwrap_or_default();
         assert!(msg.contains("listed more than once"), "{msg}");
+    }
+
+    /// ENG-604: a route to the `OnValidate` of a field declared `"Qty ""A"""`
+    /// (its member key keeps `""`) is explained by a site validating `qty "a"`
+    /// (a site's field reads `""` as `"`); a route to another field's is not.
+    ///
+    /// DISCRIMINATION (2026-12-16): `validate_trigger_explains` comparing the
+    /// member with `==` (not `is_member_named`) fails the first assert.
+    #[test]
+    fn a_validate_route_to_a_field_with_doubled_quotes_is_explained() {
+        let trigger = |member: &str| RoutineNodeId {
+            object: crate::program::node::ObjectNodeId {
+                app: crate::program::node::AppRef(0),
+                kind: al_syntax::ir::ObjectKind::Table,
+                key: crate::program::node::ObjKey::Id(50800),
+            },
+            name_lc: "onvalidate".into(),
+            enclosing_member_lc: Some(member.into()),
+            params_count: 0,
+            sig_fp: 0,
+            request_page: false,
+        };
+        let quoted = trigger(r#"qty ""a"""#);
+        let other = trigger("b");
+        let field = Some(r#"qty "a""#.to_string());
+        assert!(validate_trigger_explains(&[(&quoted, field.clone())]));
+        assert!(!validate_trigger_explains(&[(&other, field)]));
+    }
+
+    /// ENG-604: a FieldRef site's field (`Decided.field`, as the source spells
+    /// it) is read as a `Validate` site's is, so its route is explained.
+    ///
+    /// DISCRIMINATION (2026-12-16): `validate_site_field` returning the
+    /// FieldRef's field unread (no unescape) fails it.
+    #[test]
+    fn a_fieldref_site_field_is_read_as_a_validate_sites() {
+        let table = crate::program::node::ObjectNodeId {
+            app: crate::program::node::AppRef(0),
+            kind: al_syntax::ir::ObjectKind::Table,
+            key: crate::program::node::ObjKey::Id(50800),
+        };
+        let mut site = SiteFacts::default();
+        site.rare_mut().field_ref_validate =
+            Some(crate::program::resolve::full::FieldRefValidate::Decided {
+                table: table.clone(),
+                field: r#"qty ""a"""#.into(),
+                triggers: Vec::new(),
+                table_events: Vec::new(),
+                code_not_loaded: false,
+            });
+        let field = validate_site_field(&site);
+        assert_eq!(field.as_deref(), Some(r#"qty "a""#));
+        let trigger = RoutineNodeId {
+            object: table,
+            name_lc: "onvalidate".into(),
+            enclosing_member_lc: Some(r#"qty ""a"""#.into()),
+            params_count: 0,
+            sig_fp: 0,
+            request_page: false,
+        };
+        assert!(validate_trigger_explains(&[(&trigger, field)]));
     }
 }

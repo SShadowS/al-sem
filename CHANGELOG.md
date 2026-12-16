@@ -48,6 +48,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The new test `land_refuses_every_build_override` reads `cdo-speed`'s list and checks that
   `cdo-gate` and land refuse each name.
 
+### Fixed (ENG-604: a field whose name holds `""` keeps its own `OnValidate` trigger)
+
+- `R.Validate("Qty ""A""", 1)` on a field declared `"Qty ""A"""` with an `OnValidate` trigger
+  got no edge to that trigger, so `prove … may-commit` answered a definite `no` for a trigger
+  that commits. The field's real name is `Qty "A"` (alc 18.0.41: a subscriber element
+  `'Qty ""A""'` is AL0295, field not found). A `Rec.Validate` argument was already read with
+  `""` as `"`. The trigger's member key (`RoutineNodeId::enclosing_member_lc`) keeps the IR's
+  `""`, so the two never met. `applicability::is_member_named` now reads the member's `""` as
+  `"` wherever it meets a `Validate` field: `TriggerSiteRule::admits`,
+  `implicit_trigger_route_applicable`, the model's trigger-edge cross-check and the
+  compiler-golden verdict. A FieldRef `Validate` bound by `FieldNo` keeps the field as the source
+  spells it (`FieldRefValidate::Decided.field`, matched raw against the raw member, as before);
+  the compiler-golden verdict reads it unescaped like a `Validate` site's field. The member key
+  itself is unchanged. Page-control and action matching compare it with names the program
+  engine also keeps escaped (the source's `""` escaping), and no id moves. Looking a field up by
+  a text name (`RecordRef.Field('Qty "A"')`) against those raw names is still open: ENG-645.
+- An unreadable validate subscription (`UnreadableGap::may_match_table_op`) read the op's field
+  with `trim_matches('"')`, which also ate the closing `"` of a `""` (`"Qty ""A"""` →
+  `Qty ""A`), so it matched no such field and added no uncertainty: the same silent `no`. Its
+  element is already the real name, so now only the op's field is read, once: the outer quote
+  pair off, then `""` as `"` (`same_name` read the element's own `""` a second time).
+- `alsem events table` listed such a field twice under `validate`: its trigger under `Qty ""A""`
+  and its subscribers under `Qty "A"`. A field trigger's `field` is now the unescaped name, so
+  it is one row.
+- Tests: `cli_prove_quoted_field_trigger` (a quoted and a plain field with triggers, the quoted
+  one also through a FieldRef; a quoted field with no trigger staying `no`; a quoted field whose
+  validate subscriber commits; a FieldRef on a field whose real name holds `""`, `"Q""""E"`,
+  reaching its subscriber), `cli_events_table::a_quoted_field_with_doubled_quotes_is_one_validate_row`,
+  and unit tests on `is_member_named`, `implicit_trigger_route_applicable`, the compiler-golden
+  `validate_trigger_explains` and `validate_site_field`, and `may_match_table_op`. Each guard
+  changed here has a discrimination proof (nine in all).
+
 ### Added (ENG-635: a test pins that a freshness check keeps the revision's engine and grammar)
 
 - `Manifest::check_against` (the freshness check the MCP front end runs) drops the observation's `meta:`

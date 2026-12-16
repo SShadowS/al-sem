@@ -1168,7 +1168,13 @@ pub fn build(
             continue;
         }
         let meta = surface.get(&r.id);
-        let field = meta.and_then(|m| m.enclosing_member.as_ref().map(|f| f.to_string()));
+        // ENG-604: the field's real name (`Qty "A"`, the IR keeps `Qty ""A""`), as
+        // a `Validate` argument and a subscriber's element name it.
+        let field = meta.and_then(|m| {
+            m.enclosing_member
+                .as_deref()
+                .map(crate::program::body::scope::unescape_al_identifier)
+        });
         // The trigger's one verdict, from its declarations each judged whole
         // (own guards, own copy of the object): `Yes` a definite trigger row,
         // `May` a may-match whatever the copy count, `No` nothing.
@@ -1240,7 +1246,7 @@ pub fn build(
         inv.triggers.push(TableTrigger {
             table,
             name: meta.map_or_else(|| r.name.to_string(), |m| m.name.to_string()),
-            field: meta.and_then(|m| m.enclosing_member.as_ref().map(|f| f.to_string())),
+            field,
             trigger: loc(&r.id),
             extension,
         });
