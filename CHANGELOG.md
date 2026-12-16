@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-365: a cdo-slot keeper's child commands could keep its locks after it)
+
+- Every command a keeper runs (`od` and `mv` when it writes a file, the admission token's `mv`)
+  inherits its descriptors, a timing keeper's timing lock included. When the spawner's 60 s wait
+  ran out, or `release`/a timing's end ended the keeper, only the keeper's PID was signalled. A
+  stalled child kept the lock, so the hold or timing outlived its keeper and blocked later ones.
+  `release`'s KILL step also watched only the keeper, so a child that TERM does not end kept the
+  hold.
+- Now every place that ends a keeper (`signal_keeper`) signals the keeper, while its start time
+  still matches, and every live process of its session that carries its unique admission token
+  (`CS_ADMIT`, TLS-350) in its environment. spawn_keeper's `setsid` makes each keeper lead its own
+  session, and its children inherit its environment. `timeout` puts itself in its own process
+  group but stays in the session. The token tells its members from a later session that reused
+  the PID. `release` waits, and KILLs, while the keeper or any such member lives. The spawner does
+  the same for a keeper killed from outside. A keeper from before TLS-350 (no token) gets its PID
+  alone, as before. A keeper's token counts only if the process read still holds the lock after
+  the read and its argv is exactly a keeper's (`bash <cdo-slot> _keep hold|timed`), and each
+  member is checked again just before its signal, so a PID reused in between lends nothing. A new keeper no longer holds its caller's descriptors even for its
+  first moment, so ending another hold never takes it for that hold's keeper.
+- Scope, stated in the script: cdo-slot's keeper code starts no child that leaves the session (no
+  `setsid`, `nohup` or `disown`). A `run` holds in its own process with no keeper, so its measured
+  command is never in a keeper's session.
+- New test hook `CDO_SLOT_TEST_KEEPER_CHILD` (declared, so land refuses it): a child that keeps
+  the keeper's locks, ignores TERM and has a process group of its own, and beside it a bystander
+  in the same session with another token. New test `cdo_slot_a_keepers_children_end_with_it`
+  covers the spawner's kill of a stopped timing keeper and `release` of a hold: each time the
+  child must be gone and the bystander must still run. New test
+  `cdo_slot_a_keeper_is_launched_without_its_callers_descriptors`: a keeper held in its first
+  moment has no descriptor of its caller's.
+
 ### Fixed (TLS-350: a cdo-slot keeper started by hand took the slot past every check)
 
 - `cdo-slot _keep hold` (the internal command an acquire starts detached to keep its hold) took
