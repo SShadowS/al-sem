@@ -3426,9 +3426,24 @@ pub(crate) fn resolve_file_obligations(
                 // exit(IsEmpty)`), which one file cannot see. Kept unresolved,
                 // so the answer is `unknown`, never `no` (the cross-file fix is
                 // its own task, ENG-63).
-                let with_inherited = site.parenless
-                    && matches!(site.shape, CalleeShape::Bare { .. })
-                    && (inside_inherited_with || with_unsure);
+                let with_inherited = match &site.shape {
+                    CalleeShape::Bare { name } => {
+                        (site.parenless && (inside_inherited_with || with_unsure))
+                            // ENG-646: with parentheses too, when the frame is not decided and
+                            // the catalog fallback gave a builtin: X's table may hold a procedure
+                            // of the name in the build that runs (alc p8/p8n). A listed name
+                            // reads undecided on its own path below.
+                            || (!site.parenless
+                                && matches!(with_frame, Some(WithFrame::Unsure))
+                                && !BARE_VERDICT_NAMES
+                                    .iter()
+                                    .any(|n| name.eq_fold_identifier(n))
+                                && routes
+                                    .iter()
+                                    .any(|r| matches!(r.target, RouteTarget::Builtin(_))))
+                    }
+                    _ => false,
+                };
                 // ENG-625 (reviews r2): the table may declare a field of the name, but not in
                 // every build (an `#if` arm, or a lookup that declined): the read is the field
                 // or the operation, so the site is one unresolved call (`unknown`, never `no`
@@ -3545,7 +3560,7 @@ pub(crate) fn resolve_file_obligations(
                         EdgeKind::Call,
                         DispatchShape::Exact,
                         completeness_for_shape(DispatchShape::Exact),
-                        vec![unknown_route(if inside_inherited_with {
+                        vec![unknown_route(if inside_inherited_with && site.parenless {
                             UnknownReason::UntrackedReceiver
                         } else {
                             UnknownReason::WithScopeGuard
