@@ -88,7 +88,8 @@ const W_SRC: &str = r#"codeunit 50100 "W Run"
                 exit;
     end;
 
-    // ENG-647: a statement is never a field read: it deletes in every version.
+    // ENG-647: a statement is never a field read, so no field a version adds changes it (a
+    // table procedure `Delete()` a version adds, which hides the method, is ENG-656).
     procedure DS()
     var
         R: Record "B Tab";
@@ -139,6 +140,13 @@ page 50101 "W Page"
     trigger OnOpenPage()
     begin
         if Ping then
+            exit;
+    end;
+
+    // ENG-647: the implicit record (the page's SourceTable).
+    trigger OnClosePage()
+    begin
+        if Delete then
             exit;
     end;
 }
@@ -398,11 +406,13 @@ fn a_procedure_of_an_old_version_table_does_not_take_a_parensless_name() {
 /// then a parens-less `Delete` read is that field, not the operation (alc 18.0.41, probe
 /// `/work/.al-sem/engine-notes/eng647/probe.md`: `I := R.Delete;` binds the Record method
 /// against B without the field and the field against B with it, in the dotted, `with R do` and
-/// `with Other do` forms alike). This row read `yes` on the old version before (Opus r1 on
-/// ENG-628: "B declares no field `Delete`, so it deletes in either version"), true only of the
-/// loaded version. B's `OnDelete` trigger route is no procedure the name binds. Controls: with B
-/// required at the version loaded, each deletes (`yes`); a statement `R.Delete;` is never a field
-/// read (`DS`).
+/// `with Other do` forms alike). `D` read `yes` on the old version before (Opus r1 on ENG-628:
+/// "B declares no field `Delete`, so it deletes in either version"), true only of the loaded
+/// version; so did `WD`, the page extension's `OnClosePage` and `OD`, and the page's implicit
+/// record (its SourceTable, `50101 OnClosePage`) (the rule switched off,
+/// `/work/.al-sem/engine-notes/eng647/t-red.log`, `t-red-r2.log`). B's `OnDelete` trigger route
+/// is no procedure the name binds. Controls: with B required at the version loaded, each deletes
+/// (`yes`); a statement `R.Delete;` is never a field read (`DS`).
 #[test]
 fn a_record_operation_an_old_version_table_may_shadow_is_unresolved() {
     let got = rows(
@@ -415,6 +425,7 @@ fn a_record_operation_an_old_version_table_may_shadow_is_unresolved() {
             (50100, "WD", "B Tab"),
             (50105, "OnClosePage", "B Tab"),
             (50105, "OD", "B Tab"),
+            (50101, "OnClosePage", "B Tab"),
             (50100, "DS", "B Tab"),
         ],
     );
@@ -425,6 +436,7 @@ fn a_record_operation_an_old_version_table_may_shadow_is_unresolved() {
             row("50100 WD", "unknown", "yes"),
             row("50105 OnClosePage", "unknown", "yes"),
             row("50105 OD", "unknown", "yes"),
+            row("50101 OnClosePage", "unknown", "yes"),
             row("50100 DS", "yes", "yes"),
         ]
     );
@@ -458,14 +470,21 @@ fn a_field_of_an_old_version_table_does_not_take_a_parensless_name() {
 }
 
 /// ENG-25's record-op rule: the loaded B has a field `Delete`, so `if R.Delete then` reads it
-/// (`no`); in the required version the field may be gone and `Delete` deletes.
+/// (`no`); in the required version the field may be gone and `Delete` deletes. ENG-647 (sol r1):
+/// the statement `R.Delete;` deletes beside the field too (`DS`).
 #[test]
 fn a_record_operation_named_like_an_old_version_field_is_unresolved() {
     let got = rows(
         &b_tab("        field(2; Delete; Boolean) { }", ""),
-        &[(50100, "D", "B Tab")],
+        &[(50100, "D", "B Tab"), (50100, "DS", "B Tab")],
     );
-    assert_eq!(got, [row("50100 D", "unknown", "no")]);
+    assert_eq!(
+        got,
+        [
+            row("50100 D", "unknown", "no"),
+            row("50100 DS", "yes", "yes")
+        ]
+    );
 }
 
 /// The card's value-lookup shape: a report dataitem over B's table, which declares a field

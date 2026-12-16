@@ -10,17 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed (ENG-647: a record operation an old-version table may shadow with a field read as a write)
 
 - A parens-less record operation read as a value (`if R.Delete then`, `with R do if Delete
-  then`, and on a base page's protected record `if Other.Delete then` or `with Other do if Delete
-  then`) on a table of another app, while the workspace's closure is not complete (that app
-  loaded below the version required, or missing), read as the operation when the loaded table
-  had no field of the name. The version that runs may add one, and then the read is that field
-  and nothing is deleted (alc 18.0.41: `I := R.Delete;` with an Integer `I` fails AL0122
-  Boolean->Integer against the version without the field and compiles against one with an
-  Integer field `Delete`, in all three forms). Such a read is now one unresolved call and builds
-  no operation, so prove says `unknown` where it said a definite `yes`. ENG-628's test
-  row that expected `yes` there held only for the loaded version. With the loaded version the
-  required one, or the table the workspace's own, the operation stays; a statement
-  (`R.Delete;`) is never a field read and is unchanged.
+  then`, a page's implicit record `if Delete then`, and on a base page's
+  protected record `if Other.Delete then` or `with Other do if Delete then`) on a loaded table of
+  another app read as the operation when the loaded table had no field of the name, even while
+  the workspace's closure was not complete. The version that runs may add the field, and then
+  the read is that field and nothing is deleted (alc 18.0.41: `I := R.Delete;` with an Integer
+  `I` fails AL0122 Boolean->Integer against the version without the field and compiles against
+  one with an Integer field `Delete`, in the dotted, `with R do` and `with Other do` forms). Such
+  a read is now one unresolved call and builds no operation: prove says `unknown` where it said
+  a definite `yes`. ENG-628's test row that expected `yes` there held only for the loaded version.
+  The condition is the closure's (ENG-584's): any dependency missing or loaded below the version
+  required makes every other app's table count, not only that app's. On such a workspace each
+  parens-less record-operation read on another app's table (`if R.FindFirst then`, `exit(R.IsEmpty)`)
+  is unresolved, reads included; a complete closure (CDO, DO) is unchanged. The workspace's own
+  tables, statements (`R.Delete;`, never a field read) and calls with parentheses are unchanged; a
+  table procedure the required version may add (the other direction) is ENG-656.
 
 ### Fixed (TLS-365: a cdo-slot keeper's child commands could keep its locks after it)
 

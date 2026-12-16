@@ -552,7 +552,9 @@ pub struct SiteFacts {
     pub bare_scope_complete: bool,
     /// ENG-25: the record operation's table declares a FIELD of the method's
     /// name (`Count`, `Next`, …), so a parens-less `R.Count` there reads the
-    /// field and is no call. `false` when the table is not known.
+    /// field and is no call; ENG-647: or MAY declare one (a version that runs may add
+    /// it, [`table_may_gain_field`]), then with
+    /// [`Self::record_op_field_every_build`] `false`. `false` when the table is not known.
     pub record_op_field_named: bool,
     /// ENG-625: that field is declared in every build
     /// ([`crate::program::resolve::index::ResolveIndex::table_scope_field_in_every_build`]).
@@ -1700,8 +1702,14 @@ fn with_frame(
             WithFrame::Unsure
         };
     }
-    // ENG-647: the version of X's table that runs may declare a field of the name.
-    if site.parenless && table_may_gain_field(table, from, graph) {
+    // ENG-647: the version of X's table that runs may declare a field of a record operation's
+    // name, which a parens-less read then takes instead of the operation. Only operations: a
+    // procedure the loaded scope binds is ENG-628's, and a builtin that writes nothing reads
+    // alike either way (both r1 reviews).
+    if site.parenless
+        && crate::record_ops::record_op_type(&name_lc).is_some()
+        && table_may_gain_field(table, from, graph)
+    {
         return WithFrame::Unsure;
     }
     // A record-operation name the object also declares as a routine reaches here `Bare` (the
