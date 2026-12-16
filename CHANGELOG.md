@@ -31,6 +31,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `release` (447 s) is still shorter. The parts ran 2,018 + 2,005 + 2,002 + 2,000 = 8,025 tests, the
   same 8,025 the old job ran (19 skipped in both).
 
+### Added (TLS-374: `scripts/flow-mark`, lane flow timings that log again)
+
+- `scripts/flow-mark <card> <phase> start|end|mark [--rc N] [--detail TEXT] [--run ID] [--at ISO-UTC]`
+  appends one JSON line to `/work/.al-sem/flow-timings.jsonl` (`FLOW_LOG` overrides), the log `scripts/land`
+  already writes its `step: land` rows to. `flow-mark report [<card>]` prints each card's span and, per step
+  and phase, the minutes summed over its start/end pairs, the pair count, and `open` for a start with no end.
+  It skips lines that are not JSON. Exit 2 on a bad argument, 1 when the log cannot be written.
+- Why: the old, unversioned `/work/.al-sem/flow-mark` passed the card to jq as a number, so every card id
+  (`TLS-374`) failed and lanes had stopped logging their phases.
+- With `FLOW_CARD=<card>` set, `scripts/remote-gate` marks its own `gate` run (with the gate's exit as `rc`)
+  and the `wait-gate` span it spends in the gate container's queue. Logging never changes a gate: a failed
+  write only prints a warning, and the exit, verdict, stamp and record stay as without it (a tooling test pins
+  it with a log that cannot be written). The name is not `ALSEM_*`, because cdo-gate's pass records refuse
+  every `ALSEM_*` variable; `scripts/gate-env` lists it as kept, not as a gate setting.
+
 ### Fixed (TLS-366: `cdo-slot` could signal a reused PID)
 
 - Every signal `cdo-slot` sends to another process (ending a keeper and its session's marked members) now goes

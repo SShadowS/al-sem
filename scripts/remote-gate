@@ -235,10 +235,52 @@ fi
 left=$((deadline - SECONDS))
 ((left > 0)) || unavailable 75 "no end within $cap s (the push)"
 say "testing $sha (tree $claim, grammar $gsha) on $host: $request"
+# ⟨TLS-374⟩ Flow marks, only with FLOW_CARD=<card> set: the run (`gate`), and its wait in
+# gate-cmd's queue (`wait-gate`: from its "waiting for the run ahead" line to the next
+# line, read from the saved output each second by a watcher beside the run). Never part
+# of the result: every mark's failure is one warning line on stderr, the watcher reads
+# only the saved output, and the run's pipeline, exit and receipt are as without them.
+flow() {
+    [[ -n "${FLOW_CARD:-}" ]] || return 0
+    "$(dirname "$(realpath "$0")")/flow-mark" "$FLOW_CARD" "$@" >/dev/null 2>&1 \
+        || echo "remote-gate: flow-mark $FLOW_CARD $1 $2 failed (ignored; the run is unchanged)" >&2
+    return 0
+}
+flow_watch() {
+    local state=0 n="" lines stop=0
+    while :; do
+        # Seen before the look below, so the output is read once more after the stop.
+        [[ ! -e "$tmp/flow-stop" ]] || stop=1
+        if ((state == 0)); then
+            n=$(grep -n -m 1 '^gate-cmd: waiting for the run ahead' "$tmp/out" 2>/dev/null | cut -d: -f1)
+            if [[ -n "$n" ]]; then flow wait-gate start; state=1; fi
+        fi
+        if ((state == 1)); then
+            lines=$(wc -l <"$tmp/out" 2>/dev/null) || lines=0
+            if ((lines > n)); then flow wait-gate end; return 0; fi
+        fi
+        ((!stop)) || break
+        sleep 1
+    done
+    # Ended (or stopped) while still queued.
+    ((state != 1)) || flow wait-gate end --detail "ended in the queue"
+}
+fw=""
+if [[ -n "${FLOW_CARD:-}" ]]; then
+    flow gate start --detail "$request $sha"
+    : >"$tmp/out"
+    flow_watch &
+    fw=$!
+fi
 # --foreground keeps timeout and ssh in ci-steps' process group: a group kill (queued
 # at gate-cmd or running) reaches them. Without it timeout makes its own group.
 timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "$request $sha $gsha" 2>&1 | tee "$tmp/out"
 st=("${PIPESTATUS[@]}")
+if [[ -n "$fw" ]]; then
+    : >"$tmp/flow-stop"
+    wait "$fw" 2>/dev/null
+    flow gate end --rc "${st[0]}" --detail "$request $sha"
+fi
 rc=${st[0]}
 last="$(tail -n 1 "$tmp/out")"
 # ⟨TLS-322⟩ An answer that ends with gate-cmd's TESTED line was delivered: a 124 or 137 at

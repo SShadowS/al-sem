@@ -135,6 +135,9 @@ mod cdo_slot;
 mod changelog_merge;
 #[cfg(target_os = "linux")]
 mod elf_stub;
+// flock(1) and bash: unix only.
+#[cfg(unix)]
+mod flow_mark;
 mod gate_scripts;
 #[cfg(target_os = "linux")]
 mod instr_count;

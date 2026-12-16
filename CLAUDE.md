@@ -497,6 +497,15 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 
 **Do not pipe a long-running gate/test through `| tail`** (e.g. `bash scripts/cdo-gate … | tail`): the pipeline's exit code is `tail`'s, not the command's, so a FAILURE reads as success. Redirect to a log file and `grep` it, or run it with `run_in_background` and read the output file. **Read `ci-steps`' verdict, its last line** (TLS-261): `ci-steps: PASS (<m> steps)`, `ci-steps: FAILED (<n> of <m> steps: <names>)`, `ci-steps: FAILED (stopped ...)` or `ci-steps: VOID at '<step>'`. A run goes on after a failed step, so a later step's green test summary is no pass (ENG-490).
 
+**Flow timings (TLS-374).** A lane marks each phase of a card with `scripts/flow-mark <card> <phase>
+start|end` (one JSON line in `/work/.al-sem/flow-timings.jsonl`, where `land` writes its own rows). The
+phases: `plan`, `wait-build` (waiting for a build turn), `build` (a cargo turn), `gate`, `review`, `fix`,
+`ba`, `speed`, `presubmit`, `wait-land` (handed over until landed). With `FLOW_CARD=<card>` in the gate's
+environment, `remote-gate` marks `gate` and `wait-gate` (the gate container's queue) itself. A failed
+mark only warns. `scripts/flow-mark report <card>` prints the minutes per phase; by hand:
+`jq -s 'map(select(.issue=="TLS-374"))|group_by(.phase)|map({(.[0].phase):length})|add' /work/.al-sem/flow-timings.jsonl`
+counts a card's events per phase.
+
 ## Running
 
 There is no `--no-lsp` flag — `clap` rejects unknown flags outright. LSP server mode is

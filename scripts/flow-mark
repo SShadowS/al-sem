@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: none
+# scripts/flow-mark — log a lane's flow phases, and report per-phase totals (TLS-374).
+#
+#   scripts/flow-mark <card> <phase> start|end|mark [--rc N] [--detail TEXT] [--run ID] [--at ISO-UTC]
+#   scripts/flow-mark report [<card>]
+#
+# One JSON line per event goes to ${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}, the log
+# scripts/land writes its own `step: land` rows to:
+#   {"ts": "<UTC, seconds>", "issue": "<card>", "step": "lane", "run_id": "<ID or ->",
+#    "phase": "<phase>", "event": "start|end|mark", "rc": N, "detail": "TEXT"}
+# <card> is a card id (`TLS-374`, `ENG-670`). The phase names lanes use: plan, wait-build
+# (waiting for a build turn), build (a cargo turn), wait-gate (queued at the gate
+# container; remote-gate marks it itself when FLOW_CARD is set), gate, review, fix, ba,
+# speed, presubmit, wait-land (ready until landed). Others are allowed.
+#
+# ⟨TLS-374⟩ Why a new one: /work/.al-sem/flow-mark (2026-10-22) passed the issue to jq
+# with --argjson, so every card id (not a number) failed, and lanes stopped logging.
+#
+# `report` prints, per card (or only <card>), each step and phase's total minutes over
+# its start/end pairs, the number of pairs, and "open" when a start has no end yet;
+# then the card's span from its first to its last event. Rows of any step count
+# (land's included); an end with no start is ignored.
+#
+# Exit: 0 written (or reported); 2 bad arguments; 1 the log could not be written. A
+# caller that must not fail on logging (remote-gate) ignores the exit and keeps going.
+set -euo pipefail
+log=${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}
+
+usage() {
+    echo "usage: scripts/flow-mark <card> <phase> start|end|mark [--rc N] [--detail TEXT] [--run ID] [--at ISO-UTC]" >&2
+    echo "       scripts/flow-mark report [<card>]" >&2
+    exit 2
+}
+command -v jq >/dev/null || { echo "flow-mark: jq is needed" >&2; exit 1; }
+
+if [[ "${1:-}" == report ]]; then
+    (($# <= 2)) || usage
+    [[ -f "$log" ]] || { echo "flow-mark: no log at $log" >&2; exit 1; }
+    # Lines that are not JSON objects (a torn or foreign line) are skipped, not fatal.
+    jq -Rr 'fromjson? | objects' "$log" | jq -rs --arg card "${2:-}" '
+        map(select(.ts and .phase and .event and ($card == "" or (.issue | tostring) == $card)))
+        | sort_by(.ts)
+        | group_by(.issue | tostring)[]
+        | (.[0].issue | tostring) as $c
+        | (reduce .[] as $e ({open: {}, tot: {}};
+            ($e.step + " " + $e.phase) as $p
+            | ($p + "|" + ($e.run_id // "-" | tostring)) as $k
+            | if $e.event == "start" then .open[$k] = $e.ts
+              elif $e.event == "end" and .open[$k] then
+                .tot[$p].s += (($e.ts | fromdateiso8601) - (.open[$k] | fromdateiso8601))
+                | .tot[$p].n += 1 | del(.open[$k])
+              else (.) end)) as $r
+        | ([$r.open | keys[] | split("|")[0]] | unique) as $openp
+        | "\($c)  span \((((.[-1].ts | fromdateiso8601) - (.[0].ts | fromdateiso8601)) / 60 * 10 | floor) / 10) min  (\(.[0].ts) .. \(.[-1].ts))",
+          (([$r.tot | keys[]] + $openp | unique)[] as $p
+           | "  \($p)  \(((($r.tot[$p].s // 0) / 60 * 10) | floor) / 10) min  x\($r.tot[$p].n // 0)\(if ($openp | index($p)) then "  open" else "" end)")'
+    exit 0
+fi
+
+(($# >= 3)) || usage
+card=$1 phase=$2 event=$3
+shift 3
+[[ "$card" =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || { echo "flow-mark: '$card' is no card id (like TLS-374)" >&2; usage; }
+[[ "$phase" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "flow-mark: '$phase' is no phase name (lower case, digits, -)" >&2; usage; }
+case "$event" in start | end | mark) ;; *) usage ;; esac
+rc="" detail="" run="-" at=""
+while (($#)); do
+    case "$1" in
+        --rc) [[ "${2:-}" =~ ^-?[0-9]+$ ]] || usage; rc=$2 ;;
+        --detail) [[ $# -ge 2 ]] || usage; detail=$2 ;;
+        --run) [[ "${2:-}" =~ ^[A-Za-z0-9._-]+$ ]] || usage; run=$2 ;;
+        --at) [[ "${2:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || usage; at=$2 ;;
+        *) usage ;;
+    esac
+    shift 2
+done
+[[ -n "$at" ]] || at=$(date -u +%FT%TZ)
+line=$(jq -nc --arg ts "$at" --arg card "$card" --arg run "$run" --arg phase "$phase" \
+    --arg event "$event" --arg rc "$rc" --arg detail "$detail" \
+    '{ts: $ts, issue: $card, step: "lane", run_id: $run, phase: $phase, event: $event}
+     + (if $rc == "" then {} else {rc: ($rc | tonumber)} end)
+     + (if $detail == "" then {} else {detail: $detail} end)')
+# One whole line per append, under the log's own lock (land's rows are plain appends
+# of one short line too).
+if ! { exec {fd}>>"$log"; } 2>/dev/null; then
+    echo "flow-mark: cannot open $log" >&2
+    exit 1
+fi
+flock -w 5 "$fd" 2>/dev/null || true
+printf '%s\n' "$line" >&"$fd" || { echo "flow-mark: cannot write $log" >&2; exit 1; }
