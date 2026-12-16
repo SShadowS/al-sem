@@ -80,6 +80,8 @@
 #   release
 #       Give the slot back: end its keeper. Only its holder may (its session or
 #       token). A hold taken by `run` ends with that run, never by `release`.
+#       ⟨TLS-370⟩ Not while a timing runs in it (exit 6, nothing changed): end
+#       the timing's process, then release. The hold still ends with its keeper.
 #   status
 #       `free` (exit 0), or `held by ...` (exit 1). While a timing runs it adds a
 #       line `timed by <owner> since <time> (<reason>)` (exit 1, even when free).
@@ -233,6 +235,9 @@ poll="${CDO_SLOT_POLL_S:-15}"
 timed_wait="${CDO_SLOT_TIMED_WAIT_S:-1800}"
 timed_grace="${CDO_SLOT_TIMED_GRACE_S:-3}"
 lock_wait="${CDO_SLOT_LOCK_WAIT_S:-30}"
+# ⟨TLS-370⟩ How long a release waits for the timing gate (a start passes it in
+# seconds; never as long as a timing).
+release_wait=5
 # An acquire's --timeout as a deadline in µs, so a take (in this process or its
 # keeper) waits for the publish lock only the awake time left of it at the lock
 # attempt: pub_deadline on CLOCK_MONOTONIC (stops in a suspend, never steps; one
@@ -330,6 +335,7 @@ glob_quote() { sed 's/[][*?\\]/\\&/g' <<<"$1"; }
 # test-hooks: CDO_SLOT_TEST_REFUSE_HOLDER CDO_SLOT_TEST_FDINFO_UNREADABLE
 # test-hooks: CDO_SLOT_TEST_KEEPER_OWNER
 # test-hooks: CDO_SLOT_TEST_SCAN_FAIL CDO_SLOT_TEST_UNREAD_PID
+# test-hooks: CDO_SLOT_TEST_PAUSE_RELEASE_S
 test_pause() {
     : >"$dir/paused.$$"
     local w go="$dir/${2:-resume}"
@@ -2535,10 +2541,36 @@ release() {
     if [[ "$(field holder_kind)" != keeper ]]; then
         die "$(describe): taken by a run (PID $holder_pid); it ends when that run ends"
     fi
+    # ⟨TLS-370⟩ Never under a running timing: a start told "already timed" (or a
+    # timed command) would go on with no hold. Under the timing gate, which every
+    # timed start holds from its verdict until its timing's id lock exists, no
+    # timing can start; a live id lock (a worker that kept only it too) refuses.
+    # A bounded wait (a start passes the gate in seconds); a refusal changes
+    # nothing: the hold still ends with its keeper's bind or session.
+    local gfd f
+    if ! exec {gfd}>"$dir/timing-gate.lock"; then
+        echo "cdo-slot: not released: cannot open $dir/timing-gate.lock" >&2
+        exit 6
+    fi
+    if ! flock -x -w "$release_wait" "$gfd"; then
+        echo "cdo-slot: not released: a timed start is passing the timing gate ($(holders_of "$dir/timing-gate.lock")); end the timing's process, then release" >&2
+        exit 6
+    fi
+    # Test hook: the window in which release holds the gate (a timed start
+    # queues behind it).
+    [[ -z "${CDO_SLOT_TEST_PAUSE_RELEASE_S:-}" ]] || test_pause "$CDO_SLOT_TEST_PAUSE_RELEASE_S"
+    for f in "$ids"/timed.*; do
+        [[ -e "$f" ]] || continue
+        if probe s "$f"; then
+            echo "cdo-slot: not released: a timing runs in this hold ($(timed_describe | head -1)); it ends with its process: end the timing's process, then release" >&2
+            exit 6
+        fi
+    done
     if ! end_keeper "$ids/hold.$hid"; then
         kept_warn "$ids/hold.$hid"
         exit 1
     fi
+    exec {gfd}>&-
     echo "cdo-slot: released"
 }
 

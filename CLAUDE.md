@@ -151,7 +151,9 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # its holder keeps (`run`: the run and its command, killed or not; `acquire`: a
                                # keeper that ends with the --bind PID or the Claude PID), a timing a shared
                                # flock; a dead process drops its locks, so nothing is STALE any more, and
-                               # `release` cannot end a `run`'s hold (it ends with the run).
+                               # `release` cannot end a `run`'s hold (it ends with the run). Nor (TLS-370) a hold
+                               # while a timing runs in it: exit 6, nothing changed; end the timing's process (the
+                               # timing ends with it), then release. The hold still ends with its keeper's bind.
                                # The PreToolUse hook scripts/claude-hooks/cdo-slot-guard then refuses: under
                                # ANOTHER session's untimed hold, its gate scripts and aldump/alsem (or cargo)
                                # naming CDO, and a command it cannot judge (a script file it cannot read);

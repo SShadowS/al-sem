@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-370: `cdo-slot release` could end a hold while a timing ran in it)
+
+- A start told "already timed" (exit 4, or a nested `run --timed` running its command) then works under that
+  timing. TLS-368 made the answer check that the timing's hold stands. But the hold's owner could still
+  `release` it right after, for example a hand hold shared by a timed acquire, released while cdo-speed measured
+  under the timing. The caller then went on with no hold. Checking again before answering cannot close this,
+  because the release can come right after that check too.
+- Now `release` takes the timing gate (`timing-gate.lock`) exclusive, waiting at most 5 s. Every timed start holds
+  that gate from its verdict until its timing's id lock exists. Holding the gate, `release` refuses (exit 6,
+  nothing changed) while any timing's id lock lives, a worker that kept only that lock included. It also refuses
+  when a start is passing the gate after the 5 s. Otherwise it ends the hold while still holding the gate. A timed
+  start queued at the gate behind it then finds the hold gone and is refused ("its hold ended", nothing timed),
+  as before. Nothing reads the gate as a timing, so `probe`, `status` and the guard hook are unchanged.
+- **On a refused release (exit 6):** end the timing's process (the timing ends with it), then release again. A
+  refusal strands nothing: the hold still ends with its keeper's bind or session. scripts/land's EXIT trap
+  release, refused under a leftover timing, still frees the slot when land exits.
+- Test: `cdo_slot_release_refuses_under_a_running_timing`. Test hook `CDO_SLOT_TEST_PAUSE_RELEASE_S`.
+
 ### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 
 - A timed start publishes its hold before its one commit point, and its timing start, go or commit

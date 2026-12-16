@@ -11184,6 +11184,151 @@ fn cdo_slot_a_timed_hold_is_final_only_at_its_commit() {
     assert!(s.wait_free());
 }
 
+/// ⟨TLS-370⟩ `release` never ends a hold under a running timing: a start told
+/// "already timed" would go on with no hold. Under the timing gate it refuses (6)
+/// while a timing's id lock lives, and after the timing's process ends it releases.
+/// A start passing the gate makes it refuse after its bounded wait. A timed start
+/// queued at the gate behind a release refuses after it (its hold ended), its
+/// command not run. A refused release (land's EXIT trap) strands nothing: the hold
+/// still ends with its keeper's bind.
+///
+/// Proof: /work/.al-sem/tools-notes/tls370/proofs.md.
+#[test]
+fn cdo_slot_release_refuses_under_a_running_timing() {
+    let s = Slot::new();
+    // A hand hold shared by a timing: release refused, then allowed.
+    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let timed = ["acquire", "lane", "timed", "--bind", &tpid, "--timed"];
+    let (code, text) = s.run("A", &timed, &[]);
+    assert_eq!(
+        code,
+        Some(4),
+        "precondition: shares its session's hold: {text}"
+    );
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(6), "released under a timing: {text}");
+    assert!(
+        text.contains("not released: a timing runs in this hold"),
+        "{text}"
+    );
+    assert!(
+        text.contains("end the timing's process, then release"),
+        "{text}"
+    );
+    assert_eq!(
+        s.probe(),
+        "held=1 own=0 timed=1",
+        "the refusal changed something"
+    );
+    drop(tm);
+    until("the timing ends", &|| s.probe().ends_with("timed=0"));
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // A timed start passing the gate: release waits its bounded time, then refuses.
+    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let timed = ["acquire", "lane", "timed", "--bind", &tpid, "--timed"];
+    let mut start = spawn_piped(
+        &s,
+        "A",
+        &timed,
+        &[("CDO_SLOT_TEST_PAUSE_TIMED_GATE_S", "60")],
+    );
+    s.wait_paused();
+    let t0 = std::time::Instant::now();
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(6), "released beside a start in the gate: {text}");
+    assert!(text.contains("passing the timing gate"), "{text}");
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(30),
+        "an unbounded wait"
+    );
+    s.resume();
+    let (code, in_time, text) = end_within(&mut start);
+    assert!(in_time && code == Some(4), "{code:?}: {text}");
+    drop(tm);
+    until("the timing ends", &|| s.probe().ends_with("timed=0"));
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // A timed start queued at the gate behind a release: refused after it, its
+    // command not run.
+    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let mut release = spawn_piped(
+        &s,
+        "A",
+        &["release"],
+        &[("CDO_SLOT_TEST_PAUSE_RELEASE_S", "60")],
+    );
+    s.wait_paused();
+    let mut queued = spawn_piped(
+        &s,
+        "A",
+        &["run", "lane", "queued", "--timed", "--", "echo", "ran"],
+        &[],
+    );
+    // Queued at the gate: timing_gate runs `flock -x -w ...` as a child of the run's
+    // own shell, which blocks there while the release holds the gate.
+    let rpid = queued.0.id().to_string();
+    until("the run waits at the timing gate", &|| {
+        std::fs::read_dir("/proc").unwrap().flatten().any(|e| {
+            let stat = std::fs::read_to_string(e.path().join("stat")).unwrap_or_default();
+            let Some((head, rest)) = stat.rsplit_once(") ") else {
+                return false;
+            };
+            head.ends_with("(flock") && rest.split(' ').nth(1) == Some(rpid.as_str())
+        })
+    });
+    s.resume();
+    let (code, in_time, text) = end_within(&mut release);
+    assert!(in_time && code == Some(0), "{code:?}: {text}");
+    let (code, in_time, text) = end_within(&mut queued);
+    assert!(in_time, "{text}");
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("its hold ended"), "{text}");
+    assert!(text.contains("nothing timed"), "{text}");
+    assert!(!text.contains("\nran"), "{text}");
+    assert!(s.wait_free());
+
+    // land's EXIT trap releasing under a timing: refused, and the slot still frees
+    // when land exits (its hold is bound to land's PID).
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    // As scripts/land: a hold bound to its own PID, `release` in its EXIT trap.
+    let land = s.0.path().join("land-stand-in.sh");
+    std::fs::write(
+        &land,
+        format!(
+            "export CDO_SLOT_TOKEN=t370\n\
+             bash '{SLOT}' acquire land landing --wait --bind $$ || exit 9\n\
+             trap 'bash '\\''{SLOT}'\\'' release; echo trap=$?' EXIT\n\
+             bash '{SLOT}' acquire lane timed --bind {tpid} --timed; echo timed=$?\n"
+        ),
+    )
+    .unwrap();
+    let out = s.cmd_at(&land, "L", &[], &[]).output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        text.contains("timed=4"),
+        "precondition: the timing shares land's hold: {text}"
+    );
+    assert!(text.contains("not released: a timing runs"), "{text}");
+    assert!(text.contains("trap=6"), "{text}");
+    until("land's hold ends with land", &|| {
+        s.probe().starts_with("held=0")
+    });
+    drop(tm);
+    assert!(s.wait_free());
+}
+
 /// ⟨TLS-135 review r12, sol⟩ The id locks decide whether a timing runs, not the
 /// aggregate `timed.lock`: a timed `run` whose command closes its copy of
 /// `timed.lock`, leaves a worker with the id lock only and exits keeps the
