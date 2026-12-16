@@ -247,6 +247,11 @@ fn touches(ws: &str, table: &str, from: &str) -> String {
 /// record-operation-name condition from `inside_inherited_with` ->
 /// `WithLocalField` and `WithOtherField` answer `unknown`. Fails; restored, it
 /// passes.
+/// ENG-639: `WithRead` and `WithShadow` answer `yes` now (the receiver reaches the resolver).
+/// Breaks (2026-12-15): keep the `with`'s receiver only when this file's record set has it
+/// (`extract.rs`'s `entered_with`) -> `WithRead` answers `unknown`; drop `inside_inherited_with`
+/// from `with_inherited` -> `WithRead` answers `no` (the rule still carries it). Each fails;
+/// restored, it passes.
 #[test]
 fn a_base_objects_protected_record_is_a_record_operation() {
     let t = workspace(SOURCE, "");
@@ -290,10 +295,15 @@ fn a_base_objects_protected_record_is_a_record_operation() {
     assert!(a.contains("1 on a persistent record"), "WriteOdd: {a}");
     let a = touches(ws, "E26 Buffer", "\"E26 Ext\".WriteBuf");
     assert!(a.contains("1 on temporary records"), "WriteBuf: {a}");
+    // ENG-639: the `with`'s receiver, the base's protected `Other`, reaches the resolver now, so
+    // the bare `IsEmpty` site carries `Other.IsEmpty`'s touch (still one unresolved call under
+    // the `with_inherited` rule): `yes`. In `WithShadow` the record's built-in
+    // beats the same-named parameter (alc 18.0.41 probe p4 fails with AL0122, its control p4b
+    // without the `with` compiles: /work/.al-sem/engine-notes/eng639/alc-probe/).
     let a = touches(ws, "E26 Target", "\"E26 Ext\".WithRead");
-    assert!(a.starts_with("answer: down: unknown"), "WithRead: {a}");
+    assert!(a.starts_with("answer: down: yes"), "WithRead: {a}");
     let a = touches(ws, "E26 Target", "\"E26 Ext\".WithShadow");
-    assert!(a.starts_with("answer: down: unknown"), "WithShadow: {a}");
+    assert!(a.starts_with("answer: down: yes"), "WithShadow: {a}");
     // Only a record-operation name is made unknown: a field read is not.
     for from in ["\"E26 Ext\".WithLocalField", "\"E26 Ext\".WithOtherField"] {
         let a = touches(ws, "E26 Target", from);

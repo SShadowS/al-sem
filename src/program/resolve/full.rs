@@ -1618,6 +1618,156 @@ fn reads_version_unsure_field(
     }
 }
 
+/// ENG-639, ENG-627: what `with X do` makes of a bare name. X's members come before every
+/// other scope, the routine's variables included.
+enum WithFrame {
+    /// X's table scope (or the platform's Record methods) takes the name: the call `X.Name`.
+    Member(CalleeShape),
+    /// X's table declares a field of the name in every build: a field read.
+    Field,
+    /// X's table scope surely lacks the name: the scopes outside the `with` decide it.
+    Outer,
+    /// Not known here: X is not a record of one loaded table, the `with`s nest, the parse
+    /// only suggests a `with`, or X's table scope may or may not take the name.
+    Unsure,
+}
+
+/// The [`WithFrame`] of a bare site inside a `with`.
+#[allow(clippy::too_many_arguments)]
+fn with_frame(
+    name: &str,
+    site: &crate::program::resolve::extract::RawSiteV2,
+    file: &al_syntax::ir::AlFile,
+    text: &str,
+    routine: &al_syntax::ir::RoutineDecl,
+    obj: &al_syntax::ir::ObjectDecl,
+    from: Option<&ObjectNode>,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+) -> WithFrame {
+    let (Some(r), Some(from), WithState::InsideWith) = (site.with_receiver, from, site.with_state)
+    else {
+        return WithFrame::Unsure;
+    };
+    let receiver_text = text[file.ir.expr(r).origin.byte()].to_string();
+    let globals = crate::program::body::ir_walk::routine_globals(obj, routine);
+    // The receiver stands outside the one `with` it opens.
+    let recv = infer_receiver_type(
+        &receiver_text.fold_identifier(),
+        routine,
+        &globals,
+        from,
+        graph,
+        index,
+        Some((file, r)),
+        Some((surface, WithState::NoWithProven)),
+    );
+    let ReceiverType::Record { table: Some(table) } = &recv else {
+        return WithFrame::Unsure;
+    };
+    let name_lc = name.fold_identifier();
+    // A parens-less name X's table declares as a field reads the field, before any procedure or
+    // Record method of the name (ENG-25: `if Delete then` on a field `Delete`). With parentheses
+    // a field of the name leaves the call not known here.
+    if index.table_scope_may_have_field(graph, from, table, &name_lc) {
+        if !site.parenless {
+            return WithFrame::Unsure;
+        }
+        // ENG-628's old-version field needs no check here: a Field frame takes the default path,
+        // which inside a `with` never reaches the own procedures, and a name left unresolved
+        // while `from`'s closure is not complete reads `unknown` (proofs.md (l)).
+        return if index.table_scope_field_in_every_build(graph, from, table, &name_lc) {
+            WithFrame::Field
+        } else {
+            WithFrame::Unsure
+        };
+    }
+    // A record-operation name the object also declares as a routine reaches here `Bare` (the
+    // extractor and the body walk leave it to the routine); as `X.Name` on a plain variable it
+    // would record no operation, so its write would be lost. alc binds X's (probe p6): not
+    // known here until the operation is built (Opus r1 P1).
+    if crate::record_ops::record_op_type(&name_lc).is_some()
+        && obj
+            .routines
+            .iter()
+            .any(|x| x.name.eq_fold_identifier(&name_lc))
+    {
+        return WithFrame::Unsure;
+    }
+    let (_, routes) = resolve_member_with_args(
+        &recv,
+        &name_lc,
+        site.arity,
+        from,
+        graph,
+        index,
+        surface,
+        &[],
+        &[],
+    );
+    if !routes.is_empty()
+        && routes
+            .iter()
+            .all(|x| !matches!(x.target, RouteTarget::Unresolved))
+    {
+        // A procedure some builds lack leaves the name to the outer scope there (alc p3).
+        let in_every_build = routes.iter().all(|x| match &x.target {
+            RouteTarget::Routine(rid) => graph
+                .routines_with_id(rid)
+                .any(|n| n.preproc_context.is_empty()),
+            _ => true,
+        });
+        return if in_every_build {
+            WithFrame::Member(CalleeShape::Member {
+                receiver_text,
+                method: name.to_string(),
+                receiver: Some(r),
+            })
+        } else {
+            WithFrame::Unsure
+        };
+    }
+    // Only "no candidate at all" is a miss; an ambiguous set or an access exclusion is not.
+    if !routes
+        .iter()
+        .all(|x| matches!(x.evidence, Evidence::Unknown(UnknownReason::CatalogMiss)))
+    {
+        return WithFrame::Unsure;
+    }
+    // A procedure of the name at another arity is no proof of absence either.
+    if index.table_scope_has_routine(graph, from, table, &name_lc) {
+        return WithFrame::Unsure;
+    }
+    // ENG-584: a package missing or too old, or an extension whose table is not known, may
+    // add the name to X's table.
+    if !graph.closure_complete(from.id.app)
+        || crate::program::resolve::resolver::unplaced_extension_declares(
+            from, &name_lc, graph, index,
+        )
+    {
+        return WithFrame::Unsure;
+    }
+    // Outside the `with`, a parens-less name an implicit record's table may hold as a field is
+    // that field before any procedure; the procedure search (`NoWithProven`) does not weigh it.
+    if site.parenless {
+        use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith, implicit_rec_of};
+        let field_place = implicit_rec_of(routine, obj, from, graph, index)
+            .into_iter()
+            .filter(|p| p.with != ImplicitWith::Off)
+            .any(|p| match &p.rec {
+                ImplicitRec::Table { table, .. } => {
+                    index.table_scope_may_have_field(graph, from, table, &name_lc)
+                }
+                _ => true,
+            });
+        if field_place {
+            return WithFrame::Unsure;
+        }
+    }
+    WithFrame::Outer
+}
+
 /// Inline helper: an Unknown-evidence Unresolved route (resolution failure).
 /// Task 3: `reason` is REQUIRED — every call site supplies a diagnostic
 /// [`UnknownReason`].
@@ -1969,6 +2119,10 @@ fn resolve_call_site_obligation(
     index: &dyn IndexReads,
     surface: &dyn SurfaceReads,
     with_state: WithState,
+    // ENG-639, ENG-627: the one `with` around a bare call surely lacks its name
+    // ([`WithFrame::Outer`]), so the name is resolved as outside it. Its arguments keep
+    // `with_state`: the receiver's fields may name them.
+    outer_of_with: bool,
     // Task 2 enabling primitive: the parsed `AlFile` this obligation's call
     // site was extracted from, so a `CalleeShape::Member.receiver` `ExprId`
     // can be dereferenced into `infer_receiver_type`'s `receiver_expr` param.
@@ -2079,7 +2233,11 @@ fn resolve_call_site_obligation(
                     graph,
                     index,
                     surface,
-                    with_state,
+                    if outer_of_with {
+                        WithState::NoWithProven
+                    } else {
+                        with_state
+                    },
                     &args_info,
                     build,
                     &places,
@@ -3065,8 +3223,36 @@ pub(crate) fn resolve_file_obligations(
                     )
                     && matches!(&site.shape, CalleeShape::Bare { name }
                         if crate::record_ops::record_op_type(&name.fold_identifier()).is_some());
+                // ENG-639, ENG-627: inside a `with`, the receiver's members take the name first.
+                let with_frame = match &site.shape {
+                    CalleeShape::Bare { name } if site.with_state != WithState::NoWithProven => {
+                        Some(with_frame(
+                            name,
+                            site,
+                            &pf.file,
+                            &pf.text,
+                            routine,
+                            obj,
+                            obj_node_opt,
+                            graph,
+                            index,
+                            surface,
+                        ))
+                    }
+                    _ => None,
+                };
+                let with_member = match &with_frame {
+                    Some(WithFrame::Member(shape)) => Some(shape.clone()),
+                    _ => None,
+                };
+                // A parens-less read the receiver may or may not take stays one unresolved call (a
+                // listed name then reads undecided below, `bare_listed`, with its candidates).
+                let with_unsure = site.parenless && matches!(with_frame, Some(WithFrame::Unsure));
+                let outer_of_with = matches!(with_frame, Some(WithFrame::Outer));
                 if site.parenless
                     && !inside_inherited_with
+                    && with_member.is_none()
+                    && !with_unsure
                     && let CalleeShape::Bare { name } = &site.shape
                     && shadows(&name.fold_identifier())
                 {
@@ -3163,7 +3349,10 @@ pub(crate) fn resolve_file_obligations(
                     }
                     _ => None,
                 };
-                let site_shape: &CalleeShape = declared_run.as_ref().unwrap_or(&site.shape);
+                let site_shape: &CalleeShape = declared_run
+                    .as_ref()
+                    .or(with_member.as_ref())
+                    .unwrap_or(&site.shape);
                 let mut table_events: Vec<Route> = Vec::new();
                 let (kind, shape, completeness, routes, finding) = resolve_call_site_obligation(
                     site_shape,
@@ -3177,6 +3366,7 @@ pub(crate) fn resolve_file_obligations(
                     index,
                     surface,
                     site.with_state,
+                    outer_of_with,
                     &pf.file,
                     &site.args,
                     pf.file.ir.preproc_context(site.expr),
@@ -3231,7 +3421,7 @@ pub(crate) fn resolve_file_obligations(
                 // its own task, ENG-63).
                 let with_inherited = site.parenless
                     && matches!(site.shape, CalleeShape::Bare { .. })
-                    && inside_inherited_with;
+                    && (inside_inherited_with || with_unsure);
                 // ENG-625 (reviews r2): the table may declare a field of the name, but not in
                 // every build (an `#if` arm, or a lookup that declined): the read is the field
                 // or the operation, so the site is one unresolved call (`unknown`, never `no`
@@ -3304,7 +3494,13 @@ pub(crate) fn resolve_file_obligations(
                             graph,
                             index,
                             surface,
-                            site.with_state,
+                            // ENG-639: a `with` proven not to take the name leaves it to the
+                            // scopes outside, as for the call (`outer_of_with`).
+                            if outer_of_with {
+                                WithState::NoWithProven
+                            } else {
+                                site.with_state
+                            },
                         ) {
                             PlatformVerdict::Platform
                                 if facts.bare_scope_complete
@@ -3342,7 +3538,11 @@ pub(crate) fn resolve_file_obligations(
                         EdgeKind::Call,
                         DispatchShape::Exact,
                         completeness_for_shape(DispatchShape::Exact),
-                        vec![unknown_route(UnknownReason::UntrackedReceiver)],
+                        vec![unknown_route(if inside_inherited_with {
+                            UnknownReason::UntrackedReceiver
+                        } else {
+                            UnknownReason::WithScopeGuard
+                        })],
                     )
                 } else if field_maybe {
                     // Not the operation's trigger events, nor (ENG-26) the operation the model
@@ -6996,6 +7196,10 @@ mod tests {
     /// ENG-382: a workspace whose listed calls sit inside `with L do`, so each is undecided:
     /// the platform call or a procedure of `L`'s table. `Amb` calls its own two `Message`
     /// overloads with a `Variant` (two user routes: undecided too).
+    /// ENG-639: the bare-name marks rely on a depth-2 `with L do with L do` staying Unsure (a
+    /// single `with` on "J T", which lacks the name, binds the outer scope: `BareMessageDecided`,
+    /// alc 18.0.41 probe p3); a card that decides nested withs must move them. The runs
+    /// (`Codeunit.Run`, `Report.Run`) stay single: with-binding never touches ObjectRun.
     const ENG382_SRC: &str = r#"table 50800 "J T"
 {
     fields { field(1; K; Integer) { } }
@@ -7041,6 +7245,13 @@ codeunit 50803 C
     var
         L: Record "J T";
     begin
+        with L do with L do Message('x');
+    end;
+
+    procedure BareMessageDecided()
+    var
+        L: Record "J T";
+    begin
         with L do Message('x');
     end;
 
@@ -7048,14 +7259,14 @@ codeunit 50803 C
     var
         L: Record "J T";
     begin
-        with L do Commit();
+        with L do with L do Commit();
     end;
 
     procedure Parenless()
     var
         L: Record "J T";
     begin
-        with L do if GuiAllowed then BareMessage();
+        with L do with L do if GuiAllowed then BareMessage();
     end;
 
     procedure DynamicRun(Id: Integer)
@@ -7069,7 +7280,7 @@ codeunit 50803 C
     var
         L: Record "J T";
     begin
-        with L do TaskScheduler.CreateTask(Codeunit::X, 0);
+        with L do with L do TaskScheduler.CreateTask(Codeunit::X, 0);
     end;
 
     procedure ReportRun()
@@ -7313,6 +7524,18 @@ report 50805 RX
             .map(|b| b.parenless.len())
             .sum();
         assert_eq!(parenless, 1, "the parens-less GuiAllowed is a call");
+        // ENG-639: a single `with` on a table without `Message` is decided: the platform's
+        // (alc 18.0.41 probe p3 compiles it; "J T" declares no Message).
+        let decided_msg = &edge_of("baremessagedecided", "Message").edge;
+        assert!(
+            !decided_msg.routes.is_empty()
+                && decided_msg
+                    .routes
+                    .iter()
+                    .all(|r| matches!(&r.target, RouteTarget::Builtin(b) if b.0 == "message")),
+            "the single-with Message is the platform's: {:?}",
+            decided_msg.routes
+        );
 
         // Review L, the precondition: decided (no `with`), the same calls fill the fields the
         // undecided form must leave empty.

@@ -830,7 +830,7 @@ fn k_dependency_unknown_code_behind_a_dependency_call_is_a_may_clear() {
 const H3_DEP_GUID: &str = "38200000-0000-4000-8000-000000000007";
 
 /// Shape 3's dependency: `D1`'s `Message` (in `Show`) sits behind a guard, inside the
-/// dependency; `PRE` is `with L do ` for the undecided form and empty for its twin.
+/// dependency; `PRE` is a `with` prefix (single: decided, nested: undecided) or empty.
 const H3_DEP: &str = r#"table 50860 "H3 T"
 {
     fields { field(1; K; Integer) { } }
@@ -867,19 +867,21 @@ const H3_WS: &str = r#"codeunit 54910 "H3 Use"
 /// Design §6, sol shape 3: a `reaches-ui` witness beyond a dependency call prints the guard
 /// on its route INSIDE the dependency (from the terminal route, not the boundary prefix,
 /// which holds no guard): `GuiAllowed(): must be true, not evaluated (D1 line 13)`, for the
-/// undecided guard (`with L do if GuiAllowed()`) and for the platform's alike.
+/// undecided guard (`with L do with L do if GuiAllowed()`) and for the platform's alike.
 /// DISCRIMINATION: in `digest_cli.rs`, drop the terminal witness's guards (r3 §7 R5,
 /// `notes.guards = Some(set.guards)` → `let _ = set.guards`) → no `D1` guard; this fails.
 #[test]
 fn shape3_a_dependency_witness_prints_its_guard_from_the_terminal_route() {
-    // ENG-595: in `with L do ... Show()`, `L` takes the bare name `Show` before the codeunit
-    // does (alc 18.0.41) and the call site does not carry L, so that call is undecided (ENG-605
-    // makes it definite) and there is no witness: unknown. `this.Show()`, which no `with` can
-    // take, keeps the undecided guard's printout.
+    // ENG-639: in `with L do ... Show()`, "H3 T" declares neither `GuiAllowed` nor `Show`, so
+    // both names go to the outer scope (alc 18.0.41 probe p3,
+    // /work/.al-sem/engine-notes/eng639/alc-probe/): the platform's guard and the codeunit's
+    // `Show`, the twin's answer. The undecided guard is the nested `with` (a depth-2 `with`
+    // stays Unsure; a card that decides nested withs must move it), before `this.Show()`,
+    // which no `with` can take.
     for (pre, call) in [
         ("with L do ", "Show();"),
         ("", "Show();"),
-        ("with L do ", "this.Show();"),
+        ("with L do with L do ", "this.Show();"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("ws");
@@ -910,10 +912,6 @@ fn shape3_a_dependency_witness_prints_its_guard_from_the_terminal_route() {
             "",
         );
         let p = prove(&ws, "H3 Use::W", "reaches-ui", &[]);
-        if pre == "with L do " && call == "Show();" {
-            assert_eq!(p.answer(), "unknown", "{pre:?} {call}: {}", p.raw);
-            continue;
-        }
         assert_eq!(p.answer(), "yes", "{pre:?} {call}: {}", p.raw);
         let g = &p.v["payload"]["result"]["evidence"][0]["routeGuards"];
         assert!(

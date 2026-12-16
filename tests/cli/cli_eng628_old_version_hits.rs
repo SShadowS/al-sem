@@ -69,6 +69,35 @@ const W_SRC: &str = r#"codeunit 50100 "W Run"
             exit;
     end;
 
+    // ENG-639: the same name inside `with R do` (R's members take it first).
+    procedure WP()
+    var
+        R: Record "B Tab";
+    begin
+        with R do
+            if Ping then
+                exit;
+    end;
+
+    // ENG-639: a name the loaded B lacks goes outside the `with` (the own `Zed`, which writes)
+    // only when B is surely the version that runs; the required one may declare `Zed`.
+    procedure WZ()
+    var
+        R: Record "B Tab";
+    begin
+        with R do
+            if Zed then
+                exit;
+    end;
+
+    procedure Zed(): Boolean
+    var
+        L: Record "B Log";
+    begin
+        L.Insert();
+        exit(true);
+    end;
+
     procedure O()
     var
         WR: Record "W Req";
@@ -84,6 +113,26 @@ page 50101 "W Page"
     begin
         if Ping then
             exit;
+    end;
+}
+codeunit 50104 "W Own"
+{
+    // ENG-639: as `WP`, beside an own `Ping` that writes: only a sure field of R stops it.
+    procedure WPO()
+    var
+        R: Record "B Tab";
+    begin
+        with R do
+            if Ping then
+                exit;
+    end;
+
+    procedure Ping(): Boolean
+    var
+        L: Record "B Log";
+    begin
+        L.Insert();
+        exit(true);
     end;
 }
 table 50103 "W Req"
@@ -259,6 +308,8 @@ fn a_procedure_of_an_old_version_table_does_not_take_a_parensless_name() {
             (50101, "OnOpenPage", "B Log"),
             (50100, "PP", "B Log"),
             (50100, "O", "B Log"),
+            (50100, "WP", "B Log"),
+            (50100, "WZ", "B Log"),
         ],
     );
     // Controls: with parentheses every version holds a procedure (`PP`); the workspace's own
@@ -270,6 +321,10 @@ fn a_procedure_of_an_old_version_table_does_not_take_a_parensless_name() {
             row("50101 OnOpenPage", "unknown", "yes"),
             row("50100 PP", "yes", "yes"),
             row("50100 O", "yes", "yes"),
+            // ENG-639: R's procedure takes the name inside `with R do`; old version: unsure.
+            row("50100 WP", "unknown", "yes"),
+            // ENG-639: the Outer frame needs a complete closure (`with_frame`).
+            row("50100 WZ", "unknown", "yes"),
         ]
     );
 }
@@ -294,13 +349,23 @@ fn a_record_operation_with_an_old_version_trigger_stays_decided() {
 fn a_field_of_an_old_version_table_does_not_take_a_parensless_name() {
     let got = rows(
         &b_tab("        field(2; Ping; Boolean) { }", ""),
-        &[(50100, "P", "B Log"), (50101, "OnOpenPage", "B Log")],
+        &[
+            (50100, "P", "B Log"),
+            (50101, "OnOpenPage", "B Log"),
+            (50100, "WP", "B Log"),
+            (50104, "WPO", "B Log"),
+        ],
     );
+    // ENG-639 (after the rebase onto ENG-628): R's field takes the name inside `with R do`; on
+    // the old version the read stays unresolved (`unknown`). `WPO` has an own writing `Ping`
+    // outside the `with`: the field still takes the name, never the own procedure.
     assert_eq!(
         got,
         [
             row("50100 P", "unknown", "no"),
             row("50101 OnOpenPage", "unknown", "no"),
+            row("50100 WP", "unknown", "no"),
+            row("50104 WPO", "unknown", "no"),
         ]
     );
 }
