@@ -26,7 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   DO) is unchanged. The caller's own tables, statements (`R.Delete;`, never a field read), calls
   with parentheses and a name a procedure takes (a table extension's `IsEmpty()` that hides the
   method) are unchanged; a table procedure the required version may add (the other direction) is
-  ENG-656.
+  ENG-656. Measured (cdo-before-after, e0e6b72cb against the change): nothing moved on CDO or
+  DO. CDO: 2138 primary and 31216 `--scope all` findings, no fingerprint added or removed,
+  call-graph unknown 0 in both scopes; DO: 2187 and 31189 findings, no fingerprint moved, unknown
+  0. cdo-speed: PASS, instructions build x1.0019, round total x1.0008.
 
 ### Fixed (TLS-365: a cdo-slot keeper's child commands could keep its locks after it)
 
