@@ -12042,8 +12042,9 @@ fn cdo_slot_a_keeper_with_no_start_read_is_checked_by_its_token() {
 
 /// ⟨TLS-366 review r2, sol⟩ spawn_keeper waits for a keeper it signalled only once
 /// it has ended, and at most 10 s. Here the helper's check fails (test hook
-/// CDO_SLOT_TEST_PIDFD_SKEW=start: the start time read does not match), so it
-/// sends nothing and the stopped keeper never ends: the acquire stops loudly
+/// CDO_SLOT_TEST_PIDFD_SKEW=token: the token read does not match, for the keeper
+/// and for each member, the keeper among them), so it sends nothing, and the
+/// stopped keeper never ends: the acquire stops loudly
 /// after the bound, naming it, instead of waiting for ever.
 ///
 /// Proof: /work/.al-sem/tools-notes/tls366/proofs.md.
@@ -12060,7 +12061,7 @@ fn cdo_slot_a_keeper_that_does_not_end_is_waited_for_at_most_10_s() {
         &[
             ("CDO_SLOT_TEST_KEEPER_STOP", "1"),
             ("CDO_SLOT_TEST_SPAWN_STEPS", "40"),
-            ("CDO_SLOT_TEST_PIDFD_SKEW", "start"),
+            ("CDO_SLOT_TEST_PIDFD_SKEW", "token"),
         ],
     );
     let took = t0.elapsed();
