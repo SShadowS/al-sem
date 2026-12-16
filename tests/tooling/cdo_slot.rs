@@ -10198,6 +10198,82 @@ fn cdo_slot_a_keeper_is_launched_without_the_timing_gate() {
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
 }
 
+/// ⟨TLS-365 review r2, sol⟩ A keeper never has a descriptor of its caller, not
+/// even in its first moment (the KEEPER hook holds it there, before its own
+/// close): one that had another hold's id file open was taken for that hold's
+/// keeper when that hold was ended. The caller here has a file open on fd 7
+/// (not close-on-exec), as a caller holding another lock would.
+///
+/// Proof: /work/.al-sem/tools-notes/tls365/proofs.md.
+#[test]
+fn cdo_slot_a_keeper_is_launched_without_its_callers_descriptors() {
+    use std::os::unix::io::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let s = Slot::new();
+    let lock = s.0.path().join("callers-lock");
+    let f = std::fs::File::create(&lock).unwrap();
+    let raw = f.as_raw_fd();
+    let mut cmd = s.cmd(
+        "A",
+        &["acquire", "lane", "with a caller's lock"],
+        &[("CDO_SLOT_TEST_PAUSE_KEEPER_S", "60")],
+    );
+    // SAFETY: dup2(2) only, which is async-signal-safe; it leaves fd 7 open
+    // across exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            // dup2 onto itself would keep close-on-exec: clear it then.
+            let r = if raw == 7 {
+                libc::fcntl(7, libc::F_SETFD, 0)
+            } else {
+                libc::dup2(raw, 7)
+            };
+            if r < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut acq = Reap(
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let paused = || -> Option<u32> {
+        std::fs::read_dir(s.dir()).ok()?.flatten().find_map(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .strip_prefix("paused.")?
+                .parse()
+                .ok()
+        })
+    };
+    until("the keeper is held in its first moment", &|| {
+        paused().is_some()
+    });
+    let k = paused().unwrap();
+    let has = |pid: u32| {
+        std::fs::read_dir(format!("/proc/{pid}/fd"))
+            .unwrap()
+            .flatten()
+            .any(|e| std::fs::read_link(e.path()).is_ok_and(|l| l == lock))
+    };
+    let keeper_has = has(k);
+    // Precondition: the caller itself had it (so there was one to inherit).
+    let caller_had = has(acq.0.id());
+    s.wait_paused();
+    s.resume();
+    assert!(caller_had, "precondition: the acquire has the file open");
+    assert!(
+        !keeper_has,
+        "the keeper was launched with its caller's descriptor"
+    );
+    assert_eq!(acq.0.wait().unwrap().code(), Some(0));
+    drop(f);
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
 /// ⟨TLS-135 review r10, sol⟩ No keeper publishes a timing: its acquire takes
 /// and publishes it under the timing gate, and the keeper only inherits it.
 /// Here the acquire is killed while its keeper is held in its first moment:
@@ -11245,6 +11321,134 @@ fn cdo_slot_a_keeper_that_never_starts_is_ended() {
     );
     drop(tm);
     assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+}
+
+/// The (keeper PID, child PID, bystander PID) the CDO_SLOT_TEST_KEEPER_CHILD hook
+/// wrote in slot `s` (its files removed here), once both exist.
+fn keeper_child(s: &Slot) -> (u32, u32, u32) {
+    let (keeper, child) = keeper_file(s, "keeper-child.");
+    let (k2, other) = keeper_file(s, "keeper-other.");
+    assert_eq!(keeper, k2, "one keeper wrote both");
+    (keeper, child, other)
+}
+
+/// The (keeper PID, PID) of the one `<prefix><keeper>` file in slot `s` (removed
+/// here), once it exists.
+fn keeper_file(s: &Slot, prefix: &str) -> (u32, u32) {
+    let got = std::cell::Cell::new(None);
+    until("the keeper's child was started", &|| {
+        let Ok(d) = std::fs::read_dir(s.dir()) else {
+            return false;
+        };
+        for e in d.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(k) = name.strip_prefix(prefix) else {
+                continue;
+            };
+            let Ok(c) = std::fs::read_to_string(e.path()) else {
+                continue;
+            };
+            if let (Ok(k), Ok(c)) = (k.parse(), c.trim().parse()) {
+                let _ = std::fs::remove_file(e.path());
+                got.set(Some((k, c)));
+                return true;
+            }
+        }
+        false
+    });
+    got.get().unwrap()
+}
+
+/// /proc stat's process group and session of `pid`.
+fn group_and_session(pid: u32) -> (u32, u32) {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let f: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
+    (f[2].parse().unwrap(), f[3].parse().unwrap())
+}
+
+/// ⟨TLS-365⟩ The keeper's children go with it. The test hook
+/// CDO_SLOT_TEST_KEEPER_CHILD gives a keeper a child that keeps every descriptor
+/// it holds and ignores TERM, as a stalled `mv` would, in a process group of its
+/// own, as `timeout` makes (checked below: its session is the keeper's, its group
+/// is not). A timing keeper that never says it started, with such a child: the
+/// spawner's kill ends the child too, so nothing is left timed. A hold keeper with
+/// such a child: `release` TERMs, then KILLs the child it outlived, the slot is
+/// free and nothing names it. Both times the hook's bystander, in the same
+/// session and a group of its own but with another token, survives: the token,
+/// not the session alone, decides what is ended.
+///
+/// Proof: /work/.al-sem/tools-notes/tls365/proofs.md.
+#[test]
+fn cdo_slot_a_keepers_children_end_with_it() {
+    let s = Slot::new();
+    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let (code, text) = s.run(
+        "A",
+        &["acquire", "lane", "stopped", "--bind", &tpid, "--timed"],
+        &[
+            ("CDO_SLOT_TEST_KEEPER_STOP", "1"),
+            ("CDO_SLOT_TEST_SPAWN_STEPS", "40"),
+            ("CDO_SLOT_TEST_KEEPER_CHILD", "600"),
+        ],
+    );
+    assert_eq!(code, Some(5), "{text}");
+    assert!(text.contains("its keeper did not start"), "{text}");
+    // The child existed (so the kill had one to reach), and is gone. The
+    // bystander (same session, another token) was not reached.
+    let (keeper, child, other) = keeper_child(&s);
+    until("the timing keeper's child ended", &|| !running(child));
+    assert_eq!(
+        s.probe(),
+        "held=1 own=0 timed=0",
+        "the stopped keeper's child kept its timing"
+    );
+    bystander_survived(keeper, other);
+    drop(tm);
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free(), "free after the first release");
+
+    let (code, text) = s.run(
+        "A",
+        &["acquire", "lane", "with a child"],
+        &[("CDO_SLOT_TEST_KEEPER_CHILD", "600")],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    let (keeper, child, other) = keeper_child(&s);
+    assert!(running(child), "precondition: the hold keeper's child runs");
+    let (group, session) = group_and_session(child);
+    assert_eq!(session, keeper, "precondition: in the keeper's session");
+    assert_ne!(group, keeper, "precondition: in a group of its own");
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(s.wait_free(), "the keeper's child kept the hold");
+    assert!(!running(child), "the keeper's child outlived the release");
+    bystander_survived(keeper, other);
+    until("nothing names the slot", &|| users(&s.dir()).is_empty());
+}
+
+/// The hook's bystander `other` (in keeper `keeper`'s session, a group of its
+/// own, another token) still runs after the keeper was ended; then it is ended.
+fn bystander_survived(keeper: u32, other: u32) {
+    assert!(running(other), "an end of the keeper killed its bystander");
+    let (group, session) = group_and_session(other);
+    assert_eq!(
+        session, keeper,
+        "precondition: the bystander shares the session"
+    );
+    assert_ne!(
+        group, keeper,
+        "precondition: the bystander has its own group"
+    );
+    let env = std::fs::read(format!("/proc/{other}/environ")).unwrap();
+    assert!(
+        env.split(|b| *b == 0)
+            .any(|v| v == b"CS_ADMIT=00000000000000000000000000000000"),
+        "precondition: the bystander carries another token"
+    );
+    // SAFETY: kill(2) on the bystander just seen running.
+    unsafe { libc::kill(other as libc::pid_t, libc::SIGKILL) };
 }
 
 /// ⟨TLS-135 review r9 Fable, r10 sol⟩ Under one timed `run`, a nested
