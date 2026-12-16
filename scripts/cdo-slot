@@ -300,6 +300,7 @@ glob_quote() { sed 's/[][*?\\]/\\&/g' <<<"$1"; }
 # test-hooks: CDO_SLOT_TEST_PAUSE_ENTER_S CDO_SLOT_TEST_PAUSE_ENTER_NAME CDO_SLOT_TEST_PAUSE_RETRY_S
 # test-hooks: CDO_SLOT_TEST_PAUSE_TIMED_GATE_S CDO_SLOT_TEST_PAUSE_KEEPER_S
 # test-hooks: CDO_SLOT_TEST_KEEPER_STOP CDO_SLOT_TEST_SPAWN_STEPS CDO_SLOT_TEST_COMMIT_FAIL
+# test-hooks: CDO_SLOT_TEST_KEEPER_CHILD
 # test-hooks: CDO_SLOT_TEST_PROBE_QWAIT_S CDO_SLOT_TEST_HOLDERS_STALL_S
 # test-hooks: CDO_SLOT_TEST_MARK_STALL_S
 # test-hooks: CDO_SLOT_TEST_PAUSE_COMMIT_S CDO_SLOT_TEST_PAUSE_COMMITTED_S CDO_SLOT_TEST_UNREADABLE_PID
@@ -964,6 +965,29 @@ keeper() {
     # Test hook: a subshell of this keeper (its command line and environment,
     # none of its locks) held until the test makes `fork-done`, as each `$(...)`
     # it runs is for a moment (TLS-102: a count by command line saw two).
+    # ⟨TLS-365⟩ Test hook: a child of this keeper that keeps every descriptor it
+    # holds for CDO_SLOT_TEST_KEEPER_CHILD seconds and ignores TERM, as a stalled
+    # `mv` or `od` of its would (only KILL ends one); in its own process group, as
+    # `timeout` puts itself. Its PID goes to `keeper-child.<keeper pid>`. Beside it
+    # a bystander in the same session and a group of its own, with none of the
+    # keeper's locks and another token: no end of the keeper may reach it. Its PID
+    # goes to `keeper-other.<keeper pid>`.
+    if [[ -n "${CDO_SLOT_TEST_KEEPER_CHILD:-}" ]]; then
+        (
+            trap '' TERM
+            set -m
+            sleep "$CDO_SLOT_TEST_KEEPER_CHILD" &
+            echo "$!" >"$dir/keeper-child.$$"
+            wait
+        ) &
+        (
+            for fd in "${held_fds[@]}"; do eval "exec $fd>&-"; done
+            set -m
+            CS_ADMIT=00000000000000000000000000000000 sleep "$CDO_SLOT_TEST_KEEPER_CHILD" &
+            echo "$!" >"$dir/keeper-other.$$"
+            wait
+        ) &
+    fi
     # Test hook: a keeper stopped with its locks taken and nothing said.
     [[ -z "${CDO_SLOT_TEST_KEEPER_STOP:-}" ]] || kill -STOP $$
     if [[ -n "${CDO_SLOT_TEST_KEEPER_FORK:-}" ]]; then
@@ -1068,6 +1092,15 @@ spawn_keeper() {
     # timing keeper starts after the gate is closed (timed_start_now). The
     # launching subshell becomes the keeper (exec: same PID).
     (
+        # ⟨TLS-365⟩ The keeper never holds, even for its first moment, a lock of
+        # its caller's (another hold's id file): ending that hold would take it
+        # for its keeper (review r2, sol). The keeper closes them again (below).
+        for fd in /proc/$BASHPID/fd/*; do
+            fd=${fd##*/}
+            if [[ "$fd" =~ ^[0-9]+$ ]] && ((fd > 2)) && [[ " ${timed_fds[*]} " != *" $fd "* ]]; then
+                eval "exec $fd>&-"
+            fi
+        done
         CS_TIMED_FDS="${timed_fds[*]}" CS_TID="${tid:-}" CS_COMMIT="$commit_id" \
             CS_OWNER="$2" CS_REASON="$3" CS_TOKEN="$4" CS_BIND="$bind" CS_BIND_START="$bind_start" \
             CS_SESSION="$me_session" CS_PID="$me_pid" CS_PID_START="$(proc_start "${me_pid:-0}")" \
@@ -1075,7 +1108,8 @@ spawn_keeper() {
             CS_PUB_DEADLINE="$pub_deadline" CS_PUB_DEADLINE_WALL="$pub_deadline_wall" CS_ADMIT="$adm" \
             exec setsid bash "$self" _keep "$1" </dev/null >/dev/null 2>"$ready.err"
     ) &
-    local child=$!
+    local child=$! cstart
+    cstart=$(proc_start "$child")
     # 60 s in 0.05 s steps (test hook: CDO_SLOT_TEST_SPAWN_STEPS, fewer).
     for n in $(seq "${CDO_SLOT_TEST_SPAWN_STEPS:-1200}"); do
         if [[ -s "$ready" ]]; then
@@ -1097,6 +1131,9 @@ spawn_keeper() {
             [[ -s "$ready" ]] && continue
             local krc=0
             wait "$child" 2>/dev/null || krc=$?
+            # ⟨TLS-365⟩ Killed from outside, its children (a stalled `mv`) still
+            # have its locks: end them (only processes with its token).
+            signal_keeper KILL "$child" "$cstart" "CS_ADMIT=$adm"
             # 75: another acquirer took the hold lock first (plain contention).
             # Any other end without a word: say what it printed (a keeper's
             # stderr goes to this file; TLS-89's manual landing got only "not
@@ -1111,7 +1148,8 @@ spawn_keeper() {
     # Ended for certain, and reaped, before anyone goes on: a keeper stopped
     # after it took its locks keeps them, and TERM does not wake a stopped
     # process (review r9, sol); KILL does, and the wait sees it gone.
-    kill -KILL "$child" 2>/dev/null || true
+    # ⟨TLS-365⟩ With its children: a stalled `mv` of it keeps its locks.
+    signal_keeper KILL "$child" "$cstart" "CS_ADMIT=$adm"
     wait "$child" 2>/dev/null || true
     rm -f "$ready" "$ready.err" "$dir/admit/$adm"
     why="its keeper did not start"
@@ -1181,22 +1219,105 @@ end_keeper() {
 kept_warn() { echo "cdo-slot: could not end the keeper of $1; still holding it: $(holders_of "$1")" >&2; }
 # end_keepers_once <lock file>: TERM the keepers holding it, then KILL any of
 # exactly those still alive after 5 s (a stopped one is alive: only KILL ends it).
+# ⟨TLS-365⟩ With its children (signal_keeper): a keeper's child (a stalled `mv` or
+# `od`) inherits its locks and would keep them after it; the wait lasts while the
+# keeper or any of them lives, and the KILL reaches them too.
 end_keepers_once() {
-    local ps p n live
+    local ps p n live pid start mark rec
     local -a found=()
     ps=$(keepers_of "$1")
-    for p in $ps; do found+=("$p:$(proc_start "$p")"); done
+    for p in $ps; do
+        rec=$(keeper_record "$p" "$1")
+        if [[ -n "$rec" ]]; then found+=("$rec"); fi
+    done
     ((${#found[@]})) || { sleep 0.2; return 0; }
-    # shellcheck disable=SC2086 # one word per PID
-    kill $ps 2>/dev/null || true
+    for p in "${found[@]}"; do
+        IFS=: read -r pid start mark <<<"$p"
+        signal_keeper TERM "$pid" "$start" "$mark"
+    done
     for n in $(seq 50); do
         live=0
-        for p in "${found[@]}"; do alive "${p%%:*}" "${p#*:}" && live=1; done
+        for p in "${found[@]}"; do
+            IFS=: read -r pid start mark <<<"$p"
+            if alive "$pid" "$start" || [[ -n "$(session_members "$pid" "$mark")" ]]; then live=1; fi
+        done
         ((live)) || return 0
         sleep 0.1
     done
     for p in "${found[@]}"; do
-        if alive "${p%%:*}" "${p#*:}"; then kill -9 "${p%%:*}" 2>/dev/null || true; fi
+        IFS=: read -r pid start mark <<<"$p"
+        signal_keeper KILL "$pid" "$start" "$mark"
+    done
+    return 0
+}
+# ⟨TLS-365⟩ Ending a keeper reaches every process that can hold its locks, and only
+# those. spawn_keeper's setsid makes each keeper lead its own session (pid = process
+# group = session), and every child inherits its environment, its unique admission
+# token CS_ADMIT (TLS-350) included. cdo-slot's keeper code starts no child that
+# leaves the session (no setsid, nohup or disown; `timeout` makes its own process
+# group, not a session), so its session is the set; the token tells its members
+# from a later session that reused the PID. (The launching subshell's `$(...)`
+# reads before `setsid` are the spawner's, with the spawner's descriptors, and
+# done before the keeper exists.) A `run` holds in its own process
+# (take_hold, no keeper), so its measured command is never in a keeper's session.
+# keeper_mark <pid>: its `CS_ADMIT=<token>`, or nothing (a keeper from before TLS-350).
+# Read as NUL-separated entries: a newline inside another value is no entry.
+keeper_mark() {
+    grep -m 1 -zx 'CS_ADMIT=[0-9a-f]\{32\}' "/proc/$1/environ" 2>/dev/null | tr -d '\0' || true
+}
+# keeper_record <pid> <lock file>: "pid:start:mark" of a keeper found holding the
+# lock, or nothing. The mark is that keeper's only if the process read is still
+# the one holding the lock after it was read (review r2, sol: a PID reused
+# between the scan and the reads would lend its own token, and its session).
+keeper_record() {
+    local start mark
+    start=$(proc_start "$1")
+    [[ -n "$start" ]] || return 0
+    mark=$(keeper_mark "$1")
+    holds_open "$1" "$2" && keeper_argv "$1" || return 0
+    alive "$1" "$start" || return 0
+    echo "$1:$start:$mark"
+}
+# keeper_argv <pid>: its argv is a keeper's exactly (`bash <cdo-slot> _keep
+# <kind>`, as spawn_keeper execs it), not ` _keep ` anywhere in it, as a `run`
+# reason could carry (review r2, sol).
+keeper_argv() {
+    local -a a
+    mapfile -d '' -t a 2>/dev/null <"/proc/$1/cmdline" || return 1
+    [[ ${#a[@]} -eq 4 && "${a[2]}" == _keep && "${a[3]}" =~ ^(hold|timed)$ ]]
+}
+# holds_open <pid> <lock file>: that process has the lock file open.
+holds_open() { [[ -n "$(find "/proc/$1/fd" -lname "$(glob_quote "$2")" 2>/dev/null)" ]]; }
+# member_of <pid> <sid> <mark>: that process runs in session <sid> and its
+# environment holds <mark> (never without a mark).
+member_of() {
+    local line
+    local -a f
+    [[ -n "${3:-}" ]] || return 1
+    read -r line 2>/dev/null <"/proc/$1/stat" || return 1
+    read -r -a f <<<"${line##*) }"
+    [[ "${f[3]:-}" == "$2" && "${f[0]:-}" != Z ]] || return 1
+    grep -qzxF -- "$3" "/proc/$1/environ" 2>/dev/null
+}
+# session_members <sid> <mark>: the live processes of session <sid> whose
+# environment holds <mark>; none without a mark.
+session_members() {
+    local s p
+    [[ -n "${2:-}" ]] || return 0
+    for s in /proc/[0-9]*/stat; do
+        p=${s#/proc/}
+        p=${p%/stat}
+        if member_of "$p" "$1" "$2"; then echo "$p"; fi
+    done
+}
+# signal_keeper <signal> <pid> <start> <mark>: the keeper while it is still that
+# process (start time), and every member of its session that carries its mark,
+# each checked again just before its signal (as `alive` is before the keeper's).
+signal_keeper() {
+    local p
+    if alive "$2" "$3"; then kill -"$1" -- "$2" 2>/dev/null || true; fi
+    for p in $(session_members "$2" "$4"); do
+        if member_of "$p" "$2" "$4"; then kill -"$1" -- "$p" 2>/dev/null || true; fi
     done
     return 0
 }
