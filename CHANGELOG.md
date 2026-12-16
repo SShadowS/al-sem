@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-370: `cdo-slot release` could end a hold while a timing ran in it)
+
+- A start told "already timed" (exit 4, or a nested `run --timed` running its command) then works under that
+  timing. TLS-368 made the answer check that the timing's hold stands. But the hold's owner could still
+  `release` it right after, for example a hand hold shared by a timed acquire, released while cdo-speed measured
+  under the timing. The caller then went on with no hold. Checking again before answering cannot close this,
+  because the release can come right after that check too.
+- Now `release` takes the timing gate (`timing-gate.lock`) exclusive, waiting at most 5 s. Every timed start holds
+  that gate from its verdict until its timing's id lock exists. Holding the gate, `release` refuses (exit 6,
+  nothing changed) while any timing's id lock lives, a worker that kept only that lock included. It also refuses
+  (exit 6, nothing changed: try again) when the gate stays busy for 5 s, a timed start passing it or another
+  release; no timing need exist then. Otherwise it ends the hold while still holding the gate.
+- A timed start queued at the gate behind a release now checks its hold right after the gate, before it
+  publishes anything, and is refused there ("its hold ended before its timing started; nothing taken"). Before,
+  it published its timing first and found the hold gone only after waiting for running builds, which could leave
+  the slot timed with no hold for the whole drain (up to `CDO_SLOT_TIMED_WAIT_S`, 1800 s). The later checks (after
+  the drain, and at the commit) stay. Nothing reads the gate as a timing, so `probe`, `status` and the guard hook
+  are unchanged.
+- `release` now goes through the copy check (TLS-349) like acquire and run: a worktree whose `cdo-slot` is older
+  than origin/master's releases through main's copy, or is refused with nothing changed. Before, an old copy
+  could still release under a timing. A copy from before TLS-370 has no such dispatch and still releases under
+  a timing until its worktree is rebased: rebase lanes after this lands.
+- **A refused release (exit 6) says why**, one of three: a timing runs in the hold (end every process that holds
+  the timing: its command, and a worker that kept its id lock; then release again), the timing gate stayed busy
+  for 5 s (try again), or the copy check refused (rebase the worktree, or fix main's designation or files; then
+  release again). A refusal strands nothing in the usual case: the hold still ends when its
+  keeper does (its bind, or its Claude session's process). scripts/land's EXIT trap release, refused under a
+  leftover timing, still frees the slot when land exits; a STOPPED keeper then stays (TLS-371).
+- The gate-timeout refusal names the processes holding the gate, no longer the releasing process itself.
+- A timed start's hold now ends within about 0.2 s of its bound process, not 2 s: its keeper polls the bind as
+  often as the timing's keeper does. Its holder's own release is now refused while its timing runs (cdo-before-after
+  releases in `finally` while its timing is still live), so the hold ends with the bind; at 2 s, a build started
+  right after the bound process could meet the hold and be refused (TLS-325's small-container rule: NOT RUN), which
+  failed TLS-370's first gate. Test: `cdo_slot_a_timed_hold_ends_within_a_second_of_its_bind`.
+- Tests: `cdo_slot_release_refuses_under_a_running_timing`, `check_covers_release`, and release refused beside a
+  draining timing and beside a worker's id lock. Test hook `CDO_SLOT_TEST_PAUSE_RELEASE_S` (between the scan and
+  the keeper's end). Seven older tests released a hold under a running or starting timing: the four that end a hold
+  mid-timing on purpose now end it by its keeper (`end_hold_by_its_keeper`), and the cleanups of three tests wait
+  for the timing to end first. Four land tests released another owner's timed hold as cleanup with its timing
+  live; they now let it end with the timer it is bound to.
+
 ### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 
 - A timed start publishes its hold before its one commit point, and its timing start, go or commit

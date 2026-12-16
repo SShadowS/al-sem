@@ -4966,9 +4966,8 @@ fn land_gh_ci_push_waits_for_a_timing() {
         code == Some(0) && text.contains("held by lane (a timing)") && text.contains("timed=1"),
         "land took nothing back: {text}"
     );
-    let (code, text) = r.slot("other", &["release"]);
-    assert_eq!(code, Some(0), "{text}");
-    // The timing ends with the process it is bound to.
+    // The hold and its timing end with the process they are bound to (TLS-370:
+    // release would refuse while the timing runs).
     drop(timer);
     let status = child.wait().unwrap();
     let out = std::fs::read_to_string(r.root.join("out")).unwrap();
@@ -5206,8 +5205,8 @@ fn land_gh_ci_timing_wait_stops_at_its_timeout() {
         v.contains("\ntiming-wait 1 ") && v.contains("\nfail push: "),
         "{v}"
     );
-    let (code, text) = r.slot("other", &["release"]);
-    assert_eq!(code, Some(0), "{text}");
+    // ⟨TLS-370⟩ The hold and its timing end with the process they are bound to;
+    // release would refuse while the timing runs.
     drop(timer);
 }
 
@@ -5334,8 +5333,8 @@ fn land_gh_ci_rechecks_after_the_timing_wait() {
     wait_for_out(&r, "merge-and-push waits for the timing to end");
     // A side merge while land waits.
     git::run(&r.main, &["commit", "-q", "--allow-empty", "-m", "side"]);
-    let (code, text) = r.slot("other", &["release"]);
-    assert_eq!(code, Some(0), "{text}");
+    // ⟨TLS-370⟩ The hold and its timing end with the process they are bound to;
+    // release would refuse while the timing runs.
     drop(timer);
     let status = wait_at_most(&mut child, 60);
     let out = std::fs::read_to_string(r.root.join("out")).unwrap();
@@ -5549,8 +5548,8 @@ fn land_gh_ci_term_during_the_timing_wait_closes_it() {
         "{:?}",
         r.calls()
     );
-    let (code, text) = r.slot("other", &["release"]);
-    assert_eq!(code, Some(0), "{text}");
+    // ⟨TLS-370⟩ The hold and its timing end with the process they are bound to;
+    // release would refuse while the timing runs.
     drop(timer);
 }
 

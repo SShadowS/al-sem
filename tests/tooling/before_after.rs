@@ -1590,6 +1590,16 @@ fn before_after_builds_nothing_beside_a_small_containers_hold() {
     assert_eq!(t.log(), "", "{text}");
 }
 
+/// `cdo-slot status` of `t`'s slot folder reads free (exit 0).
+fn slot_is_free(t: &Ba) -> bool {
+    crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
+        .arg(t.path("repo/scripts/cdo-slot"))
+        .arg("status")
+        .env("CDO_SLOT_DIR", t.path("slot"))
+        .output()
+        .is_ok_and(|o| o.status.code() == Some(0))
+}
+
 /// ⟨TLS-327⟩ The same for a hold that begins while the run waits for its last lock, the
 /// heal lock: exit 69, no build, no marker, and no in-flight record (the next run would
 /// reset a healthy folder for it).
@@ -1615,6 +1625,10 @@ fn before_after_asks_again_after_its_last_lock_wait() {
         let (target, name) = (profile.parent().unwrap(), profile.file_name().unwrap());
         let lock = target.join(format!(".heal-{}.lock", name.to_str().unwrap()));
         let holder = t.hold_lock(&lock);
+        // ⟨TLS-370⟩ The first run's timed hold ends with it (its own release is
+        // refused while its timing runs), a keeper poll later: the order, not
+        // the poll's timing, is what this test is about.
+        until(10, "the first run's hold never ended", || slot_is_free(&t));
         let mut run = t.spawn(&args, &[small]);
         until(60, "it never waited for the heal lock", || {
             t.read("run.log").contains("s for the heal lock of")
