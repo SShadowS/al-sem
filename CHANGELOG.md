@@ -46,19 +46,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument types, and not by an extension's own-object tie. Either could make a routine the
   call's build lacks its exact route (sol r1: an unconditional `Calc(Variant)` beside
   `Calc(Integer)` under `#if FEATURE`, in a file with an unrelated `#define`). Such a set stays
-  ambiguous (`unknown`).
+  ambiguous (`unknown`). A lone such candidate still binds, as on master (ENG-662).
 - A page's or report's procedure in no build of the call (`procedure SetTableView` under `#if
   FEATURE`, called under `#if not FEATURE`) was bound again by the `PreserveArityMismatch`
   fallback after the scan had dropped it. The platform `SetTableView` (alc: the one that binds
-  there) was never reached. Now such a fallback hit means "absent": the next object bearing the
-  name gives its diagnostic, or else the instance builtin answers. A call whose build has the
-  procedure, with arguments that fit it, still binds it.
+  there) was never reached. Now such a fallback hit means "absent", and so does an object whose
+  routines of that name are all absent from the call's build. The next object bearing the name
+  gives its arity or access diagnostic (in scope order), or else the instance builtin answers.
+  A call whose build has the procedure, with arguments that fit it, still binds it.
 - Tests: `tests/cli/cli_eng653_overload_build.rs` (a table's and a table extension's own
   `#define`, a source dependency's overloads, a page's and a report's `SetTableView` in and out
   of the build, candidates of unjudged files never picked, a call inside a dependency still
   narrowed), each guard with a discrimination proof.
 - Not fixed here: a page's or report's procedure under `#if` that hides a builtin binds a call
-  with no `#if` in every build, where the other build runs the platform method (ENG-659).
+  with no `#if` in every build, where the other build runs the platform method (ENG-659). A lone
+  candidate whose build is not judged binds exactly, even where the call's build lacks it
+  (ENG-662).
 
 ### Fixed (TLS-352: a hold taken by hand in a small container did not wait for running builds)
 

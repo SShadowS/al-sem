@@ -1746,16 +1746,11 @@ fn resolve_in_extendable_scope(
                 // `resolve_in_object`'s own initial `index.routines_in_object`
                 // check) exists anywhere in scope, so a genuine arity/access
                 // diagnostic is preserved rather than collapsed into a bare
-                // "not found". A deterministic (scope-order) pick among
-                // multiple name-bearing-but-non-matching objects is safe —
-                // none of them can produce a `Source` route: by construction,
-                // `resolve_in_object` on a name-bearing-but-non-arity-
-                // visible-matching object always returns an `Unknown`-shaped
-                // route (never a real match) — the arity+visibility scan
-                // above already proved no candidate on ANY scope object
-                // clears that bar, so this fallback object's own internal
-                // arity/visibility filter can only reach its `ArityMismatch`
-                // or `visible.len() == 0` (access-exclusion) branches.
+                // "not found". The first name-bearing object in scope order
+                // gives that diagnostic (deterministic): the scan above proved
+                // no object has a visible arity match in the call's build, so
+                // `resolve_in_object` there reaches its `ArityMismatch` or
+                // access-exclusion branch, except as below.
                 // ENG-651/653: one more way to get here: the scan also drops a visible
                 // exact match that is in no build of the call site. `resolve_in_object`
                 // would bind that lone routine again (its overload narrowing keeps a
@@ -1764,14 +1759,17 @@ fn resolve_in_extendable_scope(
                 // (alc 18.0.41: a page's `SetTableView` under `#if FEATURE` leaves the
                 // platform method to a call under `#if not FEATURE`).
                 // An object whose hit is such an absent routine is skipped, so a later
-                // object's arity or access diagnostic still answers (sol r1).
+                // object's arity or access diagnostic still answers (sol r1). So is an object
+                // whose routines of that name are all absent from the call's build, whatever
+                // their arity: its diagnostic would block the builtin too (sol r2).
                 let hit = scope
                     .iter()
                     .filter(|(oid, _)| {
-                        index
-                            .routines_in_object(graph, oid, name_lc)
-                            .next()
-                            .is_some()
+                        let mut named = index.routines_in_object(graph, oid, name_lc).peekable();
+                        named.peek().is_some()
+                            && !named.all(|rid| {
+                                routine_outside_call_build(rid, build, &from_object.id, graph)
+                            })
                     })
                     .find_map(|(oid, tier)| {
                         match resolve_in_object(

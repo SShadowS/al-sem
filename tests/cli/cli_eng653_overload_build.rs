@@ -104,6 +104,18 @@ const PAGES: &str = r#"page 50659 "OB Page"
     end;
 #endif
 }
+pageextension 50671 "OB PX" extends "OB Page"
+{
+#if FEATURE
+    // Another arity, also absent without FEATURE: it must not block the builtin (sol r2).
+    procedure SetTableView()
+    var
+        L: Record "OB PageLog";
+    begin
+        L.Insert();
+    end;
+#endif
+}
 report 50660 "OB Report"
 {
     ProcessingOnly = true;
@@ -111,6 +123,11 @@ report 50660 "OB Report"
     {
         dataitem(D; "OB Entry") { }
     }
+    // In every build, another arity: the report stays a fallback object, and only the
+    // routine-route check skips its absent one-parameter procedure.
+    procedure SetTableView(a: Integer; b: Integer)
+    begin
+    end;
 #if FEATURE
     procedure SetTableView(var R: Record "OB Entry")
     var
@@ -273,8 +290,16 @@ fn a_files_own_define_decides_its_overloads() {
 /// method binds and writes nothing; with it the procedure binds and stays resolved (the
 /// orchestrator's in-build row).
 ///
+/// The page extension's `SetTableView()` (another arity) is absent without FEATURE too, so it
+/// gives no arity diagnostic that would block the builtin (sol r2). Master was wrong on these
+/// rows too: its fallback re-binds the first name-bearing object's absent procedure, so
+/// `PageOff` and `ReportOff` read `yes` (both fallback checks off at once, which is master's
+/// fallback, shows it).
+///
 /// Discrimination (2026-12-16): the fallback in `resolve_in_extendable_scope` without its
-/// routine-route check fails `PageOff` and `ReportOff` (the procedure: `yes`); restored, passes.
+/// routine-route check fails `ReportOff` (the procedure: `yes`; the report's two-parameter
+/// `SetTableView` keeps it past the object filter); without its all-absent object filter,
+/// `PageOff` (the extension's arity diagnostic: `unknown`); each restored, passes.
 #[test]
 fn a_page_procedure_outside_the_build_leaves_the_platform_method() {
     let t = workspace();
