@@ -14124,25 +14124,23 @@ fn check_refuses_a_handover_to_a_copy_not_main() {
     c.assert_ran(&c.run(&c.main, &["x"], &handed), &c.main);
 }
 
-/// ⟨TLS-349⟩ status, probe, release and --help always run the called copy, on the real
-/// folder too: here a lane copy that differs, with main differing and no designation.
+/// ⟨TLS-349⟩ status, probe and --help always run the called copy, on the real folder
+/// too: here a lane copy that differs, with main differing and no designation.
+/// ⟨TLS-370⟩ release no longer: it is checked, and refused here.
 #[test]
-fn check_skips_status_probe_release_and_help() {
+fn check_skips_status_probe_and_help() {
     let c = Copies::new();
     c.edit(&c.lane, "cdo-speed");
     c.edit(&c.main, "cdo-speed");
     c.designate(None);
-    for args in [
-        &["status"][..],
-        &["probe"],
-        &["release"],
-        &["--help"],
-        &["-h"],
-    ] {
+    for args in [&["status"][..], &["probe"], &["--help"], &["-h"]] {
         let (code, text, _) = c.run(&c.lane, args, &[]);
         assert_eq!(code, Some(0), "{args:?}: {text}");
         assert!(!text.contains("cdo-slot: refused:"), "{args:?}: {text}");
     }
+    let (code, text, _) = c.run(&c.lane, &["release"], &[]);
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("cdo-slot: refused:"), "{text}");
 }
 
 /// ⟨TLS-349⟩ A set file that is a symlink (to identical bytes) or a FIFO counts as
@@ -14277,16 +14275,19 @@ fn check_the_keeper_refuses_a_set_edited_during_a_wait() {
 }
 
 /// ⟨TLS-349⟩ A bad CDO_SLOT_TEST_GIT_TIMEOUT_S is judged only where the check uses it:
-/// status, probe, release and --help run; acquire, run and enter are refused.
+/// status, probe and --help run; acquire, run, enter and (TLS-370) release are refused.
 #[test]
 fn check_judges_the_git_timeout_only_in_the_check() {
     let c = Copies::new();
     let bad = [("CDO_SLOT_TEST_GIT_TIMEOUT_S", "abc")];
-    for args in [&["status"][..], &["probe"], &["release"], &["--help"]] {
+    for args in [&["status"][..], &["probe"], &["--help"]] {
         let (code, text, _) = c.run(&c.lane, args, &bad);
         assert_eq!(code, Some(0), "{args:?}: {text}");
     }
     c.assert_all_refused(&c.lane, &bad, &["CDO_SLOT_TEST_GIT_TIMEOUT_S 'abc'"]);
+    let (code, text, _) = c.run(&c.lane, &["release"], &bad);
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("CDO_SLOT_TEST_GIT_TIMEOUT_S 'abc'"), "{text}");
 }
 
 /// ⟨TLS-349⟩ A real folder not made yet is still the real one (compared by resolved
