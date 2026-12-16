@@ -65,6 +65,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/cli/cli_eng674_run_other_name_build.rs` pins the rows with alc's answers (probes C1-C3,
   N1/N2, TC1/TC2, Q1/Q3), each guard with a red/green proof. Its T1 control (a same-type `Text` procedure in
   every build) still reads `unknown` where alc binds the platform method, as before: ENG-680.
+- Measured against master 7ee245abf: no finding, fingerprint or call-graph number moved on CDO
+  (2138 primary, 31216 all findings; unknown 0) or DO (2187, 31189; unknown 0). `cdo-speed` PASS:
+  instructions x0.9983 for the model build and x1.0006 for the round total (work unchanged),
+  peak memory x1.009.
 
 ### Fixed (TLS-370: `cdo-slot release` could end a hold while a timing ran in it)
 
