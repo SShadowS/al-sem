@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-366: `cdo-slot` could signal a reused PID)
+
+- Every signal `cdo-slot` sends to another process (ending a keeper and its session's marked members) now goes
+  through one helper, `pidfd_kill`. It opens a pidfd on the PID, checks what it reads in /proc (the keeper's
+  start time, or a member's session and token), probes the pidfd with signal 0 so the reads were of the live
+  process, and sends the signal through the pidfd. A process that ended and whose PID was reused between the
+  check and the signal can no longer receive it: before, a bare `kill <pid>` followed each check.
+- When the helper cannot signal (no pidfd on an old kernel, no python3, a /proc of another PID namespace, a
+  refused signal, any error) nothing is sent and it says so; never a bare kill. A keeper that could not be
+  ended then still holds, and the caller fails as for any keeper it could not end.
+- spawn_keeper's own keeper goes by pidfd too: bash reaps a background child as soon as it ends (keeping its
+  status for `wait`), so even our own child's PID may be reused before the `wait`. When a keeper that did
+  not start could not be signalled, spawn_keeper does not wait (it would never end) and stops (exit 1),
+  naming the keeper and each unsignalled process still running (checked again by its start time, session
+  and token). A keeper it did signal is waited for only once it has ended, at most 10 s, then the same loud
+  stop.
+- A keeper whose token is known is checked as its session's leader carrying that token too, not by its
+  start time alone: that time is read just after the spawn, when a child that had already ended may be
+  reaped and its PID reused (a stranger's time), or read as nothing (which made a contended acquire stop
+  with a false "could not be ended safely").
+- The helper refuses (nothing sent) when the PID its pidfd has in /proc's numbering is not the PID it read:
+  a /proc of another PID namespace would describe another process.
+- cdo-slot turns job control off (`set +m`): an inherited SHELLOPTS with `monitor` made spawn_keeper's
+  `exec setsid` fork, so it watched a launcher that ended at once ("its keeper ended (exit 0)") while the
+  real keeper took the hold.
+- Tests: `cdo_slot_signals_only_through_a_pidfd` (no other `kill`, `pkill` or `killall` in the code, no
+  `os.kill`, the probe before the signal), `cdo_slot_pidfd_kill_signals_only_what_it_checked` (test hook
+  `CDO_SLOT_TEST_PIDFD_SKEW=start|token|none|crash|ns`: a read that does not match, as a reused PID's would,
+  sends nothing), `cdo_slot_a_keeper_without_a_pidfd_ends_with_no_hang`,
+  `cdo_slot_a_keeper_with_no_start_read_is_checked_by_its_token` (test hook `CDO_SLOT_TEST_NO_CSTART`),
+  `cdo_slot_a_keeper_that_does_not_end_is_waited_for_at_most_10_s` and `cdo_slot_job_control_stays_off`.
+  The kernel race itself cannot be forced in a test. TLS-373 carries the older early path's wait.
+
 ### Fixed (TLS-370: `cdo-slot release` could end a hold while a timing ran in it)
 
 - A start told "already timed" (exit 4, or a nested `run --timed` running its command) then works under that
