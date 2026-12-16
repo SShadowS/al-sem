@@ -27,15 +27,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are unchanged.
 - `release` now goes through the copy check (TLS-349) like acquire and run: a worktree whose `cdo-slot` is older
   than origin/master's releases through main's copy, or is refused with nothing changed. Before, an old copy
-  could still release under a timing.
-- **On a refused release (exit 6):** end every process that holds the timing (its command, and a worker that kept
-  its id lock), then release again. A refusal strands nothing in the usual case: the hold still ends when its
+  could still release under a timing. A copy from before TLS-370 has no such dispatch and still releases under
+  a timing until its worktree is rebased: rebase lanes after this lands.
+- **A refused release (exit 6) says why**, one of three: a timing runs in the hold (end every process that holds
+  the timing: its command, and a worker that kept its id lock; then release again), the timing gate stayed busy
+  for 5 s (try again), or the copy check refused (rebase the worktree, or fix main's designation or files; then
+  release again). A refusal strands nothing in the usual case: the hold still ends when its
   keeper does (its bind, or its Claude session's process). scripts/land's EXIT trap release, refused under a
   leftover timing, still frees the slot when land exits; a STOPPED keeper then stays (TLS-371).
 - The gate-timeout refusal names the processes holding the gate, no longer the releasing process itself.
+- A timed start's hold now ends within about 0.2 s of its bound process, not 2 s: its keeper polls the bind as
+  often as the timing's keeper does. Its holder's own release is now refused while its timing runs (cdo-before-after
+  releases in `finally` while its timing is still live), so the hold ends with the bind; at 2 s, a build started
+  right after the bound process could meet the hold and be refused (TLS-325's small-container rule: NOT RUN), which
+  failed TLS-370's first gate. Test: `cdo_slot_a_timed_hold_ends_within_a_second_of_its_bind`.
 - Tests: `cdo_slot_release_refuses_under_a_running_timing`, `check_covers_release`, and release refused beside a
   draining timing and beside a worker's id lock. Test hook `CDO_SLOT_TEST_PAUSE_RELEASE_S` (between the scan and
-  the keeper's end). Six older tests released a hold under a running or starting timing: the four that end a hold
+  the keeper's end). Seven older tests released a hold under a running or starting timing: the four that end a hold
   mid-timing on purpose now end it by its keeper (`end_hold_by_its_keeper`), and the cleanups of three tests wait
   for the timing to end first.
 

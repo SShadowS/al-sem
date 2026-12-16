@@ -6972,6 +6972,7 @@ fn cdo_slot_timings_in_a_hand_hold() {
     // A draining timing is a running one to release (TLS-370).
     let (code, text) = s.run("A", &["release"], &[]);
     assert_eq!(code, Some(6), "released under a draining timing: {text}");
+    assert!(text.contains("a timing runs in this hold"), "{text}");
     end_hold_by_its_keeper(&s, "A");
     // A timing keeps every new hold out, its own hold gone or not.
     let (code, text) = s.run("B", &["acquire", "other", "beside"], &[]);
@@ -11377,6 +11378,35 @@ fn cdo_slot_release_refuses_under_a_running_timing() {
     });
     drop(tm);
     assert!(s.wait_free());
+}
+
+/// ⟨TLS-370⟩ A timed start's hold ends within a second of its bound process: its
+/// holder's own release is refused while its timing runs, so the hold ends with the
+/// bind, and its keeper polls the bind as often as the timing's (0.2 s). At the old
+/// 2 s, before-after's next run met the hold and was not run (TLS-370's gate).
+///
+/// Mutation (2026-12-16): the hold keeper's poll back at 2 s for a timed hold ->
+/// red; restored, green.
+#[test]
+fn cdo_slot_a_timed_hold_ends_within_a_second_of_its_bind() {
+    let s = Slot::new();
+    let t = sleeper();
+    let tpid = t.id().to_string();
+    let (code, text) = s.run(
+        "",
+        &["acquire", "lane", "bound", "--bind", &tpid, "--timed"],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(s.probe(), "held=1 own=0 timed=1", "precondition");
+    drop(t);
+    let t0 = std::time::Instant::now();
+    until("the hold ends", &|| s.probe() == "held=0 own=0 timed=0");
+    let took = t0.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "the hold outlived its bind by {took:?}"
+    );
 }
 
 /// ⟨TLS-135 review r12, sol⟩ The id locks decide whether a timing runs, not the

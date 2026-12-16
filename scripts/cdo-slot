@@ -81,10 +81,14 @@
 #       Give the slot back: end its keeper. Only its holder may (its session or
 #       token). A hold taken by `run` ends with that run, never by `release`.
 #       ⟨TLS-370⟩ Not while a timing runs in it (exit 6, nothing changed): end
-#       the timing's process, then release. Also exit 6, nothing changed, when
+#       every process that holds the timing (its command, and a worker that
+#       kept its id lock), then release. Also exit 6, nothing changed, when
 #       the timing gate stays busy for 5 s (a timed start passing it, another
-#       release): try again. The hold still ends when its keeper does (its
-#       bind, or its Claude session's process).
+#       release): try again. Checked by the copy check too (TLS-349): a stale
+#       copy releases through main's, or is refused with nothing changed (a
+#       copy from before TLS-370 is not checked and still releases). The hold
+#       still ends when its keeper does (its bind, or its Claude session's
+#       process).
 #   status
 #       `free` (exit 0), or `held by ...` (exit 1). While a timing runs it adds a
 #       line `timed by <owner> since <time> (<reason>)` (exit 1, even when free).
@@ -151,8 +155,8 @@
 # ⟨TLS-349⟩ The copy check. On the real slot folder (the same folder as
 # /work/.al-sem/cdo-slot, or as the tests' CDO_SLOT_TEST_REAL_DIR: by device and
 # inode when both exist, else by resolved path, so a first acquire that will make
-# the folder is checked too), every command but status, probe, release and
-# -h/--help first compares this file and every file it sources or runs
+# the folder is checked too), every command except status, probe and -h/--help
+# (so release too, since TLS-370) first compares this file and every file it sources or runs
 # (SLOT_FILES, below) with origin/master's, byte for byte. All equal: it runs.
 # Any different: it runs main's cdo-slot instead (the checkout `main=` names in
 # <git common dir>/alsem-designated), when main's copies equal origin/master's,
@@ -1074,8 +1078,12 @@ keeper() {
         # A timing ends within 0.2 s of its process: the step after a
         # perf-bounds finds it gone (review r10, Fable: at 2 s, a loaded host
         # missed timing_releasing's 3 s poll and parked a whole poll).
+        # ⟨TLS-370⟩ So does a timed start's hold (CS_COMMIT): its holder's own
+        # release is refused while its timing runs, so the hold ends with the
+        # bind; at 2 s a build started right after the bound process could
+        # meet it (before-after's next run: NOT RUN beside it).
         local every=2
-        [[ "$1" != timed ]] || every=0.2
+        [[ "$1" != timed && -z "${CS_COMMIT:-}" ]] || every=0.2
         while alive "$CS_BIND" "$CS_BIND_START"; do knap "$every"; done
     elif [[ -n "$CS_PID" ]]; then
         # A Claude PID counts only while it is still the same claude process.
@@ -2010,7 +2018,8 @@ enter_wait() {
 #   no lock; read again at most 3 times when the line moved), take_timed's
 #   wait for `timed.lock` (CDO_SLOT_LOCK_WAIT_S; a probe holds it exclusive
 #   for an instant) and its host-suspended read (at most 6 s). A start waits
-#   for the gate longer than all of these together (gate_wait).
+#   for the gate longer than all of these together (gate_wait). ⟨TLS-370⟩ Also
+#   timed_start_now's one probe of its hold's id lock, before take_timed.
 #   ⟨TLS-370⟩ `release` holds it too (waiting for it at most release_wait,
 #   5 s): across its scan of the timed id locks (lock probes) and end_keeper
 #   (TERM, KILL after 5 s, a few rounds: about 26 s at most), never across a
@@ -2571,7 +2580,7 @@ release() {
         # Closed first: holders_of would name this release (and its subshells) too.
         exec {gfd}>&-
         # A timed start passing it, or another release: no timing need exist yet.
-        echo "cdo-slot: not released: the timing gate stayed busy for ${release_wait} s ($(holders_of "$dir/timing-gate.lock")); nothing changed: try again (if a timing then runs, end its process first)" >&2
+        echo "cdo-slot: not released: the timing gate stayed busy for ${release_wait} s (open by: $(holders_of "$dir/timing-gate.lock"), a holder or a waiter); nothing changed: try again (if a timing then runs, end its process first)" >&2
         exit 6
     fi
     for f in "$ids"/timed.*; do
