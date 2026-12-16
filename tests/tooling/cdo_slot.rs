@@ -6969,6 +6969,9 @@ fn cdo_slot_timings_in_a_hand_hold() {
         &[names, ("CDO_SLOT_TIMED_WAIT_S", "300")],
     );
     until("the timing waits", &|| s.probe().ends_with("timed=1"));
+    // A draining timing is a running one to release (TLS-370).
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(6), "released under a draining timing: {text}");
     end_hold_by_its_keeper(&s, "A");
     // A timing keeps every new hold out, its own hold gone or not.
     let (code, text) = s.run("B", &["acquire", "other", "beside"], &[]);
@@ -11282,7 +11285,8 @@ fn cdo_slot_release_refuses_under_a_running_timing() {
     let t0 = std::time::Instant::now();
     let (code, text) = s.run("A", &["release"], &[]);
     assert_eq!(code, Some(6), "released beside a start in the gate: {text}");
-    assert!(text.contains("passing the timing gate"), "{text}");
+    assert!(text.contains("the timing gate stayed busy"), "{text}");
+    assert!(text.contains("nothing changed: try again"), "{text}");
     // It names the start in the gate, never itself.
     assert!(text.contains("acquire lane timed"), "{text}");
     assert!(!text.contains("cdo-slot release"), "{text}");
@@ -11332,9 +11336,9 @@ fn cdo_slot_release_refuses_under_a_running_timing() {
     let (code, in_time, text) = end_within(&mut queued);
     assert!(in_time, "{text}");
     assert_eq!(code, Some(6), "{text}");
-    // Past the gate, take_timed's probe of the hold's id lock finds it ended.
+    // Past the gate, before anything is published, its hold is found gone.
     assert!(
-        text.contains("--timed refused: the hold ended while it waited for builds"),
+        text.contains("--timed refused: its hold ended before its timing started; nothing taken"),
         "{text}"
     );
     assert!(!text.contains("\nran"), "{text}");
@@ -11416,6 +11420,10 @@ fn cdo_slot_a_worker_with_only_the_id_lock_keeps_the_timing() {
     );
     assert_eq!(code, Some(6), "a second timing beside it: {text}");
     drop(t2);
+    // ⟨TLS-370⟩ The id lock alone is a running timing to release too.
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(6), "released beside the worker's timing: {text}");
+    assert!(text.contains("a timing runs in this hold"), "{text}");
     // The slot's cleanup ends the worker.
 }
 
@@ -13953,6 +13961,39 @@ fn check_runs_an_equal_copy_and_hands_a_differing_one_to_main() {
         text.contains("scripts/cdo-speed here differ") && text.contains("running main's cdo-slot"),
         "{text}"
     );
+}
+
+/// ⟨TLS-370 review r1, sol⟩ release is a guard now (it refuses under a timing), so it
+/// is checked too: a lane copy that differs releases through main's copy; with main
+/// differing too it refuses, the hold untouched (main's own copy then releases it).
+#[test]
+fn check_covers_release() {
+    let c = Copies::new();
+    let (code, text, _) = c.run(&c.lane, SLOT_COMMANDS[0], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    c.edit(&c.lane, "cdo-speed");
+    let (code, text, marks) = c.run(&c.lane, &["release"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("running main's cdo-slot"), "{text}");
+    assert_eq!(marks, [c.copy_of(&c.main)], "{text}");
+    until("free", &|| c.s.probe() == "held=0 own=0 timed=0");
+
+    let (code, text, _) = c.run(&c.main, SLOT_COMMANDS[0], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    c.edit(&c.main, "mem-floor");
+    repo_git(&c.main, &["commit", "-qam", "ahead"]);
+    let (code, text, marks) = c.run(&c.lane, &["release"], &[]);
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("cdo-slot: refused: "), "{text}");
+    assert!(marks.is_empty(), "a copy ran: {marks:?}");
+    assert_eq!(
+        c.s.probe(),
+        "held=1 own=0 timed=0",
+        "the refusal changed the hold"
+    );
+    let (code, text, _) = c.run(&c.main, &["release"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    until("free", &|| c.s.probe() == "held=0 own=0 timed=0");
 }
 
 /// ⟨TLS-349⟩ Lane and main both differ from origin/master: refused, naming both sides'

@@ -17,16 +17,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Now `release` takes the timing gate (`timing-gate.lock`) exclusive, waiting at most 5 s. Every timed start holds
   that gate from its verdict until its timing's id lock exists. Holding the gate, `release` refuses (exit 6,
   nothing changed) while any timing's id lock lives, a worker that kept only that lock included. It also refuses
-  when a start is passing the gate after the 5 s. Otherwise it ends the hold while still holding the gate. A timed
-  start queued at the gate behind it then finds the hold gone and is refused ("the hold ended while it waited
-  for builds"), its command not run, as before. Nothing reads the gate as a timing, so `probe`, `status` and the guard hook are unchanged.
-- **On a refused release (exit 6):** end the timing's process (the timing ends with it), then release again. A
-  refusal strands nothing: the hold still ends with its keeper's bind or session. scripts/land's EXIT trap
-  release, refused under a leftover timing, still frees the slot when land exits.
-- The gate refusal names the timed start in the gate, no longer the releasing process itself.
-- Test: `cdo_slot_release_refuses_under_a_running_timing`. Test hook `CDO_SLOT_TEST_PAUSE_RELEASE_S`. Six older
-  tests released a hold under a running or starting timing: the four that end a hold mid-timing on purpose now
-  end it by its keeper (`end_hold_by_its_keeper`), and three cleanups wait for the timing to end first.
+  (exit 6, nothing changed: try again) when the gate stays busy for 5 s, a timed start passing it or another
+  release; no timing need exist then. Otherwise it ends the hold while still holding the gate.
+- A timed start queued at the gate behind a release now checks its hold right after the gate, before it
+  publishes anything, and is refused there ("its hold ended before its timing started; nothing taken"). Before,
+  it published its timing first and found the hold gone only after waiting for running builds, which could leave
+  the slot timed with no hold for the whole drain (up to `CDO_SLOT_TIMED_WAIT_S`, 1800 s). The later checks (after
+  the drain, and at the commit) stay. Nothing reads the gate as a timing, so `probe`, `status` and the guard hook
+  are unchanged.
+- `release` now goes through the copy check (TLS-349) like acquire and run: a worktree whose `cdo-slot` is older
+  than origin/master's releases through main's copy, or is refused with nothing changed. Before, an old copy
+  could still release under a timing.
+- **On a refused release (exit 6):** end every process that holds the timing (its command, and a worker that kept
+  its id lock), then release again. A refusal strands nothing in the usual case: the hold still ends when its
+  keeper does (its bind, or its Claude session's process). scripts/land's EXIT trap release, refused under a
+  leftover timing, still frees the slot when land exits; a STOPPED keeper then stays (TLS-371).
+- The gate-timeout refusal names the processes holding the gate, no longer the releasing process itself.
+- Tests: `cdo_slot_release_refuses_under_a_running_timing`, `check_covers_release`, and release refused beside a
+  draining timing and beside a worker's id lock. Test hook `CDO_SLOT_TEST_PAUSE_RELEASE_S` (between the scan and
+  the keeper's end). Six older tests released a hold under a running or starting timing: the four that end a hold
+  mid-timing on purpose now end it by its keeper (`end_hold_by_its_keeper`), and the cleanups of three tests wait
+  for the timing to end first.
 
 ### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 
