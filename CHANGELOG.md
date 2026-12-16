@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dataitem triggers show as `dataitem` members everywhere (a graph node showed `control`, so its
   selector missed the routine); a page's control events of those names stay `control`. A bare `Delete` there is the record's method even with a base or
   sibling `procedure Delete` (alc 18.0.41: AL0122 Boolean->Integer on `I := Delete`).
+- Measured (base 1f31f7a08): CDO and DO findings unchanged (no fingerprint added or removed,
+  unknown edges 0), and `cdo-speed` PASS with instructions x1.0003 on the model build and
+  x1.0010 on the round total.
 
 ### Fixed (TLS-369: a failed scan for build processes read as "no builds running")
 
