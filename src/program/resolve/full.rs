@@ -1528,6 +1528,14 @@ fn version_unsure(decl: AppRef, from: AppRef, graph: &dyn GraphReads) -> bool {
     decl != from && !graph.closure_complete(from)
 }
 
+/// ENG-647: a table whose app may not be the version that runs ([`version_unsure`]) may hold a
+/// field of a name its loaded scope lacks, so a parens-less read of the name (`if R.Delete
+/// then`, `with R do if Delete then`) may be that field, not the operation (alc 18.0.41, probe
+/// `/work/.al-sem/engine-notes/eng647/probe.md`: the method without the field, the field with it).
+fn table_may_gain_field(table: &ObjectNodeId, from: &ObjectNode, graph: &dyn GraphReads) -> bool {
+    version_unsure(table.app, from.id.app, graph)
+}
+
 /// ENG-628: a parens-less site's routes all bind procedures, one of them a table's or a table
 /// extension's in a [`version_unsure`] app: the version that runs may hold a field there.
 fn binds_version_unsure_table_procedure(
@@ -1691,6 +1699,10 @@ fn with_frame(
         } else {
             WithFrame::Unsure
         };
+    }
+    // ENG-647: the version of X's table that runs may declare a field of the name.
+    if site.parenless && table_may_gain_field(table, from, graph) {
+        return WithFrame::Unsure;
     }
     // A record-operation name the object also declares as a routine reaches here `Bare` (the
     // extractor and the body walk leave it to the routine); as `X.Name` on a plain variable it
@@ -2933,9 +2945,11 @@ fn resolve_call_site_obligation(
                 // parens-less read of it a field read, not this call. Any
                 // declaration counts, ambiguous or in an extension. ENG-625: only a
                 // field declared in every build makes it no call; otherwise it is either.
+                // ENG-647: so is a field the version that runs may add.
                 facts_out.record_op_field_named = record_receiver
                     && obj_node_opt.is_some_and(|from| {
                         index.table_scope_may_have_field(graph, from, &table_node.id, &op_lc)
+                            || table_may_gain_field(&table_node.id, from, graph)
                     });
                 facts_out.record_op_field_every_build = facts_out.record_op_field_named
                     && obj_node_opt.is_some_and(|from| {
@@ -3462,7 +3476,9 @@ pub(crate) fn resolve_file_obligations(
                             let method_lc = method.fold_identifier();
                             obj_node_opt.is_some_and(|from| {
                                 cr.table.as_ref().is_some_and(|t| {
-                                    index.table_scope_may_have_field(graph, from, t, &method_lc)
+                                    // ENG-647: or the version that runs may add the field.
+                                    (index.table_scope_may_have_field(graph, from, t, &method_lc)
+                                        || table_may_gain_field(t, from, graph))
                                         && !index.table_scope_field_in_every_build(
                                             graph, from, t, &method_lc,
                                         )
