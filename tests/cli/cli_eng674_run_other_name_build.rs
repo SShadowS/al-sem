@@ -12,13 +12,18 @@
 //! - N1/N2: `SaveAsPdf(N: Integer)` called with an Integer: the procedure when there; absent,
 //!   nothing takes the call (AL0133);
 //! - T1: a `SaveAsPdf(T: Text)` in every build loses to the built-in.
+//! - TC2: `SaveAsPdf(V: Variant)` in a `#define OTHER` file, a `TextConst` argument: the built-in
+//!   takes it (TC1: and beats the Variant procedure when there);
+//! - Q3: a query's `#if FEATURE procedure Open()`, the file sets no symbols: `Q.Open()` binds the
+//!   built-in and opens the query (Q1: with the procedure there, it binds, AL0524).
 //!
 //! Discrimination (each break made by hand, run, restored; red, then green again):
 //! - the `routine_outside_call_build` filter on the procedures off: C3 reads `unknown, unknown`;
 //! - the second decision off (return the binding with every procedure): C2 reads `no, yes`;
 //! - `ruled_out` forced false: N1 reads `unknown, unknown`;
 //! - ENG-662's G4 report/page gate without its run-method skip: N1 reads `unknown, unknown`
-//!   (G4 turned the run binding's procedure into `BuildUnsure`).
+//!   (G4 turned the run binding's procedure into `BuildUnsure`);
+//! - `arg_dispatch::base_keyword` without its `textconst` -> `label` mapping: TC reads `no, yes`.
 //!
 //! Each report's dataitem writes `E Run <row>` (the run) and its procedure `E Proc <row>`.
 
@@ -104,10 +109,54 @@ codeunit 50741 "E Caller"
     begin
         R.SaveAsPdf('x');
     end;
+
+    procedure GoTC()
+    var
+        R: Report "E Rep TC";
+        Path: TextConst ENU = 'out.pdf';
+    begin
+#if not FEATURE
+        R.SaveAsPdf(Path);
+#endif
+    end;
+
+    procedure GoQ3()
+    var
+        Q: Query "E Q Q3";
+    begin
+#if not FEATURE
+        Q.Open();
+#endif
+    end;
 }
 "#;
 
-const ROWS: &[&str] = &["C3", "C2", "N1", "T1"];
+/// Q3: a query whose `OnBeforeOpen` writes `E Run Q3` and whose `#if FEATURE procedure Open()`
+/// writes `E Proc Q3`; its file sets no symbols.
+const QUERY_Q3: &str = r#"query 50746 "E Q Q3"
+{
+    elements
+    {
+        dataitem(D; "E Tab") { column(K; K) { } }
+    }
+    trigger OnBeforeOpen()
+    var
+        L: Record "E Run Q3";
+    begin
+        L.Insert();
+    end;
+#if FEATURE
+    procedure Open(): Guid
+    var
+        L: Record "E Proc Q3";
+    begin
+        L.Insert();
+    end;
+#endif
+}
+"#;
+
+const ROWS: &[&str] = &["C3", "C2", "N1", "T1", "TC", "Q3"];
 
 fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
@@ -184,6 +233,11 @@ fn workspace() -> tempfile::TempDir {
             report(50744, "N1", "#define OTHER", "N: Integer", true),
         ),
         ("t1.al", report(50745, "T1", "", "T: Text", false)),
+        (
+            "tc.al",
+            report(50747, "TC", "#define OTHER", "V: Variant", true),
+        ),
+        ("q3.al", QUERY_Q3.to_string()),
     ];
     for (file, text) in files {
         std::fs::write(ws.join("src").join(file), text).unwrap();
@@ -228,4 +282,25 @@ fn a_maybe_absent_procedure_with_no_rival_binds_and_a_text_tie_stays_unknown() {
         ],
     );
     assert_eq!(got, ["yes", "no", "unknown", "unknown"], "GoN1, GoT1");
+}
+
+/// TC: a `TextConst` argument is text to the built-in (alc TC2), so it does not rule the built-in
+/// out, and the maybe-absent `Variant` procedure leaves both readings. Before sol's r1 fix the
+/// engine typed it `textconst`, outside the text family: the built-in looked ruled out and the
+/// Variant procedure bound definitely (`E Run TC` a false `no`).
+#[test]
+fn a_text_constant_keeps_the_platform_method_as_a_reading() {
+    let t = workspace();
+    let got = answers(t.path(), &[("GoTC", "E Run TC"), ("GoTC", "E Proc TC")]);
+    assert_eq!(got, ["unknown", "unknown"], "GoTC");
+}
+
+/// Q3: a query's `Open()` in no build of the call leaves the built-in, which opens the query and
+/// runs its `OnBeforeOpen`. Master ff6e8dd89 read both `unknown` (the pick has no argument to
+/// decide by).
+#[test]
+fn a_query_open_procedure_in_no_build_leaves_the_platform_open() {
+    let t = workspace();
+    let got = answers(t.path(), &[("GoQ3", "E Run Q3"), ("GoQ3", "E Proc Q3")]);
+    assert_eq!(got, ["yes", "no"], "GoQ3");
 }

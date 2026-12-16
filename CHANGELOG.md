@@ -56,8 +56,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ENG-662's page/report gate (a procedure that may be absent leaves the instance method as the
   other reading) no longer overrides these run methods: their binding has weighed the platform
   method already, build included. Before, it turned the binding's procedure into `unknown`.
+- A procedure not in every build of the call (an unconditional call to an `#if FEATURE`
+  procedure included) counts as one that may be absent, as ENG-651's every-build rule reads it.
+- A `TextConst` argument is text to an overload pick (as a `Label`): it was typed apart, so a
+  built-in taking `Text` looked ruled out and a maybe-absent `Variant` procedure bound for certain.
+- A query's `Open()` procedure in no build of the call leaves the platform `Open`, which opens
+  the query (it read `unknown` before).
 - `tests/cli/cli_eng674_run_other_name_build.rs` pins the rows with alc's answers (probes C1-C3,
-  N1/N2), each guard with a red/green proof. Its T1 control (a same-type `Text` procedure in
+  N1/N2, TC1/TC2, Q1/Q3), each guard with a red/green proof. Its T1 control (a same-type `Text` procedure in
   every build) still reads `unknown` where alc binds the platform method, as before: ENG-680.
 
 ### Fixed (TLS-370: `cdo-slot release` could end a hold while a timing ran in it)

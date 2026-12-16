@@ -419,7 +419,14 @@ fn base_keyword(ty: &str) -> String {
         Some(i) => &first_tok[..i],
         None => first_tok,
     };
-    base.to_ascii_lowercase()
+    let base = base.to_ascii_lowercase();
+    // ENG-674 (sol r1): a `TextConst` is a `Label` (alc 18.0.41, probe TC2: the built-in
+    // `SaveAsPdf(Text)` takes one), so it joins the text family.
+    if base == "textconst" {
+        "label".to_string()
+    } else {
+        base
+    }
 }
 
 /// Extract a leading token's trailing `[N]` length-bracket text, normalized

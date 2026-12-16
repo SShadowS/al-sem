@@ -4111,6 +4111,14 @@ pub(crate) fn run_by_other_name_binding(
     }
 }
 
+/// Whether [`member_starts_object`] decides `method_lc` on an object of `kind` by
+/// [`run_by_other_name_binding`] (a report's `SaveAs*`/`Print`/.., a query's `Open`/`SaveAs*`),
+/// which weighs the built-in against the object's procedures, build included.
+fn run_binding_decides(kind: ObjectKind, method_lc: &str) -> bool {
+    crate::program::resolve::dataset::starts_object(kind, method_lc)
+        && !builtin_run_signatures(kind, method_lc).is_empty()
+}
+
 /// B4 + B6: THE rule for whether the member call `method_lc` (folded) with
 /// `arity` arguments (`args`) on a variable of the object `target` (of
 /// `kind`) starts the object, running its entry triggers
@@ -4147,7 +4155,7 @@ pub(crate) fn member_starts_object(
     if !crate::program::resolve::dataset::starts_object(kind, method_lc) {
         return ObjectStart::No;
     }
-    if !builtin_run_signatures(kind, method_lc).is_empty() {
+    if run_binding_decides(kind, method_lc) {
         return match run_by_other_name_binding(
             target,
             method_lc,
@@ -5047,9 +5055,7 @@ pub(crate) fn resolve_member_with_args(
                     // (`run_by_other_name_binding`): its procedure binding stands.
                     TableScopeOutcome::Resolved(_, routes)
                         if !is_metadata_sensitive_instance_method(*kind, method_lc)
-                            && !(crate::program::resolve::dataset::starts_object(
-                                *kind, method_lc,
-                            ) && !builtin_run_signatures(*kind, method_lc).is_empty())
+                            && !run_binding_decides(*kind, method_lc)
                             && object_instance_framework_kind(*kind).is_some_and(|fk| {
                                 member_builtin(MemberCatalogKind::Framework(&fk), method_lc)
                             })
