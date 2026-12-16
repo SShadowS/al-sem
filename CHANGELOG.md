@@ -40,6 +40,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `partial`, `filter`) and `CDO_SLOT_TEST_UNREAD_PID` (`argv|stat|entry:<pid>`). Test:
   `cdo_slot_a_failed_build_scan_refuses`.
 
+### Fixed (ENG-653: a call's build chose overloads by `#if` guards that read other symbols)
+
+- A call's build (the `#if` branches around it) narrows a set of same-arity overloads to the
+  ones in that build (`select_overload`; `resolve_in_extension_set` before its tie rule). Both
+  compared every candidate's guards with the call's, also where the two read different symbols.
+  - A file that sets `#define FEATURE` itself and declares `Calc(Integer)` under `#if FEATURE`
+    and `Calc(Text)` under `#else` has only `Calc(Integer)`. alc 18.0.41 binds a call
+    `R.Calc(1)` in another file, under `#if not FEATURE`, to it; a Text argument fails AL0133.
+  - The engine narrowed to `Calc(Text)` instead: an exact route to the wrong body.
+  - A source dependency's guards follow the symbols it was built with. One built without
+    FEATURE has only `Calc(Text)`, yet a workspace call under its own `#if FEATURE` narrowed to
+    `Calc(Integer)`.
+- Now both narrow only where ENG-651's `same_symbols` holds (the same app, the workspace, and no
+  file of either side with its own `#define`/`#undef`), or for a call inside one dependency app,
+  as before: its guards and call sites read the symbols that app was built with, as Base App's
+  `#if not CLEANxx` overload pairs do (`overload_outside_call_build`). A dependency's files are
+  not scanned for `#define` (ENG-660), so this stays narrowing only.
+  Elsewhere the build filter keeps the overloads. For the own-`#define` pair above, `prove` now
+  reads `unknown` where it read two definite false answers. alc's exact answer needs the file's
+  own `#define`s read, which ENG-660 adds.
+- A candidate the filter keeps only because its build is not judged (its guards contradict
+  the call's, but the two read different symbols) is never picked over another: not by the
+  argument types, and not by an extension's own-object tie. Either could make a routine the
+  call's build lacks its exact route (sol r1: an unconditional `Calc(Variant)` beside
+  `Calc(Integer)` under `#if FEATURE`, in a file with an unrelated `#define`). Such a set stays
+  ambiguous (`unknown`). A lone such candidate still binds, as on master (ENG-662).
+- A page's or report's procedure in no build of the call (`procedure SetTableView` under `#if
+  FEATURE`, called under `#if not FEATURE`) was bound again by the `PreserveArityMismatch`
+  fallback after the scan had dropped it. The platform `SetTableView` (alc: the one that binds
+  there) was never reached. Now such a fallback hit means "absent", and so does an object whose
+  routines of that name are all absent from the call's build. The next object bearing the name
+  gives its arity or access diagnostic (in scope order), or else the instance builtin answers.
+  A call whose build has the procedure, with arguments that fit it, still binds it.
+- Tests: `tests/cli/cli_eng653_overload_build.rs` (a table's and a table extension's own
+  `#define`, a source dependency's overloads, a page's and a report's `SetTableView` in and out
+  of the build, candidates of unjudged files never picked, a call inside a dependency still
+  narrowed), each guard with a discrimination proof.
+- Measured (cdo-before-after, base 843199dca): on CDO and DO no finding, fingerprint or
+  call-graph number moved (CDO 2138 primary and 31216 all findings; every call-graph bucket
+  equal, unknown and ambiguousResolved 0). cdo-speed passed: the model build's instructions
+  x1.0012, the round total's x1.0004.
+- Not fixed here: a page's or report's procedure under `#if` that hides a builtin binds a call
+  with no `#if` in every build, where the other build runs the platform method (ENG-659). A lone
+  candidate whose build is not judged binds exactly, even where the call's build lacks it
+  (ENG-662).
+
 ### Fixed (TLS-352: a hold taken by hand in a small container did not wait for running builds)
 
 - In a small container (`mem_small`, such as the Snapdragon's 17 GB), a bound `cdo-slot acquire`
