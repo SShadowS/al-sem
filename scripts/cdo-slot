@@ -43,8 +43,9 @@
 #       an acquire, its keeper took its go): it is marked from before its status is
 #       written. A second start it is "mine" to then waits (--wait; it reads the hold
 #       afresh each round) or is refused (exit 6), never "already yours", and takes
-#       the slot itself if the first gives it back. (A timed hold is not marked before
-#       its commit: card TLS-368.) One that shares this session's own hold does not
+#       the slot itself if the first gives it back. ⟨TLS-368⟩ A timed start's hold is
+#       marked too, in any container, until its commit; "already timed" needs the
+#       timing's hold standing and final. One that shares this session's own hold does not
 #       wait again; one that shares another session's hold by its token waits for the
 #       builds itself, then reads the hold afresh (exit 6 when they do not end or the
 #       hold ended or changed; the hold stays its owner's). A build that starts its
@@ -660,7 +661,8 @@ load_awake() {
 # acquire or run. ⟨TLS-325⟩ With a floor of 0 too (land's): `small` is its own question.
 small=0
 # ⟨TLS-352⟩ 1: the hold this start takes will wait for builds (drain_live).
-drain_pending=0
+# ⟨TLS-368⟩ Or is a timed start's: marked until its commit (final_at).
+drain_pending=0 final_at=go hrc=0
 load_mem() {
     # shellcheck source=mem-floor
     source "$(dirname "$0")/mem-floor" || die "scripts/mem-floor is missing: the memory rule needs it; nothing was taken"
@@ -821,10 +823,11 @@ token=$3
 hid=$hid" || die "cannot write the status $status_file (exiting drops the hold)"
     exec {pfd}>&-
 }
-# take_timed <owner> <reason> <pid> <keeper|here>: take a timing in THIS
+# take_timed <owner> <reason> <pid> <keeper|here> <hid>: take a timing in THIS
 # process: the timing lock (shared), a fresh id lock, then its file (`kept=1`
 # for a keeper's, which then inherits the two descriptors: it ends within
-# 0.2 s of <pid>). Every process that has the id lock file open (this one and
+# 0.2 s of <pid>; ⟨TLS-368⟩ `hold=<hid>`, the hold it runs in, which an "already
+# timed" answer checks). Every process that has the id lock file open (this one and
 # what inherits from it) OWNS the timing (timing_scan). 0: taken (tid set); 5: the
 # timing lock stayed taken for CDO_SLOT_LOCK_WAIT_S (only a probe takes it
 # exclusive, for an instant: a stopped or hung one; why says who).
@@ -868,6 +871,7 @@ suspended=$(host_suspended)
 pid=$3
 pid_start=${bind_start:-$(proc_start "$3")}
 kept=$([[ "${4:-}" == keeper ]] && echo 1 || echo 0)
+hold=${5:-}
 taker_start=$(proc_start $$)
 lock_key=$lkey
 commit=$commit_id" || die "cannot write the timing file $tdir/$tid (exiting drops the timing)"
@@ -1686,7 +1690,8 @@ entry_verdict() {
 #   process. Nothing else is judged by a PID.
 # - REUSE (a timed start told "already timed", exit 4): only by a process that
 #   holds the timing itself (or is its exact bound process), and only once the
-#   timing is final (commit_final). Not by a process whose ANCESTOR holds it:
+#   timing is final (commit_final) and (TLS-368) its hold stands, not marked
+#   as still starting. Not by a process whose ANCESTOR holds it:
 #   it can outlive that ancestor and measure with no timing (review r11, sol).
 # - ADMISSION (a build entry may start): <root> or an ancestor holds it. A build
 #   in a timing's own line is its owner's choice.
@@ -1713,7 +1718,8 @@ entry_verdict() {
 # timing_scan [root]: one line per live timing, "<relation> <state> <its line>":
 # relation `holds` (<root> holds it), `bound` (<root> is its exact bound
 # process), `ancestor` (an ancestor holds it or is bound), `none`, or
-# `unknown`; state `final` or `provisional`. The line of <root> (default: this
+# `unknown`; state `final`, `provisional` or (TLS-368) `holdless` (committed,
+# its hold gone or not final). The line of <root> (default: this
 # process) is read once as a snapshot (PID, start time, parent) and read again
 # after: a process that vanished or moved meanwhile makes it read again from
 # <root>, at most 3 times (exit 5 then), never stitching two readings
@@ -1792,7 +1798,17 @@ scan_once() {
         if [[ "$rel" == none ]] && timing_releasing "$tid"; then
             continue
         fi
-        out+="$rel $(commit_final "$(field commit)" && echo final || echo provisional) ${unk:+PID $unk unreadable: }timed by $(field owner) since $(field since) ($(field reason))"$'\n'
+        # ⟨TLS-368⟩ Final only with its hold standing: the record's hold (its id
+        # lock held, not still starting). A committed timing whose hold ended,
+        # or a record with no `hold=` (an older cdo-slot's: refused on purpose),
+        # is `holdless`: a start it meets is refused, never told "already timed".
+        r=provisional
+        if commit_final "$(field commit)"; then
+            r=holdless
+            ! [[ "$(field hold)" =~ ^[0-9a-f]{16}$ ]] || drain_live "$(field hold)" \
+                || ! probe s "$ids/hold.$(field hold)" || r=final
+        fi
+        out+="$rel $r ${unk:+PID $unk unreadable: }timed by $(field owner) since $(field since) ($(field reason))"$'\n'
     done
     for e in "${line[@]}"; do
         IFS=: read -r q st pp <<<"$e"
@@ -2048,6 +2064,7 @@ timing_gate() { # <root>
 # each live timing by its relation to <root> (timing_scan):
 # - holds or bound, final: "already timed", 4: a duplicate request, nothing
 #   taken (the caller runs under the one it holds).
+# - holds or bound, holdless (TLS-368): 6, its hold is not standing.
 # - holds or bound, provisional: 6 at once, "still starting": waiting could
 #   cycle with that timing's drain (it may count this caller's entry).
 # - ancestor: 6 at once: related, but not reusable (only its holder or its
@@ -2077,6 +2094,11 @@ request_verdict() {
                 fi
                 echo "cdo-slot: already timed: PID $1 holds this slot's timing ($rest); a duplicate request, nothing more to do"
                 return 4
+                ;;
+            holds/holdless | bound/holdless)
+                # ⟨TLS-368⟩ Refused only: never "already timed", never free.
+                echo "cdo-slot: --timed refused: PID $1's timing has no hold standing ($rest: its hold ended or is still starting, or its record names none); nothing taken" >&2
+                return 6
                 ;;
             holds/* | bound/*)
                 echo "cdo-slot: --timed refused: PID $1's own timing is still starting (its drain and handoff have not finished: $rest); nothing taken" >&2
@@ -2117,7 +2139,7 @@ timed_start() {
 }
 timed_start_now() {
     local tkpid="" rc=0
-    take_timed "$1" "$2" "$3" "$5" || rc=$?
+    take_timed "$1" "$2" "$3" "$5" "$4" || rc=$?
     # The gate ends with the publication: its timing is now seen by any later
     # check, and the drain below sleeps on builds (THE RULE above timing_gate).
     if [[ -n "${gate_fd:-}" ]]; then
@@ -2185,6 +2207,11 @@ timed_start_now() {
 # whose id lock is gone is never shared (its id is probed again after the mark),
 # so a marker left by a dead hold says nothing, and take_hold removes such
 # markers (under the hold lock, none of them is live).
+# ⟨TLS-368⟩ A timed start's fresh hold is marked the same way, in any container,
+# until its commit is written (acquire: right after commit_write; `run`: before
+# its command starts): until then its timing start, its go or its commit may still
+# fail and give the hold back. A start that dies before that leaves the mark to
+# the next take_hold's sweep.
 # drain_live <hid>: that hold is not final yet.
 drain_live() { [[ "${1:-}" =~ ^[0-9a-f]{16}$ && -e "$dir/draining.$1" ]]; }
 # drain_done <hid>: final. A marker it cannot remove keeps the hold unshared
@@ -2398,7 +2425,7 @@ acquire() {
                 # hold that died since `state` read it (its mark then swept by a
                 # new take) is no hold to share.
                 if drain_live "$hid" || ! probe s "$ids/hold.$hid"; then
-                    why="yours, but still starting ($(describe)): it waits for running builds to end"
+                    why="yours, but still starting ($(describe)): it waits for running builds to end, or for its timing's commit"
                     ((wait)) || { echo "cdo-slot: not taken: $why (use --wait to wait for it)" >&2; exit 6; }
                 else
                     dequeue
@@ -2726,7 +2753,11 @@ case "$cmd" in
             # hold and the timing (commit_final).
             ((!timed)) || commit_id=$(new_id)
             # ⟨TLS-352⟩ An untimed hold it takes waits for builds below: marked.
-            if ((small && !timed)); then drain_pending=1; fi
+            # ⟨TLS-368⟩ A timed start's hold too, in any container, until its
+            # commit (below): no token's holder shares it while its timing start,
+            # go or commit may still fail and give it back.
+            if ((small || timed)); then drain_pending=1; fi
+            final_at=$( ((timed)) && echo commit || echo go)
             rc=0
             acquire "$owner" "$reason" "$wait" "$timeout" 0 || rc=$?
             case "$rc" in
@@ -2756,7 +2787,8 @@ case "$cmd" in
             # this acquire's own, so the session's own cargo is waited for too (one
             # whose descendant waits on this slot: wait_builds' TLS-289 cycle, 6).
             # Until its go, the hold is not "already yours" to anyone (drain_live:
-            # the mark goes below, once the keeper took its go and still holds it).
+            # the mark goes below, once the keeper took its go and still holds it;
+            # ⟨TLS-368⟩ a timed start's mark goes at its commit instead).
             if ((small && !timed)) && [[ "$rc" == 0 ]] && ! wait_builds "${bind:-$$}" hold; then
                 end_keeper "$ids/hold.$taken_hid" || kept_warn "$ids/hold.$taken_hid"
                 echo "cdo-slot: not taken: $wait_why" >&2
@@ -2790,7 +2822,7 @@ case "$cmd" in
             # ⟨TLS-352⟩ A marked hold is final only here: its keeper took its go and
             # still holds it (review r2, sol: a keeper can take its go and end).
             # Only then does the mark go; a hold whose keeper is gone is no hold.
-            if [[ "$rc" == 0 ]] && ((drain_pending)); then
+            if [[ "$rc" == 0 && "$final_at" == go ]] && ((drain_pending)); then
                 if ! probe s "$ids/hold.$taken_hid"; then
                     end_keeper "$ids/hold.$taken_hid" || kept_warn "$ids/hold.$taken_hid"
                     drain_done "$taken_hid"
@@ -2824,6 +2856,13 @@ case "$cmd" in
                     echo "cdo-slot: --timed: could not write its commit mark in $commit_dir; nothing is held or timed" >&2
                     exit 5
                 fi
+                # ⟨TLS-368⟩ A timed start's hold is final at its commit (which
+                # checked the hold standing): only now does its mark go. A start
+                # that failed before this ended its hold; take_hold's sweep then
+                # removes the mark with the next hold taken.
+                if [[ "$rc" == 0 && "$final_at" == commit ]] && ((drain_pending)); then
+                    drain_done "$taken_hid"
+                fi
                 # Test hook: the window right after the commit.
                 [[ -z "${CDO_SLOT_TEST_PAUSE_COMMITTED_S:-}" ]] \
                     || test_pause "$CDO_SLOT_TEST_PAUSE_COMMITTED_S"
@@ -2840,7 +2879,8 @@ case "$cmd" in
         bind_start=$(live_start "$$")
         ((!timed)) || commit_id=$(new_id)
         # ⟨TLS-352⟩ As acquire: an untimed hold it takes is marked until its wait is over.
-        if ((small && !timed)); then drain_pending=1; fi
+        # ⟨TLS-368⟩ A timed one, in any container, until its commit.
+        if ((small || timed)); then drain_pending=1; fi
         rc=0
         acquire "$owner" "$reason" 1 "$timeout" 1 || rc=$?
         if [[ "$rc" == 40 ]]; then
@@ -2852,6 +2892,7 @@ case "$cmd" in
             exit "$rc"
         fi
         [[ "$rc" == 0 || "$rc" == 4 ]] || exit "$rc"
+        hrc=$rc
         # ⟨TLS-325⟩ As a bound acquire; this process's end gives the hold back.
         # ⟨TLS-352⟩ Not "already yours" to a token's holder while it waits: the
         # marker goes only once the wait is over (a failed wait exits with it, and
@@ -2893,6 +2934,10 @@ case "$cmd" in
                 fi
             fi
         fi
+        # ⟨TLS-368⟩ The hold taken here is final now (its commit written, or its
+        # wait over): the mark goes before the command starts. Any refusal above
+        # exited, and exiting dropped the hold (take_hold's sweep clears the mark).
+        ((hrc != 0 || !drain_pending)) || drain_done "$taken_hid"
         # The command inherits this process's locks: the hold (when taken here)
         # and the timing end when the last process holding them ends. Holding
         # the timing's id lock file, it and all it starts own the timing, also

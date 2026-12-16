@@ -11026,6 +11026,164 @@ fn cdo_slot_a_commit_checks_what_it_commits() {
     drop(tm);
 }
 
+/// ⟨TLS-368⟩ A timed start's hold is not final before its commit: a start sharing
+/// it by its token is "still starting" (6), and "already yours" (4) only after the
+/// commit. A timed start that dies before its commit leaves its mark to the next
+/// hold's sweep: the next start takes the slot. "Already timed" needs the timing's
+/// hold standing: after that hold is released, an acquire bound to the timing's
+/// process and a nested `run --timed` are refused (6), not told "already timed"; a
+/// timing so left (`holdless`) still blocks an unrelated timed start.
+///
+/// Proof: /work/.al-sem/tools-notes/tls368/proofs.md.
+#[test]
+fn cdo_slot_a_timed_hold_is_final_only_at_its_commit() {
+    let s = Slot::new();
+    let token = ("CDO_SLOT_TOKEN", "t368");
+    let share = ["acquire", "lane", "share"];
+    // A token share while the timed start waits before its commit.
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let timed = ["acquire", "lane", "timed", "--bind", &tpid, "--timed"];
+    let mut a = spawn_piped(
+        &s,
+        "B",
+        &timed,
+        &[token, ("CDO_SLOT_TEST_PAUSE_COMMIT_S", "60")],
+    );
+    s.wait_paused();
+    let (code, text) = s.run("C", &share, &[token]);
+    assert_eq!(code, Some(6), "shared before its commit: {text}");
+    assert!(text.contains("still starting"), "{text}");
+    s.resume();
+    let (code, in_time, text) = end_within(&mut a);
+    assert!(in_time && code == Some(0), "{code:?}: {text}");
+    let (code, text) = s.run("C", &share, &[token]);
+    assert_eq!(code, Some(4), "not shared after its commit: {text}");
+    drop(tm);
+    until("it ends with its process", &|| {
+        s.probe() == "held=0 own=0 timed=0"
+    });
+
+    // A timed start that dies before its commit: its mark does not outlive it.
+    let tm = sleeper();
+    let tpid = tm.id().to_string();
+    let timed = ["acquire", "lane", "timed", "--bind", &tpid, "--timed"];
+    let mut a = s.bg(
+        "B",
+        &timed,
+        &[token, ("CDO_SLOT_TEST_PAUSE_COMMIT_S", "60")],
+    );
+    s.wait_paused();
+    let marks = || -> Vec<String> {
+        std::fs::read_dir(s.dir())
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with("draining."))
+            .collect()
+    };
+    let dead = marks();
+    assert_eq!(dead.len(), 1, "precondition: the start's mark: {dead:?}");
+    a.0.kill().unwrap();
+    a.0.wait().unwrap();
+    until("nothing held or timed", &|| {
+        s.probe() == "held=0 own=0 timed=0"
+    });
+    assert_eq!(marks(), dead, "precondition: the mark outlived its hold");
+    let (code, text) = s.run("C", &["acquire", "lane", "next"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    // ⟨review r1, sol⟩ The next take swept it (its own mark went at its go).
+    assert_eq!(
+        marks(),
+        Vec::<String>::new(),
+        "the dead start's mark stayed"
+    );
+    assert_eq!(s.run("C", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // "Already timed" after the timing's hold was released.
+    assert_eq!(s.run("D", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let (code, text) = s.run("D", &timed, &[]);
+    assert_eq!(
+        code,
+        Some(4),
+        "precondition: shares its session's hold: {text}"
+    );
+    let (code, text) = s.run("D", &timed, &[]);
+    assert_eq!(code, Some(4), "precondition: already timed: {text}");
+    assert!(text.contains("already timed"), "{text}");
+    assert_eq!(s.run("D", &["release"], &[]).0, Some(0));
+    assert_eq!(s.probe(), "held=0 own=0 timed=1", "precondition");
+    let (code, text) = s.run("D", &timed, &[]);
+    assert_eq!(code, Some(6), "already timed with no hold: {text}");
+    assert!(text.contains("has no hold standing"), "{text}");
+    // Holdless is no free slot: an unrelated timed start is refused too.
+    let other = sleeper();
+    let opid = other.id().to_string();
+    let (code, text) = s.run(
+        "E",
+        &["acquire", "lane", "other", "--bind", &opid, "--timed"],
+        &[],
+    );
+    assert_ne!(
+        code,
+        Some(0),
+        "a second timing beside a holdless one: {text}"
+    );
+    assert!(text.contains("a timing runs"), "{text}");
+    assert!(!text.contains("timed by lane (other)"), "{text}");
+    drop(tm);
+    until("nothing held or timed", &|| {
+        s.probe() == "held=0 own=0 timed=0"
+    });
+
+    // ⟨review r1, sol⟩ A `run --timed` taking a fresh hold: a token share before its
+    // commit is "still starting"; its command (the token's holder) shares it.
+    let inner = format!("'{SLOT}' acquire lane inner; echo inner=$?");
+    let mut r = spawn_piped(
+        &s,
+        "B",
+        &[
+            "run", "lane", "fresh", "--timed", "--", "bash", "-c", &inner,
+        ],
+        &[token, ("CDO_SLOT_TEST_PAUSE_COMMIT_S", "60")],
+    );
+    s.wait_paused();
+    let (code, text) = s.run("C", &share, &[token]);
+    assert_eq!(
+        code,
+        Some(6),
+        "a run's hold shared before its commit: {text}"
+    );
+    assert!(text.contains("still starting"), "{text}");
+    s.resume();
+    let (code, in_time, text) = end_within(&mut r);
+    assert!(in_time && code == Some(0), "{code:?}: {text}");
+    assert!(
+        text.contains("inner=4"),
+        "its command did not share it: {text}"
+    );
+    assert!(s.wait_free());
+
+    // A nested `run --timed` whose timing's hold was released: refused, its
+    // command not run.
+    assert_eq!(s.run("F", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+    let inner = format!(
+        "'{SLOT}' release >/dev/null && '{SLOT}' run lane inner --timed -- echo ran; echo inner=$?"
+    );
+    let (code, text) = s.run(
+        "F",
+        &[
+            "run", "lane", "outer", "--timed", "--", "bash", "-c", &inner,
+        ],
+        &[],
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("inner=6"), "{text}");
+    assert!(text.contains("has no hold standing"), "{text}");
+    assert!(!text.contains("\nran"), "{text}");
+    assert!(s.wait_free());
+}
+
 /// ⟨TLS-135 review r12, sol⟩ The id locks decide whether a timing runs, not the
 /// aggregate `timed.lock`: a timed `run` whose command closes its copy of
 /// `timed.lock`, leaves a worker with the id lock only and exits keeps the
