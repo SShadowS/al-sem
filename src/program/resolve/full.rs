@@ -2460,6 +2460,10 @@ fn resolve_call_site_obligation(
                                 graph,
                                 index,
                             )
+                            // ENG-670: a base whose dataitems cannot be listed may hold it.
+                            || crate::program::resolve::receiver::report_base_dataset_unknown(
+                                obj_node, graph, index,
+                            )
                         })
                 {
                     facts_out.inherited_protected = true;
