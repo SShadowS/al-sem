@@ -4397,10 +4397,11 @@ pub fn ir_record_variables(
     // (dataitem first) for `direct_rec_table`. The IR's dataitem table keeps a `""`.
     // ENG-655: the resolver's binding of a dataitem trigger's record (its table, also for a report
     // extension's `modify(<dataitem>)` trigger, and its `UseTemporary`).
-    let dataitem_rec = o
-        .routines
-        .iter()
-        .position(|r| std::ptr::eq(r, routine))
+    // Looked up only for a dataitem trigger: the position scan is linear in the object's routines.
+    let dataitem_rec = routine
+        .in_report_dataitem()
+        .then(|| o.routines.iter().position(|r| std::ptr::eq(r, routine)))
+        .flatten()
         .and_then(|ri| bindings.dataitem_rec.get(&(object_idx, ri)));
     let direct_rec_table = routine
         .dataitem_source_table()

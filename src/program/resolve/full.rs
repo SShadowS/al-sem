@@ -2418,7 +2418,12 @@ fn resolve_call_site_obligation(
                 // holds it, so its operation is built here.
                 let base_dataitem: Option<Option<bool>> = receiver
                     .filter(|_| {
-                        inherited.is_none() && obj_node.id.kind == ObjectKind::ReportExtension
+                        inherited.is_none()
+                            && obj_node.id.kind == ObjectKind::ReportExtension
+                            && matches!(recv, ReceiverType::Record { .. } | ReceiverType::RecordRef)
+                            && (trigger_op.is_some()
+                                || crate::record_ops::touches_table(&method_lc)
+                                || matches!(method_lc.as_str(), "setrange" | "setfilter"))
                     })
                     .and_then(|id| crate::record_ops::receiver_variable(&file.ir, id))
                     .filter(|v| !v.starts_with("this."))
@@ -2434,6 +2439,31 @@ fn resolve_call_site_obligation(
                             &v, obj_node, graph, index,
                         )
                     });
+                // ENG-655 (sol r1): a dataitem of the base the receiver names, whose table is
+                // not known (`#if` arms on different tables, a same-named procedure): the
+                // receiver is not typed, so a parens-less `if Item.Delete then` would read as a
+                // value and drop. Kept as one unresolved call (`unknown`, never `no`), as
+                // ENG-26 keeps a protected var of a table not loaded.
+                if inherited.is_none()
+                    && obj_node.id.kind == ObjectKind::ReportExtension
+                    && matches!(recv, ReceiverType::Unknown)
+                    && (trigger_op.is_some()
+                        || crate::record_ops::touches_table(&method_lc)
+                        || matches!(method_lc.as_str(), "setrange" | "setfilter"))
+                    && receiver
+                        .and_then(|id| crate::record_ops::receiver_variable(&file.ir, id))
+                        .filter(|v| !v.starts_with("this."))
+                        .is_some_and(|v| {
+                            crate::program::resolve::receiver::report_names_dataitem(
+                                &v.fold_identifier(),
+                                obj_node,
+                                graph,
+                                index,
+                            )
+                        })
+                {
+                    facts_out.inherited_protected = true;
+                }
                 // ENG-26 (review): a filter too, whose FlowField reads its
                 // source table (`Other.SetRange(Total, 1)`).
                 if (trigger_op.is_some()
@@ -3291,9 +3321,15 @@ pub(crate) fn resolve_file_obligations(
                 dataitem_rec.push((
                     (obj_idx, routine_idx),
                     DataitemRec {
-                        table: table
-                            .and_then(|t| graph.object_first(&t))
-                            .map(|t| t.name.clone()),
+                        // The model's (logical) name: a source object's graph name is raw
+                        // (`A""B`, unescaped once), a symbol name already logical (#240).
+                        table: table.and_then(|t| graph.object_first(&t)).map(|t| {
+                            if t.tier == crate::snapshot::identity::TrustTier::SymbolOnly {
+                                t.name.clone()
+                            } else {
+                                crate::program::body::scope::unescape_al_identifier(&t.name).into()
+                            }
+                        }),
                         temporary,
                     },
                 ));

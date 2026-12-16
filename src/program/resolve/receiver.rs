@@ -3611,17 +3611,8 @@ pub(crate) fn report_dataitem_temporary(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> Option<bool> {
-    use crate::program::node_extract::DatasetItemKind;
-    let base = (from_object.id.kind == ObjectKind::ReportExtension)
-        .then(|| resolve_reportext_base_report(from_object, graph, index))
-        .flatten()
-        .and_then(|id| graph.object_first(&id));
     let mut seen: Option<Option<bool>> = None;
-    for item in std::iter::once(from_object)
-        .chain(base)
-        .flat_map(|o| o.dataset.items.iter())
-        .filter(|i| i.kind == DatasetItemKind::ReportDataitem && i.name.eq_fold_identifier(name_lc))
-    {
+    for item in report_dataitems_named(name_lc, from_object, graph, index) {
         match seen {
             None => seen = Some(item.use_temporary),
             Some(t) if t != item.use_temporary => return None,
@@ -3629,6 +3620,40 @@ pub(crate) fn report_dataitem_temporary(
         }
     }
     seen.flatten()
+}
+
+/// ENG-655 (sol r1): whether `name_lc` is a report dataitem the object sees (its own, a
+/// ReportExtension's base report's), whatever its table.
+pub(crate) fn report_names_dataitem(
+    name_lc: &str,
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    report_dataitems_named(name_lc, from_object, graph, index)
+        .next()
+        .is_some()
+}
+
+/// The report dataitems named `name_lc` in the object's dataset and, for a ReportExtension, its
+/// base report's.
+fn report_dataitems_named<'g>(
+    name_lc: &'g str,
+    from_object: &'g ObjectNode,
+    graph: &'g dyn GraphReads,
+    index: &dyn IndexReads,
+) -> impl Iterator<Item = &'g crate::program::node_extract::DatasetItemNode> + 'g {
+    use crate::program::node_extract::DatasetItemKind;
+    let base = (from_object.id.kind == ObjectKind::ReportExtension)
+        .then(|| resolve_reportext_base_report(from_object, graph, index))
+        .flatten()
+        .and_then(|id| graph.object_first(&id));
+    std::iter::once(from_object)
+        .chain(base)
+        .flat_map(|o| o.dataset.items.iter())
+        .filter(move |i| {
+            i.kind == DatasetItemKind::ReportDataitem && i.name.eq_fold_identifier(name_lc)
+        })
 }
 
 /// ENG-655: a report (extension) dataitem trigger's implicit record, as the resolver binds it:

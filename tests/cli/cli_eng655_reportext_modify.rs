@@ -98,6 +98,53 @@ report 50013 "B TIfRep"
         }
     }
 }
+
+table 50020 "A""B"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+table 50021 "A""""B"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+
+report 50014 "B EscRep"
+{
+    ProcessingOnly = true;
+    dataset
+    {
+        dataitem(Item; "A""B")
+        {
+        }
+    }
+}
+
+#if CLEAN
+report 50015 "B DupRep"
+{
+    ProcessingOnly = true;
+    dataset
+    {
+        dataitem(Item; "B Tab")
+        {
+        }
+    }
+}
+#else
+report 50015 "B DupRep"
+{
+    ProcessingOnly = true;
+    dataset
+    {
+        dataitem(Item; "B Log")
+        {
+        }
+    }
+}
+#endif
 "#;
 
 const W_SRC: &str = r#"reportextension 50100 "W Rep Ext" extends "B Rep"
@@ -154,6 +201,11 @@ reportextension 50101 "W TRep Ext" extends "B TRep"
             trigger OnBeforeAfterGetRecord()
             begin
                 Wipe;
+            end;
+
+            trigger OnAfterPreDataItem()
+            begin
+                TItem.Delete();
             end;
         }
     }
@@ -226,6 +278,12 @@ reportextension 50104 "W IfRep Ext" extends "B IfRep"
             begin
                 Delete;
             end;
+
+            trigger OnBeforeAfterGetRecord()
+            begin
+                if Item.Delete then
+                    exit;
+            end;
         }
     }
 }
@@ -246,6 +304,72 @@ reportextension 50106 "W Clash Ext" extends "B Rep"
             trigger OnAfterAfterGetRecord()
             begin
                 Delete;
+            end;
+        }
+    }
+}
+
+reportextension 50107 "W EscRep Ext" extends "B EscRep"
+{
+    dataset
+    {
+        modify(Item)
+        {
+            trigger OnAfterAfterGetRecord()
+            begin
+                Delete;
+            end;
+        }
+    }
+}
+
+reportextension 50108 "W DupRep Ext" extends "B DupRep"
+{
+    dataset
+    {
+        modify(Item)
+        {
+            trigger OnAfterAfterGetRecord()
+            begin
+                Delete;
+            end;
+        }
+    }
+}
+
+reportextension 50109 "W RefRep Ext" extends "B Rep"
+{
+    dataset
+    {
+        modify(Item)
+        {
+            trigger OnAfterAfterGetRecord()
+            var
+                Item: RecordRef;
+            begin
+                Item.Open(50001);
+                Item.Delete();
+            end;
+
+            trigger OnBeforeAfterGetRecord()
+            var
+                Item: Codeunit "B Mgt";
+            begin
+                Item.Delete();
+            end;
+        }
+    }
+}
+
+reportextension 50110 "W WipeRep Ext" extends "B Rep"
+{
+    dataset
+    {
+        modify(Item)
+        {
+            trigger OnAfterAfterGetRecord()
+            begin
+                Wipe;
             end;
         }
     }
@@ -335,6 +459,38 @@ fn results(cases: &[(u64, &str, &str)]) -> Vec<(String, serde_json::Value)> {
         .collect()
 }
 
+/// The `tempState` of each DB effect digest lists for each `(object, routine)`, sorted, once each.
+fn temp_states(cases: &[(u64, &str)]) -> Vec<(String, Vec<String>)> {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let ws = ws.to_str().unwrap();
+    let inv = alsem(&["fingerprint", ws, "--inventory-only", "--format", "json"]);
+    let inv = inv["payload"]["routineInventory"].as_array().unwrap();
+    cases
+        .iter()
+        .map(|(object, routine)| {
+            let id = inv
+                .iter()
+                .find(|r| r["objectNumber"] == *object && r["routineName"] == *routine)
+                .unwrap_or_else(|| panic!("precondition: {object} {routine} is in the inventory"))
+                ["stableRoutineId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let doc = alsem(&["digest", ws, "--routine", &id, "--format", "json"]);
+            let mut states: Vec<String> = doc["payload"]["entries"][0]["effects"]
+                .as_array()
+                .unwrap_or_else(|| panic!("precondition: {object} {routine} has effects: {doc}"))
+                .iter()
+                .filter_map(|e| e["detail"]["tempState"].as_str().map(str::to_string))
+                .collect();
+            states.sort();
+            states.dedup();
+            (format!("{object} {routine}"), states)
+        })
+        .collect()
+}
+
 fn row(name: &str, answer: &str) -> (String, String) {
     (name.to_string(), answer.to_string())
 }
@@ -349,11 +505,31 @@ fn a_record_operation_in_a_modify_trigger_runs_on_the_base_dataitem() {
             (50100, "OnAfterAfterGetRecord", "B Tab"),
             (50100, "OnBeforeAfterGetRecord", "B Tab"),
             (50100, "OnAfterPreDataItem", "B Tab"),
+            (50110, "OnAfterAfterGetRecord", "B Tab"),
         ]),
         [
             row("50100 OnAfterAfterGetRecord B Tab", "yes"),
             row("50100 OnBeforeAfterGetRecord B Tab", "yes"),
             row("50100 OnAfterPreDataItem B Tab", "yes"),
+            // The physical twin of row 4's `Wipe;`: the table procedure deletes from "B Tab".
+            row("50110 OnAfterAfterGetRecord B Tab", "yes"),
+        ]
+    );
+}
+
+/// sol r1: the dataitem's table is the one its reference names, by its logical name. Two tables
+/// whose names differ by an escape (`A"B`, `A""B`): `modify(Item)` over `dataitem(Item; "A""B")`
+/// deletes from `A"B`, never from `A""B`.
+#[test]
+fn a_modify_trigger_types_its_record_by_the_logical_table_name() {
+    assert_eq!(
+        answers(&[
+            (50107, "OnAfterAfterGetRecord", "A\"B"),
+            (50107, "OnAfterAfterGetRecord", "A\"\"B"),
+        ]),
+        [
+            row("50107 OnAfterAfterGetRecord A\"B", "yes"),
+            row("50107 OnAfterAfterGetRecord A\"\"B", "no"),
         ]
     );
 }
@@ -381,8 +557,15 @@ fn a_record_operation_on_a_temporary_dataitem_writes_no_table() {
     // The dataitem's table procedure called bare runs on the same temporary record, so its own
     // `Rec.Delete()` writes no table either (the call passes the record's temp state).
     assert_eq!(
-        answers(&[(50101, "OnBeforeAfterGetRecord", "B Tab")]),
-        [row("50101 OnBeforeAfterGetRecord B Tab", "no")]
+        answers(&[
+            (50101, "OnBeforeAfterGetRecord", "B Tab"),
+            (50101, "OnAfterPreDataItem", "B Tab"),
+        ]),
+        [
+            row("50101 OnBeforeAfterGetRecord B Tab", "no"),
+            // ENG-663: the temporary base dataitem by name, `TItem.Delete()`.
+            row("50101 OnAfterPreDataItem B Tab", "no"),
+        ]
     );
     let r = results(&[(50101, "OnAfterAfterGetRecord", "B Tab")]);
     assert_eq!(
@@ -409,6 +592,9 @@ fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
             (50104, "OnAfterAfterGetRecord", "B Tab"),
             (50105, "OnAfterAfterGetRecord", "B Tab"),
             (50106, "OnAfterAfterGetRecord", "B Tab"),
+            (50104, "OnBeforeAfterGetRecord", "B Tab"),
+            (50108, "OnAfterAfterGetRecord", "B Tab"),
+            (50108, "OnAfterAfterGetRecord", "B Log"),
         ]),
         [
             row("50103 OnAfterAfterGetRecord C Tab", "unknown"),
@@ -416,6 +602,35 @@ fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
             row("50104 OnAfterAfterGetRecord B Tab", "unknown"),
             row("50105 OnAfterAfterGetRecord B Tab", "yes"),
             row("50106 OnAfterAfterGetRecord B Tab", "yes"),
+            // sol r1: `Item.Delete()` on a base dataitem whose table is not known.
+            row("50104 OnBeforeAfterGetRecord B Tab", "unknown"),
+            // sol r1: two whole-object `#if` copies of the base report type `Item` differently.
+            row("50108 OnAfterAfterGetRecord B Tab", "unknown"),
+            row("50108 OnAfterAfterGetRecord B Log", "unknown"),
+        ]
+    );
+    // Both reviewers (r1): 50105's and 50106's `yes` is an unknown temp state's (ENG-665), not
+    // a physical record's; the physical base dataitem (50100) is the control. Digest spells an
+    // unknown temp state "not resolved" and `known(false)` "not temporary".
+    assert_eq!(
+        temp_states(&[
+            (50105, "OnAfterAfterGetRecord"),
+            (50106, "OnAfterAfterGetRecord"),
+            (50100, "OnBeforeAfterGetRecord"),
+        ]),
+        [
+            (
+                "50105 OnAfterAfterGetRecord".to_string(),
+                vec!["not resolved".to_string()]
+            ),
+            (
+                "50106 OnAfterAfterGetRecord".to_string(),
+                vec!["not resolved".to_string()]
+            ),
+            (
+                "50100 OnBeforeAfterGetRecord".to_string(),
+                vec!["not temporary".to_string()]
+            ),
         ]
     );
 }
@@ -437,6 +652,27 @@ fn a_base_protected_var_keeps_its_own_binding() {
             row("50100 OnBeforePostDataItem B Tab", "no"),
             row("50100 OnAfterPostDataItem B Tab", "no"),
             row("50100 OnAfterPostDataItem B Log", "yes"),
+        ]
+    );
+}
+
+/// Opus r1 P3-1: a local `Item: RecordRef` in a `modify(Item)` trigger is that local, never the
+/// base's dataitem `Item` ("B Tab"): its `Delete()` deletes from the table it is opened on.
+#[test]
+fn a_local_named_like_a_base_dataitem_is_that_local() {
+    assert_eq!(
+        answers(&[
+            (50109, "OnAfterAfterGetRecord", "B Tab"),
+            (50109, "OnAfterAfterGetRecord", "B Log"),
+            (50109, "OnBeforeAfterGetRecord", "B Tab"),
+            (50109, "OnBeforeAfterGetRecord", "B Log"),
+        ]),
+        [
+            row("50109 OnAfterAfterGetRecord B Tab", "no"),
+            row("50109 OnAfterAfterGetRecord B Log", "yes"),
+            // A local codeunit `Item`: its `procedure Delete` inserts into "B Log".
+            row("50109 OnBeforeAfterGetRecord B Tab", "no"),
+            row("50109 OnBeforeAfterGetRecord B Log", "yes"),
         ]
     );
 }

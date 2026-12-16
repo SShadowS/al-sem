@@ -171,7 +171,16 @@ pub fn infer_member_kind(object_type: &str, trigger: &str) -> &'static str {
     }
     if matches!(
         t.as_str(),
-        "onpredataitem" | "onaftergetrecord" | "onpostdataitem"
+        "onpredataitem"
+            | "onaftergetrecord"
+            | "onpostdataitem"
+            // ENG-655: a report extension's `modify(<dataitem>)` triggers.
+            | "onbeforepredataitem"
+            | "onafterpredataitem"
+            | "onbeforeaftergetrecord"
+            | "onafteraftergetrecord"
+            | "onbeforepostdataitem"
+            | "onafterpostdataitem"
     ) || ty == "query"
     {
         return "dataitem";
@@ -4749,6 +4758,23 @@ pub fn workspace_gap_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENG-655 (Opus r1): a report extension's `modify(<dataitem>)` triggers are a dataitem's,
+    /// as the model's `member_detail` says, so a selector shown from a graph node
+    /// (`.dataitem(Item)`) names the same routine as one shown from the model.
+    #[test]
+    fn a_modify_trigger_of_a_report_extension_is_a_dataitem_member() {
+        for t in [
+            "OnBeforePreDataItem",
+            "OnAfterPreDataItem",
+            "OnBeforeAfterGetRecord",
+            "OnAfterAfterGetRecord",
+            "OnBeforePostDataItem",
+            "OnAfterPostDataItem",
+        ] {
+            assert_eq!(infer_member_kind("ReportExtension", t), "dataitem", "{t}");
+        }
+    }
 
     /// §3.8 rule 4: the cap, or all when at most a quarter more; the full
     /// count and its unit survive the fold (T-W2-3).

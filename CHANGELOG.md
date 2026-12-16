@@ -51,6 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bindings a `modify` trigger's record is of unknown temp state, never "not temporary". The incremental
   session re-resolves an extension whose base report's dataitems change (a declaration change),
   and equals a cold build in both memory modes.
+- The binding names the dataitem's table by its logical name, so `dataitem(Item; "A""B")` types
+  the record `A"B`, never a table named `A""B`. Two whole-object `#if` copies of a report keep
+  both copies' dataitem tables, so a name the copies type differently has no single table.
+  `if Item.Delete then` on a base dataitem whose table is not known stays one unresolved call
+  (`unknown`; it read as a value and gave a false `no`). A report extension's `OnBefore…`/`OnAfter…`
+  dataitem triggers show as `dataitem` members everywhere (a graph node showed `control`, so its
+  selector missed the routine). A bare `Delete` there is the record's method even with a base or
+  sibling `procedure Delete` (alc 18.0.41: AL0122 Boolean->Integer on `I := Delete`).
 
 ### Fixed (TLS-369: a failed scan for build processes read as "no builds running")
 
