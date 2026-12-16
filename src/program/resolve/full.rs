@@ -2625,7 +2625,7 @@ fn resolve_call_site_obligation(
                     facts_out.starts_object =
                         crate::program::resolve::resolver::member_starts_object(
                             *kind, &method_lc, arity, &args_info, target, obj_node, graph, index,
-                            surface,
+                            surface, build,
                         );
                     facts_out.rare_mut().dataset_run =
                         member_dataset_run(*kind, &method_lc, target, facts_out.starts_object);
@@ -3632,6 +3632,12 @@ pub(crate) fn resolve_file_obligations(
                     && !parenless_record_op
                     && !with_inherited
                     && !field_maybe
+                    // ENG-662 (sol r1 P1-b): a procedure that may be absent from the call's build
+                    // was found, so the site is a call in the build that has it, never a value
+                    // read to drop.
+                    && !routes
+                        .iter()
+                        .any(|r| matches!(r.evidence, Evidence::Unknown(UnknownReason::BuildUnsure)))
                     && (kind != EdgeKind::Call
                         || routes.is_empty()
                         || !routes.iter().all(|r| {

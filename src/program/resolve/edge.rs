@@ -304,6 +304,12 @@ pub enum UnknownReason {
     /// platform call or an unknown user procedure. Its edge is this one route; the platform
     /// reading is only a candidate (`RareSiteFacts::candidates`).
     BindingUndecided,
+    /// ENG-662: the procedure found may be absent from the call's build (its `#if` contradicts
+    /// the call's, read through symbols the engine does not see: a file's own `#define` or
+    /// another app's build), and something else would take the call where it is absent: the
+    /// base's or another place's procedure, or a platform method. A procedure exists, so a
+    /// parens-less site is a call, never a value read.
+    BuildUnsure,
 }
 
 impl UnknownReason {
@@ -331,6 +337,7 @@ impl UnknownReason {
             UnknownReason::ObjectNotInGraph => "objectNotInGraph",
             UnknownReason::IndexIntegrationGap => "indexIntegrationGap",
             UnknownReason::BindingUndecided => "bindingUndecided",
+            UnknownReason::BuildUnsure => "buildUnsure",
         }
     }
 }
