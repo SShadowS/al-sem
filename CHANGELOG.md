@@ -15,17 +15,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aimed at the shared folder from a `run` on a private folder did the same. Now `spawn_keeper`, the
   only spawner, writes a one-time admission token `admit/<id>` (its kind and the acquire's own PID
   and start time) and hands its id to the keeper. It is reached only after the queue, timing and
-  memory checks, or under the timing gate. The keeper consumes the token with one rename in its
-  own folder before it takes or writes anything. It goes on only when the kind matches and that
-  acquire still lives; otherwise it exits 6, says "not admitted", and takes nothing.
-- A token whose keeper never consumed it is removed by its spawner, and every token whose writer
-  is dead is swept at the next spawn.
+  memory checks, or once a timing is taken. The keeper consumes the token with one rename in its
+  own folder before it reads any other handed-over value or takes anything. It goes on only when
+  the kind matches and that acquire still lives; otherwise it exits 6, says "not admitted", and
+  takes nothing.
+- A token whose keeper never consumed it is removed by its spawner, and every token (or token
+  file left half-written) whose writer is dead is swept at the next spawn. An acquire that cannot
+  write its token stops and says so, even with `--wait`.
+- Landing it: an `acquire --wait` started from the old script whose keeper starts after the
+  landing is refused once ("not admitted", nothing taken). Land it with no waiter queued.
 - The script's header now states the design's scope: the slot keeps cooperating sessions from
   mistakes. Its files are not a security boundary, since whoever can write the folder can also
   write a token or remove a lock.
 - Tests: `cdo_slot_a_keeper_starts_only_for_its_admission` covers the copied environment and the
-  other folder. `cdo_slot_admission_tokens_do_not_pile_up` covers the spawner's removal and the
-  sweep. The existing acquire, run and timed tests all go through the token.
+  other folder. `cdo_slot_an_admission_token_is_checked_and_used_once` covers the kind, writer
+  and live-writer checks, each with the token present, and a second keeper of one admission.
+  `cdo_slot_admission_tokens_do_not_pile_up` covers the spawner's removal and the sweep. The
+  existing acquire, run and timed tests all go through the token.
 
 ### Fixed (TLS-333: land let through build overrides that cdo-gate and cdo-speed name)
 

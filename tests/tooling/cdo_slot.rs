@@ -1183,6 +1183,133 @@ fn cdo_slot_a_keeper_starts_only_for_its_admission() {
     assert_eq!(admit_files(&s), [adm], "s's token untouched");
 }
 
+/// A hand keeper `_keep hold` of slot `s` with token `adm` and writer `wpid`/`wstart`,
+/// given at most 30 s: (exit, stderr), exit `None` when it was still running (a keeper
+/// admitted against the test's intent waits while its writer lives; killed then).
+fn hand_keeper(s: &Slot, adm: &str, wpid: &str, wstart: &str) -> (Option<i32>, String) {
+    let ready = s.0.path().join(format!("ready.{adm}"));
+    let ready = ready.display().to_string();
+    let env = [
+        ("CS_ADMIT", adm),
+        ("CS_WRITER", wpid),
+        ("CS_WRITER_START", wstart),
+        ("CS_OWNER", "t350"),
+        ("CS_REASON", "hand"),
+        ("CS_TOKEN", "t"),
+        ("CS_READY", ready.as_str()),
+        ("CS_SESSION", ""),
+        ("CS_PID", ""),
+        ("CS_BIND", ""),
+        ("CS_BIND_START", ""),
+    ];
+    let mut k = Reap(
+        s.cmd("A", &["_keep", "hold"], &env)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let start = std::time::Instant::now();
+    while k.try_wait().unwrap().is_none() {
+        if start.elapsed() > std::time::Duration::from_secs(30) {
+            return (None, "still running after 30 s".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut k.stderr.take().unwrap(), &mut err).unwrap();
+    (k.try_wait().unwrap().and_then(|st| st.code()), err)
+}
+
+/// ⟨TLS-350⟩ The token's own checks, each with the token present in the keeper's
+/// folder (hand-stated, so the refusal cannot come from a missing file): a token of
+/// the other kind, one naming another writer, one whose writer is dead: each exit 6,
+/// "not admitted", nothing taken. And one admission admits one keeper: a valid
+/// token admits the first hand keeper (it takes the hold and waits for its go while
+/// the writer lives); a second keeper with the same token is refused "not admitted"
+/// (exit 6, not the hold lock's 75), because the first consumed it. The writer
+/// ended, the first keeper ends and the slot is free.
+///
+/// Proof: /work/.al-sem/tools-notes/tls350/proofs.md.
+#[test]
+fn cdo_slot_an_admission_token_is_checked_and_used_once() {
+    let s = Slot::new();
+    let admit = s.dir().join("admit");
+    std::fs::create_dir_all(&admit).unwrap();
+    let writer = sleeper();
+    let wpid = writer.id().to_string();
+    let start = live_start_of(writer.id()).unwrap();
+    let other = sleeper();
+    let opid = other.id().to_string();
+    let ostart = live_start_of(other.id()).unwrap();
+    let gone = {
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let pid = c.id();
+        c.wait().unwrap();
+        pid.to_string()
+    };
+    for (adm, content, (cw, cs), what) in [
+        (
+            "11111111111111111111111111111111",
+            format!("timed {wpid} {start}\n"),
+            (wpid.as_str(), start.as_str()),
+            "the other kind",
+        ),
+        (
+            "22222222222222222222222222222222",
+            format!("hold {wpid} {start}\n"),
+            (opid.as_str(), ostart.as_str()),
+            "another writer",
+        ),
+        (
+            "33333333333333333333333333333333",
+            format!("hold {gone} 1\n"),
+            (gone.as_str(), "1"),
+            "a dead writer",
+        ),
+    ] {
+        std::fs::write(admit.join(adm), content).unwrap();
+        let (code, text) = hand_keeper(&s, adm, cw, cs);
+        assert_eq!(code, Some(6), "{what}: {text}");
+        assert!(text.contains("not admitted"), "{what}: {text}");
+        assert_eq!(s.run("probe", &["status"], &[]).0, Some(0), "{what}: free");
+        assert!(!admit.join(adm).exists(), "{what}: the token was consumed");
+    }
+
+    let adm = "44444444444444444444444444444444";
+    std::fs::write(admit.join(adm), format!("hold {wpid} {start}\n")).unwrap();
+    let ready = s.0.path().join(format!("ready.{adm}"));
+    let ready_s = ready.display().to_string();
+    let first = s.bg(
+        "A",
+        &["_keep", "hold"],
+        &[
+            ("CS_ADMIT", adm),
+            ("CS_WRITER", &wpid),
+            ("CS_WRITER_START", &start),
+            ("CS_OWNER", "t350"),
+            ("CS_REASON", "first"),
+            ("CS_TOKEN", "t"),
+            ("CS_READY", &ready_s),
+            ("CS_SESSION", ""),
+            ("CS_PID", ""),
+            ("CS_BIND", ""),
+            ("CS_BIND_START", ""),
+        ],
+    );
+    until("the first keeper took the hold", &|| ready.exists());
+    assert_ne!(s.run("probe", &["status"], &[]).0, Some(0), "held");
+    let (code, text) = hand_keeper(&s, adm, &wpid, &start);
+    assert_eq!(code, Some(6), "the second keeper: {text}");
+    assert!(text.contains("not admitted"), "{text}");
+    drop(writer);
+    until("the first keeper ended with its writer", &|| {
+        keepers(&s, b"_keep\0hold\0").is_empty()
+    });
+    drop(first);
+    assert!(s.wait_free(), "free again");
+}
+
 /// ⟨TLS-350⟩ Tokens do not pile up. A keeper that never consumed its token (held
 /// in its first moment past the spawner's wait: CDO_SLOT_TEST_PAUSE_KEEPER_S with
 /// CDO_SLOT_TEST_SPAWN_STEPS=1) leaves none: its spawner removes it. The next
@@ -1228,9 +1355,17 @@ fn cdo_slot_admission_tokens_do_not_pile_up() {
         format!("hold {} {start}\n", writer.id()),
     )
     .unwrap();
+    // A token's temporary file (write_atomic's name) of a dead writer, and of a live one.
+    let dead_tmp = format!("dddddddddddddddddddddddddddddddd.w{gone}.0123456789abcdef");
+    let live_tmp = format!(
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.w{}.0123456789abcdef",
+        writer.id()
+    );
+    std::fs::write(admit.join(&dead_tmp), "hold").unwrap();
+    std::fs::write(admit.join(&live_tmp), "hold").unwrap();
     let (code, text) = s.run("A", &["acquire", "t350", "sweeps"], &[]);
     assert_eq!(code, Some(0), "{text}");
-    assert_eq!(admit_files(&s), [live_tok], "{text}");
+    assert_eq!(admit_files(&s), [live_tok.to_owned(), live_tmp], "{text}");
 }
 
 /// ⟨TLS-178⟩ The use of the keeper hook, not only the hook: an acquire started

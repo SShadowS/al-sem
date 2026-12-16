@@ -166,7 +166,7 @@
 #
 # ⟨TLS-350⟩ The keeper's admission. A keeper (`_keep hold|timed`) starts only for an
 # acquire admitted to this exact slot folder: spawn_keeper, reached only after the
-# queue, timing and memory checks (a hold) or under the timing gate (a timing),
+# queue, timing and memory checks (a hold) or once its timing is taken (a timing),
 # writes a one-time token `admit/<id>` naming the kind and its own PID and start time,
 # and hands the id over (CS_ADMIT). The keeper consumes it with one rename in its own
 # folder before it takes or writes anything, and goes on only when the kind matches
@@ -1032,14 +1032,20 @@ admit_consume() {
     fi
 }
 # admit_sweep: remove every token (and a taken one a killed keeper left) whose
-# writer is dead: it can admit nothing. Never a token being written (write_atomic's
-# temporary name is neither shape).
+# writer is dead: it can admit nothing. A token's temporary file (write_atomic's
+# `<id>.w<writer pid>.<id>`) goes only when that PID no longer runs, so one being
+# written is never removed.
 admit_sweep() {
     local f kind wpid wstart
     for f in "$dir"/admit/*; do
-        [[ "${f##*/}" =~ ^[0-9a-f]{32}(\.used\.[0-9]+)?$ && -f "$f" && ! -L "$f" ]] || continue
+        [[ -f "$f" && ! -L "$f" ]] || continue
+        if [[ "${f##*/}" =~ ^[0-9a-f]{32}\.w([0-9]+)\.[0-9a-f]+$ ]]; then
+            alive "${BASH_REMATCH[1]}" || rm -f -- "$f"
+            continue
+        fi
+        [[ "${f##*/}" =~ ^[0-9a-f]{32}(\.used\.[0-9]+)?$ ]] || continue
         kind="" wpid="" wstart=""
-        read -r kind wpid wstart <"$f" 2>/dev/null || true
+        read -r kind wpid wstart 2>/dev/null <"$f" || true
         alive "$wpid" "$wstart" || rm -f -- "$f"
     done
 }
@@ -2184,7 +2190,9 @@ acquire() {
                 else
                     # A keeper that ended on its own (a folder it cannot make)
                     # will not do better on the next try: say why, stop.
-                    [[ "$why" != "its keeper ended"* ]] || die "not taken: $why"
+                    # ⟨TLS-350⟩ Nor one whose admission token cannot be written.
+                    [[ "$why" != "its keeper ended"* && "$why" != "cannot write its admission token"* ]] \
+                        || die "not taken: $why"
                     state
                     if [[ "$st" != free ]]; then
                         why=$(describe)
