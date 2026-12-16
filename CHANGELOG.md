@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-352: a hold taken by hand in a small container did not wait for running builds)
+
+- In a small container (`mem_small`, such as the Snapdragon's 17 GB), a bound `cdo-slot acquire`
+  and a `run` wait, holding the slot, for the cargo builds already running (TLS-325). A hold taken
+  by hand did not, though its session then starts CDO work under it beside a running build, which
+  can freeze the container. Now it waits too. The line kept out of the wait is the acquire's own,
+  so the session's own cargo is waited for. A cargo whose child waits on this slot is refused at
+  once (TLS-289's cycle), as for a bound acquire.
+- While an untimed hold waits for builds it is not final: its acquire may still give it back or be
+  killed. Such a hold is now marked (`draining.<hold id>`) as it is taken, before its status is
+  written, so no reader ever sees it without the mark. The acquire removes the mark once its keeper
+  took its go and a probe finds the hold still held (a keeper that ended just after its go: exit 1,
+  nothing held, no mark left); `run` removes it once its wait is over. The hold's lock decides,
+  never a PID: a start reads the hold's id lock again after the mark, so a hold that died meanwhile
+  is never shared, and the next take removes old marks. A start to which a marked hold is
+  "mine" is not told "already yours". Without `--wait` it is refused (exit 6, "still starting").
+  With `--wait` it reads the hold afresh each round, and takes the slot itself if the first gives
+  it back. (A timed hold is not marked before its commit: card TLS-368.)
+- A start that shares another session's hold through its `CDO_SLOT_TOKEN` now waits for the builds
+  itself, then reads the hold afresh: exit 6 when the builds do not end by the cap, or when the
+  hold ended or changed meanwhile ("not shared"; the hold stays its owner's). Only a start of the
+  holding session skips the wait. Before, the token alone skipped it.
+- Behaviour changes, in a small container only: `cdo-slot acquire` by hand now waits for running
+  cargo builds (up to `CDO_SLOT_TIMED_WAIT_S`, exit 6 after it) where it took the slot at once; and
+  a start sharing another session's hold by its token waits for them too where it got exit 4 at
+  once. A container of 24 GB or more is unchanged.
+- Tests: `cdo_slot_small_hold_waits_for_running_builds` (the hand and token rows changed),
+  `cdo_slot_a_hand_hold_is_shared_only_once_final`, `cdo_slot_small_hand_hold_refuses_a_build_that_waits_for_it`.
+
 ### Fixed (TLS-365: a cdo-slot keeper's child commands could keep its locks after it)
 
 - Every command a keeper runs (`od` and `mv` when it writes a file, the admission token's `mv`)
