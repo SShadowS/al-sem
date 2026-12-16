@@ -11672,6 +11672,81 @@ fn cdo_slot_small_container_shares_by_token_only() {
     }
 }
 
+/// ⟨TLS-369⟩ A scan for build processes that fails is no empty scan: the drain of a
+/// small container's hold (bound, by hand, a `run`) and a timed acquire refuse (exit 6,
+/// nothing held, the command not run) when the scan fails before any line, when it dies
+/// after its first lines (no `end` line), and when the hold's filter fails. Without
+/// the checks the first and third took the slot after the grace, beside a build.
+///
+/// Proof: /work/.al-sem/tools-notes/tls369/proofs.md.
+#[test]
+fn cdo_slot_a_failed_build_scan_refuses() {
+    let s = Slot::new();
+    let c17 = container_of(17);
+    let at17 = ("CDO_GATE_CGROUP", c17.path().to_str().unwrap());
+    let build_name = format!("t369b{}", std::process::id());
+    let build = s.0.path().join(&build_name);
+    std::os::unix::fs::symlink("/bin/bash", &build).unwrap();
+    let names = ("CDO_SLOT_BUILD_NAMES", build_name.as_str());
+    let cap = ("CDO_SLOT_TIMED_WAIT_S", "2");
+    let worker = sleeper();
+    let pid = worker.id().to_string();
+    let bound = ["acquire", "cdo-gate", "gate", "--bind", &pid];
+    let hand = ["acquire", "lane", "by hand"];
+    let run = ["run", "lane", "cmd", "--", "echo", "ran"];
+    let timed = [
+        "acquire",
+        "orchestrator",
+        "speed",
+        "--bind",
+        &pid,
+        "--timed",
+    ];
+    let refuses = |args: &[&str], env: &[(&str, &str)], want: &str| {
+        let (code, text) = s.run("A", args, env);
+        assert_eq!(code, Some(6), "{args:?}: {text}");
+        assert!(text.contains(want), "{args:?}: {text}");
+        assert!(!text.contains("\nran"), "{text}");
+        assert_eq!(
+            s.probe(),
+            "held=0 own=0 timed=0",
+            "{args:?}: something held"
+        );
+    };
+    let scan = "cannot scan for build processes";
+
+    // No build runs: a failed scan must not read as "none".
+    let failed = ("CDO_SLOT_TEST_SCAN_FAIL", "scan");
+    for args in [&bound[..], &hand[..], &run[..]] {
+        refuses(args, &[at17, names, cap, failed], scan);
+    }
+    refuses(&timed, &[names, cap, failed], scan);
+    // The hold's filter fails: no build left to see.
+    let filter = ("CDO_SLOT_TEST_SCAN_FAIL", "filter");
+    for args in [&bound[..], &hand[..], &run[..]] {
+        refuses(
+            args,
+            &[at17, names, cap, filter],
+            "cannot filter the build processes",
+        );
+    }
+    // A scan that dies after its first lines (a build seen, no `end`).
+    let sleep: [&std::ffi::OsStr; 2] = ["-c".as_ref(), "sleep 600; true".as_ref()];
+    let _running = stand_in(&s, &build, &sleep);
+    let partial = ("CDO_SLOT_TEST_SCAN_FAIL", "partial");
+    for args in [&bound[..], &hand[..], &run[..]] {
+        refuses(args, &[at17, names, cap, partial], scan);
+    }
+    refuses(&timed, &[names, cap, partial], scan);
+    // Precondition: the same starts with a whole scan see the build (and not a scan
+    // failure).
+    refuses(
+        &hand,
+        &[at17, names, cap],
+        "build processes still running after 2 s",
+    );
+}
+
 /// ⟨TLS-325⟩ In a small container a bound acquire and a `run` take the slot first (the
 /// guard then refuses new builds), then wait for the cargo builds already running. With
 /// a floor of 0 (land's) and without `--timeout` too. A build still there at the cap:

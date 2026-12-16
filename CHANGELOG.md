@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-369: a failed scan for build processes read as "no builds running")
+
+- `cdo-slot`'s wait for running builds (a timed start's drain, and a small container's hold)
+  runs inside a condition, so `set -e` was off there. A scan that failed (`/proc` unreadable, a
+  `pgrep` error, an entry-record folder that cannot be listed) or a failed hold filter left an
+  empty list. The wait then counted its grace and started the hold or the timing beside a build
+  it never saw. Now each step checks its own status. The scan ends with an `end` line, and a
+  scan that stops before it, even after its first lines, refuses: exit 6, "cannot scan for build
+  processes" (or "cannot filter ..."), with nothing held. Test hook `CDO_SLOT_TEST_SCAN_FAIL`
+  (`scan`, `partial`, `filter`). Test: `cdo_slot_a_failed_build_scan_refuses`.
+
 ### Fixed (TLS-352: a hold taken by hand in a small container did not wait for running builds)
 
 - In a small container (`mem_small`, such as the Snapdragon's 17 GB), a bound `cdo-slot acquire`

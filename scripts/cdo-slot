@@ -316,6 +316,7 @@ glob_quote() { sed 's/[][*?\\]/\\&/g' <<<"$1"; }
 # test-hooks: CDO_SLOT_TEST_PAUSE_COMMIT_S CDO_SLOT_TEST_PAUSE_COMMITTED_S CDO_SLOT_TEST_UNREADABLE_PID
 # test-hooks: CDO_SLOT_TEST_REFUSE_HOLDER CDO_SLOT_TEST_FDINFO_UNREADABLE
 # test-hooks: CDO_SLOT_TEST_KEEPER_OWNER
+# test-hooks: CDO_SLOT_TEST_SCAN_FAIL
 test_pause() {
     : >"$dir/paused.$$"
     local w go="$dir/${2:-resume}"
@@ -1399,9 +1400,10 @@ script_operand() {
     done
 }
 script_builds() {
-    local d a i
+    local d a i read=0
     for d in /proc/[0-9]*; do
         mapfile -d '' -t a 2>/dev/null <"$d/cmdline" || continue
+        read=1
         ((${#a[@]})) || continue
         i=0
         case "${a[0]##*/}" in
@@ -1415,6 +1417,9 @@ script_builds() {
             *" ${a[i]##*/} "*) echo "${d#/proc/} ${a[i]##*/}" ;;
         esac
     done
+    # ⟨TLS-369⟩ No process's argv read (this shell's own included): /proc was
+    # not readable, which is no empty scan.
+    ((read))
 }
 # foreign_builds <pid>: the running build processes (CDO_SLOT_BUILD_NAMES, matched
 # by exact name with `pgrep -x`: a `-f` pattern would match this script's own
@@ -1434,7 +1439,7 @@ script_builds() {
 # slot (a ticket seen once may be a waiter about to get in or leave). It still
 # counts as a build (a `cargo nextest` with one test parked runs others).
 foreign_builds() {
-    local root=$1 line=" " parked=" " q s p name t w
+    local root=$1 line=" " parked=" " q s p name t w scanned=0
     local -A waiter_of=()
     q=$root
     while [[ "$q" =~ ^[1-9][0-9]*$ ]]; do
@@ -1465,6 +1470,8 @@ foreign_builds() {
         done
     done
     while read -r p name _; do
+        # ⟨TLS-369⟩ The producer's last line: the whole scan ran.
+        [[ "$p" != end ]] || { scanned=1; continue; }
         [[ -n "$p" ]] || continue
         alive "$p" || continue
         [[ "$line" == *" $p "* ]] && continue
@@ -1482,10 +1489,21 @@ foreign_builds() {
             while read -r w; do echo "$p $name $w"; done <<<"${waiter_of[$p]%$'\n'}"
         fi
     done < <(
+        # ⟨TLS-369⟩ Every step of the scan checks its own status: a failed one
+        # ends the producer before its last line (`end`), and foreign_builds
+        # fails. Never an empty or partial scan read as "no builds".
+        [[ "${CDO_SLOT_TEST_SCAN_FAIL:-}" != scan ]] || exit 1
+        local ps rc
         for name in $build_names; do
-            for p in $(pgrep -x -- "$name" || true); do echo "$p $name"; done
+            # pgrep: 1 = none found; 2 and 3 are errors.
+            ps=$(pgrep -x -- "$name") && rc=0 || rc=$?
+            ((rc <= 1)) || exit 1
+            for p in $ps; do echo "$p $name"; done
         done
-        script_builds
+        # Test hook: a scan that dies after its first lines (a producer killed
+        # mid-scan).
+        [[ "${CDO_SLOT_TEST_SCAN_FAIL:-}" != partial ]] || exit 1
+        script_builds || exit 1
         # ⟨TLS-135⟩ Every live recorded build entry point (the entry process
         # itself, never what it started: a leaked child of a finished run holds
         # nothing up), unless it says it is quiet (`quiet on`: it waits for a
@@ -1495,6 +1513,10 @@ foreign_builds() {
         # are read or removed, never a record being written (`write_atomic`'s
         # `.w` file beside it: review r2, sol).
         local n
+        # A record folder that exists but cannot be listed hides its records.
+        for t in "$entries" "$quiet_dir"; do
+            [[ ! -e "$t" || (-d "$t" && -r "$t" && -x "$t") ]] || exit 1
+        done
         # Any other file there (a write's `.w` file left by a killed writer)
         # goes only when old (review r2, Fable).
         find "$entries" "$quiet_dir" -maxdepth 1 -type f -mmin +5 \
@@ -1509,7 +1531,9 @@ foreign_builds() {
                 echo "$p entry"
             fi
         done
+        echo end
     )
+    ((scanned))
 }
 # ⟨TLS-135 review r2, sol⟩ quiet <on|off>: the caller (this process's parent),
 # a recorded entry, says it now only waits for a step it runs in the foreground
@@ -2162,8 +2186,19 @@ wait_builds() {
             wait_why="the process it was to $([[ "$2" == hold ]] && echo bind || echo time) (PID $1) ended or was replaced while it waited for builds"
             return 1
         fi
-        b=$(foreign_builds "$1")
-        [[ "$2" != hold ]] || b=$(awk -v n=" $build_names " 'index(n, " " $2 " ")' <<<"$b")
+        # ⟨TLS-369⟩ Every caller runs this in a condition, so `set -e` is off
+        # here: a failed step must refuse by itself, never leave `b` empty.
+        if ! b=$(foreign_builds "$1"); then
+            wait_why="cannot scan for build processes (/proc, pgrep or the entry records failed); nothing started beside a build it could not see"
+            return 1
+        fi
+        if [[ "$2" == hold ]] && ! b=$(
+            awk -v n=" $build_names " 'index(n, " " $2 " ")' <<<"$b" &&
+                [[ "${CDO_SLOT_TEST_SCAN_FAIL:-}" != filter ]]
+        ); then
+            wait_why="cannot filter the build processes it found; nothing started beside a build it could not see"
+            return 1
+        fi
         awake_read
         [[ -z "$awake_msg" ]] || echo "cdo-slot:$label $awake_msg"
         now=$awake_us
