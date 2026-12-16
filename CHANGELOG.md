@@ -33,19 +33,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A source dependency's guards follow the symbols it was built with. One built without
     FEATURE has only `Calc(Text)`, yet a workspace call under its own `#if FEATURE` narrowed to
     `Calc(Integer)`.
-- Now both narrow only where ENG-651's `same_symbols` holds: the same app, the workspace, and no
-  file of either side with its own `#define`/`#undef` (`routine_outside_call_build`).
-  Elsewhere the overloads stay candidates. For the own-`#define` pair above, `prove` now reads
-  `unknown` where it read two definite false answers. alc's exact answer needs the file's own
-  `#define`s read, which ENG-660 adds.
+- Now both narrow only where ENG-651's `same_symbols` holds (the same app, the workspace, and no
+  file of either side with its own `#define`/`#undef`), or for a call inside one dependency app,
+  as before: its guards and call sites read the symbols that app was built with, as Base App's
+  `#if not CLEANxx` overload pairs do (`overload_outside_call_build`). A dependency's files are
+  not scanned for `#define` (ENG-660), so this stays narrowing only.
+  Elsewhere the build filter keeps the overloads. For the own-`#define` pair above, `prove` now
+  reads `unknown` where it read two definite false answers. alc's exact answer needs the file's
+  own `#define`s read, which ENG-660 adds.
+- A candidate the filter keeps only because its build is not judged (its guards contradict
+  the call's, but the two read different symbols) is never picked over another: not by the
+  argument types, and not by an extension's own-object tie. Either could make a routine the
+  call's build lacks its exact route (sol r1: an unconditional `Calc(Variant)` beside
+  `Calc(Integer)` under `#if FEATURE`, in a file with an unrelated `#define`). Such a set stays
+  ambiguous (`unknown`).
 - A page's or report's procedure in no build of the call (`procedure SetTableView` under `#if
   FEATURE`, called under `#if not FEATURE`) was bound again by the `PreserveArityMismatch`
   fallback after the scan had dropped it. The platform `SetTableView` (alc: the one that binds
-  there) was never reached. Now such a fallback hit means "absent": the instance builtin
-  answers. A call whose build has the procedure still binds it.
+  there) was never reached. Now such a fallback hit means "absent": the next object bearing the
+  name gives its diagnostic, or else the instance builtin answers. A call whose build has the
+  procedure, with arguments that fit it, still binds it.
 - Tests: `tests/cli/cli_eng653_overload_build.rs` (a table's and a table extension's own
   `#define`, a source dependency's overloads, a page's and a report's `SetTableView` in and out
-  of the build), each guard with a discrimination proof.
+  of the build, candidates of unjudged files never picked, a call inside a dependency still
+  narrowed), each guard with a discrimination proof.
 - Not fixed here: a page's or report's procedure under `#if` that hides a builtin binds a call
   with no `#if` in every build, where the other build runs the platform method (ENG-659).
 

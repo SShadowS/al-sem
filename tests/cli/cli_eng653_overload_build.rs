@@ -392,3 +392,239 @@ fn a_dependencys_overloads_follow_its_own_build() {
     // Never a definite `no`: `Calc(Text)` is the one the dependency has.
     assert_ne!(got[0], "no");
 }
+
+const DEP3_GUID: &str = "e653e653-0000-4000-8000-0000000000df";
+
+/// Opus r1: a call INSIDE a dependency still narrows by its build. Its guards and its call
+/// sites read the symbols that app was built with, as Base App's `#if not CLEANxx` overload
+/// pairs do. `Calc(Integer)` is under `#if not CLEAN25`, `Calc(Text)` under `#else`, and the
+/// dependency's own call `R.Calc(1)` sits under `#if not CLEAN25`: only `Calc(Integer)` is in
+/// that call's build. Unnarrowed, the two are `#if` alternatives that the argument types may not
+/// choose between (`has_build_alternatives`), so the call would be ambiguous.
+///
+/// Discrimination (2026-12-16): `overloads_judged_by_build` without its dependency-app arm fails
+/// this (both `unknown`); restored, passes.
+#[test]
+fn a_call_inside_a_dependency_narrows_by_its_build() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"e653e653-0000-4000-8000-000000000656","name":"ENG653D","publisher":"t","version":"1.0.0.0","dependencies":[{{"id":"{DEP3_GUID}","name":"Dep653c","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("src/a.al"),
+        r#"codeunit 50670 "OBY Mgt"
+{
+    procedure ViaDep()
+    var
+        M: Codeunit "OBE Mgt";
+    begin
+        M.DoCalc();
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let table = |id: u32, name: &str| {
+        format!(
+            r#"{{"Id":{id},"Name":"{name}","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}"#
+        )
+    };
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","Tables":[{},{},{}],"Codeunits":[{{"Id":70673,"Name":"OBE Mgt","Methods":[{{"Name":"DoCalc","Parameters":[]}}]}}],"AppId":"{DEP3_GUID}","Name":"Dep653c","Publisher":"probe","Version":"1.0.0.0"}}"#,
+        table(70670, "OBE Entry"),
+        table(70671, "OBE IntLog"),
+        table(70672, "OBE TextLog"),
+    );
+    let log = |id: u32, name: &str| {
+        format!(
+            "table {id} \"{name}\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n"
+        )
+    };
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_Dep653c_1.0.0.0.app"),
+        DEP3_GUID,
+        "Dep653c",
+        "1.0.0.0",
+        &symbols,
+        &[
+            (
+                "src/Entry.Table.al",
+                r#"table 70670 "OBE Entry"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+#if not CLEAN25
+    procedure Calc(a: Integer)
+    var
+        L: Record "OBE IntLog";
+    begin
+        L.Insert();
+    end;
+#else
+    procedure Calc(a: Text)
+    var
+        L: Record "OBE TextLog";
+    begin
+        L.Insert();
+    end;
+#endif
+}
+"#,
+            ),
+            ("src/IntLog.Table.al", log(70671, "OBE IntLog").as_str()),
+            ("src/TextLog.Table.al", log(70672, "OBE TextLog").as_str()),
+            (
+                "src/Mgt.Codeunit.al",
+                r#"codeunit 70673 "OBE Mgt"
+{
+    procedure DoCalc()
+    var
+        R: Record "OBE Entry";
+    begin
+#if not CLEAN25
+        R.Calc(1);
+#endif
+    end;
+}
+"#,
+            ),
+        ],
+        "",
+    );
+    let got = answers(
+        t.path(),
+        &[("ViaDep", "OBE IntLog"), ("ViaDep", "OBE TextLog")],
+    );
+    assert_eq!(got, ["yes", "no"], "IntLog, then TextLog");
+}
+
+/// sol r1: files that set an UNRELATED symbol (`#define OTHER`), so no build is judged there.
+/// Nothing defines FEATURE: a call under `#if not FEATURE` has only `Calc(Variant)` and only
+/// the table's `P()` (plain `#if` semantics).
+const UNSURE_TABLE: &str = r#"#define OTHER
+table 50663 "OV Entry"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    procedure Calc(a: Variant)
+    var
+        L: Record "OV VarLog";
+    begin
+        L.Insert();
+    end;
+#if FEATURE
+    procedure Calc(a: Integer)
+    var
+        L: Record "OV IntLog";
+    begin
+        L.Insert();
+    end;
+#endif
+#if not FEATURE
+    procedure P()
+    var
+        L: Record "OV BaseLog";
+    begin
+        L.Insert();
+    end;
+#endif
+}
+"#;
+
+const UNSURE_EXT: &str = r#"#define OTHER
+tableextension 50664 "OV X" extends "OV Entry"
+{
+#if FEATURE
+    procedure P()
+    var
+        L: Record "OV ExtLog";
+    begin
+        L.Insert();
+    end;
+#endif
+    procedure TieOff()
+    begin
+#if not FEATURE
+        P();
+#endif
+    end;
+}
+"#;
+
+const UNSURE_CALLER: &str = r#"codeunit 50665 "OV Mgt"
+{
+    procedure VarOff()
+    var
+        R: Record "OV Entry";
+    begin
+#if not FEATURE
+        R.Calc(1);
+#endif
+    end;
+}
+"#;
+
+/// sol r1: a candidate that may be absent from the call's build is never the one picked. Where
+/// the build is not judged (`same_symbols` fails), the old filter's drop is gone, so:
+/// - the argument types would pick `Calc(Integer)` (absent here) over `Calc(Variant)`;
+/// - the extension's own `P()` (absent here) would hide the table's.
+///
+/// Both stay ambiguous instead: `unknown`, never the absent body's definite answer.
+///
+/// Discrimination (2026-12-16): without the unsure check before the argument-type pick,
+/// `VarOff` reads `OV IntLog` yes, `OV VarLog` no; without it in the extension tie, `TieOff`
+/// reads `OV ExtLog` yes, `OV BaseLog` no; each restored, passes.
+#[test]
+fn a_candidate_maybe_absent_from_the_build_is_never_picked() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e653e653-0000-4000-8000-000000000655","name":"ENG653U","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    let logs: String = [
+        (50666, "OV VarLog"),
+        (50667, "OV IntLog"),
+        (50668, "OV BaseLog"),
+        (50669, "OV ExtLog"),
+    ]
+    .iter()
+    .map(|(id, name)| {
+        format!(
+            "table {id} \"{name}\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n"
+        )
+    })
+    .collect();
+    for (file, text) in [
+        ("t.al", UNSURE_TABLE),
+        ("x.al", UNSURE_EXT),
+        ("c.al", UNSURE_CALLER),
+        ("logs.al", logs.as_str()),
+    ] {
+        std::fs::write(ws.join("src").join(file), text).unwrap();
+    }
+    let got = answers(
+        t.path(),
+        &[
+            ("VarOff", "OV VarLog"),
+            ("VarOff", "OV IntLog"),
+            ("TieOff", "OV BaseLog"),
+            ("TieOff", "OV ExtLog"),
+        ],
+    );
+    assert_eq!(
+        got,
+        ["unknown", "unknown", "unknown", "unknown"],
+        "VarOff, then TieOff (ENG-660: yes, no, yes, no)"
+    );
+}
