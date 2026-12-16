@@ -45,7 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   draining timing and beside a worker's id lock. Test hook `CDO_SLOT_TEST_PAUSE_RELEASE_S` (between the scan and
   the keeper's end). Seven older tests released a hold under a running or starting timing: the four that end a hold
   mid-timing on purpose now end it by its keeper (`end_hold_by_its_keeper`), and the cleanups of three tests wait
-  for the timing to end first.
+  for the timing to end first. Four land tests released another owner's timed hold as cleanup with its timing
+  live; they now let it end with the timer it is bound to.
 
 ### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 
