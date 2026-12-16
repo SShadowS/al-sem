@@ -533,6 +533,7 @@ impl WorkspaceSession {
                             pf.provenance.tier,
                             &pf.virtual_path,
                             &pf.file,
+                            crate::program::build::sets_own_symbols(&pf.text),
                         )
                     }
                 };

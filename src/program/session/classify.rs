@@ -35,8 +35,9 @@ use crate::snapshot::TrustTier;
 /// Bumped whenever the encoding or [`EXCLUDED`] changes. Hashed first, so two
 /// versions never compare equal. 2 (ENG-152): interface references encode
 /// their app and `inferred`. 3 (ENG-167): a subscriber attribute encodes its
-/// `element_text`. 4 (ENG-625): a field encodes `conditional`.
-pub const DECL_PROJECTION_VERSION: u32 = 4;
+/// `element_text`. 4 (ENG-625): a field encodes `conditional`. 5 (ENG-651): a file encodes
+/// whether it sets symbols itself (`#define`/`#undef`).
+pub const DECL_PROJECTION_VERSION: u32 = 5;
 
 /// The fields the projection leaves out, and only these: the positions of a
 /// declaration (they move with every edit above it; the location domains of
@@ -756,10 +757,14 @@ pub fn decl_projection(
     tier: TrustTier,
     virtual_path: &str,
     file: &AlFile,
+    sets_own_symbols: bool,
 ) -> DeclProjection {
     let packed = summarize_file(app, tier, virtual_path, file);
     let mut h = ProjectionHasher::new();
     h.tag(b'F');
+    // ENG-651: whether the file sets symbols itself (`ProgramGraph::own_symbol_objects`):
+    // calls in other files compare builds with its routines only when it does not.
+    sets_own_symbols.classify(&mut h);
     packed.objects.classify(&mut h);
     packed.routines.classify(&mut h);
     h.len(packed.routine_meta.len());

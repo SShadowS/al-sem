@@ -313,6 +313,7 @@ mod cli_eng624_value_places;
 mod cli_eng625_conditional_fields;
 mod cli_eng628_old_version_hits;
 mod cli_eng639_with_frames;
+mod cli_eng651_conditional_table_procedure;
 mod cli_eng80_error_scope;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;

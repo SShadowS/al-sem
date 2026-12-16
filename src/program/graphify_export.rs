@@ -1204,6 +1204,7 @@ mod tests {
             lookup_pages: Default::default(),
             no_implicit_with_apps: Default::default(),
             compiled_symbols: Default::default(),
+            own_symbol_objects: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         };
@@ -1380,6 +1381,7 @@ mod tests {
             lookup_pages: Default::default(),
             no_implicit_with_apps: Default::default(),
             compiled_symbols: Default::default(),
+            own_symbol_objects: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         };
