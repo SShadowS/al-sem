@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
+
+- A timed start publishes its hold before its one commit point, and its timing start, go or commit
+  can still fail and give that hold back. A start holding the hold's `CDO_SLOT_TOKEN` was told
+  "already yours" (exit 4) in that window. Now a timed start's fresh hold is marked
+  (`draining.<hid>`, TLS-352's marker) in any container, until its commit is written. `acquire`
+  removes the mark right after the commit, and `run` removes it before its command starts. In
+  between, a share gets "still starting" (exit 6, or it waits with `--wait`). A start that dies
+  first leaves the mark behind, and the next hold taken sweeps it away.
+- "Already timed" (exit 4, or a nested `run --timed` running its command under the timing) proved
+  only a final timing, not that its hold still stood. Now the timing record names its hold
+  (`hold=<hid>`), and a committed timing is `final` only while that hold's id lock is held and the
+  hold is not still starting. Otherwise it is `holdless`, and the start is refused (exit 6, "has
+  no hold standing"). `holdless` only ever refuses: it is never read as "already timed", and an
+  unrelated timed start still meets it as a running timing. **A timing record written by an older
+  cdo-slot has no `hold=` line, so it reads as `holdless` and is refused on purpose.** Such a
+  record exists only while a timing started before this change is still running; it is never
+  guessed final. Test: `cdo_slot_a_timed_hold_is_final_only_at_its_commit`.
+
 ### Fixed (TLS-369: a failed scan for build processes read as "no builds running")
 
 - `cdo-slot`'s wait for running builds (a timed start's drain, and a small container's hold)
