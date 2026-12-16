@@ -1088,6 +1088,151 @@ fn a_keeper_ends_when_its_test_owner_ends() {
     });
 }
 
+/// The admission tokens left in slot `s`'s `admit/` folder (none when it has none).
+fn admit_files(s: &Slot) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(s.dir().join("admit"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// ⟨TLS-350⟩ A keeper starts only for an admitted acquire of its own slot folder.
+/// A real acquire's keeper consumed its token (none is left); the hold released,
+/// a hand `_keep hold` with that keeper's own CS_* environment refuses (exit 6,
+/// "not admitted"), takes nothing and leaves no keeper. A token of folder `s`,
+/// whose writer lives, admits no keeper started for folder `g` (exit 6, nothing in
+/// `g`), and `g`'s keeper does not touch it.
+///
+/// Proof: /work/.al-sem/tools-notes/tls350/proofs.md.
+#[test]
+fn cdo_slot_a_keeper_starts_only_for_its_admission() {
+    let s = Slot::new();
+    let (code, text) = s.run("A", &["acquire", "t350", "real"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let hold = b"_keep\0hold\0";
+    let k = keepers(&s, hold);
+    assert_eq!(k.len(), 1, "precondition: the real keeper");
+    let env = std::fs::read(format!("/proc/{}/environ", k[0])).unwrap();
+    let copied: Vec<(String, String)> = env
+        .split(|b| *b == 0)
+        .filter_map(|v| {
+            let text = String::from_utf8_lossy(v);
+            let (k, v) = text.split_once('=')?;
+            k.starts_with("CS_").then(|| (k.to_owned(), v.to_owned()))
+        })
+        .collect();
+    assert!(
+        copied.iter().any(|(k, _)| k == "CS_ADMIT"),
+        "the keeper got its token: {copied:?}"
+    );
+    assert_eq!(
+        admit_files(&s),
+        Vec::<String>::new(),
+        "the token was consumed"
+    );
+    let (code, text) = s.run("A", &["release"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(s.wait_free(), "precondition: released");
+
+    let pairs: Vec<(&str, &str)> = copied
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let (code, text) = s.run("A", &["_keep", "hold"], &pairs);
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("not admitted"), "{text}");
+    assert_eq!(s.run("probe", &["status"], &[]).0, Some(0), "still free");
+    assert!(keepers(&s, hold).is_empty(), "no keeper left");
+
+    // Another folder: a live writer's token in `s`, a keeper for `g`.
+    let g = Slot::new();
+    let writer = sleeper();
+    let start = live_start_of(writer.id()).unwrap();
+    let adm = "0123456789abcdef0123456789abcdef";
+    std::fs::create_dir_all(s.dir().join("admit")).unwrap();
+    std::fs::write(
+        s.dir().join("admit").join(adm),
+        format!("hold {} {start}\n", writer.id()),
+    )
+    .unwrap();
+    let wpid = writer.id().to_string();
+    let ready = g.0.path().join("ready");
+    let ready = ready.display().to_string();
+    let (code, text) = g.run(
+        "A",
+        &["_keep", "hold"],
+        &[
+            ("CS_ADMIT", adm),
+            ("CS_WRITER", &wpid),
+            ("CS_WRITER_START", &start),
+            ("CS_OWNER", "t350"),
+            ("CS_REASON", "other folder"),
+            ("CS_TOKEN", "t"),
+            ("CS_READY", &ready),
+        ],
+    );
+    assert_eq!(code, Some(6), "{text}");
+    assert!(text.contains("not admitted"), "{text}");
+    assert_eq!(g.run("probe", &["status"], &[]).0, Some(0), "g still free");
+    assert!(keepers(&g, hold).is_empty(), "no keeper in g");
+    assert_eq!(admit_files(&s), [adm], "s's token untouched");
+}
+
+/// ⟨TLS-350⟩ Tokens do not pile up. A keeper that never consumed its token (held
+/// in its first moment past the spawner's wait: CDO_SLOT_TEST_PAUSE_KEEPER_S with
+/// CDO_SLOT_TEST_SPAWN_STEPS=1) leaves none: its spawner removes it. The next
+/// spawn sweeps every token, and taken token, whose writer is dead, and keeps one
+/// whose writer lives.
+///
+/// Proof: /work/.al-sem/tools-notes/tls350/proofs.md.
+#[test]
+fn cdo_slot_admission_tokens_do_not_pile_up() {
+    let s = Slot::new();
+    let (code, text) = s.run(
+        "A",
+        &["acquire", "t350", "keeper never starts"],
+        &[
+            ("CDO_SLOT_TEST_SPAWN_STEPS", "1"),
+            ("CDO_SLOT_TEST_PAUSE_KEEPER_S", "60"),
+        ],
+    );
+    assert_ne!(code, Some(0), "{text}");
+    assert_eq!(admit_files(&s), Vec::<String>::new(), "{text}");
+    assert!(
+        keepers(&s, b"_keep\0hold\0").is_empty(),
+        "its keeper was ended"
+    );
+
+    // A writer that has ended (its PID, reaped; start time "1" matches no process).
+    let gone = {
+        let mut c = std::process::Command::new("true").spawn().unwrap();
+        let pid = c.id();
+        c.wait().unwrap();
+        pid
+    };
+    let writer = sleeper();
+    let start = live_start_of(writer.id()).unwrap();
+    let admit = s.dir().join("admit");
+    let dead_tok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let dead_used = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.used.123";
+    let live_tok = "cccccccccccccccccccccccccccccccc";
+    std::fs::write(admit.join(dead_tok), format!("hold {gone} 1\n")).unwrap();
+    std::fs::write(admit.join(dead_used), format!("hold {gone} 1\n")).unwrap();
+    std::fs::write(
+        admit.join(live_tok),
+        format!("hold {} {start}\n", writer.id()),
+    )
+    .unwrap();
+    let (code, text) = s.run("A", &["acquire", "t350", "sweeps"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(admit_files(&s), [live_tok], "{text}");
+}
+
 /// ⟨TLS-178⟩ The use of the keeper hook, not only the hook: an acquire started
 /// the way every slot test starts one (`Slot::cmd`, through
 /// `crate::clean_env`) gives its keeper `CDO_SLOT_TEST_KEEPER_OWNER` = this

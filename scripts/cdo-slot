@@ -163,6 +163,20 @@
 # cdo-slot's callers outside the set (build-entry, ci-steps, cdo-gate,
 # cdo-before-after, land, ir-cache-acceptance); an edit inside cdo-gate's
 # pass_scripts table, gate-env, gate-inert, tests and docs may land with it.
+#
+# ⟨TLS-350⟩ The keeper's admission. A keeper (`_keep hold|timed`) starts only for an
+# acquire admitted to this exact slot folder: spawn_keeper, reached only after the
+# queue, timing and memory checks (a hold) or under the timing gate (a timing),
+# writes a one-time token `admit/<id>` naming the kind and its own PID and start time,
+# and hands the id over (CS_ADMIT). The keeper consumes it with one rename in its own
+# folder before it takes or writes anything, and goes on only when the kind matches
+# and that writer is the live CS_WRITER; else it exits 6 having taken nothing. So a
+# hand `_keep` with a copied environment, a keeper aimed at another folder and a
+# second keeper of one admission take nothing. A token whose keeper never consumed it
+# is removed by its spawner, and any whose writer is dead by the next spawn.
+# The design's scope: the slot keeps cooperating sessions from mistakes. Its files
+# are not a security boundary; whoever can write this folder can also write a token
+# or remove a lock.
 set -euo pipefail
 
 usage() {
@@ -929,6 +943,9 @@ keeper() {
             eval "exec $fd>&-"
         fi
     done
+    # ⟨TLS-350⟩ Admitted, or nothing taken and nothing written (the header):
+    # before it reads any other handed-over value.
+    admit_consume "$1" || exit 6
     me_session=$CS_SESSION me_pid=$CS_PID bind=$CS_BIND bind_start=$CS_BIND_START
     [[ "${CS_PUB_DEADLINE:-}" =~ ^[1-9][0-9]{0,20}$ ]] && pub_deadline=$CS_PUB_DEADLINE
     [[ "${CS_PUB_DEADLINE_WALL:-}" =~ ^[1-9][0-9]{0,20}$ ]] && pub_deadline_wall=$CS_PUB_DEADLINE_WALL
@@ -991,11 +1008,55 @@ keeper() {
     fi
     exit 0
 }
+# ⟨TLS-350⟩ admit_consume <hold|timed>: take this keeper's one-time token (CS_ADMIT)
+# out of THIS folder's admit/ with one rename, so exactly one keeper can have it,
+# and check it: a regular file naming this kind and the live writer CS_WRITER
+# (CS_WRITER_START). 0: admitted; 1: refused, said on stderr.
+admit_consume() {
+    local adm=${CS_ADMIT:-} used kind wpid wstart
+    if [[ ! "$adm" =~ ^[0-9a-f]{32}$ ]]; then
+        echo "cdo-slot: _keep: not admitted (no admission token); a keeper starts only from an acquire" >&2
+        return 1
+    fi
+    used="$dir/admit/$adm.used.$$"
+    if [[ -L "$dir/admit/$adm" || ! -f "$dir/admit/$adm" ]] || ! mv -T -- "$dir/admit/$adm" "$used" 2>/dev/null; then
+        echo "cdo-slot: _keep: not admitted (no token $adm in $dir/admit: used already, or another slot folder's)" >&2
+        return 1
+    fi
+    read -r kind wpid wstart <"$used" || true
+    rm -f -- "$used"
+    if [[ "$kind" != "$1" || "$wpid" != "${CS_WRITER:-}" || "$wstart" != "${CS_WRITER_START:-}" ]] \
+        || ! alive "$wpid" "$wstart"; then
+        echo "cdo-slot: _keep: not admitted (token $adm is for '$kind' by PID $wpid, this is '$1' for PID ${CS_WRITER:-none}, or that acquire has ended)" >&2
+        return 1
+    fi
+}
+# admit_sweep: remove every token (and a taken one a killed keeper left) whose
+# writer is dead: it can admit nothing. Never a token being written (write_atomic's
+# temporary name is neither shape).
+admit_sweep() {
+    local f kind wpid wstart
+    for f in "$dir"/admit/*; do
+        [[ "${f##*/}" =~ ^[0-9a-f]{32}(\.used\.[0-9]+)?$ && -f "$f" && ! -L "$f" ]] || continue
+        kind="" wpid="" wstart=""
+        read -r kind wpid wstart <"$f" 2>/dev/null || true
+        alive "$wpid" "$wstart" || rm -f -- "$f"
+    done
+}
 # spawn_keeper <hold|timed> <owner> <reason> <token>: start one; 0 with kpid and
 # kid (its id) set; 1 when it did not take its locks (why set for a timing).
 spawn_keeper() {
-    local ready="$dir/ready.$$.$(new_id)" n line
+    local ready="$dir/ready.$$.$(new_id)" n line adm
     kpid="" kid=""
+    # ⟨TLS-350⟩ This admission's one-time token (the header). Tokens of dead
+    # writers go first; this one goes at every return below (consumed or not).
+    adm=$(new_id)$(new_id)
+    if ! mkdir -p "$dir/admit" || ! admit_sweep \
+        || ! write_atomic "$dir/admit/$adm" "$1 $$ $(proc_start $$)"; then
+        rm -f -- "$dir/admit/$adm"
+        why="cannot write its admission token in $dir/admit"
+        return 1
+    fi
     # The timing gate is never the keeper's (review r8, sol: one that stopped
     # before its own descriptor loop kept every later timed start out): a
     # timing keeper starts after the gate is closed (timed_start_now). The
@@ -1005,7 +1066,7 @@ spawn_keeper() {
             CS_OWNER="$2" CS_REASON="$3" CS_TOKEN="$4" CS_BIND="$bind" CS_BIND_START="$bind_start" \
             CS_SESSION="$me_session" CS_PID="$me_pid" CS_PID_START="$(proc_start "${me_pid:-0}")" \
             CS_WRITER="$$" CS_WRITER_START="$(proc_start $$)" CS_READY="$ready" \
-            CS_PUB_DEADLINE="$pub_deadline" CS_PUB_DEADLINE_WALL="$pub_deadline_wall" \
+            CS_PUB_DEADLINE="$pub_deadline" CS_PUB_DEADLINE_WALL="$pub_deadline_wall" CS_ADMIT="$adm" \
             exec setsid bash "$self" _keep "$1" </dev/null >/dev/null 2>"$ready.err"
     ) &
     local child=$!
@@ -1013,7 +1074,7 @@ spawn_keeper() {
     for n in $(seq "${CDO_SLOT_TEST_SPAWN_STEPS:-1200}"); do
         if [[ -s "$ready" ]]; then
             read -r line <"$ready"
-            rm -f "$ready" "$ready.err"
+            rm -f "$ready" "$ready.err" "$dir/admit/$adm"
             if [[ "$line" == fail* ]]; then
                 why=${line#fail }
                 return 1
@@ -1036,7 +1097,7 @@ spawn_keeper() {
             # taken").
             ((krc == 75)) \
                 || why="its keeper ended (exit $krc) before it took its locks: $(tail -n 3 "$ready.err" 2>/dev/null | tr '\n' ' ')"
-            rm -f "$ready" "$ready.err"
+            rm -f "$ready" "$ready.err" "$dir/admit/$adm"
             return 1
         fi
         sleep 0.05
@@ -1046,7 +1107,7 @@ spawn_keeper() {
     # process (review r9, sol); KILL does, and the wait sees it gone.
     kill -KILL "$child" 2>/dev/null || true
     wait "$child" 2>/dev/null || true
-    rm -f "$ready" "$ready.err"
+    rm -f "$ready" "$ready.err" "$dir/admit/$adm"
     why="its keeper did not start"
     return 1
 }
