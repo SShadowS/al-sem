@@ -44,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   object's `protected var`), so `with Other do exit(IsEmpty)` in a table extension answers `yes`.
   A `with` on a table that lacks the name now decides bare calls (`Message`, `Error`, a call to
   the object's own procedure) as alc does, where they read `unknown` before.
+- Measured (2026-12-16, base 90d3e3f4c): CDO and DO move nothing. Findings stay 2138 / 31216
+  (CDO, primary / all scopes) and 2187 / 31189 (DO), with no fingerprint added or removed and
+  no detector moved. The call graph keeps 46688 (CDO) and 47294 (DO) edges, 0 of them unknown.
+  Speed on CDO: instructions x1.0003 for the build, x0.9999 for the rounds; peak memory x1.020.
 
 ### Fixed (ENG-641: a `GuiAllowed` guard inside a `with` on a table without it is recognized)
 
