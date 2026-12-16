@@ -198,6 +198,10 @@
 # are not a security boundary; whoever can write this folder can also write a token
 # or remove a lock.
 set -euo pipefail
+# ⟨TLS-366 review r1, sol⟩ No job control, even from an inherited SHELLOPTS: with
+# it a background subshell leads its own group, and spawn_keeper's `exec setsid`
+# would fork, so `$child` would not be the keeper (nor its session).
+set +m
 
 usage() {
     sed -n '/^#   acquire/,/^#       hold and just runs/p' "$0" | sed 's/^# \{0,1\}//'
@@ -1141,6 +1145,8 @@ admit_sweep() {
 spawn_keeper() {
     local ready="$dir/ready.$$.$(new_id)" n line adm
     kpid="" kid=""
+    # ⟨TLS-366 review r1, Opus⟩ Only this spawn's signals decide its stop.
+    no_pidfd=0 no_pidfd_left=()
     # ⟨TLS-350⟩ This admission's one-time token (the header). Tokens of dead
     # writers go first; this one goes at every return below (consumed or not).
     adm=$(new_id)$(new_id)
@@ -1205,7 +1211,7 @@ spawn_keeper() {
             ((krc == 75)) \
                 || why="its keeper ended (exit $krc) before it took its locks: $(tail -n 3 "$ready.err" 2>/dev/null | tr '\n' ' ')"
             rm -f "$ready" "$ready.err" "$dir/admit/$adm"
-            no_pidfd_stop
+            no_pidfd_stop "$child"
             return 1
         fi
         sleep 0.05
@@ -1214,15 +1220,17 @@ spawn_keeper() {
     # after it took its locks keeps them, and TERM does not wake a stopped
     # process (review r9, sol); KILL does, and the wait sees it gone.
     # ⟨TLS-365⟩ With its children: a stalled `mv` of it keeps its locks.
-    # ⟨TLS-366⟩ The keeper itself is our own child, not yet reaped (the subshell
-    # execs setsid, which does not fork: with job control off it leads no group),
-    # so its PID cannot be reused before the wait: a plain kill is safe for it
-    # alone, and without a pidfd the wait still ends. Its children go by pidfd.
-    kill -KILL -- "$child" 2>/dev/null || true
+    # ⟨TLS-366 review r1, sol⟩ The keeper too goes by pidfd, never a plain kill:
+    # bash reaps a background child on SIGCHLD (keeping its status for `wait`),
+    # so one that ended on its own may be reaped, its PID reused, before here.
+    # Unsignalled (no pidfd): no wait (it would never end); stop, naming it.
     signal_keeper KILL "$child" "$cstart" "CS_ADMIT=$adm"
+    if ((no_pidfd)); then
+        rm -f "$ready" "$ready.err" "$dir/admit/$adm"
+        no_pidfd_stop "$child"
+    fi
     wait "$child" 2>/dev/null || true
     rm -f "$ready" "$ready.err" "$dir/admit/$adm"
-    no_pidfd_stop
     why="its keeper did not start"
     return 1
 }
@@ -1389,24 +1397,39 @@ session_members() {
 # ran, so the reads were of it. The signal itself goes through the pidfd too,
 # so it reaches that process or nothing (a pidfd never names a reused PID; it
 # does not keep the number from reuse, hence the probe). A check that fails, or
-# a process gone, sends nothing: exit 0. No pidfd (no python3, an old kernel):
+# a process gone, sends nothing: exit 0. No pidfd (an old kernel), a /proc of
+# another PID namespace (its numbers are not pidfd_open's), a signal refused:
 # nothing sent, said on stderr, exit 3; never a bare kill. Bad arguments: 2.
+# Callers count ANY non-zero exit (no python3: 127) as "not signalled".
 # The one place cdo-slot signals another process; `_pidfd_kill` reaches it for
 # the tests. Test hook CDO_SLOT_TEST_PIDFD_SKEW=start|token: after the pidfd
 # opens, the read start time (or environment) does not match, as a reused PID's
-# would; =none: as if there were no pidfd (exit 3).
+# would; =none: as if there were no pidfd (exit 3); =crash: an uncaught error
+# (exit 1).
 # test-hooks: CDO_SLOT_TEST_PIDFD_SKEW
 pidfd_prog='
 import os, signal, sys
+if len(sys.argv) != 7:
+    print("cdo-slot: pidfd_kill: bad arguments", file=sys.stderr)
+    sys.exit(2)
 name, pid, start, sid, mark, skew = sys.argv[1:7]
 sig = {"TERM": signal.SIGTERM, "KILL": signal.SIGKILL}.get(name)
-if sig is None or not pid.isdigit() or int(pid) < 1 or not (start or (sid and mark)):
+if (sig is None or not (pid.isascii() and pid.isdigit()) or len(pid) > 10
+        or int(pid) < 1 or not (start or (sid and mark))):
     print("cdo-slot: pidfd_kill: bad arguments", file=sys.stderr)
     sys.exit(2)
 pid = int(pid)
 try:
+    if os.readlink("/proc/self") != str(os.getpid()):
+        raise OSError("/proc is another PID namespace")
+except OSError as e:
+    print(f"cdo-slot: cannot signal {pid} safely ({e}); nothing sent", file=sys.stderr)
+    sys.exit(3)
+try:
     if skew == "none":
         raise OSError("test hook")
+    if skew == "crash":
+        raise RuntimeError("test hook")
     fd = os.pidfd_open(pid)
 except ProcessLookupError:
     sys.exit(0)
@@ -1438,35 +1461,40 @@ try:
     signal.pidfd_send_signal(fd, sig)
 except ProcessLookupError:
     pass
+except OSError as e:
+    print(f"cdo-slot: cannot signal {pid} ({e})", file=sys.stderr)
+    sys.exit(3)
 '
 pidfd_kill() {
     python3 -I -c "$pidfd_prog" "$1" "$2" "$3" "${4:-}" "${5:-}" "${CDO_SLOT_TEST_PIDFD_SKEW:-}"
 }
 # signal_keeper <signal> <pid> <start> <mark>: the keeper while it is still that
 # process (start time), and every member of its session that carries its mark,
-# each checked again at its signal (pidfd_kill). A helper that had no pidfd sets
-# no_pidfd=1 and adds the PID to no_pidfd_left (it sent nothing; the caller's
-# keeper may still hold).
+# each checked again at its signal (pidfd_kill). A helper that failed (any
+# non-zero exit: it sent nothing) sets no_pidfd=1 and adds "PID:start time" to
+# no_pidfd_left (the caller's keeper may still hold).
 no_pidfd=0
 no_pidfd_left=()
-# no_pidfd_stop: after spawn_keeper's signals, stop loudly when one had no pidfd,
-# naming each process left unsignalled that still runs, for a person to end.
+# no_pidfd_stop <keeper pid>: after spawn_keeper's signals, stop loudly when one
+# could not be sent, naming the keeper and each process left unsignalled that
+# still runs, for a person to end.
 no_pidfd_stop() {
     ((no_pidfd)) || return 0
     local p left=""
+    # Each still the process left (its start time then; review r1, Opus).
     for p in "${no_pidfd_left[@]}"; do
-        if alive "$p"; then left+=" $p"; fi
+        if [[ -n "${p#*:}" ]] && alive "${p%%:*}" "${p#*:}"; then left+=" ${p%%:*}"; fi
     done
-    die "a keeper that did not start could not be ended safely (no pidfd): its processes left unsignalled, which may keep its locks:${left:- none still running}; end them by hand, then check \`$0 status\`"
+    die "a keeper ($1) that did not start could not be ended safely (no pidfd signal): left unsignalled and still running, which may keep its locks:${left:- none}; end them by hand, then check \`$0 status\`"
 }
 signal_keeper() {
     local p rc=0
     pidfd_kill "$1" "$2" "$3" || rc=$?
-    ((rc != 3)) || { no_pidfd=1; no_pidfd_left+=("$2"); }
+    ((rc == 0)) || { no_pidfd=1; no_pidfd_left+=("$2:$3"); }
     for p in $(session_members "$2" "$4"); do
         rc=0
         pidfd_kill "$1" "$p" "" "$2" "$4" || rc=$?
-        ((rc != 3)) || { no_pidfd=1; no_pidfd_left+=("$p"); }
+        ((rc == 0)) || { no_pidfd=1; no_pidfd_left+=("$p:$(proc_start "$p")"); }
     done
     return 0
 }

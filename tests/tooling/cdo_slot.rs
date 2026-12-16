@@ -11839,10 +11839,11 @@ fn bystander_survived(keeper: u32, other: u32) {
 }
 
 /// ⟨TLS-366⟩ cdo-slot signals another process only through `pidfd_kill`: its
-/// code has exactly two `kill -` lines, the test hook's `kill -STOP $$` (itself)
-/// and spawn_keeper's KILL of its own unreaped child; `signal_keeper` calls the
-/// helper for the keeper and each member; the helper's program signals only
-/// through its pidfd (`pidfd_send_signal`, never `os.kill`). A test cannot force
+/// code has one `kill -` line, the test hook's `kill -STOP $$` (itself; review
+/// r1, sol: not even spawn_keeper's own child, which bash may have reaped
+/// already); `signal_keeper` calls the helper for the keeper and each member;
+/// the helper's program signals only through its pidfd (`pidfd_send_signal`,
+/// never `os.kill`), the probe (signal 0) before the signal. A test cannot force
 /// a PID's reuse, so "the checked process is the signalled one" rests on this
 /// row plus the skew rows of [`cdo_slot_pidfd_kill_signals_only_what_it_checked`].
 ///
@@ -11853,14 +11854,15 @@ fn cdo_slot_signals_only_through_a_pidfd() {
     let kills: Vec<&str> = src
         .lines()
         .map(str::trim)
-        .filter(|l| !l.starts_with('#') && l.contains("kill -"))
+        .filter(|l| {
+            !l.starts_with('#')
+                && l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|w| w == "kill")
+        })
         .collect();
     assert_eq!(
         kills,
-        [
-            r#"[[ -z "${CDO_SLOT_TEST_KEEPER_STOP:-}" ]] || kill -STOP $$"#,
-            r#"kill -KILL -- "$child" 2>/dev/null || true"#,
-        ],
+        [r#"[[ -z "${CDO_SLOT_TEST_KEEPER_STOP:-}" ]] || kill -STOP $$"#],
         "a signal outside pidfd_kill"
     );
     let prog = src
@@ -11870,6 +11872,9 @@ fn cdo_slot_signals_only_through_a_pidfd() {
         .0;
     assert!(!prog.contains("os.kill"), "the helper signals by PID");
     assert_eq!(prog.matches("pidfd_send_signal(fd, ").count(), 2, "{prog}");
+    let probe = prog.find("pidfd_send_signal(fd, 0)").expect("the probe");
+    let send = prog.find("pidfd_send_signal(fd, sig)").expect("the signal");
+    assert!(probe < send, "the signal before its probe: {prog}");
     let body = src
         .split_once("\nsignal_keeper() {\n")
         .and_then(|(_, r)| r.split_once("\n}\n"))
@@ -11917,8 +11922,9 @@ fn cdo_slot_pidfd_kill_signals_only_what_it_checked() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(running(k.id()), "signalled on a start time it did not read");
     assert_eq!(kill(&["TERM", &pid, &start], ""), (Some(0), String::new()));
-    let _ = k.wait();
-    assert!(!running(k.id()), "not signalled on its own start time");
+    use std::os::unix::process::ExitStatusExt;
+    let st = k.wait().unwrap();
+    assert_eq!(st.signal(), Some(libc::SIGTERM), "not signalled: {st:?}");
     // Gone (reaped): nothing to signal.
     assert_eq!(kill(&["TERM", &pid, &start], ""), (Some(0), String::new()));
 
@@ -11950,8 +11956,8 @@ fn cdo_slot_pidfd_kill_signals_only_what_it_checked() {
         kill(&["TERM", &pid, "", &sid, &mark], ""),
         (Some(0), String::new())
     );
-    let _ = m.wait();
-    assert!(!running(m.id()), "not signalled as a checked member");
+    let st = m.wait().unwrap();
+    assert_eq!(st.signal(), Some(libc::SIGTERM), "not signalled: {st:?}");
 
     // Bad arguments: an unknown signal, no check at all.
     let n = sleeper();
@@ -11961,67 +11967,101 @@ fn cdo_slot_pidfd_kill_signals_only_what_it_checked() {
     assert!(running(n.id()));
 }
 
-/// ⟨TLS-366⟩ Without a pidfd (test hook CDO_SLOT_TEST_PIDFD_SKEW=none),
-/// spawn_keeper's last failure path still ends its own keeper (a plain kill:
-/// its unreaped child), so its wait ends, and then stops loudly: the keeper's
-/// children were not signalled. The hook's child, which ignores TERM, still
-/// runs (nothing sent to it); it is ended here.
+/// ⟨TLS-366 review r1, sol⟩ An inherited SHELLOPTS with `monitor` does not turn
+/// job control on in cdo-slot: with it, spawn_keeper's background subshell would
+/// lead its own group, `exec setsid` would fork, and the spawner would watch a
+/// launcher that ends at once instead of the keeper. A hold is taken and released.
+///
+/// Proof: /work/.al-sem/tools-notes/tls366/proofs.md.
+#[test]
+fn cdo_slot_job_control_stays_off() {
+    let s = Slot::new();
+    let monitor = [(
+        "SHELLOPTS",
+        "braceexpand:hashall:interactive-comments:monitor",
+    )];
+    let (code, text) = s.run("A", &["acquire", "lane", "monitor"], &monitor);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        s.probe().starts_with("held=1 "),
+        "no hold after the acquire"
+    );
+    let (code, text) = s.run("A", &["release"], &monitor);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(s.wait_free(), "the hold outlived its release");
+}
+
+/// ⟨TLS-366, review r1 sol⟩ When the helper cannot signal (test hook
+/// CDO_SLOT_TEST_PIDFD_SKEW=none: no pidfd, exit 3; =crash: an uncaught error,
+/// exit 1), spawn_keeper's last failure path sends nothing (no plain kill: bash
+/// may have reaped its child already), does not wait (the stopped keeper would
+/// never end), and stops loudly within the bound, naming the keeper and its
+/// child left running, never the bystander (another token). Both still run; they
+/// are ended here, and with them the timing.
 ///
 /// Proof: /work/.al-sem/tools-notes/tls366/proofs.md.
 #[test]
 fn cdo_slot_a_keeper_without_a_pidfd_ends_with_no_hang() {
-    let s = Slot::new();
-    assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
-    let tm = sleeper();
-    let tpid = tm.id().to_string();
-    let (code, text) = s.run(
-        "A",
-        &["acquire", "lane", "stopped", "--bind", &tpid, "--timed"],
-        &[
-            ("CDO_SLOT_TEST_KEEPER_STOP", "1"),
-            ("CDO_SLOT_TEST_SPAWN_STEPS", "40"),
-            ("CDO_SLOT_TEST_KEEPER_CHILD", "600"),
-            ("CDO_SLOT_TEST_PIDFD_SKEW", "none"),
-        ],
-    );
-    assert_eq!(code, Some(1), "{text}");
-    assert!(
-        text.contains("could not be ended safely (no pidfd)"),
-        "{text}"
-    );
-    let (keeper, child, other) = keeper_child(&s);
-    // The message names the child left running, for a person to end, and
-    // neither the keeper (ended) nor the bystander (another token).
-    let list = text
-        .split_once("may keep its locks:")
-        .and_then(|(_, r)| r.split_once(';'))
-        .map_or("", |(l, _)| l);
-    let named: Vec<u32> = list
-        .split(|c: char| !c.is_ascii_digit())
-        .filter_map(|w| w.parse().ok())
-        .collect();
-    assert!(named.contains(&child), "{text}");
-    assert!(
-        !named.contains(&keeper) && !named.contains(&other),
-        "{text}"
-    );
-    assert!(!running(keeper), "its own keeper outlived the plain kill");
-    assert!(
-        running(child),
-        "the keeper's child was signalled without a pidfd"
-    );
-    // SAFETY: kill(2) on the hook's child and bystander, just seen running.
-    unsafe {
-        libc::kill(child as libc::pid_t, libc::SIGKILL);
-        libc::kill(other as libc::pid_t, libc::SIGKILL);
+    for skew in ["none", "crash"] {
+        let s = Slot::new();
+        assert_eq!(s.run("A", &["acquire", "lane", "by hand"], &[]).0, Some(0));
+        let tm = sleeper();
+        let tpid = tm.id().to_string();
+        let t0 = std::time::Instant::now();
+        let (code, text) = s.run(
+            "A",
+            &["acquire", "lane", "stopped", "--bind", &tpid, "--timed"],
+            &[
+                ("CDO_SLOT_TEST_KEEPER_STOP", "1"),
+                ("CDO_SLOT_TEST_SPAWN_STEPS", "40"),
+                ("CDO_SLOT_TEST_KEEPER_CHILD", "600"),
+                ("CDO_SLOT_TEST_PIDFD_SKEW", skew),
+            ],
+        );
+        let took = t0.elapsed();
+        assert_eq!(code, Some(1), "{skew}: {text}");
+        assert!(took.as_secs() < 60, "{skew}: took {took:?}");
+        assert!(
+            text.contains("could not be ended safely (no pidfd signal)"),
+            "{skew}: {text}"
+        );
+        let (keeper, child, other) = keeper_child(&s);
+        assert!(
+            text.contains(&format!("a keeper ({keeper})")),
+            "{skew}: {text}"
+        );
+        let list = text
+            .split_once("may keep its locks:")
+            .and_then(|(_, r)| r.split_once(';'))
+            .map_or("", |(l, _)| l);
+        let named: Vec<u32> = list
+            .split(|c: char| !c.is_ascii_digit())
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        assert!(
+            named.contains(&keeper) && named.contains(&child),
+            "{skew}: {text}"
+        );
+        assert!(!named.contains(&other), "{skew}: {text}");
+        assert!(running(keeper), "{skew}: the keeper was signalled");
+        assert!(running(child), "{skew}: the keeper's child was signalled");
+        // SAFETY: kill(2) on the hook's keeper, child and bystander, just seen
+        // running (the keeper is stopped: only KILL ends it).
+        unsafe {
+            libc::kill(keeper as libc::pid_t, libc::SIGKILL);
+            libc::kill(child as libc::pid_t, libc::SIGKILL);
+            libc::kill(other as libc::pid_t, libc::SIGKILL);
+        }
+        until("the keeper and its child ended", &|| {
+            !running(keeper) && !running(child)
+        });
+        until("the timing ended with them", &|| {
+            s.probe() == "held=1 own=0 timed=0"
+        });
+        drop(tm);
+        assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+        assert!(s.wait_free());
     }
-    until("the keeper's child ended", &|| !running(child));
-    until("the child's timing ended with it", &|| {
-        s.probe() == "held=1 own=0 timed=0"
-    });
-    drop(tm);
-    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
-    assert!(s.wait_free());
 }
 
 /// ⟨TLS-135 review r9 Fable, r10 sol⟩ Under one timed `run`, a nested

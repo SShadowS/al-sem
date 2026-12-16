@@ -14,15 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   start time, or a member's session and token), probes the pidfd with signal 0 so the reads were of the live
   process, and sends the signal through the pidfd. A process that ended and whose PID was reused between the
   check and the signal can no longer receive it: before, a bare `kill <pid>` followed each check.
-- Without a pidfd (no python3, an old kernel) nothing is sent and it says so; never a bare kill. A keeper that
-  could not be ended then still holds, and the caller fails as for any keeper it could not end.
-- The one exception is spawn_keeper's own keeper, its unreaped child, whose PID cannot be reused before the
-  wait: it gets a plain KILL, so the wait ends even without a pidfd; spawn_keeper then stops (exit 1) when
-  the keeper's children could not be signalled.
-- Tests: `cdo_slot_signals_only_through_a_pidfd` (no other `kill -` line, no `os.kill`),
-  `cdo_slot_pidfd_kill_signals_only_what_it_checked` (test hook `CDO_SLOT_TEST_PIDFD_SKEW=start|token|none`:
-  a read that does not match, as a reused PID's would, sends nothing), and
-  `cdo_slot_a_keeper_without_a_pidfd_ends_with_no_hang`. The kernel race itself cannot be forced in a test.
+- When the helper cannot signal (no pidfd on an old kernel, no python3, a /proc of another PID namespace, a
+  refused signal, any error) nothing is sent and it says so; never a bare kill. A keeper that could not be
+  ended then still holds, and the caller fails as for any keeper it could not end.
+- spawn_keeper's own keeper goes by pidfd too: bash reaps a background child as soon as it ends (keeping its
+  status for `wait`), so even our own child's PID may be reused before the `wait`. When a keeper that did
+  not start could not be signalled, spawn_keeper does not wait (it would never end) and stops (exit 1),
+  naming the keeper and each unsignalled process still running (checked by its start time).
+- cdo-slot turns job control off (`set +m`): an inherited SHELLOPTS with `monitor` made spawn_keeper's
+  `exec setsid` fork, so it watched a launcher that ended at once ("its keeper ended (exit 0)") while the
+  real keeper took the hold.
+- Tests: `cdo_slot_signals_only_through_a_pidfd` (no other `kill` in the code, no `os.kill`, the probe
+  before the signal), `cdo_slot_pidfd_kill_signals_only_what_it_checked` (test hook
+  `CDO_SLOT_TEST_PIDFD_SKEW=start|token|none|crash`: a read that does not match, as a reused PID's would,
+  sends nothing), `cdo_slot_a_keeper_without_a_pidfd_ends_with_no_hang` and
+  `cdo_slot_job_control_stays_off`. The kernel race itself cannot be forced in a test.
 
 ### Fixed (TLS-370: `cdo-slot release` could end a hold while a timing ran in it)
 
