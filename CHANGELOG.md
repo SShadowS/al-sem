@@ -18,12 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that gate from its verdict until its timing's id lock exists. Holding the gate, `release` refuses (exit 6,
   nothing changed) while any timing's id lock lives, a worker that kept only that lock included. It also refuses
   when a start is passing the gate after the 5 s. Otherwise it ends the hold while still holding the gate. A timed
-  start queued at the gate behind it then finds the hold gone and is refused ("its hold ended", nothing timed),
-  as before. Nothing reads the gate as a timing, so `probe`, `status` and the guard hook are unchanged.
+  start queued at the gate behind it then finds the hold gone and is refused ("the hold ended while it waited
+  for builds"), its command not run, as before. Nothing reads the gate as a timing, so `probe`, `status` and the guard hook are unchanged.
 - **On a refused release (exit 6):** end the timing's process (the timing ends with it), then release again. A
   refusal strands nothing: the hold still ends with its keeper's bind or session. scripts/land's EXIT trap
   release, refused under a leftover timing, still frees the slot when land exits.
-- Test: `cdo_slot_release_refuses_under_a_running_timing`. Test hook `CDO_SLOT_TEST_PAUSE_RELEASE_S`.
+- The gate refusal names the timed start in the gate, no longer the releasing process itself.
+- Test: `cdo_slot_release_refuses_under_a_running_timing`. Test hook `CDO_SLOT_TEST_PAUSE_RELEASE_S`. Six older
+  tests released a hold under a running or starting timing: the four that end a hold mid-timing on purpose now
+  end it by its keeper (`end_hold_by_its_keeper`), and three cleanups wait for the timing to end first.
 
 ### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 

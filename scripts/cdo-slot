@@ -2553,6 +2553,8 @@ release() {
         exit 6
     fi
     if ! flock -x -w "$release_wait" "$gfd"; then
+        # Closed first: holders_of would name this release (and its subshells) too.
+        exec {gfd}>&-
         echo "cdo-slot: not released: a timed start is passing the timing gate ($(holders_of "$dir/timing-gate.lock")); end the timing's process, then release" >&2
         exit 6
     fi
