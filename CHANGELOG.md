@@ -48,8 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed (ENG-641: a `GuiAllowed` guard inside a `with` on a table without it is recognized)
 
 - A parens-less `GuiAllowed` (or another listed platform name) inside `with R do`, where R's
-  table surely lacks the name, is the platform's, as alc 18.0.41 binds it (probe p3). Before,
-  the guard read as unrecognized, so `callers-may-run-noninteractive` answered `yes` with the
+  table surely lacks the name, now reads as the same code without the `with`: the scopes outside
+  it decide (alc 18.0.41, probe p3), so a variable or procedure of the name there still takes
+  it, and otherwise it is the platform's. Before, the guard read as unrecognized, so `callers-may-run-noninteractive` answered `yes` with the
   `unrecognized-guard` blocker where the same code without the `with` stops at the guard. A
   `with` that may take the name (nested, or a table that may declare it) keeps the undecided
   reading.
@@ -58,8 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A bare `Name()` inside `with X do` read `unknown` (`WithScopeGuard`) whenever the calling
   object also declares `Name` (since ENG-595). It now binds to X's table's `Name` when that table
-  declares one, and to the outer scope (the own `Name`) when it surely does not. In a table, `with
-  Rec do SaveMe();` and `with Other do SaveMe();` read `yes` again.
+  declares one in every build, and to the outer scope (the own `Name`) when it surely does not.
+  In a table, `with Rec do SaveMe();` and `with Other do SaveMe();` read `yes` again. A call with
+  parentheses that the `with` cannot decide (a procedure in some builds only, nested `with`s, a
+  receiver not typed) keeps its old reading; ENG-646 makes it one unresolved call.
 
 ### Added (ENG-634: tests pin that a revision's stamp names its engine and grammar)
 

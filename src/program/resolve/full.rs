@@ -1674,10 +1674,17 @@ fn with_frame(
         if !site.parenless {
             return WithFrame::Unsure;
         }
-        // ENG-628's old-version field needs no check here: a Field frame takes the default path,
-        // which inside a `with` never reaches the own procedures, and a name left unresolved
-        // while `from`'s closure is not complete reads `unknown` (proofs.md (l)).
-        return if index.table_scope_field_in_every_build(graph, from, table, &name_lc) {
+        // ENG-628: a field another app declares, while `from`'s closure is not complete, may be
+        // a procedure in the version that runs. The table's app counts too: the workspace's own
+        // extension field on it passes the index, but the receiver's type may differ there
+        // (sol r2 P1-2).
+        let version_sure = !version_unsure(table.app, from.id.app, graph)
+            && index
+                .field_with_owner_in_table(graph, from, table, &name_lc)
+                .is_some_and(|(_, owner)| !version_unsure(owner.app, from.id.app, graph));
+        return if version_sure
+            && index.table_scope_field_in_every_build(graph, from, table, &name_lc)
+        {
             WithFrame::Field
         } else {
             WithFrame::Unsure

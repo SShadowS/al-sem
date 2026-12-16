@@ -134,6 +134,24 @@ codeunit 50104 "W Own"
         L.Insert();
         exit(true);
     end;
+
+    // ENG-639 (sol r2 P1-2): `Pong` is the workspace's own extension field on B's table.
+    procedure WPE()
+    var
+        R: Record "B Tab";
+    begin
+        with R do
+            if Pong then
+                exit;
+    end;
+
+    procedure Pong(): Boolean
+    var
+        L: Record "B Log";
+    begin
+        L.Insert();
+        exit(true);
+    end;
 }
 table 50103 "W Req"
 {
@@ -168,6 +186,9 @@ report 50102 "W Report"
 }
 tableextension 50104 "W Ext" extends "B Tab"
 {
+    // ENG-639 (sol r2 P1-2): the workspace's own field on B's table, for `WPE`.
+    fields { field(50100; Pong; Boolean) { } }
+
     procedure Q()
     begin
         if Ping then
@@ -402,6 +423,17 @@ fn a_bare_name_in_an_extension_of_an_old_version_table_is_undecided() {
         &[(50104, "Q", "B Log")],
     );
     assert_eq!(got, [row("50104 Q", "unknown", "no")]);
+}
+
+/// ENG-639 (sol r2 P1-2): inside `with R do`, a field the workspace's own extension adds to B's
+/// table passes the field lookup on the old version too, but B's table may not be the version
+/// that runs (a receiver typed by B may be another table there), so the frame is not decided:
+/// `unknown`, never the `no` of a dropped field read. Control: the field read, `no`.
+/// DISCRIMINATION: drop `!version_unsure(table.app, ..)` from `with_frame`'s `version_sure`.
+#[test]
+fn a_workspace_field_on_an_old_version_table_inside_a_with_is_undecided() {
+    let got = rows(&b_tab("", ""), &[(50104, "WPE", "B Log")]);
+    assert_eq!(got, [row("50104 WPE", "unknown", "no")]);
 }
 
 /// sol r2 (c): two `#if` declarations of `Ping` with different numbers, so the field lookup
