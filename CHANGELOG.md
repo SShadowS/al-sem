@@ -50,6 +50,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tests: `cdo_slot_small_hold_waits_for_running_builds` (the hand and token rows changed),
   `cdo_slot_a_hand_hold_is_shared_only_once_final`, `cdo_slot_small_hand_hold_refuses_a_build_that_waits_for_it`.
 
+### Fixed (ENG-647: a record operation an old-version table may shadow with a field read as a write)
+
+- A parens-less record operation read as a value (`if R.Delete then`, `with R do if Delete
+  then`, a page's implicit record `if Delete then`, and on a base page's
+  protected record `if Other.Delete then` or `with Other do if Delete then`) on a loaded table of
+  another app read as the operation when the loaded table had no field of the name, even while
+  the workspace's closure was not complete. The version that runs may add the field, and then
+  the read is that field and nothing is deleted (alc 18.0.41: `I := R.Delete;` with an Integer
+  `I` fails AL0122 Boolean->Integer against the version without the field and compiles against
+  one with an Integer field `Delete`, in the dotted, `with R do` and `with Other do` forms). Such
+  a read is now one unresolved call and builds no operation: prove says `unknown` where it said
+  a definite `yes`. ENG-628's test row that expected `yes` there held only for the loaded version.
+  The condition is the calling app's closure (ENG-584's): any dependency of the calling app
+  missing or loaded below the version required makes every other app's table count, not only
+  that app's. In such an app each parens-less record-operation read on another app's table (`if
+  R.FindFirst then`, `exit(R.IsEmpty)`) is unresolved, reads included; a complete closure (CDO,
+  DO) is unchanged. The caller's own tables, statements (`R.Delete;`, never a field read), calls
+  with parentheses and a name a procedure takes (a table extension's `IsEmpty()` that hides the
+  method) are unchanged; a table procedure the required version may add (the other direction) is
+  ENG-656. Measured (cdo-before-after, e0e6b72cb against the change): nothing moved on CDO or
+  DO. CDO: 2138 primary and 31216 `--scope all` findings, no fingerprint added or removed,
+  call-graph unknown 0 in both scopes; DO: 2187 and 31189 findings, no fingerprint moved, unknown
+  0. cdo-speed: PASS, instructions build x1.0019, round total x1.0008. The CDO test app's closure
+  is incomplete (Continia Core Internal Activation App, Tests-TestLibraries, Test Runner, Library
+  Assert, Permissions Mock, Any and System Application Test Library are not loaded), so its test
+  code's such reads became unresolved: 18 more test calls resolve nowhere (7,818 -> 7,836), one
+  reaches the universal hub, and `alsem tests` for "CDO Issue Document"::IssueReminder names its
+  nearest test `via-hub` (was `via-dependency`) with the `universal-hub` fallback; the selection is
+  unchanged (incomplete: the whole suite, 1,844 tests). The ratchet
+  (`output_cdo::cdo_test_selection_ratchets`) is re-pinned. Narrowing the closure-wide condition
+  to the apps that can extend the table: ENG-661.
+
 ### Fixed (TLS-365: a cdo-slot keeper's child commands could keep its locks after it)
 
 - Every command a keeper runs (`od` and `mv` when it writes a file, the admission token's `mv`)

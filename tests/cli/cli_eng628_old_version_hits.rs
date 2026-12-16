@@ -16,6 +16,15 @@ const B_LOG: &str = r#"table 50001 "B Log"
 }
 "#;
 
+/// ENG-647: B's page with a protected record of "B Tab", for the workspace's page extension.
+const B_PAGE: &str = r#"page 50002 "B Page"
+{
+    SourceTable = "B Tab";
+    protected var
+        Other: Record "B Tab";
+}
+"#;
+
 /// "B Tab" with `members` (fields or procedures) beside its key field.
 fn b_tab(fields: &str, procedures: &str) -> String {
     format!(
@@ -69,6 +78,25 @@ const W_SRC: &str = r#"codeunit 50100 "W Run"
             exit;
     end;
 
+    // ENG-647: `D` inside `with R do`.
+    procedure WD()
+    var
+        R: Record "B Tab";
+    begin
+        with R do
+            if Delete then
+                exit;
+    end;
+
+    // ENG-647: a statement is never a field read, so no field a version adds changes it (a
+    // table procedure `Delete()` a version adds, which hides the method, is ENG-656).
+    procedure DS()
+    var
+        R: Record "B Tab";
+    begin
+        R.Delete;
+    end;
+
     // ENG-639: the same name inside `with R do` (R's members take it first).
     procedure WP()
     var
@@ -112,6 +140,13 @@ page 50101 "W Page"
     trigger OnOpenPage()
     begin
         if Ping then
+            exit;
+    end;
+
+    // ENG-647: the implicit record (the page's SourceTable).
+    trigger OnClosePage()
+    begin
+        if Delete then
             exit;
     end;
 }
@@ -184,6 +219,40 @@ report 50102 "W Report"
         SourceTable = "W Req";
     }
 }
+// ENG-647 (the card's shape): B's page's protected record inside `with`.
+pageextension 50105 "W Page Ext" extends "B Page"
+{
+    trigger OnClosePage()
+    begin
+        with Other do
+            if Delete then
+                exit;
+    end;
+
+    // ENG-647: the dotted form on the protected record (ENG-26's call-result record).
+    procedure OD()
+    begin
+        if Other.Delete then
+            exit;
+    end;
+}
+// ENG-647 (sol r2): a record-operation name the workspace's own procedure takes (`W Ext`'s
+// `IsEmpty`, which hides the Record method), inside `with this.R do` (the global, which a local
+// shadows, so the site reaches the `with` frame as a bare name).
+codeunit 50106 "W This"
+{
+    var
+        R: Record "B Tab";
+
+    procedure WT()
+    var
+        R: Record "B Tab";
+    begin
+        with this.R do
+            if IsEmpty then
+                exit;
+    end;
+}
 tableextension 50104 "W Ext" extends "B Tab"
 {
     // ENG-639 (sol r2 P1-2): the workspace's own field on B's table, for `WPE`.
@@ -193,6 +262,15 @@ tableextension 50104 "W Ext" extends "B Tab"
     begin
         if Ping then
             exit;
+    end;
+
+    // ENG-647 (sol r2): for `WE`.
+    procedure IsEmpty(): Boolean
+    var
+        L: Record "B Log";
+    begin
+        L.Insert();
+        exit(true);
     end;
 }
 "#;
@@ -225,7 +303,7 @@ fn workspace_with(
             r#"{{"id":"{B_ID}","name":"B628","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[]}}"#
         ),
     );
-    write(&root.join("b/src/B.al"), &format!("{B_LOG}{b_src}"));
+    write(&root.join("b/src/B.al"), &format!("{B_LOG}{B_PAGE}{b_src}"));
     let ws = root.join("ws");
     let c_dep = match c_table_exts {
         None => String::new(),
@@ -350,18 +428,55 @@ fn a_procedure_of_an_old_version_table_does_not_take_a_parensless_name() {
     );
 }
 
-/// Opus r1: a record operation's trigger routes (B's `OnDelete`) are no procedure the name
-/// binds. B declares no field `Delete`, so `if R.Delete then` deletes in either version.
+/// ENG-647: the loaded B declares no field `Delete`, but the required version may add one, and
+/// then a parens-less `Delete` read is that field, not the operation (alc 18.0.41, probe
+/// `/work/.al-sem/engine-notes/eng647/probe.md`: `I := R.Delete;` binds the Record method
+/// against B without the field and the field against B with it, in the dotted, `with R do` and
+/// `with Other do` forms alike). `D` read `yes` on the old version before (Opus r1 on ENG-628:
+/// "B declares no field `Delete`, so it deletes in either version"), true only of the loaded
+/// version; so did `WD`, the page extension's `OnClosePage` and `OD`, and the page's implicit
+/// record (its SourceTable, `50101 OnClosePage`) (the rule switched off,
+/// `/work/.al-sem/engine-notes/eng647/t-red.log`, `t-red-r2.log`). B's `OnDelete` trigger route
+/// is no procedure the name binds. Controls: with B required at the version loaded, each deletes
+/// (`yes`); a statement `R.Delete;` is never a field read (`DS`).
 #[test]
-fn a_record_operation_with_an_old_version_trigger_stays_decided() {
+fn a_record_operation_an_old_version_table_may_shadow_is_unresolved() {
     let got = rows(
         &b_tab(
             "",
             "\n    trigger OnDelete()\n    var\n        L: Record \"B Log\";\n    begin\n        L.Insert();\n    end;",
         ),
-        &[(50100, "D", "B Tab")],
+        &[
+            (50100, "D", "B Tab"),
+            (50100, "WD", "B Tab"),
+            (50105, "OnClosePage", "B Tab"),
+            (50105, "OD", "B Tab"),
+            (50101, "OnClosePage", "B Tab"),
+            (50100, "DS", "B Tab"),
+        ],
     );
-    assert_eq!(got, [row("50100 D", "yes", "yes")]);
+    assert_eq!(
+        got,
+        [
+            row("50100 D", "unknown", "yes"),
+            row("50100 WD", "unknown", "yes"),
+            row("50105 OnClosePage", "unknown", "yes"),
+            row("50105 OD", "unknown", "yes"),
+            row("50101 OnClosePage", "unknown", "yes"),
+            row("50100 DS", "yes", "yes"),
+        ]
+    );
+}
+
+/// ENG-647 (sol r2): inside `with this.R do`, `IsEmpty` binds the workspace's own table-extension
+/// procedure, which writes "B Log" and hides the Record method; a field `IsEmpty` a version of B
+/// adds would clash with it, so it runs in every version (`yes`, as master f184c04e2 answers).
+/// ENG-647's with-frame rule applies only when the platform's method takes the name.
+/// DISCRIMINATION: drop the all-`Builtin` condition from `with_frame`'s ENG-647 rule.
+#[test]
+fn a_record_operation_name_the_workspaces_procedure_takes_stays_resolved() {
+    let got = rows(&b_tab("", ""), &[(50106, "WT", "B Log")]);
+    assert_eq!(got, [row("50106 WT", "yes", "yes")]);
 }
 
 /// Probe row 2: the loaded B has a field `Ping`; in the required version `Ping` may be a
@@ -392,14 +507,21 @@ fn a_field_of_an_old_version_table_does_not_take_a_parensless_name() {
 }
 
 /// ENG-25's record-op rule: the loaded B has a field `Delete`, so `if R.Delete then` reads it
-/// (`no`); in the required version the field may be gone and `Delete` deletes.
+/// (`no`); in the required version the field may be gone and `Delete` deletes. ENG-647 (sol r1):
+/// the statement `R.Delete;` deletes beside the field too (`DS`).
 #[test]
 fn a_record_operation_named_like_an_old_version_field_is_unresolved() {
     let got = rows(
         &b_tab("        field(2; Delete; Boolean) { }", ""),
-        &[(50100, "D", "B Tab")],
+        &[(50100, "D", "B Tab"), (50100, "DS", "B Tab")],
     );
-    assert_eq!(got, [row("50100 D", "unknown", "no")]);
+    assert_eq!(
+        got,
+        [
+            row("50100 D", "unknown", "no"),
+            row("50100 DS", "yes", "yes")
+        ]
+    );
 }
 
 /// The card's value-lookup shape: a report dataitem over B's table, which declares a field
