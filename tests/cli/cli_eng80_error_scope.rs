@@ -1,9 +1,9 @@
 //! ENG-80 review F2 (Fable r1): a bare `Error` is the builtin only when every scope that could
 //! declare a `procedure Error` before the catalog was searched (`resolve_bare_with_args`'s
-//! `scope_complete`). The places that still clear it, with a fixture: a `with` body and an
-//! extension whose base is not loaded. In each the call may raise: `Next` stays live and the
-//! may-raise node is kept. Controls: a codeunit, and a page on a workspace table, read the
-//! builtin (`Next` dead).
+//! `scope_complete`). The place that still clears it, with a fixture: an extension whose base
+//! is not loaded. There the call may raise: `Next` stays live and the may-raise node is kept.
+//! (ENG-639: a `with` body on a table without `Error` reads the builtin now, alc probe p3.)
+//! Controls: a codeunit, and a page on a workspace table, read the builtin (`Next` dead).
 //!
 //! ENG-266 (design §1 item 2) changed the rule on purpose for five fixtures that ENG-80 read as
 //! unsearched: a source table with a symbol-only extension, an implicit `Rec` table loaded from
@@ -242,23 +242,26 @@ fn an_unsearched_scope_leaves_a_bare_error_may_raise() {
             ));
         }
     }
+    // ENG-639: a `with` on a workspace table that declares no `Error` leaves the name to the
+    // outer scope, the builtin (alc 18.0.41 probe p3, /work/.al-sem/engine-notes/eng639/
+    // alc-probe/): no may-raise node. (`Next` after the `with` is not marked dead yet: ENG-640.)
+    let r = row(rows, "50386", "WithRec");
+    if has_may_raise(r) {
+        failures.push(
+            "50386::WithRec (a with body on a table without Error) should read the builtin: \
+             may_raise=true"
+                .to_string(),
+        );
+    }
     // Still unsearched: may raise.
-    for (object, name, what) in [
-        ("50386", "WithRec", "a with body"),
-        (
-            "50384",
-            "OnOpenPage",
-            "an extension whose base is not loaded",
-        ),
-    ] {
-        let r = row(rows, object, name);
-        if next_dead(r) || !has_may_raise(r) {
-            failures.push(format!(
-                "{object}::{name} ({what}) should may-raise: dead={} may_raise={}",
-                next_dead(r),
-                has_may_raise(r)
-            ));
-        }
+    let r = row(rows, "50384", "OnOpenPage");
+    if next_dead(r) || !has_may_raise(r) {
+        failures.push(format!(
+            "50384::OnOpenPage (an extension whose base is not loaded) should may-raise: \
+             dead={} may_raise={}",
+            next_dead(r),
+            has_may_raise(r)
+        ));
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }

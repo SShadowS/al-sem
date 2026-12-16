@@ -27,8 +27,12 @@ use serde_json::Value;
 
 const GUID: &str = "38200000-0000-4000-8000-000000000001";
 
-/// Fixture J. Every undecided site is `with L do <call>` on one line, so the `p` variant
-/// removes the prefix without moving a line.
+/// Fixture J. Every undecided site is `with L do with L do <call>` on one line, so the `p`
+/// variant removes the prefix without moving a line.
+/// ENG-639: the marks rely on a depth-2 `with` staying Unsure (a single `with` on "J T", which
+/// lacks the name, binds the outer scope: alc 18.0.41 probe p3); a card that decides nested
+/// withs must move them. (`Commit` keeps its own rule and is undecided in a single `with` too;
+/// nested only to keep one shape.)
 const J_SRC: &str = r#"table 50800 "J T"
 {
     fields { field(1; K; Integer) { } }
@@ -59,7 +63,7 @@ codeunit 50802 "J Rows"
         L: Record "J T";
         L2: Record "J T2";
     begin
-        with L do if GuiAllowed() then L2.Modify(); // S1B
+        with L do with L do if GuiAllowed() then L2.Modify(); // S1B
     end;
 
     // S1c: the commit itself is undecided.
@@ -69,7 +73,7 @@ codeunit 50802 "J Rows"
         L2: Record "J T2";
     begin
         L2.Insert(); // S1cA
-        with L do Commit();
+        with L do with L do Commit();
         L2.Modify(); // S1cB
     end;
 
@@ -87,7 +91,7 @@ codeunit 50802 "J Rows"
     var
         L: Record "J T";
     begin
-        with L do Message('x');
+        with L do with L do Message('x');
     end;
 
     // M20: the caller inserts before entry; the undecided site is inside the queried body.
@@ -103,7 +107,7 @@ codeunit 50802 "J Rows"
     var
         L: Record "J T";
     begin
-        with L do Message('x');
+        with L do with L do Message('x');
     end;
 
     // M17: an undecided Error, then a decided commit and B.
@@ -113,7 +117,7 @@ codeunit 50802 "J Rows"
         L2: Record "J T2";
     begin
         L2.Insert(); // S17A
-        with L do Error('x');
+        with L do with L do Error('x');
         Commit();
         L2.Modify(); // S17B
     end;
@@ -124,7 +128,7 @@ codeunit 50802 "J Rows"
         L: Record "J T";
         L2: Record "J T2";
     begin
-        with L do Message('x');
+        with L do with L do Message('x');
         L2.Insert();
         Target19();
     end;
@@ -140,7 +144,7 @@ codeunit 50802 "J Rows"
         L2: Record "J T2";
     begin
         L2.Insert();
-        with L do Commit();
+        with L do with L do Commit();
         Target41();
     end;
 
@@ -162,7 +166,7 @@ codeunit 50802 "J Rows"
     var
         L: Record "J T";
     begin
-        with L do Commit();
+        with L do with L do Commit();
     end;
 
     local procedure TargetS()
@@ -182,7 +186,7 @@ codeunit 50802 "J Rows"
     var
         L: Record "J T";
     begin
-        with L do Commit();
+        with L do with L do Commit();
         TargetM();
     end;
 
@@ -196,7 +200,7 @@ codeunit 50802 "J Rows"
         L: Record "J T";
         L2: Record "J T2";
     begin
-        with L do Commit();
+        with L do with L do Commit();
         L2.Insert();
         TargetA();
     end;
@@ -210,7 +214,7 @@ codeunit 50802 "J Rows"
     var
         L: Record "J T";
     begin
-        with L do Message('x');
+        with L do with L do Message('x');
         TargetN();
     end;
 
@@ -223,14 +227,14 @@ codeunit 50802 "J Rows"
     var
         L: Record "J T";
     begin
-        with L do Message('x');
+        with L do with L do Message('x');
     end;
 
     procedure UiDecided()
     var
         L: Record "J T";
     begin
-        with L do Message('x');
+        with L do with L do Message('x');
         Message('y');
     end;
 
@@ -240,7 +244,7 @@ codeunit 50802 "J Rows"
         L: Record "J T";
         L2: Record "J T2";
     begin
-        with L do if GuiAllowed() then L2.Insert(); // Sol4W
+        with L do with L do if GuiAllowed() then L2.Insert(); // Sol4W
         TargetG4();
     end;
 
@@ -259,7 +263,7 @@ codeunit 50804 "J Install"
     var
         L: Record "J T";
     begin
-        with L do if GuiAllowed() then TargetGI();
+        with L do with L do if GuiAllowed() then TargetGI();
     end;
 
     local procedure TargetGI()
@@ -349,12 +353,13 @@ impl Variant {
                     )
                 })
                 .collect();
-                // The call names `L`'s procedure outright, so the engine reads it decided; inside
-                // `with L do` it binds to the same procedure but stays undecided to the engine.
+                // The call names `L`'s procedure outright, so the engine reads it decided (inside
+                // the nested `with` it binds to the same procedure, but the engine leaves a
+                // depth-2 `with` undecided).
                 let s = J_SRC
                     .replace("    // UPROCS\n", &procs)
-                    .replace("with L do if ", "if L.")
-                    .replace("with L do ", "L.");
+                    .replace("with L do with L do if ", "if L.")
+                    .replace("with L do with L do ", "L.");
                 assert!(!s.contains("with L do"), "every site is on one line");
                 s + PLAT_SRC
             }

@@ -309,8 +309,8 @@ fn an_implicit_record_takes_the_name_before_the_calling_object() {
             // The record's own method, and a record operation the resolver does not bind.
             (50120, "CallsRecordMethod", "no no"),
             (50120, "CallsRecordOp", "unknown unknown"),
-            // `with R do Same()` is R's; R is not known at the call.
-            (50110, "InWith", "unknown unknown"),
+            // `with R do Same()` is R's: ENG-627 binds it to R's table's procedure.
+            (50110, "InWith", TABLE),
         ],
     );
 }

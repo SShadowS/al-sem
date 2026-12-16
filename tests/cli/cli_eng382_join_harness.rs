@@ -70,7 +70,7 @@ const ERROR_SITE: &[&str] = &["J Rows::S17"];
 /// Cells a carded gap breaks: (routine, question, card). A waived cell must still break the
 /// rule, so the waiver goes when the card lands.
 /// ENG-595 dropped ENG-432's `J Install::TargetGI` waiver: `TargetGI()` is called inside
-/// `with L do`, so the call itself is undecided now (ENG-605) and the rule holds. ENG-432's
+/// `with L do with L do` (nested since ENG-639, so the call stays undecided) and the rule holds. ENG-432's
 /// case (an undecided guard before a call no `with` can take) is
 /// `cli_eng266_platform_calls::f_an_undecided_gui_allowed_guard_before_a_qualified_call_...`.
 const WAIVED: &[(&str, &str, &str)] = &[
@@ -237,11 +237,12 @@ fn judge(c: &Cell, routine: &str, question: &str) -> bool {
 
 /// The undecided form's call sites inside `with L do`: (1-based line, 0-based column of the
 /// called name), as the JSON anchors count them. A guard site `with L do if X()` is `X`'s.
+/// The last `with` on the line: fixture J's marks are nested (`with L do with L do`, ENG-639).
 fn undecided_sites(src: &str) -> BTreeSet<(u64, u64)> {
     src.lines()
         .enumerate()
         .filter_map(|(i, l)| {
-            let at = l.find("with L do ")? + "with L do ".len();
+            let at = l.rfind("with L do ")? + "with L do ".len();
             let at = at + if l[at..].starts_with("if ") { 3 } else { 0 };
             Some((i as u64 + 1, at as u64))
         })
@@ -431,6 +432,10 @@ fn join_explain_commits() {
 // ---------------------------------------------------------------------------
 // Use-level pins: fixture V. Each `with L do <call>` is undecided (`L`'s table may declare
 // the name); its twin, the same line without `with L do `, is the platform call.
+// ENG-639: the bare-name marks are nested (`with L do with L do`) and rely on a depth-2 `with`
+// staying Unsure (a single `with` on "V L", which lacks the name, binds the outer scope: alc
+// 18.0.41 probe p3); a card that decides nested withs must move them. `Page.RunModal` and
+// `Report.SaveAs` stay single: with-binding takes only bare names.
 // ---------------------------------------------------------------------------
 
 const V_SRC: &str = r#"table 50900 "V T"
@@ -477,7 +482,7 @@ codeunit 50903 "V Rows"
     begin
         R.Get(1);
         X := R.B;
-        with L do Clear(R);
+        with L do with L do Clear(R);
     end;
 
     // d21 (`record_loaded`, the object-wide loads): only a `Clear` touches OnlyCleared
@@ -486,7 +491,7 @@ codeunit 50903 "V Rows"
     var
         L: Record "V L";
     begin
-        with L do Clear(OnlyCleared);
+        with L do with L do Clear(OnlyCleared);
     end;
 
     procedure ReadOnlyCleared()
@@ -505,7 +510,7 @@ codeunit 50903 "V Rows"
     var
         L: Record "V L";
     begin
-        with L do Clear(Killed);
+        with L do with L do Clear(Killed);
         Killed.TestField(V);
     end;
 
@@ -516,7 +521,7 @@ codeunit 50903 "V Rows"
         FileName: Text;
         InS: InStream;
     begin
-        with L do UploadIntoStream('t', '', '', FileName, InS);
+        with L do with L do UploadIntoStream('t', '', '', FileName, InS);
     end;
 
     // commit-between (`window_kind`): a modal page between A and B.
@@ -545,7 +550,7 @@ codeunit 50907 "V Ref"
         S: Text;
     begin
         R.GetTable(Rec);
-        with L do S := Format(R);
+        with L do with L do S := Format(R);
         Guarded(R);
     end;
 
@@ -570,7 +575,7 @@ codeunit 50907 "V Ref"
         L: Record "V L";
     begin
         R.GetTable(Rec);
-        with L do Clear(R);
+        with L do with L do Clear(R);
         Guarded(R);
     end;
 
@@ -602,7 +607,7 @@ codeunit 50904 "V Single"
     var
         L: Record "V L";
     begin
-        with L do Clear(G);
+        with L do with L do Clear(G);
     end;
 }
 "#;
@@ -616,7 +621,8 @@ struct VPair {
 
 fn v_pair() -> VPair {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    assert_eq!(V_SRC.matches("with L do ").count(), 9, "precondition");
+    // Seven bare-name marks nested (two `with`s each) and the two member runs single.
+    assert_eq!(V_SRC.matches("with L do ").count(), 16, "precondition");
     let und = write_ws(a.path(), V_SRC);
     let twin = write_ws(b.path(), &V_SRC.replace("with L do ", ""));
     VPair {

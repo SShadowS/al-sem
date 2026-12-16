@@ -182,6 +182,11 @@ pub struct RawSiteV2 {
     pub parenless: bool,
     /// The site's expression: the call, or for a parens-less site the read.
     pub expr: ExprId,
+    /// ENG-639: the receiver of the one `with` around the site, whatever its type (the resolver
+    /// types it: a base object's protected record is in no receiver set this file has). `None`
+    /// outside a `with` and inside nested `with`s (the inner receiver may lack a name the outer
+    /// one takes; one receiver cannot say).
+    pub with_receiver: Option<ExprId>,
 }
 
 /// Tri-state guard for whether a call site sits lexically inside a `with X do`
@@ -587,6 +592,9 @@ struct WithCtx {
     scan_hit: bool,
     /// The innermost implicit receiver at the current walk position.
     implicit: ImplicitRecv,
+    /// ENG-639: the receiver of the outermost `with`, whatever this file knows of its type (a
+    /// base object's protected record is in no receiver set here); the resolver types it.
+    with_expr: Option<ExprId>,
     /// Index of the routine's object in `file.objects`.
     object_idx: usize,
     /// ENG-246: the implicit record's name in this routine (`ir_walk::implicit_rec_suffix`: `Rec`, or a reserved
@@ -623,6 +631,7 @@ impl WithCtx {
             } else {
                 ImplicitRecv::NotRecord
             },
+            with_expr: None,
             object_idx,
             implicit_suffix: crate::program::body::ir_walk::implicit_rec_suffix(
                 &file.objects[object_idx],
@@ -645,8 +654,14 @@ impl WithCtx {
             } else {
                 ImplicitRecv::NotRecord
             },
+            with_expr: self.with_expr.or(Some(receiver)),
             ..self
         }
+    }
+
+    /// [`RawSiteV2::with_receiver`] at this context.
+    fn with_receiver(self) -> Option<ExprId> {
+        self.with_expr.filter(|_| self.depth == 1)
     }
 
     /// Combine both signals into the [`WithState`] a call site at this
@@ -824,6 +839,7 @@ fn collect_value_v2(
             args: Vec::new(),
             parenless: true,
             expr: eid,
+            with_receiver: ctx.with_receiver(),
         });
     }
     collect_calls_v2(file, src, eid, unit, caller, rvars, ctx, out);
@@ -869,6 +885,7 @@ fn collect_calls_v2(
                 args: arg_ids.clone(),
                 parenless: false,
                 expr: eid,
+                with_receiver: ctx.with_receiver(),
             });
 
             // Recurse: function expression (catches chained calls), then args.
