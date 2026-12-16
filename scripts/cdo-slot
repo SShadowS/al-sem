@@ -281,6 +281,13 @@ alive() {
     [[ -z "${2:-}" || "${f[19]}" == "$2" ]]
 }
 proc_start() { local f; read -r -a f <<<"$(proc_fields "$1")"; echo "${f[19]:-}"; }
+# ⟨TLS-369 review r1, sol⟩ unread <pid>: its /proc entry is there, but its stat
+# reads nothing: a process the build scan cannot judge, never a gone one (a
+# zombie's stat reads; a reaped process has no entry). Test hook
+# CDO_SLOT_TEST_UNREAD_PID=<site>:<pid> (site argv, stat or entry): at that
+# site that PID reads as unreadable (`hooked <site> <pid>`).
+hooked() { [[ "${CDO_SLOT_TEST_UNREAD_PID:-}" == "$1:$2" ]]; }
+unread() { [[ -z "$(proc_fields "$1")" && -e "/proc/$1" ]]; }
 # live_start <pid>: its start time when it runs (not a zombie), from ONE read
 # of its stat (the state and the start time of the same process); nothing and
 # 1 when it does not (review r11, sol).
@@ -316,7 +323,7 @@ glob_quote() { sed 's/[][*?\\]/\\&/g' <<<"$1"; }
 # test-hooks: CDO_SLOT_TEST_PAUSE_COMMIT_S CDO_SLOT_TEST_PAUSE_COMMITTED_S CDO_SLOT_TEST_UNREADABLE_PID
 # test-hooks: CDO_SLOT_TEST_REFUSE_HOLDER CDO_SLOT_TEST_FDINFO_UNREADABLE
 # test-hooks: CDO_SLOT_TEST_KEEPER_OWNER
-# test-hooks: CDO_SLOT_TEST_SCAN_FAIL
+# test-hooks: CDO_SLOT_TEST_SCAN_FAIL CDO_SLOT_TEST_UNREAD_PID
 test_pause() {
     : >"$dir/paused.$$"
     local w go="$dir/${2:-resume}"
@@ -1402,7 +1409,12 @@ script_operand() {
 script_builds() {
     local d a i read=0
     for d in /proc/[0-9]*; do
-        mapfile -d '' -t a 2>/dev/null <"$d/cmdline" || continue
+        # ⟨TLS-369 review r1, sol⟩ An argv that cannot be read is no build only
+        # when its process is gone.
+        if hooked argv "${d#/proc/}" || ! mapfile -d '' -t a 2>/dev/null <"$d/cmdline"; then
+            ! hooked argv "${d#/proc/}" && [[ ! -e "$d" ]] || return 1
+            continue
+        fi
         read=1
         ((${#a[@]})) || continue
         i=0
@@ -1439,7 +1451,7 @@ script_builds() {
 # slot (a ticket seen once may be a waiter about to get in or leave). It still
 # counts as a build (a `cargo nextest` with one test parked runs others).
 foreign_builds() {
-    local root=$1 line=" " parked=" " q s p name t w scanned=0
+    local root=$1 line=" " parked=" " q s p name t w scanned=0 unjudged=0
     local -A waiter_of=()
     q=$root
     while [[ "$q" =~ ^[1-9][0-9]*$ ]]; do
@@ -1473,7 +1485,10 @@ foreign_builds() {
         # ⟨TLS-369⟩ The producer's last line: the whole scan ran.
         [[ "$p" != end ]] || { scanned=1; continue; }
         [[ -n "$p" ]] || continue
-        alive "$p" || continue
+        if hooked stat "$p" || ! alive "$p"; then
+            ! { hooked stat "$p" || unread "$p"; } || unjudged=1
+            continue
+        fi
         [[ "$line" == *" $p "* ]] && continue
         # Only a build SCRIPT can be parked (a `ci-steps` between its steps); an
         # exact build name (cargo, rustc) always counts (review r2, sol).
@@ -1525,7 +1540,9 @@ foreign_builds() {
             n=${t##*/}
             [[ -f "$t" && "$n" =~ ^([1-9][0-9]*)\.([0-9]+)$ ]] || continue
             p=${BASH_REMATCH[1]} s=${BASH_REMATCH[2]}
-            if ! alive "$p" "$s"; then
+            if hooked entry "$p" || ! alive "$p" "$s"; then
+                # Never a record of a process it cannot judge (sol r1).
+                ! { hooked entry "$p" || unread "$p"; } || exit 1
                 rm -f "$t"
             elif [[ "$t" == "$entries"/* && ! -e "$quiet_dir/$n" ]]; then
                 echo "$p entry"
@@ -1533,7 +1550,7 @@ foreign_builds() {
         done
         echo end
     )
-    ((scanned))
+    ((scanned && !unjudged))
 }
 # ⟨TLS-135 review r2, sol⟩ quiet <on|off>: the caller (this process's parent),
 # a recorded entry, says it now only waits for a step it runs in the foreground

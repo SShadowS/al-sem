@@ -11732,7 +11732,19 @@ fn cdo_slot_a_failed_build_scan_refuses() {
     }
     // A scan that dies after its first lines (a build seen, no `end`).
     let sleep: [&std::ffi::OsStr; 2] = ["-c".as_ref(), "sleep 600; true".as_ref()];
-    let _running = stand_in(&s, &build, &sleep);
+    let running = stand_in(&s, &build, &sleep);
+    let bpid = running.id().to_string();
+    // The build is in the scan before any row (review r1, sol).
+    until("pgrep sees the build", &|| {
+        std::process::Command::new("pgrep")
+            .args(["-x", &build_name])
+            .output()
+            .is_ok_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|l| l == bpid)
+            })
+    });
     let partial = ("CDO_SLOT_TEST_SCAN_FAIL", "partial");
     for args in [&bound[..], &hand[..], &run[..]] {
         refuses(args, &[at17, names, cap, partial], scan);
@@ -11740,9 +11752,50 @@ fn cdo_slot_a_failed_build_scan_refuses() {
     refuses(&timed, &[names, cap, partial], scan);
     // Precondition: the same starts with a whole scan see the build (and not a scan
     // failure).
+    let seen = format!("build processes still running after 2 s: PID {bpid} ({build_name})");
+    refuses(&hand, &[at17, names, cap], &seen);
+
+    // ⟨review r1, sol⟩ A live process it cannot read is no gone one: the build's stat,
+    // any process's argv (the build-script scan), an entry's stat (its record kept).
+    let unread = |site: &str, pid: &str| format!("{site}:{pid}");
+    let stat = unread("stat", &bpid);
+    let hook = ("CDO_SLOT_TEST_UNREAD_PID", stat.as_str());
+    for args in [&bound[..], &hand[..], &run[..]] {
+        refuses(args, &[at17, names, cap, hook], scan);
+    }
+    refuses(&timed, &[names, cap, hook], scan);
+    drop(running);
+    let argv = unread("argv", &pid);
     refuses(
-        &hand,
-        &[at17, names, cap],
+        &timed,
+        &[names, cap, ("CDO_SLOT_TEST_UNREAD_PID", argv.as_str())],
+        scan,
+    );
+    let entry = stand_in(
+        &s,
+        "bash",
+        &[
+            "-c".as_ref(),
+            format!("{RECORD_SELF} sleep 600; true").as_ref(),
+        ],
+    );
+    let records = || std::fs::read_dir(s.dir().join("entries")).map_or(0, |d| d.count());
+    until("the entry is recorded", &|| records() == 1);
+    let epid = unread("entry", &entry.id().to_string());
+    refuses(
+        &timed,
+        &[names, cap, ("CDO_SLOT_TEST_UNREAD_PID", epid.as_str())],
+        scan,
+    );
+    assert_eq!(
+        records(),
+        1,
+        "the record of a process it could not judge went"
+    );
+    // Precondition: read, the entry is a build to a timing.
+    refuses(
+        &timed,
+        &[names, cap],
         "build processes still running after 2 s",
     );
 }
