@@ -58,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `#define`, a source dependency's overloads, a page's and a report's `SetTableView` in and out
   of the build, candidates of unjudged files never picked, a call inside a dependency still
   narrowed), each guard with a discrimination proof.
+- Measured (cdo-before-after, base 843199dca): on CDO and DO no finding, fingerprint or
+  call-graph number moved (CDO 2138 primary and 31216 all findings; every call-graph bucket
+  equal, unknown and ambiguousResolved 0). cdo-speed passed: the model build's instructions
+  x1.0012, the round total's x1.0004.
 - Not fixed here: a page's or report's procedure under `#if` that hides a builtin binds a call
   with no `#if` in every build, where the other build runs the platform method (ENG-659). A lone
   candidate whose build is not judged binds exactly, even where the call's build lacks it
