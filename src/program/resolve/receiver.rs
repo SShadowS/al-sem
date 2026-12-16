@@ -3635,6 +3635,22 @@ pub(crate) fn report_names_dataitem(
         .is_some()
 }
 
+/// ENG-670: a ReportExtension whose base report's dataitems cannot be listed: the base does
+/// not resolve uniquely, or it is known only by its symbols (no dataset). An untyped
+/// receiver there may name one of them. (A base whose file did not parse cleanly needs no
+/// case here: ENG-593's lost-code rule, `LostCode::of` → `source_lost_gaps`, already blocks a
+/// negative answer built on the L4 graph for an extension of it.)
+pub(crate) fn report_base_dataset_unknown(
+    from_object: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    from_object.id.kind == ObjectKind::ReportExtension
+        && resolve_reportext_base_report(from_object, graph, index)
+            .and_then(|id| graph.object_first(&id))
+            .is_none_or(|base| !base.dataset.known)
+}
+
 /// The report dataitems named `name_lc` in the object's dataset and, for a ReportExtension, its
 /// base report's.
 fn report_dataitems_named<'g>(
