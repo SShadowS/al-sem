@@ -817,6 +817,16 @@ impl RoutineDecl {
     pub fn dataitem_source_table(&self) -> Option<&str> {
         self.rare.as_deref()?.dataitem_source_table.as_deref()
     }
+    /// ENG-655: the routine is a report dataitem's trigger, so its implicit record is that
+    /// dataitem's: a trigger inside `dataitem(..)` ([`Self::dataitem_source_table`]) or inside
+    /// a report extension's dataset `modify(<dataitem>)` (alc 18.0.41: bare `Delete`, `FindFirst`
+    /// there run on the dataitem's record). Never a request page trigger
+    /// (`in_dataset_modify_context`'s isolation).
+    #[must_use]
+    pub fn in_report_dataitem(&self) -> bool {
+        self.dataitem_source_table().is_some()
+            || (self.in_dataset_modify_context && self.enclosing_member.is_some())
+    }
     #[must_use]
     pub fn preproc_context(&self) -> &[(String, bool)] {
         self.rare
