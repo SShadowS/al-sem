@@ -419,7 +419,14 @@ fn base_keyword(ty: &str) -> String {
         Some(i) => &first_tok[..i],
         None => first_tok,
     };
-    base.to_ascii_lowercase()
+    let base = base.to_ascii_lowercase();
+    // ENG-674 (sol r1): a `TextConst` is a `Label` (alc 18.0.41, probe TC2: the built-in
+    // `SaveAsPdf(Text)` takes one), so it joins the text family.
+    if base == "textconst" {
+        "label".to_string()
+    } else {
+        base
+    }
 }
 
 /// Extract a leading token's trailing `[N]` length-bracket text, normalized
@@ -2596,6 +2603,20 @@ pub(crate) fn pick_candidate(
     candidates: &[Vec<ParamDispatchInfo>],
 ) -> Option<usize> {
     pick_candidate_with(args, candidates, &|_, _| false)
+}
+
+/// ENG-674: whether the typed arguments prove that `candidate` cannot take the call (another
+/// argument count, or a position provably incompatible). `false` when it may.
+pub(crate) fn candidate_provably_cannot_take(
+    args: &[ArgDispatchInfo],
+    candidate: &[ParamDispatchInfo],
+    is_a: IsA<'_>,
+) -> bool {
+    candidate.len() != args.len()
+        || args
+            .iter()
+            .zip(candidate)
+            .any(|(a, p)| position_provably_incompatible(a, p, is_a))
 }
 
 /// Whether an object of the first id (an interface or a codeunit) binds an

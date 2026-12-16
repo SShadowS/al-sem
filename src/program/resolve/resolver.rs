@@ -3984,7 +3984,13 @@ pub(crate) enum RunBinding {
 /// not decide is [`RunBinding::Undecided`]. A procedure the caller cannot see
 /// (`local`, another app's `internal`) is left out, as AL leaves it out of
 /// overload resolution.
-#[allow(clippy::too_many_arguments)] // the resolver's lookup inputs, plus the call's arity and typed arguments.
+///
+/// ENG-674 (alc 18.0.41, `/work/.al-sem/engine-notes/eng674/alc/RESULTS.md`): a procedure in
+/// no build of the call is left out too (probe C3: the built-in binds). One that may be absent
+/// ([`routine_build_unsure`]) decides only where the call binds the same without it (C1/C2,
+/// else [`RunBinding::Undecided`]); where nothing else would take the call it binds (N1/N2:
+/// the call compiles only where it exists).
+#[allow(clippy::too_many_arguments)] // the resolver's lookup inputs, plus the call's arity, typed arguments and build.
 pub(crate) fn run_by_other_name_binding(
     target: &ObjectNode,
     method_lc: &str,
@@ -3994,17 +4000,21 @@ pub(crate) fn run_by_other_name_binding(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     surface: &dyn SurfaceReads,
+    build: &[(String, bool)],
 ) -> RunBinding {
     let builtins: Vec<BuiltinSig> = builtin_run_signatures(target.id.kind, method_lc)
         .iter()
         .copied()
         .filter(|s| s.len() == arity)
         .collect();
+    // ENG-674: a procedure in no build of the call is no candidate (alc 18.0.41, probe C3: the
+    // built-in binds), as `entry_method_overloads` leaves it out for `Run`.
     let procedures: Vec<&RoutineNodeId> =
         declared_procedures(target, method_lc, from_object, graph, index)
             .into_iter()
             .map(|r| &r.id)
             .filter(|rid| routine_candidate_is_visible(rid, &from_object.id, graph, index))
+            .filter(|rid| !routine_outside_call_build(rid, build, &from_object.id, graph))
             .collect();
     // A symbol-only procedure whose parameter count the ABI did not give may
     // fit any call.
@@ -4018,53 +4028,95 @@ pub(crate) fn run_by_other_name_binding(
     if unknown_arity && !builtins.is_empty() {
         return RunBinding::Undecided;
     }
-    match (builtins.is_empty(), fitting.is_empty()) {
-        // No procedure fits: the built-in (a call that fits neither does not
-        // compile; it keeps the built-in's reading).
-        (_, true) => RunBinding::Builtin,
-        (true, false) => RunBinding::Procedure,
-        (false, false) => {
-            if args.len() != arity {
-                return RunBinding::Undecided;
-            }
-            let mut candidates: Vec<Vec<ParamDispatchInfo>> =
-                Vec::with_capacity(builtins.len() + fitting.len());
-            for sig in &builtins {
-                let mut params = Vec::with_capacity(sig.len());
-                for &(ty, by_ref) in sig.iter() {
-                    let Some(canonical) =
-                        crate::program::resolve::arg_dispatch::dispatch_canonical_type_text(
-                            ty,
-                            &from_object.id,
-                            graph,
-                            index,
-                        )
-                    else {
-                        return RunBinding::Undecided;
-                    };
-                    params.push(ParamDispatchInfo {
-                        canonical,
-                        exact_text: crate::program::sig_fp::normalize_type_text(ty),
-                        by_ref,
+    let is_a = |a: &ObjectNodeId, p: &ObjectNodeId| interface_binds(graph, index, a, p);
+    // The built-ins as overload candidates; `None` when a type text does not canonicalize.
+    let builtin_params = || -> Option<Vec<Vec<ParamDispatchInfo>>> {
+        builtins
+            .iter()
+            .map(|sig| {
+                sig.iter()
+                    .map(|&(ty, by_ref)| {
+                        Some(ParamDispatchInfo {
+                            canonical:
+                                crate::program::resolve::arg_dispatch::dispatch_canonical_type_text(
+                                    ty,
+                                    &from_object.id,
+                                    graph,
+                                    index,
+                                )?,
+                            exact_text: crate::program::sig_fp::normalize_type_text(ty),
+                            by_ref,
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    // The binding with these procedures; `None`: nothing takes the call (no procedure fits,
+    // and the typed arguments rule every built-in out), so it would not compile.
+    let decide = |fitting: &[&RoutineNodeId]| -> Option<RunBinding> {
+        match (builtins.is_empty(), fitting.is_empty()) {
+            (true, true) => None,
+            (false, true) => {
+                let ruled_out = args.len() == arity
+                    && builtin_params().is_some_and(|cands| {
+                        cands.iter().all(|c| {
+                            crate::program::resolve::arg_dispatch::candidate_provably_cannot_take(
+                                args, c, &is_a,
+                            )
+                        })
                     });
-                }
-                candidates.push(params);
+                (!ruled_out).then_some(RunBinding::Builtin)
             }
-            for rid in &fitting {
-                match candidate_param_infos_either(rid, graph, index, surface) {
-                    Some(p) => candidates.push(p),
-                    None => return RunBinding::Undecided,
+            (true, false) => Some(RunBinding::Procedure),
+            (false, false) => {
+                if args.len() != arity {
+                    return Some(RunBinding::Undecided);
                 }
-            }
-            match pick_candidate_with(args, &candidates, &|a, p| {
-                interface_binds(graph, index, a, p)
-            }) {
-                Some(i) if i < builtins.len() => RunBinding::Builtin,
-                Some(_) => RunBinding::Procedure,
-                None => RunBinding::Undecided,
+                let Some(mut candidates) = builtin_params() else {
+                    return Some(RunBinding::Undecided);
+                };
+                for rid in fitting {
+                    match candidate_param_infos_either(rid, graph, index, surface) {
+                        Some(p) => candidates.push(p),
+                        None => return Some(RunBinding::Undecided),
+                    }
+                }
+                Some(match pick_candidate_with(args, &candidates, &is_a) {
+                    Some(i) if i < builtins.len() => RunBinding::Builtin,
+                    Some(_) => RunBinding::Procedure,
+                    None => RunBinding::Undecided,
+                })
             }
         }
+    };
+    // A call that fits nothing does not compile; it keeps the built-in's reading.
+    let with = decide(&fitting);
+    // ENG-674: a procedure not in every build of the call (`#if FEATURE` around an
+    // unconditional call, or one that may be absent: `routine_build_unsure`) binds only where
+    // the call reads the same without it (alc probes C1/C2); where nothing else takes the call
+    // (N1/N2) it is the only reading of compiling code, and binds.
+    let sure: Vec<&RoutineNodeId> = fitting
+        .iter()
+        .copied()
+        .filter(|rid| routine_in_every_build(rid, build, &from_object.id, graph))
+        .collect();
+    if sure.len() == fitting.len() {
+        return with.unwrap_or(RunBinding::Builtin);
     }
+    match (with, decide(&sure)) {
+        (with, None) => with.unwrap_or(RunBinding::Builtin),
+        (Some(a), Some(b)) if a == b => a,
+        _ => RunBinding::Undecided,
+    }
+}
+
+/// Whether [`member_starts_object`] decides `method_lc` on an object of `kind` by
+/// [`run_by_other_name_binding`] (a report's `SaveAs*`/`Print`/.., a query's `Open`/`SaveAs*`),
+/// which weighs the built-in against the object's procedures, build included.
+fn run_binding_decides(kind: ObjectKind, method_lc: &str) -> bool {
+    crate::program::resolve::dataset::starts_object(kind, method_lc)
+        && !builtin_run_signatures(kind, method_lc).is_empty()
 }
 
 /// B4 + B6: THE rule for whether the member call `method_lc` (folded) with
@@ -4103,7 +4155,7 @@ pub(crate) fn member_starts_object(
     if !crate::program::resolve::dataset::starts_object(kind, method_lc) {
         return ObjectStart::No;
     }
-    if !builtin_run_signatures(kind, method_lc).is_empty() {
+    if run_binding_decides(kind, method_lc) {
         return match run_by_other_name_binding(
             target,
             method_lc,
@@ -4113,6 +4165,7 @@ pub(crate) fn member_starts_object(
             graph,
             index,
             surface,
+            build,
         ) {
             RunBinding::Builtin => ObjectStart::Yes,
             RunBinding::Procedure => ObjectStart::No,
@@ -4997,9 +5050,12 @@ pub(crate) fn resolve_member_with_args(
                     // ENG-662: a procedure that may be absent from the call's build leaves the
                     // instance method below as the other reading (probe J: `SetTableView`).
                     // A Record receiver's is `full.rs`'s `table_procedure_hides`; pages and
-                    // reports have no such pass.
+                    // reports have no such pass. ENG-674: a run method (`SaveAsPdf`, `Open`, ..)
+                    // was weighed against its built-in already, build included
+                    // (`run_by_other_name_binding`): its procedure binding stands.
                     TableScopeOutcome::Resolved(_, routes)
                         if !is_metadata_sensitive_instance_method(*kind, method_lc)
+                            && !run_binding_decides(*kind, method_lc)
                             && object_instance_framework_kind(*kind).is_some_and(|fk| {
                                 member_builtin(MemberCatalogKind::Framework(&fk), method_lc)
                             })
