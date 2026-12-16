@@ -67,8 +67,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ENG-654 restores the answer.
 - Tests: `tests/cli/cli_eng651_conditional_table_procedure.rs` (with-do, member and call-result
   calls, inside `#if not FEATURE`, inside `#if FEATURE` and with no `#if`; a file with its own
-  `#define`; a source dependency) and the session test `own_symbol_directives_follow_edits`
-  (both memory modes). Each new guard has a discrimination proof.
+  `#define`; a source dependency; a call inside a dependency whose table file sets its own
+  `#define`), the session test `own_symbol_directives_follow_edits` (both memory modes) and
+  `lsp::def_surface`'s `a_routine_guard_or_a_file_define_changes_fingerprint`. Each new guard
+  has a discrimination proof.
+- Measured (cdo-before-after, base f184c04e2): on CDO and DO no finding, fingerprint or
+  call-graph number moved (CDO 2138 primary and 31216 all findings; unknown 0). cdo-speed
+  passed: the model build's instructions x1.0014 (the `#define` scan), the round total's
+  x1.0011.
 - Not fixed here: routines of a whole object copied into `#if`/`#else` arms carry no build
   condition, so they read as in every build. That was false before too; ENG-652 fixes it.
   Overload selection still compares guards across files and apps that read different
