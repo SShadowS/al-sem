@@ -106,6 +106,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so `prove writes-table` gave a false `no`. The site is now kept as one unresolved call, as
   `Item.Delete()` already was. A base whose dataset is known keeps the old reading for a name
   that is no dataitem of it.
+- Measured (base ff6e8dd89): CDO and DO findings unchanged (no fingerprint added or removed,
+  unknown edges 0), and `cdo-speed` PASS with instructions x0.9993 on the model build and
+  x1.0004 on the round total.
 
 ### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 
