@@ -15,7 +15,13 @@ fn proj_at(path: &str, src: &str) -> DeclProjection {
         al_syntax::ir::ParseStatus::Clean,
         "the precondition: the fixture parses clean:\n{src}"
     );
-    decl_projection(AppRef(0), TrustTier::Workspace, path, &file)
+    decl_projection(
+        AppRef(0),
+        TrustTier::Workspace,
+        path,
+        &file,
+        crate::program::build::sets_own_symbols(src),
+    )
 }
 
 const BASE: &str = "codeunit 50100 C\n{\n    procedure P(X: Integer): Integer\n    begin\n        exit(X);\n    end;\n\n    procedure Q()\n    begin\n    end;\n}\n";

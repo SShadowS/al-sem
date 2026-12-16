@@ -85,6 +85,10 @@ pub struct ProgramGraph {
     /// code is decided by them; an app not here (the workspace, a manifest without
     /// `<PreprocessorSymbols>`) decides none. Empty in test graphs.
     pub compiled_symbols: HashMap<AppRef, BTreeSet<String>>,
+    /// ENG-651 (sol r1): the workspace objects declared in a file that sets symbols itself
+    /// (`#define`/`#undef`, per file in AL). Their `#if` conditions do not read the app's
+    /// symbols, so no build comparison with another file holds. Empty for dependencies.
+    pub own_symbol_objects: HashSet<ObjectNodeId>,
     /// Per-app dependency-ABI ingest diagnostics (Tier-1 remediation, H-3):
     /// one entry per SymbolOnly dep whose `SymbolReference.json` could not
     /// be read or parsed. Previously this signal (`SymbolReferenceAbi::

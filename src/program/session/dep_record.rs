@@ -167,6 +167,7 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
         Query::NoImplicitWith(app) => g.no_implicit_with(*app).classify(&mut h),
         Query::ClosedInternalInterface(id) => g.is_closed_internal_interface(id).classify(&mut h),
         Query::LookupPages(id) => g.lookup_pages(id).map(<[String]>::to_vec).classify(&mut h),
+        Query::OwnSymbols(id) => g.sets_own_symbols(id).classify(&mut h),
         Query::ObjectByNumber(app, kind, n) => {
             ix.object_by_number(g, *app, *kind, *n).classify(&mut h);
         }

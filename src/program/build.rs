@@ -485,6 +485,7 @@ pub fn assemble_program_graph(
     let extract_span = pt::span("graph", "graph.extract");
     // Each routine's source unit (`split_decls::unit_id`).
     let mut units: Vec<String> = Vec::new();
+    let mut own_symbol_objects = HashSet::new();
     for (unit, pf) in (1u32..).zip(&ws_unit.files) {
         let (o0, r0) = (objects.len(), routines.len());
         extract_nodes(
@@ -494,6 +495,9 @@ pub fn assemble_program_graph(
             &mut objects,
             &mut routines,
         );
+        if sets_own_symbols(&pf.text) {
+            own_symbol_objects.extend(objects[o0..].iter().map(|o| o.id.clone()));
+        }
         // Issue #103: the dedup unions the event facts of stamped copies only.
         for r in &mut routines[r0..] {
             r.source_unit = std::num::NonZeroU32::new(unit);
@@ -553,6 +557,7 @@ pub fn assemble_program_graph(
             .filter(|u| u.compilation.preproc_symbols_compiled)
             .filter_map(|u| Some((dep.apps.find(&u.id)?, u.compilation.preproc_symbols.clone())))
             .collect(),
+        own_symbol_objects,
         abi_ingest_errors: dep.abi_ingest_errors.clone(),
         workspace_rows,
     };
@@ -742,6 +747,14 @@ pub(crate) fn loaded_friend(
         u.id.guid.eq_ignore_ascii_case(&friend.app_id)
             && u.id.publisher.eq_ignore_ascii_case(&friend.publisher)
     })
+}
+
+/// ENG-651: whether a file sets symbols itself (`#define`/`#undef`, any case, as the lowerer
+/// reads it). A word in a comment counts too; that only makes the answer more careful.
+pub(crate) fn sets_own_symbols(text: &str) -> bool {
+    text.as_bytes()
+        .windows(7)
+        .any(|w| w.eq_ignore_ascii_case(b"#define") || w[..6].eq_ignore_ascii_case(b"#undef"))
 }
 
 /// [`ProgramGraph::lookup_pages`]: every table with source, in any app, with

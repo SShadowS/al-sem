@@ -715,6 +715,38 @@ fn under_with_follows_edits(mode: MemoryMode) {
     assert_eq!(under_with(&cold(&ws)), 0);
 }
 
+/// ENG-651: a `#define` added to a table's file changes no declaration, but calls in other
+/// files stop comparing their build with its procedures (`ProgramGraph::own_symbol_objects`):
+/// the edit is S, and the refreshed program is the cold one.
+///
+/// Discrimination (2026-12-16): the projection without the file's own-symbols bit reads the
+/// edit as B and reuses a stale resolution ("program differs from cold", both modes);
+/// restored, passes.
+fn own_symbol_directives_follow_edits(mode: MemoryMode) {
+    const TABLE: &str = "table 50651 \"OS Entry\"\n{\n    fields { field(1; K; Integer) { } }\n    keys { key(PK; K) { } }\n#if FEATURE\n    procedure Insert()\n    begin\n    end;\n#endif\n}\n";
+    const USE: &str = "codeunit 50652 \"OS Use\"\n{\n    procedure Off()\n    var\n        R: Record \"OS Entry\";\n    begin\n#if not FEATURE\n        R.Insert();\n#endif\n    end;\n}\n";
+    let ws = Ws::new(&[("Entry.Table.al", TABLE), ("Use.Codeunit.al", USE)]);
+    let cold = |ws: &Ws| {
+        program_text(
+            &ResolvedProgram::build(&ws.inputs(), ProgramScope::CrossApp).expect("cold program"),
+        )
+    };
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let before = cold(&ws);
+    ws.write("Entry.Table.al", &format!("#define FEATURE\n{TABLE}"));
+    assert_ne!(
+        before,
+        cold(&ws),
+        "precondition: the call keeps the procedure once the file defines its symbols"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "the table's file defines FEATURE");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    ws.write("Entry.Table.al", TABLE);
+    let r = refresh_and_compare(&mut s, &ws, "the define removed");
+    assert_eq!(r.class, ChangeClass::Declaration);
+}
+
 /// The harness itself: two cold builds of one workspace give the same text
 /// (so a difference below is the session's, not the build's), and the first
 /// refresh is a cold build (P).
@@ -2548,6 +2580,7 @@ macro_rules! in_both_modes {
 }
 
 in_both_modes!(
+    own_symbol_directives_follow_edits,
     first_refresh_is_cold_and_the_texts_are_deterministic,
     body_edit_reuses_every_other_resolution,
     newline_before_a_callee_moves_every_witness,
