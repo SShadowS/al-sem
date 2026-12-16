@@ -31,8 +31,9 @@ use crate::program::resolve::receiver::FrameworkKind;
 /// Lowercased field name used as the field identity for a `Validate` trigger.
 ///
 /// When the call site is `Rec.Validate(FieldName)`, the field name is lowercased
-/// and stored here.  The corresponding `RoutineNodeId.enclosing_member_lc` on a
-/// field-level `OnValidate` trigger carries the same lowercased field name.
+/// and stored here, its `""` read as `"`. The trigger's
+/// `RoutineNodeId.enclosing_member_lc` keeps the `""`: match them with
+/// [`is_member_named`] (ENG-604).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldRef(pub String);
 
@@ -207,9 +208,21 @@ impl TriggerSiteRule {
     pub fn admits(&self, target: &RoutineNodeId) -> bool {
         self.run_trigger != Some(false)
             && (!self.is_validate
-                || (self.validate_field.is_some()
-                    && target.enclosing_member_lc.as_deref() == self.validate_field.as_deref()))
+                || self
+                    .validate_field
+                    .as_deref()
+                    .is_some_and(|f| is_member_named(target.enclosing_member_lc.as_deref(), f)))
     }
+}
+
+/// ENG-604: whether a trigger's member (`RoutineNodeId::enclosing_member_lc`, which
+/// keeps a quoted name's `""` as the IR does) is the field `field_lc` (folded, its
+/// `""` already read as `"`, as a `Validate` argument and a subscriber's element
+/// give it). AL's own name for `"Qty ""A"""` is `Qty "A"` (alc: an element
+/// `'Qty ""A""'` is AL0295, field not found).
+#[must_use]
+pub(crate) fn is_member_named(member_lc: Option<&str>, field_lc: &str) -> bool {
+    member_lc.is_some_and(|m| crate::program::body::scope::unescape_al_identifier(m) == field_lc)
 }
 
 // ---------------------------------------------------------------------------
@@ -257,7 +270,9 @@ pub fn implicit_trigger_route_applicable(
             }
             // Must target the SPECIFIC field's OnValidate.
             match (&ctx.field, &target.enclosing_member_lc) {
-                (Some(FieldRef(field_lc)), Some(enc_lc)) => field_lc == enc_lc,
+                (Some(FieldRef(field_lc)), Some(enc_lc)) => {
+                    is_member_named(Some(enc_lc.as_str()), field_lc)
+                }
                 // ctx has no field (shouldn't happen for Validate) or target
                 // has no enclosing_member (an object-level trigger, not a field one).
                 _ => false,
@@ -356,6 +371,16 @@ mod tests {
     use crate::program::topology::DependencyGraph;
     use crate::snapshot::{AppId, TrustTier};
     use al_syntax::ir::ObjectKind;
+
+    /// ENG-604: a member key as the IR spells it (`qty ""a""`) is the field
+    /// `qty "a"`; another field, or no member, is not.
+    #[test]
+    fn a_member_with_doubled_quotes_is_its_unescaped_field() {
+        assert!(is_member_named(Some(r#"qty ""a"""#), r#"qty "a""#));
+        assert!(is_member_named(Some("b"), "b"));
+        assert!(!is_member_named(Some(r#"qty ""a"""#), "b"));
+        assert!(!is_member_named(None, r#"qty "a""#));
+    }
 
     // -------------------------------------------------------------------------
     // Fixture helpers
@@ -915,6 +940,33 @@ mod tests {
             object: table_id,
             name_lc: "onvalidate".into(),
             enclosing_member_lc: Some("no.".into()),
+            params_count: 0,
+            sig_fp: 0,
+            request_page: false,
+        };
+        assert!(implicit_trigger_route_applicable(
+            &ctx, &target, &graph, &index
+        ));
+    }
+
+    /// ENG-604: the field `Qty "A"` (a `FieldRef` reads `""` as `"`) fires the
+    /// `OnValidate` of the field declared `"Qty ""A"""` (its member keeps `""`).
+    ///
+    /// DISCRIMINATION (2026-12-16): the `Validate` arm comparing with `==`
+    /// (not `is_member_named`) fails it.
+    #[test]
+    fn trigger_applicable_validate_field_with_doubled_quotes_true() {
+        let (graph, index, table_id, _ext_id) = trigger_fixture();
+        let ctx = RecordOpCtx {
+            kind: RecordOpKind::Validate,
+            table: table_id.clone(),
+            field: Some(FieldRef(r#"qty "a""#.into())),
+            run_trigger: RunTrigger::True,
+        };
+        let target = RoutineNodeId {
+            object: table_id,
+            name_lc: "onvalidate".into(),
+            enclosing_member_lc: Some(r#"qty ""a"""#.into()),
             params_count: 0,
             sig_fp: 0,
             request_page: false,

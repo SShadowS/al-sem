@@ -123,6 +123,30 @@ fn validate_events_are_grouped_by_field() {
     assert_eq!(fields[0]["triggers"].as_array().unwrap().len(), 1);
 }
 
+/// ENG-604: a field named `"Qty ""A"""` is the field `Qty "A"` (alc: an element
+/// `'Qty ""A""'` is AL0295, field not found). Its own `OnValidate` and a
+/// subscriber naming it are ONE field row, not a trigger row under the escaped
+/// spelling beside a subscriber row under the real one.
+///
+/// DISCRIMINATION (2026-12-16): `table_events::build` keeping the trigger's
+/// field as the IR spells it (`Qty ""A""`) fails this test (two rows).
+#[test]
+fn a_quoted_field_with_doubled_quotes_is_one_validate_row() {
+    let al = "table 50620 \"Q T\"\n{\n    fields\n    {\n        field(1; A; Integer) { }\n        field(2; \"Qty \"\"A\"\"\"; Integer) { trigger OnValidate() begin end; }\n    }\n    keys { key(PK; A) { } }\n}\n\n\
+codeunit 50621 \"Q Subs\"\n{\n    [EventSubscriber(ObjectType::Table, Database::\"Q T\", 'OnAfterValidateEvent', 'Qty \"A\"', false, false)]\n    local procedure QtyAfterValidate(var Rec: Record \"Q T\")\n    begin\n    end;\n}\n";
+    let t = temp_answer("", al, "Q T");
+    let v = &t["validate"];
+    let fields = v["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 1, "{v:#}");
+    assert_eq!(fields[0]["field"], "Qty \"A\"", "{v:#}");
+    assert_eq!(fields[0]["triggers"].as_array().unwrap().len(), 1, "{v:#}");
+    assert_eq!(
+        routines(&fields[0]["tableEvents"], "subscriber").len(),
+        1,
+        "{v:#}"
+    );
+}
+
 /// A manual subscriber alone is `conditional`, and labelled.
 ///
 /// DISCRIMINATION (2026-11-25): reading every subscription as not manual in

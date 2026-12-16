@@ -1151,7 +1151,9 @@ pub enum FieldRefValidate {
     /// Every binding of the FieldRef names this table's field.
     Decided {
         table: ObjectNodeId,
-        /// The field's name, folded, as the triggers' `enclosing_member_lc`.
+        /// The field's name, folded, as the triggers' `enclosing_member_lc`: as
+        /// the source spells it, a `""` kept (ENG-604). The model reads it as a
+        /// `Validate` argument's text; compare it with a site's field unescaped.
         field: String,
         /// That field's `OnValidate` triggers (the table's and its extensions').
         triggers: Vec<Route>,
