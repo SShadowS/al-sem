@@ -1690,7 +1690,8 @@ entry_verdict() {
 #   process. Nothing else is judged by a PID.
 # - REUSE (a timed start told "already timed", exit 4): only by a process that
 #   holds the timing itself (or is its exact bound process), and only once the
-#   timing is final (commit_final). Not by a process whose ANCESTOR holds it:
+#   timing is final (commit_final) and (TLS-368) its hold stands, not marked
+#   as still starting. Not by a process whose ANCESTOR holds it:
 #   it can outlive that ancestor and measure with no timing (review r11, sol).
 # - ADMISSION (a build entry may start): <root> or an ancestor holds it. A build
 #   in a timing's own line is its owner's choice.
@@ -2096,7 +2097,7 @@ request_verdict() {
                 ;;
             holds/holdless | bound/holdless)
                 # ⟨TLS-368⟩ Refused only: never "already timed", never free.
-                echo "cdo-slot: --timed refused: PID $1's timing has no hold standing ($rest: its hold ended, or its record names none); nothing taken" >&2
+                echo "cdo-slot: --timed refused: PID $1's timing has no hold standing ($rest: its hold ended or is still starting, or its record names none); nothing taken" >&2
                 return 6
                 ;;
             holds/* | bound/*)
@@ -2786,7 +2787,8 @@ case "$cmd" in
             # this acquire's own, so the session's own cargo is waited for too (one
             # whose descendant waits on this slot: wait_builds' TLS-289 cycle, 6).
             # Until its go, the hold is not "already yours" to anyone (drain_live:
-            # the mark goes below, once the keeper took its go and still holds it).
+            # the mark goes below, once the keeper took its go and still holds it;
+            # ⟨TLS-368⟩ a timed start's mark goes at its commit instead).
             if ((small && !timed)) && [[ "$rc" == 0 ]] && ! wait_builds "${bind:-$$}" hold; then
                 end_keeper "$ids/hold.$taken_hid" || kept_warn "$ids/hold.$taken_hid"
                 echo "cdo-slot: not taken: $wait_why" >&2

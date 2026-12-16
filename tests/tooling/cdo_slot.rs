@@ -11074,13 +11074,29 @@ fn cdo_slot_a_timed_hold_is_final_only_at_its_commit() {
         &[token, ("CDO_SLOT_TEST_PAUSE_COMMIT_S", "60")],
     );
     s.wait_paused();
+    let marks = || -> Vec<String> {
+        std::fs::read_dir(s.dir())
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with("draining."))
+            .collect()
+    };
+    let dead = marks();
+    assert_eq!(dead.len(), 1, "precondition: the start's mark: {dead:?}");
     a.0.kill().unwrap();
     a.0.wait().unwrap();
     until("nothing held or timed", &|| {
         s.probe() == "held=0 own=0 timed=0"
     });
+    assert_eq!(marks(), dead, "precondition: the mark outlived its hold");
     let (code, text) = s.run("C", &["acquire", "lane", "next"], &[]);
     assert_eq!(code, Some(0), "{text}");
+    // ⟨review r1, sol⟩ The next take swept it (its own mark went at its go).
+    assert_eq!(
+        marks(),
+        Vec::<String>::new(),
+        "the dead start's mark stayed"
+    );
     assert_eq!(s.run("C", &["release"], &[]).0, Some(0));
     assert!(s.wait_free());
 
@@ -11119,6 +11135,34 @@ fn cdo_slot_a_timed_hold_is_final_only_at_its_commit() {
     until("nothing held or timed", &|| {
         s.probe() == "held=0 own=0 timed=0"
     });
+
+    // ⟨review r1, sol⟩ A `run --timed` taking a fresh hold: a token share before its
+    // commit is "still starting"; its command (the token's holder) shares it.
+    let inner = format!("'{SLOT}' acquire lane inner; echo inner=$?");
+    let mut r = spawn_piped(
+        &s,
+        "B",
+        &[
+            "run", "lane", "fresh", "--timed", "--", "bash", "-c", &inner,
+        ],
+        &[token, ("CDO_SLOT_TEST_PAUSE_COMMIT_S", "60")],
+    );
+    s.wait_paused();
+    let (code, text) = s.run("C", &share, &[token]);
+    assert_eq!(
+        code,
+        Some(6),
+        "a run's hold shared before its commit: {text}"
+    );
+    assert!(text.contains("still starting"), "{text}");
+    s.resume();
+    let (code, in_time, text) = end_within(&mut r);
+    assert!(in_time && code == Some(0), "{code:?}: {text}");
+    assert!(
+        text.contains("inner=4"),
+        "its command did not share it: {text}"
+    );
+    assert!(s.wait_free());
 
     // A nested `run --timed` whose timing's hold was released: refused, its
     // command not run.
