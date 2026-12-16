@@ -236,6 +236,23 @@ pageextension 50105 "W Page Ext" extends "B Page"
             exit;
     end;
 }
+// ENG-647 (sol r2): a record-operation name the workspace's own procedure takes (`W Ext`'s
+// `IsEmpty`, which hides the Record method), inside `with this.R do` (the global, which a local
+// shadows, so the site reaches the `with` frame as a bare name).
+codeunit 50106 "W This"
+{
+    var
+        R: Record "B Tab";
+
+    procedure WT()
+    var
+        R: Record "B Tab";
+    begin
+        with this.R do
+            if IsEmpty then
+                exit;
+    end;
+}
 tableextension 50104 "W Ext" extends "B Tab"
 {
     // ENG-639 (sol r2 P1-2): the workspace's own field on B's table, for `WPE`.
@@ -245,6 +262,15 @@ tableextension 50104 "W Ext" extends "B Tab"
     begin
         if Ping then
             exit;
+    end;
+
+    // ENG-647 (sol r2): for `WE`.
+    procedure IsEmpty(): Boolean
+    var
+        L: Record "B Log";
+    begin
+        L.Insert();
+        exit(true);
     end;
 }
 "#;
@@ -440,6 +466,17 @@ fn a_record_operation_an_old_version_table_may_shadow_is_unresolved() {
             row("50100 DS", "yes", "yes"),
         ]
     );
+}
+
+/// ENG-647 (sol r2): inside `with this.R do`, `IsEmpty` binds the workspace's own table-extension
+/// procedure, which writes "B Log" and hides the Record method; a field `IsEmpty` a version of B
+/// adds would clash with it, so it runs in every version (`yes`, as master f184c04e2 answers).
+/// ENG-647's with-frame rule applies only when the platform's method takes the name.
+/// DISCRIMINATION: drop the all-`Builtin` condition from `with_frame`'s ENG-647 rule.
+#[test]
+fn a_record_operation_name_the_workspaces_procedure_takes_stays_resolved() {
+    let got = rows(&b_tab("", ""), &[(50106, "WT", "B Log")]);
+    assert_eq!(got, [row("50106 WT", "yes", "yes")]);
 }
 
 /// Probe row 2: the loaded B has a field `Ping`; in the required version `Ping` may be a

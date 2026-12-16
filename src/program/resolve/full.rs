@@ -1702,16 +1702,6 @@ fn with_frame(
             WithFrame::Unsure
         };
     }
-    // ENG-647: the version of X's table that runs may declare a field of a record operation's
-    // name, which a parens-less read then takes instead of the operation. Only operations: a
-    // procedure the loaded scope binds is ENG-628's, and a builtin that writes nothing reads
-    // alike either way (both r1 reviews).
-    if site.parenless
-        && crate::record_ops::record_op_type(&name_lc).is_some()
-        && table_may_gain_field(table, from, graph)
-    {
-        return WithFrame::Unsure;
-    }
     // A record-operation name the object also declares as a routine reaches here `Bare` (the
     // extractor and the body walk leave it to the routine); as `X.Name` on a plain variable it
     // would record no operation, so its write would be lost. alc binds X's (probe p6): not
@@ -1740,6 +1730,19 @@ fn with_frame(
             .iter()
             .all(|x| !matches!(x.target, RouteTarget::Unresolved))
     {
+        // ENG-647: the version of X's table that runs may declare a field of a record operation's
+        // name, which a parens-less read then takes instead of the platform's operation. Only
+        // when the platform's method takes it here: a procedure the loaded scope binds is
+        // ENG-628's (sol r2), and a builtin that writes nothing reads alike either way.
+        if site.parenless
+            && crate::record_ops::record_op_type(&name_lc).is_some()
+            && routes
+                .iter()
+                .all(|x| matches!(x.target, RouteTarget::Builtin(_)))
+            && table_may_gain_field(table, from, graph)
+        {
+            return WithFrame::Unsure;
+        }
         // A procedure some builds lack leaves the name to the outer scope there (alc p3).
         let in_every_build = routes.iter().all(|x| match &x.target {
             RouteTarget::Routine(rid) => graph

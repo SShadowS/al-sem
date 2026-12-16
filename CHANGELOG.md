@@ -19,12 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one with an Integer field `Delete`, in the dotted, `with R do` and `with Other do` forms). Such
   a read is now one unresolved call and builds no operation: prove says `unknown` where it said
   a definite `yes`. ENG-628's test row that expected `yes` there held only for the loaded version.
-  The condition is the closure's (ENG-584's): any dependency missing or loaded below the version
-  required makes every other app's table count, not only that app's. On such a workspace each
-  parens-less record-operation read on another app's table (`if R.FindFirst then`, `exit(R.IsEmpty)`)
-  is unresolved, reads included; a complete closure (CDO, DO) is unchanged. The workspace's own
-  tables, statements (`R.Delete;`, never a field read) and calls with parentheses are unchanged; a
-  table procedure the required version may add (the other direction) is ENG-656.
+  The condition is the calling app's closure (ENG-584's): any dependency of the calling app
+  missing or loaded below the version required makes every other app's table count, not only
+  that app's. In such an app each parens-less record-operation read on another app's table (`if
+  R.FindFirst then`, `exit(R.IsEmpty)`) is unresolved, reads included; a complete closure (CDO,
+  DO) is unchanged. The caller's own tables, statements (`R.Delete;`, never a field read), calls
+  with parentheses and a name a procedure takes (a table extension's `IsEmpty()` that hides the
+  method) are unchanged; a table procedure the required version may add (the other direction) is
+  ENG-656.
 
 ### Fixed (TLS-365: a cdo-slot keeper's child commands could keep its locks after it)
 
