@@ -141,8 +141,9 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # refused at once (exit 6) while an unrelated timing runs (`timing-gate.lock`). A
                                # process holds a timing when a descriptor of it carries the timing's flock
                                # (inherited or dup'd; /proc fdinfo), or it is the exact --bind process. A holder
-                               # asking again gets "already timed" (exit 4) once the timing is final (committed),
-                               # "still starting" (6) before; a child of a holder that holds nothing gets 6. So a
+                               # asking again gets "already timed" (exit 4) once the timing is final (committed,
+                               # and, TLS-368, its hold still standing; else 6), "still starting" (6) before; a
+                               # child of a holder that holds nothing gets 6. So a
                                # hand `acquire --bind <pid> --timed` followed by cdo-speed (or perf-bounds) started
                                # from a child of <pid> is refused: time the child itself, or use `run --timed --`.
                                # A bare `sleep 60; cargo build` allowed before a
