@@ -1214,7 +1214,8 @@ fn member_detail_of(
             caption: a.caption.first().cloned(),
         };
     }
-    if ir_routine.dataitem_source_table().is_some() {
+    // ENG-655: a report extension's `modify(<dataitem>)` trigger (`OnAfterAfterGetRecord`, …) too.
+    if ir_routine.in_report_dataitem() {
         return MemberDetail {
             kind: "dataitem",
             caption: None,

@@ -1008,7 +1008,7 @@ ws-report-dataitem/RDBase.Report.al::0::TestBareCustName	b195f8272a372beb
 ws-report-dataitem/RDBase.Report.al::0::TestBareDotBearingName	abfcdaad00de1b78
 ws-report-dataitem/RDBase.Report.al::0::TestGenuinelyCompoundReceiverStaysUnknown	05153c8676c87d35
 ws-report-dataitem/RDCustomer.Table.al::0::GetDisplayName	57fb506c9afbddce
-ws-report-dataitem/RDExt.ReportExtension.al::0::OnAfterGetRecord	c44a7f0c7a3c1235
+ws-report-dataitem/RDExt.ReportExtension.al::0::OnAfterGetRecord	8b1b61fe7683e462
 ws-report-dataitem/RDExt.ReportExtension.al::0::ExtTestBaseDataitemName	fe7da9bb4804ef0a
 ws-report-dataitem/RDSalesHeader.Table.al::0::GetFilters	ce319dd327936ea1
 ws-report-trigger/src/report.al::0::OnPreReport	eec569305e3775f0

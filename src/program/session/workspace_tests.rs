@@ -2221,6 +2221,69 @@ fn protected_var_of_a_base_page_changes_an_extension_under_s(mode: MemoryMode) {
     assert_eq!(rows(&r).workspace_projected, 2);
 }
 
+/// ENG-655: a report extension's `modify(Item)` trigger types its implicit record from the base
+/// report's dataitem (the resolver's `FileBindings::dataitem_rec`), and `Item.Delete()` there is
+/// a record operation on it (ENG-663). Setting the base dataitem's `UseTemporary`, then moving
+/// it to another table (S each), leaves the extension's text unchanged but changes its binding;
+/// its kept rows are not reused, and each step equals a cold build.
+///
+/// Red: "`CachedFile::matches` (`row_cache.rs`) compares the bindings with `dataitem_rec`
+/// cleared": the extension's stale row is reused, and "UseTemporary set" differs from cold
+/// (`false` against `true`), in both modes.
+fn base_dataitem_of_a_report_extension_changes_under_s(mode: MemoryMode) {
+    let tables = "table 50140 \"DI T\"\n{\n    fields { field(1; K; Integer) { } }\n    keys { key(PK; K) { } }\n}\ntable 50141 \"DI U\"\n{\n    fields { field(1; K; Integer) { } }\n    keys { key(PK; K) { } }\n}\n";
+    let base = "report 50142 \"DI Base\"\n{\n    ProcessingOnly = true;\n    dataset\n    {\n        dataitem(Item; \"DI T\")\n        {\n        }\n    }\n}\n";
+    let ext = "reportextension 50143 \"DI Ext\" extends \"DI Base\"\n{\n    dataset\n    {\n        modify(Item)\n        {\n            trigger OnAfterAfterGetRecord()\n            begin\n                Delete;\n                Item.Delete();\n            end;\n        }\n    }\n}\n";
+    let ws = Ws::new(&[
+        ("DI.Table.al", tables),
+        ("DIBase.Report.al", base),
+        ("DIExt.ReportExt.al", ext),
+    ]);
+    let path = "src/DIExt.ReportExt.al";
+    let binding = |ws: &Ws| {
+        let p = ResolvedProgram::build(&ws.inputs(), ProgramScope::CrossApp).unwrap();
+        p.body()
+            .parenless_calls
+            .iter()
+            .filter(|((_, f), _)| f == path)
+            .flat_map(|(_, b)| b.dataitem_rec.values().cloned())
+            .map(|d| (d.table.map(|t| t.to_string()), d.temporary))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        binding(&ws),
+        [(Some("DI T".to_string()), Some(false))],
+        "precondition: the base's physical dataitem"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let physical = "dataitem(Item; \"DI T\")\n        {\n";
+    let temporary = "dataitem(Item; \"DI T\")\n        {\n            UseTemporary = true;\n";
+    ws.edit("DIBase.Report.al", physical, temporary);
+    assert_eq!(
+        binding(&ws),
+        [(Some("DI T".to_string()), Some(true))],
+        "precondition: the base's dataitem is temporary"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "UseTemporary set");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert!(
+        !r.changed.contains(&path.to_string()),
+        "precondition: the extension's text is unchanged"
+    );
+    ws.edit("DIBase.Report.al", "Item; \"DI T\"", "Item; \"DI U\"");
+    assert_eq!(
+        binding(&ws),
+        [(Some("DI U".to_string()), Some(true))],
+        "precondition: the base's dataitem moved to DI U"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "dataitem table moved");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    ws.edit("DIBase.Report.al", "Item; \"DI U\"", "Item; \"DI T\"");
+    ws.edit("DIBase.Report.al", temporary, physical);
+    refresh_and_compare(&mut s, &ws, "restored");
+}
+
 /// ENG-266 S-d: a dependency file's bindings (its member verdicts too) are recorded by the
 /// session (`dep_record.rs`, `fresh`) and restored for a kept file (`kept`). The dependency's
 /// `A` calls `Session.LogMessage` (a member verdict); the session's program equals a cold
@@ -2616,6 +2679,7 @@ in_both_modes!(
     member_verdict_of_an_unchanged_page_changes_under_s,
     parenless_gui_allowed_of_an_unchanged_page_changes_under_s,
     protected_var_of_a_base_page_changes_an_extension_under_s,
+    base_dataitem_of_a_report_extension_changes_under_s,
     dependency_member_verdicts_survive_a_session,
     file_ix_shift_restamps_later_files,
     low_mem_retains_no_dependency_tree,

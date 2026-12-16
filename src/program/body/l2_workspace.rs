@@ -265,6 +265,8 @@ fn workspace_bare_verdicts(
                     table_procedure: b.table_procedure.clone(),
                     // ENG-493: an extension's inherited protected vars, as in the Model.
                     inherited_protected: b.inherited_protected.clone(),
+                    // ENG-655: a dataitem trigger's implicit record, as in the Model.
+                    dataitem_rec: b.dataitem_rec.clone(),
                     resolved: b.resolved,
                 },
             )

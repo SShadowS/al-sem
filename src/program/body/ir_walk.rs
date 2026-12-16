@@ -631,9 +631,9 @@ fn build_scope(
     // G41: a report dataitem trigger's implicit `Rec` is the dataitem's record,
     // so a bare `Modify(true)` / `Validate(F, V)` there operates on it (DO's
     // `CDO Update Customer Setup`, `dataitem(Customer; Customer)` …
-    // `OnAfterGetRecord` … `Modify(true)`).
-    let implicit_rec = has_implicit_rec(o, routine, source_table_name)
-        || routine.dataitem_source_table().is_some();
+    // `OnAfterGetRecord` … `Modify(true)`); ENG-655: a report extension's `modify(<dataitem>)` trigger too.
+    let implicit_rec =
+        has_implicit_rec(o, routine, source_table_name) || routine.in_report_dataitem();
 
     let params_locals: Vec<String> = routine
         .params
@@ -3926,7 +3926,14 @@ pub fn routine_features_partial(
 
     // recordOperation backfill: copy temp_state + record_variable_id from the
     // declaring RecordVariable (matched by lc name) — mirrors extract_body_features.
-    let rec_vars = ir_record_variables(file, object_idx, routine, routine_id, source_table_name);
+    let rec_vars = ir_record_variables(
+        file,
+        object_idx,
+        routine,
+        routine_id,
+        source_table_name,
+        parenless_calls,
+    );
     let rv_by_lc: HashMap<String, &super::features::PRecordVariable> = rec_vars
         .iter()
         .map(|rv| (rv.name.fold_identifier(), rv))
@@ -3980,7 +3987,7 @@ pub fn routine_features_partial(
             // Only where the object has one: elsewhere a bare call runs on no record (Fable r1 F12, r2 N5).
             super::features::PCallee::Bare { .. }
                 if has_implicit_rec(obj, routine, source_table_name)
-                    || routine.dataitem_source_table().is_some() =>
+                    || routine.in_report_dataitem() =>
             {
                 Some(implicit_rec_name(obj, routine, own_record_rec).fold_identifier())
             }
@@ -4198,8 +4205,14 @@ pub fn project_routine_features_ir_with(
         parenless_calls,
         base,
     );
-    let record_variables =
-        ir_record_variables(file, object_idx, routine, routine_id, source_table_name);
+    let record_variables = ir_record_variables(
+        file,
+        object_idx,
+        routine,
+        routine_id,
+        source_table_name,
+        parenless_calls,
+    );
     let variables = ir_variables(file, object_idx, routine, source, source_unit_id);
     let features = super::features::PFeatures {
         loops: p.loops,
@@ -4284,6 +4297,7 @@ pub fn ir_record_variables(
     routine: &RoutineDecl,
     routine_id: &str,
     source_table_name: Option<&str>,
+    bindings: &crate::program::resolve::full::FileBindings,
 ) -> Vec<super::features::PRecordVariable> {
     use super::features::PRecordVariable;
     use super::scope::{ts_known, ts_param_dependent};
@@ -4381,15 +4395,24 @@ pub fn ir_record_variables(
     // source table (set directly, like codeunit TableNo). The two are mutually
     // exclusive (a routine is in a codeunit OR a report); mirror legacy precedence
     // (dataitem first) for `direct_rec_table`. The IR's dataitem table keeps a `""`.
+    // ENG-655: the resolver's binding of a dataitem trigger's record (its table, also for a report
+    // extension's `modify(<dataitem>)` trigger, and its `UseTemporary`).
+    let dataitem_rec = o
+        .routines
+        .iter()
+        .position(|r| std::ptr::eq(r, routine))
+        .and_then(|ri| bindings.dataitem_rec.get(&(object_idx, ri)));
     let direct_rec_table = routine
         .dataitem_source_table()
         .map(super::scope::unescape_al_identifier)
+        .or_else(|| dataitem_rec.and_then(|d| d.table.as_deref().map(str::to_string)))
         .or(codeunit_tableno);
     // Page implicit Rec is gated on the RESOLVED source_table_name (as in
     // `implicit_base_receiver`), not merely the SourceTable property's presence —
     // mirroring `project_routine_features`'s `source_table_name` arg.
     let own_record_rec = has_own_record_rec(o, source_table_name);
-    let has_implicit_rec = own_record_rec || direct_rec_table.is_some();
+    let has_implicit_rec =
+        own_record_rec || direct_rec_table.is_some() || routine.in_report_dataitem();
     // A declared `Rec` shadows the implicit one ([`shadows_implicit_rec`]); a global
     // record `Rec` is then promoted at L3 (`workspace.rs`), which skips names
     // already present.
@@ -4406,10 +4429,25 @@ pub fn ir_record_variables(
         // parameter-dependent too, and each `implicit-trigger` edge binds the
         // receiver index to that operation's own temp state. A trigger the
         // platform fires (no caller edge) stays a root with a PD `Rec`, exactly
-        // like an uncalled table procedure. Every other object kind keeps
+        // like an uncalled table procedure. ENG-655: a report dataitem's record is as temporary
+        // as its dataitem's `UseTemporary` (the resolver's binding; unknown when it could not
+        // tell; with no resolution, the own dataitem's IR, and unknown in a `modify` trigger).
+        // Every other object kind keeps
         // `Known(false)`.
         let rec_temp_state = if matches!(o.kind, ObjectKind::Table | ObjectKind::TableExtension) {
             ts_param_dependent(super::features::RECEIVER_PARAM_INDEX)
+        } else if let Some(d) = dataitem_rec {
+            d.temporary.map_or_else(ts_unknown, ts_known)
+        } else if routine.dataitem_source_table().is_some() && !bindings.resolved {
+            ts_known(routine.enclosing_member.as_ref().is_some_and(|(m, _)| {
+                o.temporary_dataitems
+                    .iter()
+                    .any(|t| t.eq_fold_identifier(m))
+            }))
+        } else if routine.in_report_dataitem() {
+            // The resolver could not tell, or (unresolved) a `modify` trigger, whose dataitem is
+            // the base report's.
+            ts_unknown()
         } else {
             ts_known(false)
         };
@@ -6100,10 +6138,17 @@ page 50007 Pg
         let mut got: Vec<(String, String, Option<u32>)> = Vec::new();
         for (oi, o) in file.objects.iter().enumerate() {
             for r in &o.routines {
-                let rec = super::ir_record_variables(&file, oi, r, "rid", Some("T"))
-                    .into_iter()
-                    .find(|v| v.name == "Rec")
-                    .expect("implicit Rec");
+                let rec = super::ir_record_variables(
+                    &file,
+                    oi,
+                    r,
+                    "rid",
+                    Some("T"),
+                    &crate::program::resolve::full::FileBindings::default(),
+                )
+                .into_iter()
+                .find(|v| v.name == "Rec")
+                .expect("implicit Rec");
                 got.push((
                     r.name.clone(),
                     rec.temp_state.kind.to_string(),
@@ -6167,7 +6212,14 @@ table 50011 T
         let mut got: Vec<(String, String, Option<String>, bool)> = Vec::new();
         for (oi, o) in file.objects.iter().enumerate() {
             for r in &o.routines {
-                for v in super::ir_record_variables(&file, oi, r, "rid", None) {
+                for v in super::ir_record_variables(
+                    &file,
+                    oi,
+                    r,
+                    "rid",
+                    None,
+                    &crate::program::resolve::full::FileBindings::default(),
+                ) {
                     got.push((
                         r.name.clone(),
                         v.name,
@@ -6231,7 +6283,14 @@ codeunit 50021 C
         let mut got: Vec<(String, String, bool)> = Vec::new();
         for (oi, o) in file.objects.iter().enumerate() {
             for r in &o.routines {
-                for v in super::ir_record_variables(&file, oi, r, "rid", Some("T")) {
+                for v in super::ir_record_variables(
+                    &file,
+                    oi,
+                    r,
+                    "rid",
+                    Some("T"),
+                    &crate::program::resolve::full::FileBindings::default(),
+                ) {
                     got.push((format!("{}.{}", o.name, r.name), v.name, v.is_implicit));
                 }
             }

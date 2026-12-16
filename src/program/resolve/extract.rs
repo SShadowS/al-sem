@@ -616,11 +616,12 @@ enum ImplicitRecv {
 impl WithCtx {
     /// The context at the start of `file.objects[object_idx]`'s `routine`.
     fn for_routine(src: &str, file: &AlFile, object_idx: usize, routine: &RoutineDecl) -> WithCtx {
-        // G41: a report dataitem trigger's implicit `Rec` is its dataitem's record.
+        // G41: a report dataitem trigger's implicit `Rec` is its dataitem's record (ENG-655: a
+        // report extension's `modify(<dataitem>)` trigger too).
         let rec = crate::program::body::ir_walk::object_has_implicit_rec(
             &file.objects[object_idx],
             routine,
-        ) || routine.dataitem_source_table().is_some();
+        ) || routine.in_report_dataitem();
         WithCtx {
             depth: 0,
             // ENG-595: a clean parse is trusted; the scan only guards a recovered one.
