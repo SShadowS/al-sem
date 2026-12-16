@@ -3923,6 +3923,7 @@ fn member_reason(reason: PReason) -> bool {
             | P::LocalNotVisible
             | P::InternalNotVisible
             | P::OverloadAmbiguous
+            | P::BuildUnsure
     )
 }
 
@@ -3933,7 +3934,7 @@ fn member_reason(reason: PReason) -> bool {
 fn map_unknown(reason: PReason) -> Resolution {
     use PReason as P;
     match reason {
-        P::OverloadAmbiguous => Resolution::Ambiguous,
+        P::OverloadAmbiguous | P::BuildUnsure => Resolution::Ambiguous,
         P::ArityMismatch
         | P::MemberNotFound
         | P::ProtectedNotVisible
