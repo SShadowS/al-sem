@@ -7,7 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
+### Fixed (ENG-662: a lone procedure that may be absent from the call's build bound as the answer)
+
+- ENG-653 calls a procedure "build-unsure" when its `#if` contradicts the call's but its file
+  sets its own symbols: the engine does not read a file's own `#define` (ENG-660), so the
+  procedure may or may not exist in the call's build. alc 18.0.41 (probes I and I2) binds the
+  procedure when its file defines the symbol, and otherwise the dependency's procedure or the
+  platform method of that name. The engine bound the procedure in both cases.
+- A build-unsure procedure now answers a call only where nothing else would if it were absent.
+  Otherwise the call reads unknown (`OverloadAmbiguous`, or `BuiltinPrecedenceCollision` where
+  a platform method is the other reading):
+  - a table extension of the caller's own app hides the base's procedure only with one sure
+    to be in the build;
+  - a page or report member call whose only procedure is build-unsure, where the platform has
+    an instance method of that name (a record receiver already had this: ENG-173's
+    `table_procedure_hides` takes a procedure missing from some build as hiding nothing, and
+    the new tests pin that path too);
+  - a bare call whose own object, extension set or implicit-record place holds only a
+    build-unsure procedure, where a platform method, the own object or a later place has the
+    name;
+  - `this.<name>()` whose own procedure is build-unsure, where the base has one.
+- A build-unsure procedure that nothing else could replace still binds: the call compiles only
+  in the build where it exists.
+- `tests/cli/cli_eng662_unsure_alone.rs` pins each row; each of the five gates has a
+  discrimination proof (off, its row reads master's bound answer). ENG-659 (a two-reading route) and
+  ENG-660 (reading a file's own `#define`) are the cards that lift these unknowns.
+ a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 
 - A timed start publishes its hold before its one commit point, and its timing start, go or commit
   can still fail and give that hold back. A start holding the hold's `CDO_SLOT_TOKEN` was told

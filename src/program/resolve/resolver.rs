@@ -1232,6 +1232,25 @@ fn routine_build_unsure(
     !overloads_judged_by_build(rid, from, graph) && routine_outside_build(rid, build, graph)
 }
 
+/// ENG-662: whether a hit's every route is to a routine that may be absent from the call's
+/// build ([`routine_build_unsure`]). Such a hit answers the call only where nothing else would
+/// if it were absent: alc 18.0.41 (probes I/I2, engine-notes/eng662) binds the dependency's
+/// `P` or the platform's `Count` when the declaring file's own `#define` leaves the routine
+/// out, and the routine when it keeps it, and the engine does not read that `#define`
+/// (ENG-660). Where something else would answer, the call reads unknown.
+fn routes_all_build_unsure(
+    routes: &[Route],
+    build: &[(String, bool)],
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+) -> bool {
+    !routes.is_empty()
+        && routes.iter().all(|r| {
+            matches!(&r.target, RouteTarget::Routine(rid)
+                if routine_build_unsure(rid, build, from, graph))
+        })
+}
+
 /// ENG-651: whether routine `rid`'s build conditions and a call site's in `from` read the same
 /// symbols: one app (another app's follow its own symbols; Opus r1), the workspace's (only its
 /// files are scanned for `#define`; a dependency's summaries keep no text; sol r2), and neither
@@ -1689,10 +1708,22 @@ fn resolve_in_extendable_scope(
     // Continia Approvals' page extensions call `Rec.GetSalesPurchName()` on
     // Continia Business Foundation's `CTS-CBF Continia User Setup`, which both
     // the table and Approvals' own table extension declare.
+    // ENG-662: only with a procedure sure to be in the call's build (alc 18.0.41, probe I: an
+    // `#if FEATURE` procedure its file's own `#define` leaves out lets the base's bind).
     let own_extension: Vec<&&(ObjectNodeId, TrustTier)> = if own_extension_wins {
         candidates
             .iter()
-            .filter(|(oid, _)| *oid != base_id && oid.app == from_object.id.app)
+            .filter(|(oid, _)| {
+                *oid != base_id
+                    && oid.app == from_object.id.app
+                    && index
+                        .routines_in_object(graph, oid, name_lc)
+                        .filter(|rid| rid.params_count == arity)
+                        .any(|rid| {
+                            !routine_outside_call_build(rid, build, &from_object.id, graph)
+                                && !routine_build_unsure(rid, build, &from_object.id, graph)
+                        })
+            })
             .collect()
     } else {
         Vec::new()
@@ -2909,6 +2940,36 @@ pub(crate) fn resolve_bare_with_args(
     // dataitem's table always. In a table or a table extension the own object and the base
     // come first.
     let record_first = !places.is_empty();
+    // ENG-662: whether a platform method would take the bare name if the procedure found were
+    // absent from the call's build: a global builtin, a page's own instance method, or the
+    // implicit record's method (a table's own, or a routine's record place).
+    let builtin_answers = !by_id
+        && ((!is_proven_never_bare_call(name_lc) && global_builtin_id(name_lc).is_some())
+            || (matches!(
+                from_object.id.kind,
+                ObjectKind::Page | ObjectKind::PageExtension
+            ) && member_builtin(
+                MemberCatalogKind::Framework(&FrameworkKind::PageInstance),
+                name_lc,
+            ))
+            || ((record_first
+                || matches!(
+                    from_object.id.kind,
+                    ObjectKind::Table | ObjectKind::TableExtension
+                ))
+                && member_builtin(MemberCatalogKind::Record, name_lc)));
+    // ENG-662: so a procedure of the own object (or its set) that may be absent from the build
+    // answers only where none does (probe I2's shape for a bare call).
+    if builtin_answers
+        && own_hit.as_ref().is_some_and(|(_, routes)| {
+            routes_all_build_unsure(routes, build, &from_object.id, graph)
+        })
+    {
+        own_hit = Some((
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::BuiltinPrecedenceCollision)],
+        ));
+    }
     if by_id || (!record_first && with_state == WithState::NoWithProven) {
         if let Some(hit) = own_hit {
             return hit;
@@ -2965,7 +3026,8 @@ pub(crate) fn resolve_bare_with_args(
                     })
                     .collect()
             };
-            for (table_id, with_unknown) in steps {
+            let n_steps = steps.len();
+            for (step, (table_id, with_unknown)) in steps.into_iter().enumerate() {
                 let table_scope_searched = if let Some(table_id) = table_id {
                     // ENG-266: a symbol-only table (or extension of it) counts as searched;
                     // its symbols omit only `local` procedures, which never take this call.
@@ -3003,7 +3065,17 @@ pub(crate) fn resolve_bare_with_args(
                             // ENG-595: the own object declares the name too, and which of the
                             // two takes it depends on the implicit `with`.
                             let with_decides = own_hit.is_some() && with_unknown;
-                            if with_decides || is_bare_builtin_or_page_intrinsic(name_lc) {
+                            // ENG-662: a procedure that may be absent from the call's build
+                            // leaves a later place, the own object or a platform method as
+                            // the other reading.
+                            let unsure_yields = (own_hit.is_some()
+                                || builtin_answers
+                                || step + 1 < n_steps)
+                                && routes_all_build_unsure(&routes, build, &from_object.id, graph);
+                            if with_decides
+                                || unsure_yields
+                                || is_bare_builtin_or_page_intrinsic(name_lc)
+                            {
                                 return (
                                     DispatchShape::Exact,
                                     vec![unresolved_route(
@@ -4673,6 +4745,9 @@ pub(crate) fn resolve_member_with_args(
                     args,
                     build,
                 ) {
+                    // ENG-662: a procedure absent from some build of the call leaves the platform
+                    // method it would hide as the other reading: `full.rs`'s
+                    // `table_procedure_hides` (ENG-173/651) decides that, by parameter types.
                     TableScopeOutcome::Resolved(shape, routes) => return (shape, routes),
                     TableScopeOutcome::Ambiguous => {
                         return (
@@ -4809,6 +4884,22 @@ pub(crate) fn resolve_member_with_args(
                     )
                 };
                 match outcome {
+                    // ENG-662: a procedure that may be absent from the call's build leaves the
+                    // instance method below as the other reading (probe J: `SetTableView`).
+                    // A Record receiver's is `full.rs`'s `table_procedure_hides`; pages and
+                    // reports have no such pass.
+                    TableScopeOutcome::Resolved(_, routes)
+                        if !is_metadata_sensitive_instance_method(*kind, method_lc)
+                            && object_instance_framework_kind(*kind).is_some_and(|fk| {
+                                member_builtin(MemberCatalogKind::Framework(&fk), method_lc)
+                            })
+                            && routes_all_build_unsure(&routes, build, &from_object.id, graph) =>
+                    {
+                        return (
+                            DispatchShape::Exact,
+                            vec![unresolved_route(UnknownReason::BuiltinPrecedenceCollision)],
+                        );
+                    }
                     TableScopeOutcome::Resolved(shape, routes) => Some((shape, routes)),
                     TableScopeOutcome::Ambiguous => {
                         // Genuine >1-visible-candidate ambiguity across
@@ -4906,6 +4997,25 @@ pub(crate) fn resolve_member_with_args(
                 return member_unknown_route(UnknownReason::ReceiverOutOfClosure);
             }
             if let Some((shape, routes)) = own {
+                // ENG-662: an own procedure that may be absent from the call's build leaves the
+                // base's of that name as the other reading.
+                if routes_all_build_unsure(&routes, build, &from_object.id, graph)
+                    && matches!(
+                        resolve_in_extension_base(
+                            from_object,
+                            method_lc,
+                            arity,
+                            graph,
+                            index,
+                            surface,
+                            args,
+                            build,
+                        ),
+                        ExtensionBase::Resolved(..)
+                    )
+                {
+                    return member_unknown_route(UnknownReason::OverloadAmbiguous);
+                }
                 (shape, routes)
             } else {
                 // Not declared by the object itself: an extension's `this`
