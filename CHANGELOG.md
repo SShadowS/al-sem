@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was lost: prove said a definite `no`. Such a call is now one unresolved
   call (`WithScopeGuard`, `unknown`). Listed platform names (`Message`, `Error`, `GuiAllowed`, ...)
   already read undecided there and keep their own rule; a call the frame decides is unchanged.
+  Measured (cdo-before-after, d1d5035b3 against the change): nothing moved on CDO or DO. CDO:
+  2138 primary and 31216 `--scope all` findings, no fingerprint added or removed, call-graph
+  unknown 0 in both scopes; DO: 2187 and 31189 findings, no fingerprint moved, unknown 0.
 
 ### Fixed (TLS-333: land let through build overrides that cdo-gate and cdo-speed name)
 
