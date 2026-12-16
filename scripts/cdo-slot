@@ -33,13 +33,22 @@
 #       ⟨TLS-325⟩ In a small container (scripts/mem-floor `mem_small`) only the token
 #       shares a hold: a bound acquire or a `run` under this session's hand hold is
 #       refused (exit 1: release it, then run again), since two of them would start
-#       their heavy work side by side. There a bound acquire and a `run` that take the
-#       slot untimed also wait, holding it, for the cargo builds already running
-#       (CDO_SLOT_BUILD_NAMES, outside the bound process's own line), as --timed does
-#       below: the same grace, the same cap (CDO_SLOT_TIMED_WAIT_S, awake time), exit 6
-#       and the hold given back when one still runs or waits on this slot. One that
-#       shares a hold by its token does not wait again. A build that starts its next
-#       cargo more than the grace later is not seen: card TLS-98.
+#       their heavy work side by side. There an acquire (bound or by hand, TLS-352) and
+#       a `run` that take the slot untimed also wait, holding it, for the cargo builds
+#       already running (CDO_SLOT_BUILD_NAMES, outside the bound process's own line; by
+#       hand, outside the acquire's own, so the session's own cargo too), as --timed
+#       does below: the same grace, the same cap (CDO_SLOT_TIMED_WAIT_S, awake time),
+#       exit 6 and the hold given back when one still runs or waits on this slot.
+#       ⟨TLS-352⟩ Such an untimed hold is not final until that wait is over (and, for
+#       an acquire, its keeper took its go): it is marked from before its status is
+#       written. A second start it is "mine" to then waits (--wait; it reads the hold
+#       afresh each round) or is refused (exit 6), never "already yours", and takes
+#       the slot itself if the first gives it back. (A timed hold is not marked before
+#       its commit: card TLS-368.) One that shares this session's own hold does not
+#       wait again; one that shares another session's hold by its token waits for the
+#       builds itself, then reads the hold afresh (exit 6 when they do not end or the
+#       hold ended or changed; the hold stays its owner's). A build that starts its
+#       next cargo more than the grace later is not seen: card TLS-98.
 #       --timed (needs --bind; TLS-89): a timing runs in the hold, taken or
 #       shared, while the bound process lives, so no build may. It takes the
 #       timing lock first (the guard then refuses new builds and tests), then
@@ -301,6 +310,7 @@ glob_quote() { sed 's/[][*?\\]/\\&/g' <<<"$1"; }
 # test-hooks: CDO_SLOT_TEST_PAUSE_TIMED_GATE_S CDO_SLOT_TEST_PAUSE_KEEPER_S
 # test-hooks: CDO_SLOT_TEST_KEEPER_STOP CDO_SLOT_TEST_SPAWN_STEPS CDO_SLOT_TEST_COMMIT_FAIL
 # test-hooks: CDO_SLOT_TEST_KEEPER_CHILD
+# test-hooks: CDO_SLOT_TEST_KEEPER_EXIT_AFTER_GO CDO_SLOT_TEST_PAUSE_FINAL_S
 # test-hooks: CDO_SLOT_TEST_PROBE_QWAIT_S CDO_SLOT_TEST_HOLDERS_STALL_S
 # test-hooks: CDO_SLOT_TEST_MARK_STALL_S
 # test-hooks: CDO_SLOT_TEST_PAUSE_COMMIT_S CDO_SLOT_TEST_PAUSE_COMMITTED_S CDO_SLOT_TEST_UNREADABLE_PID
@@ -636,6 +646,8 @@ load_awake() {
 # ⟨TLS-322⟩ The memory rule (scripts/mem-floor), loaded as load_awake's: only for an
 # acquire or run. ⟨TLS-325⟩ With a floor of 0 too (land's): `small` is its own question.
 small=0
+# ⟨TLS-352⟩ 1: the hold this start takes will wait for builds (drain_live).
+drain_pending=0
 load_mem() {
     # shellcheck source=mem-floor
     source "$(dirname "$0")/mem-floor" || die "scripts/mem-floor is missing: the memory rule needs it; nothing was taken"
@@ -768,10 +780,17 @@ take_hold() {
     held_fds+=("$lfd")
     # No other hold lives under the hold lock: every id lock file left is dead.
     find "$ids" -maxdepth 1 -name 'hold.*' -delete 2>/dev/null || true
+    # ⟨TLS-352⟩ So is every draining marker (drain_live).
+    find "$dir" -maxdepth 1 -name 'draining.*' -delete 2>/dev/null || true
     hid=$(new_id)
     exec {hfd}>"$ids/hold.$hid"
     flock -x -n "$hfd" || die "cannot lock the new hold id $ids/hold.$hid"
     held_fds+=("$hfd")
+    # ⟨TLS-352⟩ Not final until its wait for builds is over: marked before its
+    # status, so no reader sees it shareable first (exiting drops the hold).
+    if ((drain_pending)); then
+        write_atomic "$dir/draining.$hid" "$hid" || die "cannot write $dir/draining.$hid (exiting drops the hold)"
+    fi
     # Test hook: the window in which the hold is taken (`held=1`) but its status
     # is not written yet; a `release` then cannot name it and refuses.
     [[ -z "${CDO_SLOT_TEST_PAUSE_PUBLISH_S:-}" ]] || test_pause "$CDO_SLOT_TEST_PAUSE_PUBLISH_S"
@@ -948,6 +967,8 @@ keeper() {
     # before it reads any other handed-over value.
     admit_consume "$1" || exit 6
     me_session=$CS_SESSION me_pid=$CS_PID bind=$CS_BIND bind_start=$CS_BIND_START
+    # ⟨TLS-352⟩ Its acquire waits for builds before its go: the hold is marked.
+    [[ "${CS_DRAIN:-}" != 1 ]] || drain_pending=1
     [[ "${CS_PUB_DEADLINE:-}" =~ ^[1-9][0-9]{0,20}$ ]] && pub_deadline=$CS_PUB_DEADLINE
     [[ "${CS_PUB_DEADLINE_WALL:-}" =~ ^[1-9][0-9]{0,20}$ ]] && pub_deadline_wall=$CS_PUB_DEADLINE_WALL
     local id
@@ -1003,6 +1024,13 @@ keeper() {
         alive "$CS_WRITER" "$CS_WRITER_START" || exit 0
         knap 0.2
     done
+    # ⟨TLS-352⟩ Test hook: a keeper that ends as it takes its go (its locks
+    # dropped first, so its acquire's probe after the go finds them gone).
+    if [[ -n "${CDO_SLOT_TEST_KEEPER_EXIT_AFTER_GO:-}" ]]; then
+        for fd in "${held_fds[@]}"; do eval "exec $fd>&-"; done
+        rm -f "$dir/go.$id"
+        exit 0
+    fi
     rm -f "$dir/go.$id"
     # A timed start's keepers (its hold's and its timing's) then wait for its
     # one commit point while their acquire lives, and read the mark again once
@@ -1106,6 +1134,7 @@ spawn_keeper() {
             CS_SESSION="$me_session" CS_PID="$me_pid" CS_PID_START="$(proc_start "${me_pid:-0}")" \
             CS_WRITER="$$" CS_WRITER_START="$(proc_start $$)" CS_READY="$ready" \
             CS_PUB_DEADLINE="$pub_deadline" CS_PUB_DEADLINE_WALL="$pub_deadline_wall" CS_ADMIT="$adm" \
+            CS_DRAIN="$( [[ "$1" == hold ]] && echo "$drain_pending")" \
             exec setsid bash "$self" _keep "$1" </dev/null >/dev/null 2>"$ready.err"
     ) &
     local child=$! cstart
@@ -2083,6 +2112,28 @@ timed_start_now() {
     echo "cdo-slot: timed by $1 ($2)"
 }
 
+# ⟨TLS-352⟩ An untimed hold that will wait for builds (drain_pending: a small
+# container) is not final until that wait is over and its go taken: its acquire
+# may still give it back (a build still runs at the cap, a cycle) or be killed.
+# take_hold writes `draining.<hid>` before the hold's status, so no reader ever
+# sees the hold without it; the acquire removes it once its keeper took its go and
+# a probe finds the hold still held, `run` once its wait is over. A hold read
+# `mine` that has it is not "already yours" (acquire). The lock decides: a hold
+# whose id lock is gone is never shared (its id is probed again after the mark),
+# so a marker left by a dead hold says nothing, and take_hold removes such
+# markers (under the hold lock, none of them is live).
+# drain_live <hid>: that hold is not final yet.
+drain_live() { [[ "${1:-}" =~ ^[0-9a-f]{16}$ && -e "$dir/draining.$1" ]]; }
+# drain_done <hid>: final. A marker it cannot remove keeps the hold unshared
+# (never shared too early).
+drain_done() { rm -f -- "$dir/draining.$1" 2>/dev/null || true; }
+# share_still <hid>: after a share's wait for builds, a fresh read finds that same
+# hold still held, still this start's to share, and final.
+share_still() {
+    state
+    [[ "$st" == mine && "$hid" == "$1" ]] && ! drain_live "$1" && probe s "$ids/hold.$1"
+}
+
 # wait_builds <pid> <timing|hold>: wait until no build process (foreign_builds, outside
 # <pid>'s own line) is seen for CDO_SLOT_TIMED_GRACE_S in a row. 1: it gave up, and
 # wait_why says why (CDO_SLOT_TIMED_WAIT_S passed, <pid> ended, a cycle). ⟨TLS-325⟩ A
@@ -2217,7 +2268,7 @@ mem_ok() {
 # acquire <owner> <reason> <wait 0|1> <timeout or ""> <here 0|1>: 0 taken (in
 # this process with here=1, else by a keeper: taken_holder its pid), 4 shared;
 # taken_hid: the hold taken or shared.
-taken_holder="" taken_hid=""
+taken_holder="" taken_hid="" shared_other=0
 acquire() {
     local owner=$1 reason=$2 wait=$3 timeout=$4 here=$5 last=-60 why
     [[ "$owner" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || die "owner '$owner': a short name (letters, digits, . _ -)"
@@ -2265,14 +2316,28 @@ acquire() {
         state
         case "$st" in
             mine)
-                dequeue
-                # ⟨TLS-325⟩ Shared by session only (`field`: the status `state` read).
-                if ((small)) && [[ -n "$bind" && "$(field token)" != "$me_token" ]]; then
-                    die "not taken: $(describe), by hand, and this container is too small to share it: release your hold (scripts/cdo-slot release), then run this again; it takes its own"
+                # ⟨TLS-352⟩ Not final while its acquire still waits for builds:
+                # read afresh each round, "already yours" only once it is.
+                # The id lock again after the mark (review r2, sol and Fable): a
+                # hold that died since `state` read it (its mark then swept by a
+                # new take) is no hold to share.
+                if drain_live "$hid" || ! probe s "$ids/hold.$hid"; then
+                    why="yours, but still starting ($(describe)): it waits for running builds to end"
+                    ((wait)) || { echo "cdo-slot: not taken: $why (use --wait to wait for it)" >&2; exit 6; }
+                else
+                    dequeue
+                    # ⟨TLS-325⟩ Shared by session only (`field`: the status `state` read).
+                    if ((small)) && [[ -n "$bind" && "$(field token)" != "$me_token" ]]; then
+                        die "not taken: $(describe), by hand, and this container is too small to share it: release your hold (scripts/cdo-slot release), then run this again; it takes its own"
+                    fi
+                    taken_hid=$hid
+                    # ⟨TLS-352⟩ Shared by the token of another session's hold:
+                    # this start waits for builds itself (the acquire command).
+                    shared_other=0
+                    [[ -n "$me_session" && "$(field session)" == "$me_session" ]] || shared_other=1
+                    echo "cdo-slot: already yours ($(describe)); nothing to do"
+                    return 4
                 fi
-                taken_hid=$hid
-                echo "cdo-slot: already yours ($(describe)); nothing to do"
-                return 4
                 ;;
             free)
                 # ⟨TLS-127 review, sol⟩ A take's publish wait stays inside
@@ -2584,6 +2649,8 @@ case "$cmd" in
             # the gate checks again, under its lock. One commit point for the
             # hold and the timing (commit_final).
             ((!timed)) || commit_id=$(new_id)
+            # ⟨TLS-352⟩ An untimed hold it takes waits for builds below: marked.
+            if ((small && !timed)); then drain_pending=1; fi
             rc=0
             acquire "$owner" "$reason" "$wait" "$timeout" 0 || rc=$?
             case "$rc" in
@@ -2608,11 +2675,29 @@ case "$cmd" in
                 fi
             fi
             # ⟨TLS-325⟩ The hold is seen already, so no new build starts; the running
-            # ones end first. Not for a hold taken by hand: it starts no work itself.
-            if ((small && !timed)) && [[ "$rc" == 0 && -n "$bind" ]] && ! wait_builds "$bind" hold; then
+            # ones end first. ⟨TLS-352⟩ A hold taken by hand too: its session starts
+            # its CDO work under it next. Unbound, the line kept out of the wait is
+            # this acquire's own, so the session's own cargo is waited for too (one
+            # whose descendant waits on this slot: wait_builds' TLS-289 cycle, 6).
+            # Until its go, the hold is not "already yours" to anyone (drain_live:
+            # the mark goes below, once the keeper took its go and still holds it).
+            if ((small && !timed)) && [[ "$rc" == 0 ]] && ! wait_builds "${bind:-$$}" hold; then
                 end_keeper "$ids/hold.$taken_hid" || kept_warn "$ids/hold.$taken_hid"
                 echo "cdo-slot: not taken: $wait_why" >&2
                 exit 6
+            fi
+            # ⟨TLS-352⟩ Shared through another session's token: this start waits for
+            # the builds itself, taking and ending nothing (only this session's own
+            # hold is shared at once), then reads the hold afresh (share_still).
+            if ((small && !timed && shared_other)) && [[ "$rc" == 4 ]]; then
+                if ! wait_builds "${bind:-$$}" hold; then
+                    echo "cdo-slot: not shared: $wait_why (the hold stays its owner's)" >&2
+                    exit 6
+                fi
+                share_still "$taken_hid" || {
+                    echo "cdo-slot: not shared: the hold it shared ended or changed while it waited for builds" >&2
+                    exit 6
+                }
             fi
             # Test hook: the window between the timing's go and the hold's.
             [[ -z "${CDO_SLOT_TEST_PAUSE_HOLDGO_S:-}" ]] \
@@ -2625,6 +2710,19 @@ case "$cmd" in
                     die "the hold's keeper did not take its go (ended or stopped), and it could not be ended"
                 fi
                 die "the hold's keeper did not take its go (ended or stopped); nothing is held"
+            fi
+            # ⟨TLS-352⟩ A marked hold is final only here: its keeper took its go and
+            # still holds it (review r2, sol: a keeper can take its go and end).
+            # Only then does the mark go; a hold whose keeper is gone is no hold.
+            if [[ "$rc" == 0 ]] && ((drain_pending)); then
+                if ! probe s "$ids/hold.$taken_hid"; then
+                    end_keeper "$ids/hold.$taken_hid" || kept_warn "$ids/hold.$taken_hid"
+                    drain_done "$taken_hid"
+                    die "the hold's keeper ended just after its go; nothing is held"
+                fi
+                # Test hook: the window after the go, before the mark goes.
+                [[ -z "${CDO_SLOT_TEST_PAUSE_FINAL_S:-}" ]] || test_pause "$CDO_SLOT_TEST_PAUSE_FINAL_S"
+                drain_done "$taken_hid"
             fi
             # After both go's, the timing must still run (its keeper may have
             # ended while the hold's go was waited for: review r8, sol).
@@ -2665,6 +2763,8 @@ case "$cmd" in
         bind=$$
         bind_start=$(live_start "$$")
         ((!timed)) || commit_id=$(new_id)
+        # ⟨TLS-352⟩ As acquire: an untimed hold it takes is marked until its wait is over.
+        if ((small && !timed)); then drain_pending=1; fi
         rc=0
         acquire "$owner" "$reason" 1 "$timeout" 1 || rc=$?
         if [[ "$rc" == 40 ]]; then
@@ -2677,9 +2777,27 @@ case "$cmd" in
         fi
         [[ "$rc" == 0 || "$rc" == 4 ]] || exit "$rc"
         # ⟨TLS-325⟩ As a bound acquire; this process's end gives the hold back.
-        if ((small && !timed && rc == 0)) && ! wait_builds "$$" hold; then
-            echo "cdo-slot: not taken: $wait_why" >&2
-            exit 6
+        # ⟨TLS-352⟩ Not "already yours" to a token's holder while it waits: the
+        # marker goes only once the wait is over (a failed wait exits with it, and
+        # exiting drops the hold).
+        if ((small && !timed && rc == 0)); then
+            if ! wait_builds "$$" hold; then
+                echo "cdo-slot: not taken: $wait_why" >&2
+                exit 6
+            fi
+            ((!drain_pending)) || drain_done "$taken_hid"
+        fi
+        # ⟨TLS-352⟩ As acquire: shared through another session's token, it waits
+        # too, then reads the hold afresh.
+        if ((small && !timed && shared_other && rc == 4)); then
+            if ! wait_builds "$$" hold; then
+                echo "cdo-slot: not shared: $wait_why (the hold stays its owner's)" >&2
+                exit 6
+            fi
+            share_still "$taken_hid" || {
+                echo "cdo-slot: not shared: the hold it shared ended or changed while it waited for builds" >&2
+                exit 6
+            }
         fi
         if ((timed)); then
             rc=0

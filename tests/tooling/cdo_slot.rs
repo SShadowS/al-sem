@@ -11677,7 +11677,11 @@ fn cdo_slot_small_container_shares_by_token_only() {
 /// a floor of 0 (land's) and without `--timeout` too. A build still there at the cap:
 /// exit 6, the hold given back, the command not run. Not waited for: the bound
 /// process's own line, a build script or a recorded entry without a cargo (one that
-/// waits on the remote gate), a hold taken by hand, a shared hold, a large container.
+/// waits on the remote gate), a hold shared by its own session, a large container.
+/// ⟨TLS-352⟩ A hold taken by hand is waited for too, and a start sharing another
+/// session's hold by its token waits itself (exit 6 at the cap, the hold kept).
+///
+/// Proof (TLS-352): /work/.al-sem/tools-notes/tls352/proofs.md.
 #[test]
 fn cdo_slot_small_hold_waits_for_running_builds() {
     let s = Slot::new();
@@ -11721,7 +11725,9 @@ fn cdo_slot_small_hold_waits_for_running_builds() {
 
     let running_build = stand_in(&s, &build, &sleep);
     let bpid = running_build.id().to_string();
-    for args in [&bound[..], &run[..]] {
+    // ⟨TLS-352⟩ A hold taken by hand waits too: its session starts its CDO work next.
+    let hand = ["acquire", "lane", "by hand"];
+    for args in [&bound[..], &run[..], &hand[..]] {
         let (code, text) = s.run("A", args, &env);
         assert_eq!(code, Some(6), "{args:?}: {text}");
         let want = format!("build processes still running after 2 s: PID {bpid} ({build_name})");
@@ -11732,19 +11738,40 @@ fn cdo_slot_small_hold_waits_for_running_builds() {
     let own = ["acquire", "cdo-gate", "gate", "--bind", &bpid];
     for (why, args, env) in [
         ("its own build", &own[..], env),
-        ("by hand", &["acquire", "lane", "by hand"], env),
         ("a large container", &bound, [at48, names, scripts, cap]),
+        (
+            "by hand, a large container",
+            &hand,
+            [at48, names, scripts, cap],
+        ),
     ] {
         let (code, text) = s.run("A", args, &env);
         assert_eq!(code, Some(0), "{why}: {text}");
         assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
         assert!(s.wait_free());
     }
-    // A step of the holder's (its token) does not wait again.
+    // A step of the holder's (its token, its session) does not wait again.
     let token = ("CDO_SLOT_TOKEN", "t325");
     assert_eq!(s.run("L", &bound, &[at48, token]).0, Some(0));
-    let (code, text) = s.run("A", &bound, &[at17, names, cap, token]);
+    let (code, text) = s.run("L", &bound, &[at17, names, cap, token]);
     assert_eq!(code, Some(4), "{text}");
+    // ⟨TLS-352⟩ Another session's start sharing it by the token waits for the builds
+    // itself: refused at the cap, the hold its owner's still; a `run` too, its
+    // command not run.
+    for args in [&bound[..], &run[..]] {
+        let (code, text) = s.run("A", args, &[at17, names, cap, token]);
+        assert_eq!(code, Some(6), "{args:?}: {text}");
+        assert!(
+            text.contains("not shared: build processes still running after 2 s"),
+            "{text}"
+        );
+        assert!(!text.contains("\nran"), "{text}");
+        assert_eq!(
+            s.probe(),
+            "held=1 own=0 timed=0",
+            "the owner's hold was ended"
+        );
+    }
     assert_eq!(s.run("L", &["release"], &[]).0, Some(0));
     assert!(s.wait_free());
 
@@ -12109,6 +12136,361 @@ fn cdo_slot_small_hold_refuses_a_build_that_waits_for_it() {
         s.cmd(
             "A",
             &["acquire", "land", "first", "--bind", &pid],
+            &[
+                at17,
+                ("CDO_SLOT_BUILD_NAMES", &name),
+                ("CDO_SLOT_TIMED_WAIT_S", "300"),
+            ],
+        )
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap(),
+    );
+    until("held", &|| s.probe() == "held=1 own=0 timed=0");
+    std::fs::write(t.join("go"), "").unwrap();
+    let code = hold.wait().unwrap().code();
+    let text = std::fs::read_to_string(t.join("hold.log")).unwrap_or_default();
+    assert_eq!(code, Some(6), "{text}");
+    let want = format!(
+        "build processes and this hold wait on each other: PID {} ({name})",
+        build.id()
+    );
+    assert!(text.contains(&want), "{text}");
+    until("the queued waiter gets the slot", &|| {
+        std::fs::read_to_string(t.join("rc")).is_ok_and(|r| r == "0\n")
+    });
+}
+
+/// ⟨TLS-352⟩ A hold that waits for builds is not final: a second acquire of the same
+/// session is never told "already yours" from it. Without --wait it is refused (6,
+/// "still starting"); with --wait it waits, reading the hold afresh. When the first
+/// acquire is killed during its wait (its keeper ends with it), the second takes the
+/// slot itself, waits for the build in turn, and holds it (exit 0, not 4). Once that
+/// hold is final, a third acquire of the session is "already yours" at once.
+///
+/// Proof: /work/.al-sem/tools-notes/tls352/proofs.md.
+#[test]
+fn cdo_slot_a_hand_hold_is_shared_only_once_final() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let c17 = container_of(17);
+    let at17 = ("CDO_GATE_CGROUP", c17.path().to_str().unwrap());
+    let build_name = format!("t352b{}", std::process::id());
+    let build = t.join(&build_name);
+    std::os::unix::fs::symlink("/bin/bash", &build).unwrap();
+    let sleep: [&std::ffi::OsStr; 2] = ["-c".as_ref(), "sleep 600; true".as_ref()];
+    let env = [
+        at17,
+        ("CDO_SLOT_BUILD_NAMES", build_name.as_str()),
+        ("CDO_SLOT_TIMED_WAIT_S", "300"),
+        ("CDO_SLOT_POLL_S", "1"),
+    ];
+    let running_build = stand_in(&s, &build, &sleep);
+    let hand = ["acquire", "lane", "first"];
+    let spawn = |args: &[&str], log: &str| {
+        let out = log_file(&t.join(log));
+        Reap(
+            s.cmd("A", args, &env)
+                .stdout(out.try_clone().unwrap())
+                .stderr(out)
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let text = |log: &str| std::fs::read_to_string(t.join(log)).unwrap_or_default();
+    let first = spawn(&hand, "first.log");
+    until("the first waits for the build, holding the slot", &|| {
+        text("first.log").contains("waiting for build processes to end: PID")
+    });
+    assert_eq!(s.probe(), "held=1 own=0 timed=0");
+
+    // Without --wait: refused, not "already yours".
+    let (code, out) = s.run("A", &["acquire", "lane", "second"], &env);
+    assert_eq!(code, Some(6), "{out}");
+    assert!(out.contains("yours, but still starting"), "{out}");
+
+    // With --wait: it waits while the first does.
+    let mut second = spawn(&["acquire", "lane", "second", "--wait"], "second.log");
+    until("the second waits for the first", &|| {
+        text("second.log").contains("still starting")
+    });
+    assert!(
+        running(second.id()),
+        "the second answered early: {}",
+        text("second.log")
+    );
+    // The first is killed while it waits: its hold goes, and the second takes its own.
+    drop(first);
+    until("the second waits for the build itself", &|| {
+        text("second.log").contains("waiting for build processes to end: PID")
+    });
+    assert!(running(second.id()), "{}", text("second.log"));
+    drop(running_build);
+    assert_eq!(
+        second.wait().unwrap().code(),
+        Some(0),
+        "{}",
+        text("second.log")
+    );
+    assert!(
+        !text("second.log").contains("already yours"),
+        "{}",
+        text("second.log")
+    );
+    assert_eq!(s.probe(), "held=1 own=0 timed=0");
+    // Final: shared at once.
+    let (code, out) = s.run("A", &["acquire", "lane", "third"], &env);
+    assert_eq!(code, Some(4), "{out}");
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // Its wait over but its go not yet taken (held before the go): still not final.
+    let out = log_file(&t.join("paused.log"));
+    let mut paused = Reap(
+        s.cmd(
+            "A",
+            &hand,
+            &[at17, env[1], ("CDO_SLOT_TEST_PAUSE_HOLDGO_S", "60")],
+        )
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap(),
+    );
+    s.wait_paused();
+    let (code, out) = s.run("A", &["acquire", "lane", "second"], &env);
+    s.resume();
+    assert_eq!(code, Some(6), "shared before its go: {out}");
+    assert!(out.contains("yours, but still starting"), "{out}");
+    assert_eq!(
+        paused.wait().unwrap().code(),
+        Some(0),
+        "{}",
+        text("paused.log")
+    );
+    let (code, out) = s.run("A", &["acquire", "lane", "third"], &env);
+    assert_eq!(code, Some(4), "{out}");
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // Shared by another session's token: the hold ends while the share waits for a
+    // build, so the fresh read after the wait refuses (never 4 from the old read).
+    let token = ("CDO_SLOT_TOKEN", "t352");
+    let c48 = container_of(48);
+    let at48 = ("CDO_GATE_CGROUP", c48.path().to_str().unwrap());
+    assert_eq!(
+        s.run("L", &["acquire", "lane", "owner"], &[at48, token]).0,
+        Some(0)
+    );
+    let late_build = stand_in(&s, &build, &sleep);
+    let out = log_file(&t.join("share.log"));
+    let mut share = Reap(
+        s.cmd(
+            "A",
+            &["acquire", "lane", "share"],
+            &[env[0], env[1], env[2], env[3], token],
+        )
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap(),
+    );
+    until("the share waits for the build", &|| {
+        text("share.log").contains("waiting for build processes to end: PID")
+    });
+    assert_eq!(s.run("L", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+    drop(late_build);
+    assert_eq!(
+        share.wait().unwrap().code(),
+        Some(6),
+        "{}",
+        text("share.log")
+    );
+    assert!(
+        text("share.log").contains("not shared: the hold it shared ended or changed"),
+        "{}",
+        text("share.log")
+    );
+    assert_eq!(s.probe(), "held=0 own=0 timed=0");
+}
+
+/// ⟨TLS-352 review r2⟩ The windows round 2 found, each forced with a pause hook:
+/// - after the keeper took its go but before the acquire removed the mark: a share is
+///   refused (the mark goes only from the acquire, after a probe of the hold);
+/// - a keeper that ends just after its go: the acquire exits 1, nothing held, no mark
+///   and no keeper left;
+/// - a reader paused after it read a marked hold that then dies, its mark swept by the
+///   next take: the reader is refused, never told "already yours" (the id probed again);
+/// - `run`'s mark goes after its wait, so a start under it (its token) is "already
+///   yours"; and a `run` sharing another session's hold that ends during its wait is
+///   refused, its command not run.
+///
+/// Proof: /work/.al-sem/tools-notes/tls352/proofs.md.
+#[test]
+fn cdo_slot_a_marked_hold_is_shared_only_once_final_and_held() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let (c17, c48) = (container_of(17), container_of(48));
+    let at17 = ("CDO_GATE_CGROUP", c17.path().to_str().unwrap());
+    let at48 = ("CDO_GATE_CGROUP", c48.path().to_str().unwrap());
+    let build_name = format!("t352f{}", std::process::id());
+    let build = t.join(&build_name);
+    std::os::unix::fs::symlink("/bin/bash", &build).unwrap();
+    let names = ("CDO_SLOT_BUILD_NAMES", build_name.as_str());
+    let hand = ["acquire", "lane", "first"];
+    let share = ["acquire", "lane", "share"];
+    let text = |log: &str| std::fs::read_to_string(t.join(log)).unwrap_or_default();
+    let bg = |who: &str, args: &[&str], env: &[(&str, &str)], log: &str| {
+        let out = log_file(&t.join(log));
+        Reap(
+            s.cmd(who, args, env)
+                .stdout(out.try_clone().unwrap())
+                .stderr(out)
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let marks = || {
+        std::fs::read_dir(s.dir())
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("draining."))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+
+    // After the go, before the mark goes.
+    let mut first = bg(
+        "A",
+        &hand,
+        &[at17, names, ("CDO_SLOT_TEST_PAUSE_FINAL_S", "60")],
+        "final.log",
+    );
+    s.wait_paused();
+    let (code, out) = s.run("A", &share, &[at17, names]);
+    s.resume();
+    assert_eq!(code, Some(6), "shared before the mark went: {out}");
+    assert!(out.contains("yours, but still starting"), "{out}");
+    assert_eq!(
+        first.wait().unwrap().code(),
+        Some(0),
+        "{}",
+        text("final.log")
+    );
+    assert_eq!(s.run("A", &share, &[at17, names]).0, Some(4));
+    assert_eq!(s.run("A", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // A keeper that ends just after its go.
+    let (code, out) = s.run(
+        "A",
+        &hand,
+        &[at17, names, ("CDO_SLOT_TEST_KEEPER_EXIT_AFTER_GO", "1")],
+    );
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("ended just after its go; nothing is held"),
+        "{out}"
+    );
+    assert!(s.wait_free(), "a hold was left");
+    assert_eq!(s.probe(), "held=0 own=0 timed=0");
+    assert_eq!(marks(), 0, "a mark was left");
+
+    // A reader of a marked hold that dies, its mark swept by the next take.
+    let holder = bg(
+        "A",
+        &hand,
+        &[at17, names, ("CDO_SLOT_TEST_PAUSE_HOLDGO_S", "60")],
+        "holder.log",
+    );
+    s.wait_paused();
+    assert_eq!(marks(), 1, "precondition: the hold is marked");
+    let mut reader = bg(
+        "A",
+        &share,
+        &[at17, names, ("CDO_SLOT_TEST_PAUSE_S", "60")],
+        "reader.log",
+    );
+    s.wait_paused();
+    drop(holder);
+    assert!(s.wait_free(), "the killed acquire left its hold");
+    assert_eq!(s.run("B", &["acquire", "lane", "next"], &[at48]).0, Some(0));
+    assert_eq!(marks(), 0, "precondition: the next take swept the mark");
+    s.resume();
+    assert_eq!(
+        reader.wait().unwrap().code(),
+        Some(6),
+        "shared a dead hold: {}",
+        text("reader.log")
+    );
+    assert_eq!(s.run("B", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+
+    // `run`'s mark goes after its wait: a start under it is "already yours".
+    let inner = format!("bash '{SLOT}' acquire lane inner");
+    let (code, out) = s.run(
+        "A",
+        &["run", "lane", "outer", "--", "bash", "-c", &inner],
+        &[at17, names],
+    );
+    assert_eq!(code, Some(4), "{out}");
+    assert!(out.contains("already yours"), "{out}");
+    assert!(s.wait_free());
+
+    // A `run` sharing another session's hold that ends while it waits for a build.
+    let token = ("CDO_SLOT_TOKEN", "t352r");
+    assert_eq!(
+        s.run("L", &["acquire", "lane", "owner"], &[at48, token]).0,
+        Some(0)
+    );
+    let sleep: [&std::ffi::OsStr; 2] = ["-c".as_ref(), "sleep 600; true".as_ref()];
+    let running_build = stand_in(&s, &build, &sleep);
+    let mut run = bg(
+        "A",
+        &["run", "lane", "cmd", "--", "echo", "ran"],
+        &[at17, names, ("CDO_SLOT_TIMED_WAIT_S", "300"), token],
+        "run.log",
+    );
+    until("the run waits for the build", &|| {
+        text("run.log").contains("waiting for build processes to end: PID")
+    });
+    assert_eq!(s.run("L", &["release"], &[]).0, Some(0));
+    assert!(s.wait_free());
+    drop(running_build);
+    assert_eq!(run.wait().unwrap().code(), Some(6), "{}", text("run.log"));
+    assert!(
+        text("run.log").contains("not shared: the hold it shared ended or changed"),
+        "{}",
+        text("run.log")
+    );
+    assert!(!text("run.log").contains("\nran"), "{}", text("run.log"));
+}
+
+/// ⟨TLS-352⟩ As cdo_slot_small_hold_refuses_a_build_that_waits_for_it, for a hold
+/// taken by hand: its wait covers the session's own cargo too, so one whose child
+/// waits on this slot is refused at once (the TLS-289 cycle), not at the cap.
+///
+/// Proof: /work/.al-sem/tools-notes/tls352/proofs.md.
+#[test]
+fn cdo_slot_small_hand_hold_refuses_a_build_that_waits_for_it() {
+    let s = Slot::new();
+    let t = s.0.path();
+    let c17 = container_of(17);
+    let at17 = ("CDO_GATE_CGROUP", c17.path().to_str().unwrap());
+    let body = format!(
+        "CLAUDE_CODE_SESSION_ID=B CDO_SLOT_POLL_S=1 bash '{SLOT}' acquire queued second --wait \
+         >/dev/null 2>&1; echo $? >'{}/rc'; sleep 600; true",
+        t.display(),
+    );
+    let (build, name) = cycle_build(&s, "j", &body);
+    let out = log_file(&t.join("hold.log"));
+    let mut hold = Reap(
+        s.cmd(
+            "A",
+            &["acquire", "lane", "first"],
             &[
                 at17,
                 ("CDO_SLOT_BUILD_NAMES", &name),
