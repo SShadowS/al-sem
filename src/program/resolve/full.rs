@@ -552,7 +552,9 @@ pub struct SiteFacts {
     pub bare_scope_complete: bool,
     /// ENG-25: the record operation's table declares a FIELD of the method's
     /// name (`Count`, `Next`, …), so a parens-less `R.Count` there reads the
-    /// field and is no call. `false` when the table is not known.
+    /// field and is no call; ENG-647: or MAY declare one (a version that runs may add
+    /// it, [`table_may_gain_field`]), then with
+    /// [`Self::record_op_field_every_build`] `false`. `false` when the table is not known.
     pub record_op_field_named: bool,
     /// ENG-625: that field is declared in every build
     /// ([`crate::program::resolve::index::ResolveIndex::table_scope_field_in_every_build`]).
@@ -1528,6 +1530,14 @@ fn version_unsure(decl: AppRef, from: AppRef, graph: &dyn GraphReads) -> bool {
     decl != from && !graph.closure_complete(from)
 }
 
+/// ENG-647: a table whose app may not be the version that runs ([`version_unsure`]) may hold a
+/// field of a name its loaded scope lacks, so a parens-less read of the name (`if R.Delete
+/// then`, `with R do if Delete then`) may be that field, not the operation (alc 18.0.41, probe
+/// `/work/.al-sem/engine-notes/eng647/probe.md`: the method without the field, the field with it).
+fn table_may_gain_field(table: &ObjectNodeId, from: &ObjectNode, graph: &dyn GraphReads) -> bool {
+    version_unsure(table.app, from.id.app, graph)
+}
+
 /// ENG-628: a parens-less site's routes all bind procedures, one of them a table's or a table
 /// extension's in a [`version_unsure`] app: the version that runs may hold a field there.
 fn binds_version_unsure_table_procedure(
@@ -1720,6 +1730,19 @@ fn with_frame(
             .iter()
             .all(|x| !matches!(x.target, RouteTarget::Unresolved))
     {
+        // ENG-647: the version of X's table that runs may declare a field of a record operation's
+        // name, which a parens-less read then takes instead of the platform's operation. Only
+        // when the platform's method takes it here: a procedure the loaded scope binds is
+        // ENG-628's (sol r2), and a builtin that writes nothing reads alike either way.
+        if site.parenless
+            && crate::record_ops::record_op_type(&name_lc).is_some()
+            && routes
+                .iter()
+                .all(|x| matches!(x.target, RouteTarget::Builtin(_)))
+            && table_may_gain_field(table, from, graph)
+        {
+            return WithFrame::Unsure;
+        }
         // A procedure some builds lack leaves the name to the outer scope there (alc p3).
         let in_every_build = routes.iter().all(|x| match &x.target {
             RouteTarget::Routine(rid) => graph
@@ -2948,9 +2971,11 @@ fn resolve_call_site_obligation(
                 // parens-less read of it a field read, not this call. Any
                 // declaration counts, ambiguous or in an extension. ENG-625: only a
                 // field declared in every build makes it no call; otherwise it is either.
+                // ENG-647: so is a field the version that runs may add.
                 facts_out.record_op_field_named = record_receiver
                     && obj_node_opt.is_some_and(|from| {
                         index.table_scope_may_have_field(graph, from, &table_node.id, &op_lc)
+                            || table_may_gain_field(&table_node.id, from, graph)
                     });
                 facts_out.record_op_field_every_build = facts_out.record_op_field_named
                     && obj_node_opt.is_some_and(|from| {
@@ -3477,7 +3502,9 @@ pub(crate) fn resolve_file_obligations(
                             let method_lc = method.fold_identifier();
                             obj_node_opt.is_some_and(|from| {
                                 cr.table.as_ref().is_some_and(|t| {
-                                    index.table_scope_may_have_field(graph, from, t, &method_lc)
+                                    // ENG-647: or the version that runs may add the field.
+                                    (index.table_scope_may_have_field(graph, from, t, &method_lc)
+                                        || table_may_gain_field(t, from, graph))
                                         && !index.table_scope_field_in_every_build(
                                             graph, from, t, &method_lc,
                                         )
