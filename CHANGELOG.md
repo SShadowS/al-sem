@@ -29,7 +29,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ENG-656. Measured (cdo-before-after, e0e6b72cb against the change): nothing moved on CDO or
   DO. CDO: 2138 primary and 31216 `--scope all` findings, no fingerprint added or removed,
   call-graph unknown 0 in both scopes; DO: 2187 and 31189 findings, no fingerprint moved, unknown
-  0. cdo-speed: PASS, instructions build x1.0019, round total x1.0008.
+  0. cdo-speed: PASS, instructions build x1.0019, round total x1.0008. The CDO test app's closure
+  is incomplete (Continia Core Internal Activation App, Tests-TestLibraries, Test Runner, Library
+  Assert, Permissions Mock, Any and System Application Test Library are not loaded), so its test
+  code's such reads became unresolved: 18 more test calls resolve nowhere (7,818 -> 7,836), one
+  reaches the universal hub, and `alsem tests` for "CDO Issue Document"::IssueReminder names its
+  nearest test `via-hub` (was `via-dependency`) with the `universal-hub` fallback; the selection is
+  unchanged (incomplete: the whole suite, 1,844 tests). The ratchet
+  (`output_cdo::cdo_test_selection_ratchets`) is re-pinned. Narrowing the closure-wide condition
+  to the apps that can extend the table: ENG-661.
 
 ### Fixed (TLS-365: a cdo-slot keeper's child commands could keep its locks after it)
 

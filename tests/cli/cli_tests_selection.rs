@@ -626,7 +626,14 @@ pub(crate) fn cdo_selection_ratchets() {
         .iter()
         .find(|c| c["display"] == "Codeunit \"CDO Issue Document\"::IssueReminder")
         .expect("IssueReminder resolved");
-    assert_eq!(ir["nearest"]["tier"], "via-dependency", "{ir}");
+    // ENG-647: the CDO test app's closure is incomplete (Continia Core Internal Activation App,
+    // Tests-TestLibraries, Test Runner, Library Assert, Permissions Mock, Any and System
+    // Application Test Library are not loaded), so a parens-less record-operation read in test
+    // code on another app's table may be a field a missing app adds: one unresolved call. One such
+    // call reaches the universal hub, which brings IssueReminder's nearest test to `via-hub` (was
+    // `via-dependency`) and adds the `universal-hub` fallback. The selection itself is unchanged:
+    // incomplete, the whole suite (1,844 tests). Narrowing the condition: ENG-661.
+    assert_eq!(ir["nearest"]["tier"], "via-hub", "{ir}");
     assert_eq!(v["selectionComplete"], false);
     let reasons: Vec<&str> = v["requiredFallback"]
         .as_array()
@@ -634,7 +641,11 @@ pub(crate) fn cdo_selection_ratchets() {
         .iter()
         .map(|f| f["reason"].as_str().unwrap())
         .collect();
-    assert_eq!(reasons, ["unresolved-test-calls"], "{reasons:?}");
+    assert_eq!(
+        reasons,
+        ["universal-hub", "unresolved-test-calls"],
+        "{reasons:?}"
+    );
 }
 
 /// C-8 (agent-tasks §4.8): `alsem graph` on a test app naming the production
