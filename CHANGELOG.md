@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   empty list. The wait then counted its grace and started the hold or the timing beside a build
   it never saw. Now each step checks its own status. The scan ends with an `end` line, and a
   scan that stops before it, even after its first lines, refuses: exit 6, "cannot scan for build
-  processes" (or "cannot filter ..."), with nothing held. A process whose `/proc` entry is still
+  processes (<the step that failed>)" (or "cannot filter ..."), with nothing held. A process whose `/proc` entry is still
   there but whose stat or argv cannot be read counts as one it cannot judge, never as a gone one.
   That refuses too, and its entry record is kept. Test hooks `CDO_SLOT_TEST_SCAN_FAIL` (`scan`,
   `partial`, `filter`) and `CDO_SLOT_TEST_UNREAD_PID` (`argv|stat|entry:<pid>`). Test:

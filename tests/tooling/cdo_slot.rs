@@ -11713,7 +11713,8 @@ fn cdo_slot_a_failed_build_scan_refuses() {
             "{args:?}: something held"
         );
     };
-    let scan = "cannot scan for build processes";
+    // A killed producer leaves no `fail` line: the reason says the scan was cut.
+    let scan = "cannot scan for build processes (the scan ended before its last line)";
 
     // No build runs: a failed scan must not read as "none".
     let failed = ("CDO_SLOT_TEST_SCAN_FAIL", "scan");
@@ -11760,16 +11761,19 @@ fn cdo_slot_a_failed_build_scan_refuses() {
     let unread = |site: &str, pid: &str| format!("{site}:{pid}");
     let stat = unread("stat", &bpid);
     let hook = ("CDO_SLOT_TEST_UNREAD_PID", stat.as_str());
+    // ⟨Opus r1⟩ The reason names the step that failed.
+    let stat_why =
+        format!("cannot scan for build processes (the stat of PID {bpid} could not be read)");
     for args in [&bound[..], &hand[..], &run[..]] {
-        refuses(args, &[at17, names, cap, hook], scan);
+        refuses(args, &[at17, names, cap, hook], &stat_why);
     }
-    refuses(&timed, &[names, cap, hook], scan);
+    refuses(&timed, &[names, cap, hook], &stat_why);
     drop(running);
     let argv = unread("argv", &pid);
     refuses(
         &timed,
         &[names, cap, ("CDO_SLOT_TEST_UNREAD_PID", argv.as_str())],
-        scan,
+        "cannot scan for build processes (a live process's argv could not be read)",
     );
     let entry = stand_in(
         &s,
@@ -11781,23 +11785,20 @@ fn cdo_slot_a_failed_build_scan_refuses() {
     );
     let records = || std::fs::read_dir(s.dir().join("entries")).map_or(0, |d| d.count());
     until("the entry is recorded", &|| records() == 1);
-    let epid = unread("entry", &entry.id().to_string());
+    let entry_pid = entry.id().to_string();
+    let epid = unread("entry", &entry_pid);
     refuses(
         &timed,
         &[names, cap, ("CDO_SLOT_TEST_UNREAD_PID", epid.as_str())],
-        scan,
+        "cannot scan for build processes (a recorded entry's stat could not be read)",
     );
     assert_eq!(
         records(),
         1,
         "the record of a process it could not judge went"
     );
-    // Precondition: read, the entry is a build to a timing.
-    refuses(
-        &timed,
-        &[names, cap],
-        "build processes still running after 2 s",
-    );
+    // Precondition: read, the entry is a build to a timing (its own PID: Opus r1).
+    refuses(&timed, &[names, cap], &format!("PID {entry_pid} (entry)"));
 }
 
 /// ⟨TLS-325⟩ In a small container a bound acquire and a `run` take the slot first (the

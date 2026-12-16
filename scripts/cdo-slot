@@ -287,7 +287,12 @@ proc_start() { local f; read -r -a f <<<"$(proc_fields "$1")"; echo "${f[19]:-}"
 # CDO_SLOT_TEST_UNREAD_PID=<site>:<pid> (site argv, stat or entry): at that
 # site that PID reads as unreadable (`hooked <site> <pid>`).
 hooked() { [[ "${CDO_SLOT_TEST_UNREAD_PID:-}" == "$1:$2" ]]; }
-unread() { [[ -z "$(proc_fields "$1")" && -e "/proc/$1" ]]; }
+unread() {
+    # Short or garbled counts as unread too (Opus r1): fewer fields than alive reads.
+    local f
+    read -r -a f <<<"$(proc_fields "$1")"
+    [[ ${#f[@]} -le 19 && -e "/proc/$1" ]]
+}
 # live_start <pid>: its start time when it runs (not a zombie), from ONE read
 # of its stat (the state and the start time of the same process); nothing and
 # 1 when it does not (review r11, sol).
@@ -1451,7 +1456,7 @@ script_builds() {
 # slot (a ticket seen once may be a waiter about to get in or leave). It still
 # counts as a build (a `cargo nextest` with one test parked runs others).
 foreign_builds() {
-    local root=$1 line=" " parked=" " q s p name t w scanned=0 unjudged=0
+    local root=$1 line=" " parked=" " q s p name t w scanned=0 unjudged=0 why=""
     local -A waiter_of=()
     q=$root
     while [[ "$q" =~ ^[1-9][0-9]*$ ]]; do
@@ -1482,11 +1487,15 @@ foreign_builds() {
         done
     done
     while read -r p name _; do
-        # ⟨TLS-369⟩ The producer's last line: the whole scan ran.
+        # ⟨TLS-369⟩ The producer's last line: the whole scan ran. A `fail
+        # <step>` line names the step that ended it (Opus r1: say which).
         [[ "$p" != end ]] || { scanned=1; continue; }
+        [[ "$p" != fail ]] || { why=$name; continue; }
         [[ -n "$p" ]] || continue
         if hooked stat "$p" || ! alive "$p"; then
-            ! { hooked stat "$p" || unread "$p"; } || unjudged=1
+            if hooked stat "$p" || unread "$p"; then
+                unjudged=1 why="the stat of PID $p"
+            fi
             continue
         fi
         [[ "$line" == *" $p "* ]] && continue
@@ -1507,18 +1516,18 @@ foreign_builds() {
         # ⟨TLS-369⟩ Every step of the scan checks its own status: a failed one
         # ends the producer before its last line (`end`), and foreign_builds
         # fails. Never an empty or partial scan read as "no builds".
+        # Test hooks `scan` and `partial`: a producer killed before any line, or
+        # after its first lines (no `fail` line either).
         [[ "${CDO_SLOT_TEST_SCAN_FAIL:-}" != scan ]] || exit 1
         local ps rc
         for name in $build_names; do
             # pgrep: 1 = none found; 2 and 3 are errors.
             ps=$(pgrep -x -- "$name") && rc=0 || rc=$?
-            ((rc <= 1)) || exit 1
+            ((rc <= 1)) || { echo "fail pgrep"; exit 1; }
             for p in $ps; do echo "$p $name"; done
         done
-        # Test hook: a scan that dies after its first lines (a producer killed
-        # mid-scan).
         [[ "${CDO_SLOT_TEST_SCAN_FAIL:-}" != partial ]] || exit 1
-        script_builds || exit 1
+        script_builds || { echo "fail argv"; exit 1; }
         # ⟨TLS-135⟩ Every live recorded build entry point (the entry process
         # itself, never what it started: a leaked child of a finished run holds
         # nothing up), unless it says it is quiet (`quiet on`: it waits for a
@@ -1530,7 +1539,7 @@ foreign_builds() {
         local n
         # A record folder that exists but cannot be listed hides its records.
         for t in "$entries" "$quiet_dir"; do
-            [[ ! -e "$t" || (-d "$t" && -r "$t" && -x "$t") ]] || exit 1
+            [[ ! -e "$t" || (-d "$t" && -r "$t" && -x "$t") ]] || { echo "fail records"; exit 1; }
         done
         # Any other file there (a write's `.w` file left by a killed writer)
         # goes only when old (review r2, Fable).
@@ -1542,7 +1551,10 @@ foreign_builds() {
             p=${BASH_REMATCH[1]} s=${BASH_REMATCH[2]}
             if hooked entry "$p" || ! alive "$p" "$s"; then
                 # Never a record of a process it cannot judge (sol r1).
-                ! { hooked entry "$p" || unread "$p"; } || exit 1
+                if hooked entry "$p" || unread "$p"; then
+                    echo "fail entry"
+                    exit 1
+                fi
                 rm -f "$t"
             elif [[ "$t" == "$entries"/* && ! -e "$quiet_dir/$n" ]]; then
                 echo "$p entry"
@@ -1550,7 +1562,17 @@ foreign_builds() {
         done
         echo end
     )
-    ((scanned && !unjudged))
+    ((!scanned || unjudged)) || return 0
+    # The reason, as the last line (wait_builds reads it).
+    case "$why" in
+        "") echo "the scan ended before its last line" ;;
+        pgrep) echo "pgrep failed" ;;
+        argv) echo "a live process's argv could not be read" ;;
+        records) echo "a record folder ($entries or $quiet_dir) cannot be listed" ;;
+        entry) echo "a recorded entry's stat could not be read" ;;
+        *) echo "$why could not be read" ;;
+    esac
+    return 1
 }
 # ⟨TLS-135 review r2, sol⟩ quiet <on|off>: the caller (this process's parent),
 # a recorded entry, says it now only waits for a step it runs in the foreground
@@ -2206,9 +2228,11 @@ wait_builds() {
         # ⟨TLS-369⟩ Every caller runs this in a condition, so `set -e` is off
         # here: a failed step must refuse by itself, never leave `b` empty.
         if ! b=$(foreign_builds "$1"); then
-            wait_why="cannot scan for build processes (/proc, pgrep or the entry records failed); nothing started beside a build it could not see"
+            wait_why="cannot scan for build processes (${b##*$'\n'}); nothing started beside a build it could not see"
             return 1
         fi
+        # The `filter` test hook fails the step after its awk ran: the check
+        # is on the step's status, whichever command failed.
         if [[ "$2" == hold ]] && ! b=$(
             awk -v n=" $build_names " 'index(n, " " $2 " ")' <<<"$b" &&
                 [[ "${CDO_SLOT_TEST_SCAN_FAIL:-}" != filter ]]
