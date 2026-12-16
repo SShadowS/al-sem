@@ -9,30 +9,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (ENG-662: a lone procedure that may be absent from the call's build bound as the answer)
 
-- ENG-653 calls a procedure "build-unsure" when its `#if` contradicts the call's but its file
-  sets its own symbols: the engine does not read a file's own `#define` (ENG-660), so the
-  procedure may or may not exist in the call's build. alc 18.0.41 (probes I and I2) binds the
-  procedure when its file defines the symbol, and otherwise the dependency's procedure or the
-  platform method of that name. The engine bound the procedure in both cases.
-- A build-unsure procedure now answers a call only where nothing else would if it were absent.
-  Otherwise the call reads unknown (`OverloadAmbiguous`, or `BuiltinPrecedenceCollision` where
-  a platform method is the other reading):
+- ENG-653 calls a procedure "build-unsure" when its `#if` contradicts the call's but the
+  engine cannot judge it: the declaring file sets its own symbols (the engine does not read a
+  file's own `#define`, ENG-660), or the procedure is another app's (its guards follow the
+  symbols that app was built with, for example Base App's `#if not CLEANxx`). It may or may not
+  exist in the call's build. alc 18.0.41 (probes I, I2, J, J2) binds the procedure when its
+  file defines the symbol, and otherwise the base's procedure, the platform method, the own
+  object's or a later place's. The engine bound the procedure in both cases.
+- A build-unsure procedure now answers a call only where something else would not take it if
+  it were absent. Otherwise the call reads unknown, with the new reason `buildUnsure`:
   - a table extension of the caller's own app hides the base's procedure only with one sure
-    to be in the build;
+    to be in the build and visible to the caller;
   - a page or report member call whose only procedure is build-unsure, where the platform has
     an instance method of that name (a record receiver already had this: ENG-173's
     `table_procedure_hides` takes a procedure missing from some build as hiding nothing, and
     the new tests pin that path too);
   - a bare call whose own object, extension set or implicit-record place holds only a
-    build-unsure procedure, where a platform method, the own object or a later place has the
-    name;
-  - `this.<name>()` whose own procedure is build-unsure, where the base has one.
+    build-unsure procedure, where a platform method of a bare-callable kind (System, Dialog,
+    Database, Text, Session), the page's own method, the implicit record's method that takes
+    the arguments, the own object or a later place would take the call (an own arity or access
+    diagnostic would not);
+  - a bare call or `this.` call in an extension whose base is not known;
+  - `this.<name>()` whose own procedure is build-unsure, where the base or the object's
+    platform method has one;
+  - `Cu.Run(Rec)` whose codeunit's `Run` procedure is build-unsure: the platform run is the
+    other reading (a `Run` procedure in no build of the call declares nothing).
+- A record operation (`Modify`, `Get`, ...) whose table procedures are ambiguous now keeps an
+  unresolved procedure reading; it read as the platform operation alone (a firm `no` from
+  `prove`). Before ENG-662 that ambiguity was alc's AL0196, code that does not compile.
+- A call without parentheses to a build-unsure procedure stays a call; it was dropped as a
+  value read.
 - A build-unsure procedure that nothing else could replace still binds: the call compiles only
   in the build where it exists.
-- `tests/cli/cli_eng662_unsure_alone.rs` pins each row; each of the five gates has a
-  discrimination proof (off, its row reads master's bound answer). ENG-659 (a two-reading route) and
-  ENG-660 (reading a file's own `#define`) are the cards that lift these unknowns.
- a timed hold could be shared before its commit, and "already timed" did not prove its hold)
+- `tests/cli/cli_eng662_unsure_alone.rs` pins each row; every guard has a discrimination
+  proof (off, its row reads the old answer). ENG-659 (a two-reading route), ENG-660 (reading
+  a file's own `#define`), ENG-672 (AL0440) and ENG-673 (AL0196) are the cards that lift
+  these unknowns.
+- Output change: `buildUnsure` is a new unknown reason value. It appears where the resolver's
+  reason strings are printed: `aldump --program-call-graph-stats` (`unknownByReason`, the
+  per-edge `reason`) and `aldump --graphify-export` (`unknown_reason`). The model reads it as
+  an ambiguous call (as `overloadAmbiguous`), so `explain`, `prove`, `digest`, `query`,
+  `alsem graph` and the detectors print no new value.
+
+### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
 
 - A timed start publishes its hold before its one commit point, and its timing start, go or commit
   can still fail and give that hold back. A start holding the hold's `CDO_SLOT_TOKEN` was told

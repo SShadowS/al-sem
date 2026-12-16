@@ -195,6 +195,8 @@ fn base_not_known(
 /// one app, only warning AL0523 across apps), as does one that differs from the base's only by
 /// `var` (probe `xvar`, both directions, no diagnostic), and own wins over a sibling (SCOPES.md,
 /// the sibling table). Only a hit that binds routines stands; a miss or an unknown is the base's.
+/// ENG-662 (Opus r1 P2-2): so is a hit whose routines may all be absent from the call's build:
+/// where they are, the unknown base may take the call.
 #[allow(clippy::too_many_arguments)] // the bare call's own identity/lookup inputs.
 fn hit_stands_over_unknown_base(
     from_object: &ObjectNode,
@@ -202,6 +204,7 @@ fn hit_stands_over_unknown_base(
     arity: usize,
     hit: Option<&(DispatchShape, Vec<Route>)>,
     args: &[ArgDispatchInfo],
+    build: &[(String, bool)],
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     surface: &dyn SurfaceReads,
@@ -209,6 +212,9 @@ fn hit_stands_over_unknown_base(
     let Some((_, routes)) = hit else {
         return false;
     };
+    if routes_all_build_unsure(routes, build, &from_object.id, graph) {
+        return false;
+    }
     let binds = |r: &Route| {
         matches!(
             r.target,
@@ -1709,8 +1715,9 @@ fn resolve_in_extendable_scope(
     // Continia Business Foundation's `CTS-CBF Continia User Setup`, which both
     // the table and Approvals' own table extension declare.
     // ENG-662: only with a procedure sure to be in the call's build (alc 18.0.41, probe I: an
-    // `#if FEATURE` procedure its file's own `#define` leaves out lets the base's bind).
-    let own_extension: Vec<&&(ObjectNodeId, TrustTier)> = if own_extension_wins {
+    // `#if FEATURE` procedure its file's own `#define` leaves out lets the base's bind), and one
+    // the caller sees (sol r1 P1-c: a `local` overload must not justify the preference).
+    let own_extensions = |sure_only: bool| -> Vec<&&(ObjectNodeId, TrustTier)> {
         candidates
             .iter()
             .filter(|(oid, _)| {
@@ -1721,13 +1728,37 @@ fn resolve_in_extendable_scope(
                         .filter(|rid| rid.params_count == arity)
                         .any(|rid| {
                             !routine_outside_call_build(rid, build, &from_object.id, graph)
-                                && !routine_build_unsure(rid, build, &from_object.id, graph)
+                                && (!sure_only
+                                    || !routine_build_unsure(rid, build, &from_object.id, graph))
+                                && object_access_visible_from(
+                                    oid,
+                                    lookup_routine_access(graph, rid),
+                                    &from_object.id,
+                                    graph,
+                                    index,
+                                )
                         })
             })
             .collect()
+    };
+    let own_extension = if own_extension_wins {
+        own_extensions(true)
     } else {
         Vec::new()
     };
+    // ENG-662: an own extension whose only candidates may be absent would have won with them,
+    // and loses without them: both readings stand.
+    if own_extension_wins
+        && base_id.app != from_object.id.app
+        && own_extension.is_empty()
+        && candidates.len() > 1
+        && !own_extensions(false).is_empty()
+    {
+        return TableScopeOutcome::Resolved(
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::BuildUnsure)],
+        );
+    }
     let candidates: Vec<&(ObjectNodeId, TrustTier)> = if let [own] = own_extension.as_slice()
         && base_id.app != from_object.id.app
     {
@@ -2914,6 +2945,7 @@ pub(crate) fn resolve_bare_with_args(
             arity,
             own_hit.as_ref(),
             args,
+            build,
             graph,
             index,
             surface,
@@ -2941,10 +2973,21 @@ pub(crate) fn resolve_bare_with_args(
     // come first.
     let record_first = !places.is_empty();
     // ENG-662: whether a platform method would take the bare name if the procedure found were
-    // absent from the call's build: a global builtin, a page's own instance method, or the
-    // implicit record's method (a table's own, or a routine's record place).
+    // absent from the call's build: a method of a bare-callable kind (sol/Opus r1: not the
+    // global catalog, the union of every type's methods; AL has no bare `Add`, AL0118), a
+    // page's own instance method, or the implicit record's method that can take the arguments
+    // (a table's own, or a routine's record place).
     let builtin_answers = !by_id
-        && ((!is_proven_never_bare_call(name_lc) && global_builtin_id(name_lc).is_some())
+        && ((!is_proven_never_bare_call(name_lc)
+            && [
+                &FrameworkKind::System,
+                &FrameworkKind::Dialog,
+                &FrameworkKind::Database,
+                &FrameworkKind::Text,
+                &FrameworkKind::Session,
+            ]
+            .into_iter()
+            .any(|k| member_builtin(MemberCatalogKind::Framework(k), name_lc)))
             || (matches!(
                 from_object.id.kind,
                 ObjectKind::Page | ObjectKind::PageExtension
@@ -2957,9 +3000,10 @@ pub(crate) fn resolve_bare_with_args(
                     from_object.id.kind,
                     ObjectKind::Table | ObjectKind::TableExtension
                 ))
-                && member_builtin(MemberCatalogKind::Record, name_lc)));
+                && member_builtin(MemberCatalogKind::Record, name_lc)
+                && platform_takes_bare_call(name_lc, arity, args)));
     // ENG-662: so a procedure of the own object (or its set) that may be absent from the build
-    // answers only where none does (probe I2's shape for a bare call).
+    // answers only where none does (probe J's `Update`).
     if builtin_answers
         && own_hit.as_ref().is_some_and(|(_, routes)| {
             routes_all_build_unsure(routes, build, &from_object.id, graph)
@@ -2967,7 +3011,7 @@ pub(crate) fn resolve_bare_with_args(
     {
         own_hit = Some((
             DispatchShape::Exact,
-            vec![unresolved_route(UnknownReason::BuiltinPrecedenceCollision)],
+            vec![unresolved_route(UnknownReason::BuildUnsure)],
         ));
     }
     if by_id || (!record_first && with_state == WithState::NoWithProven) {
@@ -3026,7 +3070,37 @@ pub(crate) fn resolve_bare_with_args(
                     })
                     .collect()
             };
-            let n_steps = steps.len();
+            // ENG-662 (sol r1 P2, Opus r1 P3-1/2): whether a place after `step` would take the
+            // name: one that cannot be searched may, a searched one only with a candidate.
+            let later_tables: Vec<Option<ObjectNodeId>> =
+                steps.iter().map(|(t, _)| t.clone()).collect();
+            let later_place_answers = |step: usize| {
+                later_tables[step + 1..].iter().any(|t| match t {
+                    None => true,
+                    Some(t) => !matches!(
+                        resolve_in_table_scope(
+                            from_object,
+                            t.clone(),
+                            name_lc,
+                            arity,
+                            graph,
+                            index,
+                            surface,
+                            args,
+                            build,
+                        ),
+                        TableScopeOutcome::NotVisible { .. }
+                    ),
+                })
+            };
+            // ENG-662: whether the own object's hit would take the call: not when it is only an
+            // arity or access diagnostic.
+            let own_answers = own_hit.as_ref().is_some_and(|(_, routes)| {
+                !routes.iter().all(|r| {
+                    matches!(r.evidence, Evidence::Unknown(reason)
+                        if reason == UnknownReason::ArityMismatch || is_access_exclusion(reason))
+                })
+            });
             for (step, (table_id, with_unknown)) in steps.into_iter().enumerate() {
                 let table_scope_searched = if let Some(table_id) = table_id {
                     // ENG-266: a symbol-only table (or extension of it) counts as searched;
@@ -3068,14 +3142,15 @@ pub(crate) fn resolve_bare_with_args(
                             // ENG-662: a procedure that may be absent from the call's build
                             // leaves a later place, the own object or a platform method as
                             // the other reading.
-                            let unsure_yields = (own_hit.is_some()
-                                || builtin_answers
-                                || step + 1 < n_steps)
-                                && routes_all_build_unsure(&routes, build, &from_object.id, graph);
-                            if with_decides
-                                || unsure_yields
-                                || is_bare_builtin_or_page_intrinsic(name_lc)
+                            if routes_all_build_unsure(&routes, build, &from_object.id, graph)
+                                && (own_answers || builtin_answers || later_place_answers(step))
                             {
+                                return (
+                                    DispatchShape::Exact,
+                                    vec![unresolved_route(UnknownReason::BuildUnsure)],
+                                );
+                            }
+                            if with_decides || is_bare_builtin_or_page_intrinsic(name_lc) {
                                 return (
                                     DispatchShape::Exact,
                                     vec![unresolved_route(
@@ -3803,14 +3878,21 @@ fn declared_procedures<'g>(
 /// Microsoft's System Application has such procedures
 /// (`"Azure AD User Mgmt. Impl.".Run(ForUserSecurityId: Guid)`,
 /// `"Guided Experience".Run(…)`).
-pub(crate) fn declares_entry_method_overload(
+///
+/// ENG-662: only the procedures some build of the call (`build`, in `from_object`) may have; a
+/// procedure in none of them declares nothing.
+fn entry_method_overloads<'g>(
     target: &ObjectNode,
     method_lc: &str,
     from_object: &ObjectNode,
-    graph: &dyn GraphReads,
+    build: &[(String, bool)],
+    graph: &'g dyn GraphReads,
     index: &dyn IndexReads,
-) -> bool {
-    !declared_procedures(target, method_lc, from_object, graph, index).is_empty()
+) -> Vec<&'g RoutineNode> {
+    declared_procedures(target, method_lc, from_object, graph, index)
+        .into_iter()
+        .filter(|r| !routine_outside_call_build(&r.id, build, &from_object.id, graph))
+        .collect()
 }
 
 /// One built-in signature: each parameter's type text and whether it is `var`.
@@ -3875,7 +3957,7 @@ pub(crate) enum RunBinding {
 /// B6 round 2: which of the built-in run-by-another-name method and the
 /// object's own procedures of that name `Obj.<method_lc>(args)` binds to.
 ///
-/// Unlike `Codeunit.Run` ([`declares_entry_method_overload`]), these methods
+/// Unlike `Codeunit.Run` ([`entry_method_overloads`]), these methods
 /// take part in ordinary overload resolution with the declared procedures.
 /// Probed with alc 18.0.43.1464 on report `procedure Print(): Guid`,
 /// `procedure Execute(N: Integer): Guid`, `procedure SaveAsPdf(T:
@@ -3997,7 +4079,8 @@ pub(crate) fn run_by_other_name_binding(
 /// - `Run`, `RunModal`, `Import` and `Export` take at most one argument (a
 ///   codeunit's record), and a call with arguments to an object that
 ///   declares a procedure of that name binds to the procedure
-///   ([`declares_entry_method_overload`]).
+///   ([`entry_method_overloads`]); one that may be absent from the call's build leaves the
+///   start [`ObjectStart::Undecided`] (ENG-662).
 #[allow(clippy::too_many_arguments)] // the resolver's lookup inputs, plus the call's arity and typed arguments.
 pub(crate) fn member_starts_object(
     kind: ObjectKind,
@@ -4009,6 +4092,7 @@ pub(crate) fn member_starts_object(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     surface: &dyn SurfaceReads,
+    build: &[(String, bool)],
 ) -> ObjectStart {
     if !crate::program::resolve::dataset::starts_object(kind, method_lc) {
         return ObjectStart::No;
@@ -4029,10 +4113,23 @@ pub(crate) fn member_starts_object(
             RunBinding::Undecided => ObjectStart::Undecided,
         };
     }
-    if arity <= 1
-        && !(arity >= 1
-            && declares_entry_method_overload(target, method_lc, from_object, graph, index))
-    {
+    if arity >= 1 {
+        // ENG-662 (sol r1 P1-d): a procedure that may be absent from the call's build leaves the
+        // platform run as the other reading.
+        let declared = entry_method_overloads(target, method_lc, from_object, build, graph, index);
+        if !declared.is_empty() {
+            return if arity <= 1
+                && declared
+                    .iter()
+                    .all(|r| routine_build_unsure(&r.id, build, &from_object.id, graph))
+            {
+                ObjectStart::Undecided
+            } else {
+                ObjectStart::No
+            };
+        }
+    }
+    if arity <= 1 {
         ObjectStart::Yes
     } else {
         ObjectStart::No
@@ -4315,8 +4412,11 @@ pub fn resolve_table_events(
 
 /// ENG-173: the routes of the procedure of `name_lc` the table scope of `table_id` (the table
 /// and its visible extensions) declares and that may take a call of `arity` with `args`, as
-/// seen from `from_object`: the one candidate's routes; `None` for no candidate or several (an
-/// ambiguous overload set stays the caller's open question).
+/// seen from `from_object`: the one candidate's routes; `None` for no candidate. ENG-662 (sol
+/// r1 P1, Opus r1 P1-1): several is an unresolved route, never `None`: a procedure may take the
+/// call, so the site must not read as the platform operation alone. Before ENG-662 several meant
+/// alc's AL0196 (no compile); a candidate that may be absent from the call's build makes it
+/// reachable in compiling code (an own extension's maybe-absent `Get` beside the base's).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn table_procedure_routes(
     from_object: &ObjectNode,
@@ -4341,7 +4441,10 @@ pub(crate) fn table_procedure_routes(
         build,
     ) {
         TableScopeOutcome::Resolved(_, routes) => Some(routes),
-        TableScopeOutcome::Ambiguous | TableScopeOutcome::NotVisible { .. } => None,
+        TableScopeOutcome::Ambiguous => {
+            Some(vec![unresolved_route(UnknownReason::OverloadAmbiguous)])
+        }
+        TableScopeOutcome::NotVisible { .. } => None,
     }
 }
 
@@ -4822,6 +4925,7 @@ pub(crate) fn resolve_member_with_args(
                 graph,
                 index,
                 surface,
+                build,
             );
             if start == ObjectStart::Undecided {
                 // The run or the procedure: the engine cannot name which.
@@ -4897,7 +5001,7 @@ pub(crate) fn resolve_member_with_args(
                     {
                         return (
                             DispatchShape::Exact,
-                            vec![unresolved_route(UnknownReason::BuiltinPrecedenceCollision)],
+                            vec![unresolved_route(UnknownReason::BuildUnsure)],
                         );
                     }
                     TableScopeOutcome::Resolved(shape, routes) => Some((shape, routes)),
@@ -4989,6 +5093,7 @@ pub(crate) fn resolve_member_with_args(
                     arity,
                     own.as_ref(),
                     args,
+                    build,
                     graph,
                     index,
                     surface,
@@ -4998,23 +5103,30 @@ pub(crate) fn resolve_member_with_args(
             }
             if let Some((shape, routes)) = own {
                 // ENG-662: an own procedure that may be absent from the call's build leaves the
-                // base's of that name as the other reading.
+                // base's of that name, or (Opus r1 P3-5) the object's own platform method of
+                // that name, as the other reading.
                 if routes_all_build_unsure(&routes, build, &from_object.id, graph)
-                    && matches!(
-                        resolve_in_extension_base(
-                            from_object,
-                            method_lc,
-                            arity,
-                            graph,
-                            index,
-                            surface,
-                            args,
-                            build,
-                        ),
-                        ExtensionBase::Resolved(..)
-                    )
+                    && (object_instance_framework_kind(from_object.id.kind).is_some_and(|fk| {
+                        member_builtin(MemberCatalogKind::Framework(&fk), method_lc)
+                    }) || (matches!(
+                        from_object.id.kind,
+                        ObjectKind::Table | ObjectKind::TableExtension
+                    ) && member_builtin(MemberCatalogKind::Record, method_lc))
+                        || matches!(
+                            resolve_in_extension_base(
+                                from_object,
+                                method_lc,
+                                arity,
+                                graph,
+                                index,
+                                surface,
+                                args,
+                                build,
+                            ),
+                            ExtensionBase::Resolved(..)
+                        ))
                 {
-                    return member_unknown_route(UnknownReason::OverloadAmbiguous);
+                    return member_unknown_route(UnknownReason::BuildUnsure);
                 }
                 (shape, routes)
             } else {
