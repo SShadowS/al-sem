@@ -3638,7 +3638,8 @@ pub(crate) fn report_names_dataitem(
 /// ENG-670: a ReportExtension whose base report's dataitems cannot be listed: the base does
 /// not resolve uniquely, or it is known only by its symbols (no dataset). An untyped
 /// receiver there may name one of them. (A base whose file did not parse cleanly needs no
-/// case here: the coverage record makes every answer that depends on it `unknown`.)
+/// case here: ENG-593's lost-code rule, `LostCode::of` → `source_lost_gaps`, already blocks a
+/// negative answer built on the L4 graph for an extension of it.)
 pub(crate) fn report_base_dataset_unknown(
     from_object: &ObjectNode,
     graph: &dyn GraphReads,

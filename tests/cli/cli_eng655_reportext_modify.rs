@@ -124,8 +124,9 @@ report 50014 "B EscRep"
 "#;
 
 /// ENG-670 (both reviewers r1): a source base report whose file did not parse cleanly (the
-/// trigger's `if then`): its dataitem list may have lost one; the coverage record makes every
-/// answer that depends on the file `unknown`.
+/// trigger's `if then`; its dataitem survives). An extension of it is in doubt: ENG-593's
+/// lost-code rule (`LostCode::of` → `source_lost_gaps`) blocks a negative answer built on the
+/// L4 graph for its routines (a matching write still answers `yes`).
 const B2_SRC: &str = r#"report 50015 "B BadRep"
 {
     ProcessingOnly = true;
@@ -384,7 +385,7 @@ reportextension 50110 "W WipeRep Ext" extends "B Rep"
             end;
 
             // ENG-670 r1: the statement form is a call statement, never a value read: kept
-            // unresolved whatever the base.
+            // unresolved whatever the base, while `Foo` is untyped.
             trigger OnAfterPreDataItem()
             begin
                 Foo.Delete;
@@ -651,11 +652,12 @@ fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
     // ENG-670: a parens-less `if Item.Delete then` where the base's dataitems cannot be listed
     // (symbol-only base 50103, a base that does not resolve 50111) is one unresolved call, not a
     // value read (`no` before). A base whose file did not parse cleanly (50112) needs no such
-    // rule: the coverage record already blocks every answer that depends on the file
-    // (`coverage-incomplete`), so the row reads `unknown` with or without it. The control: on a cleanly parsed base whose dataset is known, a
-    // name that is no dataitem (`Foo`, 50110) still reads as a value in a condition, as before.
-    // The statement form `Foo.Delete;` is a call statement, kept unresolved there too (as on
-    // master): this filter drops value reads only.
+    // rule: ENG-593's lost-code rule already blocks a `no` for an extension of it (asserted
+    // below: `coverage-incomplete`, source-lost), so the row reads `unknown` with or without
+    // it. The control: on a cleanly parsed base whose dataset is known, a name that is no
+    // dataitem (`Foo`, 50110) still reads as a value in a condition, as before. The statement
+    // form `Foo.Delete;` is a call statement, kept unresolved there too (as on master): this
+    // filter drops value reads only.
     assert_eq!(
         answers(&[
             (50103, "OnAfterPreDataItem", "C Tab"),
@@ -672,6 +674,17 @@ fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
             row("50110 OnAfterPreDataItem B Tab", "unknown"),
         ]
     );
+    // sol r2: pin why 50112 reads `unknown`: the lost code, not an unresolved call.
+    let bad = results(&[(50112, "OnAfterPreDataItem", "B Tab")])
+        .remove(0)
+        .1;
+    let blocked = bad["blockedBy"].as_array().unwrap();
+    assert!(
+        blocked.iter().any(|b| b["kind"] == "coverage-incomplete"
+            && b["detail"].as_str().unwrap().contains("source-lost")),
+        "50112 is blocked by the lost code: {bad}"
+    );
+    assert_eq!(bad["obligations"]["unresolvedCallsites"], 0, "{bad}");
     // Both reviewers (r1): 50105's and 50106's `yes` is an unknown temp state's (ENG-665), not
     // a physical record's; the physical base dataitem (50100) is the control. Digest spells an
     // unknown temp state "not resolved" and `known(false)` "not temporary".
