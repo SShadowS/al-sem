@@ -37,6 +37,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps its meta entries; so is one whose descriptor lacks any one `meta:` key (an older engine child's,
   read by a newer front end, which must not add its own value). Tests only; the binary does not change.
 
+### Fixed (ENG-639: a bare name inside `with R do` read a definite `no`)
+
+- Inside `with R do`, the engine never searched R's table for a bare name. A name without
+  parentheses (`if Ping then`) that reached no procedure was dropped as a plain value read. So
+  when R's table has a `Ping` that writes, prove said a definite `no`. The same happened when R's
+  table lacks the name and the calling object's own `Ping` writes. Now R's members take the name
+  first, as alc 18.0.41 does: before the routine's variables and before the calling object's own
+  procedures (probe: a local or own `Ping: Boolean` beside R's `Ping(): Text` compiles only as
+  R's). When R's table surely lacks the name, the scopes outside the `with` decide it.
+- A name without parentheses that R's table declares as a field reads the field, before any
+  procedure or Record method of the name. When R is not a record of one loaded table, the
+  `with`s nest, R's table scope may or may not hold the name (a package missing or too old, an
+  extension whose table is not known, a field or procedure in some builds only, a procedure of
+  the name at another arity, or a field of another app that may not be the version that runs:
+  ENG-628's rule), the name R lacks may be a field of an implicit record outside the `with`, or
+  the parse only suggests a `with`, a name without parentheses is now one unresolved call
+  (`unknown`). `Commit` and names the extractor already reads as record operations on a known
+  record keep their own rules.
+- The `with`'s receiver now reaches the resolver even when this file cannot type it (a base
+  object's `protected var`), so `with Other do exit(IsEmpty)` in a table extension answers `yes`.
+  A `with` on a table that lacks the name now decides bare calls (`Message`, `Error`, a call to
+  the object's own procedure) as alc does, where they read `unknown` before.
+- Measured (2026-12-16, base 90d3e3f4c): CDO and DO move nothing. Findings stay 2138 / 31216
+  (CDO, primary / all scopes) and 2187 / 31189 (DO), with no fingerprint added or removed and
+  no detector moved. The call graph keeps 46688 (CDO) and 47294 (DO) edges, 0 of them unknown.
+  Speed on CDO: instructions x1.0003 for the build, x0.9999 for the rounds; peak memory x1.020.
+
+### Fixed (ENG-641: a `GuiAllowed` guard inside a `with` on a table without it is recognized)
+
+- A parens-less `GuiAllowed` (or another listed platform name) inside `with R do`, where R's
+  table surely lacks the name, now reads as the same code without the `with`: the scopes outside
+  it decide (alc 18.0.41, probe p3), so a variable or procedure of the name there still takes
+  it, and otherwise it is the platform's. Before, the guard read as unrecognized, so
+  `callers-may-run-noninteractive` answered `yes` with the `unrecognized-guard` blocker where
+  the same code without the `with` stops at the guard. A
+  `with` that may take the name (nested, or a table that may declare it) keeps the undecided
+  reading.
+
+### Fixed (ENG-627: `with X do Name()` binds to X's procedure)
+
+- A bare `Name()` inside `with X do` read `unknown` (`WithScopeGuard`) whenever the calling
+  object also declares `Name` (since ENG-595). It now binds to X's table's `Name` when that table
+  declares one in every build, and to the outer scope (the own `Name`) when it surely does not.
+  In a table, `with Rec do SaveMe();` and `with Other do SaveMe();` read `yes` again. A call with
+  parentheses that the `with` cannot decide (for example a procedure in some builds only, a field
+  of the name, nested `with`s, a receiver not typed) keeps its old reading; ENG-646 makes it one
+  unresolved call.
+
 ### Added (ENG-634: tests pin that a revision's stamp names its engine and grammar)
 
 - The resident engine's inputs stamp (`al-sem-manifest-v1:...`) hashes the build's `meta:engine` (the

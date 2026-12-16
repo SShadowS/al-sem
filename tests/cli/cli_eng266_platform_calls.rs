@@ -272,6 +272,11 @@ fn without_with(src: &str) -> String {
 // The marked fixture (M1-M4, M6-M8, M10, M12-M14, T3(b)): every mark comes from a listed
 // bare name inside `with L do` (r3a, alc: warning AL0606). The control is the same text with
 // the `with`s removed, line for line, under the same app id (so ids and fingerprints match).
+// ENG-639: the marks rely on a depth-2 `with L do with L do` staying Unsure (a single `with`
+// on a table without the name now binds the outer scope); a card that decides nested withs
+// must move them. The `Codeunit.Run` mark stays single: with-binding never touches ObjectRun.
+// (`Commit` has its own shape and rule and would stay undecided in a single `with` too; its
+// marks are nested only to keep one shape.)
 // ---------------------------------------------------------------------------
 
 const M_GUID: &str = "e2660000-0000-4000-8000-0000000000a1";
@@ -296,7 +301,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
     begin
         L.Insert();
-        with L do begin
+        with L do with L do begin
             Message('x');
             if Confirm('q') then;
             Commit();
@@ -309,7 +314,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
     begin
         Commit();
-        with L do Error('x');
+        with L do with L do Error('x');
     end;
 
     // M2: the commit that would clear the pending write is undecided. The helpers the
@@ -319,7 +324,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
     begin
         L.Insert();
-        with L do Commit();
+        with L do with L do Commit();
         Helper2();
     end;
 
@@ -341,7 +346,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
         N: Integer;
     begin
-        with L do Clear(N);
+        with L do with L do Clear(N);
         Helper3();
     end;
 
@@ -361,7 +366,7 @@ codeunit 50703 "M Rows"
         N: Integer;
     begin
         Message('x');
-        with L do Clear(N);
+        with L do with L do Clear(N);
     end;
 
     // M8: d34's shape.
@@ -371,7 +376,7 @@ codeunit 50703 "M Rows"
         I: Integer;
     begin
         for I := 1 to 3 do
-            with L do Commit();
+            with L do with L do Commit();
     end;
 
     // M10: the only write is in the marked side cone Mid10.
@@ -387,7 +392,7 @@ codeunit 50703 "M Rows"
         L2: Record "M T2";
         N: Integer;
     begin
-        with L do Clear(N);
+        with L do with L do Clear(N);
         L2.Insert();
     end;
 
@@ -410,7 +415,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
         N: Integer;
     begin
-        with L do Clear(N);
+        with L do with L do Clear(N);
         Commit();
     end;
 
@@ -428,7 +433,7 @@ codeunit 50703 "M Rows"
     var
         L: Record "M T";
     begin
-        with L do Commit();
+        with L do with L do Commit();
     end;
 
     // M13: the other callers questions through a marked caller.
@@ -437,7 +442,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
         N: Integer;
     begin
-        with L do Clear(N);
+        with L do with L do Clear(N);
         if GuiAllowed then
             Helper13();
         asserterror Helper13();
@@ -488,7 +493,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
         N: Integer;
     begin
-        with L do Clear(N);
+        with L do with L do Clear(N);
     end;
 
     // M15: the queried routine itself is marked (`local`; its caller's decided commit stops
@@ -504,7 +509,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
         N: Integer;
     begin
-        with L do Clear(N);
+        with L do with L do Clear(N);
     end;
 
     // M16: between A and B a marked callee that commits nothing (no commit row and no
@@ -523,7 +528,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
         N: Integer;
     begin
-        with L do Clear(N);
+        with L do with L do Clear(N);
     end;
 
     // T3(b): a bare StartSession inside `with` (r3a).
@@ -532,7 +537,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
         Id: Integer;
     begin
-        with L do StartSession(Id, CuId);
+        with L do with L do StartSession(Id, CuId);
         Target3();
     end;
 
@@ -546,7 +551,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
     begin
         L.Insert(); // M17A
-        with L do Error('x');
+        with L do with L do Error('x');
         Commit();
         L.Modify(); // M17B
     end;
@@ -574,7 +579,7 @@ codeunit 50703 "M Rows"
         L: Record "M T";
         N: Integer;
     begin
-        with L do Clear(N);
+        with L do with L do Clear(N);
     end;
 }
 
@@ -607,7 +612,7 @@ codeunit 50712 "M Ev19"
         L: Record "M T";
         N: Integer;
     begin
-        with L do Clear(N);
+        with L do with L do Clear(N);
         L.Insert();
     end;
 
@@ -3234,15 +3239,16 @@ codeunit 50781 "FI Install"
 }
 "#;
 
-/// ENG-382 review F: an install codeunit (a non-interactive entry) reaches `Target` only behind
-/// an undecided `GuiAllowed` guard. The fix list reads it as an unrecognized guard: the
-/// existing rule for one is `yes` with the `unrecognized-guard` blocker and the witness noted
-/// "past a GuiAllowed condition not recognized" (real output, 2026-12-04). Control (no `with`):
-/// the platform's guard stops the path.
-/// DISCRIMINATION: in `callers_context::eval_gui`, ignore `platform_gui_guards`'s undecided
-/// line (`(_, Some(l))` arm) → no blocker, no note; this fails.
+/// ENG-639 (sol r1 P1-4): an install codeunit (a non-interactive entry) reaches `Target` only
+/// behind `with L do if GuiAllowed then`, and "FI T" declares neither `GuiAllowed` nor
+/// `Target`: both names go to the scopes outside the `with` (alc 18.0.41 probe p3,
+/// /work/.al-sem/engine-notes/eng639/alc-probe/), so the platform's guard stops the path, as in
+/// the control (no `with`). The undecided guard (ENG-382 review F) is the nested `with` of the
+/// `..._before_a_qualified_call_...` test below.
+/// DISCRIMINATION: pass `site.with_state` to the listed-name verdict even when the frame is
+/// `Outer` (`full.rs`) → the guard reads unrecognized, `yes`; this fails.
 #[test]
-fn f_an_undecided_gui_allowed_guard_on_an_install_path_is_unrecognized() {
+fn f_a_gui_allowed_guard_inside_a_with_on_a_table_without_it_is_the_platforms() {
     let guid = "e2660000-0000-4000-8000-0000000002f1";
     let a = tempfile::tempdir().unwrap();
     let ws = write_ws(a.path(), guid, "FI382", &[("f.al", F_INSTALL)], "");
@@ -3258,18 +3264,9 @@ fn f_an_undecided_gui_allowed_guard_on_an_install_path_is_unrecognized() {
     let c = prove(&control, "FI Install::Target", q);
     assert!(c.stopped().contains("gui-allowed"), "control: {}", c.raw);
     let m = prove(&ws, "FI Install::Target", q);
-    // ENG-595: `Target()` is called inside `with L do` too. A `with`'s variable takes a bare
-    // name before the codeunit does (alc 18.0.41), and the call site does not carry L, so the
-    // call itself is undecided and the answer is unknown (ENG-605 makes it definite). The guard
-    // is still read as unrecognized. ENG-382 F's `yes`: the `..._before_a_qualified_call_...`
-    // test below.
-    assert_eq!(m.answer(), "unknown", "{}", m.raw);
-    assert!(m.blockers().contains("unrecognized-guard"), "{}", m.raw);
-    assert!(
-        m.raw.contains("past a GuiAllowed condition not recognized"),
-        "{}",
-        m.raw
-    );
+    assert_eq!(m.answer(), c.answer(), "{}", m.raw);
+    assert!(m.stopped().contains("gui-allowed"), "{}", m.raw);
+    assert!(!m.blockers().contains("unrecognized-guard"), "{}", m.raw);
 }
 
 const F_INSTALL_QUALIFIED: &str = r#"table 50780 "FI T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
@@ -3283,7 +3280,7 @@ codeunit 50781 "FI Install"
         L: Record "FI T";
         H: Codeunit "FI Helper";
     begin
-        with L do if GuiAllowed then
+        with L do with L do if GuiAllowed then
             H.Target();
     end;
 }
@@ -3299,8 +3296,10 @@ codeunit 50782 "FI Helper"
 /// ENG-382 review F with a call no `with` can take (ENG-595): the install entry reaches
 /// `Target` only behind an undecided `GuiAllowed` guard, so the unrecognized guard's rule holds:
 /// `yes` with the `unrecognized-guard` blocker and the witness note. Control (no `with`): the
-/// platform's guard stops the path.
-/// DISCRIMINATION: as `f_an_undecided_gui_allowed_guard_on_an_install_path_is_unrecognized`.
+/// platform's guard stops the path. ENG-639: the guard sits in a nested `with` (a depth-2
+/// `with` stays Unsure; a card that decides nested withs must move it).
+/// DISCRIMINATION: in `callers_context::eval_gui`, ignore `platform_gui_guards`'s undecided
+/// line (`(_, Some(l))` arm) → no blocker, no note; this fails.
 #[test]
 fn f_an_undecided_gui_allowed_guard_before_a_qualified_call_is_unrecognized() {
     let guid = "e2660000-0000-4000-8000-0000000002f2";
@@ -3343,10 +3342,13 @@ codeunit 50786 "EP Rows"
         L: Record "EP T";
         S: Text;
     begin
-        with L do S := GetLastErrorText;
+        with L do with L do S := GetLastErrorText;
     end;
 }
 "#;
+// ENG-639: the mark is a nested `with` (a depth-2 `with` stays Unsure; a single `with` on
+// "EP T", which lacks the name, leaves it to the platform: alc probe p3). A card that decides
+// nested withs must move it.
 
 /// ENG-382 review E: a parens-less read of a listed name other than `GuiAllowed`
 /// (`with L do S := GetLastErrorText;`) whose binding is undecided may be a user procedure

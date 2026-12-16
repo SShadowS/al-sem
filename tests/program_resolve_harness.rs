@@ -8658,24 +8658,30 @@ fn ws_bare_implicit_rec_page_intrinsic_now_resolves_via_grounded_suppression() {
     );
 }
 
-/// Test 27g (fixture g, NEGATIVE — `with`-block): `IR Page G`'s bare
-/// `GetNameW();` call sits inside `with OtherRec do begin ... end`, where
-/// `OtherRec` is a DIFFERENT record than the page's own `SourceTable`
-/// (`"IR With Target Table"`, which DOES declare a matching `GetNameW`). The
-/// with-guard (`WithState::InsideWith`) must skip Step 3 entirely — stays
-/// honest `Unknown`, never `"IR With Target Table".GetNameW`.
+/// Test 27g (fixture g, `with`-block): `IR Page G`'s bare `GetNameW();` call
+/// sits inside `with OtherRec do begin ... end`, where `OtherRec`'s table
+/// (`"IR With Other Table"`) has no `GetNameW` and the page's own
+/// `SourceTable` (`"IR With Target Table"`) does. ENG-639: a name the `with`
+/// receiver's table surely lacks goes to the scopes outside the `with`, the
+/// page's implicit `Rec` among them, so it is `"IR With Target Table".GetNameW`
+/// (alc 18.0.41, /work/.al-sem/engine-notes/eng639/alc-probe p7: compiles,
+/// AL0604 names the implicit `with`; p7b, the table's procedure removed:
+/// AL0118). Before ENG-639 the with-guard left it `Unknown`.
 #[test]
-fn ws_bare_implicit_rec_inside_with_block_skips_step3() {
+fn ws_bare_implicit_rec_inside_with_block_reaches_the_page_rec() {
     let report = ws_bare_implicit_rec_report();
     let edges = edges_for_object_routine(&report, 50984, "onopenpage");
     assert_eq!(edges.len(), 1, "IR Page G.OnOpenPage has 1 call obligation");
     let route = &edges[0].edge.routes[0];
-    assert_eq!(route.target, RouteTarget::Unresolved);
+    assert_eq!(route.evidence, Evidence::Source);
+    let RouteTarget::Routine(ref rid) = route.target else {
+        panic!("expected RouteTarget::Routine, got {:?}", route.target);
+    };
+    assert_eq!(rid.name_lc, "getnamew");
     assert!(
-        matches!(route.evidence, Evidence::Unknown(_)),
-        "a bare call inside `with OtherRec do` must NEVER resolve through the \
-         page's own SourceTable implicit-Rec — the with-guard must skip Step 3; \
-         got {route:?}"
+        rid.object.id_equals_number(50982),
+        "must resolve to \"IR With Target Table\" (id 50982); got {:?}",
+        rid.object
     );
 }
 

@@ -825,9 +825,9 @@ codeunit 50283 "EH Text"
         Error('RuleWithCallee: the record is flagged.');
     end;
 
-    // ENG-595: the twins of the `with` rows above with a call no `with` can take (`this.`):
-    // inside `with R do` a bare `Name()` may be R's procedure (undecided, ENG-605), so the
-    // rows above read unknown; these keep what they test (`T`/`Flag` may be R's field).
+    // ENG-595: the twins of the `with` rows above with a call no `with` can take (`this.`).
+    // Since ENG-627 the rows above read the same: R's table surely lacks the bare name, so the
+    // own procedure takes it (alc p3). Both keep what they test (`T`/`Flag` may be R's field).
     procedure TxtWithFwdThis()
     begin
         OnWithFwdThis('A');
@@ -1291,19 +1291,19 @@ fn a_text_parameter_something_writes_binds_nothing() {
         ("TxtWith", "EH Txt With Else", "yes"),
         ("CodeIn", "EH Code In Lower", "yes"),
         ("CodeIn", "EH Code In XY", "no"),
-        // ENG-595: inside `with R do` the bare callee may be R's procedure (undecided until
-        // ENG-605): unknown. The `...This` twins call through `this.` and keep the binding.
-        ("TxtWithFwd", "EH Txt WFwd A", "unknown"),
-        ("TxtWithFwd", "EH Txt WFwd Else", "unknown"),
+        // ENG-627: R's table ("EH With Rec") surely lacks the bare callee, so the own procedure
+        // takes it (alc p3), as in the `...This` twins (`this.`): both arms, no value bound.
+        ("TxtWithFwd", "EH Txt WFwd A", "yes"),
+        ("TxtWithFwd", "EH Txt WFwd Else", "yes"),
         ("TxtWithFwdThis", "EH Txt WFwd A", "yes"),
         ("TxtWithFwdThis", "EH Txt WFwd Else", "yes"),
         ("TxtWithWrite", "EH Txt WWr A", "yes"),
         ("TxtWithWrite", "EH Txt WWr Else", "yes"),
-        ("VarWith", "EH Var With", "unknown"),
+        ("VarWith", "EH Var With", "yes"),
         ("VarWithThis", "EH Var With", "yes"),
-        ("TabWith", "EH Tab Else Log", "unknown"),
+        ("TabWith", "EH Tab Else Log", "yes"),
         ("TabWithThis", "EH Tab Else Log", "yes"),
-        ("TabWithUntrusted", "EH Tab Else Log", "unknown"),
+        ("TabWithUntrusted", "EH Tab Else Log", "yes"),
         ("TabWithUntrustedThis", "EH Tab Else Log", "yes"),
     ]);
 }
@@ -1395,7 +1395,8 @@ fn an_event_whose_listed_paths_were_dropped_is_no_extension_point() {
 /// sol round 5 on ENG-30: a callee's own `with` makes its rules opaque. `RuleWithCallee` tests
 /// `Flag` inside `with R do`, where `Flag` is R's field; `RuleWithRoot` passes `false` for the
 /// parameter `Flag`, which decides nothing, so its card keeps the error. ENG-595: the bare
-/// `FailFlagged()` inside the `with` is undecided now; `RuleWithRootThis` carries the check.
+/// `FailFlagged()` inside the `with` was undecided then; since ENG-627 it binds the own
+/// procedure, as `RuleWithRootThis` does.
 #[test]
 fn a_callee_with_keeps_its_rule() {
     let dir = tempfile::tempdir().unwrap();
@@ -1419,13 +1420,9 @@ fn a_callee_with_keeps_its_rule() {
         .output()
         .unwrap();
     let card = String::from_utf8_lossy(&out.stdout);
-    // ENG-595: `FailFlagged()` is called inside `with R do`, so it may be R's procedure
-    // (undecided until ENG-605): the card shows no `ERROR_THROW` but says the search is partial,
-    // never "no errors". `RuleWithRootThis` (`this.FailFlagged()`) keeps the error.
-    assert!(
-        !card.contains("ERROR_THROW") && card.contains("analysis partial (unresolved-call)"),
-        "the error is not dropped silently: {card}"
-    );
+    // ENG-627: "EH Flag Rec" surely lacks `FailFlagged`, so the own procedure takes the call
+    // inside `with R do` (alc p3) and the error stays, as in `RuleWithRootThis`.
+    assert!(card.contains("ERROR_THROW"), "the error stays: {card}");
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args([
             "explain",
