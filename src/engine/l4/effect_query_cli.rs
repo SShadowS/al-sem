@@ -50,6 +50,7 @@ use crate::engine::batch::output::JobOutput;
 use crate::engine::follow_up::{Input, Surface};
 use crate::engine::gate::format_json::{pinned_or_now_iso8601, serialize_document_value};
 use crate::engine::gate::run::AnalysisTarget;
+use crate::engine::l4::capability_cone::{AbsenceCone, AbsenceCones};
 use crate::engine::l4::effect_lattice::TempStateKind;
 use crate::engine::l4::effect_query::{
     AncestorTouch, CallerOutcome, CallerTouch, DbEffectQuery, TableTouch, TouchClass, TouchCounts,
@@ -124,7 +125,14 @@ use crate::program::resolve::full::LoadedDependencies;
 /// `search.notSearched` narrows the `columns` / `calcformula` /
 /// `tablerelation` entries to what is still not searched and adds the
 /// declaration entries.
-const QUERY_SCHEMA_VERSION: &str = "3.12.0";
+/// 3.13.0 (ENG-679): a touches `up` lists a caller in `notTouching` only when
+/// its own `down` would say `no`; any other index miss is an `unknown` entry
+/// with `reason: "absence not decided"` and `blockedBy` (down's reasons:
+/// `coverage-incomplete`, `table-not-resolved`, `dependency-depth`,
+/// `cone-not-read`), counted in `callersUnknown`. `down`'s
+/// `search-cut-short` is a reason only while the cone's coverage is not
+/// complete.
+const QUERY_SCHEMA_VERSION: &str = "3.13.0";
 
 /// Which direction(s) a `query touches` run reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,12 +209,19 @@ pub struct QuerySubstrate<'a> {
     l4: &'a crate::engine::l4::analysis::L4Analysis,
     /// Which dependencies the model holds (#66), stated in every document.
     pub dependencies: LoadedDependencies,
+    /// ENG-679: the absence facts `touches` decides "no" with, built from
+    /// `rel` on first use ([`Self::of`]), or before the relation's release
+    /// ([`released_substrate`] asked for them). Empty when neither.
+    absence: std::sync::OnceLock<AbsenceCones>,
+    rel: Option<&'a crate::engine::l4::exec_relation::ExecRelation>,
 }
 
 impl<'a> QuerySubstrate<'a> {
     /// The substrate of a view prepared with [`query_plan`].
     pub fn of(view: &'a View) -> Self {
-        Self::with_graph(view, std::sync::Arc::clone(view.rel().primary()))
+        let mut s = Self::with_graph(view, std::sync::Arc::clone(view.rel().primary()));
+        s.rel = Some(view.rel());
+        s
     }
 
     fn with_graph(
@@ -218,6 +233,19 @@ impl<'a> QuerySubstrate<'a> {
             graph,
             l4: view.l4(),
             dependencies: view.target().dependencies(),
+            absence: std::sync::OnceLock::new(),
+            rel: None,
+        }
+    }
+
+    /// The absence facts, `None` when this substrate can no longer build them.
+    fn absence(&self) -> Option<&AbsenceCones> {
+        match self.rel {
+            Some(rel) => Some(
+                self.absence
+                    .get_or_init(|| AbsenceCones::build(self.model, rel)),
+            ),
+            None => self.absence.get(),
         }
     }
 
@@ -246,10 +274,21 @@ impl<'a> QuerySubstrate<'a> {
 /// payload; the substrate keeps the graph's `Arc`) and the cross-app base's
 /// prepare-only parts. A later job on the view keeps what it declared.
 pub(crate) fn released_substrate<'v>(cx: &'v mut ViewCx<'_>) -> QuerySubstrate<'v> {
+    released_substrate_with(cx, false)
+}
+
+/// [`released_substrate`], with the absence facts built first when `absence`
+/// (ENG-679: a touches question about one routine reads them).
+fn released_substrate_with<'v>(cx: &'v mut ViewCx<'_>, absence: bool) -> QuerySubstrate<'v> {
     let graph = std::sync::Arc::clone(cx.view().rel().primary());
+    let facts = absence.then(|| AbsenceCones::build(cx.view().model(), cx.view().rel()));
     cx.release_all_but(&[Cell::L4]);
     cx.release(Cell::Base);
-    QuerySubstrate::with_graph(cx.view(), graph)
+    let s = QuerySubstrate::with_graph(cx.view(), graph);
+    if let Some(f) = facts {
+        let _ = s.absence.set(f);
+    }
+    s
 }
 
 /// Test entry: a workspace's view prepared with [`query_plan`], outside the
@@ -597,7 +636,8 @@ impl Job for QueryJob<'_> {
             (false, true) => cx.sited().map_or(UpThrough::NotBuilt, UpThrough::Graph),
             (false, false) => UpThrough::NotRequested,
         };
-        let substrate = released_substrate(cx);
+        let absence = matches!(self.ask, QueryAsk::Touches { from: Some(_), .. });
+        let substrate = released_substrate_with(cx, absence);
         let cone = cone.as_ref();
         let body = match self.ask {
             QueryAsk::Touches {
@@ -3209,6 +3249,7 @@ fn render_query_touches_body(
                 surface,
                 single_app,
                 follow: (from.unwrap_or(""), table_selector),
+                absence: substrate.absence(),
             };
             let touches_down = query.touches_table(rix, &table.id);
             if direction.wants_down() {
@@ -3773,6 +3814,46 @@ struct TouchCx<'q, 'a> {
     /// The routine (`--from`, as given) and the table name, for a complete
     /// follow-up call.
     follow: (&'q str, &'q str),
+    /// ENG-679: the absence facts both directions decide "no" with; `None`
+    /// when this render could not build them (every absence is then unknown).
+    absence: Option<&'q AbsenceCones>,
+}
+
+impl TouchCx<'_, '_> {
+    /// `r`'s absence facts; `None` when not built or `r` is not in the cone graph.
+    fn absence_of(&self, r: crate::engine::l4::routine_interner::SolveIx) -> Option<AbsenceCone> {
+        self.absence?.of(self.query.bundle().routine_id(r))
+    }
+
+    /// ENG-679: why an index miss for `r` on `table_id` is not a whole-cone
+    /// "no", from the facts `down` reads (see [`absence_reasons`]): its cone's
+    /// coverage (down: `calls-not-resolved` / `search-cut-short` /
+    /// `coverage-incomplete`), an operation on a table not resolved (down:
+    /// `table-not-resolved`, never for the unresolved bucket itself) and
+    /// dependency code with db effects (down: `dependency-depth`). Empty: the
+    /// miss is a "no".
+    fn absence_gaps(
+        &self,
+        r: crate::engine::l4::routine_interner::SolveIx,
+        table_id: &str,
+    ) -> Vec<&'static str> {
+        let Some(f) = self.absence_of(r) else {
+            return vec!["cone-not-read"];
+        };
+        let mut out = Vec::new();
+        if !f.complete {
+            out.push("coverage-incomplete");
+        }
+        if !is_unknown_table(table_id) && self.query.touches_table(r, UNKNOWN_TABLE_ID) {
+            out.push("table-not-resolved");
+        }
+        // One fact computed twice: down reads it off the root's cone as
+        // `entry_points > 0 || dependency_ops > 0` (see `absence_reasons`).
+        if f.dep_reach {
+            out.push("dependency-depth");
+        }
+        out
+    }
 }
 
 impl TouchCx<'_, '_> {
@@ -4141,6 +4222,11 @@ fn absence_reasons(
         ));
     }
     let entry_points = cone.map_or(0, |b| b.rollup.totals.routines_entered);
+    // ENG-679: one fact computed twice. `up` decides it per caller as
+    // `AbsenceCone::dep_reach` (the cone reaches dependency code with a db
+    // effect); here it is read off the root's cone: a dependency routine
+    // entered with an effect beyond it (a read too), or an op one routine in.
+    // The fixture contract and the CDO sample invariant keep them equal.
     if entry_points > 0 || dependency_ops > 0 {
         let at = if entry_points > 0 {
             format!(
@@ -4184,7 +4270,9 @@ fn absence_reasons(
             }
             // TLS-49 review Fable r4: a search cut short at its limit decides
             // nothing past it, so a miss is not "every candidate decided".
-            if b.entry.unresolved_traversal.truncated {
+            // ENG-679: the cut search looks only for calls not resolved, which
+            // a cone whose coverage is complete (an exhaustive fold) has none of.
+            if b.entry.unresolved_traversal.truncated && b.entry.coverage_status != "complete" {
                 out.push((
                     json!({"kind": "search-cut-short"}),
                     "the cone search was cut short at its limit; code past it was not checked"
@@ -4776,6 +4864,17 @@ fn render_through_dependency(
 /// and location, without that product; in the trivial case JSON `callers[]`
 /// then holds `{depth, routine, outcome}`.
 #[allow(clippy::too_many_arguments)]
+/// The distinct reasons of the undecided callers, in first-seen order.
+fn gap_kinds(undecided: &[(&CallerTouch<'_>, Vec<&'static str>)]) -> String {
+    let mut kinds: Vec<&str> = Vec::new();
+    for k in undecided.iter().flat_map(|(_, g)| g) {
+        if !kinds.contains(k) {
+            kinds.push(k);
+        }
+    }
+    kinds.join(", ")
+}
+
 fn render_touches_up_solve(
     cx: &TouchCx<'_, '_>,
     rix: crate::engine::l4::routine_interner::SolveIx,
@@ -4794,8 +4893,25 @@ fn render_touches_up_solve(
     };
     let of = |o: CallerOutcome| callers.iter().filter(move |c| c.outcome == o);
     let touching = of(CallerOutcome::Touches).count();
-    let not_touching: Vec<&CallerTouch<'_>> = of(CallerOutcome::DoesNotTouch).collect();
-    let unknown: Vec<&CallerTouch<'_>> = of(CallerOutcome::NoRow).collect();
+    // ENG-679: an index miss is "does not touch" only when the caller's own
+    // `down` would say no; otherwise it is unknown, with down's reasons.
+    let mut not_touching: Vec<&CallerTouch<'_>> = Vec::new();
+    let mut undecided: Vec<(&CallerTouch<'_>, Vec<&'static str>)> = Vec::new();
+    for c in of(CallerOutcome::DoesNotTouch) {
+        let gaps = cx.absence_gaps(c.routine, table_id);
+        if gaps.is_empty() {
+            not_touching.push(c);
+        } else {
+            undecided.push((c, gaps));
+        }
+    }
+    let no_row: Vec<&CallerTouch<'_>> = of(CallerOutcome::NoRow).collect();
+    let unknown: Vec<&CallerTouch<'_>> = no_row
+        .iter()
+        .copied()
+        .chain(undecided.iter().map(|(c, _)| *c))
+        .collect();
+    let is_undecided = |c: &CallerTouch<'_>| undecided.iter().any(|(u, _)| std::ptr::eq(*u, c));
     let note = if touches_down {
         "this routine itself touches the table, so its callers inherit the touch through this \
          routine (summaries are transitive-down): they consume it, and no caller adds an \
@@ -4826,7 +4942,7 @@ fn render_touches_up_solve(
     );
     up.insert(
         "unknown".into(),
-        unknown
+        no_row
             .iter()
             .map(|c| {
                 json!({
@@ -4835,6 +4951,14 @@ fn render_touches_up_solve(
                     "reason": "no summary row",
                 })
             })
+            .chain(undecided.iter().map(|(c, gaps)| {
+                json!({
+                    "depth": c.depth,
+                    "routine": cx.routine_json(c.routine),
+                    "reason": "absence not decided",
+                    "blockedBy": gaps,
+                })
+            }))
             .collect::<Vec<_>>()
             .into(),
     );
@@ -4849,6 +4973,7 @@ fn render_touches_up_solve(
                         "routine": cx.routine_json(c.routine),
                         "outcome": match c.outcome {
                             CallerOutcome::Touches => "touches",
+                            CallerOutcome::DoesNotTouch if is_undecided(c) => "unknown",
                             CallerOutcome::DoesNotTouch => "doesNotTouch",
                             CallerOutcome::NoRow => "unknown",
                         },
@@ -4919,8 +5044,16 @@ fn render_touches_up_solve(
     if !not_touching.is_empty() {
         anomalies.push_str(&format!("; not touching: {}", names(&not_touching)));
     }
-    if !unknown.is_empty() {
-        anomalies.push_str(&format!("; unknown (no summary row): {}", names(&unknown)));
+    if !no_row.is_empty() {
+        anomalies.push_str(&format!("; unknown (no summary row): {}", names(&no_row)));
+    }
+    if !undecided.is_empty() {
+        let list: Vec<&CallerTouch<'_>> = undecided.iter().map(|(c, _)| *c).collect();
+        anomalies.push_str(&format!(
+            "; unknown (absence not decided: {}): {}",
+            gap_kinds(&undecided),
+            names(&list)
+        ));
     }
     if callers.is_empty() {
         human.push_str("  up: no transitive callers\n");
