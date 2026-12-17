@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-376: cdo-gate reports what an inputs key would skip; a clearer "why it ran")
+
+- Why no product landing skipped a CDO phase (0 of 18 in 48 h, though the lane's presubmit had just passed
+  the same tree): the cdo-profile executables are never byte-identical across two checkouts of one tree.
+  Measured on a6196370a in two fresh worktrees: 10 of 11 executables differ. The causes are LLVM's local
+  symbol suffixes (`.llvm.<N>`, from codegen-units=16 and incremental), a C dependency's `__TIME__`, and
+  `env!("CARGO_MANIFEST_DIR")` paths in the test executables. So `--skip-proven`'s key (TLS-232, identical
+  bytes) only ever matches within one checkout. Notes: /work/.al-sem/tools-notes/tls376/measure.md.
+- Every cdo-gate run (full or `--only`) now also computes an **inputs key** per test phase: the tree as TLS-232
+  keys it (Cargo.lock, Cargo.toml's profiles, the toolchain file, every source), the grammar commit, rustc and
+  cc, the cargo configs that exist (the checkout's own by its name, one above the checkout by its full path,
+  so two checkouts under one folder share it), CARGO_HOME's and the user's al-sem config, the CDO workspace
+  HEAD and `.app` files, the keyed env values and the phase's command. It holds no checkout path. A refused
+  build env name (RUSTFLAGS, CC, ...), an unset HOME or a tracked symlink pointing outside the checkout means
+  no key, said why. It is **report only** (the owner's answer q-20261217T014744-afbb772b): no phase is ever
+  skipped on it, and a failure to compute or write it never costs a TLS-232 skip or record.
+  - A passing run records it in `<git common dir>/cdo-pass/inputs/<phase>/<key>`, with each executable's
+    fresh sha256 and the phase's outcome (passed, failed and ignored counts, the count of per-test lines,
+    and a digest of every test's name and result). A record is never replaced: the first pass stays the
+    baseline, so a later pass cannot hide an earlier mismatch.
+  - Every run appends a `start` line, then one line per phase, to `<git common dir>/cdo-pass/inputs-report.jsonl`
+    (under a lock): the run's logs folder, where it ran (`land` in the designated land worktree, else
+    `lane`), full or subset, the tree, HEAD, the branch, `--skip-proven`, the run's exit code, the phase's
+    result (`pass`, `fail`, `skipped`, `void`, `oom`, `missing`; exit 0 with no test passed is `fail`) and
+    seconds, each executable's sha256, whether the outcome is complete, whether the inputs moved during the
+    run, whether the inputs key would have skipped it (and the record's tree, time and where), whether the
+    executables matched the record's, and `mismatch`: true when it would have been skipped but failed or
+    ran other tests than its record, null when not judged (no would-be skip, or no fresh outcome). A
+    mismatch is also said in the gate's output.
+  - Not seen by the key, accepted for the report only: the executables' bytes (kept beside it), the host
+    (kernel, image, linker and libraries, other tools on PATH), a C dependency's build time, LLVM's symbol
+    suffixes, build env names cdo-gate does not classify, and an inert file read at compile time. TLS-383
+    counts the log after at least 10 product landings or 3 days: would-be skips, the CDO-slot minutes they
+    would save, and every mismatch. One unexplained mismatch means no skipping on it.
+- `--skip-proven`'s "why it ran" now names every part of the key that differs, not just the first:
+  `differs: binaries (lib, cli); inputs (tree a -> b: n of m changed path(s) keyed by content); context
+  (<the first differing line>)`. Before, a miss between checkouts always said "binaries differ", which hid
+  that master had moved. A pass record now keeps its context lines, so the line that changed can be named.
+
 ### Changed (TLS-375: GitHub CI's `test` job split, and its tests run in 4 parts)
 
 - GitHub CI (`.github/workflows/ci.yml`) set every landing's wall time: its one `test` job ran fmt, both
