@@ -25,20 +25,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skipped on it, and a failure to compute or write it never costs a TLS-232 skip or record.
   - A passing run records it in `<git common dir>/cdo-pass/inputs/<phase>/<key>`, with each executable's
     fresh sha256 and the phase's outcome (passed, failed and ignored counts, the count of per-test lines,
-    and a digest of every test's name and result). A record is never replaced: the first pass stays the
-    baseline, so a later pass cannot hide an earlier mismatch.
+    and a digest of every test's name and result). Only a complete outcome (a line for every counted test)
+    is recorded, and a record is never replaced: the first pass stays the baseline, so a later pass cannot
+    hide an earlier mismatch.
   - Every run appends a `start` line, then one line per phase, to `<git common dir>/cdo-pass/inputs-report.jsonl`
     (under a lock): the run's logs folder, where it ran (`land` in the designated land worktree, else
     `lane`), full or subset, the tree, HEAD, the branch, `--skip-proven`, the run's exit code, the phase's
-    result (`pass`, `fail`, `skipped`, `void`, `oom`, `missing`; exit 0 with no test passed is `fail`) and
+    result (`pass`, `fail`, `skipped`, `void`, `oom`, `missing`; exit 0 with no test passed is `fail`; a
+    memory kill in the run makes a failed phase `oom` unless its own tests failed) and
     seconds, each executable's sha256, whether the outcome is complete, whether the inputs moved during the
     run, whether the inputs key would have skipped it (and the record's tree, time and where), whether the
     executables matched the record's, and `mismatch`: true when it would have been skipped but failed or
-    ran other tests than its record, null when not judged (no would-be skip, or no fresh outcome). A
+    ran other tests than its record, null when not judged (no would-be skip, no fresh outcome, or a pass
+    whose outcome is incomplete). A
     mismatch is also said in the gate's output.
   - Not seen by the key, accepted for the report only: the executables' bytes (kept beside it), the host
     (kernel, image, linker and libraries, other tools on PATH), a C dependency's build time, LLVM's symbol
-    suffixes, build env names cdo-gate does not classify, and an inert file read at compile time. TLS-383
+    suffixes, build env names cdo-gate does not classify, an inert file read at compile time, and files a
+    cargo config above the checkout points at (TLS-385). TLS-383
     counts the log after at least 10 product landings or 3 days: would-be skips, the CDO-slot minutes they
     would save, and every mismatch. One unexplained mismatch means no skipping on it.
 - `--skip-proven`'s "why it ran" now names every part of the key that differs, not just the first:

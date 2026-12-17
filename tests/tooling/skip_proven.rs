@@ -69,8 +69,9 @@ const EXES: [(&str, &str, &str); 8] = [
 /// The stub `cargo`. `STUB_DO` (shell) runs in every call whose arguments hold
 /// `STUB_ON`; `STUB_FAIL` (an argument text) fails the calls holding it, after
 /// a suspend line in `CDO_SLEEP_LOG` when `STUB_SLEEP_LINE` is set;
-/// `STUB_NOT_FRESH` lists the artifacts as not fresh; `STUB_TESTS` (names) prints a
-/// `test <name> ... ok` line each in every test call; `STUB_CLI_NAME` names the
+/// `STUB_NOT_FRESH` lists the artifacts as not fresh; every test call prints a
+/// `test <name> ... ok` line for each test it counts: `t::1`.. `t::5` for an `--exact`
+/// call (lib_cdo's long tests), else `STUB_TESTS`' names or `t::1 t::2`; `STUB_CLI_NAME` names the
 /// listed `cli` executable (default `cli-old`). The IR folder a call is given
 /// is logged with its entry count, and the call adds an entry. `STUB_AT_BUILD` (shell)
 /// runs in the test build, `STUB_AT_RECHECK` in a fixture's second listing: its first
@@ -106,13 +107,14 @@ if [ -n "$ALSEM_IR_CACHE_REPORT" ]; then
   echo '{"event":"start","pid":7}' >> "$ALSEM_IR_CACHE_REPORT"
   echo '{"event":"end","pid":7,"counters":{"eligible_files":3,"published_packages":1,"disk_hits":2,"verified_hits":2}}' >> "$ALSEM_IR_CACHE_REPORT"
 fi
-for t in $STUB_TESTS; do echo "test $t ... ok"; done
+case " $* " in *' --exact '*) names="t::1 t::2 t::3 t::4 t::5" ;; *) names=${STUB_TESTS:-t::1 t::2} ;; esac
+n=0; for t in $names; do echo "test $t ... ok"; n=$((n + 1)); done
 if [ -n "$STUB_FAIL" ]; then case " $* " in *"$STUB_FAIL"*)
   if [ -n "$STUB_SLEEP_LINE" ]; then t=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     printf '{"suspended":"%s","resumed":"%s","seconds":0,"kind":"suspend"}\n' "$t" "$t" >> "$CDO_SLEEP_LOG"; fi
-  echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101 ;;
+  echo 'test t::failing ... FAILED'
+  echo "test result: FAILED. $n passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"; exit 101 ;;
 esac; fi
-case " $* " in *' --exact '*) n=5 ;; *) n=2 ;; esac
 echo "test result: ok. $n passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
 "#;
 
@@ -2116,6 +2118,19 @@ fn inputs_key_misses_on_each_input() {
             "{p}: {v}"
         );
     }
+    // A tracked symlink out of the checkout, under a name git would quote: no key.
+    std::os::unix::fs::symlink(fx.root.join("outside"), fx.repo().join("src/café")).unwrap();
+    commit(&fx.repo(), "link");
+    let r = fx.gate(&[], &env).ok();
+    for (p, v) in report_of(&fx, &r) {
+        assert_eq!(v["ikey"], serde_json::Value::Null, "{p}: {v}");
+        assert!(
+            v["no_key_why"]
+                .as_str()
+                .is_some_and(|w| w.contains("symlink points outside")),
+            "{p}: {v}"
+        );
+    }
 }
 
 /// ⟨TLS-376⟩ A would-be skip that comes out different from its record is a mismatch:
@@ -2170,6 +2185,34 @@ fn inputs_key_mismatch_on_another_outcome() {
     assert_eq!(rep["lsp"]["mismatch"], true, "{}", r.text);
     assert_eq!(
         rep["l4_summary_differential"]["mismatch"], false,
+        "{}",
+        r.text
+    );
+    // Other tests, but a count with no line of its own: incomplete, not judged.
+    let r = fx
+        .gate(
+            &[],
+            &[
+                other,
+                ("STUB_ON", "--test lsp"),
+                (
+                    "STUB_DO",
+                    "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'",
+                ),
+            ],
+        )
+        .ok();
+    let rep = report_of(&fx, &r);
+    assert_eq!(rep["lsp"]["would_skip"], true, "{}", r.text);
+    assert_eq!(rep["lsp"]["outcome_complete"], false, "{}", r.text);
+    assert_eq!(
+        rep["lsp"]["mismatch"],
+        serde_json::Value::Null,
+        "{}",
+        r.text
+    );
+    assert_eq!(
+        rep["l4_summary_differential"]["mismatch"], true,
         "{}",
         r.text
     );

@@ -1023,11 +1023,17 @@ pass_ictx() {
 # tracked symlink (not inert: those give no context at all) whose target is
 # outside the checkout.
 pass_ikey_links() {
-    local p t
-    while IFS= read -r p; do
-        t=$(realpath -m -- "$repo/$p")
-        [[ "$t" == "$repo"/* ]] || { echo "a tracked symlink points outside the checkout: $p"; return; }
-    done < <(git -C "$repo" ls-files -s | awk '$1 == "120000" { sub(/^[^\t]*\t/, ""); print }')
+    local e p t phys
+    phys=$(cd "$repo" && pwd -P) || { echo "cannot resolve the checkout"; return; }
+    # NUL-separated: git quotes a name with an unusual byte otherwise (sol r2),
+    # and a name may hold a newline (Opus r2).
+    git -C "$repo" ls-files -s -z >"$logs/pass/lsfiles" || { echo "cannot list the tracked symlinks"; return; }
+    while IFS= read -r -d '' e; do
+        [[ "$e" == 120000\ * ]] || continue
+        p=${e#*$'\t'}
+        t=$(realpath -m -- "$phys/$p")
+        [[ "$t" == "$phys"/* ]] || { echo "a tracked symlink points outside the checkout: $p"; return; }
+    done <"$logs/pass/lsfiles"
 }
 # `<phase>`: its inputs key's lines (in_P, the context, the command).
 pass_ikey_lines() {
@@ -1050,6 +1056,10 @@ pass_outcome() {
     digest=$(pass_sha <<<"$lines")
     echo "$counts $rows $digest"
 }
+# `<outcome>`: true when its per-test lines cover every counted test, else false.
+pass_outcome_complete() {
+    awk '{ print ($1 + $2 + $3 == $4) ? "true" : "false" }' <<<"$1"
+}
 # At a test phase's start (every run, whatever --skip-proven): its inputs key,
 # and the record a skip on it would rest on, or why there is none.
 pass_inputs_phase() { # <phase>
@@ -1059,6 +1069,10 @@ pass_inputs_phase() { # <phase>
         echo "${pass_off:-$pass_ikey_off}" >"$logs/pass/$name.inokey"
         return
     fi
+    # Every part there, or no key: a lost part would hash a key that names less.
+    for f in "$logs/pass/in.$name" "$logs/pass/ictx" "$logs/pass/$name.cmd"; do
+        [[ -s "$f" ]] || { echo "a part of the inputs key is missing: $f" >"$logs/pass/$name.inokey"; return; }
+    done
     ikey=$(pass_ikey_lines "$name" | pass_sha)
     echo "$ikey" >"$logs/pass/$name.ikey"
     f="$pass_dir/inputs/$name/$ikey"
@@ -1080,7 +1094,7 @@ pass_where() {
 # After a passing run (pass_record's conditions): the inputs record of each
 # phase that RAN (a byte-skipped phase ran nothing to describe). `<tree> <phase>...`
 pass_inputs_record() {
-    local tree=$1 name ikey dest tmp role where
+    local tree=$1 name ikey dest tmp role where outcome t
     shift
     where=$(pass_where)
     for name in "$@"; do
@@ -1091,10 +1105,19 @@ pass_inputs_record() {
         # Never replaced (sol r1): the first pass stays the baseline, so a later
         # pass cannot hide an earlier mismatch. Published whole by a hard link,
         # which fails when the record is there.
+        # A record past 30 days is no record (pass_inputs_phase's rule): it goes,
+        # so this pass becomes the baseline (Opus r2).
+        if [[ -e "$dest" && "$(head -n 1 "$dest" 2>/dev/null)" =~ ^time=([^ ]+) ]]; then
+            t=$(date -u -d "${BASH_REMATCH[1]}" +%s 2>/dev/null) &&
+                (($(date -u +%s) - t > 30 * 86400)) && rm -f "$dest"
+        fi
         [[ ! -e "$dest" ]] || continue
+        # An incomplete outcome is no baseline: it could only be judged against.
+        outcome=$(pass_outcome "$name")
+        [[ "$(pass_outcome_complete "$outcome")" == true ]] || continue
         tmp="$dest.tmp.$$"
         if mkdir -p "${dest%/*}" && {
-            echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ) tree=$tree run=$logs checkout=$repo where=$where outcome=$(pass_outcome "$name")"
+            echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ) tree=$tree run=$logs checkout=$repo where=$where outcome=$outcome"
             pass_role_shas "$name"
             pass_ikey_lines "$name" | sed 's/^/ctxline /'
             echo end
@@ -1114,7 +1137,8 @@ pass_role_shas() {
 # One line to the inputs report, under its lock (lines from concurrent runs stay whole).
 pass_report_line() { # <json>
     local out="$pass_dir/inputs-report.jsonl"
-    { flock -w 10 9 || true; printf '%s\n' "$1" >&9; } 9>>"$out" 2>/dev/null ||
+    # Only a whole line, and only under the lock.
+    [[ -n "$1" ]] && { flock -w 10 9 && printf '%s\n' "$1" >&9; } 9>>"$out" 2>/dev/null ||
         echo "cdo-gate: warning: could not write an inputs report line to $out" >&2
 }
 # The fields every report line carries (a JSON object): the run (its logs
@@ -1137,10 +1161,11 @@ pass_report_start() {
 # After the summary, on every run (pass or fail): one report line per test
 # phase. `mismatch` is true when the inputs key would have skipped the phase
 # and it failed or ran other tests than its record; null when not judged (no
-# would-be skip, or a phase with no fresh outcome: byte-skipped, VOID, killed
-# for memory, missing). `<the run's exit code> <phase>...`
+# would-be skip, a phase with no fresh outcome: byte-skipped, VOID, killed for
+# memory, missing; or a pass whose outcome or record's is incomplete).
+# `<the run's exit code> <phase>...`
 pass_inputs_report() {
-    local run_rc=$1 name st secs result ikey outcome r_outcome would bins_same mismatch r_line base complete moved
+    local run_rc=$1 name st secs result ikey outcome r_outcome would bins_same mismatch r_line base complete moved failed
     shift
     [[ "$pass_dir" != /cdo-pass ]] && mkdir -p "$pass_dir" 2>/dev/null || return 0
     base=$(pass_report_base)
@@ -1150,13 +1175,16 @@ pass_inputs_report() {
         st=missing secs=0
         [[ -f "$logs/$name.status" ]] && read -r st secs <"$logs/$name.status"
         outcome=$(pass_outcome "$name")
-        if [[ -s "$logs/$name.skipped" ]]; then
+        read -r _ failed _ <<<"$outcome"
+        # The summary's order: no status is missing, whatever else is there.
+        if [[ "$st" == missing ]]; then
+            result=missing
+        elif [[ -s "$logs/$name.skipped" ]]; then
             result=skipped
         elif [[ -s "$logs/$name.void" ]]; then
             result=void
-        elif [[ "$st" == missing ]]; then
-            result=missing
-        elif [[ "$st" != 0 && -n "$oom_said" ]]; then
+        elif [[ "$st" != 0 && -n "$oom_said" && "$failed" == 0 ]]; then
+            # A memory kill names no phase: one whose own tests failed stays `fail`.
             result=oom
         elif [[ "$st" == 0 && "${outcome%% *}" != 0 ]]; then
             result=pass
@@ -1164,7 +1192,7 @@ pass_inputs_report() {
             # (Exit 0 with no test passed is a failure: the summary's rule, TLS-10.)
             result=fail
         fi
-        complete=$(awk '{ print ($1 + $2 + $3 == $4) ? "true" : "false" }' <<<"$outcome")
+        complete=$(pass_outcome_complete "$outcome")
         ikey=$(cat "$logs/pass/$name.ikey" 2>/dev/null)
         would=false bins_same=null mismatch=null r_line=""
         if [[ -s "$logs/pass/$name.irec" ]]; then
@@ -1177,8 +1205,14 @@ pass_inputs_report() {
             else
                 bins_same=false
             fi
+            # A pass is compared only when both outcomes are complete (every
+            # counted test has its line); a failure is a mismatch on its own.
             case $result in
-                pass) [[ "$outcome" == "$r_outcome" ]] && mismatch=false || mismatch=true ;;
+                pass)
+                    if [[ "$complete" == true && "$(pass_outcome_complete "$r_outcome")" == true ]]; then
+                        [[ "$outcome" == "$r_outcome" ]] && mismatch=false || mismatch=true
+                    fi
+                    ;;
                 fail) mismatch=true ;;
             esac
         fi
