@@ -854,19 +854,29 @@ pass_ctx() {
     pass_grammar=$g
     pass_ws_top=$top
 }
+# The inert-path rule (section 2), one awk function for pass_in and pass_why;
+# `keep` is the phase's keyed scripts, space-separated with a space at each end.
+pass_inert_awk='function inert(path) {
+    return path ~ /^(docs|\.claude|\.kraken|\.github|\.agent|\.config|tests\/tooling)\// ||
+        path ~ /^[^\/]*\.md$/ || (path ~ /^scripts\// && index(keep, " " path " ") == 0)
+}'
+# `<phase>`, paths on stdin: the ones the phase keys by content (not inert).
+pass_keyed_paths() {
+    awk -v keep=" $(pass_keyed_scripts "$1" | paste -sd ' ' -) " "$pass_inert_awk"'
+        !inert($0) { print }'
+}
 # `<phase>`: in_P (section 2), or why there is none (status 1).
 pass_in() {
     local keep out rc=0
     keep=" $(pass_keyed_scripts "$1" | paste -sd ' ' -) "
-    out=$(git -C "$repo" ls-tree -r --full-tree HEAD | awk -v keep="$keep" '
+    out=$(git -C "$repo" ls-tree -r --full-tree HEAD | awk -v keep="$keep" "$pass_inert_awk"'
         {
             tab = index($0, "\t"); path = substr($0, tab + 1)
             split(substr($0, 1, tab - 1), m, " ")
-            inert = path ~ /^(docs|\.claude|\.kraken|\.github|\.agent|\.config|tests\/tooling)\// ||
-                path ~ /^[^\/]*\.md$/ || (path ~ /^scripts\// && index(keep, " " path " ") == 0)
+            is_inert = inert(path)
             # A symlink content is a path, and what it points at is not keyed.
-            if (inert && m[1] == "120000") { print "SYMLINK " path; exit 3 }
-            print inert ? m[1] " " m[2] " - " path : $0
+            if (is_inert && m[1] == "120000") { print "SYMLINK " path; exit 3 }
+            print is_inert ? m[1] " " m[2] " - " path : $0
         }') || rc=$?
     if ((rc)); then
         [[ "$out" == *SYMLINK* ]] && echo "a tracked symlink under an inert folder: ${out##*SYMLINK }" ||
@@ -909,23 +919,321 @@ pass_read() {
     (($(date -u +%s) - t <= 30 * 86400)) || return 1
     echo "$fields"
 }
-# `<phase>`: why no record proves it, against its newest record in date.
+# `<phase>`: the context lines of this run (the shared context and the command),
+# as a record keeps them (`ctxline <line>`).
+pass_ctx_lines() {
+    { cat "$logs/pass/ctx" && echo "cmd $(cat "$logs/pass/$1.cmd")"; } | sed 's/^/ctxline /'
+}
+# `<phase>`: why no record proves it, against its newest record in date: every
+# part of the key that differs. ⟨TLS-376⟩ Each part said, so a miss whose binaries
+# differ (as they do between checkouts) still shows that master moved, or what
+# in the context changed.
 pass_why() {
-    local f best="" cur="$logs/pass/$1.parts" roles
+    local f best="" cur="$logs/pass/$1.parts" roles rtree n add parts=()
     while IFS= read -r f; do
         pass_read "$f" >/dev/null && best=$f && break
     done < <(ls -1t "$pass_dir/bins/$1"/* 2>/dev/null)
     if [[ -z "$best" ]]; then
         echo "no record"
-    elif ! cmp -s <(grep -E '^(bin|test):' "$cur") <(grep -E '^(bin|test):' "$best"); then
+        return
+    fi
+    if ! cmp -s <(grep -E '^(bin|test):' "$cur") <(grep -E '^(bin|test):' "$best"); then
         roles=$(comm -3 <(grep -E '^(bin|test):' "$cur" | LC_ALL=C sort) <(grep -E '^(bin|test):' "$best" | LC_ALL=C sort) |
             awk '{ sub(/^(bin|test):/, "", $1); print $1 }' | LC_ALL=C sort -u | paste -sd, -)
-        echo "binaries differ: ${roles//,/, }"
-    elif [[ "$(grep '^in=' "$cur")" != "$(grep '^in=' "$best")" ]]; then
-        echo "inputs differ"
-    else
-        echo "context or command differs"
+        parts+=("binaries (${roles//,/, })")
     fi
+    if [[ "$(grep '^in=' "$cur")" != "$(grep '^in=' "$best")" ]]; then
+        rtree=$(head -n 1 "$best" | sed -nE 's/^.* tree=([0-9a-f]+) .*$/\1/p')
+        # The changed paths, and those the phase keys by content (master moved, or
+        # the branch); an inert path counts only by its name (added or removed).
+        if f=$(git -C "$repo" diff --name-only --no-renames "$rtree" "$pass_tree" 2>/dev/null); then
+            n="$(pass_keyed_paths "$1" <<<"$f" | grep -c .) of $(grep -c . <<<"$f")"
+        else
+            n="?"
+        fi
+        parts+=("inputs (tree ${rtree:0:12} -> ${pass_tree:0:12}: $n changed path(s) keyed by content)")
+    fi
+    if [[ "$(grep '^ctx=' "$cur")" != "$(grep '^ctx=' "$best")" ]]; then
+        if grep -q '^ctxline ' "$best"; then
+            add=$(pass_ctx_lines "$1" | grep -vxF -f <(grep '^ctxline ' "$best") | head -n 1)
+            [[ -n "$add" ]] || add="removed: $(grep '^ctxline ' "$best" | grep -vxF -f <(pass_ctx_lines "$1") | head -n 1)"
+            parts+=("context (${add#ctxline })")
+        else
+            parts+=("context or command (the record keeps no context lines)")
+        fi
+    fi
+    ((${#parts[@]})) || parts+=("no part (the record is not this key's)")
+    n=${#parts[@]}
+    printf 'differs: %s' "${parts[0]}"
+    ((n == 1)) || printf '; %s' "${parts[@]:1}"
+    echo
+}
+# ---------------------------------------------------------------------------
+# ⟨TLS-376⟩ The inputs key: REPORT ONLY (owner, q-20261217T014744-afbb772b; no
+# phase is ever skipped on it). The executables' bytes differ between two
+# checkouts of one tree (measured: LLVM's local symbol suffixes under
+# codegen-units=16 and incremental, a C dependency's __TIME__, env!-embedded
+# checkout paths; /work/.al-sem/tools-notes/tls376/measure.md), so TLS-232's
+# key never matches across checkouts. This key has the build's inputs instead:
+# in_P (the tree: Cargo.lock, Cargo.toml's profiles, the toolchain file, every
+# source), the context with no checkout path in it (pass_ictx) and the command.
+# A refused build env name (RUSTFLAGS, CC, ...) means no key, as for TLS-232;
+# so does a tracked symlink whose target is outside the checkout (its content
+# is not in in_P) and an unset HOME (the user config is then not found).
+# Not seen by it, accepted for the report only: the executables' bytes (kept
+# beside it, role and sha256), the host (kernel, image, linker and libraries,
+# other tools on PATH), a C dependency's build time, LLVM's symbol suffixes,
+# build env that is neither refused nor keyed, and a compile-time read of an
+# inert file (TLS-232's byte key saw those two through the bytes).
+# Every passing run records `<pass dir>/inputs/<phase>/<ikey>` (the same
+# conditions as TLS-232's records; never replaced: the first pass stays the
+# baseline); every run appends a `start` line and one line per test phase to
+# `<pass dir>/inputs-report.jsonl`: would the phase have been skipped, and did
+# it come out as its record did (mismatch). TLS-383 counts that log.
+# ---------------------------------------------------------------------------
+# Why this run has no inputs key while TLS-232's context is there (empty: it has one).
+pass_ikey_off=""
+# `<ctx file>`: the context with no checkout path in it, one a line (stdout).
+# Each line is `<label> ... <last word>`; a path may hold spaces.
+pass_ictx() {
+    local line label body last mid phys
+    phys=$(cd "$repo" && pwd -P) || phys=$repo
+    while IFS= read -r line; do
+        label=${line%% *} body=${line#* } last=${line##* }
+        mid=${body% *}
+        case $label in
+            grammar) echo "grammar $last" ;;
+            cargo-config | cargo-config-phys)
+                # A file that is not there names only a folder: left out.
+                [[ "$last" != none ]] || continue
+                # The checkout's own config is tracked (in in_P): its name only. One
+                # above the checkout keeps its path: paths in it resolve from there,
+                # and the checkouts under one folder share it.
+                if [[ "${mid%/.cargo/*}" == "$repo" || "${mid%/.cargo/*}" == "$phys" ]]; then
+                    echo "$label <checkout>/.cargo/${mid##*/} $last"
+                else
+                    echo "$line"
+                fi
+                ;;
+            *) echo "$line" ;;
+        esac
+    done <"$1"
+}
+# Why the tree's symlinks keep the inputs key from describing it, or nothing: a
+# tracked symlink (not inert: those give no context at all) whose target is
+# outside the checkout.
+pass_ikey_links() {
+    local e p t phys
+    phys=$(cd "$repo" && pwd -P) || { echo "cannot resolve the checkout"; return; }
+    # NUL-separated: git quotes a name with an unusual byte otherwise (sol r2),
+    # and a name may hold a newline (Opus r2).
+    git -C "$repo" ls-files -s -z >"$logs/pass/lsfiles" || { echo "cannot list the tracked symlinks"; return; }
+    while IFS= read -r -d '' e; do
+        [[ "$e" == 120000\ * ]] || continue
+        p=${e#*$'\t'}
+        t=$(realpath -m -- "$phys/$p")
+        [[ "$t" == "$phys"/* ]] || { echo "a tracked symlink points outside the checkout: $p"; return; }
+    done <"$logs/pass/lsfiles"
+}
+# `<phase>`: its inputs key's lines (in_P, the context, the command).
+pass_ikey_lines() {
+    echo "in=$(cat "$logs/pass/in.$1")"
+    cat "$logs/pass/ictx"
+    echo "cmd $(cat "$logs/pass/$1.cmd")"
+}
+# `<phase>`: the phase's outcome from its log: `<passed> <failed> <ignored>
+# <rows> <digest>`, the digest a sha256 over each test's name and result
+# (sorted), from `rows` per-test lines. A run's outcome and its record's must be
+# equal for a would-be skip to count; rows short of passed+failed+ignored (a
+# line cut by another process's output) mark the outcome incomplete.
+pass_outcome() {
+    local log="$logs/$1.log" counts lines rows digest
+    [[ -s "$log" ]] || { echo "0 0 0 0 none"; return; }
+    counts=$(grep -oE 'test result: [A-Za-z]+\. [0-9]+ passed; [0-9]+ failed; [0-9]+ ignored' "$log" |
+        awk '{ p += $4; f += $6; i += $8 } END { print p + 0, f + 0, i + 0 }')
+    lines=$(sed -nE 's/^ *[0-9]+ test (.+) \.\.\. (ok|FAILED|ignored).*$/\1 \2/p' "$log" | LC_ALL=C sort)
+    rows=$(grep -c . <<<"$lines")
+    digest=$(pass_sha <<<"$lines")
+    echo "$counts $rows $digest"
+}
+# `<outcome>`: true when its per-test lines cover every counted test, else false.
+pass_outcome_complete() {
+    awk '{ print ($1 + $2 + $3 == $4) ? "true" : "false" }' <<<"$1"
+}
+# At a test phase's start (every run, whatever --skip-proven): its inputs key,
+# and the record a skip on it would rest on, or why there is none.
+pass_inputs_phase() { # <phase>
+    local name=$1 ikey f
+    rm -f "$logs/pass/$name.ikey" "$logs/pass/$name.irec" "$logs/pass/$name.inokey"
+    if [[ -n "$pass_off$pass_ikey_off" ]]; then
+        echo "${pass_off:-$pass_ikey_off}" >"$logs/pass/$name.inokey"
+        return
+    fi
+    # Every part there, or no key: a lost part would hash a key that names less.
+    for f in "$logs/pass/in.$name" "$logs/pass/ictx" "$logs/pass/$name.cmd"; do
+        [[ -s "$f" ]] || { echo "a part of the inputs key is missing: $f" >"$logs/pass/$name.inokey"; return; }
+    done
+    ikey=$(pass_ikey_lines "$name" | pass_sha)
+    echo "$ikey" >"$logs/pass/$name.ikey"
+    f="$pass_dir/inputs/$name/$ikey"
+    # One read (a copy), then checked whole and in date (pass_read's rule).
+    cp "$f" "$logs/pass/$name.irec" 2>/dev/null || return 0
+    local re='^time=([0-9TZ:-]+) tree=[0-9a-f]+ run=.+ where=(land|lane) outcome=[0-9]+ [0-9]+ [0-9]+ [0-9]+ [0-9a-f]+$'
+    if ! [[ "$(tail -n 1 "$logs/pass/$name.irec")" == end && "$(head -n 1 "$logs/pass/$name.irec")" =~ $re ]] ||
+        (($(date -u +%s) - $(date -u -d "${BASH_REMATCH[1]}" +%s 2>/dev/null || echo 0) > 30 * 86400)); then
+        rm -f "$logs/pass/$name.irec"
+    fi
+}
+# `land` when this checkout is the designated land worktree, else `lane`.
+pass_where() {
+    local f d
+    f=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/alsem-designated
+    d=$(sed -n 's/^land-worktree=//p' "$f" 2>/dev/null | head -n 1)
+    [[ -n "$d" && "$(realpath -e -- "$d" 2>/dev/null)" == "$(realpath -e -- "$repo")" ]] && echo land || echo lane
+}
+# After a passing run (pass_record's conditions): the inputs record of each
+# phase that RAN (a byte-skipped phase ran nothing to describe). `<tree> <phase>...`
+pass_inputs_record() {
+    local tree=$1 name ikey dest tmp role where outcome t
+    shift
+    where=$(pass_where)
+    for name in "$@"; do
+        ikey=$(cat "$logs/pass/$name.ikey" 2>/dev/null)
+        [[ "$ikey" =~ ^[0-9a-f]{64}$ && ! -f "$logs/$name.skipped" ]] || continue
+        role=$(pass_test_role "$name")
+        dest="$pass_dir/inputs/$name/$ikey"
+        # Never replaced (sol r1): the first pass stays the baseline, so a later
+        # pass cannot hide an earlier mismatch. Published whole by a hard link,
+        # which fails when the record is there.
+        # A record past 30 days is no record (pass_inputs_phase's rule): it goes,
+        # so this pass becomes the baseline (Opus r2).
+        if [[ -e "$dest" && "$(head -n 1 "$dest" 2>/dev/null)" =~ ^time=([^ ]+) ]]; then
+            t=$(date -u -d "${BASH_REMATCH[1]}" +%s 2>/dev/null) &&
+                (($(date -u +%s) - t > 30 * 86400)) && rm -f "$dest"
+        fi
+        [[ ! -e "$dest" ]] || continue
+        # An incomplete outcome is no baseline: it could only be judged against.
+        outcome=$(pass_outcome "$name")
+        [[ "$(pass_outcome_complete "$outcome")" == true ]] || continue
+        tmp="$dest.tmp.$$"
+        if mkdir -p "${dest%/*}" && {
+            echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ) tree=$tree run=$logs checkout=$repo where=$where outcome=$outcome"
+            pass_role_shas "$name"
+            pass_ikey_lines "$name" | sed 's/^/ctxline /'
+            echo end
+        } >"$tmp" && { ln "$tmp" "$dest" 2>/dev/null || [[ -e "$dest" ]]; }; then
+            rm -f "$tmp"
+        else
+            rm -f "$tmp"
+            echo "cdo-gate: warning: could not write the inputs record $dest" >&2
+        fi
+    done
+}
+# `<phase>`: each executable the phase's key names (every bin and its test
+# executable), `<role> <sha256>`, in the listing's order.
+pass_role_shas() {
+    awk -v role="$(pass_test_role "$1")" '$1 ~ /^bin:/ || $1 == role { print $1, $(NF) }' "$logs/pass/bins"
+}
+# One line to the inputs report, under its lock (lines from concurrent runs stay whole).
+pass_report_line() { # <json>
+    local out="$pass_dir/inputs-report.jsonl"
+    # Only a whole line, and only under the lock.
+    [[ -n "$1" ]] && { flock -w 10 9 && printf '%s\n' "$1" >&9; } 9>>"$out" 2>/dev/null ||
+        echo "cdo-gate: warning: could not write an inputs report line to $out" >&2
+}
+# The fields every report line carries (a JSON object): the run (its logs
+# folder, which land's log names), where, full or subset, the tree, HEAD, the
+# branch, and whether --skip-proven was given.
+pass_report_base() {
+    jq -nc --arg run "$logs" --arg where "$(pass_where)" --arg mode "$([[ -n "$only" ]] && echo subset || echo full)" \
+        --arg tree "${pass_tree:-}" --arg head "$(git -C "$repo" rev-parse HEAD 2>/dev/null)" \
+        --arg branch "$(git -C "$repo" symbolic-ref -q --short HEAD 2>/dev/null)" --argjson skip_proven "$skip_proven" \
+        '{ts: (now | todate), run: $run, where: $where, mode: $mode, tree: $tree, head: $head,
+          branch: (if $branch == "" then null else $branch end), skip_proven: ($skip_proven == 1)}'
+}
+# Before the first test phase (every run): the start line, so a run stopped
+# before its phase lines is seen.
+pass_report_start() {
+    [[ "$pass_dir" != /cdo-pass ]] && mkdir -p "$pass_dir" 2>/dev/null || return 0
+    pass_report_line "$(pass_report_base | jq -c --arg no "${pass_off:-$pass_ikey_off}" \
+        '{event: "start"} + . + {no_key_why: (if $no == "" then null else $no end)}')"
+}
+# After the summary, on every run (pass or fail): one report line per test
+# phase. `mismatch` is true when the inputs key would have skipped the phase
+# and it failed or ran other tests than its record; null when not judged (no
+# would-be skip, a phase with no fresh outcome: byte-skipped, VOID, killed for
+# memory, missing; or a pass whose outcome or record's is incomplete).
+# `<the run's exit code> <phase>...`
+pass_inputs_report() {
+    local run_rc=$1 name st secs result ikey outcome r_outcome would bins_same mismatch r_line base complete moved failed
+    shift
+    [[ "$pass_dir" != /cdo-pass ]] && mkdir -p "$pass_dir" 2>/dev/null || return 0
+    base=$(pass_report_base)
+    [[ -s "$logs/pass/recheck" ]] && moved=true || moved=false
+    for name in "$@"; do
+        pass_is_phase "$name" || continue
+        st=missing secs=0
+        [[ -f "$logs/$name.status" ]] && read -r st secs <"$logs/$name.status"
+        outcome=$(pass_outcome "$name")
+        read -r _ failed _ <<<"$outcome"
+        # The summary's order: no status is missing, whatever else is there.
+        if [[ "$st" == missing ]]; then
+            result=missing
+        elif [[ -s "$logs/$name.skipped" ]]; then
+            result=skipped
+        elif [[ -s "$logs/$name.void" ]]; then
+            result=void
+        elif [[ "$st" != 0 && -n "$oom_said" && "$failed" == 0 ]]; then
+            # A memory kill names no phase: one whose own tests failed stays `fail`.
+            result=oom
+        elif [[ "$st" == 0 && "${outcome%% *}" != 0 ]]; then
+            result=pass
+        else
+            # (Exit 0 with no test passed is a failure: the summary's rule, TLS-10.)
+            result=fail
+        fi
+        complete=$(pass_outcome_complete "$outcome")
+        ikey=$(cat "$logs/pass/$name.ikey" 2>/dev/null)
+        would=false bins_same=null mismatch=null r_line=""
+        if [[ -s "$logs/pass/$name.irec" ]]; then
+            would=true
+            r_line=$(head -n 1 "$logs/pass/$name.irec")
+            r_outcome=${r_line##* outcome=}
+            # The fresh executables against the record's (role and sha256).
+            if cmp -s <(pass_role_shas "$name") <(grep -E '^(bin|test):' "$logs/pass/$name.irec"); then
+                bins_same=true
+            else
+                bins_same=false
+            fi
+            # A pass is compared only when both outcomes are complete (every
+            # counted test has its line); a failure is a mismatch on its own.
+            case $result in
+                pass)
+                    if [[ "$complete" == true && "$(pass_outcome_complete "$r_outcome")" == true ]]; then
+                        [[ "$outcome" == "$r_outcome" ]] && mismatch=false || mismatch=true
+                    fi
+                    ;;
+                fail) mismatch=true ;;
+            esac
+        fi
+        pass_report_line "$(jq -nc --argjson base "$base" --arg phase "$name" --arg result "$result" \
+            --arg secs "$secs" --arg ikey "$ikey" --arg nokey "$(cat "$logs/pass/$name.inokey" 2>/dev/null)" \
+            --arg outcome "$outcome" --argjson complete "$complete" --arg rec "$r_line" --argjson would "$would" \
+            --argjson bins_same "$bins_same" --argjson mismatch "$mismatch" --argjson moved "$moved" \
+            --arg run_rc "$run_rc" --arg shas "$(pass_role_shas "$name" 2>/dev/null)" '
+            def rec_of($l): ($l | capture("^time=(?<time>[^ ]+) tree=(?<tree>[^ ]+) .* where=(?<where>[^ ]+) outcome=(?<outcome>.*)$"));
+            {event: "phase"} + $base + {phase: $phase, result: $result, run_rc: ($run_rc | tonumber? // null),
+             secs: ($secs | tonumber? // 0), ikey: (if $ikey == "" then null else $ikey end),
+             no_key_why: (if $nokey == "" then null else $nokey end), outcome: $outcome,
+             outcome_complete: $complete, inputs_moved: $moved,
+             bins: ($shas | split("\n") | map(select(length > 0) | split(" ") | {(.[0]): .[1]}) | add),
+             would_skip: $would, record: (if $rec == "" then null else rec_of($rec) end),
+             bins_same: $bins_same, mismatch: $mismatch}')"
+        [[ "$mismatch" != true ]] ||
+            echo "cdo-gate: INPUTS-KEY MISMATCH: $name would have been skipped on its inputs key (record: ${r_line%% run=*}) but came out $result, outcome $outcome"
+        [[ "$would" == false ]] ||
+            echo "cdo-gate:   $name: inputs key matched (record: ${r_line%% run=*})"
+    done
 }
 # Run before the first phase: the stamp, then a probe whose ctime is later
 # than the stamp's, so any change during the run is strictly later (section 5).
@@ -950,6 +1258,15 @@ pass_prepare() {
     [[ -z "$why" ]] || { pass_off=$why; return 0; }
     pass_listing "$logs/pass/bins" || { pass_off=$pass_fail; return 0; }
     pass_ctx "$logs/pass/ctx" || { pass_off=$pass_fail; return 0; }
+    # ⟨TLS-376⟩ The inputs key's own refusals set pass_ikey_off, never pass_off:
+    # report-only, it must never cost a TLS-232 skip or record.
+    if [[ -z "${HOME:-}" ]]; then
+        pass_ikey_off="HOME is not set (the cargo home and ~/.al-sem configs cannot be named)"
+    elif ! pass_ictx "$logs/pass/ctx" >"$logs/pass/ictx"; then
+        pass_ikey_off="cannot write $logs/pass/ictx"
+    else
+        pass_ikey_off=$(pass_ikey_links)
+    fi
     for p in "${pass_phases[@]}"; do
         pass_in "$p" >"$logs/pass/in.$p" || { pass_off=$(cat "$logs/pass/in.$p"); return 0; }
     done
@@ -960,6 +1277,7 @@ pass_prepare() {
 pass_phase() { # <phase> <argv>...
     local name=$1 key rec why r_time r_tree r_chain age ago via=""
     pass_cmd_of "$@" >"$logs/pass/$name.cmd" 2>/dev/null
+    pass_inputs_phase "$name"
     if [[ -n "$pass_off" ]]; then
         why="no ctx: $pass_off"
     elif ! pass_parts "$name" "$(cat "$logs/pass/$name.cmd")" >"$logs/pass/$name.parts"; then
@@ -1054,7 +1372,9 @@ pass_record() { # <phase>...
         fi
         dest="$pass_dir/bins/$name/$key"
         tmp="$dest.tmp.$$"
-        if mkdir -p "${dest%/*}" && { echo "$line" && cat "$logs/pass/$name.parts" && echo end; } >"$tmp" &&
+        # ⟨TLS-376⟩ With the context's lines, so pass_why can name the one that differs.
+        if mkdir -p "${dest%/*}" && { echo "$line" && cat "$logs/pass/$name.parts" &&
+            pass_ctx_lines "$name" && echo end; } >"$tmp" &&
             mv -f "$tmp" "$dest"; then
             n=$((n + 1))
         else
@@ -1062,9 +1382,11 @@ pass_record() { # <phase>...
             echo "cdo-gate: warning: could not write the pass record $dest" >&2
         fi
     done
+    # ⟨TLS-376⟩ After the byte records: report-only, so it can never cost one.
+    pass_inputs_record "$after" "$@"
     # Records whose real run is older than 30 days go.
     cut=$(($(date -u +%s) - 30 * 86400))
-    for f in "$pass_dir"/bins/*/*; do
+    for f in "$pass_dir"/bins/*/* "$pass_dir"/inputs/*/*; do
         [[ -f "$f" && "$(head -n 1 "$f")" =~ ^time=([^ ]+) ]] || continue
         t=$(date -u -d "${BASH_REMATCH[1]}" +%s 2>/dev/null) && ((t < cut)) && rm -f "$f"
     done
@@ -2058,6 +2380,7 @@ if ! run_phase build cargo test "${profile[@]}" --no-run "${build_targets[@]}"; 
 fi
 # ⟨TLS-232⟩ The listing, the context and every phase's inputs, once.
 pass_prepare
+pass_report_start
 if [[ -n "$pass_off" ]]; then
     if ((skip_proven)); then
         echo "cdo-gate: --skip-proven: no phase can be skipped: $pass_off"
@@ -2402,6 +2725,12 @@ if [[ "$rc" == 0 ]]; then
         record_speed_passed
         pass_record "${pass_phases[@]}"
     fi
+fi
+# ⟨TLS-376⟩ Every run, pass or fail: what the inputs key would have skipped.
+if [[ -n "$only" ]]; then
+    pass_inputs_report "$rc" "${only_phases[@]}"
+else
+    pass_inputs_report "$rc" "${pass_phases[@]}"
 fi
 # ⟨TLS-308⟩ Ended normally (any verdict): this entry's in-flight record goes.
 heal_done

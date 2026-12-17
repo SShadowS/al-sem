@@ -69,7 +69,9 @@ const EXES: [(&str, &str, &str); 8] = [
 /// The stub `cargo`. `STUB_DO` (shell) runs in every call whose arguments hold
 /// `STUB_ON`; `STUB_FAIL` (an argument text) fails the calls holding it, after
 /// a suspend line in `CDO_SLEEP_LOG` when `STUB_SLEEP_LINE` is set;
-/// `STUB_NOT_FRESH` lists the artifacts as not fresh; `STUB_CLI_NAME` names the
+/// `STUB_NOT_FRESH` lists the artifacts as not fresh; every test call prints a
+/// `test <name> ... ok` line for each test it counts: `t::1`.. `t::5` for an `--exact`
+/// call (lib_cdo's long tests), else `STUB_TESTS`' names or `t::1 t::2`; `STUB_CLI_NAME` names the
 /// listed `cli` executable (default `cli-old`). The IR folder a call is given
 /// is logged with its entry count, and the call adds an entry. `STUB_AT_BUILD` (shell)
 /// runs in the test build, `STUB_AT_RECHECK` in a fixture's second listing: its first
@@ -105,12 +107,14 @@ if [ -n "$ALSEM_IR_CACHE_REPORT" ]; then
   echo '{"event":"start","pid":7}' >> "$ALSEM_IR_CACHE_REPORT"
   echo '{"event":"end","pid":7,"counters":{"eligible_files":3,"published_packages":1,"disk_hits":2,"verified_hits":2}}' >> "$ALSEM_IR_CACHE_REPORT"
 fi
+case " $* " in *' --exact '*) names="t::1 t::2 t::3 t::4 t::5" ;; *) names=${STUB_TESTS:-t::1 t::2} ;; esac
+n=0; for t in $names; do echo "test $t ... ok"; n=$((n + 1)); done
 if [ -n "$STUB_FAIL" ]; then case " $* " in *"$STUB_FAIL"*)
   if [ -n "$STUB_SLEEP_LINE" ]; then t=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     printf '{"suspended":"%s","resumed":"%s","seconds":0,"kind":"suspend"}\n' "$t" "$t" >> "$CDO_SLEEP_LOG"; fi
-  echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101 ;;
+  echo 'test t::failing ... FAILED'
+  echo "test result: FAILED. $n passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"; exit 101 ;;
 esac; fi
-case " $* " in *' --exact '*) n=5 ;; *) n=2 ;; esac
 echo "test result: ok. $n passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
 "#;
 
@@ -483,9 +487,13 @@ fn rerun_skips_and_inert_edits_skip() {
     let r = fx.skip(&[]);
     assert!(r.skipped().is_empty(), "{}", r.text);
     for p in PHASES {
-        assert_eq!(
-            r.why(p).as_deref(),
-            Some("inputs differ"),
+        // ⟨TLS-376⟩ The part named, with its count: an inert path keyed by name only.
+        let why = r.why(p).unwrap_or_default();
+        assert!(
+            // (Against the newest record: the inert edits above are counted too.)
+            why.starts_with("differs: inputs (tree ")
+                && why.contains(": 0 of ")
+                && why.ends_with(" changed path(s) keyed by content)"),
             "{p}: {}",
             r.text
         );
@@ -517,7 +525,13 @@ fn what_can_change_runs() {
     fx.edit("src/x.rs", "fn y() {}\n");
     let r = fx.skip(&[]);
     assert!(r.skipped().is_empty(), "a product change: {}", r.text);
-    assert_eq!(r.why("lib_cdo").as_deref(), Some("inputs differ"));
+    let why = r.why("lib_cdo").unwrap_or_default();
+    assert!(
+        why.starts_with("differs: inputs (tree ")
+            && why.ends_with(": 1 of 1 changed path(s) keyed by content)"),
+        "{}",
+        r.text
+    );
     fx.edit("tests/fixtures/x", "b\n");
     let r = fx.skip(&[]);
     assert!(r.skipped().is_empty(), "keyed test data: {}", r.text);
@@ -600,7 +614,7 @@ fn binaries_are_keyed() {
     for p in OUTPUT {
         assert_eq!(
             r.why(p).as_deref(),
-            Some("binaries differ: cli"),
+            Some("differs: binaries (cli)"),
             "{}",
             r.text
         );
@@ -620,10 +634,10 @@ fn binaries_are_keyed() {
     );
     let r = fx.run_in(&b, &["--skip-proven"], &[]).ok();
     assert!(r.skipped().is_empty(), "{}", r.text);
+    // ⟨TLS-376⟩ Both parts that hold the checkout's path are named.
+    let why = r.why("lsp").unwrap_or_default();
     assert!(
-        r.why("lsp")
-            .unwrap_or_default()
-            .starts_with("binaries differ: "),
+        why.starts_with("differs: binaries (") && why.contains("; context (cargo-config "),
         "{}",
         r.text
     );
@@ -1887,4 +1901,335 @@ fn only_land_passes_skip_proven() {
         with,
         ["scripts/cdo-gate", "scripts/gate-inert", "scripts/land"]
     );
+}
+
+/// ⟨TLS-376⟩ This run's lines of the inputs report (`event`: `start` or `phase`).
+fn report_lines(fx: &Fx, r: &Run, event: &str) -> Vec<serde_json::Value> {
+    let run = r.logs().to_string_lossy().into_owned();
+    let text = std::fs::read_to_string(fx.pass().join("inputs-report.jsonl")).unwrap_or_default();
+    text.lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect(l))
+        .filter(|v| v["run"] == run.as_str() && v["event"] == event)
+        .collect()
+}
+
+/// ⟨TLS-376⟩ This run's phase lines of the inputs report, by phase.
+fn report_of(fx: &Fx, r: &Run) -> std::collections::BTreeMap<String, serde_json::Value> {
+    report_lines(fx, r, "phase")
+        .into_iter()
+        .map(|v| (v["phase"].as_str().unwrap().to_string(), v))
+        .collect()
+}
+
+/// ⟨TLS-376⟩ The phases this run's report says the inputs key would have skipped.
+fn would_skip(fx: &Fx, r: &Run) -> Vec<String> {
+    let rep = report_of(fx, r);
+    assert_eq!(
+        rep.len(),
+        PHASES.len(),
+        "one line per phase: {rep:?}\n{}",
+        r.text
+    );
+    PHASES
+        .iter()
+        .filter(|p| rep[**p]["would_skip"] == true)
+        .map(|p| p.to_string())
+        .collect()
+}
+
+/// ⟨TLS-376⟩ The inputs key (report only): a second checkout of the same tree, with
+/// other executable bytes, would skip every phase on it, yet runs every phase (real
+/// skipping stays on identical bytes). Its report says where (the designated land
+/// worktree), that the record came from the lane, and which executables differ.
+/// Every record holds no checkout path in its key lines, and keeps its command. A
+/// cargo config above every checkout is shared (a deeper third checkout matches
+/// too); one above only that checkout makes it miss. Each run writes a start line.
+///
+/// Planned proofs: `pass_ictx` keeping the cargo-config `none` lines (which name
+/// the checkout) -> the second checkout would skip nothing (red); the real skip
+/// taken from the inputs record -> the second checkout skips (red); `pass_where`
+/// always `lane` -> red; the `cmd` line dropped from `pass_ikey_lines` -> red;
+/// `pass_ictx` writing every config line as `<checkout>/...` -> the deeper config
+/// is not seen (red).
+#[test]
+fn inputs_key_reports_across_checkouts_and_never_skips() {
+    let fx = Fx::new();
+    write(&fx.root.join(".cargo/config.toml"), "[build]\n");
+    let r = fx.gate(&[], &[]).ok();
+    assert!(would_skip(&fx, &r).is_empty(), "no record yet: {}", r.text);
+    let start = report_lines(&fx, &r, "start");
+    assert_eq!(start.len(), 1, "one start line: {start:?}");
+    assert_eq!(
+        start[0]["no_key_why"],
+        serde_json::Value::Null,
+        "{}",
+        start[0]
+    );
+    for (p, v) in report_of(&fx, &r) {
+        assert_eq!(v["where"], "lane", "{p}: {v}");
+        assert_eq!(v["mode"], "full", "{p}: {v}");
+        assert_eq!(v["result"], "pass", "{p}: {v}");
+        assert_eq!(v["run_rc"], 0, "{p}: {v}");
+        assert_eq!(
+            v["mismatch"],
+            serde_json::Value::Null,
+            "not judged: {p}: {v}"
+        );
+        assert!(
+            v["ikey"].as_str().is_some_and(|k| k.len() == 64),
+            "{p}: {v}"
+        );
+    }
+    // Each phase's inputs record: no checkout path in it, and its command.
+    for p in PHASES {
+        let dir = fx.pass().join("inputs").join(p);
+        let files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "{p}: {files:?}");
+        let rec = std::fs::read_to_string(&files[0]).unwrap();
+        let repo = fx.repo().to_string_lossy().into_owned();
+        assert!(
+            !rec.lines()
+                .filter(|l| !l.starts_with("time="))
+                .any(|l| l.contains(&repo)),
+            "{p}: {rec}"
+        );
+        assert!(
+            rec.lines().any(|l| l.starts_with("ctxline cmd ")),
+            "{p}: {rec}"
+        );
+        assert!(
+            rec.lines()
+                .any(|l| l.starts_with("test:") || l.starts_with("bin:")),
+            "{p}: {rec}"
+        );
+    }
+    let tree = report_of(&fx, &r)["lsp"]["tree"].clone();
+
+    // Another checkout of the tree, designated as land's, with another lsp.
+    let b = fx.root.join("another-checkout-with-a-longer-path");
+    crate::git::run(
+        &fx.repo(),
+        &["worktree", "add", "-q", "--detach", b.to_str().unwrap()],
+    );
+    write(
+        &fx.repo().join(".git/alsem-designated"),
+        &format!("land-worktree={}\n", b.display()),
+    );
+    fx.set_exe("lsp", "stub lsp v2\n");
+    let r = fx.run_in(&b, &["--skip-proven"], &[]).ok();
+    assert!(
+        r.skipped().is_empty(),
+        "real skipping stays on bytes: {}",
+        r.text
+    );
+    assert_eq!(would_skip(&fx, &r), all(), "{}", r.text);
+    for (p, v) in report_of(&fx, &r) {
+        assert_eq!(v["where"], "land", "{p}: {v}");
+        assert_eq!(v["record"]["where"], "lane", "{p}: {v}");
+        assert_eq!(v["record"]["tree"], tree, "{p}: {v}");
+        assert_eq!(v["mismatch"], false, "{p}: {v}");
+        assert_eq!(v["bins_same"], p != "lsp", "{p}: {v}");
+    }
+    assert!(
+        r.text
+            .contains("cdo-gate:   lsp: inputs key matched (record: time="),
+        "{}",
+        r.text
+    );
+
+    // A deeper third checkout, under the same config: it matches too.
+    let c = fx.root.join("deep/er/third");
+    crate::git::run(
+        &fx.repo(),
+        &["worktree", "add", "-q", "--detach", c.to_str().unwrap()],
+    );
+    let r = fx.run_in(&c, &[], &[]).ok();
+    assert_eq!(would_skip(&fx, &r), all(), "{}", r.text);
+    // The same config text moved to a folder nearer that checkout: it misses (paths
+    // in a cargo config resolve from where it sits).
+    std::fs::remove_file(fx.root.join(".cargo/config.toml")).unwrap();
+    write(&fx.root.join("deep/.cargo/config.toml"), "[build]\n");
+    let r = fx.run_in(&c, &[], &[]).ok();
+    assert!(would_skip(&fx, &r).is_empty(), "{}", r.text);
+}
+
+/// ⟨TLS-376⟩ Each input of the inputs key, changed alone, makes it miss: a product
+/// file, Cargo.lock, the grammar commit, rustc, cc, a cargo config above the
+/// checkout, CARGO_HOME's config, the al-sem user config, the CDO workspace HEAD,
+/// an `.app` byte, a keyed env value. A refused build env name gives no key.
+/// Before them, a re-run with nothing changed would skip every phase.
+///
+/// Planned proofs: each line dropped from `pass_ictx` (grammar, rustc, cc,
+/// cargo-config, cargo-home, al-sem-config, workspace, app, env) or `in=` from
+/// `pass_ikey_lines` -> its sub-case would skip (red).
+#[test]
+fn inputs_key_misses_on_each_input() {
+    let fx = Fx::new();
+    fx.gate(&[], &[]).ok();
+    let r = fx.gate(&[], &[]).ok();
+    assert_eq!(would_skip(&fx, &r), all(), "nothing changed: {}", r.text);
+    let miss = |what: &str, env: &[(&str, &str)]| {
+        let r = fx.gate(&[], env).ok();
+        assert!(would_skip(&fx, &r).is_empty(), "{what}: {}", r.text);
+        // Recorded: the next case starts from a matching record.
+        let r = fx.gate(&[], env).ok();
+        assert_eq!(would_skip(&fx, &r), all(), "{what}, again: {}", r.text);
+    };
+    fx.edit("src/x.rs", "fn y() {}\n");
+    miss("a product file", &[]);
+    write(&fx.repo().join("Cargo.lock"), "lock v1\n");
+    commit(&fx.repo(), "lock");
+    miss("Cargo.lock added", &[]);
+    fx.edit("Cargo.lock", "lock v2\n");
+    miss("Cargo.lock", &[]);
+    append(&fx.grammar().join("grammar.js"), "v2\n");
+    commit(&fx.grammar(), "v2");
+    miss("the grammar commit", &[]);
+    miss("rustc", &[("STUB_RUSTC", "bbbb")]);
+    miss("cc", &[("STUB_RUSTC", "bbbb"), ("STUB_CC", "stub cc 2.0")]);
+    let env = [("STUB_RUSTC", "bbbb"), ("STUB_CC", "stub cc 2.0")];
+    write(&fx.root.join(".cargo/config.toml"), "[build]\n");
+    miss("a cargo config above the checkout", &env);
+    write(&fx.root.join("cargo-home/config.toml"), "[net]\n");
+    miss("CARGO_HOME's config", &env);
+    write(&fx.root.join("home/.al-sem/config.json"), "{}\n");
+    miss("the al-sem user config", &env);
+    append(&fx.cdo().join("Cloud/x.al"), "// v2\n");
+    commit(&fx.cdo(), "ws v2");
+    miss("the CDO workspace HEAD", &env);
+    append(&fx.cdo().join("Cloud/.alpackages/a.app"), "v2\n");
+    miss("an .app byte", &env);
+    miss(
+        "a keyed env value",
+        &[env[0], env[1], ("TZ", "Europe/Copenhagen")],
+    );
+    // A refused build env name: no key, said why.
+    let r = fx.gate(&[], &[env[0], env[1], ("RUSTFLAGS", "-Cx")]).ok();
+    for (p, v) in report_of(&fx, &r) {
+        assert_eq!(v["ikey"], serde_json::Value::Null, "{p}: {v}");
+        assert_eq!(v["would_skip"], false, "{p}: {v}");
+        assert!(
+            v["no_key_why"]
+                .as_str()
+                .is_some_and(|w| w.contains("RUSTFLAGS")),
+            "{p}: {v}"
+        );
+    }
+    // A tracked symlink out of the checkout, under a name git would quote: no key.
+    std::os::unix::fs::symlink(fx.root.join("outside"), fx.repo().join("src/café")).unwrap();
+    commit(&fx.repo(), "link");
+    let r = fx.gate(&[], &env).ok();
+    for (p, v) in report_of(&fx, &r) {
+        assert_eq!(v["ikey"], serde_json::Value::Null, "{p}: {v}");
+        assert!(
+            v["no_key_why"]
+                .as_str()
+                .is_some_and(|w| w.contains("symlink points outside")),
+            "{p}: {v}"
+        );
+    }
+}
+
+/// ⟨TLS-376⟩ A would-be skip that comes out different from its record is a mismatch:
+/// another set of tests run, a failure, or an exit 0 with no test passed. The same
+/// outcome is none. A later pass never replaces the first record.
+///
+/// Planned proofs: the outcome comparison dropped from the mismatch rule -> the
+/// other-tests run reports no mismatch (red); `pass_outcome` digesting nothing
+/// (counts only) -> red too; the `fail` rule dropped -> the failed run reports none
+/// (red); the record replaced on a later pass -> the baseline re-run mismatches
+/// (red); the zero-passed rule dropped -> that run reads `pass` (red).
+#[test]
+fn inputs_key_mismatch_on_another_outcome() {
+    let fx = Fx::new();
+    let tests = ("STUB_TESTS", "a::one b::two");
+    fx.gate(&[], &[tests]).ok();
+    let r = fx.gate(&[], &[tests]).ok();
+    assert_eq!(would_skip(&fx, &r), all(), "{}", r.text);
+    assert!(
+        report_of(&fx, &r).values().all(|v| v["mismatch"] == false),
+        "the same outcome: {}",
+        r.text
+    );
+    // Another test name, the same counts.
+    let other = ("STUB_TESTS", "a::one c::three");
+    let r = fx.gate(&[], &[other]).ok();
+    for (p, v) in report_of(&fx, &r) {
+        assert_eq!(v["would_skip"], true, "{p}: {v}");
+        assert_eq!(v["result"], "pass", "{p}: {v}");
+        assert_eq!(v["mismatch"], true, "{p}: {v}");
+    }
+    assert!(
+        r.text
+            .contains("cdo-gate: INPUTS-KEY MISMATCH: lsp would have been skipped"),
+        "{}",
+        r.text
+    );
+    // That pass did not replace the record: the first outcome is still the baseline.
+    let r = fx.gate(&[], &[tests]).ok();
+    assert!(
+        report_of(&fx, &r).values().all(|v| v["mismatch"] == false),
+        "the first record stays: {}",
+        r.text
+    );
+    // A failure where the record passed (the same tests otherwise).
+    let r = fx.gate(&[], &[tests, ("STUB_FAIL", "--test lsp")]);
+    assert_ne!(r.code, Some(0), "{}", r.text);
+    let rep = report_of(&fx, &r);
+    assert_eq!(rep["lsp"]["result"], "fail", "{}", r.text);
+    assert_eq!(rep["lsp"]["run_rc"], 1, "{}", r.text);
+    assert_eq!(rep["lsp"]["would_skip"], true, "{}", r.text);
+    assert_eq!(rep["lsp"]["mismatch"], true, "{}", r.text);
+    assert_eq!(
+        rep["l4_summary_differential"]["mismatch"], false,
+        "{}",
+        r.text
+    );
+    // Other tests, but a count with no line of its own: incomplete, not judged.
+    let r = fx
+        .gate(
+            &[],
+            &[
+                other,
+                ("STUB_ON", "--test lsp"),
+                (
+                    "STUB_DO",
+                    "echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'",
+                ),
+            ],
+        )
+        .ok();
+    let rep = report_of(&fx, &r);
+    assert_eq!(rep["lsp"]["would_skip"], true, "{}", r.text);
+    assert_eq!(rep["lsp"]["outcome_complete"], false, "{}", r.text);
+    assert_eq!(
+        rep["lsp"]["mismatch"],
+        serde_json::Value::Null,
+        "{}",
+        r.text
+    );
+    assert_eq!(
+        rep["l4_summary_differential"]["mismatch"], true,
+        "{}",
+        r.text
+    );
+    // Exit 0 with no test passed is a failure (TLS-10), so a mismatch.
+    let r = fx.gate(
+        &[],
+        &[
+            tests,
+            ("STUB_ON", "--test lsp"),
+            (
+                "STUB_DO",
+                "echo 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 0",
+            ),
+        ],
+    );
+    assert_ne!(r.code, Some(0), "{}", r.text);
+    let rep = report_of(&fx, &r);
+    assert_eq!(rep["lsp"]["result"], "fail", "{}", r.text);
+    assert_eq!(rep["lsp"]["mismatch"], true, "{}", r.text);
 }
