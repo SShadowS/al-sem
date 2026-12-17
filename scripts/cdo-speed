@@ -26,6 +26,13 @@ a fixed set of CDO calls:
     is HEAD itself and the tree has no edits (a run on master), the default is
     HEAD's first parent instead, and the log says so: timing a tree against
     itself checks nothing.
+    TLS-379: a base commit with no build of its own takes another commit's build of the
+    same build inputs, grammar and compilers (`inputs/<key><suffix>/`, hard links of
+    every binary a commit's own entry holds; the key is every tracked file except docs/, scripts/, tests/ but
+    tests/fixtures/, .github/, .claude/, .kraken/, .agent/, .config/ and top-level *.md,
+    plus any of those an include macro, `#[path]`, build.rs, Cargo.toml or .cargo file
+    names). A tooling landing's master thus builds nothing. The log, the line before the
+    verdict and speed.json's `base_binary_from` name that commit. Never for the head.
 Only the ratio of the two is judged. Absolute times and memory recorded before the dev
 container moved to the arm64 laptop (TLS-322) are server1's: never compare them with the
 laptop's.
@@ -2850,6 +2857,29 @@ def publish_cached(staged, dst, digest):
     os.replace(tmp, dst + ".sha256")
 
 
+def publish_inputs(entry, idir, digest, sha):
+    """⟨TLS-379⟩ Publish the commit's cache entry `entry` (just published, its sha256
+    `digest`, built from commit `sha`) as `<idir>/<name>` too: a hard link (no second copy
+    on disk), its commit first in `<name>.commit` as `<commit> <digest>`: ⟨r1, sol⟩ a
+    reader takes the binary only when its digest (`take_cached`) is that line's, so a
+    commit is never named for another build's bytes. Called under the cache lock. A
+    failure only costs a later base its seed."""
+    b = os.path.basename(entry)
+    try:
+        os.makedirs(idir, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=idir, prefix=".commit-")
+        with os.fdopen(fd, "w") as f:
+            f.write(f"{sha} {digest}\n")
+        os.replace(tmp, os.path.join(idir, b + ".commit"))
+        tmp = os.path.join(idir, f".link-{os.getpid()}-{b}")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(tmp)
+        os.link(entry, tmp)
+        publish_cached(tmp, os.path.join(idir, b), digest)
+    except OSError as e:
+        log(f"{b} was not kept for a later base with the same build inputs: {e}")
+
+
 def drop_cached(entry, why):
     log(f"cache entry {entry}: {why}: removed (a miss; rebuilt, never timed)")
     for p in (entry, entry + ".sha256"):
@@ -2937,6 +2967,162 @@ def bin_dir(repo, sha, side):
     return suffix and os.path.join(cache_root(), "bin", sha + suffix)
 
 
+# ⟨TLS-379⟩ The tracked paths no release-fast build of alsem or aldump reads: a commit
+# that changes only these builds the bytes of its parent (no commit is baked in; measured:
+# TLS-374's and TLS-366's landings built exactly their product parents' binaries). Anything
+# else is a build input, a new top-level folder too: a wrong guess costs a rebuild, never a
+# stale binary. tests/fixtures/ stays an input (a lib test include_bytes! one), and so does
+# any excluded path a build file names (`build_reads`).
+NOT_BUILD_DIRS = ("docs/", "scripts/", "tests/", ".github/", ".claude/", ".kraken/", ".agent/",
+                  ".config/")
+BUILD_DIRS_KEPT = ("tests/fixtures/",)
+INPUTS_KEY_VERSION = b"tls379-v1"
+# A Rust file's reads of other files: include!, include_str!, include_bytes!, #[path = ...].
+INCLUDE_RE = re.compile(r"\binclude(?:_str|_bytes)?\s*!\s*[(\[{]|#\s*\[\s*path\s*="
+                        r"|#\s*\[\s*cfg_attr\s*\([^\]]*?\bpath\s*=")
+LITERAL_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+# ⟨r1, sol⟩ An include's argument must be this, one plain literal: concat!, env!, a raw
+# string or a macro's `$p` gives no key (its path is not read here).
+ONE_LITERAL_RE = re.compile(r'\s*"((?:[^"\\]|\\.)*)"\s*,?\s*')
+# ⟨r1, sol⟩ A TOML single-quoted (literal) string, in a Cargo.toml or a .cargo file.
+TOML_LITERAL_RE = re.compile(r"'([^'\n]*)'")
+WALK_RE = re.compile(r"read_dir|walkdir|WalkDir|\bglob\b")
+# Where the base side's binary came from when `cached_binary` took it by build inputs:
+# exe -> {binary: the commit whose build it is}.
+SEEDED = {}
+
+
+def not_build_input(path):
+    """⟨TLS-379⟩ `path` (tracked, relative) is one no build reads (NOT_BUILD_DIRS)."""
+    if "/" not in path:
+        return path.endswith(".md")
+    return path.startswith(NOT_BUILD_DIRS) and not path.startswith(BUILD_DIRS_KEPT)
+
+
+def _macro_body(text, start):
+    """The text from `start` to the bracket closing the one just opened (a macro's
+    arguments or an attribute's value), or None when it never closes."""
+    depth = 1
+    for i in range(start, len(text)):
+        c = text[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i]
+    return None
+
+
+def build_reads(repo, sha, paths):
+    """⟨TLS-379⟩ The excluded paths (`not_build_input`) a build of commit `sha` may read
+    after all: the literal path of an include macro or a `#[path]` of a Rust file, and
+    every string literal in a build.rs, a Cargo.toml or a .cargo file, resolved from the
+    file's folder, its crate's and the root. ⟨r1, sol⟩ A build file's literal whose first
+    part names an excluded folder (`"tests"`, `"/tests/data"`, `"docs/*"`) reaches that
+    whole folder, so a path joined from pieces at build time (`concat!`, `Path::join`, a
+    workspace glob) is still covered. `paths` is the commit's tracked files. None when a
+    read cannot be resolved (an include whose argument is not one plain literal): then no
+    key."""
+    scanned = {p for p in paths if not not_build_input(p) and (
+        p.rsplit("/", 1)[-1] in ("build.rs", "Cargo.toml") or p.startswith(".cargo/"))}
+    rs = subprocess.run(["git", "-C", repo, "grep", "-z", "-l", "-I", "-E",
+                         r"include(_str|_bytes)? *!|# *\[ *(path *=|$)|cfg_attr", sha, "--", "src", "crates"],
+                        capture_output=True)
+    if rs.returncode not in (0, 1):
+        return None
+    for hit in rs.stdout.split(b"\0"):
+        if hit:
+            scanned.add(hit.decode("utf-8", "surrogateescape").split(":", 1)[1])
+    dirs = {p.rsplit("/", 1)[0] for p in paths if "/" in p}
+    crates = {p.rsplit("/", 1)[0] if "/" in p else "" for p in paths
+              if p.rsplit("/", 1)[-1] == "Cargo.toml"}
+    reached = set()
+    for f in sorted(scanned):
+        try:
+            text = git(repo, "show", f"{sha}:{f}")
+        except subprocess.CalledProcessError:
+            return None
+        here = f.rsplit("/", 1)[0] if "/" in f else ""
+        crate = max((c for c in crates if c == "" or here == c or here.startswith(c + "/")),
+                    key=len, default="")
+        # ⟨r1, Opus⟩ A build script is a crate root's build.rs; src/program/build.rs is a module.
+        if f.endswith(".rs") and not (f.rsplit("/", 1)[-1] == "build.rs" and here == crate):
+            literals = []
+            for m in INCLUDE_RE.finditer(text):
+                body = _macro_body(text, m.end())
+                one = body is not None and ONE_LITERAL_RE.fullmatch(body)
+                if not one:
+                    return None
+                if "\\" in one.group(1):
+                    return None  # ⟨r2, sol⟩ an escape (`\x79`) is not decoded here
+                literals.append(one.group(1))
+            pieces = False
+        else:
+            if f.endswith(".rs") and WALK_RE.search(text):
+                return None  # ⟨r1, sol⟩ a build.rs walking a folder may read any file
+            # ⟨r2, Opus⟩ A whole-line comment holds no value: benches/Cargo.toml's comment
+            # naming "../tests/perf_support/…" kept all of tests/ in every key.
+            mark = "//" if f.endswith(".rs") else "#"
+            text = "\n".join(line for line in text.splitlines()
+                             if not line.lstrip().startswith(mark))
+            literals = LITERAL_RE.findall(text)
+            if not f.endswith(".rs"):
+                literals += TOML_LITERAL_RE.findall(text)
+            pieces = True
+        for lit in literals:
+            rel = lit.lstrip("/")
+            for base in {here, crate, ""}:
+                c = os.path.normpath(os.path.join(base, rel))
+                if c in (".", "") or c.startswith(".."):
+                    continue
+                if (c in paths or c in dirs) and (not_build_input(c) or not_build_input(c + "/")):
+                    reached.add(c)
+                top = c.split("/", 1)[0]
+                if pieces and top + "/" in NOT_BUILD_DIRS:
+                    reached.add(top)
+    return reached
+
+
+def build_inputs_key(repo, sha):
+    """⟨TLS-379⟩ A sha256 of commit `sha`'s tracked build inputs: every tracked file but
+    the `not_build_input` ones, plus any of those a build file names (`build_reads`), by
+    mode, blob and path. None when a build file's read cannot be resolved. ⟨r2, sol⟩ None
+    too when the key cannot be read (a git failure: the key is optional, a miss is safe)."""
+    try:
+        return _build_inputs_key(repo, sha)
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return None
+
+
+def _build_inputs_key(repo, sha):
+    out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", sha],
+                         capture_output=True, check=True).stdout
+    entries = []
+    for rec in out.split(b"\0"):
+        if rec:
+            meta, _, path = rec.partition(b"\t")
+            entries.append((path.decode("utf-8", "surrogateescape"), meta))
+    paths = {p for p, _ in entries}
+    # ⟨r2, sol⟩ `export-subst` makes `git archive` write commit data into a file: the
+    # same blobs would then build different bytes.
+    for p in paths:
+        if p.rsplit("/", 1)[-1] == ".gitattributes" and "export-subst" in git(
+                repo, "show", f"{sha}:{p}"):
+            return None
+    reached = build_reads(repo, sha, paths)
+    if reached is None:
+        return None
+    h = hashlib.sha256(INPUTS_KEY_VERSION + b"\0")
+    for p, meta in entries:
+        if not_build_input(p) and not any(p == r or p.startswith(r + "/") for r in reached):
+            continue
+        if meta.startswith(b"120000"):
+            return None  # ⟨r1, sol⟩ a symlink's referent may be an excluded file
+        h.update(meta + b"\t" + p.encode("utf-8", "surrogateescape") + b"\0")
+    return h.hexdigest()
+
+
 def grammar_snapshot(root, grammar, rev, read_only=True):
     """⟨TLS-198⟩ `<root>/grammar/<rev12>/`: `git archive` of the grammar clone's
     commit `rev`, made once (extracted beside it, then renamed into place) and never
@@ -3013,7 +3199,8 @@ def private_bin_dir(root, sha):
     return tempfile.mkdtemp(dir=priv, prefix=f"{sha[:10]}-")
 
 
-def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the base"):
+def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the base",
+                  by_inputs=False):
     """The release-fast alsem of commit `rev`, built once per commit and build
     inputs and cached (`bin_dir`); ⟨TLS-198⟩ with no key, built for this run alone
     (`private_bin_dir`), in its own target folder (an override build would make the
@@ -3040,7 +3227,14 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the b
     cargo's locks (target_heal.snapshot) and published with its digest
     (`publish_cached`). The target folder is checked (target_heal) before each build,
     and a reset replaces TLS-198's delete of it (which could unlink cargo's locks
-    under a waiting cargo)."""
+    under a waiting cargo).
+    ⟨TLS-379⟩ Every binary the commit's own entry holds (built, cached or seeded from `trees/`)
+    is also published under `inputs/<build inputs key><suffix>/`
+    (`build_inputs_key`, with the commit it built in `commit`). With `by_inputs` (the BASE
+    side only, never a head: a head's proof is for exactly its tree, TLS-330) a binary
+    missing from the commit's own entry is taken from there: the build of another commit
+    with the same build inputs, grammar and compilers. It is never published into the
+    commit's own entry, so a head of that commit still builds; `SEEDED` names its commit."""
     sha = git(repo, "rev-parse", "--verify", f"{rev}^{{commit}}")
     root = cache_root()
     src = archive_src(root)
@@ -3062,11 +3256,28 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the b
         exe = os.path.join(run_dir, "alsem")
         if not private:
             KEYED[exe] = grammar_commit
+        # ⟨TLS-379⟩ The build inputs' entry: read for the base side, written with every
+        # binary this commit's own entry holds (built or not: ⟨r1, Opus⟩ a bin/ hit or a
+        # trees/ seed too, else a tooling child of a landing would build again).
+        ikey = None if private else build_inputs_key(repo, sha)
+        idir = ikey and os.path.join(root, "inputs", ikey + suffix)
+        if not private and ikey is None:
+            log(f"{rev} = {sha[:10]}: no build inputs key (a read the key cannot follow): "
+                "no build of another commit is taken or given")
+
+        def keep_by_inputs():
+            for b in ("alsem", *extra):
+                own = os.path.join(d, b)
+                digest = idir and os.path.exists(own) and read_digest(own)
+                if digest and not os.path.exists(os.path.join(idir, b)):
+                    publish_inputs(own, idir, digest, sha)
+
         missing = []
         for b in ("alsem", *extra):
             entry = os.path.join(d, b)
             if private or not os.path.exists(entry) or take_cached(entry, os.path.join(run_dir, b)) is None:
                 missing.append(b)
+        keep_by_inputs()
         if not missing:
             log(f"{rev} = {sha[:10]}: cached binary {os.path.join(d, 'alsem')}"
                 + (f" (and {', '.join(extra)} beside it)" if extra else "")
@@ -3092,8 +3303,35 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the b
                 log(f"{rev} = {sha[:10]}: seeded from a gate's build of its tree ({key[:10]}…) "
                     f"(no build) at {os.path.join(d, 'alsem')}")
                 missing.remove("alsem")
+                keep_by_inputs()
                 if not missing:
                     return exe, sha
+        if idir and by_inputs:
+            for b in list(missing):
+                entry = os.path.join(idir, b)
+                try:
+                    with open(entry + ".commit") as f:
+                        origin, named = f.read().split()
+                except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+                    continue
+                dst = os.path.join(run_dir, b)
+                if not os.path.exists(entry):
+                    continue
+                try:
+                    took = take_cached(entry, dst)
+                except OSError:  # ⟨r2, sol⟩ an unreadable seed is a miss (it builds)
+                    took = None
+                if took != named:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(dst)
+                    continue
+                missing.remove(b)
+                SEEDED.setdefault(exe, {})[b] = origin
+            for b, origin in sorted(SEEDED.get(exe, {}).items()):
+                log(f"{rev} = {sha[:10]}: {b} from {origin[:10]}'s build (the same build "
+                    f"inputs, grammar and compilers: {ikey[:10]}…), copied to {run_dir}")
+            if not missing:
+                return exe, sha
         may_build()
         log(f"{rev} = {sha[:10]}: building {', '.join(missing)} "
             f"({'for this run only' if private else 'once per commit'}) in {src}")
@@ -3203,6 +3441,8 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the b
                     log(f"the copy of {b} for the cache changed; run again")
                     sys.exit(2)
                 publish_cached(staged, os.path.join(d, b), digest)
+                if idir:
+                    publish_inputs(os.path.join(d, b), idir, digest, sha)
             if rejected:
                 del KEYED[exe]
                 log(f"the build's inputs changed during the build: not cached, kept for this "
@@ -4519,7 +4759,10 @@ def main():
             return 1
         os.makedirs(cache_root(), exist_ok=True)
         with open(os.path.join(cache_root(), "warm.log"), "a") as logf:
-            exe, sha = cached_binary(repo, args.warm, logf, may_build=may_build, side="warm")
+            # ⟨TLS-379⟩ By build inputs: REV is the next gates' base, never a head. No
+            # aldump (a background build beside the lanes; cdo-before-after builds it).
+            exe, sha = cached_binary(repo, args.warm, logf, may_build=may_build,
+                                     side="warm", by_inputs=True)
         log(f"warm: {args.warm} = {sha[:10]} cached at {exe}")
         return 0
     if not args.workspace:
@@ -4564,7 +4807,10 @@ def main():
             base_rev, base_exe, base_sha = args.base_exe, args.base_exe, "given-binary"
         else:
             base_rev = args.base or default_base(repo, args.head)
-            base_exe, base_sha = cached_binary(repo, base_rev, logf, may_build=may_build)
+            # ⟨TLS-379⟩ The base side may take another commit's build of the same
+            # build inputs (said in the log, before the verdict and in speed.json).
+            base_exe, base_sha = cached_binary(repo, base_rev, logf, may_build=may_build,
+                                               by_inputs=True)
         if args.head_exe:
             head_exe, head_label = args.head_exe, args.head_exe
             head_binary = dict(source="given", path=head_exe, key=None)
@@ -4742,6 +4988,11 @@ def main():
     # ⟨TLS-293⟩ Which binary the head is, said here and before the verdict.
     head_text = (f"head binary: {head_binary['source']}, {head_binary['path']}"
                  + (f" (key {head_binary['key']})" if head_binary["key"] else ""))
+    # ⟨TLS-379⟩ And the base's, when it is another commit's build of the same build inputs.
+    base_seeded = SEEDED.get(base_exe, {}).get("alsem")
+    if base_seeded:
+        head_text += (f"; base binary: {base_seeded[:10]}'s build (the same build inputs, "
+                      f"grammar and compilers as {base_sha[:10]})")
     log(head_text)
     hooks = [f"{k}={os.environ[k]}" for k in TEST_HOOKS if k in os.environ]
     if hooks:
@@ -5155,6 +5406,8 @@ def main():
     grammars = (dict(base=KEYED[base_exe], head=KEYED[head_exe])
                 if KEYED.get(base_exe) and KEYED.get(head_exe) else None)
     name, value = result(dict(verdict=verdict, base=base_sha, head=head_label, head_binary=head_binary,
+                       # ⟨TLS-379⟩ The commit whose build the base's alsem is, when not its own.
+                       base_binary_from=base_seeded,
                        grammars=grammars,
                        # ⟨TLS-330⟩ Judged under one, a PASS proves nothing either.
                        test_hooks=[k for k in (*TEST_HOOKS, "CDO_GATE_CGROUP", "CDO_GATE_MEMINFO")
