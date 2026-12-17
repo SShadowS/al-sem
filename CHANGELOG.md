@@ -70,7 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (duplicate nodes, self-loops, duplicate edges, edges to and from names outside the node
   list) and one 40,000-name graph; reversing the root or the child order turns it red.
 - Measured against master ecd84e861: no finding, fingerprint or call-graph number moved on CDO
-  (2138 primary, 31216 all findings; unknown 0) or DO (2187, 31189; unknown 0).
+  (2138 primary, 31216 all findings; unknown 0) or DO (2187, 31189; unknown 0). `cdo-speed` PASS:
+  instructions x0.9986 for the model build and x1.0007 for the round total, peak memory x1.023.
+  The gain is small: the SCC search is about 0.14 % of the CDO model build's work.
 
 ### Fixed (TLS-366: `cdo-slot` could signal a reused PID)
 
