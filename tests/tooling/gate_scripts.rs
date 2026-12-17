@@ -6340,7 +6340,15 @@ fn ci_yml_runs_every_step_of_ci_steps_all() {
             })
             .collect()
     };
-    let test_runs = runs("test");
+    // ⟨TLS-375⟩ The old `test` job's steps now run in several jobs beside each other
+    // (`test` is only their join), so a step counts in any job.
+    let jobs: Vec<String> = ci["jobs"]
+        .as_mapping()
+        .expect("ci.yml's jobs")
+        .keys()
+        .map(|k| k.as_str().unwrap().to_string())
+        .collect();
+    let test_runs: Vec<Vec<String>> = jobs.iter().flat_map(|j| runs(j.as_str())).collect();
     // `all`'s loop list is the first `pre=(fmt ...)` after its `all | untimed)` label
     // (task modes have their own; TLS-294: `untimed` then takes a shorter list).
     let list = steps
@@ -6361,8 +6369,37 @@ fn ci_yml_runs_every_step_of_ci_steps_all() {
         );
     }
     // `all`'s steps after the loop (Fable r3): its test, and the release build with
-    // perf bounds, which CI runs in its own `release` job.
-    assert!(block(&test_runs, "test").is_some(), "{test_runs:?}");
+    // perf bounds, which CI runs in its own `release` job. ⟨TLS-375⟩ `ci-steps test`'s
+    // commands, split: the suite built once into an archive and the doc-tests in
+    // `test-build`, the archive run in parts in `test-shard`, and `test` the join of
+    // every job that holds a step.
+    let has = |job: &str, line: &str| runs(job).iter().any(|r| r.iter().any(|l| l == line));
+    assert!(
+        has(
+            "test-build",
+            "cargo nextest archive --workspace --archive-file nextest.tar.zst"
+        ),
+        "{:?}",
+        runs("test-build")
+    );
+    assert!(has("test-build", "cargo test --workspace --doc"));
+    let shard = runs("test-shard").concat().join(" ");
+    for need in [
+        "cargo nextest run --archive-file nextest.tar.zst",
+        "--partition count:",
+    ] {
+        assert!(shard.contains(need), "{need}: {shard}");
+    }
+    let needs: Vec<&str> = ci["jobs"]["test"]["needs"]
+        .as_sequence()
+        .expect("the test job's needs")
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    for j in ["lint", "lint-windows", "test-build", "test-shard"] {
+        assert!(needs.contains(&j), "test does not need {j}: {needs:?}");
+    }
+    assert_eq!(ci["jobs"]["test"]["if"].as_str(), Some("always()"));
     let release_runs = runs("release");
     for s in ["build", "perf-bounds"] {
         assert!(block(&release_runs, s).is_some(), "{s}: {release_runs:?}");
