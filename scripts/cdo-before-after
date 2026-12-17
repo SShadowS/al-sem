@@ -71,19 +71,24 @@ builds use the number of jobs in this machine's entry, if it has one.
 --census, the base's outputs are kept in cdo-speed's cache (`ba-base/<key>/`, entries unused
 for 7 days pruned), and a later run with the same key copies them instead of measuring the
 base: the key is the bytes of this script and of the helpers it loads (cdo-speed), the
-binaries' bytes, the commands, the workspace's commit, dirty count and
-edits hash, every `.app` the engine may load (its own and its ancestors' `.alpackages`),
-the engine's environment and its four config files (each by its bytes, or absent). A file
-of an entry that no longer matches its digest drops it. The reused meta.json has
-`reused_from` and this run's own workspace readings, so the VOID check still reads the live
-workspace; report.md says `base: cached from <entry>` on its first lines. --fresh-base
-measures the base anyway and keeps the new outputs. Only a base whose key (its workspace
-readings included) did not move during it is kept.
+binaries' bytes, the commands, the workspace's commit, dirty count and edits hash, every
+file under the workspace by bytes (links followed, ignored files too: the engine's walk),
+every `.app` the engine may load (its own and its ancestors' `.alpackages`) with the file
+it resolves to, the engine's environment and its four config files (each by its bytes, or
+absent). A workspace with source dependencies (`al-sem.dependencies.json`) has no key. A
+file of an entry that no longer matches its digest drops it. The reused meta.json has
+`reused_from`, the key's workspace readings as `before` and fresh ones as `after`, so the
+VOID check sees a move from the key on; report.md says `base: cached from <entry>` on its
+first lines. --fresh-base measures the base anyway and keeps the new outputs. Where there
+is a key, it is read again at the end of the run: if it moved (a file git does not see, a
+package, a setting, a config), or a file or folder it read was written at all (its write
+stamp: inode, ctime, size; a write put back before the end too), the run is VOID. A base
+is kept only from a run that is not VOID. The run's --out is never read into the key.
 
 Limits (review r1, Fable): the equal-binaries check guards two revisions; a
-working-tree head always differs in bytes (its build path is embedded). The VOID check
-sees the workspace's git state, not its gitignored
-`.alpackages`. Both sides share alsem's on-disk snapshot cache (keyed by content
+working-tree head always differs in bytes (its build path is embedded). Where nothing is
+timed and without --census, the VOID check also sees what git does not (the key above);
+otherwise it sees the workspace's git state, not its gitignored `.alpackages`. Both sides share alsem's on-disk snapshot cache (keyed by content
 and extraction scheme, not by binary). The `.` label ignores untracked files.
 
 --dry-run resolves the sides and prints what would be built (and what is
@@ -103,6 +108,7 @@ import json
 import os
 import re
 import shutil
+import stat as statmod
 import subprocess
 import sys
 import tempfile
@@ -442,18 +448,65 @@ def config_paths(ws):
             os.path.join(ws, ".al-sem.json"), os.path.join(ws, ".al-call-hierarchy.json")]
 
 
-def base_key(bindir, ws):
-    """⟨TLS-387⟩ The base report cache's key: this script's and its loaded helpers' bytes,
-    the binaries' bytes, the commands, the
-    workspace's (commit, dirty count, edits hash), every `.app` the engine may load (git does
-    not see them), the engine's environment and its four config files (each by its bytes or
-    `absent`; the edits hash skips ignored files). None when an input cannot be read."""
+def stamp(path):
+    """(path, its write stamp): any write since changes it (ctime), even one that puts the
+    same bytes back."""
+    st = os.stat(path)
+    return path, f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_size}"
+
+
+def tree_digest(root, skip, stamps):
+    """Every file under `root` (but .git folders and `skip`) by relative path and bytes,
+    links followed as the engine's walk follows them (src/source_text.rs): git's view skips
+    ignored files and a link's target. Each folder's and file's write stamp goes to `stamps`.
+    A link loop, an unreadable entry or anything but a file or folder (a pipe would block the
+    read) raises OSError (no key)."""
     h = hashlib.sha256()
+    seen = set()
+
+    def fail(e):
+        raise e
+
+    for d, dirs, files in os.walk(root, followlinks=True, onerror=fail):
+        real = os.path.realpath(d)
+        if real in seen:
+            raise OSError(f"a link loop at {d}")
+        seen.add(real)
+        stamps.append(stamp(d))
+        dirs[:] = sorted(n for n in dirs
+                         if n != ".git" and os.path.realpath(os.path.join(d, n)) != skip)
+        for n in sorted(files):
+            p = os.path.join(d, n)
+            if not statmod.S_ISREG(os.stat(p).st_mode):
+                raise OSError(f"not a file or folder: {p}")
+            stamps.append(stamp(p))
+            rel = os.path.relpath(p, root).encode()
+            h.update(len(rel).to_bytes(8, "big") + rel + bytes.fromhex(sha256(p)))
+    return h.hexdigest()
+
+
+def base_key(bindir, ws, out):
+    """⟨TLS-387⟩ (the base report cache's key, the workspace readings it holds, the write
+    stamps of every file and folder it read beyond git's view): the key is this
+    script's and its loaded helpers' bytes, the binaries' bytes, the commands, the
+    workspace's readings (commit, dirty count, edits hash) and every file under it by bytes
+    (git skips ignored files and links' targets; the engine does not), every `.app` the engine
+    may load with the file it resolves to, the engine's environment and its four config files
+    (each by its bytes or `absent`). `out` (this run's outputs) is never read. None when an
+    input cannot be read, or when the workspace names source dependencies
+    (`al-sem.dependencies.json`: trees outside it). The stamps are not in the key: compared
+    at the end of the run, they catch a write put back before then."""
+    h = hashlib.sha256()
+    stamps = []
 
     def put(tag, data):
         data = data.encode() if isinstance(data, str) else data
         h.update(f"{tag}\0{len(data)}\0".encode() + data)
 
+    start = time.monotonic()
+    if os.path.lexists(os.path.join(ws, "al-sem.dependencies.json")):
+        log("base: no cache key (the workspace has source dependencies): measured")
+        return None
     try:
         put("version", BASE_CACHE_VERSION)
         # The code that measured it: this script and every module it loaded from scripts/
@@ -468,21 +521,29 @@ def base_key(bindir, ws):
             put(b, sha256(os.path.join(bindir, b)))
         put("runs", json.dumps([[n, f(ws, "<out>")] for n, f in RUNS.items()]
                                + [["callgraph-stats", ["--program-call-graph-stats", ws]]]))
-        put("workspace", json.dumps(ws_state(ws)))
+        readings = ws_state(ws)
+        put("workspace", json.dumps(readings))
+        put("tree", tree_digest(ws, os.path.realpath(out), stamps))
         for folder in package_folders(ws):
             if not os.path.isdir(folder):
                 put("no-folder", folder)
                 continue
+            stamps.append(stamp(folder))
             for n in sorted(os.listdir(folder)):
                 if os.path.splitext(n)[1] == ".app":  # src/dependencies.rs is_app_file
                     p = os.path.join(folder, n)
-                    put("app:" + p, sha256(p) if os.path.isfile(p) else "not-a-file")
+                    if os.path.exists(p):
+                        stamps.append(stamp(p))
+                    # The resolved file too: the loader keeps one of two links to one file.
+                    put("app:" + p, os.path.realpath(p) + "\0"
+                        + (sha256(p) if os.path.isfile(p) else "not-a-file"))
         env = speed.child_env()
         put("env", json.dumps(sorted((k, v) for k, v in env.items()
                                      if k.startswith(ENGINE_ENV_PREFIXES)
                                      or k in ENGINE_ENV_NAMES)))
         for p in config_paths(ws):
             if os.path.exists(p):
+                stamps.append(stamp(p))
                 with open(p, "rb") as f:
                     put("config:" + p, f.read())
             else:
@@ -490,18 +551,20 @@ def base_key(bindir, ws):
     except (OSError, subprocess.CalledProcessError) as e:
         log(f"base: no cache key ({e}): measured")
         return None
-    return h.hexdigest()
+    log(f"base: key {h.hexdigest()[:12]} read in {time.monotonic() - start:.1f} s")
+    return h.hexdigest(), readings, stamps
 
 
 def _base_entry(key):
     return os.path.join(speed.cache_root(), "ba-base", key)
 
 
-def take_base(repo, key, bindir, ws, out):
+def take_base(repo, key, readings, bindir, ws, out):
     """⟨TLS-387⟩ Copy the cached base outputs of `key` into `out/base/` and write its
-    meta.json with this run's binary path and fresh workspace readings (the VOID check reads
-    the live workspace). The entry is (origin, file digests): a missing or changed file drops
-    it. Returns the origin, or None (a miss: measure)."""
+    meta.json with this run's binary path, the workspace readings the key holds as its
+    `before` and fresh ones as its `after` (so the VOID check sees a move from the key on).
+    The entry is (origin, file digests): a missing or changed file drops it. Returns the
+    origin, or None (a miss: measure)."""
     entry = _base_entry(key)
     root = speed.cache_root()
     os.makedirs(root, exist_ok=True)
@@ -511,6 +574,8 @@ def take_base(repo, key, bindir, ws, out):
             origin = _read_json(os.path.join(entry, "origin.json"))
             digests = _read_json(os.path.join(entry, "files.json"))
         except (OSError, ValueError):
+            return None
+        if "meta.json" not in digests:
             return None
         d = os.path.join(out, "base")
         shutil.rmtree(d, ignore_errors=True)
@@ -530,11 +595,10 @@ def take_base(repo, key, bindir, ws, out):
                 return None
         os.utime(entry)
     meta = _read_json(os.path.join(d, "meta.json"))
-    readings = ws_state(ws)
     meta.update(alsem=os.path.join(bindir, "alsem"), reused_from=origin)
     (meta["workspace_sha"], meta["workspace_dirty_paths"], meta["workspace_edits"]) = readings
     (meta["workspace_sha_after"], meta["workspace_dirty_paths_after"],
-     meta["workspace_edits_after"]) = readings
+     meta["workspace_edits_after"]) = ws_state(ws)
     _write_json(os.path.join(d, "meta.json"), meta)
     return origin
 
@@ -962,10 +1026,11 @@ def main():
 
     # ⟨TLS-387⟩ The base's outputs from the cache: only where nothing is timed (its seconds
     # would count) and never with the census (its own build and test).
-    key = None if timed or a.census else base_key(dirs["base"], ws)
+    keyed = None if timed or a.census else base_key(dirs["base"], ws, out)
+    key = keyed and keyed[0]
     reused = None
     if key and not a.fresh_base:
-        reused = take_base(repo, key, dirs["base"], ws, out)
+        reused = take_base(repo, key, keyed[1], dirs["base"], ws, out)
         if reused:
             log(f"base: cached from {key[:12]} (run {reused['run']}, {reused['at']}): not "
                 "measured again (--fresh-base to measure it)")
@@ -977,20 +1042,33 @@ def main():
         for name in ("base", "head"):
             if name == "base" and reused:
                 continue
+            if name == "base" and key:
+                # A reused --out's older files (a census's) must not go into the entry.
+                shutil.rmtree(os.path.join(out, "base"), ignore_errors=True)
             measure(name, dirs[name], ws, out, census.get(name), timed)
     finally:
         if owned:
             subprocess.run(["bash", os.path.join(HERE, "cdo-slot"), "release"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    # Kept only when the key read after the side is the key read before it: nothing it reads
-    # moved (the workspace readings are part of the key).
-    if key and not reused:
-        if base_key(dirs["base"], ws) == key:
-            keep_base(repo, key, out)
-        else:
-            log("base: an input moved during the base's commands: its outputs are not kept")
-
     rep = compare(out, a.pattern, a.census)
+    # The key read again after both sides: an input git does not see (an ignored or linked
+    # file, a package, a setting, a config) that moved during the run, or was written and put
+    # back (its write stamp), voids it, as the workspace readings do. A base is kept only from
+    # a run that is not VOID.
+    if key:
+        after = base_key(dirs["base"], ws, out)
+        # The stamps name every file and folder present at either read; the key adds what is
+        # not stamped (the binaries, this code).
+        if not after or after[0] != key or after[2] != keyed[2]:
+            changed = sorted(set(after[2]) ^ set(keyed[2])) if after else []
+            moved = ("an input that could not be read again" if not after
+                     else f"{changed[0][0]} was written" if changed else "another input")
+            rep["void"] = rep["void"] or (
+                "an input the engine reads moved during the run (a file git does not see, a "
+                f"package, an engine setting or a config file: {moved})")
+            log(f"base: an input moved during the run ({moved}): its outputs are not kept")
+        elif not reused and not rep["void"]:
+            keep_base(repo, key, out)
     rep["base_cached_from"] = reused and dict(reused, entry=key)
     rep["base_binary_from"] = speed.SEEDED.get(os.path.join(dirs["base"], "alsem"))
     _write_json(os.path.join(out, "report.json"), rep)

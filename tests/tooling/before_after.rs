@@ -69,6 +69,9 @@ esac
 /// The stub behind every built binary: `<tool> <side> <args>`, answering from
 /// `$BA_FIX/<side>/`. `fail-<tool>-<first arg>` there makes that command exit 3;
 /// `dirty-ws` makes `aldump` leave a file in the workspace (the input moving);
+/// ⟨TLS-387⟩ `edit-pkg` makes it append to the workspace's `.alpackages/x.app`,
+/// `restore-ws` check `a.txt` out again, `touch-pkg` touch `.alpackages/x.app` (a write
+/// that leaves its bytes), `add-config` write `~/.al-sem/config.json`;
 /// `sleep-line` makes it append a suspend line of that second to the fake host
 /// suspend log (`CDO_SLEEP_LOG`, TLS-190); `sleep-line-old` one that ended 10
 /// minutes before (900..600 s ago: far outside every window of the run, so load
@@ -84,6 +87,9 @@ case "$tool $1" in
 "alsem fingerprint") echo "slot: $(bash "$BA_SLOT" status 2>&1)" >> "$BA_LOG"; while [ $# -gt 0 ]; do [ "$1" = --out ] && cp "$F/fingerprint.json" "$2"; shift; done ;;
 "alsem analyze") case " $* " in *" --scope all "*) cat "$F/analyze-all.json" ;; *) cat "$F/analyze-primary.json" ;; esac ;;
 "aldump --program-call-graph-stats") cat "$F/stats.json"; [ -f "$F/dirty-ws" ] && touch "$2/moved.txt"; [ -f "$F/edit-ws" ] && echo again >> "$2/a.txt"
+  [ -f "$F/edit-pkg" ] && echo again >> "$2/.alpackages/x.app"; [ -f "$F/restore-ws" ] && git -C "$2" checkout -q -- a.txt
+  [ -f "$F/touch-pkg" ] && touch "$2/.alpackages/x.app"
+  [ -f "$F/add-config" ] && mkdir -p "$HOME/.al-sem" && echo '{}' > "$HOME/.al-sem/config.json"
   if [ -f "$F/sleep-line" ]; then t=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     printf '{"suspended":"%s","resumed":"%s","seconds":0,"kind":"suspend"}\n' "$t" "$t" >> "$CDO_SLEEP_LOG"; fi
   if [ -f "$F/sleep-line-old" ]; then now=$(date +%s)
@@ -1885,9 +1891,12 @@ fn before_after_reuses_a_base_of_the_same_key_where_nothing_is_timed() {
     // key's own entries for them can see a change there (the edits hash cannot).
     std::fs::write(
         t.path("ws/.gitignore"),
-        ".alpackages/\n.al-sem.json\n.al-call-hierarchy.json\n",
+        ".alpackages/\n.al-sem.json\n.al-call-hierarchy.json\nGenerated.al\n",
     )
     .unwrap();
+    // A tracked link to a file outside: git sees the link, never its target's bytes.
+    std::fs::write(t.path("outside.al"), "1\n").unwrap();
+    std::os::unix::fs::symlink(t.path("outside.al"), t.path("ws/link.al")).unwrap();
     t.commit("ws");
     let (n, text) = untimed(&t, "o1", &[], &c1, &c2, "A", &[]);
     assert_eq!(n, 4, "the first run measures the base: {text}");
@@ -1935,10 +1944,27 @@ fn before_after_reuses_a_base_of_the_same_key_where_nothing_is_timed() {
     let home = t.path("home");
     let ws = t.path("ws");
     type Change<'a> = (&'a str, Box<dyn Fn() + 'a>);
-    let changes: [Change; 8] = [
+    let outside = t.path("outside.al");
+    let copy = t.path("copy.app");
+    let changes: [Change; 12] = [
         (
             "a workspace edit",
             Box::new(|| std::fs::write(ws.join("b.txt"), "b\n").unwrap()),
+        ),
+        (
+            // The same files, another commit: the outputs may carry the commit.
+            "a new workspace commit",
+            Box::new(|| {
+                t.git("ws", &["commit", "-q", "--allow-empty", "-m", "e"]);
+            }),
+        ),
+        (
+            "an ignored file",
+            Box::new(|| std::fs::write(ws.join("Generated.al"), "g\n").unwrap()),
+        ),
+        (
+            "a linked file's target",
+            Box::new(|| std::fs::write(&outside, "2\n").unwrap()),
         ),
         (
             "a new .app",
@@ -1950,6 +1976,14 @@ fn before_after_reuses_a_base_of_the_same_key_where_nothing_is_timed() {
         (
             "a changed .app",
             Box::new(|| std::fs::write(ws.join(".alpackages/x.app"), "2").unwrap()),
+        ),
+        (
+            "a .app linked to an identical copy",
+            Box::new(|| {
+                std::fs::write(&copy, "2").unwrap();
+                std::fs::remove_file(ws.join(".alpackages/x.app")).unwrap();
+                std::os::unix::fs::symlink(&copy, ws.join(".alpackages/x.app")).unwrap();
+            }),
         ),
         (
             "~/.al-sem/config.json",
@@ -2024,6 +2058,20 @@ fn before_after_reuses_a_base_of_the_same_key_where_nothing_is_timed() {
     std::fs::write(ws.join(".alpackages/y.app"), "y").unwrap();
     let (n, text) = untimed(&t, "s3", &["--ws", sub], &c1, &c2, "A", &[]);
     assert_eq!(n, 4, "an ancestor's .app: {text}");
+    let (n, text) = untimed(&t, "s4", &["--ws", sub], &c1, &c2, "A", &[]);
+    assert_eq!(n, 0, "precondition: cached again: {text}");
+    // Outside the sub-workspace's tree: only the package part of the key sees its bytes.
+    std::fs::write(ws.join(".alpackages/y.app"), "z").unwrap();
+    let (n, text) = untimed(&t, "s5", &["--ws", sub], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "an ancestor's .app's bytes: {text}");
+
+    // Source dependencies (trees outside the workspace): never a key.
+    std::fs::write(ws.join("al-sem.dependencies.json"), "[]").unwrap();
+    for o in ["sd1", "sd2"] {
+        let (n, text) = untimed(&t, o, &[], &c1, &c2, "A", &[]);
+        assert_eq!(n, 4, "source dependencies: {text}");
+        assert!(text.contains("source dependencies"), "{text}");
+    }
 }
 
 /// ⟨TLS-387⟩ Only a base whose key did not move is kept (a workspace that moves during the
@@ -2060,6 +2108,75 @@ fn before_after_keeps_only_a_settled_base_and_checks_what_it_reuses() {
     );
     let (n, text) = untimed(&t, "c", &[], &c1, &c2, "A", &[]);
     assert_eq!(n, 0, "the fresh outputs were kept: {text}");
+
+    // A package git does not see moves during a run that reused its base (the head's aldump
+    // edits it): the key read at the end voids the run.
+    std::fs::write(t.path("ws/.gitignore"), ".alpackages/\n").unwrap();
+    t.commit("ws");
+    std::fs::create_dir_all(t.path("ws/.alpackages")).unwrap();
+    std::fs::write(t.path("ws/.alpackages/x.app"), "1").unwrap();
+    let (n, text) = untimed(&t, "p1", &[], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "{text}");
+    std::fs::write(t.path("fix/B/edit-pkg"), "").unwrap();
+    t.clear_log();
+    let o = t.out("p2");
+    let (code, text) = t.run_on("aarch64", "repo", &["--out", &o, &c1, &c2], &[]);
+    std::fs::remove_file(t.path("fix/B/edit-pkg")).unwrap();
+    assert!(text.contains("cached from"), "precondition: reused: {text}");
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(text.contains("an input the engine reads moved"), "{text}");
+
+    // A config file that appears during the run (the head's aldump writes it): the stamps
+    // read at the end name a file the first read did not have.
+    std::fs::write(t.path("fix/B/add-config"), "").unwrap();
+    let o = t.out("q1");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/B/add-config")).unwrap();
+    std::fs::remove_file(t.path("home/.al-sem/config.json")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(text.contains("config.json was written"), "{text}");
+    assert!(!text.contains("outputs kept"), "{text}");
+
+    // A package git does not see written during the base and left with the same bytes (the
+    // base's aldump touches it): the key is the same at the end, its write stamp is not.
+    std::fs::write(t.path("fix/A/touch-pkg"), "").unwrap();
+    let o = t.out("w1");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/A/touch-pkg")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(
+        !text.contains("outputs kept"),
+        "a written input's base was kept: {text}"
+    );
+
+    // A VOID run keeps nothing, even when every input is back where it was at its end (the
+    // base edits a.txt, the head checks it out again).
+    std::fs::write(t.path("fix/A/edit-ws"), "").unwrap();
+    std::fs::write(t.path("fix/B/restore-ws"), "").unwrap();
+    let o = t.out("v1");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/A/edit-ws")).unwrap();
+    std::fs::remove_file(t.path("fix/B/restore-ws")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(
+        !text.contains("outputs kept"),
+        "a VOID run's base was kept: {text}"
+    );
 
     // A tooling-only child of c1 as the BASE takes c1's build (nothing built for it).
     t.git("repo", &["checkout", "-q", &c1]);
