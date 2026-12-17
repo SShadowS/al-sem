@@ -32,6 +32,7 @@ use crate::engine::l4::combined_graph::{PrimaryGraph, TypedEdge};
 use crate::engine::l4::cone_derived::{ConeDerivedStore, ConeScope, WitnessScope};
 use crate::engine::l4::exec_relation::ExecRelation;
 use crate::engine::l4::reverse_index::ReverseEffectIndex;
+use crate::engine::l4::scc::SccResult;
 use crate::engine::l4::summary::{
     RecordRoleSummary, Uncertainty, dedupe_uncertainties, uncertainty_key,
 };
@@ -981,6 +982,9 @@ pub struct DetectorArtifacts {
     /// pointer; #160 step 4): detectors read `edges_by_from`, … here (al-sem
     /// passed it as the detector's `graph` arg).
     pub graph: Arc<PrimaryGraph>,
+    /// The SCCs of [`Self::graph`] (`rel.scc()`, computed once in `ExecRelation::new` over the
+    /// same `nodes` and every edge's `to`; shared by pointer). d7 reads it (ENG-692).
+    pub scc: Arc<SccResult>,
     /// The view's `ExecRelation` Cone payload (`rel.cone()`, shared by
     /// pointer; #160 step 11b §4.4): d43 reads it.
     pub cone: Arc<Vec<TypedEdge>>,
@@ -1868,6 +1872,7 @@ pub(crate) fn harvest_detector_artifacts(
 ) -> (DetectorArtifacts, Option<L4Analysis>) {
     // The Primary payload; `DetectorArtifacts.graph` shares it by pointer.
     let graph: Arc<PrimaryGraph> = Arc::clone(rel.primary());
+    let scc = Arc::clone(rel.scc());
     let cone = Arc::clone(rel.cone_shared());
     use crate::engine::l5::registry::substrate;
     assert!(
@@ -2252,6 +2257,7 @@ pub(crate) fn harvest_detector_artifacts(
     let art = DetectorArtifacts {
         demanded,
         graph,
+        scc,
         cone,
         event_graph,
         reverse_call_graph,

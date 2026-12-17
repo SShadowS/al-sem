@@ -475,6 +475,8 @@ pub fn empty_artifacts(
 ) -> DetectorArtifacts {
     DetectorArtifacts {
         demanded: 0,
+        // The relation's SCCs of this graph, as `ExecRelation::new` computes them.
+        scc: std::sync::Arc::new(crate::engine::l4::analysis::graph_scc(&graph)),
         graph: std::sync::Arc::new(graph),
         cone: std::sync::Arc::new(Vec::new()),
         event_graph: Default::default(),
