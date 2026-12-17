@@ -57,6 +57,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without it (a tooling test pins it with logs that cannot be written). The name is not `ALSEM_*`, because cdo-gate's pass records refuse
   every `ALSEM_*` variable; `scripts/gate-env` lists it as kept, not as a gate setting.
 
+### Changed (ENG-685: the SCC search runs on integers)
+
+- `engine::l4::scc::tarjan_scc` (the call graph's strongly connected components, for the L4
+  summary solve, its per-component re-split and the effect queries) numbered nothing: every
+  step cloned a routine id and made two to four hash lookups on strings. It now numbers every
+  reachable routine once, reads each one's edges once into a flat array, searches on the
+  numbers and maps back at the end. The visit order is unchanged, so the components, their
+  order, their members and the `recursive` flag are identical.
+- A property test keeps the string version as its reference and compares 3000 random graphs
+  (duplicate nodes, self-loops, duplicate edges, edges to and from names outside the node
+  list) and one 40,000-name graph; reversing the root or the child order turns it red.
+
 ### Fixed (TLS-366: `cdo-slot` could signal a reused PID)
 
 - Every signal `cdo-slot` sends to another process (ending a keeper and its session's marked members) now goes
