@@ -6,5 +6,5 @@ more: --all lists every witness, no fold; --callers names every caller; --format
   table not resolved: 2 operations in this cone, 2 of them on a RecordRef (table not resolved: RecordRef) (they may be this table) — --table unknown lists them
   beyond dependency calls (the whole cone, literal arguments followed): may write it beyond 1 dependency routine entered: Codeunit "Base Poster" (70100)::OnRun (Modify) — alsem prove 'Out Issue Document.IssueDoc' 'writes-table:Base Register' gives the path
   callers: by code calls of workspace code (calls, object runs and the triggers a run runs, record triggers, event dispatch); not what a user starts on a page a caller opens (the tests and impact tools follow it); paths through dependency code are listed apart, before the caller list
-  up: 0 of 1 transitive caller touch it through other branches, 1 does not, 0 unknown; not touching: Page "Out Doc Card".action(Issue)::OnAction
+  up: 0 of 1 transitive caller touch it through other branches, 0 do not, 1 unknown; unknown (absence not decided: coverage-incomplete, table-not-resolved, dependency-depth, unmodelled-write): Page "Out Doc Card".action(Issue)::OnAction
   through dependency code: none by code calls (open sites, hubs and what a user starts are outside this list)

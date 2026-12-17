@@ -615,6 +615,22 @@ fn strip_double_quotes(s: &str) -> &str {
     }
 }
 
+/// Why `routine`'s own body gives it no complete direct coverage: an opaque
+/// dependency routine (no body) or a body the parser did not finish. `None` for
+/// a cataloged platform native and a readable body. The one rule
+/// [`direct_facts_for_routine`] and [`AbsenceCones`] read (ENG-679).
+pub(crate) fn direct_coverage_gap(routine: &ModelRoutine) -> Option<&'static str> {
+    if crate::program::model::platform_natives::pure_native(routine).is_some() {
+        None
+    } else if !routine.body_available {
+        Some("opaque-dependency")
+    } else if routine.parse_incomplete {
+        Some("parse-incomplete")
+    } else {
+        None
+    }
+}
+
 /// Build the per-routine direct capability facts in al-sem extractor order
 /// (table → dispatch → … → events) for the families the source-only cone needs,
 /// PLUS the L4 publisher-fact injection. Returns `(facts, status, reasons)`.
@@ -648,19 +664,8 @@ pub(crate) fn direct_facts_for_routine(
         };
         return (facts, "complete".to_string(), Vec::new());
     }
-    if !routine.body_available {
-        return (
-            Vec::new(),
-            "unknown".to_string(),
-            vec!["opaque-dependency".to_string()],
-        );
-    }
-    if routine.parse_incomplete {
-        return (
-            Vec::new(),
-            "unknown".to_string(),
-            vec!["parse-incomplete".to_string()],
-        );
+    if let Some(reason) = direct_coverage_gap(routine) {
+        return (Vec::new(), "unknown".to_string(), vec![reason.to_string()]);
     }
 
     // Variable index for value-source classification + receiverTypeOf. Built from
@@ -2046,6 +2051,14 @@ struct DirectCoverage {
 }
 type RoutineDirectCoverage = HashMap<String, DirectCoverage>;
 
+impl DirectCoverage {
+    /// A direct status that makes every cone holding this routine incomplete
+    /// ([`coverage_cone_for_scc`], [`AbsenceCones`]).
+    fn is_hole(&self) -> bool {
+        self.direct_status == "partial" || self.direct_status == "unknown"
+    }
+}
+
 /// A coverage cone (includes self). Mirrors `CoverageCone`.
 #[derive(Debug, Clone)]
 struct CoverageCone {
@@ -3039,7 +3052,7 @@ fn coverage_cone_for_scc(
             reason_set.insert(shared("object-run-unresolved"));
         }
         if let Some(c) = cov.get(m)
-            && (c.direct_status == "partial" || c.direct_status == "unknown")
+            && c.is_hole()
         {
             complete = false;
             unknown_set.insert(shared(m));
@@ -3073,6 +3086,136 @@ fn coverage_cone_for_scc(
         complete,
         reasons: reason_set.into_iter().collect(),
         unknown_targets: unknown_set.into_iter().collect(),
+    }
+}
+
+/// ENG-679: per routine, the cone facts `query touches` decides an absence
+/// with, folded once over the SAME graph the capability cone composes on (the
+/// Cone payload `rel.cone()`, dead sites left out, Tarjan over it), so `up`
+/// can say "does not touch" for every caller without a cone per caller, and
+/// `down` reads the same facts for its root. Per SCC:
+/// - `complete`: the cone's inherited coverage is complete, the rule of
+///   [`coverage_cone_for_scc`] (a member with an unresolved object run or a
+///   [`DirectCoverage::is_hole`] status, or an incomplete successor, makes it
+///   partial). Down's counterpart: the digest entry's `coverage_status`.
+/// - `dep_reach`: the cone reaches a non-primary routine whose own cone has a
+///   db effect ([`super::summary_runner::has_direct_db_effect`]). Down's
+///   `dependency-depth` reason reads this same fact for its root.
+/// - `unmodelled_write`: the cone holds a live call of a builtin that may write
+///   a table no operation fact stands for (`PCallSiteRare::unmodelled_table_write`:
+///   `DataTransfer`, an XmlPort import, a .NET call), in any app. No index sees
+///   that write, so neither side may say `no` (`unmodelled-write`).
+pub(crate) struct AbsenceCones {
+    scc_of: HashMap<String, usize>,
+    complete: Vec<bool>,
+    dep_reach: Vec<bool>,
+    unmodelled_write: Vec<bool>,
+}
+
+/// One routine's [`AbsenceCones`] facts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AbsenceCone {
+    pub complete: bool,
+    pub dep_reach: bool,
+    pub unmodelled_write: bool,
+}
+
+impl AbsenceCones {
+    pub(crate) fn build(model: &Model, rel: &super::exec_relation::ExecRelation) -> Self {
+        let _s = crate::engine::perf_trace::span("query", "query.absence_cones");
+        let routines = &model.workspace.routines;
+        let dead = DeadSites::of(routines);
+        // The direct coverage as `det_cone_inputs_over` builds it: a row is a
+        // hole when its body is unreadable or an uncertainty edge out of it
+        // (not at a dead site) folds a reason in; an id is one when any row is
+        // (`least_complete`).
+        let uncertainty = coverage_hole_reasons(rel.uncertainty_all(), &dead);
+        let mut hole: HashSet<&str> = HashSet::new();
+        let mut effect: HashSet<&str> = HashSet::new();
+        let mut foreign: HashSet<&str> = HashSet::new();
+        let mut unmodelled: HashSet<&str> = HashSet::new();
+        for r in routines {
+            let id = r.id.as_str();
+            if r.call_sites.iter().any(|cs| {
+                cs.rare.as_ref().is_some_and(|x| x.unmodelled_table_write)
+                    && !dead.contains(id, Some(cs.id.as_str()))
+            }) {
+                unmodelled.insert(id);
+            }
+            if direct_coverage_gap(r).is_some()
+                || uncertainty.get(id).is_some_and(|s| !s.is_empty())
+            {
+                hole.insert(id);
+            }
+            if super::summary_runner::has_direct_db_effect(r) {
+                effect.insert(id);
+            }
+            if model.routine_role(r) != Role::Primary {
+                foreign.insert(id);
+            }
+        }
+        drop(uncertainty);
+        let nodes: Vec<String> = routines.iter().map(|r| r.id.clone()).collect();
+        let g = build_typed_edge_graph(rel.cone(), &nodes, &dead);
+        drop(nodes);
+        let adjacency: HashMap<String, Vec<String>> = g
+            .outgoing
+            .iter()
+            .map(|(from, list)| (from.clone(), list.iter().map(|e| e.to.clone()).collect()))
+            .collect();
+        let scc = tarjan_scc(&SccInputGraph {
+            nodes: &g.nodes,
+            edges_by_from: &adjacency,
+        });
+        drop(adjacency);
+        let n = scc.sccs.len();
+        let (mut complete, mut touches, mut dep_reach, mut unmodelled_write) = (
+            vec![true; n],
+            vec![false; n],
+            vec![false; n],
+            vec![false; n],
+        );
+        // Reverse-topological: every successor SCC is settled first.
+        for (i, s) in scc.sccs.iter().enumerate() {
+            let (mut c, mut t, mut d, mut u) = (true, false, false, false);
+            for m in &s.members {
+                let m = m.as_str();
+                if g.unresolved_sources.contains(m) || hole.contains(m) {
+                    c = false;
+                }
+                t |= effect.contains(m);
+                u |= unmodelled.contains(m);
+                for e in g.outgoing.get(m).into_iter().flatten() {
+                    let Some(&y) = scc.scc_id_by_routine.get(&e.to) else {
+                        continue;
+                    };
+                    if y != i {
+                        c &= complete[y];
+                        t |= touches[y];
+                        d |= dep_reach[y];
+                        u |= unmodelled_write[y];
+                    }
+                }
+            }
+            // A non-primary member reaches its whole SCC's cone.
+            d |= t && s.members.iter().any(|m| foreign.contains(m.as_str()));
+            (complete[i], touches[i], dep_reach[i], unmodelled_write[i]) = (c, t, d, u);
+        }
+        AbsenceCones {
+            scc_of: scc.scc_id_by_routine,
+            complete,
+            dep_reach,
+            unmodelled_write,
+        }
+    }
+
+    /// `id`'s facts; `None` for a routine not in the cone graph.
+    pub(crate) fn of(&self, id: &str) -> Option<AbsenceCone> {
+        self.scc_of.get(id).map(|&i| AbsenceCone {
+            complete: self.complete[i],
+            dep_reach: self.dep_reach[i],
+            unmodelled_write: self.unmodelled_write[i],
+        })
     }
 }
 

@@ -182,6 +182,8 @@ impl UncertaintyLite {
 fn alias_capped_by(kind: &str) -> &'static [&'static str] {
     match kind {
         "ambiguous-overload" | "member-not-found" => &["unresolved-call"],
+        // ENG-679: a method call that may bind a table procedure the cone does not follow.
+        crate::engine::l4::combined_graph::METHOD_MAYBE_NOT_FOLLOWED => &["unresolved-call"],
         // ENG-266: a platform call the resolver could not bind.
         "binding-undecided" => &["unresolved-call"],
         "external-target" | "missing-dep-package" => &["opaque-callee"],
@@ -671,10 +673,11 @@ codeunit 50292 "E287 Install"
 
     /// sol r1 finding 1: d46's walk follows the `Maybe` method edge to the
     /// table's `Find`, which runs a codeunit by a runtime id and commits. The
-    /// typed cone does not carry that edge, so the trigger's coverage record
-    /// reads complete (both hand-checked below). The finding must keep the
-    /// walk's `dynamic-dispatch` cap, as on master. Break: d46 reads the
-    /// coverage record alone -> `likely`, no label.
+    /// typed cone does not carry that edge. Since ENG-679 that dropped edge is a
+    /// coverage hole (`method-maybe-not-followed`), so the trigger's coverage
+    /// record reads partial (both hand-checked below); before, it read complete.
+    /// The finding must keep the walk's `dynamic-dispatch` cap, as on master.
+    /// Break: d46 reads the coverage record alone -> no `dynamic-dispatch` label.
     #[test]
     fn eng287_d46_keeps_the_walks_cap_behind_an_edge_the_cone_drops() {
         let model = eng287_model(ENG287_SHADOW);
@@ -703,10 +706,15 @@ codeunit 50292 "E287 Install"
                 .get(&trigger.id)
                 .and_then(|s| s.coverage.as_ref())
                 .expect("precondition: the trigger has a coverage record");
+            // ENG-679: the edge the cone drops is a hole of its own.
+            let reasons: Vec<&str> = cov.reasons.iter().map(AsRef::as_ref).collect();
             assert_eq!(
-                cov.inherited_status.as_str(),
-                "complete",
-                "precondition: the trigger's cone misses Find's hole: {cov:#?}"
+                (cov.inherited_status.as_str(), reasons.as_slice()),
+                (
+                    "partial",
+                    &[crate::engine::l4::combined_graph::METHOD_MAYBE_NOT_FOLLOWED][..]
+                ),
+                "precondition: the trigger's cone marks the dropped edge: {cov:#?}"
             );
         }
         let found = eng287_findings_of(&model, "d46-commit-in-lifecycle");

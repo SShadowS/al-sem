@@ -1896,6 +1896,7 @@ impl<'a> SpineCtx<'a> {
                                 ternary_holders,
                                 consistent: None,
                                 under_with,
+                                unmodelled_table_write: false,
                             })
                         });
                 self.site_exprs.calls.push(expr_ix);

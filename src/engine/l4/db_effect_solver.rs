@@ -870,6 +870,7 @@ pub(crate) fn is_callsite_local_kind(kind: &str) -> bool {
             | super::combined_graph::UNREADABLE_SUBSCRIBER
             | super::combined_graph::RECORD_TABLE_UNRESOLVED
             | super::combined_graph::SOURCE_LOST
+            | super::combined_graph::METHOD_MAYBE_NOT_FOLLOWED
     )
 }
 
@@ -3158,7 +3159,19 @@ pub(crate) mod tests {
                 db_effects: Vec::new(),
                 in_recursive_cycle: false,
                 has_unresolved_calls: false,
-                uncertainties: vec![member_not_found, generic],
+                uncertainties: vec![
+                    member_not_found,
+                    generic,
+                    // ENG-679: the solver follows a Maybe method edge, so this kind stays local.
+                    Uncertainty {
+                        kind: crate::engine::l4::combined_graph::METHOD_MAYBE_NOT_FOLLOWED
+                            .to_string(),
+                        callsite_id: Some("ext_cs2".to_string()),
+                        operation_id: None,
+                        routine_id: None,
+                        interface_name: None,
+                    },
+                ],
                 parameter_roles: Vec::new(),
             },
         );
@@ -3197,6 +3210,12 @@ pub(crate) mod tests {
         assert!(
             !a_uncertainties.iter().any(|u| u.kind == "member-not-found"),
             "callsite-local kind must be filtered from the inherited union: {a_uncertainties:?}"
+        );
+        assert!(
+            !a_uncertainties
+                .iter()
+                .any(|u| u.kind == crate::engine::l4::combined_graph::METHOD_MAYBE_NOT_FOLLOWED),
+            "ENG-679's Maybe kind is callsite-local too: {a_uncertainties:?}"
         );
         assert_eq!(
             facts
