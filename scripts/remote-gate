@@ -179,7 +179,85 @@ gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run 
 # (An assume-unchanged or skip-worktree entry: ci-steps' remote_attempt runs locally
 # before it starts this, TLS-291 item 2; its hidden_flags is the one check.)
 tmp="$(mktemp -d)" || local_run "no temp folder (mktemp -d failed)"
-trap 'rm -rf "$tmp"' EXIT
+# ⟨TLS-374⟩ Flow marks, only with FLOW_CARD=<card> set: this attempt (`laptop-gate`, from
+# here to this script's exit, with its exit code; a lane marks its whole `gate` step
+# itself, a fallback's local run included), and its wait in gate-cmd's queue
+# (`wait-gate`: from gate-cmd's first line, when that is "waiting for the run ahead", to
+# the next line, the run's first output; read from the saved output each second by a
+# watcher beside the run). Never part of the result: each mark is bounded (about 6 s),
+# its failure is one warning line on stderr, the watcher reads only the saved output,
+# and the attempt's end is marked from the EXIT trap, after every decision, so the exit,
+# receipt and the deadline are as without them. Only an `exit` of this script (the
+# wrapper below) is marked: an attempt a signal ends at any point is left open, so the
+# trap starts no process after a group kill and logs no made-up rc. The run id has a
+# random part: two containers' PIDs can be equal. ⟨sol r2⟩ No marks at all when the log
+# is this run's receipt or count file (marks there would break them).
+flow_on=0 fw="" flow_exiting=0 flow_run="${sha:0:12}.$$.${SRANDOM:-$RANDOM$RANDOM}"
+exit() {
+    local rc=$? # a bare `exit` keeps the last status, as the builtin does
+    flow_exiting=1
+    builtin exit "${1:-$rc}"
+}
+flow() {
+    timeout --foreground -k 1 5 "$(dirname "$(realpath "$0")")/flow-mark" "$FLOW_CARD" "$@" \
+        --run "$flow_run" >/dev/null 2>&1 \
+        || say "flow-mark $FLOW_CARD $1 $2 failed (ignored; the run is unchanged)"
+    return 0
+}
+# Its stdin is a pipe whose only writer is this script's fd 9 (closed for every command
+# of the run): EOF on it, when the trap closes fd 9 or this script ends, stops it.
+flow_watch() {
+    local state=0 lines stop=0 n first
+    while :; do
+        lines=$(wc -l <"$tmp/out" 2>/dev/null) || lines=0
+        # Only gate-cmd's own first line (a test's output may repeat the words later);
+        # ssh's own warnings, merged in from its stderr, may come before it.
+        if ((state == 0)); then
+            first=$(grep -n -m 1 -v '^Warning: ' "$tmp/out" 2>/dev/null) || first=""
+            n=${first%%:*}
+            if [[ -n "$first" ]] && ((lines >= n)); then
+                if [[ "${first#*:}" == "gate-cmd: waiting for the run ahead"* ]]; then
+                    flow wait-gate start
+                    state=1
+                else
+                    state=2
+                fi
+            fi
+        fi
+        if ((state == 1 && lines > n)); then flow wait-gate end; state=2; fi
+        # Decided (no queue, or its end marked): no more reads of the output; EOF only.
+        if ((state == 2)); then
+            while read -r _; do :; done
+            return 0
+        fi
+        # Seen after the look above, so the output is read once more after the stop.
+        ((!stop)) || break
+        read -r -t 1 _ || (($? > 128)) || stop=1
+    done
+    # Ended (or stopped) while still queued.
+    ((state != 1)) || flow wait-gate end --detail "ended in the queue"
+}
+flow_finish() { # <this script's exit code>
+    ((flow_on && flow_exiting)) || return 0
+    if [[ -n "$fw" ]]; then
+        # The watcher's EOF. Nothing else holds fd 9 (the run's commands have `9>&-`), so
+        # the wait is bounded by its last read (1 s) and marks.
+        exec 9>&-
+        wait "$fw" 2>/dev/null
+    fi
+    flow laptop-gate end --rc "$1" --detail "$request $sha"
+}
+trap 'flow_finish $?; rm -rf "$tmp"' EXIT
+if [[ -n "${FLOW_CARD:-}" ]]; then
+    flow_log=$(realpath -m -- "${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}")
+    if [[ "$flow_log" == "$(realpath -m -- "$receipt")" || "$flow_log" -ef "$receipt" ||
+        (-n "$count_file" && ("$flow_log" == "$(realpath -m -- "$count_file")" || "$flow_log" -ef "$count_file")) ]]; then
+        say "FLOW_LOG is this run's receipt or count file: no flow marks"
+    else
+        flow_on=1
+        flow laptop-gate start --detail "$request $sha"
+    fi
+fi
 # r2: no git URL rewrite (insteadOf, pushInsteadOf) may send a push elsewhere. ⟨TLS-322⟩
 # Both addresses; --null keeps a value with a space whole; exit 1 is "none set", any other
 # failure is no answer.
@@ -232,12 +310,20 @@ if ((prc != 0)); then
     exit "$prc"
 fi
 
+if ((flow_on)); then
+    # ⟨TLS-374⟩ The watcher (flow_watch above), fed by fd 9; set up before the time left
+    # is read (sol r2), so its setup is no part of the run's budget.
+    : >"$tmp/out"
+    exec 9> >(flow_watch)
+    fw=$!
+fi
 left=$((deadline - SECONDS))
 ((left > 0)) || unavailable 75 "no end within $cap s (the push)"
 say "testing $sha (tree $claim, grammar $gsha) on $host: $request"
 # --foreground keeps timeout and ssh in ci-steps' process group: a group kill (queued
-# at gate-cmd or running) reaches them. Without it timeout makes its own group.
-timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "$request $sha $gsha" 2>&1 | tee "$tmp/out"
+# at gate-cmd or running) reaches them. Without it timeout makes its own group. `9>&-`:
+# no command of the run holds the watcher's pipe open.
+timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "$request $sha $gsha" 2>&1 9>&- | tee "$tmp/out" 9>&-
 st=("${PIPESTATUS[@]}")
 rc=${st[0]}
 last="$(tail -n 1 "$tmp/out")"
@@ -282,3 +368,5 @@ kind=${request#run-task }
 printf 'repo=%s sha=%s tree=%s grammar=%s request=%s\n' "$repo" "$sha" "$claim" "$gsha" "$kind" >"$receipt" \
     || { say "cannot write the receipt to $receipt: not green"; exit 1; }
 say "PASS on the laptop: $last"
+# Through the `exit` wrapper: a deliberate end (TLS-374's flow marks).
+exit 0

@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: none
+# scripts/flow-mark — log a lane's flow phases, and report per-phase totals (TLS-374).
+#
+#   scripts/flow-mark <card> <phase> start|end|mark [--rc N] [--detail TEXT] [--run ID] [--at ISO-UTC]
+#   scripts/flow-mark report [<card>]
+#
+# One JSON line per event goes to ${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}, the log
+# scripts/land writes its own `step: land` rows to:
+#   {"ts": "<UTC, seconds>", "issue": "<card>", "step": "lane", "run_id": "<ID or ->",
+#    "phase": "<phase>", "event": "start|end|mark", "rc": N, "detail": "TEXT"}
+# <card> is a card id (`TLS-374`, `ENG-670`). The phase names lanes use: plan, wait-build
+# (waiting for a build turn), build (a cargo turn), gate (a whole gate step, its local
+# fallback included), review, fix, ba, speed, presubmit, wait-land (ready until landed).
+# Others are allowed. remote-gate marks two itself when FLOW_CARD is set: laptop-gate
+# (its attempt on the gate container) and wait-gate (queued there); a lane does not
+# mark those by hand.
+#
+# ⟨TLS-374⟩ Why a new one: /work/.al-sem/flow-mark (2026-10-22) passed the issue to jq
+# with --argjson, so every card id (not a number) failed, and lanes stopped logging.
+#
+# TEXT is cut to 500 characters. The log must be a plain file (or not exist yet) outside
+# any git work tree: a FIFO blocks its writer, and a file in a checkout makes a gate's
+# tree unclean, so the gate records no pass.
+#
+# `report` prints, per card (or only <card>), the card's span from its first to its last
+# event; then each step and phase's total minutes over its start/end pairs (paired by
+# run id), the number of pairs, and "open" when a start has no end yet. Rows of any step
+# count (land's included); an end with no start, and a row whose ts is no UTC time, are
+# ignored.
+#
+# Exit: 0 written (or reported); 2 bad arguments; 1 the log could not be written. A
+# caller that must not fail on logging (remote-gate) ignores the exit and keeps going.
+set -euo pipefail
+log=${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}
+
+usage() {
+    echo "usage: scripts/flow-mark <card> <phase> start|end|mark [--rc N] [--detail TEXT] [--run ID] [--at ISO-UTC]" >&2
+    echo "       scripts/flow-mark report [<card>]" >&2
+    exit 2
+}
+command -v jq >/dev/null || { echo "flow-mark: jq is needed" >&2; exit 1; }
+
+if [[ "${1:-}" == report ]]; then
+    (($# <= 2)) || usage
+    [[ -f "$log" ]] || { echo "flow-mark: no log at $log" >&2; exit 1; }
+    # Lines that are not JSON objects (a torn or foreign line) are skipped, not fatal.
+    # So are rows whose ts is not a UTC time jq can read (a foreign or hand-made row).
+    # Other fields are read as text, whatever their JSON type. A batched landing's rows
+    # name all its cards (`TLS-1,TLS-2`): each card's report counts them.
+    jq -Rr 'fromjson? | objects' "$log" | jq -rs --arg card "${2:-}" '
+        map(select(.ts and .phase and .event
+                and ((.ts | strings | try fromdateiso8601 catch null) != null))
+            | .issue = (.issue // "" | tostring) | .step = (.step // "" | tostring)
+            | .phase = (.phase | tostring) | .event = (.event | tostring)
+            | select($card == "" or any(.issue | split(",")[]; (.) == $card))
+            | if $card == "" then (.) else .issue = $card end)
+        | sort_by(.ts)
+        | group_by(.issue)[]
+        | .[0].issue as $c
+        | (reduce .[] as $e ({open: {}, tot: {}};
+            ($e.step + " " + $e.phase) as $p
+            | ($p + "|" + ($e.run_id // "-" | tostring)) as $k
+            | if $e.event == "start" then .open[$k] = $e.ts
+              elif $e.event == "end" and .open[$k] then
+                .tot[$p].s += (($e.ts | fromdateiso8601) - (.open[$k] | fromdateiso8601))
+                | .tot[$p].n += 1 | del(.open[$k])
+              else (.) end)) as $r
+        | ([$r.open | keys[] | split("|")[0]] | unique) as $openp
+        | "\($c)  span \((((.[-1].ts | fromdateiso8601) - (.[0].ts | fromdateiso8601)) / 60 * 10 | floor) / 10) min  (\(.[0].ts) .. \(.[-1].ts))",
+          (([$r.tot | keys[]] + $openp | unique)[] as $p
+           | "  \($p)  \(((($r.tot[$p].s // 0) / 60 * 10) | floor) / 10) min  x\($r.tot[$p].n // 0)\(if ($openp | index($p)) then "  open" else "" end)")'
+    exit 0
+fi
+
+(($# >= 3)) || usage
+card=$1 phase=$2 event=$3
+shift 3
+[[ "$card" =~ ^[A-Z][A-Z0-9]{0,15}-[0-9]{1,9}$ ]] || { echo "flow-mark: '$card' is no card id (like TLS-374)" >&2; usage; }
+[[ "$phase" =~ ^[a-z][a-z0-9-]{0,39}$ ]] || { echo "flow-mark: '$phase' is no phase name (lower case, digits, -)" >&2; usage; }
+case "$event" in start | end | mark) ;; *) usage ;; esac
+rc="" detail="" run="-" at=""
+while (($#)); do
+    case "$1" in
+        --rc) [[ "${2:-}" =~ ^-?[0-9]+$ ]] || usage; rc=$2 ;;
+        --detail) [[ $# -ge 2 ]] || usage; detail=$2 ;;
+        --run) [[ "${2:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage; run=$2 ;;
+        --at) [[ "${2:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || usage; at=$2 ;;
+        *) usage ;;
+    esac
+    shift 2
+done
+[[ -n "$at" ]] || at=$(date -u +%FT%TZ)
+# A real date and time (2026-13-01 has the shape): `report` must be able to read it.
+jq -en --arg t "$at" '$t | fromdateiso8601' >/dev/null 2>&1 || { echo "flow-mark: '$at' is no UTC time" >&2; usage; }
+# Each row stays one short line (well under 4 KiB), written whole by one write.
+detail=${detail:0:500}
+# Only a plain file (or none yet), and never inside a git work tree: a FIFO would block
+# the open, and a file in a checkout would make a gate's tree unclean (no gate record).
+if [[ -e "$log" && ! -f "$log" ]]; then
+    echo "flow-mark: $log is not a plain file" >&2
+    exit 1
+fi
+# ⟨sol r2⟩ One name only: a hard link's other name may be inside a checkout.
+if [[ -e "$log" ]] && [[ "$(stat -L -c %h -- "$log" 2>/dev/null)" != 1 ]]; then
+    echo "flow-mark: $log has other names (hard links)" >&2
+    exit 1
+fi
+# By the real path (a symlink's target), and by looking for a .git entry in each folder
+# up to / (no git call: neither GIT_* variables nor an ownership refusal can hide a
+# checkout; a path inside a .git folder is caught by the folder above it).
+d=$(dirname "$(realpath -m -- "$log")")
+while :; do
+    if [[ -e "$d/.git" ]]; then
+        echo "flow-mark: $log is inside a git work tree ($d)" >&2
+        exit 1
+    fi
+    [[ "$d" != / ]] || break
+    d=$(dirname "$d")
+done
+line=$(jq -nc --arg ts "$at" --arg card "$card" --arg run "$run" --arg phase "$phase" \
+    --arg event "$event" --arg rc "$rc" --arg detail "$detail" \
+    '{ts: $ts, issue: $card, step: "lane", run_id: $run, phase: $phase, event: $event}
+     + (if $rc == "" then {} else {rc: ($rc | tonumber)} end)
+     + (if $detail == "" then {} else {detail: $detail} end)')
+# One whole line per append: a short line written by one write to a file opened for
+# append (land's rows are such appends too, with no lock), so concurrent writers never
+# interleave. The lock only orders flow-mark's own writers; held over 2 s, we write anyway
+# (well inside remote-gate's 5 s bound on each mark).
+if ! { exec {fd}>>"$log"; } 2>/dev/null; then
+    echo "flow-mark: cannot open $log" >&2
+    exit 1
+fi
+flock -w 2 "$fd" 2>/dev/null || true
+printf '%s\n' "$line" >&"$fd" || { echo "flow-mark: cannot write $log" >&2; exit 1; }

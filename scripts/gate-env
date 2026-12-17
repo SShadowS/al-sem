@@ -181,8 +181,11 @@ GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "CARGO_TARGET_DIR", "CDO_SLOT_
 # TMPDIR (TLS-316): where ci-steps makes and collects perf-bounds' private snapshot folders.
 # KRAKEN_TARGET (TLS-323): the machine's name, set by kraken; off x86-64, scripts/timed-hosts' entries name it.
 # KRAKEN_AGENT (TLS-330): cdo-gate only prints the name, in the command that asks the owner.
+# FLOW_CARD (TLS-374): the card remote-gate logs its flow marks under; no result reads it. Not
+# ALSEM_: cdo-gate's pass records refuse every ALSEM_ name, and it keys no record or stamp.
 GATE_ENV_KEPT = ("CARGO_HOME", "CDPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
-                 "CLAUDE_PROJECT_DIR", "HOME", "KRAKEN_AGENT", "KRAKEN_TARGET", "PATH", "TMPDIR", "USERPROFILE")
+                 "CLAUDE_PROJECT_DIR", "FLOW_CARD", "HOME", "KRAKEN_AGENT", "KRAKEN_TARGET", "PATH", "TMPDIR",
+                 "USERPROFILE")
 
 # Every file that reads the environment by computed key, and what it reads.
 COMPUTED_READS = {
