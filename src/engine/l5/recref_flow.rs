@@ -322,6 +322,17 @@ pub(crate) struct RecRefFlow<'a> {
 #[cfg(test)]
 pub(crate) type EvaluateHook = Arc<dyn Fn(u64) + Send + Sync>;
 
+#[cfg(test)]
+thread_local! {
+    /// Tests (ENG-695): this thread's reads of an in-progress evaluation (a cycle).
+    static CYCLE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Tests (ENG-695): this thread's nested evaluations (each takes one unit of the budget).
+    static EVALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Tests (ENG-695): passes after which no routine value grew but a call's argument read was
+    /// stale (the late-growth shape).
+    static STALE_PASSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// One evaluation's key: the routine, its tracked parameters' input tables,
 /// its instance's globals.
 type EvalKey = (usize, Vec<(u32, Val)>, Vec<(Arc<str>, Val)>);
@@ -333,6 +344,11 @@ struct EvalState {
     memo: HashMap<EvalKey, HashMap<String, Val>>,
     /// ENG-159 Part A: each evaluated key's latest [`Timeline`].
     timelines: HashMap<EvalKey, Timeline>,
+    /// ENG-695: each positional key's latest per-fact values (`fixed`, `passed`), the start of its
+    /// next evaluation.
+    fact_memo: HashMap<EvalKey, (Vec<Val>, Vec<Val>)>,
+    /// ENG-695: depth or budget cuts so far (a cut evaluation keeps no `fact_memo` entry).
+    cuts: u64,
     in_progress: HashSet<EvalKey>,
     /// An in-progress value was read, or a memo value grew, this iteration.
     read_partial: bool,
@@ -926,6 +942,8 @@ impl<'a> RecRefFlow<'a> {
         };
         if st.in_progress.contains(&key) {
             st.read_partial = true;
+            #[cfg(test)]
+            CYCLE_READS.with(|c| c.set(c.get() + 1));
             return st
                 .memo
                 .get(&key)
@@ -933,9 +951,13 @@ impl<'a> RecRefFlow<'a> {
                 .unwrap_or_else(|| self.initial_vals(i, inputs));
         }
         if depth > EVAL_DEPTH || st.budget == 0 {
+            st.cuts += 1;
             return all_top();
         }
         st.budget -= 1;
+        #[cfg(test)]
+        EVALS.with(|c| c.set(c.get() + 1));
+        let cuts_before = st.cuts;
         st.in_progress.insert(key.clone());
         let mut vals = self.initial_vals(i, inputs);
         if let Some(prev) = st.memo.get(&key) {
@@ -962,11 +984,47 @@ impl<'a> RecRefFlow<'a> {
                     (a.start_line, a.start_column)
                 })
                 .collect();
-            let mut fixed_vals: Vec<Val> = vec![empty_val(); f.fixed.len()];
-            let mut passed_vals: Vec<Val> = vec![empty_val(); f.passed.len()];
+            // ENG-695: each fact's own value starts from this key's previous evaluation, as
+            // `vals` does (an earlier value never exceeds the fixed point), so a re-evaluation's
+            // first pass does not see every fact grow from empty again. Only an evaluation with
+            // no depth or budget cut below it keeps a seed (see where `fact_memo` is written): a
+            // cut leaves Top that a later, shallower evaluation of the key may compute finite
+            // (sol), and from empty it does, as today. Nothing crosses to another `evaluate`:
+            // `fact_memo`, like `memo`, lives in its local `EvalState`.
+            let (mut fixed_vals, mut passed_vals): (Vec<Val>, Vec<Val>) = match st
+                .fact_memo
+                .get(&key)
+                .filter(|(a, b)| a.len() == f.fixed.len() && b.len() == f.passed.len())
+            {
+                Some((a, b)) => (a.clone(), b.clone()),
+                None => (
+                    vec![empty_val(); f.fixed.len()],
+                    vec![empty_val(); f.passed.len()],
+                ),
+            };
             // The facts in source order (those with no position first): a positional routine has
             // no loop, so a read at `p` sees only facts before it, each already this pass's
-            // value. One pass settles them; no extra pass re-evaluates the callees.
+            // value. The exception is a call's argument read (`arg_reach`): it sees the facts
+            // inside the call's span (a nested call's write-back, `Outer(X, Inner(X, A))`) and,
+            // at a start it shares (`F(R).G()`), a fact there, its own write-back included. Those
+            // come after the read in this order, so the read may be STALE. After each pass such
+            // a call's argument values are read again; when one differs the loop runs again even
+            // if no routine value grew (ENG-695).
+            //
+            // Why that stopping rule reaches a fixed point of the routine's own reads, with its
+            // callees' answers held as they were on the last pass (ENG-683 C relies on it): a pass
+            // that ends with no routine value grown and no stale argument read would compute the
+            // same again. A read of an earlier fact in this order (`pos_val` through
+            // `reaches`) sees that fact recomputed after its own inputs in the same pass. A read
+            // of the routine's values (`conds_hold`, `val_of_text`, a non-positional argument)
+            // sees nothing new, since no routine value grew. A call's argument read was checked
+            // against the pass's final fact values. A callee is evaluated again on each pass, from
+            // those same inputs; the memo of a key still in progress is written only when it ends,
+            // so a cycle's read is the same too. This pass alone is not the whole fixed point.
+            // Two cases are handled outside this loop: a callee that learns more through a cycle
+            // on its next run sets `read_partial` and `grew`, and `evaluate` runs another round (up
+            // to its round cap); a callee cut off by the depth or the budget gives Top, which only
+            // widens.
             // `(is_passed, index)`.
             let mut order: Vec<(bool, usize)> = (0..f.fixed.len())
                 .map(|n| (false, n))
@@ -982,6 +1040,51 @@ impl<'a> RecRefFlow<'a> {
                 };
                 order.sort_by_key(|e| at(e));
             }
+            // ENG-695: what passed fact `n`'s call reads for its tracked argument variables, under
+            // the facts' current values.
+            let arg_reads = |n: usize, fixed_vals: &[Val], passed_vals: &[Val]| {
+                let cs = &r.call_sites[f.passed[n].0];
+                let seen = arg_reach(f, cs);
+                cs.argument_texts
+                    .iter()
+                    .filter_map(|a| {
+                        let w = text_key(f, a);
+                        matches!(f.tracked.get(&w), Some(VarKind::Param(_) | VarKind::Local)).then(
+                            || {
+                                let v = pos_val(
+                                    f,
+                                    &entry_vals,
+                                    fixed_vals,
+                                    passed_vals,
+                                    &passed_at,
+                                    &w,
+                                    &seen,
+                                );
+                                (w, v)
+                            },
+                        )
+                    })
+                    .collect::<Vec<(String, Val)>>()
+            };
+            // ENG-695: whether call `n`'s argument read may see a fact later in the order: one
+            // strictly inside its span, or a start it shares.
+            let may_be_stale: Vec<bool> = (0..f.passed.len())
+                .map(|n| {
+                    if !positional {
+                        return false;
+                    }
+                    let a = &r.call_sites[f.passed[n].0].source_anchor;
+                    let (s, e) = ((a.start_line, a.start_column), (a.end_line, a.end_column));
+                    f.shared_starts.contains(&s)
+                        || f.fixed
+                            .iter()
+                            .filter_map(|x| x.2)
+                            .chain(passed_at.iter().copied())
+                            .any(|q| s < q && q < e)
+                })
+                .collect();
+            // ENG-695: per passed fact, what its call read this pass (only where it may be stale).
+            let mut used: Vec<Option<Vec<(String, Val)>>> = vec![None; f.passed.len()];
             loop {
                 let mut changed = false;
                 let mut merge = |vals: &mut HashMap<String, Val>, v: &str, add: &Val| {
@@ -1027,24 +1130,11 @@ impl<'a> RecRefFlow<'a> {
                     // The arguments are what the caller's locals hold AT the call: only the
                     // call's own argument variables are read there (`callee_out`).
                     let at_vals: std::borrow::Cow<'_, HashMap<String, Val>> = if positional {
-                        let cs = &r.call_sites[*ci];
-                        let seen = arg_reach(f, cs);
+                        let reads = arg_reads(n, &fixed_vals, &passed_vals);
                         let mut m = vals.clone();
-                        for a in &cs.argument_texts {
-                            let w = text_key(f, a);
-                            if matches!(f.tracked.get(&w), Some(VarKind::Param(_) | VarKind::Local))
-                            {
-                                let v = pos_val(
-                                    f,
-                                    &entry_vals,
-                                    &fixed_vals,
-                                    &passed_vals,
-                                    &passed_at,
-                                    &w,
-                                    &seen,
-                                );
-                                m.insert(w, v);
-                            }
+                        m.extend(reads.iter().cloned());
+                        if may_be_stale[n] {
+                            used[n] = Some(reads);
                         }
                         std::borrow::Cow::Owned(m)
                     } else {
@@ -1059,7 +1149,18 @@ impl<'a> RecRefFlow<'a> {
                         }
                     }
                 }
-                if !changed {
+                // ENG-695: a call whose argument read differs from what the pass's final fact
+                // values give read a stale value.
+                let stale = (0..f.passed.len()).any(|n| {
+                    used[n]
+                        .as_ref()
+                        .is_some_and(|u| *u != arg_reads(n, &fixed_vals, &passed_vals))
+                });
+                #[cfg(test)]
+                if !changed && stale {
+                    STALE_PASSES.with(|c| c.set(c.get() + 1));
+                }
+                if !changed && !stale {
                     break;
                 }
             }
@@ -1083,6 +1184,13 @@ impl<'a> RecRefFlow<'a> {
                     )
                     .collect();
                 st.timelines.insert(key.clone(), timeline);
+                // A cut below this evaluation may have left Top in a fact that a later, uncut
+                // evaluation of the key (a shallower one) computes finite: keep no seed then.
+                if st.cuts == cuts_before {
+                    st.fact_memo.insert(key.clone(), (fixed_vals, passed_vals));
+                } else {
+                    st.fact_memo.remove(&key);
+                }
             }
         }
         st.in_progress.remove(&key);
@@ -2916,5 +3024,437 @@ mod eng382_tests {
         assert!(!is_platform_run_site(&save(PlatformBinding::Undecided)));
         assert!(writes_arguments(&evaluate(PlatformBinding::Platform)));
         assert!(!writes_arguments(&evaluate(PlatformBinding::Declared)));
+    }
+}
+
+#[cfg(test)]
+mod eng695_tests {
+    use super::*;
+    use crate::engine::l5::literal_reach::KeptElsewhere;
+
+    const SOURCE: &str = r#"table 50695 "SR G" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50696 "SR T" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50697 "SR Other" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+codeunit 50698 "SR Flow"
+{
+    procedure Root(G: RecordRef)
+    var
+        A: RecordRef;
+        X: RecordRef;
+        Y: RecordRef;
+        TG: Record "SR G";
+        TT: Record "SR T";
+    begin
+        case G.Number of
+            Database::"SR G":
+                A.GetTable(TT);
+        end;
+        Outer(X, Inner(X, A), Y);
+        G.GetTable(TG);
+        A.GetTable(TT);
+        X.GetTable(TT);
+    end;
+
+    procedure Cycle(var A: RecordRef; var Y: RecordRef)
+    var
+        X: RecordRef;
+        TG: Record "SR G";
+        TT: Record "SR T";
+    begin
+        Cycle(A, Y);
+        Outer(X, Inner(X, A), Y);
+        case Y.Number of
+            Database::"SR G":
+                X.GetTable(TG);
+        end;
+        A.GetTable(TT);
+    end;
+
+    procedure CondCycle(var G: RecordRef; var Y: RecordRef)
+    var
+        A: RecordRef;
+        X: RecordRef;
+        TG: Record "SR G";
+        TT: Record "SR T";
+    begin
+        CondCycle(G, Y);
+        case G.Number of
+            Database::"SR G":
+                A.GetTable(TT);
+        end;
+        Outer(X, Inner(X, A), Y);
+        G.GetTable(TG);
+    end;
+
+    procedure NoCycle(var A: RecordRef; var Y: RecordRef)
+    var
+        X: RecordRef;
+        TG: Record "SR G";
+        TT: Record "SR T";
+    begin
+        Outer(X, Inner(X, A), Y);
+        case Y.Number of
+            Database::"SR G":
+                X.GetTable(TG);
+        end;
+        A.GetTable(TT);
+    end;
+
+    local procedure Inner(var X: RecordRef; A: RecordRef): Boolean
+    begin
+        X := A;
+        exit(true);
+    end;
+
+    local procedure Outer(X: RecordRef; B: Boolean; var Y: RecordRef)
+    begin
+        Y := X;
+    end;
+
+    procedure Shared(G: RecordRef)
+    var
+        A: RecordRef;
+        X: RecordRef;
+        Y: RecordRef;
+        TG: Record "SR G";
+        TT: Record "SR T";
+    begin
+        case G.Number of
+            Database::"SR G":
+                A.GetTable(TT);
+        end;
+        Pick(X, A).Take(X, Y);
+        G.GetTable(TG);
+        A.GetTable(TT);
+        X.GetTable(TT);
+    end;
+
+    procedure Pick(var X: RecordRef; A: RecordRef): Codeunit "SR Flow"
+    begin
+        X := A;
+    end;
+
+    procedure Take(X: RecordRef; var Y: RecordRef)
+    begin
+        Y := X;
+    end;
+}
+"#;
+
+    /// What `y` may hold after `name` runs, each parameter entering as `input(param name)`.
+    fn y_after(name: &str, input: impl Fn(&str) -> Val) -> Seen {
+        y_after_in(SOURCE, name, 2, input)
+    }
+
+    /// [`y_after`] over `source`, reading `y` at the call that passes it at position `y_pos`.
+    fn y_after_in(source: &str, name: &str, y_pos: usize, input: impl Fn(&str) -> Val) -> Seen {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            r#"{"id":"e6950695-0000-4000-8000-000000000695","name":"ENG695","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("src/Flow.al"), source).unwrap();
+        let (base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+            tmp.path(),
+            crate::engine::l4::cone_derived::WitnessScope::All,
+        );
+        let model = &base.resolved;
+        let flow = RecRefFlow::new(
+            model,
+            &tree.typed_edges,
+            tree.builtin_callsites(),
+            KeptElsewhere::Nothing,
+        );
+        assert!(flow.usable(), "precondition: the flow converged");
+        let r = model
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("precondition: {name} is a model routine"));
+        let i = flow.index_of(&r.stable_routine_id).unwrap();
+        assert!(flow.sensitive[i], "precondition: {name} is evaluated");
+        assert!(
+            flow.positional(i),
+            "precondition: {name} is read positionally"
+        );
+        let mut inputs: Vec<(u32, Val)> = flow.facts[i]
+            .tracked
+            .iter()
+            .filter_map(|(n, k)| match k {
+                VarKind::Param(p) => Some((*p, input(n))),
+                _ => None,
+            })
+            .collect();
+        inputs.sort();
+        CYCLE_READS.with(|c| c.set(0));
+        STALE_PASSES.with(|c| c.set(0));
+        EVALS.with(|c| c.set(0));
+        let (_, timeline) = flow
+            .evaluate(i, inputs, Vec::new())
+            .expect("precondition: the evaluation settles");
+        // The call reading `y` (`Outer(X, Inner(X, A), Y)`, `….Take(X, Y)`) is the only one
+        // passing it at `y_pos`.
+        let outer = flow.facts[i]
+            .passed
+            .iter()
+            .find(|(_, k, v)| *k == y_pos && v == "y")
+            .map(|(ci, _, _)| &r.call_sites[*ci].source_anchor)
+            .map(|a| (a.start_line, a.start_column))
+            .expect("precondition: the reading call passes y");
+        if name == "Shared" {
+            let s = (outer.0, outer.1);
+            assert!(
+                flow.facts[i].shared_starts.contains(&s),
+                "precondition: `Pick(X, A).Take(X, Y)` shares one start: {:?}",
+                flow.facts[i].shared_starts
+            );
+        }
+        let rows: Vec<&Val> = timeline
+            .iter()
+            .filter(|(v, at, _)| v == "y" && *at == Some(outer))
+            .map(|(_, _, val)| val)
+            .collect();
+        assert!(!rows.is_empty(), "precondition: Outer's row for y");
+        let outer_y = rows.iter().fold(empty_val(), |acc, v| union_val(&acc, v));
+        Seen {
+            y: outer_y,
+            cycle_reads: CYCLE_READS.with(|c| c.get()),
+            stale_passes: STALE_PASSES.with(|c| c.get()),
+            evals: EVALS.with(|c| c.get()),
+        }
+    }
+
+    /// What one evaluation gave `y`, and the shapes it went through.
+    #[derive(Debug)]
+    struct Seen {
+        y: Val,
+        cycle_reads: u64,
+        stale_passes: u64,
+        evals: u64,
+    }
+
+    fn holds_t(v: &Val) -> bool {
+        v.as_ref()
+            .is_some_and(|s| s.iter().any(|t| t.fold_identifier().contains("sr t")))
+    }
+
+    fn table(name: &str) -> Val {
+        Some(Arc::from([Arc::from(name)]))
+    }
+
+    /// ENG-695: `Outer` reads `X` before `Inner` (its nested argument) in the evaluation order,
+    /// and `A` gains `SR T` at `Inner` only on the second pass (the `case` reads `G`, which a
+    /// later line opens on `SR G`). No routine value grows on that pass (`A` and `X` already hold
+    /// `SR T` from the last lines), so the loop stopped there and `Outer` never read `Inner`'s
+    /// new write-back. The flow's own equations give `Y` `SR T`; the evaluation must reach that
+    /// fixed point (ENG-683 C's "never wider than today" needs it).
+    ///
+    /// Today's run gave `Outer`'s `Y` only `""`: a table the code cannot hold there (the `case`
+    /// sees `G`'s input, `SR Other`), so the fix widens this answer to the flow's own fixed point.
+    ///
+    /// Discrimination (2026-12-17): the loop breaking on `!changed` alone (no staleness check)
+    /// fails: `Y` = `[""]`, 1 stale pass; restored, passes (`Y` = `["", "sr t"]`).
+    #[test]
+    fn a_nested_write_back_read_late_reaches_the_outer_call() {
+        let s = y_after("Root", |_| table("sr other"));
+        assert!(
+            s.stale_passes > 0,
+            "precondition: a pass read a stale argument with no routine value grown: {s:?}"
+        );
+        assert!(
+            holds_t(&s.y),
+            "Y reaches SR T at the flow's own fixed point (its equations, not the code's run): {s:?}"
+        );
+    }
+
+    /// ENG-695 (the orchestrator: settle the cycle case by a test): `Cycle` calls itself first, so
+    /// `A` holds `SR T` at `Inner` for real (the inner activation opens it last), and `Y` may hold
+    /// `SR T` at `Outer`. The evaluation reads its own in-progress key, and the table reaches
+    /// `Outer`'s row; `NoCycle` (no recursive call) is the solver control that it came through
+    /// the cycle. Like the fixture, it has no recursion base case: it checks the flow's
+    /// equations, not that the recursion can run.
+    ///
+    /// Evidence (2026-12-17): today's rule (no staleness check, no seeding) stays green: `Outer`'s
+    /// `Y` = `["", "sr t"]` with 10 cycle reads and 1 stale pass it does not rerun; the fix gives
+    /// the same `Y`. `NoCycle` gives `[""]`.
+    #[test]
+    fn a_cycle_fed_write_back_reaches_the_outer_call() {
+        let s = y_after("Cycle", |_| table(""));
+        assert!(
+            s.cycle_reads > 0,
+            "precondition: the evaluation read its own in-progress key: {s:?}"
+        );
+        assert!(
+            holds_t(&s.y),
+            "Y may hold SR T through the recursion: {s:?}"
+        );
+        // The control: with no recursive call, `SR T` does not reach `Outer` (it is opened only
+        // after it), so `Outer`'s `SR T` above came through the cycle.
+        let c = y_after("NoCycle", |_| table(""));
+        assert!(
+            c.y.is_some() && !holds_t(&c.y),
+            "precondition: no cycle, a known value without SR T at Outer: {c:?}"
+        );
+    }
+
+    /// ENG-695 (the orchestrator: a cycle feeding a condition): `CondCycle` calls itself first,
+    /// and the inner activation opens `G` on `SR G` last, so for real `G` holds `SR G` at the
+    /// `case`, `A` takes `SR T`, and `Inner` hands it through `X` to `Outer`'s `Y`. The condition's
+    /// value arrives through the recursion. Today's rule must not miss `SR T` at `Outer`.
+    ///
+    /// Why it cannot be missed, by construction: a condition reads the routine's WHOLE value
+    /// (`conds_hold`), and growth of that value already forces another pass under today's rule,
+    /// so a condition fed by a cycle is never read stale. This test is the executable check of
+    /// that. Its limit: with no clean control (the last line's `G.GetTable` makes the `case` hold
+    /// even without the recursion), it shows no miss, not that the table came through the cycle.
+    ///
+    /// Evidence (2026-12-17): today's rule (no staleness check, no seeding) stays green: `Outer`'s
+    /// `Y` = `["", "sr g", "sr t"]` with 10 cycle reads and 1 stale pass it does not rerun; the fix
+    /// gives the same `Y`.
+    #[test]
+    fn a_cycle_fed_condition_reaches_the_outer_call() {
+        let s = y_after("CondCycle", |_| table(""));
+        assert!(
+            s.cycle_reads > 0,
+            "precondition: the evaluation read its own in-progress key: {s:?}"
+        );
+        assert!(
+            holds_t(&s.y),
+            "Y may hold SR T through the recursion and the case: {s:?}"
+        );
+    }
+
+    /// ENG-695 (sol r1): `Pick(X, A).Take(X, Y)` is two calls at one start (`shared_starts`).
+    /// `Take`'s argument read sees `Pick`'s write-back of `X` there (`arg_reach`), which may come
+    /// after it in the evaluation order, and `A` gains `SR T` at `Pick` only on the second pass
+    /// (the `case`, as in `Root`) while `A` and `X` already hold `SR T` as routine values. So only a
+    /// staleness check that includes a call at a shared start makes `Take` read `SR T`.
+    ///
+    /// Discrimination (2026-12-17): `may_be_stale` without the shared-start case fails this
+    /// test with Y = [""] and no stale pass; restored, it passes.
+    #[test]
+    fn a_shared_start_write_back_read_late_reaches_the_call() {
+        let s = y_after_in(SOURCE, "Shared", 1, |_| table("sr other"));
+        assert!(
+            holds_t(&s.y),
+            "Take's Y reaches SR T at the flow's own fixed point: {s:?}"
+        );
+    }
+
+    /// ENG-695 (review): a chain of 20 routines, each with the nested shape and then a call to
+    /// the next under the same input (`V` does not change between passes, so the next frame is
+    /// the same key). A frame's first evaluation needs a second pass (`Outer` read `Inner`'s
+    /// write-back stale), so the next frame is evaluated again under its key. That
+    /// re-evaluation starts from the key's previous fact values (`fact_memo`) and needs one
+    /// pass, as under today's rule: the chain costs O(N^2) evaluations. Starting from empty,
+    /// every re-evaluation read stale on its first pass and took two, 2^N in all.
+    ///
+    /// Discrimination (2026-12-17): with the fix, 400 evaluations; with seeding from `fact_memo`
+    /// removed, the whole budget (200,000; 199,971 stale passes): fails; restored, passes.
+    /// Today's rule (neither change) also takes 400, so the fix costs this chain nothing.
+    #[test]
+    fn a_chain_of_nested_calls_stays_within_the_budget() {
+        const N: usize = 20;
+        let s = y_after_in(&chain_source(N), "C1", 2, |_| table("sr t"));
+        assert!(holds_t(&s.y), "C1's Outer reads SR T from Inner: {s:?}");
+        assert!(
+            s.evals <= (2 * N * N) as u64,
+            "the chain stays O(N^2) evaluations, far from the budget: {s:?}"
+        );
+    }
+
+    /// `SOURCE` plus `C1` … `Cn`: each runs the nested shape, then calls the next with its `V`.
+    fn chain_source(n: usize) -> String {
+        let mut src = SOURCE
+            .trim_end()
+            .strip_suffix('}')
+            .expect("SOURCE ends its codeunit")
+            .to_string();
+        for k in 1..=n {
+            // The last frame's condition makes every frame sensitive (each reaches it).
+            let tail = if k < n {
+                format!("        C{}(V);\n", k + 1)
+            } else {
+                "        case V.Number of\n            Database::\"SR G\":\n                X.GetTable(TG);\n        end;\n".to_string()
+            };
+            src.push_str(&format!(
+                "\n    procedure C{k}(var V: RecordRef)\n    var\n        X: RecordRef;\n        Y: RecordRef;\n        TG: Record \"SR G\";\n    begin\n        Outer(X, Inner(X, V), Y);\n{tail}    end;\n"
+            ));
+        }
+        src.push_str("}\n");
+        src
+    }
+
+    /// ENG-695 (sol r2): an evaluation with a cut below it keeps no seed. `C1` evaluated at the
+    /// depth limit cuts its call to `C2` (Top); a later, shallower evaluation of the same key
+    /// must not start from that Top, so the deep one leaves no `fact_memo` entry and the shallow
+    /// (uncut) one does.
+    ///
+    /// Discrimination (2026-12-17): `fact_memo` written whatever the cuts fails this test
+    /// ("a cut evaluation keeps no seed"); restored, it passes.
+    #[test]
+    fn a_cut_evaluation_leaves_no_seed() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            r#"{"id":"e6950695-0000-4000-8000-000000000696","name":"ENG695b","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("src/Flow.al"), chain_source(2)).unwrap();
+        let (base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+            tmp.path(),
+            crate::engine::l4::cone_derived::WitnessScope::All,
+        );
+        let model = &base.resolved;
+        let flow = RecRefFlow::new(
+            model,
+            &tree.typed_edges,
+            tree.builtin_callsites(),
+            KeptElsewhere::Nothing,
+        );
+        let r = model
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "C1")
+            .unwrap();
+        let i = flow.index_of(&r.stable_routine_id).unwrap();
+        assert!(flow.sensitive[i] && flow.positional(i), "precondition");
+        let inputs: Vec<(u32, Val)> = flow.facts[i]
+            .tracked
+            .values()
+            .filter_map(|k| match k {
+                VarKind::Param(p) => Some((*p, table("sr t"))),
+                _ => None,
+            })
+            .collect();
+        let key: EvalKey = (i, inputs.clone(), Vec::new());
+        let mut st = EvalState {
+            budget: EVAL_BUDGET,
+            ..Default::default()
+        };
+        flow.eval_routine(&mut st, i, &inputs, &[], EVAL_DEPTH);
+        assert!(
+            st.cuts > 0,
+            "precondition: the deep evaluation cut its callee"
+        );
+        assert!(
+            !st.fact_memo.contains_key(&key),
+            "a cut evaluation keeps no seed"
+        );
+        let cuts = st.cuts;
+        flow.eval_routine(&mut st, i, &inputs, &[], 0);
+        assert_eq!(
+            st.cuts, cuts,
+            "precondition: the shallow evaluation is uncut"
+        );
+        assert!(
+            st.fact_memo.contains_key(&key),
+            "an uncut evaluation keeps its seed"
+        );
     }
 }
