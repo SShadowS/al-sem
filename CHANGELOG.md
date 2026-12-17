@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-687: a test pins `firstHop`'s order)
+
+- `alsem query effects` and `query touches` name, for a row the routine reaches through a call, its
+  first hop: the first direct callee, in the callees' sorted order (internal routine id), whose own
+  effects hold the row. A new CLI test runs a routine whose two callees both hold its row, in both
+  call orders: the hop is the same, so it never follows the call order; reading the callees from the
+  end turns it red.
+- ENG-687's two speed changes were measured and dropped; only this test is kept. A shortcut for a
+  one-routine call-graph component in the summary solve gave no gain on CDO (`cdo-speed`:
+  instructions x1.0003 for the model build, x0.9991 for the round total). A per-routine `firstHop`
+  map made each row one lookup but read a shared callee's effects again for every routine that asks,
+  where the current cache reads it once per command: N x M work instead of M on
+  `query touches --direction up --all` over N callers of a callee with M rows.
+
 ### Added (TLS-376: cdo-gate reports what an inputs key would skip; a clearer "why it ran")
 
 - Why no product landing skipped a CDO phase (0 of 18 in 48 h, though the lane's presubmit had just passed
