@@ -151,7 +151,11 @@ verdict, exit code, skip or pass record depends on it.
   probe code on both sides): every key the base reached, the head reached too (106 on CDO, 107 on
   DO), and every answer is equal; no answer widened. The commands' outputs are byte-identical
   (35 of 35 on each workspace). The per-key starts cost 6.2 KiB per evaluation on average, at
-  most 22.4 KiB, freed when it ends. Speed: see below (pending).
+  most 22.4 KiB, freed when it ends. `cdo-before-after` (CDO and DO, against 82f0682a3): no
+  finding, fingerprint or call-graph number moved, and `--dependency-bodies-stats` is
+  byte-identical. `cdo-speed` (CDO, the Snapdragon, one run): PASS; instructions x1.0004 for the
+  model build and x1.0137 for the round total; prove x1.015 instructions (the stale check's extra
+  passes), to be recovered by ENG-683 C (reusing a finished key's evaluation); peak memory x1.009.
 
 ### Added (ENG-687: a test pins `firstHop`'s order)
 
