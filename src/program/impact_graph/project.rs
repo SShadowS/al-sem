@@ -1798,6 +1798,7 @@ pub(crate) mod tests {
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],

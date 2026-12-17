@@ -990,10 +990,26 @@ pub(crate) fn inject_platform_event_publishers(graph: &mut ProgramGraph) {
 /// are cleared when the copies disagree (#264 N2-1): keeping the first arm's
 /// would type the implicit `Rec` of every arm by one build. A page whose copies
 /// disagree on `source_table` has it not known (`source_table_unknown`, ENG-595),
-/// as has one whose copy has it not known.
+/// as has one whose copy has it not known. ENG-652: the survivor's `presence` is judged
+/// over the whole run at once ([`survivor_context`]): pairwise merging cannot tell three
+/// copies that cover every build from three that do not.
 fn dedup_objects(objects: &mut Vec<ObjectNode>) {
     use crate::program::node_extract::object_ref_pair_conflicts;
     use al_syntax::IdentifierFoldExt;
+    let mut start = 0;
+    while start < objects.len() {
+        let end = start
+            + objects[start..]
+                .iter()
+                .take_while(|o| o.id == objects[start].id)
+                .count();
+        if end - start > 1 {
+            let copies: Vec<&[(String, bool)]> =
+                objects[start..end].iter().map(|o| &*o.presence).collect();
+            objects[start].presence = survivor_context(&copies);
+        }
+        start = end;
+    }
     let refs_disagree = |a: &Option<crate::program::node_extract::ObjectRef>,
                          a_temp: bool,
                          b: &Option<crate::program::node_extract::ObjectRef>,
@@ -1096,21 +1112,18 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
 /// every build while some build has no copy (ENG-80 review r3). Coverage is checked by
 /// enumerating the entries' names as independent booleans (a text-named condition is one
 /// more boolean), which can only miss a covering set, never invent one: the safe side.
-fn survivor_context(copies: &[&RoutineNode]) -> Box<[(String, bool)]> {
+/// ENG-652: also a whole object's presence over its copies (`dedup_objects`). Equal sets of
+/// copy contexts give equal opaque entries (the arms are sorted), so a routine every copy
+/// declares carries exactly its object's presence.
+fn survivor_context(copies: &[&[(String, bool)]]) -> Box<[(String, bool)]> {
     let mut common: Vec<(String, bool)> = copies[0]
-        .preproc_context
         .iter()
-        .filter(|e| copies.iter().all(|o| o.preproc_context.contains(e)))
+        .filter(|e| copies.iter().all(|o| o.contains(e)))
         .cloned()
         .collect();
     let rests: Vec<Vec<&(String, bool)>> = copies
         .iter()
-        .map(|o| {
-            o.preproc_context
-                .iter()
-                .filter(|e| !common.contains(e))
-                .collect()
-        })
+        .map(|o| o.iter().filter(|e| !common.contains(e)).collect())
         .collect();
     if !covers_every_build(&rests) {
         let mut arms: Vec<String> = rests
@@ -1293,7 +1306,9 @@ fn dedup_routines_preserving_genuine_overloads(routines: &mut Vec<RoutineNode>) 
             // keeping the first arm's would type every caller by one build.
             let return_disagrees = r.tier != TrustTier::SymbolOnly
                 && copies.iter().any(|o| o.return_type != r.return_type);
-            contexts.push(Some((survivor_context(&copies), return_disagrees)));
+            let copy_contexts: Vec<&[(String, bool)]> =
+                copies.iter().map(|o| &*o.preproc_context).collect();
+            contexts.push(Some((survivor_context(&copy_contexts), return_disagrees)));
             // Issue #103: the same declaration in two `#if` arms can subscribe
             // to, or publish, different events; the survivor stands for every
             // arm, so it carries the event facts of all of them. Only for the

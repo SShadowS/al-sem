@@ -314,6 +314,7 @@ mod cli_eng625_conditional_fields;
 mod cli_eng628_old_version_hits;
 mod cli_eng639_with_frames;
 mod cli_eng651_conditional_table_procedure;
+mod cli_eng652_whole_object_copies;
 mod cli_eng653_overload_build;
 mod cli_eng655_reportext_modify;
 mod cli_eng662_unsure_alone;

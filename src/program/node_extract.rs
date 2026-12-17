@@ -417,6 +417,14 @@ pub struct ObjectNode {
     /// names no table reference. A bare call that reads it (the page's own, a page
     /// extension's fallback to it) cannot search the table.
     pub source_table_unknown: bool,
+    /// ENG-652: the builds the object exists in, as a build context: the symbols the `#if`
+    /// arms around its declaration decide (`ObjectDecl::preproc_context`), and for whole-object
+    /// copies what `build::dedup_objects` keeps of them all (entries every copy shares, plus an
+    /// opaque entry when the copies do not cover every build). Empty: every build. A call into
+    /// the object compiled, so the object exists there: an entry of a routine's build context
+    /// that this holds is met (`resolve::resolver::build_conditions`). Empty for a symbol-only
+    /// object (its app was compiled once).
+    pub presence: Box<[(String, bool)]>,
     /// Page/PageExtension layout controls (`part`/`systempart`/`usercontrol`),
     /// document order. Empty for every other object kind.
     pub page_controls: Vec<PageControlNode>,
@@ -1353,6 +1361,7 @@ pub fn extract_nodes(
             table_no,
             source_table_temporary,
             source_table_unknown,
+            presence: obj.preproc_context.clone().into_boxed_slice(),
             page_controls,
             fields,
             dataitems,
@@ -1582,6 +1591,7 @@ pub(crate) mod test_fixtures {
             table_no: Some(ObjectRef::Id(18)),
             source_table_temporary: true,
             source_table_unknown: true,
+            presence: Box::default(),
             page_controls: vec![PageControlNode {
                 name_lc: "lines".into(),
                 kind: PageControlKind::Part,

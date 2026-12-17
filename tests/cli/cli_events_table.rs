@@ -589,7 +589,7 @@ fn an_unreadable_subscriber_makes_the_operation_unknown() {
 
 /// sol r1 item 1: a table extension whose whole-object `#if` arms extend
 /// different tables (the program graph keeps no target for it, and a
-/// whole-object arm carries no build context in the IR): its `OnAfterDelete`
+/// workspace's app.json is not its build, ENG-618): its `OnAfterDelete`
 /// makes delete `unknown` on each candidate table, never a silent
 /// none-observed.
 ///
@@ -743,8 +743,8 @@ codeunit 50601 \"P Setup\"\n{{\n{arms}\n    [EventSubscriber(ObjectType::Codeuni
 }
 
 /// sol r4: copies of one setup codeunit in two files under complementary
-/// whole-object `#if` guards (one program node; a whole-object arm carries no
-/// build context in the IR, ENG-210). One copy sets insert, the other does
+/// whole-object `#if` guards (one program node; a workspace's app.json does
+/// not decide its copies, ENG-618, ENG-652). One copy sets insert, the other does
 /// nothing; whichever file the node keeps (both assignments are run), the
 /// other copy is read too: insert's global trigger is `conditional`, never
 /// `off`. (The operation's own answer stays its own code's, with the
@@ -911,7 +911,8 @@ codeunit 50601 \"P Subs\"\n{{\n{arms}}}\n"
 
 /// sol r7 P2: two copies of a table extension (two files, complementary
 /// whole-object guards); only one copy declares `OnAfterDelete`. Which copy
-/// compiles is not known (ENG-210), so the trigger is possible, never a
+/// compiles is not known (a workspace's app.json is not its build, ENG-618),
+/// so the trigger is possible, never a
 /// definite trigger row: delete is `unknown`, not `runs`. Both shapes: the
 /// copies extend different tables (the graph keeps no target), or the same
 /// table.
