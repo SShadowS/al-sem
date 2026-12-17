@@ -50,6 +50,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (<the first differing line>)`. Before, a miss between checkouts always said "binaries differ", which hid
   that master had moved. A pass record now keeps its context lines, so the line that changed can be named.
 
+### Changed (TLS-379 part 1: cdo-speed reuses a base build of the same build inputs)
+
+- Why: every cdo-before-after run built its base. Measured on 3 runs on the arm64 laptop (2026-12-14): base
+  build 2 min 18 s to 3 min 04 s, head build 3 min 28 s to 3 min 51 s, measuring about 50 s a side, 7 min 28 s
+  to 8 min 40 s a run before any wait. A tooling landing's master was built again although its binaries are
+  its parent's bytes (no
+  commit is baked in: TLS-374's master built exactly ENG-674's head, `3cbab58a`; TLS-366's exactly
+  ENG-670's, `af4e80d3`).
+- Every binary a commit's own cdo-speed cache entry holds (built there, or taken from a gate's build of the
+  same tree) is now also kept, as hard links (no second copy on disk), under
+  `inputs/<build inputs key><grammar and compilers>/`. The build inputs key covers every tracked file except
+  docs/, scripts/, tests/ (but tests/fixtures/), .github/, .claude/, .kraken/, .agent/, .config/ and top-level
+  `*.md`, plus any of those that an include macro, a `#[path]`, a build.rs, a Cargo.toml or a .cargo file
+  names (checked on each key: today two `#[path]` test modules under tests/common/). A build file's string
+  whose first part names one of those folders (`"/tests/da"`, a glob) keeps that whole folder in the key,
+  and a commit with no key (an include whose path is not one plain string, such as `concat!`; or any tracked
+  symlink) takes nothing and gives nothing. A wrong guess costs a rebuild, never a stale binary.
+- The BASE side (a speed check's base and `--warm`) takes a binary its own commit has no build of from there.
+  The log, the line before the verdict and speed.json's `base_binary_from` name the commit whose build it is.
+  The head never does (its proof is for exactly its tree), and such a binary is never put in the commit's own
+  entry. On the real history the key matched exactly the commits whose builds were byte-identical: a lane's
+  head and its landing, and a tooling landing and its parent.
+- So `cdo-speed --warm` (run after every push to master) of a tooling landing builds no `alsem`. It still
+  builds no `aldump` (a background build beside the lanes; cdo-before-after builds it when it needs it). A
+  warm that took another commit's build fills no entry of its own commit, so cdo-before-after on that base
+  still builds it: cdo-before-after does not take builds by build inputs yet (TLS-379 part 2).
+
 ### Changed (TLS-375: GitHub CI's `test` job split, and its tests run in 4 parts)
 
 - GitHub CI (`.github/workflows/ci.yml`) set every landing's wall time: its one `test` job ran fmt, both

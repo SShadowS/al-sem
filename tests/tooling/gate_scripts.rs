@@ -3358,6 +3358,18 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("seeded from a gate's build"), "{text}");
     assert_eq!(std::fs::read(t.bin(&cache).join("alsem")).unwrap(), built());
+    // ⟨TLS-379 r1, Opus⟩ The seeded alsem is kept by build inputs too: a tooling child's
+    // warm builds nothing (the stub cargo fails).
+    std::fs::create_dir_all(t.path("repo/scripts")).unwrap();
+    std::fs::write(t.path("repo/scripts/tool2"), "t\n").unwrap();
+    t.commit("repo");
+    let child = t.git("repo", &["rev-parse", "HEAD"]);
+    let (code, text) = t.speed(&["--warm", &child], &cache, false, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(&format!("alsem from {}'s build", &head[..10])),
+        "{text}"
+    );
     // ⟨TLS-357⟩ The grammar clone moved on: the commit still names its own grammar, so
     // the kept binary is still this build's (seeded, nothing built).
     let t2 = Throwaway::new();
@@ -3368,6 +3380,218 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     let (code, text) = t2.speed(&["--warm", &head2], &cache2, false, &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("seeded from a gate's build"), "{text}");
+}
+
+/// ⟨TLS-379⟩ A base takes another commit's build of the same build inputs (grammar and
+/// compilers): `--warm` (a base) of a tooling-only commit (docs, scripts, tests outside
+/// tests/fixtures, top-level Markdown) builds nothing (the stub cargo fails) and names the
+/// commit whose build it took. It is never published into the commit's own entry, so a
+/// head of that commit (`cached_binary` without `by_inputs`) still builds. A change to a
+/// build input misses: src, tests/fixtures, a new top-level folder, and an excluded file a
+/// source names in `include_str!` (`build_reads`).
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls379/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_base_takes_a_build_of_the_same_build_inputs() {
+    let t = Throwaway::new();
+    let cache = t.path("cache");
+    // A source that reads an excluded file at compile time.
+    std::fs::create_dir_all(t.path("repo/src")).unwrap();
+    std::fs::create_dir_all(t.path("repo/.github")).unwrap();
+    std::fs::write(
+        t.path("repo/src/inc.rs"),
+        "pub const R: &str = include_str!(\"../.github/read.txt\");\n",
+    )
+    .unwrap();
+    std::fs::write(t.path("repo/.github/read.txt"), "r1\n").unwrap();
+    t.commit("repo");
+    let first = t.git("repo", &["rev-parse", "HEAD"]);
+    let (code, text) = t.speed(&["--warm", &first], &cache, true, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("building alsem (once per commit)"), "{text}");
+
+    // Tooling only: the first commit's build, nothing built.
+    for (p, s) in [
+        (".github/n.md", "n\n"),
+        ("scripts/tool", "t\n"),
+        ("tests/tooling/x.rs", "x\n"),
+        ("NOTES.md", "m\n"),
+    ] {
+        std::fs::create_dir_all(t.path(&format!("repo/{p}")).parent().unwrap()).unwrap();
+        std::fs::write(t.path(&format!("repo/{p}")), s).unwrap();
+    }
+    t.commit("repo");
+    let tooling = t.git("repo", &["rev-parse", "HEAD"]);
+    let (code, text) = t.speed(&["--warm", &tooling], &cache, false, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(&format!("alsem from {}'s build", &first[..10])),
+        "{text}"
+    );
+    // Not in the commit's own entry: a head of it builds (the stub fails).
+    assert!(!t.bin(&cache).join("alsem").exists(), "{text}");
+    let (code, text) = t.cached_with_aldump(&cache, false, &[]);
+    assert_ne!(
+        code,
+        Some(0),
+        "a head never takes another commit's build: {text}"
+    );
+
+    // Each build input changed alone, from the tooling commit: a miss (it builds, and the
+    // stub cargo fails).
+    for (what, p, s) in [
+        ("a source", "src/y.rs", "fn y() {}\n"),
+        ("a fixture", "tests/fixtures/f.txt", "f\n"),
+        ("a new top-level folder", "newdir/x", "x\n"),
+        ("a file a source includes", ".github/read.txt", "r2\n"),
+    ] {
+        t.git("repo", &["checkout", "-q", "--detach", &tooling]);
+        std::fs::create_dir_all(t.path(&format!("repo/{p}")).parent().unwrap()).unwrap();
+        std::fs::write(t.path(&format!("repo/{p}")), s).unwrap();
+        t.commit("repo");
+        let rev = t.git("repo", &["rev-parse", "HEAD"]);
+        let (code, text) = t.speed(&["--warm", &rev], &cache, false, &[]);
+        assert_ne!(code, Some(0), "{what}: {text}");
+        assert!(
+            text.contains("building alsem (once per commit)"),
+            "{what}: {text}"
+        );
+    }
+
+    // ⟨r1⟩ A build that reads an excluded file: a commit `setup` makes (built, the stub
+    // cargo passing), then a child changing only that file must build (no key, or a key
+    // that keeps the file).
+    let write = |p: &str, s: &str| {
+        std::fs::create_dir_all(t.path(&format!("repo/{p}")).parent().unwrap()).unwrap();
+        std::fs::write(t.path(&format!("repo/{p}")), s).unwrap();
+    };
+    let cases: [(&str, &dyn Fn(), &str); 9] = [
+        (
+            "an include joined by concat!",
+            &|| {
+                write(
+                    "src/cat.rs",
+                    "pub const C: &str = include_str!(concat!(\"../.git\", \"hub/c.txt\"));\n",
+                );
+                write(".github/c.txt", "c1\n");
+            },
+            ".github/c.txt",
+        ),
+        (
+            "a build.rs path joined from pieces",
+            &|| {
+                write(
+                    "build.rs",
+                    "fn main() { let _ = std::fs::read(concat!(env!(\"CARGO_MANIFEST_DIR\"), \
+                     \"/tests/da\", \"ta.txt\")); }\n",
+                );
+                write("tests/data.txt", "d1\n");
+            },
+            "tests/data.txt",
+        ),
+        (
+            "a single-quoted TOML path",
+            &|| write(".cargo/config.toml", "[env]\nW = 'scripts/tool'\n"),
+            "scripts/tool",
+        ),
+        (
+            "a tracked symlink",
+            &|| {
+                write(".github/s.txt", "s1\n");
+                std::os::unix::fs::symlink("../.github/s.txt", t.path("repo/src/s.txt")).unwrap();
+            },
+            ".github/s.txt",
+        ),
+        (
+            "a build.rs walking a folder",
+            &|| {
+                write(
+                    "build.rs",
+                    "fn main() { for _ in std::fs::read_dir(\".\").unwrap() {} }\n",
+                )
+            },
+            ".github/n.md",
+        ),
+        // ⟨r1, Opus⟩ Reads the key follows: each keeps its file in the key.
+        (
+            "include_str! with brackets",
+            &|| {
+                write(
+                    "src/br.rs",
+                    "pub const B: &str = include_str![\"../.github/b.txt\"];\n",
+                );
+                write(".github/b.txt", "b1\n");
+            },
+            ".github/b.txt",
+        ),
+        (
+            "a #[cfg_attr(.., path)]",
+            &|| {
+                write(
+                    "src/ca.rs",
+                    "#[cfg_attr(all(), path = \"../.github/m.rs\")]\nmod m;\n",
+                );
+                write(".github/m.rs", "pub fn m() {}\n");
+            },
+            ".github/m.rs",
+        ),
+        (
+            "a #[path]",
+            &|| {
+                write("src/pa.rs", "#[path = \"../.github/p.rs\"]\nmod p;\n");
+                write(".github/p.rs", "pub fn p() {}\n");
+            },
+            ".github/p.rs",
+        ),
+        (
+            "a double-quoted Cargo.toml path",
+            &|| {
+                write(
+                    "crates/k/Cargo.toml",
+                    "[package]\nname = \"k\"\nbuild = \"../../scripts/tool\"\n",
+                )
+            },
+            "scripts/tool",
+        ),
+    ];
+    for (what, setup, read) in cases {
+        t.git("repo", &["checkout", "-q", "--detach", &tooling]);
+        setup();
+        t.commit("repo");
+        let rev = t.git("repo", &["rev-parse", "HEAD"]);
+        let (code, text) = t.speed(&["--warm", &rev], &cache, true, &[]);
+        assert_eq!(code, Some(0), "{what}, setup: {text}");
+        write(read, "changed\n");
+        t.commit("repo");
+        let rev = t.git("repo", &["rev-parse", "HEAD"]);
+        let (code, text) = t.speed(&["--warm", &rev], &cache, false, &[]);
+        assert_ne!(code, Some(0), "{what}: {text}");
+        assert!(
+            text.contains("building alsem (once per commit)"),
+            "{what}: {text}"
+        );
+    }
+
+    // ⟨r1, sol⟩ An entry whose `.commit` names other bytes is no seed: the tooling commit
+    // builds again once every entry's line names a wrong digest.
+    let inputs = cache.join("inputs");
+    let mut named = 0;
+    for dir in std::fs::read_dir(&inputs).unwrap() {
+        let line = dir.unwrap().path().join("alsem.commit");
+        if let Ok(s) = std::fs::read_to_string(&line) {
+            let origin = s.split_whitespace().next().unwrap().to_string();
+            std::fs::write(&line, format!("{origin} {}\n", "0".repeat(64))).unwrap();
+            named += 1;
+        }
+    }
+    assert!(
+        named >= 1,
+        "precondition: the inputs entries exist in {inputs:?}"
+    );
+    let (code, text) = t.speed(&["--warm", &tooling], &cache, false, &[]);
+    assert_ne!(code, Some(0), "a mislabelled entry seeded: {text}");
+    assert!(text.contains("building alsem (once per commit)"), "{text}");
 }
 
 /// ⟨TLS-308⟩ Write the digest a cache entry is published with (`<entry>.sha256`),
@@ -3809,6 +4033,66 @@ fn speed_json_names_each_sides_own_grammar() {
     assert!(
         proof.ends_with(&format!(" grammar={shared}/{shared}\n")),
         "this tree's cdo-gate wrote no proof from this speed.json: {proof:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["base_binary_from"],
+        null,
+        "a base built from its own commit"
+    );
+
+    // ⟨TLS-379⟩ A tooling-only commit as the base: it takes the first base's build (the same
+    // build inputs), builds nothing, and speed.json and the line before the verdict name
+    // the commit whose build it is. Its own `bin/` entry stays empty (a head of it builds).
+    std::fs::create_dir_all(t.path("repo/.github")).unwrap();
+    std::fs::write(t.path("repo/.github/n.md"), "n\n").unwrap();
+    t.commit("repo");
+    let docs = t.git("repo", &["rev-parse", "HEAD"]);
+    let _ = std::fs::remove_dir_all(&out);
+    let mut all: Vec<(&str, &str)> = timed.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    all.push(("STUB_IR_NO_REPORT", "1"));
+    let seeded = |mode: &str| {
+        let mut cmd = Throwaway::python3();
+        cmd.arg(t.path("lane/wt/scripts/cdo-speed"))
+            .arg(t.path("ws"))
+            .args([mode, "--base", &docs, "--run-token", "tok", "--rounds", "1"])
+            .args(["--max-rounds", "1", "--warm-samples", "1", "--out"])
+            .arg(&out);
+        t.run(cmd, &cache, true, &all)
+    };
+    let (code, text) = seeded("--build-only");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(&format!("alsem from {}'s build", &base[..10])),
+        "{text}"
+    );
+    let (_, text) = seeded("--no-build");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("speed.json")).unwrap()).unwrap();
+    assert_eq!(json["base_binary_from"], base.as_str(), "{text}");
+    assert!(
+        text.contains(&format!("base binary: {}'s build", &base[..10])),
+        "{text}"
+    );
+    assert!(
+        !listing(&cache.join("bin"))
+            .iter()
+            .any(|n| n.starts_with(&docs)),
+        "{text}"
+    );
+    // ⟨r1, Opus⟩ The same commit as `--head` builds (the stub cargo fails): main's head
+    // call never takes a build by build inputs.
+    let _ = std::fs::remove_dir_all(&out);
+    let mut cmd = Throwaway::python3();
+    cmd.arg(t.path("lane/wt/scripts/cdo-speed"))
+        .arg(t.path("ws"))
+        .args(["--build-only", "--base", &base, "--head", &docs])
+        .args(["--run-token", "tok", "--rounds", "1", "--out"])
+        .arg(&out);
+    let (code, text) = t.run(cmd, &cache, false, &all);
+    assert_ne!(code, Some(0), "a head took another commit's build: {text}");
+    assert!(
+        text.contains(&format!("{}: building alsem", &docs[..10])),
+        "{text}"
     );
 
     // ⟨TLS-357⟩ An edit git does not show, in the grammar clone: no build reads the clone's
