@@ -55,7 +55,8 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
     # TLS-299: a step run during the call (the lane commits, the grammar moves).
     [ -z "${SSH_DURING:-}" ] || eval "$SSH_DURING"
     other=0123456789abcdef0123456789abcdef01234567
-    echo "Summary: 9 tests run: 9 passed"
+    # TLS-374 r2: queued or queue, gate-cmd's queue line comes first (after any ssh warning).
+    case "${MODE:-pass}" in queue | queued) ;; *) echo "Summary: 9 tests run: 9 passed" ;; esac
     case "${MODE:-pass}" in
         pass) printf '%s' "$heads"; [ -z "$verdict" ] || echo "$verdict"; echo "TESTED $sha $tree" ;;
         testpass) echo "ci-steps: PASS (1 step)"; echo "TESTED $sha $tree" ;;
@@ -70,6 +71,12 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
         hang) exec sleep 30 ;;
         # TLS-291 item 5: queued behind another run (it waits up to 20 min); its pid kept.
         queue) echo "gate-cmd: waiting for the run ahead"; echo $$ >> "$QUEUE_PIDS"; exec sleep 300 ;;
+        # TLS-374: queued for a while, then a green run.
+        queued) echo "Warning: Permanently added 'stub' to the list of known hosts." >&2; echo "gate-cmd: waiting for the run ahead (up to 1200 s)"; sleep 3; echo "   Compiling al-sem"; sleep 2; echo "Summary: 9 tests run: 9 passed"; printf '%s' "$heads"; echo "$verdict"; echo "TESTED $sha $tree" ;;
+        # TLS-374 r2: the queue's words later in the output; a child that keeps the fds it
+        # inherited (not its output) for 20 s after the run.
+        echoed) echo "   Compiling al-sem"; echo "gate-cmd: waiting for the run ahead"; sleep 2; printf '%s' "$heads"; echo "$verdict"; echo "TESTED $sha $tree" ;;
+        linger) (exec sleep 20 >/dev/null 2>&1 </dev/null &); printf '%s' "$heads"; echo "$verdict"; echo "TESTED $sha $tree" ;;
         tree) echo "TESTED $sha $other" ;;
         commit) echo "TESTED $other $tree" ;;
         missing) ;;
@@ -134,6 +141,8 @@ impl Fixture {
             "remote-gate",
             "tree-stamp",
             "awake-clock",
+            // TLS-374: remote-gate marks its flow phases through it.
+            "flow-mark",
         ] {
             let to = repo.join("scripts").join(s);
             std::fs::copy(format!("{}/scripts/{s}", env!("CARGO_MANIFEST_DIR")), &to).unwrap();
@@ -1943,11 +1952,16 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
         left
     };
     // TLS-297: `task` and `all` queue on the laptop too.
+    let flow = f.root.join("flow.jsonl");
     for step in ["test", "untimed", "task", "all"] {
         let _ = std::fs::remove_file(&pids);
+        let _ = std::fs::remove_file(&flow);
         let mut child = f
             .command(&["ci-steps", step], &[REMOTE, ("MODE", "queue")])
             .env("QUEUE_PIDS", &pids)
+            // ⟨TLS-374 r1⟩ With its flow watcher running: it dies with the group too.
+            .env("FLOW_CARD", "TLS-1")
+            .env("FLOW_LOG", &flow)
             .stdout(std::process::Stdio::piped())
             .process_group(0)
             .spawn()
@@ -1987,6 +2001,16 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+        // ⟨TLS-374 r2, sol P3-1⟩ The watcher saw the queue: its wait is marked before the kill.
+        let wait_start = r#""phase":"wait-gate","event":"start""#;
+        let start = Instant::now();
+        while !std::fs::read_to_string(&flow).is_ok_and(|m| m.contains(wait_start)) {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "{step}: no wait-gate start"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let killed = crate::clean_env::command("kill")
             .args(["-TERM", "--", &format!("-{pgid}")])
             .status()
@@ -2005,6 +2029,15 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
             left = leftovers(pgid);
         }
         assert!(left.is_empty(), "{step}: left running: {left:#?}\n{text}");
+        // ⟨TLS-374 r2⟩ The attempt was marked, and, stopped by the signal, left open: no
+        // end with a made-up rc, and no mark started after the kill.
+        let marks = std::fs::read_to_string(&flow).unwrap_or_default();
+        assert!(
+            marks.contains(r#""phase":"laptop-gate","event":"start""#)
+                && marks.contains(wait_start)
+                && !marks.contains(r#""event":"end""#),
+            "{step}: {marks}"
+        );
         // A fallback would start at once; give it a moment to show.
         std::thread::sleep(Duration::from_millis(500));
         assert!(
@@ -2014,6 +2047,252 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
         assert!(!text.contains("running locally"), "{step}: {text}");
         assert!(!text.contains("ci-steps: PASS"), "{step}: {text}");
     }
+}
+
+/// ⟨TLS-374⟩ With FLOW_CARD set, remote-gate logs its gate run, and its wait in the gate
+/// container's queue, to FLOW_LOG; unset, it logs nothing. A log it cannot write
+/// changes neither its own exit nor ci-steps' verdict and stamp (the orchestrator's
+/// condition: logging never changes a gate's result).
+#[test]
+fn remote_gate_marks_its_flow_only_with_a_card_and_never_fails_on_it() {
+    let f = Fixture::new();
+    let log = f.root.join("flow.jsonl");
+    let flog = log.to_str().unwrap();
+    // (phase, event, rc) per row; every row of one attempt carries one run id of its
+    // own (r1: two attempts for one card must not pair with each other's).
+    let rows = || -> Vec<(String, String, Option<i64>)> {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        let v: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).expect(l))
+            .collect();
+        let run = v.first().map(|r| r["run_id"].clone());
+        for r in &v {
+            assert_eq!(r["issue"], "TLS-1", "{r}");
+            assert_eq!(r["step"], "lane", "{r}");
+            assert_eq!(Some(&r["run_id"]), run.as_ref(), "{text}");
+            assert_ne!(r["run_id"], "-", "{r}");
+        }
+        v.iter()
+            .map(|r| {
+                (
+                    r["phase"].as_str().unwrap().to_string(),
+                    r["event"].as_str().unwrap().to_string(),
+                    r["rc"].as_i64(),
+                )
+            })
+            .collect()
+    };
+    let row = |p: &str, e: &str, rc: Option<i64>| (p.to_string(), e.to_string(), rc);
+
+    // No card: no log.
+    let r = f.run(&["remote-gate"], &[("MODE", "queued"), ("FLOW_LOG", flog)]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(!log.exists(), "logged with no card: {}", r.text);
+
+    // A card, queued, then green: the gate's run around the queue wait.
+    let card = ("FLOW_CARD", "TLS-1");
+    let r = f.run(
+        &["remote-gate"],
+        &[("MODE", "queued"), ("FLOW_LOG", flog), card],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(
+        rows(),
+        [
+            row("laptop-gate", "start", None),
+            row("wait-gate", "start", None),
+            row("wait-gate", "end", None),
+            row("laptop-gate", "end", Some(0)),
+        ],
+        "{}",
+        r.text
+    );
+    // The wait ends when the run starts (the stub is queued for 3 s), not when it ends
+    // (2 s later).
+    let first_run = std::fs::read_to_string(&log).unwrap();
+    let ts: Vec<i64> = first_run
+        .lines()
+        .map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            let t = v["ts"].as_str().unwrap();
+            let s = |a: usize| t[a..a + 2].parse::<i64>().unwrap();
+            s(11) * 3600 + s(14) * 60 + s(17)
+        })
+        .collect();
+    let gap = |a: usize, b: usize| (ts[b] - ts[a]).rem_euclid(86400);
+    assert!(gap(1, 2) >= 2, "wait-gate {ts:?}: {}", r.text);
+    assert!(gap(2, 3) >= 1, "wait-gate {ts:?}: {}", r.text);
+
+    // A red run, not queued, and a green ssh with no TESTED line: the gate's end
+    // carries remote-gate's own exit (r1: not ssh's), and no wait is marked. The next
+    // attempt's run id is not the last one's.
+    for (mode, want) in [("fail", 1i64), ("missing", 1)] {
+        std::fs::remove_file(&log).unwrap();
+        let r = f.run(
+            &["remote-gate"],
+            &[("MODE", mode), ("FLOW_LOG", flog), card],
+        );
+        assert_eq!(r.code.map(i64::from), Some(want), "{mode}: {}", r.text);
+        assert_eq!(
+            rows(),
+            [
+                row("laptop-gate", "start", None),
+                row("laptop-gate", "end", Some(want))
+            ],
+            "{mode}: {}",
+            r.text
+        );
+        let id = |t: &str| {
+            serde_json::from_str::<serde_json::Value>(t.lines().next().unwrap()).unwrap()["run_id"]
+                .clone()
+        };
+        assert_ne!(
+            id(&std::fs::read_to_string(&log).unwrap()),
+            id(&first_run),
+            "{mode}"
+        );
+    }
+
+    // ⟨r2⟩ The queue's words later in the run's output (a test printing them): no wait.
+    std::fs::remove_file(&log).unwrap();
+    let r = f.run(
+        &["remote-gate"],
+        &[("MODE", "echoed"), ("FLOW_LOG", flog), card],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(
+        rows(),
+        [
+            row("laptop-gate", "start", None),
+            row("laptop-gate", "end", Some(0))
+        ],
+        "{}",
+        r.text
+    );
+
+    // ⟨r2⟩ A child of the run that outlives it, with the fds it inherited (20 s): the
+    // run holds no copy of the watcher's pipe, so remote-gate still ends at once.
+    let start = std::time::Instant::now();
+    let r = f.run(
+        &["remote-gate"],
+        &[("MODE", "linger"), ("FLOW_LOG", flog), card],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(12),
+        "{:?}: {}",
+        start.elapsed(),
+        r.text
+    );
+
+    // A log that cannot be written (a folder; a path under a missing folder; r1: a
+    // FIFO, whose open would block; a file in the checkout, which would make its tree
+    // unclean): the same exit, verdict and stamp as with no card, green and red; only a
+    // warning, and no file in the checkout.
+    let fifo = f.root.join("flow.fifo");
+    assert!(
+        crate::clean_env::command("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let inside = f.repo.join("flow.jsonl");
+    let same = |s: &Option<String>| {
+        s.as_deref()
+            .map(|s| s.split(" run=").next().unwrap().to_string())
+    };
+    // (Not queued: the stub's queue wait would add 5 s to each of these runs.)
+    for mode in ["pass", "fail"] {
+        let base = f.run(&["ci-steps", "test"], &[REMOTE, ("MODE", mode)]);
+        let rg = f.run(&["remote-gate"], &[("MODE", mode)]);
+        for bad in [
+            f.root.to_str().unwrap(),
+            "/proc/no-such-dir/flow.jsonl",
+            fifo.to_str().unwrap(),
+            inside.to_str().unwrap(),
+        ] {
+            let env = [REMOTE, ("MODE", mode), ("FLOW_LOG", bad), card];
+            let r = f.run(&["ci-steps", "test"], &env);
+            assert_eq!(r.code, base.code, "{mode} {bad}: {}", r.text);
+            assert_eq!(
+                last_line(&r.text),
+                last_line(&base.text),
+                "{mode} {bad}: {}",
+                r.text
+            );
+            assert_eq!(
+                same(&r.stamp),
+                same(&base.stamp),
+                "{mode} {bad}: {}",
+                r.text
+            );
+            assert!(
+                r.text
+                    .contains("remote-gate: flow-mark TLS-1 laptop-gate start failed (ignored"),
+                "{mode} {bad}: {}",
+                r.text
+            );
+            assert_eq!(
+                f.run(&["remote-gate"], &env[1..]).code,
+                rg.code,
+                "{mode} {bad}"
+            );
+            assert!(!inside.exists(), "{mode} {bad}: a log in the checkout");
+        }
+        assert_eq!(
+            base.code,
+            Some(if mode == "fail" { 1 } else { 0 }),
+            "{}",
+            base.text
+        );
+        assert_eq!(base.stamp.is_some(), mode != "fail", "{}", base.text);
+    }
+
+    // ⟨r2, sol P1-1⟩ FLOW_LOG is this run's receipt: no marks at all, and the receipt is
+    // its one line, as without a card.
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let rf = f.root.join("receipt");
+    let rfs = rf.to_str().unwrap();
+    let r = f.run(
+        &["remote-gate", "--in-run", &tree, rfs],
+        &[("MODE", "testpass"), ("FLOW_LOG", rfs), card],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        r.text
+            .contains("FLOW_LOG is this run's receipt or count file: no flow marks"),
+        "{}",
+        r.text
+    );
+    let receipt = std::fs::read_to_string(&rf).unwrap();
+    assert_eq!(receipt.lines().count(), 1, "{receipt}");
+    assert!(receipt.starts_with("repo="), "{receipt}");
+
+    // ⟨Opus r2 P2-1⟩ FLOW_LOG is this run's step-count file: no marks there either.
+    let cf = f.root.join("count");
+    let cfs = cf.to_str().unwrap();
+    let r = f.run(
+        &["remote-gate", "--in-run", &tree, rfs, "task", cfs],
+        &[("MODE", "pass"), ("FLOW_LOG", cfs), card],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        r.text
+            .contains("FLOW_LOG is this run's receipt or count file: no flow marks"),
+        "{}",
+        r.text
+    );
+    let count = std::fs::read_to_string(&cf).unwrap();
+    assert!(!count.contains("laptop-gate"), "{count}");
+    assert!(
+        count
+            .lines()
+            .next()
+            .is_some_and(|l| l.parse::<u32>().is_ok()),
+        "{count}"
+    );
 }
 
 /// The `=== ci-steps: ... ===` step headers of a run, in order.
