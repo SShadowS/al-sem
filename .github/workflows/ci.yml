@@ -37,8 +37,15 @@ env:
 # which requires both, by name, to succeed. Do not rename them, and do not give
 # either a `name:` key (GitHub reports a job's `name`, which equals its id only
 # while there is none).
+#
+# TLS-375: what the one `test` job ran in a row (~48 min on a landing, its tests
+# alone 2,311 s on a 4-core runner) now runs side by side: `lint` (fmt, clippy and
+# the plain checks), `lint-windows`, `test-build` (the test binaries, built once
+# into a nextest archive, and the doc-tests) and `test-shard` (that archive's
+# tests in 4 parts on 4 runners). `test` is now only the join: it succeeds only
+# when all four did and the shards together ran every test the build listed.
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout al-call-hierarchy
@@ -59,7 +66,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       # Caches the registry and the dependency builds of the profiles this job uses
-      # (dev for test, release-check for lint; the `release` job caches its own),
+      # (release-check for lint; every building job caches its own),
       # keyed on Cargo.lock, the toolchain and the job id. Without it every PR rebuilt the whole dependency tree several
       # times (Lint 1m24, Build 3m39, Perf bounds 3m38 on #174). Workspace crates are
       # never cached, so the code under test is always built fresh.
@@ -82,17 +89,6 @@ jobs:
         # never the missing piece. Matches CLAUDE.md's documented lint bar.
         run: scripts/ci-steps clippy
 
-      # TLS-240: Windows-gated code (build-and-deploy.yml ships it) never compiles in
-      # the Linux lint; the shipped passes are cross-checked for Windows here, with
-      # MinGW for the grammar's C. macOS-only code: the `lint-macos` job.
-      - name: Lint for Windows
-        env:
-          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
-          rustup target add x86_64-pc-windows-gnu
-          scripts/ci-steps clippy-windows
-
       - name: Generated vocab is fresh
         env:
           TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
@@ -112,16 +108,199 @@ jobs:
       - name: No gate reads CHANGELOG.md or docs/ prose
         run: scripts/ci-steps gate-inert
 
+  # TLS-240: Windows-gated code (build-and-deploy.yml ships it) never compiles in
+  # the Linux lint; the shipped passes are cross-checked for Windows here, with
+  # MinGW for the grammar's C. macOS-only code: the `lint-macos` job.
+  lint-windows:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+          ref: ${{ inputs.grammar_ref || 'main' }}
+
+      - name: Install Rust
+        # Version pinned by rust-toolchain.toml; see the `lint` job.
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo builds
+        uses: Swatinem/rust-cache@v2
+
+      - name: Lint for Windows
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+          scripts/ci-steps clippy-windows
+
+  # TLS-375: the test binaries, built once (the commands `scripts/ci-steps test`
+  # runs, split in two: nextest's build here, its run in `test-shard`). The
+  # gate container's `--lib --no-run` first build (TLS-338, a 10 GiB memory limit)
+  # is left out: a GitHub runner has 16 GB. The doc-tests (nextest does not run
+  # them) run here too.
+  test-build:
+    runs-on: ubuntu-latest
+    outputs:
+      total: ${{ steps.list.outputs.total }}
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+          ref: ${{ inputs.grammar_ref || 'main' }}
+
+      - name: Install Rust
+        # Version pinned by rust-toolchain.toml; see the `lint` job.
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo builds
+        uses: Swatinem/rust-cache@v2
+
       - name: Install cargo-nextest
         # v2.87.23, pinned by commit
         uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
         with:
           tool: cargo-nextest
 
-      - name: Test
+      - name: Build the tests into a nextest archive
         env:
           TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
-        run: scripts/ci-steps test
+        run: cargo nextest archive --workspace --archive-file nextest.tar.zst
+
+      # The number of tests the shards must run between them: every test the
+      # suite's own command (`cargo nextest run --workspace`) would run.
+      - name: Count the tests
+        id: list
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: |
+          cargo nextest list --workspace --message-format json > nextest-list.json
+          total=$(jq '[."rust-suites"[].testcases[] | select(."filter-match".status == "matches")] | length' nextest-list.json)
+          echo "total=$total" >> "$GITHUB_OUTPUT"
+          echo "Tests to run: $total" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Doc-tests
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: cargo test --workspace --doc
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-archive
+          path: nextest.tar.zst
+          retention-days: 1
+          compression-level: 0 # zstd already
+
+  # TLS-375: the archive's tests in 4 parts, one runner each. `count:` deals each
+  # test binary's tests out in turn, so the `tooling` umbrella (most of the test
+  # seconds) is spread over all four. The checkout sits at the same path as the
+  # build's and the archive is unpacked into its target/, so the paths the tests
+  # were compiled with (`CARGO_MANIFEST_DIR`, `CARGO_BIN_EXE_*`) hold here.
+  test-shard:
+    needs: test-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+          ref: ${{ inputs.grammar_ref || 'main' }}
+
+      - name: Install Rust
+        # Version pinned by rust-toolchain.toml; see the `lint` job.
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-nextest
+        # v2.87.23, pinned by commit
+        uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
+        with:
+          tool: cargo-nextest
+
+      - name: Download the archive
+        uses: actions/download-artifact@v4
+        with:
+          name: nextest-archive
+
+      - name: Test (part ${{ matrix.shard }} of 4)
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: >-
+          cargo nextest run --archive-file nextest.tar.zst
+          --workspace-remap "$GITHUB_WORKSPACE"
+          --extract-to "$GITHUB_WORKSPACE" --extract-overwrite
+          --partition count:${{ matrix.shard }}/4
+
+      # The tests this part ran, from nextest's JUnit report, for the `test` job's sum.
+      - name: Count the tests run
+        run: |
+          mkdir -p shard-count
+          n=$(grep -o '<testsuites [^>]*' target/nextest/default/junit.xml | grep -o ' tests="[0-9]*"' | grep -o '[0-9]\+')
+          echo "$n" > "shard-count/shard-${{ matrix.shard }}.count"
+          echo "Part ${{ matrix.shard }} of 4 ran $n tests" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the count
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-count-${{ matrix.shard }}
+          path: shard-count/
+          retention-days: 1
+
+  # TLS-228, TLS-375: the job land requires. It succeeds only when every job it
+  # needs succeeded and the four parts ran exactly the tests `test-build` listed,
+  # so its success means what the old single `test` job's did. `always()`: a
+  # failed need must make this job fail, not skip it.
+  test:
+    needs: [lint, lint-windows, test-build, test-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the counts
+        if: needs.test-shard.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-count-*
+          merge-multiple: true
+          path: shard-count
+
+      - name: Every job passed and the parts ran every test
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          TOTAL: ${{ needs.test-build.outputs.total }}
+        run: |
+          failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$failed" ]; then
+            echo "::error::a job this one needs did not pass: $failed"
+            exit 1
+          fi
+          parts=0 sum=0
+          for f in shard-count/shard-*.count; do
+            parts=$((parts + 1))
+            sum=$((sum + $(cat "$f")))
+          done
+          echo "The 4 parts ran $sum tests; the build listed $TOTAL" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$parts" != 4 ] || [ -z "$TOTAL" ] || [ "$sum" != "$TOTAL" ]; then
+            echo "::error::$parts parts ran $sum tests, the build listed ${TOTAL:-none}"
+            exit 1
+          fi
 
   # The release build and perf bounds run in their own job, beside `test`, instead of
   # after it: one job ran fmt, lint, test, build and perf one after another (~6.5 min of
@@ -142,7 +321,7 @@ jobs:
           ref: ${{ inputs.grammar_ref || 'main' }}
 
       - name: Install Rust
-        # Version pinned by rust-toolchain.toml; see the `test` job.
+        # Version pinned by rust-toolchain.toml; see the `lint` job.
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo builds
@@ -183,7 +362,7 @@ jobs:
           ref: ${{ inputs.grammar_ref || 'main' }}
 
       - name: Install Rust
-        # Version pinned by rust-toolchain.toml; see the `test` job.
+        # Version pinned by rust-toolchain.toml; see the `lint` job.
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo builds

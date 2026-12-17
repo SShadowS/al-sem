@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-375: GitHub CI's `test` job split, and its tests run in 4 parts)
+
+- GitHub CI (`.github/workflows/ci.yml`) set every landing's wall time: its one `test` job ran fmt, both
+  lints, the plain checks, the test build and the whole suite in a row (2,100-2,970 s in 31 landings; the
+  tests alone 2,311 s on a 4-core runner, most of it the `tooling` umbrella). That work now runs in jobs
+  beside each other: `lint` (fmt, clippy, gen-syntax, locale, gate-env, gate-inert), `lint-windows`
+  (`clippy-windows`), `test-build` (the suite built once with `cargo nextest archive`, the tests counted,
+  the doc-tests run) and `test-shard` (the archive's tests in 4 parts, `--partition count:k/4`, one runner
+  each, so `tooling`'s tests spread over all four). Every check still runs.
+- `test` is now the join that `scripts/land --gh-ci` requires: it needs the four jobs, runs even when one
+  failed, and succeeds only when all four did and the parts together ran exactly the number of tests the
+  build listed. Each part's count and the sum are in the run's summary. `release` and `lint-macos` are
+  unchanged.
+- Left out on GitHub: the gate container's `--lib --no-run` first build (TLS-338, for a 10 GiB memory
+  limit; a runner has 16 GB) and `nextest-priority-check`'s warning (it never failed a run, and its
+  `cargo nextest list` would build the suite again on each part). `scripts/ci-steps test` is unchanged.
+- The tooling test `ci_yml_runs_every_step_of_ci_steps_all` now finds a step in any job, and checks the
+  archive build, the doc-tests, the parts' command and the join's `needs`.
+- Measured (one run each, GitHub's 4-core runners): the run's start to `test`'s end took 1,174 s (run
+  49939136949), against 2,087-2,917 s for the old `test` job in the three landings before it (49874666351,
+  49897025054, 49913987234). `test-build` 390 s, then the parts' tests 475, 544, 594 and 738 s.
+  `release` (447 s) is still shorter. The parts ran 2,018 + 2,005 + 2,002 + 2,000 = 8,025 tests, the
+  same 8,025 the old job ran (19 skipped in both).
+
 ### Fixed (TLS-366: `cdo-slot` could signal a reused PID)
 
 - Every signal `cdo-slot` sends to another process (ending a keeper and its session's marked members) now goes
