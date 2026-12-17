@@ -1761,13 +1761,15 @@ fn with_frame(
         {
             return WithFrame::Unsure;
         }
-        // A procedure some builds lack leaves the name to the outer scope there (alc p3).
-        // ENG-652: conditions its object's presence meets are none (a call into the object
-        // compiled, so it exists).
+        // A procedure some builds OF THIS CALL lack leaves the name to the outer scope there
+        // (alc p3). ENG-652 (sol r1): the shared rule, so its object's presence and the call's
+        // own `#if` both count as met (a `with R do Foo()` under the `#if X` that declares the
+        // X copy's `Foo` binds the member).
+        let build = file.ir.preproc_context(site.expr);
         let in_every_build = routes.iter().all(|x| match &x.target {
-            RouteTarget::Routine(rid) => graph
-                .routines_with_id(rid)
-                .any(|n| crate::program::resolve::resolver::build_conditions(n, graph).is_empty()),
+            RouteTarget::Routine(rid) => crate::program::resolve::resolver::routine_in_every_build(
+                rid, build, &from.id, graph,
+            ),
             _ => true,
         });
         return if in_every_build {

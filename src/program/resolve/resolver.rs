@@ -1136,9 +1136,10 @@ fn object_has_member_candidate(
 }
 
 /// ENG-652: routine node `n`'s build conditions a call may still fail: its
-/// `preproc_context` less the entries its object's `presence` holds. A call that reaches a
-/// member of object O compiled, so O exists in that build, whatever path the lookup took:
-/// those entries are met (alc 18.0.41, engine-notes/eng652: a single `#if not CLEAN25` object's
+/// `preproc_context` less the entries its object's `presence` holds. Only for a routine the
+/// call reaches as a member of its own object O (every caller today: a member, record-op,
+/// with-frame or overload lookup in the object the call names): such a call compiled, so O
+/// exists in that build, and those entries are met (alc 18.0.41, engine-notes/eng652: a single `#if not CLEAN25` object's
 /// procedure binds as one declared in every build). Not for an extension: alc binds a `#if Y`
 /// table extension's `Insert` over the platform's, and its `Foo` in a `with` over the caller's,
 /// only under `Y` (probe 2), so reaching the base does not show the extension exists.

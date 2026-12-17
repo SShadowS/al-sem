@@ -21,6 +21,10 @@ table 50652 "WC Entry"
     procedure Insert()
     begin
     end;
+
+    procedure Foo()
+    begin
+    end;
 }
 #else
 table 50652 "WC Entry"
@@ -162,6 +166,24 @@ const CALLER: &str = r#"codeunit 50657 "WC Mgt"
             Foo();
     end;
 
+    procedure WithOnFoo()
+    var
+        R: Record "WC Entry";
+    begin
+#if X
+        with R do
+            Foo();
+#endif
+    end;
+
+    procedure WithAnyFoo()
+    var
+        R: Record "WC Entry";
+    begin
+        with R do
+            Foo();
+    end;
+
     local procedure Foo()
     var
         L: Record "WC Log";
@@ -245,9 +267,9 @@ fn writes(cwd: &Path, asks: &[(&str, &str)]) -> Vec<String> {
         .collect()
 }
 
-/// Rows A (`MemberAny`, `WithAny`), B (`MemberOff`), C (`OldMember`), C'' (`OldWith`,
-/// `OldWithFoo`), D
-/// (`MemberOn`), E (`ExtMember`) and F (`ThreeMember`) of the plan
+/// Rows A (`MemberAny`, `WithAny`, `WithAnyFoo`), B (`MemberOff`), C (`OldMember`), C''
+/// (`OldWith`, `OldWithFoo`), D (`MemberOn`, `WithOnFoo`), E (`ExtMember`) and F (`ThreeMember`)
+/// of the plan
 /// (`/work/.al-sem/engine-notes/eng652/plan.md`). The table's `Insert` writes nothing, so `no`
 /// is "it hides the platform insert in every build of the call", `yes` "the platform insert is
 /// one reading".
@@ -279,6 +301,8 @@ fn a_whole_object_copys_procedure_exists_only_in_its_builds() {
             ("OldWithFoo", "WC Log"),
             ("ExtMember", "WC Base"),
             ("ThreeMember", "WC Three"),
+            ("WithOnFoo", "WC Log"),
+            ("WithAnyFoo", "WC Log"),
         ],
     );
     // All at once, so a break shows each row's answer:
@@ -296,11 +320,18 @@ fn a_whole_object_copys_procedure_exists_only_in_its_builds() {
     //   meeting an extension's arms too makes it `no` (the ENG-652 bug again).
     // - ThreeMember `no`: every copy declares Insert. Without `dedup_objects`' presence over the
     //   whole run, the routine's opaque entry is not the object's: `yes`.
+    // - WithOnFoo `no` (sol r1): under `#if X`, `with R do Foo()` takes the X copy's `Foo`, never
+    //   the codeunit's. full.rs's with-frame check ignoring the call's own `#if` (conditions
+    //   less presence must be empty) reads it unsure: `unknown`.
+    // - WithAnyFoo `unknown`: with X the member `Foo` (writes nothing), without it the
+    //   codeunit's (writes `WC Log`).
     assert_eq!(
         got,
-        ["yes", "yes", "yes", "no", "no", "no", "no", "yes", "no"],
+        [
+            "yes", "yes", "yes", "no", "no", "no", "no", "yes", "no", "no", "unknown"
+        ],
         "MemberAny, WithAny, MemberOff, MemberOn, OldMember, OldWith, OldWithFoo, ExtMember, \
-         ThreeMember"
+         ThreeMember, WithOnFoo, WithAnyFoo"
     );
 }
 
@@ -458,6 +489,74 @@ codeunit 70655 "WD C"
     // - DepOverload, `no`: `P(Integer)` by its argument. `routine_outside_build` on the raw
     //   context (Opus r2 P2-b) leaves both overloads build-unsure, never picked by type.
     assert_eq!(got, ["yes", "yes", "no"], "DepClean, ExtOther, DepOverload");
+}
+
+/// Opus r1 P3-2, on `alsem events table`: a dependency (its build's symbols not known) with
+/// subscribers in single-copy `#if not CLEAN25` codeunits. "WD Sub", listed in the package's
+/// symbols, was compiled: its subscriber runs on `WD T3`'s insert, as before ENG-652. "WD Sub2",
+/// not listed, is only possibly compiled: `WD T4`'s insert is `conditional`.
+///
+/// Discrimination (2026-12-17): `NodeDecls::met` not set from a listed codeunit's presence
+/// fails "WD T3" (`conditional`).
+#[test]
+fn a_dependencys_listed_subscriber_codeunit_is_compiled() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    write_workspace(
+        &ws,
+        &format!(
+            r#"{{"id":"e652e652-0000-4000-8000-000000000655","name":"ENG652S","publisher":"t","version":"1.0.0.0","runtime":"13.0","dependencies":[{{"id":"{DEP_GUID}","name":"Dep652","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+        &[(
+            "c.al",
+            "codeunit 50680 \"WS Mgt\"\n{\n    procedure P()\n    begin\n    end;\n}\n",
+        )],
+    );
+    let field = r#"[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]"#;
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70656,"Name":"WD T3","Fields":{field}}},{{"Id":70657,"Name":"WD T4","Fields":{field}}}],"Codeunits":[{{"Id":70658,"Name":"WD Sub","Methods":[]}}],"AppId":"{DEP_GUID}","Name":"Dep652","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    let table = |id: u32, name: &str| {
+        format!(
+            "table {id} \"{name}\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n"
+        )
+    };
+    let sub = |id: u32, name: &str, on: &str| {
+        format!(
+            "#if not CLEAN25\ncodeunit {id} \"{name}\"\n{{\n    [EventSubscriber(ObjectType::Table, Database::\"{on}\", 'OnAfterInsertEvent', '', false, false)]\n    local procedure AfterInsert(var Rec: Record \"{on}\"; RunTrigger: Boolean)\n    begin\n    end;\n}}\n#endif\n"
+        )
+    };
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_Dep652_1.0.0.0.app"),
+        DEP_GUID,
+        "Dep652",
+        "1.0.0.0",
+        &symbols,
+        &[
+            ("src/T3.Table.al", &table(70656, "WD T3")),
+            ("src/T4.Table.al", &table(70657, "WD T4")),
+            ("src/Sub.Codeunit.al", &sub(70658, "WD Sub", "WD T3")),
+            ("src/Sub2.Codeunit.al", &sub(70659, "WD Sub2", "WD T4")),
+        ],
+        "",
+    );
+    let answer = |table: &str| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .args(["events", "table", "--format=json"])
+            .arg(format!("--table={table}"))
+            .arg("--")
+            .arg(&ws)
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        v["tables"][0]["operations"]["insert"].clone()
+    };
+    let listed = answer("WD T3");
+    assert_eq!(listed["answer"], "runs", "WD T3: {listed:#}");
+    let unlisted = answer("WD T4");
+    assert_eq!(unlisted["answer"], "conditional", "WD T4: {unlisted:#}");
 }
 
 /// Row G of the plan, on `alsem events table`: the `#if X` copy has an `OnInsert` trigger, the

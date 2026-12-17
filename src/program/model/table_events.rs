@@ -385,8 +385,9 @@ struct NodeDecls<'a> {
     sourced: bool,
     /// ENG-652: build conditions met wherever the node is asked about: for a table's own
     /// trigger, the table's presence (`ObjectNode::presence`; an operation on the table
-    /// compiled, so the table exists). Empty for every other node: a subscriber's object, or
-    /// a table extension (ENG-696), existing is not implied by the operation.
+    /// compiled, so the table exists); for a subscriber, its codeunit's presence when its
+    /// package's symbols list that codeunit (it was compiled). Empty for every other node: a
+    /// table extension's (ENG-696), or a codeunit no package lists, existing is not implied.
     met: Box<[(String, bool)]>,
     counters: &'a WorkCounters,
 }
@@ -951,7 +952,8 @@ pub fn build(
             .files
             .iter()
             .find(|f| f.virtual_path == at.path)?;
-        if file.text.contains("#define") || file.text.contains("#undef") {
+        // Any case: alc reads `#DEFINE` as `#define` (ENG-652 sol r1, alc 18.0.41).
+        if crate::program::build::sets_own_symbols(&file.text) {
             return None;
         }
         preproc_holds(context, &app.compilation.preproc_symbols)
@@ -1030,6 +1032,27 @@ pub fn build(
         decls.want = node
             .and_then(|n| n.event_subscribers.get(s.ordinal))
             .cloned();
+        // ENG-652 (Opus r1 P3-2): a package's symbols list the codeunits it compiled, whatever
+        // symbols it was built with: one listed there exists, so its own arms are met.
+        if let Some(o) = graph.object(&s.subscriber.object) {
+            let guid = &graph.apps.resolve(o.id.app).guid;
+            let compiled = ctx
+                .snapshot()
+                .apps
+                .iter()
+                .find(|a| a.id.guid.eq_fold_identifier(guid))
+                .and_then(|a| a.abi.as_ref())
+                .is_some_and(|p| {
+                    p.objects.iter().any(|x| {
+                        x.object_type == crate::types::ObjectType::Codeunit
+                            && o.id.kind == ObjectKind::Codeunit
+                            && o.declared_id == Some(x.id)
+                    })
+                });
+            if compiled {
+                decls.met = o.presence.clone();
+            }
+        }
         // Manual when any declaration's codeunit is (`manual_of` is the kept
         // copy's): such a copy may be the one compiled.
         let manual = conditions.contains(&Condition::ManualBinding)

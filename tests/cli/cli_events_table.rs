@@ -985,6 +985,9 @@ codeunit 50601 \"P Subs\"\n{{\n{arms}}}\n"
 /// "same table" (`runs`). "different tables" is guarded twice: by the single
 /// candidate's own `exists == Presence::Yes` check and by `possible`; breaking
 /// either alone leaves it green (measured), so no proof separates the two.
+/// ENG-652 sol r1 DISCRIMINATION (2026-12-17): `preproc_active` finding only a
+/// lower-case `#define` again fails it at "different tables" with a.al's
+/// `#DEFINE` (`none-observed`).
 #[test]
 fn a_trigger_in_only_one_copy_is_possible_never_definite() {
     let base = "table 50620 \"Q A\"\n{\n    fields { field(1; \"No.\"; Code[20]) { } }\n    keys { key(PK; \"No.\") { } }\n}\n\n\
@@ -1007,8 +1010,9 @@ table 50621 \"Q B\"\n{\n    fields { field(1; \"No.\"; Code[20]) { } }\n    keys
         );
         let delete = op(&decided, "delete");
         assert_eq!(delete["answer"], "none-observed", "{case}: {delete:#}");
+        // a.al's `#DEFINE` in capitals (sol r1: alc 18.0.41 reads it as `#define`).
         let (a, b) = (
-            format!("#define UNDECIDED\n{with_trigger}"),
+            format!("#DEFINE UNDECIDED\n{with_trigger}"),
             format!("#define UNDECIDED\n{other}"),
         );
         let t = temp_answer_files(

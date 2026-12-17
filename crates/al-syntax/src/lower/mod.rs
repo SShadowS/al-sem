@@ -12493,6 +12493,42 @@ codeunit 50139 G
         }
     }
 
+    /// ENG-652 (Opus r1 P3-5): a whole object in nested `#if` arms carries both levels,
+    /// outer first, on the object and on each routine; an object in an arm that
+    /// contradicts its enclosing arm (`#if A` inside `#if not A`) is in no build and is
+    /// not lowered.
+    ///
+    /// DISCRIMINATION (2026-12-17): `object_nodes` passing `ctx` in place of `inner`
+    /// fails it (two objects: the nested arm is judged against the wrong context).
+    /// Dropping both the dead-arm skip (`live`) and the `consistent` check fails it
+    /// (two objects); either one alone stays green (measured): each covers the other
+    /// for this shape.
+    #[test]
+    fn a_nested_whole_object_arm_carries_both_levels() {
+        let src = "#if A
+#if not B
+codeunit 50100 C
+{
+    procedure P()
+    begin
+    end;
+}
+#endif
+#else
+#if A
+codeunit 50100 C
+{
+}
+#endif
+#endif
+";
+        let af = parse(src);
+        assert_eq!(af.objects.len(), 1, "the contradictory copy is not lowered");
+        let both = [("A".to_string(), true), ("B".to_string(), false)];
+        assert_eq!(af.objects[0].preproc_context, both);
+        assert_eq!(af.objects[0].routines[0].preproc_context(), both);
+    }
+
     /// Grammar 5.0.0 item 77: an arm of a split procedure may be a nested group of
     /// headers. Each nested arm is a routine, and its context holds both levels (the
     /// outer `#if` true for the nested arms, its nesting condition per arm).

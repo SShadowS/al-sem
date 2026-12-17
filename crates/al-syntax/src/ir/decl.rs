@@ -152,8 +152,9 @@ pub struct ObjectDecl {
     /// which alc compiles; only declarations outside every arm are sure to
     /// meet in one build.
     pub conditional: bool,
-    /// ENG-652: the symbols the `#if` arms around the whole object decide (empty
-    /// outside every arm, or under conditions that name no plain symbol). Every
+    /// ENG-652: the conditions the `#if` arms around the whole object decide, in
+    /// the same encoding as `RoutineDecl::preproc_context` (empty outside every
+    /// arm). Every
     /// routine of the object, and every site in it, carries them in its own build
     /// context (`RoutineDecl::preproc_context`).
     pub preproc_context: super::PreprocSymbols,
