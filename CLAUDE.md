@@ -499,12 +499,14 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 
 **Flow timings (TLS-374).** A lane marks each phase of a card with `scripts/flow-mark <card> <phase>
 start|end` (one JSON line in `/work/.al-sem/flow-timings.jsonl`, where `land` writes its own rows). The
-phases: `plan`, `wait-build` (waiting for a build turn), `build` (a cargo turn), `gate`, `review`, `fix`,
-`ba`, `speed`, `presubmit`, `wait-land` (handed over until landed). With `FLOW_CARD=<card>` in the gate's
-environment, `remote-gate` marks `gate` and `wait-gate` (the gate container's queue) itself. A failed
-mark only warns. `scripts/flow-mark report <card>` prints the minutes per phase; by hand:
-`jq -s 'map(select(.issue=="TLS-374"))|group_by(.phase)|map({(.[0].phase):length})|add' /work/.al-sem/flow-timings.jsonl`
-counts a card's events per phase.
+phases: `plan`, `wait-build` (waiting for a build turn), `build` (a cargo turn), `gate` (the whole gate
+step, a local fallback included), `review`, `fix`, `ba`, `speed`, `presubmit`, `wait-land` (handed over
+until landed). With `FLOW_CARD=<card>` in the gate's environment, `remote-gate` marks `laptop-gate` (its
+attempt there, rc = its exit; left open when a group kill stops it) and `wait-gate` (the gate
+container's queue, until the run's first line) itself; do not mark those by hand. A failed mark only
+warns. The log must be a plain file outside any git work tree. `scripts/flow-mark report <card>` prints
+the minutes per phase; by hand, a card's events per phase (torn lines skipped):
+`jq -Rc 'fromjson? | objects | select(.issue == "TLS-374")' /work/.al-sem/flow-timings.jsonl | jq -s 'group_by(.phase) | map({(.[0].phase | tostring): length}) | add'`.
 
 ## Running
 

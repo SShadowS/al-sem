@@ -6,8 +6,9 @@ use std::path::Path;
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/flow-mark");
 
 fn mark(log: &Path, args: &[&str]) -> (Option<i32>, String, String) {
-    let out = crate::clean_env::command("bash")
-        .arg(SCRIPT)
+    // Bounded: a write that blocks (a FIFO's open) fails the test with 124, never hangs it.
+    let out = crate::clean_env::command("timeout")
+        .args(["20", "bash", SCRIPT])
         .args(args)
         .env("FLOW_LOG", log)
         .output()
@@ -67,6 +68,11 @@ fn flow_mark_writes_a_card_id_as_a_string() {
     assert_eq!(v[1]["detail"], "a \"quoted\" note");
     assert_eq!(v[1]["run_id"], "002");
     assert!(v[1]["ts"].as_str().unwrap().ends_with('Z'), "{}", v[1]);
+
+    // r1: a long text is cut to 500 characters, so a row stays one short write.
+    let long = format!("{}{}", "a".repeat(500), "b".repeat(100));
+    ok(&log, &["TLS-374", "gate", "mark", "--detail", &long]);
+    assert_eq!(lines(&log)[2]["detail"], "a".repeat(500));
 }
 
 #[test]
@@ -81,6 +87,8 @@ fn flow_mark_refuses_bad_arguments_and_an_unwritable_log() {
         &["TLS-374", "build", "end", "--rc", "x"],
         &["TLS-374", "build", "end", "--rc"],
         &["TLS-374", "build", "end", "--at", "yesterday"],
+        // r1: the shape of a time, but no time (report could not read it).
+        &["TLS-374", "build", "end", "--at", "2026-13-01T10:00:00Z"],
         &["TLS-374", "build", "end", "--run", "a b"],
         &["TLS-374", "build", "end", "--what", "x"],
         &["TLS-374", "build"],
@@ -90,11 +98,49 @@ fn flow_mark_refuses_bad_arguments_and_an_unwritable_log() {
         assert_eq!(code, Some(2), "{args:?}: {err}");
     }
     assert!(!log.exists(), "a refused call wrote the log");
-    // A folder, and a path under a missing folder: exit 1, nothing else.
-    for bad in [dir.path().to_path_buf(), dir.path().join("no/flow.jsonl")] {
+    // A folder, and a path under a missing folder: exit 1, nothing else. r1: a FIFO
+    // (its open would block until a reader came), and a file in a git work tree (it
+    // would make a gate's tree unclean): exit 1 at once, and no file is made.
+    let fifo = dir.path().join("flow.fifo");
+    assert!(
+        crate::clean_env::command("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    crate::git::run(&repo, &["init", "-q"]);
+    std::fs::create_dir(repo.join("sub")).unwrap();
+    // r2: a symlink outside the checkout to a log in it; a path inside its .git.
+    let link = dir.path().join("link.jsonl");
+    std::os::unix::fs::symlink(repo.join("linked.jsonl"), &link).unwrap();
+    for bad in [
+        link,
+        repo.join(".git/flow.jsonl"),
+        dir.path().to_path_buf(),
+        dir.path().join("no/flow.jsonl"),
+        fifo,
+        repo.join("flow.jsonl"),
+        repo.join("sub/flow.jsonl"),
+    ] {
         let (code, _, err) = mark(&bad, &["TLS-374", "build", "start"]);
         assert_eq!(code, Some(1), "{}: {err}", bad.display());
-        assert!(err.contains("flow-mark: cannot"), "{err}");
+        assert!(
+            err.contains("flow-mark: cannot")
+                || err.contains("is not a plain file")
+                || err.contains("is inside a git work tree"),
+            "{err}"
+        );
+    }
+    for made in [
+        "flow.jsonl",
+        "sub/flow.jsonl",
+        "linked.jsonl",
+        ".git/flow.jsonl",
+    ] {
+        assert!(!repo.join(made).exists(), "{made}");
     }
 }
 
@@ -130,6 +176,18 @@ fn flow_mark_report_totals_pairs_per_phase_and_shows_open_ones() {
         "\n",
         r#"{"ts":"2026-12-16T13:16:00Z","iss"#,
         "\n",
+        // r2: a batched landing's rows name all its cards; a phase that is no string.
+        r#"{"ts":"2026-12-16T13:20:00Z","issue":"TLS-374,ENG-9","step":"land","run_id":"r2","phase":"merge","event":"start"}"#,
+        "\n",
+        r#"{"ts":"2026-12-16T13:22:00Z","issue":"TLS-374,ENG-9","step":"land","run_id":"r2","phase":"merge","event":"end"}"#,
+        "\n",
+        r#"{"ts":"2026-12-16T12:55:00Z","issue":"TLS-374","step":"lane","run_id":"-","phase":7,"event":"mark"}"#,
+        "\n",
+        // r1: rows whose ts is no UTC time (a hand-made or foreign row) are skipped.
+        r#"{"ts":"2026-13-01T10:00:00Z","issue":"TLS-374","step":"lane","run_id":"-","phase":"build","event":"start"}"#,
+        "\n",
+        r#"{"ts":5,"issue":"TLS-374","step":"lane","run_id":"-","phase":"build","event":"end"}"#,
+        "\n",
         "not json\n",
     ));
     std::fs::write(&log, text).unwrap();
@@ -137,22 +195,26 @@ fn flow_mark_report_totals_pairs_per_phase_and_shows_open_ones() {
     let out = ok(&log, &["report", "TLS-374"]);
     assert_eq!(
         out,
-        "TLS-374  span 195 min  (2026-12-16T10:00:00Z .. 2026-12-16T13:15:00Z)\n\
+        "TLS-374  span 202 min  (2026-12-16T10:00:00Z .. 2026-12-16T13:22:00Z)\n\
          \x20 land ci  5 min  x1\n\
+         \x20 land merge  2 min  x1\n\
          \x20 lane build  15.5 min  x2\n\
          \x20 lane gate  70 min  x2\n\
          \x20 lane wait-land  0 min  x0  open\n",
     );
+    // With no card, each issue string is its own group (the batch's rows apart).
     let all = ok(&log, &["report"]);
     assert!(all.starts_with("ENG-1  span 30 min"), "{all}");
     assert!(all.contains("\nTLS-374  span 195 min"), "{all}");
+    assert!(all.contains("\nTLS-374,ENG-9  span 2 min"), "{all}");
 }
 
 #[test]
 fn flow_mark_concurrent_writers_leave_whole_lines() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("flow.jsonl");
-    let detail = "x".repeat(3000);
+    // The longest a row's text may be (r1: cut to 500 characters).
+    let detail = "x".repeat(500);
     let kids: Vec<_> = (0..8)
         .map(|i| {
             let (log, detail) = (log.clone(), detail.clone());
