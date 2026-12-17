@@ -319,6 +319,7 @@ mod cli_eng655_reportext_modify;
 mod cli_eng662_unsure_alone;
 mod cli_eng674_run_other_name_build;
 mod cli_eng679_touches_up_decided;
+mod cli_eng687_first_hop;
 mod cli_eng80_error_scope;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;
