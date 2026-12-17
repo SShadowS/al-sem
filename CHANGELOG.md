@@ -40,6 +40,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   31189), with 0 fingerprints added or removed and 0 unknown edges on either. cdo-speed PASS:
   instructions x1.0003 (model build) and x1.0015 (round total), peak memory x0.986.
 
+### Changed (TLS-387, TLS-379 part 2: cdo-before-after reuses a base build and a measured base)
+
+- The base side now takes a build of the same build inputs (TLS-379 part 1's `inputs/` cache), so a base
+  that only differs from a built commit in docs, scripts or tests builds nothing. report.md says
+  `base binaries: alsem from <commit>'s build`; report.json has `base_binary_from`. The head never does.
+- Where nothing is timed (off a timed host) and without `--census`, the base's outputs are kept in
+  cdo-speed's cache (`ba-base/<key>/`, unused entries pruned after 7 days). A later run with the same key
+  copies them instead of measuring the base again. The key: the bytes of cdo-before-after and every helper
+  it loads from scripts/ (cdo-speed and its imports), both binaries' bytes, the commands, the workspace's
+  commit, dirty count and edits hash, every file under the workspace by its bytes (links followed and
+  ignored files included, as the engine walks it; git sees neither), every `.app` the engine may load (the
+  workspace's `.alpackages` and its ancestors', as `src/dependencies.rs` finds them) with the file it
+  resolves to, the engine's environment (`ALSEM_*`, `AL_SEM_*`, `ALCH_*`, HOME, XDG folders, the grammar
+  path) and the four config files, each by its bytes or as absent. An input it cannot read (or a link
+  loop) means no key: measured. A workspace with source dependencies (`al-sem.dependencies.json`, which
+  names trees outside it) has no key.
+- A reused base's `before` workspace readings are the ones its key holds, so the VOID check sees a move
+  from the key on. Where there is a key, it is read again at the end of the run: if it moved (a file git
+  does not see, a package, a setting, a config), or any file or folder it read was written at all (its
+  inode, ctime and size, so a write put back before the end counts too), the run is VOID, which the
+  workspace readings alone did not see. Each package folder's parent is stamped too, so a package folder
+  made and removed again during the run counts. The VOID names the first file written. A base is kept
+  only from a run that is not VOID. An `--out` inside the workspace (where the engine reads) and a pipe or
+  other special file under it mean no key. A cached file that no longer matches its digest drops the
+  entry and the base is measured. alsem's on-disk snapshot text cache (keyed by content) is shared by both
+  sides as before; a reused base was measured with that cache as it was then.
+  report.md's first lines say `base: cached from <entry> (measured by run <dir>, <time>; ...)`;
+  report.json has `base_cached_from`. `--fresh-base` measures it anyway and keeps the new outputs.
+- On CDO (arm64 laptop, 2026-12-17, base ENG-685's landing, head ENG-679's, both already built): two fresh
+  base runs gave byte-identical outputs (fingerprint, both analyze scopes, the call-graph stats, and their
+  stderr), and a reused base equals them byte for byte; the three reports' comparisons are identical. A run
+  that measured the base took 88 s, one that reused it 47 s; again with the final key (the whole tree,
+  the write stamps, the end-of-run read), 87 s and 47 s, neither VOID, the outputs byte-identical to the
+  first runs'. A key read (CDO's 138 MB tree, both binaries, every `.app`) took 0.2 s, twice a run. The
+  40 s saved are the base's four engine commands. What a reused run still spends (derived from the two
+  wall times; untimed runs record no per-command seconds): the head's same four commands, about as long,
+  and a few seconds of fixed work (the binary cache lookups, the two key reads, the workspace readings,
+  the report). A run whose base binary is not cached yet also saves its build (2-3 min on this laptop)
+  when a commit of the same build inputs was built.
+
 ### Added (TLS-376: cdo-gate reports what an inputs key would skip; a clearer "why it ran")
 
 - Why no product landing skipped a CDO phase (0 of 18 in 48 h, though the lane's presubmit had just passed
