@@ -20,9 +20,11 @@ verdict, exit code, skip or pass record depends on it.
   `path`, `paths`, `directory`, `include`, `rustc`, `rustc-wrapper`,
   `rustc-workspace-wrapper`, `rustdoc`, `linker`, `ar`, `runner`, `rustflags`,
   `rustdocflags`; a `[patch]`, `[replace]` or `[source]` table; a build-script override (a
-  table inside an applied `[target.*]` table); an `[env]` entry that is relative, holds a
-  `/`, or names a build tool or flag (`CARGO_*`, `RUST*`, `CC`, `AR`, `CFLAGS`, ...) or
-  `TREE_SITTER_AL_PATH` (an engine switch such as `ALSEM_IR_CACHE` keeps the key); a config
+  table inside an applied `[target.*]` table); any `[env]` entry but an engine switch
+  (`ALSEM_*`, `AL_SEM_*`, `ALCH_*`, `AL_CH_*`) that names no place (`*_HOME`, `*_PATH`,
+  `*_DIR`, `*_FILE`) and holds a plain string with no `/` or `\`, not relative and not forced.
+  This is an allow-list, so a build tool no list names (`RANLIB`, `PKG_CONFIG`) has no key; the
+  repo's own `ALSEM_IR_CACHE = "off"` keeps it; a config
   that does not parse. Nor when the gate is started outside the checkout's top folder (cargo
   reads the configs above the folder it runs in). Only the tables cargo applies to the gate's
   build are judged: everything outside `[target.*]`, `[target.<host triple>]` and every
@@ -34,7 +36,7 @@ verdict, exit code, skip or pass record depends on it.
   today; `cdo-gate --ikey-target <triple> <command>` asks that check alone).
 - **Pass records are published and pruned under `cdo-pass/records.lock`** (10 s wait), so one
   run's 30-day prune never removes a record another run just published. The prune finds its
-  records without the lock and holds it only to read each again and remove it. A lock not
+  records without the lock and takes it once per record, to read it again and remove it. A lock not
   taken skips that publish or prune with a warning.
 - **The report never fills the disk:** no line or inputs record is written with less than
   1 GiB free in `cdo-pass/`, nor to a report over 64 MiB (about 5,000 full runs; moving
@@ -42,7 +44,9 @@ verdict, exit code, skip or pass record depends on it.
   counted: each later line, and the end line, carries `dropped`, and the run prints the count
   after its summary.
 - **A memory kill is laid on the phases it happened in:** each phase reads the container's
-  `oom_kill` count at its start and as its command ends. A phase reads `oom` only when the
+  `oom_kill` count before its start and once its verdict is decided, both outside the
+  phase's suspend window, so a suspend during either read never turns a FAIL into a VOID. A
+  phase reads `oom` only when the
   count rose in its own window, or could not be read at either end (overlapping phases share
   their windows); one that failed with no kill there reads
   `fail` and is judged. The run's own OOM verdict is unchanged.

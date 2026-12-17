@@ -1052,10 +1052,12 @@ pass_ikey_triple=""
 # program one names, so each of these gives no key: a key that names one
 # (`names` below, `rustflags` and `rustdocflags` included: `-L`, `link-arg=`);
 # a [patch], [replace] or [source] table; a build-script override (a table inside
-# an applied [target.*]); an [env] entry that is relative, holds a `/`, or names
-# a build tool or flag (CARGO_*, RUST*, CC, AR, CFLAGS, ...) or TREE_SITTER_AL_PATH
-# (an engine switch such as ALSEM_IR_CACHE keeps the key: its bytes are in it); a
-# config that does not parse; and a gate started outside
+# an applied [target.*]); any [env] entry but an engine switch (ALSEM_*, AL_SEM_*,
+# ALCH_*, AL_CH_*) not naming a place (*_HOME, *_PATH, *_DIR, *_FILE) whose value
+# is a plain string with no `/` or `\`, not relative and not forced (an allow-list:
+# a build tool or flag no list names, RANLIB or PKG_CONFIG, has no key; the repo's
+# own ALSEM_IR_CACHE = "off" keeps it, its bytes in the key); a config that does
+# not parse; and a gate started outside
 # the checkout's top (cargo reads the configs above its working folder, and the
 # context lists those above the checkout). Only the tables cargo applies to this
 # build are judged: every one but [target.*], plus [target.<host triple>] and
@@ -1076,8 +1078,6 @@ pass_ikey_configs() {
             sub(/^[^ ]+ /, ""); sub(/ [^ ]+$/, ""); printf "%s%c", $0, 0 }' "$1" |
         python3 -I -c 'import re, sys, tomllib
 host = sys.argv[1]
-# The build tools and flags cargo, rustc and the cc crate read from the environment.
-refused = re.compile(r"^(CARGO_|RUST|CC|CXX|AR|LD|CFLAGS|CXXFLAGS|CPPFLAGS|HOST_|TARGET_|CRATE_CC_|TREE_SITTER_AL_PATH$)")
 names = {"path", "paths", "directory", "include", "rustc", "rustc-wrapper", "rustc-workspace-wrapper",
          "rustdoc", "linker", "ar", "runner", "rustflags", "rustdocflags"}
 tables = {"patch", "replace", "source"}
@@ -1106,11 +1106,17 @@ def bad(v, at):
             if r:
                 return r
     return None
+# [env] keeps the key only for an engine switch with a plain value: an allow-list,
+# so a build tool or flag no list names (RANLIB, NM, PKG_CONFIG, ...) has no key.
+switch = re.compile(r"^(ALSEM_|AL_SEM_|ALCH_|AL_CH_)")
+steers = re.compile(r"(^|_)(HOME|PATH|DIR|FILE)$")
 def env_bad(v):
     for k, w in (v.items() if isinstance(v, dict) else ()):
-        val = w.get("value") if isinstance(w, dict) else w
-        if (isinstance(w, dict) and w.get("relative") is True) or "/" in str(val) or \
-                refused.search(k):
+        flags = w if isinstance(w, dict) else {}
+        val = flags.get("value") if isinstance(w, dict) else w
+        if not switch.search(k) or steers.search(k) or not isinstance(val, str) or "/" in val or \
+                "\\" in val or flags.get("relative") is True or flags.get("force") is True or \
+                set(flags) - {"value", "relative", "force"}:
             return "env." + k
     return None
 for f, c in files:
@@ -1325,7 +1331,7 @@ pass_report_base() {
 # line is counted as not written, with a warning.
 pass_report_ready() {
     [[ "$pass_dir" != /cdo-pass ]] || return 1
-    mkdir -p "$pass_dir" "$logs/pass" 2>/dev/null && return 0
+    mkdir -p "$pass_dir" 2>/dev/null && return 0
     echo "cdo-gate: warning: an inputs report line was not written: cannot make $pass_dir" >&2
     pass_dropped line
     return 1
@@ -1349,13 +1355,15 @@ pass_report_start() {
 pass_report_phase() {
     local name=$1 st secs result ikey outcome r_outcome would bins_same mismatch r_line base complete failed
     pass_is_phase "$name" || return 0
-    pass_report_ready || return 0
-    # Marked first: the end line's step writes no second line for it.
-    if ! : >"$logs/pass/$name.reported"; then
+    [[ "$pass_dir" != /cdo-pass ]] || return 0
+    # Marked first, in the run's own logs: the end line's step neither writes nor
+    # counts a second line for it, whatever happens to this one.
+    if ! mkdir -p "$logs/pass" 2>/dev/null || ! : 2>/dev/null >"$logs/pass/$name.reported"; then
         echo "cdo-gate: warning: the inputs report line of $name was not written: cannot mark it" >&2
         pass_dropped line
         return 0
     fi
+    pass_report_ready || return 0
     base=$(pass_report_base)
     st=missing secs=0
     [[ -f "$logs/$name.status" ]] && read -r st secs <"$logs/$name.status"
@@ -1595,13 +1603,13 @@ pass_record() { # <phase>...
     # ⟨TLS-376⟩ After the byte records: report-only, so it can never cost one.
     pass_inputs_record "$after" "$@"
     # Records whose real run is older than 30 days go. Found without the lock (a
-    # scan of every record takes seconds), removed under it, each read again
+    # scan of every record takes seconds), each removed under it on its own (a
+    # month's backlog in one hold could outlast another run's wait), read again
     # there: a record another run has just published in its place stays.
-    local old=() f
+    local f
     for f in "$pass_dir"/bins/*/* "$pass_dir"/inputs/*/*; do
-        pass_prune_due "$f" && old+=("$f")
+        ! pass_prune_due "$f" || pass_locked pass_prune "$f"
     done
-    ((${#old[@]} == 0)) || pass_locked pass_prune "${old[@]}"
     echo "cdo-gate: pass records for tree ${after:0:12}: $n phase(s)"
 }
 # Status 0 when the record `<file>` is a file whose real run is past 30 days.
@@ -2461,7 +2469,10 @@ run_phase() {
     fi
     # ⟨TLS-385⟩ The container's memory-kill count at the phase's start and end:
     # a rise (or a count not read) marks this phase (`$name.oom`), which alone
-    # makes its report line `oom`. Overlapping phases share their window.
+    # makes its report line `oom`. Overlapping phases share their window. Both
+    # reads sit outside the clock samples and the suspend window (this one before
+    # them, the end one after phase_void), so a suspend during one never reaches
+    # the phase's seconds or its verdict.
     local events count oom0=""
     if [[ -n "$oom_first" ]]; then
         oom_read
@@ -2491,13 +2502,6 @@ run_phase() {
     # command's own status goes through a file (`PIPESTATUS` is the foreground's).
     { "$@" 2>&1; echo $? > "$logs/$name.rc"; } | stamp > "$logs/$name.log" &
     wait $!
-    # ⟨TLS-385⟩ The memory-kill count as the command ends (before phase_void's
-    # checks, which run outside the phase's own work).
-    local oom1=""
-    if [[ -n "$oom0" ]]; then
-        oom_read
-        oom1=${count:-none}
-    fi
     # The end sample as the command ends, before its seconds are written.
     read -r susp1 boot1 _m < <(host_clocks) || true
     gate_susp_last=$susp1
@@ -2508,6 +2512,14 @@ run_phase() {
     [[ "$rc" =~ ^[0-9]+$ ]] || rc=1
     local void=""
     [[ "$rc" -eq 0 ]] || void=$(phase_void "$name" "$rc" "$window")
+    # ⟨TLS-385⟩ The memory-kill count at the end, only once the verdict is
+    # decided: phase_void's window (`--window-start` .. `--window-check`) never
+    # holds this read, so a suspend during it cannot turn a FAIL into a VOID.
+    local oom1=""
+    if [[ -n "$oom0" ]]; then
+        oom_read
+        oom1=${count:-none}
+    fi
     echo "$(date +%s) end $name" >> "$logs/phases.times"
     phase_memory "$logs" "$name" >> "$logs/$name.log"
     # Stored with the phase, before its status: the summary (and `--summary` of

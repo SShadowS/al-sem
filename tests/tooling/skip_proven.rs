@@ -2348,11 +2348,28 @@ fn inputs_key_refuses_cargo_configs_that_name_files() {
     );
     check(
         "a relative env path",
-        "[env]\nA = { value = \"x\", relative = true }\n",
+        "[env]\nALSEM_X = { value = \"x\", relative = true }\n",
         &[],
-        Some("env.A"),
+        Some("env.ALSEM_X"),
     );
-    check("a plain [env]", "[env]\nA = \"x\"\n", &[], None);
+    check(
+        "an engine switch in [env]",
+        "[env]\nALSEM_IR_CACHE = \"off\"\nALSEM_X = { value = \"on\" }\n",
+        &[],
+        None,
+    );
+    check(
+        "a name no list holds",
+        "[env]\nRANLIB = \"llvm-ranlib\"\n",
+        &[],
+        Some("env.RANLIB"),
+    );
+    check(
+        "an engine switch naming a place",
+        "[env]\nALSEM_IR_CACHE_DIR = \"c\"\n",
+        &[],
+        Some("env.ALSEM_IR_CACHE_DIR"),
+    );
     check(
         "rustflags",
         "[build]\nrustflags = [\"-L\", \"/x\"]\n",
@@ -2378,10 +2395,22 @@ fn inputs_key_refuses_cargo_configs_that_name_files() {
         Some("env.CC"),
     );
     check(
-        "an [env] path",
-        "[env]\nA = \"/opt/x\"\n",
+        "a forced [env] value",
+        "[env]\nALSEM_X = { value = \"x\", force = true }\n",
         &[],
-        Some("env.A"),
+        Some("env.ALSEM_X"),
+    );
+    check(
+        "an [env] name that steers reads",
+        "[env]\nALSEM_HOME = \"target\"\n",
+        &[],
+        Some("env.ALSEM_HOME"),
+    );
+    check(
+        "an [env] path",
+        "[env]\nALSEM_X = \"/opt/x\"\n",
+        &[],
+        Some("env.ALSEM_X"),
     );
     check(
         "the grammar in [env]",
@@ -2512,6 +2541,21 @@ fn inputs_report_keeps_off_a_full_disk() {
         "the start line, 6 phase lines and the end line: {}",
         r.text
     );
+    // No report folder can be made (a regular file in its place): each of the 8
+    // lines is counted once, never again by the end line's step.
+    let fx = Fx::new();
+    let file = fx.root.join("pass-is-a-file");
+    write(&file, "x\n");
+    let r = fx
+        .gate(&[], &[("CDO_PASS_DIR", file.to_str().unwrap())])
+        .ok();
+    assert!(
+        r.text.contains(
+            "inputs report: 14 line(s) or inputs record(s) not written in this run (8 line, 6 record)"
+        ),
+        "each line and record once: {}",
+        r.text
+    );
 }
 
 /// ⟨TLS-385⟩ Report-only stays report-only (the orchestrator's condition 1): with the
@@ -2537,18 +2581,9 @@ fn an_unwritable_report_changes_no_verdict() {
         let good_records = fx.records().len();
         let fx = Fx::new();
         std::fs::create_dir_all(fx.pass().join("inputs-report.jsonl")).unwrap();
-        std::fs::create_dir_all(fx.pass().join("inputs")).unwrap();
-        std::fs::set_permissions(
-            fx.pass().join("inputs"),
-            std::fs::Permissions::from_mode(0o555),
-        )
-        .unwrap();
+        // A regular file where the folder goes: unwritable for root too.
+        write(&fx.pass().join("inputs"), "not a folder\n");
         let bad = fx.gate(&[], &env);
-        std::fs::set_permissions(
-            fx.pass().join("inputs"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
         assert_eq!(bad.code, good.code, "{fail:?}: {}", bad.text);
         assert_eq!(verdict(&bad), verdict(&good), "{fail:?}: {}", bad.text);
         assert!(!verdict(&good).is_empty(), "precondition: {}", good.text);
@@ -2671,4 +2706,61 @@ fn a_memory_kill_marks_only_its_phase() {
         "{}",
         r.text
     );
+}
+
+/// A host suspend during the report's own memory-kill read (after a failed phase)
+/// never turns that FAIL into a VOID: the read comes after the verdict.
+#[test]
+fn a_suspend_during_the_oom_read_keeps_a_fail() {
+    let fx = Fx::new();
+    let cg = fx.root.join("cg");
+    let events = cg.join("memory.events");
+    write(&events, "oom 9\noom_kill 3\n");
+    let bin = fx.root.join("stub/bin");
+    let cat = real("cat", &bin);
+    // A `cat` that runs `<memory.events>.then` after each read of it.
+    exe(
+        &bin.join("cat"),
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in */cg/memory.events) '{0}' \"$1\" || exit; [ ! -e \"$1.then\" ] || sh \"$1.then\"; exit ;; esac\n\
+             exec '{0}' \"$@\"\n",
+            cat.display()
+        ),
+    );
+    let sleep = fx.root.join("sleep.jsonl");
+    write(&sleep, "");
+    // The failing lsp call arms a one-shot suspend for the next memory-kill read.
+    let then = format!(
+        "rm -f \"$0\"; t=$(date -u +%Y-%m-%dT%H:%M:%SZ); \
+         printf '{{\"suspended\":\"%s\",\"resumed\":\"%s\",\"seconds\":0,\"kind\":\"suspend\"}}\\n' \"$t\" \"$t\" >> '{}'",
+        sleep.display()
+    );
+    let then_file = fx.root.join("then.sh");
+    write(&then_file, &then);
+    let act = format!(
+        "case \"$*\" in *'--test lsp'*) cp '{}' '{}.then'; exit 3 ;; esac",
+        then_file.display(),
+        events.display()
+    );
+    let r = fx.gate(
+        &[],
+        &[
+            ("CDO_GATE_CGROUP", cg.to_str().unwrap()),
+            ("CDO_SLEEP_LOG", sleep.to_str().unwrap()),
+            ("STUB_ON", "--test"),
+            ("STUB_DO", &act),
+        ],
+    );
+    assert!(
+        !events.with_extension("events.then").exists(),
+        "the suspend was logged: {}",
+        r.text
+    );
+    assert!(
+        std::fs::read_to_string(&sleep).unwrap().contains("suspend"),
+        "precondition, a suspend line: {}",
+        r.text
+    );
+    assert_eq!(r.code, Some(1), "a FAIL, not a VOID: {}", r.text);
+    assert!(r.text.contains("[lsp] FAILED, exit 3"), "{}", r.text);
 }
