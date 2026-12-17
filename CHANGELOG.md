@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output with the old search's; another finds a 200,000-routine event cycle on a default (2 MiB)
   test thread, where the old search overflowed the stack in a debug build. (Detectors run on
   32 MiB stacks, so this was a limit on chain depth, not a crash seen on real code.)
+- Measured against 527fed6f9: no finding moved on CDO (2138 primary, 31216 all) or DO (2187,
+  31189), with 0 fingerprints added or removed and 0 unknown edges on either. cdo-speed PASS:
+  instructions x1.0003 (model build) and x1.0015 (round total), peak memory x0.986.
 
 ### Added (TLS-376: cdo-gate reports what an inputs key would skip; a clearer "why it ran")
 
