@@ -182,10 +182,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (ENG-679: `query touches` called a caller "does not touch" without deciding it)
 
-- **`up.notTouching` now means "decided no".** A caller is listed there only when its own
-  `--direction down` would answer `no`. Before, `up` read only the per-operation index, so a caller whose
-  cone held a call not resolved, an operation on a table not resolved, code the parser lost, or dependency
-  code with database operations was listed as not touching: a false definite answer.
+- **`up.notTouching` now means "decided no".** A caller is listed there only when its cone decides it does
+  not touch the table. Its own `--direction down` then never says it touches, and answers `no` except in
+  three cases where `down` is stricter than the cone's coverage and says `unknown`: a call after a
+  terminating statement (dead), a call with a target that `down` still lists as not resolved, and a root
+  with no cone or coverage record. ENG-690 carries those three. Before, `up` read only the per-operation index, so a
+  caller whose cone held a call not resolved, an operation on a table not resolved, code the parser lost, or
+  dependency code with database operations was listed as not touching: a false definite answer.
 - Every other index miss is now an `up.unknown` entry with `reason: "absence not decided"` and `blockedBy`,
   one or more of `coverage-incomplete` (the cone's coverage is not complete: a call not resolved, a lost or
   unreadable body, an object run not resolved), `table-not-resolved`, `dependency-depth` (the cone reaches
@@ -194,12 +197,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reason: "no summary row"`.
 - How: one fold per touches question over the cone's own call graph (the graph `down`'s capability cone
   uses, dead sites left out) gives each routine its coverage completeness and whether it reaches dependency
-  code with a database operation. It shares its rules with the capability cone (`direct_coverage_gap`,
-  `DirectCoverage::is_hole`), so `up` needs no cone per caller. Measured first: a cone per caller (option A)
+  code with a database operation. It applies the capability cone's coverage rules (the shared
+  `direct_coverage_gap` and the same uncertainty-to-hole rule), so `up` needs no cone per caller. Measured first: a cone per caller (option A)
   cost about 2.4x the `up` query's instructions for one caller, and 883 callers exceeded 15 GB.
+- **Fixed false "no" in `down`:** a read deeper than one routine into dependency code whose result is used
+  (a workspace routine calls dependency routine A, which calls B, which does `if T.FindFirst() then`) was
+  answered `no`. The `dependency-depth` reason counted dependency calls with an effect beyond them, and the
+  query's cone drops reads, so a used read left no effect to count. `dependency-depth` now reads the fact
+  itself, the one `up` reads: the cone reaches a dependency routine whose own cone has a database operation.
+  A dependency call whose only effects are not database operations (a `Message`) is no longer a reason, so
+  such a cone is `no`. `entryPoints` and `dependencyOperations` stay in the reason as information.
+- **A coverage record said complete with a callee left out:** a method call that may bind a table procedure
+  beside the platform method it shadows (`Maybe`, ENG-173/651, e.g. `R.Insert()` with an `#if` table
+  procedure `Insert`) gets no typed edge, so the capability cone never follows the procedure, yet its cone's
+  coverage was `complete`. It is now a coverage hole (`method-maybe-not-followed`), as every other call the
+  cone does not follow; the L4 solver, which follows the edge, keeps it off callers.
 - `down`'s `search-cut-short` is now a reason only while the cone's coverage is incomplete. The cut search
-  looks only for calls not resolved, and a cone with complete coverage has none, so a deep cone (over 64
-  call levels) with complete coverage is now `no`, as `up` says of it.
+  looks only for calls not resolved, and a cone with complete coverage has none (sound since every call the
+  cone does not follow is a coverage hole, the `Maybe` binding above included), so a deep cone (over 64 call
+  levels) with complete coverage is now `no`, as `up` says of it.
 - Query schema 3.12.0 → 3.13.0 (the default 5.0.0 document keeps its version, as for 3.6-3.12). Outside
   readers of `notTouching`: none (a search of the owner's repositories finds it only in al-sem; bc-dev-mcp's
   docs name `query touches` but do not read `up`).

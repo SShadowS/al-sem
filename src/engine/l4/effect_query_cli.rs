@@ -3847,8 +3847,7 @@ impl TouchCx<'_, '_> {
         if !is_unknown_table(table_id) && self.query.touches_table(r, UNKNOWN_TABLE_ID) {
             out.push("table-not-resolved");
         }
-        // One fact computed twice: down reads it off the root's cone as
-        // `entry_points > 0 || dependency_ops > 0` (see `absence_reasons`).
+        // The same fact down's `dependency-depth` reads (`absence_reasons`).
         if f.dep_reach {
             out.push("dependency-depth");
         }
@@ -4202,6 +4201,7 @@ fn absence_reasons(
     not_resolved: usize,
     not_resolved_ref: usize,
     dependency_ops: usize,
+    dep_reach: Option<bool>,
     surface: Surface,
 ) -> Vec<(Value, String)> {
     let mut out = Vec::new();
@@ -4222,12 +4222,15 @@ fn absence_reasons(
         ));
     }
     let entry_points = cone.map_or(0, |b| b.rollup.totals.routines_entered);
-    // ENG-679: one fact computed twice. `up` decides it per caller as
-    // `AbsenceCone::dep_reach` (the cone reaches dependency code with a db
-    // effect); here it is read off the root's cone: a dependency routine
-    // entered with an effect beyond it (a read too), or an op one routine in.
-    // The fixture contract and the CDO sample invariant keep them equal.
-    if entry_points > 0 || dependency_ops > 0 {
+    // ENG-679: the fact itself, `AbsenceCone::dep_reach` (the cone reaches a
+    // dependency routine whose cone has a db effect), the one `up` reads per
+    // caller. The root's crossings were a proxy: they count a dependency call
+    // with any effect beyond it (a Message too), and missed a read two
+    // routines in whose result is used (the query digest drops reads; only
+    // the implicit error of an unused result made a crossing). The proxy
+    // stands in only when the fact was not built. `entryPoints` and
+    // `dependencyOperations` stay as information.
+    if dep_reach.unwrap_or(entry_points > 0 || dependency_ops > 0) {
         let at = if entry_points > 0 {
             format!(
                 " at {}",
@@ -4271,7 +4274,11 @@ fn absence_reasons(
             // TLS-49 review Fable r4: a search cut short at its limit decides
             // nothing past it, so a miss is not "every candidate decided".
             // ENG-679: the cut search looks only for calls not resolved, which
-            // a cone whose coverage is complete (an exhaustive fold) has none of.
+            // a cone whose coverage is complete (an exhaustive fold) has none
+            // of. Sound only because every call the typed cone does not follow
+            // is a coverage hole: a targeted method edge that may bind a table
+            // procedure (`Maybe`) was the exception, and is one since ENG-679
+            // (`combined_graph`, `METHOD_MAYBE_NOT_FOLLOWED`).
             if b.entry.unresolved_traversal.truncated && b.entry.coverage_status != "complete" {
                 out.push((
                     json!({"kind": "search-cut-short"}),
@@ -4371,7 +4378,8 @@ fn render_touches_down(
         } else {
             (not_resolved, not_resolved_ref)
         };
-        absence_reasons(cone, nr, nr_ref, dependency_ops, cx.surface)
+        let dep_reach = cx.absence_of(rix).map(|f| f.dep_reach);
+        absence_reasons(cone, nr, nr_ref, dependency_ops, dep_reach, cx.surface)
     };
     let mut down = json!({
         "answerable": true,
@@ -4855,15 +4863,6 @@ fn render_through_dependency(
     }
 }
 
-/// The solve graph's half of `up`: every transitive caller probed ("has a summary row?", then
-/// "touches?"). When the routine touches the table itself (the trivial case)
-/// no caller witness is built: one counted line. Otherwise each touching
-/// caller's witnesses are streamed into its first witness and counts. `--all`
-/// adds every caller witness (the full product, as before W2-3).
-/// `list_callers` (`--callers`, step 1b): every caller named, with its depth
-/// and location, without that product; in the trivial case JSON `callers[]`
-/// then holds `{depth, routine, outcome}`.
-#[allow(clippy::too_many_arguments)]
 /// The distinct reasons of the undecided callers, in first-seen order.
 fn gap_kinds(undecided: &[(&CallerTouch<'_>, Vec<&'static str>)]) -> String {
     let mut kinds: Vec<&str> = Vec::new();
@@ -4875,6 +4874,15 @@ fn gap_kinds(undecided: &[(&CallerTouch<'_>, Vec<&'static str>)]) -> String {
     kinds.join(", ")
 }
 
+/// The solve graph's half of `up`: every transitive caller probed ("has a summary row?", then
+/// "touches?"). When the routine touches the table itself (the trivial case)
+/// no caller witness is built: one counted line. Otherwise each touching
+/// caller's witnesses are streamed into its first witness and counts. `--all`
+/// adds every caller witness (the full product, as before W2-3).
+/// `list_callers` (`--callers`, step 1b): every caller named, with its depth
+/// and location, without that product; in the trivial case JSON `callers[]`
+/// then holds `{depth, routine, outcome}`.
+#[allow(clippy::too_many_arguments)]
 fn render_touches_up_solve(
     cx: &TouchCx<'_, '_>,
     rix: crate::engine::l4::routine_interner::SolveIx,
@@ -4911,7 +4919,9 @@ fn render_touches_up_solve(
         .copied()
         .chain(undecided.iter().map(|(c, _)| *c))
         .collect();
-    let is_undecided = |c: &CallerTouch<'_>| undecided.iter().any(|(u, _)| std::ptr::eq(*u, c));
+    let undecided_set: std::collections::HashSet<crate::engine::l4::routine_interner::SolveIx> =
+        undecided.iter().map(|(c, _)| c.routine).collect();
+    let is_undecided = |c: &CallerTouch<'_>| undecided_set.contains(&c.routine);
     let note = if touches_down {
         "this routine itself touches the table, so its callers inherit the touch through this \
          routine (summaries are transitive-down): they consume it, and no caller adds an \

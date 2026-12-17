@@ -870,6 +870,7 @@ pub(crate) fn is_callsite_local_kind(kind: &str) -> bool {
             | super::combined_graph::UNREADABLE_SUBSCRIBER
             | super::combined_graph::RECORD_TABLE_UNRESOLVED
             | super::combined_graph::SOURCE_LOST
+            | super::combined_graph::METHOD_MAYBE_NOT_FOLLOWED
     )
 }
 

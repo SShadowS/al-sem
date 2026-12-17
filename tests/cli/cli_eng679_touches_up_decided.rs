@@ -1,5 +1,5 @@
 //! ENG-679: `query touches --direction up` lists a caller as "does not touch" only when that
-//! caller's own `down` answer is `no`. A caller whose cone holds code the engine could not read
+//! caller's own `down` answer is `no` (but for the ENG-690 cases, `the_cases_down_still_doubts`). A caller whose cone holds code the engine could not read
 //! (lost to a parse error), a call not resolved, an operation on a table not resolved, or a
 //! call into dependency code is `unknown`, with the reason `down` gives. Before ENG-679 the
 //! up probe read only the per-operation index, so every such caller was a false "does not".
@@ -25,6 +25,12 @@ codeunit 50000 "D Mgt"
     begin
     end;
 
+    // An effect that is not a database operation: no reason to doubt an absence.
+    procedure Msg()
+    begin
+        Message('x');
+    end;
+
     procedure Wr()
     var
         T: Record "D Tab";
@@ -44,10 +50,18 @@ codeunit 50000 "D Mgt"
         T.FindFirst();
     end;
 
+    // A read whose result is used: no implicit error, so no effect but the read.
+    procedure ReadUsed()
+    var
+        T: Record "D Tab";
+    begin
+        if T.FindFirst() then;
+    end;
+
     // A read two routines into dependency code: the index follows one routine.
     procedure Hop()
     begin
-        ReadOnly();
+        ReadUsed();
     end;
 }
 "#;
@@ -142,6 +156,15 @@ codeunit 50110 "W Calls"
     begin
         Leaf();
         D.Hop();
+    end;
+
+    // A call into dependency code whose only effect is a message.
+    procedure MsgCaller()
+    var
+        D: Codeunit "D Mgt";
+    begin
+        Leaf();
+        D.Msg();
     end;
 
     // A call into code the parser lost part of.
@@ -252,7 +275,7 @@ fn a_caller_is_not_touching_only_when_its_own_down_says_no() {
     assert_eq!(up["from"]["resolution"], "resolved", "{up:#}");
     assert_eq!(
         names(&up, "notTouching"),
-        ["CleanCaller", "DepCaller"],
+        ["CleanCaller", "DepCaller", "MsgCaller"],
         "{up:#}"
     );
     assert_eq!(
@@ -268,33 +291,131 @@ fn a_caller_is_not_touching_only_when_its_own_down_says_no() {
         ],
         "{up:#}"
     );
-    // The contract: every caller up lists as not touching is one whose own down says `no`.
-    for c in up["up"]["notTouching"].as_array().unwrap() {
-        let r = c["routine"].as_str().unwrap();
-        let selector = up["routines"][r]["selector"].as_str().unwrap();
-        let down = touches(ws, selector, "down");
-        assert_eq!(
-            down["down"]["absence"]["answer"], "no",
-            "{selector}: {down:#}"
-        );
-    }
-    // And each unknown caller's own down is not `no` (the two answers agree both ways).
-    for c in up["up"]["unknown"].as_array().unwrap() {
-        let r = c["routine"].as_str().unwrap();
-        let selector = up["routines"][r]["selector"].as_str().unwrap();
-        let down = touches(ws, selector, "down");
-        assert_ne!(
-            down["down"]["absence"]["answer"], "no",
-            "{selector}: {down:#}"
-        );
+    assert_contract(ws, "W Tab", &up);
+}
+
+/// The contract: every caller `up` lists as not touching is one whose own `down` does not
+/// touch and says `no`, and every caller it lists as unknown is one whose own `down` misses
+/// with `unknown` or `beyond`. `down` may still say `unknown` for a not-touching caller only
+/// in the cases ENG-690 carries, named here by selector (see `the_cases_down_still_doubts`).
+fn assert_contract(ws: &str, table: &str, up: &serde_json::Value) {
+    assert_contract_except(ws, table, up, &[]);
+}
+
+fn assert_contract_except(ws: &str, table: &str, up: &serde_json::Value, eng690: &[&str]) {
+    for (list, want) in [
+        ("notTouching", &["no"][..]),
+        ("unknown", &["unknown", "beyond"][..]),
+    ] {
+        for c in up["up"][list].as_array().unwrap() {
+            let r = c["routine"].as_str().unwrap();
+            let selector = up["routines"][r]["selector"].as_str().unwrap();
+            let down = touches_on(ws, table, selector, "down");
+            assert_eq!(down["down"]["touches"], false, "{selector}: {down:#}");
+            let answer = down["down"]["absence"]["answer"].as_str();
+            let want: &[&str] = if list == "notTouching" && eng690.contains(&selector) {
+                &["unknown"]
+            } else {
+                want
+            };
+            assert!(
+                answer.is_some_and(|a| want.contains(&a)),
+                "{list} {selector}: {down:#}"
+            );
+        }
     }
 }
 
-/// A read two routines into dependency code (`Hop` calls `ReadOnly`, which reads `D Tab`):
-/// the index follows one routine in, so `down` decides it from the dependency routine entered
-/// (dependency depth) and says `unknown`; a call into dependency code with no db effect
-/// (`DepCaller` -> `Nop`) is `no`. `up`'s own computation of the same fact agrees (the
-/// contract in the first test).
+/// ENG-690 (filed from ENG-679's review): `down`'s list of calls not resolved is stricter than
+/// the cone's coverage for a call after a terminating statement (dead): `up` lists the caller
+/// as not touching, which is true; its own `down` still says `unknown` (calls not resolved).
+/// ENG-690's fix flips that row to `no`. A call the overloads leave ambiguous is NOT such a
+/// case: it has no target, so it is a coverage hole and both sides say `unknown`. (The card's
+/// other two cases, a targeted site listed as not resolved and a root with no cone or coverage
+/// record, have no fixture yet: no shape found; ENG-690 looks again.)
+#[test]
+fn the_cases_down_still_doubts() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(
+        &ws.join("app.json"),
+        r#"{"id":"67967967-0000-4000-8000-000000000683","name":"W679X","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[]}"#,
+    );
+    write(
+        &ws.join("src/X.al"),
+        r#"table 50100 "W Tab"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50101 "W Log"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+codeunit 50690 "X Calls"
+{
+    procedure Leaf()
+    var
+        L: Record "W Log";
+    begin
+        L.Insert();
+    end;
+
+    procedure AmbCaller()
+    begin
+        Leaf();
+        Amb(1);
+    end;
+
+    local procedure Amb(X: Integer)
+    begin
+    end;
+
+    local procedure Amb(X: Decimal)
+    begin
+    end;
+
+    procedure DeadCaller()
+    var
+        M: Codeunit "No Such Codeunit";
+    begin
+        Leaf();
+        Error('x');
+        M.Run();
+    end;
+}
+"#,
+    );
+    let ws = ws.to_str().unwrap();
+    let up = touches(ws, "Codeunit X Calls::Leaf", "up");
+    assert_eq!(names(&up, "unknown"), ["AmbCaller"], "{up:#}");
+    assert_eq!(names(&up, "notTouching"), ["DeadCaller"], "{up:#}");
+    for caller in ["AmbCaller", "DeadCaller"] {
+        let d = touches(ws, &format!("Codeunit X Calls::{caller}"), "down");
+        assert_eq!(d["down"]["absence"]["answer"], "unknown", "{caller}: {d:#}");
+        assert_eq!(reason_kinds(&d), ["calls-not-resolved"], "{caller}: {d:#}");
+    }
+    assert_contract_except(ws, "W Tab", &up, &["Codeunit \"X Calls\"::DeadCaller"]);
+}
+
+/// The reason kinds of a `down` miss.
+fn reason_kinds(down: &serde_json::Value) -> Vec<String> {
+    down["down"]["absence"]["reasons"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{down:#}"))
+        .iter()
+        .map(|r| r["kind"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A read two routines into dependency code whose result is used (`Hop` calls `ReadUsed`,
+/// `if T.FindFirst() then;`): the index follows one routine in, and the read is the call's only
+/// effect, so no dependency crossing was counted and `down` said a false `no` (before ENG-679).
+/// It is `unknown` (dependency depth). A call into dependency code whose only effect is a
+/// message (`MsgCaller` -> `Msg`) touches no table: `down` is `no`, and `up` agrees (first test).
 #[test]
 fn a_read_deeper_in_dependency_code_is_unknown() {
     let dir = tempfile::tempdir().unwrap();
@@ -303,15 +424,13 @@ fn a_read_deeper_in_dependency_code_is_unknown() {
     let hop = touches_on(ws, "D Tab", "Codeunit W Calls::HopCaller", "down");
     assert_eq!(hop["down"]["touches"], false, "{hop:#}");
     assert_eq!(hop["down"]["absence"]["answer"], "unknown", "{hop:#}");
-    let kinds: Vec<&str> = hop["down"]["absence"]["reasons"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["kind"].as_str().unwrap())
-        .collect();
-    assert_eq!(kinds, ["dependency-depth"], "{hop:#}");
-    let dep = touches_on(ws, "D Tab", "Codeunit W Calls::DepCaller", "down");
-    assert_eq!(dep["down"]["absence"]["answer"], "no", "{dep:#}");
+    assert_eq!(reason_kinds(&hop), ["dependency-depth"], "{hop:#}");
+    for caller in ["DepCaller", "MsgCaller"] {
+        let d = touches_on(ws, "D Tab", &format!("Codeunit W Calls::{caller}"), "down");
+        assert_eq!(d["down"]["absence"]["answer"], "no", "{caller}: {d:#}");
+    }
+    let up = touches_on(ws, "D Tab", "Codeunit W Calls::Leaf", "up");
+    assert_contract(ws, "D Tab", &up);
 }
 
 /// A workspace of one codeunit whose procedures `C0`..`C69` call each other in a chain (deeper
@@ -366,7 +485,83 @@ fn a_deep_cone_is_decided_by_its_coverage_not_the_search_cut() {
     let ws = ws.to_str().unwrap();
     let down = touches(ws, "Codeunit W Chain::C0", "down");
     assert_eq!(down["down"]["absence"]["answer"], "unknown", "{down:#}");
+    // The cut search finds no call past 64 levels; the coverage does.
+    assert!(
+        reason_kinds(&down).contains(&"coverage-incomplete".to_string()),
+        "{down:#}"
+    );
     let up = touches(ws, "Codeunit W Chain::C68", "up");
     assert_eq!(up["up"]["callersNotTouching"], 0, "{up:#}");
     assert_eq!(up["up"]["callersUnknown"], 68, "{up:#}");
+}
+
+/// A `Record.Insert()` that may bind a table procedure under `#if` or the platform insert
+/// (`Maybe`, ENG-173/651): the capability cone does not follow the procedure, so the call is a
+/// coverage hole (ENG-679), not a complete cone. Before, `up` listed the caller as not touching
+/// an unrelated table while its own `down` was `unknown` (the call listed not resolved).
+#[test]
+fn a_call_that_may_bind_a_table_procedure_is_no_complete_cone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    write(
+        &ws.join("app.json"),
+        r#"{"id":"67967967-0000-4000-8000-000000000682","name":"W679M","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[]}"#,
+    );
+    write(
+        &ws.join("src/M.al"),
+        r#"table 50100 "W Tab"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50101 "W Log"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50651 "CP Entry"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+#if FEATURE
+    procedure Insert()
+    var
+        L: Record "W Log";
+    begin
+        L.Insert();
+    end;
+#endif
+}
+
+codeunit 50652 "CP Mgt"
+{
+    procedure Leaf()
+    var
+        L: Record "W Log";
+    begin
+        L.Insert();
+    end;
+
+    procedure MemberAny()
+    var
+        R: Record "CP Entry";
+    begin
+        Leaf();
+        R.Insert();
+    end;
+}
+"#,
+    );
+    let ws = ws.to_str().unwrap();
+    let up = touches(ws, "Codeunit CP Mgt::Leaf", "up");
+    assert_eq!(names(&up, "unknown"), ["MemberAny"], "{up:#}");
+    assert_eq!(
+        up["up"]["unknown"][0]["blockedBy"],
+        serde_json::json!(["coverage-incomplete"]),
+        "{up:#}"
+    );
+    assert_contract(ws, "W Tab", &up);
 }

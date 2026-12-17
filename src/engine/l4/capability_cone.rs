@@ -3099,10 +3099,8 @@ fn coverage_cone_for_scc(
 ///   [`DirectCoverage::is_hole`] status, or an incomplete successor, makes it
 ///   partial). Down's counterpart: the digest entry's `coverage_status`.
 /// - `dep_reach`: the cone reaches a non-primary routine whose own cone has a
-///   db effect ([`super::summary_runner::has_direct_db_effect`]). One fact
-///   computed twice: down reads it off the root's cone as its
-///   `dependency-depth` reason (a dependency routine entered with an effect
-///   beyond it, or an op one routine in).
+///   db effect ([`super::summary_runner::has_direct_db_effect`]). Down's
+///   `dependency-depth` reason reads this same fact for its root.
 pub(crate) struct AbsenceCones {
     scc_of: HashMap<String, usize>,
     complete: Vec<bool>,
