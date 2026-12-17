@@ -60,9 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the key on. Where there is a key, it is read again at the end of the run: if it moved (a file git
   does not see, a package, a setting, a config), or any file or folder it read was written at all (its
   inode, ctime and size, so a write put back before the end counts too), the run is VOID, which the
-  workspace readings alone did not see. A base is kept only from a run that is not VOID. The run's `--out`
-  is never read into the key, and a pipe or other special file under the workspace means no key. A cached
-  file that no longer matches its digest drops the entry and the base is measured.
+  workspace readings alone did not see. Each package folder's parent is stamped too, so a package folder
+  made and removed again during the run counts. The VOID names the first file written. A base is kept
+  only from a run that is not VOID. An `--out` inside the workspace (where the engine reads) and a pipe or
+  other special file under it mean no key. A cached file that no longer matches its digest drops the
+  entry and the base is measured. alsem's on-disk snapshot text cache (keyed by content) is shared by both
+  sides as before; a reused base was measured with that cache as it was then.
   report.md's first lines say `base: cached from <entry> (measured by run <dir>, <time>; ...)`;
   report.json has `base_cached_from`. `--fresh-base` measures it anyway and keeps the new outputs.
 - On CDO (arm64 laptop, 2026-12-17, base ENG-685's landing, head ENG-679's, both already built): two fresh

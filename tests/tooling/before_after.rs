@@ -45,7 +45,7 @@ build)
   prev=""
   for a in "$@"; do
     if [ "$prev" = --bin ]; then
-      printf 'exec "%s" %s %s "$@"\n' "$BA_STUB" "$a" "$side" | elf_stub_to "$CARGO_TARGET_DIR/release-fast/$a"
+      printf 'BA_SELF="$0" exec "%s" %s %s "$@"\n' "$BA_STUB" "$a" "$side" | elf_stub_to "$CARGO_TARGET_DIR/release-fast/$a"
     fi
     prev=$a
   done ;;
@@ -71,7 +71,9 @@ esac
 /// `dirty-ws` makes `aldump` leave a file in the workspace (the input moving);
 /// ⟨TLS-387⟩ `edit-pkg` makes it append to the workspace's `.alpackages/x.app`,
 /// `restore-ws` check `a.txt` out again, `touch-pkg` touch `.alpackages/x.app` (a write
-/// that leaves its bytes), `add-config` write `~/.al-sem/config.json`;
+/// that leaves its bytes), `add-config` write `~/.al-sem/config.json`, `transient-pkg` make
+/// and remove the workspace's parent's `.alpackages`, `edit-self` append to the running
+/// binary (`BA_SELF`, its path);
 /// `sleep-line` makes it append a suspend line of that second to the fake host
 /// suspend log (`CDO_SLEEP_LOG`, TLS-190); `sleep-line-old` one that ended 10
 /// minutes before (900..600 s ago: far outside every window of the run, so load
@@ -90,6 +92,8 @@ case "$tool $1" in
   [ -f "$F/edit-pkg" ] && echo again >> "$2/.alpackages/x.app"; [ -f "$F/restore-ws" ] && git -C "$2" checkout -q -- a.txt
   [ -f "$F/touch-pkg" ] && touch "$2/.alpackages/x.app"
   [ -f "$F/add-config" ] && mkdir -p "$HOME/.al-sem" && echo '{}' > "$HOME/.al-sem/config.json"
+  [ -f "$F/transient-pkg" ] && mkdir "$2/../.alpackages" && rmdir "$2/../.alpackages"
+  [ -f "$F/edit-self" ] && echo '#' >> "$BA_SELF"
   if [ -f "$F/sleep-line" ]; then t=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     printf '{"suspended":"%s","resumed":"%s","seconds":0,"kind":"suspend"}\n' "$t" "$t" >> "$CDO_SLEEP_LOG"; fi
   if [ -f "$F/sleep-line-old" ]; then now=$(date +%s)
@@ -1891,7 +1895,7 @@ fn before_after_reuses_a_base_of_the_same_key_where_nothing_is_timed() {
     // key's own entries for them can see a change there (the edits hash cannot).
     std::fs::write(
         t.path("ws/.gitignore"),
-        ".alpackages/\n.al-sem.json\n.al-call-hierarchy.json\nGenerated.al\n",
+        ".alpackages/\n.al-sem.json\n.al-call-hierarchy.json\nGenerated.al\nout-in/\n",
     )
     .unwrap();
     // A tracked link to a file outside: git sees the link, never its target's bytes.
@@ -2065,6 +2069,37 @@ fn before_after_reuses_a_base_of_the_same_key_where_nothing_is_timed() {
     let (n, text) = untimed(&t, "s5", &["--ws", sub], &c1, &c2, "A", &[]);
     assert_eq!(n, 4, "an ancestor's .app's bytes: {text}");
 
+    // An --out inside the workspace (the engine reads there): never a key.
+    let inside = ws.join("out-in");
+    let inside = inside.to_str().unwrap();
+    for _ in 0..2 {
+        t.clear_log();
+        let (code, text) = t.run_on("aarch64", "repo", &["--out", inside, &c1, &c2], &[]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(text.contains("--out is inside the workspace"), "{text}");
+        assert!(!text.contains("cached from"), "{text}");
+    }
+    std::fs::remove_dir_all(ws.join("out-in")).unwrap();
+
+    // A package folder made and removed during the base (an ancestor's, outside the walked
+    // tree): its parent's write stamp voids the run.
+    std::fs::create_dir_all(ws.join("sub/deep")).unwrap();
+    std::fs::write(ws.join("sub/deep/d.txt"), "d\n").unwrap();
+    t.commit("ws");
+    let deep = ws.join("sub/deep");
+    let deep = deep.to_str().unwrap();
+    std::fs::write(t.path("fix/A/transient-pkg"), "").unwrap();
+    let o = t.out("tp");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--ws", deep, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/A/transient-pkg")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(text.contains("sub was written"), "{text}");
+
     // Source dependencies (trees outside the workspace): never a key.
     std::fs::write(ws.join("al-sem.dependencies.json"), "[]").unwrap();
     for o in ["sd1", "sd2"] {
@@ -2140,6 +2175,21 @@ fn before_after_keeps_only_a_settled_base_and_checks_what_it_reuses() {
     std::fs::remove_file(t.path("home/.al-sem/config.json")).unwrap();
     assert_eq!(code, Some(1), "VOID: {text}");
     assert!(text.contains("config.json was written"), "{text}");
+    assert!(!text.contains("outputs kept"), "{text}");
+
+    // The base's aldump rewritten during the run (no stamp covers a binary): only the key
+    // read at the end sees it.
+    std::fs::write(t.path("fix/A/edit-self"), "").unwrap();
+    let o = t.out("b1");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/A/edit-self")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(text.contains("another input"), "{text}");
     assert!(!text.contains("outputs kept"), "{text}");
 
     // A package git does not see written during the base and left with the same bytes (the

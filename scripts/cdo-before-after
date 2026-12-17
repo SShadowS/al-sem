@@ -89,7 +89,8 @@ Limits (review r1, Fable): the equal-binaries check guards two revisions; a
 working-tree head always differs in bytes (its build path is embedded). Where nothing is
 timed and without --census, the VOID check also sees what git does not (the key above);
 otherwise it sees the workspace's git state, not its gitignored `.alpackages`. Both sides share alsem's on-disk snapshot cache (keyed by content
-and extraction scheme, not by binary). The `.` label ignores untracked files.
+and extraction scheme, not by binary); a reused base (TLS-387) was measured with that cache as
+it was then. The `.` label ignores untracked files.
 
 --dry-run resolves the sides and prints what would be built (and what is
 cached), the slot's status and the commands; it builds and measures nothing. It
@@ -455,8 +456,8 @@ def stamp(path):
     return path, f"{st.st_dev}:{st.st_ino}:{st.st_ctime_ns}:{st.st_size}"
 
 
-def tree_digest(root, skip, stamps):
-    """Every file under `root` (but .git folders and `skip`) by relative path and bytes,
+def tree_digest(root, stamps):
+    """Every file under `root` (but .git folders) by relative path and bytes,
     links followed as the engine's walk follows them (src/source_text.rs): git's view skips
     ignored files and a link's target. Each folder's and file's write stamp goes to `stamps`.
     A link loop, an unreadable entry or anything but a file or folder (a pipe would block the
@@ -473,8 +474,7 @@ def tree_digest(root, skip, stamps):
             raise OSError(f"a link loop at {d}")
         seen.add(real)
         stamps.append(stamp(d))
-        dirs[:] = sorted(n for n in dirs
-                         if n != ".git" and os.path.realpath(os.path.join(d, n)) != skip)
+        dirs[:] = sorted(n for n in dirs if n != ".git")
         for n in sorted(files):
             p = os.path.join(d, n)
             if not statmod.S_ISREG(os.stat(p).st_mode):
@@ -492,10 +492,12 @@ def base_key(bindir, ws, out):
     workspace's readings (commit, dirty count, edits hash) and every file under it by bytes
     (git skips ignored files and links' targets; the engine does not), every `.app` the engine
     may load with the file it resolves to, the engine's environment and its four config files
-    (each by its bytes or `absent`). `out` (this run's outputs) is never read. None when an
-    input cannot be read, or when the workspace names source dependencies
-    (`al-sem.dependencies.json`: trees outside it). The stamps are not in the key: compared
-    at the end of the run, they catch a write put back before then."""
+    (each by its bytes or `absent`). None when an input cannot be read, when the workspace
+    names source dependencies (`al-sem.dependencies.json`: trees outside it), or when `out`
+    (this run's outputs) is inside it. The stamps (those files and folders, and each package
+    folder's parent) are not in the key: compared at the end of the run, they catch a write
+    put back before then. Not ~/.al-sem itself: the engine makes and removes its
+    session.lock there every run."""
     h = hashlib.sha256()
     stamps = []
 
@@ -505,7 +507,11 @@ def base_key(bindir, ws, out):
 
     start = time.monotonic()
     if os.path.lexists(os.path.join(ws, "al-sem.dependencies.json")):
-        log("base: no cache key (the workspace has source dependencies): measured")
+        log("base: no cache key (the workspace has source dependencies)")
+        return None
+    rws, rout = os.path.realpath(ws), os.path.realpath(out)
+    if os.path.commonpath([rws, rout]) == rws:
+        log("base: no cache key (--out is inside the workspace, where the engine reads)")
         return None
     try:
         put("version", BASE_CACHE_VERSION)
@@ -523,8 +529,10 @@ def base_key(bindir, ws, out):
                                + [["callgraph-stats", ["--program-call-graph-stats", ws]]]))
         readings = ws_state(ws)
         put("workspace", json.dumps(readings))
-        put("tree", tree_digest(ws, os.path.realpath(out), stamps))
+        put("tree", tree_digest(ws, stamps))
         for folder in package_folders(ws):
+            # Its parent's stamp: a folder made and removed again during the run moves it.
+            stamps.append(stamp(os.path.dirname(folder)))
             if not os.path.isdir(folder):
                 put("no-folder", folder)
                 continue
@@ -549,7 +557,7 @@ def base_key(bindir, ws, out):
             else:
                 put("absent:" + p, "")
     except (OSError, subprocess.CalledProcessError) as e:
-        log(f"base: no cache key ({e}): measured")
+        log(f"base: no cache key ({e})")
         return None
     log(f"base: key {h.hexdigest()[:12]} read in {time.monotonic() - start:.1f} s")
     return h.hexdigest(), readings, stamps
