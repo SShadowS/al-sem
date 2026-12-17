@@ -588,16 +588,18 @@ fn an_unreadable_subscriber_makes_the_operation_unknown() {
 }
 
 /// sol r1 item 1: a table extension whose whole-object `#if` arms extend
-/// different tables (the program graph keeps no target for it). ENG-652: each
-/// arm's whole-object guard is in the IR, so where the app's symbols decide
-/// it (the fixture: `CLEAN99` undefined) the compiled `#else` arm's triggers
-/// run on T Arm B, and T Arm A sees none of them (as alc compiles it).
+/// different tables (the program graph keeps no target for it, and a
+/// workspace's app.json is not its build, ENG-618): its `OnAfterDelete`
+/// makes delete `unknown` on each candidate table, never a silent
+/// none-observed.
 ///
-/// ENG-652 DISCRIMINATION (2026-12-17): `NodeDecls::live_copies` keeping
-/// every copy again (no decided-false drop) fails it (T Arm B delete
-/// `unknown`).
+/// DISCRIMINATION (2026-11-25): `table_events::build` dropping an extension
+/// trigger with no target again (`continue` in place of the arm lookup)
+/// fails it (T Arm B delete none-observed). DISCRIMINATION (sol r2 item 1):
+/// `arm_targets` reading only the merged trigger's own file again fails it
+/// at insert (one candidate: placed on one table, the other none-observed).
 #[test]
-fn a_table_extension_with_if_arms_runs_its_compiled_arms_trigger() {
+fn a_table_extension_with_if_arms_keeps_its_trigger() {
     let (out, code) = run(&["--table=T Arm A", "--table=T Arm B", "--format=json"]);
     assert_eq!(code, 0, "{out}");
     let v: Value = serde_json::from_str(&out).expect("json");
@@ -610,45 +612,6 @@ fn a_table_extension_with_if_arms_runs_its_compiled_arms_trigger() {
             .unwrap_or_else(|| panic!("{name}: {v:#}"))
             .clone()
     };
-    for (o, routine) in [
-        ("delete", r#"TableExtension "Arm Ext"::OnAfterDelete"#),
-        ("insert", r#"TableExtension "Arm Ext Two"::OnAfterInsert"#),
-    ] {
-        let b = op(&t("T Arm B"), o).clone();
-        assert_eq!(b["answer"], "runs", "{o}: {b:#}");
-        assert_eq!(b["triggers"][0]["at"]["routine"], routine, "{o}: {b:#}");
-        assert_eq!(
-            op(&t("T Arm A"), o)["answer"],
-            "none-observed",
-            "{o}: {v:#}"
-        );
-    }
-}
-
-/// sol r1 item 1, where no build decides the arms: the same fixture files
-/// with a `#define` added (a file with its own `#define`s decides no `#if`),
-/// so both arms may compile. Its `OnAfterDelete` makes delete `unknown` on
-/// each candidate table, never a silent none-observed.
-///
-/// DISCRIMINATION (2026-11-25): `table_events::build` dropping an extension
-/// trigger with no target again (`continue` in place of the arm lookup)
-/// fails it (T Arm B delete none-observed). DISCRIMINATION (sol r2 item 1):
-/// `arm_targets` reading only the merged trigger's own file again fails it
-/// at insert (one candidate: placed on one table, the other none-observed).
-/// Both proofs were made when the fixture itself was undecided (before
-/// ENG-652); this variant keeps that shape.
-#[test]
-fn a_table_extension_with_if_arms_keeps_its_trigger() {
-    let src = fixture().join("src");
-    let files: Vec<(&str, String)> = ["Arms.al", "ArmsTwoA.al", "ArmsTwoB.al"]
-        .into_iter()
-        .map(|f| {
-            let text = std::fs::read_to_string(src.join(f)).unwrap();
-            (f, format!("#define UNDECIDED\n{text}"))
-        })
-        .collect();
-    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (*f, t.as_str())).collect();
-    let t = |name: &str| temp_answer_files("", &files, name);
     for name in ["T Arm A", "T Arm B"] {
         let d = op(&t(name), "delete").clone();
         assert_eq!(d["answer"], "unknown", "{name}: {d:#}");
@@ -780,27 +743,18 @@ codeunit 50601 \"P Setup\"\n{{\n{arms}\n    [EventSubscriber(ObjectType::Codeuni
 }
 
 /// sol r4: copies of one setup codeunit in two files under complementary
-/// whole-object `#if` guards (one program node). One copy sets insert, the
-/// other does nothing.
+/// whole-object `#if` guards (one program node; a workspace's app.json does
+/// not decide its copies, ENG-618, ENG-652). One copy sets insert, the other does
+/// nothing; whichever file the node keeps (both assignments are run), the
+/// other copy is read too: insert's global trigger is `conditional`, never
+/// `off`. (The operation's own answer stays its own code's, with the
+/// conditional fact referenced: design-mantra 17.)
 ///
-/// Where the app's symbols decide both guards (ENG-652), the copy under
-/// `CLEAN99` (undefined) is not compiled and the other decides, as alc
-/// compiles it: `on` when the setter's copy compiles, `off` when it does not.
-///
-/// Where a.al's guard is not decided (it carries a `#define`), a.al's copy may
-/// compile beside b.al's: whichever file the node keeps (both assignments are
-/// run), the other copy is read too, and insert's global trigger is
-/// `conditional`, never `off` or `on`. (The operation's own answer stays its
-/// own code's, with the conditional fact referenced: design-mantra 17.)
-///
-/// DISCRIMINATION (2026-11-26, on the shape before ENG-652, not re-made):
-/// `setup_scope` reading only the kept file again fails it at "setter in
-/// a.al" (the node keeps b.al's empty copy: `off`, sol's false Off). sol r5,
-/// re-made 2026-12-17: a declaration's own true `#if` deciding between live
-/// copies again (no `several` downgrade in `NodeDecls::verdicts`) fails it at
-/// "setter in a.al" with a.al undecided (`off`). ENG-652
-/// DISCRIMINATION (2026-12-17): `NodeDecls::live_copies` keeping every copy
-/// again fails it at decided "mixed guard" (`conditional`).
+/// DISCRIMINATION (2026-11-26): `setup_scope` reading only the kept file
+/// again fails it at "setter in a.al" (the node keeps b.al's empty copy:
+/// `off`, sol's false Off). sol r5: a declaration's own true `#if` deciding
+/// between copies again (no `copies.len() > 1` downgrade) fails it at
+/// "mixed guard" (`off`).
 #[test]
 fn setup_copies_in_two_files_are_all_read() {
     let attr = "[EventSubscriber(ObjectType::Codeunit, Codeunit::\"Global Triggers\", 'GetDatabaseTableTriggerSetup', '', false, false)]";
@@ -814,52 +768,35 @@ fn setup_copies_in_two_files_are_all_read() {
 codeunit 50602 \"P Run\"\n{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"Global Triggers\", 'OnDatabaseInsert', '', false, false)]\n    local procedure Run(RecRef: RecordRef)\n    begin\n    end;\n}\n";
     // sol r5: the empty copy's procedure also under its own `#if CLEAN98`
     // (defined): true for the procedure, yet its codeunit sits under the
-    // whole-object `#if CLEAN99`.
+    // inactive whole-object `#if CLEAN99` the IR does not keep.
     let inner_guarded = format!(
         "#if CLEAN99\ncodeunit 50601 \"P Setup\"\n{{\n#if CLEAN98\n    {attr}\n    local procedure Setup({SETUP_SIG})\n    begin\n    end;\n#endif\n}}\n#endif\n"
     );
-    // (case, a.al, b.al, the verdict when both guards are decided)
-    for (case, a, b, decided) in [
+    for (case, a, b) in [
         (
             "mixed guard: empty copy's procedure under a true #if",
             inner_guarded,
             copy("not CLEAN99", sets),
-            "on",
         ),
         (
             "setter in a.al",
             copy("CLEAN99", sets),
             copy("not CLEAN99", ""),
-            "off",
         ),
         (
             "setter in b.al",
             copy("CLEAN99", ""),
             copy("not CLEAN99", sets),
-            "on",
         ),
     ] {
-        let (ua, ub) = (
-            format!("#define UNDECIDED\n{a}"),
-            format!("#define UNDECIDED\n{b}"),
+        let t = temp_answer_files(
+            r#","preprocessorSymbols":["CLEAN98"]"#,
+            &[("base.al", base), ("a.al", &a), ("b.al", &b)],
+            "P T",
         );
-        // Both decided; a.al's undecided; both undecided (both may compile).
-        for (a, b, want) in [
-            (a.as_str(), b.as_str(), decided),
-            (ua.as_str(), b.as_str(), "conditional"),
-            (ua.as_str(), ub.as_str(), "conditional"),
-        ] {
-            let t = temp_answer_files(
-                r#","preprocessorSymbols":["CLEAN98"]"#,
-                &[("base.al", base), ("a.al", a), ("b.al", b)],
-                "P T",
-            );
-            let g = &op(&t, "insert")["globalTriggers"];
-            assert_eq!(g["verdict"], want, "{case}: {t:#}");
-            if want == "conditional" {
-                assert!(g["ref"].is_string(), "{case}: {t:#}");
-            }
-        }
+        let g = &op(&t, "insert")["globalTriggers"];
+        assert_eq!(g["verdict"], "conditional", "{case}: {t:#}");
+        assert!(g["ref"].is_string(), "{case}: {t:#}");
     }
 }
 
@@ -973,21 +910,17 @@ codeunit 50601 \"P Subs\"\n{{\n{arms}}}\n"
 }
 
 /// sol r7 P2: two copies of a table extension (two files, complementary
-/// whole-object guards); only one copy declares `OnAfterDelete`. Where no
-/// build decides the guards (each file carries a `#define`, so its `#if`s are
-/// not decided), either copy may compile, so the trigger is possible, never a
-/// definite trigger row: delete is `unknown`, not `runs`. Where the app's
-/// symbols decide them (ENG-652), the trigger's copy (`CLEAN99`, undefined)
-/// is not compiled: delete is none-observed. Both shapes: the copies extend
-/// different tables (the graph keeps no target), or the same table.
+/// whole-object guards); only one copy declares `OnAfterDelete`. Which copy
+/// compiles is not known (a workspace's app.json is not its build, ENG-618),
+/// so the trigger is possible, never a
+/// definite trigger row: delete is `unknown`, not `runs`. Both shapes: the
+/// copies extend different tables (the graph keeps no target), or the same
+/// table.
 ///
 /// DISCRIMINATION (2026-11-27): dropping the `possible` branch fails it at
 /// "same table" (`runs`). "different tables" is guarded twice: by the single
 /// candidate's own `exists == Presence::Yes` check and by `possible`; breaking
 /// either alone leaves it green (measured), so no proof separates the two.
-/// ENG-652 sol r1 DISCRIMINATION (2026-12-17): `preproc_active` finding only a
-/// lower-case `#define` again fails it at "different tables" with a.al's
-/// `#DEFINE` (`none-observed`).
 #[test]
 fn a_trigger_in_only_one_copy_is_possible_never_definite() {
     let base = "table 50620 \"Q A\"\n{\n    fields { field(1; \"No.\"; Code[20]) { } }\n    keys { key(PK; \"No.\") { } }\n}\n\n\
@@ -1003,21 +936,9 @@ table 50621 \"Q B\"\n{\n    fields { field(1; \"No.\"; Code[20]) { } }\n    keys
             "#if not CLEAN99\ntableextension 50622 \"Q Ext\" extends \"Q A\"\n{\n}\n#endif\n",
         ),
     ] {
-        let decided = temp_answer_files(
-            r#","preprocessorSymbols":["CLEAN98"]"#,
-            &[("base.al", base), ("a.al", with_trigger), ("b.al", other)],
-            "Q A",
-        );
-        let delete = op(&decided, "delete");
-        assert_eq!(delete["answer"], "none-observed", "{case}: {delete:#}");
-        // a.al's `#DEFINE` in capitals (sol r1: alc 18.0.41 reads it as `#define`).
-        let (a, b) = (
-            format!("#DEFINE UNDECIDED\n{with_trigger}"),
-            format!("#define UNDECIDED\n{other}"),
-        );
         let t = temp_answer_files(
             r#","preprocessorSymbols":["CLEAN98"]"#,
-            &[("base.al", base), ("a.al", &a), ("b.al", &b)],
+            &[("base.al", base), ("a.al", with_trigger), ("b.al", other)],
             "Q A",
         );
         let delete = op(&t, "delete");
@@ -1281,51 +1202,34 @@ fn a_symbol_only_subscriber_to_a_lookalike_is_no_runner() {
 
 /// Fable r9 2(a), the per-copy rule's "every copy": an unconditional
 /// setup, and the insert runner in two copies of its codeunit (two files,
-/// complementary whole-object guards).
+/// complementary whole-object guards): unguarded in one copy (IN), under a
+/// routine-level `#if CLEAN99` its app does not define in the other (OUT).
+/// Whichever copy compiles decides, so the runner only MAY run:
+/// `conditional`, never `on`.
 ///
-/// "may compile": the runner unguarded in a.al's copy (`#if not CLEAN99`,
-/// compiled: IN), and b.al's copy (`#if CLEAN99` in a file with its own
-/// `#define`, so not decided) declaring no runner (OUT). Whichever copy
-/// compiles decides, so the runner only MAY run: `conditional`, never `on`.
-///
-/// "decided" (ENG-652): the runner unguarded in a.al's copy under `#if
-/// CLEAN99` (not compiled), and under a routine-level `#if CLEAN99` in b.al's
-/// compiled copy: no compiled copy runs it, so insert's trigger is `off`.
-///
-/// DISCRIMINATION (2026-11-27, re-made 2026-12-17 on "may compile"):
-/// `NodeDecls::presence` taking ANY copy IN as `Yes` (`any` for `all`) fails
-/// it (`on`).
+/// DISCRIMINATION (2026-11-27): `NodeDecls::presence` taking ANY copy IN as
+/// `Yes` (`any` for `all`) fails it (`on`).
 #[test]
 fn a_runner_in_only_one_compiled_copy_only_may_run() {
     let setup = format!(
         "{TABLE_P}\ncodeunit 50601 \"P Setup\"\n{{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"Global Triggers\", 'GetDatabaseTableTriggerSetup', '', false, false)]\n    local procedure Setup({SETUP_SIG})\n    begin\n        OnDatabaseInsert := true;\n    end;\n}}\n"
     );
     let run = "    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"Global Triggers\", 'OnDatabaseInsert', '', false, false)]\n    local procedure Run(RecRef: RecordRef)\n    begin\n    end;\n";
-    let may = (
-        format!("#if not CLEAN99\ncodeunit 50602 \"P Run\"\n{{\n{run}}}\n#endif\n"),
-        "#define UNDECIDED\n#if CLEAN99\ncodeunit 50602 \"P Run\"\n{\n}\n#endif\n".to_string(),
-        "conditional",
+    let a = format!("#if CLEAN99\ncodeunit 50602 \"P Run\"\n{{\n{run}}}\n#endif\n");
+    let b = format!(
+        "#if not CLEAN99\ncodeunit 50602 \"P Run\"\n{{\n#if CLEAN99\n{run}#endif\n}}\n#endif\n"
     );
-    let decided = (
-        format!("#if CLEAN99\ncodeunit 50602 \"P Run\"\n{{\n{run}}}\n#endif\n"),
-        format!(
-            "#if not CLEAN99\ncodeunit 50602 \"P Run\"\n{{\n#if CLEAN99\n{run}#endif\n}}\n#endif\n"
-        ),
-        "off",
+    let t = temp_answer_files(
+        r#","preprocessorSymbols":["CLEAN98"]"#,
+        &[("base.al", &setup), ("a.al", &a), ("b.al", &b)],
+        "P T",
     );
-    for (case, (a, b, want)) in [("may compile", may), ("decided", decided)] {
-        let t = temp_answer_files(
-            r#","preprocessorSymbols":["CLEAN98"]"#,
-            &[("base.al", &setup), ("a.al", &a), ("b.al", &b)],
-            "P T",
-        );
-        let insert = op(&t, "insert");
-        assert_eq!(
-            insert["globalTriggers"]["verdict"], want,
-            "{case}: {insert:#}"
-        );
-        assert_ne!(insert["answer"], "runs", "{case}: {insert:#}");
-    }
+    let insert = op(&t, "insert");
+    assert_eq!(
+        insert["globalTriggers"]["verdict"], "conditional",
+        "{insert:#}"
+    );
+    assert_ne!(insert["answer"], "runs", "{insert:#}");
 }
 
 /// Fable r9 2(b), the symbol path's unbound publisher: the workspace

@@ -1,7 +1,7 @@
 // ENG-167 sol r1 item 1: one table extension id, its #if arms extending
-// different tables (the graph keeps no target). CLEAN99 is undefined, so the
-// #else arm compiles (ENG-652): OnAfterDelete runs on T Arm B only; where no
-// build decides the arms it may run on either (unknown on both, never dropped).
+// different tables (the program graph then keeps no target). A workspace's
+// app.json is not its build (ENG-618), so the compiled arm is not known:
+// OnAfterDelete may run on either table (unknown on both, never dropped).
 table 50104 "T Arm A"
 {
     fields

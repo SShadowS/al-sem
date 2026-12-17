@@ -383,12 +383,14 @@ struct NodeDecls<'a> {
     /// Its app ships source: with no parsed declaration (its trees not
     /// held), its declarations are not known, so it is never `Yes`.
     sourced: bool,
-    /// ENG-652: build conditions met wherever the node is asked about: for a table's own
-    /// trigger, the table's presence (`ObjectNode::presence`; an operation on the table
-    /// compiled, so the table exists); for a subscriber, its codeunit's presence when its
-    /// package's symbols list that codeunit (it was compiled). Empty for every other node: a
-    /// table extension's (ENG-696), or a codeunit no package lists, existing is not implied.
-    met: Box<[(String, bool)]>,
+    /// ENG-652 (sol r2): a subscriber whose codeunit sits under a whole-object `#if` and is
+    /// not in its package's symbols: that build did not compile it, so it is in no build.
+    not_compiled: bool,
+    /// ENG-652: the symbols the node's app WAS compiled with (a package manifest's,
+    /// `CompilationContext::preproc_symbols_compiled`), the only facts that decide a copy's
+    /// whole-object `#if` ([`Self::copy_dead`]). `None` for a workspace app: its `app.json`
+    /// is not the build (`alc /define` may add symbols, ENG-618).
+    compiled_syms: Option<&'a std::collections::BTreeSet<String>>,
     counters: &'a WorkCounters,
 }
 
@@ -449,12 +451,17 @@ type FileNodes<'a> = std::cell::RefCell<
     >,
 >;
 
+/// The symbols each app was compiled with, by folded guid: only apps whose symbols are
+/// compiled facts (`CompilationContext::preproc_symbols_compiled`).
+type CompiledSyms<'a> = std::collections::HashMap<String, &'a std::collections::BTreeSet<String>>;
+
 /// [`NodeDecls`] of `id` from the parsed files that declare its object.
 fn node_decls<'a>(
     graph: &ProgramGraph,
     index: &DeclIndex<'a>,
     file_nodes: &FileNodes<'_>,
     sourced: &std::collections::HashSet<String>,
+    compiled: &CompiledSyms<'a>,
     counters: &'a WorkCounters,
     id: &RoutineNodeId,
 ) -> NodeDecls<'a> {
@@ -465,7 +472,8 @@ fn node_decls<'a>(
         copies: Vec::new(),
         want: None,
         sourced: sourced.contains(&app),
-        met: Box::default(),
+        not_compiled: false,
+        compiled_syms: compiled.get(&app).copied(),
         counters,
     };
     let Some(files) = index.get(&(app, id.object.kind, id.object.key.clone())) else {
@@ -572,19 +580,31 @@ impl NodeDecls<'_> {
     /// Each declaration judged as a whole in its own file: its `#if`
     /// verdict (`#define`s are per file; `Some(true)` under no `#if`) with
     /// its own attribute: one that only may be the subscription is
-    /// undecided at best.
+    /// undecided at best. The whole-object arms around its copy are judged
+    /// apart, from compiled facts only ([`Self::copy_dead`]); its own arms
+    /// inside the object as before.
     fn own_verdicts(&self, at: &RoutineLoc, active: &PreprocActive<'_>) -> Vec<Option<bool>> {
         WorkCounters::add(&self.counters.verdict_passes, 1);
         WorkCounters::add(&self.counters.verdict_decls, self.decls.len() as u64);
         (0..self.decls.len())
             .map(|i| {
                 let d = self.decl(i);
+                let (pf, oi, _) = self.decls[i];
                 let here = RoutineLoc {
-                    path: self.decls[i].0.virtual_path.clone(),
+                    path: pf.virtual_path.clone(),
                     ..at.clone()
                 };
-                let ctx = self.unmet(d.preproc_context());
-                let guard = if ctx.is_empty() {
+                // Its own arms only: the whole object's are judged by `copy_dead`.
+                let object_ctx = &pf.file.objects[oi].preproc_context;
+                let ctx: Vec<(String, bool)> = d
+                    .preproc_context()
+                    .iter()
+                    .filter(|c| !object_ctx.contains(c))
+                    .cloned()
+                    .collect();
+                let guard = if self.not_compiled || self.copy_dead(pf, oi) {
+                    Some(false)
+                } else if ctx.is_empty() {
                     Some(true)
                 } else {
                     active(&ctx, &here)
@@ -597,14 +617,6 @@ impl NodeDecls<'_> {
             .collect()
     }
 
-    /// `ctx` less the conditions [`Self::met`] holds.
-    fn unmet(&self, ctx: &[(String, bool)]) -> Vec<(String, bool)> {
-        ctx.iter()
-            .filter(|c| !self.met.contains(c))
-            .cloned()
-            .collect()
-    }
-
     /// Declaration `i`'s location (path and 1-based line).
     fn location(&self, i: usize) -> (String, u32) {
         (
@@ -613,24 +625,27 @@ impl NodeDecls<'_> {
         )
     }
 
-    /// The copies of the object not ruled out: a copy whose own whole-object `#if`
-    /// guard (`ObjectDecl::preproc_context`, less [`Self::met`]) is DECIDED false in
-    /// its file is not compiled (ENG-652); an undecided guard keeps the copy.
-    fn live_copies(
-        &self,
-        at: &RoutineLoc,
-        active: &PreprocActive<'_>,
-    ) -> Vec<(*const crate::snapshot::parse::ParsedFile, usize)> {
+    /// ENG-652: copy `oi` of file `pf` is not compiled: its whole-object `#if` guard
+    /// (`ObjectDecl::preproc_context`) is DECIDED false by the symbols its app was compiled
+    /// with ([`Self::compiled_syms`]), in a file that sets none of its own. Never from a
+    /// workspace's `app.json` (ENG-618: not the build), so a workspace's copies are judged as
+    /// before ENG-652 (any may be the one compiled).
+    fn copy_dead(&self, pf: &crate::snapshot::parse::ParsedFile, oi: usize) -> bool {
+        let Some(syms) = self.compiled_syms else {
+            return false;
+        };
+        let ctx = &pf.file.objects[oi].preproc_context;
+        !ctx.is_empty()
+            && !crate::program::build::sets_own_symbols(&pf.text)
+            && crate::snapshot::compilation::preproc_holds(ctx, syms) == Some(false)
+    }
+
+    /// The copies of the object not ruled out ([`Self::copy_dead`]); an undecided guard
+    /// keeps the copy.
+    fn live_copies(&self) -> Vec<(*const crate::snapshot::parse::ParsedFile, usize)> {
         self.copies
             .iter()
-            .filter(|(pf, oi)| {
-                let ctx = self.unmet(&pf.file.objects[*oi].preproc_context);
-                let here = RoutineLoc {
-                    path: pf.virtual_path.clone(),
-                    ..at.clone()
-                };
-                ctx.is_empty() || active(&ctx, &here) != Some(false)
-            })
+            .filter(|(pf, oi)| !self.copy_dead(pf, *oi))
             .map(|(pf, oi)| (std::ptr::from_ref(*pf), *oi))
             .collect()
     }
@@ -640,7 +655,7 @@ impl NodeDecls<'_> {
     /// not decided false) a true one decides nothing, since either copy may
     /// be the one compiled; a false one still rules its declaration out.
     fn verdicts(&self, at: &RoutineLoc, active: &PreprocActive<'_>) -> Vec<Option<bool>> {
-        let several = self.live_copies(at, active).len() > 1;
+        let several = self.live_copies().len() > 1;
         self.own_verdicts(at, active)
             .into_iter()
             .map(|v| if several && v == Some(true) { None } else { v })
@@ -669,6 +684,9 @@ impl NodeDecls<'_> {
         active: &PreprocActive<'_>,
         fallback: &[(String, bool)],
     ) -> Presence {
+        if self.not_compiled {
+            return Presence::No;
+        }
         if self.decls.is_empty() {
             return if self.sourced {
                 // Its app has source but its trees are not held: its
@@ -678,10 +696,10 @@ impl NodeDecls<'_> {
                 // hold every sourced app's trees (`ensure_dep_bodies`). It
                 // guards a future profile that does not.
                 Presence::May
-            } else if self.unmet(fallback).is_empty() {
+            } else if fallback.is_empty() {
                 Presence::Yes
             } else {
-                match active(&self.unmet(fallback), at) {
+                match active(fallback, at) {
                     Some(true) => Presence::Yes,
                     Some(false) => Presence::No,
                     None => Presence::May,
@@ -696,7 +714,7 @@ impl NodeDecls<'_> {
             usize,
             Option<bool>,
         )> = self
-            .live_copies(at, active)
+            .live_copies()
             .into_iter()
             .map(|(pf, oi)| (pf, oi, Some(false)))
             .collect();
@@ -990,6 +1008,14 @@ pub fn build(
         .filter(|a| a.source.as_ref().is_some_and(|s| !s.files.is_empty()))
         .map(|a| a.id.guid.fold_identifier())
         .collect();
+    // The apps whose symbols are compiled facts (ENG-652, ENG-618).
+    let compiled: CompiledSyms<'_> = ctx
+        .snapshot()
+        .apps
+        .iter()
+        .filter(|a| a.compilation.preproc_symbols_compiled)
+        .map(|a| (a.id.guid.fold_identifier(), &a.compilation.preproc_symbols))
+        .collect();
     // A node's raw `#if` context: for the labels only, never a verdict.
     let node_context = |node: Option<&crate::program::node_extract::RoutineNode>| {
         node.map_or_else(Vec::new, |n| n.preproc_context.to_vec())
@@ -1026,31 +1052,40 @@ pub fn build(
             &decl_index,
             &file_nodes,
             &sourced,
+            &compiled,
             &counters,
             &s.subscriber,
         );
         decls.want = node
             .and_then(|n| n.event_subscribers.get(s.ordinal))
             .cloned();
-        // ENG-652 (Opus r1 P3-2): a package's symbols list the codeunits it compiled, whatever
-        // symbols it was built with: one listed there exists, so its own arms are met.
-        if let Some(o) = graph.object(&s.subscriber.object) {
-            let guid = &graph.apps.resolve(o.id.app).guid;
-            let compiled = ctx
+        // ENG-652 (Opus r1 P3-2, sol r2 P2): a package's symbols list the codeunits it
+        // compiled, whatever symbols it was built with (alc 18.0.41, engine-notes/eng652/
+        // alc-symref: an `Access = Internal` codeunit is listed, a `#if` copy its build left
+        // out is not, though the package's source still holds it). One under a whole-object
+        // `#if` that is not listed was not compiled. An unguarded one not listed only says the
+        // list is short, and a listed one is judged as any (its whole-object arms never by an
+        // undecided symbol set, `NodeDecls::own_verdicts`): unchanged.
+        // Read from the parsed copies: a dependency's codeunit need not be a graph object.
+        let parsed = decls.copies.iter().map(|(pf, oi)| &pf.file.objects[*oi]);
+        let guarded = parsed.clone().next().is_some()
+            && parsed.clone().all(|o| !o.preproc_context.is_empty());
+        let number = parsed.clone().find_map(|o| o.id);
+        if guarded && s.subscriber.object.kind == ObjectKind::Codeunit {
+            let guid = &graph.apps.resolve(s.subscriber.object.app).guid;
+            let listed = ctx
                 .snapshot()
                 .apps
                 .iter()
                 .find(|a| a.id.guid.eq_fold_identifier(guid))
                 .and_then(|a| a.abi.as_ref())
-                .is_some_and(|p| {
+                .map(|p| {
                     p.objects.iter().any(|x| {
-                        x.object_type == crate::types::ObjectType::Codeunit
-                            && o.id.kind == ObjectKind::Codeunit
-                            && o.declared_id == Some(x.id)
+                        x.object_type == crate::types::ObjectType::Codeunit && number == Some(x.id)
                     })
                 });
-            if compiled {
-                decls.met = o.presence.clone();
+            if listed == Some(false) {
+                decls.not_compiled = true;
             }
         }
         // Manual when any declaration's codeunit is (`manual_of` is the kept
@@ -1165,6 +1200,15 @@ pub fn build(
         );
         let subscriber = located(loc(&s.subscriber), &decls);
         let preproc = node_context(node);
+        let presence = at_most_may(
+            decls.presence(&subscriber, &preproc_active, &preproc),
+            conditions,
+        );
+        // Not compiled, by its package's symbols (above): no row, as a trigger in no build
+        // (below). A `No` from a workspace's `app.json` stays listed: not the build (ENG-618).
+        if decls.not_compiled {
+            continue;
+        }
         inv.subscribers.push(TableEventSub {
             table,
             event,
@@ -1177,10 +1221,7 @@ pub fn build(
             skip_on_missing_license: conditions.contains(&Condition::SkipOnMissingLicense),
             skip_on_missing_permission: conditions.contains(&Condition::SkipOnMissingPermission),
             mixed_readings: s.conditional_any && conditions.is_empty(),
-            presence: at_most_may(
-                decls.presence(&subscriber, &preproc_active, &preproc),
-                conditions,
-            ),
+            presence,
             preproc,
             subscriber,
         });
@@ -1222,14 +1263,15 @@ pub fn build(
         // The trigger's one verdict, from its declarations each judged whole
         // (own guards, own copy of the object): `Yes` a definite trigger row,
         // `May` a may-match whatever the copy count, `No` nothing.
-        let mut trigger_decls =
-            node_decls(graph, &decl_index, &file_nodes, &sourced, &counters, &r.id);
-        if r.id.object.kind == ObjectKind::Table {
-            trigger_decls.met = graph
-                .object(&r.id.object)
-                .map(|o| o.presence.clone())
-                .unwrap_or_default();
-        }
+        let trigger_decls = node_decls(
+            graph,
+            &decl_index,
+            &file_nodes,
+            &sourced,
+            &compiled,
+            &counters,
+            &r.id,
+        );
         let exists = trigger_decls.presence(&loc(&r.id), &preproc_active, &r.preproc_context);
         if exists == Presence::No {
             continue;

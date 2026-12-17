@@ -324,7 +324,10 @@ fn a_whole_object_copys_procedure_exists_only_in_its_builds() {
     //   the codeunit's. full.rs's with-frame check ignoring the call's own `#if` (conditions
     //   less presence must be empty) reads it unsure: `unknown`.
     // - WithAnyFoo `unknown`: with X the member `Foo` (writes nothing), without it the
-    //   codeunit's (writes `WC Log`).
+    //   codeunit's (writes `WC Log`). The workspace's app.json symbols are not the build
+    //   (`/define` may add X, ENG-618), so both builds count. Honest, yet MemberAny's same
+    //   two-build shape answers `yes` (one reading writes); the with-frame keeps no readings
+    //   for an unsure name: ENG-698 (sol and Opus r2).
     assert_eq!(
         got,
         [
@@ -491,15 +494,35 @@ codeunit 70655 "WD C"
     assert_eq!(got, ["yes", "yes", "no"], "DepClean, ExtOther, DepOverload");
 }
 
+/// `alsem events table`'s answer for operation `op` on `table` in workspace `ws`.
+fn events_op(ws: &Path, table: &str, op: &str) -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["events", "table", "--format=json"])
+        .arg(format!("--table={table}"))
+        .arg("--")
+        .arg(ws)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    v["tables"][0]["operations"][op].clone()
+}
+
 /// Opus r1 P3-2, on `alsem events table`: a dependency (its build's symbols not known) with
 /// subscribers in single-copy `#if not CLEAN25` codeunits. "WD Sub", listed in the package's
-/// symbols, was compiled: its subscriber runs on `WD T3`'s insert, as before ENG-652. "WD Sub2",
-/// not listed, is only possibly compiled: `WD T4`'s insert is `conditional`.
+/// symbols: its whole-object arm is never judged by a symbol set that is not known, so its
+/// subscriber runs on `WD T3`'s insert, as before ENG-652. "WD Sub2", not listed, was not
+/// compiled (sol r2; alc 18.0.41 lists every codeunit it compiles, internal ones too, and
+/// leaves out a `#if` copy its build skipped, engine-notes/eng652/alc-symref): `WD T4`'s insert
+/// is `none-observed`.
 ///
-/// Discrimination (2026-12-17): `NodeDecls::met` not set from a listed codeunit's presence
-/// fails "WD T3" (`conditional`).
+/// Discrimination (2026-12-17): `NodeDecls::own_verdicts` judging the whole-object arm with
+/// the routine's own fails "WD T3" (`conditional`); `NodeDecls::not_compiled` never set fails
+/// "WD T4" (`runs`); its subscriber still listed when not compiled fails "WD T4"
+/// (`conditional`).
 #[test]
-fn a_dependencys_listed_subscriber_codeunit_is_compiled() {
+fn a_dependencys_subscriber_codeunit_is_judged_by_its_package_symbols() {
     let t = tempfile::tempdir().unwrap();
     let ws = t.path().join("ws");
     write_workspace(
@@ -540,41 +563,66 @@ fn a_dependencys_listed_subscriber_codeunit_is_compiled() {
         ],
         "",
     );
-    let answer = |table: &str| -> serde_json::Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
-            .args(["events", "table", "--format=json"])
-            .arg(format!("--table={table}"))
-            .arg("--")
-            .arg(&ws)
-            .env("RUST_LOG", "off")
-            .output()
-            .unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-        v["tables"][0]["operations"]["insert"].clone()
-    };
-    let listed = answer("WD T3");
+    let listed = events_op(&ws, "WD T3", "insert");
     assert_eq!(listed["answer"], "runs", "WD T3: {listed:#}");
-    let unlisted = answer("WD T4");
-    assert_eq!(unlisted["answer"], "conditional", "WD T4: {unlisted:#}");
+    let unlisted = events_op(&ws, "WD T4", "insert");
+    assert_eq!(unlisted["answer"], "none-observed", "WD T4: {unlisted:#}");
 }
 
-/// Row G of the plan, on `alsem events table`: the `#if X` copy has an `OnInsert` trigger, the
-/// `#else` copy none, and the app does not define X: no build runs the trigger. A single
-/// `#if not CLEAN25` copy keeps its trigger for an app that defines CLEAN25: wherever the
-/// table's insert compiles, the table and its trigger exist.
+/// Row G of the plan, on `alsem events table`. A copy's whole-object `#if` is decided only by
+/// the symbols its app WAS compiled with (a package manifest's, ENG-618), never by a
+/// workspace's `app.json` (not its build: `alc /define` may add symbols; the orchestrator's
+/// rule for ENG-652).
 ///
-/// Discrimination (2026-12-17): the lowerer's object arms off fails "G Copies" (the trigger a
-/// may-match: `unknown`, as before ENG-652); `NodeDecls::met` left empty fails "G Old" (the
-/// trigger's arm judged false: `none-observed`).
+/// The workspace (`app.json` defines CLEAN25), as before ENG-652:
+/// - "G Copies": the `#if X` copy has an `OnInsert` trigger, the `#else` copy none. Either may
+///   be the one compiled: insert `unknown`.
+/// - "G Old": a single `#if not CLEAN25` copy with `OnInsert`: wherever the table's insert
+///   compiles, the table and its trigger exist: `runs`.
+/// - "G Def" (sol r1): an `OnInsert` trigger under a routine-level `#if ZZ` in a file that
+///   has `#DEFINE ZZ` (alc 18.0.41 reads it as `#define`): not decided by `app.json` (which
+///   lacks ZZ), insert `unknown`. (A trigger, not a subscriber: a subscriber decided false is
+///   still listed as conditional, so only a trigger row tells the two apart.)
+///
+/// A dependency compiled with CLEAN25 (its manifest's `<PreprocessorSymbols>`):
+/// - "GD Copies", as "G Copies": its X copy is not compiled, insert `none-observed`.
+/// - "GD Ext": `#if X` / `#else` table extension copies extending "GD A" / "GD B", each with
+///   `OnAfterDelete`: only the `#else` one is compiled, delete `runs` on "GD B" and is
+///   `none-observed` on "GD A".
+/// - "GD Def", as "GD Copies" in one file that has a `#DEFINE`: not decided, insert `unknown`.
+///
+/// Discrimination (2026-12-17): `NodeDecls::copy_dead` deciding nothing fails "GD Copies",
+/// "GD B" and "GD A" (`unknown`); deciding from `app.json` too (`preproc_symbols_known` for
+/// `_compiled`) fails "G Copies" and "G Old" (`none-observed`); `own_verdicts` judging the
+/// whole-object arm with the routine's own fails the same two; `copy_dead` ignoring a file's
+/// own `#define` fails "GD Def" (`none-observed`); `preproc_active` finding only a lower-case
+/// `#define` fails "G Def" (`none-observed`).
 #[test]
 fn a_whole_object_copys_trigger_runs_only_in_its_builds() {
     let t = tempfile::tempdir().unwrap();
     let ws = t.path().join("ws");
     write_workspace(
         &ws,
-        r#"{"id":"e652e652-0000-4000-8000-000000000654","name":"ENG652G","publisher":"t","version":"1.0.0.0","preprocessorSymbols":["CLEAN25"]}"#,
+        &format!(
+            r#"{{"id":"e652e652-0000-4000-8000-000000000654","name":"ENG652G","publisher":"t","version":"1.0.0.0","runtime":"13.0","preprocessorSymbols":["CLEAN25"],"dependencies":[{{"id":"{DEP_GUID}","name":"Dep652","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
         &[
+            (
+                "def.al",
+                r#"#DEFINE ZZ
+table 50672 "G Def"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+#if ZZ
+    trigger OnInsert()
+    begin
+    end;
+#endif
+}
+"#,
+            ),
             (
                 "copies.al",
                 r#"#if X
@@ -613,21 +661,78 @@ table 50671 "G Old"
             ),
         ],
     );
-    let answer = |table: &str| -> serde_json::Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
-            .args(["events", "table", "--format=json"])
-            .arg(format!("--table={table}"))
-            .arg("--")
-            .arg(&ws)
-            .env("RUST_LOG", "off")
-            .output()
-            .unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-        v["tables"][0]["operations"]["insert"].clone()
+    let field = r#"[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]"#;
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70690,"Name":"GD Copies","Fields":{field}}},{{"Id":70691,"Name":"GD A","Fields":{field}}},{{"Id":70692,"Name":"GD B","Fields":{field}}},{{"Id":70693,"Name":"GD Def","Fields":{field}}}],"AppId":"{DEP_GUID}","Name":"Dep652","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    let table = |id: u32, name: &str, body: &str| {
+        format!(
+            "table {id} \"{name}\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n{body}}}\n"
+        )
     };
-    let copies = answer("G Copies");
-    assert_eq!(copies["answer"], "none-observed", "G Copies: {copies:#}");
-    let old = answer("G Old");
-    assert_eq!(old["answer"], "runs", "G Old: {old:#}");
+    let on_insert = "\n    trigger OnInsert()\n    begin\n    end;\n";
+    let copies = |id: u32, name: &str| {
+        format!(
+            "#if X\n{}#else\n{}#endif\n",
+            table(id, name, on_insert),
+            table(id, name, "")
+        )
+    };
+    let ext = |target: &str| {
+        format!(
+            "tableextension 70694 \"GD Ext\" extends \"{target}\"\n{{\n    trigger OnAfterDelete()\n    begin\n    end;\n}}\n"
+        )
+    };
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_Dep652_1.0.0.0.app"),
+        DEP_GUID,
+        "Dep652",
+        "1.0.0.0",
+        &symbols,
+        &[
+            ("src/Copies.Table.al", &copies(70690, "GD Copies")),
+            ("src/A.Table.al", &table(70691, "GD A", "")),
+            ("src/B.Table.al", &table(70692, "GD B", "")),
+            (
+                "src/Ext.TableExt.al",
+                &format!("#if X\n{}#else\n{}#endif\n", ext("GD A"), ext("GD B")),
+            ),
+            (
+                "src/Def.Table.al",
+                &format!("#DEFINE UNUSED\n{}", copies(70693, "GD Def")),
+            ),
+        ],
+        r#"<PreprocessorSymbols><PreprocessorSymbol Name="CLEAN25" /></PreprocessorSymbols>"#,
+    );
+    // All at once, so a break shows each row's answer.
+    let got: Vec<String> = [
+        ("G Copies", "insert"),
+        ("G Old", "insert"),
+        ("G Def", "insert"),
+        ("GD Copies", "insert"),
+        ("GD B", "delete"),
+        ("GD A", "delete"),
+        ("GD Def", "insert"),
+    ]
+    .iter()
+    .map(|(t, op)| {
+        events_op(&ws, t, op)["answer"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{t}: no answer"))
+            .to_string()
+    })
+    .collect();
+    assert_eq!(
+        got,
+        [
+            "unknown",
+            "runs",
+            "unknown",
+            "none-observed",
+            "runs",
+            "none-observed",
+            "unknown"
+        ],
+        "G Copies, G Old, G Def, GD Copies, GD B delete, GD A delete, GD Def"
+    );
 }

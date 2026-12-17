@@ -422,7 +422,7 @@ pub struct ObjectNode {
     /// copies what `build::dedup_objects` keeps of them all (entries every copy shares, plus an
     /// opaque entry when the copies do not cover every build). Empty: every build. A call into
     /// the object compiled, so the object exists there: an entry of a routine's build context
-    /// that this holds is met (`resolve::resolver::met_by_presence`). Empty for a symbol-only
+    /// that this holds is met (`resolve::resolver::build_conditions`). Empty for a symbol-only
     /// object (its app was compiled once).
     pub presence: Box<[(String, bool)]>,
     /// Page/PageExtension layout controls (`part`/`systempart`/`usercontrol`),
