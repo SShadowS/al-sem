@@ -511,16 +511,18 @@ fn events_op(ws: &Path, table: &str, op: &str) -> serde_json::Value {
 
 /// Opus r1 P3-2, on `alsem events table`: a dependency (its build's symbols not known) with
 /// subscribers in single-copy `#if not CLEAN25` codeunits. "WD Sub", listed in the package's
-/// symbols: its whole-object arm is never judged by a symbol set that is not known, so its
-/// subscriber runs on `WD T3`'s insert, as before ENG-652. "WD Sub2", not listed, was not
-/// compiled (sol r2; alc 18.0.41 lists every codeunit it compiles, internal ones too, and
-/// leaves out a `#if` copy its build skipped, engine-notes/eng652/alc-symref): `WD T4`'s insert
-/// is `none-observed`.
+/// symbols, was compiled: its subscriber runs on `WD T3`'s insert, labelled with the listing
+/// as its reason. "WD Sub2", not listed, was not compiled (sol r2; alc 18.0.41 lists every
+/// codeunit it compiles, internal ones too, and leaves out a `#if` copy its build skipped,
+/// engine-notes/eng652/alc-symref): `WD T4`'s insert is `none-observed`. "WS Sub", the
+/// workspace's own `#if not CLEAN25` codeunit: no compiled fact decides its arm (`app.json`
+/// is not the build, ENG-618), and `WS T5` exists either way: `conditional`.
 ///
 /// Discrimination (2026-12-17): `NodeDecls::own_verdicts` judging the whole-object arm with
 /// the routine's own fails "WD T3" (`conditional`); `NodeDecls::not_compiled` never set fails
 /// "WD T4" (`runs`); its subscriber still listed when not compiled fails "WD T4"
-/// (`conditional`).
+/// (`conditional`); `NodeDecls::object_arm_open` never capping fails "WS T5" (`runs`);
+/// `NodeDecls::listed` never set fails "WD T3" (`conditional`).
 #[test]
 fn a_dependencys_subscriber_codeunit_is_judged_by_its_package_symbols() {
     let t = tempfile::tempdir().unwrap();
@@ -530,10 +532,20 @@ fn a_dependencys_subscriber_codeunit_is_judged_by_its_package_symbols() {
         &format!(
             r#"{{"id":"e652e652-0000-4000-8000-000000000655","name":"ENG652S","publisher":"t","version":"1.0.0.0","runtime":"13.0","dependencies":[{{"id":"{DEP_GUID}","name":"Dep652","publisher":"probe","version":"1.0.0.0"}}]}}"#
         ),
-        &[(
-            "c.al",
-            "codeunit 50680 \"WS Mgt\"\n{\n    procedure P()\n    begin\n    end;\n}\n",
-        )],
+        &[
+            (
+                "c.al",
+                "codeunit 50680 \"WS Mgt\"\n{\n    procedure P()\n    begin\n    end;\n}\n",
+            ),
+            (
+                "t5.al",
+                "table 50681 \"WS T5\"\n{\n    fields { field(1; K; Integer) { } }\n    keys { key(PK; K) { } }\n}\n",
+            ),
+            (
+                "sub.al",
+                "#if not CLEAN25\ncodeunit 50682 \"WS Sub\"\n{\n    [EventSubscriber(ObjectType::Table, Database::\"WS T5\", 'OnAfterInsertEvent', '', false, false)]\n    local procedure AfterInsert(var Rec: Record \"WS T5\"; RunTrigger: Boolean)\n    begin\n    end;\n}\n#endif\n",
+            ),
+        ],
     );
     let field = r#"[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]"#;
     let symbols = format!(
@@ -565,8 +577,20 @@ fn a_dependencys_subscriber_codeunit_is_judged_by_its_package_symbols() {
     );
     let listed = events_op(&ws, "WD T3", "insert");
     assert_eq!(listed["answer"], "runs", "WD T3: {listed:#}");
+    assert_eq!(
+        listed["tableEvents"][0]["labels"],
+        serde_json::json!(["under #if not CLEAN25: compiled (listed in its package's symbols)"]),
+        "WD T3: {listed:#}"
+    );
     let unlisted = events_op(&ws, "WD T4", "insert");
     assert_eq!(unlisted["answer"], "none-observed", "WD T4: {unlisted:#}");
+    let open = events_op(&ws, "WS T5", "insert");
+    assert_eq!(open["answer"], "conditional", "WS T5: {open:#}");
+    assert_eq!(
+        open["tableEvents"][0]["labels"],
+        serde_json::json!(["conditional (#if): compiled only when not CLEAN25"]),
+        "WS T5: {open:#}"
+    );
 }
 
 /// Row G of the plan, on `alsem events table`. A copy's whole-object `#if` is decided only by

@@ -94,6 +94,9 @@ pub struct TableEventSub {
     pub mixed_readings: bool,
     /// The node's `#if` conditions (`(symbol, polarity)`), for the labels.
     pub preproc: Vec<(String, bool)>,
+    /// ENG-652: those of `preproc` that its package's symbol listing decides (the
+    /// codeunit's whole-object `#if`), for the labels: never the app's symbols.
+    pub listed_arm: Vec<(String, bool)>,
     /// Whether the subscription is in the build: the ONE verdict every
     /// consumer reads (never `preproc` or another raw flag).
     pub presence: Presence,
@@ -386,6 +389,14 @@ struct NodeDecls<'a> {
     /// ENG-652 (sol r2): a subscriber whose codeunit sits under a whole-object `#if` and is
     /// not in its package's symbols: that build did not compile it, so it is in no build.
     not_compiled: bool,
+    /// ENG-652: a subscriber (a codeunit's routine): its object's whole-object `#if` is true
+    /// only by a compiled fact (its package lists the codeunit, [`Self::listed`], or the
+    /// app's compiled symbols hold it, [`Self::copy_live`]); else undecided, since the table
+    /// it subscribes to exists whether the codeunit compiled or not. A trigger's object arm
+    /// is its table's own: where the table compiles, so does the trigger.
+    object_arm_open: bool,
+    /// ENG-652: its package's symbols list the subscriber's codeunit: some copy compiled.
+    listed: bool,
     /// ENG-652: the symbols the node's app WAS compiled with (a package manifest's,
     /// `CompilationContext::preproc_symbols_compiled`), the only facts that decide a copy's
     /// whole-object `#if` ([`Self::copy_dead`]). `None` for a workspace app: its `app.json`
@@ -473,6 +484,8 @@ fn node_decls<'a>(
         want: None,
         sourced: sourced.contains(&app),
         not_compiled: false,
+        object_arm_open: false,
+        listed: false,
         compiled_syms: compiled.get(&app).copied(),
         counters,
     };
@@ -604,10 +617,22 @@ impl NodeDecls<'_> {
                     .collect();
                 let guard = if self.not_compiled || self.copy_dead(pf, oi) {
                     Some(false)
-                } else if ctx.is_empty() {
-                    Some(true)
                 } else {
-                    active(&ctx, &here)
+                    let own = if ctx.is_empty() {
+                        Some(true)
+                    } else {
+                        active(&ctx, &here)
+                    };
+                    // A subscriber's object arm no compiled fact decides: never surely in.
+                    if self.object_arm_open
+                        && !object_ctx.is_empty()
+                        && !self.listed
+                        && !self.copy_live(pf, oi)
+                    {
+                        own.filter(|g| !*g)
+                    } else {
+                        own
+                    }
                 };
                 match self.subscribes(i) {
                     Subscribes::May => guard.filter(|g| !*g),
@@ -631,13 +656,35 @@ impl NodeDecls<'_> {
     /// workspace's `app.json` (ENG-618: not the build), so a workspace's copies are judged as
     /// before ENG-652 (any may be the one compiled).
     fn copy_dead(&self, pf: &crate::snapshot::parse::ParsedFile, oi: usize) -> bool {
-        let Some(syms) = self.compiled_syms else {
-            return false;
-        };
+        self.copy_compiled(pf, oi) == Some(false)
+    }
+
+    /// ENG-652: copy `oi` of file `pf` has a whole-object `#if` its app's compiled symbols
+    /// decide TRUE ([`Self::copy_dead`]'s other side).
+    fn copy_live(&self, pf: &crate::snapshot::parse::ParsedFile, oi: usize) -> bool {
+        self.copy_compiled(pf, oi) == Some(true)
+    }
+
+    /// ENG-652: the whole-object `#if` its package's listing decides (one copy, listed, its
+    /// arm not decided by compiled symbols), for the labels; empty otherwise.
+    fn listed_arm(&self) -> Vec<(String, bool)> {
+        match self.copies.as_slice() {
+            [(pf, oi)] if self.listed && !self.copy_live(pf, *oi) => {
+                pf.file.objects[*oi].preproc_context.to_vec()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The compiled symbols' verdict on a copy's whole-object `#if`: `None` with no such
+    /// guard, no compiled symbols, or a file that sets its own.
+    fn copy_compiled(&self, pf: &crate::snapshot::parse::ParsedFile, oi: usize) -> Option<bool> {
+        let syms = self.compiled_syms?;
         let ctx = &pf.file.objects[oi].preproc_context;
-        !ctx.is_empty()
-            && !crate::program::build::sets_own_symbols(&pf.text)
-            && crate::snapshot::compilation::preproc_holds(ctx, syms) == Some(false)
+        if ctx.is_empty() || crate::program::build::sets_own_symbols(&pf.text) {
+            return None;
+        }
+        crate::snapshot::compilation::preproc_holds(ctx, syms)
     }
 
     /// The copies of the object not ruled out ([`Self::copy_dead`]); an undecided guard
@@ -1063,15 +1110,17 @@ pub fn build(
         // compiled, whatever symbols it was built with (alc 18.0.41, engine-notes/eng652/
         // alc-symref: an `Access = Internal` codeunit is listed, a `#if` copy its build left
         // out is not, though the package's source still holds it). One under a whole-object
-        // `#if` that is not listed was not compiled. An unguarded one not listed only says the
-        // list is short, and a listed one is judged as any (its whole-object arms never by an
-        // undecided symbol set, `NodeDecls::own_verdicts`): unchanged.
+        // `#if` that is not listed was not compiled, and a listed one was (some copy of it). An
+        // unguarded one not listed only says the list is short. With no list (a workspace,
+        // a package without symbols) its whole-object arm stays undecided
+        // (`NodeDecls::object_arm_open`): `app.json` is not the build (ENG-618).
         // Read from the parsed copies: a dependency's codeunit need not be a graph object.
         let parsed = decls.copies.iter().map(|(pf, oi)| &pf.file.objects[*oi]);
         let guarded = parsed.clone().next().is_some()
             && parsed.clone().all(|o| !o.preproc_context.is_empty());
         let number = parsed.clone().find_map(|o| o.id);
-        if guarded && s.subscriber.object.kind == ObjectKind::Codeunit {
+        decls.object_arm_open = s.subscriber.object.kind == ObjectKind::Codeunit;
+        if decls.object_arm_open && parsed.clone().any(|o| !o.preproc_context.is_empty()) {
             let guid = &graph.apps.resolve(s.subscriber.object.app).guid;
             let listed = ctx
                 .snapshot()
@@ -1084,7 +1133,8 @@ pub fn build(
                         x.object_type == crate::types::ObjectType::Codeunit && number == Some(x.id)
                     })
                 });
-            if listed == Some(false) {
+            decls.listed = listed == Some(true);
+            if guarded && listed == Some(false) {
                 decls.not_compiled = true;
             }
         }
@@ -1223,6 +1273,7 @@ pub fn build(
             mixed_readings: s.conditional_any && conditions.is_empty(),
             presence,
             preproc,
+            listed_arm: decls.listed_arm(),
             subscriber,
         });
     }
@@ -1487,6 +1538,7 @@ pub fn build(
                             skip_on_missing_permission: false,
                             mixed_readings: false,
                             preproc: Vec::new(),
+                            listed_arm: Vec::new(),
                             // A symbol file keeps the compiled build only.
                             presence: Presence::Yes,
                         });

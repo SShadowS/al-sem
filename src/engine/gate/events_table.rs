@@ -209,9 +209,25 @@ fn sub_labels(s: &TableEventSub) -> Vec<String> {
     match (s.presence, s.preproc.is_empty()) {
         (Presence::Yes, true) => {}
         (Presence::Yes, false) => {
-            v.push(format!(
-                "under #if {conds}: compiled under the app's preprocessorSymbols"
-            ));
+            // Each arm by what decided it (ENG-652): a package's listing, or the app's symbols.
+            if !s.listed_arm.is_empty() {
+                let listed = crate::program::model::table_events::preproc_text(&s.listed_arm);
+                v.push(format!(
+                    "under #if {listed}: compiled (listed in its package's symbols)"
+                ));
+            }
+            let own: Vec<(String, bool)> = s
+                .preproc
+                .iter()
+                .filter(|c| !s.listed_arm.contains(c))
+                .cloned()
+                .collect();
+            if !own.is_empty() {
+                let own = crate::program::model::table_events::preproc_text(&own);
+                v.push(format!(
+                    "under #if {own}: compiled under the app's preprocessorSymbols"
+                ));
+            }
         }
         (_, false) => v.push(format!("conditional (#if): compiled only when {conds}")),
         (_, true) => v.push(
