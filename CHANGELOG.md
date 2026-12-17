@@ -107,6 +107,24 @@ verdict, exit code, skip or pass record depends on it.
   `app.json` symbols; `prove` does not), ENG-701 (a gated table extension's trigger answers
   `runs`; pre-existing).
 
+### Fixed (TLS-391: a gate run stopped mid-checkout no longer jams the laptop's gate)
+
+- **`remote-gate` keeps the laptop session's stdin open for the whole run** (no more
+  `ssh -n`). Its one writer sends the line `watch` (asking gate-cmd to watch this client) and
+  then sleeps, writing nothing more. It runs in remote-gate's own process group and is killed
+  when ssh ends and on every exit, so a group kill leaves nothing behind. The new gate-cmd
+  (handed to kraken in `/coord/handoff/TLS-391/`) reads that stdin's EOF, never silence, as
+  "the client is gone" and stops its own containers with TERM, so git ends its own work
+  instead of being SIGKILLed mid-write by the next run. A client that sends no `watch` (an
+  older branch's remote-gate) is not watched. Before this, a stopped lane's checkout
+  container ran on, the next run force-removed it, and the `.git/index.lock` it left made every later run fail
+  "checkout failed" and fall back locally (seen on 2026-12-17). Old gate-cmd never reads
+  stdin, so either side can be installed first.
+- **gate-cmd's exit 76 (its checkout of the commit failed) never falls back to a local run.**
+  remote-gate says the gate needs fixing and to ask the orchestrator: a fallback beside a
+  lane's own build broke the one-builder rule. Like 64 and 70 before it, 76 passes
+  through; only 75 and 255 fall back.
+
 ### Added (ENG-687: a test pins `firstHop`'s order)
 
 - `alsem query effects` and `query touches` name, for a row the routine reaches through a call, its
