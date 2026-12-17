@@ -55,8 +55,8 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
     # TLS-299: a step run during the call (the lane commits, the grammar moves).
     [ -z "${SSH_DURING:-}" ] || eval "$SSH_DURING"
     other=0123456789abcdef0123456789abcdef01234567
-    # TLS-374 r2: queued, gate-cmd's queue line comes first (after any ssh warning).
-    [ "${MODE:-pass}" = queued ] || echo "Summary: 9 tests run: 9 passed"
+    # TLS-374 r2: queued or queue, gate-cmd's queue line comes first (after any ssh warning).
+    case "${MODE:-pass}" in queue | queued) ;; *) echo "Summary: 9 tests run: 9 passed" ;; esac
     case "${MODE:-pass}" in
         pass) printf '%s' "$heads"; [ -z "$verdict" ] || echo "$verdict"; echo "TESTED $sha $tree" ;;
         testpass) echo "ci-steps: PASS (1 step)"; echo "TESTED $sha $tree" ;;
@@ -2001,6 +2001,16 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+        // ⟨TLS-374 r2, sol P3-1⟩ The watcher saw the queue: its wait is marked before the kill.
+        let wait_start = r#""phase":"wait-gate","event":"start""#;
+        let start = Instant::now();
+        while !std::fs::read_to_string(&flow).is_ok_and(|m| m.contains(wait_start)) {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "{step}: no wait-gate start"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let killed = crate::clean_env::command("kill")
             .args(["-TERM", "--", &format!("-{pgid}")])
             .status()
@@ -2024,6 +2034,7 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
         let marks = std::fs::read_to_string(&flow).unwrap_or_default();
         assert!(
             marks.contains(r#""phase":"laptop-gate","event":"start""#)
+                && marks.contains(wait_start)
                 && !marks.contains(r#""event":"end""#),
             "{step}: {marks}"
         );
@@ -2238,6 +2249,50 @@ fn remote_gate_marks_its_flow_only_with_a_card_and_never_fails_on_it() {
         );
         assert_eq!(base.stamp.is_some(), mode != "fail", "{}", base.text);
     }
+
+    // ⟨r2, sol P1-1⟩ FLOW_LOG is this run's receipt: no marks at all, and the receipt is
+    // its one line, as without a card.
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let rf = f.root.join("receipt");
+    let rfs = rf.to_str().unwrap();
+    let r = f.run(
+        &["remote-gate", "--in-run", &tree, rfs],
+        &[("MODE", "testpass"), ("FLOW_LOG", rfs), card],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        r.text
+            .contains("FLOW_LOG is this run's receipt or count file: no flow marks"),
+        "{}",
+        r.text
+    );
+    let receipt = std::fs::read_to_string(&rf).unwrap();
+    assert_eq!(receipt.lines().count(), 1, "{receipt}");
+    assert!(receipt.starts_with("repo="), "{receipt}");
+
+    // ⟨Opus r2 P2-1⟩ FLOW_LOG is this run's step-count file: no marks there either.
+    let cf = f.root.join("count");
+    let cfs = cf.to_str().unwrap();
+    let r = f.run(
+        &["remote-gate", "--in-run", &tree, rfs, "task", cfs],
+        &[("MODE", "pass"), ("FLOW_LOG", cfs), card],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        r.text
+            .contains("FLOW_LOG is this run's receipt or count file: no flow marks"),
+        "{}",
+        r.text
+    );
+    let count = std::fs::read_to_string(&cf).unwrap();
+    assert!(!count.contains("laptop-gate"), "{count}");
+    assert!(
+        count
+            .lines()
+            .next()
+            .is_some_and(|l| l.parse::<u32>().is_ok()),
+        "{count}"
+    );
 }
 
 /// The `=== ci-steps: ... ===` step headers of a run, in order.

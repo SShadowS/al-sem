@@ -76,15 +76,15 @@ fi
 (($# >= 3)) || usage
 card=$1 phase=$2 event=$3
 shift 3
-[[ "$card" =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || { echo "flow-mark: '$card' is no card id (like TLS-374)" >&2; usage; }
-[[ "$phase" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "flow-mark: '$phase' is no phase name (lower case, digits, -)" >&2; usage; }
+[[ "$card" =~ ^[A-Z][A-Z0-9]{0,15}-[0-9]{1,9}$ ]] || { echo "flow-mark: '$card' is no card id (like TLS-374)" >&2; usage; }
+[[ "$phase" =~ ^[a-z][a-z0-9-]{0,39}$ ]] || { echo "flow-mark: '$phase' is no phase name (lower case, digits, -)" >&2; usage; }
 case "$event" in start | end | mark) ;; *) usage ;; esac
 rc="" detail="" run="-" at=""
 while (($#)); do
     case "$1" in
         --rc) [[ "${2:-}" =~ ^-?[0-9]+$ ]] || usage; rc=$2 ;;
         --detail) [[ $# -ge 2 ]] || usage; detail=$2 ;;
-        --run) [[ "${2:-}" =~ ^[A-Za-z0-9._-]+$ ]] || usage; run=$2 ;;
+        --run) [[ "${2:-}" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || usage; run=$2 ;;
         --at) [[ "${2:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || usage; at=$2 ;;
         *) usage ;;
     esac
@@ -99,6 +99,11 @@ detail=${detail:0:500}
 # the open, and a file in a checkout would make a gate's tree unclean (no gate record).
 if [[ -e "$log" && ! -f "$log" ]]; then
     echo "flow-mark: $log is not a plain file" >&2
+    exit 1
+fi
+# ⟨sol r2⟩ One name only: a hard link's other name may be inside a checkout.
+if [[ -e "$log" ]] && [[ "$(stat -L -c %h -- "$log" 2>/dev/null)" != 1 ]]; then
+    echo "flow-mark: $log has other names (hard links)" >&2
     exit 1
 fi
 # By the real path (a symlink's target), and by looking for a .git entry in each folder

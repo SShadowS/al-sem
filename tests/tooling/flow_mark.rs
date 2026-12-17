@@ -90,6 +90,11 @@ fn flow_mark_refuses_bad_arguments_and_an_unwritable_log() {
         // r1: the shape of a time, but no time (report could not read it).
         &["TLS-374", "build", "end", "--at", "2026-13-01T10:00:00Z"],
         &["TLS-374", "build", "end", "--run", "a b"],
+        // r2: bounded lengths.
+        &["TLS-374", "build", "end", "--run", "r".repeat(65).as_str()],
+        &["TLS-1234567890", "build", "start"],
+        &["ABCDEFGHIJKLMNOPQ-1", "build", "start"],
+        &["TLS-374", format!("b{}", "x".repeat(40)).as_str(), "start"],
         &["TLS-374", "build", "end", "--what", "x"],
         &["TLS-374", "build"],
         &["report", "TLS-374", "extra"],
@@ -116,7 +121,12 @@ fn flow_mark_refuses_bad_arguments_and_an_unwritable_log() {
     // r2: a symlink outside the checkout to a log in it; a path inside its .git.
     let link = dir.path().join("link.jsonl");
     std::os::unix::fs::symlink(repo.join("linked.jsonl"), &link).unwrap();
+    // r2 (sol P1-2): a hard link outside the checkout to a file in it.
+    std::fs::write(repo.join("hard.jsonl"), "").unwrap();
+    let hard = dir.path().join("hard.jsonl");
+    std::fs::hard_link(repo.join("hard.jsonl"), &hard).unwrap();
     for bad in [
+        hard,
         link,
         repo.join(".git/flow.jsonl"),
         dir.path().to_path_buf(),
@@ -130,10 +140,12 @@ fn flow_mark_refuses_bad_arguments_and_an_unwritable_log() {
         assert!(
             err.contains("flow-mark: cannot")
                 || err.contains("is not a plain file")
-                || err.contains("is inside a git work tree"),
+                || err.contains("is inside a git work tree")
+                || err.contains("has other names (hard links)"),
             "{err}"
         );
     }
+    assert_eq!(std::fs::read(repo.join("hard.jsonl")).unwrap(), b"");
     for made in [
         "flow.jsonl",
         "sub/flow.jsonl",

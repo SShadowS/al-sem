@@ -39,16 +39,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and phase, the minutes summed over its start/end pairs, the pair count, and `open` for a start with no end.
   It skips lines that are not JSON and rows whose time it cannot read, and counts a batched landing's rows
   (`TLS-1,TLS-2`) for each of its cards. Exit 2 on a bad argument (a time is
-  checked as a real UTC time), 1 when the log cannot be written. The log must be a plain file outside any git
-  work tree: a FIFO would block the writer, and a file in a checkout would make a gate's tree unclean, so the
-  gate would record no pass. A row's text is cut to 500 characters, so each row is one short write.
+  checked as a real UTC time; card, phase and run id have bounded lengths), 1 when the log cannot be written.
+  The log must be a plain file with one name (no hard link), outside any git work tree: a FIFO would block the
+  writer, and a file in a checkout would make a gate's tree unclean, so the gate would record no pass. A row's
+  text is cut to 500 characters, so each row is one short write.
 - Why: the old, unversioned `/work/.al-sem/flow-mark` passed the card to jq as a number, so every card id
   (`TLS-374`) failed and lanes had stopped logging their phases.
 - With `FLOW_CARD=<card>` set, `scripts/remote-gate` marks its own attempt as `laptop-gate` (ended from its
   exit trap with its own exit code as `rc`) and its wait in the gate container's queue as `wait-gate` (from
   gate-cmd's first line, when it is "waiting for the run ahead", to the next line). Each attempt has its own
-  run id. A lane marks its whole `gate` step by hand (a local fallback included), so the two never add up. An
-  attempt stopped by a signal (a group kill) is left open in the log: the trap starts no process then.
+  run id (with a random part). A lane marks its whole `gate` step by hand (a local fallback included), so the
+  two never add up. Only an `exit` of remote-gate ends the attempt's mark: one a signal stops (a group kill),
+  at any point, is left open in the log, and the trap starts no process then. With `FLOW_LOG` naming the
+  run's receipt or step-count file, it marks nothing.
   Logging never changes a gate: each mark is bounded (about 6 s) and a failed one only prints a warning; the
   attempt's end is marked after every decision, so the exit, verdict, stamp, record and time cap stay as
   without it (a tooling test pins it with logs that cannot be written). The name is not `ALSEM_*`, because cdo-gate's pass records refuse

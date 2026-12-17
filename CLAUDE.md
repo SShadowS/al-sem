@@ -504,7 +504,8 @@ step, a local fallback included), `review`, `fix`, `ba`, `speed`, `presubmit`, `
 until landed). With `FLOW_CARD=<card>` in the gate's environment, `remote-gate` marks `laptop-gate` (its
 attempt there, rc = its exit; left open when a group kill stops it) and `wait-gate` (the gate
 container's queue, until the run's first line) itself; do not mark those by hand. A failed mark only
-warns. The log must be a plain file outside any git work tree. `scripts/flow-mark report <card>` prints
+warns. The log must be a plain file with one name (no hard link) outside any git work tree.
+`scripts/flow-mark report <card>` prints
 the minutes per phase; by hand, a card's events per phase (torn lines skipped):
 `jq -Rc 'fromjson? | objects | select(.issue == "TLS-374")' /work/.al-sem/flow-timings.jsonl | jq -s 'group_by(.phase) | map({(.[0].phase | tostring): length}) | add'`.
 
