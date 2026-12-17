@@ -739,7 +739,8 @@ fn remote_gate_never_falls_back_on_a_failed_laptop_checkout() {
     let r = f.run(&["ci-steps", "test"], &[REMOTE, ("MODE", "checkout")]);
     assert_eq!(r.code, Some(76), "{}", r.text);
     assert!(!r.local && r.stamp.is_none(), "{}", r.text);
-    assert!(!r.text.contains("running locally"), "{}", r.text);
+    // The fallback's own line ends ", running locally".
+    assert!(!r.text.contains(", running locally"), "{}", r.text);
     assert!(
         r.text
             .contains("(rc 76): the gate needs fixing; not running locally"),
@@ -1656,7 +1657,7 @@ fn untimed_is_never_an_all_pass_and_runs_whole_on_the_laptop() {
     assert_eq!(r.code, Some(0), "{}", r.text);
     assert!(
         r.ssh
-            .contains(&format!("-n {HOST} run-task untimed {sha} {grammar_sha}")),
+            .contains(&format!("=4 {HOST} run-task untimed {sha} {grammar_sha}")),
         "{}",
         r.ssh
     );
@@ -2527,7 +2528,7 @@ fn task_runs_whole_on_the_laptop_and_records_its_tree() {
     assert_eq!(r.code, Some(0), "{}", r.text);
     assert!(
         r.ssh
-            .contains(&format!("-n {HOST} run-task task {sha} {grammar_sha}")),
+            .contains(&format!("=4 {HOST} run-task task {sha} {grammar_sha}")),
         "{}",
         r.ssh
     );

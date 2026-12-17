@@ -60,15 +60,16 @@ verdict, exit code, skip or pass record depends on it.
   then sleeps, writing nothing more. It runs in remote-gate's own process group and is killed
   when ssh ends and on every exit, so a group kill leaves nothing behind. The new gate-cmd
   (handed to kraken in `/coord/handoff/TLS-391/`) reads that stdin's EOF, never silence, as
-  "the client is gone" and stops its own containers with TERM, so git is never SIGKILLed
-  mid-write. A client that sends no `watch` (an older branch's remote-gate) is not watched. Before this, a stopped lane's checkout container ran on, the
-  next run force-removed it, and the `.git/index.lock` it left made every later run fail
+  "the client is gone" and stops its own containers with TERM, so git ends its own work
+  instead of being SIGKILLed mid-write by the next run. A client that sends no `watch` (an
+  older branch's remote-gate) is not watched. Before this, a stopped lane's checkout
+  container ran on, the next run force-removed it, and the `.git/index.lock` it left made every later run fail
   "checkout failed" and fall back locally (seen on 2026-12-17). Old gate-cmd never reads
   stdin, so either side can be installed first.
 - **gate-cmd's exit 76 (its checkout of the commit failed) never falls back to a local run.**
   remote-gate says the gate needs fixing and to ask the orchestrator: a fallback beside a
-  lane's own build broke the one-builder rule. 64, 70 and 76 now pass through; only 75 and
-  255 fall back.
+  lane's own build broke the one-builder rule. Like 64 and 70 before it, 76 passes
+  through; only 75 and 255 fall back.
 
 ### Added (ENG-687: a test pins `firstHop`'s order)
 
