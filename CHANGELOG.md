@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A property test keeps the string version as its reference and compares 3000 random graphs
   (duplicate nodes, self-loops, duplicate edges, edges to and from names outside the node
   list) and one 40,000-name graph; reversing the root or the child order turns it red.
+- Measured against master ecd84e861: no finding, fingerprint or call-graph number moved on CDO
+  (2138 primary, 31216 all findings; unknown 0) or DO (2187, 31189; unknown 0).
 
 ### Fixed (TLS-366: `cdo-slot` could signal a reused PID)
 
