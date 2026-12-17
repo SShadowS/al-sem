@@ -2978,7 +2978,7 @@ NOT_BUILD_DIRS = ("docs/", "scripts/", "tests/", ".github/", ".claude/", ".krake
 BUILD_DIRS_KEPT = ("tests/fixtures/",)
 INPUTS_KEY_VERSION = b"tls379-v1"
 # A Rust file's reads of other files: include!, include_str!, include_bytes!, #[path = ...].
-INCLUDE_RE = re.compile(r"\binclude(?:_str|_bytes)?!\s*[(\[{]|#\s*\[\s*path\s*="
+INCLUDE_RE = re.compile(r"\binclude(?:_str|_bytes)?\s*!\s*[(\[{]|#\s*\[\s*path\s*="
                         r"|#\s*\[\s*cfg_attr\s*\([^\]]*?\bpath\s*=")
 LITERAL_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 # ⟨r1, sol⟩ An include's argument must be this, one plain literal: concat!, env!, a raw
@@ -3027,7 +3027,7 @@ def build_reads(repo, sha, paths):
     scanned = {p for p in paths if not not_build_input(p) and (
         p.rsplit("/", 1)[-1] in ("build.rs", "Cargo.toml") or p.startswith(".cargo/"))}
     rs = subprocess.run(["git", "-C", repo, "grep", "-z", "-l", "-I", "-E",
-                         r"include(_str|_bytes)?!|#\[ *path *=|cfg_attr.*path *=", sha, "--", "src", "crates"],
+                         r"include(_str|_bytes)? *!|# *\[ *(path *=|$)|cfg_attr", sha, "--", "src", "crates"],
                         capture_output=True)
     if rs.returncode not in (0, 1):
         return None
@@ -3054,11 +3054,18 @@ def build_reads(repo, sha, paths):
                 one = body is not None and ONE_LITERAL_RE.fullmatch(body)
                 if not one:
                     return None
+                if "\\" in one.group(1):
+                    return None  # ⟨r2, sol⟩ an escape (`\x79`) is not decoded here
                 literals.append(one.group(1))
             pieces = False
         else:
             if f.endswith(".rs") and WALK_RE.search(text):
                 return None  # ⟨r1, sol⟩ a build.rs walking a folder may read any file
+            # ⟨r2, Opus⟩ A whole-line comment holds no value: benches/Cargo.toml's comment
+            # naming "../tests/perf_support/…" kept all of tests/ in every key.
+            mark = "//" if f.endswith(".rs") else "#"
+            text = "\n".join(line for line in text.splitlines()
+                             if not line.lstrip().startswith(mark))
             literals = LITERAL_RE.findall(text)
             if not f.endswith(".rs"):
                 literals += TOML_LITERAL_RE.findall(text)
@@ -3080,7 +3087,15 @@ def build_reads(repo, sha, paths):
 def build_inputs_key(repo, sha):
     """⟨TLS-379⟩ A sha256 of commit `sha`'s tracked build inputs: every tracked file but
     the `not_build_input` ones, plus any of those a build file names (`build_reads`), by
-    mode, blob and path. None when a build file's read cannot be resolved."""
+    mode, blob and path. None when a build file's read cannot be resolved. ⟨r2, sol⟩ None
+    too when the key cannot be read (a git failure: the key is optional, a miss is safe)."""
+    try:
+        return _build_inputs_key(repo, sha)
+    except (subprocess.CalledProcessError, OSError, ValueError):
+        return None
+
+
+def _build_inputs_key(repo, sha):
     out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", sha],
                          capture_output=True, check=True).stdout
     entries = []
@@ -3089,6 +3104,12 @@ def build_inputs_key(repo, sha):
             meta, _, path = rec.partition(b"\t")
             entries.append((path.decode("utf-8", "surrogateescape"), meta))
     paths = {p for p, _ in entries}
+    # ⟨r2, sol⟩ `export-subst` makes `git archive` write commit data into a file: the
+    # same blobs would then build different bytes.
+    for p in paths:
+        if p.rsplit("/", 1)[-1] == ".gitattributes" and "export-subst" in git(
+                repo, "show", f"{sha}:{p}"):
+            return None
     reached = build_reads(repo, sha, paths)
     if reached is None:
         return None
@@ -3296,7 +3317,11 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the b
                 dst = os.path.join(run_dir, b)
                 if not os.path.exists(entry):
                     continue
-                if take_cached(entry, dst) != named:
+                try:
+                    took = take_cached(entry, dst)
+                except OSError:  # ⟨r2, sol⟩ an unreadable seed is a miss (it builds)
+                    took = None
+                if took != named:
                     with contextlib.suppress(FileNotFoundError):
                         os.remove(dst)
                     continue

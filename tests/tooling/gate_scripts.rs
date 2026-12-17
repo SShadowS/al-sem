@@ -3466,7 +3466,7 @@ fn speed_base_takes_a_build_of_the_same_build_inputs() {
         std::fs::create_dir_all(t.path(&format!("repo/{p}")).parent().unwrap()).unwrap();
         std::fs::write(t.path(&format!("repo/{p}")), s).unwrap();
     };
-    let cases: [(&str, &dyn Fn(), &str); 9] = [
+    let cases: [(&str, &dyn Fn(), &str); 14] = [
         (
             "an include joined by concat!",
             &|| {
@@ -3554,6 +3554,60 @@ fn speed_base_takes_a_build_of_the_same_build_inputs() {
             },
             "scripts/tool",
         ),
+        // ⟨r2, sol⟩
+        (
+            "an escape in an include path",
+            &|| {
+                write(
+                    "src/es.rs",
+                    "pub const E: &str = include_str!(\"../.git\\x68ub/e.txt\");\n",
+                );
+                write(".github/e.txt", "e1\n");
+            },
+            ".github/e.txt",
+        ),
+        (
+            "a #[cfg_attr] over several lines",
+            &|| {
+                write(
+                    "src/ml.rs",
+                    "#[cfg_attr(\n    all(),\n    path = \"../.github/ml.rs\"\n)]\nmod ml;\n",
+                );
+                write(".github/ml.rs", "pub fn ml() {}\n");
+            },
+            ".github/ml.rs",
+        ),
+        // ⟨r2, Opus⟩
+        (
+            "a #[ at a line's end, its path on the next",
+            &|| {
+                write(
+                    "src/nl.rs",
+                    "#[\n    path = \"../.github/nl.rs\"\n]\nmod nl;\n",
+                );
+                write(".github/nl.rs", "pub fn nl() {}\n");
+            },
+            ".github/nl.rs",
+        ),
+        (
+            "a spaced include_str !",
+            &|| {
+                write(
+                    "src/sp.rs",
+                    "pub const S: &str = include_str !(\"../.github/sp.txt\");\n",
+                );
+                write(".github/sp.txt", "s1\n");
+            },
+            ".github/sp.txt",
+        ),
+        (
+            "an export-subst attribute",
+            &|| {
+                write(".gitattributes", "src/v.txt export-subst\n");
+                write("src/v.txt", "$Format:%H$\n");
+            },
+            ".github/n.md",
+        ),
     ];
     for (what, setup, read) in cases {
         t.git("repo", &["checkout", "-q", "--detach", &tooling]);
@@ -3572,6 +3626,31 @@ fn speed_base_takes_a_build_of_the_same_build_inputs() {
             "{what}: {text}"
         );
     }
+
+    // ⟨r2, Opus⟩ A path in a whole-line comment is no read: a Cargo.toml comment naming
+    // tests/ (as benches/Cargo.toml's does) leaves a tests/tooling change reusing the build.
+    t.git("repo", &["checkout", "-q", "--detach", &tooling]);
+    write(
+        "crates/c/Cargo.toml",
+        "# includes \"../../tests/perf/x.rs\" resolve as before\n[package]\nname = \"c\"\n",
+    );
+    t.commit("repo");
+    let commented = t.git("repo", &["rev-parse", "HEAD"]);
+    let (code, text) = t.speed(&["--warm", &commented], &cache, true, &[]);
+    assert_eq!(code, Some(0), "setup: {text}");
+    write("tests/tooling/x.rs", "changed\n");
+    t.commit("repo");
+    let rev = t.git("repo", &["rev-parse", "HEAD"]);
+    let (code, text) = t.speed(&["--warm", &rev], &cache, false, &[]);
+    assert_eq!(
+        code,
+        Some(0),
+        "a commented path kept tests/ in the key: {text}"
+    );
+    assert!(
+        text.contains(&format!("alsem from {}'s build", &commented[..10])),
+        "{text}"
+    );
 
     // ⟨r1, sol⟩ An entry whose `.commit` names other bytes is no seed: the tooling commit
     // builds again once every entry's line names a wrong digest.

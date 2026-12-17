@@ -65,8 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `*.md`, plus any of those that an include macro, a `#[path]`, a build.rs, a Cargo.toml or a .cargo file
   names (checked on each key: today two `#[path]` test modules under tests/common/). A build file's string
   whose first part names one of those folders (`"/tests/da"`, a glob) keeps that whole folder in the key,
-  and a commit with no key (an include whose path is not one plain string, such as `concat!`; or any tracked
-  symlink) takes nothing and gives nothing. A wrong guess costs a rebuild, never a stale binary.
+  and a commit with no key (an include whose path is not one plain string without escapes, such as
+  `concat!`; a build.rs that lists a folder; any tracked symlink; an `export-subst` attribute) takes
+  nothing and gives nothing. A wrong guess costs a rebuild, never a stale binary.
 - The BASE side (a speed check's base and `--warm`) takes a binary its own commit has no build of from there.
   The log, the line before the verdict and speed.json's `base_binary_from` name the commit whose build it is.
   The head never does (its proof is for exactly its tree), and such a binary is never put in the commit's own
