@@ -78,6 +78,8 @@ const EXES: [(&str, &str, &str); 8] = [
 /// run's end check, after every phase.
 const CARGO: &str = r#"#!/bin/sh
 fx="$STUB_FX"
+# A workspace root, as real cargo finds it from a folder inside (`STUB_TOP`).
+[ -z "$STUB_TOP" ] || cd "$STUB_TOP"
 # TLS-308: the build folder check asks cargo for its target dir: the checkout's own.
 case " $* " in *' metadata '*) printf '{"target_directory":"%s/target"}\n' "$PWD"; exit 0 ;; esac
 echo "$*" >> "$fx/calls"
@@ -254,7 +256,8 @@ impl Fx {
         exe(
             &bin.join("rustc"),
             "#!/bin/sh\n[ \"$*\" = -vV ] || exit 1\n\
-             printf 'rustc 1.0.0\\nbinary: rustc\\ncommit-hash: %s\\n' \"${STUB_RUSTC:-aaaa}\"\n",
+             printf 'rustc 1.0.0\\nbinary: rustc\\ncommit-hash: %s\\nhost: %s\\n' \"${STUB_RUSTC:-aaaa}\" \
+             \"${STUB_HOST:-x86_64-unknown-linux-gnu}\"\n",
         );
         exe(
             &bin.join("cc"),
@@ -311,9 +314,15 @@ impl Fx {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> Run {
+        // A checkout's own copy; from a folder inside one (no scripts/ there), the
+        // fixture checkout's.
+        let script = match cwd.join("scripts/cdo-gate") {
+            s if s.exists() => s,
+            _ => self.repo().join("scripts/cdo-gate"),
+        };
         let mut cmd = crate::clean_env::command("bash");
         cmd.current_dir(cwd)
-            .arg(cwd.join("scripts/cdo-gate"))
+            .arg(script)
             .args(args)
             .arg(ws)
             .env(
@@ -1903,7 +1912,14 @@ fn only_land_passes_skip_proven() {
     );
 }
 
-/// ⟨TLS-376⟩ This run's lines of the inputs report (`event`: `start` or `phase`).
+/// ⟨TLS-385⟩ This run's one end line of the inputs report.
+fn end_of(fx: &Fx, r: &Run) -> serde_json::Value {
+    let end = report_lines(fx, r, "end");
+    assert_eq!(end.len(), 1, "one end line: {end:?}\n{}", r.text);
+    end[0].clone()
+}
+
+/// ⟨TLS-376⟩ This run's lines of the inputs report (`event`: `start`, `phase` or `end`).
 fn report_lines(fx: &Fx, r: &Run, event: &str) -> Vec<serde_json::Value> {
     let run = r.logs().to_string_lossy().into_owned();
     let text = std::fs::read_to_string(fx.pass().join("inputs-report.jsonl")).unwrap_or_default();
@@ -1969,7 +1985,9 @@ fn inputs_key_reports_across_checkouts_and_never_skips() {
         assert_eq!(v["where"], "lane", "{p}: {v}");
         assert_eq!(v["mode"], "full", "{p}: {v}");
         assert_eq!(v["result"], "pass", "{p}: {v}");
-        assert_eq!(v["run_rc"], 0, "{p}: {v}");
+        // ⟨TLS-385⟩ Known at the run's end only: in its end line.
+        assert_eq!(v["run_rc"], serde_json::Value::Null, "{p}: {v}");
+        assert_eq!(v["inputs_moved"], serde_json::Value::Null, "{p}: {v}");
         assert_eq!(
             v["mismatch"],
             serde_json::Value::Null,
@@ -1981,6 +1999,11 @@ fn inputs_key_reports_across_checkouts_and_never_skips() {
         );
     }
     // Each phase's inputs record: no checkout path in it, and its command.
+    let end = end_of(&fx, &r);
+    assert_eq!(end["run_rc"], 0, "{end}");
+    assert_eq!(end["inputs_moved"], false, "{end}");
+    assert_eq!(end["dropped"], 0, "{end}");
+    assert_eq!(end["phases"], serde_json::json!(PHASES), "{end}");
     for p in PHASES {
         let dir = fx.pass().join("inputs").join(p);
         let files: Vec<PathBuf> = std::fs::read_dir(&dir)
@@ -2180,7 +2203,7 @@ fn inputs_key_mismatch_on_another_outcome() {
     assert_ne!(r.code, Some(0), "{}", r.text);
     let rep = report_of(&fx, &r);
     assert_eq!(rep["lsp"]["result"], "fail", "{}", r.text);
-    assert_eq!(rep["lsp"]["run_rc"], 1, "{}", r.text);
+    assert_eq!(end_of(&fx, &r)["run_rc"], 1, "{}", r.text);
     assert_eq!(rep["lsp"]["would_skip"], true, "{}", r.text);
     assert_eq!(rep["lsp"]["mismatch"], true, "{}", r.text);
     assert_eq!(
@@ -2232,4 +2255,512 @@ fn inputs_key_mismatch_on_another_outcome() {
     let rep = report_of(&fx, &r);
     assert_eq!(rep["lsp"]["result"], "fail", "{}", r.text);
     assert_eq!(rep["lsp"]["mismatch"], true, "{}", r.text);
+}
+
+/// ⟨TLS-385⟩ Each phase's report line is written as the phase ends: a gate stopped
+/// (TERM) in its lsp phase keeps the lines of the three phases that ended before it
+/// (output_cdo, output_cdo_impact, program_resolve_harness), and writes no line for
+/// the phases after it and no end line.
+///
+/// Planned proof: `run_phase` no longer calling `pass_report_phase` (the end line's
+/// step writes every line, as before) -> no phase line survives the stop (red).
+#[test]
+fn inputs_report_keeps_the_phases_of_a_stopped_run() {
+    let fx = Fx::new();
+    // The topmost process running cdo-gate (the gate itself, not a subshell) gets TERM.
+    // Up from the stub through this fixture's gate processes only (the gate and its
+    // subshells, all `bash <repo>/scripts/cdo-gate`); the last one is the gate. It
+    // stops at the first other process, so it never reaches the test's own callers.
+    let stop = "p=$PPID; top=; while [ \"$p\" -gt 1 ]; do \
+        tr '\\0' ' ' </proc/$p/cmdline | grep -qF \"bash $STUB_FX/repo/scripts/cdo-gate \" || \
+        { [ -z \"$top\" ] || break; }; \
+        tr '\\0' ' ' </proc/$p/cmdline | grep -qF \"bash $STUB_FX/repo/scripts/cdo-gate \" && top=$p; \
+        p=$(ps -o ppid= -p $p | tr -d ' '); done; [ -n \"$top\" ] && kill -TERM $top; sleep 5";
+    let r = fx.gate(&[], &[("STUB_ON", "--test lsp"), ("STUB_DO", stop)]);
+    assert_eq!(r.code, Some(130), "stopped: {}", r.text);
+    assert_eq!(report_lines(&fx, &r, "start").len(), 1, "{}", r.text);
+    assert_eq!(
+        report_of(&fx, &r).into_keys().collect::<Vec<_>>(),
+        ["output_cdo", "output_cdo_impact", "program_resolve_harness"],
+        "{}",
+        r.text
+    );
+    assert!(report_lines(&fx, &r, "end").is_empty(), "{}", r.text);
+}
+
+/// ⟨TLS-385⟩ No inputs key when a cargo config the key holds by its bytes names a file
+/// or program it does not (or does not parse). Only the tables cargo applies to this
+/// build are judged: a foreign triple's `linker` keeps the key, the host triple's
+/// drops it, and so does any `[target.'cfg(...)']` one. (A config that sets
+/// build.target stops the gate before any build: target_heal.)
+///
+/// Planned proofs: `pass_ikey_configs` not called -> the `paths` case keeps its key
+/// (red); every `[target.*]` table skipped -> the host-triple and cfg cases keep their
+/// key (red); every `[target.*]` table judged -> the foreign case loses its key (red).
+#[test]
+fn inputs_key_refuses_cargo_configs_that_name_files() {
+    let fx = Fx::new();
+    let config = fx.root.join(".cargo/config.toml");
+    let check = |what: &str, text: &str, env: &[(&str, &str)], why: Option<&str>| {
+        write(&config, text);
+        let r = fx.gate(&[], env).ok();
+        let rep = report_of(&fx, &r);
+        assert_eq!(rep.len(), PHASES.len(), "{what}: {}", r.text);
+        for (p, v) in rep {
+            match why {
+                None => assert!(v["ikey"].is_string(), "{what}: {p}: {v}"),
+                Some(w) => {
+                    assert_eq!(v["ikey"], serde_json::Value::Null, "{what}: {p}: {v}");
+                    assert!(
+                        v["no_key_why"].as_str().is_some_and(|s| s.contains(w)),
+                        "{what}: {p}: {v}"
+                    );
+                }
+            }
+        }
+    };
+    let foreign = "[target.aarch64-unknown-linux-gnu]\nlinker = \"x\"\n";
+    check("a foreign triple's linker", foreign, &[], None);
+    check(
+        "the host triple's linker",
+        foreign,
+        &[("STUB_HOST", "aarch64-unknown-linux-gnu")],
+        Some("target.aarch64-unknown-linux-gnu.linker"),
+    );
+    check(
+        "a cfg table",
+        // (Not `runner`: cdo-gate refuses that key outright before any phase.)
+        "[target.'cfg(windows)']\nlinker = \"x\"\n",
+        &[],
+        Some("target.cfg(windows).linker"),
+    );
+    check(
+        "paths",
+        "paths = [\"../x\"]\n",
+        &[],
+        Some("names files outside the key"),
+    );
+    check(
+        "a [patch] table",
+        "[patch.crates-io]\n",
+        &[],
+        Some(" patch"),
+    );
+    check(
+        "a relative env path",
+        "[env]\nALSEM_X = { value = \"x\", relative = true }\n",
+        &[],
+        Some("env.ALSEM_X"),
+    );
+    check(
+        "an engine switch in [env]",
+        "[env]\nALSEM_IR_CACHE = \"off\"\nALSEM_X = { value = \"on\" }\n",
+        &[],
+        None,
+    );
+    check(
+        "a name no list holds",
+        "[env]\nRANLIB = \"llvm-ranlib\"\n",
+        &[],
+        Some("env.RANLIB"),
+    );
+    check(
+        "an engine switch naming a place",
+        "[env]\nALSEM_IR_CACHE_DIR = \"c\"\n",
+        &[],
+        Some("env.ALSEM_IR_CACHE_DIR"),
+    );
+    check(
+        "rustflags",
+        "[build]\nrustflags = [\"-L\", \"/x\"]\n",
+        &[],
+        Some("build.rustflags"),
+    );
+    check(
+        "a build-script override",
+        "[target.x86_64-unknown-linux-gnu.openssl]\nrustc-link-search = [\"/x\"]\n",
+        &[],
+        Some("(a build-script override)"),
+    );
+    check(
+        "a foreign build-script override",
+        "[target.aarch64-unknown-linux-gnu.openssl]\nrustc-link-search = [\"/x\"]\n",
+        &[],
+        None,
+    );
+    check(
+        "an [env] tool",
+        "[env]\nCC = \"clang\"\n",
+        &[],
+        Some("env.CC"),
+    );
+    check(
+        "a forced [env] value",
+        "[env]\nALSEM_X = { value = \"x\", force = true }\n",
+        &[],
+        Some("env.ALSEM_X"),
+    );
+    check(
+        "an [env] name that steers reads",
+        "[env]\nALSEM_HOME = \"target\"\n",
+        &[],
+        Some("env.ALSEM_HOME"),
+    );
+    check(
+        "an [env] path",
+        "[env]\nALSEM_X = \"/opt/x\"\n",
+        &[],
+        Some("env.ALSEM_X"),
+    );
+    check(
+        "the grammar in [env]",
+        "[env]\nTREE_SITTER_AL_PATH = { value = \"g\", force = true }\n",
+        &[],
+        Some("env.TREE_SITTER_AL_PATH"),
+    );
+    // Started from a folder inside the checkout: cargo reads configs between it and
+    // the top, which the key does not list.
+    std::fs::remove_file(&config).unwrap();
+    let top = fx.repo().to_string_lossy().into_owned();
+    let r = fx
+        .run_in(&fx.repo().join("src"), &[], &[("STUB_TOP", &top)])
+        .ok();
+    let rep = report_of(&fx, &r);
+    assert_eq!(rep.len(), PHASES.len(), "{}", r.text);
+    for (p, v) in rep {
+        assert_eq!(v["ikey"], serde_json::Value::Null, "from src/: {p}: {v}");
+        assert!(
+            v["no_key_why"]
+                .as_str()
+                .is_some_and(|s| s.contains("not the checkout's top")),
+            "from src/: {p}: {v}"
+        );
+    }
+}
+
+/// ⟨TLS-385⟩ A phase command that builds for another triple than the cargo configs
+/// were judged for has no inputs key (fail closed); the judged triple, or no
+/// `--target`, keeps it. No phase passes `--target` today, so this asks the guard
+/// itself (`--ikey-target`, the function `pass_inputs_phase` calls).
+///
+/// Planned proof: `pass_ikey_target_why` comparing only the first `--target` -> the
+/// two-target command keeps its key (red).
+#[test]
+fn inputs_key_refuses_a_phase_built_for_another_triple() {
+    let why = |triple: &str, cmd: &str| {
+        let out = crate::clean_env::command("bash")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/cdo-gate"))
+            .args(["--ikey-target", triple, cmd])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let host = "x86_64-unknown-linux-gnu";
+    assert_eq!(why(host, "cargo test --profile cdo --test lsp"), "");
+    assert_eq!(
+        why(host, &format!("cargo test --target {host} --test lsp")),
+        ""
+    );
+    assert_eq!(why(host, &format!("cargo test --target={host}")), "");
+    for cmd in [
+        "cargo test --target aarch64-apple-darwin --test lsp".to_string(),
+        "cargo test --target=aarch64-apple-darwin".to_string(),
+        format!("cargo test --target {host} --target aarch64-apple-darwin"),
+    ] {
+        let w = why(host, &cmd);
+        assert!(
+            w.contains("builds for") && w.contains("aarch64-apple-darwin"),
+            "{cmd}: {w}"
+        );
+    }
+    // No judged triple (the configs were not judged): any --target has no key.
+    assert!(why("", &format!("cargo test --target {host}")).contains("no triple"));
+}
+
+/// A stub `df` first on PATH: 10 MiB free for the first call after `<fx>/full`
+/// appears (which it removes), the real `df` otherwise.
+fn stub_df(fx: &Fx) {
+    let bin = fx.root.join("stub/bin");
+    let df = real("df", &bin);
+    exe(
+        &bin.join("df"),
+        &format!(
+            "#!/bin/sh\nif [ -e \"$STUB_FX/full\" ]; then rm -f \"$STUB_FX/full\"; printf 'Avail\\n10240\\n'; exit 0; fi\n\
+             exec '{}' \"$@\"\n",
+            df.display()
+        ),
+    );
+}
+
+/// ⟨TLS-385⟩ The report never fills the disk: with too little free space for one line
+/// (the lsp phase's), that line is not written, counted, and the lines after it and
+/// the end line carry `dropped: 1`, which the run also says; the verdict, the exit code
+/// and the pass records are those of a run with room. A report over 64 MiB gets no line.
+///
+/// Planned proofs: `pass_room` always 0 -> the lsp line is written (red); the count
+/// not added (`dropped` 0) -> the end line says 0 (red).
+#[test]
+fn inputs_report_keeps_off_a_full_disk() {
+    let fx = Fx::new();
+    stub_df(&fx);
+    let full = format!(": > '{}'", fx.root.join("full").display());
+    let r = fx
+        .gate(&[], &[("STUB_ON", "--test lsp"), ("STUB_DO", &full)])
+        .ok();
+    let rep = report_of(&fx, &r);
+    assert!(!rep.contains_key("lsp"), "{rep:?}");
+    assert_eq!(rep["program_resolve_harness"]["dropped"], 0, "{rep:?}");
+    assert_eq!(rep["l4_summary_differential"]["dropped"], 1, "{rep:?}");
+    assert_eq!(end_of(&fx, &r)["dropped"], 1, "{}", r.text);
+    assert!(
+        r.text.contains("cdo-gate: inputs report: 1 line(s) or inputs record(s) not written in this run (1 line)"),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text.contains(": 6 phase(s)"),
+        "records as ever: {}",
+        r.text
+    );
+    // Over the cap: no line at all, the run as ever.
+    let report = fx.pass().join("inputs-report.jsonl");
+    let before = std::fs::read_to_string(&report).unwrap();
+    let f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&report)
+        .unwrap();
+    f.set_len(65 * 1024 * 1024).unwrap();
+    let r = fx.gate(&[], &[]).ok();
+    assert!(r.text.contains(": 6 phase(s)"), "{}", r.text);
+    let after = std::fs::read(&report).unwrap();
+    assert_eq!(after.len(), 65 * 1024 * 1024, "nothing added");
+    assert!(after.starts_with(before.as_bytes()));
+    assert!(
+        r.text.contains("inputs report: 8 line(s)"),
+        "the start line, 6 phase lines and the end line: {}",
+        r.text
+    );
+    // No report folder can be made (a regular file in its place): each of the 8
+    // lines is counted once, never again by the end line's step.
+    let fx = Fx::new();
+    let file = fx.root.join("pass-is-a-file");
+    write(&file, "x\n");
+    let r = fx
+        .gate(&[], &[("CDO_PASS_DIR", file.to_str().unwrap())])
+        .ok();
+    assert!(
+        r.text.contains(
+            "inputs report: 14 line(s) or inputs record(s) not written in this run (8 line, 6 record)"
+        ),
+        "each line and record once: {}",
+        r.text
+    );
+}
+
+/// ⟨TLS-385⟩ Report-only stays report-only (the orchestrator's condition 1): with the
+/// report and the inputs records unwritable, a passing run and a failing run end with
+/// the verdict, exit code and pass records of the same run with them writable, and
+/// the passing run's records prove every phase to a `--skip-proven` run after it.
+///
+/// Planned proof: none of its own (it pins no guard: each write already ignores its
+/// failure); it is the contract the guards above are judged against.
+#[test]
+fn an_unwritable_report_changes_no_verdict() {
+    let verdict = |r: &Run| {
+        r.text
+            .lines()
+            .filter(|l| l.starts_with("cdo-gate: PASS") || l.starts_with("cdo-gate: FAIL"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    for fail in [None, Some("--test lsp")] {
+        let env: Vec<(&str, &str)> = fail.map(|f| ("STUB_FAIL", f)).into_iter().collect();
+        let fx = Fx::new();
+        let good = fx.gate(&[], &env);
+        let good_records = fx.records().len();
+        let fx = Fx::new();
+        std::fs::create_dir_all(fx.pass().join("inputs-report.jsonl")).unwrap();
+        // A regular file where the folder goes: unwritable for root too.
+        write(&fx.pass().join("inputs"), "not a folder\n");
+        let bad = fx.gate(&[], &env);
+        assert_eq!(bad.code, good.code, "{fail:?}: {}", bad.text);
+        assert_eq!(verdict(&bad), verdict(&good), "{fail:?}: {}", bad.text);
+        assert!(!verdict(&good).is_empty(), "precondition: {}", good.text);
+        assert_eq!(fx.records().len(), good_records, "{fail:?}: {}", bad.text);
+        assert!(
+            bad.text.contains("could not write an inputs report line"),
+            "precondition: {}",
+            bad.text
+        );
+        if fail.is_none() {
+            assert!(
+                bad.text.contains("could not write the inputs record"),
+                "precondition: {}",
+                bad.text
+            );
+            // The byte records that run wrote are the ones a clean run writes: a
+            // --skip-proven run on them skips every phase.
+            let r = fx.skip(&[]);
+            assert_eq!(r.skipped(), all(), "{}", r.text);
+        }
+    }
+}
+
+/// ⟨TLS-385⟩ Pass records are published and pruned under `records.lock`: with it held
+/// elsewhere, a passing `--only lsp` run publishes no record and prunes none (a planted
+/// stale record stays), says so, and passes as ever. Without the hold, the same run
+/// publishes and prunes.
+///
+/// Planned proofs: the byte record's `mv` outside `pass_locked` -> it is published
+/// under the hold (red); `pass_prune` outside it -> the stale record goes (red).
+#[test]
+fn pass_records_wait_for_the_records_lock() {
+    let fx = Fx::new();
+    let stale = fx.pass().join("bins/lsp/stale");
+    write(&stale, "time=2000-01-01T00:00:00Z tree=x\nend\n");
+    let lock = fx.pass().join("records.lock");
+    // `-o`: flock alone holds it (sleep inherits no descriptor), so killing it frees it.
+    let mut hold = std::process::Command::new("flock")
+        .arg("-o")
+        .arg(&lock)
+        .args(["sleep", "120"])
+        .spawn()
+        .unwrap();
+    // Taken before the gate starts (flock creates the file once it holds it).
+    let t = std::time::Instant::now();
+    while !lock.exists() && t.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let r = fx.gate(&["--only", "lsp"], &[]);
+    let _ = hold.kill();
+    let _ = hold.wait();
+    let r = r.ok();
+    assert!(r.text.contains("records.lock was not taken"), "{}", r.text);
+    assert_eq!(
+        fx.records(),
+        [(
+            stale.clone(),
+            "time=2000-01-01T00:00:00Z tree=x\nend\n".to_string()
+        )],
+        "{}",
+        r.text
+    );
+    assert!(
+        !fx.pass().join("inputs/lsp").exists()
+            || std::fs::read_dir(fx.pass().join("inputs/lsp"))
+                .unwrap()
+                .next()
+                .is_none(),
+        "{}",
+        r.text
+    );
+    let r = fx.gate(&["--only", "lsp"], &[]).ok();
+    assert!(!stale.exists(), "pruned: {}", r.text);
+    assert_eq!(fx.records().len(), 1, "{}", r.text);
+}
+
+/// ⟨TLS-385⟩ A memory kill is laid on the phases it happened in: the count rises in
+/// the harness phase, which exits non-zero with no failed test (`oom`); the lsp phase
+/// after it also exits non-zero with no failed test but saw no kill (`fail`, judged).
+/// The run fails for memory as ever.
+///
+/// Planned proof: the old rule back (a kill anywhere in the run marks every such
+/// phase; as each line is written now, a kill seen so far: `$logs/*.oom`) -> lsp
+/// reads `oom` (red).
+#[test]
+fn a_memory_kill_marks_only_its_phase() {
+    let fx = Fx::new();
+    let cg = fx.root.join("cg");
+    write(&cg.join("memory.events"), "oom 9\noom_kill 3\n");
+    let events = cg.join("memory.events");
+    let act = format!(
+        "case \"$*\" in *'--test program_resolve_harness'*) printf 'oom 9\\noom_kill 5\\n' > '{}' ;; esac; \
+         case \"$*\" in *'--test lsp'*|*'--test program_resolve_harness'*) exit 3 ;; esac",
+        events.display()
+    );
+    let r = fx.gate(
+        &[],
+        &[
+            ("CDO_GATE_CGROUP", cg.to_str().unwrap()),
+            ("STUB_ON", "--test"),
+            ("STUB_DO", &act),
+        ],
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        r.text.contains("OUT OF MEMORY: 2 process(es)"),
+        "{}",
+        r.text
+    );
+    let rep = report_of(&fx, &r);
+    assert_eq!(rep["lsp"]["result"], "fail", "{}", r.text);
+    assert_eq!(
+        rep["program_resolve_harness"]["result"], "oom",
+        "{}",
+        r.text
+    );
+    assert_eq!(
+        rep["l4_summary_differential"]["result"], "pass",
+        "{}",
+        r.text
+    );
+}
+
+/// A host suspend during the report's own memory-kill read (after a failed phase)
+/// never turns that FAIL into a VOID: the read comes after the verdict.
+#[test]
+fn a_suspend_during_the_oom_read_keeps_a_fail() {
+    let fx = Fx::new();
+    let cg = fx.root.join("cg");
+    let events = cg.join("memory.events");
+    write(&events, "oom 9\noom_kill 3\n");
+    let bin = fx.root.join("stub/bin");
+    let cat = real("cat", &bin);
+    // A `cat` that runs `<memory.events>.then` after each read of it.
+    exe(
+        &bin.join("cat"),
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in */cg/memory.events) '{0}' \"$1\" || exit; [ ! -e \"$1.then\" ] || sh \"$1.then\"; exit ;; esac\n\
+             exec '{0}' \"$@\"\n",
+            cat.display()
+        ),
+    );
+    let sleep = fx.root.join("sleep.jsonl");
+    write(&sleep, "");
+    // The failing lsp call arms a one-shot suspend for the next memory-kill read.
+    let then = format!(
+        "rm -f \"$0\"; t=$(date -u +%Y-%m-%dT%H:%M:%SZ); \
+         printf '{{\"suspended\":\"%s\",\"resumed\":\"%s\",\"seconds\":0,\"kind\":\"suspend\"}}\\n' \"$t\" \"$t\" >> '{}'",
+        sleep.display()
+    );
+    let then_file = fx.root.join("then.sh");
+    write(&then_file, &then);
+    let act = format!(
+        "case \"$*\" in *'--test lsp'*) cp '{}' '{}.then'; exit 3 ;; esac",
+        then_file.display(),
+        events.display()
+    );
+    let r = fx.gate(
+        &[],
+        &[
+            ("CDO_GATE_CGROUP", cg.to_str().unwrap()),
+            ("CDO_SLEEP_LOG", sleep.to_str().unwrap()),
+            ("STUB_ON", "--test"),
+            ("STUB_DO", &act),
+        ],
+    );
+    assert!(
+        !events.with_extension("events.then").exists(),
+        "the suspend was logged: {}",
+        r.text
+    );
+    assert!(
+        std::fs::read_to_string(&sleep).unwrap().contains("suspend"),
+        "precondition, a suspend line: {}",
+        r.text
+    );
+    assert_eq!(r.code, Some(1), "a FAIL, not a VOID: {}", r.text);
+    assert!(r.text.contains("[lsp] FAILED, exit 3"), "{}", r.text);
 }
