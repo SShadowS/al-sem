@@ -1059,6 +1059,8 @@ fn touches_absence_is_no_only_when_nothing_is_unseen() {
         [
             "table-not-resolved",
             "dependency-depth",
+            // ENG-679: `TaskScheduler.CreateTask` writes a table no operation fact stands for.
+            "unmodelled-write",
             "calls-not-resolved"
         ],
         "{doc}"

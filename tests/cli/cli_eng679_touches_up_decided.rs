@@ -63,6 +63,15 @@ codeunit 50000 "D Mgt"
     begin
         ReadUsed();
     end;
+
+    // A bulk update no operation fact stands for (ENG-679, sol r2).
+    procedure Dt()
+    var
+        DT: DataTransfer;
+    begin
+        DT.SetTables(Database::"D Tab", Database::"D Tab");
+        DT.CopyFields();
+    end;
 }
 "#;
 
@@ -175,6 +184,45 @@ codeunit 50110 "W Calls"
         Leaf();
         X.Broken();
     end;
+
+    // A bulk update in workspace code: it may write W Tab, and no index sees it.
+    procedure DtCaller()
+    var
+        DT: DataTransfer;
+    begin
+        Leaf();
+        DT.SetTables(Database::"W Log", Database::"W Tab");
+        DT.CopyFields();
+    end;
+
+    // The same in dependency code.
+    procedure DepDtCaller()
+    var
+        D: Codeunit "D Mgt";
+    begin
+        Leaf();
+        D.Dt();
+    end;
+
+    // Builtins that hand AL over (a test handler's, a platform event subscriber's): no
+    // unmodelled write here; that AL is reached by no edge yet (ENG-691).
+    procedure UiCaller(): Decimal
+    begin
+        Leaf();
+        Message('x');
+        if Confirm('x') then;
+        exit(Round(1.5));
+    end;
+
+    // Locks on a known table write nothing: not an unmodelled write.
+    procedure LockCaller()
+    var
+        L: Record "W Log";
+    begin
+        Leaf();
+        L.ReadIsolation(IsolationLevel::UpdLock);
+        if L.FindSet(true) then;
+    end;
 }
 "#;
 
@@ -275,13 +323,21 @@ fn a_caller_is_not_touching_only_when_its_own_down_says_no() {
     assert_eq!(up["from"]["resolution"], "resolved", "{up:#}");
     assert_eq!(
         names(&up, "notTouching"),
-        ["CleanCaller", "DepCaller", "MsgCaller"],
+        [
+            "CleanCaller",
+            "DepCaller",
+            "LockCaller",
+            "MsgCaller",
+            "UiCaller"
+        ],
         "{up:#}"
     );
     assert_eq!(
         names(&up, "unknown"),
         [
             "DeepCaller",
+            "DepDtCaller",
+            "DtCaller",
             "HopCaller",
             "LostCaller",
             "ReadCaller",
@@ -292,6 +348,39 @@ fn a_caller_is_not_touching_only_when_its_own_down_says_no() {
         "{up:#}"
     );
     assert_contract(ws, "W Tab", &up);
+}
+
+/// A builtin that may write a table no operation fact stands for (`DataTransfer.CopyFields`),
+/// in workspace code and in dependency code: no index sees its write, so neither side says
+/// `no`, each with `unmodelled-write` (before, both said a false `no`). Locks on a known table
+/// (`ReadIsolation`, `FindSet(true)`) write nothing and are not such a call.
+#[test]
+fn a_write_no_index_sees_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let ws = ws.to_str().unwrap();
+    let up = touches(ws, "Codeunit W Calls::Leaf", "up");
+    for c in up["up"]["unknown"].as_array().unwrap() {
+        let name = up["routines"][c["routine"].as_str().unwrap()]["display"]
+            .as_str()
+            .unwrap();
+        if matches!(name, "DtCaller" | "DepDtCaller") {
+            assert_eq!(
+                c["blockedBy"],
+                serde_json::json!(["unmodelled-write"]),
+                "{name}: {up:#}"
+            );
+        }
+    }
+    for caller in ["DtCaller", "DepDtCaller"] {
+        let d = touches(ws, &format!("Codeunit W Calls::{caller}"), "down");
+        assert_eq!(d["down"]["absence"]["answer"], "unknown", "{caller}: {d:#}");
+        assert_eq!(reason_kinds(&d), ["unmodelled-write"], "{caller}: {d:#}");
+    }
+    for caller in ["LockCaller", "UiCaller"] {
+        let d = touches(ws, &format!("Codeunit W Calls::{caller}"), "down");
+        assert_eq!(d["down"]["absence"]["answer"], "no", "{caller}: {d:#}");
+    }
 }
 
 /// The contract: every caller `up` lists as not touching is one whose own `down` does not
@@ -329,10 +418,12 @@ fn assert_contract_except(ws: &str, table: &str, up: &serde_json::Value, eng690:
 /// ENG-690 (filed from ENG-679's review): `down`'s list of calls not resolved is stricter than
 /// the cone's coverage for a call after a terminating statement (dead): `up` lists the caller
 /// as not touching, which is true; its own `down` still says `unknown` (calls not resolved).
-/// ENG-690's fix flips that row to `no`. A call the overloads leave ambiguous is NOT such a
-/// case: it has no target, so it is a coverage hole and both sides say `unknown`. (The card's
-/// other two cases, a targeted site listed as not resolved and a root with no cone or coverage
-/// record, have no fixture yet: no shape found; ENG-690 looks again.)
+/// The same for a targeted site the list still calls not resolved: a bare `Insert()` inside
+/// `with R do` that may bind the table's `#if` procedure `Insert` (a `Direct` / `Maybe` call,
+/// which the cone follows; Opus r2). ENG-690's fix flips these rows to `no`. A call the
+/// overloads leave ambiguous is NOT such a case: it has no target, so it is a coverage hole and
+/// both sides say `unknown`. (The card's last case, a root with no cone or coverage record, has
+/// no fixture yet: no shape found; ENG-690 looks again.)
 #[test]
 fn the_cases_down_still_doubts() {
     let dir = tempfile::tempdir().unwrap();
@@ -355,8 +446,29 @@ table 50101 "W Log"
     keys { key(PK; Code) { } }
 }
 
+table 50691 "X Entry"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+#if FEATURE
+    procedure Insert()
+    begin
+    end;
+#endif
+}
+
 codeunit 50690 "X Calls"
 {
+    procedure WithCaller()
+    var
+        R: Record "X Entry";
+    begin
+        Leaf();
+        with R do
+            Insert();
+    end;
+
     procedure Leaf()
     var
         L: Record "W Log";
@@ -392,13 +504,25 @@ codeunit 50690 "X Calls"
     let ws = ws.to_str().unwrap();
     let up = touches(ws, "Codeunit X Calls::Leaf", "up");
     assert_eq!(names(&up, "unknown"), ["AmbCaller"], "{up:#}");
-    assert_eq!(names(&up, "notTouching"), ["DeadCaller"], "{up:#}");
-    for caller in ["AmbCaller", "DeadCaller"] {
+    assert_eq!(
+        names(&up, "notTouching"),
+        ["DeadCaller", "WithCaller"],
+        "{up:#}"
+    );
+    for caller in ["AmbCaller", "DeadCaller", "WithCaller"] {
         let d = touches(ws, &format!("Codeunit X Calls::{caller}"), "down");
         assert_eq!(d["down"]["absence"]["answer"], "unknown", "{caller}: {d:#}");
         assert_eq!(reason_kinds(&d), ["calls-not-resolved"], "{caller}: {d:#}");
     }
-    assert_contract_except(ws, "W Tab", &up, &["Codeunit \"X Calls\"::DeadCaller"]);
+    assert_contract_except(
+        ws,
+        "W Tab",
+        &up,
+        &[
+            "Codeunit \"X Calls\"::DeadCaller",
+            "Codeunit \"X Calls\"::WithCaller",
+        ],
+    );
 }
 
 /// The reason kinds of a `down` miss.
@@ -485,9 +609,11 @@ fn a_deep_cone_is_decided_by_its_coverage_not_the_search_cut() {
     let ws = ws.to_str().unwrap();
     let down = touches(ws, "Codeunit W Chain::C0", "down");
     assert_eq!(down["down"]["absence"]["answer"], "unknown", "{down:#}");
-    // The cut search finds no call past 64 levels; the coverage does.
-    assert!(
-        reason_kinds(&down).contains(&"coverage-incomplete".to_string()),
+    // The cut search finds no call past 64 levels; the coverage does, and the cut stays a
+    // reason while coverage is incomplete.
+    assert_eq!(
+        reason_kinds(&down),
+        ["search-cut-short", "coverage-incomplete"],
         "{down:#}"
     );
     let up = touches(ws, "Codeunit W Chain::C68", "up");

@@ -26,6 +26,9 @@
             "kind": "dependency-depth"
           },
           {
+            "kind": "unmodelled-write"
+          },
+          {
             "calls": 3,
             "kind": "calls-not-resolved"
           }
@@ -152,7 +155,8 @@
           "blockedBy": [
             "coverage-incomplete",
             "table-not-resolved",
-            "dependency-depth"
+            "dependency-depth",
+            "unmodelled-write"
           ],
           "depth": 1,
           "reason": "absence not decided",

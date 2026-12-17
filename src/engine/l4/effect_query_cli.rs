@@ -126,12 +126,15 @@ use crate::program::resolve::full::LoadedDependencies;
 /// `tablerelation` entries to what is still not searched and adds the
 /// declaration entries.
 /// 3.13.0 (ENG-679): a touches `up` lists a caller in `notTouching` only when
-/// its own `down` would say `no`; any other index miss is an `unknown` entry
-/// with `reason: "absence not decided"` and `blockedBy` (down's reasons:
-/// `coverage-incomplete`, `table-not-resolved`, `dependency-depth`,
-/// `cone-not-read`), counted in `callersUnknown`. `down`'s
-/// `search-cut-short` is a reason only while the cone's coverage is not
-/// complete.
+/// its cone decides it does not touch the table (its own `down` never says it
+/// touches, and says `no` but for ENG-690's cases); any other index miss is an
+/// `unknown` entry with `reason: "absence not decided"` and `blockedBy` (down's
+/// reasons: `coverage-incomplete`, `table-not-resolved`, `dependency-depth`,
+/// `unmodelled-write`, `cone-not-read`), counted in `callersUnknown`. `unknown`
+/// lists the callers with no summary row first, then the undecided ones, each
+/// group in the order the callers are walked. `down` gains the reason `unmodelled-write` (a builtin
+/// in the cone that may write a table the index does not see), and its
+/// `search-cut-short` is a reason only while the cone's coverage is not complete.
 const QUERY_SCHEMA_VERSION: &str = "3.13.0";
 
 /// Which direction(s) a `query touches` run reports.
@@ -3851,6 +3854,10 @@ impl TouchCx<'_, '_> {
         if f.dep_reach {
             out.push("dependency-depth");
         }
+        // The same fact down's `unmodelled-write` reads.
+        if f.unmodelled_write {
+            out.push("unmodelled-write");
+        }
         out
     }
 }
@@ -4201,7 +4208,7 @@ fn absence_reasons(
     not_resolved: usize,
     not_resolved_ref: usize,
     dependency_ops: usize,
-    dep_reach: Option<bool>,
+    facts: Option<AbsenceCone>,
     surface: Surface,
 ) -> Vec<(Value, String)> {
     let mut out = Vec::new();
@@ -4227,10 +4234,10 @@ fn absence_reasons(
     // caller. The root's crossings were a proxy: they count a dependency call
     // with any effect beyond it (a Message too), and missed a read two
     // routines in whose result is used (the query digest drops reads; only
-    // the implicit error of an unused result made a crossing). The proxy
-    // stands in only when the fact was not built. `entryPoints` and
-    // `dependencyOperations` stay as information.
-    if dep_reach.unwrap_or(entry_points > 0 || dependency_ops > 0) {
+    // the implicit error of an unused result made a crossing). No fact (not
+    // built, or the root not in the cone graph) fails closed. `entryPoints`
+    // and `dependencyOperations` stay as information.
+    if facts.is_none_or(|f| f.dep_reach) {
         let at = if entry_points > 0 {
             format!(
                 " at {}",
@@ -4250,6 +4257,16 @@ fn absence_reasons(
                 "the cone enters dependency code{at}; operations there are indexed one routine \
                  deep, and deeper only physical writes are followed"
             ),
+        ));
+    }
+    // ENG-679: a builtin in the cone that may write a table no operation fact
+    // stands for (`AbsenceCone::unmodelled_write`); `up` reads the same fact.
+    if facts.is_none_or(|f| f.unmodelled_write) {
+        out.push((
+            json!({"kind": "unmodelled-write"}),
+            "the cone calls a platform method that may write tables the index does not see \
+             (e.g. DataTransfer, an XmlPort import, a .NET call)"
+                .to_string(),
         ));
     }
     match cone {
@@ -4273,9 +4290,10 @@ fn absence_reasons(
             }
             // TLS-49 review Fable r4: a search cut short at its limit decides
             // nothing past it, so a miss is not "every candidate decided".
-            // ENG-679: the cut search looks only for calls not resolved, which
-            // a cone whose coverage is complete (an exhaustive fold) has none
-            // of. Sound only because every call the typed cone does not follow
+            // ENG-679: the cut search looks only for calls not resolved; a cone
+            // whose coverage is complete (an exhaustive fold) has no live one
+            // the cone does not follow (it may list dead or targeted sites the
+            // cone does follow: ENG-690). Sound only because every call the typed cone does not follow
             // is a coverage hole: a targeted method edge that may bind a table
             // procedure (`Maybe`) was the exception, and is one since ENG-679
             // (`combined_graph`, `METHOD_MAYBE_NOT_FOLLOWED`).
@@ -4378,8 +4396,14 @@ fn render_touches_down(
         } else {
             (not_resolved, not_resolved_ref)
         };
-        let dep_reach = cx.absence_of(rix).map(|f| f.dep_reach);
-        absence_reasons(cone, nr, nr_ref, dependency_ops, dep_reach, cx.surface)
+        absence_reasons(
+            cone,
+            nr,
+            nr_ref,
+            dependency_ops,
+            cx.absence_of(rix),
+            cx.surface,
+        )
     };
     let mut down = json!({
         "answerable": true,

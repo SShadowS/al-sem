@@ -674,6 +674,32 @@ pub fn builtin_may_open_unmodelled_write_txn(
         })
 }
 
+/// ENG-679: whether a call of builtin `b` may write a table no operation fact stands for, by
+/// the kind rules of [`builtin_write_txn_class`] (class [`WriteTxnClass::Unmodelled`], or no
+/// class): `DataTransfer.CopyFields`, an XmlPort import, a `Media` insert, a .NET or control
+/// add-in call. Not [`builtin_may_open_unmodelled_write_txn`]'s `Record` / `RecordRef` lock
+/// clause (`FindSet(true)` or `ReadIsolation` take locks on a known table and write none), and
+/// not the builtins that are `Unmodelled` only for the AL they hand over, a test handler's
+/// ([`TEST_HANDLERS`]: `Message`, `Confirm`) or a platform event's subscribers
+/// ([`BUILTINS_RAISING_PLATFORM_EVENTS`]: `Round`). That AL is code, reached by no edge yet:
+/// ENG-691.
+pub fn builtin_may_write_unmodelled_table(b: &BuiltinId) -> bool {
+    let id = match b.0.split_once("::") {
+        Some(_) => b.0.clone(),
+        None => ["System", "Dialog", "Database", "Text", "Session"]
+            .iter()
+            .find(|k| framework_kind_of_prefix(k).is_some_and(|fk| framework_lookup(&fk, &b.0)))
+            .map_or_else(|| b.0.clone(), |k| format!("{k}::{}", b.0)),
+    };
+    let hands_over = BUILTINS_RAISING_PLATFORM_EVENTS
+        .iter()
+        .any(|(x, _)| *x == id)
+        || TEST_HANDLERS
+            .iter()
+            .any(|(_, ids)| ids.contains(&id.as_str()));
+    !hands_over && builtin_write_txn_class(b).is_none_or(|c| c == WriteTxnClass::Unmodelled)
+}
+
 /// The bare-callable kinds [`builtin_write_txn_class`] looks a global name up in.
 fn framework_kind_of_prefix(prefix: &str) -> Option<FrameworkKind> {
     Some(match prefix {

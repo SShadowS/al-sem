@@ -3101,10 +3101,15 @@ fn coverage_cone_for_scc(
 /// - `dep_reach`: the cone reaches a non-primary routine whose own cone has a
 ///   db effect ([`super::summary_runner::has_direct_db_effect`]). Down's
 ///   `dependency-depth` reason reads this same fact for its root.
+/// - `unmodelled_write`: the cone holds a live call of a builtin that may write
+///   a table no operation fact stands for (`PCallSiteRare::unmodelled_table_write`:
+///   `DataTransfer`, an XmlPort import, a .NET call), in any app. No index sees
+///   that write, so neither side may say `no` (`unmodelled-write`).
 pub(crate) struct AbsenceCones {
     scc_of: HashMap<String, usize>,
     complete: Vec<bool>,
     dep_reach: Vec<bool>,
+    unmodelled_write: Vec<bool>,
 }
 
 /// One routine's [`AbsenceCones`] facts.
@@ -3112,6 +3117,7 @@ pub(crate) struct AbsenceCones {
 pub(crate) struct AbsenceCone {
     pub complete: bool,
     pub dep_reach: bool,
+    pub unmodelled_write: bool,
 }
 
 impl AbsenceCones {
@@ -3127,8 +3133,15 @@ impl AbsenceCones {
         let mut hole: HashSet<&str> = HashSet::new();
         let mut effect: HashSet<&str> = HashSet::new();
         let mut foreign: HashSet<&str> = HashSet::new();
+        let mut unmodelled: HashSet<&str> = HashSet::new();
         for r in routines {
             let id = r.id.as_str();
+            if r.call_sites.iter().any(|cs| {
+                cs.rare.as_ref().is_some_and(|x| x.unmodelled_table_write)
+                    && !dead.contains(id, Some(cs.id.as_str()))
+            }) {
+                unmodelled.insert(id);
+            }
             if direct_coverage_gap(r).is_some()
                 || uncertainty.get(id).is_some_and(|s| !s.is_empty())
             {
@@ -3156,17 +3169,22 @@ impl AbsenceCones {
         });
         drop(adjacency);
         let n = scc.sccs.len();
-        let (mut complete, mut touches, mut dep_reach) =
-            (vec![true; n], vec![false; n], vec![false; n]);
+        let (mut complete, mut touches, mut dep_reach, mut unmodelled_write) = (
+            vec![true; n],
+            vec![false; n],
+            vec![false; n],
+            vec![false; n],
+        );
         // Reverse-topological: every successor SCC is settled first.
         for (i, s) in scc.sccs.iter().enumerate() {
-            let (mut c, mut t, mut d) = (true, false, false);
+            let (mut c, mut t, mut d, mut u) = (true, false, false, false);
             for m in &s.members {
                 let m = m.as_str();
                 if g.unresolved_sources.contains(m) || hole.contains(m) {
                     c = false;
                 }
                 t |= effect.contains(m);
+                u |= unmodelled.contains(m);
                 for e in g.outgoing.get(m).into_iter().flatten() {
                     let Some(&y) = scc.scc_id_by_routine.get(&e.to) else {
                         continue;
@@ -3175,17 +3193,19 @@ impl AbsenceCones {
                         c &= complete[y];
                         t |= touches[y];
                         d |= dep_reach[y];
+                        u |= unmodelled_write[y];
                     }
                 }
             }
             // A non-primary member reaches its whole SCC's cone.
             d |= t && s.members.iter().any(|m| foreign.contains(m.as_str()));
-            (complete[i], touches[i], dep_reach[i]) = (c, t, d);
+            (complete[i], touches[i], dep_reach[i], unmodelled_write[i]) = (c, t, d, u);
         }
         AbsenceCones {
             scc_of: scc.scc_id_by_routine,
             complete,
             dep_reach,
+            unmodelled_write,
         }
     }
 
@@ -3194,6 +3214,7 @@ impl AbsenceCones {
         self.scc_of.get(id).map(|&i| AbsenceCone {
             complete: self.complete[i],
             dep_reach: self.dep_reach[i],
+            unmodelled_write: self.unmodelled_write[i],
         })
     }
 }

@@ -183,18 +183,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed (ENG-679: `query touches` called a caller "does not touch" without deciding it)
 
 - **`up.notTouching` now means "decided no".** A caller is listed there only when its cone decides it does
-  not touch the table. Its own `--direction down` then never says it touches, and answers `no` except in
-  three cases where `down` is stricter than the cone's coverage and says `unknown`: a call after a
-  terminating statement (dead), a call with a target that `down` still lists as not resolved, and a root
-  with no cone or coverage record. ENG-690 carries those three. Before, `up` read only the per-operation index, so a
-  caller whose cone held a call not resolved, an operation on a table not resolved, code the parser lost, or
-  dependency code with database operations was listed as not touching: a false definite answer.
+  not touch the table. Its own `--direction down` then never says it touches, and answers `no` except where
+  `down` is stricter than the cone and says `unknown` (ENG-690 carries these): a call after a terminating
+  statement (dead), a call with a target that `down` still lists as not resolved (a bare `Insert()` in
+  `with R do` beside an `#if` table procedure `Insert`), and a root with no cone or coverage record. A
+  dependency publisher reached through its workspace subscriber may also be listed while its own `down`
+  cannot select it. Before, `up` read only the per-operation index, so a caller whose cone held a call not
+  resolved, an operation on a table not resolved, code the parser lost, a write no index sees, or dependency
+  code with database operations was listed as not touching: a false definite answer.
 - Every other index miss is now an `up.unknown` entry with `reason: "absence not decided"` and `blockedBy`,
   one or more of `coverage-incomplete` (the cone's coverage is not complete: a call not resolved, a lost or
   unreadable body, an object run not resolved), `table-not-resolved`, `dependency-depth` (the cone reaches
-  dependency code with a database operation) and `cone-not-read`. It counts in `callersUnknown`, and the
-  human line says `unknown (absence not decided: <reasons>)`. Rows without a summary row keep
-  `reason: "no summary row"`.
+  dependency code with a database operation), `unmodelled-write` and `cone-not-read`. It counts in
+  `callersUnknown`, and the human line says `unknown (absence not decided: <reasons>)`. Rows without a
+  summary row keep `reason: "no summary row"` and come first in `up.unknown`.
+- **Fixed false "no" on both sides, `unmodelled-write`:** a cone that calls a platform method writing tables
+  no operation fact stands for (`DataTransfer.CopyFields`, an XmlPort import, a `Media` insert, a .NET or
+  control add-in call, `FieldRef.Validate`, a global the catalog does not class), in workspace or dependency
+  code, was `no`: the index never sees that write. Both sides now read one fact (a live such call anywhere in
+  the cone) and say `unknown` with the reason `unmodelled-write`. Locks on a known table (`FindSet(true)`,
+  `ReadIsolation`) write nothing and are not such a call. Nor are `Message`, `Confirm` or `Round`: they hand
+  over AL code (a test handler, a platform event's subscribers) that no edge reaches yet, which ENG-691
+  carries; they stay `no` as before.
 - How: one fold per touches question over the cone's own call graph (the graph `down`'s capability cone
   uses, dead sites left out) gives each routine its coverage completeness and whether it reaches dependency
   code with a database operation. It applies the capability cone's coverage rules (the shared
@@ -211,11 +221,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   beside the platform method it shadows (`Maybe`, ENG-173/651, e.g. `R.Insert()` with an `#if` table
   procedure `Insert`) gets no typed edge, so the capability cone never follows the procedure, yet its cone's
   coverage was `complete`. It is now a coverage hole (`method-maybe-not-followed`), as every other call the
-  cone does not follow; the L4 solver, which follows the edge, keeps it off callers.
+  cone does not follow. Every reader of the coverage record sees it: `analyze`'s absence checks, `digest`,
+  `prove` (a blocker `unresolved-callsite` plus `coverage-incomplete`) and `explain`. The L4 solver follows
+  the edge, so it keeps the kind itself off callers, but the routine holding the call counts as having
+  unresolved calls, which its callers inherit (as for every local kind), and a finding there is `possible`,
+  capped by `unresolved-call`.
 - `down`'s `search-cut-short` is now a reason only while the cone's coverage is incomplete. The cut search
-  looks only for calls not resolved, and a cone with complete coverage has none (sound since every call the
-  cone does not follow is a coverage hole, the `Maybe` binding above included), so a deep cone (over 64 call
-  levels) with complete coverage is now `no`, as `up` says of it.
+  looks only for calls not resolved; a cone with complete coverage has no live call it does not follow
+  (every such call is a coverage hole, the `Maybe` binding above included). The search may still list a dead
+  or a followed site (ENG-690), which makes the answer `unknown`, never a false `no`. So a deep cone (over 64
+  call levels) with complete coverage is now `no`, as `up` says of it.
 - Query schema 3.12.0 → 3.13.0 (the default 5.0.0 document keeps its version, as for 3.6-3.12). Outside
   readers of `notTouching`: none (a search of the owner's repositories finds it only in al-sem; bc-dev-mcp's
   docs name `query touches` but do not read `up`).
