@@ -2767,10 +2767,40 @@ impl Throwaway {
         self.git(repo, &["commit", "-q", "-m", "c"]);
     }
 
-    /// The cache key a kept binary of the repo's HEAD gets: tree + grammar +
-    /// compilers.
+    /// The cache key a kept binary of the repo's HEAD gets: build tree + grammar +
+    /// compilers. ⟨TLS-377⟩ The build tree is HEAD's tree without the inert paths
+    /// (`build_tree_id`), never HEAD's tree itself.
     fn key(&self) -> String {
-        self.key_of("HEAD^{tree}")
+        format!(
+            "{}-g{}{}",
+            self.build_tree_id(),
+            &self.named_grammar("HEAD")[..12],
+            self.rid()
+        )
+    }
+
+    /// ⟨TLS-377⟩ cdo-speed's `build_tree_id`, computed here on its own (the test's
+    /// statement of the rule): the sha256 of `git ls-tree -r -z --full-tree HEAD`'s
+    /// records less `CHANGELOG.md` and Markdown under `docs/`, prefixed `b1`.
+    fn build_tree_id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let out = crate::git::run(
+            &self.path("repo"),
+            &["ls-tree", "-r", "-z", "--full-tree", "HEAD"],
+        );
+        assert!(out.status.success());
+        let mut h = Sha256::new();
+        for rec in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let tab = rec.iter().position(|b| *b == b'\t').unwrap();
+            let path = String::from_utf8_lossy(&rec[tab + 1..]);
+            if path == "CHANGELOG.md" || (path.starts_with("docs/") && path.ends_with(".md")) {
+                continue;
+            }
+            h.update(rec);
+            h.update([0u8]);
+        }
+        let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        format!("b1{hex}")
     }
 
     /// ⟨TLS-198⟩ The folder of HEAD's binaries under `bin/`: commit + grammar +
@@ -4024,6 +4054,151 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     assert_eq!(rec["token"], "tok", "{rec}");
     let (_, text) = no_build(&out);
     assert!(text.contains("head binary: built, "), "{text}");
+}
+
+/// ⟨TLS-377⟩ The head's build key leaves out exactly the inert paths (`CHANGELOG.md`,
+/// Markdown under `docs/`), so a lane's kept head binary serves its CHANGELOG commit and
+/// land's merge of it, and says so: `head: reused kept binary <key> built from <tree>` in
+/// the log, `built_from` in the `--build-only` record. (T1, T4) An inert-only commit keeps
+/// the key and builds nothing. (T2) A source file, Markdown under `tests/` and a `docs/`
+/// file that is no Markdown each move the key, and the head builds (the stub cargo fails
+/// here, so a build exits non-zero). (T5) A landing merge of a master that moved product
+/// code has another key and builds; one whose master moved only inert paths reuses.
+///
+/// Discrimination proofs: /work/.al-sem/tools-notes/tls377/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_head_key_leaves_out_only_inert_paths() {
+    let t = Throwaway::new();
+    let cache = t.path("cache");
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let head_build = || {
+        t.speed(
+            &[
+                ws.to_str().unwrap(),
+                "--build-only",
+                "--base-exe",
+                base.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+                "--run-token",
+                "tok",
+            ],
+            &cache,
+            false,
+            &[],
+        )
+    };
+    let write = |rel: &str, text: &str| {
+        let p = t.path(&format!("repo/{rel}"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let reused = |k: &str, tree: &str| format!("head: reused kept binary {k} built from {tree}");
+    assert!(
+        t.build_keeps(&cache, &[]),
+        "precondition: a run kept its binary"
+    );
+    let (k0, tree0) = (t.key(), t.git("repo", &["rev-parse", "HEAD^{tree}"]));
+    assert!(
+        cache.join("trees").join(&k0).join("alsem").exists(),
+        "precondition: kept under the build-tree key {k0}"
+    );
+    // T1, T4: CHANGELOG.md and a docs Markdown file change; the key and the binary stay.
+    write("CHANGELOG.md", "## [Unreleased]\n- a line\n");
+    write("docs/notes/a.md", "prose\n");
+    t.commit("repo");
+    assert_ne!(t.git("repo", &["rev-parse", "HEAD^{tree}"]), tree0);
+    assert_eq!(t.key(), k0, "an inert-only commit moved the key");
+    let (code, text) = head_build();
+    assert_eq!(code, Some(0), "an inert-only commit built: {text}");
+    assert!(text.contains(&reused(&k0, &tree0)), "{text}");
+    let rec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("head-cached.json")).unwrap())
+            .unwrap();
+    assert_eq!(rec["built_from"], tree0.as_str(), "{rec}");
+    // T2: every other path moves the key; the head builds. Removed again, the key is back.
+    for (rel, what) in [
+        ("src/x.rs", "a source file"),
+        ("tests/x.md", "Markdown under tests/"),
+        ("docs/x.rs", "a docs/ file that is no Markdown"),
+    ] {
+        write(rel, "x\n");
+        t.commit("repo");
+        assert_ne!(t.key(), k0, "{what} kept the key");
+        let (code, text) = head_build();
+        assert_ne!(code, Some(0), "{what} reused the kept binary: {text}");
+        assert!(text.contains("building the working tree"), "{what}: {text}");
+        t.git("repo", &["rm", "-q", rel]);
+        t.commit("repo");
+        assert_eq!(t.key(), k0, "{what}: the key did not come back");
+    }
+    // T5: land merges the lane branch into a master that moved.
+    let main = t.git("repo", &["rev-parse", "--abbrev-ref", "HEAD"]);
+    t.git("repo", &["checkout", "-q", "-b", "lane"]);
+    write(
+        "CHANGELOG.md",
+        "## [Unreleased]\n- a line\n- the lane's numbers\n",
+    );
+    t.commit("repo");
+    assert_eq!(
+        t.key(),
+        k0,
+        "precondition: the lane's CHANGELOG commit keeps the key"
+    );
+    let land = |master_rel: &str| {
+        t.git("repo", &["checkout", "-q", &main]);
+        t.git(
+            "repo",
+            &[
+                "checkout",
+                "-q",
+                "-b",
+                &format!("m-{}", master_rel.replace('/', "-")),
+            ],
+        );
+        write(master_rel, "master moved\n");
+        t.commit("repo");
+        t.git("repo", &["merge", "-q", "--no-edit", "lane"]);
+        let key = t.key();
+        let (code, text) = head_build();
+        t.git("repo", &["checkout", "-q", "lane"]);
+        (key, code, text)
+    };
+    let (key, code, text) = land("src/moved.rs");
+    assert_ne!(key, k0, "a master move with product code kept the key");
+    assert_ne!(
+        code,
+        Some(0),
+        "a landing over moved product code reused: {text}"
+    );
+    assert!(text.contains("building the working tree"), "{text}");
+    let (key, code, text) = land("docs/moved.md");
+    assert_eq!(key, k0, "a master move of only inert paths moved the key");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(&reused(&k0, &tree0)), "{text}");
+}
+
+/// ⟨TLS-377⟩ cdo-speed's inert set is gate-inert's: the paths the build key leaves out are
+/// the ones gate-inert keeps every Rust source from reading.
+#[test]
+fn speed_inert_paths_are_gate_inerts() {
+    let read = |f: &str| {
+        std::fs::read_to_string(format!("{}/scripts/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
+    let value = |text: &str, name: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name} = ")))
+            .unwrap_or_else(|| panic!("no {name}"))
+            .trim()
+            .to_string()
+    };
+    let (speed, inert) = (read("cdo-speed"), read("gate-inert"));
+    assert_eq!(
+        value(&speed, "INERT_EXACT"),
+        value(&inert, "GATE_INERT_EXACT")
+    );
+    assert_eq!(value(&speed, "INERT_DIR"), value(&inert, "GATE_INERT_DIR"));
 }
 
 /// ⟨TLS-323⟩ speed.json's `grammar`, which cdo-gate puts into the proof of a speed PASS:

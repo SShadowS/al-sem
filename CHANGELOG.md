@@ -37,6 +37,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   memory 6595 to 6506 MiB.
 - Carded: ENG-702 (a conditional trigger row gives no reason; a subscriber row does).
 
+### Changed (TLS-377 step 1: land reuses a lane's head binary across a CHANGELOG commit)
+
+- **cdo-speed's head build key leaves out the inert paths** (`CHANGELOG.md` and Markdown
+  under `docs/`, gate-inert's set). It used HEAD's git tree. Now a lane's kept head binary
+  serves its later CHANGELOG commit and land's merge of it, so land's speed phase skips the
+  head build (~158 s per product landing). **Land still times that binary**: the speed PASS
+  proof it checks is cdo-gate's, under the real git tree. A master move with any other
+  change gives another key and a fresh build.
+- The binary does not depend on those paths: no build script reads the repo's git state,
+  no `env!` names a source commit, and gate-inert fails the task gate when a Rust source
+  names `docs/` or `CHANGELOG`. Measured in one checkout: two builds that differ only by a
+  CHANGELOG and a docs edit give identical `alsem` bytes (numbers in the proofs).
+- The log and speed.json say when a timed head is a reused binary: `head: reused kept
+  binary <key> built from <tree>`, `head_binary.built_from` (also through `--build-only`'s
+  record). Old cache entries, keyed by tree, simply miss and age out.
+
 ### Changed (TLS-385: cdo-gate's inputs report, the TLS-376 review items)
 
 The inputs report (`<git common dir>/cdo-pass/inputs-report.jsonl`) stays report-only: no
