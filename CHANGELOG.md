@@ -63,6 +63,14 @@ verdict, exit code, skip or pass record depends on it.
 - The resolver's build checks (`routine_outside_build`, `routine_in_every_build`,
   `has_build_alternatives`, the with-frame scan) read a call target's conditions less its
   object's presence. A call inside the object is compiled only where the object is.
+- A bare call binds a procedure declared in its own object copy, in the same file, when the call's
+  conditions hold all of the procedure's. Two copies of one object id in opposite builds share no
+  presence, and a dependency reads its routines' conditions only where caller and callee share
+  them, so without this a local procedure that shadows a platform function (`GetLastErrorText`)
+  read as undecided. A procedure only the object's other copy declares is still not bound.
+- An object's own arm now decides the `#if` chains inside it: a statement arm that needs the
+  opposite of the object's condition is in no build and is not lowered. On CDO this removes one
+  dependency call that no build compiles.
 - `alsem events table` decides a copy's whole-object `#if` from compiled facts only. A dependency
   package's symbol list says which codeunits it compiled. The symbols in its manifest's
   `<PreprocessorSymbols>` say which arms held, and an empty element counts as none defined. A
@@ -79,18 +87,21 @@ verdict, exit code, skip or pass record depends on it.
   object (`#if X` to `#if Y`) changes only that presence, which the build checks of calls in
   other files read. Such a save now takes rung 2, not rung 1.
 - Tests: `cli_eng652_whole_object_copies` (calls, the with-frame, workspace and compiled
-  dependency copies, dependency and workspace subscribers), `cli_events_table`'s whole-object
+  dependency copies, dependency and workspace subscribers, a bare call into its own copy),
+  `cli_events_table`'s whole-object
   rows, the lowerer's nested arms and `def_surface`'s re-guard test. Each guard has a break that
   fails.
-- Measured against 89735fa56, on CDO and DO:
+- Measured against a205255c8, on CDO and DO:
   - Findings did not move (CDO 2138 primary, 31216 all; DO 2187, 31189).
   - 0 fingerprints were added or removed, and no detector moved.
-  - 0 unknown and 0 ambiguous edges, before and after.
+  - 0 unknown and 0 ambiguous edges, before and after, in the workspace call graph and in the
+    dependency bodies. The dependency bodies lost 1 platform-function edge on CDO (438823 to
+    438822): the dead arm above. DO's dependency bodies did not move.
   - `alsem events table` over every table (CDO 2158, DO 2144): 0 answers moved. The labels of
     5 Base Application subscribers, all in one codeunit under `#if not CLEAN28`, gained that
     condition.
-  - cdo-speed PASS: instructions x1.0004 for the build and x0.9991 for the round total; peak
-    memory 6594 to 6551 MiB.
+  - cdo-speed PASS: instructions x0.9996 for the build and x1.0006 for the round total; peak
+    memory 6641 to 6622 MiB.
 - Carded: ENG-696 (a table extension's conditions in the resolver), ENG-697 (the dispatch-entry
   trigger and build context), ENG-698 (an unsure with-frame), ENG-699 (`events table` reads
   `app.json` symbols; `prove` does not), ENG-701 (a gated table extension's trigger answers
