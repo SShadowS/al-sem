@@ -719,6 +719,12 @@ fn attach_program_calls_with(
     for (ri, ci) in dataset_ops.unmodelled_write_txn_sites {
         rows.workspace.routines[ri].call_sites[ci].unmodelled_write_txn = true;
     }
+    for (ri, ci) in dataset_ops.unmodelled_table_write_sites {
+        rows.workspace.routines[ri].call_sites[ci]
+            .rare
+            .get_or_insert_with(Default::default)
+            .unmodelled_table_write = true;
+    }
     for (ri, ci, mark) in dataset_ops.consistent_sites {
         rows.workspace.routines[ri].call_sites[ci]
             .rare
@@ -2027,6 +2033,15 @@ fn convert<'a>(
             }) {
                 dataset_ops.unmodelled_write_txn_sites.push((ri, ci));
             }
+            // ENG-679: a builtin that may write a table no operation fact stands for.
+            if program_edge.is_some_and(|ce| {
+                ce.edge.routes.iter().any(|r| {
+                    matches!(&r.target, RouteTarget::Builtin(b)
+                        if crate::program::resolve::member_catalog::builtin_may_write_unmodelled_table(b))
+                })
+            }) {
+                dataset_ops.unmodelled_table_write_sites.push((ri, ci));
+            }
             // ENG-480: the platform's `Record.Consistent`, as the resolver bound it.
             if let Some(mark) = program_edge.and_then(|ce| {
                 ce.edge.routes.iter().find_map(|r| match &r.target {
@@ -2196,6 +2211,9 @@ struct DatasetOps {
     /// ENG-464: the sites whose builtin may open a write transaction the engine
     /// does not model (`PCallSite::unmodelled_write_txn`).
     unmodelled_write_txn_sites: Vec<(usize, usize)>,
+    /// ENG-679: the sites whose builtin may write a table no operation fact stands for
+    /// (`PCallSiteRare::unmodelled_table_write`).
+    unmodelled_table_write_sites: Vec<(usize, usize)>,
     /// ENG-480: the `Record.Consistent` sites, each a mark or a clear
     /// (`PCallSite::consistent`).
     consistent_sites: Vec<(usize, usize, crate::record_ops::ConsistentSite)>,

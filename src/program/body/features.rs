@@ -557,6 +557,10 @@ pub struct PCallSiteRare {
     /// ENG-509 (folded into ENG-508): the call stands inside a `with X do` (any `with`). AL looks a bare name up
     /// among `X`'s members first, so a bare call there may run on `X`, not on the routine's own `Rec`.
     pub under_with: bool,
+    /// ENG-679: the resolver bound this call to a builtin that may write a table no operation
+    /// fact stands for (`member_catalog::builtin_may_write_unmodelled_table`): `query touches`
+    /// cannot say such a cone does not touch a table. Set by `program_calls` after resolution.
+    pub unmodelled_table_write: bool,
 }
 
 /// The parameter index a table method's implicit `Rec` depends on: `Rec` is the

@@ -1059,6 +1059,8 @@ fn touches_absence_is_no_only_when_nothing_is_unseen() {
         [
             "table-not-resolved",
             "dependency-depth",
+            // ENG-679: `TaskScheduler.CreateTask` writes a table no operation fact stands for.
+            "unmodelled-write",
             "calls-not-resolved"
         ],
         "{doc}"
@@ -1557,7 +1559,8 @@ fn query_touches_miss_index_states_the_scope_fact() {
 ///   gives the dependency-depth wording;
 /// - `of_families` not reading `searchCutShort` leaves `analysis: complete`;
 /// - `beyondDependencyCalls` without its cut-short reason stays `exhaustive`;
-/// - `absence_reasons` without `search-cut-short` answers the miss `no`;
+/// - (ENG-679: the miss is now `no`, since the cone's coverage is complete;
+///   `a_deep_cone_is_decided_by_its_coverage_not_the_search_cut` pins it);
 /// - `query_scope_json` reading `/down/answer` (never written; sol r3) leaves
 ///   the miss's JSON `analysis: complete`.
 #[test]
@@ -1645,29 +1648,27 @@ fn query_cut_short_without_dependency_says_so() {
         "--direction",
         "down",
     ];
+    // ENG-679: the cut search looks only for calls not resolved, and this
+    // cone's coverage is complete (none exist), so the miss is a decided `no`,
+    // as `up` says of P0 (a dependency entry past the cut would still show as
+    // an entry point: those come from the cone's effects, not the cut search).
+    // Its scope line still says the search was cut short.
     let (json, _) = run_alsem(&miss, "json");
     let m: serde_json::Value = serde_json::from_str(&json).unwrap();
     let absence = &m["payload"]["down"]["absence"];
-    assert_eq!(absence["answer"], "unknown", "{absence}");
-    // sol r3: the JSON header agrees with the human one on a partial miss.
+    assert_eq!(absence["answer"], "no", "{absence}");
+    assert_eq!(absence["reasons"], serde_json::json!([]), "{absence}");
+    // sol r3: the JSON header agrees with the human one.
     assert_eq!(
-        m["payload"]["result"]["scope"]["analysis"], "partial",
+        m["payload"]["result"]["scope"]["analysis"], "complete",
         "{}",
         m["payload"]["result"]["scope"]
     );
-    assert!(
-        absence["reasons"]
-            .as_array()
-            .is_some_and(|r| r.iter().any(|x| x["kind"] == "search-cut-short")),
-        "{absence}"
-    );
     let (human, _) = run_alsem(&miss, "human");
     assert!(
-        !human.contains("every candidate decided")
-            && human.contains("analysis partial")
-            && human.contains(
-                "the cone search was cut short at its limit; code past it was not checked"
-            ),
+        human.contains("every candidate decided")
+            && !human.contains("analysis partial")
+            && human.contains("dependency code: none reached (search cut short)"),
         "{human}"
     );
 }

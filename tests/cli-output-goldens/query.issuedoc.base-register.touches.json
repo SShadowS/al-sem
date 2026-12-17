@@ -26,6 +26,9 @@
             "kind": "dependency-depth"
           },
           {
+            "kind": "unmodelled-write"
+          },
+          {
             "calls": 3,
             "kind": "calls-not-resolved"
           }
@@ -119,16 +122,11 @@
     },
     "up": {
       "callers": [],
-      "callersNotTouching": 1,
+      "callersNotTouching": 0,
       "callersTouching": 0,
-      "callersUnknown": 0,
+      "callersUnknown": 1,
       "informative": true,
-      "notTouching": [
-        {
-          "depth": 1,
-          "routine": "r:2"
-        }
-      ],
+      "notTouching": [],
       "note": "the index holds no touch of the table in this routine's cone (one routine into dependency code; not proof of absence); the touching callers reach it through other branches",
       "relation": "code-calls",
       "scoped": true,
@@ -152,7 +150,19 @@
         "relation": "code-calls-through-dependency"
       },
       "transitiveCallers": 1,
-      "unknown": []
+      "unknown": [
+        {
+          "blockedBy": [
+            "coverage-incomplete",
+            "table-not-resolved",
+            "dependency-depth",
+            "unmodelled-write"
+          ],
+          "depth": 1,
+          "reason": "absence not decided",
+          "routine": "r:2"
+        }
+      ]
     }
   },
   "schemaVersion": "5.0.0"

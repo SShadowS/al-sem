@@ -360,6 +360,8 @@ pub(crate) fn assemble(
     // Interface callsites that already received an "interface-open-world" uncertainty
     // (emit exactly once per callsite even with multiple "maybe" edges).
     let mut interface_open_world_emitted: HashSet<String> = HashSet::new();
+    // ENG-679: sites that received a METHOD_MAYBE_NOT_FOLLOWED uncertainty.
+    let mut method_maybe_emitted: HashSet<String> = HashSet::new();
     // #264: interface sites closed over closed enums in EVERY row (the shared
     // rule, also the snapshot's): a closed candidate set, no open world.
     let closed_sites = crate::program::model::calls::closed_interface_sites(call_edges);
@@ -399,6 +401,24 @@ pub(crate) fn assemble(
                         conditional: t.conditional,
                         isolated: false,
                     }),
+                });
+            }
+            // ENG-679: a method edge that may bind a table procedure: no typed
+            // edge, so a coverage hole, once, from the site's (last owning) row.
+            if ce.dispatch_kind == DispatchKind::Method
+                && ce.resolution == Resolution::Maybe
+                && owns(ce)
+                && method_maybe_emitted.insert(ce.callsite_id.clone())
+            {
+                uncertainty_edges.push(UncertaintyEdge {
+                    from: ce.from.clone(),
+                    uncertainty: Uncertainty {
+                        kind: METHOD_MAYBE_NOT_FOLLOWED.to_string(),
+                        callsite_id: Some(ce.callsite_id.clone()),
+                        operation_id: None,
+                        routine_id: None,
+                        interface_name: None,
+                    },
                 });
             }
             // Resolved interface dispatch ("maybe"): open-world uncertainty, once,
@@ -641,6 +661,14 @@ pub(crate) const RECORD_TABLE_UNRESOLVED: &str = "record-table-unresolved";
 /// the coverage reason (every uncertainty kind is a coverage hole) and the
 /// blocker and note readers print.
 pub const BINDING_UNDECIDED: &str = "binding-undecided";
+
+/// ENG-679: the uncertainty kind of a targeted method call that may bind a table
+/// procedure beside the platform method it shadows (`Maybe`, ENG-173). The typed
+/// cone does not follow it ([`typed_cone_carries`]), so its callee's effects and
+/// gaps are in no cone: a coverage hole, never a complete cone. The solver follows
+/// the edge itself, so it keeps the kind off callers
+/// ([`super::db_effect_solver::is_callsite_local_kind`]).
+pub const METHOD_MAYBE_NOT_FOLLOWED: &str = "method-maybe-not-followed";
 
 /// The uncertainty kind of a routine that may run, or be, code the parser lost
 /// (ENG-593, [`crate::program::model::events::LostCode`]).

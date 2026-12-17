@@ -471,6 +471,17 @@ fn is_db_touching(op: &str) -> bool {
     is_db_touching_class(classify_op(op))
 }
 
+/// ENG-679: whether [`base_intraprocedural_summary`] gives `routine` at least
+/// one db effect: a readable body with an operation that reads a FlowField's
+/// tables or touches the database (the two pushes of its loop).
+pub(crate) fn has_direct_db_effect(routine: &ModelRoutine) -> bool {
+    routine.body_available
+        && !routine.parse_incomplete
+        && routine
+            .effect_operations()
+            .any(|op| !op.flow_field_reads.is_empty() || is_db_touching(&op.op))
+}
+
 // ---------------------------------------------------------------------------
 // Base intraprocedural summary (ports baseIntraproceduralSummaryCtx).
 // ---------------------------------------------------------------------------
