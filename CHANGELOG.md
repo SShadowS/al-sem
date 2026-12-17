@@ -21,6 +21,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where the current cache reads it once per command: N x M work instead of M on
   `query touches --direction up --all` over N callers of a callee with M rows.
 
+### Changed (ENG-692: d7 reads the relation's SCCs instead of searching again)
+
+- Detector d7 (recursive event expansion) found the call graph's strongly connected components
+  with its own recursive search: one stack frame per routine down a call chain, and a second
+  search of the graph whose components the execution relation already holds (`rel.scc()`, computed
+  once over the same routines and every edge). d7 now reads that result, which the detector
+  context shares by pointer; its own search is gone. d7 sorts each component's members and its
+  findings, so the order of the components cannot reach a finding. The context keeps the
+  components with the graph they were computed from and refuses them (a panic) for any other
+  graph, so a graph replaced after the context was built cannot leave d7 reading stale ones.
+- A test runs d7 on 1500 random graphs (event and plain edges, self-loops, duplicate edges,
+  targets outside the routine list, members with and without a routine) and compares its whole
+  output with the old search's; another finds a 200,000-routine event cycle on a default (2 MiB)
+  test thread, where the old search overflowed the stack in a debug build. (Detectors run on
+  32 MiB stacks, so this was a limit on chain depth, not a crash seen on real code.)
+- Measured against 527fed6f9: no finding moved on CDO (2138 primary, 31216 all) or DO (2187,
+  31189), with 0 fingerprints added or removed and 0 unknown edges on either. cdo-speed PASS:
+  instructions x1.0003 (model build) and x1.0015 (round total), peak memory x0.986.
+
 ### Added (TLS-376: cdo-gate reports what an inputs key would skip; a clearer "why it ran")
 
 - Why no product landing skipped a CDO phase (0 of 18 in 48 h, though the lane's presubmit had just passed
