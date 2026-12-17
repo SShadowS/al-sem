@@ -760,3 +760,91 @@ table 50671 "G Old"
         "G Copies, G Old, G Def, GD Copies, GD B delete, GD A delete, GD Def"
     );
 }
+
+/// The presubmit's CDO find (a dependency's codeunit id held by two objects in opposite builds):
+/// "WB Azure" under `#if USEX` and "WB Other", unguarded, in another file, share codeunit
+/// 70710, so the object's presence (what every copy shares) is empty. A bare call in "WB Azure"
+/// to its own local `GetLastErrorText` is in the same object copy, in the same file: wherever the
+/// call compiles, so does the procedure, and it binds there, never the platform's
+/// `GetLastErrorText`. A dependency reads no `same_symbols`, so only the copy rule decides it.
+///
+/// "WB Azure2" (same id as "WB Other2", opposite files) calls a procedure only "WB Other2"
+/// declares: not its own copy, so the rule does not bind it: one undecided site.
+///
+/// Discrimination (2026-12-17): the bare-call check without the same-copy rule fails it (the
+/// two "WB Azure" calls `bindingUndecided` too); the rule reading every declaration of the
+/// target, not only the caller's copy, fails it ("WB Azure2"'s call bound).
+#[test]
+fn a_bare_call_to_a_procedure_of_its_own_object_copy_binds_it() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    write_workspace(
+        &ws,
+        &format!(
+            r#"{{"id":"e652e652-0000-4000-8000-000000000656","name":"ENG652B","publisher":"t","version":"1.0.0.0","runtime":"13.0","dependencies":[{{"id":"{DEP_GUID}","name":"Dep652","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+        &[(
+            "c.al",
+            "codeunit 50690 \"WB Mgt\"\n{\n    procedure P()\n    begin\n    end;\n}\n",
+        )],
+    );
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","Codeunits":[{{"Id":70710,"Name":"WB Other","Methods":[]}}],"AppId":"{DEP_GUID}","Name":"Dep652","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    let azure = "#if USEX\ncodeunit 70710 \"WB Azure\"\n{\n    procedure Save(): Text\n    begin\n        exit(GetLastErrorText());\n    end;\n\n    procedure Log(): Text\n    begin\n        exit(GetLastErrorText());\n    end;\n\n    local procedure GetLastErrorText(): Text\n    begin\n        exit('');\n    end;\n}\n#endif\n";
+    let other = "codeunit 70710 \"WB Other\"\n{\n    procedure Q()\n    begin\n    end;\n}\n";
+    // Not its own copy: "WB Azure2"'s call names a procedure only "WB Other2" declares (under
+    // the same `#if USEX`, so no other rule binds it in a dependency): undecided, never bound.
+    let azure2 = "#if USEX\ncodeunit 70711 \"WB Azure2\"\n{\n    procedure Save(): Text\n    begin\n        exit(GetLastErrorText());\n    end;\n}\n#endif\n";
+    let other2 = "codeunit 70711 \"WB Other2\"\n{\n#if USEX\n    procedure GetLastErrorText(): Text\n    begin\n        exit('');\n    end;\n#endif\n}\n";
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_Dep652_1.0.0.0.app"),
+        DEP_GUID,
+        "Dep652",
+        "1.0.0.0",
+        &symbols,
+        &[
+            ("src/Azure.Codeunit.al", azure),
+            ("src/Other.Codeunit.al", other),
+            ("src/Azure2.Codeunit.al", azure2),
+            ("src/Other2.Codeunit.al", other2),
+        ],
+        r#"<PreprocessorSymbols><PreprocessorSymbol Name="BC25" /></PreprocessorSymbols>"#,
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+        .arg("--dependency-bodies-stats")
+        .arg("--sites")
+        .arg(&ws)
+        .env("RUST_LOG", "off")
+        .output()
+        .expect("run aldump");
+    assert!(
+        out.status.success(),
+        "aldump failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("json");
+    let sites: Vec<(String, String)> = v["unknownSites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["file"].as_str().unwrap_or_default().to_string(),
+                s["reason"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [(
+            "src/Azure2.Codeunit.al".to_string(),
+            "bindingUndecided".to_string()
+        )],
+        "{v:#}"
+    );
+    assert!(
+        v["all"]["resolvedSource"].as_u64().unwrap_or(0) >= 2,
+        "precondition: the two calls bind the local procedure: {v:#}"
+    );
+}

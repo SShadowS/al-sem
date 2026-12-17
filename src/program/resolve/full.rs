@@ -3769,14 +3769,26 @@ pub(crate) fn resolve_file_obligations(
                     // does not already hold.
                     // ENG-651 (Opus r1): the shared rule, which compares only where the routine
                     // and the call read the same symbols.
+                    let build = &facts.rare().build_context;
+                    // ENG-652: a declaration in the caller's own object copy, in this file, read
+                    // with the same symbols as the call (a file's `#define`s hold for both): it
+                    // compiles wherever the call does when the call's context holds all its
+                    // conditions, whatever the app (a dependency has no `same_symbols`) and
+                    // whatever the object's other copies share (an id two copies hold in
+                    // opposite builds leaves `presence` empty).
+                    let in_own_copy = |rid: &RoutineNodeId| {
+                        decl_nodes[obj_idx]
+                            .iter()
+                            .zip(&obj.routines)
+                            .any(|(id, d)| {
+                                id == rid && d.preproc_context().iter().all(|c| build.contains(c))
+                            })
+                    };
                     let in_every_build = |r: &Route| match &r.target {
                         RouteTarget::Routine(rid) => obj_node_opt.is_some_and(|o| {
                             crate::program::resolve::resolver::routine_in_every_build(
-                                rid,
-                                &facts.rare().build_context,
-                                &o.id,
-                                graph,
-                            )
+                                rid, build, &o.id, graph,
+                            ) || in_own_copy(rid)
                         }),
                         _ => true,
                     };
