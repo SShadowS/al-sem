@@ -58,6 +58,9 @@
 //!     binds a table procedure only in the builds that declare it)
 //! 27. last, whether the file sets symbols itself (`#define`/`#undef`; ENG-651: calls in
 //!     other files then stop comparing builds with its routines)
+//! 28. per object (after item 25), its `presence`, the whole-object `#if` its copies share
+//!     (ENG-652: the resolver's build checks read a call target's conditions less it, so
+//!     `#if X` to `#if Y` around an object, even one with no routines, takes rung 2)
 //!
 //! Then, for each routine of that object, in `RoutineNodeId` order (sorted by
 //! `(name_lc, enclosing_member_lc, params_count, sig_fp)` — audit §4 item 3's
@@ -246,6 +249,11 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
         write_str(h, &obj.name); // 22 (LSP-surface addition — see module doc)
         write_list(h, &obj.interface_bases, write_iface_ref); // 24
         write_bool(h, *conditional); // 25 (ENG-268: an `#if`-arm wrap or unwrap takes rung 2)
+        write_list(h, &obj.presence, |h, (s, v)| {
+            // 28 (ENG-652)
+            write_str(h, s);
+            write_bool(h, *v);
+        });
 
         write_list(h, routines, |h, entry| {
             write_routine_identity(h, &entry.node.id); // 12
@@ -522,13 +530,14 @@ mod tests {
     }
 
     /// T11 (ENG-268, G7): wrapping a codeunit in `#if` (or unwrapping it)
-    /// changes only its arm bit, and the surface must move with it, so the
-    /// save takes rung 2 and the duplicate label is recomputed. Precondition,
-    /// stated first: every node `extract_nodes` gives for the two texts is
-    /// equal (the comment lines keep every byte offset; a codeunit has no
-    /// field entries that move with the arm), and only the arm bit differs.
-    /// Break: drop item 25 (`write_bool(h, *conditional)`) -> the two
-    /// fingerprints are equal and this fails.
+    /// changes its arm bit and, since ENG-652, the build context the arm gives
+    /// it (the object's `presence`, each routine's `preproc_context`), and the
+    /// surface must move with it, so the save takes rung 2 and the duplicate
+    /// label is recomputed. Precondition, stated first: every node
+    /// `extract_nodes` gives for the two texts is equal but for those (the
+    /// comment lines keep every byte offset; a codeunit has no field entries
+    /// that move with the arm). Break: drop items 25, 26 and 28 together -> the
+    /// two fingerprints are equal and this fails (each alone sees the wrap).
     #[test]
     fn wrapping_an_object_in_an_if_arm_changes_fingerprint() {
         let plain =
@@ -550,14 +559,19 @@ mod tests {
             (objects, routines, arms)
         };
         let (plain_objects, plain_routines, plain_arms) = nodes(plain);
-        let (armed_objects, armed_routines, armed_arms) = nodes(armed);
+        let (mut armed_objects, mut armed_routines, armed_arms) = nodes(armed);
+        let x: Box<[(String, bool)]> = Box::new([("X".to_string(), true)]);
+        assert_eq!(armed_objects[0].presence, x, "precondition");
+        assert_eq!(&*armed_routines[0].preproc_context, &*x, "precondition");
+        armed_objects[0].presence = Box::new([]);
+        armed_routines[0].preproc_context = Box::new([]);
         assert_eq!(
             plain_objects, armed_objects,
-            "precondition: equal object nodes"
+            "precondition: equal object nodes but for the arm's context"
         );
         assert_eq!(
             plain_routines, armed_routines,
-            "precondition: equal routine nodes"
+            "precondition: equal routine nodes but for the arm's context"
         );
         assert_eq!(plain_arms, [false], "precondition");
         assert_eq!(armed_arms, [true], "precondition");
@@ -574,6 +588,18 @@ mod tests {
         let other = guarded.replace("#if FEATURE", "#if not FEATURE");
         assert_ne!(fp(&other), fp(guarded));
         assert_ne!(fp(guarded), fp(&format!("#define FEATURE\n{guarded}")));
+    }
+
+    /// ENG-652: re-guarding a whole object (`#if X` to `#if Y`) changes only its `presence`,
+    /// which the resolver's build checks read for calls in OTHER files, so it takes rung 2.
+    /// A table with no routines: no item 26 to see it, and its arm bit stays set.
+    /// Break: drop item 28 -> the two fingerprints are equal and this fails.
+    #[test]
+    fn re_guarding_a_whole_object_changes_fingerprint() {
+        let x = "#if X\ntable 50100 T\n{\n    fields { field(1; K; Integer) { } }\n}\n#endif\n";
+        let y = x.replace("#if X", "#if Y");
+        assert_eq!(x.len(), y.len(), "precondition: same byte offsets");
+        assert_ne!(fp(x), fp(&y));
     }
 
     // ── determinism (Step 3) ─────────────────────────────────────────────
