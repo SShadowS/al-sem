@@ -1762,10 +1762,12 @@ fn with_frame(
             return WithFrame::Unsure;
         }
         // A procedure some builds lack leaves the name to the outer scope there (alc p3).
+        // ENG-652: conditions its object's presence meets are none (a call into the object
+        // compiled, so it exists).
         let in_every_build = routes.iter().all(|x| match &x.target {
             RouteTarget::Routine(rid) => graph
                 .routines_with_id(rid)
-                .any(|n| n.preproc_context.is_empty()),
+                .any(|n| crate::program::resolve::resolver::build_conditions(n, graph).is_empty()),
             _ => true,
         });
         return if in_every_build {

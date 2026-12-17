@@ -370,15 +370,12 @@ type DeclIndex<'a> = std::collections::HashMap<
 
 /// Every declaration of one program node (its `#if` arms, the copies of its
 /// object in several files, split declarations), by declaration-node
-/// identity; how many copies of its object (file, object index) there are,
-/// and how many of them hold a declaration of it.
+/// identity, and the copies of its object (file, object index).
 struct NodeDecls<'a> {
     /// (file, object index, routine index).
     decls: Vec<(&'a crate::snapshot::parse::ParsedFile, usize, usize)>,
-    /// Copies of the object, with a declaration of the node or not.
-    copies: usize,
-    /// Copies holding a declaration of the node.
-    decl_copies: usize,
+    /// Copies of the object (file, object index), with a declaration of the node or not.
+    copies: Vec<(&'a crate::snapshot::parse::ParsedFile, usize)>,
     /// The subscription asked about (the node's `[EventSubscriber]`, which
     /// the graph took from the union of its declarations): each declaration
     /// is judged by its OWN attribute against it ([`Self::subscribes`]).
@@ -386,6 +383,11 @@ struct NodeDecls<'a> {
     /// Its app ships source: with no parsed declaration (its trees not
     /// held), its declarations are not known, so it is never `Yes`.
     sourced: bool,
+    /// ENG-652: build conditions met wherever the node is asked about: for a table's own
+    /// trigger, the table's presence (`ObjectNode::presence`; an operation on the table
+    /// compiled, so the table exists). Empty for every other node: a subscriber's object, or
+    /// a table extension (ENG-696), existing is not implied by the operation.
+    met: Box<[(String, bool)]>,
     counters: &'a WorkCounters,
 }
 
@@ -459,10 +461,10 @@ fn node_decls<'a>(
     let app = graph.apps.resolve(id.object.app).guid.fold_identifier();
     let mut out = NodeDecls {
         decls: Vec::new(),
-        copies: 0,
-        decl_copies: 0,
+        copies: Vec::new(),
         want: None,
         sourced: sourced.contains(&app),
+        met: Box::default(),
         counters,
     };
     let Some(files) = index.get(&(app, id.object.kind, id.object.key.clone())) else {
@@ -472,7 +474,7 @@ fn node_decls<'a>(
     // copy of the object, holding exactly one routine of the node's name.
     // The node's declarations are routines of its name in copies of its
     // object, so that routine is its one declaration.
-    let copies: Vec<(&crate::snapshot::parse::ParsedFile, usize)> = files
+    out.copies = files
         .iter()
         .flat_map(|(_, pf)| {
             pf.file
@@ -485,8 +487,8 @@ fn node_decls<'a>(
                 .map(move |(oi, _)| (*pf, oi))
         })
         .collect();
-    if let [(pf, oi)] = copies.as_slice() {
-        let named: Vec<usize> = pf.file.objects[*oi]
+    if let [(pf, oi)] = out.copies[..] {
+        let named: Vec<usize> = pf.file.objects[oi]
             .routines
             .iter()
             .enumerate()
@@ -497,9 +499,7 @@ fn node_decls<'a>(
             .collect();
         if let [ri] = named.as_slice() {
             WorkCounters::add(&counters.node_decls_short, 1);
-            out.copies = 1;
-            out.decl_copies = 1;
-            out.decls.push((pf, *oi, *ri));
+            out.decls.push((pf, oi, *ri));
             return out;
         }
     }
@@ -530,17 +530,12 @@ fn node_decls<'a>(
             if o.kind != id.object.kind || ObjKey::from_source(o) != id.object.key {
                 continue;
             }
-            out.copies += 1;
-            let before = out.decls.len();
             out.decls.extend(
                 ns.iter()
                     .enumerate()
                     .filter(|(_, n)| *n == id)
                     .map(|(ri, _)| (*pf, oi, ri)),
             );
-            if out.decls.len() > before {
-                out.decl_copies += 1;
-            }
         }
     }
     out
@@ -587,16 +582,25 @@ impl NodeDecls<'_> {
                     path: self.decls[i].0.virtual_path.clone(),
                     ..at.clone()
                 };
-                let guard = if d.preproc_context().is_empty() {
+                let ctx = self.unmet(d.preproc_context());
+                let guard = if ctx.is_empty() {
                     Some(true)
                 } else {
-                    active(d.preproc_context(), &here)
+                    active(&ctx, &here)
                 };
                 match self.subscribes(i) {
                     Subscribes::May => guard.filter(|g| !*g),
                     Subscribes::Yes => guard,
                 }
             })
+            .collect()
+    }
+
+    /// `ctx` less the conditions [`Self::met`] holds.
+    fn unmet(&self, ctx: &[(String, bool)]) -> Vec<(String, bool)> {
+        ctx.iter()
+            .filter(|c| !self.met.contains(c))
+            .cloned()
             .collect()
     }
 
@@ -608,34 +612,53 @@ impl NodeDecls<'_> {
         )
     }
 
-    /// [`Self::own_verdicts`] as candidates among the arms: with several
-    /// copies of the object a true one decides nothing (the whole-object
-    /// guards around them are not in the IR, ENG-210); a false one still
-    /// rules its declaration out.
-    fn verdicts(&self, at: &RoutineLoc, active: &PreprocActive<'_>) -> Vec<Option<bool>> {
-        self.own_verdicts(at, active)
-            .into_iter()
-            .map(|v| {
-                if self.copies > 1 && v == Some(true) {
-                    None
-                } else {
-                    v
-                }
+    /// The copies of the object not ruled out: a copy whose own whole-object `#if`
+    /// guard (`ObjectDecl::preproc_context`, less [`Self::met`]) is DECIDED false in
+    /// its file is not compiled (ENG-652); an undecided guard keeps the copy.
+    fn live_copies(
+        &self,
+        at: &RoutineLoc,
+        active: &PreprocActive<'_>,
+    ) -> Vec<(*const crate::snapshot::parse::ParsedFile, usize)> {
+        self.copies
+            .iter()
+            .filter(|(pf, oi)| {
+                let ctx = self.unmet(&pf.file.objects[*oi].preproc_context);
+                let here = RoutineLoc {
+                    path: pf.virtual_path.clone(),
+                    ..at.clone()
+                };
+                ctx.is_empty() || active(&ctx, &here) != Some(false)
             })
+            .map(|(pf, oi)| (std::ptr::from_ref(*pf), *oi))
             .collect()
     }
 
-    /// The node's one verdict ([`Presence`]), per copy of its object (the
-    /// whole-object `#if` guards around copies are not in the IR, ENG-210,
-    /// so any copy may be the one compiled):
+    /// [`Self::own_verdicts`] as candidates among the arms: with several
+    /// live copies of the object ([`Self::live_copies`]: whole-object guards
+    /// not decided false) a true one decides nothing, since either copy may
+    /// be the one compiled; a false one still rules its declaration out.
+    fn verdicts(&self, at: &RoutineLoc, active: &PreprocActive<'_>) -> Vec<Option<bool>> {
+        let several = self.live_copies(at, active).len() > 1;
+        self.own_verdicts(at, active)
+            .into_iter()
+            .map(|v| if several && v == Some(true) { None } else { v })
+            .collect()
+    }
+
+    /// The node's one verdict ([`Presence`]), per live copy of its object
+    /// ([`Self::live_copies`]: a copy whose whole-object guard is decided false
+    /// is not compiled and counts for nothing; any live copy may be the one
+    /// compiled):
     /// - a copy is IN when at least one of its declarations is definitely
     ///   applicable (its own attribute is the subscription, `Yes`, and its
     ///   guard is true); OUT when it holds none, or every one is definitely
     ///   out (a false guard, or an attribute that is not the subscription);
     ///   else undecided. Declarations definitely out never count against a
     ///   copy (a known-inactive arm beside a known-active one).
-    /// - `Yes`: every copy is IN (whichever copy a build takes, it is in);
-    ///   `No`: every copy is OUT; `May`: anything else.
+    /// - `Yes`: every live copy is IN (whichever copy a build takes, it is
+    ///   in); `No`: every live copy is OUT (or none is live); `May`: anything
+    ///   else.
     ///
     /// With no parsed declaration, the node's own context in the file it
     /// keeps (`fallback`).
@@ -654,10 +677,10 @@ impl NodeDecls<'_> {
                 // hold every sourced app's trees (`ensure_dep_bodies`). It
                 // guards a future profile that does not.
                 Presence::May
-            } else if fallback.is_empty() {
+            } else if self.unmet(fallback).is_empty() {
                 Presence::Yes
             } else {
-                match active(fallback, at) {
+                match active(&self.unmet(fallback), at) {
                     Some(true) => Presence::Yes,
                     Some(false) => Presence::No,
                     None => Presence::May,
@@ -665,33 +688,31 @@ impl NodeDecls<'_> {
             };
         }
         let v = self.own_verdicts(at, active);
-        // Each copy holding a declaration: IN (`Some(true)`), OUT
-        // (`Some(false)`) or undecided (`None`).
-        type Copy = (
+        // Each live copy: IN (`Some(true)`), OUT (`Some(false)`; also a copy
+        // holding no declaration of it) or undecided (`None`).
+        let mut copies: Vec<(
             *const crate::snapshot::parse::ParsedFile,
             usize,
             Option<bool>,
-        );
-        let mut copies: Vec<Copy> = Vec::new();
+        )> = self
+            .live_copies(at, active)
+            .into_iter()
+            .map(|(pf, oi)| (pf, oi, Some(false)))
+            .collect();
         for (i, (pf, oi, _)) in self.decls.iter().enumerate() {
-            let key: (*const crate::snapshot::parse::ParsedFile, usize) =
-                (std::ptr::from_ref(*pf), *oi);
-            let slot = match copies.iter().position(|c| (c.0, c.1) == key) {
-                Some(p) => p,
-                None => {
-                    copies.push((key.0, key.1, Some(false)));
-                    copies.len() - 1
-                }
+            let key = (std::ptr::from_ref(*pf), *oi);
+            // A declaration in a dead copy is not compiled.
+            let Some(c) = copies.iter_mut().find(|c| (c.0, c.1) == key) else {
+                continue;
             };
-            copies[slot].2 = match (copies[slot].2, v[i]) {
+            c.2 = match (c.2, v[i]) {
                 (Some(true), _) | (_, Some(true)) => Some(true),
                 (None, _) | (_, None) => None,
                 (Some(false), Some(false)) => Some(false),
             };
         }
-        // A copy holding no declaration of it is OUT.
         let all_out = copies.iter().all(|c| c.2 == Some(false));
-        let all_in = self.decl_copies == self.copies && copies.iter().all(|c| c.2 == Some(true));
+        let all_in = copies.iter().all(|c| c.2 == Some(true));
         if all_out {
             Presence::No
         } else if all_in {
@@ -1178,7 +1199,14 @@ pub fn build(
         // The trigger's one verdict, from its declarations each judged whole
         // (own guards, own copy of the object): `Yes` a definite trigger row,
         // `May` a may-match whatever the copy count, `No` nothing.
-        let trigger_decls = node_decls(graph, &decl_index, &file_nodes, &sourced, &counters, &r.id);
+        let mut trigger_decls =
+            node_decls(graph, &decl_index, &file_nodes, &sourced, &counters, &r.id);
+        if r.id.object.kind == ObjectKind::Table {
+            trigger_decls.met = graph
+                .object(&r.id.object)
+                .map(|o| o.presence.clone())
+                .unwrap_or_default();
+        }
         let exists = trigger_decls.presence(&loc(&r.id), &preproc_active, &r.preproc_context);
         if exists == Presence::No {
             continue;
@@ -1535,8 +1563,8 @@ fn setup_scope(
     // and the copies of its codeunit in every file of the app, split
     // declarations included), by declaration-node identity: an overload of
     // the same name is another node, never an arm of it. Each arm judged by
-    // `NodeDecls::verdicts` (its own file's `#define`s; with several copies
-    // a true guard decides nothing, ENG-210).
+    // `NodeDecls::verdicts` (its own file's `#define`s; with several live
+    // copies a true guard decides nothing).
     if !decls.decls.is_empty() {
         let arms: Vec<(Option<bool>, gt::SetupScope, bool)> = decls
             .verdicts(at, active)

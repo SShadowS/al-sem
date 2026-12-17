@@ -546,30 +546,42 @@ fn begin_file(root: RawNode, source: &str) {
     });
 }
 
-/// The top-level object declarations, document order: each node, its kind
-/// and whether it sits in an `#if` arm (only some builds declare it).
-/// Descends namespaces and preproc wrappers (which may enclose objects in BC
-/// 24+ / `#if` builds). The one object walk: the lowerer and the
+/// One object of [`object_nodes`]: its node, its kind, whether it sits in an
+/// `#if` arm (only some builds declare it), and the symbols those arms decide.
+type ObjectNodeEntry<'t> = (RawNode<'t>, ObjectKind, bool, Syms);
+
+/// The top-level object declarations, document order: each node, its kind,
+/// whether it sits in an `#if` arm (only some builds declare it) and the
+/// symbols its enclosing arms decide (ENG-652: its routines exist only in those
+/// builds). An arm the enclosing arms decide false holds no object of any build
+/// and is skipped. Descends namespaces and preproc wrappers (which may enclose
+/// objects in BC 24+ / `#if` builds). The one object walk: the lowerer and the
 /// declared-reference pass both read it, so they agree on which objects exist.
 fn object_nodes<'t>(
-    node: RawNode<'t>,
+    children: impl IntoIterator<Item = RawNode<'t>>,
+    source: &str,
     in_arm: bool,
-    out: &mut Vec<(RawNode<'t>, ObjectKind, bool)>,
+    ctx: &[(String, bool)],
+    out: &mut Vec<ObjectNodeEntry<'t>>,
 ) {
-    for child in node.named_children() {
+    for child in children {
         let kind = if child.kind() == RawKind::PreprocSplitDeclaration {
             Some(split_declaration_kind(child))
         } else {
             object_kind_of(child.kind())
         };
         match kind {
-            Some(kind) => out.push((child, kind, in_arm)),
+            Some(kind) => out.push((child, kind, in_arm, ctx.to_vec())),
             None => {
                 // Descend containers that may hold objects (namespace, preproc).
                 if child.kind() == RawKind::NamespaceDeclaration {
-                    object_nodes(child, in_arm, out);
+                    object_nodes(child.named_children(), source, in_arm, ctx, out);
                 } else if is_preproc_wrapper(child) {
-                    object_nodes(child, true, out);
+                    for (syms, live, items) in preproc_branches(child, source, ctx) {
+                        if let (true, Some(inner)) = (live, consistent(ctx, &syms)) {
+                            object_nodes(items, source, true, &inner, out);
+                        }
+                    }
                 }
             }
         }
@@ -586,9 +598,9 @@ fn collect_objects(
     in_arm: bool,
 ) {
     let mut nodes = Vec::new();
-    object_nodes(node, in_arm, &mut nodes);
-    for (child, kind, in_arm) in nodes {
-        let mut o = lower_object(child, kind, source, ir, issues);
+    object_nodes(node.named_children(), source, in_arm, &[], &mut nodes);
+    for (child, kind, in_arm, ctx) in nodes {
+        let mut o = lower_object(child, kind, source, &ctx, ir, issues);
         // ENG-163 (Fable r12 adversarial pass, `e1.al`, `t1.al`): an
         // object only some builds declare (a table extension behind a
         // feature symbol, a table declared once per arm) has its fields
@@ -611,10 +623,10 @@ fn collect_objects(
 pub fn declared_refs_of(root: RawNode, source: &str) -> Vec<crate::ir::ObjectDeclaredRefs> {
     begin_file(root, source);
     let mut nodes = Vec::new();
-    object_nodes(root, false, &mut nodes);
+    object_nodes(root.named_children(), source, false, &[], &mut nodes);
     nodes
         .into_iter()
-        .map(|(node, kind, _)| {
+        .map(|(node, kind, _, _)| {
             let (refs, request_page_tables, host_table_absent) =
                 declared_refs::collect(node, source, kind);
             crate::ir::ObjectDeclaredRefs {
@@ -733,6 +745,7 @@ fn lower_object(
     node: RawNode,
     kind: ObjectKind,
     source: &str,
+    object_ctx: &[(String, bool)],
     ir: &mut Ir,
     issues: &mut Vec<crate::ir::SyntaxIssue>,
 ) -> ObjectDecl {
@@ -753,12 +766,13 @@ fn lower_object(
     let cond_syms = CondIndex::new(node, source);
     let mut routine_nodes = Vec::new();
     // Entries still pending at the object's end dangle and attach to nothing.
+    // ENG-652: every routine exists only in the builds of the object's own arms.
     collect_routines(
         node.named_children().collect(),
         None,
         None,
         false,
-        &[],
+        object_ctx,
         Vec::new(),
         &cond_syms,
         source,
@@ -1044,6 +1058,7 @@ fn lower_object(
         actions,
         // A header split across arms; `collect_objects` adds "in an arm".
         conditional: node.kind() == RawKind::PreprocSplitDeclaration,
+        preproc_context: object_ctx.to_vec(),
         origin: origin_of(node),
     }
 }

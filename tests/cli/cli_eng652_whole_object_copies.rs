@@ -1,0 +1,534 @@
+//! ENG-652: a routine of a whole-object `#if` copy exists only in that copy's builds.
+//! alc 18.0.41 (`/work/.al-sem/engine-notes/eng652/alc`): with `#if X` and `#else` copies of a
+//! table, only the X copy declaring `procedure Insert()`, an unconditional `R.Insert()` binds
+//! that procedure with X set (AL0122 on `if R.Insert() then`) and the platform `Insert` without
+//! it. The lowerer started each routine's walk with no context, so the procedure read as declared
+//! in every build: it hid the platform insert for every call, and `prove writes-table` said a
+//! wrong `no`. A call compiles only where its object exists, so the object's own arms are met
+//! (`ObjectNode::presence`); an extension's are not (alc probe 2: a `#if Y` table extension's
+//! `Insert` hides the platform's only under Y).
+
+use std::path::Path;
+use std::process::Command;
+
+const COPIES: &str = r#"#if X
+table 50652 "WC Entry"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    // Inserts nothing (the platform insert never runs where this hides it).
+    procedure Insert()
+    begin
+    end;
+}
+#else
+table 50652 "WC Entry"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+#endif
+"#;
+
+// One copy only: wherever a call to it compiles, the table and its `Insert` exist.
+const OLD: &str = r#"#if not CLEAN25
+table 50653 "WC Old"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    procedure Insert()
+    begin
+    end;
+
+    procedure Foo()
+    begin
+    end;
+}
+#endif
+table 50658 "WC Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+"#;
+
+const EXTENDED: &str = r#"table 50654 "WC Base"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+#if Y
+tableextension 50655 "WC Ext" extends "WC Base"
+{
+    procedure Insert()
+    begin
+    end;
+}
+#endif
+"#;
+
+// Three copies with no `#else`: some build has none, but each copy declares `Insert`, so
+// wherever the table exists its `Insert` does.
+const THREE: &str = r#"#if A
+table 50656 "WC Three"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    procedure Insert()
+    begin
+    end;
+}
+#elif B
+table 50656 "WC Three"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    procedure Insert()
+    begin
+    end;
+}
+#elif C
+table 50656 "WC Three"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    procedure Insert()
+    begin
+    end;
+}
+#endif
+"#;
+
+const CALLER: &str = r#"codeunit 50657 "WC Mgt"
+{
+    procedure MemberAny()
+    var
+        R: Record "WC Entry";
+    begin
+        R.Insert();
+    end;
+
+    procedure MemberOff()
+    var
+        R: Record "WC Entry";
+    begin
+#if not X
+        R.Insert();
+#endif
+    end;
+
+    procedure MemberOn()
+    var
+        R: Record "WC Entry";
+    begin
+#if X
+        R.Insert();
+#endif
+    end;
+
+    procedure WithAny()
+    var
+        R: Record "WC Entry";
+    begin
+        with R do
+            Insert();
+    end;
+
+    procedure OldMember()
+    var
+        R: Record "WC Old";
+    begin
+        R.Insert();
+    end;
+
+    procedure OldWith()
+    var
+        R: Record "WC Old";
+    begin
+        with R do
+            Insert();
+    end;
+
+    procedure OldWithFoo()
+    var
+        R: Record "WC Old";
+    begin
+        with R do
+            Foo();
+    end;
+
+    local procedure Foo()
+    var
+        L: Record "WC Log";
+    begin
+        L.Insert();
+    end;
+
+    procedure ExtMember()
+    var
+        R: Record "WC Base";
+    begin
+        R.Insert();
+    end;
+
+    procedure ThreeMember()
+    var
+        R: Record "WC Three";
+    begin
+        R.Insert();
+    end;
+}
+"#;
+
+fn write_workspace(ws: &Path, app_json: &str, files: &[(&str, &str)]) {
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(ws.join("app.json"), app_json).unwrap();
+    for (name, text) in files {
+        std::fs::write(ws.join("src").join(name), text).unwrap();
+    }
+}
+
+fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(args)
+        .current_dir(cwd)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "{args:?}: {e}; stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+/// `prove <routine> writes-table:<table>` for each `(routine, table)`, in workspace `ws`
+/// under `cwd`.
+fn writes(cwd: &Path, asks: &[(&str, &str)]) -> Vec<String> {
+    let inv = alsem(
+        cwd,
+        &["fingerprint", "ws", "--inventory-only", "--format", "json"],
+    );
+    asks.iter()
+        .map(|(routine, table)| {
+            let id = inv["payload"]["routineInventory"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["routineName"] == *routine)
+                .unwrap_or_else(|| panic!("precondition: {routine} is in the inventory"))
+                ["stableRoutineId"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let v = alsem(
+                cwd,
+                &[
+                    "prove",
+                    "ws",
+                    &id,
+                    &format!("writes-table:{table}"),
+                    "--deterministic",
+                ],
+            );
+            v["payload"]["result"]["answer"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{routine}: no answer: {v:#}"))
+                .to_string()
+        })
+        .collect()
+}
+
+/// Rows A (`MemberAny`, `WithAny`), B (`MemberOff`), C (`OldMember`), C'' (`OldWith`,
+/// `OldWithFoo`), D
+/// (`MemberOn`), E (`ExtMember`) and F (`ThreeMember`) of the plan
+/// (`/work/.al-sem/engine-notes/eng652/plan.md`). The table's `Insert` writes nothing, so `no`
+/// is "it hides the platform insert in every build of the call", `yes` "the platform insert is
+/// one reading".
+///
+/// Discrimination (2026-12-17): see each assertion's message.
+#[test]
+fn a_whole_object_copys_procedure_exists_only_in_its_builds() {
+    let t = tempfile::tempdir().unwrap();
+    write_workspace(
+        &t.path().join("ws"),
+        r#"{"id":"e652e652-0000-4000-8000-000000000652","name":"ENG652","publisher":"t","version":"1.0.0.0"}"#,
+        &[
+            ("copies.al", COPIES),
+            ("old.al", OLD),
+            ("extended.al", EXTENDED),
+            ("three.al", THREE),
+            ("caller.al", CALLER),
+        ],
+    );
+    let got = writes(
+        t.path(),
+        &[
+            ("MemberAny", "WC Entry"),
+            ("WithAny", "WC Entry"),
+            ("MemberOff", "WC Entry"),
+            ("MemberOn", "WC Entry"),
+            ("OldMember", "WC Old"),
+            ("OldWith", "WC Old"),
+            ("OldWithFoo", "WC Log"),
+            ("ExtMember", "WC Base"),
+            ("ThreeMember", "WC Three"),
+        ],
+    );
+    // All at once, so a break shows each row's answer:
+    // - MemberAny, WithAny, MemberOff `yes`: the X copy's Insert is one reading only, or in no
+    //   build of the call. The lowerer's object arms off (`collect_routines` started with
+    //   `&[]`) makes them `no`, as before ENG-652. (`with R do Insert()` on a record this file
+    //   knows is the record operation `R.Insert()`, not a with-frame name.)
+    // - MemberOn `no`: under `#if X` the X copy's Insert hides the platform's for certain.
+    // - OldMember, OldWith `no`: a single copy's Insert exists wherever the call does.
+    //   `build_conditions` not meeting the object's presence makes them `yes`.
+    // - OldWithFoo `no`: `with R do Foo()` takes the single copy's `Foo`, never the codeunit's
+    //   (which writes `WC Log`). full.rs's with-frame check on the raw context reads it
+    //   unsure: `yes`.
+    // - ExtMember `yes`: a `#if Y` extension's Insert is one reading only. `build_conditions`
+    //   meeting an extension's arms too makes it `no` (the ENG-652 bug again).
+    // - ThreeMember `no`: every copy declares Insert. Without `dedup_objects`' presence over the
+    //   whole run, the routine's opaque entry is not the object's: `yes`.
+    assert_eq!(
+        got,
+        ["yes", "yes", "yes", "no", "no", "no", "no", "yes", "no"],
+        "MemberAny, WithAny, MemberOff, MemberOn, OldMember, OldWith, OldWithFoo, ExtMember, \
+         ThreeMember"
+    );
+}
+
+const DEP_GUID: &str = "e652e652-0000-4000-8000-0000000000de";
+
+/// Rows E' and E'' of the plan: a dependency (built without `CLEAN25`) with a single
+/// `#if not CLEAN25` copy of a table whose `Insert` writes `WD Log`, and a plain
+/// `#if not CLEAN25` table the workspace extends under its own `#if not CLEAN25`. The workspace
+/// defines `CLEAN25`.
+/// - E'': the workspace's `#if CLEAN25` call `R.Insert()` binds the dependency's procedure (the
+///   package has it; its arm is met by its table's presence): a definite `yes` for `WD Log`, as
+///   before ENG-652 (`DepClean`). And `C.P(1)` on the dependency's `#if not CLEAN25` codeunit
+///   picks `P(Integer)` by its argument, as before (`DepOverload`: `P(Text)` writes `WD Log`,
+///   `P(Integer)` nothing). Their arms read against the call's build make the candidates
+///   "build unsure" (ENG-662), never picked by argument types.
+/// - E': the workspace extension's `Insert` exists in no build of the workspace (CLEAN25 is
+///   defined), so the platform insert stays a reading: `yes` for `WD T2`.
+/// - C': E'' also pins that the presence step comes before `same_symbols`: another app's
+///   routine never reads the caller's symbols, yet its table's presence is met. (A bare
+///   `Insert()` inside the dependency's own table binds the procedure by the own-object scope,
+///   which reads neither: tried 2026-12-17, it stayed `no` under every break, so it pins
+///   nothing and is not a row.)
+///
+/// Discrimination (2026-12-17): see each assertion's message.
+#[test]
+fn a_dependencys_whole_object_copy_is_judged_by_its_own_presence() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    write_workspace(
+        &ws,
+        &format!(
+            r#"{{"id":"e652e652-0000-4000-8000-000000000653","name":"ENG652X","publisher":"t","version":"1.0.0.0","runtime":"13.0","preprocessorSymbols":["CLEAN25"],"dependencies":[{{"id":"{DEP_GUID}","name":"Dep652","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+        &[
+            (
+                "ext.al",
+                r#"#if not CLEAN25
+tableextension 50662 "WX Ext" extends "WD T2"
+{
+    procedure Insert()
+    begin
+    end;
+}
+#endif
+"#,
+            ),
+            (
+                "caller.al",
+                r#"codeunit 50660 "WX Mgt"
+{
+    procedure DepClean()
+    var
+        R: Record "WD T";
+    begin
+#if CLEAN25
+        R.Insert();
+#endif
+    end;
+
+    procedure ExtOther()
+    var
+        R: Record "WD T2";
+    begin
+        R.Insert();
+    end;
+
+    procedure DepOverload()
+    var
+        C: Codeunit "WD C";
+    begin
+#if CLEAN25
+        C.P(1);
+#endif
+    end;
+}
+"#,
+            ),
+        ],
+    );
+    let field = r#"[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]"#;
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70652,"Name":"WD T","Fields":{field},"Methods":[{{"Name":"Insert","Parameters":[]}}]}},{{"Id":70653,"Name":"WD Log","Fields":{field}}},{{"Id":70654,"Name":"WD T2","Fields":{field}}}],"Codeunits":[{{"Id":70655,"Name":"WD C","Methods":[]}}],"AppId":"{DEP_GUID}","Name":"Dep652","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    let plain = |id: u32, name: &str| {
+        format!(
+            "table {id} \"{name}\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n"
+        )
+    };
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_Dep652_1.0.0.0.app"),
+        DEP_GUID,
+        "Dep652",
+        "1.0.0.0",
+        &symbols,
+        &[
+            (
+                "src/T.Table.al",
+                r#"#if not CLEAN25
+table 70652 "WD T"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    procedure Insert()
+    var
+        L: Record "WD Log";
+    begin
+        L.Insert();
+    end;
+}
+#endif
+"#,
+            ),
+            ("src/Log.Table.al", &plain(70653, "WD Log")),
+            (
+                "src/C.Codeunit.al",
+                r#"#if not CLEAN25
+codeunit 70655 "WD C"
+{
+    procedure P(a: Integer)
+    begin
+    end;
+
+    procedure P(a: Text)
+    var
+        L: Record "WD Log";
+    begin
+        L.Insert();
+    end;
+}
+#endif
+"#,
+            ),
+            (
+                "src/T2.Table.al",
+                &format!("#if not CLEAN25\n{}#endif\n", plain(70654, "WD T2")),
+            ),
+        ],
+        "",
+    );
+    let got = writes(
+        t.path(),
+        &[
+            ("DepClean", "WD Log"),
+            ("ExtOther", "WD T2"),
+            ("DepOverload", "WD Log"),
+        ],
+    );
+    // All at once, so a break shows each row's answer:
+    // - DepClean, `yes`: the dependency's Insert binds, as before. The presence step run only
+    //   after `same_symbols`, which another app's routine never passes (row C', Opus r1
+    //   P1-1), makes it `unknown`.
+    // - ExtOther, `yes`: the extension's Insert is not in the workspace's build.
+    //   `build_conditions` meeting an extension's arms through any presence makes it `no`.
+    // - DepOverload, `no`: `P(Integer)` by its argument. `routine_outside_build` on the raw
+    //   context (Opus r2 P2-b) leaves both overloads build-unsure, never picked by type.
+    assert_eq!(got, ["yes", "yes", "no"], "DepClean, ExtOther, DepOverload");
+}
+
+/// Row G of the plan, on `alsem events table`: the `#if X` copy has an `OnInsert` trigger, the
+/// `#else` copy none, and the app does not define X: no build runs the trigger. A single
+/// `#if not CLEAN25` copy keeps its trigger for an app that defines CLEAN25: wherever the
+/// table's insert compiles, the table and its trigger exist.
+///
+/// Discrimination (2026-12-17): the lowerer's object arms off fails "G Copies" (the trigger a
+/// may-match: `unknown`, as before ENG-652); `NodeDecls::met` left empty fails "G Old" (the
+/// trigger's arm judged false: `none-observed`).
+#[test]
+fn a_whole_object_copys_trigger_runs_only_in_its_builds() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    write_workspace(
+        &ws,
+        r#"{"id":"e652e652-0000-4000-8000-000000000654","name":"ENG652G","publisher":"t","version":"1.0.0.0","preprocessorSymbols":["CLEAN25"]}"#,
+        &[
+            (
+                "copies.al",
+                r#"#if X
+table 50670 "G Copies"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    trigger OnInsert()
+    begin
+    end;
+}
+#else
+table 50670 "G Copies"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+#endif
+"#,
+            ),
+            (
+                "old.al",
+                r#"#if not CLEAN25
+table 50671 "G Old"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    trigger OnInsert()
+    begin
+    end;
+}
+#endif
+"#,
+            ),
+        ],
+    );
+    let answer = |table: &str| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .args(["events", "table", "--format=json"])
+            .arg(format!("--table={table}"))
+            .arg("--")
+            .arg(&ws)
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        v["tables"][0]["operations"]["insert"].clone()
+    };
+    let copies = answer("G Copies");
+    assert_eq!(copies["answer"], "none-observed", "G Copies: {copies:#}");
+    let old = answer("G Old");
+    assert_eq!(old["answer"], "runs", "G Old: {old:#}");
+}
