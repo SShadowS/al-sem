@@ -5,7 +5,8 @@ __doc__ = """scripts/cdo-before-after: what a change moves on the pinned CDO wor
 
 Usage:
   scripts/cdo-before-after [--ws WS] [--out DIR] [--pattern RE]... [--census]
-                           [--slot-timeout S] [--allow-same] [--dry-run] <base> [<head>]
+                           [--slot-timeout S] [--allow-same] [--fresh-base] [--dry-run]
+                           <base> [<head>]
 
 <base> is a revision; <head> is a revision or `.`, the working tree with its edits
 (the default). Steps, each of which stops the run with a non-zero exit when it fails:
@@ -65,6 +66,20 @@ untimed hold and compares the outputs as everywhere; meta.json has `seconds: nul
 every step, `timed: false` and `timing: "not timed on this host"`, and no `void`. Its
 builds use the number of jobs in this machine's entry, if it has one.
 
+⟨TLS-387⟩ Reuse. The base revision takes a build of the same build inputs (cdo-speed's
+`inputs/`, TLS-379); a revision head never does. Where nothing is timed and without
+--census, the base's outputs are kept in cdo-speed's cache (`ba-base/<key>/`, entries unused
+for 7 days pruned), and a later run with the same key copies them instead of measuring the
+base: the key is the bytes of this script and of the helpers it loads (cdo-speed), the
+binaries' bytes, the commands, the workspace's commit, dirty count and
+edits hash, every `.app` the engine may load (its own and its ancestors' `.alpackages`),
+the engine's environment and its four config files (each by its bytes, or absent). A file
+of an entry that no longer matches its digest drops it. The reused meta.json has
+`reused_from` and this run's own workspace readings, so the VOID check still reads the live
+workspace; report.md says `base: cached from <entry>` on its first lines. --fresh-base
+measures the base anyway and keeps the new outputs. Only a base whose key (its workspace
+readings included) did not move during it is kept.
+
 Limits (review r1, Fable): the equal-binaries check guards two revisions; a
 working-tree head always differs in bytes (its build path is embedded). The VOID check
 sees the workspace's git state, not its gitignored
@@ -90,6 +105,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -225,10 +241,13 @@ def build_side(repo, name, side, logf, out):
     one waits for the slot cannot swap them (review r1, sol). ⟨TLS-308⟩ A revision's
     are this run's verified copies (cdo-speed's `cached_binary`); the working tree's
     target is checked first (`heal`) and its binaries copied only as cargo left them
-    (target_heal.snapshot). ⟨TLS-357⟩ Each side builds with the grammar it names."""
+    (target_heal.snapshot). ⟨TLS-357⟩ Each side builds with the grammar it names.
+    ⟨TLS-387⟩ The BASE takes a build of the same build inputs (TLS-379's `by_inputs`); a
+    revision head never does (its outputs are the change being measured)."""
     if side["rev"] != ".":
         exe, _ = speed.cached_binary(repo, side["sha"], logf, extra=("aldump",),
-                                     may_build=lambda: may_build(repo), side=f"the {name}")
+                                     may_build=lambda: may_build(repo), side=f"the {name}",
+                                     by_inputs=name == "base")
         return os.path.dirname(exe)
     log("building the working tree (release-fast, alsem + aldump)")
     target = head_target(repo)
@@ -383,6 +402,174 @@ def ws_state(ws):
     return (git(ws, "rev-parse", "HEAD"),
             len([ln for ln in git(ws, "status", "--porcelain").splitlines() if ln]),
             h.hexdigest())
+
+
+# ⟨TLS-387⟩ The base report cache: on a host that times nothing, a base's outputs are kept
+# under the cdo-speed cache, keyed by everything they read, and a later run on the same key
+# copies them instead of measuring the base again (`base_key`, `take_base`, `keep_base`).
+BASE_CACHE_VERSION = "tls387-v1"
+BASE_ENTRY_DAYS = 7
+# The environment the engine reads (src/, crates/: env::var names), as `child_env` passes it.
+ENGINE_ENV_PREFIXES = ("ALSEM_", "AL_SEM_", "ALCH_")
+ENGINE_ENV_NAMES = ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TREE_SITTER_AL_PATH")
+
+
+def package_folders(ws):
+    """Every `.alpackages` folder the engine may read for workspace `ws`: the mirror of
+    src/dependencies.rs's `package_cache_scope` (its own, then, unless `ws` holds .git, each
+    ancestor's, stopping after one holding .git or after eight)."""
+    out = [os.path.join(ws, ".alpackages")]
+    if os.path.exists(os.path.join(ws, ".git")):
+        return out
+    cur = ws
+    for _ in range(8):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+        out.append(os.path.join(cur, ".alpackages"))
+        if os.path.exists(os.path.join(cur, ".git")):
+            break
+    return out
+
+
+def config_paths(ws):
+    """The config files the engine reads (src/config.rs, src/state_paths.rs): the global one
+    and its pre-rename fallback, the workspace's and its pre-rename fallback."""
+    home = os.path.expanduser("~")
+    return [os.path.join(home, ".al-sem", "config.json"),
+            os.path.join(home, ".al-call-hierarchy", "config.json"),
+            os.path.join(ws, ".al-sem.json"), os.path.join(ws, ".al-call-hierarchy.json")]
+
+
+def base_key(bindir, ws):
+    """⟨TLS-387⟩ The base report cache's key: this script's and its loaded helpers' bytes,
+    the binaries' bytes, the commands, the
+    workspace's (commit, dirty count, edits hash), every `.app` the engine may load (git does
+    not see them), the engine's environment and its four config files (each by its bytes or
+    `absent`; the edits hash skips ignored files). None when an input cannot be read."""
+    h = hashlib.sha256()
+
+    def put(tag, data):
+        data = data.encode() if isinstance(data, str) else data
+        h.update(f"{tag}\0{len(data)}\0".encode() + data)
+
+    try:
+        put("version", BASE_CACHE_VERSION)
+        # The code that measured it: this script and every module it loaded from scripts/
+        # (cdo-speed and what that loads), by bytes. An edit of any of them misses.
+        code = {os.path.abspath(__file__), os.path.join(HERE, "cdo-speed")}
+        code.update(os.path.abspath(m.__file__) for m in list(sys.modules.values())
+                    if isinstance(getattr(m, "__file__", None), str)
+                    and os.path.dirname(os.path.abspath(m.__file__)) == HERE)
+        for p in sorted(code):
+            put("code:" + os.path.basename(p), sha256(p))
+        for b in ("alsem", "aldump"):
+            put(b, sha256(os.path.join(bindir, b)))
+        put("runs", json.dumps([[n, f(ws, "<out>")] for n, f in RUNS.items()]
+                               + [["callgraph-stats", ["--program-call-graph-stats", ws]]]))
+        put("workspace", json.dumps(ws_state(ws)))
+        for folder in package_folders(ws):
+            if not os.path.isdir(folder):
+                put("no-folder", folder)
+                continue
+            for n in sorted(os.listdir(folder)):
+                if os.path.splitext(n)[1] == ".app":  # src/dependencies.rs is_app_file
+                    p = os.path.join(folder, n)
+                    put("app:" + p, sha256(p) if os.path.isfile(p) else "not-a-file")
+        env = speed.child_env()
+        put("env", json.dumps(sorted((k, v) for k, v in env.items()
+                                     if k.startswith(ENGINE_ENV_PREFIXES)
+                                     or k in ENGINE_ENV_NAMES)))
+        for p in config_paths(ws):
+            if os.path.exists(p):
+                with open(p, "rb") as f:
+                    put("config:" + p, f.read())
+            else:
+                put("absent:" + p, "")
+    except (OSError, subprocess.CalledProcessError) as e:
+        log(f"base: no cache key ({e}): measured")
+        return None
+    return h.hexdigest()
+
+
+def _base_entry(key):
+    return os.path.join(speed.cache_root(), "ba-base", key)
+
+
+def take_base(repo, key, bindir, ws, out):
+    """⟨TLS-387⟩ Copy the cached base outputs of `key` into `out/base/` and write its
+    meta.json with this run's binary path and fresh workspace readings (the VOID check reads
+    the live workspace). The entry is (origin, file digests): a missing or changed file drops
+    it. Returns the origin, or None (a miss: measure)."""
+    entry = _base_entry(key)
+    root = speed.cache_root()
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, "lock"), "w") as lock:
+        speed.take_cache_lock(repo, lock)
+        try:
+            origin = _read_json(os.path.join(entry, "origin.json"))
+            digests = _read_json(os.path.join(entry, "files.json"))
+        except (OSError, ValueError):
+            return None
+        d = os.path.join(out, "base")
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        for name, want in sorted(digests.items()):
+            src = os.path.join(entry, name)
+            try:
+                shutil.copyfile(src, os.path.join(d, name))
+                got = sha256(os.path.join(d, name))
+            except OSError:
+                got = None
+            if got != want:
+                log(f"base: the cached entry {key[:12]} has a missing or changed {name}: "
+                    "dropped, measured")
+                shutil.rmtree(entry, ignore_errors=True)
+                shutil.rmtree(d, ignore_errors=True)
+                return None
+        os.utime(entry)
+    meta = _read_json(os.path.join(d, "meta.json"))
+    readings = ws_state(ws)
+    meta.update(alsem=os.path.join(bindir, "alsem"), reused_from=origin)
+    (meta["workspace_sha"], meta["workspace_dirty_paths"], meta["workspace_edits"]) = readings
+    (meta["workspace_sha_after"], meta["workspace_dirty_paths_after"],
+     meta["workspace_edits_after"]) = readings
+    _write_json(os.path.join(d, "meta.json"), meta)
+    return origin
+
+
+def keep_base(repo, key, out):
+    """⟨TLS-387⟩ Keep `out/base/` (a measured side: every command exited 0, its readings
+    agreed) as the entry of `key`, replacing one there; prune entries unused for
+    BASE_ENTRY_DAYS. Under the cache lock, through a temp folder and a rename. A failure only
+    costs a later run its reuse."""
+    d = os.path.join(out, "base")
+    root = speed.cache_root()
+    parent = os.path.join(root, "ba-base")
+    try:
+        with open(os.path.join(root, "lock"), "w") as lock:
+            speed.take_cache_lock(repo, lock)
+            os.makedirs(parent, exist_ok=True)
+            cutoff = time.time() - BASE_ENTRY_DAYS * 86400
+            for name in os.listdir(parent):
+                p = os.path.join(parent, name)
+                if os.path.getmtime(p) < cutoff:
+                    shutil.rmtree(p, ignore_errors=True)
+            tmp = tempfile.mkdtemp(dir=parent, prefix=".incoming-")
+            digests = {}
+            for name in sorted(os.listdir(d)):
+                shutil.copyfile(os.path.join(d, name), os.path.join(tmp, name))
+                digests[name] = sha256(os.path.join(tmp, name))
+            _write_json(os.path.join(tmp, "files.json"), digests)
+            _write_json(os.path.join(tmp, "origin.json"),
+                        {"run": out, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+            entry = _base_entry(key)
+            shutil.rmtree(entry, ignore_errors=True)
+            os.rename(tmp, entry)
+        log(f"base: outputs kept for a later run ({key[:12]})")
+    except OSError as e:
+        log(f"base: outputs not kept for a later run: {e}")
 
 
 def measure(name, bindir, ws, out, census, timed):
@@ -572,6 +759,15 @@ def compare(out, patterns, census):
 def render(rep, base, head):
     """report.md: the moves first; an unmoved part says so in one line."""
     md = [f"# CDO before/after: {base['label']} -> {head['label']}", ""]
+    # ⟨TLS-387⟩ First, so a reader always sees what the base side is.
+    if rep.get("base_cached_from"):
+        c = rep["base_cached_from"]
+        md.append(f"- base: cached from {c['entry'][:12]} (measured by run {c['run']}, "
+                  f"{c['at']}; same binaries, workspace, packages, settings and config)")
+    if rep.get("base_binary_from"):
+        md.append("- base binaries: " + ", ".join(
+            f"{b} from {o[:10]}'s build (the same build inputs)"
+            for b, o in sorted(rep["base_binary_from"].items())))
     for side, m in (("base", rep["base"]), ("head", rep["head"])):
         md.append(f"- {side}: {m['version']} | alsem {m['alsem_sha256'][:12]} | ws "
                   f"{m['workspace_sha'][:12]} dirty={m['workspace_dirty_paths']} | "
@@ -674,6 +870,9 @@ def main():
     ap.add_argument("--census", action="store_true")
     ap.add_argument("--slot-timeout", type=int)
     ap.add_argument("--allow-same", action="store_true")
+    ap.add_argument("--fresh-base", action="store_true",
+                    help="measure the base even when its outputs are cached (and keep the new "
+                         "ones)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     timed = speed.no_timed_host() is None
@@ -761,19 +960,39 @@ def main():
                 src = census_src(repo, side)
                 census[name] = (build_census(name, side, src, repo, logf, out), src)
 
+    # ⟨TLS-387⟩ The base's outputs from the cache: only where nothing is timed (its seconds
+    # would count) and never with the census (its own build and test).
+    key = None if timed or a.census else base_key(dirs["base"], ws)
+    reused = None
+    if key and not a.fresh_base:
+        reused = take_base(repo, key, dirs["base"], ws, out)
+        if reused:
+            log(f"base: cached from {key[:12]} (run {reused['run']}, {reused['at']}): not "
+                "measured again (--fresh-base to measure it)")
     # ⟨TLS-327⟩ Built: quiet for the rest of the run (as cdo-speed), or a holder's drain
     # counts this entry while it queues for the slot that holder has.
     speed.quiet(repo, "on", "before the hold for the measuring")
     owned = take_slot(f"before-after {base['label']}..{head['label']}", a.slot_timeout, timed)
     try:
         for name in ("base", "head"):
+            if name == "base" and reused:
+                continue
             measure(name, dirs[name], ws, out, census.get(name), timed)
     finally:
         if owned:
             subprocess.run(["bash", os.path.join(HERE, "cdo-slot"), "release"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Kept only when the key read after the side is the key read before it: nothing it reads
+    # moved (the workspace readings are part of the key).
+    if key and not reused:
+        if base_key(dirs["base"], ws) == key:
+            keep_base(repo, key, out)
+        else:
+            log("base: an input moved during the base's commands: its outputs are not kept")
 
     rep = compare(out, a.pattern, a.census)
+    rep["base_cached_from"] = reused and dict(reused, entry=key)
+    rep["base_binary_from"] = speed.SEEDED.get(os.path.join(dirs["base"], "alsem"))
     _write_json(os.path.join(out, "report.json"), rep)
     md = render(rep, base, head)
     with open(os.path.join(out, "report.md"), "w") as f:
