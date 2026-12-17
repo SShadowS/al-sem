@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-385: cdo-gate's inputs report, the TLS-376 review items)
+
+The inputs report (`<git common dir>/cdo-pass/inputs-report.jsonl`) stays report-only: no
+verdict, exit code, skip or pass record depends on it.
+- **Each phase's line is written as the phase ends**, so a stopped run keeps the phases that
+  ended. `run_rc` and `inputs_moved` are null in a phase line and move to a new `end` line
+  (`event: "end"`, with `phases`). A run with a `start` line and no `end` line was stopped:
+  its phase lines still count, with `inputs_moved` unknown. A phase that never ended gets its
+  `missing` line from the end line's step.
+- **No inputs key when a cargo config names a file or program** the key does not hold:
+  `path`, `paths`, `directory`, `include`, `rustc`, `rustc-wrapper`,
+  `rustc-workspace-wrapper`, `rustdoc`, `linker`, `ar`, `runner`, a `[patch]`, `[replace]` or
+  `[source]` table, an `[env]` entry with `relative = true`, or a config that does not parse.
+  Only the tables cargo applies to the gate's build are judged: everything outside
+  `[target.*]`, `[target.<host triple>]` and every `[target.'cfg(...)']` (not evaluated). A
+  foreign triple's table (the repo's own `x86_64-pc-windows-msvc` linker) keeps the key. The
+  gate builds for the host only: target_heal stops it before any build when a config sets
+  `build.target`, so no `build.target` triple is judged. A phase whose command passes
+  `--target` for another triple has no key (`cdo-gate --ikey-target <triple> <command>` asks
+  that check alone).
+- **Pass records are published and pruned under `cdo-pass/records.lock`** (10 s wait), so one
+  run's 30-day prune never removes a record another run just published. A lock not taken
+  skips that publish or prune with a warning.
+- **The report never fills the disk:** no line or inputs record is written with less than
+  1 GiB free in `cdo-pass/`, nor to a report over 64 MiB. Lines and records not written are
+  counted: each later line, and the end line, carries `dropped`, and the run prints the count
+  after its summary.
+- **A memory kill is laid on the phases it happened in:** each phase reads the container's
+  `oom_kill` count at its start and end. A phase reads `oom` only when the count rose in its
+  own window (overlapping phases share theirs); one that failed with no kill there reads
+  `fail` and is judged. The run's own OOM verdict is unchanged.
+- Fixed with it: an unwritable report line was neither warned about nor counted (bash's `!`
+  does not negate a command whose redirection failed).
+
 ### Added (ENG-687: a test pins `firstHop`'s order)
 
 - `alsem query effects` and `query touches` name, for a row the routine reaches through a call, its
