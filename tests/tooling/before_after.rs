@@ -286,6 +286,8 @@ impl Ba {
     /// here, so one folder; a build made it), with its binaries forgotten.
     fn forget_cached(&self) -> PathBuf {
         std::fs::remove_dir_all(self.path("cache/bin")).unwrap();
+        // ⟨TLS-379⟩ A base also takes a build kept by its build inputs.
+        let _ = std::fs::remove_dir_all(self.path("cache/inputs"));
         let target = std::fs::read_dir(self.path("cache/build"))
             .unwrap()
             .map(|e| e.unwrap().path())
