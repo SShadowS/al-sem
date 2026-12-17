@@ -821,6 +821,8 @@ impl<'a> RecRefFlow<'a> {
             let w = arg.clone();
             let seen = arg_reach(&self.facts[i], cs);
             let mut out = entry.get(&w).cloned().unwrap_or_else(empty_val);
+            // A timeline's order varies between runs (one key, two processes): read it
+            // order-insensitively, as this union does.
             for (u, q, val) in &timeline {
                 if *u == w && seen(*q) {
                     out = union_val(&out, val);

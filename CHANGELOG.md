@@ -144,8 +144,14 @@ verdict, exit code, skip or pass record depends on it.
   ENG-683 needs. Within a round's fixed point, as before, a recursion that learns more on a later
   run is covered by the evaluation's rounds. In the shapes tested it widens answers and loses no
   table the code can hold: a recursion feeding the nested call, or a condition, was reached by
-  today's rule too (tests with a control show it). Prove/explain answers on CDO and DO: see the
-  measurement below (pending).
+  today's rule too (tests with a control show it).
+- Measured on CDO and DO, with prove, explain, digest and query effects on the five cdo-speed
+  round roots and the three other routines of the budget-exhausted chain, and query touches on
+  three of them (an uncommitted probe that dumped every G34 evaluation key and answer, the same
+  probe code on both sides): every key the base reached, the head reached too (106 on CDO, 107 on
+  DO), and every answer is equal; no answer widened. The commands' outputs are byte-identical
+  (35 of 35 on each workspace). The per-key starts cost 6.2 KiB per evaluation on average, at
+  most 22.4 KiB, freed when it ends. Speed: see below (pending).
 
 ### Added (ENG-687: a test pins `firstHop`'s order)
 
