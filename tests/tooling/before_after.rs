@@ -45,7 +45,7 @@ build)
   prev=""
   for a in "$@"; do
     if [ "$prev" = --bin ]; then
-      printf 'exec "%s" %s %s "$@"\n' "$BA_STUB" "$a" "$side" | elf_stub_to "$CARGO_TARGET_DIR/release-fast/$a"
+      printf 'BA_SELF="$0" exec "%s" %s %s "$@"\n' "$BA_STUB" "$a" "$side" | elf_stub_to "$CARGO_TARGET_DIR/release-fast/$a"
     fi
     prev=$a
   done ;;
@@ -69,6 +69,11 @@ esac
 /// The stub behind every built binary: `<tool> <side> <args>`, answering from
 /// `$BA_FIX/<side>/`. `fail-<tool>-<first arg>` there makes that command exit 3;
 /// `dirty-ws` makes `aldump` leave a file in the workspace (the input moving);
+/// ⟨TLS-387⟩ `edit-pkg` makes it append to the workspace's `.alpackages/x.app`,
+/// `restore-ws` check `a.txt` out again, `touch-pkg` touch `.alpackages/x.app` (a write
+/// that leaves its bytes), `add-config` write `~/.al-sem/config.json`, `transient-pkg` make
+/// and remove the workspace's parent's `.alpackages`, `edit-self` append to the running
+/// binary (`BA_SELF`, its path);
 /// `sleep-line` makes it append a suspend line of that second to the fake host
 /// suspend log (`CDO_SLEEP_LOG`, TLS-190); `sleep-line-old` one that ended 10
 /// minutes before (900..600 s ago: far outside every window of the run, so load
@@ -84,6 +89,11 @@ case "$tool $1" in
 "alsem fingerprint") echo "slot: $(bash "$BA_SLOT" status 2>&1)" >> "$BA_LOG"; while [ $# -gt 0 ]; do [ "$1" = --out ] && cp "$F/fingerprint.json" "$2"; shift; done ;;
 "alsem analyze") case " $* " in *" --scope all "*) cat "$F/analyze-all.json" ;; *) cat "$F/analyze-primary.json" ;; esac ;;
 "aldump --program-call-graph-stats") cat "$F/stats.json"; [ -f "$F/dirty-ws" ] && touch "$2/moved.txt"; [ -f "$F/edit-ws" ] && echo again >> "$2/a.txt"
+  [ -f "$F/edit-pkg" ] && echo again >> "$2/.alpackages/x.app"; [ -f "$F/restore-ws" ] && git -C "$2" checkout -q -- a.txt
+  [ -f "$F/touch-pkg" ] && touch "$2/.alpackages/x.app"
+  [ -f "$F/add-config" ] && mkdir -p "$HOME/.al-sem" && echo '{}' > "$HOME/.al-sem/config.json"
+  [ -f "$F/transient-pkg" ] && mkdir "$2/../.alpackages" && rmdir "$2/../.alpackages"
+  [ -f "$F/edit-self" ] && echo '#' >> "$BA_SELF"
   if [ -f "$F/sleep-line" ]; then t=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     printf '{"suspended":"%s","resumed":"%s","seconds":0,"kind":"suspend"}\n' "$t" "$t" >> "$CDO_SLEEP_LOG"; fi
   if [ -f "$F/sleep-line-old" ]; then now=$(date +%s)
@@ -584,6 +594,8 @@ fn before_after_reports_what_moved_and_caches_both_binaries() {
     // A second run builds no binary; with only cdo-speed's alsem cached for a
     // commit, only its aldump is built.
     std::fs::remove_file(t.path(&format!("{}/aldump", t.bin(&t.c1)))).unwrap();
+    // ⟨TLS-387⟩ The base would take it from the build-inputs cache instead.
+    std::fs::remove_dir_all(t.path("cache/inputs")).unwrap();
     t.clear_log();
     let (code, text) = t.run(&["--out", &out, &t.c1, &t.c2], &[]);
     assert_eq!(code, Some(0), "{text}");
@@ -1819,4 +1831,424 @@ impl Drop for Hold {
     fn drop(&mut self) {
         self.end();
     }
+}
+
+/// ⟨TLS-387⟩ An untimed run (off x86-64) with `args` (`--out` from `out`, then `base`,
+/// `head`): (how many engine commands ran for `side`, the output). Panics unless it exits 0.
+fn untimed(
+    t: &Ba,
+    out: &str,
+    args: &[&str],
+    base: &str,
+    head: &str,
+    side: &str,
+    env: &[(&str, &str)],
+) -> (usize, String) {
+    t.clear_log();
+    let o = t.out(out);
+    let mut all = vec!["--out", o.as_str()];
+    all.extend_from_slice(args);
+    all.extend([base, head]);
+    let (code, text) = t.run_on("aarch64", "repo", &all, env);
+    assert_eq!(code, Some(0), "{out}: {text}");
+    let runs = t
+        .log()
+        .lines()
+        .filter(|l| {
+            [format!("alsem {side} "), format!("aldump {side} ")]
+                .iter()
+                .any(|p| l.starts_with(p.as_str()))
+        })
+        .filter(|l| !l.contains("--version"))
+        .count();
+    (runs, text)
+}
+
+/// ⟨TLS-387⟩ The cache's entries (`cache/ba-base/`).
+fn base_entries(t: &Ba) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(t.path("cache/ba-base"))
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| !n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// ⟨TLS-387⟩ Where nothing is timed, a second run on the same key copies the base's outputs
+/// instead of measuring them (no base command runs), says so on report.md's first lines, and
+/// compares exactly as before. Each key input changed alone measures the base again: a
+/// workspace edit, a `.app` (the workspace's and an ancestor's `.alpackages`), another base
+/// binary, an engine setting, each of the four config files, this script or cdo-speed.
+/// Never with --census, with
+/// --fresh-base, or on a timed host (x86-64).
+///
+/// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls387/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn before_after_reuses_a_base_of_the_same_key_where_nothing_is_timed() {
+    let t = Ba::new();
+    let (c1, c2) = (t.c1.clone(), t.c2.clone());
+    // As in a real workspace, git ignores the packages and the workspace's config: only the
+    // key's own entries for them can see a change there (the edits hash cannot).
+    std::fs::write(
+        t.path("ws/.gitignore"),
+        ".alpackages/\n.al-sem.json\n.al-call-hierarchy.json\nGenerated.al\nout-in/\n",
+    )
+    .unwrap();
+    // A tracked link to a file outside: git sees the link, never its target's bytes.
+    std::fs::write(t.path("outside.al"), "1\n").unwrap();
+    std::os::unix::fs::symlink(t.path("outside.al"), t.path("ws/link.al")).unwrap();
+    t.commit("ws");
+    let (n, text) = untimed(&t, "o1", &[], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "the first run measures the base: {text}");
+    assert_eq!(t.report("o1")["base_cached_from"], Value::Null);
+    assert_eq!(base_entries(&t).len(), 1, "{text}");
+
+    let (n, text) = untimed(&t, "o2", &[], &c1, &c2, "A", &[]);
+    assert_eq!(n, 0, "the same key: no base command: {text}");
+    let (r1, r2) = (t.report("o1"), t.report("o2"));
+    for k in ["findings", "histogram", "void"] {
+        assert_eq!(r1[k], r2[k], "{k}: the comparison is the measured one's");
+    }
+    assert_eq!(r2["base_cached_from"]["entry"], json!(base_entries(&t)[0]));
+    assert!(
+        r2["base"]["reused_from"]["run"].is_string(),
+        "{}",
+        r2["base"]
+    );
+    let md = t.read("o2/report.md");
+    let head: Vec<&str> = md.lines().take(4).collect();
+    assert!(
+        head.iter().any(|l| l.starts_with("- base: cached from ")),
+        "first lines: {head:?}"
+    );
+
+    // Never: --census, --fresh-base, a timed host.
+    let (n, text) = untimed(&t, "o3", &["--census"], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "--census: {text}");
+    let (n, text) = untimed(&t, "o4", &["--fresh-base"], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "--fresh-base: {text}");
+    t.clear_log();
+    let o = t.out("o5");
+    let (code, text) = t.run(&["--out", &o, &c1, &c2], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        t.log()
+            .lines()
+            .filter(|l| l.starts_with("aldump A "))
+            .count(),
+        1,
+        "a timed host measures the base: {text}"
+    );
+
+    // Each key input changed alone: measured, then cached again on the next run.
+    let home = t.path("home");
+    let ws = t.path("ws");
+    type Change<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let outside = t.path("outside.al");
+    let copy = t.path("copy.app");
+    let changes: [Change; 12] = [
+        (
+            "a workspace edit",
+            Box::new(|| std::fs::write(ws.join("b.txt"), "b\n").unwrap()),
+        ),
+        (
+            // The same files, another commit: the outputs may carry the commit.
+            "a new workspace commit",
+            Box::new(|| {
+                t.git("ws", &["commit", "-q", "--allow-empty", "-m", "e"]);
+            }),
+        ),
+        (
+            "an ignored file",
+            Box::new(|| std::fs::write(ws.join("Generated.al"), "g\n").unwrap()),
+        ),
+        (
+            "a linked file's target",
+            Box::new(|| std::fs::write(&outside, "2\n").unwrap()),
+        ),
+        (
+            "a new .app",
+            Box::new(|| {
+                std::fs::create_dir_all(ws.join(".alpackages")).unwrap();
+                std::fs::write(ws.join(".alpackages/x.app"), "1").unwrap();
+            }),
+        ),
+        (
+            "a changed .app",
+            Box::new(|| std::fs::write(ws.join(".alpackages/x.app"), "2").unwrap()),
+        ),
+        (
+            "a .app linked to an identical copy",
+            Box::new(|| {
+                std::fs::write(&copy, "2").unwrap();
+                std::fs::remove_file(ws.join(".alpackages/x.app")).unwrap();
+                std::os::unix::fs::symlink(&copy, ws.join(".alpackages/x.app")).unwrap();
+            }),
+        ),
+        (
+            "~/.al-sem/config.json",
+            Box::new(|| {
+                std::fs::create_dir_all(home.join(".al-sem")).unwrap();
+                std::fs::write(home.join(".al-sem/config.json"), "{}").unwrap();
+            }),
+        ),
+        (
+            "~/.al-call-hierarchy/config.json",
+            Box::new(|| {
+                std::fs::create_dir_all(home.join(".al-call-hierarchy")).unwrap();
+                std::fs::write(home.join(".al-call-hierarchy/config.json"), "{}").unwrap();
+            }),
+        ),
+        (
+            "<ws>/.al-sem.json",
+            Box::new(|| std::fs::write(ws.join(".al-sem.json"), "{}").unwrap()),
+        ),
+        (
+            "<ws>/.al-call-hierarchy.json",
+            Box::new(|| std::fs::write(ws.join(".al-call-hierarchy.json"), "{}").unwrap()),
+        ),
+        (
+            "a config file's bytes",
+            Box::new(|| std::fs::write(ws.join(".al-sem.json"), "{ }").unwrap()),
+        ),
+    ];
+    for (i, (what, change)) in changes.iter().enumerate() {
+        change();
+        let (n, text) = untimed(&t, &format!("k{i}a"), &[], &c1, &c2, "A", &[]);
+        assert_eq!(n, 4, "{what}: measured again: {text}");
+        let (n, text) = untimed(&t, &format!("k{i}b"), &[], &c1, &c2, "A", &[]);
+        assert_eq!(n, 0, "{what}: then cached: {text}");
+    }
+    // The code that measured it: this script and cdo-speed (the helper it loads).
+    for s in ["cdo-before-after", "cdo-speed"] {
+        let p = t.path(&format!("repo/scripts/{s}"));
+        let mut text = std::fs::read_to_string(&p).unwrap();
+        text.push_str("\n# an edit\n");
+        std::fs::write(&p, text).unwrap();
+        let (n, text) = untimed(&t, &format!("{s}-a"), &[], &c1, &c2, "A", &[]);
+        assert_eq!(n, 4, "{s} edited: measured again: {text}");
+        let (n, text) = untimed(&t, &format!("{s}-b"), &[], &c1, &c2, "A", &[]);
+        assert_eq!(n, 0, "{s} edited: then cached: {text}");
+    }
+    let (n, text) = untimed(
+        &t,
+        "env",
+        &[],
+        &c1,
+        &c2,
+        "A",
+        &[("AL_SEM_REACH_WORKERS", "3")],
+    );
+    assert_eq!(n, 4, "an engine setting: {text}");
+    // Another base binary (side C builds other bytes; its outputs equal B's).
+    let c3 = t.commit_side("C", "untrusted in app X: 8");
+    let (n, text) = untimed(&t, "c3", &[], &c3, &c2, "C", &[]);
+    assert_eq!(n, 4, "another base binary: {text}");
+
+    // An ancestor's .alpackages: the workspace is a folder inside its git checkout.
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    std::fs::write(ws.join("sub/s.txt"), "s\n").unwrap();
+    t.commit("ws");
+    let sub = ws.join("sub");
+    let sub = sub.to_str().unwrap();
+    let (n, text) = untimed(&t, "s1", &["--ws", sub], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "{text}");
+    let (n, text) = untimed(&t, "s2", &["--ws", sub], &c1, &c2, "A", &[]);
+    assert_eq!(n, 0, "precondition: cached for the sub-workspace: {text}");
+    std::fs::write(ws.join(".alpackages/y.app"), "y").unwrap();
+    let (n, text) = untimed(&t, "s3", &["--ws", sub], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "an ancestor's .app: {text}");
+    let (n, text) = untimed(&t, "s4", &["--ws", sub], &c1, &c2, "A", &[]);
+    assert_eq!(n, 0, "precondition: cached again: {text}");
+    // Outside the sub-workspace's tree: only the package part of the key sees its bytes.
+    std::fs::write(ws.join(".alpackages/y.app"), "z").unwrap();
+    let (n, text) = untimed(&t, "s5", &["--ws", sub], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "an ancestor's .app's bytes: {text}");
+
+    // An --out inside the workspace (the engine reads there): never a key.
+    let inside = ws.join("out-in");
+    let inside = inside.to_str().unwrap();
+    for _ in 0..2 {
+        t.clear_log();
+        let (code, text) = t.run_on("aarch64", "repo", &["--out", inside, &c1, &c2], &[]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(text.contains("--out is inside the workspace"), "{text}");
+        assert!(!text.contains("cached from"), "{text}");
+    }
+    std::fs::remove_dir_all(ws.join("out-in")).unwrap();
+
+    // A package folder made and removed during the base (an ancestor's, outside the walked
+    // tree): its parent's write stamp voids the run.
+    std::fs::create_dir_all(ws.join("sub/deep")).unwrap();
+    std::fs::write(ws.join("sub/deep/d.txt"), "d\n").unwrap();
+    t.commit("ws");
+    let deep = ws.join("sub/deep");
+    let deep = deep.to_str().unwrap();
+    std::fs::write(t.path("fix/A/transient-pkg"), "").unwrap();
+    let o = t.out("tp");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--ws", deep, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/A/transient-pkg")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(text.contains("sub was written"), "{text}");
+
+    // Source dependencies (trees outside the workspace): never a key.
+    std::fs::write(ws.join("al-sem.dependencies.json"), "[]").unwrap();
+    for o in ["sd1", "sd2"] {
+        let (n, text) = untimed(&t, o, &[], &c1, &c2, "A", &[]);
+        assert_eq!(n, 4, "source dependencies: {text}");
+        assert!(text.contains("source dependencies"), "{text}");
+    }
+}
+
+/// ⟨TLS-387⟩ Only a base whose key did not move is kept (a workspace that moves during the
+/// base's commands keeps nothing); a cached entry whose file changed is dropped and the base
+/// measured again; the BASE takes a build of the same build inputs (TLS-379), a revision
+/// head never does.
+///
+/// Proofs: /work/.al-sem/tools-notes/tls387/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn before_after_keeps_only_a_settled_base_and_checks_what_it_reuses() {
+    let t = Ba::new();
+    let (c1, c2) = (t.c1.clone(), t.c2.clone());
+    // The workspace moves during the base (aldump edits it): VOID, and nothing kept.
+    std::fs::write(t.path("fix/A/edit-ws"), "").unwrap();
+    let o = t.out("moved");
+    let (code, text) = t.run_on("aarch64", "repo", &["--out", &o, &c1, &c2], &[]);
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(text.contains("its outputs are not kept"), "{text}");
+    assert_eq!(base_entries(&t), Vec::<String>::new(), "{text}");
+    std::fs::remove_file(t.path("fix/A/edit-ws")).unwrap();
+    t.git("ws", &["checkout", "-q", "--", "a.txt"]);
+
+    // A changed file in an entry: dropped, measured again.
+    let (n, text) = untimed(&t, "a", &[], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "{text}");
+    let entry = t.path(&format!("cache/ba-base/{}", base_entries(&t)[0]));
+    std::fs::write(entry.join("analyze-primary.json"), "{}").unwrap();
+    let (n, text) = untimed(&t, "b", &[], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "a changed cached file is not reused: {text}");
+    assert!(
+        text.contains("has a missing or changed analyze-primary.json"),
+        "{text}"
+    );
+    let (n, text) = untimed(&t, "c", &[], &c1, &c2, "A", &[]);
+    assert_eq!(n, 0, "the fresh outputs were kept: {text}");
+
+    // A package git does not see moves during a run that reused its base (the head's aldump
+    // edits it): the key read at the end voids the run.
+    std::fs::write(t.path("ws/.gitignore"), ".alpackages/\n").unwrap();
+    t.commit("ws");
+    std::fs::create_dir_all(t.path("ws/.alpackages")).unwrap();
+    std::fs::write(t.path("ws/.alpackages/x.app"), "1").unwrap();
+    let (n, text) = untimed(&t, "p1", &[], &c1, &c2, "A", &[]);
+    assert_eq!(n, 4, "{text}");
+    std::fs::write(t.path("fix/B/edit-pkg"), "").unwrap();
+    t.clear_log();
+    let o = t.out("p2");
+    let (code, text) = t.run_on("aarch64", "repo", &["--out", &o, &c1, &c2], &[]);
+    std::fs::remove_file(t.path("fix/B/edit-pkg")).unwrap();
+    assert!(text.contains("cached from"), "precondition: reused: {text}");
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(text.contains("an input the engine reads moved"), "{text}");
+
+    // A config file that appears during the run (the head's aldump writes it): the stamps
+    // read at the end name a file the first read did not have.
+    std::fs::write(t.path("fix/B/add-config"), "").unwrap();
+    let o = t.out("q1");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/B/add-config")).unwrap();
+    std::fs::remove_file(t.path("home/.al-sem/config.json")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(text.contains("config.json was written"), "{text}");
+    assert!(!text.contains("outputs kept"), "{text}");
+
+    // The base's aldump rewritten during the run (no stamp covers a binary): only the key
+    // read at the end sees it.
+    std::fs::write(t.path("fix/A/edit-self"), "").unwrap();
+    let o = t.out("b1");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/A/edit-self")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(text.contains("another input"), "{text}");
+    assert!(!text.contains("outputs kept"), "{text}");
+
+    // A package git does not see written during the base and left with the same bytes (the
+    // base's aldump touches it): the key is the same at the end, its write stamp is not.
+    std::fs::write(t.path("fix/A/touch-pkg"), "").unwrap();
+    let o = t.out("w1");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/A/touch-pkg")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(
+        !text.contains("outputs kept"),
+        "a written input's base was kept: {text}"
+    );
+
+    // A VOID run keeps nothing, even when every input is back where it was at its end (the
+    // base edits a.txt, the head checks it out again).
+    std::fs::write(t.path("fix/A/edit-ws"), "").unwrap();
+    std::fs::write(t.path("fix/B/restore-ws"), "").unwrap();
+    let o = t.out("v1");
+    let (code, text) = t.run_on(
+        "aarch64",
+        "repo",
+        &["--out", &o, "--fresh-base", &c1, &c2],
+        &[],
+    );
+    std::fs::remove_file(t.path("fix/A/edit-ws")).unwrap();
+    std::fs::remove_file(t.path("fix/B/restore-ws")).unwrap();
+    assert_eq!(code, Some(1), "VOID: {text}");
+    assert!(
+        !text.contains("outputs kept"),
+        "a VOID run's base was kept: {text}"
+    );
+
+    // A tooling-only child of c1 as the BASE takes c1's build (nothing built for it).
+    t.git("repo", &["checkout", "-q", &c1]);
+    std::fs::create_dir_all(t.path("repo/.github")).unwrap();
+    std::fs::write(t.path("repo/.github/n.md"), "n\n").unwrap();
+    let c1t = t.commit("repo");
+    let (_, text) = untimed(&t, "d", &[], &c1t, &c2, "A", &[]);
+    assert!(
+        !t.log().lines().any(|l| l.starts_with("cargo build")),
+        "the base built: {text}"
+    );
+    let rep = t.report("d");
+    assert_eq!(rep["base_binary_from"]["alsem"], json!(c1), "{text}");
+    assert!(
+        t.read("d/report.md")
+            .contains(&format!("alsem from {}'s build", &c1[..10])),
+        "{text}"
+    );
+    // The same commit as a revision HEAD builds (it never takes another commit's build).
+    let (_, text) = untimed(&t, "e", &[], &c2, &c1t, "B", &[]);
+    assert!(
+        t.log().lines().any(|l| l.starts_with("cargo build")),
+        "a head took another commit's build: {text}"
+    );
 }
