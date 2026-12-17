@@ -53,6 +53,49 @@ verdict, exit code, skip or pass record depends on it.
 - Fixed with it: an unwritable report line was neither warned about nor counted (bash's `!`
   does not negate a command whose redirection failed).
 
+### Fixed (ENG-652: an object inside a whole-object `#if` arm carries its build context)
+
+- An `#if`/`#else` arm around a whole object (two copies of one table, codeunit or table
+  extension) now gives the object and its routines that arm's conditions. Before, the lowerer kept
+  them only for routines inside an object, so each copy of an object looked unconditional. The IR
+  has `ObjectDecl::preproc_context`; the program graph has `ObjectNode::presence`, the conditions
+  every copy shares (PACK_SCHEMA 33, IR_FORMAT 8, DECL_PROJECTION_VERSION 6).
+- The resolver's build checks (`routine_outside_build`, `routine_in_every_build`,
+  `has_build_alternatives`, the with-frame scan) read a call target's conditions less its
+  object's presence. A call inside the object is compiled only where the object is.
+- `alsem events table` decides a copy's whole-object `#if` from compiled facts only. A dependency
+  package's symbol list says which codeunits it compiled. The symbols in its manifest's
+  `<PreprocessorSymbols>` say which arms held, and an empty element counts as none defined. A
+  file's own `#define` leaves the arm undecided. A workspace's `app.json` never decides, since it
+  is not the build (ENG-618).
+  - A copy decided false is not compiled: its trigger is no row.
+  - A dependency's subscriber codeunit under a whole-object `#if` that its package does not list
+    gives no row.
+  - A subscriber's whole-object arm with no compiled fact behind it is `conditional`, never
+    `runs`: the table it subscribes to exists whether the codeunit compiled or not.
+  - Each label names what decided its arm: "compiled (listed in its package's symbols)" or
+    "compiled under the app's preprocessorSymbols".
+- The LSP def-surface fingerprint hashes an object's presence (item 28). Re-guarding a whole
+  object (`#if X` to `#if Y`) changes only that presence, which the build checks of calls in
+  other files read. Such a save now takes rung 2, not rung 1.
+- Tests: `cli_eng652_whole_object_copies` (calls, the with-frame, workspace and compiled
+  dependency copies, dependency and workspace subscribers), `cli_events_table`'s whole-object
+  rows, the lowerer's nested arms and `def_surface`'s re-guard test. Each guard has a break that
+  fails.
+- Measured against 89735fa56, on CDO and DO:
+  - Findings did not move (CDO 2138 primary, 31216 all; DO 2187, 31189).
+  - 0 fingerprints were added or removed, and no detector moved.
+  - 0 unknown and 0 ambiguous edges, before and after.
+  - `alsem events table` over every table (CDO 2158, DO 2144): 0 answers moved. The labels of
+    5 Base Application subscribers, all in one codeunit under `#if not CLEAN28`, gained that
+    condition.
+  - cdo-speed PASS: instructions x1.0004 for the build and x0.9991 for the round total; peak
+    memory 6594 to 6551 MiB.
+- Carded: ENG-696 (a table extension's conditions in the resolver), ENG-697 (the dispatch-entry
+  trigger and build context), ENG-698 (an unsure with-frame), ENG-699 (`events table` reads
+  `app.json` symbols; `prove` does not), ENG-701 (a gated table extension's trigger answers
+  `runs`; pre-existing).
+
 ### Added (ENG-687: a test pins `firstHop`'s order)
 
 - `alsem query effects` and `query touches` name, for a row the routine reaches through a call, its
