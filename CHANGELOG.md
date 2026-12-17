@@ -234,7 +234,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Query schema 3.12.0 → 3.13.0 (the default 5.0.0 document keeps its version, as for 3.6-3.12). Outside
   readers of `notTouching`: none (a search of the owner's repositories finds it only in al-sem; bc-dev-mcp's
   docs name `query touches` but do not read `up`).
-- CDO: TODO (before/after numbers, moved `down` answers, the up/down contract on 30 callers, speed).
+- CDO and DO (before/after, 62de5dde6 → ENG-679): no finding, fingerprint or call-graph number moved. CDO: 2,138 primary and
+  31,216 `--scope all` findings; DO: 2,187 and 31,189. On both, the `analyze`, `fingerprint` and call-graph outputs are
+  byte-identical. The change moves only `query touches` answers.
+- `up` on CDO: the 20 workspace methods with the most callers, against two tables (40 answers). 14 answers list a
+  `notTouching` caller: 255 callers are decided "no", 4,183 are `unknown`.
+- The up/down contract on 30 of those callers (seeded sample): each of the 15 `notTouching` callers' own `down` says
+  `no`; the 15 `unknown` callers' `down` says `unknown` (14) or `beyond` (1). None says it touches.
+- Speed (cdo-speed, CDO, PASS): instructions x1.0017 for the model build and x1.0009 for the round total, as work;
+  peak memory x1.014.
 
 ### Fixed (TLS-370: `cdo-slot release` could end a hold while a timing ran in it)
 
