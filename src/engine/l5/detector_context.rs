@@ -983,8 +983,9 @@ pub struct DetectorArtifacts {
     /// passed it as the detector's `graph` arg).
     pub graph: Arc<PrimaryGraph>,
     /// The SCCs of [`Self::graph`] (`rel.scc()`, computed once in `ExecRelation::new` over the
-    /// same `nodes` and every edge's `to`; shared by pointer). d7 reads it (ENG-692).
-    pub scc: Arc<SccResult>,
+    /// same `nodes` and every edge's `to`; shared by pointer), with the graph they were computed
+    /// from. Read them only through [`Self::graph_sccs`], which checks that pairing (ENG-692).
+    pub scc: GraphSccs,
     /// The view's `ExecRelation` Cone payload (`rel.cone()`, shared by
     /// pointer; #160 step 11b §4.4): d43 reads it.
     pub cone: Arc<Vec<TypedEdge>>,
@@ -1161,7 +1162,36 @@ pub struct DetectorArtifacts {
     pub(crate) unknown_reach: std::sync::OnceLock<HashSet<String>>,
 }
 
+/// SCCs and the very graph (`Arc`) they are of. [`DetectorArtifacts::graph_sccs`] refuses them for
+/// any other graph: a `graph` replaced, or copied by `Arc::make_mut`, after they were set (sol r1
+/// on ENG-692: a stale pair would change d7's findings without a sound).
+#[derive(Clone)]
+pub struct GraphSccs {
+    of: Arc<PrimaryGraph>,
+    sccs: Arc<SccResult>,
+}
+
+impl GraphSccs {
+    /// `sccs` must be the SCCs of `of` (`rel.scc()` of `rel.primary()`, or `graph_scc(of)`).
+    pub fn new(of: &Arc<PrimaryGraph>, sccs: Arc<SccResult>) -> Self {
+        GraphSccs {
+            of: Arc::clone(of),
+            sccs,
+        }
+    }
+}
+
 impl DetectorArtifacts {
+    /// The SCCs of [`Self::graph`]. Panics when they were set for another graph (see
+    /// [`GraphSccs`]).
+    pub fn graph_sccs(&self) -> &SccResult {
+        assert!(
+            Arc::ptr_eq(&self.graph, &self.scc.of),
+            "DetectorArtifacts: `scc` was computed for another graph than `graph`"
+        );
+        &self.scc.sccs
+    }
+
     /// `routine_id`'s own uncertainty edges: its Primary edges, then its
     /// dependency edges. In the production build a caller's uncertainty edges
     /// sit in at most one half: the cross-app split partitions calls by caller
@@ -1872,7 +1902,7 @@ pub(crate) fn harvest_detector_artifacts(
 ) -> (DetectorArtifacts, Option<L4Analysis>) {
     // The Primary payload; `DetectorArtifacts.graph` shares it by pointer.
     let graph: Arc<PrimaryGraph> = Arc::clone(rel.primary());
-    let scc = Arc::clone(rel.scc());
+    let scc = GraphSccs::new(&graph, Arc::clone(rel.scc()));
     let cone = Arc::clone(rel.cone_shared());
     use crate::engine::l5::registry::substrate;
     assert!(

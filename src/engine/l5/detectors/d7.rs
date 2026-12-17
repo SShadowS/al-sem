@@ -6,7 +6,7 @@
 //! primary member. Reports an event-subscriber cycle that can recurse unboundedly.
 //!
 //! ## The SCCs: the relation's, not a search of d7's own
-//! `ctx.scc` is `rel.scc()`: `ExecRelation::new` computes it once (`analysis::graph_scc`, the
+//! `ctx.graph_sccs()` is `rel.scc()` (checked to be `ctx.graph`'s): `ExecRelation::new` computes it once (`analysis::graph_scc`, the
 //! iterative `l4::scc::tarjan_scc`) over the same `nodes` and every edge's `to`, so its SCC
 //! sets are exactly the ones d7's own recursive Tarjan found. ENG-692 removed that search: it
 //! repeated the work and recursed once per DFS level. Neither SCC order nor member order reaches
@@ -59,7 +59,7 @@ pub fn detect_d7(
     ctx: &DetectorContext,
 ) -> Result<DetectorOutput, DetectorError> {
     let sccs: Vec<&Vec<String>> = ctx
-        .scc
+        .graph_sccs()
         .sccs
         .iter()
         .map(|s| &s.members)
@@ -347,8 +347,9 @@ mod tests {
             let names: Vec<String> = (0..n + 3).map(|i| format!("r{i:02}")).collect();
             let mut edges = Vec::new();
             for e in 0..rng.below(3 * n as u64 + 1) {
-                let from = &names[rng.below(n as u64) as usize];
-                // a target may lie outside `nodes` (the last 3 names)
+                // Either end may lie outside `nodes` (the last 3 names): a target outside is
+                // searched with its own edges, so a cycle can pass through it (Opus/sol r1).
+                let from = &names[rng.below(names.len() as u64) as usize];
                 let to = &names[rng.below(names.len() as u64) as usize];
                 let kind = if rng.below(3) == 0 {
                     "event-dispatch"
@@ -375,6 +376,24 @@ mod tests {
             findings_seen > 100,
             "precondition: the cases make findings ({findings_seen})"
         );
+    }
+
+    /// SCCs set for one graph are refused for another (sol r1 on ENG-692: with `graph` replaced
+    /// after the artifacts were built, d7 would read the old graph's SCCs and miss this cycle).
+    #[test]
+    #[should_panic(expected = "`scc` was computed for another graph")]
+    fn d7_refuses_sccs_of_another_graph() {
+        let routines = vec![routine("a", "procedure"), routine("b", "procedure")];
+        let mut art = empty_artifacts(graph_from_edges(&["a", "b"], &[]), HashMap::new());
+        art.graph = std::sync::Arc::new(graph_from_edges(
+            &["a", "b"],
+            &[
+                edge_kind("a", "b", "c1", "event-dispatch"),
+                edge_kind("b", "a", "c2", "direct"),
+            ],
+        ));
+        let ctx = DetectorContext::new(&routines, &[], &[], &art, None, None);
+        let _ = detect_d7(&crate::engine::l5::test_support::empty_resolved(), &ctx);
     }
 
     /// A 200,000-routine event-dispatch cycle: d7 finds it on a default test thread. The old

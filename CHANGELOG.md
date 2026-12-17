@@ -28,7 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   search of the graph whose components the execution relation already holds (`rel.scc()`, computed
   once over the same routines and every edge). d7 now reads that result, which the detector
   context shares by pointer; its own search is gone. d7 sorts each component's members and its
-  findings, so the order of the components cannot reach a finding.
+  findings, so the order of the components cannot reach a finding. The context keeps the
+  components with the graph they were computed from and refuses them (a panic) for any other
+  graph, so a graph replaced after the context was built cannot leave d7 reading stale ones.
 - A test runs d7 on 1500 random graphs (event and plain edges, self-loops, duplicate edges,
   targets outside the routine list, members with and without a routine) and compares its whole
   output with the old search's; another finds a 200,000-routine event cycle on a default (2 MiB)

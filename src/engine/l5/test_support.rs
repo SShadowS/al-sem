@@ -473,11 +473,13 @@ pub fn empty_artifacts(
     graph: PrimaryGraph,
     summaries: HashMap<String, FullRoutineSummary>,
 ) -> DetectorArtifacts {
+    // The relation's SCCs of this graph, as `ExecRelation::new` computes them.
+    let sccs = std::sync::Arc::new(crate::engine::l4::analysis::graph_scc(&graph));
+    let graph = std::sync::Arc::new(graph);
     DetectorArtifacts {
         demanded: 0,
-        // The relation's SCCs of this graph, as `ExecRelation::new` computes them.
-        scc: std::sync::Arc::new(crate::engine::l4::analysis::graph_scc(&graph)),
-        graph: std::sync::Arc::new(graph),
+        scc: crate::engine::l5::detector_context::GraphSccs::new(&graph, sccs),
+        graph,
         cone: std::sync::Arc::new(Vec::new()),
         event_graph: Default::default(),
         reverse_call_graph: std::collections::BTreeMap::new(),
