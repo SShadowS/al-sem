@@ -78,6 +78,8 @@ const EXES: [(&str, &str, &str); 8] = [
 /// run's end check, after every phase.
 const CARGO: &str = r#"#!/bin/sh
 fx="$STUB_FX"
+# A workspace root, as real cargo finds it from a folder inside (`STUB_TOP`).
+[ -z "$STUB_TOP" ] || cd "$STUB_TOP"
 # TLS-308: the build folder check asks cargo for its target dir: the checkout's own.
 case " $* " in *' metadata '*) printf '{"target_directory":"%s/target"}\n' "$PWD"; exit 0 ;; esac
 echo "$*" >> "$fx/calls"
@@ -312,9 +314,15 @@ impl Fx {
         args: &[&str],
         env: &[(&str, &str)],
     ) -> Run {
+        // A checkout's own copy; from a folder inside one (no scripts/ there), the
+        // fixture checkout's.
+        let script = match cwd.join("scripts/cdo-gate") {
+            s if s.exists() => s,
+            _ => self.repo().join("scripts/cdo-gate"),
+        };
         let mut cmd = crate::clean_env::command("bash");
         cmd.current_dir(cwd)
-            .arg(cwd.join("scripts/cdo-gate"))
+            .arg(script)
             .args(args)
             .arg(ws)
             .env(
@@ -2342,9 +2350,63 @@ fn inputs_key_refuses_cargo_configs_that_name_files() {
         "a relative env path",
         "[env]\nA = { value = \"x\", relative = true }\n",
         &[],
-        Some("env.A.relative"),
+        Some("env.A"),
     );
     check("a plain [env]", "[env]\nA = \"x\"\n", &[], None);
+    check(
+        "rustflags",
+        "[build]\nrustflags = [\"-L\", \"/x\"]\n",
+        &[],
+        Some("build.rustflags"),
+    );
+    check(
+        "a build-script override",
+        "[target.x86_64-unknown-linux-gnu.openssl]\nrustc-link-search = [\"/x\"]\n",
+        &[],
+        Some("(a build-script override)"),
+    );
+    check(
+        "a foreign build-script override",
+        "[target.aarch64-unknown-linux-gnu.openssl]\nrustc-link-search = [\"/x\"]\n",
+        &[],
+        None,
+    );
+    check(
+        "an [env] tool",
+        "[env]\nCC = \"clang\"\n",
+        &[],
+        Some("env.CC"),
+    );
+    check(
+        "an [env] path",
+        "[env]\nA = \"/opt/x\"\n",
+        &[],
+        Some("env.A"),
+    );
+    check(
+        "the grammar in [env]",
+        "[env]\nTREE_SITTER_AL_PATH = { value = \"g\", force = true }\n",
+        &[],
+        Some("env.TREE_SITTER_AL_PATH"),
+    );
+    // Started from a folder inside the checkout: cargo reads configs between it and
+    // the top, which the key does not list.
+    std::fs::remove_file(&config).unwrap();
+    let top = fx.repo().to_string_lossy().into_owned();
+    let r = fx
+        .run_in(&fx.repo().join("src"), &[], &[("STUB_TOP", &top)])
+        .ok();
+    let rep = report_of(&fx, &r);
+    assert_eq!(rep.len(), PHASES.len(), "{}", r.text);
+    for (p, v) in rep {
+        assert_eq!(v["ikey"], serde_json::Value::Null, "from src/: {p}: {v}");
+        assert!(
+            v["no_key_why"]
+                .as_str()
+                .is_some_and(|s| s.contains("not the checkout's top")),
+            "from src/: {p}: {v}"
+        );
+    }
 }
 
 /// ⟨TLS-385⟩ A phase command that builds for another triple than the cargo configs
@@ -2454,7 +2516,8 @@ fn inputs_report_keeps_off_a_full_disk() {
 
 /// ⟨TLS-385⟩ Report-only stays report-only (the orchestrator's condition 1): with the
 /// report and the inputs records unwritable, a passing run and a failing run end with
-/// the verdict, exit code and pass records of the same run with them writable.
+/// the verdict, exit code and pass records of the same run with them writable, and
+/// the passing run's records prove every phase to a `--skip-proven` run after it.
 ///
 /// Planned proof: none of its own (it pins no guard: each write already ignores its
 /// failure); it is the contract the guards above are judged against.
@@ -2495,6 +2558,17 @@ fn an_unwritable_report_changes_no_verdict() {
             "precondition: {}",
             bad.text
         );
+        if fail.is_none() {
+            assert!(
+                bad.text.contains("could not write the inputs record"),
+                "precondition: {}",
+                bad.text
+            );
+            // The byte records that run wrote are the ones a clean run writes: a
+            // --skip-proven run on them skips every phase.
+            let r = fx.skip(&[]);
+            assert_eq!(r.skipped(), all(), "{}", r.text);
+        }
     }
 }
 

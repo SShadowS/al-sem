@@ -1044,29 +1044,42 @@ pass_ikey_target_why() {
     [[ -z "$t" || "$t" == "$1" ]] ||
         echo "the phase builds for $(paste -sd ' ' - <<<"$t"), the cargo configs were judged for ${1:-no triple}"
 }
-# ⟨TLS-385⟩ The triple the gate's builds use (the host's, or one build.target
-# names), set by pass_ikey_configs: a phase that builds for another has no key.
+# ⟨TLS-385⟩ The triple the gate's builds use (the host's), set by
+# pass_ikey_configs: a phase that builds for another has no key.
 pass_ikey_triple=""
 # `<ctx file>`: why the cargo configs keep the inputs key from describing what the
-# build reads, or nothing. The key holds each config's bytes, never a file one
-# names: any key that names a file or a program (or a config that does not
-# parse) gives no key. Only the tables cargo applies to this build are judged:
-# every one but [target.*], plus [target.<host triple>] and every
-# [target.'cfg(...)'], its cfg not evaluated. The gate builds for the host only:
-# target_heal refuses a config that sets build.target, before any build, and a
-# phase that passes --target has no key (pass_ikey_target_why).
-# Following the named files instead was weighed and dropped: the keys that name
-# files change with cargo releases, and a miss costs a report line, never a skip.
+# build reads, or nothing. The key holds each config's bytes, never a file or
+# program one names, so each of these gives no key: a key that names one
+# (`names` below, `rustflags` and `rustdocflags` included: `-L`, `link-arg=`);
+# a [patch], [replace] or [source] table; a build-script override (a table inside
+# an applied [target.*]); an [env] entry that is relative, holds a `/`, or names
+# a build tool or flag (CARGO_*, RUST*, CC, AR, CFLAGS, ...) or TREE_SITTER_AL_PATH
+# (an engine switch such as ALSEM_IR_CACHE keeps the key: its bytes are in it); a
+# config that does not parse; and a gate started outside
+# the checkout's top (cargo reads the configs above its working folder, and the
+# context lists those above the checkout). Only the tables cargo applies to this
+# build are judged: every one but [target.*], plus [target.<host triple>] and
+# every [target.'cfg(...)'], its cfg not evaluated. The gate builds for the host
+# only: target_heal refuses a config that sets build.target before any build, and
+# a phase whose command passes --target has no key (pass_ikey_target_why; no
+# phase passes one today). Following the named files instead was weighed and
+# dropped: the keys that name files change with cargo releases, and a miss costs
+# a report line, never a skip.
 pass_ikey_configs() {
-    local host out
+    local host out here top
+    here=$(pwd -P) && top=$(cd "$repo" && pwd -P) || { echo "cannot resolve the gate's folder"; return; }
+    [[ "$here" == "$top" ]] ||
+        { echo "the gate runs cargo from $here, not the checkout's top (configs between them are not in the key)"; return; }
     host=$(cd "$repo" && rustc -vV 2>/dev/null | sed -n 's/^host: //p')
     [[ -n "$host" ]] || { echo "rustc -vV gave no host triple"; return; }
     out=$(awk '$1 ~ /^cargo-(config|config-phys|home)$/ && $(NF) != "none" {
             sub(/^[^ ]+ /, ""); sub(/ [^ ]+$/, ""); printf "%s%c", $0, 0 }' "$1" |
-        python3 -c 'import sys, tomllib
+        python3 -I -c 'import re, sys, tomllib
 host = sys.argv[1]
+# The build tools and flags cargo, rustc and the cc crate read from the environment.
+refused = re.compile(r"^(CARGO_|RUST|CC|CXX|AR|LD|CFLAGS|CXXFLAGS|CPPFLAGS|HOST_|TARGET_|CRATE_CC_|TREE_SITTER_AL_PATH$)")
 names = {"path", "paths", "directory", "include", "rustc", "rustc-wrapper", "rustc-workspace-wrapper",
-         "rustdoc", "linker", "ar", "runner"}
+         "rustdoc", "linker", "ar", "runner", "rustflags", "rustdocflags"}
 tables = {"patch", "replace", "source"}
 files = []
 for f in sys.stdin.buffer.read().split(b"\0"):
@@ -1079,14 +1092,11 @@ for f in sys.stdin.buffer.read().split(b"\0"):
     except (OSError, ValueError) as e:
         print("\na cargo config does not parse: %s (%s)" % (f, e))
         sys.exit()
-triple = host
 def bad(v, at):
     if isinstance(v, dict):
         for k, w in v.items():
             if k in names:
                 return at + k
-            if at == "env." and isinstance(w, dict) and w.get("relative") is True:
-                return at + k + ".relative"
             r = bad(w, at + k + ".")
             if r:
                 return r
@@ -1096,18 +1106,37 @@ def bad(v, at):
             if r:
                 return r
     return None
+def env_bad(v):
+    for k, w in (v.items() if isinstance(v, dict) else ()):
+        val = w.get("value") if isinstance(w, dict) else w
+        if (isinstance(w, dict) and w.get("relative") is True) or "/" in str(val) or \
+                refused.search(k):
+            return "env." + k
+    return None
 for f, c in files:
     for k, v in c.items():
+        r = None
         if k in tables or k in names:
-            print(triple + "\na cargo config names files outside the key: %s %s" % (f, k))
-            sys.exit()
-        if k == "target" and isinstance(v, dict):
-            v = {t: w for t, w in v.items() if t in (host, triple) or t.startswith("cfg(")}
-        r = bad(v, k + ".")
+            r = k
+        elif k == "env":
+            r = env_bad(v)
+        elif k == "target" and isinstance(v, dict):
+            for t, w in v.items():
+                if t != host and not t.startswith("cfg("):
+                    continue
+                for o, x in (w.items() if isinstance(w, dict) else ()):
+                    if isinstance(x, dict):
+                        r = "target.%s.%s (a build-script override)" % (t, o)
+                        break
+                r = r or bad(w, "target.%s." % t)
+                if r:
+                    break
+        else:
+            r = bad(v, k + ".")
         if r:
-            print(triple + "\na cargo config names files outside the key: %s %s" % (f, r))
+            print(host + "\na cargo config names files outside the key: %s %s" % (f, r))
             sys.exit()
-print(triple)' "$host" 2>&1) || { echo "cannot judge the cargo configs"; return; }
+print(host)' "$host" 2>&1) || { echo "cannot judge the cargo configs"; return; }
     pass_ikey_triple=${out%%$'\n'*}
     [[ "$out" != *$'\n'* ]] || echo "${out#*$'\n'}"
 }
@@ -1291,10 +1320,20 @@ pass_report_base() {
         '{ts: (now | todate), run: $run, where: $where, mode: $mode, tree: $tree, head: $head,
           branch: (if $branch == "" then null else $branch end), skip_proven: ($skip_proven == 1)}'
 }
+# ⟨TLS-385⟩ Status 0 when the report's folders are there. No git common dir
+# (`/cdo-pass`): no report at all, as no record. A folder that cannot be made: the
+# line is counted as not written, with a warning.
+pass_report_ready() {
+    [[ "$pass_dir" != /cdo-pass ]] || return 1
+    mkdir -p "$pass_dir" "$logs/pass" 2>/dev/null && return 0
+    echo "cdo-gate: warning: an inputs report line was not written: cannot make $pass_dir" >&2
+    pass_dropped line
+    return 1
+}
 # Before the first test phase (every run): the start line, so a run stopped
 # before its phase lines is seen.
 pass_report_start() {
-    [[ "$pass_dir" != /cdo-pass ]] && mkdir -p "$pass_dir" 2>/dev/null || return 0
+    pass_report_ready || return 0
     pass_report_line "$(pass_report_base | jq -c --arg no "${pass_off:-$pass_ikey_off}" \
         '{event: "start"} + . + {no_key_why: (if $no == "" then null else $no end)}')"
 }
@@ -1310,9 +1349,13 @@ pass_report_start() {
 pass_report_phase() {
     local name=$1 st secs result ikey outcome r_outcome would bins_same mismatch r_line base complete failed
     pass_is_phase "$name" || return 0
-    [[ "$pass_dir" != /cdo-pass ]] && mkdir -p "$pass_dir" "$logs/pass" 2>/dev/null || return 0
+    pass_report_ready || return 0
     # Marked first: the end line's step writes no second line for it.
-    : >"$logs/pass/$name.reported" || return 0
+    if ! : >"$logs/pass/$name.reported"; then
+        echo "cdo-gate: warning: the inputs report line of $name was not written: cannot mark it" >&2
+        pass_dropped line
+        return 0
+    fi
     base=$(pass_report_base)
     st=missing secs=0
     [[ -f "$logs/$name.status" ]] && read -r st secs <"$logs/$name.status"
@@ -1387,12 +1430,12 @@ pass_report_phase() {
 pass_report_end() {
     local run_rc=$1 name moved n
     shift
-    [[ "$pass_dir" != /cdo-pass ]] && mkdir -p "$pass_dir" 2>/dev/null || return 0
+    [[ "$pass_dir" != /cdo-pass ]] || return 0
     for name in "$@"; do
         [[ -e "$logs/pass/$name.reported" ]] || pass_report_phase "$name"
     done
     [[ -s "$logs/pass/recheck" ]] && moved=true || moved=false
-    pass_report_line "$(pass_report_base | jq -c --arg run_rc "$run_rc" --argjson moved "$moved" \
+    pass_report_ready && pass_report_line "$(pass_report_base | jq -c --arg run_rc "$run_rc" --argjson moved "$moved" \
         --arg phases "$*" '{event: "end"} + . + {run_rc: ($run_rc | tonumber? // null), inputs_moved: $moved,
         phases: ($phases | split(" ") | map(select(length > 0)))}')"
     n=$(pass_dropped_count)
@@ -1551,16 +1594,27 @@ pass_record() { # <phase>...
     done
     # ⟨TLS-376⟩ After the byte records: report-only, so it can never cost one.
     pass_inputs_record "$after" "$@"
-    pass_locked pass_prune
+    # Records whose real run is older than 30 days go. Found without the lock (a
+    # scan of every record takes seconds), removed under it, each read again
+    # there: a record another run has just published in its place stays.
+    local old=() f
+    for f in "$pass_dir"/bins/*/* "$pass_dir"/inputs/*/*; do
+        pass_prune_due "$f" && old+=("$f")
+    done
+    ((${#old[@]} == 0)) || pass_locked pass_prune "${old[@]}"
     echo "cdo-gate: pass records for tree ${after:0:12}: $n phase(s)"
 }
-# Under the records' lock: records whose real run is older than 30 days go.
+# Status 0 when the record `<file>` is a file whose real run is past 30 days.
+pass_prune_due() {
+    local t
+    [[ -f "$1" && "$(head -n 1 "$1" 2>/dev/null)" =~ ^time=([^ ]+) ]] || return 1
+    t=$(date -u -d "${BASH_REMATCH[1]}" +%s 2>/dev/null) && ((t < $(date -u +%s) - 30 * 86400))
+}
+# Under the records' lock: `<file>...`, each removed if it is still past 30 days.
 pass_prune() {
-    local cut f t
-    cut=$(($(date -u +%s) - 30 * 86400))
-    for f in "$pass_dir"/bins/*/* "$pass_dir"/inputs/*/*; do
-        [[ -f "$f" && "$(head -n 1 "$f")" =~ ^time=([^ ]+) ]] || continue
-        t=$(date -u -d "${BASH_REMATCH[1]}" +%s 2>/dev/null) && ((t < cut)) && rm -f "$f"
+    local f
+    for f in "$@"; do
+        ! pass_prune_due "$f" || rm -f "$f"
     done
     return 0
 }
@@ -2437,6 +2491,13 @@ run_phase() {
     # command's own status goes through a file (`PIPESTATUS` is the foreground's).
     { "$@" 2>&1; echo $? > "$logs/$name.rc"; } | stamp > "$logs/$name.log" &
     wait $!
+    # ⟨TLS-385⟩ The memory-kill count as the command ends (before phase_void's
+    # checks, which run outside the phase's own work).
+    local oom1=""
+    if [[ -n "$oom0" ]]; then
+        oom_read
+        oom1=${count:-none}
+    fi
     # The end sample as the command ends, before its seconds are written.
     read -r susp1 boot1 _m < <(host_clocks) || true
     gate_susp_last=$susp1
@@ -2452,11 +2513,9 @@ run_phase() {
     # Stored with the phase, before its status: the summary (and `--summary` of
     # this run later) reads only the stored files.
     [[ -z "$void" ]] || echo "$void" > "$logs/$name.void"
-    if [[ -n "$oom0" ]]; then
-        oom_read
-        if [[ ! "$oom0" =~ ^[0-9]+$ || ! "$count" =~ ^[0-9]+$ ]] || ((count != oom0)); then
-            echo "$oom0 ${count:-none}" > "$logs/$name.oom"
-        fi
+    # A rise, or a count not read at either end (a kill there cannot be ruled out).
+    if [[ -n "$oom0" ]] && { [[ ! "$oom0" =~ ^[0-9]+$ || ! "$oom1" =~ ^[0-9]+$ ]] || ((oom1 != oom0)); }; then
+        echo "$oom0 $oom1" > "$logs/$name.oom"
     fi
     echo "$rc $secs" > "$logs/$name.status"
     pass_report_phase "$name"
