@@ -125,6 +125,38 @@ verdict, exit code, skip or pass record depends on it.
   lane's own build broke the one-builder rule. Like 64 and 70 before it, 76 passes
   through; only 75 and 255 fall back.
 
+### Fixed (ENG-695: G34's evaluation stopped before a nested call's write-back was read)
+
+- The RecordRef flow (G34) evaluates a routine read in source order in passes, until nothing grows.
+  It stopped when no variable's whole-routine value grew. But a call's argument also reads the
+  write-back of a call nested inside it (`Outer(X, Inner(X, A), Y)`), which comes later in that
+  order (as is a call's own write-back at a start it shares, `F(R).G()`). When only that
+  write-back's own value grew on a pass, `Outer` had read the old value and the loop still
+  stopped. Now each such call's argument values are read again at the end of a pass, and a
+  difference runs another pass.
+- Each fact's own value now starts from the same key's previous evaluation, as the variables'
+  values already did. Without that, every re-evaluation read stale from empty and took two passes,
+  which doubled through a chain of such routines (a 20-deep test chain: 400 evaluations with it,
+  the whole 200,000 budget without; today's rule also takes 400). An evaluation with a depth or
+  budget cut anywhere below it keeps no such start, so a cut's Top never carries into a later,
+  uncut evaluation of the same key.
+- The fix makes a round of the evaluation reach the fixed point of its own equations, which
+  ENG-683 needs. Within a round's fixed point, as before, a recursion that learns more on a later
+  run is covered by the evaluation's rounds. In the shapes tested it widens answers and loses no
+  table the code can hold: a recursion feeding the nested call, or a condition, was reached by
+  today's rule too (tests with a control show it).
+- Measured on CDO and DO, with prove, explain, digest and query effects on the five cdo-speed
+  round roots and the three other routines of the budget-exhausted chain, and query touches on
+  three of them (an uncommitted probe that dumped every G34 evaluation key and answer, the same
+  probe code on both sides): every key the base reached, the head reached too (106 on CDO, 107 on
+  DO), and every answer is equal; no answer widened. The commands' outputs are byte-identical
+  (35 of 35 on each workspace). The per-key starts cost 6.2 KiB per evaluation on average, at
+  most 22.4 KiB, freed when it ends. `cdo-before-after` (CDO and DO, against 82f0682a3): no
+  finding, fingerprint or call-graph number moved, and `--dependency-bodies-stats` is
+  byte-identical. `cdo-speed` (CDO, the Snapdragon, one run): PASS; instructions x1.0004 for the
+  model build and x1.0137 for the round total; prove x1.015 instructions (the stale check's extra
+  passes), to be recovered by ENG-683 C (reusing a finished key's evaluation); peak memory x1.009.
+
 ### Added (ENG-687: a test pins `firstHop`'s order)
 
 - `alsem query effects` and `query touches` name, for a row the routine reaches through a call, its
