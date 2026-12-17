@@ -59,8 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (ENG-685: the SCC search runs on integers)
 
-- `engine::l4::scc::tarjan_scc` (the call graph's strongly connected components, for the L4
-  summary solve, its per-component re-split and the effect queries) numbered nothing: every
+- `engine::l4::scc::tarjan_scc` (the call graph's strongly connected components: the L4
+  relation and its per-component re-split in the summary solve, the capability cone's walks and
+  pending writes) numbered nothing: every
   step cloned a routine id and made two to four hash lookups on strings. It now numbers every
   reachable routine once, reads each one's edges once into a flat array, searches on the
   numbers and maps back at the end. The visit order is unchanged, so the components, their

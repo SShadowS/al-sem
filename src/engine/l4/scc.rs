@@ -307,7 +307,8 @@ mod tests {
     }
 
     /// A random graph over a pool of `pool` names (`r0`, `r1`, .., so string order is not
-    /// numeric order). `nodes` takes some of them, sorted, with a duplicate now and then;
+    /// numeric order). `nodes` takes some of them, sorted (shuffled in about a quarter of
+    /// the graphs), with a duplicate now and then;
     /// edges come from any pool name (keys outside `nodes` too) to any pool name (targets
     /// outside `nodes`, self-loops and duplicate edges included); some names have no entry.
     fn random_graph(
@@ -321,7 +322,15 @@ mod tests {
             let dup = nodes[rng.below(nodes.len())].clone();
             nodes.push(dup);
         }
-        nodes.sort();
+        // Callers pass sorted nodes; every fourth graph shuffles them (r1 review: an
+        // accidental sort of the roots must show), duplicates then apart.
+        if rng.below(4) == 0 {
+            for i in (1..nodes.len()).rev() {
+                nodes.swap(i, rng.below(i + 1));
+            }
+        } else {
+            nodes.sort();
+        }
         let mut edges: HashMap<String, Vec<String>> = HashMap::new();
         for from in 0..pool {
             if rng.below(5) == 0 {
@@ -351,7 +360,8 @@ mod tests {
     ///
     /// Discrimination (made by hand, run, restored): roots visited in reverse order turns
     /// all three tests red; each node's children in reverse order turns this test and the
-    /// large-graph one red (the hand shapes do not depend on child order).
+    /// large-graph one red (the hand shapes do not depend on child order); roots sorted
+    /// before the search turns this test red (its shuffled graphs).
     #[test]
     fn integer_tarjan_matches_the_string_reference_on_random_graphs() {
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
