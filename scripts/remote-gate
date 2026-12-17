@@ -66,7 +66,8 @@
 #   out) exits 75 with one line saying why
 #   (`remote-gate: laptop unavailable (rc N) (<reason>), running locally` for the
 #   laptop's own): ci-steps then runs the suite locally. Any other exit (a test
-#   failure, 64 for a refused request, ⟨TLS-322⟩ 70 for a process killed for memory, a
+#   failure, 64 for a refused request, ⟨TLS-322⟩ 70 for a process killed for memory,
+#   ⟨TLS-391⟩ 76 for a checkout the laptop could not make (the gate needs fixing), a
 #   green without its TESTED line, a 124 or 137 at the cap after a TESTED line) is passed
 #   through with one line and no fallback.
 #   Accepted (owner): a run that fails on the laptop and then loses its session
@@ -247,7 +248,8 @@ flow_finish() { # <this script's exit code>
     fi
     flow laptop-gate end --rc "$1" --detail "$request $sha"
 }
-trap 'flow_finish $?; rm -rf "$tmp"' EXIT
+feeder=""
+trap 'flow_finish $?; [[ -z "$feeder" ]] || kill "$feeder" 2>/dev/null; rm -rf "$tmp"' EXIT
 if [[ -n "${FLOW_CARD:-}" ]]; then
     flow_log=$(realpath -m -- "${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}")
     if [[ "$flow_log" == "$(realpath -m -- "$receipt")" || "$flow_log" -ef "$receipt" ||
@@ -323,8 +325,25 @@ say "testing $sha (tree $claim, grammar $gsha) on $host: $request"
 # --foreground keeps timeout and ssh in ci-steps' process group: a group kill (queued
 # at gate-cmd or running) reaches them. Without it timeout makes its own group. `9>&-`:
 # no command of the run holds the watcher's pipe open.
-timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" -n "$host" "$request $sha $gsha" 2>&1 9>&- | tee "$tmp/out" 9>&-
+# ⟨TLS-391⟩ gate-cmd's stdin stays open for the whole run (no `ssh -n`): a pipe whose one
+# writer sends the line `watch` (asking gate-cmd to watch this client) and then sleeps,
+# writing nothing more. gate-cmd takes its EOF, never silence, as "the client is gone" and
+# stops its own containers, so a group kill here (which ends ssh and the sleep: both are in
+# this process group) or the time cap never leaves a checkout running on the laptop. An
+# older gate-cmd never reads stdin; an older remote-gate sends no `watch` and is not
+# watched. The writer holds no other descriptor of this script, and goes when ssh ends and
+# on every exit (the EXIT trap).
+exec 7< <(
+    exec 9>&-
+    echo watch
+    exec sleep "$((left + 60))"
+)
+feeder=$!
+timeout --foreground -k 10 "$left" "${ssh_cmd[@]}" "$host" "$request $sha $gsha" <&7 2>&1 7<&- 9>&- | tee "$tmp/out" 7<&- 9>&-
 st=("${PIPESTATUS[@]}")
+exec 7<&-
+kill "$feeder" 2>/dev/null
+feeder=""
 rc=${st[0]}
 last="$(tail -n 1 "$tmp/out")"
 # ⟨TLS-322⟩ An answer that ends with gate-cmd's TESTED line was delivered: a 124 or 137 at
@@ -338,6 +357,9 @@ if ((rc != 0)); then
     ((rc != 64)) || say "gate-cmd refused '$request $sha': check that its gate-cmd takes '$request' (TLS-294, TLS-297), or unset ALSEM_REMOTE_GATE to run it on server1"
     # ⟨TLS-322⟩ 70: gate-cmd could not judge the run (a memory kill, or another reason).
     ((rc != 70)) || say "gate-cmd could not judge this run; its own line above says why (a process killed for memory, for one): re-run; this is not a test failure"
+    # ⟨TLS-391⟩ 76: the laptop's own checkout of the commit failed. That is the gate's fault,
+    # and a local run beside a lane's build would break the one-builder rule.
+    ((rc != 76)) || say "gate-cmd could not check out $sha on the laptop (rc 76): the gate needs fixing; not running locally. Ask the orchestrator (kraken coord ask --kind config)"
     exit "$rc"
 fi
 if ((st[1] != 0)); then

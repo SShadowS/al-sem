@@ -21,7 +21,8 @@ const HOST: &str = "gate@192.168.2.164";
 
 const SSH_STUB: &str = r#"
 echo "ARGV $*" >> "$SSH_LOG"
-while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -n) shift ;; *) break ;; esac; done
+# `-n`: stdin from /dev/null, as real ssh does (TLS-391).
+while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -n) exec </dev/null; shift ;; *) break ;; esac; done
 dest=$1
 shift
 cmd="$*"
@@ -66,6 +67,12 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
         rc69) echo "FAIL [1.0s] al-sem::tooling broken"; echo "TESTED $sha $tree"; exit 69 ;;
         # TLS-322: a process killed for memory; a red that is delivered after the cap.
         oom) echo "gate-cmd: OUT OF MEMORY"; echo "TESTED $sha $tree"; exit 70 ;;
+        # TLS-391: the laptop's checkout failed; and a quiet run that reports whether its
+        # stdin (gate-cmd's client watch) is still open after a while with no traffic.
+        checkout) echo "gate-cmd: checkout failed"; exit 76 ;;
+        stdin) IFS= read -r -t 5 first || first="<none>"; echo "stdin first: $first"; sleep 2
+            if read -r -t 2 _; then echo "stdin: data"; elif [ $? -gt 128 ]; then echo "stdin: open"; else echo "stdin: eof"; fi
+            printf '%s' "$heads"; echo "$verdict"; echo "TESTED $sha $tree" ;;
         late) trap '' TERM; sleep 4; echo "TESTED $sha $tree"; exit 137 ;;
         drop) echo "Timeout, server stub not responding." >&2; exit 255 ;;
         hang) exec sleep 30 ;;
@@ -465,9 +472,8 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
                 -o HostKeyAlias=192.168.2.164 -o ConnectTimeout=10 -o BatchMode=yes \
                 -o ServerAliveInterval=30 -o ServerAliveCountMax=4";
     assert!(
-        r.ssh.contains(&format!(
-            "ARGV {opts} -n {HOST} run-test {sha} {grammar_sha}"
-        )),
+        r.ssh
+            .contains(&format!("ARGV {opts} {HOST} run-test {sha} {grammar_sha}")),
         "{}",
         r.ssh
     );
@@ -725,6 +731,58 @@ fn remote_gate_keeps_a_delivered_red_and_names_a_memory_kill() {
     );
 }
 
+/// ⟨TLS-391⟩ gate-cmd's 76 (the laptop could not check the commit out) is red with no
+/// local run, and says the gate needs fixing.
+#[test]
+fn remote_gate_never_falls_back_on_a_failed_laptop_checkout() {
+    let f = Fixture::new();
+    let r = f.run(&["ci-steps", "test"], &[REMOTE, ("MODE", "checkout")]);
+    assert_eq!(r.code, Some(76), "{}", r.text);
+    assert!(!r.local && r.stamp.is_none(), "{}", r.text);
+    assert!(!r.text.contains("running locally"), "{}", r.text);
+    assert!(
+        r.text
+            .contains("(rc 76): the gate needs fixing; not running locally"),
+        "{}",
+        r.text
+    );
+}
+
+/// ⟨TLS-391⟩ gate-cmd's stdin stays open through a quiet run (no `ssh -n`): gate-cmd
+/// takes its EOF as "the client is gone", so silence must never look like one. And the
+/// `sleep` that holds it open never outlives remote-gate.
+#[test]
+fn remote_gate_keeps_the_laptops_stdin_open_and_leaves_no_feeder() {
+    let f = Fixture::new();
+    let r = f.run(&["ci-steps", "test"], &[REMOTE, ("MODE", "stdin")]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    // It asks to be watched (an older gate-cmd ignores the line), then stays quiet and open.
+    assert!(r.text.contains("stdin first: watch"), "{}", r.text);
+    assert!(r.text.contains("stdin: open"), "{}", r.text);
+    // No process of the run is left: the feeder works in the scratch repo, as every
+    // process of the run does.
+    let start = std::time::Instant::now();
+    let feeders = || -> Vec<String> {
+        let mut left = Vec::new();
+        for e in std::fs::read_dir("/proc").unwrap().flatten() {
+            let cwd = std::fs::read_link(e.path().join("cwd")).unwrap_or_default();
+            let cmd = std::fs::read(e.path().join("cmdline"))
+                .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
+                .unwrap_or_default();
+            if cwd.starts_with(&f.root) && cmd.starts_with("sleep ") {
+                left.push(cmd);
+            }
+        }
+        left
+    };
+    let mut left = feeders();
+    while !left.is_empty() && start.elapsed() < std::time::Duration::from_secs(3) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        left = feeders();
+    }
+    assert!(left.is_empty(), "left running: {left:?}\n{}", r.text);
+}
+
 /// ⟨r1 item 5⟩ A staged and an unstaged change (the usual stage-then-gate flow):
 /// the laptop tests a commit of the claimed tree on HEAD, pushed as
 /// `refs/gate/<its sha>` and run as `run-test <its sha>`; the stamp names the tree,
@@ -847,7 +905,12 @@ fn remote_gate_honours_no_host_or_ssh_override() {
         "{}",
         r.ssh
     );
-    assert!(r.ssh.contains(&format!("-n {HOST} run-test ")), "{}", r.ssh);
+    assert!(
+        r.ssh
+            .contains(&format!("ServerAliveCountMax=4 {HOST} run-test ")),
+        "{}",
+        r.ssh
+    );
 }
 
 /// ⟨r1 item 6, r2 item 1⟩ The push sends the one `refs/gate/<sha>` ref: not a tag at
