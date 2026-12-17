@@ -25,7 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cargo nextest list` would build the suite again on each part). `scripts/ci-steps test` is unchanged.
 - The tooling test `ci_yml_runs_every_step_of_ci_steps_all` now finds a step in any job, and checks the
   archive build, the doc-tests, the parts' command and the join's `needs`.
-- Measured: TODO (critical path before and after, test counts).
+- Measured (one run each, GitHub's 4-core runners): the run's start to `test`'s end took 1,174 s (run
+  49939136949), against 2,087-2,917 s for the old `test` job in the three landings before it (49874666351,
+  49897025054, 49913987234). `test-build` 390 s, then the parts' tests 475, 544, 594 and 738 s.
+  `release` (447 s) is still shorter. The parts ran 2,018 + 2,005 + 2,002 + 2,000 = 8,025 tests, the
+  same 8,025 the old job ran (19 skipped in both).
 
 ### Fixed (TLS-366: `cdo-slot` could signal a reused PID)
 
