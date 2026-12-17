@@ -740,6 +740,7 @@ fn ingest_abi_objects(
             table_no: None,
             source_table_temporary,
             source_table_unknown,
+            presence: Box::default(),
             page_controls: vec![],
             fields,
             // ABI/SymbolOnly ingestion does not (yet) project report dataitems either —

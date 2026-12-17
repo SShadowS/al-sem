@@ -1135,16 +1135,49 @@ fn object_has_member_candidate(
     candidates.any(|rid| rid.params_count == arity)
 }
 
+/// ENG-652: routine node `n`'s build conditions a call may still fail: its
+/// `preproc_context` less the entries its object's `presence` holds. Only for a routine the
+/// call reaches as a member of its own object O (every caller today: a member, record-op,
+/// with-frame or overload lookup in the object the call names): such a call compiled, so O
+/// exists in that build, and those entries are met (alc 18.0.41, engine-notes/eng652: a single `#if not CLEAN25` object's
+/// procedure binds as one declared in every build). Not for an extension: alc binds a `#if Y`
+/// table extension's `Insert` over the platform's, and its `Foo` in a `with` over the caller's,
+/// only under `Y` (probe 2), so reaching the base does not show the extension exists.
+/// shortcut: an extension under the same arm as its base, in one app, keeps its arm here
+/// (honestly unsure, never a false answer); ENG-696 measures it and meets it through the
+/// base's presence (with `same_symbols`, sol r2).
+pub(crate) fn build_conditions<'n>(
+    n: &'n RoutineNode,
+    graph: &dyn GraphReads,
+) -> std::borrow::Cow<'n, [(String, bool)]> {
+    use std::borrow::Cow;
+    if n.preproc_context.is_empty() {
+        return Cow::Borrowed(&n.preproc_context);
+    }
+    match graph.object_first(&n.id.object) {
+        Some(o) if !o.presence.is_empty() && extension_base_kind(o.id.kind).is_none() => {
+            Cow::Owned(
+                n.preproc_context
+                    .iter()
+                    .filter(|c| !o.presence.contains(c))
+                    .cloned()
+                    .collect(),
+            )
+        }
+        _ => Cow::Borrowed(&n.preproc_context),
+    }
+}
+
 /// Whether two of `candidates` exist in no common build: every node of one
-/// has build conditions that contradict every node of the other.
+/// has build conditions ([`build_conditions`]) that contradict every node of the other.
 fn has_build_alternatives(candidates: &[&RoutineNodeId], graph: &dyn GraphReads) -> bool {
-    let contexts = |rid: &RoutineNodeId| -> Vec<&[(String, bool)]> {
+    let contexts = |rid: &RoutineNodeId| -> Vec<std::borrow::Cow<'_, [(String, bool)]>> {
         graph
             .routines_with_id(rid)
-            .map(|n| &*n.preproc_context)
+            .map(|n| build_conditions(n, graph))
             .collect()
     };
-    let all: Vec<Vec<&[(String, bool)]>> = candidates.iter().map(|rid| contexts(rid)).collect();
+    let all: Vec<Vec<_>> = candidates.iter().map(|rid| contexts(rid)).collect();
     all.iter().enumerate().any(|(i, a)| {
         all[i + 1..].iter().any(|b| {
             !a.is_empty()
@@ -1157,7 +1190,7 @@ fn has_build_alternatives(candidates: &[&RoutineNodeId], graph: &dyn GraphReads)
 
 /// Whether candidate `rid` exists in no build the call site's build context
 /// `build` allows: every node carrying the id has build conditions
-/// (`RoutineNode::preproc_context`) that contradict `build`.
+/// ([`build_conditions`]) that contradict `build`.
 fn routine_outside_build(
     rid: &RoutineNodeId,
     build: &[(String, bool)],
@@ -1165,13 +1198,14 @@ fn routine_outside_build(
 ) -> bool {
     let mut nodes = graph.routines_with_id(rid).peekable();
     nodes.peek().is_some()
-        && nodes.all(|n| al_syntax::ir::preproc_contradicts(&n.preproc_context, build))
+        && nodes.all(|n| al_syntax::ir::preproc_contradicts(&build_conditions(n, graph), build))
 }
 
 /// ENG-651: whether routine `rid` exists in every build the call site's build context
-/// `build` allows: some node carrying the id has only build conditions `build` fixes the
-/// same way. Only where the call site in `from` reads the same symbols
-/// ([`same_symbols`]); elsewhere only an unconditional copy counts.
+/// `build` allows: some node carrying the id has only build conditions ([`build_conditions`],
+/// ENG-652: those its object's presence meets are none) `build` fixes the same way. Only
+/// where the call site in `from` reads the same symbols ([`same_symbols`]); elsewhere only a
+/// copy with no condition left counts.
 /// shortcut: `#if`/`#else` copies that together cover every build read as not every build
 /// (both readings, never a false definite answer); fold them if a site needs it.
 pub(crate) fn routine_in_every_build(
@@ -1181,9 +1215,11 @@ pub(crate) fn routine_in_every_build(
     graph: &dyn GraphReads,
 ) -> bool {
     let same = same_symbols(rid, from, graph);
-    graph
-        .routines_with_id(rid)
-        .any(|n| n.preproc_context.iter().all(|c| same && build.contains(c)))
+    graph.routines_with_id(rid).any(|n| {
+        build_conditions(n, graph)
+            .iter()
+            .all(|c| same && build.contains(c))
+    })
 }
 
 /// ENG-651: whether routine `rid` exists in no build the call site in `from` allows, judged
@@ -7004,6 +7040,7 @@ pageextension 52911 "ExtA" extends BasePage
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7031,6 +7068,7 @@ pageextension 52911 "ExtA" extends BasePage
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7195,6 +7233,7 @@ pageextension 52911 "ExtA" extends BasePage
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7222,6 +7261,7 @@ pageextension 52911 "ExtA" extends BasePage
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7413,6 +7453,7 @@ pageextension 52911 "ExtA" extends BasePage
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7440,6 +7481,7 @@ pageextension 52911 "ExtA" extends BasePage
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7832,6 +7874,7 @@ codeunit 50612 "MixedCU2"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -7859,6 +7902,7 @@ codeunit 50612 "MixedCU2"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -8088,6 +8132,7 @@ codeunit 50612 "MixedCU2"
             table_no: None,
             source_table_temporary: false,
             source_table_unknown: false,
+            presence: Box::default(),
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -8249,6 +8294,7 @@ codeunit 50612 "MixedCU2"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -8276,6 +8322,7 @@ codeunit 50612 "MixedCU2"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -8870,6 +8917,7 @@ codeunit 50203 "NoTriggerCU"
             table_no: None,
             source_table_temporary: false,
             source_table_unknown: false,
+            presence: Box::default(),
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -9177,6 +9225,7 @@ codeunit 50300 "OverloadCU"
             table_no: None,
             source_table_temporary: false,
             source_table_unknown: false,
+            presence: Box::default(),
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -13544,6 +13593,7 @@ codeunit 50000 "Caller"
             table_no: None,
             source_table_temporary: false,
             source_table_unknown: false,
+            presence: Box::default(),
             page_controls: vec![],
             fields: vec![],
             dataitems: vec![],
@@ -15824,6 +15874,7 @@ codeunit 53971 "OverloadNCaller"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -15851,6 +15902,7 @@ codeunit 53971 "OverloadNCaller"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -16237,6 +16289,7 @@ codeunit 53975 "Overload3Caller"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -16264,6 +16317,7 @@ codeunit 53975 "Overload3Caller"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -16456,6 +16510,7 @@ codeunit 53975 "Overload3Caller"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],
@@ -16483,6 +16538,7 @@ codeunit 53975 "Overload3Caller"
                 table_no: None,
                 source_table_temporary: false,
                 source_table_unknown: false,
+                presence: Box::default(),
                 page_controls: vec![],
                 fields: vec![],
                 dataitems: vec![],

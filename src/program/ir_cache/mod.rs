@@ -38,7 +38,8 @@ pub(crate) use seam::parse_package;
 /// 5: ENG-256's `ObjectDecl::conditional` (the object is declared in an `#if` arm).
 /// 6: ENG-593's `AlFile::recovery`.
 /// 7: ENG-595's `ObjectDecl::request_page_tables` (back in the IR, read by the lowerer).
-pub(crate) const IR_FORMAT: u32 = 7;
+/// 8: ENG-652's `ObjectDecl::preproc_context`.
+pub(crate) const IR_FORMAT: u32 = 8;
 
 /// One process's IR cache: where it lives, whether it reads and writes, and its counters.
 pub struct IrCache {

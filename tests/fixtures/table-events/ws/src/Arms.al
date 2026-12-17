@@ -1,6 +1,6 @@
 // ENG-167 sol r1 item 1: one table extension id, its #if arms extending
-// different tables (the program graph then keeps no target). A whole-object
-// arm carries no build context in the IR, so the compiled arm is not known:
+// different tables (the program graph then keeps no target). A workspace's
+// app.json is not its build (ENG-618), so the compiled arm is not known:
 // OnAfterDelete may run on either table (unknown on both, never dropped).
 table 50104 "T Arm A"
 {
