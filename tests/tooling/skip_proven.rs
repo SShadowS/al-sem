@@ -1108,6 +1108,149 @@ fn nocasematch_keeps_the_env_rule_exact() {
     );
 }
 
+/// ⟨TLS-398⟩ A recorded tree, then `--skip-proven` under a fault that leaves the run
+/// keyed but a phase without a key: nothing skips, each phase says `no ctx: why`,
+/// and no record is written.
+fn no_key_under_fault(fx: &Fx, env: &[(&str, &str)], why: &str) {
+    let before = fx.records();
+    let r = fx.skip(env);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    assert!(r.text.contains(&format!("no ctx: {why}")), "{}", r.text);
+    assert_eq!(fx.records(), before, "a record was written: {}", r.text);
+}
+
+/// ⟨TLS-398⟩ 1a. The submodule check's grep failing refuses (its 1 is "none", 2
+/// is no answer). Proof: red on master's script (`|| true` read 2 as "none").
+#[test]
+fn failed_submodule_check_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "grep", "\"-m 1 ^160000 \"", 2);
+    refuses_under_fault(&fx, &[], "the checkout: cannot check for submodules");
+}
+
+/// ⟨TLS-398⟩ 1b. The assume-unchanged check's grep failing refuses. On master an
+/// assume-unchanged file, edited, read as clean, and the phases skipped on HEAD's
+/// tree. Proof: red on master's script (it skips).
+#[test]
+fn failed_assume_unchanged_check_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    crate::git::run(
+        &fx.repo(),
+        &["update-index", "--assume-unchanged", "src/x.rs"],
+    );
+    append(&fx.repo().join("src/x.rs"), "fn y() {}\n");
+    stub_fails(&fx, "grep", "\"-m 1 -v ^H \"", 2);
+    refuses_under_fault(
+        &fx,
+        &[],
+        "the checkout: cannot check for files git does not compare",
+    );
+}
+
+/// ⟨TLS-398⟩ 1c. The grammar clone's status filter failing refuses. On master a
+/// modified grammar file read as clean, and the key holds only the clone's HEAD.
+/// Proof: red on master's script (it skips).
+#[test]
+fn failed_grammar_status_filter_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    append(&fx.grammar().join("grammar.js"), "v2\n");
+    stub_fails(&fx, "grep", "*__pycache__/", 2);
+    refuses_under_fault(&fx, &[], "cannot filter the grammar clone's status");
+}
+
+/// ⟨TLS-398⟩ 1d. The CDO workspace's status filter failing refuses. On master a
+/// modified tracked `.al` read as clean, and the key holds only the workspace's
+/// HEAD. Proof: red on master's script (it skips).
+#[test]
+fn failed_workspace_status_filter_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    append(&fx.cdo().join("Cloud/x.al"), "// edited\n");
+    stub_fails(&fx, "grep", "*alpackages*", 2);
+    refuses_under_fault(&fx, &[], "cannot filter the CDO workspace's status");
+}
+
+/// ⟨TLS-398⟩ 2. A failed write of the context file refuses. A stub `mkdir` makes
+/// `<run>/pass/ctx` a folder as the run's `pass/` is made (the run folder's name
+/// cannot be planted first), so the write fails. Proof: red on master's script
+/// (the key lost the whole context and the run recorded).
+#[test]
+fn failed_context_write_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    let mkdir = real("mkdir", &bin);
+    exe(
+        &bin.join("mkdir"),
+        &format!(
+            "#!/bin/sh\n'{m}' \"$@\" || exit\n\
+             if [ \"$1\" = -p ] && [ $# -eq 2 ]; then\n\
+             case \"$2\" in */cdo-gate-logs/*/pass) '{m}' -p \"$2/ctx\" ;; esac; fi\n",
+            m = mkdir.display()
+        ),
+    );
+    refuses_under_fault(&fx, &[], "cannot write the context file");
+}
+
+/// ⟨TLS-398⟩ 3. A failed read of the workspace's HEAD refuses. On master the key
+/// then held no workspace commit. Proof: red on master's script (it recorded).
+#[test]
+fn failed_workspace_head_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    let when = format!("\"-C {} rev-parse HEAD\"", fx.cdo().display());
+    stub_fails(&fx, "git", &when, 1);
+    refuses_under_fault(&fx, &[], "no commit in the CDO workspace");
+}
+
+/// ⟨TLS-398⟩ 4a. A failed read of a phase's tree key gives that phase no key.
+/// Proof: red on master's script (`in=` empty, and the run recorded).
+#[test]
+fn failed_tree_key_read_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "cat", "*/pass/in.*", 1);
+    no_key_under_fault(&fx, &[], "cannot read the tree key");
+}
+
+/// ⟨TLS-398⟩ 4b. A failed read of the context file gives each phase no key.
+/// Proof: red on master's script (the context hash was the command's alone).
+#[test]
+fn failed_context_read_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "cat", "*/pass/ctx", 1);
+    no_key_under_fault(&fx, &[], "cannot hash the context");
+}
+
+/// ⟨TLS-398⟩ 5. A failed read of a phase's command gives that phase no key.
+/// Proof: red on master's script (an empty command, and the run recorded).
+#[test]
+fn failed_phase_command_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "cat", "*/pass/*.cmd", 1);
+    no_key_under_fault(&fx, &[], "cannot record the phase command");
+}
+
+/// ⟨TLS-398⟩ 6. A failed list of the `LC_*`/`CLICOLOR*` names refuses. On master
+/// the key then held none of them, so a run with a new `LC_` value matched the
+/// record. Proof: red on master's script (it skips).
+#[test]
+fn failed_locale_name_list_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "grep", "\"-E ^(LC_|CLICOLOR)\"", 2);
+    refuses_under_fault(
+        &fx,
+        &[("LC_TLS398", "x")],
+        "cannot list the LC_* and CLICOLOR* names",
+    );
+}
+
 /// ⟨TLS-290⟩ ALSEM_REMOTE_GATE (ci-steps' test-step switch; no phase runs ci-steps)
 /// is harmless: a run with it set records, and a `--skip-proven` with it set skips.
 /// Its test hook ALSEM_REMOTE_GATE_TIMEOUT_S stays refused.

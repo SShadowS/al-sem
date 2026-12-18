@@ -684,9 +684,9 @@ pass_env_class() {
         echo other
     fi
 }
-pass_env_values() {
+pass_env_values() { # <the set LC_*/CLICOLOR* names>...
     local v
-    for v in "${pass_keyed_env[@]}" $(compgen -e | grep -E '^(LC_|CLICOLOR)' | sort); do
+    for v in "${pass_keyed_env[@]}" "$@"; do
         if [[ -n "${!v+set}" ]]; then
             printf 'env %s=%q\n' "$v" "${!v}"
         else
@@ -731,10 +731,13 @@ pass_grammar_dir() {
 pass_flagged() {
     local out f
     out=$(git -C "$1" ls-files -s) || { echo "git ls-files failed"; return; }
-    f=$(grep -m 1 '^160000 ' <<<"$out" || true)
+    # ⟨TLS-398⟩ grep's 1 is "none"; 2 (or a here-string bash could not make) is no answer.
+    f=$(grep -m 1 '^160000 ' <<<"$out")
+    (($? <= 1)) || { echo "cannot check for submodules"; return; }
     [[ -z "$f" ]] || { echo "a submodule, whose files no check here reads: ${f#*$'\t'}"; return; }
     out=$(git -C "$1" ls-files -v) || { echo "git ls-files failed"; return; }
-    f=$(grep -m 1 -v '^H ' <<<"$out" || true)
+    f=$(grep -m 1 -v '^H ' <<<"$out")
+    (($? <= 1)) || { echo "cannot check for files git does not compare"; return; }
     [[ -z "$f" ]] || echo "a tracked file git does not compare (assume-unchanged or skip-worktree): $f"
 }
 pass_repo_clean() {
@@ -782,7 +785,7 @@ pass_listing() {
 # `<out>`: the context every phase shares (section 4). Sets pass_grammar and
 # pass_ws_top, the ctime walk's roots.
 pass_ctx() {
-    local g top w st f n head rustc_id cc_id d apps phys
+    local g top w st f n head rustc_id cc_id d apps phys ws_head lc
     g=$(pass_grammar_dir) || { pass_fail="the grammar clone is not found"; return 1; }
     [[ "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" == "$g" ]] ||
         { pass_fail="the grammar clone $g is not a git checkout of its own"; return 1; }
@@ -790,7 +793,8 @@ pass_ctx() {
     st=$(git -C "$g" status --porcelain --ignored --untracked-files=all) ||
         { pass_fail="git status failed in the grammar clone"; return 1; }
     # Python bytecode is no grammar input (the shared clone's tools/ leave it).
-    st=$(grep -vE '^.. "?(.*/)?__pycache__/' <<<"$st" || true)
+    st=$(grep -vE '^.. "?(.*/)?__pycache__/' <<<"$st")
+    (($? <= 1)) || { pass_fail="cannot filter the grammar clone's status"; return 1; }
     [[ -z "$st" ]] || { pass_fail="the grammar clone is not clean (ignored files included): $(head -n 1 <<<"$st")"; return 1; }
     f=$(pass_flagged "$g")
     [[ -z "$f" ]] || { pass_fail="the grammar clone: $f"; return 1; }
@@ -812,7 +816,8 @@ pass_ctx() {
     # the hashes below cover them (every `.app` under the top, so every
     # ancestor `.alpackages` the loader reads up to the git boundary). A
     # tracked change or any other file there is not clean (sol code review r1).
-    st=$(grep -vE '^!! "?(.*/)?\.alpackages/([^/"]*/)*[^/"]*\.app"?$' <<<"$st" || true)
+    st=$(grep -vE '^!! "?(.*/)?\.alpackages/([^/"]*/)*[^/"]*\.app"?$' <<<"$st")
+    (($? <= 1)) || { pass_fail="cannot filter the CDO workspace's status"; return 1; }
     [[ -z "$st" ]] || {
         pass_fail="the CDO workspace is not clean (ignored files other than .alpackages/ .app files included): $(head -n 1 <<<"$st")"
         return 1
@@ -834,6 +839,11 @@ pass_ctx() {
     phys=$(cd "$repo" && pwd -P) || { pass_fail="cannot find the checkout's physical path"; return 1; }
     apps=$(cd "$top" && find -P . -path ./.git -prune -o -type f -name '*.app' -print0 |
         LC_ALL=C sort -z | xargs -0 -r sha256sum) || { pass_fail="cannot hash the CDO workspace's .app files"; return 1; }
+    # ⟨TLS-398⟩ Each read before the write, checked: a failure inside the block
+    # below would only leave its line short.
+    ws_head=$(git -C "$top" rev-parse HEAD 2>/dev/null) || { pass_fail="no commit in the CDO workspace"; return 1; }
+    lc=$(compgen -e | grep -E '^(LC_|CLICOLOR)' | sort)
+    (($? <= 1)) || { pass_fail="cannot list the LC_* and CLICOLOR* names"; return 1; }
     {
         echo "grammar $g $head"
         echo "rustc $rustc_id"
@@ -861,10 +871,11 @@ pass_ctx() {
         pass_file_line cargo-home "$d/config.toml"
         pass_file_line al-sem-config "${HOME:-}/.al-sem/config.json"
         pass_file_line al-sem-config "${HOME:-}/.al-call-hierarchy/config.json"
-        echo "workspace $w $top $(git -C "$top" rev-parse HEAD 2>/dev/null)"
+        echo "workspace $w $top $ws_head"
         [[ -z "$apps" ]] || sed 's/^/app /' <<<"$apps"
-        pass_env_values
-    } >"$1"
+        # shellcheck disable=SC2086 # names, one a line: split on purpose
+        pass_env_values $lc
+    } >"$1" || { pass_fail="cannot write the context file"; return 1; }
     pass_grammar=$g
     pass_ws_top=$top
 }
@@ -923,8 +934,13 @@ pass_parts() {
     local role
     role=$(pass_test_role "$1")
     grep -q "^$role " "$logs/pass/bins" || { pass_fail="no $role executable in the cargo listing"; return 1; }
-    echo "in=$(cat "$logs/pass/in.$1")"
-    echo "ctx=$({ cat "$logs/pass/ctx"; echo "cmd $2"; } | pass_sha)"
+    # ⟨TLS-398⟩ Checked reads: a failed one would key the phase without the tree or
+    # the context.
+    local in ctx
+    in=$(cat "$logs/pass/in.$1") || { pass_fail="cannot read the tree key"; return 1; }
+    ctx=$({ cat "$logs/pass/ctx" && echo "cmd $2"; } | pass_sha) || { pass_fail="cannot hash the context"; return 1; }
+    echo "in=$in"
+    echo "ctx=$ctx"
     grep -E "^(bin:[^ ]+|$role) " "$logs/pass/bins"
 }
 # The effective command (section 6): the phase's argv without the lane-2
@@ -1534,12 +1550,16 @@ pass_prepare() {
 # At a test phase's start: its key, and with --skip-proven the skip when a
 # record proves the phase (true), or why it runs (false).
 pass_phase() { # <phase> <argv>...
-    local name=$1 key rec why r_time r_tree r_chain age ago via=""
-    pass_cmd_of "$@" >"$logs/pass/$name.cmd" 2>/dev/null
+    local name=$1 key rec why r_time r_tree r_chain age ago via="" cmd
+    # ⟨TLS-398⟩ Written and read back checked: an empty command would key the phase
+    # without it.
+    pass_cmd_of "$@" >"$logs/pass/$name.cmd" 2>/dev/null && cmd=$(cat "$logs/pass/$name.cmd") || cmd=
     pass_inputs_phase "$name"
     if [[ -n "$pass_off" ]]; then
         why="no ctx: $pass_off"
-    elif ! pass_parts "$name" "$(cat "$logs/pass/$name.cmd")" >"$logs/pass/$name.parts"; then
+    elif [[ -z "$cmd" ]]; then
+        why="no ctx: cannot record the phase command"
+    elif ! pass_parts "$name" "$cmd" >"$logs/pass/$name.parts"; then
         why="no ctx: $pass_fail"
     else
         key=$(pass_sha <"$logs/pass/$name.parts")

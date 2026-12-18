@@ -29,6 +29,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cdo-speed PASS: instructions x0.9961 for the build and x0.9994 for the round total; peak memory
   6549 to 6641 MiB.
 
+### Fixed (TLS-398: `cdo-gate --skip-proven` checks every step that feeds its key or its clean checks)
+
+A step that failed was taken as an empty result. A clean check then passed, or the key lost an
+input, and the run could still skip or record. Each now refuses: no skip and no record, for the run
+or for the phase. Each guard has a fault test, which skips or records on the old script. For a run
+with no fault, the key text is unchanged, so existing records still match.
+
+- **One fault, in the skip run alone, could skip a phase on changed input.** Three clean checks
+  ran `grep … || true`. That hides grep's error (2), and a here-string bash could not create, as
+  "no match". So an edited file read as clean, although the key holds only a commit:
+  - an assume-unchanged or skip-worktree file in the checkout;
+  - a modified file in the grammar clone;
+  - a modified tracked file in the CDO workspace.
+
+  The submodule check had the same flaw (the repo has no submodule). All four now refuse unless
+  grep says 0 or 1.
+- **A fault in both the recording run and the skipping run could drop an input from the key.**
+  - The context file's write was unchecked; a failure keyed the phase on its command alone.
+  - The CDO workspace's commit was read inside that write, unchecked.
+  - The `LC_*`/`CLICOLOR*` name list was unchecked.
+  - `pass_parts` read the tree key and hashed the context unchecked.
+  - The phase command was written and read back unchecked.
+
+  The first three now refuse the run. The last two give that phase no key.
+
 ### Fixed (TLS-399: the records-lock test no longer leaks its `sleep`)
 
 - `skip_proven::pass_records_wait_for_the_records_lock` held the records lock with
