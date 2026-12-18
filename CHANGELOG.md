@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-397: `cdo-gate --skip-proven` keys no tree from a failed `git ls-tree`)
+
+- **The skip key's tree listing.** `pass_in` piped `git ls-tree` into awk and kept awk's status.
+  A failed listing left awk an empty input, and it exited 0. The tree part of the key was then
+  the hash of an empty listing, the same for every run with that fault, so a record from one such
+  run could let another skip. The listing now goes to a file first, and git's own status is
+  checked: a failure means no skip and no record ("git ls-tree failed"). This tightens the skip;
+  it never skips more.
+- **Tests for the refusal paths.** One fault-injection test each, with a stub that fails only on
+  the call it targets: the tree listing, the tracked-symlink listing and count (TLS-384), the
+  start-up environment scan, and an inherited `nocasematch` (`BASHOPTS`) against the exact-name
+  rule. Each run must skip nothing, give the reason, and write no record. Before, no test pinned
+  these paths.
+
 ### Fixed (ENG-707: a two-reading call's routes are no definite run)
 
 - A call that a table's procedure and the platform record method of its name may both take

@@ -947,6 +947,119 @@ fn unreadable_tree_key_failure_records_nothing() {
     assert_eq!(fx.records(), before, "a record was written: {}", r.text);
 }
 
+/// ⟨TLS-397⟩ A stub `tool` that exits `rc` when its arguments match the shell
+/// pattern `when`, and otherwise hands over to the real one.
+fn stub_fails(fx: &Fx, tool: &str, when: &str, rc: u8) {
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join(tool),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in {when}) exit {rc} ;; esac\nexec '{}' \"$@\"\n",
+            real(tool, &bin).display()
+        ),
+    );
+}
+
+/// ⟨TLS-397⟩ A recorded tree, then `--skip-proven` under a fault: it must skip
+/// nothing, say `why`, and write no record.
+fn refuses_under_fault(fx: &Fx, env: &[(&str, &str)], why: &str) {
+    let before = fx.records();
+    let r = fx.skip(env);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    assert!(
+        r.text.contains(&format!("no phase can be skipped: {why}")),
+        "{}",
+        r.text
+    );
+    assert_eq!(fx.records(), before, "a record was written: {}", r.text);
+}
+
+/// ⟨TLS-397⟩ `pass_in` checks git's own status. In the old `git ls-tree | awk`
+/// pipe, awk's status hid a failed listing, and every run with the same fault
+/// keyed the same empty tree.
+///
+/// Proof (/work/.al-sem/tools-notes/tls397/proofs.md): the old pipe back -> the
+/// run records under the empty tree's key (red).
+#[test]
+fn failed_tree_listing_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "git", "*\" ls-tree -r --full-tree HEAD\"", 1);
+    refuses_under_fault(&fx, &[], "git ls-tree failed");
+}
+
+/// ⟨TLS-397⟩ The tracked-symlink listing (TLS-384) failing refuses.
+///
+/// Proof: its `|| { echo ...; return; }` dropped -> the run skips (red).
+#[test]
+fn failed_symlink_listing_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "git", "*\" ls-files -s -z\"", 1);
+    refuses_under_fault(&fx, &[], "cannot list the tracked symlinks");
+}
+
+/// ⟨TLS-397⟩ The tracked-symlink count (TLS-384) failing refuses.
+///
+/// Proof: its status check dropped -> an empty count reads as 0 and the run
+/// skips (red).
+#[test]
+fn failed_symlink_count_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "grep", "\"-zc ^120000 \"*", 2);
+    refuses_under_fault(&fx, &[], "cannot count the tracked symlinks");
+}
+
+/// ⟨TLS-397⟩ The start-up environment scan (TLS-384) failing refuses. The stub
+/// `paste` fails only on the scan's input (it holds the planted refused name).
+///
+/// Proof: the scan's `|| pass_env_refused=...` dropped -> the refused name is
+/// lost and the run skips (red).
+#[test]
+fn failed_env_scan_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("paste"),
+        &format!(
+            "#!/bin/sh\nf=$(mktemp) || exit 1\ncat >\"$f\"\n\
+             if grep -q RUST_TEST_SHUFFLE \"$f\"; then rm -f \"$f\"; exit 1; fi\n\
+             '{}' \"$@\" <\"$f\"; rc=$?; rm -f \"$f\"; exit $rc\n",
+            real("paste", &bin).display()
+        ),
+    );
+    refuses_under_fault(
+        &fx,
+        &[("RUST_TEST_SHUFFLE", "1")],
+        "the environment sets (the environment could not be read)",
+    );
+}
+
+/// ⟨TLS-397⟩ An inherited `nocasematch` (bash turns on what `BASHOPTS` names)
+/// cannot make the env rule's exact names match another case:
+/// `CARGO_BUILD_jobs` is refused, not the harmless `CARGO_BUILD_JOBS`.
+///
+/// Proof: `shopt -u nocasematch` dropped -> the name passes as harmless and the
+/// run skips (red).
+#[test]
+fn nocasematch_keeps_the_env_rule_exact() {
+    let on = crate::clean_env::command("bash")
+        .args(["-c", "shopt -q nocasematch"])
+        .env("BASHOPTS", "nocasematch")
+        .status()
+        .unwrap();
+    assert!(on.success(), "precondition: bash applies BASHOPTS");
+    let fx = Fx::new();
+    fx.record();
+    refuses_under_fault(
+        &fx,
+        &[("BASHOPTS", "nocasematch"), ("CARGO_BUILD_jobs", "1")],
+        "the environment sets CARGO_BUILD_jobs",
+    );
+}
+
 /// ⟨TLS-290⟩ ALSEM_REMOTE_GATE (ci-steps' test-step switch; no phase runs ci-steps)
 /// is harmless: a run with it set records, and a `--skip-proven` with it set skips.
 /// Its test hook ALSEM_REMOTE_GATE_TIMEOUT_S stays refused.
