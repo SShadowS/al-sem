@@ -863,6 +863,10 @@ fn env_refusal_skips_and_records_nothing() {
         ("ALSEM_IR_CACHE", "on"),
         ("L4_CANONICAL_DUMP", "x"),
         ("RUSTFLAGS", "x"),
+        // ⟨TLS-384⟩ Test-runner controls. Proof: the `RUST_TEST_` alternative
+        // dropped from `pass_refused_re` -> the shuffle run skips (red).
+        ("RUST_TEST_SHUFFLE", "1"),
+        ("NEXTEST_PROFILE", "x"),
     ] {
         let r = fx.skip(&[(k, v)]);
         assert!(r.skipped().is_empty(), "{k}: {}", r.text);
@@ -875,6 +879,72 @@ fn env_refusal_skips_and_records_nothing() {
         );
         assert_eq!(fx.records(), before, "{k}: a record was written");
     }
+    // ⟨TLS-384⟩ The kraken container sets NEXTEST_TEST_THREADS for every session and
+    // no phase runs nextest: it must cost no skip (else no landing here skips).
+    // Proof: `NEXTEST_TEST_THREADS` dropped from `pass_harmless_re` -> no skip (red).
+    let r = fx.skip(&[("NEXTEST_TEST_THREADS", "4")]);
+    assert_eq!(r.skipped(), all(), "{}", r.text);
+}
+
+/// ⟨TLS-384⟩ The byte key holds a tracked symlink's text, never what it points at,
+/// so ANY tracked symlink means nothing skipped and nothing recorded: even the most
+/// innocent shape, a link to a tracked source beside it. (Judging targets was beaten
+/// twice in review; the repo tracks none.) `fx.record()` first is the control: the
+/// same checkout without the link records.
+///
+/// Proof (/work/.al-sem/tools-notes/tls384/proofs.md): `pass_links_why`'s call in
+/// `pass_prepare` dropped -> the run with the link records (red).
+#[test]
+fn tracked_symlink_skips_and_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    std::os::unix::fs::symlink("x.rs", fx.repo().join("src/ok.rs")).unwrap();
+    commit(&fx.repo(), "link");
+    let before = fx.records();
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    assert!(
+        r.text.contains(
+            "no phase can be skipped: a tracked symlink (its target is not keyed): src/ok.rs"
+        ),
+        "{}",
+        r.text
+    );
+    assert_eq!(fx.records(), before, "a record was written: {}", r.text);
+}
+
+/// ⟨TLS-384 r2, sol⟩ `pass_in` failing with a reason nobody can read still refuses.
+/// A tracked symlink under an inert folder makes `pass_in` fail (its reason goes to
+/// `pass/in.<phase>`); a stub `cat` that cannot read `pass/in.*` loses the reason.
+/// Before the fallback, `pass_prepare` returned with no reason set and the run
+/// recorded (and skipped the later symlink check).
+///
+/// Proof (/work/.al-sem/tools-notes/tls384/proofs.md): the
+/// `pass_off=${pass_off:-"cannot key the tree for $p"}` fallback dropped -> the run
+/// records (red).
+#[test]
+fn unreadable_tree_key_failure_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    std::os::unix::fs::symlink("../src/x.rs", fx.repo().join(".kraken/link")).unwrap();
+    commit(&fx.repo(), "link");
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("cat"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *\"/pass/in.\"*) exit 1 ;; esac\nexec '{}' \"$@\"\n",
+            real("cat", &bin).display()
+        ),
+    );
+    let before = fx.records();
+    let r = fx.gate(&[], &[]);
+    assert!(
+        r.text
+            .contains("no pass record can be written: cannot key the tree for "),
+        "{}",
+        r.text
+    );
+    assert_eq!(fx.records(), before, "a record was written: {}", r.text);
 }
 
 /// ⟨TLS-290⟩ ALSEM_REMOTE_GATE (ci-steps' test-step switch; no phase runs ci-steps)
@@ -1704,10 +1774,21 @@ fn env_names_are_classified() {
         .arg("--env-class")
         .args(&names)
         .arg("L4_PLANTED")
+        .args(["RUST_TEST_PLANTED", "NEXTEST_PLANTED", "RUST_TEST_THREADS"])
         .output()
         .unwrap();
     let classes = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(classes.contains("L4_PLANTED refused\n"), "{classes}");
+    // ⟨TLS-384⟩ Any test-runner control is refused unless keyed by exact name.
+    // Proof: `pass_is_keyed_env` dropped from `pass_env_class` ->
+    // `RUST_TEST_THREADS refused` (red).
+    for line in [
+        "RUST_TEST_PLANTED refused",
+        "NEXTEST_PLANTED refused",
+        "RUST_TEST_THREADS keyed",
+    ] {
+        assert!(classes.contains(&format!("{line}\n")), "{line}: {classes}");
+    }
     let other: Vec<&str> = classes
         .lines()
         .filter_map(|l| l.strip_suffix(" other"))
@@ -2142,15 +2223,16 @@ fn inputs_key_misses_on_each_input() {
         );
     }
     // A tracked symlink out of the checkout, under a name git would quote: no key.
+    // ⟨TLS-384⟩ The byte key's reason comes first now (any tracked symlink), with the
+    // name unquoted (a NUL listing).
     std::os::unix::fs::symlink(fx.root.join("outside"), fx.repo().join("src/café")).unwrap();
     commit(&fx.repo(), "link");
     let r = fx.gate(&[], &env).ok();
     for (p, v) in report_of(&fx, &r) {
         assert_eq!(v["ikey"], serde_json::Value::Null, "{p}: {v}");
-        assert!(
-            v["no_key_why"]
-                .as_str()
-                .is_some_and(|w| w.contains("symlink points outside")),
+        assert_eq!(
+            v["no_key_why"].as_str(),
+            Some("a tracked symlink (its target is not keyed): src/café"),
             "{p}: {v}"
         );
     }
