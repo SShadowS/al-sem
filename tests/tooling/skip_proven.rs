@@ -947,6 +947,167 @@ fn unreadable_tree_key_failure_records_nothing() {
     assert_eq!(fx.records(), before, "a record was written: {}", r.text);
 }
 
+/// ⟨TLS-397⟩ A stub `tool` that exits `rc` when its arguments match the shell
+/// pattern `when`, and otherwise hands over to the real one.
+fn stub_fails(fx: &Fx, tool: &str, when: &str, rc: u8) {
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join(tool),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in {when}) exit {rc} ;; esac\nexec '{}' \"$@\"\n",
+            real(tool, &bin).display()
+        ),
+    );
+}
+
+/// ⟨TLS-397⟩ A recorded tree, then `--skip-proven` under a fault: it must skip
+/// nothing, say `why`, and write no record.
+fn refuses_under_fault(fx: &Fx, env: &[(&str, &str)], why: &str) {
+    let before = fx.records();
+    let r = fx.skip(env);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    assert!(
+        r.text.contains(&format!("no phase can be skipped: {why}")),
+        "{}",
+        r.text
+    );
+    assert_eq!(fx.records(), before, "a record was written: {}", r.text);
+}
+
+/// ⟨TLS-397⟩ A failed `git ls-tree` in `pass_in` refuses. The `git ls-tree | awk`
+/// pipe sees git's status only through cdo-gate's `set -o pipefail`; this pins it.
+///
+/// Proof (/work/.al-sem/tools-notes/tls397/proofs.md): `local -; set +o pipefail`
+/// in `pass_in` -> the run records under the empty tree's key (red).
+#[test]
+fn failed_tree_listing_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "git", "*\" ls-tree -r --full-tree HEAD\"", 1);
+    refuses_under_fault(&fx, &[], "git ls-tree failed");
+}
+
+/// ⟨TLS-397⟩ A failed list of the keyed scripts in `pass_in` refuses. On master
+/// it left `keep` empty: the scripts were keyed by name only, and the run
+/// recorded. The stub `paste` fails only on that list (it holds
+/// `scripts/target_heal.py`, the last of `pass_scripts_all`).
+///
+/// Proof: master's unchecked `keep=" $(...) "` back -> the run records (red).
+#[test]
+fn failed_keyed_script_list_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("paste"),
+        &format!(
+            "#!/bin/sh\nf=$(mktemp) || exit 1\ncat >\"$f\"\n\
+             if grep -qx scripts/target_heal.py \"$f\"; then rm -f \"$f\"; exit 1; fi\n\
+             '{}' \"$@\" <\"$f\"; rc=$?; rm -f \"$f\"; exit $rc\n",
+            real("paste", &bin).display()
+        ),
+    );
+    refuses_under_fault(&fx, &[], "the keyed script list failed");
+}
+
+/// ⟨TLS-397⟩ The tracked-symlink listing (TLS-384) failing refuses. The report-only
+/// inputs key lists the same way first (`pass_ikey_links`), so the stub `git`
+/// fails only the second `ls-files -s -z`: the guard's own.
+///
+/// Proof: its `|| { echo ...; return; }` dropped -> the run skips (red).
+#[test]
+fn failed_symlink_listing_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *\" ls-files -s -z\")\n\
+             n=$(($(cat \"$STUB_FX/lsfiles.n\" 2>/dev/null || echo 0) + 1))\n\
+             echo $n >\"$STUB_FX/lsfiles.n\"; [ $n -ne 2 ] || exit 1 ;; esac\n\
+             exec '{}' \"$@\"\n",
+            real("git", &bin).display()
+        ),
+    );
+    refuses_under_fault(&fx, &[], "cannot list the tracked symlinks");
+    let n = std::fs::read_to_string(fx.root.join("lsfiles.n")).unwrap();
+    assert_eq!(
+        n.trim(),
+        "2",
+        "precondition: two listings, the guard's second"
+    );
+}
+
+/// ⟨TLS-397⟩ The tracked-symlink count (TLS-384) failing refuses. The stub prints
+/// a well-formed `0` and exits 2, so only the status half of the check sees it.
+///
+/// Proof: `$? -le 1 &&` dropped from the check -> the count reads as 0 and the
+/// run skips (red).
+#[test]
+fn failed_symlink_count_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("grep"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in \"-zc ^120000 \"*) echo 0; exit 2 ;; esac\nexec '{}' \"$@\"\n",
+            real("grep", &bin).display()
+        ),
+    );
+    refuses_under_fault(&fx, &[], "cannot count the tracked symlinks");
+}
+
+/// ⟨TLS-397⟩ The start-up environment scan (TLS-384) failing refuses. The stub
+/// `paste` fails only on the scan's input (it holds the planted refused name).
+///
+/// Proof: the scan's `|| pass_env_refused=...` dropped -> the refused name is
+/// lost and the run skips (red).
+#[test]
+fn failed_env_scan_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("paste"),
+        &format!(
+            "#!/bin/sh\nf=$(mktemp) || exit 1\ncat >\"$f\"\n\
+             if grep -q RUST_TEST_SHUFFLE \"$f\"; then rm -f \"$f\"; exit 1; fi\n\
+             '{}' \"$@\" <\"$f\"; rc=$?; rm -f \"$f\"; exit $rc\n",
+            real("paste", &bin).display()
+        ),
+    );
+    refuses_under_fault(
+        &fx,
+        &[("RUST_TEST_SHUFFLE", "1")],
+        "the environment sets (the environment could not be read)",
+    );
+}
+
+/// ⟨TLS-397⟩ An inherited `nocasematch` (bash turns on what `BASHOPTS` names)
+/// cannot make the env rule's exact names match another case:
+/// `CARGO_BUILD_jobs` is refused, not the harmless `CARGO_BUILD_JOBS`.
+///
+/// Proof: `shopt -u nocasematch` dropped -> the name passes as harmless and the
+/// run skips (red).
+#[test]
+fn nocasematch_keeps_the_env_rule_exact() {
+    let on = crate::clean_env::command("bash")
+        .args(["-c", "shopt -q nocasematch"])
+        .env("BASHOPTS", "nocasematch")
+        .status()
+        .unwrap();
+    assert!(on.success(), "precondition: bash applies BASHOPTS");
+    let fx = Fx::new();
+    fx.record();
+    refuses_under_fault(
+        &fx,
+        &[("BASHOPTS", "nocasematch"), ("CARGO_BUILD_jobs", "1")],
+        "the environment sets CARGO_BUILD_jobs",
+    );
+}
+
 /// ⟨TLS-290⟩ ALSEM_REMOTE_GATE (ci-steps' test-step switch; no phase runs ci-steps)
 /// is harmless: a run with it set records, and a `--skip-proven` with it set skips.
 /// Its test hook ALSEM_REMOTE_GATE_TIMEOUT_S stays refused.
@@ -2703,12 +2864,18 @@ fn pass_records_wait_for_the_records_lock() {
     write(&stale, "time=2000-01-01T00:00:00Z tree=x\nend\n");
     let lock = fx.pass().join("records.lock");
     // `-o`: flock alone holds it (sleep inherits no descriptor), so killing it frees it.
-    let mut hold = std::process::Command::new("flock")
-        .arg("-o")
-        .arg(&lock)
-        .args(["sleep", "120"])
+    // ⟨TLS-399⟩ Its own group, killed whole on drop: a kill of flock alone left the
+    // sleep holding the test's output, and nextest reported the test as leaky.
+    let hold = crate::cdo_slot::Reap(
+        crate::cdo_slot::owned(
+            std::process::Command::new("flock")
+                .arg("-o")
+                .arg(&lock)
+                .args(["sleep", "120"]),
+        )
         .spawn()
-        .unwrap();
+        .unwrap(),
+    );
     // Taken before the gate starts (flock creates the file once it holds it).
     let t = std::time::Instant::now();
     while !lock.exists() && t.elapsed().as_secs() < 10 {
@@ -2716,8 +2883,7 @@ fn pass_records_wait_for_the_records_lock() {
     }
     std::thread::sleep(std::time::Duration::from_millis(200));
     let r = fx.gate(&["--only", "lsp"], &[]);
-    let _ = hold.kill();
-    let _ = hold.wait();
+    drop(hold);
     let r = r.ok();
     assert!(r.text.contains("records.lock was not taken"), "{}", r.text);
     assert_eq!(

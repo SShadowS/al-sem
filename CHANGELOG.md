@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-399: the records-lock test no longer leaks its `sleep`)
+
+- `skip_proven::pass_records_wait_for_the_records_lock` held the records lock with
+  `flock -o … sleep 120` and killed only `flock`. Its `sleep` kept the test's output open for up
+  to two minutes, and nextest flagged the test as leaky on every gate. The hold now runs in its
+  own process group, which is killed whole when the test drops it (`cdo_slot::Reap`/`owned`, the
+  pattern `before_after` already uses). Tests only.
+
 ### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
 
 - ENG-662 read a page, report or table procedure that may be absent from the call's build (its
@@ -93,6 +101,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the model build; peak memory x0.998. It labels the prove rows CPI (cycles per
   instruction x1.66): the work removed was repeated evaluation of finished keys, which ran at a
   high instruction rate, so what remains costs more cycles per instruction.
+
+### Fixed (TLS-397: `cdo-gate --skip-proven` refuses when it cannot list the keyed scripts)
+
+- **The keyed scripts in the skip key.** `pass_in` builds the list of scripts the key holds by
+  content, and never checked that step. If it failed, the list was empty: those scripts were keyed
+  by name only, and the run still recorded. A later run under the same fault could then skip a
+  phase after one of them changed. A failure now means no skip and no record ("the keyed script
+  list failed"). This tightens the skip; it never skips more. `pass_keyed_paths` builds the same list unchecked,
+  but it only counts the changed paths for the "ran under --skip-proven" line; it is not in the
+  key, so it stays as it is.
+- **Tests for the refusal paths.** One fault-injection test each, with a stub that fails only on
+  the call it targets: the tree listing (`git ls-tree`, which `set -o pipefail` already
+  checked), the keyed-script list, the tracked-symlink listing and count (TLS-384), the start-up
+  environment scan, and an inherited `nocasematch` (`BASHOPTS`) against the exact-name rule. Each
+  run must skip nothing, give the reason, and write no record. Before, no test pinned these paths.
 
 ### Fixed (ENG-707: a two-reading call's routes are no definite run)
 
