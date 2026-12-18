@@ -402,6 +402,10 @@ struct NodeDecls<'a> {
     /// ENG-701: the open object arms met all the same: a table extension's arms its base
     /// table's presence holds, in the same app and symbols ([`base_presence_met`]).
     met: Vec<(String, bool)>,
+    /// ENG-701 (sol r1 P2): the builds some copy of the object exists in, over all its copies
+    /// (`build::survivor_context`, the rule of `ObjectNode::presence`): copies under `#if X` and
+    /// `#if not X` together exist in every build. The open arm is judged on these, not per copy.
+    arm_presence: Box<[(String, bool)]>,
     /// ENG-652: the symbols the node's app WAS compiled with (a package manifest's,
     /// `CompilationContext::preproc_symbols_compiled`), the only facts that decide a copy's
     /// whole-object `#if` ([`Self::copy_dead`]). `None` for a workspace app: its `app.json`
@@ -520,6 +524,7 @@ fn node_decls<'a>(
         object_arm_open: false,
         listed: false,
         met: Vec::new(),
+        arm_presence: Box::default(),
         compiled_syms: compiled.get(&app).copied(),
         counters,
     };
@@ -614,6 +619,11 @@ impl NodeDecls<'_> {
         if !parsed.clone().any(|o| !o.preproc_context.is_empty()) {
             return;
         }
+        let contexts: Vec<&[(String, bool)]> = parsed
+            .clone()
+            .map(|o| o.preproc_context.as_slice())
+            .collect();
+        self.arm_presence = crate::program::build::survivor_context(&contexts);
         let guarded = parsed.clone().all(|o| !o.preproc_context.is_empty());
         let number = parsed.clone().find_map(|o| o.id);
         let guid = &graph.apps.resolve(app).guid;
@@ -693,9 +703,10 @@ impl NodeDecls<'_> {
                         active(&ctx, &here)
                     };
                     // A subscriber's or extension's object arm no compiled fact decides (and
-                    // its base does not meet): never surely in.
+                    // its base does not meet): never surely in. Judged over all its copies:
+                    // copies that together exist in every build leave nothing to decide.
                     if self.object_arm_open
-                        && object_ctx.iter().any(|c| !self.met.contains(c))
+                        && self.arm_presence.iter().any(|c| !self.met.contains(c))
                         && !self.listed
                         && !self.copy_live(pf, oi)
                     {
@@ -1387,7 +1398,9 @@ pub fn build(
                 r.id.object.app,
                 crate::types::ObjectType::TableExtension,
             );
-            trigger_decls.met = base_presence_met(graph, &decl_index, &trigger_decls, &r.id);
+            if !trigger_decls.arm_presence.is_empty() {
+                trigger_decls.met = base_presence_met(graph, &decl_index, &trigger_decls, &r.id);
+            }
         }
         let exists = trigger_decls.presence(&loc(&r.id), &preproc_active, &r.preproc_context);
         if exists == Presence::No {

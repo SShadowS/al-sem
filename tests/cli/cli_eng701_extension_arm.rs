@@ -61,6 +61,15 @@ fn guarded(text: &str) -> String {
 ///   with its table).
 /// - "EX D3", a dependency's table under `#if not CLEAN25`, with the workspace's "EX E3" under
 ///   the same text: another app, another switch: `unknown`.
+/// - "EX T4" (unguarded) with two copies of "EX E4", `#if X` in one file and `#if not X` in
+///   another, both with the trigger: together in every build: `runs` (sol r1 P2).
+/// - "EX T5"/"EX E5" as T2/E2, but T5's file has a `#define`: its arm is not E5's switch:
+///   `unknown`. "EX T6"/"EX E6" the same with the `#define` in E6's file (Opus r1 P3-1).
+/// - "EX T7" under `#if not CLEAN25` with "EX E7" under it and a nested `#if X`: the base meets
+///   one of E7's arms, not both: `unknown` (Opus r1 P3-2).
+/// - "EX T8" (unguarded) with subscriber codeunit "EX Sub8" in two copies, `#if X` and
+///   `#if not X`, each subscribing to its insert: together in every build: `runs` (the same
+///   rule for ENG-652's subscribers).
 ///
 /// A dependency built with no symbols known (its manifest has none):
 /// - "EX D1" with "EX DE1" under `#if not CLEAN25`, listed in the package's symbols: `runs`.
@@ -72,6 +81,11 @@ fn guarded(text: &str) -> String {
 /// same-app check (the filter dropped, the base's files read under its own app) fails "EX D3"
 /// (`runs`); the arm opened for tables too fails "EX T3"
 /// (`unknown`).
+///
+/// r1 (2026-12-17): the cap judged per copy (its object's own arms, not `arm_presence`) fails
+/// "EX T4" and "EX T8" (`unknown`, `conditional`); `base_presence_met` not checking the base's
+/// files for a `#define` fails "EX T5" (`runs`), and not checking the extension's fails "EX T6"
+/// (`runs`); the cap asking whether any arm is met, not each, fails "EX T7" (`runs`).
 #[test]
 fn a_table_extensions_whole_object_arm_needs_a_compiled_fact() {
     let t = tempfile::tempdir().unwrap();
@@ -94,6 +108,33 @@ fn a_table_extensions_whole_object_arm_needs_a_compiled_fact() {
         &guarded(&table(50705, "EX T3", on_insert)),
     );
     write(&ws, "src/e3.al", &guarded(&ext(50706, "EX E3", "EX D3")));
+    write(&ws, "src/t4.al", &table(50707, "EX T4", ""));
+    let e4 = ext(50708, "EX E4", "EX T4");
+    write(&ws, "src/e4a.al", &format!("#if X\n{e4}#endif\n"));
+    write(&ws, "src/e4b.al", &format!("#if not X\n{e4}#endif\n"));
+    let define = "#define ZZ\n";
+    write(
+        &ws,
+        "src/t5.al",
+        &format!("{define}{}", guarded(&table(50709, "EX T5", ""))),
+    );
+    write(&ws, "src/e5.al", &guarded(&ext(50710, "EX E5", "EX T5")));
+    write(&ws, "src/t6.al", &guarded(&table(50711, "EX T6", "")));
+    write(
+        &ws,
+        "src/e6.al",
+        &format!("{define}{}", guarded(&ext(50712, "EX E6", "EX T6"))),
+    );
+    write(&ws, "src/t7.al", &guarded(&table(50713, "EX T7", "")));
+    write(
+        &ws,
+        "src/e7.al",
+        &guarded(&format!("#if X\n{}#endif\n", ext(50714, "EX E7", "EX T7"))),
+    );
+    write(&ws, "src/t8.al", &table(50715, "EX T8", ""));
+    let sub8 = "codeunit 50716 \"EX Sub8\"\n{\n    [EventSubscriber(ObjectType::Table, Database::\"EX T8\", 'OnAfterInsertEvent', '', false, false)]\n    local procedure AfterInsert(var Rec: Record \"EX T8\"; RunTrigger: Boolean)\n    begin\n    end;\n}\n";
+    write(&ws, "src/sub8a.al", &format!("#if X\n{sub8}#endif\n"));
+    write(&ws, "src/sub8b.al", &format!("#if not X\n{sub8}#endif\n"));
     let field = r#"[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]"#;
     let symbols = format!(
         r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70701,"Name":"EX D1","Fields":{field}}},{{"Id":70702,"Name":"EX D2","Fields":{field}}},{{"Id":70703,"Name":"EX D3","Fields":{field}}}],"TableExtensions":[{{"Id":70704,"Name":"EX DE1","TargetObject":"EX D1"}}],"AppId":"{DEP_GUID}","Name":"Dep701","Publisher":"probe","Version":"1.0.0.0"}}"#
@@ -119,10 +160,6 @@ fn a_table_extensions_whole_object_arm_needs_a_compiled_fact() {
         ],
         "",
     );
-    let got: Vec<(&str, String)> = ["EX T1", "EX T2", "EX T3", "EX D3", "EX D1", "EX D2"]
-        .into_iter()
-        .map(|t| (t, answer(&ws, t, "insert")))
-        .collect();
     let want = [
         ("EX T1", "unknown"),
         ("EX T2", "runs"),
@@ -130,6 +167,15 @@ fn a_table_extensions_whole_object_arm_needs_a_compiled_fact() {
         ("EX D3", "unknown"),
         ("EX D1", "runs"),
         ("EX D2", "none-observed"),
+        ("EX T4", "runs"),
+        ("EX T5", "unknown"),
+        ("EX T6", "unknown"),
+        ("EX T7", "unknown"),
+        ("EX T8", "runs"),
     ];
+    let got: Vec<(&str, String)> = want
+        .iter()
+        .map(|(t, _)| (*t, answer(&ws, t, "insert")))
+        .collect();
     assert_eq!(got, want.map(|(t, a)| (t, a.to_string())), "insert answers");
 }
