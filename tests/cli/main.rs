@@ -322,6 +322,7 @@ mod cli_eng674_run_other_name_build;
 mod cli_eng679_touches_up_decided;
 mod cli_eng687_first_hop;
 mod cli_eng701_extension_arm;
+mod cli_eng707_two_readings;
 mod cli_eng80_error_scope;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;

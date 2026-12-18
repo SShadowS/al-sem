@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-707: a two-reading call's routes are no definite run)
+
+- A call that a table's procedure and the platform record method of its name may both take
+  (ENG-173/651: the arguments cannot rule the platform out, or the procedure is missing from some
+  builds of the call) is one edge with two routes, exactly one of which binds. The routes carried
+  no condition, so readers took either as running: test selection read the caller as an exact
+  raiser when the procedure is an event publisher, `Consistent(false)` marked the table for
+  certain though a table's own `Consistent` may bind instead, and graphify exported both routes as
+  certain.
+  - Both routes now carry the reason (`edge::mark_two_readings`): `someBuilds` when a procedure
+    route is not in every build of the call, else `ambiguousDispatch` (the argument types decide).
+    Neither fires by default, so the call-graph export reads the edge `OverApprox`, and the
+    histogram counts it `conditionalResolved` (was `resolved`).
+  - The `Consistent` and media-import readers take only routes that fire by default: a two-reading
+    `Consistent(false)` reads as a non-literal argument does (neither marked nor cleared).
+  - A table's own overload set (`AmbiguousOverload`) with the platform method beside it is one
+    closed two-reading set: an `Exact` edge, `conditionalResolved` (was `unknown`), never
+    `ambiguousResolved`, which now refuses any platform route (only one object's overloads).
+  - `AmbiguousDispatch`'s doc now allows it on an `Exact` edge's routes, with that meaning.
+- **Output change, graphify (`aldump --graphify-export`, read by BC-Brain):** a route that may fire
+  (`may_fire: true`) is exported `INFERRED` 0.5, was `EXTRACTED` 1.0. This also moves ENG-618's
+  existing `SomeBuilds` subscriber routes, which gain `may_fire` too. The value is not new
+  (ambiguous-overload candidates already used it). It is on the outside-consumers list.
+- `alsem graph` (read by bc-dev-mcp): no new value; `someBuilds`, `ambiguousDispatch` and
+  `OverApprox` existed. The export spec's `conditions` list now names `someBuilds`.
+- Tests: `cli_eng707_two_readings` (the export's conditions and confidence, `Consistent`, an
+  overload set beside the platform method), and unit tests in `edge.rs` and `graphify_export.rs`;
+  each guard has a break that fails.
+- Measured on CDO and DO: `alsem graph` was byte-identical base vs head (d81d56aa7 vs 584d1cf62,
+  before the review fixes, which touch only such calls) on CDO, DO and DO's test apps: no such
+  call exists there, so the fixtures are the only evidence the fix works. Findings did not move
+  (CDO 2138 primary, 31216 all; DO 2187, 31189), 0 fingerprints, 0 unknown, dependency bodies and
+  `alsem events table` unchanged. cdo-speed against 821358ff7 PASS: instructions x1.0003 for the
+  build and x0.9996 for the round total; peak memory 6479 to 6556 MiB.
+- Carded: ENG-706 (bare calls get two readings too), ENG-708 (the CDO adapter-loss ratchet counts
+  a two-reading site as a loss).
+
 ### Fixed (ENG-701: a table extension's whole-object `#if` needs a compiled fact)
 
 - `alsem events table` answered `runs` for a table operation when the only thing running it was

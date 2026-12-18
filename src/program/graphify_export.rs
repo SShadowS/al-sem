@@ -397,12 +397,21 @@ fn project_edge(
                     emitted_ids,
                     extra_nodes,
                 );
+                // ENG-707 review r1 (Opus P3-2): a route that may fire (one reading of two, or
+                // only some builds have it) is inferred, as an ambiguous candidate is, not
+                // extracted as certain.
+                let may_fire = may_fire_str(&route.conditions);
+                let (confidence, confidence_score) = if may_fire.is_some() {
+                    ("INFERRED", 0.5)
+                } else {
+                    ("EXTRACTED", 1.0)
+                };
                 edges_out.push(GEdge {
                     source: source.clone(),
                     target,
                     relation: relation_for(edge.kind, &route.target),
-                    confidence: "EXTRACTED",
-                    confidence_score: 1.0,
+                    confidence,
+                    confidence_score,
                     source_file: site_file.clone(),
                     obligation: Some(obligation),
                     evidence: Some(evidence_str(route.evidence)),
@@ -411,7 +420,7 @@ fn project_edge(
                     open_world_reason: None,
                     unknown_reason: None,
                     unknown_receiver_tier: None,
-                    may_fire: may_fire_str(&route.conditions),
+                    may_fire,
                 });
             }
         }
@@ -902,12 +911,19 @@ fn condition_str(conditions: &[Condition]) -> Option<&'static str> {
 /// #3, BINDING): `graphify_export` must never let BC-Brain read
 /// `fires_by_default:false`-shaped output as dead code for these routes —
 /// exactly one candidate of an `AmbiguousOverload` set WILL run at runtime.
-/// `Some(true)` for a route carrying the condition; `None` (skipped by
+/// ENG-707: also a `SomeBuilds` route (ENG-618's subscriber only some builds have, a two-reading
+/// call's procedure or platform method), which MAY run: no candidate is promised there.
+/// `Some(true)` for a route carrying either condition; `None` (skipped by
 /// `#[serde(skip_serializing_if = "Option::is_none")]`) for every other
-/// route, so every pre-Task-3 export stays byte-identical. ADDITIVE ONLY —
+/// route (ENG-707 changed ENG-618's `SomeBuilds` subscriber routes: they gained `may_fire` and
+/// `INFERRED` 0.5, were `EXTRACTED` 1.0). ADDITIVE ONLY —
 /// never emits `Some(false)` (there is no "may not fire" claim to make).
 fn may_fire_str(conditions: &[Condition]) -> Option<bool> {
-    if conditions.contains(&Condition::AmbiguousDispatch) {
+    // ENG-707: a route only some builds have may fire as well (ENG-618's subscribers, a
+    // two-reading edge's routes).
+    if conditions.contains(&Condition::AmbiguousDispatch)
+        || conditions.contains(&Condition::SomeBuilds)
+    {
         Some(true)
     } else {
         None
@@ -1068,6 +1084,18 @@ mod tests {
     use crate::program::topology::DependencyGraph;
     use crate::snapshot::AppId;
     use al_syntax::IdentifierFoldExt;
+
+    /// ENG-707: a route only some builds have may fire (ENG-618's subscribers, a two-reading
+    /// edge's routes), as an `AmbiguousDispatch` one does; any other route claims nothing.
+    ///
+    /// Discrimination (2026-12-18): `may_fire_str` without its `SomeBuilds` test fails it
+    /// (`None`).
+    #[test]
+    fn a_some_builds_route_may_fire() {
+        assert_eq!(may_fire_str(&[Condition::SomeBuilds]), Some(true));
+        assert_eq!(may_fire_str(&[Condition::AmbiguousDispatch]), Some(true));
+        assert_eq!(may_fire_str(&[Condition::RunTriggerGuarded]), None);
+    }
 
     fn app_id(name: &str) -> AppId {
         AppId {
@@ -1274,6 +1302,30 @@ mod tests {
         assert_eq!(e.obligation, Some("resolved"));
         assert_eq!(e.evidence, Some("source"));
         assert_eq!(e.dispatch_shape, Some("exact"));
+    }
+
+    /// ENG-707 (review r2, sol P3, Opus P3-3): a route that may fire (here `SomeBuilds`) is
+    /// exported as inferred, not as a certain call.
+    ///
+    /// Discrimination (2026-12-18): `project_edge` exporting every resolved route `EXTRACTED`
+    /// 1.0 again fails it.
+    #[test]
+    fn a_may_fire_call_is_inferred_not_extracted() {
+        let (g, mut edges, primary) = fixture();
+        for ce in &mut edges {
+            for r in &mut ce.edge.routes {
+                r.conditions.push(Condition::SomeBuilds);
+            }
+        }
+        let doc = build_graphify_document(&g, &edges, primary);
+        let calls: Vec<&GEdge> = doc.edges.iter().filter(|e| e.relation == "calls").collect();
+        assert_eq!(calls.len(), 1, "the fixture's one call edge");
+        let e = calls[0];
+        assert_eq!(
+            (e.confidence, e.confidence_score, e.may_fire),
+            ("INFERRED", 0.5, Some(true))
+        );
+        assert_eq!(e.obligation, Some("conditional_resolved"));
     }
 
     #[test]
