@@ -132,8 +132,8 @@ use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{AbiParams, ObjectNode};
 use crate::program::resolve::decl_surface::DeclSurface;
 use crate::program::resolve::edge::{
-    CanonicalSpan, DispatchShape, EdgeKind, Evidence, Route, RouteTarget, SetCompleteness,
-    UnknownReason as PReason, callee_fp,
+    CanonicalSpan, Condition, DispatchShape, EdgeKind, Evidence, Route, RouteTarget,
+    SetCompleteness, UnknownReason as PReason, callee_fp,
 };
 use crate::program::resolve::full::{
     ClassifiedEdge, ObligationKind, ProgramContext, ProgramReport, can_fire_trigger,
@@ -245,7 +245,16 @@ pub struct SiteCensus {
     /// Call/run edges with more than one route outside an interface or
     /// ambiguous shape. Since engine-switch S3.6 they convert as an ambiguous
     /// candidate set (every route); they used to keep the first route only.
+    /// ENG-708: a two-reading edge is counted apart ([`Self::adapter_two_reading_sites`]).
     pub adapter_multi_route_sites: usize,
+    /// ENG-708: two-reading edges (ENG-707's `mark_two_readings`: a procedure beside the platform
+    /// method, or ENG-659's pairs, every route not firing by default). They convert as an
+    /// ambiguous candidate set by design, so they are no loss.
+    pub adapter_two_reading_sites: usize,
+    /// ENG-708: the platform method's route of a two-reading edge, which the model has no
+    /// candidate for (only routines are): the reading stays on the program edge (the call graph,
+    /// `alsem graph`, graphify); not a loss.
+    pub adapter_two_reading_platform_routes: usize,
     /// Call/run edges with no route at all.
     pub adapter_empty_route_sites: usize,
     /// `ExternalTarget` call edges by the L2 receiver type. A record
@@ -2713,9 +2722,28 @@ impl<'a> Converter<'a> {
         // interface or a run (the resolver makes none today but the split
         // above: `Exact` has one route) converts as the closed candidate set
         // it is, never as its first route.
+        // ENG-708: a two-reading edge converts so by design; counted apart from losses. Keyed on
+        // the mark `mark_two_readings` sets (every route `SomeBuilds` or `AmbiguousDispatch`), with
+        // at most one platform route, so no other conditional multi-route edge leaves `losses()`.
+        let two_reading = edge.shape == DispatchShape::Exact
+            && edge.routes.len() > 1
+            && edge.routes.iter().all(|r| {
+                r.conditions.contains(&Condition::SomeBuilds)
+                    || r.conditions.contains(&Condition::AmbiguousDispatch)
+            })
+            && edge
+                .routes
+                .iter()
+                .filter(|r| matches!(r.target, RouteTarget::Builtin(_)))
+                .count()
+                <= 1;
         let shape = match edge.shape {
             DispatchShape::Exact if edge.routes.len() > 1 => {
-                c.adapter_multi_route_sites += 1;
+                if two_reading {
+                    c.adapter_two_reading_sites += 1;
+                } else {
+                    c.adapter_multi_route_sites += 1;
+                }
                 DispatchShape::AmbiguousOverload
             }
             s => s,
@@ -2745,6 +2773,8 @@ impl<'a> Converter<'a> {
                 for route in dep_routes {
                     if self.record_target(&cs.id, route) {
                         c.adapter_ambiguous_dependency_candidates += 1;
+                    } else if two_reading && matches!(route.target, RouteTarget::Builtin(_)) {
+                        c.adapter_two_reading_platform_routes += 1;
                     } else {
                         c.adapter_routes_dropped += 1;
                     }
