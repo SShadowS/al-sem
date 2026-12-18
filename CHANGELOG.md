@@ -86,7 +86,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ones the cut gave. The chain routines' proves (median of five, `instructions:u`):
   instructions x0.600 to x0.603 for RunReport, RunReportID and RunReportSelection, x0.650 for
   DocHandle and x0.740 for the Auto-Send Runner's OnRun on CDO (DO: x0.599 to x0.742). Wall time
-  from an untimed run, indicative only: x0.64 to x0.77. cdo-speed: pending.
+  from an untimed run, indicative only: x0.64 to x0.77. `cdo-before-after` (CDO and DO, against
+  73692f3ea): no finding, fingerprint or call-graph number moved, and
+  `--dependency-bodies-stats` is byte-identical. `cdo-speed` (CDO, the Snapdragon, one run):
+  PASS; instructions x0.224 for the round's prove calls and x0.267 for the round total, x1.0026
+  for the model build; peak memory x0.998. It labels the prove rows CPI (cycles per
+  instruction x1.66): the work removed was repeated evaluation of finished keys, which ran at a
+  high instruction rate, so what remains costs more cycles per instruction.
 
 ### Fixed (ENG-707: a two-reading call's routes are no definite run)
 
