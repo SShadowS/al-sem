@@ -65,12 +65,23 @@ table 50662 "OG Tab"
     begin
         L.Insert();
     end;
+
+    procedure GetFilters(): Text
+    begin
+    end;
 #endif
 
     procedure GoThis()
     begin
 #if not FEATURE
         this.SetRecFilter();
+#endif
+    end;
+
+    procedure GoBareThis()
+    begin
+#if not FEATURE
+        SetRecFilter();
 #endif
     end;
 }
@@ -362,6 +373,37 @@ pageextension 50690 "OG PX7" extends "OG Missing"
     begin
 #if not FEATURE
         exit(this.Foo2);
+#endif
+    end;
+}
+"#;
+
+/// ENG-706: a codeunit whose own `GetLastErrorText` may be absent; the bare call's other reading
+/// is the platform's (site A in a scope with no implicit record).
+const ERR_706: &str = r#"#define OTHER
+codeunit 50710 "OG Err"
+{
+#if FEATURE
+    procedure GetLastErrorText(): Text
+    begin
+    end;
+#endif
+
+    procedure GoErr()
+    begin
+#if not FEATURE
+        GetLastErrorText();
+#endif
+    end;
+}
+page 50711 "OG PageFlt"
+{
+    SourceTable = "OG Tab";
+
+    procedure GoFlt(): Text
+    begin
+#if not FEATURE
+        exit(GetFilters());
 #endif
     end;
 }
@@ -674,6 +716,7 @@ fn workspace() -> tempfile::TempDir {
         ("reports.al", REPORTS),
         ("bases659.al", BASES_659),
         ("exts659.al", EXTS_659),
+        ("err706.al", ERR_706),
     ] {
         std::fs::write(ws.join("src").join(file), text).unwrap();
     }
@@ -971,6 +1014,9 @@ fn call_targets(root: &Path, from: &str) -> Vec<(String, String)> {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
     let short = |id: &str| -> String {
+        if id.starts_with("al:unresolved:") {
+            return "unresolved".to_string();
+        }
         if let Some(b) = id.strip_prefix("al:builtin:") {
             return b.to_string();
         }
@@ -1087,4 +1133,82 @@ fn a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge() {
         some(&["PageInstance::editable", "page/50709#editable/0"]),
     ];
     assert_eq!(got, want, "{rows:?}");
+}
+
+/// ENG-706: a bare call's maybe-absent procedure is set aside and the search goes on as if it
+/// were absent; the edge carries the procedure and what the search found, each `someBuilds`.
+/// On master (ENG-662) each site was one `buildUnsure` unknown, with no target; `prove` still
+/// reads the set as unknown (the rows above keep their answers).
+/// - `Go2`: `Update(true)` in a page extension, its base's `Update` maybe absent (site A, no
+///   implicit record): the base's procedure and the page's instance method (Step 4a).
+/// - `Go3`: `Calc3()` in a page, its source table's `Calc3` maybe absent (site B): the table's
+///   procedure and the page's own.
+/// - `Go5`: the same as `exit(Calc5)`, without parentheses: kept as the call it is.
+/// - `d1.OnAfterGetRecord`: a dataitem's `Zed()`, its table's maybe absent (site B): the dataitem
+///   table's and the request page table's (the later place).
+/// - `GoErr`: a codeunit's `GetLastErrorText()`, its own maybe absent (site A): the resolver pairs
+///   the procedure with the platform's, and the verdict reader of the listed platform names
+///   (`full.rs`'s `PlatformVerdict`) reads the pair as undecided: one `bindingUndecided` unknown.
+/// - `Go7`: a page extension of a page no app declares: its base may hold any name, so the
+///   maybe-absent `Foo` stays one unknown with no target.
+/// - `GoFlt`: `GetFilters()` in a page, its source table's maybe absent (site B): the record's own
+///   method takes the call where the procedure is absent, as `Rec.GetFilters()` would.
+/// - `GoBareThis`: `SetRecFilter()` in a table, its own maybe absent: set aside as the own hit
+///   and again as its record's, it is one target beside the Record method.
+///
+/// Discrimination (2026-12-18): no setting aside at site A fails `Go2` and `GoBareThis` (the
+/// procedure alone, no condition); site B's `buildUnsure` return back fails `Go3`, `Go5`,
+/// `d1.OnAfterGetRecord`, `GoFlt` and `GoBareThis` (unresolved); the wrapper not marking fails
+/// every two-target row (no condition); no dedup by target fails `GoBareThis` (its procedure
+/// twice). Each restored, passes.
+#[test]
+fn a_bare_call_keeps_its_maybe_absent_procedure_beside_what_the_search_finds() {
+    let t = workspace();
+    let rows = [
+        "Go2",
+        "Go3",
+        "Go5",
+        "d1.OnAfterGetRecord",
+        "GoErr",
+        "Go7",
+        "GoFlt",
+        "GoBareThis",
+    ];
+    let got: Vec<Vec<(String, String)>> = rows
+        .iter()
+        .map(|r| call_targets(t.path(), &r.to_lowercase()))
+        .collect();
+    let some = |targets: &[&str]| -> Vec<(String, String)> {
+        targets
+            .iter()
+            .map(|t| (t.to_string(), "some_builds".to_string()))
+            .collect()
+    };
+    let want = vec![
+        some(&["PageInstance::update", "page/50672#update/1"]),
+        some(&["page/50674#calc3/0", "table/50662#calc3/0"]),
+        some(&["page/50693#calc5/0", "table/50662#calc5/0"]),
+        some(&["table/50662#zed/0", "table/50696#zed/0"]),
+        vec![("unresolved".to_string(), "none".to_string())],
+        vec![("unresolved".to_string(), "none".to_string())],
+        some(&["Record::getfilters", "table/50662#getfilters/0"]),
+        some(&["Record::setrecfilter", "table/50662#setrecfilter/0"]),
+    ];
+    assert_eq!(got, want, "{rows:?}");
+    // GoErr's unknown is the verdict reader's (`bindingUndecided`, ENG-382: the edge holds two
+    // readings of a listed platform name), no longer `buildUnsure`; Go7, Go7b and Go7c keep
+    // theirs. The fixture holds no other site of either reason.
+    let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+        .arg("--program-call-graph-stats")
+        .arg(t.path().join("ws"))
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let by = &v["primaryScoped"]["unknownByReason"];
+    assert_eq!(
+        (by["bindingUndecided"].as_u64(), by["buildUnsure"].as_u64()),
+        (Some(1), Some(3)),
+        "{by:#}"
+    );
 }
