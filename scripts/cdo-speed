@@ -2619,6 +2619,42 @@ def hidden_index_flags(repo):
 
 HEAD_SIDE = "the head"
 
+# ⟨TLS-377⟩ Paths no build reads: gate-inert's set (scripts/gate-inert, GATE_INERT_EXACT and
+# GATE_INERT_DIR; a tooling test checks they are equal), and under docs/ only Markdown.
+# gate-inert fails the task gate when a Rust source, a build script, a Cargo manifest or
+# Cargo config names one, so the binary cannot read them by a literal path.
+INERT_EXACT = ("CHANGELOG.md",)
+INERT_DIR = "docs/"
+BUILD_TREE_PREFIX = "b1"
+_PLAIN_FILE_MODES = (b"100644", b"100755")
+
+
+def _inert(path):
+    return path in INERT_EXACT or (path.startswith(INERT_DIR) and path.endswith(".md"))
+
+
+def build_tree_id(repo, rev="HEAD"):
+    """⟨TLS-377⟩ `rev`'s tree without the inert paths (`INERT_EXACT`, Markdown under
+    `INERT_DIR`): the sha256 of `git ls-tree -r -z --full-tree <rev>`'s other records
+    (mode, type, object and path), prefixed `b1`. Two commits that differ only in inert paths
+    have one id, so a kept head binary serves both (a lane's speed run, then its CHANGELOG
+    commit, then land); any other path, `tests/**/*.md` and a `docs/` file that is no
+    Markdown included, moves it. Only a plain file is left out (a symlink or a submodule at
+    an inert path stays in), and nothing is left out when the tree tracks any symlink: a
+    build reading through one could reach an inert file, and resolving link text cannot
+    tell (a `..` after a linked folder; review r1, sol and Opus). The repo tracks none."""
+    out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", rev],
+                         check=True, capture_output=True).stdout
+    recs = [r for r in out.split(b"\0") if r]
+    blind = any(r.startswith(b"120000 ") for r in recs)
+    h = hashlib.sha256()
+    for rec in recs:
+        path = rec.split(b"\t", 1)[1].decode("utf-8", "surrogateescape")
+        if not blind and rec.split(b" ", 1)[0] in _PLAIN_FILE_MODES and _inert(path):
+            continue
+        h.update(rec + b"\0")
+    return BUILD_TREE_PREFIX + h.hexdigest()
+
 
 def working_tree_key(repo, toolchain, grammar=None):
     """The build key of the working tree when it is clean (no tracked change and
@@ -2629,7 +2665,9 @@ def working_tree_key(repo, toolchain, grammar=None):
     part is the commit the tree names (`revision_grammar`); the build reads that
     commit's snapshot, not the live clone, so the clone's own state (changes, ignored
     files, index flags: TLS-198, TLS-293) is no input any more. `grammar`: the commit a
-    build used; a tree that names another one now has no key."""
+    build used; a tree that names another one now has no key. ⟨TLS-377⟩ The tree part is
+    `build_tree_id` (the inert paths left out), never HEAD's tree: a CHANGELOG-only commit
+    keeps the key. The speed PASS proof land checks is cdo-gate's, under the real tree."""
     if git(repo, "status", "--porcelain", "--untracked-files=normal"):
         return None
     if hidden_index_flags(repo):
@@ -2638,7 +2676,7 @@ def working_tree_key(repo, toolchain, grammar=None):
     if grammar is not None and rev != grammar:
         return None
     suffix = build_suffix(repo, rev, toolchain)
-    return suffix and git(repo, "rev-parse", "HEAD^{tree}") + suffix
+    return suffix and build_tree_id(repo) + suffix
 
 
 def record_tree_binary(repo, built, key_before, digest):
@@ -2715,6 +2753,9 @@ def _keep_tree_binary(repo, built, key_before, digest):
         log("the sources changed during the build: its binary is not kept for a later base")
         return
     dst = os.path.join(trees, key, "alsem")
+    # ⟨TLS-377⟩ The git tree this binary was built from, for the report of a later run that
+    # reuses it under the same key (another tree that differs only in inert paths).
+    tree = git(repo, "rev-parse", "HEAD^{tree}")
     with open(os.path.join(root, "lock"), "w") as lock:
         take_cache_lock(repo, lock)
         cutoff = time.time() - TREE_ENTRY_DAYS * 86400
@@ -2728,7 +2769,17 @@ def _keep_tree_binary(repo, built, key_before, digest):
                 shutil.rmtree(path, ignore_errors=True)
         # ⟨TLS-308⟩ Always published with its digest (an entry already there may be
         # one with no digest, or a bad one: replaced, never kept as it is).
+        # ⟨TLS-377⟩ The old label goes first: a run killed after the publish leaves no label
+        # ("unknown"), never the old tree's on the new bytes (review r1, Opus).
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(trees, key, TREE_FILE))
         publish_cached(snapshot, dst, digest)
+        # Informational only (never a key or a check): a missing or bad file reads "unknown".
+        # Replaced whole (a killed run leaves no label or the new one, never half).
+        fd, tmp = tempfile.mkstemp(dir=os.path.join(trees, key), prefix=".tree-")
+        with os.fdopen(fd, "w") as f:
+            f.write(tree + "\n")
+        os.replace(tmp, os.path.join(trees, key, TREE_FILE))
     log(f"kept the working tree's binary for {key[:10]}…{key[-13:]} (a later base of that "
         f"tree and grammar builds nothing)")
 
@@ -2773,6 +2824,7 @@ def cached_tree_binary(repo, toolchain, dst, wait=True):
             if not os.path.exists(src):
                 return None
             digest = take_cached(src, dst)
+            built_from = kept_tree(os.path.dirname(src))
     except OSError as e:
         log(f"the head's cached binary could not be copied ({e}): building it")
         return None
@@ -2783,7 +2835,28 @@ def cached_tree_binary(repo, toolchain, dst, wait=True):
         log("the sources changed while the head's cached binary was copied: building it")
         return None
     log(f"head: the working tree's binary from the cache, {src} (key {key}): no build")
-    return key, src, digest
+    # ⟨TLS-377⟩ Said apart, so land's log shows it timed a binary another tree's run built.
+    log(f"head: reused kept binary {key} built from {built_from}")
+    return key, src, digest, built_from
+
+
+# ⟨TLS-377⟩ Beside a `trees/<key>/alsem`: the git tree it was built from (informational).
+TREE_FILE = "tree"
+
+
+def kept_tree(entry):
+    """⟨TLS-377⟩ The git tree a `trees/` entry was built from, or `unknown` (an entry kept
+    before TLS-377, or a file that is no tree id). Never a key or a check."""
+    path = os.path.join(entry, TREE_FILE)
+    try:
+        # A plain file only (never a FIFO opened under the cache lock), at most a line.
+        if not os.path.isfile(path) or os.path.islink(path):
+            return "unknown"
+        with open(path, "rb") as f:
+            tree = f.read(200).decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return "unknown"
+    return tree if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree) else "unknown"
 
 
 # ⟨TLS-308⟩ The cache's binaries (`bin/`, `trees/`) each carry `<binary>.sha256`,
@@ -3287,9 +3360,14 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the b
         # (`record_tree_binary`): a landing's merge commit has the tree its gate
         # tested, so the warm step after a landing builds nothing.
         # ⟨TLS-198⟩ The same suffix as `d`, never read again (review r1, sol).
-        key = not private and git(repo, "rev-parse", "--verify", f"{sha}^{{tree}}") + suffix
+        # ⟨TLS-377 r1, sol⟩ The commit's build tree, as `working_tree_key` keys a kept binary.
+        key = not private and build_tree_id(repo, sha) + suffix
         seeded = key and os.path.join(root, "trees", key, "alsem")
-        if "alsem" in missing and seeded and os.path.exists(seeded):
+        # ⟨TLS-377 r2, sol⟩ `bin/<commit>` holds that commit's own build: seeded only from a
+        # build of exactly its git tree (the entry's label), never another tree with this key.
+        exact = seeded and kept_tree(os.path.dirname(seeded)) == git(
+            repo, "rev-parse", "--verify", f"{sha}^{{tree}}")
+        if "alsem" in missing and exact and os.path.exists(seeded):
             digest = take_cached(seeded, exe)
             if digest is not None:
                 fd, staged = tempfile.mkstemp(dir=run_dir, prefix=".stage-")
@@ -4875,6 +4953,14 @@ def main():
                 head_binary = dict(source=source, path=head_exe, key=key, sha256=digest)
                 log(f"head: the {source} binary --build-only recorded (key {key}): timed from "
                     f"its checked copy {private}")
+                if source == "cache":
+                    # ⟨TLS-377⟩ Informational, from the record: never checked.
+                    built_from = m.get("built_from")
+                    if not (isinstance(built_from, str) and re.fullmatch(
+                            r"[0-9a-f]{40}|[0-9a-f]{64}", built_from)):
+                        built_from = "unknown"
+                    head_binary["built_from"] = built_from
+                    log(f"head: reused kept binary {key} built from {built_from}")
             else:
                 head_exe = os.path.join(tempfile.mkdtemp(dir=outdir, prefix=".head-"), "alsem")
                 # ⟨TLS-357⟩ The grammar the working tree names, read once: the build reads
@@ -4939,8 +5025,9 @@ def main():
                             elif fresh:
                                 stamp_gate_release(repo, toolchain)
                 if cached:
-                    key, src, digest = cached
-                    head_binary = dict(source="cache", path=src, key=key, sha256=digest)
+                    key, src, digest, built_from = cached
+                    head_binary = dict(source="cache", path=src, key=key, sha256=digest,
+                                       built_from=built_from)
                 else:
                     # Its private, digest-checked copy; the key is read again there.
                     record_tree_binary(repo, head_exe, key_before, digest)
@@ -4955,7 +5042,8 @@ def main():
                     publish_head(head_exe, handoff, digest)
                     write_json_atomic(record, dict(token=args.run_token, key=key,
                                                    source=head_binary["source"], sha256=digest,
-                                                   grammar=KEYED.get(head_exe)))
+                                                   grammar=KEYED.get(head_exe),
+                                                   built_from=head_binary.get("built_from")))
             dirty = git(repo, "status", "--porcelain", "--untracked-files=no")
             head_label = git(repo, "rev-parse", "--short=10", "HEAD") + (" + edits" if dirty else "")
     t_built = time.monotonic()
@@ -4987,7 +5075,9 @@ def main():
     log(f"base {base_sha[:10]} ({base_rev}) against head {head_label}; workspace {ws}")
     # ⟨TLS-293⟩ Which binary the head is, said here and before the verdict.
     head_text = (f"head binary: {head_binary['source']}, {head_binary['path']}"
-                 + (f" (key {head_binary['key']})" if head_binary["key"] else ""))
+                 + (f" (key {head_binary['key']})" if head_binary["key"] else "")
+                 + (f"; head: reused kept binary {head_binary['key']} built from "
+                    f"{head_binary['built_from']}" if "built_from" in head_binary else ""))
     # ⟨TLS-379⟩ And the base's, when it is another commit's build of the same build inputs.
     base_seeded = SEEDED.get(base_exe, {}).get("alsem")
     if base_seeded:
