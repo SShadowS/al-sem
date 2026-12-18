@@ -913,6 +913,40 @@ fn tracked_symlink_skips_and_records_nothing() {
     assert_eq!(fx.records(), before, "a record was written: {}", r.text);
 }
 
+/// ⟨TLS-384 r2, sol⟩ `pass_in` failing with a reason nobody can read still refuses.
+/// A tracked symlink under an inert folder makes `pass_in` fail (its reason goes to
+/// `pass/in.<phase>`); a stub `cat` that cannot read `pass/in.*` loses the reason.
+/// Before the fallback, `pass_prepare` returned with no reason set and the run
+/// recorded (and skipped the later symlink check).
+///
+/// Proof (/work/.al-sem/tools-notes/tls384/proofs.md): the
+/// `pass_off=${pass_off:-"cannot key the tree for $p"}` fallback dropped -> the run
+/// records (red).
+#[test]
+fn unreadable_tree_key_failure_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    std::os::unix::fs::symlink("../src/x.rs", fx.repo().join(".kraken/link")).unwrap();
+    commit(&fx.repo(), "link");
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("cat"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *\"/pass/in.\"*) exit 1 ;; esac\nexec '{}' \"$@\"\n",
+            real("cat", &bin).display()
+        ),
+    );
+    let before = fx.records();
+    let r = fx.gate(&[], &[]);
+    assert!(
+        r.text
+            .contains("no pass record can be written: cannot key the tree for "),
+        "{}",
+        r.text
+    );
+    assert_eq!(fx.records(), before, "a record was written: {}", r.text);
+}
+
 /// ⟨TLS-290⟩ ALSEM_REMOTE_GATE (ci-steps' test-step switch; no phase runs ci-steps)
 /// is harmless: a run with it set records, and a `--skip-proven` with it set skips.
 /// Its test hook ALSEM_REMOTE_GATE_TIMEOUT_S stays refused.
