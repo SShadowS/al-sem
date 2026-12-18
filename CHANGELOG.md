@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-399: the records-lock test no longer leaks its `sleep`)
+
+- `skip_proven::pass_records_wait_for_the_records_lock` held the records lock with
+  `flock -o … sleep 120` and killed only `flock`. Its `sleep` kept the test's output open for up
+  to two minutes, and nextest flagged the test as leaky on every gate. The hold now runs in its
+  own process group, which is killed whole when the test drops it (`cdo_slot::Reap`/`owned`, the
+  pattern `before_after` already uses). Tests only.
+
 ### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
 
 - ENG-662 read a page, report or table procedure that may be absent from the call's build (its
