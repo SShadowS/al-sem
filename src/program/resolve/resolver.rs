@@ -2938,6 +2938,11 @@ pub(crate) fn resolve_bare_with_args(
             all.push(r);
         }
     }
+    // Review r1 (sol P2): the search found the procedure set aside (a request page over the same
+    // table): no other reading, so it binds wherever the call compiles, unmarked.
+    if all.len() == 1 {
+        return (DispatchShape::Exact, all);
+    }
     mark_two_readings(&mut all, Condition::SomeBuilds);
     (DispatchShape::Exact, all)
 }
@@ -3295,6 +3300,11 @@ fn resolve_bare_body(
                             // the other reading. ENG-706: it is set aside and the place reads
                             // as one that lacks the name (`NotVisible`, nothing excluded), so
                             // its Record method, the own object or a later place answers.
+                            // Review r1 (Opus P3-2): where the procedure exists, the collision
+                            // and `with_decides` returns below would read it undecided against
+                            // the same reading the search finds without it, so the pair still
+                            // holds every target; it is not opened (that would undo the
+                            // Record-method pairs: the global catalog lists nearly every name).
                             if routes_all_build_unsure(&routes, build, &from_object.id, graph)
                                 && (own_answers || builtin_answers || later_place_answers(step))
                             {
