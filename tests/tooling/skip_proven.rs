@@ -2703,12 +2703,18 @@ fn pass_records_wait_for_the_records_lock() {
     write(&stale, "time=2000-01-01T00:00:00Z tree=x\nend\n");
     let lock = fx.pass().join("records.lock");
     // `-o`: flock alone holds it (sleep inherits no descriptor), so killing it frees it.
-    let mut hold = std::process::Command::new("flock")
-        .arg("-o")
-        .arg(&lock)
-        .args(["sleep", "120"])
+    // ⟨TLS-399⟩ Its own group, killed whole on drop: a kill of flock alone left the
+    // sleep holding the test's output, and nextest reported the test as leaky.
+    let hold = crate::cdo_slot::Reap(
+        crate::cdo_slot::owned(
+            std::process::Command::new("flock")
+                .arg("-o")
+                .arg(&lock)
+                .args(["sleep", "120"]),
+        )
         .spawn()
-        .unwrap();
+        .unwrap(),
+    );
     // Taken before the gate starts (flock creates the file once it holds it).
     let t = std::time::Instant::now();
     while !lock.exists() && t.elapsed().as_secs() < 10 {
@@ -2716,8 +2722,7 @@ fn pass_records_wait_for_the_records_lock() {
     }
     std::thread::sleep(std::time::Duration::from_millis(200));
     let r = fx.gate(&["--only", "lsp"], &[]);
-    let _ = hold.kill();
-    let _ = hold.wait();
+    drop(hold);
     let r = r.ok();
     assert!(r.text.contains("records.lock was not taken"), "{}", r.text);
     assert_eq!(
