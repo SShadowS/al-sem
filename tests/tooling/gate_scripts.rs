@@ -2783,14 +2783,25 @@ impl Throwaway {
     /// statement of the rule): the sha256 of `git ls-tree -r -z --full-tree HEAD`'s
     /// records less `CHANGELOG.md` and Markdown under `docs/`, prefixed `b1`.
     fn build_tree_id(&self) -> String {
+        self.build_tree_id_of("repo")
+    }
+
+    /// `build_tree_id` of the checkout at `repo` (a folder under the throwaway).
+    fn build_tree_id_of(&self, repo: &str) -> String {
         use sha2::{Digest, Sha256};
         let out = crate::git::run(
-            &self.path("repo"),
+            &self.path(repo),
             &["ls-tree", "-r", "-z", "--full-tree", "HEAD"],
         );
         assert!(out.status.success());
         let mut h = Sha256::new();
         for rec in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            // This statement leaves symlinks out of its model: a test with one judges
+            // cdo-speed by what it reuses, never through this key.
+            assert!(
+                !rec.starts_with(b"120000 ") && !rec.starts_with(b"160000 "),
+                "key() does not model a symlink or a submodule"
+            );
             let tab = rec.iter().position(|b| *b == b'\t').unwrap();
             let path = String::from_utf8_lossy(&rec[tab + 1..]);
             if path == "CHANGELOG.md" || (path.starts_with("docs/") && path.ends_with(".md")) {
@@ -3410,6 +3421,23 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     let (code, text) = t2.speed(&["--warm", &head2], &cache2, false, &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("seeded from a gate's build"), "{text}");
+    // ⟨TLS-377 r2, sol⟩ A commit whose tree differs only in an inert path has the kept
+    // binary's build key, but its own `bin/` entry is never seeded from another tree's build.
+    let t3 = Throwaway::new();
+    let cache3 = t3.path("cache");
+    assert!(t3.build_keeps(&cache3, &[]));
+    std::fs::write(t3.path("repo/CHANGELOG.md"), "- a line\n").unwrap();
+    t3.commit("repo");
+    let head3 = t3.git("repo", &["rev-parse", "HEAD"]);
+    let (code, text) = t3.speed(&["--warm", &head3], &cache3, false, &[]);
+    assert!(
+        !text.contains("seeded from a gate's build"),
+        "another tree's build seeded the commit's own entry: {text}"
+    );
+    // Not seeded, so it built: the stub cargo fails (review r2, Opus: an early stop
+    // would pass the line above too).
+    assert_ne!(code, Some(0), "{text}");
+    assert!(text.contains("building alsem (once per commit)"), "{text}");
 }
 
 /// ⟨TLS-379⟩ A base takes another commit's build of the same build inputs (grammar and
@@ -4177,6 +4205,84 @@ fn speed_head_key_leaves_out_only_inert_paths() {
     assert_eq!(key, k0, "a master move of only inert paths moved the key");
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&reused(&k0, &tree0)), "{text}");
+    // T6 (review r1, sol and Opus): a tree that tracks any symlink has nothing inert (a build
+    // reading through one could reach an inert file, by a path link text cannot show): a
+    // docs edit rebuilds, whether the link names it or not. (T1 is the control: no symlink.)
+    t.git("repo", &["checkout", "-q", &main]);
+    let link = |at: &str, to: &str| {
+        let p = t.path(&format!("repo/{at}"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, p).unwrap();
+    };
+    for (at, to) in [
+        ("src/tuning.txt", "../docs/t.md"),
+        ("src/alias.rs", "lib.rs"),
+    ] {
+        t.git(
+            "repo",
+            &[
+                "checkout",
+                "-q",
+                "-b",
+                &format!("l-{}", at.replace('/', "-")),
+            ],
+        );
+        write("docs/t.md", "one\n");
+        link(at, to);
+        t.commit("repo");
+        assert!(t.build_keeps(&cache, &[]), "{at}: precondition: kept");
+        write("docs/t.md", "two\n");
+        t.commit("repo");
+        let (code, text) = head_build();
+        assert_ne!(
+            code,
+            Some(0),
+            "{at} -> {to}: a docs edit beside a symlink reused: {text}"
+        );
+        assert!(text.contains("building the working tree"), "{text}");
+        t.git("repo", &["checkout", "-q", &main]);
+    }
+    // T7 (review r1, Opus): only a plain file is inert. A submodule entry at an inert path
+    // stays in the key: moving it to another commit rebuilds.
+    t.git("repo", &["checkout", "-q", "-b", "gitlink"]);
+    let (c1, c2) = (
+        t.git("repo", &["rev-parse", "HEAD"]),
+        t.git("repo", &["rev-parse", "HEAD~1"]),
+    );
+    let gitlink = |c: &str| {
+        t.git(
+            "repo",
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{c},docs/sub.md"),
+            ],
+        );
+        t.git("repo", &["commit", "-q", "-m", "gitlink"]);
+    };
+    // An unfilled submodule is an empty folder; without it git reports the entry deleted.
+    std::fs::create_dir_all(t.path("repo/docs/sub.md")).unwrap();
+    gitlink(&c1);
+    assert_eq!(
+        t.git("repo", &["status", "--porcelain"]),
+        "",
+        "gitlink: precondition: clean"
+    );
+    assert!(t.build_keeps(&cache, &[]), "gitlink: precondition: kept");
+    gitlink(&c2);
+    assert_eq!(
+        t.git("repo", &["status", "--porcelain"]),
+        "",
+        "gitlink: precondition: clean"
+    );
+    let (code, text) = head_build();
+    assert_ne!(
+        code,
+        Some(0),
+        "a moved submodule at docs/sub.md reused: {text}"
+    );
+    assert!(text.contains("building the working tree"), "{text}");
 }
 
 /// ⟨TLS-377⟩ cdo-speed's inert set is gate-inert's: the paths the build key leaves out are
@@ -4418,7 +4524,8 @@ fn speed_json_names_each_sides_own_grammar() {
     }
     // Row 5: the keys name each side's own grammar.
     let names = |dir: &str| listing(&cache.join(dir));
-    let (rid, tree) = (t.rid(), t.git("lane/wt", &["rev-parse", "HEAD^{tree}"]));
+    // ⟨TLS-377⟩ A kept head is named by its build tree, not its git tree.
+    let (rid, tree) = (t.rid(), t.build_tree_id_of("lane/wt"));
     assert!(
         names("bin").contains(&format!("{base}-g{}{rid}", &shared[..12])),
         "{:?}",
@@ -6569,6 +6676,9 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         std::fs::create_dir_all(&seed).unwrap();
         write_elf(&seed.join("alsem"), &format!("seed-{v}"));
         keep_digest(&seed.join("alsem"));
+        // ⟨TLS-377⟩ A seed carries the git tree it was built from, as the keep writes it.
+        let tree = t.git("repo", &["rev-parse", "HEAD^{tree}"]);
+        std::fs::write(seed.join("tree"), format!("{tree}\n")).unwrap();
         seeds.push(t.bin(&c));
     }
     write(

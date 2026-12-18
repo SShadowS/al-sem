@@ -2621,27 +2621,36 @@ HEAD_SIDE = "the head"
 
 # ⟨TLS-377⟩ Paths no build reads: gate-inert's set (scripts/gate-inert, GATE_INERT_EXACT and
 # GATE_INERT_DIR; a tooling test checks they are equal), and under docs/ only Markdown.
-# gate-inert fails the task gate when a Rust source names one, so the binary cannot depend
-# on them.
+# gate-inert fails the task gate when a Rust source, a build script, a Cargo manifest or
+# Cargo config names one, so the binary cannot read them by a literal path.
 INERT_EXACT = ("CHANGELOG.md",)
 INERT_DIR = "docs/"
 BUILD_TREE_PREFIX = "b1"
+_PLAIN_FILE_MODES = (b"100644", b"100755")
 
 
-def build_tree_id(repo):
-    """⟨TLS-377⟩ HEAD's tree without the inert paths (`INERT_EXACT`, Markdown under
-    `INERT_DIR`): the sha256 of `git ls-tree -r -z --full-tree HEAD`'s other records,
-    prefixed `b1`. Two commits that differ only in inert paths have one id, so a kept head
-    binary serves both (a lane's speed run, then its CHANGELOG commit, then land); any other
-    path, `tests/**/*.md` and a `docs/` file that is no Markdown included, moves it."""
-    out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", "HEAD"],
+def _inert(path):
+    return path in INERT_EXACT or (path.startswith(INERT_DIR) and path.endswith(".md"))
+
+
+def build_tree_id(repo, rev="HEAD"):
+    """⟨TLS-377⟩ `rev`'s tree without the inert paths (`INERT_EXACT`, Markdown under
+    `INERT_DIR`): the sha256 of `git ls-tree -r -z --full-tree <rev>`'s other records
+    (mode, type, object and path), prefixed `b1`. Two commits that differ only in inert paths
+    have one id, so a kept head binary serves both (a lane's speed run, then its CHANGELOG
+    commit, then land); any other path, `tests/**/*.md` and a `docs/` file that is no
+    Markdown included, moves it. Only a plain file is left out (a symlink or a submodule at
+    an inert path stays in), and nothing is left out when the tree tracks any symlink: a
+    build reading through one could reach an inert file, and resolving link text cannot
+    tell (a `..` after a linked folder; review r1, sol and Opus). The repo tracks none."""
+    out = subprocess.run(["git", "-C", repo, "ls-tree", "-r", "-z", "--full-tree", rev],
                          check=True, capture_output=True).stdout
+    recs = [r for r in out.split(b"\0") if r]
+    blind = any(r.startswith(b"120000 ") for r in recs)
     h = hashlib.sha256()
-    for rec in out.split(b"\0"):
-        if not rec:
-            continue
+    for rec in recs:
         path = rec.split(b"\t", 1)[1].decode("utf-8", "surrogateescape")
-        if path in INERT_EXACT or (path.startswith(INERT_DIR) and path.endswith(".md")):
+        if not blind and rec.split(b" ", 1)[0] in _PLAIN_FILE_MODES and _inert(path):
             continue
         h.update(rec + b"\0")
     return BUILD_TREE_PREFIX + h.hexdigest()
@@ -2760,10 +2769,17 @@ def _keep_tree_binary(repo, built, key_before, digest):
                 shutil.rmtree(path, ignore_errors=True)
         # ⟨TLS-308⟩ Always published with its digest (an entry already there may be
         # one with no digest, or a bad one: replaced, never kept as it is).
+        # ⟨TLS-377⟩ The old label goes first: a run killed after the publish leaves no label
+        # ("unknown"), never the old tree's on the new bytes (review r1, Opus).
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(trees, key, TREE_FILE))
         publish_cached(snapshot, dst, digest)
         # Informational only (never a key or a check): a missing or bad file reads "unknown".
-        with open(os.path.join(trees, key, TREE_FILE), "w") as f:
+        # Replaced whole (a killed run leaves no label or the new one, never half).
+        fd, tmp = tempfile.mkstemp(dir=os.path.join(trees, key), prefix=".tree-")
+        with os.fdopen(fd, "w") as f:
             f.write(tree + "\n")
+        os.replace(tmp, os.path.join(trees, key, TREE_FILE))
     log(f"kept the working tree's binary for {key[:10]}…{key[-13:]} (a later base of that "
         f"tree and grammar builds nothing)")
 
@@ -2831,10 +2847,14 @@ TREE_FILE = "tree"
 def kept_tree(entry):
     """⟨TLS-377⟩ The git tree a `trees/` entry was built from, or `unknown` (an entry kept
     before TLS-377, or a file that is no tree id). Never a key or a check."""
+    path = os.path.join(entry, TREE_FILE)
     try:
-        with open(os.path.join(entry, TREE_FILE)) as f:
-            tree = f.read().strip()
-    except OSError:
+        # A plain file only (never a FIFO opened under the cache lock), at most a line.
+        if not os.path.isfile(path) or os.path.islink(path):
+            return "unknown"
+        with open(path, "rb") as f:
+            tree = f.read(200).decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
         return "unknown"
     return tree if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree) else "unknown"
 
@@ -3340,9 +3360,14 @@ def cached_binary(repo, rev, logf, extra=(), may_build=lambda: None, side="the b
         # (`record_tree_binary`): a landing's merge commit has the tree its gate
         # tested, so the warm step after a landing builds nothing.
         # ⟨TLS-198⟩ The same suffix as `d`, never read again (review r1, sol).
-        key = not private and git(repo, "rev-parse", "--verify", f"{sha}^{{tree}}") + suffix
+        # ⟨TLS-377 r1, sol⟩ The commit's build tree, as `working_tree_key` keys a kept binary.
+        key = not private and build_tree_id(repo, sha) + suffix
         seeded = key and os.path.join(root, "trees", key, "alsem")
-        if "alsem" in missing and seeded and os.path.exists(seeded):
+        # ⟨TLS-377 r2, sol⟩ `bin/<commit>` holds that commit's own build: seeded only from a
+        # build of exactly its git tree (the entry's label), never another tree with this key.
+        exact = seeded and kept_tree(os.path.dirname(seeded)) == git(
+            repo, "rev-parse", "--verify", f"{sha}^{{tree}}")
+        if "alsem" in missing and exact and os.path.exists(seeded):
             digest = take_cached(seeded, exe)
             if digest is not None:
                 fd, staged = tempfile.mkstemp(dir=run_dir, prefix=".stage-")

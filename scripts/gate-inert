@@ -9,7 +9,10 @@ Three tools treat a change to `CHANGELOG.md` or a `docs/**/*.md` file as one
 that cannot change a test result: `ci-steps task-affected` runs no test for it,
 cdo-gate's `product_paths` leaves it out (the speed phase), and scripts/land
 asks it for no pre-submit record. That is sound only while nothing a gate runs
-opens those files. Every Rust source the gates build (the crate, its tests,
+opens those files. ⟨TLS-377⟩ cdo-speed's head build key leaves them out too,
+so the scan also covers what a build reads by path: the root `build.rs`, the
+Cargo manifests, `.cargo/config.toml` and `rust-toolchain.toml`. Every Rust
+source the gates build (the crate, its tests,
 benches, workspace crates and tools, build scripts included) and three gate
 scripts (`GATE_SCRIPTS`: ci-steps, check-goldens, cdo-gate) are scanned for a
 non-comment line naming one. A hit means a
@@ -116,6 +119,29 @@ _MENTIONS_ONLY = {
     ("tests/tooling/skip_proven.rs", '"rm", "-q", "docs/link"'): "git rm in the fixture repo",
     ("tests/tooling/skip_proven.rs", '"mv", "docs/new.md", "docs/renamed.md"'): "git mv in the fixture repo",
     ("tests/tooling/skip_proven.rs", "inert folder: docs/link\")"): _MESSAGE,
+    # TLS-377: cdo-speed's build key, stated again in the test, and its fixture repo's files.
+    ("tests/tooling/gate_scripts.rs",
+     'if path == "CHANGELOG.md" || (path.starts_with("docs/") && path.ends_with(".md")) {'): (
+        "the test's own statement of the inert rule over ls-tree paths; reads no file"),
+    ("tests/tooling/gate_scripts.rs", 'write("docs/notes/a.md", "prose\\n");'): "a file in the fixture repo",
+    ("tests/tooling/gate_scripts.rs", '("docs/x.rs", "a docs/ file that is no Markdown"),'): (
+        "a file in the fixture repo"),
+    ("tests/tooling/gate_scripts.rs", "\"precondition: the lane's CHANGELOG commit keeps the key\""): _MESSAGE,
+    ("tests/tooling/gate_scripts.rs", 'let (key, code, text) = land("docs/moved.md");'): (
+        "a file in the fixture repo's master"),
+    ("tests/tooling/gate_scripts.rs", '("src/tuning.txt", "../docs/t.md"),'): (
+        "a symlink in the fixture repo and its target"),
+    ("tests/tooling/gate_scripts.rs", '&format!("160000,{c},docs/sub.md"),'): (
+        "a submodule entry in the fixture repo's index"),
+    ("tests/tooling/gate_scripts.rs", '"a moved submodule at docs/sub.md reused: {text}"'): _MESSAGE,
+    ("tests/tooling/gate_scripts.rs", 'std::fs::write(t3.path("repo/CHANGELOG.md"), "- a line\\n")'): (
+        "a file in the fixture repo"),
+    ("tests/tooling/gate_scripts.rs", 'std::fs::create_dir_all(t.path("repo/docs/sub.md"))'): (
+        "the fixture repo's empty submodule folder"),
+    # TLS-377 r2: seen once trailing `//` stopped cutting lines (it is inside a string).
+    ("crates/xtask/src/main.rs", "diffing (`scripts/ci-steps gen-syntax`), not with `--check`."): (
+        "a generated file's doc comment naming a script; reads none"),
+    ("tests/tooling/gate_scripts.rs", 'write("docs/t.md", '): "a file in the fixture repo",
 }
 
 
@@ -123,7 +149,9 @@ def _code(line, script):
     """The line's code: comments (and doc comments) dropped."""
     if script:
         return "" if line.lstrip().startswith("#") else line
-    return line.split("//", 1)[0]
+    # ⟨TLS-377 r2, sol⟩ Only a whole-line comment is dropped: cutting at the first `//`
+    # would also cut a string (`include_bytes!("..//docs/x.md")`) and hide its path.
+    return "" if line.lstrip().startswith("//") else line
 
 
 def _inert_hits(rel, text, script=False, match=None):
@@ -238,6 +266,8 @@ def _self_check():
     assert _inert_hits("scripts/cdo-gate", 'cat CHANGELOG.md', script=True) != []
     assert _inert_hits("scripts/cdo-gate", '# cat CHANGELOG.md', script=True) == []
     assert _inert_hits("src/a.rs", '// see docs/x.md') == []
+    # ⟨TLS-377 r2⟩ A `//` inside a string hides nothing.
+    assert _inert_hits("src/a.rs", 'include_bytes!("..//docs/x.md")') != []
 
 
 def _scanned():
@@ -246,8 +276,19 @@ def _scanned():
                for p in (REPO / d).rglob("*.rs") if "target" not in p.parts]
     if len(sources) <= 100:
         raise SystemExit(f"gate-inert: FAIL: the scan found {len(sources)} Rust sources under {REPO}, not the crate's")
+    # ⟨TLS-377⟩ What else a build reads by path: the root build script (a Rust file the
+    # folders above miss), and the Cargo manifests and config (TOML: `#` comments).
+    sources += [p for p in (REPO / "build.rs",) if p.is_file()]  # missing: main() says "lost"
+    configs = [p for p in (REPO / "Cargo.toml", REPO / ".cargo" / "config.toml",
+                           REPO / ".cargo" / "config",  # Cargo's legacy name (r2, sol)
+                           REPO / "rust-toolchain.toml",
+                           *(q for d in ("crates", "benches", "tools")
+                             for q in (REPO / d).rglob("Cargo.toml")))
+               if p.is_file() and "target" not in p.parts]
     out = [(p.relative_to(REPO).as_posix(), p.read_text(encoding="utf-8", errors="replace"), False)
            for p in sources]
+    out += [(p.relative_to(REPO).as_posix(), p.read_text(encoding="utf-8", errors="replace"), True)
+            for p in configs]
     return out + [(s, (REPO / s).read_text(encoding="utf-8"), True) for s in GATE_SCRIPTS]
 
 
@@ -256,6 +297,10 @@ def main():
     scanned = _scanned()
     hits = [h for rel, text, script in scanned for h in _inert_hits(rel, text, script)]
     texts = {rel: text for rel, text, _ in scanned}
+    # ⟨TLS-377⟩ cdo-speed's build key trusts this scan to cover what a build reads by path.
+    lost = {"build.rs", "Cargo.toml", ".cargo/config.toml", "crates/al-syntax/build.rs"} - texts.keys()
+    if lost:
+        raise SystemExit(f"gate-inert: FAIL: the scan lost {', '.join(sorted(lost))}")
     # TLS-232: the new roots, over their own scope.
     keyed, table = _table(texts["scripts/cdo-gate"])
     match = _new_matcher(table, _top_md())
