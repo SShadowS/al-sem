@@ -823,3 +823,83 @@ fn this_call_to_a_maybe_absent_procedure_leaves_the_platform_method() {
     let got = answers(t.path(), &[("GoThis", "OG FilterLog")]);
     assert_eq!(got, ["unknown"], "GoThis");
 }
+
+/// The call-graph export's edges from routine `from` (by name): (callee object, callee name,
+/// confidence, conditions), sorted.
+fn export_edges(root: &Path, from: &str) -> Vec<(String, String, String, Vec<String>)> {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .arg("graph")
+        .arg(root.join("ws"))
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let node = |id: &serde_json::Value| {
+        lines
+            .iter()
+            .find(|n| n["t"] == "node" && n["v"]["id"] == *id)
+            .map(|n| n["v"].clone())
+            .unwrap_or_default()
+    };
+    let mut edges: Vec<_> = lines
+        .iter()
+        .filter(|e| e["t"] == "edge")
+        .map(|e| &e["v"])
+        .filter(|e| node(&e["caller"])["memberName"] == from)
+        .map(|e| {
+            let to = node(&e["callee"]);
+            let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+            (
+                s(&to["objectName"]),
+                s(&to["memberName"]),
+                s(&e["confidence"]),
+                e["conditions"]
+                    .as_array()
+                    .map(|a| a.iter().map(s).collect())
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    edges.sort();
+    edges
+}
+
+/// ENG-659: where ENG-662 read a maybe-absent procedure beside another reading as one unknown,
+/// the edge now carries both readings, each `someBuilds` (ENG-707's `mark_two_readings`), on an
+/// `Exact` edge: the export lists the procedure `OverApprox` with the condition; `prove` still
+/// reads the pair as unknown (the model takes a multi-route edge as ambiguous), so the rows above
+/// keep their answers. The platform method and the dependency's procedure are the other routes;
+/// the export lists no edge to a platform method or a symbol-only routine. On master each site
+/// was one `buildUnsure` unknown, with no edge to the procedure.
+///
+/// Discrimination (2026-12-18): each site's `mark_two_readings` left out fails its row
+/// (`Resolved`, no condition): the page member call `PageOff`, `this.SetRecFilter` in
+/// `GoThis`, the own extension's `P` in `ExtP`.
+#[test]
+fn a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge() {
+    let t = workspace();
+    let row = |obj: &str, name: &str| {
+        vec![(
+            obj.to_string(),
+            name.to_string(),
+            "OverApprox".to_string(),
+            vec!["someBuilds".to_string()],
+        )]
+    };
+    assert_eq!(
+        [
+            export_edges(t.path(), "PageOff"),
+            export_edges(t.path(), "GoThis"),
+            export_edges(t.path(), "ExtP"),
+        ],
+        [
+            row("OG Page", "SetTableView"),
+            row("OG Tab", "SetRecFilter"),
+            row("OG X", "P"),
+        ],
+        "PageOff, GoThis, ExtP"
+    );
+}
