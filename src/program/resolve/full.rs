@@ -2394,7 +2394,26 @@ fn resolve_call_site_obligation(
                     ) == Some(crate::program::resolve::platform_record_fit::Fit::May)
                         && !table_procedure_hides(&r, &method_lc, build, &obj_node.id, graph)
                     {
+                        // ENG-707: exactly one of the two binds, never both: by the build when
+                        // the procedure is not in every build of the call (ENG-651), else by the
+                        // argument types (ENG-173).
+                        let why = if r.iter().all(|x| match &x.target {
+                            RouteTarget::Routine(id) => {
+                                crate::program::resolve::resolver::routine_in_every_build(
+                                    id,
+                                    build,
+                                    &obj_node.id,
+                                    graph,
+                                )
+                            }
+                            _ => true,
+                        }) {
+                            crate::program::resolve::edge::Condition::AmbiguousDispatch
+                        } else {
+                            crate::program::resolve::edge::Condition::SomeBuilds
+                        };
                         r.push(platform);
+                        crate::program::resolve::edge::mark_two_readings(&mut r, why);
                     }
                 }
                 finding = builtin_dispatch_finding(&recv, &method_lc, &r, file, call_args);

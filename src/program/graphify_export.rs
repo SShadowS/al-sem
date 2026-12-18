@@ -907,7 +907,11 @@ fn condition_str(conditions: &[Condition]) -> Option<&'static str> {
 /// route, so every pre-Task-3 export stays byte-identical. ADDITIVE ONLY —
 /// never emits `Some(false)` (there is no "may not fire" claim to make).
 fn may_fire_str(conditions: &[Condition]) -> Option<bool> {
-    if conditions.contains(&Condition::AmbiguousDispatch) {
+    // ENG-707: a route only some builds have may fire as well (ENG-618's subscribers, a
+    // two-reading edge's routes).
+    if conditions.contains(&Condition::AmbiguousDispatch)
+        || conditions.contains(&Condition::SomeBuilds)
+    {
         Some(true)
     } else {
         None
@@ -1066,6 +1070,18 @@ mod tests {
     use crate::program::node_extract::AbiParams;
     use crate::program::resolve::edge::{CanonicalSpan, Route, SiteId, SourcePos};
     use crate::program::topology::DependencyGraph;
+
+    /// ENG-707: a route only some builds have may fire (ENG-618's subscribers, a two-reading
+    /// edge's routes), as an `AmbiguousDispatch` one does; any other route claims nothing.
+    ///
+    /// Discrimination (2026-12-18): `may_fire_str` without its `SomeBuilds` test fails it
+    /// (`None`).
+    #[test]
+    fn a_some_builds_route_may_fire() {
+        assert_eq!(may_fire_str(&[Condition::SomeBuilds]), Some(true));
+        assert_eq!(may_fire_str(&[Condition::AmbiguousDispatch]), Some(true));
+        assert_eq!(may_fire_str(&[Condition::RunTriggerGuarded]), None);
+    }
     use crate::snapshot::AppId;
     use al_syntax::IdentifierFoldExt;
 

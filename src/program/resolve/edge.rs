@@ -427,6 +427,12 @@ pub enum Condition {
     /// since one candidate is GUARANTEED to run. Never conflate with
     /// `ManualBinding` (a factual runtime-binding claim) — see
     /// [`ObligationOutcome::AmbiguousResolved`].
+    ///
+    /// ENG-707: it also sits on both routes of an [`DispatchShape::Exact`] two-reading edge
+    /// ([`mark_two_readings`]): a table's procedure and the platform record method of its name,
+    /// one of which binds by the argument types (ENG-173, alc AL0524). The same meaning, exactly
+    /// one runs; but the edge is not an overload set of one object, so it is never counted
+    /// `AmbiguousResolved` (that needs the `AmbiguousOverload` shape): it is `ConditionalResolved`.
     AmbiguousDispatch,
     /// A [`EdgeKind::BackgroundStart`] route to `TaskScheduler.CreateTask`'s
     /// failure codeunit: it runs only when the task fails. Does NOT fire by
@@ -689,6 +695,20 @@ pub enum ObligationOutcome {
     /// an explicit caller action; an `AmbiguousResolved` edge's routes are
     /// ALL live targets, exactly one of which the runtime picks NOW).
     AmbiguousResolved,
+}
+
+/// ENG-707: marks every route of a two-reading edge (a user procedure's and the platform
+/// method's, exactly one of which binds) with `why`: [`Condition::SomeBuilds`] when the procedure
+/// is not in every build of the call, [`Condition::AmbiguousDispatch`] when the argument types
+/// decide. Neither fires by default ([`Route::fires_by_default`]), so no must/exact reader takes
+/// either reading as running.
+pub(crate) fn mark_two_readings(routes: &mut [Route], why: Condition) {
+    for r in routes {
+        if !r.conditions.contains(&why) {
+            r.conditions.push(why);
+            r.conditions.sort();
+        }
+    }
 }
 
 /// The strict [`ObligationOutcome::AmbiguousResolved`] precondition
@@ -1773,6 +1793,37 @@ mod tests {
             classify_obligation(&edge),
             ObligationOutcome::AmbiguousResolved
         );
+    }
+
+    /// ENG-707: a two-reading edge (`mark_two_readings`) stays `Exact`: with either condition its
+    /// routes fire by default no more, so it is `ConditionalResolved`, NEVER `AmbiguousResolved`
+    /// (that is a same-object overload set, the `AmbiguousOverload` shape; the CDO
+    /// `ambiguousResolved` pin counts only those).
+    ///
+    /// Discrimination (2026-12-18): `is_ambiguous_resolved` without its shape test fails the
+    /// `AmbiguousDispatch` row (`AmbiguousResolved`); `mark_two_readings` marking nothing fails
+    /// both (`Resolved`).
+    #[test]
+    fn a_two_reading_exact_edge_is_conditional_never_ambiguous_resolved() {
+        for why in [Condition::AmbiguousDispatch, Condition::SomeBuilds] {
+            let plain = |name: &str| Route {
+                conditions: vec![],
+                ..ambiguous_route(rid(0, name))
+            };
+            let mut routes = vec![plain("procedure"), plain("platform")];
+            mark_two_readings(&mut routes, why);
+            let edge = edge_with(
+                EdgeKind::Call,
+                DispatchShape::Exact,
+                SetCompleteness::Complete,
+                routes,
+            );
+            assert_eq!(
+                classify_obligation(&edge),
+                ObligationOutcome::ConditionalResolved,
+                "{why:?}"
+            );
+        }
     }
 
     /// NEGATIVE (Task 3 review fix — degraded-set anti-laundering backstop):
