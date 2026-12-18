@@ -2014,10 +2014,12 @@ fn convert<'a>(
                 dataset_ops.write_txn_query_sites.push((ri, ci));
             }
             // ENG-464 (sol review10): a Media / MediaSet import, as the
-            // resolver bound it, inserts into the Tenant Media table.
+            // resolver bound it, inserts into the Tenant Media table. ENG-707: not one reading of
+            // two (a route that does not fire by default): the other may bind instead.
             if program_edge.is_some_and(|ce| {
                 ce.edge.routes.iter().any(|r| {
-                    matches!(&r.target, RouteTarget::Builtin(b)
+                    r.fires_by_default()
+                        && matches!(&r.target, RouteTarget::Builtin(b)
                         if crate::program::resolve::member_catalog::builtin_imports_media(b))
                 })
             }) {
@@ -2042,12 +2044,16 @@ fn convert<'a>(
             }) {
                 dataset_ops.unmodelled_table_write_sites.push((ri, ci));
             }
-            // ENG-480: the platform's `Record.Consistent`, as the resolver bound it.
+            // ENG-480: the platform's `Record.Consistent`, as the resolver bound it. ENG-707: not
+            // one reading of two (a table's own `Consistent` may bind instead): the site then reads
+            // as a non-literal argument does, neither marked nor cleared.
             if let Some(mark) = program_edge.and_then(|ce| {
                 ce.edge.routes.iter().find_map(|r| match &r.target {
-                    RouteTarget::Builtin(b) => b.0.strip_prefix("Record::").and_then(|m| {
-                        crate::record_ops::record_consistent_site(m, &cs.argument_infos)
-                    }),
+                    RouteTarget::Builtin(b) if r.fires_by_default() => {
+                        b.0.strip_prefix("Record::").and_then(|m| {
+                            crate::record_ops::record_consistent_site(m, &cs.argument_infos)
+                        })
+                    }
                     _ => None,
                 })
             }) {

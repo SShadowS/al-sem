@@ -427,6 +427,12 @@ pub enum Condition {
     /// since one candidate is GUARANTEED to run. Never conflate with
     /// `ManualBinding` (a factual runtime-binding claim) — see
     /// [`ObligationOutcome::AmbiguousResolved`].
+    ///
+    /// ENG-707: it also sits on both routes of an [`DispatchShape::Exact`] two-reading edge
+    /// ([`mark_two_readings`]): a table's procedure and the platform record method of its name,
+    /// one of which binds by the argument types (ENG-173, alc AL0524). The same meaning, exactly
+    /// one runs; but the edge is not an overload set of one object, so it is never counted
+    /// `AmbiguousResolved` (that needs the `AmbiguousOverload` shape): it is `ConditionalResolved`.
     AmbiguousDispatch,
     /// A [`EdgeKind::BackgroundStart`] route to `TaskScheduler.CreateTask`'s
     /// failure codeunit: it runs only when the task fails. Does NOT fire by
@@ -662,7 +668,10 @@ impl Edge {
 pub enum ObligationOutcome {
     /// ≥1 real route fires by default (unconditional obligation met).
     Resolved,
-    /// All real routes require explicit `BindSubscription` (`ManualBinding`).
+    /// No real route fires by default ([`Route::fires_by_default`]): each needs explicit
+    /// `BindSubscription` (`ManualBinding`), runs only on a task's failure (`OnTaskFailure`), is
+    /// in some builds only (`SomeBuilds`, ENG-618), or is one reading of two (ENG-707: a
+    /// procedure and the platform method of its name, `SomeBuilds` or `AmbiguousDispatch`).
     ///
     /// Treated as **resolved-for-resolution** (not a gap; the engine found the
     /// targets) but **distinct from `Resolved`** so reachability consumers can
@@ -691,6 +700,20 @@ pub enum ObligationOutcome {
     AmbiguousResolved,
 }
 
+/// ENG-707: marks every route of a two-reading edge (a user procedure's and the platform
+/// method's, exactly one of which binds) with `why`: [`Condition::SomeBuilds`] when the procedure
+/// is not in every build of the call, [`Condition::AmbiguousDispatch`] when the argument types
+/// decide. Neither fires by default ([`Route::fires_by_default`]), so no must/exact reader takes
+/// either reading as running.
+pub(crate) fn mark_two_readings(routes: &mut [Route], why: Condition) {
+    for r in routes {
+        if !r.conditions.contains(&why) {
+            r.conditions.push(why);
+            r.conditions.sort();
+        }
+    }
+}
+
 /// The strict [`ObligationOutcome::AmbiguousResolved`] precondition
 /// (sigfp-and-ambiguous-reclassification plan, Task 3 — Round-1 review
 /// addendum "T4 — strict `AmbiguousResolved` preconditions", enforced here so
@@ -704,6 +727,9 @@ pub enum ObligationOutcome {
 ///   an `Evidence::Unknown(UnknownReason::AbiCollapsedOverload)`-flavored
 ///   `Unresolved` route, never a false concrete route — see Task 4's design)
 /// - NO route's target is `RouteTarget::Unresolved`
+/// - NO route's target is a platform method (`RouteTarget::Builtin`, ENG-707 review r1): the set
+///   is one object's overloads; a two-reading edge (a procedure and the platform method) is no
+///   such set ([`mark_two_readings`])
 ///
 /// i.e. every candidate is a concrete exact route (`Source`, or exact
 /// `Opaque`+`AbiSymbol`/`Abi`). A mixed/degraded set fails this check and
@@ -719,6 +745,7 @@ fn is_ambiguous_resolved(e: &Edge) -> bool {
             r.conditions.contains(&Condition::AmbiguousDispatch)
                 && r.evidence.kind() != EvidenceKind::Unknown
                 && r.target != RouteTarget::Unresolved
+                && !matches!(r.target, RouteTarget::Builtin(_))
         })
 }
 
@@ -1773,6 +1800,70 @@ mod tests {
             classify_obligation(&edge),
             ObligationOutcome::AmbiguousResolved
         );
+    }
+
+    /// ENG-707 review r1 (sol P1, Opus P2): a table's overload set (`AmbiguousOverload`, every
+    /// route `AmbiguousDispatch`) with the platform method beside it is no same-object overload
+    /// set: never `AmbiguousResolved`, whatever shape a producer leaves it in. Left in that shape
+    /// it is a degraded set: `Unknown` (the producer, `full.rs`'s record rule, makes it `Exact`).
+    ///
+    /// Discrimination (2026-12-18): `is_ambiguous_resolved` without its `Builtin` test fails it
+    /// (`AmbiguousResolved`).
+    #[test]
+    fn an_overload_set_with_the_platform_method_is_never_ambiguous_resolved() {
+        let id = BuiltinId("Record::consistent".into());
+        let platform = Route {
+            target: RouteTarget::Builtin(id.clone()),
+            evidence: Evidence::Catalog,
+            conditions: vec![Condition::AmbiguousDispatch],
+            witness: Witness::CatalogEntry {
+                id,
+                catalog_version: "test".into(),
+            },
+            receiver_tier: None,
+        };
+        let edge = edge_with(
+            EdgeKind::Call,
+            DispatchShape::AmbiguousOverload,
+            SetCompleteness::Complete,
+            vec![
+                ambiguous_route(rid(0, "overload_a")),
+                ambiguous_route(rid(0, "overload_b")),
+                platform,
+            ],
+        );
+        assert_eq!(classify_obligation(&edge), ObligationOutcome::Unknown);
+    }
+
+    /// ENG-707: a two-reading edge (`mark_two_readings`) stays `Exact`: with either condition its
+    /// routes fire by default no more, so it is `ConditionalResolved`, NEVER `AmbiguousResolved`
+    /// (that is a same-object overload set, the `AmbiguousOverload` shape; the CDO
+    /// `ambiguousResolved` pin counts only those).
+    ///
+    /// Discrimination (2026-12-18): `is_ambiguous_resolved` without its shape test fails the
+    /// `AmbiguousDispatch` row (`AmbiguousResolved`); `mark_two_readings` marking nothing fails
+    /// both (`Resolved`).
+    #[test]
+    fn a_two_reading_exact_edge_is_conditional_never_ambiguous_resolved() {
+        for why in [Condition::AmbiguousDispatch, Condition::SomeBuilds] {
+            let plain = |name: &str| Route {
+                conditions: vec![],
+                ..ambiguous_route(rid(0, name))
+            };
+            let mut routes = vec![plain("procedure"), plain("platform")];
+            mark_two_readings(&mut routes, why);
+            let edge = edge_with(
+                EdgeKind::Call,
+                DispatchShape::Exact,
+                SetCompleteness::Complete,
+                routes,
+            );
+            assert_eq!(
+                classify_obligation(&edge),
+                ObligationOutcome::ConditionalResolved,
+                "{why:?}"
+            );
+        }
     }
 
     /// NEGATIVE (Task 3 review fix — degraded-set anti-laundering backstop):
