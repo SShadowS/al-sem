@@ -51,6 +51,33 @@ codeunit 57071 "TR Calls"
         if Codeunit.Run(Codeunit::"TR Worker") then;
     end;
 }
+
+table 57072 "TR Over"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+
+    // Two same-arity overloads a Variant argument cannot choose between (an `AmbiguousOverload`
+    // set), and the platform `Consistent(Boolean)` may take it as well.
+    procedure Consistent(I: Integer)
+    begin
+    end;
+
+    procedure Consistent(T: Text)
+    begin
+    end;
+}
+
+codeunit 57072 "TR Over Calls"
+{
+    procedure OverCall()
+    var
+        E: Record "TR Over";
+        X: Variant;
+    begin
+        E.Consistent(X);
+    end;
+}
 "#;
 
 fn workspace() -> tempfile::TempDir {
@@ -174,4 +201,36 @@ fn a_consistent_call_a_table_procedure_may_take_marks_nothing_for_certain() {
         })
         .collect();
     assert!(marked.is_empty(), "{marked:#?}");
+}
+
+/// Review r1 (sol P1, Opus P2): `E.Consistent(X)` on "TR Over", whose two overloads the Variant
+/// cannot choose between, with the platform method beside them: one closed set, exactly one
+/// binding. The call is `conditionalResolved`, never `ambiguousResolved` (a same-object overload
+/// set, the north-star bucket) nor `unknown`.
+///
+/// Discrimination (2026-12-18): the record rule keeping the overload set's shape fails it
+/// (`unknown`: `is_ambiguous_resolved` refuses the platform route, so the set reads degraded).
+#[test]
+fn an_overload_set_beside_the_platform_method_is_conditional() {
+    let t = workspace();
+    let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+        .arg("--program-call-graph-stats")
+        .arg(t.path())
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "aldump failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("stats JSON");
+    let s = &v["primaryScoped"];
+    assert_eq!(
+        (&s["ambiguousResolved"], &s["unknown"]),
+        (&serde_json::json!(0), &serde_json::json!(0)),
+        "{s:#}"
+    );
+    // CallsSome, MarksMaybe and OverCall.
+    assert_eq!(s["conditionalResolved"], 3, "{s:#}");
 }

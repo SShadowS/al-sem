@@ -724,6 +724,9 @@ pub(crate) fn mark_two_readings(routes: &mut [Route], why: Condition) {
 ///   an `Evidence::Unknown(UnknownReason::AbiCollapsedOverload)`-flavored
 ///   `Unresolved` route, never a false concrete route — see Task 4's design)
 /// - NO route's target is `RouteTarget::Unresolved`
+/// - NO route's target is a platform method (`RouteTarget::Builtin`, ENG-707 review r1): the set
+///   is one object's overloads; a two-reading edge (a procedure and the platform method) is no
+///   such set ([`mark_two_readings`])
 ///
 /// i.e. every candidate is a concrete exact route (`Source`, or exact
 /// `Opaque`+`AbiSymbol`/`Abi`). A mixed/degraded set fails this check and
@@ -739,6 +742,7 @@ fn is_ambiguous_resolved(e: &Edge) -> bool {
             r.conditions.contains(&Condition::AmbiguousDispatch)
                 && r.evidence.kind() != EvidenceKind::Unknown
                 && r.target != RouteTarget::Unresolved
+                && !matches!(r.target, RouteTarget::Builtin(_))
         })
 }
 
@@ -1803,6 +1807,41 @@ mod tests {
     /// Discrimination (2026-12-18): `is_ambiguous_resolved` without its shape test fails the
     /// `AmbiguousDispatch` row (`AmbiguousResolved`); `mark_two_readings` marking nothing fails
     /// both (`Resolved`).
+    /// ENG-707 review r1 (sol P1, Opus P2): a table's overload set (`AmbiguousOverload`, every
+    /// route `AmbiguousDispatch`) with the platform method beside it is no same-object overload
+    /// set: never `AmbiguousResolved`, whatever shape a producer leaves it in.
+    ///
+    /// Discrimination (2026-12-18): `is_ambiguous_resolved` without its `Builtin` test fails it
+    /// (`AmbiguousResolved`).
+    #[test]
+    fn an_overload_set_with_the_platform_method_is_never_ambiguous_resolved() {
+        let id = BuiltinId("Record::consistent".into());
+        let platform = Route {
+            target: RouteTarget::Builtin(id.clone()),
+            evidence: Evidence::Catalog,
+            conditions: vec![Condition::AmbiguousDispatch],
+            witness: Witness::CatalogEntry {
+                id,
+                catalog_version: "test".into(),
+            },
+            receiver_tier: None,
+        };
+        let edge = edge_with(
+            EdgeKind::Call,
+            DispatchShape::AmbiguousOverload,
+            SetCompleteness::Complete,
+            vec![
+                ambiguous_route(rid(0, "overload_a")),
+                ambiguous_route(rid(0, "overload_b")),
+                platform,
+            ],
+        );
+        assert_ne!(
+            classify_obligation(&edge),
+            ObligationOutcome::AmbiguousResolved
+        );
+    }
+
     #[test]
     fn a_two_reading_exact_edge_is_conditional_never_ambiguous_resolved() {
         for why in [Condition::AmbiguousDispatch, Condition::SomeBuilds] {

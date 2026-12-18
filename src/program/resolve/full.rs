@@ -2414,6 +2414,11 @@ fn resolve_call_site_obligation(
                         };
                         r.push(platform);
                         crate::program::resolve::edge::mark_two_readings(&mut r, why);
+                        // ENG-707 review r1 (sol P1, Opus P2): one call of a closed set, the
+                        // table's procedures and the platform method, exactly one binding: an
+                        // Exact edge, never the table's own overload set (`AmbiguousOverload`),
+                        // which counts `ambiguousResolved` and holds no platform method.
+                        s = DispatchShape::Exact;
                     }
                 }
                 finding = builtin_dispatch_finding(&recv, &method_lc, &r, file, call_args);

@@ -397,12 +397,21 @@ fn project_edge(
                     emitted_ids,
                     extra_nodes,
                 );
+                // ENG-707 review r1 (Opus P3-2): a route that may fire (one reading of two, or
+                // only some builds have it) is inferred, as an ambiguous candidate is, not
+                // extracted as certain.
+                let may_fire = may_fire_str(&route.conditions);
+                let (confidence, confidence_score) = if may_fire.is_some() {
+                    ("INFERRED", 0.5)
+                } else {
+                    ("EXTRACTED", 1.0)
+                };
                 edges_out.push(GEdge {
                     source: source.clone(),
                     target,
                     relation: relation_for(edge.kind, &route.target),
-                    confidence: "EXTRACTED",
-                    confidence_score: 1.0,
+                    confidence,
+                    confidence_score,
                     source_file: site_file.clone(),
                     obligation: Some(obligation),
                     evidence: Some(evidence_str(route.evidence)),
@@ -411,7 +420,7 @@ fn project_edge(
                     open_world_reason: None,
                     unknown_reason: None,
                     unknown_receiver_tier: None,
-                    may_fire: may_fire_str(&route.conditions),
+                    may_fire,
                 });
             }
         }
@@ -902,7 +911,9 @@ fn condition_str(conditions: &[Condition]) -> Option<&'static str> {
 /// #3, BINDING): `graphify_export` must never let BC-Brain read
 /// `fires_by_default:false`-shaped output as dead code for these routes —
 /// exactly one candidate of an `AmbiguousOverload` set WILL run at runtime.
-/// `Some(true)` for a route carrying the condition; `None` (skipped by
+/// ENG-707: also a `SomeBuilds` route (ENG-618's subscriber only some builds have, a two-reading
+/// call's procedure or platform method), which MAY run: no candidate is promised there.
+/// `Some(true)` for a route carrying either condition; `None` (skipped by
 /// `#[serde(skip_serializing_if = "Option::is_none")]`) for every other
 /// route, so every pre-Task-3 export stays byte-identical. ADDITIVE ONLY —
 /// never emits `Some(false)` (there is no "may not fire" claim to make).
@@ -1070,6 +1081,8 @@ mod tests {
     use crate::program::node_extract::AbiParams;
     use crate::program::resolve::edge::{CanonicalSpan, Route, SiteId, SourcePos};
     use crate::program::topology::DependencyGraph;
+    use crate::snapshot::AppId;
+    use al_syntax::IdentifierFoldExt;
 
     /// ENG-707: a route only some builds have may fire (ENG-618's subscribers, a two-reading
     /// edge's routes), as an `AmbiguousDispatch` one does; any other route claims nothing.
@@ -1082,8 +1095,6 @@ mod tests {
         assert_eq!(may_fire_str(&[Condition::AmbiguousDispatch]), Some(true));
         assert_eq!(may_fire_str(&[Condition::RunTriggerGuarded]), None);
     }
-    use crate::snapshot::AppId;
-    use al_syntax::IdentifierFoldExt;
 
     fn app_id(name: &str) -> AppId {
         AppId {
