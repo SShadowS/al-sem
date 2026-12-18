@@ -18,6 +18,10 @@ table 57070 "TR Entry"
     procedure SetRecFilter()
     begin
     end;
+
+    procedure GetFilters(): Text
+    begin
+    end;
 #endif
 
     // The platform `Consistent(Boolean)` may take `E.Consistent(false)` as this may: the types
@@ -36,6 +40,13 @@ codeunit 57070 "TR Worker"
 
 codeunit 57071 "TR Calls"
 {
+    procedure FiltersParenless(): Text
+    var
+        E: Record "TR Entry";
+    begin
+        exit(E.GetFilters);
+    end;
+
     procedure CallsSome()
     var
         E: Record "TR Entry";
@@ -166,6 +177,21 @@ fn a_two_reading_call_is_no_exact_edge_in_the_export() {
     );
 }
 
+/// ENG-659 (ENG-706 plan review r1, Opus P1-3): `exit(E.GetFilters)`, a call read as a value without
+/// parentheses, beside the table's maybe-absent `GetFilters()`, is the call it is in the build that has
+/// the procedure (ENG-173's record pair; pre-existing on master): the export keeps its edge.
+///
+/// Discrimination (2026-12-18): `full.rs`'s parenless rule dropping a site whose routes hold a
+/// user procedure fails it (no edge).
+#[test]
+fn a_parenless_two_reading_call_stays_a_call() {
+    let t = workspace();
+    assert_eq!(
+        edges(t.path(), "FiltersParenless", "GetFilters"),
+        vec![("OverApprox".to_string(), vec!["someBuilds".to_string()])]
+    );
+}
+
 /// `E.Consistent(false)` on a table with its own `Consistent(V: Variant)`: the types decide which
 /// binds, so the site reads as a non-literal argument does (ENG-480), not as a certain mark: d50
 /// names no table "marked inconsistent by Consistent(false)" for it.
@@ -231,6 +257,6 @@ fn an_overload_set_beside_the_platform_method_is_conditional() {
         (&serde_json::json!(0), &serde_json::json!(0)),
         "{s:#}"
     );
-    // CallsSome, MarksMaybe and OverCall.
-    assert_eq!(s["conditionalResolved"], 3, "{s:#}");
+    // CallsSome, FiltersParenless, MarksMaybe and OverCall.
+    assert_eq!(s["conditionalResolved"], 4, "{s:#}");
 }

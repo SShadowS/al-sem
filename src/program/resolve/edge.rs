@@ -704,7 +704,9 @@ pub enum ObligationOutcome {
 /// method's, exactly one of which binds) with `why`: [`Condition::SomeBuilds`] when the procedure
 /// is not in every build of the call, [`Condition::AmbiguousDispatch`] when the argument types
 /// decide. Neither fires by default ([`Route::fires_by_default`]), so no must/exact reader takes
-/// either reading as running.
+/// either reading as running. ENG-659: also a maybe-absent page/report/table procedure beside its
+/// object's platform method, an extension's beside its base's, or an own extension's beside
+/// another candidate (always `SomeBuilds`: the build decides).
 pub(crate) fn mark_two_readings(routes: &mut [Route], why: Condition) {
     for r in routes {
         if !r.conditions.contains(&why) {

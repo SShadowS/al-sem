@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
+
+- ENG-662 read a page, report or table procedure that may be absent from the call's build (its
+  file sets its own `#define` and the procedure sits under an `#if` the call does not imply) beside
+  another reading as ONE unknown (`buildUnsure`). Where the other reading is a known route, the edge
+  now carries every reading, each `someBuilds` (ENG-707's `mark_two_readings`), on an `Exact` edge
+  (`conditionalResolved`, was `unknown`):
+  - a page's or report's member call: the procedure and the object's instance method
+    (`P.SetTableView(R)`);
+  - `this.X()`: the procedure and the extension base's procedure; else the object's instance
+    method, or a table's Record method. A base procedure that may be absent too adds the platform
+    method as a third reading;
+  - the own table extension against one other candidate (a member call or, through the implicit
+    `Rec`, a bare call).
+  A run method keeps `buildUnsure` (its start is weighed apart). Bare calls stay unknown: ENG-706.
+- `prove`, `explain`, `digest` and `query` answers do not move: the model reads a multi-route edge as
+  ambiguous (unknown), as for ENG-173's record pairs. The call graph, `alsem graph` (the procedure
+  `OverApprox` with `someBuilds`) and graphify (every reading) gain the procedures.
+- **Fixed, pre-existing on master:** `this.X()` in a page or report extension never had the page's or
+  report's instance method as the other reading, so a maybe-absent own procedure read as the one
+  definite target where two readings exist. The extension's `this` is now its page's or report's
+  instance.
+- A background start is no longer read from one reading of two: the resolver's `bg_start` and the
+  model's `background_start` take only routes that fire by default (a page procedure named
+  `EnqueueBackgroundTask` beside the platform's, a pair ENG-659 makes, gave a definite start).
+- **Fixed, a call read as a value without parentheses** (`exit(P.Editable)`, `exit(E.GetFilters)`)
+  whose two readings are a user procedure and the platform method kept its edge only if its routes
+  carried `buildUnsure` or were all user routines: a two-reading edge failed both, so the call was
+  dropped as a value read, and the procedure's effects with it (a `no` could be false). ENG-659's
+  pairs made this reachable for pages and reports; ENG-173's record pairs (a table procedure beside
+  the platform record method) had the same hole on master. A parenless site whose routes hold a user
+  procedure is now kept as the call it is.
+- Tests: `cli_eng662_unsure_alone`'s `a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge`
+  (graphify's targets for ten call shapes, each guard with a break) and
+  `cli_eng707_two_readings`'s `a_parenless_two_reading_call_stays_a_call`; ENG-662's rows keep their
+  answers.
+- Measured against 3988ca752, on CDO and DO: no `buildUnsure` site exists there (unknown 0 before and
+  after), so nothing moved: findings (CDO 2138 primary, 31216 all; DO 2187, 31189), 0 fingerprints,
+  dependency bodies and `alsem events table` unchanged, and `alsem graph` byte-identical on CDO, DO
+  and DO's test apps (re-run on the final head, with the parenless fix). The fixtures are the only
+  evidence the lift works. cdo-speed PASS on the final head: instructions x0.9983 for the build and
+  x0.9988 for the round total; peak memory 6852 to 6768 MiB. (A first run read x1.0288 for the
+  build: the member-call site built the platform method's id for every page/report member call; it
+  now tests the cheap guards first.)
+- Carded: ENG-706 (bare calls; also the model-side start guard's pin and sibling extensions for
+  `this.X()`), ENG-710 (the platform method paired by name, not arity or types), ENG-711 (`this.X()`
+  in a table skips ENG-173's platform fit).
+
 ### Fixed (ENG-707: a two-reading call's routes are no definite run)
 
 - A call that a table's procedure and the platform record method of its name may both take
