@@ -55,6 +55,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `this.X()`), ENG-710 (the platform method paired by name, not arity or types), ENG-711 (`this.X()`
   in a table skips ENG-173's platform fit).
 
+### Changed (ENG-709: G34 answers a finished evaluation again from its value)
+
+- The RecordRef flow (G34) evaluates a routine under concrete inputs, memoized per key, within
+  a budget of 200,000 nested evaluations per top-level evaluation. On CDO five evaluations
+  spent the whole budget re-evaluating about 100 finished keys, at every call site and on every
+  pass of their callers, and the budget cut the rest to "anything". Now a nested call returns a
+  key's value without evaluating it again when the key finished in this round with no read of
+  a value still being computed below it ("clean"): every value it read was finished, so a new
+  evaluation computes the same.
+- A top-level evaluation runs with that reuse first. If the run cut anything (depth or budget)
+  or did not settle, it stops at the first cut and the key is evaluated as before, without
+  reuse, from a fresh state, and that answer is used. A run with no cut is the least fixed point
+  of the routine's equations (ENG-695 made each pass's reads fresh), so its answer equals or is
+  inside the earlier one, which added the cuts' "anything".
+- Two guards act as a pair: a key that read an unfinished value is not clean, and the clean set
+  is emptied each round. Either alone is redundant given the other; dropping both reuses a
+  round-1 value a later round grows (a test pins that; each single break stays green).
+- Tests: a 12-frame ladder under a test budget of 1,000 (exact with reuse, cut without), a
+  depth chain whose reuse run differs from the earlier answer and must fall back to it, and a
+  recursion whose second round must evaluate a reused key again, each with discrimination
+  proofs. The budget seam and counters are test-only. Measured on CDO and DO: pending.
+
 ### Fixed (ENG-707: a two-reading call's routes are no definite run)
 
 - A call that a table's procedure and the platform record method of its name may both take
