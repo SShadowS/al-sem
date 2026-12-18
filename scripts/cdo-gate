@@ -898,7 +898,9 @@ pass_keyed_paths() {
 # `<phase>`: in_P (section 2), or why there is none (status 1).
 pass_in() {
     local keep out rc=0
-    keep=" $(pass_keyed_scripts "$1" | paste -sd ' ' -) "
+    # ⟨TLS-397⟩ A failed list would key the scripts by name only, not by content.
+    keep=$(pass_keyed_scripts "$1" | paste -sd ' ' -) || { echo "the keyed script list failed"; return 1; }
+    keep=" $keep "
     out=$(git -C "$repo" ls-tree -r --full-tree HEAD | awk -v keep="$keep" "$pass_inert_awk"'
         {
             tab = index($0, "\t"); path = substr($0, tab + 1)
