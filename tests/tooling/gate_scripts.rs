@@ -2767,10 +2767,51 @@ impl Throwaway {
         self.git(repo, &["commit", "-q", "-m", "c"]);
     }
 
-    /// The cache key a kept binary of the repo's HEAD gets: tree + grammar +
-    /// compilers.
+    /// The cache key a kept binary of the repo's HEAD gets: build tree + grammar +
+    /// compilers. ⟨TLS-377⟩ The build tree is HEAD's tree without the inert paths
+    /// (`build_tree_id`), never HEAD's tree itself.
     fn key(&self) -> String {
-        self.key_of("HEAD^{tree}")
+        format!(
+            "{}-g{}{}",
+            self.build_tree_id(),
+            &self.named_grammar("HEAD")[..12],
+            self.rid()
+        )
+    }
+
+    /// ⟨TLS-377⟩ cdo-speed's `build_tree_id`, computed here on its own (the test's
+    /// statement of the rule): the sha256 of `git ls-tree -r -z --full-tree HEAD`'s
+    /// records less `CHANGELOG.md` and Markdown under `docs/`, prefixed `b1`.
+    fn build_tree_id(&self) -> String {
+        self.build_tree_id_of("repo")
+    }
+
+    /// `build_tree_id` of the checkout at `repo` (a folder under the throwaway).
+    fn build_tree_id_of(&self, repo: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let out = crate::git::run(
+            &self.path(repo),
+            &["ls-tree", "-r", "-z", "--full-tree", "HEAD"],
+        );
+        assert!(out.status.success());
+        let mut h = Sha256::new();
+        for rec in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            // This statement leaves symlinks out of its model: a test with one judges
+            // cdo-speed by what it reuses, never through this key.
+            assert!(
+                !rec.starts_with(b"120000 ") && !rec.starts_with(b"160000 "),
+                "key() does not model a symlink or a submodule"
+            );
+            let tab = rec.iter().position(|b| *b == b'\t').unwrap();
+            let path = String::from_utf8_lossy(&rec[tab + 1..]);
+            if path == "CHANGELOG.md" || (path.starts_with("docs/") && path.ends_with(".md")) {
+                continue;
+            }
+            h.update(rec);
+            h.update([0u8]);
+        }
+        let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        format!("b1{hex}")
     }
 
     /// ⟨TLS-198⟩ The folder of HEAD's binaries under `bin/`: commit + grammar +
@@ -3380,6 +3421,23 @@ fn speed_warm_seeds_a_commit_from_its_trees_gate_binary() {
     let (code, text) = t2.speed(&["--warm", &head2], &cache2, false, &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("seeded from a gate's build"), "{text}");
+    // ⟨TLS-377 r2, sol⟩ A commit whose tree differs only in an inert path has the kept
+    // binary's build key, but its own `bin/` entry is never seeded from another tree's build.
+    let t3 = Throwaway::new();
+    let cache3 = t3.path("cache");
+    assert!(t3.build_keeps(&cache3, &[]));
+    std::fs::write(t3.path("repo/CHANGELOG.md"), "- a line\n").unwrap();
+    t3.commit("repo");
+    let head3 = t3.git("repo", &["rev-parse", "HEAD"]);
+    let (code, text) = t3.speed(&["--warm", &head3], &cache3, false, &[]);
+    assert!(
+        !text.contains("seeded from a gate's build"),
+        "another tree's build seeded the commit's own entry: {text}"
+    );
+    // Not seeded, so it built: the stub cargo fails (review r2, Opus: an early stop
+    // would pass the line above too).
+    assert_ne!(code, Some(0), "{text}");
+    assert!(text.contains("building alsem (once per commit)"), "{text}");
 }
 
 /// ⟨TLS-379⟩ A base takes another commit's build of the same build inputs (grammar and
@@ -4026,6 +4084,229 @@ fn speed_head_reuses_the_binary_kept_for_its_key() {
     assert!(text.contains("head binary: built, "), "{text}");
 }
 
+/// ⟨TLS-377⟩ The head's build key leaves out exactly the inert paths (`CHANGELOG.md`,
+/// Markdown under `docs/`), so a lane's kept head binary serves its CHANGELOG commit and
+/// land's merge of it, and says so: `head: reused kept binary <key> built from <tree>` in
+/// the log, `built_from` in the `--build-only` record. (T1, T4) An inert-only commit keeps
+/// the key and builds nothing. (T2) A source file, Markdown under `tests/` and a `docs/`
+/// file that is no Markdown each move the key, and the head builds (the stub cargo fails
+/// here, so a build exits non-zero). (T5) A landing merge of a master that moved product
+/// code has another key and builds; one whose master moved only inert paths reuses.
+///
+/// Discrimination proofs: /work/.al-sem/tools-notes/tls377/proofs.md.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_head_key_leaves_out_only_inert_paths() {
+    let t = Throwaway::new();
+    let cache = t.path("cache");
+    let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
+    let head_build = || {
+        t.speed(
+            &[
+                ws.to_str().unwrap(),
+                "--build-only",
+                "--base-exe",
+                base.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+                "--run-token",
+                "tok",
+            ],
+            &cache,
+            false,
+            &[],
+        )
+    };
+    let write = |rel: &str, text: &str| {
+        let p = t.path(&format!("repo/{rel}"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let reused = |k: &str, tree: &str| format!("head: reused kept binary {k} built from {tree}");
+    assert!(
+        t.build_keeps(&cache, &[]),
+        "precondition: a run kept its binary"
+    );
+    let (k0, tree0) = (t.key(), t.git("repo", &["rev-parse", "HEAD^{tree}"]));
+    assert!(
+        cache.join("trees").join(&k0).join("alsem").exists(),
+        "precondition: kept under the build-tree key {k0}"
+    );
+    // T1, T4: CHANGELOG.md and a docs Markdown file change; the key and the binary stay.
+    write("CHANGELOG.md", "## [Unreleased]\n- a line\n");
+    write("docs/notes/a.md", "prose\n");
+    t.commit("repo");
+    assert_ne!(t.git("repo", &["rev-parse", "HEAD^{tree}"]), tree0);
+    assert_eq!(t.key(), k0, "an inert-only commit moved the key");
+    let (code, text) = head_build();
+    assert_eq!(code, Some(0), "an inert-only commit built: {text}");
+    assert!(text.contains(&reused(&k0, &tree0)), "{text}");
+    let rec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("head-cached.json")).unwrap())
+            .unwrap();
+    assert_eq!(rec["built_from"], tree0.as_str(), "{rec}");
+    // T2: every other path moves the key; the head builds. Removed again, the key is back.
+    for (rel, what) in [
+        ("src/x.rs", "a source file"),
+        ("tests/x.md", "Markdown under tests/"),
+        ("docs/x.rs", "a docs/ file that is no Markdown"),
+    ] {
+        write(rel, "x\n");
+        t.commit("repo");
+        assert_ne!(t.key(), k0, "{what} kept the key");
+        let (code, text) = head_build();
+        assert_ne!(code, Some(0), "{what} reused the kept binary: {text}");
+        assert!(text.contains("building the working tree"), "{what}: {text}");
+        t.git("repo", &["rm", "-q", rel]);
+        t.commit("repo");
+        assert_eq!(t.key(), k0, "{what}: the key did not come back");
+    }
+    // T5: land merges the lane branch into a master that moved.
+    let main = t.git("repo", &["rev-parse", "--abbrev-ref", "HEAD"]);
+    t.git("repo", &["checkout", "-q", "-b", "lane"]);
+    write(
+        "CHANGELOG.md",
+        "## [Unreleased]\n- a line\n- the lane's numbers\n",
+    );
+    t.commit("repo");
+    assert_eq!(
+        t.key(),
+        k0,
+        "precondition: the lane's CHANGELOG commit keeps the key"
+    );
+    let land = |master_rel: &str| {
+        t.git("repo", &["checkout", "-q", &main]);
+        t.git(
+            "repo",
+            &[
+                "checkout",
+                "-q",
+                "-b",
+                &format!("m-{}", master_rel.replace('/', "-")),
+            ],
+        );
+        write(master_rel, "master moved\n");
+        t.commit("repo");
+        t.git("repo", &["merge", "-q", "--no-edit", "lane"]);
+        let key = t.key();
+        let (code, text) = head_build();
+        t.git("repo", &["checkout", "-q", "lane"]);
+        (key, code, text)
+    };
+    let (key, code, text) = land("src/moved.rs");
+    assert_ne!(key, k0, "a master move with product code kept the key");
+    assert_ne!(
+        code,
+        Some(0),
+        "a landing over moved product code reused: {text}"
+    );
+    assert!(text.contains("building the working tree"), "{text}");
+    let (key, code, text) = land("docs/moved.md");
+    assert_eq!(key, k0, "a master move of only inert paths moved the key");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(&reused(&k0, &tree0)), "{text}");
+    // T6 (review r1, sol and Opus): a tree that tracks any symlink has nothing inert (a build
+    // reading through one could reach an inert file, by a path link text cannot show): a
+    // docs edit rebuilds, whether the link names it or not. (T1 is the control: no symlink.)
+    t.git("repo", &["checkout", "-q", &main]);
+    let link = |at: &str, to: &str| {
+        let p = t.path(&format!("repo/{at}"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(to, p).unwrap();
+    };
+    for (at, to) in [
+        ("src/tuning.txt", "../docs/t.md"),
+        ("src/alias.rs", "lib.rs"),
+    ] {
+        t.git(
+            "repo",
+            &[
+                "checkout",
+                "-q",
+                "-b",
+                &format!("l-{}", at.replace('/', "-")),
+            ],
+        );
+        write("docs/t.md", "one\n");
+        link(at, to);
+        t.commit("repo");
+        assert!(t.build_keeps(&cache, &[]), "{at}: precondition: kept");
+        write("docs/t.md", "two\n");
+        t.commit("repo");
+        let (code, text) = head_build();
+        assert_ne!(
+            code,
+            Some(0),
+            "{at} -> {to}: a docs edit beside a symlink reused: {text}"
+        );
+        assert!(text.contains("building the working tree"), "{text}");
+        t.git("repo", &["checkout", "-q", &main]);
+    }
+    // T7 (review r1, Opus): only a plain file is inert. A submodule entry at an inert path
+    // stays in the key: moving it to another commit rebuilds.
+    t.git("repo", &["checkout", "-q", "-b", "gitlink"]);
+    let (c1, c2) = (
+        t.git("repo", &["rev-parse", "HEAD"]),
+        t.git("repo", &["rev-parse", "HEAD~1"]),
+    );
+    let gitlink = |c: &str| {
+        t.git(
+            "repo",
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{c},docs/sub.md"),
+            ],
+        );
+        t.git("repo", &["commit", "-q", "-m", "gitlink"]);
+    };
+    // An unfilled submodule is an empty folder; without it git reports the entry deleted.
+    std::fs::create_dir_all(t.path("repo/docs/sub.md")).unwrap();
+    gitlink(&c1);
+    assert_eq!(
+        t.git("repo", &["status", "--porcelain"]),
+        "",
+        "gitlink: precondition: clean"
+    );
+    assert!(t.build_keeps(&cache, &[]), "gitlink: precondition: kept");
+    gitlink(&c2);
+    assert_eq!(
+        t.git("repo", &["status", "--porcelain"]),
+        "",
+        "gitlink: precondition: clean"
+    );
+    let (code, text) = head_build();
+    assert_ne!(
+        code,
+        Some(0),
+        "a moved submodule at docs/sub.md reused: {text}"
+    );
+    assert!(text.contains("building the working tree"), "{text}");
+}
+
+/// ⟨TLS-377⟩ cdo-speed's inert set is gate-inert's: the paths the build key leaves out are
+/// the ones gate-inert keeps every Rust source from reading.
+#[test]
+fn speed_inert_paths_are_gate_inerts() {
+    let read = |f: &str| {
+        std::fs::read_to_string(format!("{}/scripts/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
+    let value = |text: &str, name: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(&format!("{name} = ")))
+            .unwrap_or_else(|| panic!("no {name}"))
+            .trim()
+            .to_string()
+    };
+    let (speed, inert) = (read("cdo-speed"), read("gate-inert"));
+    assert_eq!(
+        value(&speed, "INERT_EXACT"),
+        value(&inert, "GATE_INERT_EXACT")
+    );
+    assert_eq!(value(&speed, "INERT_DIR"), value(&inert, "GATE_INERT_DIR"));
+}
+
 /// ⟨TLS-323⟩ speed.json's `grammar`, which cdo-gate puts into the proof of a speed PASS:
 /// ⟨TLS-357⟩ the head's grammar, and `grammars` {base, head}, each the commit that side's own
 /// tree names, both null
@@ -4243,7 +4524,8 @@ fn speed_json_names_each_sides_own_grammar() {
     }
     // Row 5: the keys name each side's own grammar.
     let names = |dir: &str| listing(&cache.join(dir));
-    let (rid, tree) = (t.rid(), t.git("lane/wt", &["rev-parse", "HEAD^{tree}"]));
+    // ⟨TLS-377⟩ A kept head is named by its build tree, not its git tree.
+    let (rid, tree) = (t.rid(), t.build_tree_id_of("lane/wt"));
     assert!(
         names("bin").contains(&format!("{base}-g{}{rid}", &shared[..12])),
         "{:?}",
@@ -6394,6 +6676,9 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         std::fs::create_dir_all(&seed).unwrap();
         write_elf(&seed.join("alsem"), &format!("seed-{v}"));
         keep_digest(&seed.join("alsem"));
+        // ⟨TLS-377⟩ A seed carries the git tree it was built from, as the keep writes it.
+        let tree = t.git("repo", &["rev-parse", "HEAD^{tree}"]);
+        std::fs::write(seed.join("tree"), format!("{tree}\n")).unwrap();
         seeds.push(t.bin(&c));
     }
     write(

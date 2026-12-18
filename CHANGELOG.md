@@ -37,6 +37,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   memory 6595 to 6506 MiB.
 - Carded: ENG-702 (a conditional trigger row gives no reason; a subscriber row does).
 
+### Changed (TLS-377 step 1: land reuses a lane's head binary across a CHANGELOG commit)
+
+- **cdo-speed's head build key leaves out the inert paths** (plain-file `CHANGELOG.md` and
+  Markdown under `docs/`, gate-inert's set). It used the git tree. When the lane's speed run
+  kept its head binary in the cache, that binary now serves the lane's later CHANGELOG
+  commit and land's merge of it, and land's speed phase skips that head build (~158 s in
+  the 2026-12-16 speed review's landing; a cold cache still builds). **Land still times the
+  binary**: the speed PASS proof it checks is cdo-gate's, under the real git tree. A master
+  move with any other change gives another key and a fresh build. A tree that tracks any
+  symlink has nothing inert, and a submodule entry at an inert path stays in the key (the
+  repo has neither). A commit's own `bin/` entry is seeded only from a kept build labelled
+  with its git tree (the label is the tree read just after the build).
+- Why those paths cannot reach the binary: no build script reads the al-sem repo's git state
+  (al-syntax's build.rs asks git for the grammar's commit, in cdo-speed's grammar snapshot
+  in its cache, and that commit is in the key; card TLS-396 for a cache inside a checkout), no `env!` names a source commit, and
+  gate-inert fails the task gate when a Rust source, the
+  root `build.rs`, a Cargo manifest or Cargo config names `docs/` or `CHANGELOG` (the scan
+  now covers those four too). A path built at run time from pieces is not seen, the risk
+  the owner accepted for gate-inert in TLS-232. One measurement in one checkout: two builds
+  that differ only by a CHANGELOG and a docs edit gave identical `alsem` bytes (numbers in
+  the proofs).
+- The log and speed.json say when a timed head is a reused binary: `head: reused kept
+  binary <key> built from <tree>`, `head_binary.built_from` (also through `--build-only`'s
+  record). The label is informational, never checked. Old cache entries, keyed by tree,
+  simply miss and age out.
+
 ### Changed (TLS-385: cdo-gate's inputs report, the TLS-376 review items)
 
 The inputs report (`<git common dir>/cdo-pass/inputs-report.jsonl`) stays report-only: no
