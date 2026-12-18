@@ -1039,15 +1039,23 @@ fn failed_symlink_listing_records_nothing() {
     );
 }
 
-/// ⟨TLS-397⟩ The tracked-symlink count (TLS-384) failing refuses.
+/// ⟨TLS-397⟩ The tracked-symlink count (TLS-384) failing refuses. The stub prints
+/// a well-formed `0` and exits 2, so only the status half of the check sees it.
 ///
-/// Proof: its status check dropped -> an empty count reads as 0 and the run
-/// skips (red).
+/// Proof: `$? -le 1 &&` dropped from the check -> the count reads as 0 and the
+/// run skips (red).
 #[test]
 fn failed_symlink_count_records_nothing() {
     let fx = Fx::new();
     fx.record();
-    stub_fails(&fx, "grep", "\"-zc ^120000 \"*", 2);
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("grep"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in \"-zc ^120000 \"*) echo 0; exit 2 ;; esac\nexec '{}' \"$@\"\n",
+            real("grep", &bin).display()
+        ),
+    );
     refuses_under_fault(&fx, &[], "cannot count the tracked symlinks");
 }
 

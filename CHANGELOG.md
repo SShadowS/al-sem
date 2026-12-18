@@ -11,9 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The keyed scripts in the skip key.** `pass_in` builds the list of scripts the key holds by
   content, and never checked that step. If it failed, the list was empty: those scripts were keyed
-  by name only, and the run still recorded. A later change to one of them could then skip a phase
-  it should have run. A failure now means no skip and no record ("the keyed script list failed").
-  This tightens the skip; it never skips more. `pass_keyed_paths` builds the same list unchecked,
+  by name only, and the run still recorded. A later run under the same fault could then skip a
+  phase after one of them changed. A failure now means no skip and no record ("the keyed script
+  list failed"). This tightens the skip; it never skips more. `pass_keyed_paths` builds the same list unchecked,
   but it only counts the changed paths for the "ran under --skip-proven" line; it is not in the
   key, so it stays as it is.
 - **Tests for the refusal paths.** One fault-injection test each, with a stub that fails only on
