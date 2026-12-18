@@ -367,6 +367,138 @@ pageextension 50690 "OG PX7" extends "OG Missing"
 }
 "#;
 
+/// ENG-659's rows (review r1): a report with a maybe-absent `SetTableView`, a page whose
+/// `Update` may be absent, and a page with no procedure of the extension's name. The file sets
+/// its own symbols, so each `#if FEATURE` procedure is build-unsure (ENG-662).
+const BASES_659: &str = r#"#define OTHER
+report 50700 "OG Rep"
+{
+    ProcessingOnly = true;
+    dataset
+    {
+        dataitem(D; "OG Tab") { }
+    }
+#if FEATURE
+    procedure SetTableView(var R: Record "OG Tab")
+    begin
+    end;
+#endif
+}
+page 50701 "OG Page7"
+{
+    SourceTable = "OG Tab";
+#if FEATURE
+    procedure Update(b: Boolean)
+    begin
+    end;
+#endif
+}
+page 50704 "OG Page8"
+{
+    SourceTable = "OG Tab";
+}
+page 50706 "OG Page9"
+{
+    SourceTable = "OGD Entry";
+
+    procedure GoRec()
+    begin
+#if not FEATURE
+        P();
+#endif
+    end;
+}
+codeunit 50707 "OG BgTask"
+{
+    trigger OnRun()
+    begin
+    end;
+}
+page 50708 "OG Page10"
+{
+    SourceTable = "OG Tab";
+#if FEATURE
+    procedure EnqueueBackgroundTask(var TaskId: Integer; CodeunitId: Integer)
+    begin
+    end;
+#endif
+
+    procedure GoBg()
+    var
+        TaskId: Integer;
+    begin
+#if not FEATURE
+        this.EnqueueBackgroundTask(TaskId, Codeunit::"OG BgTask");
+#endif
+    end;
+}
+page 50709 "OG Page11"
+{
+    SourceTable = "OG Tab";
+#if FEATURE
+    procedure Editable(): Boolean
+    begin
+    end;
+#endif
+}
+codeunit 50705 "OG Mgt7"
+{
+    procedure EditOff(): Boolean
+    var
+        P: Page "OG Page11";
+    begin
+#if not FEATURE
+        exit(P.Editable);
+#endif
+    end;
+
+    procedure RepOff()
+    var
+        R: Record "OG Tab";
+        Rep: Report "OG Rep";
+    begin
+#if not FEATURE
+        Rep.SetTableView(R);
+#endif
+    end;
+}
+"#;
+
+const EXTS_659: &str = r#"#define OTHER
+pageextension 50702 "OG PX7" extends "OG Page7"
+{
+#if FEATURE
+    procedure Update(b: Boolean)
+    begin
+    end;
+#endif
+
+    procedure GoBoth()
+    begin
+#if not FEATURE
+        this.Update(true);
+#endif
+    end;
+}
+pageextension 50703 "OG PX8" extends "OG Page8"
+{
+#if FEATURE
+    procedure SetTableView(var R: Record "OG Tab")
+    begin
+    end;
+#endif
+
+    procedure GoExtPage()
+    var
+        R: Record "OG Tab";
+    begin
+#if not FEATURE
+        this.SetTableView(R);
+#endif
+    end;
+}
+"#;
+
 const SELF_EXT: &str = r#"#define OTHER
 pageextension 50676 "OG PX4" extends "OG Page4"
 {
@@ -540,6 +672,8 @@ fn workspace() -> tempfile::TempDir {
         ("c.al", CALLER),
         ("runner.al", RUNNER),
         ("reports.al", REPORTS),
+        ("bases659.al", BASES_659),
+        ("exts659.al", EXTS_659),
     ] {
         std::fs::write(ws.join("src").join(file), text).unwrap();
     }
@@ -822,4 +956,135 @@ fn this_call_to_a_maybe_absent_procedure_leaves_the_platform_method() {
     let t = workspace();
     let got = answers(t.path(), &[("GoThis", "OG FilterLog")]);
     assert_eq!(got, ["unknown"], "GoThis");
+}
+
+/// The graphify export's call targets of routine `from` (its folded name): each target as
+/// `kind/id#name` (a routine) or the platform method's catalog id, with the route's condition,
+/// sorted. graphify lists every route of an edge, a platform method's too.
+fn call_targets(root: &Path, from: &str) -> Vec<(String, String)> {
+    let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+        .arg("--graphify-export")
+        .arg(root.join("ws"))
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+    let short = |id: &str| -> String {
+        if let Some(b) = id.strip_prefix("al:builtin:") {
+            return b.to_string();
+        }
+        // al:rtn:<app>/<kind>/<id>#<name>/<arity>/<fp>
+        let rest = id.strip_prefix("al:rtn:").unwrap_or(id);
+        let rest = rest.split_once('/').map_or(rest, |(_, r)| r);
+        rest.split('/').take(3).collect::<Vec<_>>().join("/")
+    };
+    let mut out: Vec<(String, String)> = v["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            matches!(
+                e["relation"].as_str(),
+                Some("calls" | "calls_builtin" | "calls_external" | "starts_background")
+            )
+        })
+        .filter(|e| {
+            e["source"]
+                .as_str()
+                .is_some_and(|s| s.contains(&format!("#{from}/")))
+        })
+        .map(|e| {
+            (
+                short(e["target"].as_str().unwrap_or_default()),
+                e["condition"].as_str().unwrap_or("none").to_string(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// ENG-659: where ENG-662 read a maybe-absent procedure beside another reading as one unknown,
+/// the edge now carries every reading, each `someBuilds` (ENG-707's `mark_two_readings`), on an
+/// `Exact` edge. `prove` still reads the set as unknown (the model takes a multi-route edge as
+/// ambiguous), so the rows above keep their answers. On master each site was one `buildUnsure`
+/// unknown, with no target.
+/// - `PageOff`, `RepOff`: a page's / report's member call: the procedure and the instance method.
+/// - `GoThis`: `this.SetRecFilter` in a table: the procedure and the Record method.
+/// - `Go4`: `this.Q` in a page extension: its own `Q` and the base page's (review r1, Opus P2-2:
+///   pins the second reading).
+/// - `GoBoth`: `this.Update` in a page extension whose base page's `Update` may be absent too:
+///   three readings, the platform method the third (review r1, sol P1 / Opus P2-3).
+/// - `GoExtPage`: `this.SetTableView` in a page extension whose base declares none: the page's
+///   instance method (review r1, sol P1 / Opus P3-3: an extension's `this` is its page's
+///   instance; on master the procedure alone, a definite answer where two readings exist).
+/// - `ExtP`: the own table extension's `P` and the dependency's.
+/// - `GoRec`: a bare `P()` in a page whose source table is the dependency's: through the implicit
+///   `Rec`, the same pair as `ExtP` (review r1, Opus P3-2: site 3's other path).
+/// - `GoBg`: the platform `EnqueueBackgroundTask` beside a procedure of its name: no start.
+/// - `EditOff`: `exit(P.Editable)`, a call read as a value without parentheses: the pair kept as
+///   the call it is (a parenless site whose routes hold a user procedure).
+///
+/// Discrimination (2026-12-18): each site's `mark_two_readings` left out fails its rows (no
+/// condition); the base-unsure arm left out fails `GoBoth` (no `PageInstance::update`); the
+/// extension kind not mapped to its base fails `GoExtPage` (the procedure alone, no condition);
+/// `full.rs`'s parenless rule dropping a two-reading site fails `EditOff` (no target: the call
+/// vanished, so its procedure's effects would too); `full.rs`'s `bg_start` reading every route
+/// fails `GoBg` (an unconditional start of
+/// `codeunit/50707#onrun`). The other reading's `extend` at each site is what `PageOff`/`RepOff`,
+/// `Go4` and `ExtP`/`GoRec` list as their second target.
+#[test]
+fn a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge() {
+    let t = workspace();
+    let rows = [
+        "PageOff",
+        "RepOff",
+        "GoThis",
+        "Go4",
+        "GoBoth",
+        "GoExtPage",
+        "ExtP",
+        "GoRec",
+        "GoBg",
+        "EditOff",
+    ];
+    let got: Vec<Vec<(String, String)>> = rows
+        .iter()
+        .map(|r| call_targets(t.path(), &r.to_lowercase()))
+        .collect();
+    let some = |targets: &[&str]| -> Vec<(String, String)> {
+        targets
+            .iter()
+            .map(|t| (t.to_string(), "some_builds".to_string()))
+            .collect()
+    };
+    let want = vec![
+        some(&["PageInstance::settableview", "page/50671#settableview/1"]),
+        some(&[
+            "ReportInstance::settableview",
+            "report/50700#settableview/1",
+        ]),
+        some(&["Record::setrecfilter", "table/50662#setrecfilter/0"]),
+        some(&["page/50675#q/0", "pageextension/50676#q/0"]),
+        some(&[
+            "PageInstance::update",
+            "page/50701#update/1",
+            "pageextension/50702#update/1",
+        ]),
+        some(&[
+            "PageInstance::settableview",
+            "pageextension/50703#settableview/1",
+        ]),
+        some(&["table/70662#p/0", "tableextension/50670#p/0"]),
+        some(&["table/70662#p/0", "tableextension/50670#p/0"]),
+        // Two readings and no background start: the platform's start is one reading only.
+        some(&[
+            "PageInstance::enqueuebackgroundtask",
+            "page/50708#enqueuebackgroundtask/2",
+        ]),
+        // `exit(P.Editable)` without parentheses: still the call (ENG-706 plan review r1, P1-3).
+        some(&["PageInstance::editable", "page/50709#editable/0"]),
+    ];
+    assert_eq!(got, want, "{rows:?}");
 }
