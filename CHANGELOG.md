@@ -7,19 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed (TLS-397: `cdo-gate --skip-proven` keys no tree from a failed `git ls-tree`)
+### Fixed (TLS-397: `cdo-gate --skip-proven` refuses when it cannot list the keyed scripts)
 
-- **The skip key's tree listing.** `pass_in` piped `git ls-tree` into awk and kept awk's status.
-  A failed listing left awk an empty input, and it exited 0. The tree part of the key was then
-  the hash of an empty listing, the same for every run with that fault, so a record from one such
-  run could let another skip. The listing now goes to a file first, and git's own status is
-  checked: a failure means no skip and no record ("git ls-tree failed"). This tightens the skip;
-  it never skips more.
+- **The keyed scripts in the skip key.** `pass_in` builds the list of scripts the key holds by
+  content, and never checked that step. If it failed, the list was empty: those scripts were keyed
+  by name only, and the run still recorded. A later change to one of them could then skip a phase
+  it should have run. A failure now means no skip and no record ("the keyed script list failed").
+  This tightens the skip; it never skips more. `pass_keyed_paths` builds the same list unchecked,
+  but it only counts the changed paths for the "ran under --skip-proven" line; it is not in the
+  key, so it stays as it is.
 - **Tests for the refusal paths.** One fault-injection test each, with a stub that fails only on
-  the call it targets: the tree listing, the tracked-symlink listing and count (TLS-384), the
-  start-up environment scan, and an inherited `nocasematch` (`BASHOPTS`) against the exact-name
-  rule. Each run must skip nothing, give the reason, and write no record. Before, no test pinned
-  these paths.
+  the call it targets: the tree listing (`git ls-tree`, which `set -o pipefail` already
+  checked), the keyed-script list, the tracked-symlink listing and count (TLS-384), the start-up
+  environment scan, and an inherited `nocasematch` (`BASHOPTS`) against the exact-name rule. Each
+  run must skip nothing, give the reason, and write no record. Before, no test pinned these paths.
 
 ### Fixed (ENG-707: a two-reading call's routes are no definite run)
 

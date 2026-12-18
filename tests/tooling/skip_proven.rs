@@ -974,12 +974,11 @@ fn refuses_under_fault(fx: &Fx, env: &[(&str, &str)], why: &str) {
     assert_eq!(fx.records(), before, "a record was written: {}", r.text);
 }
 
-/// ⟨TLS-397⟩ `pass_in` checks git's own status. In the old `git ls-tree | awk`
-/// pipe, awk's status hid a failed listing, and every run with the same fault
-/// keyed the same empty tree.
+/// ⟨TLS-397⟩ A failed `git ls-tree` in `pass_in` refuses. The `git ls-tree | awk`
+/// pipe sees git's status only through cdo-gate's `set -o pipefail`; this pins it.
 ///
-/// Proof (/work/.al-sem/tools-notes/tls397/proofs.md): the old pipe back -> the
-/// run records under the empty tree's key (red).
+/// Proof (/work/.al-sem/tools-notes/tls397/proofs.md): `local -; set +o pipefail`
+/// in `pass_in` -> the run records under the empty tree's key (red).
 #[test]
 fn failed_tree_listing_records_nothing() {
     let fx = Fx::new();
@@ -988,15 +987,56 @@ fn failed_tree_listing_records_nothing() {
     refuses_under_fault(&fx, &[], "git ls-tree failed");
 }
 
-/// ⟨TLS-397⟩ The tracked-symlink listing (TLS-384) failing refuses.
+/// ⟨TLS-397⟩ A failed list of the keyed scripts in `pass_in` refuses. On master
+/// it left `keep` empty: the scripts were keyed by name only, and the run
+/// recorded. The stub `paste` fails only on that list (it holds
+/// `scripts/target_heal.py`, the last of `pass_scripts_all`).
+///
+/// Proof: master's unchecked `keep=" $(...) "` back -> the run records (red).
+#[test]
+fn failed_keyed_script_list_records_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("paste"),
+        &format!(
+            "#!/bin/sh\nf=$(mktemp) || exit 1\ncat >\"$f\"\n\
+             if grep -qx scripts/target_heal.py \"$f\"; then rm -f \"$f\"; exit 1; fi\n\
+             '{}' \"$@\" <\"$f\"; rc=$?; rm -f \"$f\"; exit $rc\n",
+            real("paste", &bin).display()
+        ),
+    );
+    refuses_under_fault(&fx, &[], "the keyed script list failed");
+}
+
+/// ⟨TLS-397⟩ The tracked-symlink listing (TLS-384) failing refuses. The report-only
+/// inputs key lists the same way first (`pass_ikey_links`), so the stub `git`
+/// fails only the second `ls-files -s -z`: the guard's own.
 ///
 /// Proof: its `|| { echo ...; return; }` dropped -> the run skips (red).
 #[test]
 fn failed_symlink_listing_records_nothing() {
     let fx = Fx::new();
     fx.record();
-    stub_fails(&fx, "git", "*\" ls-files -s -z\"", 1);
+    let bin = fx.root.join("stub/bin");
+    exe(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *\" ls-files -s -z\")\n\
+             n=$(($(cat \"$STUB_FX/lsfiles.n\" 2>/dev/null || echo 0) + 1))\n\
+             echo $n >\"$STUB_FX/lsfiles.n\"; [ $n -ne 2 ] || exit 1 ;; esac\n\
+             exec '{}' \"$@\"\n",
+            real("git", &bin).display()
+        ),
+    );
     refuses_under_fault(&fx, &[], "cannot list the tracked symlinks");
+    let n = std::fs::read_to_string(fx.root.join("lsfiles.n")).unwrap();
+    assert_eq!(
+        n.trim(),
+        "2",
+        "precondition: two listings, the guard's second"
+    );
 }
 
 /// ⟨TLS-397⟩ The tracked-symlink count (TLS-384) failing refuses.

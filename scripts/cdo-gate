@@ -897,12 +897,11 @@ pass_keyed_paths() {
 }
 # `<phase>`: in_P (section 2), or why there is none (status 1).
 pass_in() {
-    local keep out rc=0 tree="$logs/pass/lstree.$1"
-    keep=" $(pass_keyed_scripts "$1" | paste -sd ' ' -) "
-    # ⟨TLS-397⟩ git's own status: in a pipe, awk's would hide a failed listing, and
-    # every run with the same fault would key the same empty tree.
-    git -C "$repo" ls-tree -r --full-tree HEAD >"$tree" || { echo "git ls-tree failed"; return 1; }
-    out=$(awk -v keep="$keep" "$pass_inert_awk"'
+    local keep out rc=0
+    # ⟨TLS-397⟩ A failed list would key the scripts by name only, not by content.
+    keep=$(pass_keyed_scripts "$1" | paste -sd ' ' -) || { echo "the keyed script list failed"; return 1; }
+    keep=" $keep "
+    out=$(git -C "$repo" ls-tree -r --full-tree HEAD | awk -v keep="$keep" "$pass_inert_awk"'
         {
             tab = index($0, "\t"); path = substr($0, tab + 1)
             split(substr($0, 1, tab - 1), m, " ")
@@ -910,10 +909,10 @@ pass_in() {
             # A symlink content is a path, and what it points at is not keyed.
             if (is_inert && m[1] == "120000") { print "SYMLINK " path; exit 3 }
             print is_inert ? m[1] " " m[2] " - " path : $0
-        }' "$tree") || rc=$?
+        }') || rc=$?
     if ((rc)); then
         [[ "$out" == *SYMLINK* ]] && echo "a tracked symlink under an inert folder: ${out##*SYMLINK }" ||
-            echo "the tree listing could not be read"
+            echo "git ls-tree failed"
         return 1
     fi
     pass_sha <<<"$out"
