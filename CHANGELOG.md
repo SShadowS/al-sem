@@ -75,7 +75,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tests: a 12-frame ladder under a test budget of 1,000 (exact with reuse, cut without), a
   depth chain whose reuse run differs from the earlier answer and must fall back to it, and a
   recursion whose second round must evaluate a reused key again, each with discrimination
-  proofs. The budget seam and counters are test-only. Measured on CDO and DO: pending.
+  proofs. The budget seam and counters are test-only.
+- Measured on CDO and DO (an uncommitted probe that dumped every G34 evaluation key and answer,
+  counted the reach searches past `STATE_CAP` and the fallbacks; the same probe code on both
+  sides): the 35 ENG-695 commands once per side and prove five times on the five
+  budget-exhausted chain routines. Every key's answer is equal base against head (CDO 106 keys,
+  DO 107, about 5,000 samples a side, none varying), the commands' outputs are byte-identical
+  (60 of 60 on each workspace), no search reached `STATE_CAP` on either side, and no evaluation
+  fell back: the five chain evaluations now finish within the budget, and their answers are the
+  ones the cut gave. The chain routines' proves (median of five, `instructions:u`):
+  instructions x0.600 to x0.603 for RunReport, RunReportID and RunReportSelection, x0.650 for
+  DocHandle and x0.740 for the Auto-Send Runner's OnRun on CDO (DO: x0.599 to x0.742). Wall time
+  from an untimed run, indicative only: x0.64 to x0.77. cdo-speed: pending.
 
 ### Fixed (ENG-707: a two-reading call's routes are no definite run)
 
