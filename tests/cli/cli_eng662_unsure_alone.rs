@@ -432,8 +432,26 @@ page 50708 "OG Page10"
 #endif
     end;
 }
+page 50709 "OG Page11"
+{
+    SourceTable = "OG Tab";
+#if FEATURE
+    procedure Editable(): Boolean
+    begin
+    end;
+#endif
+}
 codeunit 50705 "OG Mgt7"
 {
+    procedure EditOff(): Boolean
+    var
+        P: Page "OG Page11";
+    begin
+#if not FEATURE
+        exit(P.Editable);
+#endif
+    end;
+
     procedure RepOff()
     var
         R: Record "OG Tab";
@@ -1004,11 +1022,16 @@ fn call_targets(root: &Path, from: &str) -> Vec<(String, String)> {
 /// - `ExtP`: the own table extension's `P` and the dependency's.
 /// - `GoRec`: a bare `P()` in a page whose source table is the dependency's: through the implicit
 ///   `Rec`, the same pair as `ExtP` (review r1, Opus P3-2: site 3's other path).
+/// - `GoBg`: the platform `EnqueueBackgroundTask` beside a procedure of its name: no start.
+/// - `EditOff`: `exit(P.Editable)`, a call read as a value without parentheses: the pair kept as
+///   the call it is (a parenless site whose routes hold a user procedure).
 ///
 /// Discrimination (2026-12-18): each site's `mark_two_readings` left out fails its rows (no
 /// condition); the base-unsure arm left out fails `GoBoth` (no `PageInstance::update`); the
 /// extension kind not mapped to its base fails `GoExtPage` (the procedure alone, no condition);
-/// `full.rs`'s `bg_start` reading every route fails `GoBg` (an unconditional start of
+/// `full.rs`'s parenless rule dropping a two-reading site fails `EditOff` (no target: the call
+/// vanished, so its procedure's effects would too); `full.rs`'s `bg_start` reading every route
+/// fails `GoBg` (an unconditional start of
 /// `codeunit/50707#onrun`). The other reading's `extend` at each site is what `PageOff`/`RepOff`,
 /// `Go4` and `ExtP`/`GoRec` list as their second target.
 #[test]
@@ -1024,6 +1047,7 @@ fn a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge() {
         "ExtP",
         "GoRec",
         "GoBg",
+        "EditOff",
     ];
     let got: Vec<Vec<(String, String)>> = rows
         .iter()
@@ -1059,6 +1083,8 @@ fn a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge() {
             "PageInstance::enqueuebackgroundtask",
             "page/50708#enqueuebackgroundtask/2",
         ]),
+        // `exit(P.Editable)` without parentheses: still the call (ENG-706 plan review r1, P1-3).
+        some(&["PageInstance::editable", "page/50709#editable/0"]),
     ];
     assert_eq!(got, want, "{rows:?}");
 }

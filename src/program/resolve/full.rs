@@ -3732,7 +3732,17 @@ pub(crate) fn resolve_file_obligations(
                             bare_verdicts.push((site.expr, verdict));
                         }
                     }
-                    if !parenless_undecided {
+                    // ENG-659 (ENG-706 plan review r1, Opus P1-3 / sol P1): a two-reading edge
+                    // holding a user procedure (ENG-173's record pair, ENG-659's member and
+                    // `this.X` pairs) is that procedure's call in the build that has it: never a
+                    // value read to drop, or its effects vanish and a `no` can be false.
+                    let user_reading = routes.iter().any(|r| {
+                        matches!(
+                            r.target,
+                            RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
+                        )
+                    });
+                    if !parenless_undecided && !user_reading {
                         continue;
                     }
                 }
