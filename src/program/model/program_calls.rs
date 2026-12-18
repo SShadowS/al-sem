@@ -2443,6 +2443,10 @@ impl<'a> Converter<'a> {
         use crate::program::resolve::background::{self as bg, StartTarget};
         let starter = ce.edge.routes.iter().find_map(|r| match &r.target {
             // ENG-659 (review r1): not one reading of two (a route that does not fire by default).
+            // No output reaches this today (review r2): the model's start names a codeunit only at
+            // a body-fact `BACKGROUND_TASK` row (`CurrPage.`/bare spelling), and neither pairs a
+            // procedure with the platform starter yet (`CurrPage.` binds the platform; bare calls
+            // are ENG-706, which must pin it).
             RouteTarget::Builtin(b) if r.fires_by_default() => bg::starter_of_builtin(b),
             _ => None,
         })?;

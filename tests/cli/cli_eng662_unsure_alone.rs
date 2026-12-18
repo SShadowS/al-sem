@@ -1007,7 +1007,10 @@ fn call_targets(root: &Path, from: &str) -> Vec<(String, String)> {
 ///
 /// Discrimination (2026-12-18): each site's `mark_two_readings` left out fails its rows (no
 /// condition); the base-unsure arm left out fails `GoBoth` (no `PageInstance::update`); the
-/// extension kind not mapped to its base fails `GoExtPage` (the procedure alone, no condition).
+/// extension kind not mapped to its base fails `GoExtPage` (the procedure alone, no condition);
+/// `full.rs`'s `bg_start` reading every route fails `GoBg` (an unconditional start of
+/// `codeunit/50707#onrun`). The other reading's `extend` at each site is what `PageOff`/`RepOff`,
+/// `Go4` and `ExtP`/`GoRec` list as their second target.
 #[test]
 fn a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge() {
     let t = workspace();
