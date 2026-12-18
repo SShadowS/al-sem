@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-701: a table extension's whole-object `#if` needs a compiled fact)
+
+- `alsem events table` answered `runs` for a table operation when the only thing running it was
+  a trigger of a table extension whose whole extension sits under an `#if` that nothing
+  compiled decides. The table exists whether the extension compiled or not. Such a trigger is
+  now a may-match (`unknown`), as a subscriber's codeunit is since ENG-652.
+  - The arm is true only by a compiled fact: the package's symbols list the extension (alc
+    18.0.41 lists every table extension it compiles, a trigger-only one included, and leaves
+    out a copy its build skipped), or the symbols the package was compiled with hold it. A
+    guarded extension its package does not list was not compiled: its trigger is no row.
+  - An arm its base table's presence holds, in the same app with no file setting its own
+    symbols, is met: where the table's operation runs, the table exists, and so does the
+    extension.
+  - A table's own trigger is unchanged: it exists only with its table.
+- The whole-object arm is judged over all copies of the object (`build::survivor_context`, the
+  rule of `ObjectNode::presence`), for table extensions and subscriber codeunits (ENG-652)
+  alike. Copies under `#if X` and `#if not X` that each hold the trigger or subscription now
+  read as in every build (`runs`) instead of a may-match. Guarded copies in a file that sets
+  its own symbols are not merged, since that file's `#define` is its own switch.
+- Tests: `cli_eng701_extension_arm` (12 rows, one break each), and the ENG-652 fixture's symbol
+  list now names the table extension its package compiled.
+- Measured against 763cf7709, on CDO and DO: the source scan found no table extension with a
+  record trigger under a whole-object `#if` (CDO: 131 extensions, 22 with such a trigger, 6
+  guarded, none both; DO: 36, 5, 0). Findings did not move (CDO 2138 primary, 31216 all; DO
+  2187, 31189), 0 fingerprints were added or removed, unknown and dependency-body edges did not
+  move, and `alsem events table` over every table (CDO 2158, DO 2144) moved no answer.
+  cdo-speed PASS: instructions x1.0001 for the build and x1.0003 for the round total; peak
+  memory 6595 to 6506 MiB.
+- Carded: ENG-702 (a conditional trigger row gives no reason; a subscriber row does).
+
 ### Changed (TLS-385: cdo-gate's inputs report, the TLS-376 review items)
 
 The inputs report (`<git common dir>/cdo-pass/inputs-report.jsonl`) stays report-only: no

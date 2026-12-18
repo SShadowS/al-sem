@@ -392,11 +392,21 @@ struct NodeDecls<'a> {
     /// ENG-652: a subscriber (a codeunit's routine): its object's whole-object `#if` is true
     /// only by a compiled fact (its package lists the codeunit, [`Self::listed`], or the
     /// app's compiled symbols hold it, [`Self::copy_live`]); else undecided, since the table
-    /// it subscribes to exists whether the codeunit compiled or not. A trigger's object arm
-    /// is its table's own: where the table compiles, so does the trigger.
+    /// it subscribes to exists whether the codeunit compiled or not. ENG-701: so is a table
+    /// extension's trigger's. A table's own trigger's object arm is its table's own: where the
+    /// table compiles, so does the trigger.
     object_arm_open: bool,
     /// ENG-652: its package's symbols list the subscriber's codeunit: some copy compiled.
+    /// ENG-701: or the trigger's table extension.
     listed: bool,
+    /// ENG-701: the open object arms met all the same: a table extension's arms its base
+    /// table's presence holds, in the same app and symbols ([`base_presence_met`]).
+    met: Vec<(String, bool)>,
+    /// ENG-701 (sol r1 P2): the builds some copy of the object exists in, over all its copies
+    /// (`build::survivor_context`, the rule of `ObjectNode::presence`): copies under `#if X` and
+    /// `#if not X` together exist in every build. The open arm is judged on these, not per copy.
+    /// Guarded copies in a file that sets its own symbols are not merged: one opaque entry.
+    arm_presence: Box<[(String, bool)]>,
     /// ENG-652: the symbols the node's app WAS compiled with (a package manifest's,
     /// `CompilationContext::preproc_symbols_compiled`), the only facts that decide a copy's
     /// whole-object `#if` ([`Self::copy_dead`]). `None` for a workspace app: its `app.json`
@@ -466,6 +476,34 @@ type FileNodes<'a> = std::cell::RefCell<
 /// compiled facts (`CompilationContext::preproc_symbols_compiled`).
 type CompiledSyms<'a> = std::collections::HashMap<String, &'a std::collections::BTreeSet<String>>;
 
+/// ENG-701: the arms of table extension `ext`'s trigger met through its base table: the
+/// base's presence (what all its copies share), when the base is in the same app and no file
+/// of either sets its own symbols, so the same arm is the same switch. Elsewhere none.
+fn base_presence_met(
+    graph: &ProgramGraph,
+    index: &DeclIndex<'_>,
+    ext: &NodeDecls<'_>,
+    id: &RoutineNodeId,
+) -> Vec<(String, bool)> {
+    let base = graph
+        .object(&id.object)
+        .and_then(|o| o.extends_target.as_deref())
+        .and_then(|t| graph.resolve_object(id.object.app, ObjectKind::Table, t))
+        .filter(|b| b.id.app == id.object.app && !b.presence.is_empty());
+    let Some(base) = base else {
+        return Vec::new();
+    };
+    let app = graph.apps.resolve(id.object.app).guid.fold_identifier();
+    let own = |text: &str| crate::program::build::sets_own_symbols(text);
+    let base_files = index.get(&(app, ObjectKind::Table, base.id.key.clone()));
+    if base_files.is_none_or(|fs| fs.iter().any(|(_, pf)| own(&pf.text)))
+        || ext.copies.iter().any(|(pf, _)| own(&pf.text))
+    {
+        return Vec::new();
+    }
+    base.presence.to_vec()
+}
+
 /// [`NodeDecls`] of `id` from the parsed files that declare its object.
 fn node_decls<'a>(
     graph: &ProgramGraph,
@@ -486,6 +524,8 @@ fn node_decls<'a>(
         not_compiled: false,
         object_arm_open: false,
         listed: false,
+        met: Vec::new(),
+        arm_presence: Box::default(),
         compiled_syms: compiled.get(&app).copied(),
         counters,
     };
@@ -564,6 +604,61 @@ fn node_decls<'a>(
 }
 
 impl NodeDecls<'_> {
+    /// ENG-652, ENG-701: opens the whole-object arm ([`Self::object_arm_open`]) and reads the
+    /// package's listing of objects of type `ty` ([`Self::listed`]). Read from the parsed
+    /// copies: a dependency's object need not be a graph object. A copy under a whole-object
+    /// `#if` its package does not list was not compiled ([`Self::not_compiled`]).
+    fn open_object_arm(
+        &mut self,
+        graph: &ProgramGraph,
+        snap: &crate::snapshot::AppSetSnapshot,
+        app: crate::program::node::AppRef,
+        ty: crate::types::ObjectType,
+    ) {
+        self.object_arm_open = true;
+        let parsed = self.copies.iter().map(|(pf, oi)| &pf.file.objects[*oi]);
+        if !parsed.clone().any(|o| !o.preproc_context.is_empty()) {
+            return;
+        }
+        let contexts: Vec<&[(String, bool)]> = parsed
+            .clone()
+            .map(|o| o.preproc_context.as_slice())
+            .collect();
+        // sol r2 P1: `#define` is per file, so the same name in two files' arms may be two
+        // switches: copies in a file that sets its own symbols are not merged into one coverage
+        // (`#define X` + `#if not X` beside `#if X` elsewhere compiles neither without X).
+        let own = self
+            .copies
+            .iter()
+            .any(|(pf, _)| crate::program::build::sets_own_symbols(&pf.text));
+        // An unguarded copy exists in every build, whatever another file defines (Opus r2 P3-1).
+        self.arm_presence = if own && contexts.len() > 1 && !contexts.iter().any(|c| c.is_empty()) {
+            Box::new([(
+                "(copies in files that set their own symbols)".to_string(),
+                true,
+            )])
+        } else {
+            crate::program::build::survivor_context(&contexts)
+        };
+        let guarded = parsed.clone().all(|o| !o.preproc_context.is_empty());
+        let number = parsed.clone().find_map(|o| o.id);
+        let guid = &graph.apps.resolve(app).guid;
+        let listed = snap
+            .apps
+            .iter()
+            .find(|a| a.id.guid.eq_fold_identifier(guid))
+            .and_then(|a| a.abi.as_ref())
+            .map(|p| {
+                p.objects
+                    .iter()
+                    .any(|x| x.object_type == ty && number == Some(x.id))
+            });
+        self.listed = listed == Some(true);
+        if guarded && listed == Some(false) {
+            self.not_compiled = true;
+        }
+    }
+
     fn decl(&self, i: usize) -> &al_syntax::ir::RoutineDecl {
         let (pf, oi, ri) = self.decls[i];
         &pf.file.objects[oi].routines[ri]
@@ -623,9 +718,11 @@ impl NodeDecls<'_> {
                     } else {
                         active(&ctx, &here)
                     };
-                    // A subscriber's object arm no compiled fact decides: never surely in.
+                    // A subscriber's or extension's object arm no compiled fact decides (and
+                    // its base does not meet): never surely in. Judged over all its copies:
+                    // copies that together exist in every build leave nothing to decide.
                     if self.object_arm_open
-                        && !object_ctx.is_empty()
+                        && self.arm_presence.iter().any(|c| !self.met.contains(c))
                         && !self.listed
                         && !self.copy_live(pf, oi)
                     {
@@ -1114,29 +1211,13 @@ pub fn build(
         // unguarded one not listed only says the list is short. With no list (a workspace,
         // a package without symbols) its whole-object arm stays undecided
         // (`NodeDecls::object_arm_open`): `app.json` is not the build (ENG-618).
-        // Read from the parsed copies: a dependency's codeunit need not be a graph object.
-        let parsed = decls.copies.iter().map(|(pf, oi)| &pf.file.objects[*oi]);
-        let guarded = parsed.clone().next().is_some()
-            && parsed.clone().all(|o| !o.preproc_context.is_empty());
-        let number = parsed.clone().find_map(|o| o.id);
-        decls.object_arm_open = s.subscriber.object.kind == ObjectKind::Codeunit;
-        if decls.object_arm_open && parsed.clone().any(|o| !o.preproc_context.is_empty()) {
-            let guid = &graph.apps.resolve(s.subscriber.object.app).guid;
-            let listed = ctx
-                .snapshot()
-                .apps
-                .iter()
-                .find(|a| a.id.guid.eq_fold_identifier(guid))
-                .and_then(|a| a.abi.as_ref())
-                .map(|p| {
-                    p.objects.iter().any(|x| {
-                        x.object_type == crate::types::ObjectType::Codeunit && number == Some(x.id)
-                    })
-                });
-            decls.listed = listed == Some(true);
-            if guarded && listed == Some(false) {
-                decls.not_compiled = true;
-            }
+        if s.subscriber.object.kind == ObjectKind::Codeunit {
+            decls.open_object_arm(
+                graph,
+                ctx.snapshot(),
+                s.subscriber.object.app,
+                crate::types::ObjectType::Codeunit,
+            );
         }
         // Manual when any declaration's codeunit is (`manual_of` is the kept
         // copy's): such a copy may be the one compiled.
@@ -1314,7 +1395,7 @@ pub fn build(
         // The trigger's one verdict, from its declarations each judged whole
         // (own guards, own copy of the object): `Yes` a definite trigger row,
         // `May` a may-match whatever the copy count, `No` nothing.
-        let trigger_decls = node_decls(
+        let mut trigger_decls = node_decls(
             graph,
             &decl_index,
             &file_nodes,
@@ -1323,6 +1404,20 @@ pub fn build(
             &counters,
             &r.id,
         );
+        // ENG-701: a table extension's whole-object arm, as a subscriber's codeunit's: the
+        // table it extends exists whether the extension compiled or not. Its arms its base
+        // table's presence holds are met (where the table's operation runs, the table exists).
+        if r.id.object.kind == ObjectKind::TableExtension {
+            trigger_decls.open_object_arm(
+                graph,
+                ctx.snapshot(),
+                r.id.object.app,
+                crate::types::ObjectType::TableExtension,
+            );
+            if !trigger_decls.arm_presence.is_empty() {
+                trigger_decls.met = base_presence_met(graph, &decl_index, &trigger_decls, &r.id);
+            }
+        }
         let exists = trigger_decls.presence(&loc(&r.id), &preproc_active, &r.preproc_context);
         if exists == Presence::No {
             continue;

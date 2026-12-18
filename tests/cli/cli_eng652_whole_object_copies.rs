@@ -687,7 +687,7 @@ table 50671 "G Old"
     );
     let field = r#"[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]"#;
     let symbols = format!(
-        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70690,"Name":"GD Copies","Fields":{field}}},{{"Id":70691,"Name":"GD A","Fields":{field}}},{{"Id":70692,"Name":"GD B","Fields":{field}}},{{"Id":70693,"Name":"GD Def","Fields":{field}}}],"AppId":"{DEP_GUID}","Name":"Dep652","Publisher":"probe","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70690,"Name":"GD Copies","Fields":{field}}},{{"Id":70691,"Name":"GD A","Fields":{field}}},{{"Id":70692,"Name":"GD B","Fields":{field}}},{{"Id":70693,"Name":"GD Def","Fields":{field}}}],"TableExtensions":[{{"Id":70694,"Name":"GD Ext","TargetObject":"GD B"}}],"AppId":"{DEP_GUID}","Name":"Dep652","Publisher":"probe","Version":"1.0.0.0"}}"#
     );
     let table = |id: u32, name: &str, body: &str| {
         format!(
