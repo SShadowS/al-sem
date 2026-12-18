@@ -405,6 +405,7 @@ struct NodeDecls<'a> {
     /// ENG-701 (sol r1 P2): the builds some copy of the object exists in, over all its copies
     /// (`build::survivor_context`, the rule of `ObjectNode::presence`): copies under `#if X` and
     /// `#if not X` together exist in every build. The open arm is judged on these, not per copy.
+    /// Guarded copies in a file that sets its own symbols are not merged: one opaque entry.
     arm_presence: Box<[(String, bool)]>,
     /// ENG-652: the symbols the node's app WAS compiled with (a package manifest's,
     /// `CompilationContext::preproc_symbols_compiled`), the only facts that decide a copy's
@@ -623,7 +624,22 @@ impl NodeDecls<'_> {
             .clone()
             .map(|o| o.preproc_context.as_slice())
             .collect();
-        self.arm_presence = crate::program::build::survivor_context(&contexts);
+        // sol r2 P1: `#define` is per file, so the same name in two files' arms may be two
+        // switches: copies in a file that sets its own symbols are not merged into one coverage
+        // (`#define X` + `#if not X` beside `#if X` elsewhere compiles neither without X).
+        let own = self
+            .copies
+            .iter()
+            .any(|(pf, _)| crate::program::build::sets_own_symbols(&pf.text));
+        // An unguarded copy exists in every build, whatever another file defines (Opus r2 P3-1).
+        self.arm_presence = if own && contexts.len() > 1 && !contexts.iter().any(|c| c.is_empty()) {
+            Box::new([(
+                "(copies in files that set their own symbols)".to_string(),
+                true,
+            )])
+        } else {
+            crate::program::build::survivor_context(&contexts)
+        };
         let guarded = parsed.clone().all(|o| !o.preproc_context.is_empty());
         let number = parsed.clone().find_map(|o| o.id);
         let guid = &graph.apps.resolve(app).guid;

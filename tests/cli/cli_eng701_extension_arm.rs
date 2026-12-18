@@ -70,6 +70,8 @@ fn guarded(text: &str) -> String {
 /// - "EX T8" (unguarded) with subscriber codeunit "EX Sub8" in two copies, `#if X` and
 ///   `#if not X`, each subscribing to its insert: together in every build: `runs` (the same
 ///   rule for ENG-652's subscribers).
+/// - "EX T9" (unguarded) with "EX E9" as E4, but the `#if not X` copy's file has `#define X`:
+///   that X is its own switch, so with X unset neither copy compiles: `unknown` (sol r2 P1).
 ///
 /// A dependency built with no symbols known (its manifest has none):
 /// - "EX D1" with "EX DE1" under `#if not CLEAN25`, listed in the package's symbols: `runs`.
@@ -86,6 +88,8 @@ fn guarded(text: &str) -> String {
 /// "EX T4" and "EX T8" (`unknown`, `conditional`); `base_presence_met` not checking the base's
 /// files for a `#define` fails "EX T5" (`runs`), and not checking the extension's fails "EX T6"
 /// (`runs`); the cap asking whether any arm is met, not each, fails "EX T7" (`runs`).
+/// r2: copies merged into one coverage across a file that sets its own symbols fails "EX T9"
+/// (`runs`).
 #[test]
 fn a_table_extensions_whole_object_arm_needs_a_compiled_fact() {
     let t = tempfile::tempdir().unwrap();
@@ -135,6 +139,14 @@ fn a_table_extensions_whole_object_arm_needs_a_compiled_fact() {
     let sub8 = "codeunit 50716 \"EX Sub8\"\n{\n    [EventSubscriber(ObjectType::Table, Database::\"EX T8\", 'OnAfterInsertEvent', '', false, false)]\n    local procedure AfterInsert(var Rec: Record \"EX T8\"; RunTrigger: Boolean)\n    begin\n    end;\n}\n";
     write(&ws, "src/sub8a.al", &format!("#if X\n{sub8}#endif\n"));
     write(&ws, "src/sub8b.al", &format!("#if not X\n{sub8}#endif\n"));
+    write(&ws, "src/t9.al", &table(50717, "EX T9", ""));
+    let e9 = ext(50718, "EX E9", "EX T9");
+    write(&ws, "src/e9a.al", &format!("#if X\n{e9}#endif\n"));
+    write(
+        &ws,
+        "src/e9b.al",
+        &format!("#define X\n#if not X\n{e9}#endif\n"),
+    );
     let field = r#"[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]"#;
     let symbols = format!(
         r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70701,"Name":"EX D1","Fields":{field}}},{{"Id":70702,"Name":"EX D2","Fields":{field}}},{{"Id":70703,"Name":"EX D3","Fields":{field}}}],"TableExtensions":[{{"Id":70704,"Name":"EX DE1","TargetObject":"EX D1"}}],"AppId":"{DEP_GUID}","Name":"Dep701","Publisher":"probe","Version":"1.0.0.0"}}"#
@@ -172,6 +184,7 @@ fn a_table_extensions_whole_object_arm_needs_a_compiled_fact() {
         ("EX T6", "unknown"),
         ("EX T7", "unknown"),
         ("EX T8", "runs"),
+        ("EX T9", "unknown"),
     ];
     let got: Vec<(&str, String)> = want
         .iter()
