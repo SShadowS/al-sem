@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-401: `cdo-gate --skip-proven` judges the end recheck's answer, not a file copy of it)
+
+- **A failed copy could turn a moved run into a PASS.** After the last phase, the gate asks
+  whether any input moved during the run. The answer went to `pass/recheck`, and was copied to
+  `inputs-moved` when a phase had been skipped. The summary FAILed only if `inputs-moved` existed.
+  So when a phase skipped, a running phase changed an input, and the `cp` failed (a full disk, a
+  write error), the gate said PASS.
+- **A failed store could let a moved run record.** `pass_record` wrote no record only if
+  `pass/recheck` was a non-empty file. A failed or empty write let it record for moved inputs.
+- Now the answer is kept in memory (`pass_moved`), and the verdict, `pass_record` and the inputs
+  report read it. `pass/recheck` is only its stored copy, written checked. If it cannot be
+  stored, the live verdict is still right, and the summary says that `--summary=` of this run
+  will not show it. The copy to `inputs-moved` is gone. The replay (`--summary=`) reads
+  `pass/recheck` beside a skipped phase, and still FAILs an older run folder that has
+  `inputs-moved`.
+- **The phase key** must now be a whole sha256 and be written to `pass/<phase>.key`. Otherwise
+  the phase runs with `no ctx: cannot write the phase key`. Before, the phase skipped on the key
+  held in memory: not a wrong skip, but its key file was missing.
+- **The verdict knows its skips from memory too** (`pass_skipped`), and also counts any entry
+  named `*.skipped`, an empty one included: in the parallel layout, lane 2 runs in a background
+  subshell, and its skips show only there. A missing or empty `.skipped` file already fails its
+  phase ("no test ran"), so this gives such a run its real reason ("inputs moved"), not a
+  verdict it would otherwise lose.
+- Seven tests in `tests/tooling/skip_proven.rs`: a failed copy, a failed store (with a skip, and
+  without one), a key that cannot be written, skip files that are gone (sequential), empty
+  skip files from lane 2 (parallel), and an old run folder's replay. The first three
+  reproduce the fault on the old script: a PASS, a PASS, and 6 records for a moved input (the
+  per-user config; a moved tracked file is caught again by the record's own tree check).
+
 ### Fixed (ENG-708: a two-reading call is no adapter loss)
 
 - The model adapter converts an `Exact` call edge with several routes as an ambiguous candidate set
