@@ -5123,13 +5123,15 @@ pub(crate) fn resolve_member_with_args(
                     // `Open`, ..) was weighed against its built-in already, build included
                     // (`run_by_other_name_binding`): its procedure binding stands.
                     TableScopeOutcome::Resolved(mut shape, mut routes) => {
-                        let instance = object_instance_framework_kind(*kind).and_then(|fk| {
-                            member_builtin_id(MemberCatalogKind::Framework(&fk), method_lc)
-                        });
-                        if let Some(bid) = instance
-                            && !is_metadata_sensitive_instance_method(*kind, method_lc)
+                        // The cheap tests first: the builtin id (a formatted string) only for the
+                        // rare unsure call (cdo-speed: x1.029 build instructions with it first).
+                        if !is_metadata_sensitive_instance_method(*kind, method_lc)
                             && !run_binding_decides(*kind, method_lc)
                             && routes_all_build_unsure(&routes, build, &from_object.id, graph)
+                            && let Some(bid) =
+                                object_instance_framework_kind(*kind).and_then(|fk| {
+                                    member_builtin_id(MemberCatalogKind::Framework(&fk), method_lc)
+                                })
                         {
                             routes.extend(member_catalog_route(bid).1);
                             // ENG-707: exactly one of the two binds, by the build; one closed
