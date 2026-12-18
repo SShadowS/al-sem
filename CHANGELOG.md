@@ -100,6 +100,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record). The label is informational, never checked. Old cache entries, keyed by tree,
   simply miss and age out.
 
+### Fixed (ENG-683: G34 builds a routine's facts in one order)
+
+- The RecordRef flow (G34) evaluates a routine's facts in the order it built them, under a
+  budget. Five places pushed facts in a hash map's or hash set's iteration order, which a std
+  hash map seeds afresh for every map: the facts of an opaque routine and of a write into a
+  holder array (one per tracked variable), the alias classes (by their roots), the variables a
+  call that may run user code may rebind, and `ClearAll` (one per global). The variables passed
+  to the alias classes came from the hash map too, which could pick another root. Each is now
+  in name or key order. Facts are a set (a read unions every one it sees), so where no depth or
+  budget cut happens no value changes. Where one does, which call the cut falls on followed the
+  hash seed, so two runs on one model could give different answers; now the answer follows the
+  model alone, and may differ from a given earlier run's (CDO's budget-exhausted chain
+  evaluations: measured below, pending). ENG-683's reuse of a finished evaluation needs the
+  answer to depend on the model alone. A lib test builds one routine's facts in 16 fresh flows
+  and requires one order.
+
 ### Changed (TLS-385: cdo-gate's inputs report, the TLS-376 review items)
 
 The inputs report (`<git common dir>/cdo-pass/inputs-report.jsonl`) stays report-only: no

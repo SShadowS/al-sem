@@ -2532,6 +2532,15 @@ fn rebinds_to_guarded(
     })
 }
 
+/// ENG-683: the tracked names in a fixed order. `tracked` is a hash map, and the facts built
+/// from it are evaluated in push order under a budget: two builds of one routine must push them
+/// alike, or a budget cut could fall on another call (sol, ENG-683 review).
+fn sorted_tracked(f: &Facts) -> Vec<String> {
+    let mut names: Vec<String> = f.tracked.keys().cloned().collect();
+    names.sort();
+    names
+}
+
 fn facts_of(
     r: &ModelRoutine,
     obj_in_place: &HashSet<String>,
@@ -2565,7 +2574,7 @@ fn facts_of(
     f.opaque =
         crate::program::body::features::names_opaque(r.statement_tree.as_deref(), r.body_available);
     if f.opaque {
-        let names: Vec<String> = f.tracked.keys().cloned().collect();
+        let names = sorted_tracked(&f);
         for n in names {
             f.fixed.push((n.clone(), Part::Atoms(top()), None));
             f.alias_shared.insert(n);
@@ -2617,10 +2626,9 @@ fn facts_of(
         let n = &scope.variable(k).name;
         (scope.logical(n) == Some(k)).then(|| n.clone())
     };
-    let holders: Vec<(crate::program::model::recref_alias::HolderKey, bool)> = f
-        .tracked
+    let holders: Vec<(crate::program::model::recref_alias::HolderKey, bool)> = sorted_tracked(&f)
         .iter()
-        .filter_map(|(n, k)| Some((scope.logical(n)?, !matches!(k, VarKind::Local))))
+        .filter_map(|n| Some((scope.logical(n)?, !matches!(f.tracked[n], VarKind::Local))))
         .collect();
     let classes =
         crate::program::model::recref_alias::AliasClasses::build(r, &holders, false, shadowed);
@@ -2658,7 +2666,7 @@ fn facts_of(
             // from there on.
             if crate::program::model::recref_alias::into_holder_array(r, a) {
                 let at = (a.source_anchor.start_line, a.source_anchor.start_column);
-                let names: Vec<String> = f.tracked.keys().cloned().collect();
+                let names = sorted_tracked(&f);
                 for w in names {
                     f.alias_shared.insert(w.clone());
                     f.fixed.push((w, Part::Atoms(top()), Some(at)));
@@ -2673,7 +2681,7 @@ fn facts_of(
         for root in classes
             .names()
             .map(|n| classes.root(n))
-            .collect::<HashSet<_>>()
+            .collect::<BTreeSet<_>>()
         {
             let keys = classes.members(root);
             let assigns: Vec<(u32, u32)> = classes
@@ -2772,7 +2780,9 @@ fn facts_of(
     for p in user_code {
         let at = Some(p.at);
         let conds = conds_of(p.at);
-        for v in p.rebinds(&classes).filter_map(&name_of) {
+        let mut rebound: Vec<String> = p.rebinds(&classes).filter_map(&name_of).collect();
+        rebound.sort();
+        for v in rebound {
             f.alias_shared.insert(v.clone());
             let key = (v.clone(), conds.clone());
             if kept_until.get(&key).is_some_and(|&end| end <= p.at) {
@@ -2844,10 +2854,10 @@ fn facts_of(
                     continue;
                 }
                 "clearall" => {
-                    for (v, k) in &f.tracked {
-                        if *k == VarKind::Global {
+                    for v in sorted_tracked(&f) {
+                        if f.tracked.get(&v) == Some(&VarKind::Global) {
                             f.fixed
-                                .push((v.clone(), Part::Atoms(Atoms::from([Atom::Unset])), at));
+                                .push((v, Part::Atoms(Atoms::from([Atom::Unset])), at));
                         }
                     }
                     continue;
@@ -3458,5 +3468,148 @@ codeunit 50698 "SR Flow"
             st.fact_memo.contains_key(&key),
             "an uncut evaluation keeps its seed"
         );
+    }
+}
+
+/// ENG-683: a routine's facts come out in one order, however its hash maps iterate. The
+/// evaluation runs them in that order under a budget, so a cut must not depend on a hash seed.
+#[cfg(test)]
+mod eng683_order_tests {
+    use super::*;
+    use crate::engine::l5::literal_reach::KeptElsewhere;
+
+    const SOURCE: &str = r#"
+table 50683 "FO T"
+{
+    fields { field(1; K; Integer) { } }
+}
+
+codeunit 50683 "FO Flow"
+{
+    var
+        G1: RecordRef;
+        G2: RecordRef;
+        G3: RecordRef;
+        G4: RecordRef;
+        G5: RecordRef;
+        G6: RecordRef;
+        G7: RecordRef;
+        G8: RecordRef;
+
+    procedure Reset()
+    begin
+        G1.Close();
+        ClearAll();
+    end;
+
+    procedure Alias()
+    var
+        A1: RecordRef;
+        A2: RecordRef;
+        A3: RecordRef;
+        A4: RecordRef;
+        A5: RecordRef;
+        A6: RecordRef;
+        A7: RecordRef;
+        A8: RecordRef;
+        T: Record "FO T";
+    begin
+        A1 := A2;
+        A3 := A4;
+        A5 := A6;
+        A7 := A8;
+        A2.GetTable(T);
+        A4.GetTable(T);
+        A6.GetTable(T);
+        A8.GetTable(T);
+    end;
+}
+"#;
+
+    /// Each routine's fixed facts (variable, position) and passed facts (variable, members),
+    /// from a fresh flow: every `RecRefFlow::new` builds new hash maps, so new seeds.
+    type Order = Vec<(
+        String,
+        Vec<(String, Option<(u32, u32)>)>,
+        Vec<(String, Vec<String>)>,
+    )>;
+
+    fn orders(runs: usize) -> Vec<Order> {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            r#"{"id":"e6830683-0000-4000-8000-000000000683","name":"ENG683","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("src/Flow.al"), SOURCE).unwrap();
+        let (base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+            tmp.path(),
+            crate::engine::l4::cone_derived::WitnessScope::All,
+        );
+        let model = &base.resolved;
+        (0..runs)
+            .map(|_| {
+                let flow = RecRefFlow::new(
+                    model,
+                    &tree.typed_edges,
+                    tree.builtin_callsites(),
+                    KeptElsewhere::Nothing,
+                );
+                ["Reset", "Alias"]
+                    .iter()
+                    .map(|name| {
+                        let r = model
+                            .workspace
+                            .routines
+                            .iter()
+                            .find(|r| r.name == *name)
+                            .unwrap_or_else(|| panic!("precondition: {name} is a model routine"));
+                        let f = &flow.facts[flow.index_of(&r.stable_routine_id).unwrap()];
+                        (
+                            (*name).to_string(),
+                            f.fixed.iter().map(|(v, _, at)| (v.clone(), *at)).collect(),
+                            f.passed
+                                .iter()
+                                .zip(&f.passed_members)
+                                .map(|((_, _, v), m)| (v.clone(), m.clone()))
+                                .collect(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// `ClearAll` gives a fact per global, all at one position, from `tracked` (a hash map); the
+    /// four alias classes push their facts class by class, from a set of roots. Their build
+    /// order is the order they are evaluated in (a routine that is not positional runs them
+    /// unsorted; a positional one keeps it among facts at one position).
+    ///
+    /// Discrimination (2026-12-18): `ClearAll` over `f.tracked` unsorted fails it (build 1 orders
+    /// Reset's eight `ClearAll` facts otherwise); the class roots back in a `HashSet` fail it
+    /// too; each restored, it passes.
+    #[test]
+    fn a_routines_facts_come_out_in_one_order() {
+        let all = orders(16);
+        let first = &all[0];
+        for (name, fixed, _) in first {
+            assert!(
+                fixed.len() >= 8,
+                "precondition: {name} has 8 facts or more: {fixed:?}"
+            );
+        }
+        let reset = &first[0].1;
+        assert!(
+            reset
+                .iter()
+                .filter(|(_, at)| *at == reset.last().unwrap().1)
+                .count()
+                >= 8,
+            "precondition: ClearAll's 8 facts share one position: {reset:?}"
+        );
+        for (k, o) in all.iter().enumerate().skip(1) {
+            assert_eq!(o, first, "build {k} ordered the facts otherwise");
+        }
     }
 }
