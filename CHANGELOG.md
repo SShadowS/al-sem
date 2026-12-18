@@ -33,8 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 A step that failed was taken as an empty result. A clean check then passed, or the key lost an
 input, and the run could still skip or record. Each step listed below now refuses: no skip and no
-record, for the run or for the phase. Each has a fault test, except the environment listing
-(`compgen -e`, a builtin no stub can fail). On the old script, the tests that skip or record there
+record, for the run or for the phase. Each has a fault test, except three: the environment listing
+(`compgen -e`, a builtin no stub can fail), the read of the grammar's symlink list (a file the run
+writes just before) and the phase command's write (its test fails the read back). On the old
+script, the tests that skip or record there
 reproduce the fault. Two did not: the context file's write and read. The old record writer reads
 the context file again, so it gave up on each phase ("could not write the pass record"). Those two
 guards, and the temp-file guard, are proven by removing each check. For a run with no fault, the
@@ -43,15 +45,20 @@ because `scripts/cdo-gate` is itself keyed by content.
 
 - **One fault, in the skip run alone, could skip a phase on changed input.** Three clean checks
   ran `grep … || true`. That hides grep's error (2) as "no match". A here-string bash could not
-  create (a full `$TMPDIR`) is worse: it gives 1, grep's own "no match". So an edited file read as
-  clean, although the key holds only a commit:
+  create is worse: it gives 1, grep's own "no match". (Bash pipes a small here-string; a large one,
+  such as a big checkout's file list, goes through a temp file, which a full `$TMPDIR` fails.) So
+  an edited file read as clean, although the key holds only a commit:
   - an assume-unchanged or skip-worktree file in the checkout;
   - a modified file in the grammar clone;
   - a modified tracked file in the CDO workspace.
 
   The submodule check had the same flaw (the repo has no submodule). All four now grep a temp file
   through `pass_grep`, which returns 2 when it cannot write that file, and refuse unless grep says
-  0 or 1. The `LC_*`/`CLICOLOR*` name filter does the same.
+  0 or 1. The `LC_*`/`CLICOLOR*` name filter does the same. The submodule and assume-unchanged
+  checks (`pass_flagged`) also guard the pre-submit record and the speed check's grammar check
+  (`speed_grammar`), which now refuse on such a fault too. The gate now needs a writable `$TMPDIR` for these checks.
+- **A file system type `stat` could not read passed the same-type check**: two failed reads gave
+  two equal empty strings. Each read is now checked.
 - **A failed symlink scan read as "no symlink".** The grammar clone's scan lost `find`'s status in
   `done < <(find …)`, and the CDO workspace's scan ignored it. A link out of either then went
   unchecked. Both now refuse.

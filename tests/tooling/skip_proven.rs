@@ -1308,6 +1308,17 @@ fn failed_grammar_symlink_scan_refuses() {
     refuses_under_fault(&fx, &[], "cannot scan the grammar clone for symlinks");
 }
 
+/// ⟨TLS-398⟩ 11 (Opus r1 P2-1). A file system type `stat` cannot read refuses:
+/// two failed reads were two equal empty strings, and the check passed. Proof:
+/// red on master's script (it skips).
+#[test]
+fn failed_file_system_type_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "stat", "\"-f -c %T \"*", 1);
+    refuses_under_fault(&fx, &[], "cannot read the file system type of");
+}
+
 /// ⟨TLS-398⟩ 10 (sol r1 P1-4). A failed symlink scan of the CDO workspace refuses:
 /// its status was ignored, so a link to a package outside went unseen. Proof: red
 /// on master's script (it skips).

@@ -801,7 +801,7 @@ pass_listing() {
 # `<out>`: the context every phase shares (section 4). Sets pass_grammar and
 # pass_ws_top, the ctime walk's roots.
 pass_ctx() {
-    local g top w st f n head rustc_id cc_id d apps phys ws_head lc
+    local g top w st f n head rustc_id cc_id d apps phys ws_head lc fs_logs fs_d
     g=$(pass_grammar_dir) || { pass_fail="the grammar clone is not found"; return 1; }
     [[ "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" == "$g" ]] ||
         { pass_fail="the grammar clone $g is not a git checkout of its own"; return 1; }
@@ -821,7 +821,7 @@ pass_ctx() {
         n=$(realpath -m -- "$f")
         [[ "$n" == "$g" || "$n" == "$g"/* ]] ||
             { pass_fail="a symlink in the grammar clone points outside it: ${f#"$g"/}"; return 1; }
-    done <"$logs/pass/grammar-links"
+    done <"$logs/pass/grammar-links" || { pass_fail="cannot read the grammar clone's symlink list"; return 1; }
     w=$(realpath -e -- "$CDO_WS" 2>/dev/null) || { pass_fail="the CDO workspace is not found"; return 1; }
     # The phases get CDO_WS as given, the key describes its real path: a path
     # through a symlink could make the loader read another ancestor
@@ -848,8 +848,13 @@ pass_ctx() {
     [[ -z "$f" ]] || { pass_fail="a symlink in the CDO workspace: ${f#"$top"/}"; return 1; }
     # The ctime walk compares ctimes across the stamp's and the roots' file
     # systems: they must be of one type (Fable r6 P3-2).
+    # ⟨TLS-398⟩ Each type read on its own: two failed reads were two equal empty strings.
+    fs_logs=$(stat -f -c %T "$logs/pass" 2>/dev/null) && [[ -n "$fs_logs" ]] ||
+        { pass_fail="cannot read the file system type of $logs"; return 1; }
     for d in "$top" "$g"; do
-        [[ "$(stat -f -c %T "$logs/pass" 2>/dev/null)" == "$(stat -f -c %T "$d" 2>/dev/null)" ]] ||
+        fs_d=$(stat -f -c %T "$d" 2>/dev/null) && [[ -n "$fs_d" ]] ||
+            { pass_fail="cannot read the file system type of $d"; return 1; }
+        [[ "$fs_logs" == "$fs_d" ]] ||
             { pass_fail="$d is on another file system type than $logs"; return 1; }
     done
     rustc_id=$(cd "$repo" && rustc -vV 2>/dev/null | sed -n 's/^commit-hash: //p')
