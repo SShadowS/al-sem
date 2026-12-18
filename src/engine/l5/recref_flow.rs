@@ -331,6 +331,23 @@ thread_local! {
     /// Tests (ENG-695): passes after which no routine value grew but a call's argument read was
     /// stale (the late-growth shape).
     static STALE_PASSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Tests (ENG-683 C): nested calls answered by a clean key's finished value.
+    static REUSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Tests (ENG-683 C): evaluations run again without reuse (the fallback).
+    static FALLBACKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Tests (ENG-683 C): rounds run by top-level evaluations.
+    static ROUNDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Tests (ENG-683 C): the budget each top-level evaluation starts with, when set.
+    static TEST_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The budget a top-level evaluation starts with: [`EVAL_BUDGET`], or a test's own.
+fn eval_budget() -> usize {
+    #[cfg(test)]
+    if let Some(b) = TEST_BUDGET.with(std::cell::Cell::get) {
+        return b;
+    }
+    EVAL_BUDGET
 }
 
 /// One evaluation's key: the routine, its tracked parameters' input tables,
@@ -355,6 +372,15 @@ struct EvalState {
     grew: bool,
     /// Evaluations left before everything is `None` (anything).
     budget: usize,
+    /// ENG-683 C: reuse a clean key's finished value instead of evaluating it again
+    /// ([`RecRefFlow::eval_routine`]). Off in the fallback run ([`RecRefFlow::evaluate`]).
+    reuse: bool,
+    /// ENG-683 C: reads of an in-progress value so far (a key whose evaluation saw this move read
+    /// a value a later round may grow, so it is not clean).
+    partial_reads: u64,
+    /// ENG-683 C: keys whose last evaluation in this round finished with no in-progress read
+    /// below it. Emptied at the start of every round.
+    clean: HashSet<EvalKey>,
 }
 
 /// Evaluations one top-level evaluation ([`RecRefFlow::evaluate`]) may run.
@@ -865,25 +891,52 @@ impl<'a> RecRefFlow<'a> {
                 hook(h.finish());
             }
         }
+        // ENG-683 C: first with reuse ([`Self::eval_routine`]). A run that settled with no depth or
+        // budget cut anywhere is the least fixed point of the routine's equations (ENG-695 made
+        // each pass's reads fresh), so it equals today's answer or is inside it (today's adds the
+        // Top its cuts gave). Any other run is thrown away and the key is evaluated as before,
+        // with reuse off, from a fresh state: its answer is today's (with reuse off, the new state
+        // is a counter nothing reads and an empty set, and the reuse checks skip).
+        let (answer, cuts) = self.run_rounds(&key, true);
+        let answer = if cuts == 0 && answer.is_some() {
+            answer
+        } else {
+            #[cfg(test)]
+            FALLBACKS.with(|c| c.set(c.get() + 1));
+            self.run_rounds(&key, false).0
+        };
+        // First insert wins; a second evaluation of the key computed the same.
+        lock(&self.results).entry(key).or_insert(answer).clone()
+    }
+
+    /// One top-level evaluation of `key` from a fresh state, up to 12 rounds over recursive
+    /// calls: its answer (`None` when it does not settle) and the depth or budget cuts it made.
+    fn run_rounds(&self, key: &EvalKey, reuse: bool) -> (EvalAnswer, u64) {
+        let (i, inputs, globals) = key;
         // TLS-22: the state is this evaluation's local, so nothing of it can
         // outlive it or reach another evaluation (the type is the guard).
         let mut st = EvalState {
-            budget: EVAL_BUDGET,
+            budget: eval_budget(),
+            reuse,
             ..Default::default()
         };
         let mut answer = None;
         for _ in 0..12 {
             st.read_partial = false;
             st.grew = false;
-            let vals = self.eval_routine(&mut st, i, &inputs, &globals, 0);
+            // A value finished in an earlier round may still grow in this one (a partial read
+            // there saw less): reuse only what this round finished.
+            st.clean.clear();
+            #[cfg(test)]
+            ROUNDS.with(|c| c.set(c.get() + 1));
+            let vals = self.eval_routine(&mut st, *i, inputs, globals, 0);
             if !(st.read_partial && st.grew) {
-                let timeline = st.timelines.remove(&key).unwrap_or_default();
+                let timeline = st.timelines.remove(key).unwrap_or_default();
                 answer = Some((vals, timeline));
                 break;
             }
         }
-        // First insert wins; a second evaluation of the key computed the same.
-        lock(&self.results).entry(key).or_insert(answer).clone()
+        (answer, st.cuts)
     }
 
     /// Tests: set the hook [`Self::evaluate`] runs after a `results` miss.
@@ -942,8 +995,15 @@ impl<'a> RecRefFlow<'a> {
                 .map(|k| (k.clone(), None))
                 .collect()
         };
+        // ENG-683 C (review r1): a reuse run that has cut is thrown away ([`Self::evaluate`]), so
+        // nothing it computes from here is read: stop at once rather than spend up to the whole
+        // budget before the fallback spends today's cost again.
+        if st.reuse && st.cuts > 0 {
+            return all_top();
+        }
         if st.in_progress.contains(&key) {
             st.read_partial = true;
+            st.partial_reads += 1;
             #[cfg(test)]
             CYCLE_READS.with(|c| c.set(c.get() + 1));
             return st
@@ -951,6 +1011,23 @@ impl<'a> RecRefFlow<'a> {
                 .get(&key)
                 .cloned()
                 .unwrap_or_else(|| self.initial_vals(i, inputs));
+        }
+        // ENG-683 C: a key this round finished clean (no in-progress read below it) computes the
+        // same value again: every value it read was itself finished, and the key is the whole
+        // input (routine, inputs, globals). So its memo value answers, with no budget and no
+        // depth spent. Only within a round (`clean` is emptied per round), and only with reuse on.
+        // "Clean" means no partial read below, not no cut: a key with a cut below may be marked
+        // clean, but it is never reused, since the early stop above ends the run at its first
+        // cut, and a run with any cut falls back. The partial-read check and the per-round reset guard as a pair: either
+        // alone is redundant given the other (review r1, sol and Opus); dropping both reuses a
+        // round-1 value a later round grows.
+        if st.reuse
+            && st.clean.contains(&key)
+            && let Some(v) = st.memo.get(&key)
+        {
+            #[cfg(test)]
+            REUSES.with(|c| c.set(c.get() + 1));
+            return v.clone();
         }
         if depth > EVAL_DEPTH || st.budget == 0 {
             st.cuts += 1;
@@ -960,8 +1037,15 @@ impl<'a> RecRefFlow<'a> {
         #[cfg(test)]
         EVALS.with(|c| c.set(c.get() + 1));
         let cuts_before = st.cuts;
+        // ENG-683 C: every early return above (a cut, a partial read, a reuse) leaves before the
+        // clean mark at the end, so it is never marked clean; where this is taken does not matter.
+        let partial_before = st.partial_reads;
         st.in_progress.insert(key.clone());
         let mut vals = self.initial_vals(i, inputs);
+        // Invariant (ENG-683 review): what seeds a run only grows, or is Top. `prev` is the key's
+        // latest memo value: a value from below (a partial read's round saw less) or Top (a cut);
+        // ENG-695's `fact_memo` seeds only from a run with no cut below it. Unioning a value from
+        // below into a run that computes the full value adds nothing wrong, and Top only widens.
         if let Some(prev) = st.memo.get(&key) {
             for (k, v) in prev {
                 let cur = vals.entry(k.clone()).or_insert_with(empty_val);
@@ -1203,6 +1287,10 @@ impl<'a> RecRefFlow<'a> {
             .unwrap_or_else(|| self.initial_vals(i, inputs));
         if before != vals {
             st.grew = true;
+        }
+        // ENG-683 C: clean when no in-progress value was read below it (a reuse reads none).
+        if st.reuse && st.partial_reads == partial_before {
+            st.clean.insert(key.clone());
         }
         st.memo.insert(key, vals.clone());
         vals
@@ -3039,6 +3127,9 @@ mod eng382_tests {
     }
 }
 
+/// ENG-695's tests. They enter through `evaluate`, so since ENG-709 (ENG-683 C) they run on the
+/// reuse path, falling back where a run cuts; the evidence their docs record was taken before
+/// reuse (it was green on both paths when ENG-709 landed).
 #[cfg(test)]
 mod eng695_tests {
     use super::*;
@@ -3611,5 +3702,323 @@ codeunit 50683 "FO Flow"
         for (k, o) in all.iter().enumerate().skip(1) {
             assert_eq!(o, first, "build {k} ordered the facts otherwise");
         }
+    }
+}
+
+/// ENG-683 C: a clean key's finished value answers a nested call again, and a run that cut or did
+/// not settle falls back to today's evaluation.
+#[cfg(test)]
+mod eng683_reuse_tests {
+    use super::*;
+    use crate::engine::l5::literal_reach::KeptElsewhere;
+
+    /// `D1` .. `D{n}`: each frame calls the next `calls` times with the same `V`, so the next
+    /// frame's key is the same at every call; the last frame's condition on `V` makes every frame
+    /// sensitive. With two calls a frame, today that is 2^n evaluations; with reuse about n.
+    fn ladder(n: usize, calls: usize) -> String {
+        let mut src = String::from(
+            "table 50683 \"LR G\"\n{\n    fields { field(1; K; Integer) { } }\n}\n\ncodeunit 50684 \"LR Flow\"\n{\n",
+        );
+        for k in 1..=n {
+            let body = if k < n {
+                format!("        D{}(V);\n", k + 1).repeat(calls)
+            } else {
+                "        case V.Number of\n            Database::\"LR G\":\n                X.GetTable(TG);\n        end;\n".to_string()
+            };
+            src.push_str(&format!(
+                "    procedure D{k}(var V: RecordRef)\n    var\n        X: RecordRef;\n        TG: Record \"LR G\";\n    begin\n{body}    end;\n\n"
+            ));
+        }
+        src.push_str("}\n");
+        src
+    }
+
+    /// An answer without its timeline's order (that order varies between runs; readers union).
+    type Canon = (
+        std::collections::BTreeMap<String, Val>,
+        Vec<(String, Option<(u32, u32)>, Val)>,
+    );
+
+    fn canon(a: &EvalAnswer) -> Option<Canon> {
+        a.as_ref().map(|(vals, tl)| {
+            let mut tl = tl.clone();
+            tl.sort();
+            (vals.clone().into_iter().collect(), tl)
+        })
+    }
+
+    /// What one top-level evaluation of `name` gave, and how.
+    struct Outcome {
+        /// `evaluate`'s answer (the shipped path), under `budget` when given.
+        answer: EvalAnswer,
+        /// One run with reuse on (its raw answer, before any fallback), under `budget`.
+        raw_reuse: EvalAnswer,
+        /// One run with reuse off at the full budget: today's answer.
+        today: EvalAnswer,
+        evals: u64,
+        reuses: u64,
+        fallbacks: u64,
+        /// Rounds of a run with reuse on (the first run `evaluate` makes).
+        rounds: u64,
+        /// Nested evaluations of the raw reuse run alone.
+        raw_reuse_evals: u64,
+    }
+
+    /// A table set of one; `"*"` is Top (anything).
+    fn table(name: &str) -> Val {
+        (name != "*").then(|| Arc::from([Arc::from(name)]))
+    }
+
+    /// Evaluate `name` with each tracked parameter on the table `inputs` names (folded; `"*"`
+    /// for Top).
+    fn outcome(
+        source: &str,
+        name: &str,
+        inputs: &[(&str, &str)],
+        budget: Option<usize>,
+    ) -> Outcome {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            r#"{"id":"e6830683-0000-4000-8000-000000000684","name":"ENG683C","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("src/Flow.al"), source).unwrap();
+        let (base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+            tmp.path(),
+            crate::engine::l4::cone_derived::WitnessScope::All,
+        );
+        let model = &base.resolved;
+        let flow = RecRefFlow::new(
+            model,
+            &tree.typed_edges,
+            tree.builtin_callsites(),
+            KeptElsewhere::Nothing,
+        );
+        assert!(flow.usable(), "precondition: the flow converged");
+        let r = model
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("precondition: {name} is a model routine"));
+        let i = flow.index_of(&r.stable_routine_id).unwrap();
+        assert!(flow.sensitive[i], "precondition: {name} is evaluated");
+        let mut key_inputs: Vec<(u32, Val)> = inputs
+            .iter()
+            .map(|(v, t)| match flow.facts[i].tracked.get(*v) {
+                Some(VarKind::Param(p)) => (*p, table(t)),
+                k => panic!("precondition: {name}'s {v} is a tracked parameter: {k:?}"),
+            })
+            .collect();
+        key_inputs.sort();
+        let key: EvalKey = (i, key_inputs.clone(), Vec::new());
+        TEST_BUDGET.with(|c| c.set(budget));
+        EVALS.with(|c| c.set(0));
+        REUSES.with(|c| c.set(0));
+        FALLBACKS.with(|c| c.set(0));
+        // The reuse run's rounds: `evaluate` runs it first; a fallback adds its own, so read
+        // them from a reuse run alone below.
+        let answer = flow.evaluate(i, key_inputs, Vec::new());
+        let (evals, reuses, fallbacks) = (
+            EVALS.with(|c| c.get()),
+            REUSES.with(|c| c.get()),
+            FALLBACKS.with(|c| c.get()),
+        );
+        EVALS.with(|c| c.set(0));
+        ROUNDS.with(|c| c.set(0));
+        let raw_reuse = flow.run_rounds(&key, true).0;
+        let (raw_reuse_evals, rounds) = (EVALS.with(|c| c.get()), ROUNDS.with(|c| c.get()));
+        TEST_BUDGET.with(|c| c.set(None));
+        let today = flow.run_rounds(&key, false).0;
+        Outcome {
+            answer,
+            raw_reuse,
+            today,
+            evals,
+            reuses,
+            fallbacks,
+            rounds,
+            raw_reuse_evals,
+        }
+    }
+
+    fn var(a: &EvalAnswer, v: &str) -> Val {
+        a.as_ref()
+            .and_then(|(vals, _)| vals.get(v).cloned())
+            .unwrap_or_else(|| panic!("precondition: the answer settles and tracks {v}"))
+    }
+
+    fn holds(v: &Val, t: &str) -> bool {
+        v.as_ref().is_some_and(|s| s.iter().any(|x| &**x == t))
+    }
+
+    /// A 12-frame ladder needs 4,095 evaluations today; under a budget of 1,000 today's answer is
+    /// cut to Top. With reuse the run takes about one evaluation per frame and makes no cut, and
+    /// its whole answer (variables and timeline) equals today's at the full budget.
+    ///
+    /// Discrimination (2026-12-18): reuse off (the reuse check made `false`) fails it ("V is
+    /// exact: evals 2000, reuses 0, fallbacks 1": both runs cut at the budget); restored, it
+    /// passes.
+    #[test]
+    fn a_finished_key_answers_again_within_the_budget() {
+        let o = outcome(&ladder(12, 2), "D1", &[("v", "lr t")], Some(1_000));
+        let (evals, reuses, fallbacks) = (o.evals, o.reuses, o.fallbacks);
+        assert_eq!(
+            var(&o.answer, "v"),
+            table("lr t"),
+            "V is exact: evals {evals}, reuses {reuses}, fallbacks {fallbacks}"
+        );
+        assert_eq!(
+            canon(&o.answer),
+            canon(&o.today),
+            "the whole answer is today's at the full budget"
+        );
+        assert!(reuses >= 11, "each frame's second call is reused: {reuses}");
+        assert_eq!(fallbacks, 0, "the reuse run made no cut");
+        assert!(evals <= 4 * 12, "about one evaluation per frame: {evals}");
+    }
+
+    /// `D1` evaluates `L(V)` at depth 1, then reaches the same key again at the end of a chain
+    /// past `EVAL_DEPTH` (reused with reuse on, cut to Top with reuse off), then runs a chain on
+    /// `W` that cuts either way. So the reuse run has a cut and falls back, and its raw answer
+    /// differs from today's (`V` exact there, Top today). The answer must be today's. The early
+    /// stop skips the 30 `F` frames after the cut.
+    ///
+    /// Discrimination (2026-12-18), each restored after and green again:
+    /// - the fallback dropped (the reuse run's answer kept whatever its cuts) fails on the answer
+    ///   ("the answer is today's, not the reuse run's");
+    /// - the fallback run with reuse left on fails the same way;
+    /// - the early stop dropped fails on the work bound ("128 evaluations": the 30 `F` frames).
+    #[test]
+    fn a_run_that_cuts_falls_back_to_todays_answer() {
+        let o = outcome(&past_depth(), "D1", &[("w", "*")], None);
+        assert!(
+            var(&o.raw_reuse, "v").is_some(),
+            "precondition: the reuse run reused L past the depth limit (V not Top)"
+        );
+        assert_eq!(var(&o.today, "v"), None, "precondition: today V is Top");
+        assert_ne!(
+            canon(&o.raw_reuse),
+            canon(&o.today),
+            "precondition: the runs differ"
+        );
+        assert_eq!(
+            canon(&o.answer),
+            canon(&o.today),
+            "the answer is today's, not the reuse run's"
+        );
+        assert_eq!(o.fallbacks, 1, "the cut run fell back");
+        // D1, L, C2..C49 and E2..E49 (E50 is cut): 98; the F chain would add 30.
+        assert!(
+            o.raw_reuse_evals <= 100,
+            "the reuse run stops at its first cut: {} evaluations",
+            o.raw_reuse_evals
+        );
+    }
+
+    /// `T` calls `B` while `T` is in progress; `B` reads `T` (a partial read: in round 1 `V` is
+    /// only its input) and copies `V` to `W`; then `T` rebinds `V` to `LR G`. A later round must
+    /// evaluate `B` again (it read a value that grew), so B's write-back of `W` in `T` gets
+    /// `LR G` too. The answer must equal today's, B's write-back row included.
+    ///
+    /// Discrimination (2026-12-18): both guards dropped (the partial-read check made `true` and
+    /// the per-round reset removed) fails it ("the answer equals today's"), and ENG-695's
+    /// `a_cycle_fed_write_back_reaches_the_outer_call` too; each guard alone dropped stays green
+    /// (all nine tests pass), as review r1 argued: they guard as a pair. Restored, it passes.
+    #[test]
+    fn a_value_that_read_a_partial_one_is_evaluated_again() {
+        let o = outcome(CYCLE, "T", &[("v", "lr t"), ("w", "lr t")], None);
+        assert!(
+            o.rounds >= 2,
+            "precondition: the reuse run took two rounds or more: {}",
+            o.rounds
+        );
+        assert!(
+            holds(&var(&o.today, "w"), "lr g"),
+            "precondition: today W holds LR G: {:?}",
+            var(&o.today, "w")
+        );
+        assert_eq!(
+            canon(&o.answer),
+            canon(&o.today),
+            "the answer equals today's"
+        );
+    }
+
+    const CYCLE: &str = r#"
+table 50683 "LR G"
+{
+    fields { field(1; K; Integer) { } }
+}
+
+codeunit 50685 "LR Cycle"
+{
+    procedure T(var V: RecordRef; var W: RecordRef)
+    var
+        X: RecordRef;
+        TG: Record "LR G";
+    begin
+        B(V, W);
+        V.GetTable(TG);
+        case V.Number of
+            Database::"LR G":
+                X.GetTable(TG);
+        end;
+    end;
+
+    procedure B(var V: RecordRef; var W: RecordRef)
+    begin
+        T(V, W);
+        W := V;
+    end;
+}
+"#;
+
+    /// `D1(var W)` with a local `V`: `L(V)`; `C2(V)` .. `C49(V)`, whose last frame calls `L(V)` at
+    /// depth 49; `E2(W)` .. `E52(W)`, a chain past the depth limit; then `F2(W)` .. `F31(W)`, 30
+    /// frames the early stop skips. `V` is a local so no parameter alias carries `W`'s Top to it
+    /// (sol r2: parameters share a class from entry), and `W` starts at Top so nothing grows
+    /// after the cut and no second pass reads `L(V)` after the early stop (Opus r2).
+    fn past_depth() -> String {
+        let leaf = |f: &str, v: &str| {
+            format!(
+                "    procedure {f}(var {v}: RecordRef)\n    var\n        X: RecordRef;\n        TG: Record \"LR G\";\n    begin\n        case {v}.Number of\n            Database::\"LR G\":\n                X.GetTable(TG);\n        end;\n    end;\n\n"
+            )
+        };
+        let mut src = String::from(
+            "table 50683 \"LR G\"\n{\n    fields { field(1; K; Integer) { } }\n}\n\ncodeunit 50686 \"LR Depth\"\n{\n",
+        );
+        src.push_str(
+            "    procedure D1(var W: RecordRef)\n    var\n        V: RecordRef;\n    begin\n        L(V);\n        C2(V);\n        E2(W);\n        F2(W);\n    end;\n\n",
+        );
+        src.push_str(&leaf("L", "V"));
+        for k in 2..=49 {
+            let next = if k < 49 {
+                format!("C{}", k + 1)
+            } else {
+                "L".to_string()
+            };
+            src.push_str(&format!(
+                "    procedure C{k}(var V: RecordRef)\n    begin\n        {next}(V);\n    end;\n\n"
+            ));
+        }
+        for k in 2..52 {
+            src.push_str(&format!(
+                "    procedure E{k}(var W: RecordRef)\n    begin\n        E{}(W);\n    end;\n\n",
+                k + 1
+            ));
+        }
+        src.push_str(&leaf("E52", "W"));
+        for k in 2..31 {
+            src.push_str(&format!(
+                "    procedure F{k}(var W: RecordRef)\n    begin\n        F{}(W);\n    end;\n\n",
+                k + 1
+            ));
+        }
+        src.push_str(&leaf("F31", "W"));
+        src.push_str("}\n");
+        src
     }
 }

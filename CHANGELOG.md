@@ -55,6 +55,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `this.X()`), ENG-710 (the platform method paired by name, not arity or types), ENG-711 (`this.X()`
   in a table skips ENG-173's platform fit).
 
+### Changed (ENG-709: G34 answers a finished evaluation again from its value)
+
+- The RecordRef flow (G34) evaluates a routine under concrete inputs, memoized per key, within
+  a budget of 200,000 nested evaluations per top-level evaluation. On CDO five evaluations
+  spent the whole budget re-evaluating about 100 finished keys, at every call site and on every
+  pass of their callers, and the budget cut the rest to "anything". Now a nested call returns a
+  key's value without evaluating it again when the key finished in this round with no read of
+  a value still being computed below it ("clean"): every value it read was finished, so a new
+  evaluation computes the same.
+- A top-level evaluation runs with that reuse first. If the run cut anything (depth or budget)
+  or did not settle, it stops at the first cut and the key is evaluated as before, without
+  reuse, from a fresh state, and that answer is used. A run with no cut is the least fixed point
+  of the routine's equations (ENG-695 made each pass's reads fresh), so its answer equals or is
+  inside the earlier one, which added the cuts' "anything".
+- Two guards act as a pair: a key that read an unfinished value is not clean, and the clean set
+  is emptied each round. Either alone is redundant given the other; dropping both reuses a
+  round-1 value a later round grows (a test pins that; each single break stays green).
+- Tests: a 12-frame ladder under a test budget of 1,000 (exact with reuse, cut without), a
+  depth chain whose reuse run differs from the earlier answer and must fall back to it, and a
+  recursion whose second round must evaluate a reused key again, each with discrimination
+  proofs. The budget seam and counters are test-only.
+- Measured on CDO and DO (an uncommitted probe that dumped every G34 evaluation key and answer,
+  counted the reach searches past `STATE_CAP` and the fallbacks; the same probe code on both
+  sides): the 35 ENG-695 commands once per side and prove five times on the five
+  budget-exhausted chain routines. Every key's answer is equal base against head (CDO 106 keys,
+  DO 107, about 5,000 samples a side, none varying), the commands' outputs are byte-identical
+  (60 of 60 on each workspace), no search reached `STATE_CAP` on either side, and no evaluation
+  fell back: the five chain evaluations now finish within the budget, and their answers are the
+  ones the cut gave. The chain routines' proves (median of five, `instructions:u`):
+  instructions x0.600 to x0.603 for RunReport, RunReportID and RunReportSelection, x0.650 for
+  DocHandle and x0.740 for the Auto-Send Runner's OnRun on CDO (DO: x0.599 to x0.742). Wall time
+  from an untimed run, indicative only: x0.64 to x0.77. `cdo-before-after` (CDO and DO, against
+  73692f3ea): no finding, fingerprint or call-graph number moved, and
+  `--dependency-bodies-stats` is byte-identical. `cdo-speed` (CDO, the Snapdragon, one run):
+  PASS; instructions x0.224 for the round's prove calls and x0.267 for the round total, x1.0026
+  for the model build; peak memory x0.998. It labels the prove rows CPI (cycles per
+  instruction x1.66): the work removed was repeated evaluation of finished keys, which ran at a
+  high instruction rate, so what remains costs more cycles per instruction.
+
 ### Fixed (ENG-707: a two-reading call's routes are no definite run)
 
 - A call that a table's procedure and the platform record method of its name may both take
