@@ -915,7 +915,8 @@ fn condition_str(conditions: &[Condition]) -> Option<&'static str> {
 /// call's procedure or platform method), which MAY run: no candidate is promised there.
 /// `Some(true)` for a route carrying either condition; `None` (skipped by
 /// `#[serde(skip_serializing_if = "Option::is_none")]`) for every other
-/// route, so every pre-Task-3 export stays byte-identical. ADDITIVE ONLY —
+/// route (ENG-707 changed ENG-618's `SomeBuilds` subscriber routes: they gained `may_fire` and
+/// `INFERRED` 0.5, were `EXTRACTED` 1.0). ADDITIVE ONLY —
 /// never emits `Some(false)` (there is no "may not fire" claim to make).
 fn may_fire_str(conditions: &[Condition]) -> Option<bool> {
     // ENG-707: a route only some builds have may fire as well (ENG-618's subscribers, a
@@ -1301,6 +1302,30 @@ mod tests {
         assert_eq!(e.obligation, Some("resolved"));
         assert_eq!(e.evidence, Some("source"));
         assert_eq!(e.dispatch_shape, Some("exact"));
+    }
+
+    /// ENG-707 (review r2, sol P3, Opus P3-3): a route that may fire (here `SomeBuilds`) is
+    /// exported as inferred, not as a certain call.
+    ///
+    /// Discrimination (2026-12-18): `project_edge` exporting every resolved route `EXTRACTED`
+    /// 1.0 again fails it.
+    #[test]
+    fn a_may_fire_call_is_inferred_not_extracted() {
+        let (g, mut edges, primary) = fixture();
+        for ce in &mut edges {
+            for r in &mut ce.edge.routes {
+                r.conditions.push(Condition::SomeBuilds);
+            }
+        }
+        let doc = build_graphify_document(&g, &edges, primary);
+        let calls: Vec<&GEdge> = doc.edges.iter().filter(|e| e.relation == "calls").collect();
+        assert_eq!(calls.len(), 1, "the fixture's one call edge");
+        let e = calls[0];
+        assert_eq!(
+            (e.confidence, e.confidence_score, e.may_fire),
+            ("INFERRED", 0.5, Some(true))
+        );
+        assert_eq!(e.obligation, Some("conditional_resolved"));
     }
 
     #[test]

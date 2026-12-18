@@ -668,7 +668,10 @@ impl Edge {
 pub enum ObligationOutcome {
     /// ≥1 real route fires by default (unconditional obligation met).
     Resolved,
-    /// All real routes require explicit `BindSubscription` (`ManualBinding`).
+    /// No real route fires by default ([`Route::fires_by_default`]): each needs explicit
+    /// `BindSubscription` (`ManualBinding`), runs only on a task's failure (`OnTaskFailure`), is
+    /// in some builds only (`SomeBuilds`, ENG-618), or is one reading of two (ENG-707: a
+    /// procedure and the platform method of its name, `SomeBuilds` or `AmbiguousDispatch`).
     ///
     /// Treated as **resolved-for-resolution** (not a gap; the engine found the
     /// targets) but **distinct from `Resolved`** so reachability consumers can
@@ -1799,17 +1802,10 @@ mod tests {
         );
     }
 
-    /// ENG-707: a two-reading edge (`mark_two_readings`) stays `Exact`: with either condition its
-    /// routes fire by default no more, so it is `ConditionalResolved`, NEVER `AmbiguousResolved`
-    /// (that is a same-object overload set, the `AmbiguousOverload` shape; the CDO
-    /// `ambiguousResolved` pin counts only those).
-    ///
-    /// Discrimination (2026-12-18): `is_ambiguous_resolved` without its shape test fails the
-    /// `AmbiguousDispatch` row (`AmbiguousResolved`); `mark_two_readings` marking nothing fails
-    /// both (`Resolved`).
     /// ENG-707 review r1 (sol P1, Opus P2): a table's overload set (`AmbiguousOverload`, every
     /// route `AmbiguousDispatch`) with the platform method beside it is no same-object overload
-    /// set: never `AmbiguousResolved`, whatever shape a producer leaves it in.
+    /// set: never `AmbiguousResolved`, whatever shape a producer leaves it in. Left in that shape
+    /// it is a degraded set: `Unknown` (the producer, `full.rs`'s record rule, makes it `Exact`).
     ///
     /// Discrimination (2026-12-18): `is_ambiguous_resolved` without its `Builtin` test fails it
     /// (`AmbiguousResolved`).
@@ -1836,12 +1832,17 @@ mod tests {
                 platform,
             ],
         );
-        assert_ne!(
-            classify_obligation(&edge),
-            ObligationOutcome::AmbiguousResolved
-        );
+        assert_eq!(classify_obligation(&edge), ObligationOutcome::Unknown);
     }
 
+    /// ENG-707: a two-reading edge (`mark_two_readings`) stays `Exact`: with either condition its
+    /// routes fire by default no more, so it is `ConditionalResolved`, NEVER `AmbiguousResolved`
+    /// (that is a same-object overload set, the `AmbiguousOverload` shape; the CDO
+    /// `ambiguousResolved` pin counts only those).
+    ///
+    /// Discrimination (2026-12-18): `is_ambiguous_resolved` without its shape test fails the
+    /// `AmbiguousDispatch` row (`AmbiguousResolved`); `mark_two_readings` marking nothing fails
+    /// both (`Resolved`).
     #[test]
     fn a_two_reading_exact_edge_is_conditional_never_ambiguous_resolved() {
         for why in [Condition::AmbiguousDispatch, Condition::SomeBuilds] {
