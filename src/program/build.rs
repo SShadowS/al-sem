@@ -1115,7 +1115,7 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
 /// ENG-652: also a whole object's presence over its copies (`dedup_objects`). Equal sets of
 /// copy contexts give equal opaque entries (the arms are sorted), so a routine every copy
 /// declares carries exactly its object's presence.
-fn survivor_context(copies: &[&[(String, bool)]]) -> Box<[(String, bool)]> {
+pub(crate) fn survivor_context(copies: &[&[(String, bool)]]) -> Box<[(String, bool)]> {
     let mut common: Vec<(String, bool)> = copies[0]
         .iter()
         .filter(|e| copies.iter().all(|o| o.contains(e)))
