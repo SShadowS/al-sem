@@ -111,10 +111,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in name or key order. Facts are a set (a read unions every one it sees), so where no depth or
   budget cut happens no value changes. Where one does, which call the cut falls on followed the
   hash seed, so two runs on one model could give different answers; now the answer follows the
-  model alone, and may differ from a given earlier run's (CDO's budget-exhausted chain
-  evaluations: measured below, pending). ENG-683's reuse of a finished evaluation needs the
-  answer to depend on the model alone. A lib test builds one routine's facts in 16 fresh flows
-  and requires one order.
+  model alone. ENG-683's reuse of a finished evaluation needs the answer to depend on the model
+  alone. A lib test builds one routine's facts in 16 fresh flows and requires one order.
+- The nondeterminism was latent; none visible in 10k samples. A per-key differential (an
+  uncommitted probe that dumped every G34 evaluation key and answer, the same probe code on
+  both sides; every process, with its own hash seeds, a sample) ran the 35 ENG-695 commands once
+  per side and prove five times on the five budget-exhausted chain routines, on CDO and DO:
+  5,014 samples per side over 106 keys on CDO, 5,023 over 107 keys on DO. No key's answer
+  differed between two samples on either side, and every key's answer was equal base against
+  head; the commands' outputs are byte-identical (85 of 85 on each workspace).
 
 ### Changed (TLS-385: cdo-gate's inputs report, the TLS-376 review items)
 
