@@ -20,6 +20,15 @@ pub enum DispatchKind {
     /// (F1, spec `2026-11-06-db-event-subscribers.md`): keyed by the record
     /// operation like `ImplicitTrigger`, but raised whatever the RunTrigger.
     TableEvent,
+    /// ENG-691: a builtin call → a subscriber of a platform event it raises (`Round(x)` →
+    /// `GetDefaultRoundingPrecision`'s subscribers): keyed by the call's own call-site and
+    /// operation ids, the event in `CallEdge::table_event`. Followed like a call (cone, solver,
+    /// touches, digest tree), but passes none of the call's arguments (readers that bind a call
+    /// site's arguments to its targets skip it).
+    PlatformEvent,
+    /// ENG-691: a `[Test]` routine → a handler its `[HandlerFunctions]` names: keyed by a
+    /// synthetic site (`<test id>#handler#<name>`), never a call site. Followed like a call.
+    TestHandler,
 }
 
 impl DispatchKind {
@@ -36,6 +45,8 @@ impl DispatchKind {
             DispatchKind::ReportRun => "report-run",
             DispatchKind::CodeunitRun => "codeunit-run",
             DispatchKind::TableEvent => "table-event",
+            DispatchKind::PlatformEvent => "platform-event",
+            DispatchKind::TestHandler => "test-handler",
         }
     }
 }

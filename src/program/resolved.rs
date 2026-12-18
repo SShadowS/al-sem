@@ -390,6 +390,8 @@ impl ResolvedProgram {
                     ObligationKind::CallSite
                         | ObligationKind::Background
                         | ObligationKind::TableEvent
+                        | ObligationKind::PlatformEvent
+                        | ObligationKind::TestHandler
                 )
         }));
         // Nothing reads the dispatch audit or the alias-skip count of this

@@ -1571,6 +1571,11 @@ fn edge_trap(
         | SnapshotGraphEdge::TableEvent { operation_id, .. } => under_asserterror
             .contains(operation_id.as_str())
             .then_some(TrapKind::Asserterror),
+        // ENG-691: a builtin's platform event is raised inside its call: the call's site. A
+        // test handler is run by the runner: no trap (the `_` arm).
+        SnapshotGraphEdge::PlatformEvent { callsite_id, .. } => under_asserterror
+            .contains(callsite_id.as_str())
+            .then_some(TrapKind::Asserterror),
         SnapshotGraphEdge::EventDispatch { event_id, .. } => isolated_events
             .contains(event_id.as_str())
             .then_some(TrapKind::IsolatedEvent),
@@ -1629,12 +1634,28 @@ fn edge_parts(e: &SnapshotGraphEdge) -> Option<(&str, &str, Option<EdgeSite<'_>>
             to,
             operation_id,
             ..
+        }
+        // ENG-691: a test's handler leaves from its synthetic site, which no guard names. It
+        // binds none of the test's arguments.
+        | SnapshotGraphEdge::TestHandler {
+            from,
+            to,
+            operation_id,
+            ..
         } => (
             from,
             to,
             Some(EdgeSite::Guarded(operation_id.as_str())),
             false,
         ),
+        // ENG-691: a platform event leaves from its raising call, guarded by the call's site
+        // (where the call's guards are recorded); it binds none of the call's arguments.
+        SnapshotGraphEdge::PlatformEvent {
+            from,
+            to,
+            callsite_id,
+            ..
+        } => (from, to, cs(callsite_id), false),
         SnapshotGraphEdge::ObjectRunUnresolved { .. } => return None,
     })
     .map(|(f, t, s, b)| (f.as_str(), t.as_str(), s, b))
@@ -2278,7 +2299,11 @@ impl<'a> LiteralReach<'a> {
         // instead (ENG-137): that set drops a site that also has a targeted edge.
         let mut builtin_sites: HashSet<&str> = HashSet::new();
         for e in &model.calls.edges {
-            if let Some(to) = e.to.as_deref() {
+            // ENG-691: a builtin's platform-event subscriber is no callee of its call site (it
+            // takes none of the call's arguments); the snapshot edge carries its reach.
+            if let Some(to) = e.to.as_deref()
+                && e.dispatch_kind != crate::program::model::taxonomy::DispatchKind::PlatformEvent
+            {
                 callees.entry(e.callsite_id.as_str()).or_default().push(to);
             }
             if e.resolution == crate::program::model::taxonomy::Resolution::Builtin {
@@ -4261,8 +4286,13 @@ impl<'a> LiteralReach<'a> {
         w: &PendingWrites<'a>,
         marks: bool,
     ) -> bool {
-        let is_event =
-            |kind: &str| matches!(kind, "event-dispatch" | "table-event" | "implicit-trigger");
+        // ENG-691: a builtin's platform-event subscribers are siblings of one site too.
+        let is_event = |kind: &str| {
+            matches!(
+                kind,
+                "event-dispatch" | "table-event" | "implicit-trigger" | "platform-event"
+            )
+        };
         let out = &self.out[p];
         let (_, site, _, kind) = out[j as usize];
         if !is_event(kind) || site.is_none() {

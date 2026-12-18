@@ -558,6 +558,8 @@ pub fn assemble_program_graph(
             .filter_map(|u| Some((dep.apps.find(&u.id)?, u.compilation.preproc_symbols.clone())))
             .collect(),
         own_symbol_objects,
+        // Filled below, once every app's subscribers are in.
+        platform_event_subscribed: HashSet::new(),
         abi_ingest_errors: dep.abi_ingest_errors.clone(),
         workspace_rows,
     };
@@ -575,9 +577,55 @@ pub fn assemble_program_graph(
     {
         let _s = pt::span("graph", "graph.platform_publishers");
         inject_platform_event_publishers(&mut graph);
+        graph.platform_event_subscribed = platform_event_subscriptions(&graph);
     }
 
     graph
+}
+
+/// ENG-691: the publisher routines of the events [`crate::program::resolve::member_catalog::
+/// PLATFORM_EVENT_EDGES`] raises that some loaded app subscribes to: a subscriber's publisher
+/// object resolved from its own app (fail-closed, as [`inject_platform_event_publishers`] and
+/// the subscription wiring resolve it), a codeunit the table names, and the publisher routines
+/// of the event's name there. The exact binding (arity, builds, skip flags) is the event flow's
+/// (`resolver::emit_event_flow_edges`); this only gates the builtin's edge, so a call to an
+/// event no app subscribes to keeps its one catalog edge (and every histogram its count).
+pub(crate) fn platform_event_subscriptions(graph: &ProgramGraph) -> HashSet<RoutineNodeId> {
+    use crate::program::resolve::member_catalog::{PLATFORM_EVENT_EDGES, is_platform_edge_event};
+    let mut out = HashSet::new();
+    for sub in &graph.routines {
+        for args in &sub.event_subscribers {
+            if args.publisher_object_type != "codeunit" || !is_platform_edge_event(&args.event_name)
+            {
+                continue;
+            }
+            let Some(pub_obj) = crate::program::resolve::index::resolve_subscription_publisher(
+                graph,
+                sub.id.object.app,
+                args,
+            ) else {
+                continue;
+            };
+            if !PLATFORM_EVENT_EDGES
+                .iter()
+                .any(|(_, n, _)| pub_obj.id.key == crate::program::node::ObjKey::Id(*n))
+            {
+                continue;
+            }
+            out.extend(
+                graph
+                    .routines
+                    .run_by(|r| {
+                        r.id.object
+                            .cmp(&pub_obj.id)
+                            .then_with(|| r.id.name_lc.cmp(&args.event_name))
+                    })
+                    .filter(|r| r.publisher_kind.is_some())
+                    .map(|r| r.id.clone()),
+            );
+        }
+    }
+    out
 }
 
 /// As [`build_program_graph`], but takes an ALREADY-parsed snapshot — kills

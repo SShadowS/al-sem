@@ -693,12 +693,15 @@ fn is_checked_codeunit_run(cs: &PCallSite) -> bool {
 fn site_callees<'a>(inputs: &SpanInputs<'a>, from: &str, cs_id: &str) -> SiteCallees<'a> {
     SiteCallees::of(
         inputs
-            .fwd
+            .out_edges
             .get(from)
             .map_or(&[][..], Vec::as_slice)
             .iter()
-            .filter(|(s, _)| *s == Some(cs_id))
-            .map(|(_, to)| *to)
+            // ENG-691: a builtin's platform-event subscriber shares the builtin's call-site id
+            // but takes none of its arguments: no callee of the site.
+            .filter(|e| e.kind != "platform-event")
+            .filter(|e| e.callsite_id.as_deref().or(e.operation_id.as_deref()) == Some(cs_id))
+            .map(|e| e.to.as_str())
             .collect(),
         inputs.platform.contains(cs_id),
     )

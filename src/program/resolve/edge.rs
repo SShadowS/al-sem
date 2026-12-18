@@ -145,6 +145,23 @@ pub enum EdgeKind {
     /// ([`crate::program::resolve::full::ObligationId::TableEvent`]). Emitted
     /// only when a loaded app subscribes to one of the events.
     TableEvent,
+    /// ENG-691: the platform event a builtin call raises
+    /// ([`crate::program::resolve::member_catalog::PLATFORM_EVENT_EDGES`]: `Round(x)` raises
+    /// `UI Helper Triggers.GetDefaultRoundingPrecision`, a filter's `%` token a
+    /// `Filter Helper Triggers.Make*Filter`), whose subscribers run inside the call, in the
+    /// caller's transaction. The routes are the publisher routines of the platform codeunit; each
+    /// publisher's `EventFlow` edge carries its subscribers. A second edge at the builtin's site,
+    /// beside its catalog `Call` edge, under its own obligation
+    /// ([`crate::program::resolve::full::ObligationId::PlatformEvent`]). Emitted only when a
+    /// loaded app subscribes to one of the events (`GraphReads::platform_event_subscribed`).
+    /// Followed like a call: the model flattens it to one call edge per subscriber.
+    PlatformEvent,
+    /// ENG-691: a `[Test]` routine runs each handler its `[HandlerFunctions]` names
+    /// ([`crate::program::resolve::member_catalog::bound_test_handlers`]): the test runner hands
+    /// a UI call anywhere under the test to it. A routine-level edge from the test, sited at the
+    /// `HandlerFunctions` argument, under its own obligation
+    /// ([`crate::program::resolve::full::ObligationId::TestHandler`]). Followed like a call.
+    TestHandler,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -445,6 +462,11 @@ pub enum Condition {
     /// fire by default ([`Route::fires_by_default`]), so no must/always answer
     /// rests on it; a may-traversal follows it.
     SomeBuilds,
+    /// ENG-691: an [`EdgeKind::PlatformEvent`] route whose event the call may raise, not must: a
+    /// filter text the site does not show (it raises only with a `%` token), or a field type it
+    /// does not know (one of the `Make*Filter` events runs). Does NOT fire by default
+    /// ([`Route::fires_by_default`]); a may-traversal follows it.
+    MayRaise,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -551,7 +573,9 @@ pub enum Witness {
     /// The target is a synthetic platform publisher (F1: a table event a
     /// record operation raises, [`EdgeKind::TableEvent`]): the platform raises
     /// it and no declaration exists to cite. Paired with the table's tier
-    /// evidence (`Source` or `Abi`) and a `Routine` target.
+    /// evidence (`Source` or `Abi`) and a `Routine` target. ENG-691: also a builtin's
+    /// [`EdgeKind::PlatformEvent`] route to a platform codeunit's publisher (the platform
+    /// raises it; the call names no declaration).
     Platform,
     None,
 }
@@ -598,6 +622,7 @@ impl Route {
             && !self.conditions.contains(&Condition::AmbiguousDispatch)
             && !self.conditions.contains(&Condition::OnTaskFailure)
             && !self.conditions.contains(&Condition::SomeBuilds)
+            && !self.conditions.contains(&Condition::MayRaise)
     }
 
     /// The program object this route's target routine belongs to: its own

@@ -395,7 +395,7 @@ pub(crate) fn handler_names(list: &str) -> Vec<String> {
 }
 
 /// The decoded first argument of an IR attribute when it is a string literal.
-fn first_string_arg(
+pub(crate) fn first_string_arg(
     file: &al_syntax::ir::AlFile,
     a: &al_syntax::ir::AttributeIr,
 ) -> Option<String> {

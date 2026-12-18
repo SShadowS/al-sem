@@ -117,6 +117,23 @@ pub enum ObligationId {
         span: CanonicalSpan,
         callee_fp: u64,
     },
+    /// ENG-691: the platform events a builtin call raises ([`EdgeKind::PlatformEvent`]): the
+    /// same `(caller, span, callee_fp)` as the builtin's own `CallSite` obligation, kept apart so
+    /// the site has one obligation per edge. Only a call some loaded app subscribes to the event
+    /// of has one.
+    PlatformEvent {
+        caller: RoutineNodeId,
+        span: CanonicalSpan,
+        callee_fp: u64,
+    },
+    /// ENG-691: the handlers a `[Test]` routine runs ([`EdgeKind::TestHandler`]): one per test
+    /// that binds a handler, a routine-level obligation like `Publisher`, sited at the first
+    /// `HandlerFunctions` argument (`callee_fp` of its text), so it is keyed like a site.
+    TestHandler {
+        caller: RoutineNodeId,
+        span: CanonicalSpan,
+        callee_fp: u64,
+    },
 }
 
 /// Which [`ObligationId`] variant an edge was resolved from (ENG-87): the id's other parts are
@@ -127,6 +144,8 @@ pub enum ObligationKind {
     Publisher,
     Background,
     TableEvent,
+    PlatformEvent,
+    TestHandler,
 }
 
 /// A classified edge annotated with the obligation it was resolved from.
@@ -180,8 +199,8 @@ impl ClassifiedEdge {
     }
 
     /// A site obligation's `(caller, span, callee_fp)`, borrowed from the edge's own site (what
-    /// [`Self::obligation_id`] puts in a `CallSite`, `Background` or `TableEvent` id); `None`
-    /// for a publisher.
+    /// [`Self::obligation_id`] puts in a `CallSite`, `Background`, `TableEvent`,
+    /// `PlatformEvent` or `TestHandler` id); `None` for a publisher.
     #[must_use]
     pub fn obligation_site(&self) -> Option<(&RoutineNodeId, &CanonicalSpan, u64)> {
         let s = &self.edge.site;
@@ -225,6 +244,22 @@ impl ClassifiedEdge {
                     span,
                     callee_fp,
                 },
+            )
+            | (
+                ObligationKind::PlatformEvent,
+                ObligationId::PlatformEvent {
+                    caller,
+                    span,
+                    callee_fp,
+                },
+            )
+            | (
+                ObligationKind::TestHandler,
+                ObligationId::TestHandler {
+                    caller,
+                    span,
+                    callee_fp,
+                },
             ) => at_site(caller, span, *callee_fp),
             _ => false,
         }
@@ -257,6 +292,22 @@ impl ClassifiedEdge {
             ObligationKind::TableEvent => {
                 let (caller, span, callee_fp) = site();
                 ObligationId::TableEvent {
+                    caller,
+                    span,
+                    callee_fp,
+                }
+            }
+            ObligationKind::PlatformEvent => {
+                let (caller, span, callee_fp) = site();
+                ObligationId::PlatformEvent {
+                    caller,
+                    span,
+                    callee_fp,
+                }
+            }
+            ObligationKind::TestHandler => {
+                let (caller, span, callee_fp) = site();
+                ObligationId::TestHandler {
                     caller,
                     span,
                     callee_fp,
@@ -2217,6 +2268,10 @@ fn resolve_call_site_obligation(
     // table's platform-event publishers, `resolve_table_events`); every other
     // arm leaves it empty.
     table_events_out: &mut Vec<Route>,
+    // ENG-691: the record-op arm sets it for the platform's `SetFilter` (a record operation, so
+    // its edge carries no `Record::setfilter` catalog route): `Some(table)`, the receiver's
+    // table when known, for the site's `PlatformEvent` edge. Every other site leaves `None`.
+    setfilter_out: &mut Option<Option<ObjectNodeId>>,
 ) -> (
     EdgeKind,
     DispatchShape,
@@ -3180,6 +3235,9 @@ fn resolve_call_site_obligation(
                     vec![],
                 )
             };
+            if op_lc == "setfilter" {
+                *setfilter_out = Some(table_node_opt.map(|t| t.id.clone()));
+            }
             (EdgeKind::ImplicitTrigger, shape, completeness, routes, None)
         }
 
@@ -3537,6 +3595,7 @@ pub(crate) fn resolve_file_obligations(
                     .or(with_member.as_ref())
                     .unwrap_or(&site.shape);
                 let mut table_events: Vec<Route> = Vec::new();
+                let mut setfilter: Option<Option<ObjectNodeId>> = None;
                 let (kind, shape, completeness, routes, finding) = resolve_call_site_obligation(
                     site_shape,
                     site.arity,
@@ -3556,6 +3615,7 @@ pub(crate) fn resolve_file_obligations(
                     &mut facts,
                     &pf.text,
                     &mut table_events,
+                    &mut setfilter,
                 );
                 // B6: what the platform does with the run object's dataset.
                 if facts.rare().dataset_run.is_some()
@@ -3899,6 +3959,24 @@ pub(crate) fn resolve_file_obligations(
                         open.sort();
                     }
                 }
+                // ENG-691: the platform events the builtin raises, to its subscribed publishers
+                // (its own edge below).
+                let platform_events = platform_event_routes(
+                    &routes,
+                    // The platform's `SetFilter`, still a record operation after the
+                    // undecided / `with` / field-or-operation readings above.
+                    setfilter
+                        .as_ref()
+                        .filter(|_| kind == EdgeKind::ImplicitTrigger),
+                    site.arity,
+                    &site.args,
+                    &pf.file,
+                    facts.receiver.as_ref(),
+                    obj_node_opt,
+                    caller_app,
+                    graph,
+                    index,
+                );
                 // G30: the codeunit variables passed to a routine's interface
                 // parameters (`interface_holder::close_holder_sites` reads them).
                 if let [route] = routes.as_slice()
@@ -4033,6 +4111,70 @@ pub(crate) fn resolve_file_obligations(
                         site: None,
                     });
                 }
+                if !platform_events.is_empty() {
+                    edges.push(ClassifiedEdge {
+                        obligation: ObligationKind::PlatformEvent,
+                        edge: Edge {
+                            from: caller.clone(),
+                            site: SiteId {
+                                caller: caller.clone(),
+                                span: site.span.clone(),
+                                callee_fingerprint: fp,
+                            },
+                            kind: EdgeKind::PlatformEvent,
+                            shape: DispatchShape::Multicast,
+                            // Another app may subscribe too.
+                            completeness: SetCompleteness::Partial {
+                                reason: OpenWorldReason::ReverseDependentSubscribers,
+                            },
+                            routes: platform_events,
+                        },
+                        // No site key: the key is the call's own (the model finds this edge by
+                        // obligation from the catalog call's site).
+                        site: None,
+                    });
+                }
+            }
+
+            // ENG-691: the handlers a test runs (one routine-level edge per test).
+            if let Some((arg, handlers)) =
+                crate::program::resolve::member_catalog::bound_test_handlers(&pf.file, obj, routine)
+            {
+                let origin = &pf.file.ir.expr(arg).origin;
+                let tier = obj_node_opt
+                    .map_or(crate::snapshot::identity::TrustTier::Workspace, |o| o.tier);
+                let routes: Vec<Route> = handlers
+                    .iter()
+                    .map(|&h| {
+                        crate::program::resolve::resolver::make_routine_route(
+                            &decl_nodes[obj_idx][h],
+                            tier,
+                            surface,
+                            graph,
+                        )
+                    })
+                    .collect();
+                edges.push(ClassifiedEdge {
+                    obligation: ObligationKind::TestHandler,
+                    edge: Edge {
+                        from: caller.clone(),
+                        site: SiteId {
+                            caller: caller.clone(),
+                            span: CanonicalSpan {
+                                unit: unit.clone(),
+                                start: origin.start.into(),
+                                end: origin.end.into(),
+                            },
+                            callee_fingerprint: callee_fp(&pf.text[origin.byte()]),
+                        },
+                        kind: EdgeKind::TestHandler,
+                        // Every bound handler runs in a passing test (probe P1).
+                        shape: DispatchShape::Multicast,
+                        completeness: SetCompleteness::Complete,
+                        routes,
+                    },
+                    site: None,
+                });
             }
         }
     }
@@ -4049,6 +4191,110 @@ pub(crate) fn resolve_file_obligations(
         inherited_protected,
         dataitem_rec,
     }
+}
+
+/// ENG-691: the routes of a call site's [`EdgeKind::PlatformEvent`] edge: when the site binds a
+/// builtin that raises a platform event (`member_catalog::platform_events_raised`; only a
+/// route that fires by default, so not one reading of two), each raised event's publisher
+/// routine on the platform codeunit (found by number from the caller's app) that some loaded app
+/// subscribes to ([`GraphReads::platform_event_subscribed`]). An event the call only MAY raise
+/// gets [`Condition::MayRaise`]. Empty: no edge.
+#[allow(clippy::too_many_arguments)]
+fn platform_event_routes(
+    routes: &[Route],
+    // A record operation `SetFilter` (no catalog route on its edge): its table, when known.
+    setfilter: Option<&Option<ObjectNodeId>>,
+    arity: usize,
+    args: &[al_syntax::ir::ExprId],
+    file: &al_syntax::ir::AlFile,
+    receiver: Option<&ReceiverFact>,
+    obj_node_opt: Option<&ObjectNode>,
+    caller_app: AppRef,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<Route> {
+    use crate::program::resolve::member_catalog::{FilterText, platform_events_raised};
+    use al_syntax::ir::{ExprKind, Literal};
+    // `Rec.SetFilter(...)` is a record operation (`record_ops::record_op_type`): its edge holds
+    // the table's triggers (none), never the catalog id, so the id is named here.
+    let record_setfilter =
+        crate::program::resolve::edge::BuiltinId("Record::setfilter".to_string());
+    let builtin = match setfilter {
+        Some(_) => Some(&record_setfilter),
+        None => routes.iter().find_map(|r| match &r.target {
+            RouteTarget::Builtin(b) if r.fires_by_default() => Some(b),
+            _ => None,
+        }),
+    };
+    let Some(b) = builtin else {
+        return Vec::new();
+    };
+    // The record's table: the record operation's, else the member call's receiver.
+    let table: Option<&ObjectNodeId> = match setfilter {
+        Some(t) => t.as_ref(),
+        None => match receiver {
+            Some(ReceiverFact {
+                ty: ReceiverFactType::Record { table: Some(t) },
+                ..
+            }) => Some(t),
+            _ => None,
+        },
+    };
+    let filter = |i: usize| {
+        args.get(i).map(|&a| match &file.ir.expr(a).kind {
+            ExprKind::Literal(Literal::Text(t)) => FilterText::Literal(t.as_str()),
+            _ => FilterText::Unseen,
+        })
+    };
+    // The type of the field a `Record.SetFilter(Field, ...)` names, on the receiver's table.
+    let field_type = |i: usize| {
+        let from = obj_node_opt?;
+        let table = table?;
+        let name = match &file.ir.expr(*args.get(i)?).kind {
+            ExprKind::Identifier(s) | ExprKind::QuotedIdentifier(s) => {
+                crate::program::resolve::receiver::unquote_identifier(s).fold_identifier()
+            }
+            _ => return None,
+        };
+        index
+            .field_in_table(graph, from, table, &name)
+            .map(|f| f.type_text.to_string())
+    };
+    let Some((codeunit, events)) = platform_events_raised(b, arity, filter, field_type) else {
+        return Vec::new();
+    };
+    let Some(publisher) =
+        graph.resolve_object_by_number(caller_app, ObjectKind::Codeunit, codeunit)
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<Route> = events
+        .iter()
+        .flat_map(move |&(event, maybe)| {
+            graph
+                .routines_named(&publisher.id, event)
+                .filter(move |r| {
+                    r.publisher_kind.is_some() && graph.platform_event_subscribed(&r.id)
+                })
+                .map(move |r| Route {
+                    target: RouteTarget::Routine(r.id.clone()),
+                    evidence: match publisher.tier {
+                        crate::snapshot::identity::TrustTier::SymbolOnly => Evidence::Abi,
+                        _ => Evidence::Source,
+                    },
+                    conditions: if maybe {
+                        vec![Condition::MayRaise]
+                    } else {
+                        Vec::new()
+                    },
+                    witness: Witness::Platform,
+                    receiver_tier: None,
+                })
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// ENG-266: the binding step of a listed member site (a keyword run included): its
@@ -6837,6 +7083,16 @@ mod tests {
                 caller,
                 span,
                 callee_fp,
+            }
+            | ObligationId::PlatformEvent {
+                caller,
+                span,
+                callee_fp,
+            }
+            | ObligationId::TestHandler {
+                caller,
+                span,
+                callee_fp,
             } => (caller.clone(), span.clone(), *callee_fp),
             ObligationId::Publisher(_) => unreachable!("a call-site fixture"),
         };
@@ -6844,6 +7100,8 @@ mod tests {
             ObligationId::CallSite { .. } => ObligationKind::CallSite,
             ObligationId::TableEvent { .. } => ObligationKind::TableEvent,
             ObligationId::Background { .. } => ObligationKind::Background,
+            ObligationId::PlatformEvent { .. } => ObligationKind::PlatformEvent,
+            ObligationId::TestHandler { .. } => ObligationKind::TestHandler,
             ObligationId::Publisher(_) => unreachable!("a call-site fixture"),
         };
         ClassifiedEdge::new(
@@ -10828,5 +11086,242 @@ page 50002 Pg
             "a source-bearing dep must never be reported opaque: {:?}",
             fc.opaque_apps
         );
+    }
+}
+
+/// ENG-691: the program edges of AL a builtin hands over (a platform event's subscribers, a
+/// test's handlers). The platform codeunits are declared in the workspace itself here (the
+/// engine resolves them by number from the caller's app wherever they live; the CLI tests in
+/// `tests/cli/cli_eng691_handed_over_al.rs` put them in a dependency).
+#[cfg(test)]
+mod eng691_tests {
+    use super::*;
+
+    const PLATFORM: &str = r#"codeunit 2000000004 "UI Helper Triggers"
+{
+    [BusinessEvent(false)]
+    procedure GetDefaultRoundingPrecision(var AmountRoundingPrecision: Decimal)
+    begin
+    end;
+}
+
+codeunit 2000000007 "Filter Helper Triggers"
+{
+    [BusinessEvent(false)]
+    procedure MakeTextFilter(var TextFilterText: Text)
+    begin
+    end;
+
+    [BusinessEvent(false)]
+    procedure MakeCodeFilter(var TextFilterText: Text)
+    begin
+    end;
+}
+"#;
+
+    const SUBSCRIBERS: &str = r#"codeunit 50120 "W Subscribers"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"UI Helper Triggers", 'GetDefaultRoundingPrecision', '', false, false)]
+    local procedure OnGetPrecision(var AmountRoundingPrecision: Decimal)
+    begin
+        AmountRoundingPrecision := 0.01;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Filter Helper Triggers", 'MakeTextFilter', '', false, false)]
+    local procedure OnMakeTextFilter(var TextFilterText: Text)
+    begin
+    end;
+}
+"#;
+
+    const CALLS: &str = r#"table 50100 "W Log"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Name; Text[50]) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+codeunit 50121 "R Calls"
+{
+    procedure Go(): Decimal
+    begin
+        exit(Round(1.5));
+    end;
+
+    procedure GoPrecision(): Decimal
+    begin
+        exit(Round(1.5, 0.01));
+    end;
+
+    procedure FilterPlain()
+    var
+        L: Record "W Log";
+    begin
+        L.SetFilter(Name, 'abc*');
+    end;
+
+    procedure FilterToken()
+    var
+        L: Record "W Log";
+    begin
+        L.SetFilter(Name, '%MYTOKEN');
+    end;
+
+    procedure FilterUnseen(F: Text)
+    var
+        L: Record "W Log";
+    begin
+        L.SetFilter(Name, F);
+    end;
+}
+
+codeunit 50130 "H Test"
+{
+    Subtype = Test;
+
+    [Test]
+    [HandlerFunctions('MsgHandler,NotAHandler,Missing')]
+    procedure T()
+    begin
+        Message('hello');
+    end;
+
+    [MessageHandler]
+    procedure MsgHandler(Msg: Text[1024])
+    begin
+    end;
+
+    procedure NotAHandler(Msg: Text[1024])
+    begin
+    end;
+
+    [HandlerFunctions('MsgHandler')]
+    procedure NoTest()
+    begin
+    end;
+}
+"#;
+
+    fn report(with_subscribers: bool) -> ProgramReport {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"id":"69169169-0000-4000-8000-000000000691","name":"W691","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("Platform.al"), PLATFORM).unwrap();
+        std::fs::write(dir.path().join("Calls.al"), CALLS).unwrap();
+        if with_subscribers {
+            std::fs::write(dir.path().join("Subs.al"), SUBSCRIBERS).unwrap();
+        }
+        let inputs = WorkspaceInputs::read(dir.path(), &Default::default());
+        let (_ctx, report, _) = build_program_with_coverage(&inputs).unwrap();
+        assert!(
+            report.coverage.missing.is_empty(),
+            "{:?}",
+            report.coverage.missing
+        );
+        assert!(
+            report.coverage.extra.is_empty(),
+            "{:?}",
+            report.coverage.extra
+        );
+        report
+    }
+
+    /// Each `kind` edge from routine `caller`: its routes' target names, with `true` for a
+    /// route the call only may raise.
+    fn routes_from(r: &ProgramReport, kind: EdgeKind, caller: &str) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = r
+            .edges
+            .iter()
+            .filter(|ce| ce.edge.kind == kind && ce.edge.from.name_lc == caller)
+            .flat_map(|ce| ce.edge.routes.iter())
+            .map(|r| match &r.target {
+                RouteTarget::Routine(id) => (
+                    id.name_lc.to_string(),
+                    r.conditions.contains(&Condition::MayRaise),
+                ),
+                other => (format!("{other:?}"), false),
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The card's `Round` fixture: `Round(x)` raises `GetDefaultRoundingPrecision` and gets a
+    /// second edge to its publisher, under its own obligation, only while an app subscribes;
+    /// `Round(x, 0.01)` raises nothing (probe P2).
+    ///
+    /// Discrimination: TODO record (drop the `graph.platform_event_subscribed` filter in
+    /// `platform_event_routes` -> the no-subscriber row fails; drop the `arity == 1` check ->
+    /// the `GoPrecision` row fails)
+    #[test]
+    fn round_raises_its_event_only_with_one_argument_and_a_subscriber() {
+        let r = report(true);
+        assert_eq!(
+            routes_from(&r, EdgeKind::PlatformEvent, "go"),
+            [("getdefaultroundingprecision".to_string(), false)]
+        );
+        let e = r
+            .edges
+            .iter()
+            .find(|ce| ce.edge.kind == EdgeKind::PlatformEvent)
+            .unwrap();
+        assert_eq!(e.obligation_kind(), ObligationKind::PlatformEvent);
+        assert_eq!(e.edge.shape, DispatchShape::Multicast);
+        assert!(routes_from(&r, EdgeKind::PlatformEvent, "goprecision").is_empty());
+        let none = report(false);
+        assert!(
+            none.edges
+                .iter()
+                .all(|ce| ce.edge.kind != EdgeKind::PlatformEvent),
+            "no app subscribes: the call keeps its one catalog edge"
+        );
+    }
+
+    /// `SetFilter`'s filter events (probe P3): no edge for a literal with no `%` token, an
+    /// edge to the field type's `Make*Filter` for a `%` token, and a may-raise edge for a filter
+    /// text the site does not show. `MakeCodeFilter` has no subscriber: never a route.
+    ///
+    /// Discrimination: TODO record (make `filter_has_token` always true -> the `FilterPlain`
+    /// row fails; read `FilterText::Unseen` as unconditional -> the `FilterUnseen` row fails)
+    #[test]
+    fn setfilter_raises_a_filter_event_for_a_token_or_an_unseen_text() {
+        let r = report(true);
+        assert!(routes_from(&r, EdgeKind::PlatformEvent, "filterplain").is_empty());
+        assert_eq!(
+            routes_from(&r, EdgeKind::PlatformEvent, "filtertoken"),
+            [("maketextfilter".to_string(), false)]
+        );
+        assert_eq!(
+            routes_from(&r, EdgeKind::PlatformEvent, "filterunseen"),
+            [("maketextfilter".to_string(), true)]
+        );
+    }
+
+    /// A test runs each handler its `HandlerFunctions` names that carries a handler attribute,
+    /// in its own codeunit: `NotAHandler` (no `[MessageHandler]`) and `Missing` (no routine)
+    /// bind nothing, and a routine that is no `[Test]` gets no edge.
+    ///
+    /// Discrimination: TODO record (drop the `is_test_handler_attribute` check in
+    /// `bound_test_handlers` -> `notahandler` joins the routes and the row fails)
+    #[test]
+    fn a_test_runs_only_the_handlers_its_attribute_binds() {
+        let r = report(false);
+        assert_eq!(
+            routes_from(&r, EdgeKind::TestHandler, "t"),
+            [("msghandler".to_string(), false)]
+        );
+        let e = r
+            .edges
+            .iter()
+            .find(|ce| ce.edge.kind == EdgeKind::TestHandler)
+            .unwrap();
+        assert_eq!(e.obligation_kind(), ObligationKind::TestHandler);
+        assert!(routes_from(&r, EdgeKind::TestHandler, "notest").is_empty());
     }
 }

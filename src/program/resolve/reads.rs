@@ -57,7 +57,8 @@ use crate::program::resolve::index::{ObjectRefResolution, ResolveIndex};
 /// 4 (ENG-152): interfaces by identity: `bind_interface`, `implementers_of(id)`,
 /// `implementers_for`, `interface_is_or_derives`; `unmapped_enum_implementers` by binding.
 /// 5 (ENG-651): `sets_own_symbols` ([`Query::OwnSymbols`]).
-pub const FACADE_VERSION: u32 = 5;
+/// 6 (ENG-691): `platform_event_subscribed` ([`Query::PlatformEventSubscribed`]).
+pub const FACADE_VERSION: u32 = 6;
 
 /// A run of routines as resolution reads it: one candidate per routine. The
 /// declarations of a split subscriber (`program::split_decls`) are one routine
@@ -167,6 +168,8 @@ pub trait GraphReads {
     fn lookup_pages(&self, id: &ObjectNodeId) -> Option<&[String]>;
     /// Whether `id` is in [`ProgramGraph::own_symbol_objects`].
     fn sets_own_symbols(&self, id: &ObjectNodeId) -> bool;
+    /// Whether publisher `rid` is in [`ProgramGraph::platform_event_subscribed`] (ENG-691).
+    fn platform_event_subscribed(&self, rid: &RoutineNodeId) -> bool;
     /// The raw graph: only for this module's implementations.
     #[doc(hidden)]
     fn raw(&self, token: Token) -> &ProgramGraph;
@@ -370,6 +373,9 @@ impl GraphReads for ProgramGraph {
     }
     fn sets_own_symbols(&self, id: &ObjectNodeId) -> bool {
         self.own_symbol_objects.contains(id)
+    }
+    fn platform_event_subscribed(&self, rid: &RoutineNodeId) -> bool {
+        self.platform_event_subscribed.contains(rid)
     }
     fn raw(&self, _: Token) -> &ProgramGraph {
         self
@@ -631,6 +637,7 @@ pub enum Query {
     ClosedInternalInterface(ObjectNodeId),
     LookupPages(ObjectNodeId),
     OwnSymbols(ObjectNodeId),
+    PlatformEventSubscribed(RoutineNodeId),
     ObjectByNumber(AppRef, ObjectKind, i64),
     ResolveObjectRef(ObjectNodeId, ObjectKind, RefKey),
     ResolveObjectRefStrict(ObjectNodeId, ObjectKind, RefKey),
@@ -782,6 +789,10 @@ impl GraphReads for Recorder<'_> {
     fn sets_own_symbols(&self, id: &ObjectNodeId) -> bool {
         let _g = self.note(Query::OwnSymbols(id.clone()));
         GraphReads::sets_own_symbols(self.graph, id)
+    }
+    fn platform_event_subscribed(&self, rid: &RoutineNodeId) -> bool {
+        let _g = self.note(Query::PlatformEventSubscribed(rid.clone()));
+        GraphReads::platform_event_subscribed(self.graph, rid)
     }
     fn raw(&self, _: Token) -> &ProgramGraph {
         self.graph

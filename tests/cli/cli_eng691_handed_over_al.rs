@@ -1,0 +1,552 @@
+//! ENG-691: the AL a builtin hands over is reached by an edge. A test runs the handlers its
+//! `[HandlerFunctions]` names (`EdgeKind::TestHandler`, the model's `test-handler` edges), and a
+//! builtin that raises a platform event runs the event's subscribers
+//! (`EdgeKind::PlatformEvent`, `platform-event`): `Round(x)` raises
+//! `UI Helper Triggers.GetDefaultRoundingPrecision`, a filter's `%` token a
+//! `Filter Helper Triggers.Make*Filter`. Before ENG-691 no edge reached that AL, so `query
+//! touches` (down and up), the cone and the solver answered a false "no" for its writes.
+//!
+//! The platform codeunits live in a dependency app with source (as Microsoft System ships
+//! them). ENG-679's `UiCaller` (no handler, no subscriber loaded) keeps its `no`: that test is
+//! `cli_eng679_touches_up_decided`, unchanged.
+
+use std::path::Path;
+use std::process::Command;
+
+const P_ID: &str = "69169169-0000-4000-8000-000000000001";
+
+/// The platform codeunits, as `System Codeunits/Triggers` declares them (publishers only).
+const P_SRC: &str = r#"codeunit 2000000004 "UI Helper Triggers"
+{
+    [BusinessEvent(false)]
+    procedure GetDefaultRoundingPrecision(var AmountRoundingPrecision: Decimal)
+    begin
+    end;
+}
+
+codeunit 2000000007 "Filter Helper Triggers"
+{
+    [BusinessEvent(false)]
+    procedure MakeTextFilter(var TextFilterText: Text)
+    begin
+    end;
+}
+"#;
+
+const W_SRC: &str = r#"table 50100 "W Tab"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+table 50101 "W Log"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Name; Text[50]) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+codeunit 50120 "W Subscribers"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"UI Helper Triggers", 'GetDefaultRoundingPrecision', '', false, false)]
+    local procedure OnGetPrecision(var AmountRoundingPrecision: Decimal)
+    var
+        T: Record "W Tab";
+    begin
+        T.Code := 'R';
+        T.Insert();
+        AmountRoundingPrecision := 0.01;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Filter Helper Triggers", 'MakeTextFilter', '', false, false)]
+    local procedure OnMakeTextFilter(var TextFilterText: Text)
+    var
+        T: Record "W Tab";
+    begin
+        T.Code := 'F';
+        T.Insert();
+    end;
+}
+
+codeunit 50121 "R Calls"
+{
+    // The card's fixture: `Round` with no precision raises the event.
+    procedure Go(): Decimal
+    begin
+        exit(Round(1.5));
+    end;
+
+    // A precision given: no event (BC 28.4 probe P2).
+    procedure GoPrecision(): Decimal
+    begin
+        exit(Round(1.5, 0.01));
+    end;
+
+    // A filter with no `%` token: no event (probe P3).
+    procedure FilterPlain()
+    var
+        L: Record "W Log";
+    begin
+        L.SetFilter(Name, 'abc*');
+    end;
+
+    // A `%` token: `MakeTextFilter` on a text field (probe P3).
+    procedure FilterToken()
+    var
+        L: Record "W Log";
+    begin
+        L.SetFilter(Name, '%MYTOKEN');
+    end;
+
+    // The guard row: the raise sits under a parameter its root binds. Outside recursion the
+    // cone's parameter guard drops it; inside a recursive group the literal pass rules it out.
+    procedure GuardDead()
+    begin
+        Guarded(false);
+    end;
+
+    procedure GuardLive()
+    begin
+        Guarded(true);
+    end;
+
+    local procedure Guarded(P: Boolean)
+    var
+        X: Decimal;
+    begin
+        if P then
+            X := Round(1.5);
+    end;
+
+    procedure GuardDeadRec()
+    begin
+        GuardedRec(false, 0);
+    end;
+
+    local procedure GuardedRec(P: Boolean; N: Integer)
+    var
+        X: Decimal;
+    begin
+        if N < 2 then
+            GuardedRec(P, N + 1);
+        if P then
+            X := Round(1.5);
+    end;
+}
+
+codeunit 50130 "H Test"
+{
+    Subtype = Test;
+
+    // The card's fixture: the handler writes, and the runner runs it for the `Message`.
+    [Test]
+    [HandlerFunctions('MsgHandler')]
+    procedure T()
+    begin
+        Message('hello');
+    end;
+
+    [MessageHandler]
+    procedure MsgHandler(Msg: Text[1024])
+    var
+        W: Record "W Tab";
+    begin
+        W.Code := 'H';
+        W.Insert();
+    end;
+
+    // Named in `HandlerFunctions`, but no handler: the runner never calls it.
+    [Test]
+    [HandlerFunctions('NotAHandler')]
+    procedure TNoKind()
+    begin
+    end;
+
+    procedure NotAHandler(Msg: Text[1024])
+    var
+        W: Record "W Tab";
+    begin
+        W.Insert();
+    end;
+}
+"#;
+
+fn write(p: &Path, text: &str) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+fn workspace(root: &Path) -> std::path::PathBuf {
+    write(
+        &root.join("p/app.json"),
+        &format!(
+            r#"{{"id":"{P_ID}","name":"P691","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[]}}"#
+        ),
+    );
+    write(&root.join("p/src/P.al"), P_SRC);
+    let ws = root.join("ws");
+    write(
+        &ws.join("app.json"),
+        &format!(
+            r#"{{"id":"69169169-0000-4000-8000-000000000002","name":"W691","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[{{"id":"{P_ID}","name":"P691","publisher":"t","version":"1.0.0.0"}}]}}"#
+        ),
+    );
+    write(
+        &ws.join("al-sem.dependencies.json"),
+        r#"{"sources":["../p"]}"#,
+    );
+    write(&ws.join("src/W.al"), W_SRC);
+    ws
+}
+
+fn alsem(args: &[&str]) -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(args)
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{args:?}: {e}; {}", String::from_utf8_lossy(&out.stderr)))
+}
+
+fn touches(ws: &str, from: &str, direction: &str) -> serde_json::Value {
+    alsem(&[
+        "query",
+        "touches",
+        ws,
+        "--table",
+        "W Tab",
+        "--from",
+        from,
+        "--direction",
+        direction,
+        "--format",
+        "json",
+    ])["payload"]
+        .clone()
+}
+
+/// Whether `down` says the routine's cone may touch `W Tab`: it touches, or its absence is
+/// not a decided `no`.
+fn down_not_no(d: &serde_json::Value) -> bool {
+    d["down"]["touches"] == true || d["down"]["absence"]["answer"] != "no"
+}
+
+/// The card's two fixtures, down: the test's handler and the subscriber of the event `Round`
+/// raises write `W Tab`, so neither the test nor `Go` answers `no` (touches down follows the
+/// `test-handler` and `platform-event` typed edges: `AbsenceCones` and the cone).
+///
+/// Discrimination: TODO record (emit no `TestHandler` edge in `resolve_file_obligations` ->
+/// the `H Test::T` row says `no`; emit no `PlatformEvent` edge -> the `R Calls::Go` row says
+/// `no`)
+#[test]
+fn down_from_a_test_and_from_round_reaches_the_handed_over_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let ws = ws.to_str().unwrap();
+    for from in ["Codeunit H Test::T", "Codeunit R Calls::Go"] {
+        let d = touches(ws, from, "down");
+        assert!(down_not_no(&d), "{from}: {d:#}");
+        assert_eq!(d["down"]["touches"], true, "{from}: {d:#}");
+    }
+}
+
+/// Up: from the handler's write, the test is a caller (the solver's graph carries the
+/// `test-handler` edge); from the subscriber's, `Go` is.
+///
+/// Discrimination: TODO record (leave `DispatchKind::TestHandler` out of `is_edge_kind_enum`
+/// -> the handler row counts no caller; leave `DispatchKind::PlatformEvent` out -> the
+/// subscriber row counts none)
+#[test]
+fn up_from_the_handed_over_write_reaches_the_test_and_the_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let ws = ws.to_str().unwrap();
+    for from in [
+        "Codeunit H Test::MsgHandler",
+        "Codeunit W Subscribers::OnGetPrecision",
+    ] {
+        let up = touches(ws, from, "up");
+        assert!(
+            up["up"]["transitiveCallers"].as_u64().unwrap_or(0) >= 1,
+            "{from}: {up:#}"
+        );
+        assert!(
+            up["up"]["callersTouching"].as_u64().unwrap_or(0) >= 1,
+            "{from}: {up:#}"
+        );
+    }
+}
+
+/// The guard row (orchestrator): a raise under a guard stays guarded on the new edge. The
+/// platform-event edge leaves from the raising call, and the literal guards are looked up by
+/// that call's id; looked up by the wrong id, the edge reads as unguarded and the subscriber's
+/// write is reached where it cannot run (false reach). `query effects` judges each row's route
+/// after the literal pass (`literalRoute`, as `cli_prove_dead_paths` does):
+/// - `GuardDead` (`Guarded(false)`, no recursion): the cone's parameter guard drops the raise:
+///   `notInCone`;
+/// - `GuardDeadRec` (`GuardedRec(false, 0)`, a recursive group): the literal pass rules it out:
+///   `ruledOut`;
+/// - `GuardLive` (`Guarded(true)`): the route runs: `coneRoute` (the control).
+///
+/// Discrimination: TODO record (look the platform-event edge's guard up by the other id, in
+/// `literal_reach::edge_parts` and in the cone's parameter guard -> `GuardDead` /
+/// `GuardDeadRec` come back `coneRoute`)
+#[test]
+fn a_raise_under_a_guard_stays_guarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let ws = ws.to_str().unwrap();
+    for (routine, status) in [
+        ("R Calls.GuardDead", "notInCone"),
+        ("R Calls.GuardDeadRec", "ruledOut"),
+        ("R Calls.GuardLive", "coneRoute"),
+    ] {
+        let p = alsem(&[
+            "query",
+            "effects",
+            ws,
+            "--routine",
+            routine,
+            "--format",
+            "json",
+            "--deterministic",
+        ])["payload"]
+            .clone();
+        let w_tab = |row: &serde_json::Value| -> bool {
+            row["table"]
+                .as_str()
+                .and_then(|r| p["tables"][r]["name"].as_str())
+                == Some("W Tab")
+        };
+        let rows: Vec<&serde_json::Value> = p["effects"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{routine}: no effects: {p:#}"))
+            .iter()
+            .filter(|r| w_tab(r) && r["op"] == "Insert")
+            .collect();
+        assert_eq!(
+            rows.len(),
+            1,
+            "precondition: {routine} has the subscriber's W Tab insert: {p:#}"
+        );
+        assert_eq!(
+            rows[0]["literalRoute"]["status"], status,
+            "{routine}: {:#}",
+            rows[0]
+        );
+    }
+}
+
+/// What raises nothing keeps its `no`: `Round(x, 0.01)` with a subscriber loaded (probe P2), a
+/// filter with no `%` token (P3), and a test naming a routine that carries no handler
+/// attribute (the runner never calls it).
+///
+/// Discrimination: TODO record (drop the `arity == 1` check in
+/// `member_catalog::platform_events_raised` -> `GoPrecision` stops saying `no`; drop the
+/// `is_test_handler_attribute` check in `bound_test_handlers` -> `TNoKind` stops saying `no`)
+#[test]
+fn what_raises_nothing_keeps_its_no() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let ws = ws.to_str().unwrap();
+    for from in [
+        "Codeunit R Calls::GoPrecision",
+        "Codeunit R Calls::FilterPlain",
+        "Codeunit H Test::TNoKind",
+    ] {
+        let d = touches(ws, from, "down");
+        assert_eq!(d["down"]["touches"], false, "{from}: {d:#}");
+        assert_eq!(d["down"]["absence"]["answer"], "no", "{from}: {d:#}");
+    }
+}
+
+/// A filter with a `%` token raises the text field's `MakeTextFilter`: its subscriber's write
+/// is reached.
+///
+/// Discrimination: TODO record (make `member_catalog::filter_has_token` return false -> the
+/// row says `no`)
+#[test]
+fn a_filter_token_reaches_the_filter_subscriber() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let ws = ws.to_str().unwrap();
+    let d = touches(ws, "Codeunit R Calls::FilterToken", "down");
+    assert_eq!(d["down"]["touches"], true, "{d:#}");
+}
+
+/// The solver (`query effects`) and the digest tree (the capability cone's composed effects)
+/// follow both edges: `Go`'s and the test's effects hold the `W Tab` insert.
+///
+/// Discrimination: TODO record (drop the `platform-event` / `test-handler` arm in
+/// `combined_graph::build_typed_edges` -> the digest rows lose `W Tab`; drop the kinds from
+/// `is_edge_kind_enum` -> the effects rows lose it)
+#[test]
+fn the_solver_and_the_digest_tree_follow_the_new_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let ws = ws.to_str().unwrap();
+    for routine in ["R Calls::Go", "H Test::T"] {
+        let effects = alsem(&[
+            "query",
+            "effects",
+            ws,
+            "--routine",
+            routine,
+            "--format",
+            "json",
+        ]);
+        let summary = effects["payload"]["summary"].to_string();
+        assert!(summary.contains("W Tab"), "effects {routine}: {effects:#}");
+        let digest = alsem(&[
+            "digest",
+            ws,
+            "--routine",
+            routine,
+            "--detail",
+            "--compact=false",
+        ]);
+        // An entry's effects are ids into `payload.effects` (the dictionary holds the table).
+        let p = &digest["payload"];
+        let reaches_w_tab = p["entries"][0]["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e["effect"].as_str())
+            .any(|id| p["effects"][id]["detail"]["resourceDisplay"] == "W Tab");
+        assert!(reaches_w_tab, "digest {routine}: {digest:#}");
+    }
+}
+
+/// The workspace's single-app model (the dependency's platform codeunits are outside it; the
+/// subscribers and handlers are inside).
+fn model(ws: &Path) -> al_sem::program::model::workspace::Model {
+    let inputs = al_sem::program::inputs::WorkspaceInputs::read(ws, &crate::fingerprint_needs());
+    al_sem::program::model::program_calls::assemble_and_resolve_workspace_program(
+        &inputs,
+        false,
+        al_sem::program::model::workspace::AssemblyNeeds::BASE,
+    )
+    .expect("model")
+}
+
+/// The digest tree (`compose_snapshot`'s typed edges) holds each new edge under its own kind:
+/// `Go` -> `OnGetPrecision` as `platform-event`, naming its event
+/// (`getdefaultroundingprecision`), and `T` -> `MsgHandler` as `test-handler`, with no event.
+/// Neither is a table event.
+///
+/// Discrimination: TODO record (map `"platform-event"` and `"test-handler"` to the `_ => break
+/// 'build None` arm of `snapshot::derive_typed_edges` -> both rows go missing; build the
+/// test-handler edge as `SnapshotGraphEdge::TableEvent` -> its kind row fails)
+#[test]
+fn the_digest_tree_holds_each_new_edge_under_its_own_kind() {
+    use al_sem::engine::l5::snapshot::compose_snapshot;
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let snap = compose_snapshot(&model(&ws));
+    let display: std::collections::BTreeMap<&str, &str> = snap
+        .identities
+        .stable_ids
+        .iter()
+        .map(String::as_str)
+        .zip(snap.identities.display_names.iter().map(String::as_str))
+        .collect();
+    let short = |id: &str| {
+        let d = display.get(id).copied().unwrap_or(id);
+        d.rsplit(['.', ':']).next().unwrap_or(d).to_string()
+    };
+    let edges: Vec<(String, String, String, Option<String>)> = snap
+        .typed_edges
+        .iter()
+        .map(|e| {
+            (
+                e.edge_kind().to_string(),
+                short(e.edge_from()),
+                short(e.edge_to().unwrap_or("")),
+                e.edge_event_id().map(str::to_string),
+            )
+        })
+        .collect();
+    let of = |from: &str| -> Vec<&(String, String, String, Option<String>)> {
+        edges.iter().filter(|e| e.1 == from).collect()
+    };
+    let go = of("Go");
+    assert!(
+        go.iter()
+            .any(|(kind, _, to, event)| kind == "platform-event"
+                && to == "OnGetPrecision"
+                && event.as_deref().is_some_and(|ev| ev
+                    .to_ascii_lowercase()
+                    .contains("getdefaultroundingprecision"))),
+        "{go:?}"
+    );
+    let t = of("T");
+    assert!(
+        t.iter().any(|(kind, _, to, event)| kind == "test-handler"
+            && to == "MsgHandler"
+            && event.is_none()),
+        "{t:?}"
+    );
+    assert!(
+        edges.iter().all(|e| e.0 != "table-event"),
+        "no table event in this workspace: {edges:?}"
+    );
+}
+
+/// The capability cone itself (`project_r3a3`, the cone's per-routine facts) of the card's
+/// `R Calls::Go` inherits the subscriber's `W Tab` insert through the `platform-event` edge (via
+/// `event-dispatch`, first hop the event), and the test `H Test::T` its handler's through the
+/// `test-handler` edge (via `call`, first hop the synthetic handler site).
+///
+/// Discrimination: TODO record (drop the `platform-event` / `test-handler` arm in
+/// `combined_graph::build_typed_edges` -> both routines inherit no table write; map
+/// `platform-event` to `call` in `capability_via_for_edge_kind` -> the `Go` via row fails)
+#[test]
+fn the_cone_of_go_and_of_the_test_reaches_the_handed_over_write() {
+    use al_sem::engine::l4::capability_cone::project_r3a3;
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let m = model(&ws);
+    let cone = project_r3a3(&m);
+    let stable = |name: &str| {
+        m.workspace
+            .routines
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("routine {name}"))
+            .stable_routine_id
+            .clone()
+    };
+    let inherited = |name: &str| {
+        let id = stable(name);
+        cone.summaries
+            .iter()
+            .find(|s| s.routine_id == id)
+            .unwrap_or_else(|| panic!("no cone for {name} ({id})"))
+            .capability_facts_inherited
+            .clone()
+    };
+    let go = inherited("Go");
+    assert!(
+        go.iter().any(|f| f.resource_kind == "table"
+            && f.op.eq_ignore_ascii_case("insert")
+            && f.via == "event-dispatch"
+            && f.witness_first_hop_event_id.as_deref().is_some_and(|ev| ev
+                .to_ascii_lowercase()
+                .contains("getdefaultroundingprecision"))),
+        "{go:#?}"
+    );
+    let t = inherited("T");
+    assert!(
+        t.iter().any(|f| f.resource_kind == "table"
+            && f.op.eq_ignore_ascii_case("insert")
+            && f.via == "call"
+            && f.witness_first_hop_operation_id
+                .as_deref()
+                .is_some_and(|op| op.to_ascii_lowercase().contains("#handler#msghandler"))),
+        "{t:#?}"
+    );
+}

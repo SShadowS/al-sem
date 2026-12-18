@@ -4,7 +4,7 @@ use al_syntax::IdentifierFoldExt;
 use al_syntax::ir::ObjectKind;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::program::node::{AppRef, AppRegistry, ObjKey, ObjectNodeId};
+use crate::program::node::{AppRef, AppRegistry, ObjKey, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{InterfaceRef, ObjectNode, RoutineNode};
 use crate::program::node_set::NodeSet;
 use crate::program::topology::DependencyGraph;
@@ -89,6 +89,11 @@ pub struct ProgramGraph {
     /// (`#define`/`#undef`, per file in AL). Their `#if` conditions do not read the app's
     /// symbols, so no build comparison with another file holds. Empty for dependencies.
     pub own_symbol_objects: HashSet<ObjectNodeId>,
+    /// ENG-691: the publisher routines of the platform events a builtin raises
+    /// (`member_catalog::PLATFORM_EVENT_EDGES`) that some loaded app subscribes to
+    /// (`build::platform_event_subscriptions`). A builtin call gets its `PlatformEvent` edge
+    /// only to these. Empty in test graphs that do not build it.
+    pub platform_event_subscribed: HashSet<RoutineNodeId>,
     /// Per-app dependency-ABI ingest diagnostics (Tier-1 remediation, H-3):
     /// one entry per SymbolOnly dep whose `SymbolReference.json` could not
     /// be read or parsed. Previously this signal (`SymbolReferenceAbi::

@@ -123,6 +123,7 @@
 15 src/program/resolve/full.rs
 6 src/program/resolve/index.rs
 1 src/program/resolve/interface_holder.rs
+4 src/program/resolve/member_catalog.rs
 4 src/program/resolve/method_id.rs
 58 src/program/resolve/receiver.rs
 10 src/program/resolve/resolver.rs

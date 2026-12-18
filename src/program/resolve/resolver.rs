@@ -334,7 +334,7 @@ fn written_record(text: &str) -> Option<(Vec<String>, bool)> {
 /// - If the routine is NOT in the `DeclSurface` (integration gap on a source-bearing tier):
 ///   `Evidence::Unknown` + `Witness::None`.  Surface this as Unknown so the gap shows up
 ///   in `real_unknown_rate` rather than being silently hidden.
-fn make_routine_route(
+pub(crate) fn make_routine_route(
     rid: &RoutineNodeId,
     obj_tier: TrustTier,
     surface: &dyn SurfaceReads,
@@ -6185,6 +6185,7 @@ mod tests {
             no_implicit_with_apps: Default::default(),
             compiled_symbols: Default::default(),
             own_symbol_objects: Default::default(),
+            platform_event_subscribed: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         }

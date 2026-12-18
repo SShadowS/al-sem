@@ -732,6 +732,8 @@ fn canonical_to_golden_key(e: &CanonicalEdge) -> GoldenSiteKey {
             EdgeKind::EventFlow => 3,
             EdgeKind::BackgroundStart => 4,
             EdgeKind::TableEvent => 5,
+            EdgeKind::PlatformEvent => 6,
+            EdgeKind::TestHandler => 7,
         },
         unit: e.site.span.unit.to_string(),
         line: e.site.span.start.line,

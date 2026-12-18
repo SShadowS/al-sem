@@ -115,6 +115,42 @@ because `scripts/cdo-gate` is itself keyed by content.
   own process group, which is killed whole when the test drops it (`cdo_slot::Reap`/`owned`, the
   pattern `before_after` already uses). Tests only.
 
+### Fixed (ENG-691: the AL a builtin hands over is reached by an edge)
+
+- Two kinds of AL run inside a builtin call, and no edge reached them, so `query touches` (down
+  and up), the capability cone and the solver gave a false "no" for their writes: a test's
+  handlers, and the subscribers of a platform event a builtin raises.
+  - **Test handlers.** A `[Test]` routine now has an edge to each handler its
+    `[HandlerFunctions('A,B')]` names (`EdgeKind::TestHandler`; the model's `test-handler`
+    edges). A name binds only to a routine of the same codeunit that carries a handler attribute
+    (`[MessageHandler]`, `[ConfirmHandler]`, ...): `member_catalog::bound_test_handlers`. BC 28.4
+    fails a test whose named handler never ran, so a passing test runs each one. `alsem graph` and
+    `digest --tests` keep their own name-only binding (the kind check would change their output).
+  - **Platform events.** A builtin call that raises a platform codeunit's event now has a second
+    edge to that event's publisher (`EdgeKind::PlatformEvent`), and the model one edge per
+    subscriber (`platform-event`), only when a loaded app subscribes. The builtins and when they
+    raise (BC 28.4 probes, `member_catalog::PLATFORM_EVENT_EDGES`): `Round(x)` with no precision
+    (`UI Helper Triggers.GetDefaultRoundingPrecision`; `Round(x, 0.01)` raises nothing),
+    `CaptionClassTranslate`, and `Record.SetFilter` / `FieldRef.SetFilter` when the filter text
+    holds a `%` token that is no `%1`-style placeholder (`Filter Helper Triggers.Make*Filter` of
+    the field's type, every one when the type is not known). A filter text the call does not show
+    may raise it: that route carries the new condition `MayRaise` (not by default).
+  - `GlobalLanguage` and `WindowsLanguage` raise no event (probe): they left
+    `BUILTINS_RAISING_PLATFORM_EVENTS` and are classed as their kind's in-memory settings. The
+    write-transaction class of `Record.SetFilter` is unchanged.
+  - `alsem graph` adds the via `platformEvent` and the condition `mayRaise` (both additive; its
+    condition mask is 16 bits now; bc-dev-mcp 0.5.0 reads `conditions` as plain strings). The
+    reads facade version is 6 (`platform_event_subscribed`).
+  - **The call-graph histogram's totals grow where these edges exist.** It counts every
+    obligation edge (`EventFlow`, `TableEvent` and `BackgroundStart` already count), so the new
+    `TestHandler` and `PlatformEvent` edges count too, as resolved. On a test app, or a workspace
+    whose apps subscribe to a platform event, `total` and `resolvedSource` (`aldump
+    --program-call-graph-stats`, `alsem graph`'s `meta.histogram`) rise by the edges added, and
+    the real-unknown rate falls by arithmetic, not by any call being resolved: the test-selection
+    fixture's goes from 38 resolved of 51 to 39 of 52. CDO and DO Cloud have neither (no test,
+    no subscriber visible), so theirs do not move.
+  - Measurements: pending (BA on CDO and DO Cloud, expected no move; DO Test workspace; speed).
+
 ### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
 
 - ENG-662 read a page, report or table procedure that may be absent from the call's build (its

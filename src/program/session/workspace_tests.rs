@@ -747,6 +747,75 @@ fn own_symbol_directives_follow_edits(mode: MemoryMode) {
     assert_eq!(r.class, ChangeClass::Declaration);
 }
 
+/// ENG-691: a builtin's platform-event edge exists only while a loaded app subscribes
+/// (`ProgramGraph::platform_event_subscribed`), so a subscriber added in ANOTHER file must give
+/// the unchanged caller's file its `PlatformEvent` edge (and the model its `platform-event`
+/// call edge), and removing it must take them away, exactly as a cold build does. The edit is a
+/// declaration change (S): the subscriber attribute is in the projection. The platform codeunit
+/// is declared in the workspace here (resolved by number from the caller's app, as from a
+/// package).
+///
+/// Discrimination: TODO record (leave a routine's `event_subscribers` out of the declaration
+/// projection, so the edit reads as B and `Round.Codeunit.al`'s retained resolution is reused ->
+/// "a subscriber added: program differs from cold"; drop the `platform_event_subscribed` read in
+/// `platform_event_routes` -> the first precondition fails)
+fn platform_event_edges_follow_a_subscriber_edit(mode: MemoryMode) {
+    use crate::program::model::taxonomy::DispatchKind;
+    use crate::program::resolve::edge::EdgeKind;
+    const PLATFORM: &str = "codeunit 2000000004 \"UI Helper Triggers\"\n{\n    [BusinessEvent(false)]\n    procedure GetDefaultRoundingPrecision(var AmountRoundingPrecision: Decimal)\n    begin\n    end;\n}\n";
+    const ROUND: &str = "codeunit 50691 \"R Calls\"\n{\n    procedure Go(): Decimal\n    begin\n        exit(Round(1.5));\n    end;\n}\n";
+    const SUBS: &str = "codeunit 50692 \"R Subs\"\n{\n    local procedure OnGetPrecision(var AmountRoundingPrecision: Decimal)\n    begin\n        AmountRoundingPrecision := 0.01;\n    end;\n}\n";
+    const ATTR: &str = "    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"UI Helper Triggers\", 'GetDefaultRoundingPrecision', '', false, false)]\n";
+    let ws = Ws::new(&[
+        ("Platform.Codeunit.al", PLATFORM),
+        ("Round.Codeunit.al", ROUND),
+        ("Subs.Codeunit.al", SUBS),
+    ]);
+    // The cold build's PlatformEvent program edges from `Go` and its model edges.
+    let cold = |ws: &Ws| {
+        let inputs = ws.inputs();
+        let p = ResolvedProgram::build(&inputs, ProgramScope::CrossApp).expect("cold program");
+        let program = p
+            .body()
+            .all_edges()
+            .filter(|e| e.edge.kind == EdgeKind::PlatformEvent && e.edge.from.name_lc == "go")
+            .count();
+        let x =
+            assemble_and_resolve_cross_app_program(&inputs, false, COMPARED).expect("cold model");
+        let model = x
+            .resolved
+            .calls
+            .edges
+            .iter()
+            .filter(|e| e.dispatch_kind == DispatchKind::PlatformEvent)
+            .count();
+        (program, model)
+    };
+    assert_eq!(cold(&ws), (0, 0), "precondition: no subscriber, no edge");
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.edit(
+        "Subs.Codeunit.al",
+        "    local procedure OnGetPrecision",
+        &format!("{ATTR}    local procedure OnGetPrecision"),
+    );
+    assert_eq!(
+        cold(&ws),
+        (1, 1),
+        "precondition: the subscriber gives `Go` its edge"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "a subscriber added");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    ws.write("Subs.Codeunit.al", SUBS);
+    assert_eq!(
+        cold(&ws),
+        (0, 0),
+        "precondition: the edge goes with the subscriber"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "the subscriber removed");
+    assert_eq!(r.class, ChangeClass::Declaration);
+}
+
 /// The harness itself: two cold builds of one workspace give the same text
 /// (so a difference below is the session's, not the build's), and the first
 /// refresh is a cold build (P).
@@ -2644,6 +2713,7 @@ macro_rules! in_both_modes {
 
 in_both_modes!(
     own_symbol_directives_follow_edits,
+    platform_event_edges_follow_a_subscriber_edit,
     first_refresh_is_cold_and_the_texts_are_deterministic,
     body_edit_reuses_every_other_resolution,
     newline_before_a_callee_moves_every_witness,

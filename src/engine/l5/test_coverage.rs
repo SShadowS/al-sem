@@ -653,6 +653,15 @@ impl CoverageGraph {
         }
 
         for e in snap.typed_edges.iter() {
+            // ENG-691: a test's handlers are bound above by this module's own
+            // `[HandlerFunctions]` rule; the engine's `test-handler` edges (a kind-checked
+            // binding) would add each a second time. ENG-714 moves this module onto that one rule.
+            if matches!(
+                e,
+                crate::engine::l5::snapshot::SnapshotGraphEdge::TestHandler { .. }
+            ) {
+                continue;
+            }
             let from = e.edge_from();
             match e.edge_to() {
                 Some(to) => {

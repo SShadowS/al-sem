@@ -825,7 +825,7 @@ pub fn is_code_call_site(g: &SitedGraph, s: SiteIx) -> bool {
         Boundary::Sync | Boundary::Run | Boundary::TriggerOf { .. } => {
             matches!(
                 site.via(),
-                "call" | "interface" | "run" | "implicitTrigger" | "tableEvent"
+                "call" | "interface" | "run" | "implicitTrigger" | "tableEvent" | "platformEvent"
             )
         }
         Boundary::EventDispatch => site.via() == "eventFlow",

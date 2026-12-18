@@ -1913,6 +1913,8 @@ fn direct_callees(
         .edges
         .iter()
         .filter(|e| e.from == r.id)
+        // ENG-691: a platform event's subscriber is no callee of the builtin's site.
+        .filter(|e| e.dispatch_kind != DispatchKind::PlatformEvent)
         .filter_map(|e| {
             let run = matches!(
                 e.dispatch_kind,

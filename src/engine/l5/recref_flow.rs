@@ -461,6 +461,9 @@ impl<'a> RecRefFlow<'a> {
                     builtin_sites.insert(e.callsite_id.as_str());
                     continue;
                 }
+                // ENG-691: a builtin's platform-event subscriber (keyed by the builtin's call
+                // site) and a test's handler take none of the call's arguments: no target.
+                DispatchKind::PlatformEvent | DispatchKind::TestHandler => continue,
                 _ => {}
             }
             match e.to.as_deref().and_then(|to| rows_by_id.get(to)) {
@@ -4020,5 +4023,143 @@ codeunit 50685 "LR Cycle"
         src.push_str(&leaf("F31", "W"));
         src.push_str("}\n");
         src
+    }
+}
+
+/// ENG-691: a builtin's platform-event edge is keyed by the builtin's own call site (where the
+/// call's guards are recorded), but the subscriber takes none of the call's arguments: it is no
+/// target of the call. The real events' subscribers take a Decimal or a Text, never a RecordRef,
+/// so a black-box G34 flow has nothing to carry; this pins the targets map itself.
+#[cfg(test)]
+mod eng691_tests {
+    use super::*;
+
+    const SOURCE: &str = r#"codeunit 2000000004 "UI Helper Triggers"
+{
+    [BusinessEvent(false)]
+    procedure GetDefaultRoundingPrecision(var AmountRoundingPrecision: Decimal)
+    begin
+    end;
+}
+
+codeunit 2000000007 "Filter Helper Triggers"
+{
+    [BusinessEvent(false)]
+    procedure MakeTextFilter(var TextFilterText: Text)
+    begin
+    end;
+}
+
+table 50691 "PE Log"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Name; Text[50]) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+codeunit 50692 "PE Subs"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"UI Helper Triggers", 'GetDefaultRoundingPrecision', '', false, false)]
+    local procedure OnPrecision(var AmountRoundingPrecision: Decimal)
+    begin
+        AmountRoundingPrecision := 0.01;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Filter Helper Triggers", 'MakeTextFilter', '', false, false)]
+    local procedure OnTextFilter(var TextFilterText: Text)
+    begin
+    end;
+}
+
+codeunit 50693 "PE Calls"
+{
+    procedure Go(var R: RecordRef): Decimal
+    begin
+        R.Open(50691);
+        exit(Round(1.5));
+    end;
+
+    procedure Filter(var R: RecordRef)
+    var
+        L: Record "PE Log";
+    begin
+        R.Open(50691);
+        L.SetFilter(Name, '%MYTOKEN');
+    end;
+}
+"#;
+
+    /// For each raising call (`Round(1.5)` in `Go`, the `%MYTOKEN` `SetFilter` in `Filter`): the
+    /// model holds its platform-event edge at the call's site id (the precondition), and
+    /// `RecRefFlow`'s targets of that site do not hold the subscriber.
+    ///
+    /// Discrimination: TODO record (remove the PlatformEvent/TestHandler skip in RecRefFlow::new's
+    /// targets loop -> the subscriber is a target of the call)
+    #[test]
+    fn a_platform_event_subscriber_is_no_target_of_the_raising_call() {
+        use crate::program::model::taxonomy::DispatchKind;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            r#"{"id":"e6910691-0000-4000-8000-000000000691","name":"ENG691","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("src/Flow.al"), SOURCE).unwrap();
+        let (base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+            tmp.path(),
+            crate::engine::l4::cone_derived::WitnessScope::All,
+        );
+        let model = &base.resolved;
+        let flow = RecRefFlow::new(
+            model,
+            &tree.typed_edges,
+            tree.builtin_callsites(),
+            KeptElsewhere::Nothing,
+        );
+        let routines = &model.workspace.routines;
+        let row = |name: &str| {
+            routines
+                .iter()
+                .position(|r| r.name == name)
+                .unwrap_or_else(|| panic!("precondition: {name} is a model routine"))
+        };
+        // The raising site's id: `Round`'s call site; `L.SetFilter` is a record operation (no
+        // call site), keyed by its operation id.
+        let go = &routines[row("Go")];
+        let round = go
+            .call_sites
+            .iter()
+            .find(|c| c.callee_text == "Round")
+            .expect("precondition: Go calls Round")
+            .id
+            .as_str();
+        let filter = &routines[row("Filter")];
+        let set_filter = filter
+            .record_operations
+            .iter()
+            .find(|o| o.op == "SetFilter")
+            .expect("precondition: Filter calls SetFilter")
+            .id
+            .as_str();
+        for (site, subscriber) in [(round, "OnPrecision"), (set_filter, "OnTextFilter")] {
+            let sub = row(subscriber);
+            assert!(
+                model.calls.edges.iter().any(|e| {
+                    e.dispatch_kind == DispatchKind::PlatformEvent
+                        && e.callsite_id == site
+                        && e.to.as_deref() == Some(routines[sub].id.as_str())
+                }),
+                "precondition: {site} raises {subscriber}'s event at its site"
+            );
+            assert!(
+                !flow.targets.get(site).is_some_and(|t| t.contains(&sub)),
+                "{site}: {:?}",
+                flow.targets.get(site)
+            );
+        }
     }
 }

@@ -337,6 +337,10 @@ pub fn program_sites(edges: &[CanonicalEdge]) -> BTreeMap<Site, BTreeSet<Target>
             // compiler has no edge to compare a record op's table-event edge
             // with, so it is left out too.
             EdgeKind::TableEvent => continue,
+            // ENG-691: nor a builtin's platform event (the compiler graph ends the call at its
+            // built-in node), nor a test's handlers (the runner binds them, not a call):
+            // nothing to compare either with.
+            EdgeKind::PlatformEvent | EdgeKind::TestHandler => continue,
         };
         let targets: BTreeSet<Target> = e
             .targets

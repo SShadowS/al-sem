@@ -684,13 +684,7 @@ pub fn builtin_may_open_unmodelled_write_txn(
 /// ([`BUILTINS_RAISING_PLATFORM_EVENTS`]: `Round`). That AL is code, reached by no edge yet:
 /// ENG-691.
 pub fn builtin_may_write_unmodelled_table(b: &BuiltinId) -> bool {
-    let id = match b.0.split_once("::") {
-        Some(_) => b.0.clone(),
-        None => ["System", "Dialog", "Database", "Text", "Session"]
-            .iter()
-            .find(|k| framework_kind_of_prefix(k).is_some_and(|fk| framework_lookup(&fk, &b.0)))
-            .map_or_else(|| b.0.clone(), |k| format!("{k}::{}", b.0)),
-    };
+    let id = qualified_builtin_id(b);
     let hands_over = BUILTINS_RAISING_PLATFORM_EVENTS
         .iter()
         .any(|(x, _)| *x == id)
@@ -698,6 +692,19 @@ pub fn builtin_may_write_unmodelled_table(b: &BuiltinId) -> bool {
             .iter()
             .any(|(_, ids)| ids.contains(&id.as_str()));
     !hands_over && builtin_write_txn_class(b).is_none_or(|c| c == WriteTxnClass::Unmodelled)
+}
+
+/// The `Kind::method` spelling of builtin `b`: a bare global name takes the first of the
+/// bare-callable kinds that has it (as [`builtin_write_txn_class`] reads it); any other id is
+/// itself.
+fn qualified_builtin_id(b: &BuiltinId) -> String {
+    match b.0.split_once("::") {
+        Some(_) => b.0.clone(),
+        None => ["System", "Dialog", "Database", "Text", "Session"]
+            .iter()
+            .find(|k| framework_kind_of_prefix(k).is_some_and(|fk| framework_lookup(&fk, &b.0)))
+            .map_or_else(|| b.0.clone(), |k| format!("{k}::{}", b.0)),
+    }
 }
 
 /// The bare-callable kinds [`builtin_write_txn_class`] looks a global name up in.
@@ -729,6 +736,12 @@ fn framework_kind_of_prefix(prefix: &str) -> Option<FrameworkKind> {
 /// are raised by the client, login, install, upgrade or a report or page run,
 /// never by a catalog builtin outside the `Unmodelled` kinds. "(doubtful)":
 /// the builtin is not known to raise it.
+///
+/// ENG-691 (BC 28.4 probe): `GlobalLanguage` and `WindowsLanguage` raise nothing, so they left
+/// the list. The edges to the subscribers come from their own table,
+/// [`PLATFORM_EVENT_EDGES`]: this list only classes the write transaction (and ENG-679's
+/// `hands_over`), so `Record.SetFilter`, which raises a filter event too, stays off it (on it,
+/// every `SetFilter` would open an unmodelled write transaction).
 pub const BUILTINS_RAISING_PLATFORM_EVENTS: &[(&str, &str)] = &[
     (
         "System::captionclasstranslate",
@@ -739,16 +752,8 @@ pub const BUILTINS_RAISING_PLATFORM_EVENTS: &[(&str, &str)] = &[
         "UI Helper Triggers.GetDefaultRoundingPrecision (no precision given)",
     ),
     (
-        "System::globallanguage",
-        "UI Helper Triggers.GetApplicationLanguage (doubtful)",
-    ),
-    (
-        "System::windowslanguage",
-        "UI Helper Triggers.GetApplicationLanguage (doubtful)",
-    ),
-    (
         "FieldRef::setfilter",
-        "Filter Helper Triggers.Make*Filter, filter tokens (doubtful)",
+        "Filter Helper Triggers.Make*Filter, a filter with a `%` token",
     ),
     (
         "FilterPageBuilder::runmodal",
@@ -841,6 +846,217 @@ pub const TEST_HANDLERS: &[(&str, &[&str])] = &[
 /// Whether lowercase attribute `name` is one of [`TEST_HANDLERS`].
 pub fn is_test_handler_attribute(name: &str) -> bool {
     TEST_HANDLERS.iter().any(|(a, _)| *a == name)
+}
+
+/// ENG-691: the handlers `test` runs, the ONE home of the binding. A `[Test]` routine's
+/// `[HandlerFunctions('A,B')]` names, folded, each bound to the routines of the SAME object
+/// (`obj`, the test's own) of that name that carry a [`TEST_HANDLERS`] attribute (any kind: the
+/// list does not say which UI call a name is for). A name with no such routine binds nothing
+/// (the runner fails the test, "UI handlers were not executed"). The test runner fails a test
+/// whose named handler never ran (BC 28.4 probe P1), so each bound handler runs in a passing
+/// test. Returns the first `HandlerFunctions` argument (the edge's site) and the indexes of
+/// the bound routines in `obj.routines`; `None` for a routine that is no test or binds none.
+///
+/// `impact_graph` (`testHandler`) and `l5::test_coverage` keep their own name-only binding:
+/// the kind check would change their output (a named routine with no handler attribute).
+pub fn bound_test_handlers(
+    file: &al_syntax::ir::AlFile,
+    obj: &al_syntax::ir::ObjectDecl,
+    test: &al_syntax::ir::RoutineDecl,
+) -> Option<(al_syntax::ir::ExprId, Vec<usize>)> {
+    if !test
+        .attributes
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("test"))
+    {
+        return None;
+    }
+    let mut site = None;
+    let mut names: Vec<String> = Vec::new();
+    for a in test
+        .attributes_parsed
+        .iter()
+        .filter(|a| a.name.eq_ignore_ascii_case("handlerfunctions"))
+    {
+        let Some(list) = crate::program::impact_graph::facts::first_string_arg(file, a) else {
+            continue;
+        };
+        site = site.or(a.args.first().copied());
+        names.extend(crate::program::impact_graph::facts::handler_names(&list));
+    }
+    let bound: Vec<usize> = obj
+        .routines
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            let name = crate::program::resolve::receiver::unquote_identifier(&r.name);
+            names
+                .iter()
+                .any(|n| al_syntax::eq_fold_identifier(&name, n))
+                && r.attributes
+                    .iter()
+                    .any(|a| is_test_handler_attribute(&a.to_ascii_lowercase()))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    Some((site?, bound)).filter(|(_, b)| !b.is_empty())
+}
+
+/// ENG-691: `UI Helper Triggers`, the platform codeunit whose events `Round` and
+/// `CaptionClassTranslate` raise (Microsoft System, `System Codeunits/Triggers`).
+pub const UI_HELPER_TRIGGERS: i64 = 2_000_000_004;
+/// ENG-691: `Filter Helper Triggers`, whose `Make*Filter` events a filter's `%` token raises.
+pub const FILTER_HELPER_TRIGGERS: i64 = 2_000_000_007;
+
+/// When a builtin of [`PLATFORM_EVENT_EDGES`] raises its event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RaiseWhen {
+    /// Called with exactly one argument (`Round(x)`; `Round(x, 0.01)` raises nothing and
+    /// `Round(x, 0)` is a run-time error: BC 28.4 probe P2).
+    OneArgument(&'static str),
+    /// Every call.
+    Always(&'static str),
+    /// A filter text (argument `filter`) holding a `%` token that is no `%<digit>` placeholder
+    /// raises the `Make*Filter` event of the filtered field's type (argument `field`, `None`: the
+    /// receiver is the field). Probe P3: `MakeTextFilter` on a text field, `MakeCodeFilter` on a
+    /// code field, `MakeDateFilter` on a date field, raised even when the token is then refused;
+    /// `t`, `abc*`, `1..5` and `('%1', 'abc')` raise nothing.
+    FilterToken { filter: usize, field: Option<usize> },
+}
+
+/// ENG-691: the builtins whose call raises a platform event, with the publishing codeunit
+/// ([`UI_HELPER_TRIGGERS`], [`FILTER_HELPER_TRIGGERS`]) and when: the platform-event EDGES
+/// (`EdgeKind::PlatformEvent`), apart from [`BUILTINS_RAISING_PLATFORM_EVENTS`] (the write
+/// transaction's class). The report layout members stay out until a probe decides them
+/// (ENG-705).
+pub const PLATFORM_EVENT_EDGES: &[(&str, i64, RaiseWhen)] = &[
+    (
+        "System::round",
+        UI_HELPER_TRIGGERS,
+        RaiseWhen::OneArgument("getdefaultroundingprecision"),
+    ),
+    (
+        "System::captionclasstranslate",
+        UI_HELPER_TRIGGERS,
+        RaiseWhen::Always("captionclasstranslate"),
+    ),
+    (
+        "Record::setfilter",
+        FILTER_HELPER_TRIGGERS,
+        RaiseWhen::FilterToken {
+            filter: 1,
+            field: Some(0),
+        },
+    ),
+    (
+        "FieldRef::setfilter",
+        FILTER_HELPER_TRIGGERS,
+        RaiseWhen::FilterToken {
+            filter: 0,
+            field: None,
+        },
+    ),
+];
+
+/// The `Make*Filter` events of [`FILTER_HELPER_TRIGGERS`], folded.
+const FILTER_EVENTS: &[&str] = &[
+    "makecodefilter",
+    "makedatefilter",
+    "makedatetimefilter",
+    "makeintfilter",
+    "maketextfilter",
+    "maketimefilter",
+];
+
+/// Whether folded `event` is an event [`PLATFORM_EVENT_EDGES`] can raise (the build's
+/// subscription scan reads it before resolving a publisher).
+#[must_use]
+pub fn is_platform_edge_event(event: &str) -> bool {
+    FILTER_EVENTS.contains(&event)
+        || PLATFORM_EVENT_EDGES.iter().any(|(_, _, w)| {
+            matches!(w, RaiseWhen::OneArgument(e) | RaiseWhen::Always(e) if *e == event)
+        })
+}
+
+/// A filter argument as the call site shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterText<'a> {
+    /// A text literal, as written (quotes included).
+    Literal(&'a str),
+    /// Anything else (a variable, a label, an expression): its value is not seen.
+    Unseen,
+}
+
+/// Whether literal filter text `text` holds a `%` token other than a `%<digit>` placeholder.
+/// A `%` followed by anything else (a letter, a space, the end) counts: it may be a token.
+#[must_use]
+pub fn filter_has_token(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.iter()
+        .enumerate()
+        .any(|(i, c)| *c == b'%' && !b.get(i + 1).is_some_and(u8::is_ascii_digit))
+}
+
+/// The `Make*Filter` event of a field of type `type_text` (folded prefix: `Text[30]`, `Code[20]`,
+/// `Date`, ...); `None` for a type no filter event serves (`Decimal`, `Option`, ...). Probed:
+/// text, code, date (P3); `DateTime`, `Time`, `Integer` / `BigInteger` follow the publishers'
+/// names, not probed.
+fn filter_event_of_type(type_text: &str) -> Option<&'static str> {
+    let t = type_text.trim().to_ascii_lowercase();
+    let is = |p: &str| {
+        t.strip_prefix(p)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['[', ' ']))
+    };
+    Some(if is("text") {
+        "maketextfilter"
+    } else if is("code") {
+        "makecodefilter"
+    } else if is("datetime") {
+        "makedatetimefilter"
+    } else if is("date") {
+        "makedatefilter"
+    } else if is("time") {
+        "maketimefilter"
+    } else if is("integer") || is("biginteger") {
+        "makeintfilter"
+    } else {
+        return None;
+    })
+}
+
+/// ENG-691: the platform events a call of builtin `b` with `arity` arguments raises: the
+/// publishing codeunit ([`PLATFORM_EVENT_EDGES`]) and each event (folded) with whether it only
+/// MAY be raised (a filter text the site does not show, or a field type it does not know: then
+/// every `Make*Filter`, of which one runs). `filter(i)` is argument `i` as a filter
+/// ([`FilterText`]; `None`: no such argument), `field_type(i)` the type text of the field
+/// argument `i` names (`None`: unknown). `None`: the call raises nothing.
+pub fn platform_events_raised<'t>(
+    b: &BuiltinId,
+    arity: usize,
+    filter: impl Fn(usize) -> Option<FilterText<'t>>,
+    field_type: impl Fn(usize) -> Option<String>,
+) -> Option<(i64, Vec<(&'static str, bool)>)> {
+    let id = qualified_builtin_id(b);
+    let (_, codeunit, when) = PLATFORM_EVENT_EDGES.iter().find(|(x, _, _)| *x == id)?;
+    let events = match *when {
+        RaiseWhen::OneArgument(e) => (arity == 1).then(|| vec![(e, false)])?,
+        RaiseWhen::Always(e) => vec![(e, false)],
+        RaiseWhen::FilterToken {
+            filter: fi,
+            field: fa,
+        } => {
+            let unseen = match filter(fi)? {
+                FilterText::Literal(text) if !filter_has_token(text) => return None,
+                FilterText::Literal(_) => false,
+                FilterText::Unseen => true,
+            };
+            match fa.and_then(&field_type) {
+                Some(t) => vec![(filter_event_of_type(&t)?, unseen)],
+                None => FILTER_EVENTS.iter().map(|e| (*e, true)).collect(),
+            }
+        }
+    };
+    Some((*codeunit, events))
 }
 
 /// The class of member `m` of the catalog kind named `kind` (the `BuiltinId`
@@ -1044,8 +1260,10 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
             | "exportobjects"
             | "importobjects"
             | "importstreamwithurlaccess" => Unmodelled,
-            // `CaptionClassTranslate`, `Round`, `GlobalLanguage`, `WindowsLanguage`:
-            // [`BUILTINS_RAISING_PLATFORM_EVENTS`].
+            // `CaptionClassTranslate`, `Round`: [`BUILTINS_RAISING_PLATFORM_EVENTS`].
+            // ENG-691: `GlobalLanguage` (read or set: an in-memory session setting) and
+            // `WindowsLanguage` raise no event (BC 28.4 probe).
+            "globallanguage" | "windowslanguage" => NoDb,
             "abs"
             | "applicationpath"
             | "arraylen"
@@ -1810,6 +2028,129 @@ mod tests {
         ));
         assert_eq!(class("commit"), Some(WriteTxnClass::ModelledWrite));
         assert_eq!(class("modify"), Some(WriteTxnClass::Unmodelled));
+    }
+
+    /// ENG-691 (the orchestrator's row): `Record.SetFilter` raises a filter event, but its
+    /// write-transaction class stays master's (`Record`, opening no unmodelled write
+    /// transaction): its edges come from [`PLATFORM_EVENT_EDGES`], never from
+    /// [`BUILTINS_RAISING_PLATFORM_EVENTS`]. `GlobalLanguage` / `WindowsLanguage` left that list
+    /// (BC 28.4: they raise nothing) for their kind's class.
+    ///
+    /// Discrimination: TODO record (add Record::setfilter to BUILTINS_RAISING_PLATFORM_EVENTS -> this row fails)
+    #[test]
+    fn record_setfilter_write_txn_class_is_unchanged() {
+        let b = BuiltinId("Record::setfilter".into());
+        assert_eq!(builtin_write_txn_class(&b), Some(WriteTxnClass::Record));
+        assert!(!builtin_may_open_unmodelled_write_txn(&b, &[]));
+        assert!(!builtin_may_write_unmodelled_table(&b));
+        for s in ["globallanguage", "windowslanguage"] {
+            assert_eq!(
+                builtin_write_txn_class(&BuiltinId(s.into())),
+                Some(WriteTxnClass::NoAlCodeNoDatabase),
+                "{s}"
+            );
+        }
+    }
+
+    /// ENG-691: when a builtin call raises its platform event (BC 28.4 probes P2, P3).
+    ///
+    /// Discrimination: TODO record (drop the `arity == 1` check in `platform_events_raised` ->
+    /// the `Round(x, 0.01)` row fails; make `filter_has_token` return true for `%1` -> the
+    /// placeholder row fails)
+    #[test]
+    fn platform_events_raised_follows_the_probes() {
+        let raised =
+            |id: &str, arity: usize, filter: Option<FilterText<'static>>, ty: Option<&str>| {
+                platform_events_raised(
+                    &BuiltinId(id.into()),
+                    arity,
+                    |_| filter,
+                    |_| ty.map(str::to_string),
+                )
+            };
+        let round = Some((
+            UI_HELPER_TRIGGERS,
+            vec![("getdefaultroundingprecision", false)],
+        ));
+        assert_eq!(raised("round", 1, None, None), round);
+        assert_eq!(raised("System::round", 1, None, None), round);
+        assert_eq!(raised("round", 2, None, None), None, "Round(x, 0.01)");
+        assert_eq!(
+            raised("captionclasstranslate", 2, None, None),
+            Some((UI_HELPER_TRIGGERS, vec![("captionclasstranslate", false)]))
+        );
+        let text = Some("Text[30]");
+        assert_eq!(
+            raised(
+                "Record::setfilter",
+                2,
+                Some(FilterText::Literal("'abc*'")),
+                text
+            ),
+            None,
+            "no token"
+        );
+        assert_eq!(
+            raised(
+                "Record::setfilter",
+                3,
+                Some(FilterText::Literal("'%1'")),
+                text
+            ),
+            None,
+            "a placeholder"
+        );
+        assert_eq!(
+            raised(
+                "Record::setfilter",
+                2,
+                Some(FilterText::Literal("'%P691TOKEN'")),
+                text
+            ),
+            Some((FILTER_HELPER_TRIGGERS, vec![("maketextfilter", false)]))
+        );
+        assert_eq!(
+            raised(
+                "Record::setfilter",
+                2,
+                Some(FilterText::Unseen),
+                Some("Code[20]")
+            ),
+            Some((FILTER_HELPER_TRIGGERS, vec![("makecodefilter", true)])),
+            "a filter the site does not show may raise"
+        );
+        assert_eq!(
+            raised(
+                "Record::setfilter",
+                2,
+                Some(FilterText::Literal("'%T'")),
+                Some("Decimal")
+            ),
+            None,
+            "no filter event serves the type"
+        );
+        let all = raised(
+            "FieldRef::setfilter",
+            1,
+            Some(FilterText::Literal("'%T'")),
+            None,
+        )
+        .expect("a token on a field of unknown type");
+        assert_eq!(all.0, FILTER_HELPER_TRIGGERS);
+        assert_eq!(all.1.len(), FILTER_EVENTS.len());
+        assert!(all.1.iter().all(|(_, maybe)| *maybe));
+        assert_eq!(raised("Record::setrange", 2, None, None), None);
+        assert_eq!(raised("message", 1, None, None), None);
+        for (text, token) in [
+            ("'%1'", false),
+            ("'%1|%2'", false),
+            ("'1..5'", false),
+            ("'%TODAY'", true),
+            ("'%1|%X'", true),
+            ("'50%'", true),
+        ] {
+            assert_eq!(filter_has_token(text), token, "{text}");
+        }
     }
 
     #[test]
