@@ -896,10 +896,21 @@ pub fn bound_test_handlers(
                 && r.attributes
                     .iter()
                     .any(|a| is_test_handler_attribute(&a.to_ascii_lowercase()))
+                // Review r1 (2): only a handler some build of the test also declares.
+                && builds_may_meet(test.preproc_context(), r.preproc_context())
         })
         .map(|(i, _)| i)
         .collect();
     Some((site?, bound)).filter(|(_, b)| !b.is_empty())
+}
+
+/// Whether two declarations' build contexts (`RoutineDecl::preproc_context`: `(symbol,
+/// defined)` entries) can hold in one build: no symbol is required defined by one and undefined
+/// by the other. An opaque entry (a named arm set, `build::survivor_context`) never
+/// contradicts: the safe side is to bind.
+fn builds_may_meet(a: &[(String, bool)], b: &[(String, bool)]) -> bool {
+    !a.iter()
+        .any(|(s, v)| b.iter().any(|(t, w)| s == t && v != w))
 }
 
 /// ENG-691: `UI Helper Triggers`, the platform codeunit whose events `Round` and
@@ -916,12 +927,24 @@ pub enum RaiseWhen {
     OneArgument(&'static str),
     /// Every call.
     Always(&'static str),
-    /// A filter text (argument `filter`) holding a `%` token that is no `%<digit>` placeholder
-    /// raises the `Make*Filter` event of the filtered field's type (argument `field`, `None`: the
-    /// receiver is the field). Probe P3: `MakeTextFilter` on a text field, `MakeCodeFilter` on a
-    /// code field, `MakeDateFilter` on a date field, raised even when the token is then refused;
-    /// `t`, `abc*`, `1..5` and `('%1', 'abc')` raise nothing.
+    /// A filter text (argument `filter`) raises the `Make*Filter` event of the filtered field's
+    /// type (argument `field`, `None`: the receiver is the field) when it holds a `%` token, or,
+    /// on a date field, a word that is no standard date word ([`literal_filter_events`]).
+    /// BC 28.4 probes P3 and P4 (`/work/.al-sem/engine-notes/eng691/plan.md`).
     FilterToken { filter: usize, field: Option<usize> },
+    /// A view text (argument `view`, `SetView`): each `Field=FILTER(...)` of it raises as a
+    /// filter text on that field does (probe P4: `WHERE(T=FILTER(%TOKEN))` raises
+    /// `MakeTextFilter`).
+    ViewFilter { view: usize },
+}
+
+/// A field a filter applies to, as [`platform_events_raised`] asks for its type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterField<'a> {
+    /// The field argument `i` of the call names.
+    Arg(usize),
+    /// The field a view text names (unquoted).
+    Named(&'a str),
 }
 
 /// ENG-691: the builtins whose call raises a platform event, with the publishing codeunit
@@ -956,6 +979,26 @@ pub const PLATFORM_EVENT_EDGES: &[(&str, i64, RaiseWhen)] = &[
             field: None,
         },
     ),
+    // Probe P4: `Query.SetFilter(Column, '%TOKEN')` raises `MakeTextFilter` (a Text column). The
+    // column's type is not looked up: every `Make*Filter`, `MayRaise`.
+    (
+        "QueryInstance::setfilter",
+        FILTER_HELPER_TRIGGERS,
+        RaiseWhen::FilterToken {
+            filter: 1,
+            field: Some(0),
+        },
+    ),
+    (
+        "Record::setview",
+        FILTER_HELPER_TRIGGERS,
+        RaiseWhen::ViewFilter { view: 0 },
+    ),
+    (
+        "RecordRef::setview",
+        FILTER_HELPER_TRIGGERS,
+        RaiseWhen::ViewFilter { view: 0 },
+    ),
 ];
 
 /// The `Make*Filter` events of [`FILTER_HELPER_TRIGGERS`], folded.
@@ -987,20 +1030,129 @@ pub enum FilterText<'a> {
     Unseen,
 }
 
-/// Whether literal filter text `text` holds a `%` token other than a `%<digit>` placeholder.
-/// A `%` followed by anything else (a letter, a space, the end) counts: it may be a token.
+/// Whether literal filter text `text` holds a `%` token: a `%` that starts a filter value (at the
+/// text's start or after a character that is no letter or digit: a quote, an operator, a space)
+/// and is followed by a letter. Probe P4: `'50%'`, `'%*'` and `'a%b'` raise nothing; a
+/// `%<digit>` placeholder is no token.
 #[must_use]
 pub fn filter_has_token(text: &str) -> bool {
-    let b = text.as_bytes();
-    b.iter()
-        .enumerate()
-        .any(|(i, c)| *c == b'%' && !b.get(i + 1).is_some_and(u8::is_ascii_digit))
+    filter_token(&unquote_literal(text)).is_some()
+}
+
+/// The value of AL text literal `text` (`'a''b'` -> `a'b`; a leading `@` dropped); any other
+/// text as it is.
+fn unquote_literal(text: &str) -> String {
+    let t = text.trim();
+    let t = t.strip_prefix('@').unwrap_or(t);
+    match t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(inner) => inner.replace("''", "'"),
+        None => t.to_string(),
+    }
+}
+
+/// The `%` token of filter VALUE `value` (a literal's value, [`unquote_literal`]): `None` for
+/// none; `Some(false)` when some token stands outside quotes; `Some(true)` when every token sits
+/// inside a quoted part of the filter (`'%T'` as a filter value): BC most likely reads quoted
+/// text as a literal, unprobed, so such a token only MAY raise (review r2).
+fn filter_token(value: &str) -> Option<bool> {
+    let chars: Vec<char> = value.chars().collect();
+    let mut quoted = false;
+    let mut found: Option<bool> = None;
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '\'' {
+            quoted = !quoted;
+            continue;
+        }
+        if c == '%'
+            && chars.get(i + 1).is_some_and(|n| n.is_alphabetic())
+            && (i == 0 || !chars[i - 1].is_alphanumeric())
+        {
+            if !quoted {
+                return Some(false);
+            }
+            found = Some(true);
+        }
+    }
+    found
+}
+
+/// The words a date filter takes without asking an event (probe P4: `t` and `w` raise nothing,
+/// `YESTERDAY` raises `MakeDateFilter`). Only `t` and `w` were probed; the rest are the standard
+/// date words and date-formula units (`today`, `workdate`, `c` for a closing date, `d`, `wd`,
+/// `m`, `q`, `y`). A word not here MAY raise the event: the safe side.
+const DATE_FILTER_WORDS: &[&str] = &["t", "today", "w", "workdate", "c", "d", "wd", "m", "q", "y"];
+
+/// Whether literal filter text `text` holds a letter word that is no [`DATE_FILTER_WORDS`] entry
+/// (a date field's filter may then raise `MakeDateFilter`).
+fn has_unknown_date_word(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+        .any(|w| !DATE_FILTER_WORDS.contains(&w.to_lowercase().as_str()))
+}
+
+/// The events a LITERAL filter text `text` on a field of type `ty` (`None`: not known) raises
+/// (BC 28.4 probes P3, P4): a `%` token raises the type's `Make*Filter` (unconditional; every
+/// one, `MayRaise`, when the type is not known; none for a type no event serves, `Decimal`,
+/// `Option`); with no token, a date field's (or an unknown field's) unknown word MAY raise
+/// `MakeDateFilter`. Empty: nothing.
+/// `text` is the filter's VALUE (unquoted, [`unquote_literal`]). Review r2: a token only inside
+/// a quoted part, and a type whose event was not probed (`BigInteger`), only MAY raise.
+fn literal_filter_events(text: &str, ty: Option<&str>) -> Vec<(&'static str, bool)> {
+    if let Some(quoted) = filter_token(text) {
+        return match ty {
+            Some(t) => filter_event_of_type(t)
+                .map(|e| vec![(e, quoted || !type_event_probed(t))])
+                .unwrap_or_default(),
+            None => FILTER_EVENTS.iter().map(|e| (*e, true)).collect(),
+        };
+    }
+    let date = match ty {
+        Some(t) => filter_event_of_type(t) == Some("makedatefilter"),
+        None => true,
+    };
+    if date && has_unknown_date_word(text) {
+        vec![("makedatefilter", true)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The `Field=FILTER(...)` pairs of a view text (`SORTING(..) WHERE(A=FILTER(x),B=CONST(y))`):
+/// each field name (trimmed, outer quotes removed) and the filter text inside the parentheses.
+fn view_filters(text: &str) -> Vec<(&str, &str)> {
+    let lower = text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut from = 0;
+    // Each `FILTER` word with an `=` before it and a `(` after it, spaces allowed around both
+    // (review r2: `T = FILTER (%T)`).
+    while let Some(at) = lower[from..].find("filter") {
+        let word = from + at;
+        let after = word + "filter".len();
+        from = after;
+        let Some(eq) = text[..word].trim_end().strip_suffix('=').map(str::len) else {
+            continue;
+        };
+        let rest = &text[after..];
+        let Some(open) = rest
+            .trim_start()
+            .starts_with('(')
+            .then(|| after + (rest.len() - rest.trim_start().len()) + 1)
+        else {
+            continue;
+        };
+        let start = text[..eq].rfind(['(', ',']).map_or(0, |i| i + 1);
+        let close = text[open..].find(')').map_or(text.len(), |i| open + i);
+        let field = text[start..eq].trim().trim_matches('"');
+        out.push((field, &text[open..close]));
+        from = close.max(after);
+    }
+    out
 }
 
 /// The `Make*Filter` event of a field of type `type_text` (folded prefix: `Text[30]`, `Code[20]`,
-/// `Date`, ...); `None` for a type no filter event serves (`Decimal`, `Option`, ...). Probed:
-/// text, code, date (P3); `DateTime`, `Time`, `Integer` / `BigInteger` follow the publishers'
-/// names, not probed.
+/// `Date`, ...); `None` for a type no filter event serves (`Decimal`, `Option`, ...). Probed on
+/// BC 28.4: text, code, date (P3); integer, `DateTime`, `Time` raise their own, `Decimal` and
+/// `Option` none (P4). `BigInteger` follows the publishers' names (`MakeIntFilter`), not probed.
 fn filter_event_of_type(type_text: &str) -> Option<&'static str> {
     let t = type_text.trim().to_ascii_lowercase();
     let is = |p: &str| {
@@ -1024,39 +1176,72 @@ fn filter_event_of_type(type_text: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether BC 28.4 probed the event of a field of type `type_text` (P3, P4): every type
+/// [`filter_event_of_type`] maps but `BigInteger` (its `MakeIntFilter` follows the publisher's
+/// name only), whose event then only MAY be raised.
+fn type_event_probed(type_text: &str) -> bool {
+    !type_text
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("biginteger")
+}
+
+/// The events a filter text the site does not show, on a field of type `ty`, MAY raise: the
+/// type's `Make*Filter` (none for a type no event serves), every one when the type is not known.
+fn unseen_filter_events(ty: Option<&str>) -> Vec<(&'static str, bool)> {
+    match ty {
+        Some(t) => filter_event_of_type(t)
+            .map(|e| vec![(e, true)])
+            .unwrap_or_default(),
+        None => FILTER_EVENTS.iter().map(|e| (*e, true)).collect(),
+    }
+}
+
 /// ENG-691: the platform events a call of builtin `b` with `arity` arguments raises: the
 /// publishing codeunit ([`PLATFORM_EVENT_EDGES`]) and each event (folded) with whether it only
-/// MAY be raised (a filter text the site does not show, or a field type it does not know: then
-/// every `Make*Filter`, of which one runs). `filter(i)` is argument `i` as a filter
-/// ([`FilterText`]; `None`: no such argument), `field_type(i)` the type text of the field
-/// argument `i` names (`None`: unknown). `None`: the call raises nothing.
+/// MAY be raised (a filter text the site does not show, a field type it does not know: then
+/// every `Make*Filter`, of which one runs, or a date word). `filter(i)` is argument `i` as a
+/// filter ([`FilterText`]; `None`: no such argument), `field_type(f)` the type text of field
+/// `f` ([`FilterField`]; `None`: unknown). `None`: the call raises nothing.
 pub fn platform_events_raised<'t>(
     b: &BuiltinId,
     arity: usize,
     filter: impl Fn(usize) -> Option<FilterText<'t>>,
-    field_type: impl Fn(usize) -> Option<String>,
+    field_type: impl Fn(FilterField<'_>) -> Option<String>,
 ) -> Option<(i64, Vec<(&'static str, bool)>)> {
     let id = qualified_builtin_id(b);
     let (_, codeunit, when) = PLATFORM_EVENT_EDGES.iter().find(|(x, _, _)| *x == id)?;
-    let events = match *when {
+    let mut events = match *when {
         RaiseWhen::OneArgument(e) => (arity == 1).then(|| vec![(e, false)])?,
         RaiseWhen::Always(e) => vec![(e, false)],
         RaiseWhen::FilterToken {
             filter: fi,
             field: fa,
         } => {
-            let unseen = match filter(fi)? {
-                FilterText::Literal(text) if !filter_has_token(text) => return None,
-                FilterText::Literal(_) => false,
-                FilterText::Unseen => true,
-            };
-            match fa.and_then(&field_type) {
-                Some(t) => vec![(filter_event_of_type(&t)?, unseen)],
-                None => FILTER_EVENTS.iter().map(|e| (*e, true)).collect(),
+            let ty = fa.and_then(|i| field_type(FilterField::Arg(i)));
+            match filter(fi)? {
+                FilterText::Literal(text) => {
+                    literal_filter_events(&unquote_literal(text), ty.as_deref())
+                }
+                FilterText::Unseen => unseen_filter_events(ty.as_deref()),
             }
         }
+        // The view literal's value: a `FILTER('%T')` then keeps its own quotes.
+        RaiseWhen::ViewFilter { view } => match filter(view)? {
+            FilterText::Literal(text) => view_filters(&unquote_literal(text))
+                .into_iter()
+                .flat_map(|(field, inner)| {
+                    let ty = field_type(FilterField::Named(field));
+                    literal_filter_events(inner, ty.as_deref())
+                })
+                .collect(),
+            FilterText::Unseen => unseen_filter_events(None),
+        },
     };
-    Some((*codeunit, events))
+    // One entry per event; an unconditional reading wins (`false` sorts first).
+    events.sort();
+    events.dedup_by(|a, b| a.0 == b.0);
+    (!events.is_empty()).then_some((*codeunit, events))
 }
 
 /// The class of member `m` of the catalog kind named `kind` (the `BuiltinId`
@@ -2141,16 +2326,158 @@ mod tests {
         assert!(all.1.iter().all(|(_, maybe)| *maybe));
         assert_eq!(raised("Record::setrange", 2, None, None), None);
         assert_eq!(raised("message", 1, None, None), None);
+        // Probe P4: a token is `%` followed by a letter.
         for (text, token) in [
             ("'%1'", false),
             ("'%1|%2'", false),
             ("'1..5'", false),
             ("'%TODAY'", true),
             ("'%1|%X'", true),
-            ("'50%'", true),
+            ("'50%'", false),
+            ("'%*'", false),
+            ("'a%b'", false),
+            ("'x|%T'", true),
         ] {
             assert_eq!(filter_has_token(text), token, "{text}");
         }
+        for text in ["'50%'", "'%*'", "'a%b'"] {
+            assert_eq!(
+                raised(
+                    "Record::setfilter",
+                    2,
+                    Some(FilterText::Literal(text)),
+                    text_ty()
+                ),
+                None,
+                "{text}: no token"
+            );
+        }
+    }
+
+    fn text_ty() -> Option<&'static str> {
+        Some("Text[30]")
+    }
+
+    /// ENG-691: BC 28.4 probe P4's rows (plan.md, "Probe P4"): a date word, the per-type events,
+    /// `Decimal` / `Option` raising nothing, `Query.SetFilter` and `SetView`.
+    ///
+    /// Discrimination: TODO record (drop the date-word branch of `literal_filter_events` -> the
+    /// `YESTERDAY` row fails; map `decimal` to `makeintfilter` in `filter_event_of_type` -> the
+    /// Decimal row fails; drop the `ViewFilter` arm's literal parse (read it as unseen) -> the
+    /// SetView row fails; search `view_filters` for the exact `=filter(` again -> the spaced
+    /// SetView row fails; make `type_event_probed` always true -> the BigInteger row fails; have
+    /// `filter_token` ignore quotes (always `Some(false)`) -> both quoted-token rows fail)
+    #[test]
+    fn platform_events_raised_follows_probe_p4() {
+        let raised = |id: &str,
+                      filter: FilterText<'static>,
+                      ty: &dyn Fn(FilterField<'_>) -> Option<String>| {
+            platform_events_raised(&BuiltinId(id.into()), 2, |_| Some(filter), ty)
+        };
+        let typed = |t: &'static str| move |_: FilterField<'_>| Some(t.to_string());
+        let unknown = |_: FilterField<'_>| -> Option<String> { None };
+        let f = |e: &'static str, maybe: bool| Some((FILTER_HELPER_TRIGGERS, vec![(e, maybe)]));
+        let lit = FilterText::Literal;
+        // A date field: an unknown word MAY raise; a standard word does not; a token does.
+        assert_eq!(
+            raised("Record::setfilter", lit("'YESTERDAY'"), &typed("Date")),
+            f("makedatefilter", true)
+        );
+        for w in ["'t'", "'w'", "'010124..t'"] {
+            assert_eq!(
+                raised("Record::setfilter", lit(w), &typed("Date")),
+                None,
+                "{w}"
+            );
+        }
+        assert_eq!(
+            raised("Record::setfilter", lit("'%P'"), &typed("Date")),
+            f("makedatefilter", false)
+        );
+        // A text field's word is no date word.
+        assert_eq!(
+            raised("Record::setfilter", lit("'YESTERDAY'"), &typed("Text[30]")),
+            None
+        );
+        for (ty, event) in [
+            ("Integer", "makeintfilter"),
+            ("DateTime", "makedatetimefilter"),
+            ("Time", "maketimefilter"),
+            ("Text[30]", "maketextfilter"),
+            ("Code[20]", "makecodefilter"),
+            ("Date", "makedatefilter"),
+        ] {
+            assert_eq!(
+                raised("Record::setfilter", lit("'%T'"), &typed(ty)),
+                f(event, false),
+                "{ty}"
+            );
+        }
+        // Review r2: `BigInteger` was not probed: its `MakeIntFilter` only MAY be raised.
+        assert_eq!(
+            raised("Record::setfilter", lit("'%T'"), &typed("BigInteger")),
+            f("makeintfilter", true)
+        );
+        // Review r2: a token inside a quoted filter value (unprobed: most likely a literal)
+        // only MAY raise; the same token unquoted raises.
+        assert_eq!(
+            raised("Record::setfilter", lit("'''%T'''"), &typed("Text[30]")),
+            f("maketextfilter", true)
+        );
+        assert_eq!(
+            raised("Record::setfilter", lit("'''x''|%T'"), &typed("Text[30]")),
+            f("maketextfilter", false),
+            "a token outside the quoted part"
+        );
+        for ty in ["Decimal", "Option"] {
+            assert_eq!(
+                raised("Record::setfilter", lit("'%T'"), &typed(ty)),
+                None,
+                "{ty}"
+            );
+        }
+        // Query.SetFilter: the column's type is not looked up.
+        let q = raised("QueryInstance::setfilter", lit("'%TOKEN'"), &unknown)
+            .expect("a token on a query column");
+        assert!(q.1.contains(&("maketextfilter", true)), "{q:?}");
+        // SetView: the view's `FILTER(...)` of field `T`, a text field.
+        let by_name = |f: FilterField<'_>| match f {
+            FilterField::Named(n) if n.eq_ignore_ascii_case("T") => Some("Text[30]".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            raised(
+                "Record::setview",
+                lit("'WHERE(T=FILTER(%TOKEN))'"),
+                &by_name
+            ),
+            f("maketextfilter", false)
+        );
+        // Review r2: spaces around `=` and before `(`.
+        assert_eq!(
+            raised(
+                "Record::setview",
+                lit("'WHERE(T = FILTER (%TOKEN))'"),
+                &by_name
+            ),
+            f("maketextfilter", false)
+        );
+        assert_eq!(
+            raised("Record::setview", lit("'WHERE(T=FILTER(abc*))'"), &by_name),
+            None
+        );
+        // Review r2: `FILTER('%TOKEN')`, the token quoted inside the view: only MAY raise.
+        assert_eq!(
+            raised(
+                "Record::setview",
+                lit("'WHERE(T=FILTER(''%TOKEN''))'"),
+                &by_name
+            ),
+            f("maketextfilter", true)
+        );
+        let unseen = raised("RecordRef::setview", FilterText::Unseen, &unknown)
+            .expect("a view the site does not show");
+        assert!(unseen.1.iter().all(|(_, maybe)| *maybe));
     }
 
     #[test]

@@ -3968,12 +3968,12 @@ pub(crate) fn resolve_file_obligations(
                     setfilter
                         .as_ref()
                         .filter(|_| kind == EdgeKind::ImplicitTrigger),
+                    !facts.rare().table_procedure.is_empty(),
                     site.arity,
                     &site.args,
                     &pf.file,
                     facts.receiver.as_ref(),
                     obj_node_opt,
-                    caller_app,
                     graph,
                     index,
                 );
@@ -4194,40 +4194,45 @@ pub(crate) fn resolve_file_obligations(
 }
 
 /// ENG-691: the routes of a call site's [`EdgeKind::PlatformEvent`] edge: when the site binds a
-/// builtin that raises a platform event (`member_catalog::platform_events_raised`; only a
-/// route that fires by default, so not one reading of two), each raised event's publisher
-/// routine on the platform codeunit (found by number from the caller's app) that some loaded app
-/// subscribes to ([`GraphReads::platform_event_subscribed`]). An event the call only MAY raise
-/// gets [`Condition::MayRaise`]. Empty: no edge.
+/// builtin that raises a platform event (`member_catalog::platform_events_raised`), each raised
+/// event's publisher routine on the platform codeunit that some loaded app subscribes to
+/// ([`GraphReads::subscribed_platform_publishers`], whatever the caller's closure sees). An
+/// event the call only MAY raise, or a platform reading that may not bind (one of two), gets
+/// [`Condition::MayRaise`]. Empty: no edge.
 #[allow(clippy::too_many_arguments)]
 fn platform_event_routes(
     routes: &[Route],
     // A record operation `SetFilter` (no catalog route on its edge): its table, when known.
     setfilter: Option<&Option<ObjectNodeId>>,
+    // A table procedure of the name may take that `SetFilter` instead (ENG-173).
+    setfilter_procedure_may_bind: bool,
     arity: usize,
     args: &[al_syntax::ir::ExprId],
     file: &al_syntax::ir::AlFile,
     receiver: Option<&ReceiverFact>,
     obj_node_opt: Option<&ObjectNode>,
-    caller_app: AppRef,
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> Vec<Route> {
-    use crate::program::resolve::member_catalog::{FilterText, platform_events_raised};
+    use crate::program::resolve::member_catalog::{
+        FilterField, FilterText, platform_events_raised,
+    };
     use al_syntax::ir::{ExprKind, Literal};
     // `Rec.SetFilter(...)` is a record operation (`record_ops::record_op_type`): its edge holds
     // the table's triggers (none), never the catalog id, so the id is named here.
     let record_setfilter =
         crate::program::resolve::edge::BuiltinId("Record::setfilter".to_string());
-    let builtin = match setfilter {
-        Some(_) => Some(&record_setfilter),
-        None => routes.iter().find_map(|r| match &r.target {
-            RouteTarget::Builtin(b) if r.fires_by_default() => Some(b),
+    // The builtin, and whether its reading may not bind: a record `SetFilter` a table procedure
+    // may take instead (ENG-173), or a catalog route one reading of two (ENG-707).
+    let (b, platform_may_not_bind) = match setfilter {
+        Some(_) => (&record_setfilter, setfilter_procedure_may_bind),
+        None => match routes.iter().find_map(|r| match &r.target {
+            RouteTarget::Builtin(b) => Some((b, !r.fires_by_default())),
             _ => None,
-        }),
-    };
-    let Some(b) = builtin else {
-        return Vec::new();
+        }) {
+            Some(x) => x,
+            None => return Vec::new(),
+        },
     };
     // The record's table: the record operation's, else the member call's receiver.
     let table: Option<&ObjectNodeId> = match setfilter {
@@ -4240,21 +4245,39 @@ fn platform_event_routes(
             _ => None,
         },
     };
+    // A parenthesized literal (`('abc*')`) is the literal.
     let filter = |i: usize| {
-        args.get(i).map(|&a| match &file.ir.expr(a).kind {
-            ExprKind::Literal(Literal::Text(t)) => FilterText::Literal(t.as_str()),
-            _ => FilterText::Unseen,
+        args.get(i).map(|&a| {
+            match &file
+                .ir
+                .expr(crate::program::resolve::closed_enum::unparen(&file.ir, a))
+                .kind
+            {
+                ExprKind::Literal(Literal::Text(t)) => FilterText::Literal(t.as_str()),
+                _ => FilterText::Unseen,
+            }
         })
     };
     // The type of the field a `Record.SetFilter(Field, ...)` names, on the receiver's table.
-    let field_type = |i: usize| {
+    let field_type = |f: FilterField<'_>| {
         let from = obj_node_opt?;
         let table = table?;
-        let name = match &file.ir.expr(*args.get(i)?).kind {
-            ExprKind::Identifier(s) | ExprKind::QuotedIdentifier(s) => {
-                crate::program::resolve::receiver::unquote_identifier(s).fold_identifier()
-            }
-            _ => return None,
+        let name = match f {
+            FilterField::Arg(i) => match &file
+                .ir
+                .expr(crate::program::resolve::closed_enum::unparen(
+                    &file.ir,
+                    *args.get(i)?,
+                ))
+                .kind
+            {
+                ExprKind::Identifier(s) | ExprKind::QuotedIdentifier(s) => {
+                    crate::program::resolve::receiver::unquote_identifier(s).fold_identifier()
+                }
+                _ => return None,
+            },
+            // A view names the field by its name (a caption would not match: unknown type).
+            FilterField::Named(n) => n.fold_identifier(),
         };
         index
             .field_in_table(graph, from, table, &name)
@@ -4263,35 +4286,30 @@ fn platform_event_routes(
     let Some((codeunit, events)) = platform_events_raised(b, arity, filter, field_type) else {
         return Vec::new();
     };
-    let Some(publisher) =
-        graph.resolve_object_by_number(caller_app, ObjectKind::Codeunit, codeunit)
-    else {
-        return Vec::new();
-    };
-    let mut out: Vec<Route> = events
-        .iter()
-        .flat_map(move |&(event, maybe)| {
-            graph
-                .routines_named(&publisher.id, event)
-                .filter(move |r| {
-                    r.publisher_kind.is_some() && graph.platform_event_subscribed(&r.id)
-                })
-                .map(move |r| Route {
-                    target: RouteTarget::Routine(r.id.clone()),
-                    evidence: match publisher.tier {
-                        crate::snapshot::identity::TrustTier::SymbolOnly => Evidence::Abi,
-                        _ => Evidence::Source,
-                    },
-                    conditions: if maybe {
-                        vec![Condition::MayRaise]
-                    } else {
-                        Vec::new()
-                    },
-                    witness: Witness::Platform,
-                    receiver_tier: None,
-                })
-        })
-        .collect();
+    // The subscribed publishers whatever the caller's closure sees (review r1 3): the platform
+    // raises the event for every loaded subscriber.
+    let mut out: Vec<Route> = Vec::new();
+    for &(event, maybe) in &events {
+        for rid in graph.subscribed_platform_publishers(codeunit, event) {
+            let evidence = match graph.object(&rid.object).map(|o| o.tier) {
+                Some(crate::snapshot::identity::TrustTier::SymbolOnly) => Evidence::Abi,
+                _ => Evidence::Source,
+            };
+            out.push(Route {
+                target: RouteTarget::Routine(rid),
+                evidence,
+                // Review r1 (Opus P3-1): a platform reading that may not bind (a table's own
+                // `SetFilter`, a two-reading call) raises the event only when it binds.
+                conditions: if maybe || platform_may_not_bind {
+                    vec![Condition::MayRaise]
+                } else {
+                    Vec::new()
+                },
+                witness: Witness::Platform,
+                receiver_tier: None,
+            });
+        }
+    }
     out.sort();
     out.dedup();
     out
@@ -11176,6 +11194,52 @@ codeunit 50121 "R Calls"
     begin
         L.SetFilter(Name, F);
     end;
+
+    procedure FilterParen()
+    var
+        L: Record "W Log";
+    begin
+        L.SetFilter(Name, ('abc*'));
+    end;
+
+    procedure ViewToken()
+    var
+        L: Record "W Log";
+    begin
+        L.SetView('WHERE(Name=FILTER(%MYTOKEN))');
+    end;
+
+    procedure ViewSpaced()
+    var
+        L: Record "W Log";
+    begin
+        L.SetView('WHERE(Name = FILTER (%MYTOKEN))');
+    end;
+
+    procedure ViewCodeField()
+    var
+        L: Record "W Log";
+    begin
+        L.SetView('WHERE(Code=FILTER(%MYTOKEN))');
+    end;
+
+    procedure QueryToken()
+    var
+        Q: Query "W Log Query";
+    begin
+        Q.SetFilter(Name, '%MYTOKEN');
+    end;
+}
+
+query 50150 "W Log Query"
+{
+    elements
+    {
+        dataitem(Log; "W Log")
+        {
+            column(Name; Name) { }
+        }
+    }
 }
 
 codeunit 50130 "H Test"
@@ -11256,9 +11320,9 @@ codeunit 50130 "H Test"
     /// second edge to its publisher, under its own obligation, only while an app subscribes;
     /// `Round(x, 0.01)` raises nothing (probe P2).
     ///
-    /// Discrimination: TODO record (drop the `graph.platform_event_subscribed` filter in
-    /// `platform_event_routes` -> the no-subscriber row fails; drop the `arity == 1` check ->
-    /// the `GoPrecision` row fails)
+    /// Discrimination: TODO record (have `ProgramGraph::subscribed_platform_publishers` return
+    /// the event's publisher whether or not it is in `platform_event_subscribed` -> the
+    /// no-subscriber row fails; drop the `arity == 1` check -> the `GoPrecision` row fails)
     #[test]
     fn round_raises_its_event_only_with_one_argument_and_a_subscriber() {
         let r = report(true);
@@ -11288,11 +11352,15 @@ codeunit 50130 "H Test"
     /// text the site does not show. `MakeCodeFilter` has no subscriber: never a route.
     ///
     /// Discrimination: TODO record (make `filter_has_token` always true -> the `FilterPlain`
-    /// row fails; read `FilterText::Unseen` as unconditional -> the `FilterUnseen` row fails)
+    /// row fails; read `FilterText::Unseen` as unconditional -> the `FilterUnseen` row fails;
+    /// drop the `closed_enum::unparen` in `platform_event_routes`' filter -> the `FilterParen`
+    /// row fails)
     #[test]
     fn setfilter_raises_a_filter_event_for_a_token_or_an_unseen_text() {
         let r = report(true);
         assert!(routes_from(&r, EdgeKind::PlatformEvent, "filterplain").is_empty());
+        // Review r1 (sol 2): a parenthesized literal is the literal, not an unseen text.
+        assert!(routes_from(&r, EdgeKind::PlatformEvent, "filterparen").is_empty());
         assert_eq!(
             routes_from(&r, EdgeKind::PlatformEvent, "filtertoken"),
             [("maketextfilter".to_string(), false)]
@@ -11323,5 +11391,362 @@ codeunit 50130 "H Test"
             .unwrap();
         assert_eq!(e.obligation_kind(), ObligationKind::TestHandler);
         assert!(routes_from(&r, EdgeKind::TestHandler, "notest").is_empty());
+    }
+
+    /// Review r2 (Opus P2-2), the P4 raisers through the resolver: `Record.SetView` with
+    /// `Name=FILTER(%MYTOKEN)` (a Text field, so `MakeTextFilter`, unconditional; with spaces
+    /// too), the same view on the `Code` field (its own `MakeCodeFilter`, which nothing
+    /// subscribes to: no route, so the field's NAME picked the event), and `Query.SetFilter`
+    /// with a token (the column type is not looked up: `MayRaise`).
+    ///
+    /// Discrimination: TODO record (return `None` for `FilterField::Named` in
+    /// `platform_event_routes`' `field_type` -> `ViewToken` becomes `MayRaise` and `ViewCodeField`
+    /// gains a `maketextfilter` route; drop `QueryInstance::setfilter` from
+    /// `PLATFORM_EVENT_EDGES` -> the `QueryToken` row fails)
+    #[test]
+    fn setview_and_query_setfilter_raise_through_the_resolver() {
+        let r = report(true);
+        for view in ["viewtoken", "viewspaced"] {
+            assert_eq!(
+                routes_from(&r, EdgeKind::PlatformEvent, view),
+                [("maketextfilter".to_string(), false)],
+                "{view}"
+            );
+        }
+        assert!(routes_from(&r, EdgeKind::PlatformEvent, "viewcodefield").is_empty());
+        assert_eq!(
+            routes_from(&r, EdgeKind::PlatformEvent, "querytoken"),
+            [("maketextfilter".to_string(), true)]
+        );
+    }
+
+    /// A workspace of `files` (with `PLATFORM`), its inputs kept alive by the returned dir.
+    fn workspace_of(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<WorkspaceInputs>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"id":"69169169-0000-4000-8000-000000000692","name":"W692","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("Platform.al"), PLATFORM).unwrap();
+        for (name, text) in files {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let inputs = WorkspaceInputs::read(dir.path(), &Default::default());
+        (dir, inputs)
+    }
+
+    /// The model's call edges of `kind` from each row named `from`, keyed by the row's own
+    /// `HandlerFunctions` text: `(handler list, callee names)`.
+    fn model_edges_by_row(
+        inputs: &Arc<WorkspaceInputs>,
+        kind: crate::program::model::taxonomy::DispatchKind,
+        from: &str,
+    ) -> Vec<(String, Vec<String>)> {
+        let model = crate::program::model::program_calls::assemble_and_resolve_workspace_program(
+            inputs,
+            false,
+            crate::program::model::workspace::AssemblyNeeds::BASE,
+        )
+        .expect("model");
+        let routines = &model.workspace.routines;
+        let mut out: Vec<(String, Vec<String>)> = routines
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.name == from)
+            .map(|(ri, r)| {
+                let list = r
+                    .attributes_parsed
+                    .iter()
+                    .filter(|a| a.name.eq_fold_identifier("HandlerFunctions"))
+                    .filter_map(|a| crate::program::attributes::string_arg(a, 0))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut to: Vec<String> = model
+                    .calls
+                    .edges
+                    .iter()
+                    .filter(|e| e.dispatch_kind == kind && e.from_ix.get() == ri)
+                    .filter_map(|e| e.to.as_deref())
+                    .filter_map(|t| routines.iter().find(|x| x.id == t))
+                    .map(|x| x.name.clone())
+                    .collect();
+                to.sort();
+                (list, to)
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Review r1 (sol 1): a test declared in two `#if` arms (one routine id) with different
+    /// `HandlerFunctions`: each row runs only the handler ITS attribute names (`H1` writes X,
+    /// `H2` writes Y; one handler per id would lose one write or run the other arm's).
+    ///
+    /// Discrimination: TODO record (key `test_handler_edges` by the test's node with one edge
+    /// (`insert`, last wins) -> one row has no handler and the row fails; drop the declaration
+    /// line filter (`own`) in `Converter::test_handlers` -> each row runs both handlers)
+    #[test]
+    fn each_if_arm_of_a_test_runs_its_own_handlers() {
+        const SPLIT: &str = r#"codeunit 50131 "S Test"
+{
+    Subtype = Test;
+
+#if A
+    [Test]
+    [HandlerFunctions('H1')]
+    procedure T()
+    begin
+        Message('a');
+    end;
+#else
+    [Test]
+    [HandlerFunctions('H2')]
+    procedure T()
+    begin
+        Message('b');
+    end;
+#endif
+
+    [MessageHandler]
+    procedure H1(Msg: Text[1024])
+    begin
+    end;
+
+    [MessageHandler]
+    procedure H2(Msg: Text[1024])
+    begin
+    end;
+}
+"#;
+        let (_dir, inputs) = workspace_of(&[("Split.al", SPLIT)]);
+        let (_ctx, report, _) = build_program_with_coverage(&inputs).unwrap();
+        // Precondition: two declarations, one id, two handler edges (one per declaration).
+        let handler_edges = report
+            .edges
+            .iter()
+            .filter(|ce| ce.edge.kind == EdgeKind::TestHandler && ce.edge.from.name_lc == "t")
+            .count();
+        assert_eq!(handler_edges, 2, "precondition: one edge per declaration");
+        assert_eq!(
+            model_edges_by_row(
+                &inputs,
+                crate::program::model::taxonomy::DispatchKind::TestHandler,
+                "T"
+            ),
+            [
+                ("H1".to_string(), vec!["H1".to_string()]),
+                ("H2".to_string(), vec!["H2".to_string()]),
+            ]
+        );
+    }
+
+    /// Review r2 (sol 3): both arms of `T` name `H`; `#if A` holds a `[MessageHandler] H(Msg)`,
+    /// `#else` a writing `[ConfirmHandler] H(Q; var Reply)`. Each arm's row runs only its own
+    /// `H` (told apart by their parameter counts), and no two model edges share a synthetic site.
+    ///
+    /// Discrimination: TODO record (match a row's handler edges by route NAME instead of the
+    /// declaration-line filter in `Converter::test_handlers` -> both rows run both `H`; drop the
+    /// `@<line>` from the synthetic site -> the duplicate-site row fails)
+    #[test]
+    fn each_if_arm_runs_its_own_handler_of_one_name() {
+        const SAME: &str = r#"codeunit 50133 "N Test"
+{
+    Subtype = Test;
+
+#if A
+    [Test]
+    [HandlerFunctions('H')]
+    procedure T()
+    begin
+        Message('a');
+    end;
+
+    [MessageHandler]
+    procedure H(Msg: Text[1024])
+    begin
+    end;
+#else
+    [Test]
+    [HandlerFunctions('H')]
+    procedure T()
+    begin
+        if Confirm('b') then;
+    end;
+
+    [ConfirmHandler]
+    procedure H(Question: Text[1024]; var Reply: Boolean)
+    begin
+        Reply := true;
+    end;
+#endif
+}
+"#;
+        let (_dir, inputs) = workspace_of(&[("Same.al", SAME)]);
+        let model = crate::program::model::program_calls::assemble_and_resolve_workspace_program(
+            &inputs,
+            false,
+            crate::program::model::workspace::AssemblyNeeds::BASE,
+        )
+        .expect("model");
+        let routines = &model.workspace.routines;
+        let handler_edges: Vec<&crate::program::model::calls::CallEdge> = model
+            .calls
+            .edges
+            .iter()
+            .filter(|e| {
+                e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::TestHandler
+            })
+            .collect();
+        // Per T row (in line order): the parameter counts of the handlers it runs.
+        let mut rows: Vec<(u32, Vec<usize>)> = routines
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.name == "T")
+            .map(|(ri, r)| {
+                let mut params: Vec<usize> = handler_edges
+                    .iter()
+                    .filter(|e| e.from_ix.get() == ri)
+                    .filter_map(|e| e.to.as_deref())
+                    .filter_map(|t| routines.iter().find(|x| x.id == t))
+                    .map(|x| x.parameters.len())
+                    .collect();
+                params.sort_unstable();
+                (r.declaration_start_line, params)
+            })
+            .collect();
+        rows.sort();
+        assert_eq!(
+            rows.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>(),
+            [vec![1], vec![2]],
+            "{rows:?}"
+        );
+        let mut sites: Vec<&str> = handler_edges
+            .iter()
+            .map(|e| e.callsite_id.as_str())
+            .collect();
+        let n = sites.len();
+        sites.sort_unstable();
+        sites.dedup();
+        assert_eq!(sites.len(), n, "a synthetic site is shared: {sites:?}");
+    }
+
+    /// Review r1 (sol 2): a handler declared only in the other build of the test (`#if A` holds
+    /// the test and a `[MessageHandler] BH`, `#else` a `[ConfirmHandler] BH`) is not bound: the
+    /// test's edge reaches the one-parameter `BH` of its own build only.
+    ///
+    /// Discrimination: TODO record (drop the `builds_may_meet` check in `bound_test_handlers` ->
+    /// the two-parameter `BH` joins the routes and the row fails)
+    #[test]
+    fn a_test_binds_no_handler_of_another_build() {
+        const BUILDS: &str = r#"codeunit 50132 "B Test"
+{
+    Subtype = Test;
+
+#if A
+    [Test]
+    [HandlerFunctions('BH')]
+    procedure BT()
+    begin
+        Message('x');
+    end;
+
+    [MessageHandler]
+    procedure BH(Msg: Text[1024])
+    begin
+    end;
+#else
+    [ConfirmHandler]
+    procedure BH(Question: Text[1024]; var Reply: Boolean)
+    begin
+        Reply := true;
+    end;
+#endif
+}
+"#;
+        let (_dir, inputs) = workspace_of(&[("Builds.al", BUILDS)]);
+        let (_ctx, report, _) = build_program_with_coverage(&inputs).unwrap();
+        let params: Vec<usize> = report
+            .edges
+            .iter()
+            .filter(|ce| ce.edge.kind == EdgeKind::TestHandler && ce.edge.from.name_lc == "bt")
+            .flat_map(|ce| ce.edge.routes.iter())
+            .filter_map(|r| match &r.target {
+                RouteTarget::Routine(id) => Some(id.params_count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(params, [1], "only the handler of the test's own build");
+    }
+
+    /// Review r1 (sol 4, Opus P3-1): a table's own `SetFilter(Field: Text; Pattern: Text)` that
+    /// may take `L.SetFilter(Name, '%MYTOKEN')` beside the platform's: the call is a call site
+    /// AND a record operation, and the subscriber gets ONE model edge, conditional (the platform
+    /// raises the event only when its reading binds).
+    ///
+    /// Discrimination: TODO record (drop the `platform_events_flattened` skip in the
+    /// record-operation loop of `program_calls::convert` -> two edges and the count row fails;
+    /// pass `false` for `setfilter_procedure_may_bind` -> the `Maybe` row fails)
+    #[test]
+    fn a_setfilter_with_two_readings_raises_once_and_conditionally() {
+        const TWO: &str = r#"table 50140 "TP Log"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Name; Text[50]) { }
+    }
+    keys { key(PK; Code) { } }
+
+    procedure SetFilter(Field: Text; Pattern: Text)
+    begin
+    end;
+}
+
+codeunit 50141 "TP Calls"
+{
+    procedure Both()
+    var
+        L: Record "TP Log";
+    begin
+        L.SetFilter(Name, '%MYTOKEN');
+    end;
+}
+"#;
+        let (_dir, inputs) = workspace_of(&[("Two.al", TWO), ("Subs.al", SUBSCRIBERS)]);
+        let model = crate::program::model::program_calls::assemble_and_resolve_workspace_program(
+            &inputs,
+            false,
+            crate::program::model::workspace::AssemblyNeeds::BASE,
+        )
+        .expect("model");
+        let both = model
+            .workspace
+            .routines
+            .iter()
+            .position(|r| r.name == "Both")
+            .expect("Both");
+        let row = &model.workspace.routines[both];
+        assert!(
+            row.call_sites
+                .iter()
+                .any(|c| c.callee_text.eq_ignore_ascii_case("L.SetFilter"))
+                && row.record_operations.iter().any(|o| o.op == "SetFilter"),
+            "precondition: both readings kept (a call site and a record operation)"
+        );
+        let raised: Vec<&crate::program::model::calls::CallEdge> = model
+            .calls
+            .edges
+            .iter()
+            .filter(|e| {
+                e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::PlatformEvent
+                    && e.from_ix.get() == both
+            })
+            .collect();
+        assert_eq!(raised.len(), 1, "{raised:#?}");
+        assert_eq!(
+            raised[0].resolution,
+            crate::program::model::taxonomy::Resolution::Maybe
+        );
     }
 }

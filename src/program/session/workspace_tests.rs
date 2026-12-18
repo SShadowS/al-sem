@@ -752,13 +752,11 @@ fn own_symbol_directives_follow_edits(mode: MemoryMode) {
 /// the unchanged caller's file its `PlatformEvent` edge (and the model its `platform-event`
 /// call edge), and removing it must take them away, exactly as a cold build does. The edit is a
 /// declaration change (S): the subscriber attribute is in the projection. The platform codeunit
-/// is declared in the workspace here (resolved by number from the caller's app, as from a
-/// package).
+/// is declared in the workspace here.
 ///
 /// Discrimination: TODO record (leave a routine's `event_subscribers` out of the declaration
 /// projection, so the edit reads as B and `Round.Codeunit.al`'s retained resolution is reused ->
-/// "a subscriber added: program differs from cold"; drop the `platform_event_subscribed` read in
-/// `platform_event_routes` -> the first precondition fails)
+/// "a subscriber added: program differs from cold")
 fn platform_event_edges_follow_a_subscriber_edit(mode: MemoryMode) {
     use crate::program::model::taxonomy::DispatchKind;
     use crate::program::resolve::edge::EdgeKind;
@@ -810,6 +808,70 @@ fn platform_event_edges_follow_a_subscriber_edit(mode: MemoryMode) {
     assert_eq!(
         cold(&ws),
         (0, 0),
+        "precondition: the edge goes with the subscriber"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "the subscriber removed");
+    assert_eq!(r.class, ChangeClass::Declaration);
+}
+
+/// ENG-691 (review r1, Opus P2-4 / sol 6): the RAISING call is in a DEPENDENCY file
+/// (`Dep Lib.RoundIt`, `Round(1.5)`), whose kept resolution the session replays from its
+/// recorded reads (`session::dep_record`). Adding a workspace subscriber changes the answer of
+/// the recorded `SubscribedPlatformPublishers` read, so that file is resolved again and gains its
+/// `PlatformEvent` edge; removing it takes the edge away; each refresh equals a cold build. The
+/// platform codeunit is in the workspace: the dependency does not see it, and the edge does not
+/// need it to (the platform raises the event for every subscriber).
+///
+/// Discrimination: TODO record (drop the `note` in `Recorder::subscribed_platform_publishers`
+/// (`reads.rs`), so the dependency file's read is not recorded and its resolution is reused ->
+/// "a subscriber added: program differs from cold")
+fn dependency_raiser_follows_a_subscriber_edit(mode: MemoryMode) {
+    use crate::program::resolve::edge::EdgeKind;
+    const PLATFORM: &str = "codeunit 2000000004 \"UI Helper Triggers\"\n{\n    [BusinessEvent(false)]\n    procedure GetDefaultRoundingPrecision(var AmountRoundingPrecision: Decimal)\n    begin\n    end;\n}\n";
+    const SUBS: &str = "codeunit 50692 \"R Subs\"\n{\n    local procedure OnGetPrecision(var AmountRoundingPrecision: Decimal)\n    begin\n        AmountRoundingPrecision := 0.01;\n    end;\n}\n";
+    const ATTR: &str = "    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"UI Helper Triggers\", 'GetDefaultRoundingPrecision', '', false, false)]\n";
+    let dep_lib = DEP_LIB.replacen(
+        "    procedure Raise()",
+        "    procedure RoundIt(): Decimal\n    begin\n        exit(Round(1.5));\n    end;\n\n    procedure Raise()",
+        1,
+    );
+    assert_ne!(
+        dep_lib, DEP_LIB,
+        "precondition: the dependency gains its raiser"
+    );
+    let ws = Ws::new(&[
+        ("Platform.Codeunit.al", PLATFORM),
+        ("Subs.Codeunit.al", SUBS),
+        ("Caller.Codeunit.al", CALLER),
+    ]);
+    ws.write_dep(&[("src/DepLib.Codeunit.al", dep_lib.as_str())]);
+    // The cold build's PlatformEvent edges from the dependency's `RoundIt`.
+    let cold = |ws: &Ws| {
+        let p = ResolvedProgram::build(&ws.inputs(), ProgramScope::CrossApp).expect("cold program");
+        p.body()
+            .all_edges()
+            .filter(|e| e.edge.kind == EdgeKind::PlatformEvent && e.edge.from.name_lc == "roundit")
+            .count()
+    };
+    assert_eq!(cold(&ws), 0, "precondition: no subscriber, no edge");
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.edit(
+        "Subs.Codeunit.al",
+        "    local procedure OnGetPrecision",
+        &format!("{ATTR}    local procedure OnGetPrecision"),
+    );
+    assert_eq!(
+        cold(&ws),
+        1,
+        "precondition: the dependency's raise gains its edge"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "a subscriber added");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    ws.write("Subs.Codeunit.al", SUBS);
+    assert_eq!(
+        cold(&ws),
+        0,
         "precondition: the edge goes with the subscriber"
     );
     let r = refresh_and_compare(&mut s, &ws, "the subscriber removed");
@@ -2714,6 +2776,7 @@ macro_rules! in_both_modes {
 in_both_modes!(
     own_symbol_directives_follow_edits,
     platform_event_edges_follow_a_subscriber_edit,
+    dependency_raiser_follows_a_subscriber_edit,
     first_refresh_is_cold_and_the_texts_are_deterministic,
     body_edit_reuses_every_other_resolution,
     newline_before_a_callee_moves_every_witness,

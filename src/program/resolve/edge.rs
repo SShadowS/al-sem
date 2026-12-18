@@ -153,7 +153,8 @@ pub enum EdgeKind {
     /// publisher's `EventFlow` edge carries its subscribers. A second edge at the builtin's site,
     /// beside its catalog `Call` edge, under its own obligation
     /// ([`crate::program::resolve::full::ObligationId::PlatformEvent`]). Emitted only when a
-    /// loaded app subscribes to one of the events (`GraphReads::platform_event_subscribed`).
+    /// loaded app subscribes to one of the events (`GraphReads::subscribed_platform_publishers`,
+    /// whatever the raising app's closure sees).
     /// Followed like a call: the model flattens it to one call edge per subscriber.
     PlatformEvent,
     /// ENG-691: a `[Test]` routine runs each handler its `[HandlerFunctions]` names

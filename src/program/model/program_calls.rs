@@ -1890,7 +1890,11 @@ fn convert<'a>(
     // ENG-691: each builtin call's platform-event edge, by its site (the key its catalog call
     // shares), and each test's handler edge, by its test.
     let mut platform_event_edges: HashMap<_, &ClassifiedEdge> = HashMap::new();
-    let mut test_handler_edges: HashMap<&RoutineNodeId, &ClassifiedEdge> = HashMap::new();
+    let mut test_handler_edges: HashMap<&RoutineNodeId, Vec<&ClassifiedEdge>> = HashMap::new();
+    // The platform-event edges the call-site loop flattened (the record-operation loop skips
+    // them).
+    let mut platform_events_flattened: HashSet<(&RoutineNodeId, &CanonicalSpan, u64)> =
+        HashSet::new();
     for ce in view.all_edges() {
         match ce.obligation_kind() {
             ObligationKind::PlatformEvent => {
@@ -1898,8 +1902,13 @@ fn convert<'a>(
                     platform_event_edges.insert(k, ce);
                 }
             }
+            // Every declaration of a test (`#if` arms share a node) keeps its own edge
+            // (review r1 1): each row takes the ones its own `HandlerFunctions` names.
             ObligationKind::TestHandler => {
-                test_handler_edges.insert(&ce.edge.from, ce);
+                test_handler_edges
+                    .entry(&ce.edge.from)
+                    .or_default()
+                    .push(ce);
             }
             _ => {}
         }
@@ -2120,10 +2129,16 @@ fn convert<'a>(
             }
             edges.extend(site_edges);
             // ENG-691: the subscribers of the platform events the builtin raises.
-            if let Some(pe) = program_edge
+            if let Some((k, pe)) = program_edge
                 .filter(|ce| ce.obligation_kind() == ObligationKind::CallSite)
-                .and_then(|ce| platform_event_edges.get(&ce.obligation_site()?))
+                .and_then(|ce| {
+                    let k = ce.obligation_site()?;
+                    Some((k, *platform_event_edges.get(&k)?))
+                })
             {
+                // A table's `SetFilter` overload with both readings kept is a call site AND a
+                // record operation (`ir_walk`): flattened once, here (review r1 4).
+                platform_events_flattened.insert(k);
                 edges.extend(conv.platform_events(
                     ix,
                     r,
@@ -2207,6 +2222,7 @@ fn convert<'a>(
                 .get(&(ri, oi))
                 .filter(|ce| ce.obligation_kind() == ObligationKind::CallSite)
                 .and_then(|ce| ce.obligation_site())
+                .filter(|k| !platform_events_flattened.contains(k))
                 .and_then(|k| platform_event_edges.get(&k))
             {
                 edges.extend(conv.platform_events(
@@ -2254,6 +2270,7 @@ fn convert<'a>(
                 if ce.obligation_kind() == ObligationKind::CallSite
                     && let Some(pe) = ce
                         .obligation_site()
+                        .filter(|k| !platform_events_flattened.contains(k))
                         .and_then(|k| platform_event_edges.get(&k))
                 {
                     edges.extend(conv.platform_events(
@@ -4108,21 +4125,51 @@ impl Converter<'_> {
     }
 
     /// ENG-691: the model edges of test `r`'s handler edge `th`: one per bound handler in the
-    /// model, keyed by a synthetic site `<test id>#handler#<handler name>` (no call site runs
+    /// model, keyed by a synthetic site `<test id>#handler#<handler name>@<row's first line>` (no call site runs
     /// it: the test runner does), [`DispatchKind::TestHandler`], `Resolved` (the runner fails a
     /// test whose named handler never ran, BC 28.4 probe P1).
+    ///
+    /// Review r1 (1) and r2 (1): the declarations of one test in `#if` arms share a node, and
+    /// each has its own edge (`th`, every edge of the node), with the routes the binder gave
+    /// THAT declaration (its own build's handlers, `member_catalog::bound_test_handlers`). Row
+    /// `r` takes only the edge of its own declaration: the one whose site (the
+    /// `HandlerFunctions` argument) lies in `r`'s declaration lines (its first attribute to its
+    /// end; both arms of one object are in one file). The synthetic site carries the row's
+    /// first line, so two rows of one id never share a site id (the snapshot's PD index keys
+    /// edges by it).
     fn test_handlers(
         &self,
         ix: RoutineIx,
         r: &ModelRoutine,
-        th: &ClassifiedEdge,
+        th: &[&ClassifiedEdge],
         c: &mut SiteCensus,
     ) -> Vec<CallEdge> {
-        let mut out = Vec::new();
-        for route in &th.edge.routes {
+        // `source_anchor` may count lines from 1 and `declaration_start_line` from 0: the end
+        // bound tolerates either (the next arm starts after an `#else` line).
+        let (first, last) = (
+            r.declaration_start_line,
+            r.source_anchor.end_line.saturating_add(1),
+        );
+        let own = th.iter().filter(|e| {
+            let line = e.edge.site.span.start.line;
+            first <= line && line <= last
+        });
+        let mut out: Vec<CallEdge> = Vec::new();
+        for route in own.flat_map(|e| e.edge.routes.iter()) {
             match self.target(route) {
                 Target::Model(t) => {
-                    let site = format!("{}#handler#{}", r.id, t.name.fold_identifier());
+                    let site = format!(
+                        "{}#handler#{}@{}",
+                        r.id,
+                        t.name.fold_identifier(),
+                        r.declaration_start_line
+                    );
+                    if out
+                        .iter()
+                        .any(|e| e.callsite_id == site && e.to.as_deref() == Some(t.id.as_str()))
+                    {
+                        continue;
+                    }
                     let mut e = CallEdge::base(ix, &r.id, &site, &site);
                     e.to = Some(t.id.clone());
                     e.dispatch_kind = DispatchKind::TestHandler;

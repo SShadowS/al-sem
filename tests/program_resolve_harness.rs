@@ -8378,16 +8378,9 @@ fn resolve_module_pick_first_base_function_callers_are_a_known_allowlist() {
             "index.rs",
             "None => graph.resolve_object(from, kind, &args.publisher_name),",
         ),
-        // ENG-691: `platform_event_routes`, the platform codeunit a builtin's event is
-        // published on ("UI Helper Triggers" 2000000004, "Filter Helper Triggers" 2000000007), by
-        // number from the calling app. A semantic caller: a number the caller's closure does not
-        // resolve to one object builds no edge, which is today's answer, and the subscribers it
-        // would carry bind through the same graph lookup (`resolve_subscription_publisher`
-        // above), so it needs no `Ambiguous`/`OutOfClosure` distinction.
-        (
-            "full.rs",
-            "graph.resolve_object_by_number(caller_app, ObjectKind::Codeunit, codeunit)",
-        ),
+        // (ENG-691: `platform_event_routes` finds a platform codeunit's publishers through the
+        // reads facade's `subscribed_platform_publishers`, independent of the caller's closure,
+        // never `resolve_object`.)
         // (ENG-193: `PublisherExtensions::build` lists an extension under every
         // base its app sees by that name, through `ProgramGraph::visible_objects`,
         // never `resolve_object`: a subscriber naming any of them by number may

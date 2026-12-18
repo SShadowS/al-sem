@@ -596,10 +596,24 @@ enum WitnessHop {
         column: Option<u32>,
     },
     /// ENG-691: a `[Test]` routine's handler, run by the test runner (no call site, no
-    /// event).
+    /// event). `operation_id`: the synthetic `<test>#handler#<name>` site (review r1: ordering
+    /// keys the link by it).
     TestHandler {
         routine_id: String,
         routine_display: String,
+        operation_id: String,
+    },
+    /// ENG-691: a builtin call raising a platform event that `routine_id` subscribes to. Keeps
+    /// the raising call's site (review r1: ordering and conditionality read it).
+    PlatformEvent {
+        routine_id: String,
+        routine_display: String,
+        event_id: String,
+        event_display: String,
+        callsite_id: String,
+        /// `Maybe` when the call only may raise the event (review r2): read by the
+        /// conditionality arm only, not in the hop's JSON.
+        fires: TriggerFires,
     },
     Terminal {
         evidence_kind: TerminalKind,
@@ -630,7 +644,8 @@ impl WitnessHop {
             | WitnessHop::VariableTypedCall { routine_id, .. }
             | WitnessHop::InterfaceDispatch { routine_id, .. }
             | WitnessHop::ImplicitTrigger { routine_id, .. }
-            | WitnessHop::TestHandler { routine_id, .. } => Some(routine_id),
+            | WitnessHop::TestHandler { routine_id, .. }
+            | WitnessHop::PlatformEvent { routine_id, .. } => Some(routine_id),
             WitnessHop::Terminal { .. } => None,
         }
     }
@@ -1004,11 +1019,8 @@ fn edge_to_hop(edge: &SnapshotGraphEdge, idx: &FingerprintIndexes) -> Option<Wit
         // F1: a record operation raising a platform table event is shown as
         // the dispatch of that event to its subscriber (the raiser stands in
         // for the publisher, which the platform is).
-        // ENG-691: so is a builtin raising a platform codeunit's event: the hop names that
-        // event (`UI Helper Triggers`' `GetDefaultRoundingPrecision`, ...).
         SnapshotGraphEdge::EventDispatch { to, event_id, .. }
-        | SnapshotGraphEdge::TableEvent { to, event_id, .. }
-        | SnapshotGraphEdge::PlatformEvent { to, event_id, .. } => {
+        | SnapshotGraphEdge::TableEvent { to, event_id, .. } => {
             let display = idx
                 .routine_display_by_id
                 .get(to)
@@ -1025,14 +1037,41 @@ fn edge_to_hop(edge: &SnapshotGraphEdge, idx: &FingerprintIndexes) -> Option<Wit
                     .unwrap_or_else(|| event_id.clone()),
             })
         }
-        // ENG-691: the test runner runs the handler: its own hop, no event.
-        SnapshotGraphEdge::TestHandler { to, .. } => Some(WitnessHop::TestHandler {
+        // ENG-691: a builtin raising a platform codeunit's event: the hop names that event
+        // (`UI Helper Triggers`' `GetDefaultRoundingPrecision`, ...) and keeps the call's site.
+        SnapshotGraphEdge::PlatformEvent {
+            to,
+            event_id,
+            callsite_id,
+            fires,
+            ..
+        } => Some(WitnessHop::PlatformEvent {
+            fires: *fires,
             routine_id: to.clone(),
             routine_display: idx
                 .routine_display_by_id
                 .get(to)
                 .cloned()
                 .unwrap_or_else(|| to.clone()),
+            event_id: event_id.clone(),
+            event_display: idx
+                .event_display_by_id
+                .get(event_id)
+                .cloned()
+                .unwrap_or_else(|| event_id.clone()),
+            callsite_id: callsite_id.clone(),
+        }),
+        // ENG-691: the test runner runs the handler: its own hop, no event.
+        SnapshotGraphEdge::TestHandler {
+            to, operation_id, ..
+        } => Some(WitnessHop::TestHandler {
+            routine_id: to.clone(),
+            routine_display: idx
+                .routine_display_by_id
+                .get(to)
+                .cloned()
+                .unwrap_or_else(|| to.clone()),
+            operation_id: operation_id.clone(),
         }),
         SnapshotGraphEdge::VariableTypedCall {
             to,
@@ -3515,10 +3554,11 @@ fn project_hop(
             candidate_count: None,
             operation_id: None,
         }),
-        // ENG-691: the test runner runs the handler.
+        // ENG-691: the test runner runs the handler; the link keeps its synthetic site.
         WitnessHop::TestHandler {
             routine_id,
             routine_display,
+            operation_id,
         } => Some(QueryWitnessHop {
             kind: "test-handler",
             from_routine_id: from_id.to_string(),
@@ -3530,6 +3570,30 @@ fn project_hop(
             event_id: None,
             target_app_guid: None,
             edge_kind: Some("test-handler".to_string()),
+            anchor: None,
+            receiver_type: None,
+            interface_name: None,
+            candidate_count: None,
+            operation_id: Some(operation_id.clone()),
+        }),
+        // ENG-691: a builtin's platform event, at the raising call's site.
+        WitnessHop::PlatformEvent {
+            routine_id,
+            routine_display,
+            event_id,
+            callsite_id,
+            ..
+        } => Some(QueryWitnessHop {
+            kind: "platform-event",
+            from_routine_id: from_id.to_string(),
+            from_display: from_display.to_string(),
+            to_routine_id: Some(routine_id.clone()),
+            to_display: Some(resolve_to_display(routine_id, routine_display)),
+            callee_display: None,
+            callsite_id: Some(callsite_id.clone()),
+            event_id: Some(event_id.clone()),
+            target_app_guid: None,
+            edge_kind: Some("platform-event".to_string()),
             anchor: None,
             receiver_type: None,
             interface_name: None,
@@ -3845,10 +3909,27 @@ fn witness_hop_json(hop: &WitnessHop) -> String {
         WitnessHop::TestHandler {
             routine_id,
             routine_display,
+            operation_id,
         } => {
             req_str(&mut s, &mut w, "kind", "test-handler");
             req_str(&mut s, &mut w, "routineId", routine_id);
             req_str(&mut s, &mut w, "routineDisplay", routine_display);
+            req_str(&mut s, &mut w, "operationId", operation_id);
+        }
+        WitnessHop::PlatformEvent {
+            routine_id,
+            routine_display,
+            event_id,
+            event_display,
+            callsite_id,
+            ..
+        } => {
+            req_str(&mut s, &mut w, "kind", "platform-event");
+            req_str(&mut s, &mut w, "routineId", routine_id);
+            req_str(&mut s, &mut w, "routineDisplay", routine_display);
+            req_str(&mut s, &mut w, "eventId", event_id);
+            req_str(&mut s, &mut w, "eventDisplay", event_display);
+            req_str(&mut s, &mut w, "callsiteId", callsite_id);
         }
         WitnessHop::VariableTypedCall {
             routine_id,
@@ -4799,6 +4880,8 @@ fn hop_nonterminal_callsite_id(hop: &WitnessHop) -> Option<&str> {
         | WitnessHop::VariableTypedCall { callsite_id, .. }
         | WitnessHop::InterfaceDispatch { callsite_id, .. } => Some(callsite_id),
         WitnessHop::ObjectRun { callsite_id, .. } => callsite_id.as_deref(),
+        // ENG-691: a platform event runs under its raising call's context.
+        WitnessHop::PlatformEvent { callsite_id, .. } => Some(callsite_id),
         WitnessHop::EventDispatch { .. }
         | WitnessHop::ImplicitTrigger { .. }
         | WitnessHop::TestHandler { .. } => None,
@@ -4860,6 +4943,22 @@ fn compute_path_conditionality(
             let site =
                 context_to_conditionality(cs_ctx.get(callsite_id.as_str()).copied().flatten());
             path_conditionality(&[site, CONDITIONAL], UNCONDITIONAL)
+        }
+        // ENG-691 (review r2): a platform event the call only MAY raise (an unseen filter
+        // text, a date word, a reading one of two): the call's context plus the conditional
+        // floor. The site falls back to an operation's context (a record-operation raise).
+        WitnessHop::PlatformEvent {
+            callsite_id, fires, ..
+        } => {
+            let site = cs_ctx
+                .get(callsite_id.as_str())
+                .or_else(|| op_ctx.get(callsite_id.as_str()))
+                .map_or(UNKNOWN, |c| context_to_conditionality(*c));
+            if *fires == TriggerFires::Maybe {
+                path_conditionality(&[site, CONDITIONAL], UNCONDITIONAL)
+            } else {
+                site
+            }
         }
         _ => match hop_nonterminal_callsite_id(hop) {
             Some(csid) => context_to_conditionality(cs_ctx.get(csid).copied().flatten()),
@@ -7219,6 +7318,9 @@ fn raw_hop_to_human(hop: &WitnessHop) -> Option<HumanHop> {
             routine_display, ..
         } => Some(HumanHop::TestHandler {
             routine_display: routine_display.clone(),
+        }),
+        WitnessHop::PlatformEvent { event_display, .. } => Some(HumanHop::EventDispatch {
+            event_display: event_display.clone(),
         }),
         WitnessHop::Terminal { .. } => None,
     }

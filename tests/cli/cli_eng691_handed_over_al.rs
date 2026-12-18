@@ -101,6 +101,14 @@ codeunit 50121 "R Calls"
         L.SetFilter(Name, '%MYTOKEN');
     end;
 
+    // A filter text the call does not show: it MAY raise `MakeTextFilter` (review r2).
+    procedure FilterUnseen(F: Text)
+    var
+        L: Record "W Log";
+    begin
+        L.SetFilter(Name, F);
+    end;
+
     // The guard row: the raise sits under a parameter its root binds. Outside recursion the
     // cone's parameter guard drops it; inside a recursive group the literal pass rules it out.
     procedure GuardDead()
@@ -254,29 +262,52 @@ fn down_from_a_test_and_from_round_reaches_the_handed_over_write() {
     }
 }
 
-/// Up: from the handler's write, the test is a caller (the solver's graph carries the
-/// `test-handler` edge); from the subscriber's, `Go` is.
+/// Up: from the handler's write, the TEST `T` is among the callers (the solver's graph carries
+/// the `test-handler` edge); from the subscriber's, `Go` is (the `platform-event` edge). The
+/// callers are named (`--callers`), not counted: the dependency publisher is a caller of the
+/// subscriber through the event graph whatever the new edge does (Opus r1 P2-1).
 ///
-/// Discrimination: TODO record (leave `DispatchKind::TestHandler` out of `is_edge_kind_enum`
-/// -> the handler row counts no caller; leave `DispatchKind::PlatformEvent` out -> the
-/// subscriber row counts none)
+/// Discrimination: TODO record (skip `DispatchKind::TestHandler` at the `edges.push` of
+/// `combined_graph::assemble`'s targeted branch -> `T` is missing from the handler row; skip
+/// `DispatchKind::PlatformEvent` there -> `Go` is missing from the subscriber row. Not by
+/// leaving the kind out of `is_edge_kind_enum`: that trips the `debug_assert` above the push
+/// and aborts the debug `alsem`)
 #[test]
 fn up_from_the_handed_over_write_reaches_the_test_and_the_caller() {
     let dir = tempfile::tempdir().unwrap();
     let ws = workspace(dir.path());
     let ws = ws.to_str().unwrap();
-    for from in [
-        "Codeunit H Test::MsgHandler",
-        "Codeunit W Subscribers::OnGetPrecision",
+    for (from, caller) in [
+        ("Codeunit H Test::MsgHandler", "T"),
+        ("Codeunit W Subscribers::OnGetPrecision", "Go"),
     ] {
-        let up = touches(ws, from, "up");
+        let up = alsem(&[
+            "query",
+            "touches",
+            ws,
+            "--table",
+            "W Tab",
+            "--from",
+            from,
+            "--direction",
+            "up",
+            "--callers",
+            "--format",
+            "json",
+        ])["payload"]
+            .clone();
+        let callers: Vec<String> = up["up"]["callers"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{from}: up.callers: {up:#}"))
+            .iter()
+            .filter_map(|c| {
+                let r = c["routine"].as_str()?;
+                up["routines"][r]["display"].as_str().map(str::to_string)
+            })
+            .collect();
         assert!(
-            up["up"]["transitiveCallers"].as_u64().unwrap_or(0) >= 1,
-            "{from}: {up:#}"
-        );
-        assert!(
-            up["up"]["callersTouching"].as_u64().unwrap_or(0) >= 1,
-            "{from}: {up:#}"
+            callers.iter().any(|c| c == caller),
+            "{from}: {caller} not among {callers:?}: {up:#}"
         );
     }
 }
@@ -382,8 +413,9 @@ fn a_filter_token_reaches_the_filter_subscriber() {
 /// follow both edges: `Go`'s and the test's effects hold the `W Tab` insert.
 ///
 /// Discrimination: TODO record (drop the `platform-event` / `test-handler` arm in
-/// `combined_graph::build_typed_edges` -> the digest rows lose `W Tab`; drop the kinds from
-/// `is_edge_kind_enum` -> the effects rows lose it)
+/// `combined_graph::build_typed_edges` -> the digest rows lose `W Tab`; skip both kinds at the
+/// `edges.push` of `combined_graph::assemble`'s targeted branch -> the effects rows lose it.
+/// Not by leaving them out of `is_edge_kind_enum`: its `debug_assert` aborts the debug `alsem`)
 #[test]
 fn the_solver_and_the_digest_tree_follow_the_new_edges() {
     let dir = tempfile::tempdir().unwrap();
@@ -548,5 +580,34 @@ fn the_cone_of_go_and_of_the_test_reaches_the_handed_over_write() {
                 .as_deref()
                 .is_some_and(|op| op.to_ascii_lowercase().contains("#handler#msghandler"))),
         "{t:#?}"
+    );
+}
+
+/// Review r2 (sol 3): a top-level `L.SetFilter(Name, F)` with a filter text the call does not
+/// show MAY raise `MakeTextFilter` (only with a `%` token): its subscriber's `W Tab` insert is
+/// no `unconditional-on-success` write. The control: the same call with a literal `%MYTOKEN`
+/// raises it every time, so that write is unconditional on success.
+///
+/// Discrimination: TODO record (build the snapshot's `PlatformEvent` with `fires: Always`
+/// (ignore the typed edge's `fires`) in `snapshot::derive_typed_edges` -> `FilterUnseen`'s
+/// evidence reads `unconditional-on-success`)
+#[test]
+fn a_raise_the_call_may_not_make_is_not_unconditional() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let ws = ws.to_str().unwrap();
+    let evidence = |routine: &str| {
+        let r = alsem(&["prove", ws, routine, "writes-table:W Tab"])["payload"]["result"].clone();
+        assert_eq!(r["answer"], "yes", "{routine}: {r:#}");
+        r["evidence"][0]["conditionality"].clone()
+    };
+    assert_ne!(
+        evidence("R Calls::FilterUnseen"),
+        "unconditional-on-success"
+    );
+    assert_eq!(
+        evidence("R Calls::FilterToken"),
+        "unconditional-on-success",
+        "control: a literal token raises the event every time"
     );
 }

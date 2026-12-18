@@ -123,24 +123,48 @@ because `scripts/cdo-gate` is itself keyed by content.
   - **Test handlers.** A `[Test]` routine now has an edge to each handler its
     `[HandlerFunctions('A,B')]` names (`EdgeKind::TestHandler`; the model's `test-handler`
     edges). A name binds only to a routine of the same codeunit that carries a handler attribute
-    (`[MessageHandler]`, `[ConfirmHandler]`, ...): `member_catalog::bound_test_handlers`. BC 28.4
-    fails a test whose named handler never ran, so a passing test runs each one. `alsem graph` and
-    `digest --tests` keep their own name-only binding (the kind check would change their output).
+    (`[MessageHandler]`, `[ConfirmHandler]`, ...) and that some build of the test also declares
+    (a handler only the other `#if` arm declares is not bound): `member_catalog::bound_test_handlers`.
+    A test declared in two `#if` arms runs, in each arm, only the handlers that arm's own
+    `HandlerFunctions` names. BC 28.4 fails a test whose named handler never ran, so a passing test
+    runs each one. `alsem graph` and `digest --tests` keep their own name-only binding (the kind
+    check would change their output).
   - **Platform events.** A builtin call that raises a platform codeunit's event now has a second
     edge to that event's publisher (`EdgeKind::PlatformEvent`), and the model one edge per
-    subscriber (`platform-event`), only when a loaded app subscribes. The builtins and when they
-    raise (BC 28.4 probes, `member_catalog::PLATFORM_EVENT_EDGES`): `Round(x)` with no precision
+    subscriber (`platform-event`), only when a loaded app subscribes (whatever the raising app's
+    closure sees: the platform raises the event for every subscriber). The builtins and when they
+    raise (source: BC 28.4 probes P1-P4, /work/.al-sem/engine-notes/eng691/plan.md;
+    `member_catalog::PLATFORM_EVENT_EDGES`): `Round(x)` with no precision
     (`UI Helper Triggers.GetDefaultRoundingPrecision`; `Round(x, 0.01)` raises nothing),
-    `CaptionClassTranslate`, and `Record.SetFilter` / `FieldRef.SetFilter` when the filter text
-    holds a `%` token that is no `%1`-style placeholder (`Filter Helper Triggers.Make*Filter` of
-    the field's type, every one when the type is not known). A filter text the call does not show
-    may raise it: that route carries the new condition `MayRaise` (not by default).
+    `CaptionClassTranslate`, `Record.SetFilter` / `FieldRef.SetFilter` / `Query.SetFilter` when the
+    filter text holds a `%` token (a `%` that starts a value and is followed by a letter; `'50%'`,
+    `'%*'`, `'a%b'`, `%1` raise nothing), and `Record.SetView` / `RecordRef.SetView` for each
+    `Field=FILTER(...)` holding one: `Filter Helper Triggers.Make*Filter` of the field's type (Text,
+    Code, Date, DateTime, Time, Integer; none for Decimal or Option; every one when the type is not
+    known). A date field's literal word that is no standard date word (`'YESTERDAY'`) may raise
+    `MakeDateFilter` too. A filter text the call does not show, an unknown type, a date word, or a
+    platform reading one of two (a table's own `SetFilter` may bind instead) may raise it: that
+    route carries the new condition `MayRaise` (not by default).
   - `GlobalLanguage` and `WindowsLanguage` raise no event (probe): they left
     `BUILTINS_RAISING_PLATFORM_EVENTS` and are classed as their kind's in-memory settings. The
     write-transaction class of `Record.SetFilter` is unchanged.
+  - The subscribers of one raised EVENT are siblings, as a table event's are: a write one
+    subscriber leaves may be pending at another's `Commit` (transaction spans, order unknown).
+    Two events one call may raise as alternatives (`MakeTextFilter` or `MakeDateFilter` on a
+    field of unknown type) are not. No reader binds the raising call's arguments to a
+    subscriber. A raise the call only MAY make (`MayRaise`) keeps its subscriber's effects off
+    `unconditional-on-success` in the digest.
+  - `query touches --direction up`: the solve-graph callers now include a test that reaches the
+    routine through its handler. The through-dependency list (`up.throughDependency`) does not
+    follow a handler hop yet, so a test whose ONLY path is handler -> dependency code -> routine
+    is listed nowhere (as before ENG-691). The `callers:` line of the human output still says
+    the two relations agree on local code: until ENG-714 that over-states them by this one hop.
+    ENG-714 routes the hop through the same kind- and build-checked handler binding and makes
+    the line true again, so the line (and every golden printing it) changes once. A
+    `caller_agreement_tests` fixture pins the one difference meanwhile.
   - `alsem graph` adds the via `platformEvent` and the condition `mayRaise` (both additive; its
     condition mask is 16 bits now; bc-dev-mcp 0.5.0 reads `conditions` as plain strings). The
-    reads facade version is 6 (`platform_event_subscribed`).
+    reads facade version is 6 (`subscribed_platform_publishers`).
   - **The call-graph histogram's totals grow where these edges exist.** It counts every
     obligation edge (`EventFlow`, `TableEvent` and `BackgroundStart` already count), so the new
     `TestHandler` and `PlatformEvent` edges count too, as resolved. On a test app, or a workspace

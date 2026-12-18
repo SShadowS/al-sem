@@ -894,6 +894,10 @@ pub enum SnapshotGraphEdge {
         operation_id: String,
         #[serde(rename = "eventId")]
         event_id: String,
+        /// `Maybe` when the call only may raise the event (an unseen filter text, a date
+        /// word, a reading one of two: the route's `MayRaise`, the model edge's `fires`): the
+        /// digest's conditionality reads it (review r2).
+        fires: crate::engine::l4::combined_graph::TriggerFires,
         #[serde(rename = "sourceAnchor", skip_serializing_if = "Option::is_none")]
         anchor: Option<SnapshotSourceAnchor>,
         #[serde(rename = "edgeId")]
@@ -3215,6 +3219,10 @@ fn derive_typed_edges(inp: &Ledger<'_>) -> (Vec<SnapshotGraphEdge>, SkippedEdgeK
                     to: to_stable.clone().unwrap_or_default(),
                     operation_id: e.operation_id.clone().unwrap_or_default(),
                     event_id: event_id_internal.clone().unwrap_or_default(),
+                    // A raise the typed edge does not mark `Always` may not happen.
+                    fires: e
+                        .fires
+                        .unwrap_or(crate::engine::l4::combined_graph::TriggerFires::Maybe),
                     // The raising call's anchor (its site), when the call is in a body.
                     anchor: cs_anchor.clone(),
                     edge_id: edge_id.clone(),

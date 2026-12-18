@@ -27,7 +27,8 @@ pub enum DispatchKind {
     /// site's arguments to its targets skip it).
     PlatformEvent,
     /// ENG-691: a `[Test]` routine → a handler its `[HandlerFunctions]` names: keyed by a
-    /// synthetic site (`<test id>#handler#<name>`), never a call site. Followed like a call.
+    /// synthetic site (`<test id>#handler#<name>@<row's first line>`), never a call site.
+    /// Followed like a call.
     TestHandler,
 }
 

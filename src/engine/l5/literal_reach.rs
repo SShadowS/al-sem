@@ -1571,11 +1571,17 @@ fn edge_trap(
         | SnapshotGraphEdge::TableEvent { operation_id, .. } => under_asserterror
             .contains(operation_id.as_str())
             .then_some(TrapKind::Asserterror),
-        // ENG-691: a builtin's platform event is raised inside its call: the call's site. A
-        // test handler is run by the runner: no trap (the `_` arm).
+        // ENG-691: a builtin's platform event is raised inside its call: the call's site.
         SnapshotGraphEdge::PlatformEvent { callsite_id, .. } => under_asserterror
             .contains(callsite_id.as_str())
             .then_some(TrapKind::Asserterror),
+        // ENG-691 (review r2): a test's handler runs at whichever UI call reaches it, anywhere
+        // under the test (a callee's `asserterror Message('x')` included), and the
+        // routine-level edge cannot say which. So EVERY handler edge is read as an `asserterror`
+        // crossing: its writes may be rolled back, and nothing past it claims to persist (or to
+        // escape). That gives up persistence claims for handler writes in test code only, and
+        // never claims more than master (no handler edge) did.
+        SnapshotGraphEdge::TestHandler { .. } => Some(TrapKind::Asserterror),
         SnapshotGraphEdge::EventDispatch { event_id, .. } => isolated_events
             .contains(event_id.as_str())
             .then_some(TrapKind::IsolatedEvent),
@@ -5742,6 +5748,62 @@ mod r7_tests {
                  ws:a.al:9"
                     .to_string(),
             ]
+        );
+    }
+}
+
+/// ENG-691 (review r2): EVERY test-handler edge is an `asserterror` crossing (the handler may run
+/// at a UI call under `asserterror`, in the test's own body or in any callee, and the
+/// routine-level edge cannot say which): a handler's write claims no persistence (master had no
+/// handler edge, so made no claim).
+#[cfg(test)]
+mod eng691_handler_trap_tests {
+    use super::*;
+    use crate::engine::l5::test_support::{call_site, routine};
+
+    /// The test's own `asserterror Message('x')`, and a test whose own body holds no
+    /// `asserterror` but calls a helper that runs `asserterror Message('x')` (the callee case):
+    /// both handler edges are trapped.
+    ///
+    /// Discrimination: TODO record (map `SnapshotGraphEdge::TestHandler` to `None` in
+    /// `edge_trap` (the `_` arm) -> both rows read no trap and fail; trap it only when the
+    /// test's own body has an `asserterror` site -> the callee row fails)
+    #[test]
+    fn a_handler_edge_is_always_an_asserterror_crossing() {
+        let mut asserting = routine("t", "procedure");
+        let mut msg = call_site("t/cs0", "Message", Vec::new());
+        msg.under_asserterror = Some(true);
+        asserting.call_sites.push(msg);
+        // `u` calls the helper `Helper`, whose own body runs `asserterror Message('x')`.
+        let plain = {
+            let mut r = routine("u", "procedure");
+            r.call_sites.push(call_site("u/cs0", "Helper", Vec::new()));
+            r
+        };
+        let by_stable: HashMap<&str, &ModelRoutine> = [
+            (asserting.stable_routine_id.as_str(), &asserting),
+            (plain.stable_routine_id.as_str(), &plain),
+        ]
+        .into_iter()
+        .collect();
+        let edge = |from: &str| SnapshotGraphEdge::TestHandler {
+            kind: "test-handler",
+            from: from.to_string(),
+            to: "stable::h".to_string(),
+            operation_id: format!("{from}#handler#h@0"),
+            edge_id: "e".to_string(),
+        };
+        let none: HashSet<&str> = HashSet::new();
+        let trap =
+            |from: &str| edge_trap(&edge(from), &by_stable, &FxHashMap::default(), &none, &none);
+        assert_eq!(
+            trap(&asserting.stable_routine_id),
+            Some(TrapKind::Asserterror)
+        );
+        assert_eq!(
+            trap(&plain.stable_routine_id),
+            Some(TrapKind::Asserterror),
+            "the asserterror sits in a callee of the test"
         );
     }
 }

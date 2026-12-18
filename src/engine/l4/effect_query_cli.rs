@@ -4579,7 +4579,9 @@ fn render_touches_down(
 /// `WaitForMailLimit`: 964 against 1,030); the solve graph also does not
 /// follow a path through dependency code: those callers are listed apart, in
 /// `up.throughDependency` ([`render_through_dependency`]). Pinned by
-/// `reverse::caller_agreement_tests` and `dep_callers`' tests.
+/// `reverse::caller_agreement_tests` and `dep_callers`' tests. ENG-691: one more difference:
+/// a caller through a test's handler (the test runs it) is in the solve graph's list, but not
+/// yet in the through-dependency list, which reads the code-call relation (ENG-714).
 const UP_RELATION: &str = "code-calls";
 const UP_RELATION_LINE: &str = "  callers: by code calls of workspace code (calls, object runs and \
      the triggers a run runs, record triggers, event dispatch); not what a user starts on a page a \
