@@ -33,8 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 A step that failed was taken as an empty result. A clean check then passed, or the key lost an
 input, and the run could still skip or record. Each now refuses: no skip and no record, for the run
-or for the phase. Each guard has a fault test, which skips or records on the old script. For a run
-with no fault, the key text is unchanged, so existing records still match.
+or for the phase. Each guard has a fault test. On the old script, eight of the ten skip or record;
+the other two (the context file's write and read) did not write a wrong record there, because the
+old record writer reads the context file again and gave up on each phase ("could not write the
+pass record"). Those two guards are proven by removing each check. For a run with no fault, the
+key text is unchanged, so existing records still match.
 
 - **One fault, in the skip run alone, could skip a phase on changed input.** Three clean checks
   ran `grep … || true`. That hides grep's error (2), and a here-string bash could not create, as
