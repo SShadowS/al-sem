@@ -120,6 +120,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   5,014 samples per side over 106 keys on CDO, 5,023 over 107 keys on DO. No key's answer
   differed between two samples on either side, and every key's answer was equal base against
   head; the commands' outputs are byte-identical (85 of 85 on each workspace).
+  `cdo-before-after` (CDO and DO, against 84db26abd): no finding, fingerprint or call-graph
+  number moved, and `--dependency-bodies-stats` is byte-identical. `cdo-speed` (CDO, the
+  Snapdragon, one run): PASS; instructions x1.0020 for the model build and x1.0024 for the round
+  total (the sorting); peak memory x1.020.
 
 ### Changed (TLS-385: cdo-gate's inputs report, the TLS-376 review items)
 
