@@ -110,12 +110,15 @@ refused names, so no skip on today's tree changes.
   change between runs on a clean tree. So now any tracked symlink means no skip and no record,
   as cdo-speed's inert key does (TLS-377). Two review rounds each found a way past a check that
   followed the link's target, so there is no such check. The repo tracks none. A failed listing
-  is a refusal too. A tree that needs symlinks gets a card with a real design.
+  is a refusal too, and so is a failed tree key with no readable reason: before, that returned
+  before any later check with no reason set. A tree that needs symlinks gets a card with a real
+  design.
 - **Test-runner settings.** Any `RUST_TEST_*` or `NEXTEST_*` name is refused unless it is keyed
   by exact name (`RUST_TEST_THREADS`) or is the one harmless `NEXTEST_TEST_THREADS`. The kraken
   container sets that for every session, and no phase runs nextest. The refusal covers libtest's
   `RUST_TEST_NOCAPTURE`, `RUST_TEST_SHUFFLE` and `RUST_TEST_TIME_*`, and any later name. Before,
-  they were neither keyed nor refused. The start-up check and `--env-class` now share one rule.
+  they were neither keyed nor refused. The start-up check and `--env-class` now share one rule,
+  matched case-sensitively whatever `BASHOPTS` brings, and a failed environment scan refuses.
 - The report-only inputs key (TLS-376): nothing new is keyed, and `pass_ikey_links` is unchanged.
   A run these fixes refuse has no inputs key either, as for every TLS-232 refusal. On today's tree
   (no symlink, none of the names set), no figure moves.

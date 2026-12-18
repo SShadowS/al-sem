@@ -671,6 +671,9 @@ pass_is_keyed_env() { # exact names only
     for k in "${pass_keyed_env[@]}"; do [[ "$1" != "$k" ]] || return 0; done
     return 1
 }
+# Case-sensitive whatever BASHOPTS brings (TLS-384 r2, sol: nocasematch made the
+# exact-name exemptions match `CARGO_BUILD_jobs`, which the old grep refused).
+shopt -u nocasematch
 # `<name>`: refused, keyed or other (the env guard test asks).
 pass_env_class() {
     if [[ ! "$1" =~ $pass_harmless_re && "$1" =~ $pass_refused_re ]] && ! pass_is_keyed_env "$1"; then
@@ -1513,7 +1516,12 @@ pass_prepare() {
             pass_ikey_off=$(cat "$logs/pass/iconfigs"); } || pass_ikey_off="cannot judge the cargo configs"
     fi
     for p in "${pass_phases[@]}"; do
-        pass_in "$p" >"$logs/pass/in.$p" || { pass_off=$(cat "$logs/pass/in.$p"); return 0; }
+        # ⟨TLS-384 r2, sol⟩ A failure with no readable reason still refuses.
+        pass_in "$p" >"$logs/pass/in.$p" || {
+            pass_off=$(cat "$logs/pass/in.$p" 2>/dev/null)
+            pass_off=${pass_off:-"cannot key the tree for $p"}
+            return 0
+        }
     done
     # ⟨TLS-384⟩ After pass_in, whose inert-folder symlink reason is the more precise.
     # Fail closed: the function's own failure is a reason too.
@@ -2109,9 +2117,10 @@ fi
 # ⟨TLS-232⟩ The inherited environment, before this script exports anything:
 # a refused name means no pass record and no skip (section 4).
 # ⟨TLS-384⟩ pass_env_class decides, so `--env-class` and this line keep one rule.
+# A failed scan refuses (r2, sol).
 pass_env_refused=$(compgen -e | while IFS= read -r n; do
     [[ $(pass_env_class "$n") != refused ]] || echo "$n"
-done | paste -sd ' ' -)
+done | paste -sd ' ' -) || pass_env_refused="(the environment could not be read)"
 [[ -z "$pass_env_refused" ]] || pass_off="the environment sets $pass_env_refused"
 
 export CDO_WS="$ws"
