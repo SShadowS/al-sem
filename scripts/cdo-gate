@@ -654,17 +654,28 @@ pass_phases=(program_resolve_harness lsp l4_summary_differential lib_cdo output_
 # ALSEM_REMOTE_GATE (TLS-290: read only by ci-steps' test step, which no phase runs).
 # RUNNER_ENVIRONMENT is not listed: it decides something only with GITHUB_ACTIONS=true
 # (TLS-316), which is.
-pass_refused_re='^(ALSEM_|AL_SEM_|ALCH_|AL_CH_|REGEN_|REMINT_|L4_|R[0-9][A-Z]*_|PREPROC_|TRANSPILED_|TLS[0-9]+_|XDG_CACHE_HOME$|XDG_CONFIG_HOME$|CDO_APP$|DO_WS$|GITHUB_ACTIONS$)|^(CARGO_PROFILE_|CARGO_BUILD_|CARGO_TARGET_|CFLAGS_|CXXFLAGS_|CC_|CXX_|AR_|CARGO_ENCODED_RUSTFLAGS)|^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|AR|HOST_CC|HOST_CXX|HOST_CFLAGS|HOST_CXXFLAGS|HOST_AR|TARGET_CC|TARGET_CXX|TARGET_CFLAGS|TARGET_CXXFLAGS|TARGET_AR|CRATE_CC_NO_DEFAULTS|RUSTUP_TOOLCHAIN|CARGO_INCREMENTAL)$'
-pass_harmless_re='^(CARGO_BUILD_JOBS|ALSEM_REMOTE_GATE)$'
+pass_refused_re='^(ALSEM_|AL_SEM_|ALCH_|AL_CH_|REGEN_|REMINT_|L4_|R[0-9][A-Z]*_|PREPROC_|TRANSPILED_|TLS[0-9]+_|RUST_TEST_|NEXTEST_|XDG_CACHE_HOME$|XDG_CONFIG_HOME$|CDO_APP$|DO_WS$|GITHUB_ACTIONS$)|^(CARGO_PROFILE_|CARGO_BUILD_|CARGO_TARGET_|CFLAGS_|CXXFLAGS_|CC_|CXX_|AR_|CARGO_ENCODED_RUSTFLAGS)|^(RUSTFLAGS|RUSTDOCFLAGS|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CC|CXX|CFLAGS|CXXFLAGS|CPPFLAGS|LDFLAGS|AR|HOST_CC|HOST_CXX|HOST_CFLAGS|HOST_CXXFLAGS|HOST_AR|TARGET_CC|TARGET_CXX|TARGET_CFLAGS|TARGET_CXXFLAGS|TARGET_AR|CRATE_CC_NO_DEFAULTS|RUSTUP_TOOLCHAIN|CARGO_INCREMENTAL)$'
+# ⟨TLS-384⟩ NEXTEST_TEST_THREADS too: the kraken container sets it for every session
+# (.kraken/project.yaml), and no phase runs nextest (cargo test only, below).
+pass_harmless_re='^(CARGO_BUILD_JOBS|ALSEM_REMOTE_GATE|NEXTEST_TEST_THREADS)$'
 # Keyed by value (unset is a value), with every LC_* and CLICOLOR* name. The
 # three GIT_CONFIG_* survive git's --local-env-vars unset and change what
-# `git status` calls clean or ignored (Fable r6 P3-1).
+# `git status` calls clean or ignored (Fable r6 P3-1). ⟨TLS-384⟩ A keyed name is
+# never refused (RUST_TEST_THREADS under the RUST_TEST_ prefix): every other
+# RUST_TEST_* (libtest's NOCAPTURE, SHUFFLE, TIME_*, and any later one) and
+# NEXTEST_* changes which tests run or how, so it refuses. (Nothing new is keyed:
+# a keyed name is in the context, so it would move every inputs-report key too.)
 pass_keyed_env=(RAYON_NUM_THREADS RUST_TEST_THREADS RUST_MIN_STACK TZ LANG TERM NO_COLOR FORCE_COLOR COLUMNS TMPDIR GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM)
+pass_is_keyed_env() { # exact names only
+    local k
+    for k in "${pass_keyed_env[@]}"; do [[ "$1" != "$k" ]] || return 0; done
+    return 1
+}
 # `<name>`: refused, keyed or other (the env guard test asks).
 pass_env_class() {
-    if [[ ! "$1" =~ $pass_harmless_re && "$1" =~ $pass_refused_re ]]; then
+    if [[ ! "$1" =~ $pass_harmless_re && "$1" =~ $pass_refused_re ]] && ! pass_is_keyed_env "$1"; then
         echo refused
-    elif [[ " ${pass_keyed_env[*]} " == *" $1 "* || "$1" == LC_* || "$1" == CLICOLOR* ]]; then
+    elif pass_is_keyed_env "$1" || [[ "$1" == LC_* || "$1" == CLICOLOR* ]]; then
         echo keyed
     else
         echo other
@@ -860,6 +871,22 @@ pass_inert_awk='function inert(path) {
     return path ~ /^(docs|\.claude|\.kraken|\.github|\.agent|\.config|tests\/tooling)\// ||
         path ~ /^[^\/]*\.md$/ || (path ~ /^scripts\// && index(keep, " " path " ") == 0)
 }'
+# ⟨TLS-384⟩ Why a tracked symlink keeps the byte key from holding what a phase
+# reads, or nothing. The key holds a link's text, never what it points at, and
+# judging the target was beaten twice in review (an ignored middle hop; `..` after
+# a linked folder), so ANY tracked symlink means no skip and no record, as for
+# cdo-speed's inert key (TLS-377). The repo tracks none. A tree that needs one
+# gets a card with a real design. pass_ikey_links (the report-only inputs key,
+# TLS-376) stays as it was.
+pass_links_why() {
+    local n p
+    git -C "$repo" ls-files -s -z >"$logs/pass/links" || { echo "cannot list the tracked symlinks"; return; }
+    n=$(grep -zc '^120000 ' "$logs/pass/links")
+    [[ $? -le 1 && "$n" =~ ^[0-9]+$ ]] || { echo "cannot count the tracked symlinks"; return; }
+    ((n == 0)) && return
+    p=$(grep -zm1 '^120000 ' "$logs/pass/links" | tr '\0' '\n')
+    echo "a tracked symlink (its target is not keyed): ${p#*$'\t'}"
+}
 # `<phase>`, paths on stdin: the ones the phase keys by content (not inert).
 pass_keyed_paths() {
     awk -v keep=" $(pass_keyed_scripts "$1" | paste -sd ' ' -) " "$pass_inert_awk"'
@@ -1488,6 +1515,10 @@ pass_prepare() {
     for p in "${pass_phases[@]}"; do
         pass_in "$p" >"$logs/pass/in.$p" || { pass_off=$(cat "$logs/pass/in.$p"); return 0; }
     done
+    # ⟨TLS-384⟩ After pass_in, whose inert-folder symlink reason is the more precise.
+    # Fail closed: the function's own failure is a reason too.
+    why=$(pass_links_why) || why=${why:-"cannot check the tracked symlinks"}
+    [[ -z "$why" ]] || { pass_off=$why; return 0; }
     pass_alsem=$(awk '$1 == "bin:alsem" { print $2 }' "$logs/pass/bins")
 }
 # At a test phase's start: its key, and with --skip-proven the skip when a
@@ -2077,7 +2108,10 @@ fi
 
 # ⟨TLS-232⟩ The inherited environment, before this script exports anything:
 # a refused name means no pass record and no skip (section 4).
-pass_env_refused=$(compgen -e | grep -E "$pass_refused_re" | grep -vE "$pass_harmless_re" | paste -sd ' ' -)
+# ⟨TLS-384⟩ pass_env_class decides, so `--env-class` and this line keep one rule.
+pass_env_refused=$(compgen -e | while IFS= read -r n; do
+    [[ $(pass_env_class "$n") != refused ]] || echo "$n"
+done | paste -sd ' ' -)
 [[ -z "$pass_env_refused" ]] || pass_off="the environment sets $pass_env_refused"
 
 export CDO_WS="$ws"

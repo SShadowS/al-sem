@@ -100,6 +100,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record). The label is informational, never checked. Old cache entries, keyed by tree,
   simply miss and age out.
 
+### Fixed (TLS-384: two holes in `cdo-gate --skip-proven`'s key)
+
+**This tightens TLS-232's skip: fewer skips, never more.** Each fix means no skip and no pass
+record, and none widens a risk the owner accepted. The repo tracks no symlink and sets none of the
+refused names, so no skip on today's tree changes.
+- **Tracked symlinks.** The key holds a symlink's text, not what it points at. A target outside
+  the checkout, or an ignored one (`target/` and `.claude/` are outside the clean check), could
+  change between runs on a clean tree. So now any tracked symlink means no skip and no record,
+  as cdo-speed's inert key does (TLS-377). Two review rounds each found a way past a check that
+  followed the link's target, so there is no such check. The repo tracks none. A failed listing
+  is a refusal too. A tree that needs symlinks gets a card with a real design.
+- **Test-runner settings.** Any `RUST_TEST_*` or `NEXTEST_*` name is refused unless it is keyed
+  by exact name (`RUST_TEST_THREADS`) or is the one harmless `NEXTEST_TEST_THREADS`. The kraken
+  container sets that for every session, and no phase runs nextest. The refusal covers libtest's
+  `RUST_TEST_NOCAPTURE`, `RUST_TEST_SHUFFLE` and `RUST_TEST_TIME_*`, and any later name. Before,
+  they were neither keyed nor refused. The start-up check and `--env-class` now share one rule.
+- The report-only inputs key (TLS-376): nothing new is keyed, and `pass_ikey_links` is unchanged.
+  A run these fixes refuse has no inputs key either, as for every TLS-232 refusal. On today's tree
+  (no symlink, none of the names set), no figure moves.
+
 ### Changed (TLS-385: cdo-gate's inputs report, the TLS-376 review items)
 
 The inputs report (`<git common dir>/cdo-pass/inputs-report.jsonl`) stays report-only: no
