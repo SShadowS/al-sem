@@ -5264,19 +5264,37 @@ pub(crate) fn resolve_member_with_args(
                         ExtensionBase::Resolved(_, r) => Some(r),
                         _ => None,
                     };
-                    let builtin = object_instance_framework_kind(from_object.id.kind)
+                    // A page or report extension's `this` is the page's or report's instance
+                    // (review r1, sol P1 / Opus P3-3).
+                    let kind =
+                        extension_base_kind(from_object.id.kind).unwrap_or(from_object.id.kind);
+                    // A run method's start was weighed against its procedures already
+                    // (`run_binding_decides`, as site 1): it stays one unknown (Opus r1 P3-1).
+                    if run_binding_decides(kind, method_lc) {
+                        return member_unknown_route(UnknownReason::BuildUnsure);
+                    }
+                    let builtin = object_instance_framework_kind(kind)
                         .and_then(|fk| {
                             member_builtin_id(MemberCatalogKind::Framework(&fk), method_lc)
                         })
                         .or_else(|| {
-                            matches!(
-                                from_object.id.kind,
-                                ObjectKind::Table | ObjectKind::TableExtension
-                            )
-                            .then(|| member_builtin_id(MemberCatalogKind::Record, method_lc))
-                            .flatten()
-                        });
-                    let other = base.or_else(|| builtin.map(|bid| member_catalog_route(bid).1));
+                            (kind == ObjectKind::Table)
+                                .then(|| member_builtin_id(MemberCatalogKind::Record, method_lc))
+                                .flatten()
+                        })
+                        .map(|bid| member_catalog_route(bid).1);
+                    // A base procedure that may be absent too leaves the platform method as a
+                    // third reading (review r1, sol P1 / Opus P2-3).
+                    let other = match base {
+                        Some(mut b)
+                            if routes_all_build_unsure(&b, build, &from_object.id, graph) =>
+                        {
+                            b.extend(builtin.into_iter().flatten());
+                            Some(b)
+                        }
+                        Some(b) => Some(b),
+                        None => builtin,
+                    };
                     if let Some(other) = other {
                         if other
                             .iter()

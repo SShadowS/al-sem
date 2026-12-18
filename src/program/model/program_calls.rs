@@ -2442,7 +2442,8 @@ impl<'a> Converter<'a> {
     ) -> Option<BackgroundStart> {
         use crate::program::resolve::background::{self as bg, StartTarget};
         let starter = ce.edge.routes.iter().find_map(|r| match &r.target {
-            RouteTarget::Builtin(b) => bg::starter_of_builtin(b),
+            // ENG-659 (review r1): not one reading of two (a route that does not fire by default).
+            RouteTarget::Builtin(b) if r.fires_by_default() => bg::starter_of_builtin(b),
             _ => None,
         })?;
         if ce.obligation_kind() != ObligationKind::CallSite {

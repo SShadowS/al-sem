@@ -3871,7 +3871,10 @@ pub(crate) fn resolve_file_obligations(
                 let bg_start = routes
                     .iter()
                     .find_map(|r| match &r.target {
-                        RouteTarget::Builtin(b) => background::starter_of_builtin(b),
+                        // ENG-659 (review r1, sol P2 / Opus P2-1): not one reading of two.
+                        RouteTarget::Builtin(b) if r.fires_by_default() => {
+                            background::starter_of_builtin(b)
+                        }
                         _ => None,
                     })
                     .map(|s| background::start_targets(s, &pf.file, &site.args));
