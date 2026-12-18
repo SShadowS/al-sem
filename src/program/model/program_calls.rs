@@ -2723,20 +2723,22 @@ impl<'a> Converter<'a> {
         // above: `Exact` has one route) converts as the closed candidate set
         // it is, never as its first route.
         // ENG-708: a two-reading edge converts so by design; counted apart from losses. Keyed on
-        // the mark `mark_two_readings` sets (every route `SomeBuilds` or `AmbiguousDispatch`), with
-        // at most one platform route, so no other conditional multi-route edge leaves `losses()`.
+        // the shapes `mark_two_readings` makes, so no other conditional multi-route edge leaves
+        // `losses()`: every route `SomeBuilds` (ENG-651/659, the build decides) with at most one
+        // platform route, or every route `AmbiguousDispatch` with exactly one platform route
+        // (ENG-173/707, the argument types decide). A table's own overload set also carries
+        // `AmbiguousDispatch` and can reach here as an Exact edge with no platform route (review
+        // r1, Opus P2): it stays a loss.
+        let platform_routes = edge
+            .routes
+            .iter()
+            .filter(|r| matches!(r.target, RouteTarget::Builtin(_)))
+            .count();
+        let all_have = |c: Condition| edge.routes.iter().all(|r| r.conditions.contains(&c));
         let two_reading = edge.shape == DispatchShape::Exact
             && edge.routes.len() > 1
-            && edge.routes.iter().all(|r| {
-                r.conditions.contains(&Condition::SomeBuilds)
-                    || r.conditions.contains(&Condition::AmbiguousDispatch)
-            })
-            && edge
-                .routes
-                .iter()
-                .filter(|r| matches!(r.target, RouteTarget::Builtin(_)))
-                .count()
-                <= 1;
+            && ((all_have(Condition::SomeBuilds) && platform_routes <= 1)
+                || (all_have(Condition::AmbiguousDispatch) && platform_routes == 1));
         let shape = match edge.shape {
             DispatchShape::Exact if edge.routes.len() > 1 => {
                 if two_reading {

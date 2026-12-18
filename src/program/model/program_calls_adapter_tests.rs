@@ -1525,17 +1525,14 @@ fn multi_route_call_keeps_every_route() {
     assert_eq!(census.adapter_multi_route_sites, 1, "{census:#?}");
 }
 
-/// ENG-708, precondition by assignment: a two-reading edge (ENG-707's `mark_two_readings`) is
-/// built by giving `Foo()`'s exact edge a route to `Bar` and the platform method `Text::strlen`,
-/// every route `SomeBuilds`. It converts as the ambiguous candidate set of its routines, as by
-/// design: the census counts the site and the platform route apart, and reports no loss.
-///
-/// Discrimination (2026-12-18): the adapter counting a two-reading site under
-/// `adapter_multi_route_sites`, or its platform route under `adapter_routes_dropped`, fails it
-/// (`losses()` non-empty).
-#[test]
-fn a_two_reading_call_is_no_adapter_loss() {
-    use crate::program::resolve::edge::{BuiltinId, Condition, Evidence, Witness};
+/// ENG-708's census of `Caller`'s `Foo()` call, its exact edge given, by assignment, a route to
+/// `Bar`, then (`platform`) the platform method `Text::strlen`, then `cond` on every route:
+/// (two-reading sites, platform routes, multi-route sites, routes dropped, the call's resolution).
+fn two_reading_census(
+    platform: bool,
+    cond: crate::program::resolve::edge::Condition,
+) -> (usize, usize, usize, usize, Resolution) {
+    use crate::program::resolve::edge::{BuiltinId, Evidence, Witness};
     let cu = "codeunit 50101 \"W\"\n{\n    procedure Foo()\n    begin\n    end;\n\n    procedure Bar()\n    begin\n    end;\n\n    procedure Caller()\n    begin\n        Foo();\n    end;\n}\n";
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
@@ -1563,7 +1560,7 @@ fn a_two_reading_call_is_no_adapter_loss() {
     let mut second = ce.edge.routes[0].clone();
     second.target = RouteTarget::Routine(bar);
     let id = BuiltinId("Text::strlen".into());
-    let platform = crate::program::resolve::edge::Route {
+    let platform_route = crate::program::resolve::edge::Route {
         target: RouteTarget::Builtin(id.clone()),
         evidence: Evidence::Catalog,
         conditions: vec![],
@@ -1574,78 +1571,71 @@ fn a_two_reading_call_is_no_adapter_loss() {
         receiver_tier: None,
     };
     ce.edge.routes.push(second);
-    ce.edge.routes.push(platform);
-    crate::program::resolve::edge::mark_two_readings(&mut ce.edge.routes, Condition::SomeBuilds);
+    if platform {
+        ce.edge.routes.push(platform_route);
+    }
+    for r in &mut ce.edge.routes {
+        r.conditions.push(cond);
+    }
 
-    let (calls, census) = resolved_calls_from_program(report.edge_view(), &ctx, &l3, true);
+    let (calls, c) = resolved_calls_from_program(report.edge_view(), &ctx, &l3, true);
     let ws = &l3.workspace;
     let caller = ws.routines.iter().find(|r| r.name == "Caller").unwrap();
     let got = at(&calls, &caller.call_sites[0].id);
     assert_eq!(got.len(), 1, "{got:#?}");
-    assert_eq!(got[0].resolution, Resolution::Ambiguous);
-    assert_eq!(
-        (
-            census.adapter_two_reading_sites,
-            census.adapter_two_reading_platform_routes
-        ),
-        (1, 1),
-        "{census:#?}"
-    );
-    assert!(census.losses().is_empty(), "{:?}", census.losses());
+    (
+        c.adapter_two_reading_sites,
+        c.adapter_two_reading_platform_routes,
+        c.adapter_multi_route_sites,
+        c.adapter_routes_dropped,
+        got[0].resolution.clone(),
+    )
 }
 
-/// ENG-708 (orchestrator): a conditional multi-route edge WITHOUT `mark_two_readings`' mark (here
-/// `Foo` + `Bar`, both `ManualBinding`: neither fires by default) is no two-reading edge: it still
-/// counts in `adapter_multi_route_sites`, a loss the ratchet sees.
+/// ENG-708: a two-reading edge (ENG-707's `mark_two_readings`) converts as the ambiguous candidate
+/// set of its routines, as by design: the census counts the site and its platform route apart,
+/// outside `losses()`. Only the shapes `mark_two_readings` makes count so; any other conditional
+/// multi-route edge stays a loss (orchestrator; review r1, Opus P2, sol P3):
+/// - `SomeBuilds`, two routines + the platform method (ENG-651/659's pair): two-reading;
+/// - `SomeBuilds`, two routines only (ENG-659's own extension beside its base): two-reading;
+/// - `AmbiguousDispatch`, two routines + the platform method (ENG-173/707, the argument types
+///   decide): two-reading;
+/// - `AmbiguousDispatch`, two routines only (a table's own overload set made Exact by the record
+///   rule, no platform route): a loss (`adapter_multi_route_sites`);
+/// - `ManualBinding`, two routines + the platform method (not the mark, though no route fires by
+///   default): a loss, and its platform route `adapter_routes_dropped`.
 ///
-/// Discrimination (2026-12-18): keying the two-reading test on "no route fires by default" instead
-/// of the mark fails it (`adapter_two_reading_sites` 1, `adapter_multi_route_sites` 0).
+/// No row for a dependency procedure (`AbiSymbol`) beside the platform method: `record_target`
+/// keeps it (`adapter_ambiguous_dependency_candidates`) before either new counter is read.
+///
+/// Discrimination (2026-12-18): keying the test on "no route fires by default" fails the
+/// `ManualBinding` row; accepting `AmbiguousDispatch` with no platform route fails the overload
+/// row; counting the platform route as dropped fails the first and third rows.
 #[test]
-fn an_unmarked_conditional_multi_route_call_stays_a_loss() {
-    use crate::program::resolve::edge::Condition;
-    let cu = "codeunit 50101 \"W\"\n{\n    procedure Foo()\n    begin\n    end;\n\n    procedure Bar()\n    begin\n    end;\n\n    procedure Caller()\n    begin\n        Foo();\n    end;\n}\n";
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("app.json"),
-        r#"{"id":"b3b3b3b3-0000-0000-0000-000000000709","name":"B3 Adapter 708b","publisher":"T","version":"1.0.0.0"}"#,
-    )
-    .unwrap();
-    std::fs::create_dir_all(dir.path().join("src")).unwrap();
-    std::fs::write(dir.path().join("src/w.al"), cu).unwrap();
-    let (ctx, mut report, l3) = build_models(dir.path()).unwrap();
-    let bar = ctx
-        .graph
-        .routines
+fn only_a_two_reading_call_is_no_adapter_loss() {
+    use crate::program::resolve::edge::Condition::{AmbiguousDispatch, ManualBinding, SomeBuilds};
+    let rows = [
+        (true, SomeBuilds),
+        (false, SomeBuilds),
+        (true, AmbiguousDispatch),
+        (false, AmbiguousDispatch),
+        (true, ManualBinding),
+    ];
+    let got: Vec<_> = rows
         .iter()
-        .find(|n| n.id.name_lc == "bar")
-        .unwrap()
-        .id
-        .clone();
-    let ce = report
-        .edges
-        .iter_mut()
-        .find(|ce| ce.edge.from.name_lc == "caller" && ce.edge.kind == EdgeKind::Call)
-        .unwrap();
-    assert_eq!(ce.edge.shape, DispatchShape::Exact, "precondition");
-    let mut second = ce.edge.routes[0].clone();
-    second.target = RouteTarget::Routine(bar);
-    ce.edge.routes.push(second);
-    for r in &mut ce.edge.routes {
-        r.conditions.push(Condition::ManualBinding);
-    }
-    assert!(
-        ce.edge.routes.iter().all(|r| !r.fires_by_default()),
-        "precondition: no route fires by default"
-    );
-
-    let (_, census) = resolved_calls_from_program(report.edge_view(), &ctx, &l3, true);
+        .map(|&(p, c)| two_reading_census(p, c))
+        .collect();
+    let amb = Resolution::Ambiguous;
     assert_eq!(
-        (
-            census.adapter_multi_route_sites,
-            census.adapter_two_reading_sites
-        ),
-        (1, 0),
-        "{census:#?}"
+        got,
+        vec![
+            (1, 1, 0, 0, amb.clone()),
+            (1, 0, 0, 0, amb.clone()),
+            (1, 1, 0, 0, amb.clone()),
+            (0, 0, 1, 0, amb.clone()),
+            (0, 0, 1, 1, amb),
+        ],
+        "(two_reading_sites, platform_routes, multi_route_sites, routes_dropped, resolution)"
     );
 }
 
