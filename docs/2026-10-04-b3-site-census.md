@@ -102,6 +102,7 @@ Since task 3, `aldump --b3` runs the adapter (`resolved_calls_from_program`,
 | `adapter_external_other` | 56 | `ExternalTarget` on a bare call or other receiver |
 | `adapter_external_member_decline` | 0 | member declines on a non-workspace receiver mapped to `ExternalTarget` |
 | `adapter_multi_route_sites` / `adapter_empty_route_sites` | 0 / 0 | |
+| `adapter_two_reading_sites` / `adapter_two_reading_platform_routes` | (added by ENG-708, 2026-12-18) | two-reading edges (ENG-707's `mark_two_readings`) and their platform routes: converted as designed, not in `losses()` |
 
 r0-corpus (206 dirs, from the parity test): 560 call sites and 178 trigger ops from the
 program engine, 0 call-site fallbacks, 3 trigger ops kept on L3.

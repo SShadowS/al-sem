@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-708: a two-reading call is no adapter loss)
+
+- The model adapter converts an `Exact` call edge with several routes as an ambiguous candidate set
+  (S3.6) and counted it in `adapter_multi_route_sites`, and a platform route it has no candidate for
+  in `adapter_routes_dropped`: both in `SiteCensus::losses()`, which the CDO ratchet
+  `adapter_cross_app_losses_on_cdo` holds at zero. ENG-707/659's two-reading edges (a procedure
+  beside the platform method, or an extension's procedure beside its base's) convert that way by
+  design, so the first such call on CDO would have failed the ratchet with nothing lost. They now
+  count in `adapter_two_reading_sites` and their platform route in
+  `adapter_two_reading_platform_routes`, outside `losses()`. The conversion itself is unchanged.
+- Keyed on the shapes `mark_two_readings` makes: every route `SomeBuilds` with at most one platform
+  route, or every route `AmbiguousDispatch` with exactly one. Any other conditional multi-route
+  edge stays a loss: a table's own overload set the record rule makes `Exact` (`AmbiguousDispatch`,
+  no platform route), routes that are `ManualBinding`, or more than one platform route.
+- Tests: the adapter test `only_a_two_reading_call_is_no_adapter_loss` (six edge shapes, each guard
+  with a break). `docs/2026-10-04-b3-site-census.md` names the two counters.
+- Measured against 3925bf618, on CDO and DO: no two-reading edge exists there, so nothing moved:
+  findings (CDO 2138 primary, 31216 all; DO 2187, 31189), 0 fingerprints, unknown, dependency
+  bodies, `alsem events table`, and `alsem graph` byte-identical on CDO, DO and DO's test apps.
+  cdo-speed PASS: instructions x0.9961 for the build and x0.9994 for the round total; peak memory
+  6549 to 6641 MiB.
+
 ### Fixed (TLS-399: the records-lock test no longer leaks its `sleep`)
 
 - `skip_proven::pass_records_wait_for_the_records_lock` held the records lock with
