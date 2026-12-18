@@ -1526,10 +1526,11 @@ fn multi_route_call_keeps_every_route() {
 }
 
 /// ENG-708's census of `Caller`'s `Foo()` call, its exact edge given, by assignment, a route to
-/// `Bar`, then (`platform`) the platform method `Text::strlen`, then `cond` on every route:
-/// (two-reading sites, platform routes, multi-route sites, routes dropped, the call's resolution).
+/// `Bar`, then `platforms` platform-method routes (`Text::strlen`, `Text::strpos`, ...), then
+/// `cond` on every route: (two-reading sites, platform routes, multi-route sites, routes dropped,
+/// the call's resolution).
 fn two_reading_census(
-    platform: bool,
+    platforms: usize,
     cond: crate::program::resolve::edge::Condition,
 ) -> (usize, usize, usize, usize, Resolution) {
     use crate::program::resolve::edge::{BuiltinId, Evidence, Witness};
@@ -1559,20 +1560,19 @@ fn two_reading_census(
     assert_eq!(ce.edge.shape, DispatchShape::Exact, "precondition");
     let mut second = ce.edge.routes[0].clone();
     second.target = RouteTarget::Routine(bar);
-    let id = BuiltinId("Text::strlen".into());
-    let platform_route = crate::program::resolve::edge::Route {
-        target: RouteTarget::Builtin(id.clone()),
-        evidence: Evidence::Catalog,
-        conditions: vec![],
-        witness: Witness::CatalogEntry {
-            id,
-            catalog_version: "test".into(),
-        },
-        receiver_tier: None,
-    };
     ce.edge.routes.push(second);
-    if platform {
-        ce.edge.routes.push(platform_route);
+    for name in ["Text::strlen", "Text::strpos"].into_iter().take(platforms) {
+        let id = BuiltinId(name.into());
+        ce.edge.routes.push(crate::program::resolve::edge::Route {
+            target: RouteTarget::Builtin(id.clone()),
+            evidence: Evidence::Catalog,
+            conditions: vec![],
+            witness: Witness::CatalogEntry {
+                id,
+                catalog_version: "test".into(),
+            },
+            receiver_tier: None,
+        });
     }
     for r in &mut ce.edge.routes {
         r.conditions.push(cond);
@@ -1588,7 +1588,7 @@ fn two_reading_census(
         c.adapter_two_reading_platform_routes,
         c.adapter_multi_route_sites,
         c.adapter_routes_dropped,
-        got[0].resolution.clone(),
+        got[0].resolution,
     )
 }
 
@@ -1603,23 +1603,29 @@ fn two_reading_census(
 /// - `AmbiguousDispatch`, two routines only (a table's own overload set made Exact by the record
 ///   rule, no platform route): a loss (`adapter_multi_route_sites`);
 /// - `ManualBinding`, two routines + the platform method (not the mark, though no route fires by
-///   default): a loss, and its platform route `adapter_routes_dropped`.
+///   default): a loss, and its platform route `adapter_routes_dropped`;
+/// - `SomeBuilds`, two routines + two platform methods (no producer makes it): a loss, both
+///   platform routes dropped (review r2, Opus P3-1).
 ///
 /// No row for a dependency procedure (`AbiSymbol`) beside the platform method: `record_target`
-/// keeps it (`adapter_ambiguous_dependency_candidates`) before either new counter is read.
+/// keeps it (`adapter_ambiguous_dependency_candidates`) before either new counter is read. None
+/// for a non-`Exact` or one-route edge: the branch is entered only for an `Exact` edge with more
+/// than one route, so `two_reading`'s own shape and count tests cannot change a census.
 ///
 /// Discrimination (2026-12-18): keying the test on "no route fires by default" fails the
 /// `ManualBinding` row; accepting `AmbiguousDispatch` with no platform route fails the overload
-/// row; counting the platform route as dropped fails the first and third rows.
+/// row; counting the platform route as dropped fails the first and third rows; dropping the
+/// `SomeBuilds` arm's limit of one platform route fails the last row.
 #[test]
 fn only_a_two_reading_call_is_no_adapter_loss() {
     use crate::program::resolve::edge::Condition::{AmbiguousDispatch, ManualBinding, SomeBuilds};
     let rows = [
-        (true, SomeBuilds),
-        (false, SomeBuilds),
-        (true, AmbiguousDispatch),
-        (false, AmbiguousDispatch),
-        (true, ManualBinding),
+        (1, SomeBuilds),
+        (0, SomeBuilds),
+        (1, AmbiguousDispatch),
+        (0, AmbiguousDispatch),
+        (1, ManualBinding),
+        (2, SomeBuilds),
     ];
     let got: Vec<_> = rows
         .iter()
@@ -1629,11 +1635,12 @@ fn only_a_two_reading_call_is_no_adapter_loss() {
     assert_eq!(
         got,
         vec![
-            (1, 1, 0, 0, amb.clone()),
-            (1, 0, 0, 0, amb.clone()),
-            (1, 1, 0, 0, amb.clone()),
-            (0, 0, 1, 0, amb.clone()),
+            (1, 1, 0, 0, amb),
+            (1, 0, 0, 0, amb),
+            (1, 1, 0, 0, amb),
+            (0, 0, 1, 0, amb),
             (0, 0, 1, 1, amb),
+            (0, 0, 1, 2, amb),
         ],
         "(two_reading_sites, platform_routes, multi_route_sites, routes_dropped, resolution)"
     );

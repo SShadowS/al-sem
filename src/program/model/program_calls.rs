@@ -2719,9 +2719,9 @@ impl<'a> Converter<'a> {
             return Some((edges, state.bindings));
         }
         // S3.6: no route is cut. A call edge with several routes outside an
-        // interface or a run (the resolver makes none today but the split
-        // above: `Exact` has one route) converts as the closed candidate set
-        // it is, never as its first route.
+        // interface or a run (the split above; ENG-173/707/659's two-reading
+        // edges; a table's own overload set the record rule makes `Exact`)
+        // converts as the closed candidate set it is, never as its first route.
         // ENG-708: a two-reading edge converts so by design; counted apart from losses. Keyed on
         // the shapes `mark_two_readings` makes, so no other conditional multi-route edge leaves
         // `losses()`: every route `SomeBuilds` (ENG-651/659, the build decides) with at most one
