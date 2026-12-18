@@ -1125,7 +1125,8 @@ fn no_key_under_fault(fx: &Fx, env: &[(&str, &str)], why: &str) {
 fn failed_submodule_check_refuses() {
     let fx = Fx::new();
     fx.record();
-    stub_fails(&fx, "grep", "\"-m 1 ^160000 \"", 2);
+    // `pass_grep` hands grep its text as a file, the last argument.
+    stub_fails(&fx, "grep", "\"-m 1 ^160000 \"*", 2);
     refuses_under_fault(&fx, &[], "the checkout: cannot check for submodules");
 }
 
@@ -1141,7 +1142,7 @@ fn failed_assume_unchanged_check_refuses() {
         &["update-index", "--assume-unchanged", "src/x.rs"],
     );
     append(&fx.repo().join("src/x.rs"), "fn y() {}\n");
-    stub_fails(&fx, "grep", "\"-m 1 -v ^H \"", 2);
+    stub_fails(&fx, "grep", "\"-m 1 -v ^H \"*", 2);
     refuses_under_fault(
         &fx,
         &[],
@@ -1157,7 +1158,7 @@ fn failed_grammar_status_filter_refuses() {
     let fx = Fx::new();
     fx.record();
     append(&fx.grammar().join("grammar.js"), "v2\n");
-    stub_fails(&fx, "grep", "*__pycache__/", 2);
+    stub_fails(&fx, "grep", "*__pycache__/*", 2);
     refuses_under_fault(&fx, &[], "cannot filter the grammar clone's status");
 }
 
@@ -1175,8 +1176,9 @@ fn failed_workspace_status_filter_refuses() {
 
 /// ⟨TLS-398⟩ 2. A failed write of the context file refuses. A stub `mkdir` makes
 /// `<run>/pass/ctx` a folder as the run's `pass/` is made (the run folder's name
-/// cannot be planted first), so the write fails. Proof: red on master's script
-/// (the key lost the whole context and the run recorded).
+/// cannot be planted first), so the write fails. Not reproduced on master: its
+/// record writer reads the context again and gave up ("could not write the pass
+/// record"). Proof: the new `|| { pass_fail=…; }` dropped -> red.
 #[test]
 fn failed_context_write_records_nothing() {
     let fx = Fx::new();
@@ -1216,8 +1218,9 @@ fn failed_tree_key_read_records_nothing() {
     no_key_under_fault(&fx, &[], "cannot read the tree key");
 }
 
-/// ⟨TLS-398⟩ 4b. A failed read of the context file gives each phase no key.
-/// Proof: red on master's script (the context hash was the command's alone).
+/// ⟨TLS-398⟩ 4b. A failed read of the context file gives each phase no key. Not
+/// reproduced on master, for the same reason as 2. Proof: the new check dropped
+/// -> red.
 #[test]
 fn failed_context_read_records_nothing() {
     let fx = Fx::new();
@@ -1243,12 +1246,83 @@ fn failed_phase_command_records_nothing() {
 fn failed_locale_name_list_refuses() {
     let fx = Fx::new();
     fx.record();
-    stub_fails(&fx, "grep", "\"-E ^(LC_|CLICOLOR)\"", 2);
+    stub_fails(&fx, "grep", "\"-E ^(LC_|CLICOLOR) \"*", 2);
     refuses_under_fault(
         &fx,
         &[("LC_TLS398", "x")],
         "cannot list the LC_* and CLICOLOR* names",
     );
+}
+
+/// ⟨TLS-398⟩ 7 (sol r1 P1-1). A temp file `pass_grep` cannot make is no answer,
+/// never "none": a here-string bash could not make gave status 1, grep's "none",
+/// so a full $TMPDIR read every clean check as clean. The edited assume-unchanged
+/// file is what the first such check would have let through. Proof: pass_grep's
+/// `return 2` on a failed mktemp made `return 1` -> red (the phases skip).
+#[test]
+fn failed_temp_file_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    crate::git::run(
+        &fx.repo(),
+        &["update-index", "--assume-unchanged", "src/x.rs"],
+    );
+    append(&fx.repo().join("src/x.rs"), "fn y() {}\n");
+    stub_fails(&fx, "mktemp", "*", 1);
+    refuses_under_fault(&fx, &[], "the checkout: cannot check for submodules");
+}
+
+/// ⟨TLS-398⟩ 8 (sol r1 P1-2). A config file the key cannot hash refuses: it was
+/// keyed as "unreadable", a value two faulted runs shared whatever the file held.
+/// Proof: red on master's script (it skips).
+#[test]
+fn unreadable_config_refuses() {
+    let fx = Fx::new();
+    let config = fx.root.join("home/.al-sem/config.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    write(&config, "{}\n");
+    fx.record();
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&config).is_ok() {
+        return; // root reads any file: no fault to inject
+    }
+    let why = format!("cannot hash {}", config.display());
+    refuses_under_fault(&fx, &[], &why);
+    std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// ⟨TLS-398⟩ 9 (sol r1 P1-4). A failed symlink scan of the grammar clone refuses:
+/// its status was lost in `done < <(find ...)`, so a link out of the clone went
+/// unseen. Proof: red on master's script (it skips).
+#[test]
+fn failed_grammar_symlink_scan_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    let g = fx.grammar().display().to_string();
+    stub_fails(
+        &fx,
+        "find",
+        &format!("\"-P {g} -path {g}/.git -prune -o -type l \"*"),
+        1,
+    );
+    refuses_under_fault(&fx, &[], "cannot scan the grammar clone for symlinks");
+}
+
+/// ⟨TLS-398⟩ 10 (sol r1 P1-4). A failed symlink scan of the CDO workspace refuses:
+/// its status was ignored, so a link to a package outside went unseen. Proof: red
+/// on master's script (it skips).
+#[test]
+fn failed_workspace_symlink_scan_refuses() {
+    let fx = Fx::new();
+    fx.record();
+    let w = fx.cdo().display().to_string();
+    stub_fails(
+        &fx,
+        "find",
+        &format!("\"-P {w} -path {w}/.git -prune -o -type l \"*"),
+        1,
+    );
+    refuses_under_fault(&fx, &[], "cannot scan the CDO workspace for symlinks");
 }
 
 /// ⟨TLS-290⟩ ALSEM_REMOTE_GATE (ci-steps' test-step switch; no phase runs ci-steps)
@@ -1403,18 +1477,13 @@ fn record_conditions() {
     );
     // The file system types differ (a stub `stat -f`): no record.
     unchanged("file systems", &[("STUB_FS", "xfs")], 0);
-    // A folder the walk cannot read (made before the run): no record. Root
-    // reads every folder, so the case needs another user.
-    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
-    if String::from_utf8_lossy(&uid.stdout).trim() != "0" {
-        let sealed = fx.grammar().join("sealed");
-        std::fs::create_dir_all(&sealed).unwrap();
-        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let r = unchanged("find error", &[], 0);
-        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(r.text.contains("ctime walk: find failed"), "{}", r.text);
-        std::fs::remove_dir(&sealed).unwrap();
-    }
+    // The walk's find failing: no record. (⟨TLS-398⟩ A folder sealed before the
+    // run is now refused earlier, by the symlink scan of the same roots, so the
+    // walk's own find is failed by a stub.)
+    stub_fails(&fx, "find", "*\"-prune -o -cnewer \"*", 1);
+    let r = unchanged("find error", &[], 0);
+    std::fs::remove_file(fx.root.join("stub/bin/find")).unwrap();
+    assert!(r.text.contains("ctime walk: find failed"), "{}", r.text);
     // A failing run and a VOID run: no record.
     unchanged("failing", &[("STUB_FAIL", "--test lsp")], 1);
     let sleep_log = fx.root.join("sleep.jsonl");
