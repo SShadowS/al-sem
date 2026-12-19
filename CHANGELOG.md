@@ -40,6 +40,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on CDO, DO and DO's test apps. cdo-speed PASS: instructions x0.9996 for the build and x0.9988
   for the round total; peak memory 6543 to 6579 MiB.
 
+### Fixed (TLS-401: `cdo-gate --skip-proven` judges the end recheck's answer, not a file copy of it)
+
+- **A failed copy could turn a moved run into a PASS.** After the last phase, the gate asks
+  whether any input moved during the run. The answer went to `pass/recheck`, and was copied to
+  `inputs-moved` when a phase had been skipped. The summary FAILed only if `inputs-moved` was a
+  non-empty file.
+  So when a phase skipped, a running phase changed an input, and the `cp` failed (a full disk, a
+  write error), the gate said PASS.
+- **A failed store could let a moved run record.** `pass_record` wrote no record only if
+  `pass/recheck` was a non-empty file. A failed or empty write let it record for moved inputs.
+- Now the answer is kept in memory (`pass_moved`), and the verdict, `pass_record` and the inputs
+  report read it. A recheck that did not finish (a nonzero status), a recheck step that
+  failed without a reason (the end's cargo listing could not be written), or an end clean
+  check that did not finish counts as a move. A start clean check that did not finish no
+  longer reads as a clean checkout: the run skips and records nothing.
+  `pass/recheck` is only the answer's stored copy, written checked. If it cannot be stored, the
+  live verdict is still right and the run warns. On Linux, a run that skipped phases then also
+  keeps its "not judged" marker (`memory-kill`), so its replay FAILs with that reason. The copy
+  to `inputs-moved` is gone. The replay (`--summary=`) reads `pass/recheck` beside a skipped
+  phase. A stored copy that is not a readable file FAILs the replay, and so does an older run
+  folder's `inputs-moved` that is not empty, even when it cannot be read.
+- **The phase key** must now be a whole sha256 and be written to `pass/<phase>.key`. Otherwise
+  the phase runs with `no ctx: cannot make or write the phase key`. Before, a phase whose key
+  file could not be written skipped on the key held in memory: not a wrong skip, but its key
+  file was missing.
+- **The verdict knows its skips from memory too** (`pass_skipped`), and also counts any
+  `<phase>.skipped` entry, an empty one included: in the parallel layout, lane 2 runs in a
+  background subshell, and its skips show only there. The entries are checked by name, not with
+  a glob, which a `[` in the logs path would break. A missing or empty `.skipped` file already
+  fails its phase ("no test ran"), so this guards the run's reason ("inputs moved"), not its
+  verdict.
+- Thirteen tests in `tests/tooling/skip_proven.rs`: a failed copy, a failed store (with a
+  skip, and without one), a failed write of the end's cargo listing, a phase key that cannot be
+  written, a malformed phase key, skip files that are gone (sequential), empty skip files from
+  lane 2 (parallel), an old run folder's replay, a replay from a folder whose path holds `[x]`,
+  a replay whose read of the stored answer fails, and a killed clean check at the start and at
+  the end. The first three reproduce the fault on the old script: a PASS, a PASS, and 6 records
+  for a moved input (the per-user config; a moved tracked file is caught again by the record's
+  own tree check). The failed-store tests also check the replay and the inputs report's
+  `inputs_moved`.
+
 ### Fixed (ENG-708: a two-reading call is no adapter loss)
 
 - The model adapter converts an `Exact` call edge with several routes as an ambiguous candidate set

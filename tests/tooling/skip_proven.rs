@@ -1183,6 +1183,14 @@ fn failed_workspace_status_filter_refuses() {
 fn failed_context_write_records_nothing() {
     let fx = Fx::new();
     fx.record();
+    plant_dir_in_pass(&fx, "ctx");
+    refuses_under_fault(&fx, &[], "cannot write the context file");
+}
+
+/// A stub `mkdir` that makes `<run>/pass/<name>` a folder as the run's `pass/` is
+/// made (the run folder's name cannot be planted first), so a write to that file
+/// fails.
+fn plant_dir_in_pass(fx: &Fx, name: &str) {
     let bin = fx.root.join("stub/bin");
     let mkdir = real("mkdir", &bin);
     exe(
@@ -1190,11 +1198,10 @@ fn failed_context_write_records_nothing() {
         &format!(
             "#!/bin/sh\n'{m}' \"$@\" || exit\n\
              if [ \"$1\" = -p ] && [ $# -eq 2 ]; then\n\
-             case \"$2\" in */cdo-gate-logs/*/pass) '{m}' -p \"$2/ctx\" ;; esac; fi\n",
+             case \"$2\" in */cdo-gate-logs/*/pass) '{m}' -p \"$2/{name}\" ;; esac; fi\n",
             m = mkdir.display()
         ),
     );
-    refuses_under_fault(&fx, &[], "cannot write the context file");
 }
 
 /// ⟨TLS-398⟩ 3. A failed read of the workspace's HEAD refuses. On master the key
@@ -1649,6 +1656,453 @@ fn end_revalidation_fails_a_moved_run() {
         assert_eq!(replay.status.code(), Some(1), "{what}: {replayed}");
         assert!(replayed.contains(line), "{what}: {replayed}");
     }
+}
+
+const MOVED: &str = "cdo-gate:   inputs moved during the run after phases were skipped as proven: ";
+
+/// ⟨TLS-401⟩ A recorded tree, then `--skip-proven` where `lib` runs (a new
+/// executable) and changes a tracked file while the other five skip.
+fn moved_skip_run(fx: &Fx) -> Run {
+    fx.set_exe("lib", "stub lib v2\n");
+    let act = format!("echo z >> '{}'", fx.repo().join("src/x.rs").display());
+    fx.gate(
+        &["--skip-proven"],
+        &[("STUB_ON", "--exact"), ("STUB_DO", &act)],
+    )
+}
+
+/// `--summary=<logs>` of a past run.
+fn replay(fx: &Fx, logs: &Path) -> Run {
+    let out = crate::clean_env::command("bash")
+        .arg(fx.repo().join("scripts/cdo-gate"))
+        .arg(format!("--summary={}", logs.display()))
+        .output()
+        .unwrap();
+    Run {
+        code: out.status.code(),
+        text: String::from_utf8_lossy(&out.stdout).into_owned(),
+    }
+}
+
+/// ⟨TLS-401⟩ 1. A moved run that skipped FAILs although its copy of the end
+/// recheck failed: master FAILed only on the copy (`inputs-moved`), so a failed
+/// `cp` read as PASS. Proof: red on master's script (exit 0, a false pass).
+#[test]
+fn failed_moved_copy_still_fails() {
+    let fx = Fx::new();
+    fx.record();
+    stub_fails(&fx, "cp", "*inputs-moved*", 1);
+    let r = moved_skip_run(&fx);
+    assert_eq!(
+        r.skipped().len(),
+        5,
+        "precondition, five skipped: {}",
+        r.text
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(MOVED), "{}", r.text);
+}
+
+/// ⟨TLS-401⟩ 2. A moved run that skipped FAILs although the end recheck could
+/// not be stored, and says its replay cannot show why. On master the store's
+/// failure lost the answer (and the copy of a folder failed): PASS. Proof: red on
+/// master's script; the in-memory verdict dropped -> red.
+#[test]
+fn failed_recheck_store_still_fails() {
+    let fx = Fx::new();
+    fx.record();
+    plant_dir_in_pass(&fx, "recheck");
+    let r = moved_skip_run(&fx);
+    assert_eq!(
+        r.skipped().len(),
+        5,
+        "precondition, five skipped: {}",
+        r.text
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(MOVED), "{}", r.text);
+    assert!(
+        r.text.contains("cannot store the end revalidation"),
+        "{}",
+        r.text
+    );
+    assert_eq!(end_of(&fx, &r)["inputs_moved"], true, "{}", r.text);
+    // (sol r1) The replay cannot read the stored answer: a FAIL, never a PASS.
+    let again = replay(&fx, &r.logs());
+    assert_eq!(again.code, Some(1), "{}", again.text);
+    assert!(again.text.contains("cannot be read"), "{}", again.text);
+    // (Opus r1 P2) The run kept its "not judged" marker, which says why.
+    assert!(
+        again.text.contains("was not stored: not judged"),
+        "{}",
+        again.text
+    );
+}
+
+/// ⟨TLS-401⟩ 2b (Opus r1 P1). A recheck whose cargo listing cannot be written at
+/// the end is no "nothing moved": `pass_listing` set no reason, so the recheck
+/// printed an empty line, which `$(…)` read as nothing. A run that skipped then
+/// FAILs. Proof: the listing write's check and the recheck's default reason both
+/// dropped -> red (a PASS).
+#[test]
+fn failed_end_listing_write_fails_a_skip() {
+    let fx = Fx::new();
+    fx.record();
+    plant_dir_in_pass(&fx, "bins.end");
+    let r = fx.gate(&["--skip-proven"], &[]);
+    assert_eq!(
+        r.skipped().len(),
+        6,
+        "precondition, all skipped: {}",
+        r.text
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(MOVED), "{}", r.text);
+    assert!(
+        r.text.contains("cannot write the cargo listing"),
+        "{}",
+        r.text
+    );
+}
+
+/// ⟨TLS-401⟩ 3. A run with no skip whose inputs moved and whose end recheck
+/// could not be stored writes no record. The moved input is the per-user config
+/// (in the context, outside the checkout): a tracked file is caught again by the
+/// record's own HEAD-tree check. On master the stored answer was lost, so the run
+/// recorded. Proof: red on master's script; pass_record's in-memory check
+/// dropped -> red.
+#[test]
+fn failed_recheck_store_records_nothing() {
+    let fx = Fx::new();
+    plant_dir_in_pass(&fx, "recheck");
+    let act = format!(
+        "mkdir -p '{0}' && echo '{{}}' > '{0}/config.json'",
+        fx.root.join("home/.al-sem").display()
+    );
+    let r = fx.gate(&[], &[("STUB_ON", "--exact"), ("STUB_DO", &act)]);
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(
+        r.text
+            .contains("cdo-gate: no pass record: the context changed"),
+        "{}",
+        r.text
+    );
+    assert_eq!(end_of(&fx, &r)["inputs_moved"], true, "{}", r.text);
+    // Nothing skipped: the run's verdict does not depend on the lost answer, so
+    // it drops its marker, and the replay gives the live verdict.
+    let again = replay(&fx, &r.logs());
+    assert_eq!(again.code, r.code, "{}\n---\n{}", r.text, again.text);
+}
+
+/// ⟨TLS-401⟩ 4. A phase whose key cannot be written runs ("no ctx"), the others
+/// still skip. On master it skipped on the key held in memory: no wrong skip
+/// (the key was right), a missing refusal. Proof: red on master's script (the
+/// message); the write check dropped -> red.
+#[test]
+fn failed_key_write_runs_the_phase() {
+    let fx = Fx::new();
+    fx.record();
+    plant_dir_in_pass(&fx, "lsp.key");
+    let r = fx.skip(&[]);
+    assert_eq!(r.skipped().len(), 5, "{}", r.text);
+    assert!(!r.skipped().contains(&"lsp".to_string()), "{}", r.text);
+    assert_eq!(
+        r.why("lsp").as_deref(),
+        Some("no ctx: cannot make or write the phase key"),
+        "{}",
+        r.text
+    );
+}
+
+/// ⟨TLS-401⟩ 4b (sol r1). A phase key that is no whole sha256 gives every phase
+/// no ctx: a stub `sha256sum` prints a short digest for the key's own input (the
+/// parts text, which starts `in=`; the report-only inputs key's text starts so
+/// too, and gets the same short digest, which only that report sees). Every
+/// other hash stays real. Proof: the 64-hex check dropped -> red (the phases run
+/// on a plain miss instead).
+#[test]
+fn malformed_key_runs_every_phase() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    let real_sum = real("sha256sum", &bin);
+    exe(
+        &bin.join("sha256sum"),
+        &format!(
+            "#!/bin/sh\n[ $# -eq 0 ] || exec '{s}' \"$@\"\n\
+             t=$(mktemp) || exit 1\ncat >\"$t\"\n\
+             if [ \"$(head -c 3 \"$t\")\" = in= ]; then echo 'abc  -'; rc=0;\n\
+             else '{s}' <\"$t\"; rc=$?; fi\nrm -f \"$t\"\nexit $rc\n",
+            s = real_sum.display()
+        ),
+    );
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    for p in PHASES {
+        assert_eq!(
+            r.why(p).as_deref(),
+            Some("no ctx: cannot make or write the phase key"),
+            "{p}: {}",
+            r.text
+        );
+    }
+}
+
+/// The `.skipped` entries of every run folder of `fx`, as a shell glob.
+fn skip_files_glob(fx: &Fx) -> String {
+    format!("'{}'/target/cdo-gate-logs/*/*.skipped", fx.repo().display())
+}
+
+/// ⟨TLS-401⟩ 6. A sequential moved run whose `.skipped` files are gone (a write
+/// that left no entry) still FAILs: the live verdict knows its skips from memory
+/// (`pass_skipped`). lib_cdo runs last; it moves a tracked file and removes the
+/// five earlier skips' files. The run FAILs anyway (a phase with no skip file is
+/// "no test ran"); this pins its reason. Proof: `((pass_skipped)) ||` dropped
+/// from the verdict -> red (the "inputs moved" line is missing).
+#[test]
+fn lost_skip_files_still_fail_a_moved_run() {
+    let fx = Fx::new();
+    fx.record();
+    fx.set_exe("lib", "stub lib v2\n");
+    let act = format!(
+        "echo z >> '{}'; rm -f {}",
+        fx.repo().join("src/x.rs").display(),
+        skip_files_glob(&fx)
+    );
+    let r = fx.gate(
+        &["--skip-proven"],
+        &[("STUB_ON", "--exact"), ("STUB_DO", &act)],
+    );
+    let skips = r.text.lines().filter(|l| l.contains("] skipped:")).count();
+    assert_eq!(skips, 5, "precondition, five skipped: {}", r.text);
+    assert!(!r.text.contains("layout: parallel"), "{}", r.text);
+    let left = std::fs::read_dir(r.logs())
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".skipped")
+        })
+        .count();
+    assert_eq!(left, 0, "precondition, no skip file left: {}", r.text);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(MOVED), "{}", r.text);
+}
+
+/// ⟨TLS-401⟩ 7. In the parallel layout lane 2 runs in a background subshell, so
+/// its skips reach the verdict only as `.skipped` entries; an EMPTY one (a write
+/// that failed part way) still counts. The output phases run (a new `cli`) in the
+/// main shell, lane 2 skips three phases, and lib_cdo, last in lane 2, moves a
+/// tracked file and empties those three files. The run FAILs anyway (an empty
+/// skip file is "no test ran"); this pins its reason. Proof: the file side
+/// narrowed to non-empty files -> red (the "inputs moved" line is missing).
+#[test]
+fn empty_lane2_skip_files_still_fail_a_moved_run() {
+    let fx = Fx::new();
+    fx.record();
+    fx.set_exe("lib", "stub lib v2\n");
+    fx.set_exe("cli", "stub cli v2\n");
+    let mem = fx.root.join("mem");
+    write(&mem.join("meminfo"), "MemAvailable: 30720000 kB\n");
+    write(&mem.join("memory.max"), "max\n");
+    write(&mem.join("memory.events"), "oom_kill 0\n");
+    let act = format!(
+        "echo z >> '{}'; for f in {}; do : > \"$f\"; done",
+        fx.repo().join("src/x.rs").display(),
+        skip_files_glob(&fx)
+    );
+    let r = fx.gate(
+        &["--skip-proven"],
+        &[
+            ("STUB_ON", "--exact"),
+            ("STUB_DO", &act),
+            ("CDO_GATE_LAYOUT", "parallel"),
+            ("CDO_GATE_MEMINFO", mem.join("meminfo").to_str().unwrap()),
+            ("CDO_GATE_CGROUP", mem.to_str().unwrap()),
+            ("CDO_GATE_LANE2_CPUS", "0"),
+        ],
+    );
+    assert!(
+        r.text.contains("layout: parallel: "),
+        "precondition: {}",
+        r.text
+    );
+    let skips: Vec<&str> = r
+        .text
+        .lines()
+        .filter(|l| l.contains("] skipped:"))
+        .collect();
+    assert_eq!(
+        skips.len(),
+        3,
+        "precondition, lane 2 skipped three: {}",
+        r.text
+    );
+    assert!(
+        skips.iter().all(|l| !l.contains("[output_cdo")),
+        "precondition, the main shell skipped nothing: {}",
+        r.text
+    );
+    for p in ["program_resolve_harness", "lsp", "l4_summary_differential"] {
+        let f = r.logs().join(format!("{p}.skipped"));
+        assert_eq!(
+            std::fs::metadata(&f).map(|m| m.len()).ok(),
+            Some(0),
+            "{p}: {}",
+            r.text
+        );
+    }
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(MOVED), "{}", r.text);
+}
+
+/// ⟨TLS-401⟩ 5. An old run folder (its moved answer in `inputs-moved`, no
+/// `pass/recheck`) still replays as a FAIL. Proof: the replay's `inputs-moved`
+/// read dropped -> red.
+#[test]
+fn old_run_folder_replays_its_moved_verdict() {
+    let fx = Fx::new();
+    fx.record();
+    let r = moved_skip_run(&fx);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    let logs = r.logs();
+    std::fs::remove_file(logs.join("pass/recheck")).unwrap();
+    let _ = std::fs::remove_file(logs.join("inputs-moved"));
+    write(
+        &logs.join("inputs-moved"),
+        "tracked files were modified: src/x.rs\n",
+    );
+    let old = replay(&fx, &logs);
+    assert_eq!(old.code, Some(1), "{}", old.text);
+    assert!(old.text.contains(MOVED), "{}", old.text);
+}
+
+/// ⟨TLS-401⟩ 9 (sol r2 P1-a). A moved run's stored answer that is a readable
+/// file but whose read fails (an EIO; here a stub `head` that fails on that path
+/// only) replays as a FAIL, not as "nothing moved". Proof: the read's status
+/// check dropped -> red (a PASS).
+#[test]
+fn failed_replay_read_still_fails() {
+    let fx = Fx::new();
+    fx.record();
+    let r = moved_skip_run(&fx);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    let dir = fx.root.join("replay-bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let real_head = real("head", &dir);
+    exe(
+        &dir.join("head"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *'/pass/recheck') exit 1 ;; esac\nexec '{}' \"$@\"\n",
+            real_head.display()
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = crate::clean_env::command("bash")
+        .arg(fx.repo().join("scripts/cdo-gate"))
+        .arg(format!("--summary={}", r.logs().display()))
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("cannot be read"), "{text}");
+}
+
+/// A stub `git` that, on the `nth` checkout clean check (counted from now in
+/// the returned file), kills the subshell running `pass_repo_clean` before it
+/// prints: its `$(…)` then ends with no output and a nonzero status.
+fn kill_clean_check(fx: &Fx, nth: u32) -> PathBuf {
+    let bin = fx.root.join("stub/bin");
+    let real_git = real("git", &bin);
+    let count = fx.root.join("clean-checks");
+    exe(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *'status --porcelain --ignored --untracked-files=all -- :/'*)\n\
+             echo x >> '{c}'\n\
+             if [ \"$(wc -l < '{c}')\" -eq {nth} ]; then kill -9 $PPID; exit 1; fi ;;\nesac\n\
+             exec '{g}' \"$@\"\n",
+            c = count.display(),
+            g = real_git.display()
+        ),
+    );
+    count
+}
+
+/// ⟨TLS-401⟩ 11. The START's clean check killed before it prints is no clean
+/// tree either: the run skips nothing and records nothing. Before, it read as
+/// clean, so a checkout with a stray file could skip in this run alone. Proof:
+/// the status check on pass_prepare's `why=$(pass_repo_clean)` dropped -> red.
+#[test]
+fn killed_start_clean_check_skips_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    kill_clean_check(&fx, 1);
+    refuses_under_fault(&fx, &[], "the clean check did not finish");
+}
+
+/// ⟨TLS-401⟩ 10 (sol r2 P1-c). The end's clean check killed before it prints
+/// (here a stub `git` kills its caller's subshell on the second clean check) is
+/// no clean tree: a run that skipped FAILs. Before, the empty answer read as
+/// clean and, nothing else having moved, the run PASSed. Proof: the status
+/// check on `why=$(pass_repo_clean)` dropped -> red (a PASS).
+#[test]
+fn killed_end_clean_check_fails_a_skip() {
+    let fx = Fx::new();
+    fx.record();
+    let count = kill_clean_check(&fx, 2);
+    let r = fx.gate(&["--skip-proven"], &[]);
+    assert_eq!(
+        r.skipped().len(),
+        6,
+        "precondition, all skipped: {}",
+        r.text
+    );
+    assert_eq!(
+        std::fs::read_to_string(&count).unwrap().lines().count(),
+        2,
+        "precondition, two clean checks: {}",
+        r.text
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(MOVED), "{}", r.text);
+    assert!(
+        r.text.contains("the clean check at the end did not finish"),
+        "{}",
+        r.text
+    );
+}
+
+/// ⟨TLS-401⟩ 8 (sol r1 P1-b). A moved run's folder, archived under a path with
+/// `[x]` in it, still replays as a FAIL: the skip entries are found by name, not
+/// by a glob that reads `[x]` as a pattern. Proof: pass_skipped_file put back to
+/// `compgen -G "$logs/*.skipped"` -> red (a PASS).
+#[test]
+fn moved_run_replays_from_a_bracketed_folder() {
+    let fx = Fx::new();
+    fx.record();
+    let r = moved_skip_run(&fx);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    let archive = fx.root.join("a[x]b");
+    std::fs::create_dir_all(&archive).unwrap();
+    let copy = archive.join("run");
+    let cp = std::process::Command::new("cp")
+        .arg("-a")
+        .arg(r.logs())
+        .arg(&copy)
+        .status()
+        .unwrap();
+    assert!(cp.success());
+    let again = replay(&fx, &copy);
+    assert_eq!(again.code, Some(1), "{}", again.text);
+    assert!(again.text.contains(MOVED), "{}", again.text);
 }
 
 /// Section 10: the command is keyed at the phase's start, without the layout: a
