@@ -280,6 +280,7 @@ pub fn loop_def(id: &str) -> PLoop {
         loop_type: "for".to_string(),
         source_anchor: dummy_anchor(),
         exhausting_advance: None,
+        condition_ops: Vec::new(),
     }
 }
 

@@ -631,6 +631,7 @@ fn risk_of(
     op: &ModelRecordOperation,
     var: &str,
     scope: &PAnchor,
+    own_advance: &[String],
 ) -> Option<Risk> {
     match op.op.as_str() {
         // S4, T10: deleting the current record leaves the cursor in place, so `Delete` reads as
@@ -640,7 +641,9 @@ fn risk_of(
         _ => {}
     }
     // The loop body moves or re-filters its own record: not measured (ENG-726), keep firing. The
-    // loop's own advance is the `Next` in its `until` condition.
+    // loop's own advance is the `Next` in its `until` condition, or in this loop's own `while`
+    // condition (triage: `while R.Next() = 1 do ... R.Delete()`); a `while` nested in the loop
+    // advancing the same record is an extra advance.
     if let Some(o) = r.record_operations.iter().find(|o| {
         o.record_variable_name.fold_identifier() == var
             && within(&o.source_anchor, scope)
@@ -659,7 +662,7 @@ fn risk_of(
                     | "CopyFilters"
                     | "FilterGroup"
                     | "Copy"
-            ) || (o.op == "Next" && !o.in_until_condition))
+            ) || (o.op == "Next" && !o.in_until_condition && !own_advance.contains(&o.id)))
     }) {
         return Some(Risk::Repositions(o.op.clone()));
     }
@@ -834,7 +837,14 @@ pub fn detect_d10(
             let loop_node = routine.loops.iter().find(|l| l.id == loop_id);
             // ENG-720: only a write that moves the record in the loop's order (measured).
             let risk = match loop_node {
-                Some(l) => risk_of(&cx, routine, op, &driver, &l.source_anchor),
+                Some(l) => risk_of(
+                    &cx,
+                    routine,
+                    op,
+                    &driver,
+                    &l.source_anchor,
+                    &l.condition_ops,
+                ),
                 None => Some(Risk::WritesUnknown("the loop is not known")),
             };
             let Some(risk) = risk else {

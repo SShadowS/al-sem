@@ -43,6 +43,7 @@
 //!   - `PRecordOperation.run_trigger`
 //!   - `PRecordOperation.receiver_is_record_ref`
 //!   - `PLoop.exhausting_advance`
+//!   - `PLoop.condition_ops`
 //!   - `PRecordVariable.is_receiver`
 //!   - `PRecordVariable.is_implicit`
 //!   - `PVariableSymbol.fixed_local`
@@ -813,6 +814,12 @@ pub struct PLoop {
     /// golden moves; deserialized goldens default it to `None`.
     #[serde(skip)]
     pub exhausting_advance: Option<(String, String)>,
+    /// ENG-720: the ids of the record operations in a `while` loop's condition (its own advance,
+    /// `while R.Next() <> 0 do`), in walk order; empty for any other loop. d10 reads it to tell
+    /// the loop's own `Next` from an extra one in its body. INTERNAL-ONLY like
+    /// `exhausting_advance`.
+    #[serde(skip)]
+    pub condition_ops: Vec<String>,
 }
 
 /// Excludes the serde-skipped `exhausting_advance`, like the other
@@ -1808,7 +1815,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 30, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 31, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 

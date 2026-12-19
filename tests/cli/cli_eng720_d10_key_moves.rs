@@ -263,6 +263,28 @@ codeunit 50810 "K Loops"
             until R.Next() = 0;
     end;
 
+    // Triage (CDO): a `while` loop's own advance is its condition's Next; Delete is safe.
+    procedure SafeWhileDelete()
+    var
+        R: Record "K Row";
+    begin
+        if R.FindSet(true) then
+            while R.Next() = 1 do
+                R.Delete();
+    end;
+
+    // The same loop with an extra Next in its body: rows are skipped.
+    procedure WhileExtraNext()
+    var
+        R: Record "K Row";
+    begin
+        if R.FindSet(true) then
+            while R.Next() = 1 do begin
+                R.Next();
+                R.Delete();
+            end;
+    end;
+
     // ---- must fire: review r2 rows ----
 
     // A platform call that writes its argument (sol P1-1).
@@ -922,6 +944,11 @@ fn firing_why(ws: &std::path::Path) -> BTreeSet<(String, &'static str)> {
 /// `SafeSubscriberScratch` (it fires). The lost-code and app-above guards: the test after the
 /// dependency test.
 ///
+/// Triage fix (2026-12-19, a `while` loop's own advance; each alone, failing exactly its row,
+/// restored and passing): the loop's own `while`-condition `Next` read as an extra advance fails
+/// `SafeWhileDelete` (it fires); every `Next` ignored once the loop has a `while` advance fails
+/// `WhileExtraNext`.
+///
 /// The dependency-table blind spot has its own test (below).
 #[test]
 fn d10_fires_only_where_the_record_moves_in_its_loop_order() {
@@ -950,6 +977,7 @@ fn d10_fires_only_where_the_record_moves_in_its_loop_order() {
         ("InitInLoop", "writes?"),
         ("BuiltinVarOut", "key?"),
         ("CalcSumsInLoop", "key"),
+        ("WhileExtraNext", "repos"),
         ("AssignWhole", "writes?"),
         ("WithRoutine", "writes?"),
         ("ValidateTrigger", "key"),

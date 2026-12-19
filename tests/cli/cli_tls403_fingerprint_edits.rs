@@ -97,7 +97,7 @@ const TABLES: &str = r#"table 50403 "T403 Item"
         field(2; Qty; Decimal) { }
         field(3; Total; Decimal) { FieldClass = FlowField; CalcFormula = sum("T403 Entry".Qty where(Item = field(No))); }
     }
-    keys { key(PK; No) { } }
+    keys { key(PK; No) { } key(ByQty; Qty) { } }
 }
 
 table 50404 "T403 Entry"
@@ -132,6 +132,8 @@ fn codeunit(above: &str, item: &str, note: &str, swap: bool) -> String {
         if Entry.FindFirst() then // @entry-find
             Sum := Entry.Qty; // @entry-read
 {above}
+        // Keeps d10 firing (FAMILIES): ENG-720, a loop that changes a field in no key is safe.
+        {item}.SetCurrentKey(Qty); // @key
         if {item}.FindSet() then // @findset
             repeat
                 {item}Setup.Get('A'); // @get1
