@@ -172,7 +172,8 @@ because `scripts/cdo-gate` is itself keyed by content.
     `alsem graph`'s `meta.histogram`) rises by the edges added, and the real-unknown rate falls
     by arithmetic, not by any call being resolved: the test-selection fixture's goes from 38
     resolved of 51 to 39 of 52.
-  - Measured (base af08cdfa5, `cdo-before-after` and `aldump --dependency-bodies-stats`):
+  - Measured (`cdo-before-after` against af08cdfa5 and again against 71ddd81ea, the same moves
+    and the same fingerprints both times; `aldump --dependency-bodies-stats`):
     - CDO and DO Cloud: the System Application's `Filter Tokens` codeunit subscribes to Filter
       Helper Triggers' `Make*Filter` events, so a workspace `SetFilter` whose filter text the
       call does not show gets may-raise edges: `conditionalResolved` 0 -> 106 (CDO) and 3 -> 110
@@ -197,7 +198,8 @@ because `scripts/cdo-gate` is itself keyed by content.
       -> 0.3590 by arithmetic. Its 156 tests with `HandlerFunctions` name 97 handlers, none of
       which writes a record; in a sample of three, `digest` now visits the handler (1-2 more
       routines) and lists the handler's own unresolved calls, with the effects unchanged.
-    - Speed: pending.
+    - Speed (`cdo-speed`, CDO, against 71ddd81ea): PASS; instructions x1.0019 (model build) and
+      x0.9980 (round total); peak memory x1.000.
 
 ### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
 
