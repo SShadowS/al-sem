@@ -3797,10 +3797,14 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
             loop_type: _,
             source_anchor: _,
             exhausting_advance,
+            condition_ops,
         } = l;
         *id = f(id);
         if let Some((a, b)) = exhausting_advance {
             (*a, *b) = (f(a), f(b));
+        }
+        for o in condition_ops.iter_mut() {
+            *o = f(o);
         }
     }
     for u in unreachable_statements.iter_mut() {
