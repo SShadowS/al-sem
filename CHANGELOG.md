@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-706: a bare call keeps its maybe-absent procedure beside what the search finds)
+
+- A bare call `Name(...)` whose procedure may be absent from the call's build (its file sets its
+  own preprocessor symbols, which the engine does not read: ENG-662) was one `buildUnsure`
+  unknown wherever another binding was possible. The bare search now sets that procedure aside
+  and searches on as if it were absent: the own object's (or its extension set's) procedure
+  where the search would return it, and a record place's table procedure as a place that lacks
+  the name. A sure answer of a complete search joins the set-aside procedures on one edge, each
+  route `someBuilds` (ENG-707's `mark_two_readings`): the procedure and the page's instance
+  method, the source table's procedure and the page's own, a dataitem table's and the request
+  page table's, the procedure and the record's own method, up to three readings.
+- It stays one `buildUnsure` unknown when the rest of the search is not sure: a place it leaves
+  unsure (a Record method it cannot bind, a candidate set aside for another reason than access),
+  a scope it cannot search, an answer that is itself unknown (a precedence collision), an
+  incomplete app closure, or an unplaced table extension declaring the name (ENG-715 narrows the
+  last two to searches that read a table scope). A search that finds only the set-aside
+  procedures again (a request page over the dataitem's own table) keeps its own answer, unmarked.
+- For the 30 platform names whose binding a reader asks (`BARE_VERDICT_NAMES`, such as
+  `GetLastErrorText`), the pair reads `bindingUndecided` (was `buildUnsure`): the verdict needs
+  one route.
+- `prove`, `explain` and the other model answers do not move (the model reads a multi-route edge
+  as ambiguous). The call graph, `alsem graph` and the graphify export list both readings. A
+  two-reading `IsInWriteTransaction` marks no commit guard (the model fact now reads only a
+  route that fires by default), and a two-reading `EnqueueBackgroundTask` starts nothing.
+- Tests: `cli_eng662_unsure_alone` (17 bare sites, the workspace's unknowns by reason, 11
+  recorded breaks), `cli_eng22`'s two-reading guard row, and the adapter test of the
+  write-transaction fact. Plan and code reviewed in two rounds each (sol + Opus).
+- Measured against af08cdfa5, on CDO and DO: no site of this shape exists there (no `buildUnsure`
+  unknown before), so nothing moved: findings (CDO 2138 primary, 31216 all; DO 2187, 31189), 0
+  fingerprints, unknown 0, dependency bodies, `alsem events table`, and `alsem graph` byte-identical
+  on CDO, DO and DO's test apps. cdo-speed PASS: instructions x0.9996 for the build and x0.9988
+  for the round total; peak memory 6543 to 6579 MiB.
+
 ### Fixed (ENG-708: a two-reading call is no adapter loss)
 
 - The model adapter converts an `Exact` call edge with several routes as an ambiguous candidate set
