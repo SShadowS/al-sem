@@ -142,7 +142,7 @@ struct CodeFlow {
 }
 
 /// A SARIF result. Field order: ruleId, level, message, fingerprints, locations,
-/// [codeFlows].
+/// [codeFlows], [properties].
 #[derive(Serialize)]
 struct SarifResult {
     #[serde(rename = "ruleId")]
@@ -153,6 +153,10 @@ struct SarifResult {
     locations: Vec<ResultLocation>,
     #[serde(rename = "codeFlows", skip_serializing_if = "Option::is_none")]
     code_flows: Option<Vec<CodeFlow>>,
+    /// ENG-718: `{"overlapsRule": "<rule>"}` when the finding overlaps an
+    /// analyzer rule; absent otherwise, so other results are byte-identical.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties: Option<serde_json::Value>,
 }
 
 /// `fingerprints: { "al-sem/v2": <fp> }`. The key is the fingerprint scheme
@@ -318,6 +322,9 @@ fn build_result(summary: &FindingSummary, raw: &Finding) -> SarifResult {
             logical_locations,
         }],
         code_flows,
+        properties: summary
+            .overlaps_rule
+            .map(|rule| serde_json::json!({ "overlapsRule": rule })),
     }
 }
 

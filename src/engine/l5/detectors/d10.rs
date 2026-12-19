@@ -217,9 +217,30 @@ fn effects_unseen(cx: &Cx<'_>, table: &ModelTable) -> Option<&'static str> {
     None
 }
 
+/// The record operations that move a record or change its key or filters: one on a loop's own
+/// record inside the loop repositions it (d10's `Repositions`, d69's guard). `SetView`,
+/// `CopyFilters` and `FilterGroup` are member calls, not record operations, in today's model;
+/// they stay listed for when they become one, and the member-call rule
+/// ([`READ_ONLY_RECORD_METHODS`]) covers them meanwhile.
+pub(crate) const REPOSITIONING_OPS: &[&str] = &[
+    "Get",
+    "Find",
+    "FindFirst",
+    "FindLast",
+    "FindSet",
+    "Reset",
+    "SetRange",
+    "SetFilter",
+    "SetCurrentKey",
+    "SetView",
+    "CopyFilters",
+    "FilterGroup",
+    "Copy",
+];
+
 /// Platform record methods that neither move the record nor change its key or filters: a call
 /// of one on the record is no reason to read its key as not known (review r1, Opus P3).
-const READ_ONLY_RECORD_METHODS: &[&str] = &[
+pub(crate) const READ_ONLY_RECORD_METHODS: &[&str] = &[
     "fieldcaption",
     "tablecaption",
     "tablename",
@@ -647,22 +668,8 @@ fn risk_of(
     if let Some(o) = r.record_operations.iter().find(|o| {
         o.record_variable_name.fold_identifier() == var
             && within(&o.source_anchor, scope)
-            && (matches!(
-                o.op.as_str(),
-                "Get"
-                    | "Find"
-                    | "FindFirst"
-                    | "FindLast"
-                    | "FindSet"
-                    | "Reset"
-                    | "SetRange"
-                    | "SetFilter"
-                    | "SetCurrentKey"
-                    | "SetView"
-                    | "CopyFilters"
-                    | "FilterGroup"
-                    | "Copy"
-            ) || (o.op == "Next" && !o.in_until_condition && !own_advance.contains(&o.id)))
+            && (REPOSITIONING_OPS.contains(&o.op.as_str())
+                || (o.op == "Next" && !o.in_until_condition && !own_advance.contains(&o.id)))
     }) {
         return Some(Risk::Repositions(o.op.clone()));
     }

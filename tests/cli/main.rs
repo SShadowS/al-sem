@@ -325,6 +325,8 @@ mod cli_eng691_handed_over_al;
 mod cli_eng701_extension_arm;
 mod cli_eng707_two_readings;
 mod cli_eng714_handler_binding;
+mod cli_eng718_d70_object_ids;
+mod cli_eng719_d68_d69;
 mod cli_eng720_d10_key_moves;
 mod cli_eng80_error_scope;
 mod cli_envelope_detector_set;

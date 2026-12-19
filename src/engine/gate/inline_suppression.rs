@@ -332,6 +332,7 @@ mod tests {
             affected_objects: vec![],
             affected_tables: vec![],
             path_count: 1,
+            overlaps_rule: None,
             fix_hint: None,
         };
         // line 14 (same), 15 (+1) suppressed; 13 and 16 kept.
@@ -374,6 +375,7 @@ mod tests {
             affected_objects: vec![],
             affected_tables: vec![],
             path_count: 1,
+            overlaps_rule: None,
             fix_hint: None,
         };
         let out = apply_inline_suppressions(&[finding], &[], &map);

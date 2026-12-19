@@ -25,6 +25,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   old script; they replace TLS-402's two TMPDIR tests (the walk's own workspace check keeps
   its test).
 
+### Added (ENG-719 phase 1: d68 existence check never read, d69 FindFirst before a Next() loop)
+
+- New OPT-IN detector `d68-existence-check-reads-row` (low): `FindFirst`, `FindLast`,
+  `FindSet` or `Find('-')`/`Find('+')` on a local record used only for its Boolean result (an
+  `if`/`while` condition whose branch depends on it, or `exit(R.FindFirst())`), with the row
+  never read afterwards. "Afterwards" is later in the routine, or anywhere in a loop around the
+  check (a later iteration); a read is a field access, a record operation that needs the row, a
+  call that takes the record or one of its fields (by value too), a whole copy (`V := R`,
+  `exit(R)`), or `Copy`/`TransferFields` from it; `with` skips the routine. Whatever it cannot
+  judge counts as a read, so it misses findings rather than making false ones. `Find()` and
+  `Find('=')` are never candidates: they search the record's key values, and on BC 28.4 Linux
+  they returned false where `IsEmpty` said rows exist (probe:
+  `/work/.al-sem/engine-notes/eng718-719-probe2/RESULTS.md`). Severity low and no cost figure:
+  `Count() = 0`, `IsEmpty`, `FindFirst` and `FindSet` each ran one SQL statement reading at most
+  one row at 0, 1 and 5,000 matching rows (`.../eng718-719-probe/RESULTS.md`); the SQL-side
+  difference is not observable with those counters, which is why CentralGauge's "medium" for this
+  shape is low here. `Count() = 0` waits for ENG-737 (a comparison is not tied to its operation
+  today). `overlapsRule`: LinterCop `LC0081`.
+- New OPT-IN detector `d69-findfirst-before-next-loop` (low): a `repeat ... until R.Next() = 0`
+  loop that exhausts `R` (`PLoop::exhausting_advance`) started by `R.FindFirst()`, either the
+  statement just before it or `if R.FindFirst() then <the loop>` with the loop as the whole
+  branch; paired through the statement tree, never by line. A loop that moves, re-filters or
+  re-keys its own record (a repositioning record operation from d10's shared list, an extra
+  `Next`, or a non-read-only member call such as `SetRecFilter`) does not fire (skip
+  `loopRepositions`): FindFirst and FindSet are then not shown equivalent. `overlapsRule`:
+  CodeCop `AA0233`.
+- Triage (CDO and DO give identical findings; every finding read in source; counts only): d68
+  2 findings, 2 true; d69 2 findings, 1 true, 1 a loop calling `SetRecFilter` on its own record
+  (fixed by the guard above); d70 0 findings (45 candidates, all id 0). Too few to judge the
+  30 % bar, so all three stay opt-in; CentralGauge enables them with `--detector`. With the
+  guard, d69 has 1 finding (the true one). Measured against `72123d8cd` (ENG-718 + ENG-719
+  together): `cdo-before-after` on CDO and DO, default analyze, moved nothing (0 added, 0
+  removed, primary and all), the call graph and dependency-bodies statistics identical;
+  cdo-speed PASS, model build instructions x1.0002, round total x0.9997, peak memory x0.983.
+- Both stay opt-in until their CDO/DO triage. Goldens: the registry-derived lists gain d68 and
+  d69 and nothing else (20 cli-a stats and 20 json "all" arrays, 44 SARIF rule lists); the
+  `ids_parent_baseline` record re-minted at `4516139d5+ENG-719` for d68's two true positives in
+  the corpus. Tests: `cli_eng719_d68_d69` (16 D68 and 9 D69 rows), one break per guard.
+
+### Added (ENG-718: d70, a hard-coded object id, and the `overlapsRule` field)
+
+- New OPT-IN detector `d70-hard-coded-object-id` (severity low). It fires on a primary-app
+  call that names an object by its number: `Codeunit|Page|Report|XmlPort|Query` start methods
+  on the keyword (`Codeunit.Run(50000)`, `Page.RunModal(21, Rec)`, `Report.SaveAsPdf(..)`),
+  the background starts (`StartSession`, `TaskScheduler.CreateTask`,
+  `CurrPage.EnqueueBackgroundTask`) and `RecordRef.Open(N)`. The forms come from the engine's
+  own lists (`dataset::keyword_run_kind`, `background::STARTERS`). Only an integer literal id
+  counts. Id 0 never fires (`Page.Run(0, Rec)` runs the default page; skip `idZero`). An id
+  found among the loaded objects of that kind names the object (`Codeunit::"Name"`,
+  confidence confirmed). An id not found reads "not in the workspace or its dependencies",
+  confidence possible: an installed app outside the closure may hold it. It is opt-in until
+  its CDO/DO triage; it becomes default only under 30 % false positives. Goldens: the
+  registry-derived lists gain d70 and nothing else (20 cli-a stats and 20 json "all" arrays,
+  44 SARIF rule lists).
+- Findings that another analyzer also reports carry the rule: JSON `overlapsRule`, SARIF
+  result `properties.overlapsRule`. One table in the projection
+  (`projection::OVERLAPS_RULES`, detector + rootCauseKey prefix + rule) decides it; today
+  d70 -> LinterCop `LC0012`. Findings without a rule print as before, and the field is not
+  in the fingerprint. `tests/cli/cli_eng718_d70_object_ids.rs` proves each table row
+  against a key its detector really emits.
+
 ### Added (TLS-403: which source edits a finding's two keys survive, measured and pinned)
 
 - `docs/fingerprints.md` has a new section, "What an edit does to the keys". Neither key
