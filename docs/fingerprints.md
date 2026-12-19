@@ -22,6 +22,26 @@ differs, so every finding would look new. SARIF carries the same name as its
 `fingerprints` key.
 
 Neither key drives inline `// al-sem-ignore` suppression; that matches check, file and line.
+`--baseline` matches `fingerprint` only.
+
+## What an edit does to the keys
+
+Neither key holds a file path, a line or a column. A place in a routine (a record operation,
+a call, a loop) is named by its kind, the record variable or the callee as written, and its
+count among the places of that same kind in the routine (ENG-28). So:
+
+| Edit | `fingerprint` | `looseFingerprint` |
+|---|---|---|
+| The object moved to another file, or its routines reordered | same | same |
+| Lines or comments added above; a local the finding does not name added or renamed | same | same |
+| A statement of another kind, on another variable or calling another routine, added above the finding | same | same |
+| The finding's own record variable renamed | changes | same when the table is known (all the families tested) |
+| A statement of the same kind on the same variable (or a call to the same routine) added above the finding | changes for the findings on that place | same |
+| The code moved to another procedure of the same object | changes | same, except where the loose key keeps routine text (below) |
+
+`tests/cli/cli_tls403_fingerprint_edits.rs` pins the first five rows for d1, d3, d4, d10,
+d22, d34 and d53. So a `--baseline` file survives the first three rows. Across the last
+three, compare on `looseFingerprint` as described below.
 
 To count **new** findings between a before and an after report, count per
 `looseFingerprint` value k: **new = Σ max(0, after(k) − before(k))**. To say *which*

@@ -428,6 +428,7 @@ mod cli_temp_blob_not_file;
 mod cli_tests_events;
 mod cli_tests_selection;
 mod cli_this_argument;
+mod cli_tls403_fingerprint_edits;
 mod cli_typed_run_declared_procedure;
 mod cli_up_parallel;
 mod cli_update_baseline_write;
