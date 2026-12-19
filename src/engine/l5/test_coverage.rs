@@ -38,15 +38,14 @@ use crate::engine::l5::digest_cli::primary_guid_of;
 use crate::engine::l5::snapshot::CapabilitySnapshot;
 use al_syntax::IdentifierFoldExt;
 
-use crate::program::attributes::{find_attribute, string_arg};
+use crate::program::attributes::find_attribute;
 use crate::program::body::features::PCallee;
 use crate::program::body::scope::unescape_al_identifier;
-use crate::program::impact_graph::facts::{handler_names, test_page_target};
+use crate::program::impact_graph::facts::test_page_target;
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::events::PublisherRef;
 use crate::program::model::role::{Role, role_of_stable_id};
-use crate::program::model::workspace::{Model, ModelObject, ModelRoutine};
-use crate::program::resolve::receiver::unquote_identifier;
+use crate::program::model::workspace::{Model, ModelRoutine};
 
 /// Why a subscriber is out of reach, beyond "no path" (spec §Why `uncovered`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -548,11 +547,6 @@ fn receiver_head(receiver: &str) -> String {
     head.trim().fold_identifier()
 }
 
-/// A routine name folded the way [`handler_names`] folds a handler name.
-fn folded(name: &str) -> String {
-    unquote_identifier(name).fold_identifier()
-}
-
 impl CoverageGraph {
     /// The one adapter from the digest's snapshot + model (spec §Test roots,
     /// §Changed routines, §Followed edges, §Incomplete traversal, §Why
@@ -572,22 +566,6 @@ impl CoverageGraph {
             ws.routines
                 .iter()
                 .filter(|r| !r.stable_routine_id.is_empty())
-        };
-        // (owning object id, folded name) → (id, declaring row): the
-        // `[HandlerFunctions]` lookup. A handler counts only when it has the
-        // test's own declaring ROW (#279): one in the other arm of an
-        // `#if`-split id is not this test's handler.
-        type Handlers<'o> = Vec<(&'o str, Option<&'o ModelObject>)>;
-        let mut by_name: HashMap<(&str, String), Handlers> = HashMap::new();
-        for r in routines() {
-            by_name
-                .entry((r.object_id.as_str(), folded(&r.name)))
-                .or_default()
-                .push((&r.stable_routine_id, declaring.of(r)));
-        }
-        let same_row = |a: Option<&ModelObject>, b: Option<&ModelObject>| match (a, b) {
-            (Some(a), Some(b)) => std::ptr::eq(a, b),
-            (a, b) => a.is_none() && b.is_none(),
         };
         for r in routines() {
             let id = r.stable_routine_id.as_str();
@@ -619,27 +597,8 @@ impl CoverageGraph {
             if find_attribute(&r.attributes_parsed, "Test").is_some() {
                 g.roots.insert(id.to_string());
                 g.test_code.insert(id.to_string());
-                let own_row = declaring.of(r);
-                // The platform runs each named handler during the test.
-                for name in r
-                    .attributes_parsed
-                    .iter()
-                    .filter(|a| a.name.eq_fold_identifier("HandlerFunctions"))
-                    .filter_map(|a| string_arg(a, 0))
-                    .flat_map(|list| handler_names(&list))
-                {
-                    for (h, _) in by_name
-                        .get(&(r.object_id.as_str(), name))
-                        .into_iter()
-                        .flatten()
-                        .filter(|(_, row)| same_row(*row, own_row))
-                    {
-                        g.edges
-                            .entry(id.to_string())
-                            .or_default()
-                            .push((h.to_string(), false));
-                    }
-                }
+                // The handlers the test runs are the engine's `test-handler` edges (ENG-714:
+                // the one kind- and build-checked binder), read with the typed edges below.
             }
             let test_codeunit = declaring.of(r).is_some_and(|o| {
                 o.object_type.eq_fold_identifier("codeunit")
@@ -653,15 +612,6 @@ impl CoverageGraph {
         }
 
         for e in snap.typed_edges.iter() {
-            // ENG-691: a test's handlers are bound above by this module's own
-            // `[HandlerFunctions]` rule; the engine's `test-handler` edges (a kind-checked
-            // binding) would add each a second time. ENG-714 moves this module onto that one rule.
-            if matches!(
-                e,
-                crate::engine::l5::snapshot::SnapshotGraphEdge::TestHandler { .. }
-            ) {
-                continue;
-            }
             let from = e.edge_from();
             match e.edge_to() {
                 Some(to) => {

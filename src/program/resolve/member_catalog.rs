@@ -857,8 +857,8 @@ pub fn is_test_handler_attribute(name: &str) -> bool {
 /// test. Returns the first `HandlerFunctions` argument (the edge's site) and the indexes of
 /// the bound routines in `obj.routines`; `None` for a routine that is no test or binds none.
 ///
-/// `impact_graph` (`testHandler`) and `l5::test_coverage` keep their own name-only binding:
-/// the kind check would change their output (a named routine with no handler attribute).
+/// ENG-714: `impact_graph`'s `testHandler` edges (and with them the up relation) and
+/// `l5::test_coverage` (through the engine's `test-handler` edges) read this binding too.
 pub fn bound_test_handlers(
     file: &al_syntax::ir::AlFile,
     obj: &al_syntax::ir::ObjectDecl,

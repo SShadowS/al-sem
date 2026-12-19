@@ -802,20 +802,18 @@ pub fn run_reaches_trigger(
 ///   `Page.RunModal`, a typed-variable run) and the trigger the run runs
 ///   ([`object_run_reaches`]), a record operation firing a table trigger or
 ///   raising its table's platform event (F1, `tableEvent`), an event
-///   publisher dispatching to its subscribers;
+///   publisher dispatching to its subscribers, a test running the handlers its
+///   `HandlerFunctions` binds (ENG-714, `testHandler`);
 /// - dropped: a page's lifecycle into a trigger a user starts (an action, a
 ///   field trigger, a part, a page it opens, its tables' triggers and platform
-///   events), a rule's edge (`declaredRunnable`, a test's handler list or
-///   runner), a background start (F3: a new session the model's calls do
-///   not follow), every open site and hub.
+///   events), a rule's edge (`declaredRunnable`, a test's runner), a background
+///   start (F3: a new session the model's calls do not follow), every open site
+///   and hub.
 ///
 /// On local code this is the solve graph's caller relation exactly (pinned by
-/// `caller_agreement_tests`), with ONE exception since ENG-691: a test's handler. The solve
-/// graph follows the engine's `test-handler` edge (a `[Test]` routine runs the handlers its
-/// `HandlerFunctions` binds), while this relation keeps `Boundary::TestHandler => false`,
-/// because this graph's own `testHandler` binding is name-only and build-blind; ENG-714 routes
-/// that hop through the shared binder (`caller_agreement_tests::
-/// a_test_handler_is_the_one_difference` pins the difference until then). The solve graph
+/// `caller_agreement_tests`), a test's handler included: both follow the handlers a `[Test]`
+/// routine's `HandlerFunctions` binds through the one binder
+/// (`member_catalog::bound_test_handlers`, ENG-714). The solve graph
 /// additionally stops at
 /// dependency code (it holds workspace callers' calls only), which a
 /// [`Tier::Local`] path never enters. R0-3's `select::direct_callers` counts
@@ -841,7 +839,11 @@ pub fn is_code_call_site(g: &SitedGraph, s: SiteIx) -> bool {
         // A background start (F3): the started codeunit runs in its own
         // session, and the model's calls do not carry the start's edge.
         Boundary::Background => false,
-        Boundary::TestHandler | Boundary::TestRunner | Boundary::Open => false,
+        // ENG-714: a test runs the handlers its `HandlerFunctions` binds (the engine's binder,
+        // kind and build checked); an open handler edge (a name naming no routine) is dropped
+        // above with every open site.
+        Boundary::TestHandler => site.via() == "testHandler",
+        Boundary::TestRunner | Boundary::Open => false,
     }
 }
 

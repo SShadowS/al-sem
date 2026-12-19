@@ -37,8 +37,17 @@ pub struct RoutineFacts {
     /// `root_kind_mask`; the config-only kinds are never set here). Union
     /// over `#if` arms.
     pub root_kinds: u16,
-    /// `[HandlerFunctions('A,B')]` names, folded.
-    pub handlers: Vec<String>,
+    /// ENG-714: the handlers a `[Test]` routine's `[HandlerFunctions('A,B')]` binds, through the
+    /// one binder the engine's `TestHandler` edges use
+    /// ([`crate::program::resolve::member_catalog::bound_test_handlers`]: a routine of the same
+    /// object with that name, a handler attribute and a build the test may share). A name that
+    /// binds a routine of the wrong kind (no handler attribute) or of another build binds
+    /// nothing: the test runner never calls it.
+    pub handlers: Vec<RoutineNodeId>,
+    /// ENG-714: a `HandlerFunctions` name that names no routine of the test's object at all.
+    /// The binder cannot tell what runs there, so test selection keeps an open edge (never a
+    /// silent loss of a test that may run the code).
+    pub unbound_handler_name: bool,
     /// Parameters and locals of type `TestPage` / `TestRequestPage` (rule 2):
     /// a test drives such a page through members the engine resolves as
     /// catalog builtins (`OpenEdit`, a field's `SetValue`, an action's
@@ -215,13 +224,35 @@ pub fn extract_source_facts(
                             .attributes
                             .iter()
                             .any(|a| a.eq_ignore_ascii_case("test")),
-                        handlers: routine
-                            .attributes_parsed
+                        handlers: crate::program::resolve::member_catalog::bound_test_handlers(
+                            &pf.file, obj, routine,
+                        )
+                        .map(|(_, ixs)| {
+                            ixs.into_iter()
+                                .map(|i| decl_nodes[obj_ix][i].clone())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                        unbound_handler_name: routine
+                            .attributes
                             .iter()
-                            .filter(|a| a.name.eq_ignore_ascii_case("handlerfunctions"))
-                            .filter_map(|a| first_string_arg(&pf.file, a))
-                            .flat_map(|list| handler_names(&list))
-                            .collect(),
+                            .any(|a| a.eq_ignore_ascii_case("test"))
+                            && routine
+                                .attributes_parsed
+                                .iter()
+                                .filter(|a| a.name.eq_ignore_ascii_case("handlerfunctions"))
+                                .filter_map(|a| first_string_arg(&pf.file, a))
+                                .flat_map(|list| handler_names(&list))
+                                .any(|n| {
+                                    !obj.routines.iter().any(|h| {
+                                        al_syntax::eq_fold_identifier(
+                                            &crate::program::resolve::receiver::unquote_identifier(
+                                                &h.name,
+                                            ),
+                                            &n,
+                                        )
+                                    })
+                                }),
                         test_pages: routine
                             .params
                             .iter()
@@ -238,6 +269,7 @@ pub fn extract_source_facts(
                         slot.test |= rf.test;
                         slot.root_kinds |= rf.root_kinds;
                         slot.handlers.extend(rf.handlers);
+                        slot.unbound_handler_name |= rf.unbound_handler_name;
                         slot.test_pages.extend(rf.test_pages);
                     }
                 }
