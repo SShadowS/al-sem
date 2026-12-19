@@ -2930,6 +2930,15 @@ pub(crate) fn resolve_bare_with_args(
             vec![unresolved_route(UnknownReason::BuildUnsure)],
         );
     }
+    // Review r1 (sol P2) and r2 (Opus P3-1): the search found every procedure set aside again (a
+    // request page over the same table), so there is no other reading: its own answer stands,
+    // one route or an overload set alike, unmarked.
+    if d.routes
+        .iter()
+        .all(|x| routes.iter().any(|r| r.target == x.target))
+    {
+        return (shape, routes);
+    }
     // Set-aside routes first, then the search's; one route per target (a table's own procedure
     // is set aside both as the own hit and as its record's).
     let mut all: Vec<Route> = Vec::new();
@@ -2937,11 +2946,6 @@ pub(crate) fn resolve_bare_with_args(
         if !all.iter().any(|x| x.target == r.target) {
             all.push(r);
         }
-    }
-    // Review r1 (sol P2): the search found the procedure set aside (a request page over the same
-    // table): no other reading, so it binds wherever the call compiles, unmarked.
-    if all.len() == 1 {
-        return (DispatchShape::Exact, all);
     }
     mark_two_readings(&mut all, Condition::SomeBuilds);
     (DispatchShape::Exact, all)

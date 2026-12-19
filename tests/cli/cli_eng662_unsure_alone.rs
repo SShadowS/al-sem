@@ -77,6 +77,14 @@ table 50662 "OG Tab"
     procedure Update(b: Boolean)
     begin
     end;
+
+    procedure Zed3(a: Integer)
+    begin
+    end;
+
+    procedure Zed3(b: Text)
+    begin
+    end;
 #endif
 
     procedure GoThis()
@@ -500,6 +508,15 @@ report 50716 "OG Rep Same"
             begin
 #if not FEATURE
                 SetRecFilter();
+#endif
+            end;
+
+            trigger OnPostDataItem()
+            var
+                V: Variant;
+            begin
+#if not FEATURE
+                Zed3(V);
 #endif
             end;
         }
@@ -1301,7 +1318,11 @@ fn a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge() {
 ///   `d3.OnPreDataItem` (orchestrator): `SetRecFilter()` there, a name the record's type also
 ///   has: the first place's Record method answers, so it stays two readings. A single route is
 ///   left only when nothing else takes the name: a Record method the bind is not sure of stops
-///   the search unsure (`d1.OnPostDataItem`), and any other platform name pairs at step 4.
+///   the search unsure (`d1.OnPostDataItem`); a method of a bare-callable kind (System, Text, ..)
+///   pairs at step 4; a global-catalog name of another kind (`Add`) collides at the later place,
+///   so one `buildUnsure` (review r2, Opus P3-3). `d3.OnPostDataItem` (review r2, Opus P3-1):
+///   `Zed3(V)` with a `Variant`, an overload set found at both places: the search's own answer
+///   stands, the set as the arguments leave it, unmarked.
 /// - `GoThree` (review r1, Opus): `Update(true)` in a page whose source table's `Update` and own
 ///   `Update` may both be absent: the table's (site B), then the page's (site A, at the final
 ///   return), then the page's instance method: three readings.
@@ -1317,7 +1338,10 @@ fn a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge() {
 /// (and ENG-659's `GoBg`: an unconditional start of `codeunit/50707#onrun`); the lone-route
 /// return off fails `d3.OnAfterGetRecord` (the one route marked `some_builds`). Each restored,
 /// passes. `d2.OnAfterGetRecord`'s unknown is caught by both `!scope_complete` and `concrete`
-/// (the out-of-closure return sets the one and returns the other), so neither alone can fail it.
+/// (the out-of-closure return sets the one and returns the other): the two off together fail it
+/// (the procedure kept, marked, beside the unknown); restored, passes. Review r2 (Opus P3-1):
+/// the search's own answer kept only for one route (the r1 rule) fails `d3.OnPostDataItem` (the
+/// overload set marked `some_builds`); restored, passes.
 #[test]
 fn a_bare_call_keeps_its_maybe_absent_procedure_beside_what_the_search_finds() {
     let t = workspace();
@@ -1338,6 +1362,7 @@ fn a_bare_call_keeps_its_maybe_absent_procedure_beside_what_the_search_finds() {
         "d3.OnAfterGetRecord",
         "GoThree",
         "d3.OnPreDataItem",
+        "d3.OnPostDataItem",
     ];
     let got: Vec<Vec<(String, String)>> = rows
         .iter()
@@ -1378,6 +1403,18 @@ fn a_bare_call_keeps_its_maybe_absent_procedure_beside_what_the_search_finds() {
         // The same report, a name the record's type also has: its Record method answers at the
         // first place, so two readings (the later place is never reached).
         some(&["Record::setrecfilter", "table/50662#setrecfilter/0"]),
+        // An overload set found at both places (review r2, Opus P3-1): the later place's own
+        // answer, the set as the argument types leave it, never marked `some_builds`.
+        vec![
+            (
+                "table/50662#zed3/1".to_string(),
+                "ambiguous_dispatch".to_string(),
+            ),
+            (
+                "table/50662#zed3/1".to_string(),
+                "ambiguous_dispatch".to_string(),
+            ),
+        ],
     ];
     assert_eq!(got, want, "{rows:?}");
     // GoErr's unknown is the verdict reader's (`bindingUndecided`, ENG-382: the edge holds two

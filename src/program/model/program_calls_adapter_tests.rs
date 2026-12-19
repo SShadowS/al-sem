@@ -1972,8 +1972,13 @@ fn a_two_reading_is_in_write_transaction_is_no_write_txn_query() {
             .iter()
             .find(|r| r.name == "Caller")
             .expect("precondition: Caller");
-        assert!(!caller.call_sites.is_empty(), "precondition: a call site");
-        caller.call_sites.iter().any(|c| c.write_txn_query)
+        // Review r2 (Opus P3-2): the `IsInWriteTransaction` site itself, not the `Commit` beside it.
+        let site = caller
+            .call_sites
+            .iter()
+            .find(|c| al_syntax::eq_fold_identifier(&c.callee_text, "IsInWriteTransaction"))
+            .unwrap_or_else(|| panic!("precondition: the call site: {:?}", caller.call_sites));
+        site.write_txn_query
     };
     let maybe_absent =
         "#if FEATURE\n    procedure IsInWriteTransaction(): Boolean\n    begin\n    end;\n#endif";
