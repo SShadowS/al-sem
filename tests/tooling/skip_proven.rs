@@ -1898,20 +1898,7 @@ fn non_linux_replay_keeps_not_judged() {
 #[test]
 fn lost_speed_status_still_fails_its_replay() {
     let fx = Fx::new();
-    let repo = fx.repo();
-    exe(
-        &repo.join("scripts/cdo-speed"),
-        "#!/bin/bash\n\
-         case \" $* \" in *' --build-only '*) exit 0 ;; esac\n\
-         while [ \"$1\" != --out ]; do shift; done\n\
-         mkdir -p \"$2\" \"$(dirname \"$2\")/speed.status\"\n\
-         echo \"cdo-speed: PASS\"\n",
-    );
-    commit(&repo, "stub cdo-speed");
-    // A product edit on a branch, so TLS-20 keeps the speed phase.
-    crate::git::run(&repo, &["checkout", "-qb", "lane"]);
-    fx.edit("src/x.rs", "// product\n");
-    let r = fx.run_on(Some("x86_64"), &repo, &fx.cdo().join("Cloud"), &[], &[]);
+    let r = speed_lane_run(&fx);
     let missing = |text: &str| {
         text.lines()
             .any(|l| l.starts_with("cdo-gate:   speed ") && l.contains("FAILED (missing)"))
@@ -1926,6 +1913,71 @@ fn lost_speed_status_still_fails_its_replay() {
     let again = replay(&fx, &r.logs());
     assert_eq!(again.code, Some(1), "{}", again.text);
     assert!(missing(&again.text), "the replay: {}", again.text);
+}
+
+/// ⟨TLS-406⟩ A gate run with a speed phase, on x86-64 (`on_host`: no timed-hosts
+/// entry needed), on a lane branch with a product edit (so TLS-20 keeps the phase).
+/// The stub cdo-speed logs each call to `speed-calls` and builds nothing; its timing
+/// call plants a directory where `speed.status` goes, so run_phase's write fails.
+fn speed_lane_run(fx: &Fx) -> Run {
+    let repo = fx.repo();
+    exe(
+        &repo.join("scripts/cdo-speed"),
+        "#!/bin/bash\n\
+         echo \"$*\" >>\"$STUB_FX/speed-calls\"\n\
+         case \" $* \" in *' --build-only '*) exit 0 ;; esac\n\
+         while [ $# -gt 0 ] && [ \"$1\" != --out ]; do shift; done\n\
+         [ $# -ge 2 ] || { echo \"stub cdo-speed: no --out\" >&2; exit 9; }\n\
+         mkdir -p \"$2\" \"$(dirname \"$2\")/speed.status\"\n\
+         echo \"cdo-speed: PASS\"\n",
+    );
+    commit(&repo, "stub cdo-speed");
+    crate::git::run(&repo, &["checkout", "-qb", "lane"]);
+    fx.edit("src/x.rs", "// product\n");
+    fx.run_on(Some("x86_64"), &repo, &fx.cdo().join("Cloud"), &[], &[])
+}
+
+/// ⟨TLS-406⟩ (sol r1) A run that cannot record its speed phase refuses before
+/// either build (a directory planted at `speed.required` when the run makes its
+/// `pass` folder), and its replay FAILs as "not judged": the refusal comes after
+/// oom_start, so the marker stays. Proofs: the refusal dropped -> red (the run
+/// builds); the write moved after the builds -> red (a build was called).
+#[test]
+fn unwritable_speed_required_refuses_before_any_build() {
+    let fx = Fx::new();
+    let bin = fx.root.join("stub/bin");
+    let mkdir = real("mkdir", &bin);
+    exe(
+        &bin.join("mkdir"),
+        &format!(
+            "#!/bin/sh\n'{m}' \"$@\" || exit\n\
+             if [ \"$1\" = -p ] && [ $# -eq 2 ]; then\n\
+             case \"$2\" in */cdo-gate-logs/*/pass) '{m}' -p \"${{2%/pass}}/speed.required\" ;; esac; fi\n",
+            m = mkdir.display()
+        ),
+    );
+    fx.reset_calls();
+    let r = speed_lane_run(&fx);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        r.text.contains("cannot write") && r.text.contains("speed.required; nothing was built"),
+        "{}",
+        r.text
+    );
+    assert!(
+        !fx.calls().contains("--no-run"),
+        "no test build: {}",
+        r.text
+    );
+    let speed_calls = std::fs::read_to_string(fx.root.join("speed-calls")).unwrap_or_default();
+    assert!(
+        !speed_calls.contains("--build-only"),
+        "no speed build: {speed_calls}\n{}",
+        r.text
+    );
+    let again = replay(&fx, &r.logs());
+    assert_eq!(again.code, Some(1), "{}", again.text);
+    assert!(again.text.contains("not judged"), "{}", again.text);
 }
 
 /// ⟨TLS-401⟩ 2b (Opus r1 P1). A recheck whose cargo listing cannot be written at

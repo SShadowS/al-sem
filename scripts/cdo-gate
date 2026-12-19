@@ -2759,15 +2759,16 @@ if [[ "$speed" -eq 1 ]]; then
         echo "$speed_skipped" > "$logs/speed-skipped"
     fi
 fi
+oom_start || exit 1
 # ⟨TLS-406⟩ That this run has a speed phase, recorded before its build starts:
 # a `--summary=` puts `speed` in its phases by this file, so a speed status that
 # was never written (a failed write, a run killed in the build) fails the replay
-# as it fails the run, instead of dropping the phase from the verdict.
+# as it fails the run, instead of dropping the phase from the verdict. After
+# oom_start, so a refusal here leaves the "not judged" marker for a replay.
 if [[ "$speed" -eq 1 ]] && ! : >"$logs/speed.required"; then
     echo "cdo-gate: FAIL: cannot write $logs/speed.required; nothing was built"
     exit 1
 fi
-oom_start || exit 1
 # ⟨TLS-308⟩ The cdo folder is checked (and reset after a new boot or on an empty
 # output: scripts/target_heal.py) before the test build, inside the slot hold, and
 # held shared for the whole run, so no peer resets it under a later phase. The

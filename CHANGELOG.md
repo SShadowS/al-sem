@@ -33,8 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   FAILed with speed "missing", but its replay left speed out and said PASS. A run with a
   speed phase now writes `speed.required` before its builds start (a failed write
   refuses, nothing built), and a replay counts the phase when either file is there; a
-  run from before this change keeps the old rule. Test:
-  `skip_proven::lost_speed_status_still_fails_its_replay`, red on the old script.
+  run from before this change keeps the old rule; the refusal comes after the memory-kill
+  marker, so its replay says "not judged". Tests:
+  `skip_proven::lost_speed_status_still_fails_its_replay` (red on the old script) and
+  `skip_proven::unwritable_speed_required_refuses_before_any_build`.
 - (TLS-407) `skip_proven::non_linux_replay_keeps_not_judged` now also checks the
   "not judged" marker's exact bytes, since the replay prints the same line for an empty
   or unreadable marker.
