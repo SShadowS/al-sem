@@ -2508,38 +2508,41 @@ fn tmpdir_in_workspace(fx: &Fx) -> String {
     t.display().to_string()
 }
 
-/// ⟨TLS-402⟩ 3. A `TMPDIR` inside the CDO workspace no longer stops a clean
-/// run from recording: the gate's own temp files go in its run folder. On
-/// master they moved the workspace's ctime, so the walk refused. Red on master's
-/// script (no record); the guard is the move itself.
+/// ⟨TLS-405⟩ A `TMPDIR` inside a folder the ctime walk visits (the CDO workspace's
+/// git top or the grammar clone, also through a symlink) records nothing, and the
+/// run says why up front; the run itself passes. This reverses TLS-402's
+/// `tmpdir_in_workspace_still_records`: that held only with stub phases. A real run
+/// writes there through bash (a here-string over ~64 KiB, such as the checkout's
+/// `git ls-tree` listing), cargo, rustc and the tests, so the walk would refuse at
+/// the end anyway. Controls: a TMPDIR outside both, and one beside the workspace's
+/// top sharing its name as a prefix (`cdo-tmp`), still record. Red on master's
+/// script (it recorded). Proof: the check dropped from pass_prepare -> red.
 #[test]
-fn tmpdir_in_workspace_still_records() {
+fn tmpdir_in_a_walked_folder_records_nothing() {
     let fx = Fx::new();
-    let t = tmpdir_in_workspace(&fx);
-    let r = fx.gate(&[], &[("TMPDIR", &t)]);
-    assert!(r.text.contains(": 6 phase(s)"), "{}", r.text);
-    assert_eq!(fx.records().len(), 6, "{}", r.text);
-}
-
-/// ⟨TLS-402⟩ 4. The other side of 3: with that `TMPDIR`, a real change in the
-/// workspace during the run (a tracked file touched: same content, so only its
-/// ctime tells) still voids the record. Proof: the walk's workspace root
-/// dropped -> red (it records).
-#[test]
-fn tmpdir_in_workspace_edit_still_voids() {
-    let fx = Fx::new();
-    let t = tmpdir_in_workspace(&fx);
-    let act = format!("touch '{}'", fx.cdo().join("Cloud/x.al").display());
-    let r = fx.gate(
-        &[],
-        &[("TMPDIR", &t), ("STUB_ON", "--exact"), ("STUB_DO", &act)],
-    );
-    assert!(fx.records().is_empty(), "recorded: {}", r.text);
-    assert!(
-        r.text.contains("ctime walk: ") && r.text.contains("Cloud/x.al changed during the run"),
-        "{}",
-        r.text
-    );
+    let ws = tmpdir_in_workspace(&fx);
+    let grammar = fx.grammar().join("tmp");
+    std::fs::create_dir_all(&grammar).unwrap();
+    let link = fx.root.join("tmp-link");
+    std::os::unix::fs::symlink(&ws, &link).unwrap();
+    let inside = [
+        (ws, "the CDO workspace"),
+        (grammar.display().to_string(), "the grammar clone"),
+        (link.display().to_string(), "the CDO workspace"),
+    ];
+    for (t, name) in inside {
+        let r = fx.gate(&[], &[("TMPDIR", &t)]).ok();
+        assert!(fx.records().is_empty(), "{t}: recorded: {}", r.text);
+        let why = format!("no pass record can be written: TMPDIR ({t}) is inside {name}");
+        assert!(r.text.contains(&why), "{t}: {}", r.text);
+    }
+    for t in [fx.root.join("tmp-out"), fx.root.join("cdo-tmp")] {
+        std::fs::create_dir_all(&t).unwrap();
+        let t = t.display().to_string();
+        let r = fx.gate(&[], &[("TMPDIR", &t)]).ok();
+        assert!(r.text.contains(": 6 phase(s)"), "{t}: {}", r.text);
+        assert_eq!(fx.records().len(), 6, "{t}: {}", r.text);
+    }
 }
 
 /// Section 10: the command is keyed at the phase's start, without the layout: a

@@ -613,8 +613,8 @@ changed_paths() {
 speed_skip_reason() {
     local list
     # $TMPDIR, not the log folder (TLS-402 sol r2): a read fault of this list
-    # skips the speed phase, so it stays where master had it; its false refusal
-    # under a $TMPDIR in a walked folder is TLS-405.
+    # skips the speed phase, so it stays where master had it. A $TMPDIR in a
+    # walked folder records nothing anyway (TLS-405, pass_tmpdir_why).
     list=$(mktemp) || return 0
     if changed_paths >"$list" && [[ -s "$list" ]] && ! product_paths '' <"$list" >/dev/null; then
         echo "diff touches no product code"
@@ -1586,6 +1586,8 @@ pass_prepare() {
     [[ -z "$why" ]] || { pass_off=$why; return 0; }
     pass_listing "$logs/pass/bins" || { pass_off=$pass_fail; return 0; }
     pass_ctx "$logs/pass/ctx" || { pass_off=$pass_fail; return 0; }
+    why=$(pass_tmpdir_why)
+    [[ -z "$why" ]] || { pass_off=$why; return 0; }
     # ⟨TLS-376⟩ The inputs key's own refusals set pass_ikey_off, never pass_off:
     # report-only, it must never cost a TLS-232 skip or record.
     if [[ -z "${HOME:-}" ]]; then
@@ -1650,6 +1652,23 @@ pass_phase() { # <phase> <argv>...
     echo "$why" >"$logs/$name.runwhy"
     echo "cdo-gate: [$name] runs (--skip-proven): $why"
     return 1
+}
+# ⟨TLS-405⟩ Why no record can stand with this TMPDIR, or nothing: a TMPDIR (by its
+# real path) in the CDO workspace or the grammar clone, the ctime walk's roots.
+# bash writes a here-string over ~64 KiB there (the checkout's listing is far
+# over), and cargo, rustc and the tests write there, so the walk would see the
+# run's own files. Said up front, instead of a walk refusal at the end.
+pass_tmpdir_why() {
+    local t root name
+    t=$(realpath -m -- "${TMPDIR:-/tmp}") || { echo "cannot resolve TMPDIR (${TMPDIR:-/tmp})"; return; }
+    for root in "$pass_ws_top" "$pass_grammar"; do
+        [[ "$root" == "$pass_ws_top" ]] && name="the CDO workspace" || name="the grammar clone"
+        root=$(realpath -m -- "$root") || { echo "cannot resolve $name ($root)"; return; }
+        if [[ "$t" == "$root" || "$t" == "$root"/* ]]; then
+            echo "TMPDIR (${TMPDIR:-/tmp}) is inside $name: the build and the tests write there, so no record could stand"
+            return
+        fi
+    done
 }
 # The ctime walk (section 5): the first change under the CDO workspace or the
 # grammar clone since the stamp, or nothing. Only the top `.git` is pruned, on
