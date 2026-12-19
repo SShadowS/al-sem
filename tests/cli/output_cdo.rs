@@ -862,6 +862,9 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // `GetNextEntryNo` read joins the rows (its RecordRef now has a
         // table): 15 lines, 4,581 B.
         ("RunReportID", "query touches human") => (20, 4_800),
+        // ENG-714 (2026-12-19): the callers line names "the handlers a test runs" (+25 B):
+        // IssueReminder's touches 3,294 -> 3,319 B (orchestrator's yes, ~1 % margin).
+        ("IssueReminder", "query touches human") => (20, 3_350),
         // Output validation V4 (§5.2): the four header lines (~450 B) where
         // the removed boilerplate was shorter: IssueReminder's touches 3,030
         // B, RunReportID's may-commit 2,179 B on 2026-11-06.
