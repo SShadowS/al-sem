@@ -1026,6 +1026,12 @@ pub struct PVarAssignment {
     /// INTERNAL-ONLY (`serde(skip)`, excluded from PartialEq).
     #[serde(skip)]
     pub ternary_leaf: bool,
+    /// ENG-741 (d66): the value as the text of a string literal, as written (`'HQ'` gives
+    /// `HQ`, `''` inside read as `'`), when the value (this leaf) is one; `rhs_literal_value`
+    /// folds the case and cannot tell a text from a number. INTERNAL-ONLY like
+    /// `rhs_identifier`, and excluded from `PartialEq`.
+    #[serde(skip)]
+    pub rhs_string_literal: Option<String>,
 }
 
 /// MANUAL PartialEq: compares exactly the SERIALIZED L2 contract surface.

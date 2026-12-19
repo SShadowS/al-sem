@@ -845,6 +845,7 @@ mod tests {
             lhs_text: l.to_string(),
             rhs_text: r.map(str::to_string),
             ternary_leaf: false,
+            rhs_string_literal: None,
         }
     }
 

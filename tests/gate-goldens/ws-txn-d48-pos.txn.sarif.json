@@ -395,6 +395,13 @@
               }
             },
             {
+              "id": "d66-hard-coded-related-value",
+              "name": "HardCodedRelatedValue",
+              "shortDescription": {
+                "text": "Literal value for a field related to another table or list"
+              }
+            },
+            {
               "id": "d68-existence-check-reads-row",
               "name": "ExistenceCheckReadsRow",
               "shortDescription": {
