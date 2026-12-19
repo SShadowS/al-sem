@@ -65,12 +65,39 @@ table 50662 "OG Tab"
     begin
         L.Insert();
     end;
+
+    procedure GetFilters(): Text
+    begin
+    end;
+
+    procedure GetFilters(i: Integer): Text
+    begin
+    end;
+
+    procedure Update(b: Boolean)
+    begin
+    end;
+
+    procedure Zed3(a: Integer)
+    begin
+    end;
+
+    procedure Zed3(b: Text)
+    begin
+    end;
 #endif
 
     procedure GoThis()
     begin
 #if not FEATURE
         this.SetRecFilter();
+#endif
+    end;
+
+    procedure GoBareThis()
+    begin
+#if not FEATURE
+        SetRecFilter();
 #endif
     end;
 }
@@ -113,6 +140,10 @@ const REPORTS: &str = r#"table 50696 "OG Req Tab"
         L: Record "OG ReqLog";
     begin
         L.Insert();
+    end;
+
+    procedure GetFilters(i: Integer): Text
+    begin
     end;
 }
 report 50697 "OG Rep Later"
@@ -228,6 +259,16 @@ const PAGES: &str = r#"pageextension 50673 "OG PX2" extends "OG Page2"
     begin
 #if not FEATURE
         Update(true);
+#endif
+    end;
+
+    procedure GoWith()
+    var
+        W: Record "OG Tab";
+    begin
+#if not FEATURE
+        with W do
+            Update(true);
 #endif
     end;
 }
@@ -367,6 +408,141 @@ pageextension 50690 "OG PX7" extends "OG Missing"
 }
 "#;
 
+/// ENG-706: a codeunit whose own `GetLastErrorText` may be absent; the bare call's other reading
+/// is the platform's (site A in a scope with no implicit record).
+const ERR_706: &str = r#"#define OTHER
+codeunit 50710 "OG Err"
+{
+#if FEATURE
+    procedure GetLastErrorText(): Text
+    begin
+    end;
+#endif
+
+    procedure GoErr()
+    begin
+#if not FEATURE
+        GetLastErrorText();
+#endif
+    end;
+}
+page 50717 "OG PageThree"
+{
+    SourceTable = "OG Tab";
+#if FEATURE
+    procedure Update(b: Boolean)
+    begin
+    end;
+#endif
+
+    procedure GoThree()
+    begin
+#if not FEATURE
+        Update(true);
+#endif
+    end;
+}
+page 50711 "OG PageFlt"
+{
+    SourceTable = "OG Tab";
+
+    procedure GoFlt(): Text
+    begin
+#if not FEATURE
+        exit(GetFilters());
+#endif
+    end;
+}
+report 50713 "OG Rep Open"
+{
+    dataset
+    {
+        dataitem(D1; "OG Tab")
+        {
+            trigger OnPostDataItem()
+            begin
+#if not FEATURE
+                if GetFilters(1) = '' then;
+#endif
+            end;
+        }
+    }
+    requestpage
+    {
+        SourceTable = "OG Req Tab";
+    }
+}
+report 50714 "OG Rep Nope"
+{
+    dataset
+    {
+        dataitem(D2; "OG Tab")
+        {
+            trigger OnAfterGetRecord()
+            begin
+#if not FEATURE
+                Zed();
+#endif
+            end;
+        }
+    }
+    requestpage
+    {
+        SourceTable = "OG Nope";
+    }
+}
+report 50716 "OG Rep Same"
+{
+    dataset
+    {
+        dataitem(D3; "OG Tab")
+        {
+            trigger OnAfterGetRecord()
+            begin
+#if not FEATURE
+                Zed();
+#endif
+            end;
+
+            trigger OnPreDataItem()
+            begin
+#if not FEATURE
+                SetRecFilter();
+#endif
+            end;
+
+            trigger OnPostDataItem()
+            var
+                V: Variant;
+            begin
+#if not FEATURE
+                Zed3(V);
+#endif
+            end;
+        }
+    }
+    requestpage
+    {
+        SourceTable = "OG Tab";
+    }
+}
+page 50715 "OG PageCol"
+{
+    SourceTable = "OG Tab";
+
+    procedure GetFilters(i: Integer): Text
+    begin
+    end;
+
+    procedure GoCol()
+    begin
+#if not FEATURE
+        if GetFilters(1) = '' then;
+#endif
+    end;
+}
+"#;
+
 /// ENG-659's rows (review r1): a report with a maybe-absent `SetTableView`, a page whose
 /// `Update` may be absent, and a page with no procedure of the extension's name. The file sets
 /// its own symbols, so each `#if FEATURE` procedure is build-unsure (ENG-662).
@@ -429,6 +605,15 @@ page 50708 "OG Page10"
     begin
 #if not FEATURE
         this.EnqueueBackgroundTask(TaskId, Codeunit::"OG BgTask");
+#endif
+    end;
+
+    procedure GoBareBg()
+    var
+        TaskId: Integer;
+    begin
+#if not FEATURE
+        EnqueueBackgroundTask(TaskId, Codeunit::"OG BgTask");
 #endif
     end;
 }
@@ -674,6 +859,7 @@ fn workspace() -> tempfile::TempDir {
         ("reports.al", REPORTS),
         ("bases659.al", BASES_659),
         ("exts659.al", EXTS_659),
+        ("err706.al", ERR_706),
     ] {
         std::fs::write(ws.join("src").join(file), text).unwrap();
     }
@@ -971,6 +1157,9 @@ fn call_targets(root: &Path, from: &str) -> Vec<(String, String)> {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
     let short = |id: &str| -> String {
+        if id.starts_with("al:unresolved:") {
+            return "unresolved".to_string();
+        }
         if let Some(b) = id.strip_prefix("al:builtin:") {
             return b.to_string();
         }
@@ -1087,4 +1276,166 @@ fn a_maybe_absent_procedure_and_its_other_reading_are_both_on_the_edge() {
         some(&["PageInstance::editable", "page/50709#editable/0"]),
     ];
     assert_eq!(got, want, "{rows:?}");
+}
+
+/// ENG-706: a bare call's maybe-absent procedure is set aside and the search goes on as if it
+/// were absent; the edge carries the procedure and what the search found, each `someBuilds`.
+/// On master (ENG-662) each site was one `buildUnsure` unknown, with no target; `prove` still
+/// reads the set as unknown (the rows above keep their answers).
+/// - `Go2`: `Update(true)` in a page extension, its base's `Update` maybe absent (site A, no
+///   implicit record): the base's procedure and the page's instance method (Step 4a).
+/// - `Go3`: `Calc3()` in a page, its source table's `Calc3` maybe absent (site B): the table's
+///   procedure and the page's own.
+/// - `Go5`: the same as `exit(Calc5)`, without parentheses: kept as the call it is.
+/// - `d1.OnAfterGetRecord`: a dataitem's `Zed()`, its table's maybe absent (site B): the dataitem
+///   table's and the request page table's (the later place).
+/// - `GoErr`: a codeunit's `GetLastErrorText()`, its own maybe absent (site A): the resolver pairs
+///   the procedure with the platform's, and the verdict reader of the listed platform names
+///   (`full.rs`'s `PlatformVerdict`) reads the pair as undecided: one `bindingUndecided` unknown.
+/// - `Go7`: a page extension of a page no app declares: its base may hold any name, so the
+///   maybe-absent `Foo` stays one unknown with no target.
+/// - `GoFlt`: `GetFilters()` in a page, its source table's maybe absent (site B): the record's own
+///   method takes the call where the procedure is absent, as `Rec.GetFilters()` would.
+/// - `GoBareThis`: `SetRecFilter()` in a table, its own maybe absent: set aside as the own hit
+///   and again as its record's, it is one target beside the Record method.
+/// - `GoWith`: `Update(true)` inside `with W do`: `W` may hold `Update`, so the `with` guard
+///   answers before anything is set aside (`withScopeGuard`).
+/// - `d1.OnPostDataItem` (the `open` flag): `GetFilters(1)` in a dataitem, its table's maybe
+///   absent; the record's own `GetFilters` takes no argument, so the search stops unsure at that
+///   place, and the request page table's `GetFilters` behind it is never asked: one
+///   `buildUnsure`, never the global builtin beside the procedure.
+/// - `d2.OnAfterGetRecord`: `Zed()`, the request page table not known (`OG Nope`): the rest of
+///   the search cannot be done (out of closure), so one `buildUnsure`.
+/// - `GoCol` (the answer not concrete): `GetFilters(1)` in a page that declares one too, its
+///   source table's maybe absent: with the table's set aside, the page's and the record's
+///   method collide (`builtinPrecedenceCollision`), no answer to pair: one `buildUnsure`.
+/// - `GoBareBg`: a bare `EnqueueBackgroundTask(..)` in a page whose own procedure of the name may
+///   be absent: the procedure and the page's instance method, and no background start (the
+///   platform's start is one reading only).
+/// - `d3.OnAfterGetRecord` (review r1, sol P2): `Zed()` in a dataitem whose request page is over
+///   the same table: the later place finds the same procedure, so there is no other reading and
+///   it binds unmarked (marked alone, the model would read it as definite anyway). Its
+///   `d3.OnPreDataItem` (orchestrator): `SetRecFilter()` there, a name the record's type also
+///   has: the first place's Record method answers, so it stays two readings. A single route is
+///   left only when nothing else takes the name: a Record method the bind is not sure of stops
+///   the search unsure (`d1.OnPostDataItem`); a method of a bare-callable kind (System, Text, ..)
+///   pairs at step 4; a global-catalog name of another kind (`Add`) collides at the later place,
+///   so one `buildUnsure` (review r2, Opus P3-3). `d3.OnPostDataItem` (review r2, Opus P3-1):
+///   `Zed3(V)` with a `Variant`, an overload set found at both places: the search's own answer
+///   stands, the set as the arguments leave it, unmarked.
+/// - `GoThree` (review r1, Opus): `Update(true)` in a page whose source table's `Update` and own
+///   `Update` may both be absent: the table's (site B), then the page's (site A, at the final
+///   return), then the page's instance method: three readings.
+///
+/// Discrimination (2026-12-18): no setting aside at site A fails `Go2` and `GoBareThis` (the
+/// procedure alone, no condition); site B's `buildUnsure` return back fails `Go3`, `Go5`,
+/// `d1.OnAfterGetRecord`, `GoFlt` and `GoBareThis` (unresolved); the wrapper not marking fails
+/// every two-target row (no condition); no dedup by target fails `GoBareThis` (its procedure
+/// twice). Each restored, passes. Turn 2 (2026-12-18): `d.open` never set fails
+/// `d1.OnPostDataItem` (the procedure beside the kindless global `getfilters`, the request page
+/// table never asked); the wrapper's `concrete` test off fails `GoCol` (the procedure kept,
+/// marked, beside the collision); `full.rs`'s `bg_start` reading every route fails `GoBareBg`
+/// (and ENG-659's `GoBg`: an unconditional start of `codeunit/50707#onrun`); the lone-route
+/// return off fails `d3.OnAfterGetRecord` (the one route marked `some_builds`). Each restored,
+/// passes. `d2.OnAfterGetRecord`'s unknown is caught by both `!scope_complete` and `concrete`
+/// (the out-of-closure return sets the one and returns the other): the two off together fail it
+/// (the procedure kept, marked, beside the unknown); restored, passes. Review r2 (Opus P3-1):
+/// the search's own answer kept only for one route (the r1 rule) fails `d3.OnPostDataItem` (the
+/// overload set marked `some_builds`); restored, passes.
+#[test]
+fn a_bare_call_keeps_its_maybe_absent_procedure_beside_what_the_search_finds() {
+    let t = workspace();
+    let rows = [
+        "Go2",
+        "Go3",
+        "Go5",
+        "d1.OnAfterGetRecord",
+        "GoErr",
+        "Go7",
+        "GoFlt",
+        "GoBareThis",
+        "GoWith",
+        "d1.OnPostDataItem",
+        "d2.OnAfterGetRecord",
+        "GoCol",
+        "GoBareBg",
+        "d3.OnAfterGetRecord",
+        "GoThree",
+        "d3.OnPreDataItem",
+        "d3.OnPostDataItem",
+    ];
+    let got: Vec<Vec<(String, String)>> = rows
+        .iter()
+        .map(|r| call_targets(t.path(), &r.to_lowercase()))
+        .collect();
+    let some = |targets: &[&str]| -> Vec<(String, String)> {
+        targets
+            .iter()
+            .map(|t| (t.to_string(), "some_builds".to_string()))
+            .collect()
+    };
+    let unresolved = || vec![("unresolved".to_string(), "none".to_string())];
+    let want = vec![
+        some(&["PageInstance::update", "page/50672#update/1"]),
+        some(&["page/50674#calc3/0", "table/50662#calc3/0"]),
+        some(&["page/50693#calc5/0", "table/50662#calc5/0"]),
+        some(&["table/50662#zed/0", "table/50696#zed/0"]),
+        unresolved(),
+        unresolved(),
+        some(&["Record::getfilters", "table/50662#getfilters/0"]),
+        some(&["Record::setrecfilter", "table/50662#setrecfilter/0"]),
+        unresolved(),
+        unresolved(),
+        unresolved(),
+        unresolved(),
+        // Two readings and no background start (`starts_background` would list the codeunit).
+        some(&[
+            "PageInstance::enqueuebackgroundtask",
+            "page/50708#enqueuebackgroundtask/2",
+        ]),
+        // One procedure, found at both places: no other reading, so it binds, unmarked.
+        vec![("table/50662#zed/0".to_string(), "none".to_string())],
+        some(&[
+            "PageInstance::update",
+            "page/50717#update/1",
+            "table/50662#update/1",
+        ]),
+        // The same report, a name the record's type also has: its Record method answers at the
+        // first place, so two readings (the later place is never reached).
+        some(&["Record::setrecfilter", "table/50662#setrecfilter/0"]),
+        // An overload set found at both places (review r2, Opus P3-1): the later place's own
+        // answer, the set as the argument types leave it, never marked `some_builds`.
+        vec![
+            (
+                "table/50662#zed3/1".to_string(),
+                "ambiguous_dispatch".to_string(),
+            ),
+            (
+                "table/50662#zed3/1".to_string(),
+                "ambiguous_dispatch".to_string(),
+            ),
+        ],
+    ];
+    assert_eq!(got, want, "{rows:?}");
+    // GoErr's unknown is the verdict reader's (`bindingUndecided`, ENG-382: the edge holds two
+    // readings of a listed platform name), no longer `buildUnsure`; Go7, Go7b and Go7c keep
+    // theirs, and the three fallbacks (`d1.OnPostDataItem`, `d2.OnAfterGetRecord`, `GoCol`) give
+    // it. `GoWith` is the `with` guard's. The fixture holds no other site of these reasons.
+    let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+        .arg("--program-call-graph-stats")
+        .arg(t.path().join("ws"))
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let by = &v["primaryScoped"]["unknownByReason"];
+    assert_eq!(
+        (
+            by["bindingUndecided"].as_u64(),
+            by["buildUnsure"].as_u64(),
+            by["withScopeGuard"].as_u64(),
+        ),
+        (Some(1), Some(6), Some(1)),
+        "{by:#}"
+    );
 }

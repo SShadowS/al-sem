@@ -267,8 +267,35 @@ fn workspace() -> tempfile::TempDir {
     )
     .unwrap();
     std::fs::write(t.path().join("src/pw.al"), SOURCE).unwrap();
+    std::fs::write(t.path().join("src/own.al"), OWN_GUARD).unwrap();
     t
 }
+
+/// ENG-706: a codeunit whose own `IsInWriteTransaction` may be absent from the call's build (the
+/// file sets its own symbols, ENG-662): the bare call holds two readings, the procedure's and the
+/// platform's.
+const OWN_GUARD: &str = r#"#define OTHER
+codeunit 52240 "PW OwnGuard"
+{
+#if FEATURE
+    procedure IsInWriteTransaction(): Boolean
+    begin
+    end;
+#endif
+
+    procedure OwnGuardedCommitThenRun()
+    var
+        R: Record "PW Row";
+    begin
+        R.ModifyAll(V, 1);
+#if not FEATURE
+        if IsInWriteTransaction() then
+            Commit();
+#endif
+        if Codeunit.Run(Codeunit::"PW Clean") then;
+    end;
+}
+"#;
 
 fn run(args: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
@@ -513,6 +540,23 @@ fn a_commit_guarded_by_is_in_write_transaction_ends_the_write() {
     ] {
         assert_eq!(escaping_run_errors(ws, routine), 1, "{routine}");
     }
+}
+
+/// ENG-706: `if IsInWriteTransaction() then Commit();` where the codeunit's own
+/// `IsInWriteTransaction` may be absent: where it exists it binds (and here it returns false),
+/// so the commit is no guard and the run keeps its error. (The answer as the user sees it: the
+/// model fact that would make it a guard is pinned with its discrimination proof by the adapter
+/// test `a_two_reading_is_in_write_transaction_is_no_write_txn_query`; with that guard broken,
+/// this row stays green, as `pending_writes` also declines a guard whose condition call converts
+/// as ambiguous.)
+#[test]
+fn a_two_reading_is_in_write_transaction_guards_nothing() {
+    let t = workspace();
+    let ws = t.path().to_str().unwrap();
+    assert_eq!(
+        escaping_run_errors(ws, "PW OwnGuard::OwnGuardedCommitThenRun"),
+        1
+    );
 }
 
 /// ENG-22 (measured on the BC 28.4 sidecar): `LockTable` then a read opens a
