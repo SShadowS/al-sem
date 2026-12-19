@@ -123,6 +123,29 @@ fn pairs_of(r: &ModelRoutine) -> Vec<Pair<'_>> {
     out
 }
 
+/// Whether loop `lp`'s body moves, re-filters or re-keys `var`, its own record (ENG-719 triage:
+/// a `RecRef.SetRecFilter()` mid-loop): FindFirst and FindSet are then not shown equivalent. A
+/// repositioning record operation (d10's list), a `Next` besides the loop's own advance, or a
+/// member call on the record that is not a read-only record method.
+fn loop_repositions(r: &ModelRoutine, lp: &PLoop, var: &str) -> bool {
+    use crate::engine::l5::detectors::anchor_within;
+    use crate::engine::l5::detectors::d10::{READ_ONLY_RECORD_METHODS, REPOSITIONING_OPS};
+    use crate::program::body::features::PCallee;
+    let own_next = lp.exhausting_advance.as_ref().map(|(_, id)| id.as_str());
+    let in_loop = |a: &crate::program::body::features::PAnchor| anchor_within(a, &lp.source_anchor);
+    r.record_operations.iter().any(|o| {
+        o.record_variable_name.eq_fold_identifier(var)
+            && in_loop(&o.source_anchor)
+            && (REPOSITIONING_OPS.contains(&o.op.as_str())
+                || (o.op == "Next" && Some(o.id.as_str()) != own_next))
+    }) || r.call_sites.iter().any(|c| {
+        in_loop(&c.source_anchor)
+            && matches!(&c.callee, PCallee::Member { receiver, method }
+                if receiver.eq_fold_identifier(var)
+                    && !READ_ONLY_RECORD_METHODS.contains(&method.fold_identifier().as_str()))
+    })
+}
+
 pub fn detect_d69(
     resolved: &Model,
     ctx: &DetectorContext,
@@ -135,6 +158,7 @@ pub fn detect_d69(
     let mut candidates = 0usize;
     let mut skipped_parse_incomplete = 0u64;
     let mut skipped_temp = 0u64;
+    let mut skipped_repositions = 0u64;
 
     for routine in &ws.routines {
         if resolved.routine_role(routine) != Role::Primary || !routine.body_available {
@@ -151,6 +175,10 @@ pub fn detect_d69(
             candidates += 1;
             if is_known_temp(op, routine) {
                 skipped_temp += 1;
+                continue;
+            }
+            if loop_repositions(routine, lp, &op.record_variable_name) {
+                skipped_repositions += 1;
                 continue;
             }
             let table = op
@@ -218,5 +246,6 @@ pub fn detect_d69(
     let mut stats = DetectorStats::new(DETECTOR, candidates, emitted);
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("tempRecord", skipped_temp);
+    stats.add_skip("loopRepositions", skipped_repositions);
     Ok(DetectorOutput::no_diag(findings, stats))
 }
