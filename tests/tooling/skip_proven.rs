@@ -1868,6 +1868,15 @@ fn non_linux_replay_keeps_not_judged() {
         "precondition, the fault hit this run's folder: {}",
         r.text
     );
+    // ⟨TLS-407⟩ The start marker itself, byte for byte (the replay prints the same
+    // text for an empty or unreadable marker, so its line alone proves less).
+    assert_eq!(
+        std::fs::read_to_string(r.logs().join("memory-kill")).unwrap_or_default(),
+        "cdo-gate: FAIL: this run did not reach its end, or has no final count of memory \
+         kills: not judged. Re-run it.\n",
+        "the start marker, unchanged: {}",
+        r.text
+    );
     let again = replay(&fx, &r.logs());
     assert_eq!(again.code, Some(1), "{}", again.text);
     assert!(
@@ -1877,6 +1886,98 @@ fn non_linux_replay_keeps_not_judged() {
         "the start marker's text (the late write failed): {}",
         again.text
     );
+}
+
+/// ⟨TLS-406⟩ A run with a speed phase whose `speed.status` is never written (here a
+/// directory stands where it goes, so run_phase's write fails) FAILs live with speed
+/// "missing", and its `--summary=` replay FAILs the same way: the run recorded at its
+/// start that it has a speed phase (`speed.required`). On master's script the replay
+/// left speed out of its phases (it went by speed.status alone) and said PASS.
+/// x86-64 (`on_host`) needs no timed-hosts entry; the stub cdo-speed builds nothing.
+/// Proof: the replay's `speed.required` read dropped -> red.
+#[test]
+fn lost_speed_status_still_fails_its_replay() {
+    let fx = Fx::new();
+    let r = speed_lane_run(&fx);
+    let missing = |text: &str| {
+        text.lines()
+            .any(|l| l.starts_with("cdo-gate:   speed ") && l.contains("FAILED (missing)"))
+    };
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(missing(&r.text), "the live run: {}", r.text);
+    assert!(
+        r.logs().join("speed.status").is_dir(),
+        "precondition, the status write failed: {}",
+        r.text
+    );
+    let again = replay(&fx, &r.logs());
+    assert_eq!(again.code, Some(1), "{}", again.text);
+    assert!(missing(&again.text), "the replay: {}", again.text);
+}
+
+/// ⟨TLS-406⟩ A gate run with a speed phase, on x86-64 (`on_host`: no timed-hosts
+/// entry needed), on a lane branch with a product edit (so TLS-20 keeps the phase).
+/// The stub cdo-speed logs each call to `speed-calls` and builds nothing; its timing
+/// call plants a directory where `speed.status` goes, so run_phase's write fails.
+fn speed_lane_run(fx: &Fx) -> Run {
+    let repo = fx.repo();
+    exe(
+        &repo.join("scripts/cdo-speed"),
+        "#!/bin/bash\n\
+         echo \"$*\" >>\"$STUB_FX/speed-calls\"\n\
+         case \" $* \" in *' --build-only '*) exit 0 ;; esac\n\
+         while [ $# -gt 0 ] && [ \"$1\" != --out ]; do shift; done\n\
+         [ $# -ge 2 ] || { echo \"stub cdo-speed: no --out\" >&2; exit 9; }\n\
+         mkdir -p \"$2\" \"$(dirname \"$2\")/speed.status\"\n\
+         echo \"cdo-speed: PASS\"\n",
+    );
+    commit(&repo, "stub cdo-speed");
+    crate::git::run(&repo, &["checkout", "-qb", "lane"]);
+    fx.edit("src/x.rs", "// product\n");
+    fx.run_on(Some("x86_64"), &repo, &fx.cdo().join("Cloud"), &[], &[])
+}
+
+/// ⟨TLS-406⟩ (sol r1) A run that cannot record its speed phase refuses before
+/// either build (a directory planted at `speed.required` when the run makes its
+/// `pass` folder), and its replay FAILs as "not judged": the refusal comes after
+/// oom_start, so the marker stays. Proofs: the refusal dropped -> red (the run
+/// builds); the write moved after the builds -> red (a build was called).
+#[test]
+fn unwritable_speed_required_refuses_before_any_build() {
+    let fx = Fx::new();
+    let bin = fx.root.join("stub/bin");
+    let mkdir = real("mkdir", &bin);
+    exe(
+        &bin.join("mkdir"),
+        &format!(
+            "#!/bin/sh\n'{m}' \"$@\" || exit\n\
+             if [ \"$1\" = -p ] && [ $# -eq 2 ]; then\n\
+             case \"$2\" in */cdo-gate-logs/*/pass) '{m}' -p \"${{2%/pass}}/speed.required\" ;; esac; fi\n",
+            m = mkdir.display()
+        ),
+    );
+    fx.reset_calls();
+    let r = speed_lane_run(&fx);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(
+        r.text.contains("cannot write") && r.text.contains("speed.required; nothing was built"),
+        "{}",
+        r.text
+    );
+    assert!(
+        !fx.calls().contains("--no-run"),
+        "no test build: {}",
+        r.text
+    );
+    let speed_calls = std::fs::read_to_string(fx.root.join("speed-calls")).unwrap_or_default();
+    assert!(
+        !speed_calls.contains("--build-only"),
+        "no speed build: {speed_calls}\n{}",
+        r.text
+    );
+    let again = replay(&fx, &r.logs());
+    assert_eq!(again.code, Some(1), "{}", again.text);
+    assert!(again.text.contains("not judged"), "{}", again.text);
 }
 
 /// ⟨TLS-401⟩ 2b (Opus r1 P1). A recheck whose cargo listing cannot be written at
