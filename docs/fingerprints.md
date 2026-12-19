@@ -8,8 +8,8 @@ Each finding in `--format json` carries two keys:
 - `fingerprint` — the same problem **in the same routine**. Baselines use it.
 - `looseFingerprint` — the same problem **in the same object**, with the routine ignored.
   Move the code into another procedure of the same object and it stays the same. For
-  d4, d18, d22 and d60 a renamed record variable does not matter either (when its table
-  is known), and for d59 neither does a parameter that changes position. It is **not
+  d4, d18 and d60 a renamed record variable does not matter either (when its table is
+  known), nor for d22 (its table is always known), and for d59 neither does a parameter that changes position. It is **not
   unique**: several findings can share one (same check, object and loose key below).
 
 Neither key holds a count or a set of tables that a more precise analysis can change:
@@ -28,20 +28,28 @@ Neither key drives inline `// al-sem-ignore` suppression; that matches check, fi
 
 Neither key holds a file path, a line or a column. A place in a routine (a record operation,
 a call, a loop) is named by its kind, the record variable or the callee as written, and its
-count among the places of that same kind in the routine (ENG-28). So:
+count among the places with that same kind and variable or callee in the routine (ENG-28).
+So:
 
-| Edit | `fingerprint` | `looseFingerprint` |
+| Edit (as tested) | `fingerprint` | `looseFingerprint` |
 |---|---|---|
-| The object moved to another file, or its routines reordered | same | same |
-| Lines or comments added above; a local the finding does not name added or renamed | same | same |
-| A statement of another kind, on another variable or calling another routine, added above the finding | same | same |
-| The finding's own record variable renamed | changes | same when the table is known (all the families tested) |
-| A statement of the same kind on the same variable (or a call to the same routine) added above the finding | changes for the findings on that place | same |
-| The code moved to another procedure of the same object | changes | same, except where the loose key keeps routine text (below) |
+| The object moved to another file and its routines swapped | same | same |
+| A local the findings do not name, renamed | same | same |
+| A statement of another kind (a `Message` call) added above the findings | same | same |
+| The findings' own record variables renamed | changes | same (the tables are known) |
+| A `Modify` or a `Get` on the same variable added above the findings | changes for the findings on the operations it renumbers; not for d4, whose key names the loop and the variable | same |
 
-`tests/cli/cli_tls403_fingerprint_edits.rs` pins the first five rows for d1, d3, d4, d10,
-d22, d34 and d53. So a `--baseline` file survives the first three rows. Across the last
-three, compare on `looseFingerprint` as described below.
+`tests/cli/cli_tls403_fingerprint_edits.rs` pins each row for d1, d3, d4, d10, d22, d34
+and d53, one fixture and one edit per row. Other families and shapes follow the same rules
+but are not run there. A `--baseline` file still suppresses every finding whose
+`fingerprint` the edit leaves the same; across the last two rows, compare on
+`looseFingerprint` as described below. For d4, d18 and d60 a renamed variable changes the
+loose key when the table is unknown.
+
+Moving code into another procedure of the same object changes `fingerprint` (it names the
+routine). `looseFingerprint` stays, provided the check-specific parts its loose key keeps
+(listed under Limits) do not change too: for d19 and d32 a parameter position, for d38 the
+event. `tests/cli/cli_loose_fingerprint.rs` runs such moves.
 
 To count **new** findings between a before and an after report, count per
 `looseFingerprint` value k: **new = Σ max(0, after(k) − before(k))**. To say *which*
@@ -63,7 +71,7 @@ Limits:
   object. The object is the anchor's object, except for d7 (the cycle's first object)
   and d45 (the publisher's object).
   - d4, d18, d22, d60: the table (and the literal key or field). The record variable
-    name only when the table is unknown.
+    name only when the table is unknown, which d22 never is (it fires on its own table).
   - d9, d8, d50: nothing more. Their tables are every table a transaction span writes,
     which a more precise analysis can change, so all such findings of one object share
     one loose key (the `fingerprint` still tells them apart). The same for a policy

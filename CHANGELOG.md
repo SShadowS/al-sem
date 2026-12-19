@@ -11,15 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `docs/fingerprints.md` has a new section, "What an edit does to the keys". Neither key
   holds a file path or a line. Both keys stay the same when the object moves to another
-  file, its routines are reordered, lines are added above, a local the finding does not name
-  is renamed, or an unrelated statement is added above the finding. The finding's own record
-  variable renamed, or a statement of the same kind on the same variable added above it,
-  changes `fingerprint` (ENG-28's site key) but not `looseFingerprint`. It also says that
+  file and its routines are swapped, a local the findings do not name is renamed, or a
+  statement of another kind is added above. The findings' own record variables renamed, or
+  a `Modify` or `Get` on the same variable added above, changes `fingerprint` (ENG-28's site
+  key; d4 keeps it on the added `Get`) but not `looseFingerprint`. It also says that
   `--baseline` matches `fingerprint` only; ENG-730 is the card for a baseline that matches
   loose keys. Asked by CentralGauge (Q-10).
 - `tests/cli/cli_tls403_fingerprint_edits.rs` pins these through the real binary on a
-  fixture that fires d1, d3, d4, d10, d22, d34 and d53, one case per edit. Hashing the raw
-  site ordinals (fingerprints before ENG-28) turns three of the five cases red.
+  fixture that fires d1, d3, d4, d10, d22, d34 and d53, one case per edit, each finding
+  matched to its statement by a tag comment. Hashing the raw site ordinals (fingerprints
+  before ENG-28) turns the cases that depend on site keys red.
 
 ### Fixed (ENG-706: a bare call keeps its maybe-absent procedure beside what the search finds)
 

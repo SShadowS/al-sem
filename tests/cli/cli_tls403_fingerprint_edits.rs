@@ -1,16 +1,16 @@
 //! TLS-403 (CentralGauge Q-10): which source edits a finding's `fingerprint` and `looseFingerprint` survive.
 //!
-//! Each case analyzes one workspace in a base state and in an edited state through the real binary and compares, per
-//! finding (detector and routine; the fixture has at most one finding of a detector per routine), both keys. The
-//! table this pins is in `docs/fingerprints.md` ("What an edit does to the keys"):
+//! Each case analyzes one workspace in a base state and in an edited state through the real binary and compares both
+//! keys per finding, matched by detector and the `// @tag` comment on the finding's line (so the same source site in
+//! both states). The table this pins is in `docs/fingerprints.md` ("What an edit does to the keys"):
 //!
-//! - the object moved to another file, and the routines reordered within it: both keys survive;
-//! - a local variable the finding does not name, renamed: both survive;
-//! - an unrelated statement (another kind, variable or callee) added above the finding: both survive;
-//! - the finding's own record variable renamed: `fingerprint` changes; `looseFingerprint` survives (every family here;
-//!   the tables are known);
-//! - a statement of the finding's own class (the same operation on the same variable) added above it: that finding's
-//!   `fingerprint` changes (ENG-28's `#n`), its `looseFingerprint` survives.
+//! - the object moved to another file and its two routines swapped: both keys survive;
+//! - a local the findings do not name, renamed: both survive;
+//! - a `Message` call added above the findings: both survive;
+//! - the findings' own record variables renamed: `fingerprint` changes; `looseFingerprint` survives (the tables are
+//!   known);
+//! - a `Modify` or a `Get` on the same variable added above: the findings on the operations it renumbers change
+//!   `fingerprint` (ENG-28's `#n`), except d4 (its key names the loop and the variable); `looseFingerprint` survives.
 //!
 //! `--baseline` matches `fingerprint` only (`gate::baseline::apply_baseline`), so the last two are the edits a baseline
 //! does not survive.
@@ -25,12 +25,17 @@ type Files = Vec<(&'static str, String)>;
 /// A finding's (`fingerprint`, `looseFingerprint`).
 type Keys = (String, String);
 
-/// (detector, `routine#n`) → the finding's keys.
+/// (detector, the `// @tag` on the finding's line) → the finding's keys.
 type Findings = BTreeMap<(String, String), Keys>;
 
+/// Analyze `files` and key each finding by the fixture tag (`// @tag`) on its primary line: the tag names the
+/// statement, so a finding is matched to the same source site in both states whatever the edit renames or shifts.
 fn analyze(dir: &Path, files: &Files) -> Findings {
     let ws = dir.join("ws");
-    let _ = std::fs::remove_dir_all(&ws);
+    match std::fs::remove_dir_all(&ws) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("clear {}: {e}", ws.display()),
+        _ => {}
+    }
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::write(
         ws.join("app.json"),
@@ -48,32 +53,38 @@ fn analyze(dir: &Path, files: &Files) -> Findings {
         .env("RUST_LOG", "off")
         .output()
         .unwrap();
+    assert!(
+        out.status.success(),
+        "analyze exit {:?}: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: serde_json::Value =
         serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("analyze json: {e}"));
-    // (detector, routine) → the findings' (line, keys), in line order: no edit here reorders a routine's lines.
-    let mut groups: BTreeMap<(String, String), Vec<(u64, Keys)>> = BTreeMap::new();
+    let mut by = BTreeMap::new();
     for f in v["payload"]["findings"].as_array().unwrap() {
         let loc = &f["primaryLocation"];
-        groups
-            .entry((
-                f["detector"].as_str().unwrap().to_string(),
-                loc["routineName"].as_str().unwrap_or("").to_string(),
-            ))
-            .or_default()
-            .push((
-                loc["line"].as_u64().unwrap(),
-                (
-                    f["fingerprint"].as_str().unwrap().to_string(),
-                    f["looseFingerprint"].as_str().unwrap().to_string(),
-                ),
-            ));
-    }
-    let mut by = BTreeMap::new();
-    for ((d, r), mut v) in groups {
-        v.sort();
-        for (n, (_, keys)) in v.into_iter().enumerate() {
-            by.insert((d.clone(), format!("{r}#{n}")), keys);
-        }
+        // `ws:src/cu.al`: the root's name, then the path under it.
+        let file = loc["file"].as_str().unwrap();
+        let path = ws.join(file.split_once(':').map_or(file, |(_, p)| p));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let line = text
+            .lines()
+            .nth(loc["line"].as_u64().unwrap() as usize - 1)
+            .unwrap();
+        let tag = line
+            .split_once("// @")
+            .unwrap_or_else(|| panic!("precondition: a tag on every finding's line: {line:?}"))
+            .1;
+        let key = (f["detector"].as_str().unwrap().to_string(), tag.to_string());
+        let keys = (
+            f["fingerprint"].as_str().unwrap().to_string(),
+            f["looseFingerprint"].as_str().unwrap().to_string(),
+        );
+        assert!(
+            by.insert(key.clone(), keys).is_none(),
+            "precondition: one finding of a detector per tagged statement: {key:?}"
+        );
     }
     by
 }
@@ -117,21 +128,21 @@ fn codeunit(above: &str, item: &str, note: &str, swap: bool) -> String {
         {note}: Text;
         Sum: Decimal;
     begin
-        {note} := 'x';
-        if Entry.FindFirst() then
-            Sum := Entry.Qty;
+        {note} := 'x'; // @note
+        if Entry.FindFirst() then // @entry-find
+            Sum := Entry.Qty; // @entry-read
 {above}
-        if {item}.FindSet() then
+        if {item}.FindSet() then // @findset
             repeat
-                {item}Setup.Get('A');
-                Sum += {item}Setup.Rate;
-                {item}Setup.Get('A');
-                Sum += {item}.Total;
-                {item}.Qty := Sum;
-                {item}.Modify();
-                Commit();
-            until {item}.Next() = 0;
-        TryIt();
+                {item}Setup.Get('A'); // @get1
+                Sum += {item}Setup.Rate; // @rate
+                {item}Setup.Get('A'); // @get2
+                Sum += {item}.Total; // @total
+                {item}.Qty := Sum; // @qty
+                {item}.Modify(); // @modify
+                Commit(); // @commit
+            until {item}.Next() = 0; // @next
+        TryIt(); // @try
     end;
 "#
     );
@@ -212,7 +223,7 @@ fn unrelated_local_renamed_keeps_both_keys() {
     assert_eq!(after, before);
 }
 
-/// Edit 3a: a statement of another class added above the findings (a `Message` call and an op on another variable).
+/// Edit 3a: a statement of another class added above the findings (a `Message` call).
 #[test]
 fn unrelated_statement_above_keeps_both_keys() {
     let t = tempfile::tempdir().unwrap();
@@ -223,7 +234,7 @@ fn unrelated_statement_above_keeps_both_keys() {
             ("src/tables.al", TABLES.to_string()),
             (
                 "src/cu.al",
-                codeunit("        Message('start');", "Item", "Note", false),
+                codeunit("        Message('start'); // @above", "Item", "Note", false),
             ),
         ],
     );
@@ -287,27 +298,27 @@ fn own_record_variable_renamed() {
     );
     use Moved::*;
     let expected = table([
-        ("d1-db-op-in-loop Work#0", StrictOnly),
-        ("d1-db-op-in-loop Work#1", StrictOnly),
-        ("d1-db-op-in-loop Work#2", StrictOnly),
-        ("d10-self-modifying-loop Work#0", StrictOnly),
-        ("d22-flowfield-without-calcfields Work#0", StrictOnly),
-        ("d3-missing-setloadfields Work#0", Neither),
-        ("d3-missing-setloadfields Work#1", StrictOnly),
-        ("d34-commit-in-loop Work#0", Neither),
-        ("d4-repeated-lookup-in-loop Work#0", StrictOnly),
-        ("d53-ignored-tryfunction-result Work#0", Neither),
+        ("d1-db-op-in-loop get1", StrictOnly),
+        ("d1-db-op-in-loop get2", StrictOnly),
+        ("d1-db-op-in-loop modify", StrictOnly),
+        ("d10-self-modifying-loop modify", StrictOnly),
+        ("d22-flowfield-without-calcfields total", StrictOnly),
+        ("d3-missing-setloadfields entry-find", Neither),
+        ("d3-missing-setloadfields get1", StrictOnly),
+        ("d34-commit-in-loop commit", Neither),
+        ("d4-repeated-lookup-in-loop get1", StrictOnly),
+        ("d53-ignored-tryfunction-result try", Neither),
     ]);
     let m = moved(&before, &after);
     assert_eq!(m, expected, "{m:#?}");
 }
 
 /// Edit 3b: a statement of a finding's own class added above it: `Item.Modify()` before the loop makes the loop's
-/// `Modify` the second of its class (ENG-28's `#n`). The findings on that op (d1's third, d10) move their
-/// `fingerprint`; every `looseFingerprint` stays; the findings on other ops keep both. The added `Modify` is itself a
-/// new d11 finding.
+/// `Modify` the second of its class (ENG-28's `#n`). The findings on that op (d1, d10) move their `fingerprint`;
+/// every `looseFingerprint` stays; the findings on other ops keep both. The added `Modify` is itself a new d11
+/// finding.
 #[test]
-fn same_class_statement_above() {
+fn same_class_modify_above() {
     let t = tempfile::tempdir().unwrap();
     let before = base_state(t.path());
     let after = analyze(
@@ -316,23 +327,63 @@ fn same_class_statement_above() {
             ("src/tables.al", TABLES.to_string()),
             (
                 "src/cu.al",
-                codeunit("        Item.Modify();", "Item", "Note", false),
+                codeunit("        Item.Modify(); // @above", "Item", "Note", false),
             ),
         ],
     );
     use Moved::*;
     let expected = table([
-        ("d1-db-op-in-loop Work#0", Neither),
-        ("d1-db-op-in-loop Work#1", Neither),
-        ("d1-db-op-in-loop Work#2", StrictOnly),
-        ("d10-self-modifying-loop Work#0", StrictOnly),
-        ("d11-modify-without-get Work#0", New),
-        ("d22-flowfield-without-calcfields Work#0", Neither),
-        ("d3-missing-setloadfields Work#0", Neither),
-        ("d3-missing-setloadfields Work#1", Neither),
-        ("d34-commit-in-loop Work#0", Neither),
-        ("d4-repeated-lookup-in-loop Work#0", Neither),
-        ("d53-ignored-tryfunction-result Work#0", Neither),
+        ("d1-db-op-in-loop get1", Neither),
+        ("d1-db-op-in-loop get2", Neither),
+        ("d1-db-op-in-loop modify", StrictOnly),
+        ("d10-self-modifying-loop modify", StrictOnly),
+        ("d11-modify-without-get above", New),
+        ("d22-flowfield-without-calcfields total", Neither),
+        ("d3-missing-setloadfields entry-find", Neither),
+        ("d3-missing-setloadfields get1", Neither),
+        ("d34-commit-in-loop commit", Neither),
+        ("d4-repeated-lookup-in-loop get1", Neither),
+        ("d53-ignored-tryfunction-result try", Neither),
+    ]);
+    let m = moved(&before, &after);
+    assert_eq!(m, expected, "{m:#?}");
+}
+
+/// Edit 3c: a `Get` on the lookup's own variable added above the loop makes both of the loop's `Get`s one later in
+/// their class. The d1 and d3 findings on them move their `fingerprint`. d4 does not: its key names the loop and the
+/// variable, not the `Get`'s place. Every `looseFingerprint` stays; the added `Get` is itself a new d3 finding.
+#[test]
+fn same_class_get_above() {
+    let t = tempfile::tempdir().unwrap();
+    let before = base_state(t.path());
+    let after = analyze(
+        t.path(),
+        &vec![
+            ("src/tables.al", TABLES.to_string()),
+            (
+                "src/cu.al",
+                codeunit(
+                    "        ItemSetup.Get('B'); // @above",
+                    "Item",
+                    "Note",
+                    false,
+                ),
+            ),
+        ],
+    );
+    use Moved::*;
+    let expected = table([
+        ("d1-db-op-in-loop get1", StrictOnly),
+        ("d1-db-op-in-loop get2", StrictOnly),
+        ("d1-db-op-in-loop modify", Neither),
+        ("d10-self-modifying-loop modify", Neither),
+        ("d22-flowfield-without-calcfields total", Neither),
+        ("d3-missing-setloadfields above", New),
+        ("d3-missing-setloadfields entry-find", Neither),
+        ("d3-missing-setloadfields get1", StrictOnly),
+        ("d34-commit-in-loop commit", Neither),
+        ("d4-repeated-lookup-in-loop get1", Neither),
+        ("d53-ignored-tryfunction-result try", Neither),
     ]);
     let m = moved(&before, &after);
     assert_eq!(m, expected, "{m:#?}");
