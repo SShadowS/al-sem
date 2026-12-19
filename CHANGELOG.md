@@ -40,6 +40,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on CDO, DO and DO's test apps. cdo-speed PASS: instructions x0.9996 for the build and x0.9988
   for the round total; peak memory 6543 to 6579 MiB.
 
+### Fixed (TLS-402: `cdo-gate --skip-proven` reads back its context file and its grammar symlink list, and keeps its temp files out of the walked folders)
+
+- **The context file** (the inputs every phase shares) was written by one grouped redirect, which
+  was judged by its last command only. A line lost earlier left the file short, and it still
+  read as written; with the same fault in the recording and the skipping run, the key lacked
+  those inputs. Now the text is built in memory, written with one checked `printf`, and read back
+  (`cmp`). A difference refuses with `the context file does not read back as written`. Each
+  keyed environment line is checked too. In a normal run the file holds the same lines as
+  before (records made before this change miss in any case, since cdo-gate itself is part of
+  every key).
+- **The grammar clone's symlink list** now ends with an `end` entry the reading loop must reach.
+  A read error had looked like the list's end, so a symlink pointing outside the clone could be
+  missed. Without the entry: `cannot read the grammar clone's symlink list`.
+- **One false refusal fewer:** `pass_grep`'s temp file was made in `$TMPDIR`. With `TMPDIR`
+  inside the CDO workspace or the grammar clone, making and removing it moved a walked folder's
+  ctime, so a run recorded nothing. It now goes in the run's own log folder (made before the
+  run's stamp and, with no `CARGO_TARGET_DIR`, under the checkout's `target/`, which the walk
+  does not visit); before the log folder exists, `$TMPDIR` as before. Other writers to such a
+  `TMPDIR` still void the record (in the safe direction) when they write there during the run:
+  cargo, rustc or a test, the speed phase's own list (kept in `$TMPDIR`: a read fault of it
+  could skip the speed phase), and bash's here-string files (TLS-405). A real change in the
+  workspace during such a run still voids the record. `pass_grep` also compares its temp file
+  with the text after grep has read it: a lost or changed write had read as "no match".
+- Six tests in `tests/tooling/skip_proven.rs`: a lost context write, a short symlink list, a
+  lost write of `pass_grep`'s temp file and one changed just before grep reads it, a `TMPDIR` in
+  the workspace (it records), and the same with a file touched during the run (it does not).
+
 ### Fixed (TLS-401: `cdo-gate --skip-proven` judges the end recheck's answer, not a file copy of it)
 
 - **A failed copy could turn a moved run into a PASS.** After the last phase, the gate asks

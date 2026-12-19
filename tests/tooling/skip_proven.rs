@@ -2105,6 +2105,169 @@ fn moved_run_replays_from_a_bracketed_folder() {
     assert!(again.text.contains(MOVED), "{}", again.text);
 }
 
+/// ⟨TLS-402⟩ A stub mkdir that, as each run folder's `pass` is made, makes each
+/// `pass/<name>` a symlink to `target`: every write to it "succeeds", and what
+/// reads back is the target's.
+fn plant_link_in_pass(fx: &Fx, names: &[&str], target: &str) {
+    let bin = fx.root.join("stub/bin");
+    let mkdir = real("mkdir", &bin);
+    let links: String = names
+        .iter()
+        // Once: the report's later `mkdir -p` of the same folder must still succeed.
+        .map(|n| format!(" [ -L \"$2/{n}\" ] || ln -s '{target}' \"$2/{n}\";"))
+        .collect();
+    exe(
+        &bin.join("mkdir"),
+        &format!(
+            "#!/bin/sh\n'{m}' \"$@\" || exit\n\
+             if [ \"$1\" = -p ] && [ $# -eq 2 ]; then\n\
+             case \"$2\" in */cdo-gate-logs/*/pass){links} ;; esac; fi\n",
+            m = mkdir.display()
+        ),
+    );
+}
+
+/// ⟨TLS-402⟩ 1. A context file whose writes are lost (here `ctx` and the end's
+/// `ctx.end` are symlinks to /dev/null in every run: every write succeeds, each
+/// reads empty) records nothing. On master both copies read empty, the end
+/// recheck saw them as equal, and the run recorded under a key with no context:
+/// a later run with the same fault and a changed context input would skip.
+/// Proof: red on master's script; the read-back dropped -> red.
+#[test]
+fn lost_context_write_records_nothing() {
+    let fx = Fx::new();
+    plant_link_in_pass(&fx, &["ctx", "ctx.end"], "/dev/null");
+    let r = fx.gate(&[], &[]);
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(
+        r.text
+            .contains("the context file does not read back as written"),
+        "{}",
+        r.text
+    );
+}
+
+/// ⟨TLS-402⟩ 2. A grammar symlink list that reads short (here a symlink to
+/// /dev/null) is refused, so a committed symlink that points outside the clone
+/// is not missed. On master the empty list read as "no symlink" and the run
+/// recorded. Proof: red on master's script; the end-marker check dropped -> red.
+#[test]
+fn lost_grammar_link_list_records_nothing() {
+    let fx = Fx::new();
+    let g = fx.grammar();
+    std::os::unix::fs::symlink(fx.root.join("cdo"), g.join("out")).unwrap();
+    commit(&g, "an outside link");
+    plant_link_in_pass(&fx, &["grammar-links"], "/dev/null");
+    let r = fx.gate(&[], &[]);
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(
+        r.text
+            .contains("cannot read the grammar clone's symlink list"),
+        "{}",
+        r.text
+    );
+}
+
+/// ⟨TLS-402⟩ 2b (sol r1). A lost write of pass_grep's temp file (a stub
+/// `mktemp` gives a link to /dev/null for the log folder's temp files) is no
+/// "no match": the checks it serves refuse, and nothing records. Without the
+/// read-back the empty file read as "nothing flagged". Proof: pass_grep's `cmp`
+/// dropped -> red (it records).
+#[test]
+fn lost_grep_temp_write_records_nothing() {
+    let fx = Fx::new();
+    let bin = fx.root.join("stub/bin");
+    let real_mktemp = real("mktemp", &bin);
+    exe(
+        &bin.join("mktemp"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in */cdo-gate-logs/*/grep.XXXXXX)\n\
+             t=$('{m}' \"$@\") || exit; rm -f \"$t\"; ln -s /dev/null \"$t\" && echo \"$t\"; exit ;;\n\
+             esac\nexec '{m}' \"$@\"\n",
+            m = real_mktemp.display()
+        ),
+    );
+    let r = fx.gate(&[], &[]);
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(
+        r.text
+            .contains("no pass record can be written: the checkout: cannot check for submodules"),
+        "{}",
+        r.text
+    );
+}
+
+/// ⟨TLS-402⟩ 2c (sol r2). pass_grep's temp file changed AFTER it was written
+/// whole, just before grep reads it (a stub `grep` empties a log-folder temp
+/// file, then runs): the compare after the read sees it, so it is no "no match".
+/// A compare before grep passed, and the empty file read as "nothing flagged".
+/// Proof: the cmp moved before the grep -> red (it records).
+#[test]
+fn changed_grep_temp_records_nothing() {
+    let fx = Fx::new();
+    let bin = fx.root.join("stub/bin");
+    let real_grep = real("grep", &bin);
+    exe(
+        &bin.join("grep"),
+        &format!(
+            "#!/bin/sh\nfor last; do :; done\n\
+             case \"$last\" in */cdo-gate-logs/*/grep.*) : > \"$last\" ;; esac\n\
+             exec '{g}' \"$@\"\n",
+            g = real_grep.display()
+        ),
+    );
+    let r = fx.gate(&[], &[]);
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(
+        r.text
+            .contains("no pass record can be written: the checkout: cannot check for submodules"),
+        "{}",
+        r.text
+    );
+}
+
+/// A `TMPDIR` inside the fixture's CDO workspace (an empty folder: git status
+/// does not show it).
+fn tmpdir_in_workspace(fx: &Fx) -> String {
+    let t = fx.cdo().join("Cloud/tmp");
+    std::fs::create_dir_all(&t).unwrap();
+    t.display().to_string()
+}
+
+/// ⟨TLS-402⟩ 3. A `TMPDIR` inside the CDO workspace no longer stops a clean
+/// run from recording: the gate's own temp files go in its run folder. On
+/// master they moved the workspace's ctime, so the walk refused. Red on master's
+/// script (no record); the guard is the move itself.
+#[test]
+fn tmpdir_in_workspace_still_records() {
+    let fx = Fx::new();
+    let t = tmpdir_in_workspace(&fx);
+    let r = fx.gate(&[], &[("TMPDIR", &t)]);
+    assert!(r.text.contains(": 6 phase(s)"), "{}", r.text);
+    assert_eq!(fx.records().len(), 6, "{}", r.text);
+}
+
+/// ⟨TLS-402⟩ 4. The other side of 3: with that `TMPDIR`, a real change in the
+/// workspace during the run (a tracked file touched: same content, so only its
+/// ctime tells) still voids the record. Proof: the walk's workspace root
+/// dropped -> red (it records).
+#[test]
+fn tmpdir_in_workspace_edit_still_voids() {
+    let fx = Fx::new();
+    let t = tmpdir_in_workspace(&fx);
+    let act = format!("touch '{}'", fx.cdo().join("Cloud/x.al").display());
+    let r = fx.gate(
+        &[],
+        &[("TMPDIR", &t), ("STUB_ON", "--exact"), ("STUB_DO", &act)],
+    );
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(
+        r.text.contains("ctime walk: ") && r.text.contains("Cloud/x.al changed during the run"),
+        "{}",
+        r.text
+    );
+}
+
 /// Section 10: the command is keyed at the phase's start, without the layout: a
 /// serial run's records serve the parallel layout, lib_cdo's too (⟨TLS-322⟩ it runs
 /// at 2 threads in both; the lane-2 phases' `nice` is not in their command); and
