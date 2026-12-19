@@ -57,11 +57,27 @@ pub struct FindingSummary {
 /// overlaps the rule when its detector matches and its key starts with the
 /// prefix. The `eng718` cli test proves every row matches a key its detector
 /// really emits.
-pub const OVERLAPS_RULES: &[(&str, &str, &str)] = &[(
-    crate::engine::l5::detectors::d70::DETECTOR,
-    "d70/",
-    "LC0012",
-)];
+pub const OVERLAPS_RULES: &[(&str, &str, &str)] = &[
+    // LinterCop: "Use `Rec.IsEmpty()` for checking record existence" (the existence shape only;
+    // ENG-737's `Count() = 0` shape gets its own prefix and no rule).
+    (
+        crate::engine::l5::detectors::d68::DETECTOR,
+        "d68/exists/",
+        "LC0081",
+    ),
+    // CodeCop: "Use Get(), FindFirst() and FindLast() without Next() method".
+    (
+        crate::engine::l5::detectors::d69::DETECTOR,
+        "d69/",
+        "AA0233",
+    ),
+    // LinterCop: "Using hardcoded IDs in functions like `Codeunit.Run()` is not allowed".
+    (
+        crate::engine::l5::detectors::d70::DETECTOR,
+        "d70/",
+        "LC0012",
+    ),
+];
 
 /// The analyzer rule a finding overlaps ([`OVERLAPS_RULES`]), if any.
 #[must_use]

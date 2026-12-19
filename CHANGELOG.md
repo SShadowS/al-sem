@@ -7,9 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-719 phase 1: d68 existence check never read, d69 FindFirst before a Next() loop)
+
+- New OPT-IN detector `d68-existence-check-reads-row` (low): `FindFirst`, `FindLast`,
+  `FindSet` or `Find('-')`/`Find('+')` on a local record used only for its Boolean result (an
+  `if`/`while` condition whose branch depends on it, or `exit(R.FindFirst())`), with the row
+  never read afterwards. "Afterwards" is later in the routine, or anywhere in a loop around the
+  check (a later iteration); a read is a field access, a record operation that needs the row, a
+  call that takes the record or one of its fields (by value too), a whole copy (`V := R`,
+  `exit(R)`), or `Copy`/`TransferFields` from it; `with` skips the routine. Whatever it cannot
+  judge counts as a read, so it misses findings rather than making false ones. `Find()` and
+  `Find('=')` are never candidates: they search the record's key values, and on BC 28.4 Linux
+  they returned false where `IsEmpty` said rows exist (probe:
+  `/work/.al-sem/engine-notes/eng718-719-probe2/RESULTS.md`). Severity low and no cost figure:
+  `Count() = 0`, `IsEmpty`, `FindFirst` and `FindSet` each ran one SQL statement reading at most
+  one row at 0, 1 and 5,000 matching rows (`.../eng718-719-probe/RESULTS.md`); the SQL-side
+  difference is not observable with those counters, which is why CentralGauge's "medium" for this
+  shape is low here. `Count() = 0` waits for ENG-737 (a comparison is not tied to its operation
+  today). `overlapsRule`: LinterCop `LC0081`.
+- New OPT-IN detector `d69-findfirst-before-next-loop` (low): a `repeat ... until R.Next() = 0`
+  loop that exhausts `R` (`PLoop::exhausting_advance`) started by `R.FindFirst()`, either the
+  statement just before it or `if R.FindFirst() then <the loop>` with the loop as the whole
+  branch; paired through the statement tree, never by line. `overlapsRule`: CodeCop `AA0233`.
+- Both stay opt-in until their CDO/DO triage. Goldens: the registry-derived lists gain d68 and
+  d69 and nothing else (20 cli-a stats and 20 json "all" arrays, 44 SARIF rule lists); the
+  `ids_parent_baseline` record re-minted at `4516139d5+ENG-719` for d68's two true positives in
+  the corpus. Tests: `cli_eng719_d68_d69` (16 D68 and 9 D69 rows), one break per guard.
+
 ### Added (ENG-718: d70, a hard-coded object id, and the `overlapsRule` field)
 
-- New default detector `d70-hard-coded-object-id` (severity low). It fires on a primary-app
+- New OPT-IN detector `d70-hard-coded-object-id` (severity low). It fires on a primary-app
   call that names an object by its number: `Codeunit|Page|Report|XmlPort|Query` start methods
   on the keyword (`Codeunit.Run(50000)`, `Page.RunModal(21, Rec)`, `Report.SaveAsPdf(..)`),
   the background starts (`StartSession`, `TaskScheduler.CreateTask`,
@@ -18,8 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts. Id 0 never fires (`Page.Run(0, Rec)` runs the default page; skip `idZero`). An id
   found among the loaded objects of that kind names the object (`Codeunit::"Name"`,
   confidence confirmed). An id not found reads "not in the workspace or its dependencies",
-  confidence possible: an installed app outside the closure may hold it. The CDO/DO triage
-  is still owed; over 30 % false positives moves it to opt-in.
+  confidence possible: an installed app outside the closure may hold it. It is opt-in until
+  its CDO/DO triage; it becomes default only under 30 % false positives. Goldens: the
+  registry-derived lists gain d70 and nothing else (20 cli-a stats and 20 json "all" arrays,
+  44 SARIF rule lists).
 - Findings that another analyzer also reports carry the rule: JSON `overlapsRule`, SARIF
   result `properties.overlapsRule`. One table in the projection
   (`projection::OVERLAPS_RULES`, detector + rootCauseKey prefix + rule) decides it; today

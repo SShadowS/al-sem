@@ -195,6 +195,9 @@ fn d70_fires_on_literal_object_ids_only() {
 fn fixture_for(detector: &str) -> tempfile::TempDir {
     match detector {
         DETECTOR => workspace(),
+        "d68-existence-check-reads-row" | "d69-findfirst-before-next-loop" => {
+            crate::cli_eng719_d68_d69::workspace()
+        }
         other => panic!("no fixture for {other}: add one to fixture_for"),
     }
 }
