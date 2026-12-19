@@ -2516,9 +2516,11 @@ fn tmpdir_in_workspace(fx: &Fx) -> String {
 /// `git ls-tree` listing), cargo, rustc and the tests, so the walk would refuse at
 /// the end anyway. Controls: a TMPDIR outside both, one beside the workspace's top
 /// sharing its name as a prefix (`cdo-tmp`), and one in the grammar clone's `.git`
-/// (which the walk prunes; sol r1) still record. Red on master's script (it
-/// recorded). Proofs: the check dropped from pass_prepare -> red; the prefix match
-/// without its slash -> red (cdo-tmp); the `.git` exception dropped -> red.
+/// (which the walk prunes; sol r1) still record; `.github` beside it does not
+/// (Opus r1), nor a relative TMPDIR. Red on master's script (it recorded).
+/// Proofs: the check dropped from pass_prepare -> red; the prefix match without
+/// its slash -> red (cdo-tmp); the `.git` exception dropped -> red; the `.git`
+/// exception without its slash -> red (.github); the relative check dropped -> red.
 #[test]
 fn tmpdir_in_a_walked_folder_records_nothing() {
     let fx = Fx::new();
@@ -2527,10 +2529,14 @@ fn tmpdir_in_a_walked_folder_records_nothing() {
     std::fs::create_dir_all(&grammar).unwrap();
     let link = fx.root.join("tmp-link");
     std::os::unix::fs::symlink(&ws, &link).unwrap();
+    // (Opus r1) `.github` shares `.git`'s name as a prefix but is walked.
+    let github = fx.grammar().join(".github/tmp");
+    std::fs::create_dir_all(&github).unwrap();
     let inside = [
         (ws, "the CDO workspace"),
         (grammar.display().to_string(), "the grammar clone"),
         (link.display().to_string(), "the CDO workspace"),
+        (github.display().to_string(), "the grammar clone"),
     ];
     for (t, name) in inside {
         let r = fx.gate(&[], &[("TMPDIR", &t)]).ok();
@@ -2538,6 +2544,15 @@ fn tmpdir_in_a_walked_folder_records_nothing() {
         let why = format!("no pass record can be written: TMPDIR ({t}) is inside {name}");
         assert!(r.text.contains(&why), "{t}: {}", r.text);
     }
+    // (Opus r1) A relative TMPDIR names another folder in each process: no record.
+    let r = fx.gate(&[], &[("TMPDIR", "tmp")]).ok();
+    assert!(fx.records().is_empty(), "relative: recorded: {}", r.text);
+    assert!(
+        r.text
+            .contains("no pass record can be written: TMPDIR (tmp) is relative"),
+        "{}",
+        r.text
+    );
     for t in [
         fx.root.join("tmp-out"),
         fx.root.join("cdo-tmp"),
