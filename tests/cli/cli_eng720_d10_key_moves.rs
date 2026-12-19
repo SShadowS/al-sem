@@ -189,6 +189,32 @@ codeunit 50805 "K Subscriber2"
         Row.Amount := Row.Amount + 1;
     end;
 }
+table 50811 "K Sub3"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(3; Amount; Decimal) { }
+        field(4; Note; Text[50]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { Clustered = true; }
+        key(ByAmount; Amount) { }
+    }
+}
+codeunit 50812 "K Subscriber3"
+{
+    // Writes only its xRec and a scratch record: the record being modified does not change.
+    [EventSubscriber(ObjectType::Table, Database::"K Sub3", 'OnBeforeModifyEvent', '', false, false)]
+    local procedure OnBeforeModifyKSub3(var Rec: Record "K Sub3"; var xRec: Record "K Sub3"; RunTrigger: Boolean)
+    var
+        Scratch: Record "K Sub3";
+    begin
+        Scratch.Amount := 1;
+        xRec.Amount := 2;
+    end;
+}
 codeunit 50804 "K Subscriber"
 {
     [EventSubscriber(ObjectType::Table, Database::"K Sub", 'OnBeforeModifyEvent', '', false, false)]
@@ -222,6 +248,48 @@ codeunit 50810 "K Loops"
 
     local procedure Inspect(R: Record "K Row")
     begin
+    end;
+
+    // Review r2 (sol P2): a subscriber writing only xRec and a local changes nothing here.
+    procedure SafeSubscriberScratch()
+    var
+        R: Record "K Sub3";
+    begin
+        R.SetCurrentKey(Amount);
+        if R.FindSet(true) then
+            repeat
+                R.Note := 'x';
+                R.Modify();
+            until R.Next() = 0;
+    end;
+
+    // ---- must fire: review r2 rows ----
+
+    // A platform call that writes its argument (sol P1-1).
+    procedure BuiltinVarOut()
+    var
+        R: Record "K Row";
+        InS: InStream;
+    begin
+        R.SetCurrentKey(Note);
+        if R.FindSet(true) then
+            repeat
+                UploadIntoStream('', '', '', R.Note, InS);
+                R.Modify();
+            until R.Next() = 0;
+    end;
+
+    // CalcSums replaces the field with its total (sol P1-3).
+    procedure CalcSumsInLoop()
+    var
+        R: Record "K Row";
+    begin
+        R.SetCurrentKey(Amount);
+        if R.FindSet(true) then
+            repeat
+                R.CalcSums(Amount);
+                R.Modify();
+            until R.Next() = 0;
     end;
 
     // ---- must fire: review r1 rows ----
@@ -847,8 +915,14 @@ fn firing_why(ws: &std::path::Path) -> BTreeSet<(String, &'static str)> {
 /// every argument read as by-`var` fails `SafeReads` (it fires). Alone: read-only record methods
 /// read as changing the record fails `SafeReads`.
 ///
-/// The symbol-only blind spot has its own test (below); its fact (`ProgramEvents::unseen`) is
-/// built for every model, so d10 declares no need for it.
+/// Review r2 guards (2026-12-19, each alone, each failing exactly its row, each restored and
+/// passing): platform field arguments judged by the old `Evaluate`/`Clear` rule, not the compiler's
+/// table, fails `BuiltinVarOut`; the `CalcSums` arm off fails `CalcSumsInLoop`; a subscriber's
+/// writes counted on every record of the table (its `xRec`, a local) fails
+/// `SafeSubscriberScratch` (it fires). The lost-code and app-above guards: the test after the
+/// dependency test.
+///
+/// The dependency-table blind spot has its own test (below).
 #[test]
 fn d10_fires_only_where_the_record_moves_in_its_loop_order() {
     let t = workspace();
@@ -874,6 +948,8 @@ fn d10_fires_only_where_the_record_moves_in_its_loop_order() {
         ("ModifyAllTriggerFilter", "modifyall-filter"),
         ("AssignedFilters", "key?"),
         ("InitInLoop", "writes?"),
+        ("BuiltinVarOut", "key?"),
+        ("CalcSumsInLoop", "key"),
         ("AssignWhole", "writes?"),
         ("WithRoutine", "writes?"),
         ("ValidateTrigger", "key"),
@@ -999,5 +1075,88 @@ fn a_subscriber_the_engine_cannot_read_keeps_d10_firing() {
         (run(false), run(true)),
         (one("DepPlainField"), one("DepPlainField")),
         "(without B, with B)"
+    );
+}
+
+/// ENG-720 review r2: a workspace table's subscribers are not all seen when (a) code was lost to a
+/// parse error anywhere (it may be a subscriber: sol P1-2), or (b) an app that depends on the
+/// workspace is loaded from the package folder (it may subscribe: Opus P2-1). The card's safe loop
+/// then fires; the control (neither) does not.
+///
+/// Discrimination (2026-12-19): `lost.anywhere()` off fails (a); the apps-above test off fails
+/// (b); each restored, passes.
+#[test]
+fn a_subscriber_that_may_be_lost_or_above_keeps_d10_firing() {
+    const WS_GUID: &str = "e7200720-0000-4000-8000-0000000000cc";
+    const ABOVE: &str = "e7200720-0000-4000-8000-0000000000cd";
+    let run = |broken: bool, above: bool| -> BTreeSet<String> {
+        let t = tempfile::tempdir().unwrap();
+        let ws = t.path();
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(
+            ws.join("app.json"),
+            format!(
+                r#"{{"id":"{WS_GUID}","name":"ENG720c","publisher":"t","version":"1.0.0.0","dependencies":[]}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("src/l.al"),
+            r#"table 50830 "C Row"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(2; Note; Text[50]) { }
+    }
+    keys { key(PK; "No.") { Clustered = true; } }
+}
+codeunit 50831 "C Loops"
+{
+    procedure CardSafe()
+    var
+        R: Record "C Row";
+    begin
+        if R.FindSet(true) then
+            repeat
+                R.Note := 'x';
+                R.Modify();
+            until R.Next() = 0;
+    end;
+}
+"#,
+        )
+        .unwrap();
+        if broken {
+            std::fs::write(
+                ws.join("src/broken.al"),
+                // A subscriber that does not parse: recovery may drop it whole, and it may run here.
+                "codeunit 50832 \"C Broken\"\n{\n    [EventSubscriber(ObjectType::Table, Database::\"C Row\", 'OnBeforeModifyEvent', '', false, false)]\n    local procedure P(var Rec: Record \"C Row\")\n    begin\n        if then begin\n    end;\n}\n",
+            )
+            .unwrap();
+        }
+        if above {
+            let symbols = format!(
+                r#"{{"RuntimeVersion":"13.0","Codeunits":[{{"Id":70830,"Name":"Above Subscriber","Methods":[]}}],"AppId":"{ABOVE}","Name":"Above720","Publisher":"probe","Version":"1.0.0.0"}}"#
+            );
+            crate::symbol_app::write_source_app(
+                &ws.join(".alpackages/probe_Above720_1.0.0.0.app"),
+                ABOVE,
+                "Above720",
+                "1.0.0.0",
+                &symbols,
+                &[],
+                &format!(
+                    r#"<Dependencies><Dependency Id="{WS_GUID}" Name="ENG720c" Publisher="t" MinVersion="1.0.0.0" /></Dependencies>"#
+                ),
+            );
+        }
+        firing(ws)
+    };
+    let one = BTreeSet::from(["CardSafe".to_string()]);
+    assert_eq!(
+        (run(false, false), run(true, false), run(false, true)),
+        (BTreeSet::new(), one.clone(), one),
+        "(control, a lost parse, an app above the workspace)"
     );
 }

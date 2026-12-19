@@ -168,6 +168,30 @@ struct Cx<'m> {
     /// The call edges of each call site (the callee a by-`var` argument reaches).
     calls_by_site: HashMap<&'m str, Vec<&'m CallEdge>>,
     model: &'m Model,
+    /// Review r2 (Opus P2-1): why a workspace table's subscribers are not all seen, or `None`. Every
+    /// `.app` of the workspace's package folders is loaded, not only its dependencies, so an app
+    /// that depends on the workspace (loaded from symbols, or not resolved) may subscribe to its
+    /// tables; and with no primary app or no program scope the engine cannot tell.
+    workspace_unseen: Option<&'static str>,
+}
+
+/// [`Cx::workspace_unseen`] of `model`.
+fn workspace_unseen(model: &Model) -> Option<&'static str> {
+    let Some(primary) = model.primary_app.as_ref().map(|p| p.app_guid.as_str()) else {
+        return Some("the engine cannot tell which app is the workspace's");
+    };
+    let Some(scope) = model.table_scope.as_deref() else {
+        return Some("the engine cannot tell which apps see this table");
+    };
+    let [visible, ..] = scope.sorted();
+    visible
+        .iter()
+        .any(|(app, sees)| {
+            !app.eq_fold_identifier(primary) && sees.iter().any(|s| s.eq_fold_identifier(primary))
+        })
+        .then_some(
+            "an app that depends on the workspace is loaded, and the engine cannot read its subscribers",
+        )
 }
 
 /// Why the engine cannot see every trigger and subscriber that runs when a record of `table` is
@@ -182,15 +206,13 @@ fn effects_unseen(cx: &Cx<'_>, table: &ModelTable) -> Option<&'static str> {
             "the engine cannot see this table's triggers and subscribers: the table belongs to another app",
         );
     }
-    if cx
-        .model
-        .events
-        .graph
-        .lost_code
-        .tables_lc
-        .contains(&table.name.fold_identifier())
-    {
-        return Some("some of the table's code did not parse");
+    if let Some(why) = cx.workspace_unseen {
+        return Some(why);
+    }
+    let lost = &cx.model.events.graph.lost_code;
+    // Review r2 (sol P1-2): a lost procedure anywhere may be one of the table's subscribers.
+    if lost.anywhere() || lost.tables_lc.contains(&table.name.fold_identifier()) {
+        return Some("some of the program's code did not parse, and may run here");
     }
     None
 }
@@ -221,7 +243,6 @@ const READ_ONLY_RECORD_METHODS: &[&str] = &[
     "fielderror",
     "testfield",
     "calcfields",
-    "calcsums",
     "setloadfields",
     "addloadfields",
     "arefieldsloaded",
@@ -237,22 +258,18 @@ fn system_modified_fields(table: &ModelTable) -> [String; 2] {
     ]
 }
 
+/// The table's primary key: its own first key (review r1 Opus P2-1: a table loaded from symbols has
+/// no key rows, but a table extension's key is merged into it, and that is no primary key).
+fn own_primary_key(table: &ModelTable) -> Option<&crate::program::model::workspace::ModelKey> {
+    table.keys.iter().find(|k| k.declared_by.is_none())
+}
+
 /// Whether call site argument `text` is the record variable `var` or one of its fields.
 fn names_var(text: &str, var: &str) -> bool {
     let t = text.trim().fold_identifier();
     t == var
         || t.strip_prefix(var)
             .is_some_and(|rest| rest.starts_with('.'))
-}
-
-/// ENG-720: the record operation ids of `var` in `r`, to tell a record method from a call to a
-/// procedure of the record's table.
-fn record_op_ids<'m>(r: &'m ModelRoutine, var: &str) -> BTreeSet<&'m str> {
-    r.record_operations
-        .iter()
-        .filter(|o| o.record_variable_name.fold_identifier() == var)
-        .map(|o| o.id.as_str())
-        .collect()
 }
 
 /// Whether a call site in `r` may change `var`'s key, filters or fields: it takes the record, or
@@ -262,12 +279,11 @@ fn record_op_ids<'m>(r: &'m ModelRoutine, var: &str) -> BTreeSet<&'m str> {
 /// (`Message('%1', R.Name)`), and a read-only platform method of the record (`R.FieldCaption(..)`)
 /// do not; a whole record given to any other call, or to a callee the engine does not see, does.
 fn a_call_takes(cx: &Cx<'_>, r: &ModelRoutine, var: &str) -> bool {
-    let ops = record_op_ids(r, var);
+    // A record operation (`R.Modify()`, `R.SetRange(..)`) is no call site: a member call on the
+    // record here is a procedure of its table or a platform method the body walk does not list.
     r.call_sites.iter().any(|c| {
         let receiver_call = matches!(&c.callee, PCallee::Member { receiver, method }
             if receiver.fold_identifier() == var
-                && !ops.contains(c.operation_id.as_str())
-                && !ops.contains(c.id.as_str())
                 && !READ_ONLY_RECORD_METHODS.contains(&method.fold_identifier().as_str()));
         receiver_call
             || c.argument_texts.iter().enumerate().any(|(i, a)| {
@@ -293,12 +309,18 @@ fn argument_may_change(
         .filter_map(|e| e.to.as_deref().and_then(|to| cx.routines.get(to)).copied())
         .collect();
     if !targets.is_empty() && targets.len() == edges.len() {
-        // Workspace procedures: their parameter decides.
+        // Workspace procedures: their parameter decides (review r2 Opus P3: a non-`var` record
+        // parameter copies the record, but a `Variant` one, or the record given to another kind,
+        // may hold a reference to it).
         return targets.iter().any(|t| {
             t.parameters
                 .iter()
                 .find(|p| p.index as usize == i)
-                .is_none_or(|p| p.is_var)
+                .is_none_or(|p| {
+                    p.is_var
+                        || (whole && !p.is_record)
+                        || p.type_text.trim().eq_fold_identifier("variant")
+                })
         });
     }
     let builtin = !edges.is_empty()
@@ -311,13 +333,15 @@ fn argument_may_change(
     if whole || !builtin {
         return true;
     }
-    // A platform call reads a field argument, but `Evaluate` and `Clear` write it.
+    // Review r2 (sol P1-1, Opus P2-2): many platform methods write a `var` argument
+    // (`UploadIntoStream`'s file name, `IsolatedStorage.Get`'s value): the AL compiler's own table
+    // (`platform_writes`) says which; a method it does not list may write any.
     let method = match &c.callee {
-        PCallee::Bare { name } => name.fold_identifier(),
-        PCallee::Member { method, .. } => method.fold_identifier(),
+        PCallee::Bare { name } => name.as_str(),
+        PCallee::Member { method, .. } => method.as_str(),
         _ => return true,
     };
-    matches!(method.as_str(), "evaluate" | "clear")
+    crate::program::resolve::platform_writes::may_write_arg(method, i as u32)
 }
 
 /// The fields of the key `var`'s loop walks, plus the primary key, as field ids: every member of
@@ -370,11 +394,7 @@ fn watched_set(
     // Review r1 (Opus P2-1): the primary key is the table's own first key. A table loaded from
     // symbols has no key rows, but a table extension's key is merged into it: that is no
     // primary key.
-    let pk = table
-        .keys
-        .iter()
-        .find(|k| k.declared_by.is_none())
-        .ok_or("the table's keys are not known")?;
+    let pk = own_primary_key(table).ok_or("the table's keys are not known")?;
     let mut out: BTreeSet<String> = key_ids(pk)?.into_iter().collect();
     for o in r
         .record_operations
@@ -472,12 +492,18 @@ fn effect_writes(
             .record_variables
             .iter()
             .filter(|rv| {
+                // Review r2 (sol P2): the record the operation runs on, not every record of the
+                // table: a trigger's implicit `Rec`, or a subscriber's first parameter (the event's
+                // `Rec`: `OnBefore/AfterModifyEvent`, `OnBefore/AfterValidateEvent`), never its
+                // `xRec` or a local.
                 rv.is_implicit_rec
                     || rv.is_receiver
-                    || rv
-                        .table_id
-                        .as_deref()
-                        .is_some_and(|id| id.eq_fold_identifier(&table.id))
+                    || (rv.is_parameter
+                        && rv.parameter_index == Some(0)
+                        && rv
+                            .table_id
+                            .as_deref()
+                            .is_some_and(|id| id.eq_fold_identifier(&table.id)))
             })
             .map(|rv| rv.name.fold_identifier())
             .collect();
@@ -555,6 +581,19 @@ fn changed_fields(
             "Init" | "TransferFields" | "Copy" | "Clear" => {
                 return Err("the record is reset or copied in the loop");
             }
+            // Review r2 (sol P1-3): `CalcSums` replaces its fields with their totals.
+            "CalcSums" => {
+                let fields = o
+                    .field_arguments
+                    .as_ref()
+                    .ok_or("a CalcSums field is not a literal")?;
+                for f in fields {
+                    push(
+                        field_id(table, f).ok_or("a CalcSums field does not resolve")?,
+                        f,
+                    );
+                }
+            }
             "Validate" => {
                 let f = o
                     .field_arguments
@@ -627,9 +666,7 @@ fn risk_of(
     let Some(table) = op.table_id.as_deref().and_then(|t| cx.tables.get(t)) else {
         return Some(Risk::KeyUnknown("the record's table is not known"));
     };
-    let pk: BTreeSet<String> = table
-        .keys
-        .first()
+    let pk: BTreeSet<String> = own_primary_key(table)
         .and_then(|k| k.resolved())
         .map(|v| v.into_iter().map(str::to_string).collect())
         .unwrap_or_default();
@@ -729,6 +766,7 @@ pub fn detect_d10(
             m
         },
         model: resolved,
+        workspace_unseen: workspace_unseen(resolved),
     };
 
     for routine in &ws.routines {
