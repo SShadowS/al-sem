@@ -53,9 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   missed. Without the entry: `cannot read the grammar clone's symlink list`.
 - **A false refusal:** `pass_grep`'s temp file was made in `$TMPDIR`. With `TMPDIR` inside the CDO
   workspace or the grammar clone, making and removing it moved a walked folder's ctime, so a run
-  with no moved input recorded nothing. The temp file now goes in the run's own `pass` folder,
-  which the walk does not visit. A real change in the workspace during such a run still voids
-  the record.
+  with no moved input recorded nothing. The temp file now goes in the run's own log folder (under
+  the checkout's `target/`, which the walk does not visit; it is made before any caller, and
+  without one the temp file goes to `$TMPDIR` as before). A real change in the workspace during
+  such a run still voids the record.
 - Four tests in `tests/tooling/skip_proven.rs`: a lost context write, a short symlink list, a
   `TMPDIR` in the workspace (it records), and the same with a file touched during the run (it
   does not).

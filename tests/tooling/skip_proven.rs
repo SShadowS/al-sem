@@ -2105,31 +2105,37 @@ fn moved_run_replays_from_a_bracketed_folder() {
     assert!(again.text.contains(MOVED), "{}", again.text);
 }
 
-/// ⟨TLS-402⟩ A stub mkdir that, as each run folder's `pass` is made, makes
+/// ⟨TLS-402⟩ A stub mkdir that, as each run folder's `pass` is made, makes each
 /// `pass/<name>` a symlink to `target`: every write to it "succeeds", and what
 /// reads back is the target's.
-fn plant_link_in_pass(fx: &Fx, name: &str, target: &str) {
+fn plant_link_in_pass(fx: &Fx, names: &[&str], target: &str) {
     let bin = fx.root.join("stub/bin");
     let mkdir = real("mkdir", &bin);
+    let links: String = names
+        .iter()
+        .map(|n| format!(" ln -s '{target}' \"$2/{n}\";"))
+        .collect();
     exe(
         &bin.join("mkdir"),
         &format!(
             "#!/bin/sh\n'{m}' \"$@\" || exit\n\
              if [ \"$1\" = -p ] && [ $# -eq 2 ]; then\n\
-             case \"$2\" in */cdo-gate-logs/*/pass) ln -s '{target}' \"$2/{name}\" ;; esac; fi\n",
+             case \"$2\" in */cdo-gate-logs/*/pass){links} ;; esac; fi\n",
             m = mkdir.display()
         ),
     );
 }
 
-/// ⟨TLS-402⟩ 1. A context file whose writes are lost (here a symlink to
-/// /dev/null: every write succeeds, it reads empty) keys nothing. On master
-/// both runs keyed an empty context, so a changed context input (the per-user
-/// config) skipped. Proof: red on master's script; the read-back dropped -> red.
+/// ⟨TLS-402⟩ 1. A context file whose writes are lost (here `ctx` and the end's
+/// `ctx.end` are symlinks to /dev/null in every run: every write succeeds, each
+/// reads empty) keys nothing. On master both runs keyed an empty context, which
+/// the end recheck saw as unchanged, so the run recorded and a changed context
+/// input (the per-user config) then skipped. Proof: red on master's script; the
+/// read-back dropped -> red.
 #[test]
 fn lost_context_write_skips_nothing() {
     let fx = Fx::new();
-    plant_link_in_pass(&fx, "ctx", "/dev/null");
+    plant_link_in_pass(&fx, &["ctx", "ctx.end"], "/dev/null");
     let r = fx.gate(&[], &[]);
     assert!(fx.records().is_empty(), "recorded: {}", r.text);
     assert!(
@@ -2153,7 +2159,7 @@ fn lost_grammar_link_list_records_nothing() {
     let g = fx.grammar();
     std::os::unix::fs::symlink(fx.root.join("cdo"), g.join("out")).unwrap();
     commit(&g, "an outside link");
-    plant_link_in_pass(&fx, "grammar-links", "/dev/null");
+    plant_link_in_pass(&fx, &["grammar-links"], "/dev/null");
     let r = fx.gate(&[], &[]);
     assert!(fx.records().is_empty(), "recorded: {}", r.text);
     assert!(

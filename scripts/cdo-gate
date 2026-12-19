@@ -742,10 +742,15 @@ pass_grammar_dir() {
 # text goes to a temp file first, and any failure there is 2.
 pass_grep() {
     local t rc
-    # ⟨TLS-402⟩ In this run's own folder (made by pass_start, under the checkout's
-    # target/, which the ctime walk does not visit): a $TMPDIR inside the CDO
-    # workspace or the grammar clone moved a walked folder's ctime, a false refusal.
-    t=$(mktemp "$logs/pass/grep.XXXXXX") || return 2
+    # ⟨TLS-402⟩ In this run's own log folder (made before any caller, under the
+    # checkout's target/, which the ctime walk does not visit): a $TMPDIR inside
+    # the CDO workspace or the grammar clone moved a walked folder's ctime, a
+    # false refusal. With no log folder yet, $TMPDIR as before.
+    if [[ -n "${logs:-}" && -d "$logs" ]]; then
+        t=$(mktemp "$logs/grep.XXXXXX") || return 2
+    else
+        t=$(mktemp) || return 2
+    fi
     printf '%s\n' "${!#}" >"$t" || { rm -f "$t"; return 2; }
     grep "${@:1:$#-1}" "$t"
     rc=$?
