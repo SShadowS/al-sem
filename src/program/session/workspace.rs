@@ -957,6 +957,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         graph,
         census,
         table_events,
+        unseen,
     } = &**events;
     let EventGraph {
         events: event_symbols,
@@ -996,6 +997,8 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Text(Box::new(move |w| writeln!(w, "{lost_code:?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{census:#?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{table_events:#?}"))),
+        // ENG-720: always built; a refresh must give a cold build's.
+        Part::Text(Box::new(move |w| writeln!(w, "{unseen:#?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{page_ui_blocked:?}"))),
         Part::Text(Box::new(move |w| {
             writeln!(

@@ -347,6 +347,87 @@ impl TableEventInventory {
     }
 }
 
+/// ENG-720: the code the engine cannot read, from the program's apps and objects alone (no tree
+/// is parsed): each app the program knows, whether its source was read, its codeunits and table
+/// objects, and the tables whose triggers come from an app loaded from symbols only (a symbol
+/// file carries no table trigger). ALWAYS BUILT, for every model, at attach
+/// ([`super::events::ProgramEvents::unseen`]): one pass over the graph's objects, so no reader
+/// declares a need for it (the declared-needs rule: a cheap fact is kept by every profile). d10
+/// reads it; the table-event inventory takes its `apps` and `unseen_triggers` from it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnseenCode {
+    pub apps: Vec<InventoryApp>,
+    pub unseen_triggers: Vec<(TableRef, String)>,
+}
+
+impl UnseenCode {
+    /// Whether `t`'s triggers are not all seen.
+    #[must_use]
+    pub fn triggers_unseen(&self, t_id: &str) -> bool {
+        self.unseen_triggers
+            .iter()
+            .any(|(u, _)| u.id().eq_fold_identifier(t_id))
+    }
+
+    /// The apps loaded from symbols only that declare a codeunit: their subscribers are not seen.
+    pub fn unseen_code_apps(&self) -> impl Iterator<Item = &InventoryApp> {
+        self.apps.iter().filter(|a| !a.source && a.codeunits > 0)
+    }
+}
+
+/// [`UnseenCode`] of the program `ctx` holds.
+#[must_use]
+pub fn unseen_code(ctx: &crate::program::resolve::full::ProgramContext) -> UnseenCode {
+    let graph = ctx.graph();
+    // One pass over the objects, by their app's folded guid.
+    let mut by_app: std::collections::HashMap<
+        String,
+        (usize, Vec<&crate::program::node_extract::ObjectNode>),
+    > = std::collections::HashMap::new();
+    for o in graph.objects.iter() {
+        let e = by_app
+            .entry(graph.apps.resolve(o.id.app).guid.fold_identifier())
+            .or_default();
+        match o.id.kind {
+            ObjectKind::Codeunit => e.0 += 1,
+            ObjectKind::Table | ObjectKind::TableExtension => e.1.push(o),
+            _ => {}
+        }
+    }
+    let mut out = UnseenCode::default();
+    for app in &ctx.snapshot().apps {
+        let (codeunits, table_objects) = by_app
+            .get(&app.id.guid.fold_identifier())
+            .map_or((0, &[][..]), |(c, t)| (*c, t.as_slice()));
+        let source = app.source.as_ref().is_some_and(|s| !s.files.is_empty());
+        out.apps.push(InventoryApp {
+            guid: app.id.guid.clone(),
+            source,
+            codeunits,
+            table_objects: table_objects.len(),
+        });
+        if !source {
+            // A symbol file carries no table trigger: the triggers of this
+            // app's tables, and of the tables its extensions extend, are not
+            // seen.
+            for o in table_objects {
+                let table = match o.id.kind {
+                    ObjectKind::Table => Some(o.id.clone()),
+                    _ => o
+                        .extends_target
+                        .as_ref()
+                        .and_then(|t| graph.resolve_object(o.id.app, ObjectKind::Table, t))
+                        .map(|t| t.id.clone()),
+                };
+                if let Some(t) = table.and_then(|id| table_ref(graph, &id)) {
+                    out.unseen_triggers.push((t, app.id.guid.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The record-operation trigger families: a table's `On<Op>` and an
 /// extension's `OnBefore<Op>`/`OnAfter<Op>` (alc 18.0.41 accepts all three in
 /// a table extension), with `Validate` as a field trigger.
@@ -1042,6 +1123,7 @@ pub fn build(
     ctx: &crate::program::resolve::full::ProgramContext,
     index: &SubscriberIndex,
     model_ids: &std::collections::HashMap<&RoutineNodeId, &str>,
+    unseen: &UnseenCode,
 ) -> TableEventInventory {
     // Every node's declarations are judged from the dependency trees too:
     // hold them (an `OnDemand` build parses them now, as other readers of
@@ -1494,48 +1576,11 @@ pub fn build(
 
     let _apps_span = crate::engine::perf_trace::span("b3", "b3.table_events.apps");
     let snap = ctx.snapshot();
+    // ENG-720: the apps and the unseen triggers, as every model holds them.
+    inv.apps = unseen.apps.clone();
+    inv.unseen_triggers = unseen.unseen_triggers.clone();
     for app in &snap.apps {
-        let in_app = |o: &&crate::program::node_extract::ObjectNode| {
-            graph
-                .apps
-                .resolve(o.id.app)
-                .guid
-                .eq_fold_identifier(&app.id.guid)
-        };
-        let objects: Vec<_> = graph.objects.iter().filter(in_app).collect();
-        let codeunits = objects
-            .iter()
-            .filter(|o| o.id.kind == ObjectKind::Codeunit)
-            .count();
-        let table_objects: Vec<_> = objects
-            .iter()
-            .filter(|o| matches!(o.id.kind, ObjectKind::Table | ObjectKind::TableExtension))
-            .collect();
         let source = app.source.as_ref().is_some_and(|s| !s.files.is_empty());
-        inv.apps.push(InventoryApp {
-            guid: app.id.guid.clone(),
-            source,
-            codeunits,
-            table_objects: table_objects.len(),
-        });
-        if !source {
-            // A symbol file carries no table trigger: the triggers of this
-            // app's tables, and of the tables its extensions extend, are not
-            // seen.
-            for o in &table_objects {
-                let table = match o.id.kind {
-                    ObjectKind::Table => Some(o.id.clone()),
-                    _ => o
-                        .extends_target
-                        .as_ref()
-                        .and_then(|t| graph.resolve_object(o.id.app, ObjectKind::Table, t))
-                        .map(|t| t.id.clone()),
-                };
-                if let Some(t) = table.and_then(|id| table_ref(graph, &id)) {
-                    inv.unseen_triggers.push((t, app.id.guid.clone()));
-                }
-            }
-        }
         // A symbol-only app's non-local global-trigger subscribers are in its
         // symbols (its local ones are not): their bodies are not read.
         for o in app.abi.iter().filter(|_| !source).flat_map(|p| &p.objects) {

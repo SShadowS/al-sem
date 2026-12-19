@@ -88,8 +88,8 @@ pub struct FieldWrite<'m> {
 }
 
 /// A field name as the body walk records it, compared the AL way: surrounding
-/// quotes dropped, `""` read as `"`, case folded.
-fn field_key(name: &str) -> String {
+/// quotes dropped, `""` read as `"`, case folded. Shared with d10 (ENG-720).
+pub(crate) fn field_key(name: &str) -> String {
     let t = name.trim();
     let inner = t
         .strip_prefix('"')

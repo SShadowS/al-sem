@@ -443,6 +443,10 @@ pub struct ProgramEvents {
     /// demand declared `ViewNeeds::table_events`. Read it through
     /// [`ProgramEvents::tables`], which says so loudly.
     pub table_events: Option<super::table_events::TableEventInventory>,
+    /// ENG-720: the code the engine cannot read (apps loaded from symbols only: their table
+    /// triggers and their subscribers). ALWAYS built, for every model and every profile: one
+    /// pass over the program's objects, no tree parse ([`super::table_events::UnseenCode`]).
+    pub unseen: super::table_events::UnseenCode,
 }
 
 impl ProgramEvents {
@@ -916,6 +920,11 @@ pub fn program_event_graph(
     } else {
         union_multi_node_edges(edges, &multi_node)
     };
+    // ENG-720: always (one pass over the objects); the inventory takes its apps from it.
+    let unseen = {
+        let _s = crate::engine::perf_trace::span("b3", "b3.unseen_code");
+        super::table_events::unseen_code(ctx)
+    };
     // ENG-167: the per-table inventory, only when a demand declared it (each
     // program routine's model row id, where the model has one).
     let table_events = table_events.then(|| {
@@ -929,7 +938,7 @@ pub fn program_event_graph(
                 Some((node, r.id.as_str()))
             })
             .collect();
-        super::table_events::build(ctx, &index, &model_ids)
+        super::table_events::build(ctx, &index, &model_ids, &unseen)
     });
     ProgramEvents {
         graph: EventGraph {
@@ -939,6 +948,7 @@ pub fn program_event_graph(
         },
         census: c,
         table_events,
+        unseen,
     }
 }
 

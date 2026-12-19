@@ -2021,6 +2021,55 @@ fn symbol_only_package_change_rebuilds_the_abi_block(mode: MemoryMode) {
     assert!(!rows(&r).abi_reused);
 }
 
+/// ENG-720: the code the engine cannot read (`ProgramEvents::unseen`, always built) follows a
+/// package change: the symbol-only package gains a codeunit and a table extension, and the
+/// session's model, whose text holds `unseen`, equals a cold build's (`refresh_and_compare`).
+/// No break applies to the session side: every refresh rebuilds `unseen` through
+/// `attach_program_calls` (no kept copy to go stale); the precondition pins that the change
+/// moves it, so a model text without it would not compare it.
+fn unseen_code_follows_a_symbol_only_package_change(mode: MemoryMode) {
+    use crate::engine::deps::app_package_zip::test_apps;
+    let ws = ws_with_symbol_only_dependency();
+    let unseen = |ws: &Ws| {
+        assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::BASE)
+            .unwrap()
+            .resolved
+            .events
+            .unseen
+            .clone()
+    };
+    let before = unseen(&ws);
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let more = SYM_SYMBOLS.replace(
+        r#""Tables":["#,
+        r#""TableExtensions":[{"Id":71002,"Name":"Sym TX","TargetObject":"Sym T","Fields":[]}],"Tables":["#,
+    );
+    let more = more.replace(
+        r#"{"Codeunits":["#,
+        r#"{"Codeunits":[{"Id":71003,"Name":"Sym Lib 2","Methods":[]},"#,
+    );
+    assert_ne!(more, SYM_SYMBOLS, "precondition: the package changes");
+    let manifest = test_apps::manifest_xml(SYM_GUID, "Sym App");
+    std::fs::write(
+        ws.root
+            .join(".alpackages")
+            .join("Microsoft_Sym App_1.0.0.0.app"),
+        test_apps::build_app(&[
+            ("NavxManifest.xml", manifest.as_bytes()),
+            ("SymbolReference.json", more.as_bytes()),
+        ]),
+    )
+    .unwrap();
+    assert_ne!(
+        unseen(&ws),
+        before,
+        "precondition: the package change moves what the engine cannot read"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "symbol-only package gains code");
+    assert_eq!(r.class, ChangeClass::Package);
+}
+
 /// T-rows: a file's PARENS-LESS calls are an input of its rows that its own
 /// text does not decide. `L.V` (no parentheses) in an unchanged file is a call
 /// while `Val` declares a procedure `V`; renaming it (S) leaves the file's
@@ -2805,6 +2854,7 @@ in_both_modes!(
     app_json_friend_reopens_an_internal_interface,
     abi_block_is_reused_while_its_inputs_hold,
     symbol_only_package_change_rebuilds_the_abi_block,
+    unseen_code_follows_a_symbol_only_package_change,
     parenless_calls_of_an_unchanged_file_change_under_s,
     table_procedure_of_an_unchanged_file_changes_under_s,
     bare_error_verdict_of_an_unchanged_file_changes_under_s,

@@ -10,7 +10,7 @@
       "id": "d10/11111111-0000-0000-0000-00000000d10a:Codeunit:50110#b9f1025f25ce20d9a93c9d76ceea306147d0ba8c85eea2a697cf6eda5402f74c/11111111-0000-0000-0000-00000000d10a:Codeunit:50110#b9f1025f25ce20d9a93c9d76ceea306147d0ba8c85eea2a697cf6eda5402f74c/op1",
       "rootCauseKey": "d10/11111111-0000-0000-0000-00000000d10a:Codeunit:50110#b9f1025f25ce20d9a93c9d76ceea306147d0ba8c85eea2a697cf6eda5402f74c/11111111-0000-0000-0000-00000000d10a:Codeunit:50110#b9f1025f25ce20d9a93c9d76ceea306147d0ba8c85eea2a697cf6eda5402f74c/op1",
       "title": "Self-modifying loop",
-      "rootCause": "BadModify runs Modify on the iterating record Customer inside its own loop — the cursor's snapshot may be corrupted.",
+      "rootCause": "BadModify runs Modify on the iterating record Customer inside its own loop, and the engine cannot see which key the loop walks (the table's keys are not known): a change to a field of that key makes Next() skip rows or visit them again (a field that only leaves the loop's filter is safe).",
       "severity": "high",
       "confidence": {
         "level": "likely",
