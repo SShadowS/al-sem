@@ -2105,6 +2105,103 @@ fn moved_run_replays_from_a_bracketed_folder() {
     assert!(again.text.contains(MOVED), "{}", again.text);
 }
 
+/// ⟨TLS-402⟩ A stub mkdir that, as each run folder's `pass` is made, makes
+/// `pass/<name>` a symlink to `target`: every write to it "succeeds", and what
+/// reads back is the target's.
+fn plant_link_in_pass(fx: &Fx, name: &str, target: &str) {
+    let bin = fx.root.join("stub/bin");
+    let mkdir = real("mkdir", &bin);
+    exe(
+        &bin.join("mkdir"),
+        &format!(
+            "#!/bin/sh\n'{m}' \"$@\" || exit\n\
+             if [ \"$1\" = -p ] && [ $# -eq 2 ]; then\n\
+             case \"$2\" in */cdo-gate-logs/*/pass) ln -s '{target}' \"$2/{name}\" ;; esac; fi\n",
+            m = mkdir.display()
+        ),
+    );
+}
+
+/// ⟨TLS-402⟩ 1. A context file whose writes are lost (here a symlink to
+/// /dev/null: every write succeeds, it reads empty) keys nothing. On master
+/// both runs keyed an empty context, so a changed context input (the per-user
+/// config) skipped. Proof: red on master's script; the read-back dropped -> red.
+#[test]
+fn lost_context_write_skips_nothing() {
+    let fx = Fx::new();
+    plant_link_in_pass(&fx, "ctx", "/dev/null");
+    let r = fx.gate(&[], &[]);
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(
+        r.text
+            .contains("the context file does not read back as written"),
+        "{}",
+        r.text
+    );
+    write(&fx.root.join("home/.al-sem/config.json"), "{}\n");
+    let s = fx.gate(&["--skip-proven"], &[]);
+    assert!(s.skipped().is_empty(), "{}", s.text);
+}
+
+/// ⟨TLS-402⟩ 2. A grammar symlink list that reads short (here a symlink to
+/// /dev/null) is refused, so a committed symlink that points outside the clone
+/// is not missed. On master the empty list read as "no symlink" and the run
+/// recorded. Proof: red on master's script; the end-marker check dropped -> red.
+#[test]
+fn lost_grammar_link_list_records_nothing() {
+    let fx = Fx::new();
+    let g = fx.grammar();
+    std::os::unix::fs::symlink(fx.root.join("cdo"), g.join("out")).unwrap();
+    commit(&g, "an outside link");
+    plant_link_in_pass(&fx, "grammar-links", "/dev/null");
+    let r = fx.gate(&[], &[]);
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(
+        r.text
+            .contains("cannot read the grammar clone's symlink list"),
+        "{}",
+        r.text
+    );
+}
+
+/// A `TMPDIR` inside the fixture's CDO workspace (an empty folder: git status
+/// does not show it).
+fn tmpdir_in_workspace(fx: &Fx) -> String {
+    let t = fx.cdo().join("Cloud/tmp");
+    std::fs::create_dir_all(&t).unwrap();
+    t.display().to_string()
+}
+
+/// ⟨TLS-402⟩ 3. A `TMPDIR` inside the CDO workspace no longer stops a clean
+/// run from recording: the gate's own temp files go in its run folder. On
+/// master they moved the workspace's ctime, so the walk refused. Red on master's
+/// script (no record); the guard is the move itself.
+#[test]
+fn tmpdir_in_workspace_still_records() {
+    let fx = Fx::new();
+    let t = tmpdir_in_workspace(&fx);
+    let r = fx.gate(&[], &[("TMPDIR", &t)]);
+    assert!(r.text.contains(": 6 phase(s)"), "{}", r.text);
+    assert_eq!(fx.records().len(), 6, "{}", r.text);
+}
+
+/// ⟨TLS-402⟩ 4. The other side of 3: with that `TMPDIR`, a real change in the
+/// workspace during the run (a tracked file touched: same content, so only its
+/// ctime tells) still voids the record. Proof: the walk's workspace root
+/// dropped -> red (it records).
+#[test]
+fn tmpdir_in_workspace_edit_still_voids() {
+    let fx = Fx::new();
+    let t = tmpdir_in_workspace(&fx);
+    let act = format!("touch '{}'", fx.cdo().join("Cloud/x.al").display());
+    let r = fx.gate(
+        &[],
+        &[("TMPDIR", &t), ("STUB_ON", "--exact"), ("STUB_DO", &act)],
+    );
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(r.text.contains("ctime walk: "), "{}", r.text);
+}
+
 /// Section 10: the command is keyed at the phase's start, without the layout: a
 /// serial run's records serve the parallel layout, lib_cdo's too (⟨TLS-322⟩ it runs
 /// at 2 threads in both; the lane-2 phases' `nice` is not in their command); and

@@ -738,11 +738,14 @@ pass_grammar_dir() {
 # the clean checks look inside it (sol code review r2). None has one today.
 # ⟨TLS-398⟩ `<grep args>... <text>`: grep over <text> as `grep <args> <<<"<text>"` reads
 # it, with grep's status: 0 a match, 1 none, 2 no answer. A here-string bash cannot
-# make (a full $TMPDIR) is a failed redirection, status 1, which reads as "none"; so the
+# make (a full temp folder) is a failed redirection, status 1, which reads as "none"; so the
 # text goes to a temp file first, and any failure there is 2.
 pass_grep() {
     local t rc
-    t=$(mktemp) || return 2
+    # ⟨TLS-402⟩ In this run's own folder (made by pass_start, under the checkout's
+    # target/, which the ctime walk does not visit): a $TMPDIR inside the CDO
+    # workspace or the grammar clone moved a walked folder's ctime, a false refusal.
+    t=$(mktemp "$logs/pass/grep.XXXXXX") || return 2
     printf '%s\n' "${!#}" >"$t" || { rm -f "$t"; return 2; }
     grep "${@:1:$#-1}" "$t"
     rc=$?
@@ -770,15 +773,15 @@ pass_repo_clean() {
     f=$(pass_flagged "$repo")
     [[ -z "$f" ]] || echo "the checkout: $f"
 }
-pass_file_line() { # <label> <file>: its sha256, or none
+pass_file_line() { # <label> <file>: appends its sha256, or none, to pass_ctx_text
     local h
     if [[ -e "$2" ]]; then
         # ⟨TLS-398⟩ An unreadable file keeps its line, and pass_ctx refuses
         # (pass_ctx_err): "unreadable" was a value two faulted runs shared.
         h=$(pass_sha 2>/dev/null <"$2") || { h=unreadable; pass_ctx_err="cannot hash $2"; }
-        echo "$1 $2 $h"
+        pass_ctx_text+="$1 $2 $h"$'\n'
     else
-        echo "$1 $2 none"
+        pass_ctx_text+="$1 $2 none"$'\n'
     fi
 }
 # `<out>`: every executable the cdo build gives, `<role> <path> <sha256>`,
@@ -823,13 +826,18 @@ pass_ctx() {
     f=$(pass_flagged "$g")
     [[ -z "$f" ]] || { pass_fail="the grammar clone: $f"; return 1; }
     # ⟨TLS-398⟩ find's own status: a failed scan would read as "no symlink".
-    find -P "$g" -path "$g/.git" -prune -o -type l -print0 >"$logs/pass/grammar-links" ||
+    # ⟨TLS-402⟩ The list ends with an `end` entry (find prints absolute paths, so
+    # no path is `end`) the loop must reach: a read error looks like the list's end.
+    { find -P "$g" -path "$g/.git" -prune -o -type l -print0 && printf 'end\0'; } >"$logs/pass/grammar-links" ||
         { pass_fail="cannot scan the grammar clone for symlinks"; return 1; }
+    local links_end=""
     while IFS= read -r -d '' f; do
+        [[ "$f" != end ]] || { links_end=1; break; }
         n=$(realpath -m -- "$f")
         [[ "$n" == "$g" || "$n" == "$g"/* ]] ||
             { pass_fail="a symlink in the grammar clone points outside it: ${f#"$g"/}"; return 1; }
-    done <"$logs/pass/grammar-links" || { pass_fail="cannot read the grammar clone's symlink list"; return 1; }
+    done <"$logs/pass/grammar-links" && [[ -n "$links_end" ]] ||
+        { pass_fail="cannot read the grammar clone's symlink list"; return 1; }
     w=$(realpath -e -- "$CDO_WS" 2>/dev/null) || { pass_fail="the CDO workspace is not found"; return 1; }
     # The phases get CDO_WS as given, the key describes its real path: a path
     # through a symlink could make the loader read another ancestor
@@ -878,40 +886,43 @@ pass_ctx() {
     lc=$(compgen -e) || { pass_fail="cannot list the environment"; return 1; }
     lc=$(pass_grep -E '^(LC_|CLICOLOR)' "$lc" | sort)
     (($? <= 1)) || { pass_fail="cannot list the LC_* and CLICOLOR* names"; return 1; }
-    pass_ctx_err=
-    {
-        echo "grammar $g $head"
-        echo "rustc $rustc_id"
-        echo "cc $cc_id"
-        d=$repo
+    # ⟨TLS-402⟩ The text is built in memory (pass_file_line appends to it, and
+    # its pass_ctx_err stays in this shell), written once, then read back: a
+    # grouped write was judged by its last command only, so an earlier lost
+    # line left the file short and it still read as written.
+    local env_lines pass_ctx_text # seen by pass_file_line (bash's dynamic scope)
+    pass_ctx_err= pass_ctx_text="grammar $g $head"$'\n'"rustc $rustc_id"$'\n'"cc $cc_id"$'\n'
+    d=$repo
+    while :; do
+        pass_file_line cargo-config "$d/.cargo/config"
+        pass_file_line cargo-config "$d/.cargo/config.toml"
+        [[ "$d" != / ]] || break
+        d=$(dirname "$d")
+    done
+    # cargo looks up its configs from the physical folder it runs in, so a
+    # checkout reached through a symlink has a second set of parents.
+    if [[ "$phys" != "$repo" ]]; then
+        d=$phys
         while :; do
-            pass_file_line cargo-config "$d/.cargo/config"
-            pass_file_line cargo-config "$d/.cargo/config.toml"
+            pass_file_line cargo-config-phys "$d/.cargo/config"
+            pass_file_line cargo-config-phys "$d/.cargo/config.toml"
             [[ "$d" != / ]] || break
             d=$(dirname "$d")
         done
-        # cargo looks up its configs from the physical folder it runs in, so a
-        # checkout reached through a symlink has a second set of parents.
-        if [[ "$phys" != "$repo" ]]; then
-            d=$phys
-            while :; do
-                pass_file_line cargo-config-phys "$d/.cargo/config"
-                pass_file_line cargo-config-phys "$d/.cargo/config.toml"
-                [[ "$d" != / ]] || break
-                d=$(dirname "$d")
-            done
-        fi
-        d=${CARGO_HOME:-${HOME:-}/.cargo}
-        pass_file_line cargo-home "$d/config"
-        pass_file_line cargo-home "$d/config.toml"
-        pass_file_line al-sem-config "${HOME:-}/.al-sem/config.json"
-        pass_file_line al-sem-config "${HOME:-}/.al-call-hierarchy/config.json"
-        echo "workspace $w $top $ws_head"
-        # ⟨TLS-398⟩ No here-string (it can fail): each line prefixed in place.
-        [[ -z "$apps" ]] || printf 'app %s\n' "${apps//$'\n'/$'\n'app }"
-        # shellcheck disable=SC2086 # names, one a line: split on purpose
-        pass_env_values $lc
-    } >"$1" || { pass_fail="cannot write the context file"; return 1; }
+    fi
+    d=${CARGO_HOME:-${HOME:-}/.cargo}
+    pass_file_line cargo-home "$d/config"
+    pass_file_line cargo-home "$d/config.toml"
+    pass_file_line al-sem-config "${HOME:-}/.al-sem/config.json"
+    pass_file_line al-sem-config "${HOME:-}/.al-call-hierarchy/config.json"
+    pass_ctx_text+="workspace $w $top $ws_head"$'\n'
+    [[ -z "$apps" ]] || pass_ctx_text+="app ${apps//$'\n'/$'\n'app }"$'\n'
+    # shellcheck disable=SC2086 # names, one a line: split on purpose
+    env_lines=$(pass_env_values $lc) || { pass_fail="cannot list the keyed environment"; return 1; }
+    pass_ctx_text+=${env_lines:+$env_lines$'\n'}
+    printf '%s' "$pass_ctx_text" >"$1" || { pass_fail="cannot write the context file"; return 1; }
+    cmp -s -- "$1" <(printf '%s' "$pass_ctx_text") ||
+        { pass_fail="the context file does not read back as written"; return 1; }
     [[ -z "$pass_ctx_err" ]] || { pass_fail=$pass_ctx_err; return 1; }
     pass_grammar=$g
     pass_ws_top=$top
