@@ -2002,8 +2002,8 @@ summarize() {
 # and pass, so a run in which the count rose, or can't be judged, is never green: its
 # verdict line is in oom_said, which fails it (summarize). Another agent's killed
 # process counts too. `memory-kill` in the log folder only serves a later `--summary=`:
-# it says "not judged" from the start, and only the end of a run with a clean last count
-# removes it (the script's last lines).
+# it says "not judged" from the start (on every system since TLS-404), and only the end
+# of a run with a clean last count removes it (the script's last lines).
 oom_first="" oom_said=""
 oom_unjudged="cdo-gate: FAIL: this run did not reach its end, or has no final count of memory kills: not judged. Re-run it."
 oom_read() { # sets events and count; a failed read is no count
@@ -2017,6 +2017,13 @@ oom_start() {
     sys=$(uname -s) && [[ -n "$sys" ]] \
         || { echo "cdo-gate: FAIL: uname -s failed, so whether memory kills are counted is not known; nothing was built"; return 1; }
     if [[ "$sys" != Linux ]]; then
+        # ⟨TLS-404⟩ The marker here too: it also keeps a run that skipped and could not
+        # store its end revalidation from replaying as a PASS when keep_marker's late
+        # write fails too. A clean end removes it, as on Linux.
+        if ! echo "$oom_unjudged" >"$logs/memory-kill"; then
+            echo "cdo-gate: FAIL: cannot write to the log folder $logs; nothing was built"
+            return 1
+        fi
         echo "cdo-gate: memory kills not checked: this system doesn't count them"
         return 0
     fi

@@ -26,6 +26,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched to its statement by a tag comment. Hashing the raw site ordinals (fingerprints
   before ENG-28) turns the cases that depend on site keys red.
 
+### Fixed (TLS-404: `cdo-gate` writes its "not judged" marker on every system, and two TLS-401 guards get tests of their own)
+
+- On a system that does not count memory kills (not Linux), `cdo-gate` wrote no
+  `memory-kill` marker at the start. A run that skipped phases, saw its inputs move, and
+  then failed to store its end revalidation and to write the late marker FAILed live, but
+  `--summary=` saw neither file and said PASS. The marker ("not judged") is now written at
+  the start on every system and removed only by a run that ends cleanly, as on Linux. A
+  non-Linux run stopped before its end now replays as "not judged" too.
+- Three tests in `tests/tooling/skip_proven.rs`: the non-Linux case above (`uname -s`
+  stubbed); a failed store that leaves an EMPTY regular `pass/recheck`, which a replay reads
+  as "nothing moved", so only the kept marker stops a PASS; and a phase-key hash that prints
+  a correct digest but exits nonzero, which must give every phase "no ctx". Each is red with
+  its guard removed.
+
 ### Fixed (ENG-706: a bare call keeps its maybe-absent procedure beside what the search finds)
 
 - A bare call `Name(...)` whose procedure may be absent from the call's build (its file sets its
