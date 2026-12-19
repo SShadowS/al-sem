@@ -14,16 +14,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `R.F := 'X'` (or a bare `F := 'X'` through the implicit record), `R.SetRange(F, 'X')`,
     `R.Validate(F, 'X')` or `R.TestField(F, 'X')` on a field with a `TableRelation`: "a code
     written into the program" (likely);
+  - `R.SetFilter(F, '<text>')` on a field with a `TableRelation`, judged as the value shapes
+    are, when the filter is a plain `|` list of literals (`'HQ|NORTH'`, `'%1'` with a literal
+    argument, taken as a value and never parsed); any filter syntax (`<>`, `=`, `..`, `*`, `?`,
+    `@`, `&`, parentheses) skips the whole filter (`filterSyntax`): a miss rather than reading
+    part of a pattern as a code;
   - `R.SetFilter(F, '<text>')` on an Option or Enum field where a token of the filter is no
     member, caption or ordinal (possible: a translated caption is accepted too). `%n`
-    arguments that are literals are read into the filter.
+    arguments that are literals are read into the filter; a wildcard skips it.
 - Skips, each counted: `parseIncomplete`, `tempRecord`, `blankLiteral`, `tableUnresolved`,
   `fieldUnresolved`, `relationUnread` (a branch the relation reader did not read),
   `relationConditional` (an `if` with no final `else`, or a relation that differs by build),
   `relationConst` (the relation itself fixes the value: `T.F where(F = const(X))`, compared
   per predicate field), `membersUnknown`, `filterUnread` (a wildcard or a non-literal `%n`),
-  and `setupOnly`: a routine reached only from Install/Upgrade codeunit triggers or from
-  `Subtype = Test` codeunits, read from the reverse call graph.
+  `filterSyntax`, `setupOnly`: a routine reached only from Install/Upgrade codeunit triggers or
+  from `Subtype = Test` codeunits, read from the reverse call graph, and `setupWalkCut` (that
+  walk stopped at its cap: not known, so skipped).
 - An assignment row (`PVarAssignment`) keeps its string literal as written
   (`rhs_string_literal`, internal, never serialized).
 - A dependency enum extension's `TargetObject` is now read into `extends_target_name`, as a

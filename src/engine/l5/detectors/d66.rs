@@ -265,6 +265,60 @@ fn filter_tokens(text: &str, args: &[Option<String>]) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// The values of a filter on a related (Code) field, judged strictly (orchestrator, ENG-741): only a
+/// plain `|` list counts, each piece a plain or quoted literal or exactly one `%n` whose argument
+/// is a literal (substituted as a value, never parsed). Any filter syntax (`<>`, `=`, `..`, `*`, `?`,
+/// `@`, `&`, parentheses, a `%n` mixed into a piece) makes the whole filter `Err("filterSyntax")`;
+/// a `%n` with no literal argument `Err("filterUnread")`. A miss rather than a false finding.
+fn plain_filter_values(text: &str, args: &[Option<String>]) -> Result<Vec<String>, &'static str> {
+    // Split on `|` outside quotes.
+    let mut pieces = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '\'' => {
+                quoted = !quoted;
+                cur.push(c);
+            }
+            '|' if !quoted => pieces.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    if quoted {
+        return Err("filterSyntax");
+    }
+    pieces.push(cur);
+    let mut out = Vec::new();
+    for p in pieces {
+        let p = p.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if let Some(n) = p.strip_prefix('%').and_then(|n| n.parse::<usize>().ok()) {
+            let arg = n.checked_sub(1).and_then(|i| args.get(i));
+            match arg {
+                Some(Some(v)) => out.push(v.clone()),
+                _ => return Err("filterUnread"),
+            }
+            continue;
+        }
+        if let Some(inner) = p.strip_prefix('\'').and_then(|q| q.strip_suffix('\'')) {
+            if inner.contains('\'') && !inner.contains("''") {
+                return Err("filterSyntax");
+            }
+            out.push(inner.replace("''", "'"));
+            continue;
+        }
+        if p.contains(['<', '>', '=', '*', '?', '@', '&', '(', ')', '%', '\'']) || p.contains("..")
+        {
+            return Err("filterSyntax");
+        }
+        out.push(p.to_string());
+    }
+    Ok(out)
+}
+
 /// An Option or Enum field's valid filter values: (members, captions, ordinals).
 type ValidValues = (Vec<String>, Vec<String>, Vec<i64>);
 
@@ -424,16 +478,21 @@ pub fn detect_d66(
                 }
                 Some((t, Some(f))) => (*t, f),
             };
-            let valid = if relation_shape {
-                if field.table_relation.is_empty() {
-                    continue;
-                }
-                None
+            // A SetFilter on an Option/Enum field is judged by its members; on any other field
+            // with a relation, by the relation (its tokens are the values: orchestrator, ENG-741).
+            let option = if relation_shape {
+                Ok(None)
             } else {
-                match valid_values(field, ws) {
-                    Ok(None) => continue,
-                    Ok(Some(v)) => Some(Ok(v)),
-                    Err(skip) => Some(Err(skip)),
+                valid_values(field, ws)
+            };
+            let valid = match option {
+                Ok(Some(v)) => Some(Ok(v)),
+                Err(skip) => Some(Err(skip)),
+                Ok(None) => {
+                    if field.table_relation.is_empty() {
+                        continue;
+                    }
+                    None
                 }
             };
             candidates += 1;
@@ -480,7 +539,19 @@ pub fn detect_d66(
                     skip(s);
                     continue;
                 }
-                let mut values = site.values.iter().filter(|v| !v.trim().is_empty());
+                // A filter's values are its tokens (`'HQ|MAIN'`, `'<>%1'` with a literal `%1`).
+                let vals: Vec<String> = if relation_shape {
+                    site.values.clone()
+                } else {
+                    match plain_filter_values(&site.values[0], &site.filter_args) {
+                        Ok(v) => v,
+                        Err(s) => {
+                            skip(s);
+                            continue;
+                        }
+                    }
+                };
+                let mut values = vals.iter().filter(|v| !v.trim().is_empty());
                 let Some(bad) = values.find(|v| !relation_const(&relations, v.as_str(), &by_name))
                 else {
                     skip("relationConst");
@@ -517,7 +588,7 @@ pub fn detect_d66(
                          into the program.",
                         routine.name,
                         match site.shape {
-                            "setrange" => "filters",
+                            "setrange" | "setfilter-option" => "filters",
                             "testfield" => "tests",
                             _ => "sets",
                         },
@@ -535,9 +606,16 @@ pub fn detect_d66(
                     "filter",
                 ),
             };
+            // A SetFilter judged by its relation keys as `setfilter`, by its members as
+            // `setfilter-option`.
+            let key_shape = if site.shape == "setfilter-option" && verb == "value" {
+                "setfilter"
+            } else {
+                site.shape
+            };
             let mut finding = Finding {
                 id: format!("d66/{}/{}", routine.id, site.site_id),
-                root_cause_key: format!("d66/{}/{}/{}", site.shape, routine.id, site.site_id),
+                root_cause_key: format!("d66/{key_shape}/{}/{}", routine.id, site.site_id),
                 detector: DETECTOR.to_string(),
                 title: "Hard-coded value for a related field".into(),
                 root_cause,
@@ -581,19 +659,10 @@ pub fn detect_d66(
     let emitted = findings.len();
     let mut stats = DetectorStats::new(DETECTOR, candidates, emitted);
     stats.add_skip("parseIncomplete", parse_incomplete);
-    for name in [
-        "tempRecord",
-        "blankLiteral",
-        "fieldUnresolved",
-        "tableUnresolved",
-        "relationUnread",
-        "relationConditional",
-        "relationConst",
-        "membersUnknown",
-        "filterUnread",
-        "setupOnly",
-    ] {
-        stats.add_skip(name, skips.get(name).copied().unwrap_or(0));
+    // Every counted skip, straight from the map (a fixed name list here dropped `filterSyntax`
+    // and `setupWalkCut`); `skipped` is a BTreeMap, so the order stays sorted.
+    for (name, n) in skips {
+        stats.add_skip(name, n);
     }
     Ok(DetectorOutput::no_diag(findings, stats))
 }
@@ -601,7 +670,36 @@ pub fn detect_d66(
 #[cfg(test)]
 mod tests {
     use super::filter_tokens;
-    use super::{SetupOnly, setup_walk};
+    use super::{SetupOnly, plain_filter_values, setup_walk};
+
+    /// ENG-741 (orchestrator): a filter on a related field counts only as a plain `|` list of
+    /// literals; any filter syntax skips the whole filter, never reads part of it as a value.
+    #[test]
+    fn plain_filter_values_refuse_filter_syntax() {
+        let none: &[Option<String>] = &[];
+        let ok = |t: &str, a: &[Option<String>]| plain_filter_values(t, a).unwrap();
+        assert_eq!(ok("HQ", none), ["HQ"]);
+        assert_eq!(ok("HQ|NORTH", none), ["HQ", "NORTH"]);
+        assert_eq!(ok("'A|B'|C", none), ["A|B", "C"]);
+        assert_eq!(ok("'It''s'", none), ["It's"]);
+        assert_eq!(ok("%1|NORTH", &[Some("EAST".into())]), ["EAST", "NORTH"]);
+        // A substituted argument is a value, never parsed: 'A*' as an argument is the text A*.
+        assert_eq!(ok("%1", &[Some("A*".into())]), ["A*"]);
+        for syntax in [
+            "A*", "N*|EAST", "10..20", "<>X", "@abc", "A&B", "(A|B)", "=X", "A?", "X%1", "'open",
+        ] {
+            assert_eq!(
+                plain_filter_values(syntax, &[Some("Z".into())]),
+                Err("filterSyntax"),
+                "{syntax}"
+            );
+        }
+        assert_eq!(plain_filter_values("%1", &[None]), Err("filterUnread"));
+        assert_eq!(
+            plain_filter_values("%2", &[Some("A".into())]),
+            Err("filterUnread")
+        );
+    }
 
     /// ENG-741 (orchestrator): the setup-only walk answers `Unknown` when it hits its cap before
     /// every root is judged, and the detector skips such a site (`setupWalkCut`), never reports it.
@@ -653,6 +751,7 @@ mod tests {
             "a missing argument"
         );
         assert_eq!(filter_tokens("Op*", &[]), None, "a wildcard");
+        assert_eq!(filter_tokens("?pen", &[]), None, "a one-character wildcard");
         assert_eq!(filter_tokens("'Open", &[]), None, "an unclosed quote");
         assert_eq!(filter_tokens("", &[]), s(&[]));
     }

@@ -54,6 +54,7 @@
 //!   - `PVarAssignment.lhs_text`
 //!   - `PVarAssignment.rhs_text`
 //!   - `PVarAssignment.ternary_leaf`
+//!   - `PVarAssignment.rhs_string_literal`
 //!   - `PConditionReference.platform`
 //!   - `PCFNNode.rare`
 //!   - `PCFNNode.source_range`
@@ -1821,7 +1822,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 31, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 32, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 

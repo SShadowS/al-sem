@@ -72,6 +72,31 @@ codeunit 50663 "D66 Calls"
         C.SetRange("Branch Code", 'HQ');
     end;
 
+    // A SetFilter on a related Code field: its literal tokens are values (orchestrator, ENG-741).
+    procedure SetFilterBranch()
+    var
+        C: Record "D66 Contract";
+    begin
+        C.SetFilter("Branch Code", '%1|NORTH', 'EAST');
+    end;
+
+    // Filter syntax in a related-field filter: the WHOLE filter is skipped (filterSyntax), so
+    // the plain 'EAST' beside 'N*' does not fire either (stated choice: a miss, never a guess).
+    procedure SetFilterBranchWild()
+    var
+        C: Record "D66 Contract";
+    begin
+        C.SetFilter("Branch Code", 'N*|EAST');
+    end;
+
+    // The %1 argument is no literal: the filter is not read (filterUnread).
+    procedure SetFilterBranchVar(B: Code[10])
+    var
+        C: Record "D66 Contract";
+    begin
+        C.SetFilter("Branch Code", '%1', B);
+    end;
+
     procedure ValidateBranch()
     var
         C: Record "D66 Contract";
@@ -244,7 +269,10 @@ pub(crate) fn workspace() -> tempfile::TempDir {
 /// `FilterStatusOk` ('Shut') and `FilterKindOk` ('Alpha'); ordinals not accepted fires
 /// `FilterStatusOk` ('1'); `%n` not substituted fires `FilterKindOk` ('%1'); the assignment arm
 /// off drops `AssignBranch` and `AssignSubCode`. The walk's cap (`setupWalkCut`) is pinned by
-/// the d66 unit test `setup_walk_is_unknown_when_cut`.
+/// the d66 unit test `setup_walk_is_unknown_when_cut`. The SetFilter arms (2026-12-19): filter
+/// syntax let through the strict reader fires `SetFilterBranchWild` on `N*`; a SetFilter on a
+/// related field sent to the members path only drops `SetFilterBranch`; wildcards read as
+/// characters on the Option path fail the unit test `filter_tokens_read_every_shape`.
 #[test]
 fn d66_fires_on_literal_values_of_related_fields_only() {
     let t = workspace();
@@ -273,6 +301,7 @@ fn d66_fires_on_literal_values_of_related_fields_only() {
     let want: BTreeSet<(String, String, String)> = [
         ("AssignBranch", "MAIN", "likely"),
         ("FilterBranch", "HQ", "likely"),
+        ("SetFilterBranch", "EAST", "likely"),
         ("ValidateBranch", "NORTH", "likely"),
         ("TestBranch", "SOUTH", "likely"),
         ("AssignSubCode", "HQ", "likely"),
@@ -296,6 +325,8 @@ fn d66_fires_on_literal_values_of_related_fields_only() {
         ("relationConst", 1),
         ("relationConditional", 1),
         ("setupOnly", 2),
+        ("filterUnread", 1),
+        ("filterSyntax", 1),
     ] {
         assert_eq!(stats["skipped"][counter], n, "{counter}: {stats}");
     }
