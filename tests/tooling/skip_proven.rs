@@ -2514,9 +2514,11 @@ fn tmpdir_in_workspace(fx: &Fx) -> String {
 /// `tmpdir_in_workspace_still_records`: that held only with stub phases. A real run
 /// writes there through bash (a here-string over ~64 KiB, such as the checkout's
 /// `git ls-tree` listing), cargo, rustc and the tests, so the walk would refuse at
-/// the end anyway. Controls: a TMPDIR outside both, and one beside the workspace's
-/// top sharing its name as a prefix (`cdo-tmp`), still record. Red on master's
-/// script (it recorded). Proof: the check dropped from pass_prepare -> red.
+/// the end anyway. Controls: a TMPDIR outside both, one beside the workspace's top
+/// sharing its name as a prefix (`cdo-tmp`), and one in the grammar clone's `.git`
+/// (which the walk prunes; sol r1) still record. Red on master's script (it
+/// recorded). Proofs: the check dropped from pass_prepare -> red; the prefix match
+/// without its slash -> red (cdo-tmp); the `.git` exception dropped -> red.
 #[test]
 fn tmpdir_in_a_walked_folder_records_nothing() {
     let fx = Fx::new();
@@ -2536,7 +2538,11 @@ fn tmpdir_in_a_walked_folder_records_nothing() {
         let why = format!("no pass record can be written: TMPDIR ({t}) is inside {name}");
         assert!(r.text.contains(&why), "{t}: {}", r.text);
     }
-    for t in [fx.root.join("tmp-out"), fx.root.join("cdo-tmp")] {
+    for t in [
+        fx.root.join("tmp-out"),
+        fx.root.join("cdo-tmp"),
+        fx.grammar().join(".git/tmp"),
+    ] {
         std::fs::create_dir_all(&t).unwrap();
         let t = t.display().to_string();
         // TMPDIR is keyed (pass_keyed_env), so each control adds 6 records of its own.
@@ -2545,6 +2551,33 @@ fn tmpdir_in_a_walked_folder_records_nothing() {
         assert!(r.text.contains(": 6 phase(s)"), "{t}: {}", r.text);
         assert_eq!(fx.records().len(), before + 6, "{t}: {}", r.text);
     }
+}
+
+/// ⟨TLS-405⟩ (sol r1) Nor does such a TMPDIR skip: a symlinked TMPDIR records the
+/// phases while it points outside; then, with the same keyed value, it points into
+/// the workspace, and a `--skip-proven` run skips nothing and says why. On master's
+/// script that run skipped (the key holds TMPDIR's value, not where it points).
+/// Proof: the check dropped from pass_prepare -> red (it skips).
+#[test]
+fn tmpdir_in_a_walked_folder_skips_nothing() {
+    let fx = Fx::new();
+    let out = fx.root.join("tmp-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let link = fx.root.join("tmp-link");
+    std::os::unix::fs::symlink(&out, &link).unwrap();
+    let t = link.display().to_string();
+    let r = fx.gate(&[], &[("TMPDIR", &t)]).ok();
+    assert!(
+        r.text.contains(": 6 phase(s)"),
+        "precondition, recorded: {}",
+        r.text
+    );
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(tmpdir_in_workspace(&fx), &link).unwrap();
+    let r = fx.skip(&[("TMPDIR", &t)]);
+    assert!(!r.text.contains("skipped as proven"), "skipped: {}", r.text);
+    let why = format!("TMPDIR ({t}) is inside the CDO workspace");
+    assert!(r.text.contains(&why), "{}", r.text);
 }
 
 /// Section 10: the command is keyed at the phase's start, without the layout: a

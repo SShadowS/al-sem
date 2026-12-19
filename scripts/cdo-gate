@@ -1657,13 +1657,15 @@ pass_phase() { # <phase> <argv>...
 # real path) in the CDO workspace or the grammar clone, the ctime walk's roots.
 # bash writes a here-string over ~64 KiB there (the checkout's listing is far
 # over), and cargo, rustc and the tests write there, so the walk would see the
-# run's own files. Said up front, instead of a walk refusal at the end.
+# run's own files. Said up front, instead of a walk refusal at the end. A root's
+# top `.git` is left out, as the walk prunes it (sol r1).
 pass_tmpdir_why() {
     local t root name
     t=$(realpath -m -- "${TMPDIR:-/tmp}") || { echo "cannot resolve TMPDIR (${TMPDIR:-/tmp})"; return; }
     for root in "$pass_ws_top" "$pass_grammar"; do
         [[ "$root" == "$pass_ws_top" ]] && name="the CDO workspace" || name="the grammar clone"
         root=$(realpath -m -- "$root") || { echo "cannot resolve $name ($root)"; return; }
+        [[ "$t" == "$root/.git" || "$t" == "$root/.git"/* ]] && continue
         if [[ "$t" == "$root" || "$t" == "$root"/* ]]; then
             echo "TMPDIR (${TMPDIR:-/tmp}) is inside $name: the build and the tests write there, so no record could stand"
             return
