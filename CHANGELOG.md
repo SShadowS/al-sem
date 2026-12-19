@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-718: d70, a hard-coded object id, and the `overlapsRule` field)
+
+- New default detector `d70-hard-coded-object-id` (severity low). It fires on a primary-app
+  call that names an object by its number: `Codeunit|Page|Report|XmlPort|Query` start methods
+  on the keyword (`Codeunit.Run(50000)`, `Page.RunModal(21, Rec)`, `Report.SaveAsPdf(..)`),
+  the background starts (`StartSession`, `TaskScheduler.CreateTask`,
+  `CurrPage.EnqueueBackgroundTask`) and `RecordRef.Open(N)`. The forms come from the engine's
+  own lists (`dataset::keyword_run_kind`, `background::STARTERS`). Only an integer literal id
+  counts. Id 0 never fires (`Page.Run(0, Rec)` runs the default page; skip `idZero`). An id
+  found among the loaded objects of that kind names the object (`Codeunit::"Name"`,
+  confidence confirmed). An id not found reads "not in the workspace or its dependencies",
+  confidence possible: an installed app outside the closure may hold it. The CDO/DO triage
+  is still owed; over 30 % false positives moves it to opt-in.
+- Findings that another analyzer also reports carry the rule: JSON `overlapsRule`, SARIF
+  result `properties.overlapsRule`. One table in the projection
+  (`projection::OVERLAPS_RULES`, detector + rootCauseKey prefix + rule) decides it; today
+  d70 -> LinterCop `LC0012`. Findings without a rule print as before, and the field is not
+  in the fingerprint. `tests/cli/cli_eng718_d70_object_ids.rs` proves each table row
+  against a key its detector really emits.
+
 ### Added (TLS-403: which source edits a finding's two keys survive, measured and pinned)
 
 - `docs/fingerprints.md` has a new section, "What an edit does to the keys". Neither key

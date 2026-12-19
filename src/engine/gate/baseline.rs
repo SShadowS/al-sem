@@ -696,6 +696,7 @@ mod tests {
             affected_objects: vec![],
             affected_tables: vec![],
             path_count: 1,
+            overlaps_rule: None,
             fix_hint: None,
         }
     }

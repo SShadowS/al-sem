@@ -233,6 +233,11 @@ fn finding_summary_to_value(s: &FindingSummary, ev: Option<&FindingEvidence>) ->
         s.loose_fingerprint.clone().into(),
     );
 
+    // ENG-718: the overlapping analyzer rule, only when there is one.
+    if let Some(rule) = s.overlaps_rule {
+        obj.insert("overlapsRule".to_string(), rule.into());
+    }
+
     // pathCount — always emit (even 1); `pathCount` is defined as `number`
     // (not `number | undefined`) after projectFinding always assigns it.
     obj.insert(

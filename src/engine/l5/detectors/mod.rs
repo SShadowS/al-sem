@@ -9,7 +9,7 @@
 //! upgrade-loop-should-be-datatransfer), d61/d62/d63/d64 (BCQuality wave, OPT-IN,
 //! ishandled-bypasses-critical-write / telemetry-before-success /
 //! html-concat-injection / api-page-write-surface), d65 (intent evidence,
-//! OPT-IN, guard-bypass).
+//! OPT-IN, guard-bypass), d70 (ENG-718, hard-coded-object-id).
 
 pub mod d1;
 pub mod d10;
@@ -65,6 +65,7 @@ pub mod d63;
 pub mod d64;
 pub mod d65;
 pub mod d7;
+pub mod d70;
 pub mod d8;
 pub mod d9;
 pub(crate) mod may_load;
@@ -2284,8 +2285,8 @@ where
 /// DEFAULT order (40): d1, d2, d3, d4, d5, d7, d9, d10, d11, d12, d13, d14,
 ///   d16, d18, d19, d20, d21, d22, d29, d32, d33, d34, d35, d36, d37, d38,
 ///   d39, d41, d42, d43, d44, d52, d53, d54, d55, d56, d57, d58, d59, d60.
-/// OPT_IN order (15):  d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
-///   d65.
+/// OPT_IN order (16):  d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
+///   d65, d70.
 pub fn registered_detectors() -> Vec<Detector> {
     let mut all = default_detectors();
     all.extend(opt_in_detectors());
@@ -2657,7 +2658,7 @@ pub fn default_detectors() -> Vec<Detector> {
 /// The OPT-IN detector set: run only when named by `--detector` or a preset.
 pub fn opt_in_detectors() -> Vec<Detector> {
     vec![
-        // --- OPT_IN_DETECTORS (14: al-sem opt-in order, then the BCQuality-wave opt-ins) ---
+        // --- OPT_IN_DETECTORS (16: al-sem opt-in order, then the BCQuality-wave opt-ins, then d70) ---
         // d40: OPT-IN in al-sem (transitive-load-missing).
         Detector {
             name: d40::DETECTOR.to_string(),
@@ -2815,6 +2816,16 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             // The per-field writer index, built from the model's rules.
             requires: substrate::RULES,
         },
+        // d70: OPT-IN (ENG-718, hard-coded-object-id) until its CDO/DO triage: default
+        // only under 30 % false positives (CLAUDE.md, Testing Philosophy).
+        Detector {
+            name: d70::DETECTOR.to_string(),
+            run: d70::detect_d70,
+            rule_name: "HardCodedObjectId",
+            short_description: "Object named by its number instead of by name",
+            concern: Concern::Maintainability,
+            requires: 0,
+        },
     ]
 }
 
@@ -2848,7 +2859,8 @@ mod tests {
             "duplicate detector name in {all:?}"
         );
 
-        // (3) the opt-in set is exactly the owner-decided 15.
+        // (3) the opt-in set is exactly the owner-decided 15, plus d70 (ENG-718: opt-in until
+        // its CDO/DO triage).
         let expected_opt_in = [
             "d40-transitive-load-missing",
             "d46-commit-in-lifecycle",
@@ -2865,12 +2877,13 @@ mod tests {
             "d63-html-concat-injection",
             "d64-api-page-write-surface",
             "d65-guard-bypass",
+            "d70-hard-coded-object-id",
         ];
         assert_eq!(opt_in, expected_opt_in, "opt-in set changed");
 
         // (4) counts: a default deleted outright passes (1)-(3).
         assert_eq!(default.len(), 40, "default_detectors() count");
-        assert_eq!(all.len(), 55, "registered_detectors() count");
+        assert_eq!(all.len(), 56, "registered_detectors() count");
     }
 
     fn rec_var(id: &str, name: &str, table_id: Option<&str>) -> ModelRecordVariable {

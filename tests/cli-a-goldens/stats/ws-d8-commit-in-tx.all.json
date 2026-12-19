@@ -361,5 +361,11 @@
     "skipped": {
       "tooFewWriters": 4
     }
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d70-hard-coded-object-id",
+    "findingsEmitted": 0,
+    "skipped": {}
   }
 ]

@@ -46,6 +46,30 @@ pub struct FindingSummary {
     /// `fixHint` (finding-summary.ts) — the first `fixOptions` entry, if any.
     pub fix_hint: Option<(String, String)>,
     pub path_count: usize,
+    /// ENG-718: the third-party analyzer rule that reports the same site
+    /// ([`overlaps_rule`]), so a user running that analyzer can drop the
+    /// duplicate. JSON `overlapsRule`, SARIF result `properties.overlapsRule`;
+    /// absent (no output change) when `None`. Not in the fingerprint.
+    pub overlaps_rule: Option<&'static str>,
+}
+
+/// ENG-718/719: `(detector, rootCauseKey prefix, overlapping rule)`. A finding
+/// overlaps the rule when its detector matches and its key starts with the
+/// prefix. The `eng718` cli test proves every row matches a key its detector
+/// really emits.
+pub const OVERLAPS_RULES: &[(&str, &str, &str)] = &[(
+    crate::engine::l5::detectors::d70::DETECTOR,
+    "d70/",
+    "LC0012",
+)];
+
+/// The analyzer rule a finding overlaps ([`OVERLAPS_RULES`]), if any.
+#[must_use]
+pub fn overlaps_rule(detector: &str, root_cause_key: &str) -> Option<&'static str> {
+    OVERLAPS_RULES
+        .iter()
+        .find(|(d, prefix, _)| *d == detector && root_cause_key.starts_with(*prefix))
+        .map(|(_, _, rule)| *rule)
 }
 
 /// Per-model id indexes for the projection (mirror `indexFor`). The routine and
@@ -142,6 +166,7 @@ pub fn project_finding(finding: &Finding, idx: &ProjectionIndex) -> FindingSumma
         // `cohort_contexts[1..].witness`) and the accessor returns the same
         // count from the cohorts themselves.
         path_count: crate::engine::l5::finding::realizing_path_count(finding),
+        overlaps_rule: overlaps_rule(&finding.detector, &finding.root_cause_key),
     }
 }
 

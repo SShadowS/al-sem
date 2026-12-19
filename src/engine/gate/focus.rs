@@ -264,6 +264,7 @@ mod tests {
             affected_tables: vec![],
             fix_hint: None,
             path_count: 1,
+            overlaps_rule: None,
         }
     }
 
@@ -444,8 +445,9 @@ mod tests {
             ("d20", M),
             ("d32", M),
             ("d38", M),
+            ("d70", M),
         ];
-        assert_eq!(table.len(), 55);
+        assert_eq!(table.len(), 56);
         let registry = registered_detectors();
         assert_eq!(registry.len(), table.len(), "detector count");
         for d in &registry {
