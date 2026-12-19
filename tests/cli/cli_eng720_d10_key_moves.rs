@@ -32,6 +32,16 @@ const SOURCE: &str = r#"table 50800 "K Row"
     procedure Touch()
     begin
     end;
+
+    // The implicit `Rec`: the caller set its key (review r1, Opus P2-3).
+    procedure LoopSelf()
+    begin
+        if FindSet(true) then
+            repeat
+                Note := 'x';
+                Modify();
+            until Next() = 0;
+    end;
 }
 table 50801 "K Trig"
 {
@@ -104,6 +114,81 @@ table 50805 "K Cond"
 #endif
     }
 }
+table 50806 "K Chain"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(2; Qty; Decimal)
+        {
+            trigger OnValidate()
+            begin
+                Validate(Amount, Qty * 2);
+            end;
+        }
+        field(3; Amount; Decimal) { }
+        field(4; Note; Text[50]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { Clustered = true; }
+        key(ByAmount; Amount) { }
+    }
+}
+table 50807 "K Sub2"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(3; Amount; Decimal) { }
+        field(4; Note; Text[50]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { Clustered = true; }
+        key(ByAmount; Amount) { }
+    }
+}
+table 50808 "K Sys"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(2; Status; Option) { OptionMembers = Open,Closed; }
+        field(4; Note; Text[50]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { Clustered = true; }
+        key(ByStatusModified; Status, SystemModifiedAt) { }
+    }
+}
+table 50809 "K Mod2"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(2; Status; Option) { OptionMembers = Open,Closed; }
+        field(4; Note; Text[50]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { Clustered = true; }
+    }
+
+    trigger OnModify()
+    begin
+        Status := Status::Closed;
+    end;
+}
+codeunit 50805 "K Subscriber2"
+{
+    [EventSubscriber(ObjectType::Table, Database::"K Sub2", 'OnBeforeModifyEvent', '', false, false)]
+    local procedure OnBeforeModifyKSub2(var Row: Record "K Sub2"; var OldRow: Record "K Sub2"; RunTrigger: Boolean)
+    begin
+        Row.Amount := Row.Amount + 1;
+    end;
+}
 codeunit 50804 "K Subscriber"
 {
     [EventSubscriber(ObjectType::Table, Database::"K Sub", 'OnBeforeModifyEvent', '', false, false)]
@@ -114,7 +199,119 @@ codeunit 50804 "K Subscriber"
 }
 codeunit 50810 "K Loops"
 {
+    var
+        G: Record "K Row";
+
     // ---- must NOT fire ----
+
+    // Review r1 (sol P2, Opus P3): a field read by a platform call, a by-value procedure, and a
+    // read-only record method change nothing.
+    procedure SafeReads()
+    var
+        R: Record "K Row";
+    begin
+        Inspect(R);
+        R.SetCurrentKey(Amount);
+        if R.FindSet(true) then
+            repeat
+                Message('%1 %2', R.Note, R.FieldCaption(Note));
+                R.Note := 'x';
+                R.Modify();
+            until R.Next() = 0;
+    end;
+
+    local procedure Inspect(R: Record "K Row")
+    begin
+    end;
+
+    // ---- must fire: review r1 rows ----
+
+    // A global record: the key is set elsewhere (Opus P2-3).
+    procedure GlobalRecord()
+    begin
+        if G.FindSet(true) then
+            repeat
+                G.Note := 'x';
+                G.Modify();
+            until G.Next() = 0;
+    end;
+
+    // An OnValidate that validates a key field (Opus P1-1).
+    procedure ValidateChain()
+    var
+        R: Record "K Chain";
+    begin
+        R.SetCurrentKey(Amount);
+        if R.FindSet(true) then
+            repeat
+                R.Validate(Qty, 1);
+                R.Modify();
+            until R.Next() = 0;
+    end;
+
+    // A subscriber whose record parameter is not named `Rec` (sol P1-2).
+    procedure SubscriberRow()
+    var
+        R: Record "K Sub2";
+    begin
+        R.SetCurrentKey(Amount);
+        if R.FindSet(true) then
+            repeat
+                R.Note := 'x';
+                R.Modify();
+            until R.Next() = 0;
+    end;
+
+    // A key with SystemModifiedAt, which every Modify sets (sol P1-3).
+    procedure SystemKey()
+    var
+        R: Record "K Sys";
+    begin
+        R.SetCurrentKey(Status);
+        if R.FindSet(true) then
+            repeat
+                R.Note := 'x';
+                R.Modify();
+            until R.Next() = 0;
+    end;
+
+    // ModifyAll with triggers whose OnModify sets the filtered field (Opus P2-2).
+    procedure ModifyAllTriggerFilter()
+    var
+        R: Record "K Mod2";
+    begin
+        R.SetRange(Status, R.Status::Open);
+        if R.FindSet(true) then
+            repeat
+                R.ModifyAll(Note, 'y', true);
+            until R.Next() = 0;
+    end;
+
+    // `R := Other` may carry filters: ModifyAll's filter fields are not known (sol P2-2).
+    procedure AssignedFilters()
+    var
+        R: Record "K Row";
+        Other: Record "K Row";
+    begin
+        Other.SetRange(Note, 'A');
+        R := Other;
+        if R.FindSet(true) then
+            repeat
+                R.ModifyAll(Note, 'B');
+            until R.Next() = 0;
+    end;
+
+    // Init in the loop: any field may change.
+    procedure InitInLoop()
+    var
+        R: Record "K Row";
+    begin
+        if R.FindSet(true) then
+            repeat
+                R.Init();
+                R.Modify();
+            until R.Next() = 0;
+    end;
 
     // The card's own example (RESULTS.md S2/S9): a field neither filtered nor in the key.
     procedure SafeCard()
@@ -640,6 +837,16 @@ fn firing_why(ws: &std::path::Path) -> BTreeSet<(String, &'static str)> {
 /// - `with` (`names_opaque`) not read: fails `WithRoutine`;
 /// - the loop body's own re-read / extra advance not read: fails `GetInLoop`, `BodyNext`.
 ///
+/// Review r1 guards (2026-12-19; two batches whose rows are disjoint, then one alone; each failed
+/// exactly its rows, each restored and passing): batch A: `Modify` not adding the system fields
+/// fails `SystemKey`; `R := Other` not read fails `AssignedFilters`; `Init` not read fails
+/// `InitInLoop`; the other-app test off fails the dependency test's `DepPlainField`. Batch B:
+/// trigger writes counted only on a record of the table's own variables fails `SubscriberRow`
+/// and `SubscriberWrites`; a trigger's record operations not read fails `ValidateChain`;
+/// `ModifyAll`'s trigger writes not checked against the filters fails `ModifyAllTriggerFilter`;
+/// every argument read as by-`var` fails `SafeReads` (it fires). Alone: read-only record methods
+/// read as changing the record fails `SafeReads`.
+///
 /// The symbol-only blind spot has its own test (below); its fact (`ProgramEvents::unseen`) is
 /// built for every model, so d10 declares no need for it.
 #[test]
@@ -659,6 +866,14 @@ fn d10_fires_only_where_the_record_moves_in_its_loop_order() {
         ("DeleteAfterKeyChange", "key"),
         ("GetInLoop", "repos"),
         ("BodyNext", "repos"),
+        ("GlobalRecord", "key?"),
+        ("LoopSelf", "key?"),
+        ("ValidateChain", "writes?"),
+        ("SubscriberRow", "key"),
+        ("SystemKey", "key"),
+        ("ModifyAllTriggerFilter", "modifyall-filter"),
+        ("AssignedFilters", "key?"),
+        ("InitInLoop", "writes?"),
         ("AssignWhole", "writes?"),
         ("WithRoutine", "writes?"),
         ("ValidateTrigger", "key"),
@@ -682,15 +897,16 @@ fn d10_fires_only_where_the_record_moves_in_its_loop_order() {
 const DEP_A: &str = "e7200720-0000-4000-8000-00000000000a";
 const DEP_B: &str = "e7200720-0000-4000-8000-00000000000b";
 
-/// ENG-720 (orchestrator): a blind spot fires. Source dependency A declares `D Row` (keys known);
-/// symbol-only dependency B depends on A and declares a codeunit, whose subscribers the engine
-/// cannot read (an `OnBeforeModifyEvent` subscriber of `D Row` may change a key field even under
-/// a plain `Modify()`). So the loop that changes only a plain field of `D Row` fires; the same
-/// loop without B (the control) does not.
+/// ENG-720 (orchestrator; review r1 sol P1-1): a blind spot fires. Source dependency A declares
+/// `D Row` (keys known). A dependency table's triggers and subscribers are no edge of the model
+/// (a dependency's routes are external targets; an app loaded from symbols only, such as B, which
+/// depends on A and declares a codeunit, carries none), so an `OnBeforeModifyEvent` subscriber
+/// that changes a key field even under a plain `Modify()` cannot be ruled out: the loop that
+/// changes only a plain field of `D Row` fires, with B and without it. The same loop over a
+/// workspace table does not (`SafeCard`, the main test).
 ///
-/// Discrimination (2026-12-19): `effects_unseen` off fails this (`DepPlainField` no longer fires
-/// with B); `unseen_code` not counting codeunits fails it too (the always-built fact is the
-/// source); each restored, passes.
+/// Discrimination (2026-12-19, review r1): `effects_unseen`'s other-app test off fails this
+/// (`DepPlainField` no longer fires); restored, passes.
 #[test]
 fn a_subscriber_the_engine_cannot_read_keeps_d10_firing() {
     let run = |with_b: bool| -> BTreeSet<String> {
@@ -781,7 +997,7 @@ fn a_subscriber_the_engine_cannot_read_keeps_d10_firing() {
     let one = |s: &str| BTreeSet::from([s.to_string()]);
     assert_eq!(
         (run(false), run(true)),
-        (BTreeSet::new(), one("DepPlainField")),
+        (one("DepPlainField"), one("DepPlainField")),
         "(without B, with B)"
     );
 }

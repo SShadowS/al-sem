@@ -32,13 +32,6 @@ use rayon::prelude::*;
 /// No bit materializes raw inherited facts: a `View`'s witness request does
 /// (policy check's, #160 step 6 Task 3).
 ///
-/// Always present on every model, whatever the profile or the view's needs, so no detector
-/// declares them: the model's event graph, and (ENG-720) `model.events.unseen`, the code the
-/// engine cannot read (apps loaded from symbols only: their table triggers and subscribers),
-/// one pass over the program's objects at attach, read by d10. The full per-table event
-/// inventory (`model.events.tables()`) is NOT: it parses dependency trees and is built only
-/// under `ViewNeeds::table_events`.
-///
 /// Skipped substrates leave their ctx fields EMPTY (`HashMap::new()`/`Vec::new()`/
 /// `Default::default()`) — the field TYPES are unchanged, so no detector needs to
 /// change. The per-detector full-vs-minimal parity test is the enforcement: an

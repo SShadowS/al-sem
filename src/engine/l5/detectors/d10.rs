@@ -20,8 +20,12 @@
 //! (a runtime error), `Rename`, `DeleteAll`, `ModifyAll` of a filter or key field. A field that
 //! only leaves the filter, `Delete`, and `ModifyAll` of a plain field are safe and do not fire.
 //! Whatever the engine cannot see keeps the old firing: the key of a parameter, global or
-//! implicit `Rec` (the caller's), a record passed to a call or copied, writes inside a `with`,
-//! a trigger or subscriber that makes calls ([`Risk::KeyUnknown`], [`Risk::WritesUnknown`]).
+//! implicit `Rec` (the caller's), a record passed by `var` to a call or copied, writes inside a
+//! `with`, and every effect of a dependency table (its triggers and subscribers are no edge of the
+//! model) or of a trigger or subscriber that calls out or changes the record beyond assignments
+//! ([`Risk::KeyUnknown`], [`Risk::WritesUnknown`]). `Modify` also sets the system fields
+//! `SystemModifiedAt`/`SystemModifiedBy`, which a key may name. A loop body that re-reads,
+//! re-filters or advances its own record keeps firing ([`Risk::Repositions`], ENG-726).
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -161,24 +165,76 @@ struct Cx<'m> {
     routines: HashMap<&'m str, &'m ModelRoutine>,
     /// The trigger and table-event edges of each record operation, by (routine, operation).
     effects: HashMap<(&'m str, &'m str), Vec<&'m CallEdge>>,
-    /// Tables whose triggers are not all seen (declared or extended by an app loaded from
-    /// symbols only), by folded table id.
-    unseen_triggers: std::collections::HashSet<String>,
-    /// The apps loaded from symbols only that declare a codeunit: their subscribers are not seen.
-    unseen_code_apps: Vec<&'m str>,
-    /// Which app sees which (`None`: a model without a program build, where every app counts).
-    scope: Option<&'m crate::program::model::symbol_table::TableScope>,
+    /// The call edges of each call site (the callee a by-`var` argument reaches).
+    calls_by_site: HashMap<&'m str, Vec<&'m CallEdge>>,
+    model: &'m Model,
 }
 
-/// Whether code the engine cannot read may run when a record of `table` is validated or modified:
-/// a trigger of an app loaded from symbols only, or a subscriber in such an app that can see the
-/// table's app.
-fn effects_unseen(cx: &Cx<'_>, table: &ModelTable) -> bool {
-    cx.unseen_triggers.contains(&table.id.fold_identifier())
-        || cx
-            .unseen_code_apps
-            .iter()
-            .any(|app| cx.scope.is_none_or(|s| s.sees(app, &table.app_guid)))
+/// Why the engine cannot see every trigger and subscriber that runs when a record of `table` is
+/// validated or modified, or `None`. Review r1 (sol P1-1): only a workspace table's are all edges
+/// of the model. A dependency's trigger and subscriber routes are no edge (`program_calls`'s
+/// external targets), and an app loaded from symbols only carries no trigger at all; no app below
+/// the workspace can see, so subscribe to, a workspace table. A table whose code may have been
+/// lost to a parse failure (`events.graph.lost_code`) is not seen either.
+fn effects_unseen(cx: &Cx<'_>, table: &ModelTable) -> Option<&'static str> {
+    if cx.model.role_of_app(&table.app_guid) != crate::program::model::role::Role::Primary {
+        return Some(
+            "the engine cannot see this table's triggers and subscribers: the table belongs to another app",
+        );
+    }
+    if cx
+        .model
+        .events
+        .graph
+        .lost_code
+        .tables_lc
+        .contains(&table.name.fold_identifier())
+    {
+        return Some("some of the table's code did not parse");
+    }
+    None
+}
+
+/// Platform record methods that neither move the record nor change its key or filters: a call
+/// of one on the record is no reason to read its key as not known (review r1, Opus P3).
+const READ_ONLY_RECORD_METHODS: &[&str] = &[
+    "fieldcaption",
+    "tablecaption",
+    "tablename",
+    "fieldname",
+    "fieldno",
+    "getfilter",
+    "getfilters",
+    "hasfilter",
+    "getrangemin",
+    "getrangemax",
+    "count",
+    "countapprox",
+    "isempty",
+    "istemporary",
+    "currentkey",
+    "getposition",
+    "recordid",
+    "readpermission",
+    "writepermission",
+    "haslinks",
+    "fielderror",
+    "testfield",
+    "calcfields",
+    "calcsums",
+    "setloadfields",
+    "addloadfields",
+    "arefieldsloaded",
+    "systemid",
+];
+
+/// The fields the platform sets on every `Modify`/`ModifyAll` (review r1, sol P1-3): a key may
+/// name them (`key(K; Status, SystemModifiedAt)`), and the write then moves the record.
+fn system_modified_fields(table: &ModelTable) -> [String; 2] {
+    [
+        format!("{}/2000000003", table.id),
+        format!("{}/2000000004", table.id),
+    ]
 }
 
 /// Whether call site argument `text` is the record variable `var` or one of its fields.
@@ -199,18 +255,69 @@ fn record_op_ids<'m>(r: &'m ModelRoutine, var: &str) -> BTreeSet<&'m str> {
         .collect()
 }
 
-/// Whether a call site in `r` takes `var`: as an argument (the record or one of its fields:
-/// `Clear(R)`, `Evaluate(R.Amount, ..)`, a by-`var` setup call), or as the receiver of a procedure
-/// of its table (`R.UpdateAmounts()`), which may set its key or change any field.
-fn a_call_takes(r: &ModelRoutine, var: &str) -> bool {
+/// Whether a call site in `r` may change `var`'s key, filters or fields: it takes the record, or
+/// one of its fields, by `var` (`Clear(R)`, `Evaluate(R.Amount, ..)`, a setup procedure with a
+/// `var` parameter), or calls a procedure of its table on it (`R.UpdateAmounts()`). Review r1 (sol
+/// P2, Opus P3): a by-value parameter of a workspace procedure, a platform call reading a field
+/// (`Message('%1', R.Name)`), and a read-only platform method of the record (`R.FieldCaption(..)`)
+/// do not; a whole record given to any other call, or to a callee the engine does not see, does.
+fn a_call_takes(cx: &Cx<'_>, r: &ModelRoutine, var: &str) -> bool {
     let ops = record_op_ids(r, var);
     r.call_sites.iter().any(|c| {
-        c.argument_texts.iter().any(|a| names_var(a, var))
-            || matches!(&c.callee, PCallee::Member { receiver, .. }
-                    if receiver.fold_identifier() == var
-                        && !ops.contains(c.operation_id.as_str())
-                        && !ops.contains(c.id.as_str()))
+        let receiver_call = matches!(&c.callee, PCallee::Member { receiver, method }
+            if receiver.fold_identifier() == var
+                && !ops.contains(c.operation_id.as_str())
+                && !ops.contains(c.id.as_str())
+                && !READ_ONLY_RECORD_METHODS.contains(&method.fold_identifier().as_str()));
+        receiver_call
+            || c.argument_texts.iter().enumerate().any(|(i, a)| {
+                names_var(a, var)
+                    && argument_may_change(cx, c, i, a.trim().fold_identifier() == var)
+            })
     })
+}
+
+/// Whether call site `c` may change its argument `i` (`whole`: the record itself, else a field).
+fn argument_may_change(
+    cx: &Cx<'_>,
+    c: &crate::program::body::features::PCallSite,
+    i: usize,
+    whole: bool,
+) -> bool {
+    let edges = cx
+        .calls_by_site
+        .get(c.id.as_str())
+        .map_or(&[][..], |v| v.as_slice());
+    let targets: Vec<&ModelRoutine> = edges
+        .iter()
+        .filter_map(|e| e.to.as_deref().and_then(|to| cx.routines.get(to)).copied())
+        .collect();
+    if !targets.is_empty() && targets.len() == edges.len() {
+        // Workspace procedures: their parameter decides.
+        return targets.iter().any(|t| {
+            t.parameters
+                .iter()
+                .find(|p| p.index as usize == i)
+                .is_none_or(|p| p.is_var)
+        });
+    }
+    let builtin = !edges.is_empty()
+        && edges.iter().all(|e| {
+            matches!(
+                e.resolution,
+                crate::program::model::taxonomy::Resolution::Builtin
+            )
+        });
+    if whole || !builtin {
+        return true;
+    }
+    // A platform call reads a field argument, but `Evaluate` and `Clear` write it.
+    let method = match &c.callee {
+        PCallee::Bare { name } => name.fold_identifier(),
+        PCallee::Member { method, .. } => method.fold_identifier(),
+        _ => return true,
+    };
+    matches!(method.as_str(), "evaluate" | "clear")
 }
 
 /// The fields of the key `var`'s loop walks, plus the primary key, as field ids: every member of
@@ -218,6 +325,7 @@ fn a_call_takes(r: &ModelRoutine, var: &str) -> bool {
 /// and `Reset` need no path, the primary key being in it anyway), and the arguments themselves.
 /// `Err` when the engine cannot know it.
 fn watched_set(
+    cx: &Cx<'_>,
     r: &ModelRoutine,
     var: &str,
     table: &ModelTable,
@@ -241,15 +349,13 @@ fn watched_set(
         .iter()
         .filter(|o| o.record_variable_name.fold_identifier() == var)
     {
-        // `Copy` carries the source's key (T13); `R := Other` does not (T12).
-        if matches!(
-            o.op.as_str(),
-            "Copy" | "SetView" | "CopyFilters" | "FilterGroup"
-        ) {
-            return Err("the record copies another record's key or view");
+        // `Copy` carries the source's key (T13); `R := Other` does not (T12). (`SetView` and the
+        // other view calls are no record operation: `a_call_takes` reads them, review r1 Opus P3.)
+        if o.op == "Copy" {
+            return Err("the record copies another record's key");
         }
     }
-    if a_call_takes(r, var) {
+    if a_call_takes(cx, r, var) {
         return Err("the record is passed to a call");
     }
     let key_ids =
@@ -261,7 +367,14 @@ fn watched_set(
                 .map(|v| v.into_iter().map(str::to_string).collect())
                 .ok_or("a key member does not resolve")
         };
-    let pk = table.keys.first().ok_or("the table's keys are not known")?;
+    // Review r1 (Opus P2-1): the primary key is the table's own first key. A table loaded from
+    // symbols has no key rows, but a table extension's key is merged into it: that is no
+    // primary key.
+    let pk = table
+        .keys
+        .iter()
+        .find(|k| k.declared_by.is_none())
+        .ok_or("the table's keys are not known")?;
     let mut out: BTreeSet<String> = key_ids(pk)?.into_iter().collect();
     for o in r
         .record_operations
@@ -299,6 +412,14 @@ fn filter_fields(
     var: &str,
     table: &ModelTable,
 ) -> Result<BTreeSet<String>, &'static str> {
+    // Review r1 (sol P2-2): `R := Other` may carry `Other`'s filters (not measured: T12 measured
+    // only the key), so they are not known.
+    if r.var_assignments
+        .iter()
+        .any(|a| a.lhs_name.fold_identifier() == var)
+    {
+        return Err("the record is assigned from another record");
+    }
     let mut out = BTreeSet::new();
     for o in r.record_operations.iter().filter(|o| {
         matches!(o.op.as_str(), "SetRange" | "SetFilter")
@@ -316,16 +437,20 @@ fn filter_fields(
 
 /// The fields the triggers and subscribers that `op` runs write on its record (ENG-720: an
 /// `OnValidate` in the table or an extension, `OnBefore/AfterValidateEvent`, `OnModify`,
-/// `OnBeforeModifyEvent`), as field ids. `Err` when one may change anything: a call inside it, a
-/// `with`, a target the engine has no body for.
+/// `OnBeforeModifyEvent`), as field ids. `Err` when one may change anything: code the engine
+/// cannot see ([`effects_unseen`]), a call inside it, a record operation on the record other than a
+/// read-only one (`Validate(Other, ..)`, `Init`, `TransferFields`, `Get`: review r1 Opus P1-1),
+/// a whole-record assignment, a `with`, a target with no body. Writes count on any record
+/// variable of the table (the record parameter may have any name, the implicit `Rec` a reserved
+/// one: review r1 sol P1-2).
 fn effect_writes(
     cx: &Cx<'_>,
     r: &ModelRoutine,
     op: &ModelRecordOperation,
     table: &ModelTable,
 ) -> Result<BTreeSet<String>, &'static str> {
-    if effects_unseen(cx, table) {
-        return Err("a trigger or subscriber loaded from symbols only may run");
+    if let Some(why) = effects_unseen(cx, table) {
+        return Err(why);
     }
     let mut out = BTreeSet::new();
     let Some(edges) = cx.effects.get(&(r.id.as_str(), op.id.as_str())) else {
@@ -342,11 +467,37 @@ fn effect_writes(
         if !t.call_sites.is_empty() {
             return Err("a trigger or subscriber it runs makes calls");
         }
+        // The record variables of the table in the trigger (its `Rec`, a subscriber's parameter).
+        let of_table: BTreeSet<String> = t
+            .record_variables
+            .iter()
+            .filter(|rv| {
+                rv.is_implicit_rec
+                    || rv.is_receiver
+                    || rv
+                        .table_id
+                        .as_deref()
+                        .is_some_and(|id| id.eq_fold_identifier(&table.id))
+            })
+            .map(|rv| rv.name.fold_identifier())
+            .collect();
+        if t.record_operations.iter().any(|o| {
+            of_table.contains(&o.record_variable_name.fold_identifier())
+                && !READ_ONLY_RECORD_METHODS.contains(&o.op.fold_identifier().as_str())
+        }) {
+            return Err("a trigger or subscriber it runs changes the record beyond assignments");
+        }
+        if t.var_assignments
+            .iter()
+            .any(|a| of_table.contains(&a.lhs_name.fold_identifier()))
+        {
+            return Err("a trigger or subscriber it runs assigns the record as a whole");
+        }
         for (fa, _) in t.field_access_sites() {
             if matches!(
                 fa.access,
                 FieldAccessKind::Write | FieldAccessKind::ReadWrite
-            ) && fa.record_variable_name.fold_identifier() == "rec"
+            ) && of_table.contains(&fa.record_variable_name.fold_identifier())
             {
                 out.insert(
                     field_id(table, &fa.field_name)
@@ -423,6 +574,12 @@ fn changed_fields(
                 push(id, &name);
             }
         }
+        if matches!(o.op.as_str(), "Modify" | "ModifyAll") {
+            for id in system_modified_fields(table) {
+                let name = table.field_name(&id).unwrap_or(&id).to_string();
+                push(id, &name);
+            }
+        }
     }
     Ok(out)
 }
@@ -488,28 +645,36 @@ fn risk_of(
             ));
         };
         // T8 vs S7: a plain field is safe; a filter field takes the whole set out of the filter.
-        match filter_fields(r, var, table) {
+        let filters = match filter_fields(r, var, table) {
             Ok(filters) if filters.contains(&id) => return Some(Risk::ModifyAllFiltered(f.into())),
-            Ok(_) => {}
+            Ok(filters) => filters,
             Err(why) => return Some(Risk::KeyUnknown(why)),
-        }
-        let watched = match watched_set(r, var, table) {
+        };
+        let watched = match watched_set(cx, r, var, table) {
             Ok(w) => w,
             Err(why) => return Some(Risk::KeyUnknown(why)),
         };
         if watched.contains(&id) {
             return Some(Risk::KeyField(f.into()));
         }
-        return match effect_writes(cx, r, op, table) {
-            Ok(w) => w
-                .iter()
-                .find(|id| watched.contains(*id))
-                .map(|id| Risk::KeyField(table.field_name(id).unwrap_or(id).to_string())),
-            Err(why) => Some(Risk::WritesUnknown(why)),
+        // What the triggers and subscribers it runs write on every row, and the system fields:
+        // a filter field (review r1, Opus P2-2) or a key field.
+        let mut writes = match effect_writes(cx, r, op, table) {
+            Ok(w) => w,
+            Err(why) => return Some(Risk::WritesUnknown(why)),
         };
+        writes.extend(system_modified_fields(table));
+        let name = |id: &String| table.field_name(id).unwrap_or(id).to_string();
+        if let Some(id) = writes.iter().find(|id| filters.contains(*id)) {
+            return Some(Risk::ModifyAllFiltered(name(id)));
+        }
+        return writes
+            .iter()
+            .find(|id| watched.contains(*id))
+            .map(|id| Risk::KeyField(name(id)));
     }
     // `Modify` / `Validate`.
-    let watched = match watched_set(r, var, table) {
+    let watched = match watched_set(cx, r, var, table) {
         Ok(w) => w,
         Err(why) => return Some(Risk::KeyUnknown(why)),
     };
@@ -556,21 +721,14 @@ pub fn detect_d10(
             }
             m
         },
-        // Always built for every model (`ProgramEvents::unseen`): d10 declares no need for it.
-        unseen_triggers: resolved
-            .events
-            .unseen
-            .unseen_triggers
-            .iter()
-            .map(|(t, _)| t.id().fold_identifier())
-            .collect(),
-        unseen_code_apps: resolved
-            .events
-            .unseen
-            .unseen_code_apps()
-            .map(|a| a.guid.as_str())
-            .collect(),
-        scope: resolved.table_scope.as_deref(),
+        calls_by_site: {
+            let mut m: HashMap<&str, Vec<&CallEdge>> = HashMap::new();
+            for e in &resolved.calls.edges {
+                m.entry(e.callsite_id.as_str()).or_default().push(e);
+            }
+            m
+        },
+        model: resolved,
     };
 
     for routine in &ws.routines {
