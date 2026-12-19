@@ -2113,7 +2113,8 @@ fn plant_link_in_pass(fx: &Fx, names: &[&str], target: &str) {
     let mkdir = real("mkdir", &bin);
     let links: String = names
         .iter()
-        .map(|n| format!(" ln -s '{target}' \"$2/{n}\";"))
+        // Once: the report's later `mkdir -p` of the same folder must still succeed.
+        .map(|n| format!(" [ -L \"$2/{n}\" ] || ln -s '{target}' \"$2/{n}\";"))
         .collect();
     exe(
         &bin.join("mkdir"),
@@ -2128,12 +2129,12 @@ fn plant_link_in_pass(fx: &Fx, names: &[&str], target: &str) {
 
 /// ⟨TLS-402⟩ 1. A context file whose writes are lost (here `ctx` and the end's
 /// `ctx.end` are symlinks to /dev/null in every run: every write succeeds, each
-/// reads empty) keys nothing. On master both runs keyed an empty context, which
-/// the end recheck saw as unchanged, so the run recorded and a changed context
-/// input (the per-user config) then skipped. Proof: red on master's script; the
-/// read-back dropped -> red.
+/// reads empty) records nothing. On master both copies read empty, the end
+/// recheck saw them as equal, and the run recorded under a key with no context:
+/// a later run with the same fault and a changed context input would skip.
+/// Proof: red on master's script; the read-back dropped -> red.
 #[test]
-fn lost_context_write_skips_nothing() {
+fn lost_context_write_records_nothing() {
     let fx = Fx::new();
     plant_link_in_pass(&fx, &["ctx", "ctx.end"], "/dev/null");
     let r = fx.gate(&[], &[]);
@@ -2144,9 +2145,6 @@ fn lost_context_write_skips_nothing() {
         "{}",
         r.text
     );
-    write(&fx.root.join("home/.al-sem/config.json"), "{}\n");
-    let s = fx.gate(&["--skip-proven"], &[]);
-    assert!(s.skipped().is_empty(), "{}", s.text);
 }
 
 /// ⟨TLS-402⟩ 2. A grammar symlink list that reads short (here a symlink to
@@ -2168,6 +2166,30 @@ fn lost_grammar_link_list_records_nothing() {
         "{}",
         r.text
     );
+}
+
+/// ⟨TLS-402⟩ 2b (sol r1). A lost write of pass_grep's temp file (a stub
+/// `mktemp` gives a link to /dev/null for the log folder's temp files) is no
+/// "no match": the checks it serves refuse, and nothing records. Without the
+/// read-back the empty file read as "nothing flagged". Proof: pass_grep's `cmp`
+/// dropped -> red (it records).
+#[test]
+fn lost_grep_temp_write_records_nothing() {
+    let fx = Fx::new();
+    let bin = fx.root.join("stub/bin");
+    let real_mktemp = real("mktemp", &bin);
+    exe(
+        &bin.join("mktemp"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in */cdo-gate-logs/*/tmp.XXXXXX)\n\
+             t=$('{m}' \"$@\") || exit; rm -f \"$t\"; ln -s /dev/null \"$t\" && echo \"$t\"; exit ;;\n\
+             esac\nexec '{m}' \"$@\"\n",
+            m = real_mktemp.display()
+        ),
+    );
+    let r = fx.gate(&[], &[]);
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(r.text.contains("cannot check for submodules"), "{}", r.text);
 }
 
 /// A `TMPDIR` inside the fixture's CDO workspace (an empty folder: git status
@@ -2205,7 +2227,11 @@ fn tmpdir_in_workspace_edit_still_voids() {
         &[("TMPDIR", &t), ("STUB_ON", "--exact"), ("STUB_DO", &act)],
     );
     assert!(fx.records().is_empty(), "recorded: {}", r.text);
-    assert!(r.text.contains("ctime walk: "), "{}", r.text);
+    assert!(
+        r.text.contains("ctime walk: ") && r.text.contains("Cloud/x.al changed during the run"),
+        "{}",
+        r.text
+    );
 }
 
 /// Section 10: the command is keyed at the phase's start, without the layout: a

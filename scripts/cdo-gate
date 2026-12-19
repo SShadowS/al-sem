@@ -610,9 +610,21 @@ changed_paths() {
 # no product code builds the same `alsem` as its base: the phase would time a
 # binary against itself. An empty diff, or one that cannot be read whole,
 # keeps the phase.
+# ⟨TLS-402⟩ A temp file in this run's own log folder (made before any caller,
+# under the checkout's target/, which the ctime walk does not visit): one in a
+# $TMPDIR inside the CDO workspace or the grammar clone moved a walked folder's
+# ctime, so a run with no moved input recorded nothing. With no log folder yet,
+# $TMPDIR as before.
+gate_mktemp() {
+    if [[ -n "${logs:-}" && -d "$logs" ]]; then
+        mktemp "$logs/tmp.XXXXXX"
+    else
+        mktemp
+    fi
+}
 speed_skip_reason() {
     local list
-    list=$(mktemp) || return 0
+    list=$(gate_mktemp) || return 0
     if changed_paths >"$list" && [[ -s "$list" ]] && ! product_paths '' <"$list" >/dev/null; then
         echo "diff touches no product code"
     fi
@@ -742,16 +754,9 @@ pass_grammar_dir() {
 # text goes to a temp file first, and any failure there is 2.
 pass_grep() {
     local t rc
-    # ⟨TLS-402⟩ In this run's own log folder (made before any caller, under the
-    # checkout's target/, which the ctime walk does not visit): a $TMPDIR inside
-    # the CDO workspace or the grammar clone moved a walked folder's ctime, a
-    # false refusal. With no log folder yet, $TMPDIR as before.
-    if [[ -n "${logs:-}" && -d "$logs" ]]; then
-        t=$(mktemp "$logs/grep.XXXXXX") || return 2
-    else
-        t=$(mktemp) || return 2
-    fi
-    printf '%s\n' "${!#}" >"$t" || { rm -f "$t"; return 2; }
+    t=$(gate_mktemp) || return 2
+    # ⟨TLS-402⟩ Read back: a write that is lost reads as "no match".
+    printf '%s\n' "${!#}" >"$t" && cmp -s -- "$t" <(printf '%s\n' "${!#}") || { rm -f "$t"; return 2; }
     grep "${@:1:$#-1}" "$t"
     rc=$?
     rm -f "$t"
