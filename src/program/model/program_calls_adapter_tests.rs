@@ -1799,6 +1799,82 @@ fn cross_app_census_has_no_losses_with_a_dependency_body() {
     );
 }
 
+/// ENG-691: a workspace `Round(x)` whose only `GetDefaultRoundingPrecision` subscriber is in a
+/// source dependency. The single-app model holds no dependency body, so the subscriber is outside
+/// it: no edge and no loss, counted in `adapter_platform_event_dependency_routes` (CDO's 318 such
+/// routes, all System Application subscribers, failed the CDO loss gate). The cross-app model
+/// holds the subscriber, so its route converts and nothing is counted.
+///
+/// Discrimination (2026-12-19): counting the outside subscriber as `adapter_routes_dropped`
+/// again fails it (`losses`: `[("adapter_routes_dropped", 1)]`); restored, it passes.
+#[test]
+fn a_dependency_platform_event_subscriber_is_no_adapter_loss() {
+    let dep_src = "codeunit 2000000004 \"UI Helper Triggers\"\n{\n    [BusinessEvent(false)]\n    procedure GetDefaultRoundingPrecision(var AmountRoundingPrecision: Decimal)\n    begin\n    end;\n}\n";
+    let dep_subs = "codeunit 60020 \"Dep Subs\"\n{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"UI Helper Triggers\", 'GetDefaultRoundingPrecision', '', false, false)]\n    local procedure OnGetPrecision(var AmountRoundingPrecision: Decimal)\n    begin\n        AmountRoundingPrecision := 0.01;\n    end;\n}\n";
+    let symbols = r#"{"Codeunits":[{"Id":2000000004,"Name":"UI Helper Triggers","Methods":[{"Name":"GetDefaultRoundingPrecision","Parameters":[{"Name":"AmountRoundingPrecision","IsVar":true,"TypeDefinition":{"Name":"Decimal"}}]}]},{"Id":60020,"Name":"Dep Subs","Methods":[]}]}"#;
+    let ws_src = "codeunit 50101 \"W\"\n{\n    procedure Caller(): Decimal\n    begin\n        exit(Round(1.5));\n    end;\n}\n";
+    let dir = tempfile::tempdir().unwrap();
+    write_workspace(
+        dir.path(),
+        &[("src/w.al", ws_src)],
+        Some((
+            symbols,
+            &[
+                ("src/UiHelper.Codeunit.al", dep_src),
+                ("src/DepSubs.Codeunit.al", dep_subs),
+            ],
+        )),
+    );
+    let census = adapter_census_for_workspace(dir.path()).unwrap();
+    assert_eq!(census.losses(), vec![], "{census:#?}");
+    assert_eq!(
+        census.adapter_platform_event_dependency_routes, 1,
+        "precondition: the Round site's route reaches the dependency subscriber: {census:#?}"
+    );
+    let cross = adapter_census_for_workspace_cross_app(dir.path()).unwrap();
+    assert_eq!(cross.losses(), vec![], "{cross:#?}");
+}
+
+/// ENG-691, the other side of [`a_dependency_platform_event_subscriber_is_no_adapter_loss`]: a
+/// WORKSPACE subscriber the model lacks (precondition by assignment: its `j2_row` entry removed)
+/// is a loss, one `adapter_routes_dropped`, never the dependency counter.
+///
+/// Discrimination (2026-12-19): counting `MissingFromModel` as a dependency route fails it
+/// (`adapter_routes_dropped`: `left: 0, right: 1`); restored, it passes.
+#[test]
+fn a_workspace_platform_event_subscriber_missing_from_the_model_is_a_loss() {
+    let platform = "codeunit 2000000004 \"UI Helper Triggers\"\n{\n    [BusinessEvent(false)]\n    procedure GetDefaultRoundingPrecision(var AmountRoundingPrecision: Decimal)\n    begin\n    end;\n}\n";
+    let subs = "codeunit 50692 \"R Subs\"\n{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"UI Helper Triggers\", 'GetDefaultRoundingPrecision', '', false, false)]\n    local procedure OnGetPrecision(var AmountRoundingPrecision: Decimal)\n    begin\n        AmountRoundingPrecision := 0.01;\n    end;\n}\n";
+    let caller = "codeunit 50101 \"W\"\n{\n    procedure Caller(): Decimal\n    begin\n        exit(Round(1.5));\n    end;\n}\n";
+    let a = adapt_rows_with(
+        &[
+            ("src/p.al", platform),
+            ("src/s.al", subs),
+            ("src/w.al", caller),
+        ],
+        None,
+        |rows, ctx| {
+            let sub: Vec<RoutineNodeId> = ctx
+                .graph()
+                .routines
+                .iter()
+                .filter(|r| {
+                    r.id.object.app == ctx.primary_app_ref && &*r.id.name_lc == "ongetprecision"
+                })
+                .map(|r| r.id.clone())
+                .collect();
+            assert_eq!(sub.len(), 1, "precondition: one workspace subscriber");
+            assert!(
+                rows.row_nodes.j2_row.remove(&sub[0]).is_some(),
+                "precondition: the subscriber had a model row"
+            );
+        },
+    );
+    let c = &a.census;
+    assert_eq!(c.adapter_routes_dropped, 1, "{c:#?}");
+    assert_eq!(c.adapter_platform_event_dependency_routes, 0, "{c:#?}");
+}
+
 /// T4b (#160 §5.4): two source-bearing dependencies each hold `src/Main.al`
 /// with IDENTICAL text (so identical `ExprId`s), each calling its own
 /// `Helper()`. The two files get two `FileIx`, and each app's site pairs with

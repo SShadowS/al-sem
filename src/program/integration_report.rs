@@ -267,6 +267,7 @@ fn conditions(conds: &[Condition]) -> Vec<&'static str> {
             Condition::AmbiguousDispatch => "ambiguous_dispatch",
             Condition::OnTaskFailure => "on_task_failure",
             Condition::SomeBuilds => "some_builds",
+            Condition::MayRaise => "may_raise",
         });
     }
     out
@@ -446,6 +447,7 @@ mod tests {
             no_implicit_with_apps: Default::default(),
             compiled_symbols: Default::default(),
             own_symbol_objects: Default::default(),
+            platform_event_subscribed: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         };

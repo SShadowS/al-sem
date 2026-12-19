@@ -1054,8 +1054,11 @@ pub(super) fn derive_pd_base(
             let Some(from) = from else { return NO_EDGE };
             let routine = stable_routine_id(from, map);
             let to = stable_routine_id(&edge.to, map);
+            // ENG-691: as `snapshot`'s edge index keys every `TableEvent`-shaped edge.
             let event = match edge.kind.as_str() {
-                "event-dispatch" | "table-event" => edge.event_id.as_deref().unwrap_or(""),
+                "event-dispatch" | "table-event" | "platform-event" | "test-handler" => {
+                    edge.event_id.as_deref().unwrap_or("")
+                }
                 _ => "",
             };
             let key = (

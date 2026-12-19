@@ -81,15 +81,25 @@ pub fn prove_event_param_temps(resolved: &mut Model) {
         // cannot know, so it grew and rehashed).
         let mut resolved_sites: FxHashSet<(usize, &str)> =
             FxHashSet::with_capacity_and_hasher(calls.edges.len(), Default::default());
+        // ENG-691: a builtin's platform-event edge (keyed by the builtin's call site) and a
+        // test's handler edge resolve no call site to its callee and raise nothing by name.
+        let by_call = |e: &&crate::program::model::calls::CallEdge| {
+            !matches!(
+                e.dispatch_kind,
+                crate::program::model::taxonomy::DispatchKind::PlatformEvent
+                    | crate::program::model::taxonomy::DispatchKind::TestHandler
+            )
+        };
         resolved_sites.extend(
             calls
                 .edges
                 .iter()
+                .filter(by_call)
                 .filter(|e| e.to.is_some())
                 .map(|e| (e.from_ix.get(), e.callsite_id.as_str())),
         );
         let mut raises: FxHashMap<&str, Vec<(usize, &str)>> = FxHashMap::default();
-        for e in &calls.edges {
+        for e in calls.edges.iter().filter(by_call) {
             if let Some(to) = &e.to {
                 raises
                     .entry(to.as_str())

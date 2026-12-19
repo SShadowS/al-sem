@@ -183,6 +183,108 @@ because `scripts/cdo-gate` is itself keyed by content.
   own process group, which is killed whole when the test drops it (`cdo_slot::Reap`/`owned`, the
   pattern `before_after` already uses). Tests only.
 
+### Fixed (ENG-691: the AL a builtin hands over is reached by an edge)
+
+- Two kinds of AL run inside a builtin call, and no edge reached them, so `query touches` (down
+  and up), the capability cone and the solver gave a false "no" for their writes: a test's
+  handlers, and the subscribers of a platform event a builtin raises.
+  - **Test handlers.** A `[Test]` routine now has an edge to each handler its
+    `[HandlerFunctions('A,B')]` names (`EdgeKind::TestHandler`; the model's `test-handler`
+    edges). A name binds only to a routine of the same codeunit that carries a handler attribute
+    (`[MessageHandler]`, `[ConfirmHandler]`, ...) and that some build of the test also declares
+    (a handler only the other `#if` arm declares is not bound): `member_catalog::bound_test_handlers`.
+    A test declared in two `#if` arms runs, in each arm, only the handlers that arm's own
+    `HandlerFunctions` names. BC 28.4 fails a test whose named handler never ran, so a passing test
+    runs each one. `alsem graph` and `digest --tests` keep their own name-only binding (the kind
+    check would change their output).
+  - **Platform events.** A builtin call that raises a platform codeunit's event now has a second
+    edge to that event's publisher (`EdgeKind::PlatformEvent`), and the model one edge per
+    subscriber (`platform-event`), only when a loaded app subscribes (whatever the raising app's
+    closure sees: the platform raises the event for every subscriber). The builtins and when they
+    raise (source: BC 28.4 probes P1-P4, /work/.al-sem/engine-notes/eng691/plan.md;
+    `member_catalog::PLATFORM_EVENT_EDGES`): `Round(x)` with no precision
+    (`UI Helper Triggers.GetDefaultRoundingPrecision`; `Round(x, 0.01)` raises nothing),
+    `CaptionClassTranslate`, `Record.SetFilter` / `FieldRef.SetFilter` / `Query.SetFilter` when the
+    filter text holds a `%` token (a `%` that starts a value and is followed by a letter; `'50%'`,
+    `'%*'`, `'a%b'`, `%1` raise nothing), and `Record.SetView` / `RecordRef.SetView` for each
+    `Field=FILTER(...)` holding one: `Filter Helper Triggers.Make*Filter` of the field's type (Text,
+    Code, Date, DateTime, Time, Integer; none for Decimal or Option; every one when the type is not
+    known). A date field's literal word that is no standard date word (`'YESTERDAY'`) may raise
+    `MakeDateFilter` too. A filter text the call does not show, an unknown type, a date word, or a
+    platform reading one of two (a table's own `SetFilter` may bind instead) may raise it: that
+    route carries the new condition `MayRaise` (not by default).
+  - `GlobalLanguage` and `WindowsLanguage` raise no event (probe): they left
+    `BUILTINS_RAISING_PLATFORM_EVENTS` and are classed as their kind's in-memory settings. The
+    write-transaction class of `Record.SetFilter` is unchanged.
+  - The subscribers of one raised EVENT are siblings, as a table event's are: a write one
+    subscriber leaves may be pending at another's `Commit` (transaction spans, order unknown).
+    Two events one call may raise as alternatives (`MakeTextFilter` or `MakeDateFilter` on a
+    field of unknown type) are not. No reader binds the raising call's arguments to a
+    subscriber. A raise the call only MAY make (`MayRaise`) keeps its subscriber's effects off
+    `unconditional-on-success` in the digest.
+  - `query touches --direction up`: the solve-graph callers now include a test that reaches the
+    routine through its handler. The through-dependency list (`up.throughDependency`) does not
+    follow a handler hop yet, so a test whose ONLY path is handler -> dependency code -> routine
+    is listed nowhere (as before ENG-691). The `callers:` line of the human output still says
+    the two relations agree on local code: until ENG-714 that over-states them by this one hop.
+    ENG-714 routes the hop through the same kind- and build-checked handler binding and makes
+    the line true again, so the line (and every golden printing it) changes once. A
+    `caller_agreement_tests` fixture pins the one difference meanwhile.
+  - `alsem graph` adds the via `platformEvent` and the condition `mayRaise` (both additive; its
+    condition mask is 16 bits now; bc-dev-mcp 0.5.0 reads `conditions` as plain strings). The
+    reads facade version is 6 (`subscribed_platform_publishers`).
+  - **The call-graph histogram's totals grow where these edges exist.** It counts every
+    obligation edge (`EventFlow`, `TableEvent` and `BackgroundStart` already count), so the new
+    `TestHandler` and `PlatformEvent` edges count too: a definite edge as `resolvedSource`, a
+    may-raise edge as `conditionalResolved`. `total` (`aldump --program-call-graph-stats`,
+    `alsem graph`'s `meta.histogram`) rises by the edges added, and the real-unknown rate falls
+    by arithmetic, not by any call being resolved: the test-selection fixture's goes from 38
+    resolved of 51 to 39 of 52.
+  - Measured (`cdo-before-after` against af08cdfa5 and again against 71ddd81ea, the same moves
+    and the same fingerprints both times; `aldump --dependency-bodies-stats`):
+    - CDO and DO Cloud: the System Application's `Filter Tokens` codeunit subscribes to Filter
+      Helper Triggers' `Make*Filter` events, so a workspace `SetFilter` whose filter text the
+      call does not show gets may-raise edges: `conditionalResolved` 0 -> 106 (CDO) and 3 -> 110
+      (DO) in the workspace, `unknown` 0 -> 0. Conditional edges, so no definite answer rests on
+      them. Dependency code: +2,939 `conditionalResolved` and +408 `resolvedSource` (definite
+      edges such as `Round(x)`), `unknown` 0 -> 0 on both.
+    - Findings at `--scope primary`: unchanged (CDO 2,138, DO 2,187, DO Test 453).
+    - Findings at `--scope all` (all in dependency code), CDO 31,216 -> 31,224 and DO 31,189 ->
+      31,197: `d14-dead-routine` +7 on CDO and DO, routines nothing loaded calls in System
+      Application codeunits the new edges now demand (Filter Tokens, Auto Format and its
+      implementation, Amount Auto Format, My Records Filter Sub). Master already reports 18,852
+      of its 18,933 CDO `d14` findings in dependency code for the same reason; ENG-728 tracks
+      it. `d44-event-multi-subscriber-overlap` +1 net: two new subscriber pairs on table 313,
+      one on `OnAfterLogin` and one on `OnCompanyOpenCompleted`, from the subscribers' wider
+      reach through the new edges. One `OnAfterLogin` finding (Core, table 6225382) drops out
+      under d44's per-event cap of 32: master had exactly 32 on that event, and the new one
+      sorts ahead of it.
+    - `GlobalLanguage` (13 sites on CDO and DO, 14 on DO Test) and `WindowsLanguage` (10 on DO
+      Test): no pending-writes finding moved.
+    - DO Test (loaded without its dependencies): `total` and `resolvedSource` +156, one
+      `TestHandler` edge per bound handler; `unknown` 8,393 unchanged, real-unknown rate 0.3614
+      -> 0.3590 by arithmetic. Its 156 tests with `HandlerFunctions` name 97 handlers, none of
+      which writes a record; in a sample of three, `digest` now visits the handler (1-2 more
+      routines) and lists the handler's own unresolved calls, with the effects unchanged.
+    - Speed (`cdo-speed`, CDO, against 71ddd81ea): PASS; instructions x1.0019 (model build) and
+      x0.9980 (round total); peak memory x1.000.
+  - Two faults the CDO pre-submit caught, fixed before landing: the model adapter counted a
+    platform-event subscriber outside a single-app model (a dependency's) as a lost route (318
+    on CDO); it is now counted apart, and a workspace subscriber missing from the model stays a
+    loss. And a crossing from a `Rec.SetFilter` raise (keyed by its record operation) printed
+    `entered at` with no place in explain and digest, while the counts counted it; the digest
+    now places it at the operation.
+  - CDO's `explain`, `query effects` and `digest` answers for IssueReminder and RunReportID
+    (`output_cdo` goldens) move by counts only, plus one effect type, from the new conditional
+    crossings into the System App's `Filter Tokens Impl.` (`DoMake*Filter`, reached from
+    workspace `SetFilter` calls whose filter text is unseen) and into CTS-CDN code: dependency
+    routines entered 47 -> 52 at 55 -> 68 calls (IssueReminder), UI places 19 -> 35 and error
+    places 292 -> 304, all beyond those dependency routines; `SendNetworkDocument` gains
+    `UI_MESSAGE`. The "not raised" count of try calls' write-refusal errors drops 11 -> 9:
+    two try calls now may reach code that writes, so their write-refusal error may be raised.
+    The digest core budget rises 820,000 -> 840,000 bytes (IssueReminder 817,815 -> 831,513)
+    and round-2 c25's 391,000 -> 398,000 (394,082).
+
 ### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
 
 - ENG-662 read a page, report or table procedure that may be absent from the call's build (its

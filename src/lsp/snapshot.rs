@@ -200,6 +200,22 @@ impl LspEdge {
                 callee_fp: self.callee_fp,
             };
         }
+        // ENG-691: a builtin's platform-event edge, beside its catalog call, and a test's
+        // handler edge.
+        if self.kind == EdgeKind::PlatformEvent {
+            return ObligationId::PlatformEvent {
+                caller: self.from.clone(),
+                span,
+                callee_fp: self.callee_fp,
+            };
+        }
+        if self.kind == EdgeKind::TestHandler {
+            return ObligationId::TestHandler {
+                caller: self.from.clone(),
+                span,
+                callee_fp: self.callee_fp,
+            };
+        }
         ObligationId::CallSite {
             caller: self.from.clone(),
             span,

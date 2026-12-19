@@ -10,8 +10,10 @@
 //!   calls, runs, implicit triggers, and the subscribers of an event a reached
 //!   publisher raises (the program report's event-flow edges run publisher ->
 //!   subscriber), the platform table events a record op raises included (F1,
-//!   `EdgeKind::TableEvent`). Not a background start (F3): its codeunit runs in
-//!   another session, which no detector follows.
+//!   `EdgeKind::TableEvent`), and (ENG-691) a builtin's platform event
+//!   (`EdgeKind::PlatformEvent`) and a test's handlers (`EdgeKind::TestHandler`).
+//!   Not a background start (F3): its codeunit runs in another session, which no
+//!   detector follows.
 //! - **Reverse**: for every dependency publisher a PRIMARY routine subscribes to,
 //!   the publisher and each routine that calls it (the "raiser": d43 reads its
 //!   IsHandled guard and the writes behind it); both then continue forward, so the
@@ -107,7 +109,10 @@ pub fn cross_app_demand(
                 // event has no IsHandled for d43 to read, and every routine
                 // that writes the table (most of the Base Application for
                 // `Customer`) would otherwise be demanded with its whole cone.
-                EdgeKind::TableEvent => {}
+                // ENG-691: nor is a builtin raising a platform codeunit's event (every
+                // `Round(x)` in the Base Application would be demanded for one subscriber).
+                EdgeKind::TableEvent | EdgeKind::PlatformEvent => {}
+                // A test's handlers are followed forward; no publisher is reached that way.
                 _ => callers.entry(to).or_default().push(from),
             }
         }

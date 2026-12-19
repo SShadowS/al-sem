@@ -164,7 +164,7 @@ impl Answer {
 /// The parent-recording visitor.
 struct Visitor {
     /// The `configuredDispatch` bit of a site's conditions mask.
-    configured_mask: u8,
+    configured_mask: u16,
     parent: HashMap<WalkState, (WalkState, SiteIx)>,
     reached: Vec<(WalkState, u32)>,
     limit: Option<Limit>,

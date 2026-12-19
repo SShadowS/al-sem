@@ -159,3 +159,136 @@ fn solve_callers_equal_the_reverse_walk_over_code_call_sites() {
     );
     assert!(solve.is_subset(&all));
 }
+
+/// ENG-691: the ONE known difference between the two relations on local code. A `[Test]` `T`
+/// whose handler `H` calls the root: the solve graph follows the engine's `test-handler` edge,
+/// so `T` is a caller; the code-call relation keeps `Boundary::TestHandler => false` (this
+/// graph's own `testHandler` binding is name-only and build-blind), so it is not. Everything
+/// else agrees. This is ENG-714's red-to-green target: once ENG-714 routes the hop through the
+/// shared binder (`member_catalog::bound_test_handlers`), the expected difference becomes none.
+///
+/// Discrimination (2026-12-19): mapping `Boundary::TestHandler` to `true` in
+/// `reverse::is_code_call_site` fails it (`the solve graph's callers beyond the code-call
+/// relation`: `left: {}, right: {"X Test::T"}`); skipping `DispatchKind::TestHandler` at the
+/// push in `combined_graph::assemble` fails it (the same row, `left: {}`); restored, it passes.
+#[test]
+fn a_test_handler_is_the_one_difference() {
+    const SRC: &str = r#"table 50190 "X Log"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+codeunit 50191 "X Target"
+{
+    procedure Target()
+    var
+        L: Record "X Log";
+    begin
+        L.Insert();
+    end;
+}
+
+codeunit 50192 "X Direct"
+{
+    procedure CallIt()
+    var
+        C: Codeunit "X Target";
+    begin
+        C.Target();
+    end;
+}
+
+codeunit 50193 "X Test"
+{
+    Subtype = Test;
+
+    [Test]
+    [HandlerFunctions('H')]
+    procedure T()
+    begin
+        Message('x');
+    end;
+
+    [MessageHandler]
+    procedure H(Msg: Text[1024])
+    var
+        C: Codeunit "X Target";
+    begin
+        C.Target();
+    end;
+}
+"#;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+    std::fs::write(
+        tmp.path().join("app.json"),
+        r#"{"id":"e6910714-0000-4000-8000-000000000714","name":"ENG714","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(tmp.path().join("src/X.al"), SRC).unwrap();
+    let inputs = WorkspaceInputs::read(tmp.path(), &Default::default());
+
+    let view = query_view(&inputs, false).expect("view");
+    let substrate = QuerySubstrate::of(&view);
+    let model = substrate.resolved();
+    let query = substrate.query();
+    let name_of = names(model);
+    let target = model
+        .workspace
+        .routines
+        .iter()
+        .find(|r| r.name == "Target")
+        .expect("X Target.Target");
+    let rix = query.routine_ix(&target.id).expect("a solve row");
+    let solve: BTreeSet<String> = query
+        .ancestors(rix)
+        .into_iter()
+        .map(|(_, a)| {
+            let id = query.bundle().routine_id(a);
+            let r = model
+                .workspace
+                .routines
+                .iter()
+                .find(|r| r.id == id)
+                .expect("a model row");
+            name_of[&r.stable_routine_id].clone()
+        })
+        .collect();
+
+    let program = crate::program::resolved::ResolvedProgram::build(
+        &inputs,
+        crate::program::resolved::ProgramScope::CrossApp,
+    )
+    .expect("program");
+    let g = super::super::sited_from_program(&program, &|| false)
+        .unwrap_or_else(|_| panic!("the sited graph build was cancelled"));
+    let root = g.nodes_with_stable_id(&target.stable_routine_id)[0];
+    let mut code = LocalNodes::default();
+    walk_one(
+        &g,
+        root,
+        &WalkOptions::default(),
+        &mut WalkScratch::default(),
+        &mut CodeCalls(&mut code),
+    );
+    let code: BTreeSet<String> = code
+        .0
+        .iter()
+        .filter(|&&n| n != root)
+        .filter_map(|&n| g.stable_id(n))
+        .map(|sid| name_of[&sid].clone())
+        .collect();
+
+    assert!(
+        solve.contains("X Direct::CallIt") && solve.contains("X Test::H"),
+        "precondition: the ordinary callers: {solve:?}"
+    );
+    assert!(code.is_subset(&solve), "{code:?} against {solve:?}");
+    let difference: BTreeSet<&str> = solve.difference(&code).map(String::as_str).collect();
+    assert_eq!(
+        difference,
+        BTreeSet::from(["X Test::T"]),
+        "the solve graph's callers beyond the code-call relation"
+    );
+}

@@ -57,7 +57,8 @@ use crate::program::resolve::index::{ObjectRefResolution, ResolveIndex};
 /// 4 (ENG-152): interfaces by identity: `bind_interface`, `implementers_of(id)`,
 /// `implementers_for`, `interface_is_or_derives`; `unmapped_enum_implementers` by binding.
 /// 5 (ENG-651): `sets_own_symbols` ([`Query::OwnSymbols`]).
-pub const FACADE_VERSION: u32 = 5;
+/// 6 (ENG-691): `subscribed_platform_publishers` ([`Query::SubscribedPlatformPublishers`]).
+pub const FACADE_VERSION: u32 = 6;
 
 /// A run of routines as resolution reads it: one candidate per routine. The
 /// declarations of a split subscriber (`program::split_decls`) are one routine
@@ -167,6 +168,11 @@ pub trait GraphReads {
     fn lookup_pages(&self, id: &ObjectNodeId) -> Option<&[String]>;
     /// Whether `id` is in [`ProgramGraph::own_symbol_objects`].
     fn sets_own_symbols(&self, id: &ObjectNodeId) -> bool;
+    /// ENG-691: the publishers in [`ProgramGraph::platform_event_subscribed`] of event
+    /// `event_lc` (folded) on codeunit number `codeunit`, sorted. Whatever app asks: the
+    /// platform raises the event for every subscriber, whether or not the raising app's closure
+    /// sees the platform codeunit (review r1).
+    fn subscribed_platform_publishers(&self, codeunit: i64, event_lc: &str) -> Vec<RoutineNodeId>;
     /// The raw graph: only for this module's implementations.
     #[doc(hidden)]
     fn raw(&self, token: Token) -> &ProgramGraph;
@@ -370,6 +376,20 @@ impl GraphReads for ProgramGraph {
     }
     fn sets_own_symbols(&self, id: &ObjectNodeId) -> bool {
         self.own_symbol_objects.contains(id)
+    }
+    fn subscribed_platform_publishers(&self, codeunit: i64, event_lc: &str) -> Vec<RoutineNodeId> {
+        let mut out: Vec<RoutineNodeId> = self
+            .platform_event_subscribed
+            .iter()
+            .filter(|r| {
+                r.object.kind == ObjectKind::Codeunit
+                    && r.object.key == crate::program::node::ObjKey::Id(codeunit)
+                    && r.name_lc.as_str() == event_lc
+            })
+            .cloned()
+            .collect();
+        out.sort();
+        out
     }
     fn raw(&self, _: Token) -> &ProgramGraph {
         self
@@ -631,6 +651,7 @@ pub enum Query {
     ClosedInternalInterface(ObjectNodeId),
     LookupPages(ObjectNodeId),
     OwnSymbols(ObjectNodeId),
+    SubscribedPlatformPublishers(i64, String),
     ObjectByNumber(AppRef, ObjectKind, i64),
     ResolveObjectRef(ObjectNodeId, ObjectKind, RefKey),
     ResolveObjectRefStrict(ObjectNodeId, ObjectKind, RefKey),
@@ -782,6 +803,13 @@ impl GraphReads for Recorder<'_> {
     fn sets_own_symbols(&self, id: &ObjectNodeId) -> bool {
         let _g = self.note(Query::OwnSymbols(id.clone()));
         GraphReads::sets_own_symbols(self.graph, id)
+    }
+    fn subscribed_platform_publishers(&self, codeunit: i64, event_lc: &str) -> Vec<RoutineNodeId> {
+        let _g = self.note(Query::SubscribedPlatformPublishers(
+            codeunit,
+            event_lc.to_string(),
+        ));
+        GraphReads::subscribed_platform_publishers(self.graph, codeunit, event_lc)
     }
     fn raw(&self, _: Token) -> &ProgramGraph {
         self.graph

@@ -2588,6 +2588,9 @@ fn first_resolved_edge_per_callsite(
     projection::first_per_key(
         edges.into_iter().filter(|ce| {
             ce.to.is_some()
+                // ENG-691: a platform event's subscriber shares the builtin's call-site id but is
+                // no callee of the call (and binds none of its arguments).
+                && ce.dispatch_kind != crate::program::model::taxonomy::DispatchKind::PlatformEvent
                 && owners
                     .get(ce.callsite_id.as_str())
                     .is_none_or(|&o| o == ce.from_ix)

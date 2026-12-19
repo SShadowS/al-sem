@@ -50,6 +50,8 @@ pub(crate) const VIAS: &[&str] = &[
     "clientEvent",
     "tableEvent",
     "codeLost",
+    // ENG-691: a builtin raising a platform codeunit's event.
+    "platformEvent",
 ];
 
 /// Every route condition, in name order: a condition mask's bits, read low
@@ -61,6 +63,9 @@ pub(crate) const CONDITIONS: &[&str] = &[
     "ambiguousDispatch",
     "configuredDispatch",
     "manualBinding",
+    // ENG-691: a platform event a builtin may raise, depending on runtime text (a `SetFilter`
+    // filter that may hold a `%` token).
+    "mayRaise",
     "onTaskFailure",
     "runTriggerGuarded",
     "skipOnMissingLicense",
@@ -80,8 +85,8 @@ pub(crate) fn via_ix(via: &str) -> u8 {
 }
 
 /// The mask of `conditions` (names from [`CONDITIONS`]).
-pub(crate) fn condition_mask<'a>(conditions: impl IntoIterator<Item = &'a str>) -> u8 {
-    conditions.into_iter().fold(0u8, |m, c| {
+pub(crate) fn condition_mask<'a>(conditions: impl IntoIterator<Item = &'a str>) -> u16 {
+    conditions.into_iter().fold(0u16, |m, c| {
         let i = CONDITIONS
             .iter()
             .position(|n| *n == c)
@@ -91,7 +96,7 @@ pub(crate) fn condition_mask<'a>(conditions: impl IntoIterator<Item = &'a str>) 
 }
 
 /// The condition names of `mask`, sorted.
-pub(crate) fn condition_names(mask: u8) -> impl Iterator<Item = &'static str> {
+pub(crate) fn condition_names(mask: u16) -> impl Iterator<Item = &'static str> {
     CONDITIONS
         .iter()
         .enumerate()
@@ -156,7 +161,7 @@ pub struct Site {
     /// Index into [`VIAS`].
     pub(crate) via: u8,
     /// A [`CONDITIONS`] mask.
-    pub(crate) conditions: u8,
+    pub(crate) conditions: u16,
     pub boundary: Boundary,
     /// `None` for an edge no call site makes (a rule, a hub expansion, a
     /// publisher's event flow).
@@ -591,7 +596,7 @@ impl SitedGraph {
     /// Whether site `s` carries `configuredDispatch` (a mask test).
     #[must_use]
     pub fn is_configured_dispatch(&self, s: u32) -> bool {
-        static MASK: std::sync::LazyLock<u8> =
+        static MASK: std::sync::LazyLock<u16> =
             std::sync::LazyLock::new(|| condition_mask(["configuredDispatch"]));
         self.sites[s as usize].conditions & *MASK != 0
     }
@@ -1369,7 +1374,7 @@ pub(crate) struct Collapsed {
     pub(crate) conf: Conf,
     pub(crate) via: u8,
     pub(crate) line: Option<u32>,
-    pub(crate) conditions: u8,
+    pub(crate) conditions: u16,
 }
 
 impl Collapsed {

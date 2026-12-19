@@ -810,7 +810,13 @@ pub fn run_reaches_trigger(
 ///   not follow), every open site and hub.
 ///
 /// On local code this is the solve graph's caller relation exactly (pinned by
-/// `caller_agreement_tests`); the solve graph additionally stops at
+/// `caller_agreement_tests`), with ONE exception since ENG-691: a test's handler. The solve
+/// graph follows the engine's `test-handler` edge (a `[Test]` routine runs the handlers its
+/// `HandlerFunctions` binds), while this relation keeps `Boundary::TestHandler => false`,
+/// because this graph's own `testHandler` binding is name-only and build-blind; ENG-714 routes
+/// that hop through the shared binder (`caller_agreement_tests::
+/// a_test_handler_is_the_one_difference` pins the difference until then). The solve graph
+/// additionally stops at
 /// dependency code (it holds workspace callers' calls only), which a
 /// [`Tier::Local`] path never enters. R0-3's `select::direct_callers` counts
 /// the same direct sites, minus event dispatch (a subscriber is dispatched,
@@ -825,7 +831,7 @@ pub fn is_code_call_site(g: &SitedGraph, s: SiteIx) -> bool {
         Boundary::Sync | Boundary::Run | Boundary::TriggerOf { .. } => {
             matches!(
                 site.via(),
-                "call" | "interface" | "run" | "implicitTrigger" | "tableEvent"
+                "call" | "interface" | "run" | "implicitTrigger" | "tableEvent" | "platformEvent"
             )
         }
         Boundary::EventDispatch => site.via() == "eventFlow",

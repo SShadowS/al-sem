@@ -242,9 +242,16 @@ fn backward_cone(
                 .map(|r| {
                     caller_site.map_or(r, |s| inputs.arms.row_for(caller.from.as_str(), s, r))
                 });
-            let cs = caller.callsite_id.as_deref().and_then(|cs_id| {
-                caller_routine.and_then(|r| r.call_sites.iter().find(|c| c.id == cs_id))
-            });
+            // ENG-691: a builtin's platform-event subscriber shares the builtin's call site but
+            // takes none of its arguments: no call to substitute through (its requirements on
+            // its own parameters do not carry; the site's own guards still apply below).
+            let cs = caller
+                .callsite_id
+                .as_deref()
+                .filter(|_| caller.kind != "platform-event")
+                .and_then(|cs_id| {
+                    caller_routine.and_then(|r| r.call_sites.iter().find(|c| c.id == cs_id))
+                });
             // A checked run is its own transaction: its caller is not in this one.
             if cs.is_some_and(|cs| {
                 is_checked_run(cs, inputs.routine_by_id.get(id.as_str()).copied())
@@ -581,7 +588,10 @@ fn run_phase(e: &CombinedEdge) -> Option<u8> {
                 _ => PHASE_AFTER_WRITE,
             },
         ),
-        "event-dispatch" => Some(PHASE_AFTER_WRITE),
+        // ENG-691: a builtin's platform event: its subscribers all run inside the call, in no
+        // order the engine knows, siblings as an event's are (no write of the call to order
+        // against). A test's handlers are no dispatch of one site: `None`.
+        "event-dispatch" | "platform-event" => Some(PHASE_AFTER_WRITE),
         _ => None,
     }
 }
@@ -597,6 +607,10 @@ fn edge_site(e: &CombinedEdge) -> Option<&str> {
 /// the table's trigger or an OnBefore event's subscriber, which run first).
 /// Each such callee whose cone, without its checked runs, may leave a write
 /// pending adds a label to `member` and its physical tables to `tables`.
+/// A dispatch's callees grouped by (site, event): ENG-691's platform events group per event.
+type SiblingGroups<'s, 'a> =
+    BTreeMap<(Option<&'s str>, Option<&'s str>), Vec<(&'a CombinedEdge, u8)>>;
+
 fn add_dispatch_siblings<'a>(
     rid: &str,
     r: &ModelRoutine,
@@ -606,10 +620,20 @@ fn add_dispatch_siblings<'a>(
     tables: &mut BTreeSet<String>,
 ) {
     let out = inputs.out_edges.get(rid).map_or(&[][..], Vec::as_slice);
-    let mut groups: BTreeMap<Option<&str>, Vec<(&'a CombinedEdge, u8)>> = BTreeMap::new();
+    // ENG-691 (review r2): a builtin's raise is grouped per EVENT: one call may raise one of
+    // several events (`FieldRef.SetFilter` on a field of unknown type: `MakeTextFilter` OR
+    // `MakeDateFilter`), alternatives of which only one runs, so their subscribers are no
+    // siblings. Every other dispatch groups per site, as before.
+    let mut groups: SiblingGroups<'_, 'a> = BTreeMap::new();
     for &e in out {
         if let Some(ph) = run_phase(e) {
-            groups.entry(edge_site(e)).or_default().push((e, ph));
+            let event = (e.kind == "platform-event")
+                .then_some(e.event_id.as_deref())
+                .flatten();
+            groups
+                .entry((edge_site(e), event))
+                .or_default()
+                .push((e, ph));
         }
     }
     for group in groups.values() {
@@ -693,12 +717,15 @@ fn is_checked_codeunit_run(cs: &PCallSite) -> bool {
 fn site_callees<'a>(inputs: &SpanInputs<'a>, from: &str, cs_id: &str) -> SiteCallees<'a> {
     SiteCallees::of(
         inputs
-            .fwd
+            .out_edges
             .get(from)
             .map_or(&[][..], Vec::as_slice)
             .iter()
-            .filter(|(s, _)| *s == Some(cs_id))
-            .map(|(_, to)| *to)
+            // ENG-691: a builtin's platform-event subscriber shares the builtin's call-site id
+            // but takes none of its arguments: no callee of the site.
+            .filter(|e| e.kind != "platform-event")
+            .filter(|e| e.callsite_id.as_deref().or(e.operation_id.as_deref()) == Some(cs_id))
+            .map(|e| e.to.as_str())
             .collect(),
         inputs.platform.contains(cs_id),
     )
@@ -1202,6 +1229,144 @@ mod tests {
         // Only `root` has no reverse callers.
         assert_eq!(span.span_roots, vec!["root"]);
         assert!(span.coverage_complete);
+    }
+
+    /// ENG-691 (review r1, sol 3): two subscribers of the platform event one builtin call
+    /// raises (`go`'s `Round(x)`, one site `cs1`): `a` inserts into X, `b` commits. Their order is
+    /// not known, so X may be pending at `b`'s Commit: a sibling of the raise, as a table event's
+    /// subscribers are. `go` passes none of its arguments to either.
+    ///
+    /// Discrimination (2026-12-19): mapping `"platform-event"` to `None` in `run_phase` fails it
+    /// (the `pending_physical_tables.contains("t/X")` assert: `pending_physical_tables: []` at
+    /// `b`'s Commit); restored, it passes.
+    #[test]
+    fn a_platform_event_sibling_subscriber_leaves_its_write_pending() {
+        let routines = vec![
+            routine("go", "procedure"),
+            routine("a", "event-subscriber"),
+            op_commit_routine("b", "event-subscriber", &["b/op"]),
+        ];
+        let raise = |to: &str| {
+            let mut e = edge("go", to, "go/cs1");
+            e.kind = "platform-event".to_string();
+            e.operation_id = Some("go/cs1".to_string());
+            e
+        };
+        let graph = graph_from_edges(&["go", "a", "b"], &[raise("a"), raise("b")]);
+        let reverse = build_reverse_call_graph(&graph);
+        let mut summaries: HashMap<String, FullRoutineSummary> = HashMap::new();
+        summaries.insert(
+            "a".to_string(),
+            summary(
+                "a",
+                vec![fact("insert", "table", Some("t/X"))],
+                vec![],
+                Some(coverage("complete")),
+            ),
+        );
+        for id in ["go", "b"] {
+            summaries.insert(
+                id.to_string(),
+                summary(id, vec![], vec![], Some(coverage("complete"))),
+            );
+        }
+        let no_deps = BTreeSet::new();
+        let spans = compute_transaction_spans(
+            &routines,
+            &no_deps,
+            &reverse,
+            &summaries,
+            &cone_store_of(&summaries),
+            &[],
+            None,
+        );
+        let span = spans
+            .iter()
+            .find(|s| s.commit_routine_id == "b")
+            .expect("a span at b's Commit");
+        assert!(
+            span.routines_in_span.contains(&"go".to_string()),
+            "precondition: the raising routine is in the span: {span:?}"
+        );
+        assert!(
+            span.pending_physical_tables.contains(&"t/X".to_string()),
+            "{span:?}"
+        );
+        assert!(
+            span.pending_order_unknown_tables
+                .contains(&"t/X".to_string()),
+            "{span:?}"
+        );
+    }
+
+    /// ENG-691 (review r2, sol 3): one `FieldRef.SetFilter` on a field of unknown type may raise
+    /// `MakeTextFilter` OR `MakeDateFilter`, never both. The Text subscriber `a` inserts into X,
+    /// the Date subscriber `b` commits: X cannot be pending at `b`'s Commit from this call (the
+    /// two are alternatives, not siblings).
+    ///
+    /// Discrimination (2026-12-19): grouping `add_dispatch_siblings` by site alone (the event
+    /// dropped from the key) fails it (the `!pending_physical_tables.contains("t/X")` assert:
+    /// `t/X` pending at `b`'s Commit); restored, it passes.
+    #[test]
+    fn alternative_platform_events_are_no_siblings() {
+        let routines = vec![
+            routine("go", "procedure"),
+            routine("a", "event-subscriber"),
+            op_commit_routine("b", "event-subscriber", &["b/op"]),
+        ];
+        let raise = |to: &str, event: &str| {
+            let mut e = edge("go", to, "go/cs1");
+            e.kind = "platform-event".to_string();
+            e.operation_id = Some("go/cs1".to_string());
+            e.event_id = Some(event.to_string());
+            e
+        };
+        let graph = graph_from_edges(
+            &["go", "a", "b"],
+            &[
+                raise("a", "p/Codeunit/2000000007/event/maketextfilter"),
+                raise("b", "p/Codeunit/2000000007/event/makedatefilter"),
+            ],
+        );
+        let reverse = build_reverse_call_graph(&graph);
+        let mut summaries: HashMap<String, FullRoutineSummary> = HashMap::new();
+        summaries.insert(
+            "a".to_string(),
+            summary(
+                "a",
+                vec![fact("insert", "table", Some("t/X"))],
+                vec![],
+                Some(coverage("complete")),
+            ),
+        );
+        for id in ["go", "b"] {
+            summaries.insert(
+                id.to_string(),
+                summary(id, vec![], vec![], Some(coverage("complete"))),
+            );
+        }
+        let no_deps = BTreeSet::new();
+        let spans = compute_transaction_spans(
+            &routines,
+            &no_deps,
+            &reverse,
+            &summaries,
+            &cone_store_of(&summaries),
+            &[],
+            None,
+        );
+        let span = spans
+            .iter()
+            .find(|s| s.commit_routine_id == "b")
+            .expect("a span at b's Commit");
+        assert!(
+            span.routines_in_span.contains(&"go".to_string()),
+            "precondition: the raising routine is in the span: {span:?}"
+        );
+        assert!(
+            !span.pending_physical_tables.contains(&"t/X".to_string()),
+            "{span:?}"
+        );
     }
 
     #[test]

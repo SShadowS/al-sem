@@ -1571,6 +1571,17 @@ fn edge_trap(
         | SnapshotGraphEdge::TableEvent { operation_id, .. } => under_asserterror
             .contains(operation_id.as_str())
             .then_some(TrapKind::Asserterror),
+        // ENG-691: a builtin's platform event is raised inside its call: the call's site.
+        SnapshotGraphEdge::PlatformEvent { callsite_id, .. } => under_asserterror
+            .contains(callsite_id.as_str())
+            .then_some(TrapKind::Asserterror),
+        // ENG-691 (review r2): a test's handler runs at whichever UI call reaches it, anywhere
+        // under the test (a callee's `asserterror Message('x')` included), and the
+        // routine-level edge cannot say which. So EVERY handler edge is read as an `asserterror`
+        // crossing: its writes may be rolled back, and nothing past it claims to persist (or to
+        // escape). That gives up persistence claims for handler writes in test code only, and
+        // never claims more than master (no handler edge) did.
+        SnapshotGraphEdge::TestHandler { .. } => Some(TrapKind::Asserterror),
         SnapshotGraphEdge::EventDispatch { event_id, .. } => isolated_events
             .contains(event_id.as_str())
             .then_some(TrapKind::IsolatedEvent),
@@ -1629,12 +1640,28 @@ fn edge_parts(e: &SnapshotGraphEdge) -> Option<(&str, &str, Option<EdgeSite<'_>>
             to,
             operation_id,
             ..
+        }
+        // ENG-691: a test's handler leaves from its synthetic site, which no guard names. It
+        // binds none of the test's arguments.
+        | SnapshotGraphEdge::TestHandler {
+            from,
+            to,
+            operation_id,
+            ..
         } => (
             from,
             to,
             Some(EdgeSite::Guarded(operation_id.as_str())),
             false,
         ),
+        // ENG-691: a platform event leaves from its raising call, guarded by the call's site
+        // (where the call's guards are recorded); it binds none of the call's arguments.
+        SnapshotGraphEdge::PlatformEvent {
+            from,
+            to,
+            callsite_id,
+            ..
+        } => (from, to, cs(callsite_id), false),
         SnapshotGraphEdge::ObjectRunUnresolved { .. } => return None,
     })
     .map(|(f, t, s, b)| (f.as_str(), t.as_str(), s, b))
@@ -2278,7 +2305,11 @@ impl<'a> LiteralReach<'a> {
         // instead (ENG-137): that set drops a site that also has a targeted edge.
         let mut builtin_sites: HashSet<&str> = HashSet::new();
         for e in &model.calls.edges {
-            if let Some(to) = e.to.as_deref() {
+            // ENG-691: a builtin's platform-event subscriber is no callee of its call site (it
+            // takes none of the call's arguments); the snapshot edge carries its reach.
+            if let Some(to) = e.to.as_deref()
+                && e.dispatch_kind != crate::program::model::taxonomy::DispatchKind::PlatformEvent
+            {
                 callees.entry(e.callsite_id.as_str()).or_default().push(to);
             }
             if e.resolution == crate::program::model::taxonomy::Resolution::Builtin {
@@ -4261,8 +4292,13 @@ impl<'a> LiteralReach<'a> {
         w: &PendingWrites<'a>,
         marks: bool,
     ) -> bool {
-        let is_event =
-            |kind: &str| matches!(kind, "event-dispatch" | "table-event" | "implicit-trigger");
+        // ENG-691: a builtin's platform-event subscribers are siblings of one site too.
+        let is_event = |kind: &str| {
+            matches!(
+                kind,
+                "event-dispatch" | "table-event" | "implicit-trigger" | "platform-event"
+            )
+        };
         let out = &self.out[p];
         let (_, site, _, kind) = out[j as usize];
         if !is_event(kind) || site.is_none() {
@@ -5712,6 +5748,64 @@ mod r7_tests {
                  ws:a.al:9"
                     .to_string(),
             ]
+        );
+    }
+}
+
+/// ENG-691 (review r2): EVERY test-handler edge is an `asserterror` crossing (the handler may run
+/// at a UI call under `asserterror`, in the test's own body or in any callee, and the
+/// routine-level edge cannot say which): a handler's write claims no persistence (master had no
+/// handler edge, so made no claim).
+#[cfg(test)]
+mod eng691_handler_trap_tests {
+    use super::*;
+    use crate::engine::l5::test_support::{call_site, routine};
+
+    /// The test's own `asserterror Message('x')`, and a test whose own body holds no
+    /// `asserterror` but calls a helper that runs `asserterror Message('x')` (the callee case):
+    /// both handler edges are trapped.
+    ///
+    /// Discrimination (2026-12-19): mapping `SnapshotGraphEdge::TestHandler` to `None` in
+    /// `edge_trap` (the `_` arm) fails it (the first row: `left: None, right:
+    /// Some(Asserterror)`); trapping it only when the test's own body has an `asserterror` site
+    /// fails it (`the asserterror sits in a callee of the test`: `left: None`); restored, it
+    /// passes.
+    #[test]
+    fn a_handler_edge_is_always_an_asserterror_crossing() {
+        let mut asserting = routine("t", "procedure");
+        let mut msg = call_site("t/cs0", "Message", Vec::new());
+        msg.under_asserterror = Some(true);
+        asserting.call_sites.push(msg);
+        // `u` calls the helper `Helper`, whose own body runs `asserterror Message('x')`.
+        let plain = {
+            let mut r = routine("u", "procedure");
+            r.call_sites.push(call_site("u/cs0", "Helper", Vec::new()));
+            r
+        };
+        let by_stable: HashMap<&str, &ModelRoutine> = [
+            (asserting.stable_routine_id.as_str(), &asserting),
+            (plain.stable_routine_id.as_str(), &plain),
+        ]
+        .into_iter()
+        .collect();
+        let edge = |from: &str| SnapshotGraphEdge::TestHandler {
+            kind: "test-handler",
+            from: from.to_string(),
+            to: "stable::h".to_string(),
+            operation_id: format!("{from}#handler#h@0"),
+            edge_id: "e".to_string(),
+        };
+        let none: HashSet<&str> = HashSet::new();
+        let trap =
+            |from: &str| edge_trap(&edge(from), &by_stable, &FxHashMap::default(), &none, &none);
+        assert_eq!(
+            trap(&asserting.stable_routine_id),
+            Some(TrapKind::Asserterror)
+        );
+        assert_eq!(
+            trap(&plain.stable_routine_id),
+            Some(TrapKind::Asserterror),
+            "the asserterror sits in a callee of the test"
         );
     }
 }

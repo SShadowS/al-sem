@@ -1207,7 +1207,8 @@ fn row_key(row: &ModelRoutine) -> usize {
 fn label_of(kind: &str, trap: Option<TrapKind>) -> &'static str {
     match (kind, trap) {
         (_, Some(TrapKind::IsolatedEvent)) => "isolated-subscriber",
-        ("event-dispatch", _) => "through-event",
+        // ENG-691: a builtin's platform event dispatches to its subscriber too.
+        ("event-dispatch" | "platform-event", _) => "through-event",
         ("object-run-resolved", _) => "through-object-run",
         ("implicit-trigger" | "table-event", _) => "through-trigger",
         _ => "through-callee",
@@ -2257,6 +2258,8 @@ fn site_co_edges<'a>(w: &mut Walk<'a, '_>, s: &Step<'a>) {
                     *kind,
                     "implicit-trigger"
                         | "table-event"
+                        // ENG-691: a builtin's other platform-event subscribers.
+                        | "platform-event"
                         | "object-run-resolved"
                         | "variable-typed-call"
                 )

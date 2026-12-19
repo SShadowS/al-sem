@@ -620,9 +620,16 @@ fn own_keys(
         let Some(to) = e.to.as_deref() else {
             continue;
         };
+        // ENG-691: a builtin's platform-event subscriber and a test's handler are no own call
+        // site of the routine (the platform and the test runner run them); the cone keys see
+        // what they reach.
         if matches!(
             e.dispatch_kind,
-            DispatchKind::Builtin | DispatchKind::ImplicitTrigger | DispatchKind::TableEvent
+            DispatchKind::Builtin
+                | DispatchKind::ImplicitTrigger
+                | DispatchKind::TableEvent
+                | DispatchKind::PlatformEvent
+                | DispatchKind::TestHandler
         ) || !seen.insert((e.callsite_id.as_str(), to))
         {
             continue;

@@ -1529,6 +1529,10 @@ pub(crate) fn capability_via_for_edge_kind(kind: &str) -> &'static str {
         "object-run-resolved" | "object-run-unresolved" => "object-run",
         // F1: a platform table event's subscriber runs by event dispatch.
         "event-dispatch" | "table-event" => "event-dispatch",
+        // ENG-691: a builtin's platform event runs its subscriber by event dispatch; the test
+        // runner runs a handler as the test's own code (a call).
+        "platform-event" => "event-dispatch",
+        "test-handler" => "call",
         "implicit-trigger" => "implicit-trigger",
         "dependency-export" => "dependency",
         _ => "call",
