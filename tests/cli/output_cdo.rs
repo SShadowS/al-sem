@@ -628,11 +628,18 @@ fn cdo_every_spilled_answer_carries_a_small_summary() {
 /// one routine display) from 1,310,000 / 760,000: IssueReminder measured
 /// 1,347,484 bytes whole and 798,800 core (+4.2% / +7.3%). The owner's
 /// ratchet: accepted by the owner on 2026-11-06 as the new budget.
+///
+/// Core raised 2026-12-19 (ENG-691, the AL a builtin hands over) from 820,000:
+/// new conditional platform-event crossings into the System App's `Filter
+/// Tokens Impl.` (`DoMake*Filter`, from workspace `SetFilter` calls whose text
+/// is unseen) and into CTS-CDN code (its `Round` and `SetFilter` calls) add
+/// entries; IssueReminder's core measured 817,815 -> 831,513 (+1.67 %), whole
+/// 886,319. Approved by the orchestrator (2026-12-19), ~1 % margin.
 #[test]
 fn cdo_digest_json_fits_its_size_budgets() {
     let Some(a) = cdo_answers() else { return };
     const WHOLE: usize = 1_380_000;
-    const CORE: usize = 820_000;
+    const CORE: usize = 840_000;
     fn strip(v: &mut Value) {
         match v {
             Value::Object(m) => {

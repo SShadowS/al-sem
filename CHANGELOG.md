@@ -206,6 +206,16 @@ because `scripts/cdo-gate` is itself keyed by content.
     loss. And a crossing from a `Rec.SetFilter` raise (keyed by its record operation) printed
     `entered at` with no place in explain and digest, while the counts counted it; the digest
     now places it at the operation.
+  - CDO's `explain`, `query effects` and `digest` answers for IssueReminder and RunReportID
+    (`output_cdo` goldens) move by counts only, plus one effect type, from the new conditional
+    crossings into the System App's `Filter Tokens Impl.` (`DoMake*Filter`, reached from
+    workspace `SetFilter` calls whose filter text is unseen) and into CTS-CDN code: dependency
+    routines entered 47 -> 52 at 55 -> 68 calls (IssueReminder), UI places 19 -> 35 and error
+    places 292 -> 304, all beyond those dependency routines; `SendNetworkDocument` gains
+    `UI_MESSAGE`. The "not raised" count of try calls' write-refusal errors drops 11 -> 9:
+    two try calls now may reach code that writes, so their write-refusal error may be raised.
+    The digest core budget rises 820,000 -> 840,000 bytes (IssueReminder 817,815 -> 831,513)
+    and round-2 c25's 391,000 -> 398,000 (394,082).
 
 ### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
 
