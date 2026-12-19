@@ -26,6 +26,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matched to its statement by a tag comment. Hashing the raw site ordinals (fingerprints
   before ENG-28) turns the cases that depend on site keys red.
 
+### Fixed (TLS-406: a `cdo-gate --summary=` replay keeps the speed phase whose status was lost)
+
+- A replay decided whether a run had a speed phase only from `speed.status`. When that
+  one write failed (a full disk, a lost write) and the test phases passed, the live run
+  FAILed with speed "missing", but its replay left speed out and said PASS. A run with a
+  speed phase now writes `speed.required` before its builds start (a failed write
+  refuses, nothing built), and a replay counts the phase when either file is there; a
+  run from before this change keeps the old rule. Test:
+  `skip_proven::lost_speed_status_still_fails_its_replay`, red on the old script.
+- (TLS-407) `skip_proven::non_linux_replay_keeps_not_judged` now also checks the
+  "not judged" marker's exact bytes, since the replay prints the same line for an empty
+  or unreadable marker.
+
 ### Fixed (TLS-404: `cdo-gate` writes its "not judged" marker on every system, and two TLS-401 guards get tests of their own)
 
 - On a system that does not count memory kills (not Linux), `cdo-gate` wrote no

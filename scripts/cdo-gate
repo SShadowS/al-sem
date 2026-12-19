@@ -2221,10 +2221,12 @@ if [[ "$layout_only" == 1 ]]; then
     exit 0
 fi
 
-# A past run's summary: the run had a speed phase when it left a status for one.
+# A past run's summary: the run had a speed phase when it recorded one at its
+# start (⟨TLS-406⟩ speed.required), or, for a run from before that, when it left
+# a status for one.
 if [[ -n "$summary_dir" ]]; then
     logs="$summary_dir"
-    [[ -f "$logs/speed.status" ]] && speed=1 || speed=0
+    [[ -f "$logs/speed.required" || -f "$logs/speed.status" ]] && speed=1 || speed=0
     [[ -f "$logs/speed-skipped" ]] && speed_skipped=$(cat "$logs/speed-skipped")
     if [[ -e "$logs/memory-kill" ]]; then
         oom_said=$(cat "$logs/memory-kill" 2>/dev/null)
@@ -2756,6 +2758,14 @@ if [[ "$speed" -eq 1 ]]; then
         speed=0
         echo "$speed_skipped" > "$logs/speed-skipped"
     fi
+fi
+# ⟨TLS-406⟩ That this run has a speed phase, recorded before its build starts:
+# a `--summary=` puts `speed` in its phases by this file, so a speed status that
+# was never written (a failed write, a run killed in the build) fails the replay
+# as it fails the run, instead of dropping the phase from the verdict.
+if [[ "$speed" -eq 1 ]] && ! : >"$logs/speed.required"; then
+    echo "cdo-gate: FAIL: cannot write $logs/speed.required; nothing was built"
+    exit 1
 fi
 oom_start || exit 1
 # ⟨TLS-308⟩ The cdo folder is checked (and reset after a new boot or on an empty
