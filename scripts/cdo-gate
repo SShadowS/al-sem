@@ -804,7 +804,7 @@ pass_listing() {
             { pass_fail="cannot read the executable $path"; return 1; }
         lines+="$role $path $h"$'\n'
     done <<<"$roles"
-    printf '%s' "$lines" | LC_ALL=C sort >"$1"
+    printf '%s' "$lines" | LC_ALL=C sort >"$1" || { pass_fail="cannot write the cargo listing to $1"; return 1; }
 }
 # `<out>`: the context every phase shares (section 4). Sets pass_grammar and
 # pass_ws_top, the ctime walk's roots.
@@ -1649,12 +1649,13 @@ pass_recheck() {
         echo "tracked files were modified: $(head -n 3 <<<"$touched" | paste -sd ' ' -)"
         return
     fi
-    pass_listing "$logs/pass/bins.end" || { echo "$pass_fail"; return; }
+    # ⟨TLS-401⟩ A failure never prints an empty line, which reads as "nothing moved".
+    pass_listing "$logs/pass/bins.end" || { echo "${pass_fail:-the cargo listing at the end failed}"; return; }
     cmp -s "$logs/pass/bins" "$logs/pass/bins.end" || {
         echo "the cargo listing changed: $(comm -13 "$logs/pass/bins" "$logs/pass/bins.end" | head -n 1)"
         return
     }
-    pass_ctx "$logs/pass/ctx.end" || { echo "$pass_fail"; return; }
+    pass_ctx "$logs/pass/ctx.end" || { echo "${pass_fail:-the context at the end failed}"; return; }
     cmp -s "$logs/pass/ctx" "$logs/pass/ctx.end" || {
         local added removed
         added=$(grep -vxF -f "$logs/pass/ctx" "$logs/pass/ctx.end" | head -n 1)
@@ -3112,7 +3113,7 @@ if [[ -z "$pass_off" ]]; then
     # A recheck that did not finish (killed, or a failed fork) is no "nothing moved".
     pass_moved=$(pass_recheck) || pass_moved=${pass_moved:-the end revalidation did not finish}
     printf '%s' "${pass_moved:+$pass_moved$'\n'}" >"$logs/pass/recheck" ||
-        pass_moved_unstored="cannot store the end revalidation in $logs/pass/recheck: --summary of this run cannot judge it"
+        pass_moved_unstored="cannot store the end revalidation in $logs/pass/recheck (a run that skipped replays as not judged)"
 fi
 
 # ⟨TLS-308⟩ A lost holder stops here (exit 2): no pass record for phases run unheld.
@@ -3140,7 +3141,18 @@ else
 fi
 # ⟨TLS-308⟩ Ended normally (any verdict): this entry's in-flight record goes.
 heal_done
+# ⟨TLS-401⟩ A run that skipped and could not store its end revalidation is no pass
+# to a replay either: it keeps the marker, which then says why (or, if that write
+# fails too, its first "not judged").
+keep_marker=""
+if [[ -n "$pass_moved_unstored" ]] && { ((pass_skipped)) || pass_skipped_file; }; then
+    keep_marker=1
+    # A memory-kill reason already there stays (it FAILs the replay too).
+    [[ -n "$oom_said" ]] ||
+        echo "cdo-gate: FAIL: the end revalidation of a run that skipped phases was not stored: not judged. Re-run it." \
+            >"$logs/memory-kill"
+fi
 # ⟨TLS-322⟩ Last: a run stopped before this line never replays as a pass.
-[[ -n "$oom_said" ]] || rm -f "$logs/memory-kill" \
+[[ -n "$oom_said" || -n "$keep_marker" ]] || rm -f "$logs/memory-kill" \
     || echo "cdo-gate: warning: cannot remove $logs/memory-kill: --summary will say this run was not judged"
 exit "$rc"

@@ -11,18 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A failed copy could turn a moved run into a PASS.** After the last phase, the gate asks
   whether any input moved during the run. The answer went to `pass/recheck`, and was copied to
-  `inputs-moved` when a phase had been skipped. The summary FAILed only if `inputs-moved` existed.
+  `inputs-moved` when a phase had been skipped. The summary FAILed only if `inputs-moved` was a
+  non-empty file.
   So when a phase skipped, a running phase changed an input, and the `cp` failed (a full disk, a
   write error), the gate said PASS.
 - **A failed store could let a moved run record.** `pass_record` wrote no record only if
   `pass/recheck` was a non-empty file. A failed or empty write let it record for moved inputs.
 - Now the answer is kept in memory (`pass_moved`), and the verdict, `pass_record` and the inputs
-  report read it. A recheck that did not finish (a nonzero status) counts as a move.
+  report read it. A recheck that did not finish (a nonzero status), or a recheck step that
+  failed without a reason (the end's cargo listing could not be written), counts as a move.
   `pass/recheck` is only the answer's stored copy, written checked. If it cannot be stored, the
-  live verdict is still right, and a live run warns that `--summary=` cannot judge it. The copy
-  to `inputs-moved` is gone. The replay (`--summary=`) reads `pass/recheck` beside a skipped
-  phase. A stored copy it cannot read FAILs the replay, and so does an older run folder's
-  `inputs-moved`, even an unreadable one.
+  live verdict is still right and the run warns. A run that skipped phases then also keeps its
+  "not judged" marker (`memory-kill`), so its replay FAILs with that reason, whatever the
+  failed store left. The copy to `inputs-moved` is gone. The replay (`--summary=`) reads
+  `pass/recheck` beside a skipped phase. A stored copy it cannot read FAILs the replay, and so
+  does an older run folder's `inputs-moved`, even an unreadable one.
 - **The phase key** must now be a whole sha256 and be written to `pass/<phase>.key`. Otherwise
   the phase runs with `no ctx: cannot make or write the phase key`. Before, a phase whose key
   file could not be written skipped on the key held in memory: not a wrong skip, but its key
@@ -33,8 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a glob, which a `[` in the logs path would break. A missing or empty `.skipped` file already
   fails its phase ("no test ran"), so this guards the run's reason ("inputs moved"), not its
   verdict.
-- Nine tests in `tests/tooling/skip_proven.rs`: a failed copy, a failed store (with a skip, and
-  without one), a phase key that cannot be written, a malformed phase key, skip files that are
+- Ten tests in `tests/tooling/skip_proven.rs`: a failed copy, a failed store (with a skip, and
+  without one), a failed write of the end's cargo listing, a phase key that cannot be written, a malformed phase key, skip files that are
   gone (sequential), empty skip files from lane 2 (parallel), an old run folder's replay, and a
   replay from a folder whose path holds `[x]`. The
   first three reproduce the fault on the old script: a PASS, a PASS, and 6 records for a moved

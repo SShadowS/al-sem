@@ -1731,6 +1731,38 @@ fn failed_recheck_store_still_fails() {
     let again = replay(&fx, &r.logs());
     assert_eq!(again.code, Some(1), "{}", again.text);
     assert!(again.text.contains("cannot be read"), "{}", again.text);
+    // (Opus r1 P2) The run kept its "not judged" marker, which says why.
+    assert!(
+        again.text.contains("was not stored: not judged"),
+        "{}",
+        again.text
+    );
+}
+
+/// ⟨TLS-401⟩ 2b (Opus r1 P1). A recheck whose cargo listing cannot be written at
+/// the end is no "nothing moved": `pass_listing` set no reason, so the recheck
+/// printed an empty line, which `$(…)` read as nothing. A run that skipped then
+/// FAILs. Proof: the listing write's check and the recheck's default reason both
+/// dropped -> red (a PASS).
+#[test]
+fn failed_end_listing_write_fails_a_skip() {
+    let fx = Fx::new();
+    fx.record();
+    plant_dir_in_pass(&fx, "bins.end");
+    let r = fx.gate(&["--skip-proven"], &[]);
+    assert_eq!(
+        r.skipped().len(),
+        6,
+        "precondition, all skipped: {}",
+        r.text
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(MOVED), "{}", r.text);
+    assert!(
+        r.text.contains("cannot write the cargo listing"),
+        "{}",
+        r.text
+    );
 }
 
 /// ⟨TLS-401⟩ 3. A run with no skip whose inputs moved and whose end recheck
@@ -1756,6 +1788,10 @@ fn failed_recheck_store_records_nothing() {
         r.text
     );
     assert_eq!(end_of(&fx, &r)["inputs_moved"], true, "{}", r.text);
+    // Nothing skipped: the run's verdict does not depend on the lost answer, so
+    // it drops its marker, and the replay gives the live verdict.
+    let again = replay(&fx, &r.logs());
+    assert_eq!(again.code, r.code, "{}\n---\n{}", r.text, again.text);
 }
 
 /// ⟨TLS-401⟩ 4. A phase whose key cannot be written runs ("no ctx"), the others
@@ -1780,8 +1816,10 @@ fn failed_key_write_runs_the_phase() {
 
 /// ⟨TLS-401⟩ 4b (sol r1). A phase key that is no whole sha256 gives every phase
 /// no ctx: a stub `sha256sum` prints a short digest for the key's own input (the
-/// parts text, which starts `in=`); every other hash stays real. Proof: the
-/// 64-hex check dropped -> red (the phases run on a plain miss instead).
+/// parts text, which starts `in=`; the report-only inputs key's text starts so
+/// too, and gets the same short digest, which only that report sees). Every
+/// other hash stays real. Proof: the 64-hex check dropped -> red (the phases run
+/// on a plain miss instead).
 #[test]
 fn malformed_key_runs_every_phase() {
     let fx = Fx::new();
