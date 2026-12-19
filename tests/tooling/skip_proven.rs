@@ -1979,6 +1979,107 @@ fn old_run_folder_replays_its_moved_verdict() {
     assert!(old.text.contains(MOVED), "{}", old.text);
 }
 
+/// ⟨TLS-401⟩ 9 (sol r2 P1-a). A moved run's stored answer that is a readable
+/// file but whose read fails (an EIO; here a stub `head` that fails on that path
+/// only) replays as a FAIL, not as "nothing moved". Proof: the read's status
+/// check dropped -> red (a PASS).
+#[test]
+fn failed_replay_read_still_fails() {
+    let fx = Fx::new();
+    fx.record();
+    let r = moved_skip_run(&fx);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    let dir = fx.root.join("replay-bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    let real_head = real("head", &dir);
+    exe(
+        &dir.join("head"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *'/pass/recheck') exit 1 ;; esac\nexec '{}' \"$@\"\n",
+            real_head.display()
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = crate::clean_env::command("bash")
+        .arg(fx.repo().join("scripts/cdo-gate"))
+        .arg(format!("--summary={}", r.logs().display()))
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("cannot be read"), "{text}");
+}
+
+/// A stub `git` that, on the `nth` checkout clean check (counted from now in
+/// the returned file), kills the subshell running `pass_repo_clean` before it
+/// prints: its `$(…)` then ends with no output and a nonzero status.
+fn kill_clean_check(fx: &Fx, nth: u32) -> PathBuf {
+    let bin = fx.root.join("stub/bin");
+    let real_git = real("git", &bin);
+    let count = fx.root.join("clean-checks");
+    exe(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *'status --porcelain --ignored --untracked-files=all -- :/'*)\n\
+             echo x >> '{c}'\n\
+             if [ \"$(wc -l < '{c}')\" -eq {nth} ]; then kill -9 $PPID; exit 1; fi ;;\nesac\n\
+             exec '{g}' \"$@\"\n",
+            c = count.display(),
+            g = real_git.display()
+        ),
+    );
+    count
+}
+
+/// ⟨TLS-401⟩ 11. The START's clean check killed before it prints is no clean
+/// tree either: the run skips nothing and records nothing. Before, it read as
+/// clean, so a checkout with a stray file could skip in this run alone. Proof:
+/// the status check on pass_prepare's `why=$(pass_repo_clean)` dropped -> red.
+#[test]
+fn killed_start_clean_check_skips_nothing() {
+    let fx = Fx::new();
+    fx.record();
+    kill_clean_check(&fx, 1);
+    refuses_under_fault(&fx, &[], "the clean check did not finish");
+}
+
+/// ⟨TLS-401⟩ 10 (sol r2 P1-c). The end's clean check killed before it prints
+/// (here a stub `git` kills its caller's subshell on the second clean check) is
+/// no clean tree: a run that skipped FAILs. Before, the empty answer read as
+/// clean and, nothing else having moved, the run PASSed. Proof: the status
+/// check on `why=$(pass_repo_clean)` dropped -> red (a PASS).
+#[test]
+fn killed_end_clean_check_fails_a_skip() {
+    let fx = Fx::new();
+    fx.record();
+    let count = kill_clean_check(&fx, 2);
+    let r = fx.gate(&["--skip-proven"], &[]);
+    assert_eq!(
+        r.skipped().len(),
+        6,
+        "precondition, all skipped: {}",
+        r.text
+    );
+    assert_eq!(
+        std::fs::read_to_string(&count).unwrap().lines().count(),
+        2,
+        "precondition, two clean checks: {}",
+        r.text
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(MOVED), "{}", r.text);
+    assert!(
+        r.text.contains("the clean check at the end did not finish"),
+        "{}",
+        r.text
+    );
+}
+
 /// ⟨TLS-401⟩ 8 (sol r1 P1-b). A moved run's folder, archived under a path with
 /// `[x]` in it, still replays as a FAIL: the skip entries are found by name, not
 /// by a glob that reads `[x]` as a pattern. Proof: pass_skipped_file put back to

@@ -1554,7 +1554,8 @@ pass_prepare() {
     local why p
     [[ -z "$pass_off" ]] || return 0
     pass_tree=$(git -C "$repo" rev-parse 'HEAD^{tree}' 2>/dev/null) || { pass_off="no git checkout"; return 0; }
-    why=$(pass_repo_clean)
+    # ⟨TLS-401⟩ A clean check that did not finish is no clean tree.
+    why=$(pass_repo_clean) || why=${why:-the clean check did not finish}
     [[ -z "$why" ]] || { pass_off=$why; return 0; }
     pass_listing "$logs/pass/bins" || { pass_off=$pass_fail; return 0; }
     pass_ctx "$logs/pass/ctx" || { pass_off=$pass_fail; return 0; }
@@ -1642,7 +1643,8 @@ pass_walk() {
 # skipped): why the inputs moved during the run, or nothing.
 pass_recheck() {
     local why touched
-    why=$(pass_repo_clean)
+    # ⟨TLS-401⟩ A clean check that did not finish is no clean tree.
+    why=$(pass_repo_clean) || why=${why:-the clean check at the end did not finish}
     [[ -z "$why" ]] || { echo "$why"; return; }
     [[ "$(git -C "$repo" rev-parse 'HEAD^{tree}' 2>/dev/null)" == "$pass_tree" ]] || { echo "HEAD moved"; return; }
     if ! touched=$(presubmit_touched) || [[ -n "$touched" ]]; then
@@ -1920,7 +1922,7 @@ summarize() {
             moved=${moved:-its inputs-moved cannot be read}
         elif pass_skipped_file && [[ -e "$r" || -L "$r" ]]; then
             if [[ -f "$r" && -r "$r" ]]; then
-                moved=$(head -n 1 "$r")
+                moved=$(head -n 1 "$r") || moved="the stored end revalidation ($r) cannot be read"
             else
                 moved="the stored end revalidation ($r) cannot be read"
             fi
