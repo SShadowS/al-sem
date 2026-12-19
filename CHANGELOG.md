@@ -82,6 +82,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     routine). Speed (`cdo-speed`, CDO, against 2717e25fc): PASS; instructions x1.0004 (model
     build) and x0.9985 (round total); peak memory x1.015.
 
+### Fixed (ENG-720: d10 fires only where a loop's own write moves its record, as measured)
+
+- d10 (`d10-self-modifying-loop`) fired on every `Modify`, `ModifyAll`, `Validate`, `Delete`,
+  `DeleteAll` or `Rename` of the record whose `Next()` drives the loop, so the documented safe pattern
+  (`FindSet(true)`, change a field, `Modify`) read as a high finding (CentralGauge Q-6). Measured on
+  BC 28.4 Linux (`/work/.al-sem/engine-notes/eng720/probe/RESULTS.md`: 29 scenarios, 300 rows, and
+  1000 committed rows; to be confirmed on a Windows Cronus): `Next()` continues from the record's
+  position in the CURRENT key's order. A field that only leaves the loop's filter is safe in every
+  direction and step probed (300 of 300 and 1000 of 1000 rows visited once); a field of the current
+  key skips the rest of the set (999 of 1000 rows missed), the key's second member too (269 of 300);
+  `Delete` of the current record is safe; `Rename`, `DeleteAll` and `ModifyAll` of a filter field end
+  or reorder the loop; a primary-key field assigned before `Modify` is a runtime error.
+- d10 now fires when a field the loop changes on that record is in the key it walks (every member of
+  the key its `SetCurrentKey` selects, its arguments, and the primary key), for a primary-key write
+  before `Modify` (its own text: a runtime error), `Rename`, `DeleteAll`, and `ModifyAll` of a filter
+  or key field. It no longer fires on a filtered-only field, a plain field, `Delete`, or `ModifyAll`
+  of a plain field. Each finding text names the safe shape and why this one is not.
+- Whatever the engine cannot see keeps the old firing: the key of a parameter, global or implicit
+  `Rec` (the caller's), a record copied (`Copy` carries the key; `R := Other` does not, measured) or
+  passed to a call, writes inside `with`, a whole-record assignment, `Clear`/`Init`/`TransferFields`,
+  a `Validate` or `ModifyAll` field that is not a literal, a conditional or unresolved key, and the
+  fields written by the triggers and subscribers the operation runs (`OnValidate` in the table and
+  its extensions, `OnBefore/AfterValidateEvent`, `OnModify`, `OnBeforeModifyEvent`) when one of them
+  makes a call or the engine cannot read it. A loop body that re-reads, re-filters or advances its
+  own record (`Get`, `Find`, `Reset`, `SetRange`, a `Next` besides the loop's own advance in its
+  `until` or `while` condition; not measured, ENG-726) keeps firing too, with its own text.
+- **The narrowing applies only to loops over the workspace's own tables.** The trigger and
+  subscriber writes come from the model's trigger and table-event call edges, which exist only for
+  workspace code: a dependency's routes are no edge, and an app loaded from symbols only carries no
+  trigger. So a loop over another app's table (Customer, Sales Header, Item...) keeps the old firing,
+  its finding saying "the engine cannot see this table's triggers and subscribers"; ENG-731 reads
+  dependency triggers to narrow those too. A workspace table's effects count as all seen only when
+  no loaded app depends on the workspace (every `.app` in the package folders is loaded, and one
+  that sees the workspace app may subscribe to its tables, unread from symbols), the workspace app
+  and the program's table scope are known, and no code was lost to a parse error anywhere (a lost
+  subscriber may run here); otherwise the finding says which. Inside a trigger or subscriber, a
+  call, a record operation that may change the record (another field's `Validate`, `Init`,
+  `TransferFields`, `Get`) or a whole-record assignment makes its effect not known; a write counts
+  on the record the operation runs on (a trigger's `Rec`, a subscriber's first parameter), not its
+  `xRec` or a local. `Modify`/`ModifyAll` also set `SystemModifiedAt`/`SystemModifiedBy`, which a
+  key may name, and `CalcSums` in the loop overwrites the summed fields. A call takes the record
+  through a `var` (or `Variant`) parameter of a workspace procedure, or as a field a platform
+  method may write (the AL compiler's own table of `var` parameters, `platform_writes`, e.g.
+  `UploadIntoStream`'s file name); a field read by `Message`/`Format`, a by-value parameter and a
+  read-only record method such as `FieldCaption` do not. d10 declares no new need.
+- **On CDO and DO the narrowing is on**: neither has an app that depends on it, lost code or an
+  unknown scope (no kept finding gives those reasons), so it helps those workspaces, not only
+  small ones like CentralGauge's.
+- Golden moves: `ws-d10-self-mod`'s finding text (its table declares no keys, so the key is not
+  known); `ws-rollup-multi-detector`'s terminal rollup, 3 to 2 detectors agree (its loop sets a plain
+  field); the `ids_parent_baseline` record re-minted for 15 removed d10 findings (`ws-d56` 1, `ws-d60`
+  13, `ws-rollup-multi-detector` 1); `tests/ir-l2-goldens/l2_features.snapshot`, 110 routine hashes,
+  because each loop now carries `PLoop::condition_ops` (the record operations of a `while` loop's own
+  condition; never serialized, printed by the snapshot's Debug): with that field removed, all 1,160
+  routines hash to their committed values. TLS-403's fingerprint-edit fixture needs d10 to fire, and
+  its loop changed a field in no key; it now walks a key on that field (`SetCurrentKey(Qty)`).
+- d10 never fired on an `Insert` into the iterating table and still does not; rows inserted ahead of
+  the cursor are visited (measured), which ENG-725 takes up. ENG-726 (a `Get`/`Find` on the driver
+  inside its loop) and ENG-727 (a second variable moving the row) are carded, as are ENG-731
+  (dependency tables) and ENG-732 (`Delete(true)` trigger writes, quoted spellings, `#if`-split
+  triggers).
+- Tests: `cli_eng720_d10_key_moves` (36 firing rows with their kind of finding, 10 safe loops that
+  must not fire, a dependency-table test and a lost-subscriber / app-above test); one discrimination
+  proof per guard (32 breaks, each failing exactly its rows). Measured against `27e950baa`
+  (`cdo-before-after`): only d10 moved, by removals only; CDO primary 75 to 42 and all 343 to 284,
+  DO primary 73 to 40 and all 339 to 280; 0 added; call graph and dependency-bodies statistics
+  identical. Kept on CDO primary: 32 key not known (12 the record passed to a call, 10 the caller's
+  key, 9 a `RecordRef`), 6 dependency tables, 2 repositions, 2 writes not known. A sampled triage
+  against CDO source: 15 of 15 removed findings correct; the 10 kept loops all safe in fact, 5 with a
+  reason that is weaker than it reads (ENG-735: `RecRef.GetTable` read as changing the record;
+  ENG-736: a single-key table's parameter, a loop that changes no field). cdo-speed: PASS, model
+  build instructions x1.0005, round total x1.0007, peak memory x1.004.
+
 ### Fixed (ENG-706: a bare call keeps its maybe-absent procedure beside what the search finds)
 
 - A bare call `Name(...)` whose procedure may be absent from the call's build (its file sets its

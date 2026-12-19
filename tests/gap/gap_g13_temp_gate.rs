@@ -43,8 +43,9 @@ fn al(name: &str, body: &str) -> (String, String) {
 // --- d10: self-modifying loop ------------------------------------------------
 
 /// `repeat ... until Buf.Next() = 0` over a TEMPORARY record doing
-/// `Buf.Delete()` on the iterating record → an in-memory cursor self-modify,
-/// no SQL cursor to corrupt → NO d10 finding.
+/// `Buf.DeleteAll()` on the iterating record → an in-memory cursor self-modify,
+/// no SQL cursor to corrupt → NO d10 finding. (ENG-720: `DeleteAll`, which ends a physical
+/// loop, measured; a plain `Delete` of the current record is safe on a physical one too.)
 #[test]
 fn d10_temp_iterating_record_suppressed() {
     let src = r#"
@@ -62,7 +63,7 @@ codeunit 50131 "G13 D10 Temp"
     begin
         if Buf.FindSet() then
             repeat
-                Buf.Delete();
+                Buf.DeleteAll();
             until Buf.Next() = 0;
     end;
 }
@@ -97,7 +98,7 @@ codeunit 50132 "G13 D10 Phys"
     begin
         if Line.FindSet() then
             repeat
-                Line.Delete();
+                Line.DeleteAll();
             until Line.Next() = 0;
     end;
 }
