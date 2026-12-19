@@ -1726,6 +1726,11 @@ fn failed_recheck_store_still_fails() {
         "{}",
         r.text
     );
+    assert_eq!(end_of(&fx, &r)["inputs_moved"], true, "{}", r.text);
+    // (sol r1) The replay cannot read the stored answer: a FAIL, never a PASS.
+    let again = replay(&fx, &r.logs());
+    assert_eq!(again.code, Some(1), "{}", again.text);
+    assert!(again.text.contains("cannot be read"), "{}", again.text);
 }
 
 /// ⟨TLS-401⟩ 3. A run with no skip whose inputs moved and whose end recheck
@@ -1744,7 +1749,13 @@ fn failed_recheck_store_records_nothing() {
     );
     let r = fx.gate(&[], &[("STUB_ON", "--exact"), ("STUB_DO", &act)]);
     assert!(fx.records().is_empty(), "recorded: {}", r.text);
-    assert!(r.text.contains("cdo-gate: no pass record: "), "{}", r.text);
+    assert!(
+        r.text
+            .contains("cdo-gate: no pass record: the context changed"),
+        "{}",
+        r.text
+    );
+    assert_eq!(end_of(&fx, &r)["inputs_moved"], true, "{}", r.text);
 }
 
 /// ⟨TLS-401⟩ 4. A phase whose key cannot be written runs ("no ctx"), the others
@@ -1761,10 +1772,42 @@ fn failed_key_write_runs_the_phase() {
     assert!(!r.skipped().contains(&"lsp".to_string()), "{}", r.text);
     assert_eq!(
         r.why("lsp").as_deref(),
-        Some("no ctx: cannot write the phase key"),
+        Some("no ctx: cannot make or write the phase key"),
         "{}",
         r.text
     );
+}
+
+/// ⟨TLS-401⟩ 4b (sol r1). A phase key that is no whole sha256 gives every phase
+/// no ctx: a stub `sha256sum` prints a short digest for the key's own input (the
+/// parts text, which starts `in=`); every other hash stays real. Proof: the
+/// 64-hex check dropped -> red (the phases run on a plain miss instead).
+#[test]
+fn malformed_key_runs_every_phase() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    let real_sum = real("sha256sum", &bin);
+    exe(
+        &bin.join("sha256sum"),
+        &format!(
+            "#!/bin/sh\n[ $# -eq 0 ] || exec '{s}' \"$@\"\n\
+             t=$(mktemp) || exit 1\ncat >\"$t\"\n\
+             if [ \"$(head -c 3 \"$t\")\" = in= ]; then echo 'abc  -'; rc=0;\n\
+             else '{s}' <\"$t\"; rc=$?; fi\nrm -f \"$t\"\nexit $rc\n",
+            s = real_sum.display()
+        ),
+    );
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    for p in PHASES {
+        assert_eq!(
+            r.why(p).as_deref(),
+            Some("no ctx: cannot make or write the phase key"),
+            "{p}: {}",
+            r.text
+        );
+    }
 }
 
 /// The `.skipped` entries of every run folder of `fx`, as a shell glob.
@@ -1775,8 +1818,9 @@ fn skip_files_glob(fx: &Fx) -> String {
 /// ⟨TLS-401⟩ 6. A sequential moved run whose `.skipped` files are gone (a write
 /// that left no entry) still FAILs: the live verdict knows its skips from memory
 /// (`pass_skipped`). lib_cdo runs last; it moves a tracked file and removes the
-/// five earlier skips' files. Proof: `((pass_skipped)) ||` dropped from the
-/// verdict -> red (a PASS).
+/// five earlier skips' files. The run FAILs anyway (a phase with no skip file is
+/// "no test ran"); this pins its reason. Proof: `((pass_skipped)) ||` dropped
+/// from the verdict -> red (the "inputs moved" line is missing).
 #[test]
 fn lost_skip_files_still_fail_a_moved_run() {
     let fx = Fx::new();
@@ -1813,8 +1857,9 @@ fn lost_skip_files_still_fail_a_moved_run() {
 /// its skips reach the verdict only as `.skipped` entries; an EMPTY one (a write
 /// that failed part way) still counts. The output phases run (a new `cli`) in the
 /// main shell, lane 2 skips three phases, and lib_cdo, last in lane 2, moves a
-/// tracked file and empties those three files. Proof: the file side narrowed to
-/// non-empty files -> red (a PASS).
+/// tracked file and empties those three files. The run FAILs anyway (an empty
+/// skip file is "no test ran"); this pins its reason. Proof: the file side
+/// narrowed to non-empty files -> red (the "inputs moved" line is missing).
 #[test]
 fn empty_lane2_skip_files_still_fail_a_moved_run() {
     let fx = Fx::new();
@@ -1894,6 +1939,31 @@ fn old_run_folder_replays_its_moved_verdict() {
     let old = replay(&fx, &logs);
     assert_eq!(old.code, Some(1), "{}", old.text);
     assert!(old.text.contains(MOVED), "{}", old.text);
+}
+
+/// ⟨TLS-401⟩ 8 (sol r1 P1-b). A moved run's folder, archived under a path with
+/// `[x]` in it, still replays as a FAIL: the skip entries are found by name, not
+/// by a glob that reads `[x]` as a pattern. Proof: pass_skipped_file put back to
+/// `compgen -G "$logs/*.skipped"` -> red (a PASS).
+#[test]
+fn moved_run_replays_from_a_bracketed_folder() {
+    let fx = Fx::new();
+    fx.record();
+    let r = moved_skip_run(&fx);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    let archive = fx.root.join("a[x]b");
+    std::fs::create_dir_all(&archive).unwrap();
+    let copy = archive.join("run");
+    let cp = std::process::Command::new("cp")
+        .arg("-a")
+        .arg(r.logs())
+        .arg(&copy)
+        .status()
+        .unwrap();
+    assert!(cp.success());
+    let again = replay(&fx, &copy);
+    assert_eq!(again.code, Some(1), "{}", again.text);
+    assert!(again.text.contains(MOVED), "{}", again.text);
 }
 
 /// Section 10: the command is keyed at the phase's start, without the layout: a

@@ -1601,7 +1601,7 @@ pass_phase() { # <phase> <argv>...
     # ⟨TLS-401⟩ The key is a whole sha256, written checked; else no ctx.
     elif ! key=$(pass_sha <"$logs/pass/$name.parts") || [[ ! "$key" =~ ^[0-9a-f]{64}$ ]] ||
         ! echo "$key" >"$logs/pass/$name.key"; then
-        why="no ctx: cannot write the phase key"
+        why="no ctx: cannot make or write the phase key"
     else
         if ((skip_proven)) && rec=$(pass_read "$pass_dir/bins/$name/$key"); then
             pass_skipped=1
@@ -1663,6 +1663,8 @@ pass_recheck() {
         return
     }
     pass_walk
+    # ⟨TLS-401⟩ Its answer is what it printed; a nonzero status means it did not finish.
+    return 0
 }
 # After a passing summary: one record per phase (section 5), or why none.
 pass_record() { # <phase>...
@@ -1779,10 +1781,16 @@ phase_memory() { # <logs> [phase]
             }
         }' "$1/phases.times" "$1/memory.timeline"
 }
-# ⟨TLS-401⟩ Whether any entry is named `*.skipped`, even an empty or half-written
-# one: it is all the parallel layout's lane 2 leaves of its skips.
+# ⟨TLS-401⟩ Whether any phase has a `<phase>.skipped` entry, even an empty or
+# half-written one: it is all the parallel layout's lane 2 leaves of its skips.
+# Each name is checked literally (a glob would read `[` in the logs path as a
+# pattern).
 pass_skipped_file() {
-    compgen -G "$logs/*.skipped" >/dev/null
+    local p
+    for p in "${pass_phases[@]}"; do
+        [[ -e "$logs/$p.skipped" || -L "$logs/$p.skipped" ]] && return 0
+    done
+    return 1
 }
 summarize() {
     local phases=(program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo)
@@ -1901,18 +1909,25 @@ summarize() {
     done
     # ⟨TLS-401⟩ The live run judges the answer it holds (pass_moved), never a file
     # a failed write could have lost. A replay reads the stored copy, or an older
-    # run's `inputs-moved`.
-    local moved=""
+    # run's `inputs-moved`; a copy that is there but cannot be read is a move (no
+    # PASS on an answer it cannot see). No copy at all is nothing moved: such a run
+    # (pass_off, or older than TLS-232) never asked.
+    local moved="" r=$logs/pass/recheck
     if [[ -n "$summary_dir" ]]; then
         if [[ -s "$logs/inputs-moved" ]]; then
-            moved=$(head -n 1 "$logs/inputs-moved")
-        elif [[ -s "$logs/pass/recheck" ]] && pass_skipped_file; then
-            moved=$(head -n 1 "$logs/pass/recheck")
+            moved=$(head -n 1 "$logs/inputs-moved" 2>/dev/null)
+            moved=${moved:-its inputs-moved cannot be read}
+        elif pass_skipped_file && [[ -e "$r" || -L "$r" ]]; then
+            if [[ -f "$r" && -r "$r" ]]; then
+                moved=$(head -n 1 "$r")
+            else
+                moved="the stored end revalidation ($r) cannot be read"
+            fi
         fi
     elif [[ -n "$pass_moved" ]] && { ((pass_skipped)) || pass_skipped_file; }; then
         moved=${pass_moved%%$'\n'*}
-        [[ -z "$pass_moved_unstored" ]] || echo "cdo-gate:   warning: $pass_moved_unstored"
     fi
+    [[ -n "$summary_dir" || -z "$pass_moved_unstored" ]] || echo "cdo-gate:   warning: $pass_moved_unstored"
     if [[ -n "$moved" ]]; then
         echo "cdo-gate:   inputs moved during the run after phases were skipped as proven: $moved; re-run"
         status=1
@@ -3094,9 +3109,10 @@ wait "$sampler" 2>/dev/null
 # ⟨TLS-401⟩ The answer is kept in memory (`pass_moved`), which the verdict, the
 # records and the report read; `pass/recheck` is only its copy for `--summary=`.
 if [[ -z "$pass_off" ]]; then
-    pass_moved=$(pass_recheck)
+    # A recheck that did not finish (killed, or a failed fork) is no "nothing moved".
+    pass_moved=$(pass_recheck) || pass_moved=${pass_moved:-the end revalidation did not finish}
     printf '%s' "${pass_moved:+$pass_moved$'\n'}" >"$logs/pass/recheck" ||
-        pass_moved_unstored="cannot store the end revalidation in $logs/pass/recheck: --summary of this run will not show it"
+        pass_moved_unstored="cannot store the end revalidation in $logs/pass/recheck: --summary of this run cannot judge it"
 fi
 
 # ⟨TLS-308⟩ A lost holder stops here (exit 2): no pass record for phases run unheld.

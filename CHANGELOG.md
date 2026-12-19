@@ -17,24 +17,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failed store could let a moved run record.** `pass_record` wrote no record only if
   `pass/recheck` was a non-empty file. A failed or empty write let it record for moved inputs.
 - Now the answer is kept in memory (`pass_moved`), and the verdict, `pass_record` and the inputs
-  report read it. `pass/recheck` is only its stored copy, written checked. If it cannot be
-  stored, the live verdict is still right, and the summary says that `--summary=` of this run
-  will not show it. The copy to `inputs-moved` is gone. The replay (`--summary=`) reads
-  `pass/recheck` beside a skipped phase, and still FAILs an older run folder that has
-  `inputs-moved`.
+  report read it. A recheck that did not finish (a nonzero status) counts as a move.
+  `pass/recheck` is only the answer's stored copy, written checked. If it cannot be stored, the
+  live verdict is still right, and a live run warns that `--summary=` cannot judge it. The copy
+  to `inputs-moved` is gone. The replay (`--summary=`) reads `pass/recheck` beside a skipped
+  phase. A stored copy it cannot read FAILs the replay, and so does an older run folder's
+  `inputs-moved`, even an unreadable one.
 - **The phase key** must now be a whole sha256 and be written to `pass/<phase>.key`. Otherwise
-  the phase runs with `no ctx: cannot write the phase key`. Before, the phase skipped on the key
-  held in memory: not a wrong skip, but its key file was missing.
-- **The verdict knows its skips from memory too** (`pass_skipped`), and also counts any entry
-  named `*.skipped`, an empty one included: in the parallel layout, lane 2 runs in a background
-  subshell, and its skips show only there. A missing or empty `.skipped` file already fails its
-  phase ("no test ran"), so this gives such a run its real reason ("inputs moved"), not a
-  verdict it would otherwise lose.
-- Seven tests in `tests/tooling/skip_proven.rs`: a failed copy, a failed store (with a skip, and
-  without one), a key that cannot be written, skip files that are gone (sequential), empty
-  skip files from lane 2 (parallel), and an old run folder's replay. The first three
-  reproduce the fault on the old script: a PASS, a PASS, and 6 records for a moved input (the
-  per-user config; a moved tracked file is caught again by the record's own tree check).
+  the phase runs with `no ctx: cannot make or write the phase key`. Before, a phase whose key
+  file could not be written skipped on the key held in memory: not a wrong skip, but its key
+  file was missing.
+- **The verdict knows its skips from memory too** (`pass_skipped`), and also counts any
+  `<phase>.skipped` entry, an empty one included: in the parallel layout, lane 2 runs in a
+  background subshell, and its skips show only there. The entries are checked by name, not with
+  a glob, which a `[` in the logs path would break. A missing or empty `.skipped` file already
+  fails its phase ("no test ran"), so this guards the run's reason ("inputs moved"), not its
+  verdict.
+- Nine tests in `tests/tooling/skip_proven.rs`: a failed copy, a failed store (with a skip, and
+  without one), a phase key that cannot be written, a malformed phase key, skip files that are
+  gone (sequential), empty skip files from lane 2 (parallel), an old run folder's replay, and a
+  replay from a folder whose path holds `[x]`. The
+  first three reproduce the fault on the old script: a PASS, a PASS, and 6 records for a moved
+  input (the per-user config; a moved tracked file is caught again by the record's own tree
+  check). The failed-store tests also check the replay and the inputs report's
+  `inputs_moved`.
 
 ### Fixed (ENG-708: a two-reading call is no adapter loss)
 
