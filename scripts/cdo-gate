@@ -96,7 +96,7 @@
 # listing and context again, and a ctime walk of the CDO workspace and the
 # grammar clone), and no refused environment name is set. A run that skipped
 # a phase checks the same at its end and FAILS when anything moved
-# (`inputs-moved`). Each run's output phases use their own empty IR cache
+# (`pass/recheck`; before TLS-401 `inputs-moved`). Each run's output phases use their own empty IR cache
 # folder (`<logs>/ir`, deleted at the end). Accepted risks (owner,
 # 2026-12-04): the host is not keyed (image, tools, caches, the content of
 # git's config files), and a CDO test reading an inert file through a path no
@@ -636,6 +636,14 @@ speed_skip_reason() {
 skip_proven=0
 # Why this run can neither skip nor record (empty: it can).
 pass_off=""
+# ⟨TLS-401⟩ The end recheck's answer (empty: nothing moved), and why it could not
+# be stored.
+pass_moved=""
+pass_moved_unstored=""
+# ⟨TLS-401⟩ 1 once a phase of this shell was skipped as proven (held here, not only
+# in its file). The parallel layout's lane 2 runs in a background subshell, whose
+# skips only its `.skipped` files show, so the verdict reads both.
+pass_skipped=0
 # The reason a pass_* helper failed (they set it and return 1).
 pass_fail=""
 # Section 2's table: the scripts a test phase runs, keyed by content for it.
@@ -796,7 +804,7 @@ pass_listing() {
             { pass_fail="cannot read the executable $path"; return 1; }
         lines+="$role $path $h"$'\n'
     done <<<"$roles"
-    printf '%s' "$lines" | LC_ALL=C sort >"$1"
+    printf '%s' "$lines" | LC_ALL=C sort >"$1" || { pass_fail="cannot write the cargo listing to $1"; return 1; }
 }
 # `<out>`: the context every phase shares (section 4). Sets pass_grammar and
 # pass_ws_top, the ctime walk's roots.
@@ -1519,7 +1527,7 @@ pass_report_end() {
     for name in "$@"; do
         [[ -e "$logs/pass/$name.reported" ]] || pass_report_phase "$name"
     done
-    [[ -s "$logs/pass/recheck" ]] && moved=true || moved=false
+    [[ -n "$pass_moved" ]] && moved=true || moved=false
     pass_report_ready && pass_report_line "$(pass_report_base | jq -c --arg run_rc "$run_rc" --argjson moved "$moved" \
         --arg phases "$*" '{event: "end"} + . + {run_rc: ($run_rc | tonumber? // null), inputs_moved: $moved,
         phases: ($phases | split(" ") | map(select(length > 0)))}')"
@@ -1546,7 +1554,8 @@ pass_prepare() {
     local why p
     [[ -z "$pass_off" ]] || return 0
     pass_tree=$(git -C "$repo" rev-parse 'HEAD^{tree}' 2>/dev/null) || { pass_off="no git checkout"; return 0; }
-    why=$(pass_repo_clean)
+    # ⟨TLS-401⟩ A clean check that did not finish is no clean tree.
+    why=$(pass_repo_clean) || why=${why:-the clean check did not finish}
     [[ -z "$why" ]] || { pass_off=$why; return 0; }
     pass_listing "$logs/pass/bins" || { pass_off=$pass_fail; return 0; }
     pass_ctx "$logs/pass/ctx" || { pass_off=$pass_fail; return 0; }
@@ -1590,10 +1599,13 @@ pass_phase() { # <phase> <argv>...
         why="no ctx: cannot record the phase command"
     elif ! pass_parts "$name" "$cmd" >"$logs/pass/$name.parts"; then
         why="no ctx: $pass_fail"
+    # ⟨TLS-401⟩ The key is a whole sha256, written checked; else no ctx.
+    elif ! key=$(pass_sha <"$logs/pass/$name.parts") || [[ ! "$key" =~ ^[0-9a-f]{64}$ ]] ||
+        ! echo "$key" >"$logs/pass/$name.key"; then
+        why="no ctx: cannot make or write the phase key"
     else
-        key=$(pass_sha <"$logs/pass/$name.parts")
-        echo "$key" >"$logs/pass/$name.key"
         if ((skip_proven)) && rec=$(pass_read "$pass_dir/bins/$name/$key"); then
+            pass_skipped=1
             echo "$rec" >"$logs/pass/$name.rested"
             read -r r_time r_tree _ _ _ r_chain <<<"$rec"
             age=$(($(date -u +%s) - $(date -u -d "$r_time" +%s)))
@@ -1631,19 +1643,21 @@ pass_walk() {
 # skipped): why the inputs moved during the run, or nothing.
 pass_recheck() {
     local why touched
-    why=$(pass_repo_clean)
+    # ⟨TLS-401⟩ A clean check that did not finish is no clean tree.
+    why=$(pass_repo_clean) || why=${why:-the clean check at the end did not finish}
     [[ -z "$why" ]] || { echo "$why"; return; }
     [[ "$(git -C "$repo" rev-parse 'HEAD^{tree}' 2>/dev/null)" == "$pass_tree" ]] || { echo "HEAD moved"; return; }
     if ! touched=$(presubmit_touched) || [[ -n "$touched" ]]; then
         echo "tracked files were modified: $(head -n 3 <<<"$touched" | paste -sd ' ' -)"
         return
     fi
-    pass_listing "$logs/pass/bins.end" || { echo "$pass_fail"; return; }
+    # ⟨TLS-401⟩ A failure never prints an empty line, which reads as "nothing moved".
+    pass_listing "$logs/pass/bins.end" || { echo "${pass_fail:-the cargo listing at the end failed}"; return; }
     cmp -s "$logs/pass/bins" "$logs/pass/bins.end" || {
         echo "the cargo listing changed: $(comm -13 "$logs/pass/bins" "$logs/pass/bins.end" | head -n 1)"
         return
     }
-    pass_ctx "$logs/pass/ctx.end" || { echo "$pass_fail"; return; }
+    pass_ctx "$logs/pass/ctx.end" || { echo "${pass_fail:-the context at the end failed}"; return; }
     cmp -s "$logs/pass/ctx" "$logs/pass/ctx.end" || {
         local added removed
         added=$(grep -vxF -f "$logs/pass/ctx" "$logs/pass/ctx.end" | head -n 1)
@@ -1652,14 +1666,16 @@ pass_recheck() {
         return
     }
     pass_walk
+    # ⟨TLS-401⟩ Its answer is what it printed; a nonzero status means it did not finish.
+    return 0
 }
 # After a passing summary: one record per phase (section 5), or why none.
 pass_record() { # <phase>...
     local why="" after="" name key line dest tmp n=0 r_time r_tree r_run r_chain
     if [[ -n "$pass_off" ]]; then
         why=$pass_off
-    elif [[ -s "$logs/pass/recheck" ]]; then
-        why=$(head -n 1 "$logs/pass/recheck")
+    elif [[ -n "$pass_moved" ]]; then
+        why=${pass_moved%%$'\n'*}
     elif [[ -z "$presubmit_tree" ]] || ! after=$(presubmit_clean_tree) || [[ "$after" != "$presubmit_tree" ]]; then
         why="the run's tree is not exactly HEAD's, or the run was started from another checkout"
     fi
@@ -1767,6 +1783,17 @@ phase_memory() { # <logs> [phase]
                     printf "cdo-gate:   memory %-24s no sample%s\n", p, open
             }
         }' "$1/phases.times" "$1/memory.timeline"
+}
+# ⟨TLS-401⟩ Whether any phase has a `<phase>.skipped` entry, even an empty or
+# half-written one: it is all the parallel layout's lane 2 leaves of its skips.
+# Each name is checked literally (a glob would read `[` in the logs path as a
+# pattern).
+pass_skipped_file() {
+    local p
+    for p in "${pass_phases[@]}"; do
+        [[ -e "$logs/$p.skipped" || -L "$logs/$p.skipped" ]] && return 0
+    done
+    return 1
 }
 summarize() {
     local phases=(program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo)
@@ -1883,8 +1910,29 @@ summarize() {
         [[ ! -s "$logs/$name.runwhy" ]] ||
             echo "cdo-gate:   $name ran under --skip-proven: $(head -n 1 "$logs/$name.runwhy")"
     done
-    if [[ -s "$logs/inputs-moved" ]]; then
-        echo "cdo-gate:   inputs moved during the run after phases were skipped as proven: $(head -n 1 "$logs/inputs-moved"); re-run"
+    # ⟨TLS-401⟩ The live run judges the answer it holds (pass_moved), never a file
+    # a failed write could have lost. A replay reads the stored copy, or an older
+    # run's `inputs-moved`; a copy that is there but cannot be read is a move (no
+    # PASS on an answer it cannot see). No copy at all is nothing moved: such a run
+    # (pass_off, or older than TLS-232) never asked.
+    local moved="" r=$logs/pass/recheck
+    if [[ -n "$summary_dir" ]]; then
+        if [[ -s "$logs/inputs-moved" ]]; then
+            moved=$(head -n 1 "$logs/inputs-moved" 2>/dev/null)
+            moved=${moved:-its inputs-moved cannot be read}
+        elif pass_skipped_file && [[ -e "$r" || -L "$r" ]]; then
+            if [[ -f "$r" && -r "$r" ]]; then
+                moved=$(head -n 1 "$r") || moved="the stored end revalidation ($r) cannot be read"
+            else
+                moved="the stored end revalidation ($r) cannot be read"
+            fi
+        fi
+    elif [[ -n "$pass_moved" ]] && { ((pass_skipped)) || pass_skipped_file; }; then
+        moved=${pass_moved%%$'\n'*}
+    fi
+    [[ -n "$summary_dir" || -z "$pass_moved_unstored" ]] || echo "cdo-gate:   warning: $pass_moved_unstored"
+    if [[ -n "$moved" ]]; then
+        echo "cdo-gate:   inputs moved during the run after phases were skipped as proven: $moved; re-run"
         status=1
     fi
     # ⟨TLS-322⟩ A memory kill fails the run whatever its phases say (oom_judge).
@@ -3060,13 +3108,14 @@ kill "$sampler" 2>/dev/null
 wait "$sampler" 2>/dev/null
 
 # ⟨TLS-232⟩ Did any input move during the run? Asked once, after the last
-# phase: no record when one did, and a FAIL when a phase was skipped
-# (`inputs-moved`, which the summary reads).
+# phase: no record when one did, and a FAIL when a phase was skipped.
+# ⟨TLS-401⟩ The answer is kept in memory (`pass_moved`), which the verdict, the
+# records and the report read; `pass/recheck` is only its copy for `--summary=`.
 if [[ -z "$pass_off" ]]; then
-    pass_recheck >"$logs/pass/recheck"
-    if [[ -s "$logs/pass/recheck" ]] && compgen -G "$logs/*.skipped" >/dev/null; then
-        cp "$logs/pass/recheck" "$logs/inputs-moved"
-    fi
+    # A recheck that did not finish (killed, or a failed fork) is no "nothing moved".
+    pass_moved=$(pass_recheck) || pass_moved=${pass_moved:-the end revalidation did not finish}
+    printf '%s' "${pass_moved:+$pass_moved$'\n'}" >"$logs/pass/recheck" ||
+        pass_moved_unstored="cannot store the end revalidation in $logs/pass/recheck (a run that skipped replays as not judged)"
 fi
 
 # ⟨TLS-308⟩ A lost holder stops here (exit 2): no pass record for phases run unheld.
@@ -3094,7 +3143,18 @@ else
 fi
 # ⟨TLS-308⟩ Ended normally (any verdict): this entry's in-flight record goes.
 heal_done
+# ⟨TLS-401⟩ A run that skipped and could not store its end revalidation is no pass
+# to a replay either: it keeps the marker, which then says why (or, if that write
+# fails too, its first "not judged").
+keep_marker=""
+if [[ -n "$pass_moved_unstored" ]] && { ((pass_skipped)) || pass_skipped_file; }; then
+    keep_marker=1
+    # A memory-kill reason already there stays (it FAILs the replay too).
+    [[ -n "$oom_said" ]] ||
+        echo "cdo-gate: FAIL: the end revalidation of a run that skipped phases was not stored: not judged. Re-run it." \
+            >"$logs/memory-kill"
+fi
 # ⟨TLS-322⟩ Last: a run stopped before this line never replays as a pass.
-[[ -n "$oom_said" ]] || rm -f "$logs/memory-kill" \
+[[ -n "$oom_said" || -n "$keep_marker" ]] || rm -f "$logs/memory-kill" \
     || echo "cdo-gate: warning: cannot remove $logs/memory-kill: --summary will say this run was not judged"
 exit "$rc"
