@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-405: `cdo-gate` records nothing when `TMPDIR` is inside a walked folder, and says so up front)
+
+- When `TMPDIR` (by its real path, so through a symlink too) is inside the CDO workspace's
+  git top or the grammar clone, the folders the end-of-run ctime walk checks, the run now
+  writes no pass record and skips nothing under `--skip-proven`, and says why: "TMPDIR (...)
+  is inside the CDO workspace: the build and the tests write there, so no record could
+  stand". The run itself goes on. A root's top `.git`, which the walk leaves out, is allowed;
+  a relative `TMPDIR` records nothing either (each process would read it from its own
+  working folder).
+- This reverses TLS-402's `tmpdir_in_workspace_still_records`, which held only with stub
+  phases. A real run writes into `TMPDIR` through bash (a here-string over about 64 KiB, such
+  as the checkout's `git ls-tree` listing, goes to a temp file), cargo, rustc and the tests,
+  so the walk would refuse at the end anyway, with a less clear reason. One check covers every
+  writer. Tests: `skip_proven::tmpdir_in_a_walked_folder_records_nothing` (with controls that
+  still record) and `skip_proven::tmpdir_in_a_walked_folder_skips_nothing`, both red on the
+  old script; they replace TLS-402's two TMPDIR tests (the walk's own workspace check keeps
+  its test).
+
 ### Added (TLS-403: which source edits a finding's two keys survive, measured and pinned)
 
 - `docs/fingerprints.md` has a new section, "What an edit does to the keys". Neither key
