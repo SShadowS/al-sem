@@ -160,19 +160,16 @@ fn solve_callers_equal_the_reverse_walk_over_code_call_sites() {
     assert!(solve.is_subset(&all));
 }
 
-/// ENG-691: the ONE known difference between the two relations on local code. A `[Test]` `T`
-/// whose handler `H` calls the root: the solve graph follows the engine's `test-handler` edge,
-/// so `T` is a caller; the code-call relation keeps `Boundary::TestHandler => false` (this
-/// graph's own `testHandler` binding is name-only and build-blind), so it is not. Everything
-/// else agrees. This is ENG-714's red-to-green target: once ENG-714 routes the hop through the
-/// shared binder (`member_catalog::bound_test_handlers`), the expected difference becomes none.
+/// ENG-714 (was ENG-691's one known difference): a `[Test]` `T` whose handler `H` calls the
+/// root. The solve graph follows the engine's `test-handler` edge and the code-call relation
+/// follows the impact graph's `testHandler` edge, both bound by `member_catalog::
+/// bound_test_handlers`, so both name `T` and the two relations agree exactly.
 ///
-/// Discrimination (2026-12-19): mapping `Boundary::TestHandler` to `true` in
-/// `reverse::is_code_call_site` fails it (`the solve graph's callers beyond the code-call
-/// relation`: `left: {}, right: {"X Test::T"}`); skipping `DispatchKind::TestHandler` at the
-/// push in `combined_graph::assemble` fails it (the same row, `left: {}`); restored, it passes.
+/// Discrimination (2026-12-19): `Boundary::TestHandler => false` in
+/// `reverse::is_code_call_site` again fails it (`left: {"X Direct::CallIt", "X Test::H"}`,
+/// `right` adds `"X Test::T"`); restored, it passes.
 #[test]
-fn a_test_handler_is_the_one_difference() {
+fn a_test_handler_hop_is_in_both_relations() {
     const SRC: &str = r#"table 50190 "X Log"
 {
     fields { field(1; Code; Code[20]) { } }
@@ -284,11 +281,12 @@ codeunit 50193 "X Test"
         solve.contains("X Direct::CallIt") && solve.contains("X Test::H"),
         "precondition: the ordinary callers: {solve:?}"
     );
-    assert!(code.is_subset(&solve), "{code:?} against {solve:?}");
-    let difference: BTreeSet<&str> = solve.difference(&code).map(String::as_str).collect();
+    assert!(
+        solve.contains("X Test::T"),
+        "precondition: the solve graph follows the handler hop: {solve:?}"
+    );
     assert_eq!(
-        difference,
-        BTreeSet::from(["X Test::T"]),
-        "the solve graph's callers beyond the code-call relation"
+        code, solve,
+        "ENG-714: the code-call relation follows the bound handler hop too"
     );
 }

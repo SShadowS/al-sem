@@ -91,7 +91,7 @@
 2 src/program/graphify_export.rs
 1 src/program/impact_graph/configured_dispatch.rs
 1 src/program/impact_graph/dep_callers.rs
-4 src/program/impact_graph/facts.rs
+5 src/program/impact_graph/facts.rs
 4 src/program/impact_graph/mod.rs
 1 src/program/integration_report.rs
 1 src/program/ir_cache/mod.rs

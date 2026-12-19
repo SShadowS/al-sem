@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-714: one binding of a test's handlers, followed by every reader)
+
+- A `[Test]` routine's `[HandlerFunctions('A,B')]` is bound by one rule everywhere: a routine of
+  the test's object with that name, a handler attribute (any of the 12 kinds) and a build the
+  test may share (`member_catalog::bound_test_handlers`, which the engine's `test-handler` edges
+  used since ENG-691).
+  - `alsem graph` (bc-dev-mcp's test selection): `testHandler` edges go to exactly those
+    routines. Before, any non-trigger routine of the object with that name, handler or not, in
+    any build, and from any routine, `[Test]` or not. A name that names no routine of the
+    object gets an `Open` `testHandler` edge into the universal hub `h:any`, so that test's
+    selection stays incomplete instead of losing it.
+  - `query touches --direction up` and `explain --callers-context`: the code-call relation now
+    follows a test into its bound handlers, so a test whose only path to the routine runs
+    through its handler and then dependency code is listed in `throughDependency` (it was
+    listed nowhere). The solve graph's caller list and this relation agree again on local code.
+    The callers line now reads "... event dispatch, the handlers a test runs)".
+  - `digest --tests`' coverage reads the engine's `test-handler` edges instead of its own name
+    binding, so a routine named in `HandlerFunctions` that carries no handler attribute no
+    longer counts as run by the test.
+  - Measured against 2717e25fc: on DO's test apps every `HandlerFunctions` name already names
+    a handler of the test's own build, so `alsem graph` is byte-identical (Test: 233
+    `testHandler` edges, TestDemoApp: 14; TestFR has none). `cdo-before-after` on CDO, DO Cloud,
+    DO Test and DO TestDemoApp: no finding, fingerprint or call-graph number moved. The moved
+    case is pinned on a fixture (a name naming a non-handler routine, and one naming no
+    routine). Speed: pending.
+
 ### Fixed (ENG-706: a bare call keeps its maybe-absent procedure beside what the search finds)
 
 - A bare call `Name(...)` whose procedure may be absent from the call's build (its file sets its

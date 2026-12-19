@@ -1238,22 +1238,25 @@ impl<'a> Builder<'a> {
                         "testRunner",
                     );
                 }
-                let handlers: Vec<RoutineNodeId> = self
-                    .routines_of
-                    .get(&r.id.object)
-                    .into_iter()
-                    .flatten()
-                    .filter(|h| {
-                        !h.is_trigger && f.handlers.iter().any(|n| n == h.id.name_lc.as_str())
-                    })
-                    .map(|h| h.id.clone())
-                    .collect();
-                for h in handlers {
+                // ENG-714: the handlers the engine's binder binds (kind and build checked).
+                for h in f.handlers.clone() {
                     self.simple(
                         from.clone(),
                         Key::Routine(h),
                         Kind::Event,
                         Conf::OverApprox,
+                        "testHandler",
+                    );
+                }
+                // A name that names no routine of the object: what runs there is not known,
+                // so the test calls the universal hub (as an unresolved route does) and its
+                // selection stays open (never a silent loss of a test).
+                if f.unbound_handler_name {
+                    self.simple(
+                        from.clone(),
+                        Key::Hub(Hub::Any),
+                        Kind::Direct,
+                        Conf::Open,
                         "testHandler",
                     );
                 }
@@ -2365,7 +2368,7 @@ pub(crate) mod tests {
             t.clone(),
             RoutineFacts {
                 test: true,
-                handlers: vec!["modalhandler".into()],
+                handlers: vec![handler.clone()],
                 test_pages: vec![RunTarget::Object(page.clone())],
                 ..Default::default()
             },
@@ -2388,6 +2391,42 @@ pub(crate) mod tests {
             ("Trigger", "Resolved", "lifecycle")
         );
         assert_eq!(o.node("Tests.TestIt").test, Some(true));
+    }
+
+    /// ENG-714: a `HandlerFunctions` name that names no routine of the test's object keeps the
+    /// test's selection open (an `Open` `testHandler` edge into the universal hub `h:any`, as an
+    /// unresolved route), so a test that may run the changed code is never silently dropped.
+    /// With no such name, none.
+    ///
+    /// Discrimination (2026-12-19): not emitting the open edge for `unbound_handler_name` fails
+    /// it (`h:any: []`, `left: 0, right: 1`); restored, it passes.
+    #[test]
+    fn an_unbound_handler_name_keeps_the_selection_open() {
+        for unbound in [true, false] {
+            let mut w = World::default();
+            let a = w.app("A");
+            let tests = w.obj(a, ObjectKind::Codeunit, 1, "Tests", TrustTier::Workspace);
+            let t = w.rtn(&tests, "TestIt");
+            w.facts.routines.insert(
+                t.clone(),
+                RoutineFacts {
+                    test: true,
+                    unbound_handler_name: unbound,
+                    ..Default::default()
+                },
+            );
+            let o = w.project(a);
+            let hub = "h:any";
+            if unbound {
+                assert_eq!(
+                    o.edge("Tests.TestIt", hub),
+                    ("Direct", "Open", "testHandler")
+                );
+                assert_eq!(o.node(hub).universal, Some(true));
+            } else {
+                assert!(!o.has(hub) || o.edges("Tests.TestIt", hub).is_empty());
+            }
+        }
     }
 
     /// A `Page`/`Report`/`XmlPort`/`Query` variable runs nothing by its
