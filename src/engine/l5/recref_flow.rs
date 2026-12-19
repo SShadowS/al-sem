@@ -4096,8 +4096,9 @@ codeunit 50693 "PE Calls"
     /// model holds its platform-event edge at the call's site id (the precondition), and
     /// `RecRefFlow`'s targets of that site do not hold the subscriber.
     ///
-    /// Discrimination: TODO record (remove the PlatformEvent/TestHandler skip in RecRefFlow::new's
-    /// targets loop -> the subscriber is a target of the call)
+    /// Discrimination (2026-12-19): removing the PlatformEvent/TestHandler skip in
+    /// `RecRefFlow::new`'s targets loop fails it (`{site}: Some([2])`: the subscriber is a target
+    /// of the call); restored, it passes.
     #[test]
     fn a_platform_event_subscriber_is_no_target_of_the_raising_call() {
         use crate::program::model::taxonomy::DispatchKind;

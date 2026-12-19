@@ -1236,8 +1236,9 @@ mod tests {
     /// not known, so X may be pending at `b`'s Commit: a sibling of the raise, as a table event's
     /// subscribers are. `go` passes none of its arguments to either.
     ///
-    /// Discrimination: TODO record (map `"platform-event"` to `None` in `run_phase` -> `t/X` is
-    /// not pending at `b`'s Commit)
+    /// Discrimination (2026-12-19): mapping `"platform-event"` to `None` in `run_phase` fails it
+    /// (the `pending_physical_tables.contains("t/X")` assert: `pending_physical_tables: []` at
+    /// `b`'s Commit); restored, it passes.
     #[test]
     fn a_platform_event_sibling_subscriber_leaves_its_write_pending() {
         let routines = vec![
@@ -1303,8 +1304,9 @@ mod tests {
     /// the Date subscriber `b` commits: X cannot be pending at `b`'s Commit from this call (the
     /// two are alternatives, not siblings).
     ///
-    /// Discrimination: TODO record (group `add_dispatch_siblings` by site alone, dropping the
-    /// event from the key -> `t/X` reads as pending at `b`'s Commit)
+    /// Discrimination (2026-12-19): grouping `add_dispatch_siblings` by site alone (the event
+    /// dropped from the key) fails it (the `!pending_physical_tables.contains("t/X")` assert:
+    /// `t/X` pending at `b`'s Commit); restored, it passes.
     #[test]
     fn alternative_platform_events_are_no_siblings() {
         let routines = vec![

@@ -167,10 +167,10 @@ fn solve_callers_equal_the_reverse_walk_over_code_call_sites() {
 /// else agrees. This is ENG-714's red-to-green target: once ENG-714 routes the hop through the
 /// shared binder (`member_catalog::bound_test_handlers`), the expected difference becomes none.
 ///
-/// Discrimination: TODO record (map `Boundary::TestHandler` to `true` in
-/// `reverse::is_code_call_site` -> the difference is empty and the row fails; skip
-/// `DispatchKind::TestHandler` at the push in `combined_graph::assemble` -> the solve graph
-/// loses `T` and the row fails)
+/// Discrimination (2026-12-19): mapping `Boundary::TestHandler` to `true` in
+/// `reverse::is_code_call_site` fails it (`the solve graph's callers beyond the code-call
+/// relation`: `left: {}, right: {"X Test::T"}`); skipping `DispatchKind::TestHandler` at the
+/// push in `combined_graph::assemble` fails it (the same row, `left: {}`); restored, it passes.
 #[test]
 fn a_test_handler_is_the_one_difference() {
     const SRC: &str = r#"table 50190 "X Log"

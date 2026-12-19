@@ -247,9 +247,9 @@ fn down_not_no(d: &serde_json::Value) -> bool {
 /// raises write `W Tab`, so neither the test nor `Go` answers `no` (touches down follows the
 /// `test-handler` and `platform-event` typed edges: `AbsenceCones` and the cone).
 ///
-/// Discrimination: TODO record (emit no `TestHandler` edge in `resolve_file_obligations` ->
-/// the `H Test::T` row says `no`; emit no `PlatformEvent` edge -> the `R Calls::Go` row says
-/// `no`)
+/// Discrimination (2026-12-19): emitting no `TestHandler` edge in `resolve_file_obligations`
+/// fails it (the `Codeunit H Test::T` row: a decided `no`); emitting no `PlatformEvent` edge
+/// fails it (the `Codeunit R Calls::Go` row); restored, it passes.
 #[test]
 fn down_from_a_test_and_from_round_reaches_the_handed_over_write() {
     let dir = tempfile::tempdir().unwrap();
@@ -267,11 +267,12 @@ fn down_from_a_test_and_from_round_reaches_the_handed_over_write() {
 /// callers are named (`--callers`), not counted: the dependency publisher is a caller of the
 /// subscriber through the event graph whatever the new edge does (Opus r1 P2-1).
 ///
-/// Discrimination: TODO record (skip `DispatchKind::TestHandler` at the `edges.push` of
-/// `combined_graph::assemble`'s targeted branch -> `T` is missing from the handler row; skip
-/// `DispatchKind::PlatformEvent` there -> `Go` is missing from the subscriber row. Not by
-/// leaving the kind out of `is_edge_kind_enum`: that trips the `debug_assert` above the push
-/// and aborts the debug `alsem`)
+/// Discrimination (2026-12-19): skipping `DispatchKind::TestHandler` at the `edges.push` of
+/// `combined_graph::assemble`'s targeted branch fails it (`Codeunit H Test::MsgHandler: T not
+/// among []`); skipping `DispatchKind::PlatformEvent` there fails it (`Codeunit W
+/// Subscribers::OnGetPrecision: Go not among ["GetDefaultRoundingPrecision"]`); restored, it
+/// passes. Not by leaving the kind out of `is_edge_kind_enum`: that trips the `debug_assert`
+/// above the push and aborts the debug `alsem`.
 #[test]
 fn up_from_the_handed_over_write_reaches_the_test_and_the_caller() {
     let dir = tempfile::tempdir().unwrap();
@@ -323,9 +324,13 @@ fn up_from_the_handed_over_write_reaches_the_test_and_the_caller() {
 ///   `ruledOut`;
 /// - `GuardLive` (`Guarded(true)`): the route runs: `coneRoute` (the control).
 ///
-/// Discrimination: TODO record (look the platform-event edge's guard up by the other id, in
-/// `literal_reach::edge_parts` and in the cone's parameter guard -> `GuardDead` /
-/// `GuardDeadRec` come back `coneRoute`)
+/// Discrimination (2026-12-19): making `TypedOutEdge::site` of a `platform-event` edge its
+/// (absent) `callsite`, so the cone's parameter guard finds no guards, fails it (`R
+/// Calls.GuardDead`: `left: "ruledOut", right: "notInCone"`); giving the edge no guarded site
+/// in `literal_reach::edge_parts` (the literal pass's own guard) fails it (`R
+/// Calls.GuardDeadRec`: `left: "coneRoute", right: "ruledOut"`); each restored, it passes.
+/// (Keying `edge_parts` by `operation_id` instead of `callsite_id` is no break: the two carry
+/// the same id on this kind.)
 #[test]
 fn a_raise_under_a_guard_stays_guarded() {
     let dir = tempfile::tempdir().unwrap();
@@ -376,9 +381,10 @@ fn a_raise_under_a_guard_stays_guarded() {
 /// filter with no `%` token (P3), and a test naming a routine that carries no handler
 /// attribute (the runner never calls it).
 ///
-/// Discrimination: TODO record (drop the `arity == 1` check in
-/// `member_catalog::platform_events_raised` -> `GoPrecision` stops saying `no`; drop the
-/// `is_test_handler_attribute` check in `bound_test_handlers` -> `TNoKind` stops saying `no`)
+/// Discrimination (2026-12-19): dropping the `arity == 1` check in
+/// `member_catalog::platform_events_raised` fails it (`Codeunit R Calls::GoPrecision`: touches
+/// `true`); dropping the `is_test_handler_attribute` check in `bound_test_handlers` fails it
+/// (`Codeunit H Test::TNoKind`: touches `true`); restored, it passes.
 #[test]
 fn what_raises_nothing_keeps_its_no() {
     let dir = tempfile::tempdir().unwrap();
@@ -398,8 +404,9 @@ fn what_raises_nothing_keeps_its_no() {
 /// A filter with a `%` token raises the text field's `MakeTextFilter`: its subscriber's write
 /// is reached.
 ///
-/// Discrimination: TODO record (make `member_catalog::filter_has_token` return false -> the
-/// row says `no`)
+/// Discrimination (2026-12-19): making `member_catalog::filter_token` (the token rule
+/// `platform_events_raised` reads) find no token fails it (touches `false`); restored, it
+/// passes.
 #[test]
 fn a_filter_token_reaches_the_filter_subscriber() {
     let dir = tempfile::tempdir().unwrap();
@@ -412,10 +419,13 @@ fn a_filter_token_reaches_the_filter_subscriber() {
 /// The solver (`query effects`) and the digest tree (the capability cone's composed effects)
 /// follow both edges: `Go`'s and the test's effects hold the `W Tab` insert.
 ///
-/// Discrimination: TODO record (drop the `platform-event` / `test-handler` arm in
-/// `combined_graph::build_typed_edges` -> the digest rows lose `W Tab`; skip both kinds at the
-/// `edges.push` of `combined_graph::assemble`'s targeted branch -> the effects rows lose it.
-/// Not by leaving them out of `is_edge_kind_enum`: its `debug_assert` aborts the debug `alsem`)
+/// Discrimination (2026-12-19): making the `platform-event` / `test-handler` arm in
+/// `combined_graph::build_typed_edges` push nothing fails it (`digest R Calls::Go`); dropping
+/// the arm outright instead trips the `debug_assert` (`typed_cone_carries has no arm`) and
+/// aborts the debug `alsem`; skipping both kinds at the `edges.push` of
+/// `combined_graph::assemble`'s targeted branch fails it (`effects R Calls::Go`); restored, it
+/// passes. Not by leaving them out of `is_edge_kind_enum`: its `debug_assert` aborts the debug
+/// `alsem`.
 #[test]
 fn the_solver_and_the_digest_tree_follow_the_new_edges() {
     let dir = tempfile::tempdir().unwrap();
@@ -470,9 +480,10 @@ fn model(ws: &Path) -> al_sem::program::model::workspace::Model {
 /// (`getdefaultroundingprecision`), and `T` -> `MsgHandler` as `test-handler`, with no event.
 /// Neither is a table event.
 ///
-/// Discrimination: TODO record (map `"platform-event"` and `"test-handler"` to the `_ => break
-/// 'build None` arm of `snapshot::derive_typed_edges` -> both rows go missing; build the
-/// test-handler edge as `SnapshotGraphEdge::TableEvent` -> its kind row fails)
+/// Discrimination (2026-12-19): mapping `"platform-event"` and `"test-handler"` to `break
+/// 'build None` in `snapshot::derive_typed_edges` fails it (the `Go` row: `[]`); building the
+/// test-handler edge as `SnapshotGraphEdge::TableEvent` fails it (the `T` row:
+/// `[("table-event", "T", "MsgHandler", Some(""))]`); restored, it passes.
 #[test]
 fn the_digest_tree_holds_each_new_edge_under_its_own_kind() {
     use al_sem::engine::l5::snapshot::compose_snapshot;
@@ -533,9 +544,11 @@ fn the_digest_tree_holds_each_new_edge_under_its_own_kind() {
 /// `event-dispatch`, first hop the event), and the test `H Test::T` its handler's through the
 /// `test-handler` edge (via `call`, first hop the synthetic handler site).
 ///
-/// Discrimination: TODO record (drop the `platform-event` / `test-handler` arm in
-/// `combined_graph::build_typed_edges` -> both routines inherit no table write; map
-/// `platform-event` to `call` in `capability_via_for_edge_kind` -> the `Go` via row fails)
+/// Discrimination (2026-12-19): making the `platform-event` / `test-handler` arm in
+/// `combined_graph::build_typed_edges` push nothing fails it (the `Go` row: `[]`, no inherited
+/// write; dropping the arm outright instead panics in its `debug_assert`); mapping
+/// `platform-event` to `call` in `capability_via_for_edge_kind` fails it (the `Go` via row);
+/// restored, it passes.
 #[test]
 fn the_cone_of_go_and_of_the_test_reaches_the_handed_over_write() {
     use al_sem::engine::l4::capability_cone::project_r3a3;
@@ -588,9 +601,9 @@ fn the_cone_of_go_and_of_the_test_reaches_the_handed_over_write() {
 /// no `unconditional-on-success` write. The control: the same call with a literal `%MYTOKEN`
 /// raises it every time, so that write is unconditional on success.
 ///
-/// Discrimination: TODO record (build the snapshot's `PlatformEvent` with `fires: Always`
-/// (ignore the typed edge's `fires`) in `snapshot::derive_typed_edges` -> `FilterUnseen`'s
-/// evidence reads `unconditional-on-success`)
+/// Discrimination (2026-12-19): building the snapshot's `PlatformEvent` with `fires: Always`
+/// (the typed edge's `fires` ignored) in `snapshot::derive_typed_edges` fails it (`left !=
+/// right`: `FilterUnseen` reads `unconditional-on-success`); restored, it passes.
 #[test]
 fn a_raise_the_call_may_not_make_is_not_unconditional() {
     let dir = tempfile::tempdir().unwrap();

@@ -5765,9 +5765,11 @@ mod eng691_handler_trap_tests {
     /// `asserterror` but calls a helper that runs `asserterror Message('x')` (the callee case):
     /// both handler edges are trapped.
     ///
-    /// Discrimination: TODO record (map `SnapshotGraphEdge::TestHandler` to `None` in
-    /// `edge_trap` (the `_` arm) -> both rows read no trap and fail; trap it only when the
-    /// test's own body has an `asserterror` site -> the callee row fails)
+    /// Discrimination (2026-12-19): mapping `SnapshotGraphEdge::TestHandler` to `None` in
+    /// `edge_trap` (the `_` arm) fails it (the first row: `left: None, right:
+    /// Some(Asserterror)`); trapping it only when the test's own body has an `asserterror` site
+    /// fails it (`the asserterror sits in a callee of the test`: `left: None`); restored, it
+    /// passes.
     #[test]
     fn a_handler_edge_is_always_an_asserterror_crossing() {
         let mut asserting = routine("t", "procedure");

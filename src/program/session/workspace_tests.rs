@@ -754,9 +754,9 @@ fn own_symbol_directives_follow_edits(mode: MemoryMode) {
 /// declaration change (S): the subscriber attribute is in the projection. The platform codeunit
 /// is declared in the workspace here.
 ///
-/// Discrimination: TODO record (leave a routine's `event_subscribers` out of the declaration
-/// projection, so the edit reads as B and `Round.Codeunit.al`'s retained resolution is reused ->
-/// "a subscriber added: program differs from cold")
+/// Discrimination (2026-12-19): leaving a routine's `event_subscribers` out of the declaration
+/// projection (`classify.rs`, `RoutineNode`) fails it in both modes (`a subscriber added:
+/// program differs from cold`); restored, it passes.
 fn platform_event_edges_follow_a_subscriber_edit(mode: MemoryMode) {
     use crate::program::model::taxonomy::DispatchKind;
     use crate::program::resolve::edge::EdgeKind;
@@ -822,9 +822,9 @@ fn platform_event_edges_follow_a_subscriber_edit(mode: MemoryMode) {
 /// platform codeunit is in the workspace: the dependency does not see it, and the edge does not
 /// need it to (the platform raises the event for every subscriber).
 ///
-/// Discrimination: TODO record (drop the `note` in `Recorder::subscribed_platform_publishers`
-/// (`reads.rs`), so the dependency file's read is not recorded and its resolution is reused ->
-/// "a subscriber added: program differs from cold")
+/// Discrimination (2026-12-19): dropping the `note` in `Recorder::subscribed_platform_publishers`
+/// (`reads.rs`) fails it in both modes (`a subscriber added: program differs from cold`);
+/// restored, it passes.
 fn dependency_raiser_follows_a_subscriber_edit(mode: MemoryMode) {
     use crate::program::resolve::edge::EdgeKind;
     const PLATFORM: &str = "codeunit 2000000004 \"UI Helper Triggers\"\n{\n    [BusinessEvent(false)]\n    procedure GetDefaultRoundingPrecision(var AmountRoundingPrecision: Decimal)\n    begin\n    end;\n}\n";

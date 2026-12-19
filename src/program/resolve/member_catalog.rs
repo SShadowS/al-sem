@@ -1030,15 +1030,6 @@ pub enum FilterText<'a> {
     Unseen,
 }
 
-/// Whether literal filter text `text` holds a `%` token: a `%` that starts a filter value (at the
-/// text's start or after a character that is no letter or digit: a quote, an operator, a space)
-/// and is followed by a letter. Probe P4: `'50%'`, `'%*'` and `'a%b'` raise nothing; a
-/// `%<digit>` placeholder is no token.
-#[must_use]
-pub fn filter_has_token(text: &str) -> bool {
-    filter_token(&unquote_literal(text)).is_some()
-}
-
 /// The value of AL text literal `text` (`'a''b'` -> `a'b`; a leading `@` dropped); any other
 /// text as it is.
 fn unquote_literal(text: &str) -> String {
@@ -2221,7 +2212,9 @@ mod tests {
     /// [`BUILTINS_RAISING_PLATFORM_EVENTS`]. `GlobalLanguage` / `WindowsLanguage` left that list
     /// (BC 28.4: they raise nothing) for their kind's class.
     ///
-    /// Discrimination: TODO record (add Record::setfilter to BUILTINS_RAISING_PLATFORM_EVENTS -> this row fails)
+    /// Discrimination (2026-12-19): adding `Record::setfilter` to
+    /// `BUILTINS_RAISING_PLATFORM_EVENTS` fails it (`left: Some(Unmodelled), right:
+    /// Some(Record)`); restored, it passes.
     #[test]
     fn record_setfilter_write_txn_class_is_unchanged() {
         let b = BuiltinId("Record::setfilter".into());
@@ -2239,9 +2232,11 @@ mod tests {
 
     /// ENG-691: when a builtin call raises its platform event (BC 28.4 probes P2, P3).
     ///
-    /// Discrimination: TODO record (drop the `arity == 1` check in `platform_events_raised` ->
-    /// the `Round(x, 0.01)` row fails; make `filter_has_token` return true for `%1` -> the
-    /// placeholder row fails)
+    /// Discrimination (2026-12-19): dropping the `arity == 1` check in `platform_events_raised`
+    /// fails it (`Round(x, 0.01)`: `left: Some((2000000004, [("getdefaultroundingprecision",
+    /// false)])), right: None`); restored, it passes. The token loop runs through
+    /// `platform_events_raised` (the production entry), so a break in `filter_token` (the token
+    /// rule it reads) reaches it: see the CLI rows' records.
     #[test]
     fn platform_events_raised_follows_the_probes() {
         let raised =
@@ -2338,7 +2333,18 @@ mod tests {
             ("'a%b'", false),
             ("'x|%T'", true),
         ] {
-            assert_eq!(filter_has_token(text), token, "{text}");
+            // Through the production entry (a `Text` field: a token raises `MakeTextFilter`).
+            assert_eq!(
+                raised(
+                    "Record::setfilter",
+                    2,
+                    Some(FilterText::Literal(text)),
+                    text_ty()
+                )
+                .is_some(),
+                token,
+                "{text}"
+            );
         }
         for text in ["'50%'", "'%*'", "'a%b'"] {
             assert_eq!(
@@ -2361,12 +2367,15 @@ mod tests {
     /// ENG-691: BC 28.4 probe P4's rows (plan.md, "Probe P4"): a date word, the per-type events,
     /// `Decimal` / `Option` raising nothing, `Query.SetFilter` and `SetView`.
     ///
-    /// Discrimination: TODO record (drop the date-word branch of `literal_filter_events` -> the
-    /// `YESTERDAY` row fails; map `decimal` to `makeintfilter` in `filter_event_of_type` -> the
-    /// Decimal row fails; drop the `ViewFilter` arm's literal parse (read it as unseen) -> the
-    /// SetView row fails; search `view_filters` for the exact `=filter(` again -> the spaced
-    /// SetView row fails; make `type_event_probed` always true -> the BigInteger row fails; have
-    /// `filter_token` ignore quotes (always `Some(false)`) -> both quoted-token rows fail)
+    /// Discrimination (2026-12-19), each break alone, restored after: dropping the date-word
+    /// branch of `literal_filter_events` fails the `YESTERDAY` row (`left: None`); mapping
+    /// `decimal` to `makeintfilter` in `filter_event_of_type` fails the Decimal row (`Decimal`:
+    /// `left: Some(.. makeintfilter ..), right: None`); reading the `ViewFilter` arm's literal as
+    /// unseen fails the SetView row (every `Make*Filter`, `true`); searching `view_filters` for
+    /// the exact `=filter(` again fails the spaced SetView row (`left: None`); making
+    /// `type_event_probed` always true fails the BigInteger row (`makeintfilter`, `false` for
+    /// `true`); having `filter_token` ignore quotes fails the first quoted-token row (`'''%T'''`:
+    /// `false` for `true`; the test stops there). Restored, it passes.
     #[test]
     fn platform_events_raised_follows_probe_p4() {
         let raised = |id: &str,

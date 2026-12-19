@@ -11320,9 +11320,10 @@ codeunit 50130 "H Test"
     /// second edge to its publisher, under its own obligation, only while an app subscribes;
     /// `Round(x, 0.01)` raises nothing (probe P2).
     ///
-    /// Discrimination: TODO record (have `ProgramGraph::subscribed_platform_publishers` return
-    /// the event's publisher whether or not it is in `platform_event_subscribed` -> the
-    /// no-subscriber row fails; drop the `arity == 1` check -> the `GoPrecision` row fails)
+    /// Discrimination (2026-12-19): having `ProgramGraph::subscribed_platform_publishers` return
+    /// the event's publisher whether or not it is in `platform_event_subscribed` fails it (`no
+    /// app subscribes: the call keeps its one catalog edge`); dropping the `arity == 1` check
+    /// fails it (`routes_from(.., "goprecision").is_empty()`); restored, it passes.
     #[test]
     fn round_raises_its_event_only_with_one_argument_and_a_subscriber() {
         let r = report(true);
@@ -11351,10 +11352,11 @@ codeunit 50130 "H Test"
     /// edge to the field type's `Make*Filter` for a `%` token, and a may-raise edge for a filter
     /// text the site does not show. `MakeCodeFilter` has no subscriber: never a route.
     ///
-    /// Discrimination: TODO record (make `filter_has_token` always true -> the `FilterPlain`
-    /// row fails; read `FilterText::Unseen` as unconditional -> the `FilterUnseen` row fails;
-    /// drop the `closed_enum::unparen` in `platform_event_routes`' filter -> the `FilterParen`
-    /// row fails)
+    /// Discrimination (2026-12-19): making `filter_token` (the token rule `platform_events_raised`
+    /// reads) always find a token fails it (`routes_from(.., "filterplain").is_empty()`); reading
+    /// `FilterText::Unseen` as unconditional fails it (the `filterunseen` row: `false` for
+    /// `true`); dropping the `closed_enum::unparen` in `platform_event_routes`' filter fails it
+    /// (`routes_from(.., "filterparen").is_empty()`); restored, it passes.
     #[test]
     fn setfilter_raises_a_filter_event_for_a_token_or_an_unseen_text() {
         let r = report(true);
@@ -11375,8 +11377,9 @@ codeunit 50130 "H Test"
     /// in its own codeunit: `NotAHandler` (no `[MessageHandler]`) and `Missing` (no routine)
     /// bind nothing, and a routine that is no `[Test]` gets no edge.
     ///
-    /// Discrimination: TODO record (drop the `is_test_handler_attribute` check in
-    /// `bound_test_handlers` -> `notahandler` joins the routes and the row fails)
+    /// Discrimination (2026-12-19): dropping the `is_test_handler_attribute` check in
+    /// `bound_test_handlers` fails it (`left: [("msghandler", false), ("notahandler", false)]`);
+    /// restored, it passes.
     #[test]
     fn a_test_runs_only_the_handlers_its_attribute_binds() {
         let r = report(false);
@@ -11399,10 +11402,10 @@ codeunit 50130 "H Test"
     /// subscribes to: no route, so the field's NAME picked the event), and `Query.SetFilter`
     /// with a token (the column type is not looked up: `MayRaise`).
     ///
-    /// Discrimination: TODO record (return `None` for `FilterField::Named` in
-    /// `platform_event_routes`' `field_type` -> `ViewToken` becomes `MayRaise` and `ViewCodeField`
-    /// gains a `maketextfilter` route; drop `QueryInstance::setfilter` from
-    /// `PLATFORM_EVENT_EDGES` -> the `QueryToken` row fails)
+    /// Discrimination (2026-12-19): returning `None` for `FilterField::Named` in
+    /// `platform_event_routes`' `field_type` fails it (`viewtoken`: `[("maketextfilter",
+    /// true)]`, `MayRaise`); dropping `QueryInstance::setfilter` from `PLATFORM_EVENT_EDGES`
+    /// fails it (the `querytoken` row: `left: []`); restored, it passes.
     #[test]
     fn setview_and_query_setfilter_raise_through_the_resolver() {
         let r = report(true);
@@ -11483,9 +11486,10 @@ codeunit 50130 "H Test"
     /// `HandlerFunctions`: each row runs only the handler ITS attribute names (`H1` writes X,
     /// `H2` writes Y; one handler per id would lose one write or run the other arm's).
     ///
-    /// Discrimination: TODO record (key `test_handler_edges` by the test's node with one edge
-    /// (`insert`, last wins) -> one row has no handler and the row fails; drop the declaration
-    /// line filter (`own`) in `Converter::test_handlers` -> each row runs both handlers)
+    /// Discrimination (2026-12-19): keeping one `test_handler_edges` edge per test node (last
+    /// wins) fails it (`left: [("H1", []), ("H2", ["H2"])]`); dropping the declaration line
+    /// filter (`own`) in `Converter::test_handlers` fails it (`left: [("H1", ["H1", "H2"]),
+    /// ("H2", ["H1", "H2"])]`); restored, it passes.
     #[test]
     fn each_if_arm_of_a_test_runs_its_own_handlers() {
         const SPLIT: &str = r#"codeunit 50131 "S Test"
@@ -11545,9 +11549,10 @@ codeunit 50130 "H Test"
     /// `#else` a writing `[ConfirmHandler] H(Q; var Reply)`. Each arm's row runs only its own
     /// `H` (told apart by their parameter counts), and no two model edges share a synthetic site.
     ///
-    /// Discrimination: TODO record (match a row's handler edges by route NAME instead of the
-    /// declaration-line filter in `Converter::test_handlers` -> both rows run both `H`; drop the
-    /// `@<line>` from the synthetic site -> the duplicate-site row fails)
+    /// Discrimination (2026-12-19): dropping the declaration-line filter in
+    /// `Converter::test_handlers` (so a row takes every edge of the name) fails it (`left: [[1,
+    /// 2], [1, 2]]`); dropping the `@<line>` from the synthetic site fails it (`a synthetic site
+    /// is shared`: `left: 1, right: 2`); restored, it passes.
     #[test]
     fn each_if_arm_runs_its_own_handler_of_one_name() {
         const SAME: &str = r#"codeunit 50133 "N Test"
@@ -11635,8 +11640,9 @@ codeunit 50130 "H Test"
     /// the test and a `[MessageHandler] BH`, `#else` a `[ConfirmHandler] BH`) is not bound: the
     /// test's edge reaches the one-parameter `BH` of its own build only.
     ///
-    /// Discrimination: TODO record (drop the `builds_may_meet` check in `bound_test_handlers` ->
-    /// the two-parameter `BH` joins the routes and the row fails)
+    /// Discrimination (2026-12-19): dropping the `builds_may_meet` check in
+    /// `bound_test_handlers` fails it (`only the handler of the test's own build`: `left: [1,
+    /// 2], right: [1]`); restored, it passes.
     #[test]
     fn a_test_binds_no_handler_of_another_build() {
         const BUILDS: &str = r#"codeunit 50132 "B Test"
@@ -11684,9 +11690,10 @@ codeunit 50130 "H Test"
     /// AND a record operation, and the subscriber gets ONE model edge, conditional (the platform
     /// raises the event only when its reading binds).
     ///
-    /// Discrimination: TODO record (drop the `platform_events_flattened` skip in the
-    /// record-operation loop of `program_calls::convert` -> two edges and the count row fails;
-    /// pass `false` for `setfilter_procedure_may_bind` -> the `Maybe` row fails)
+    /// Discrimination (2026-12-19): dropping the `platform_events_flattened` skips in the
+    /// record-operation loops of `program_calls::convert` fails it (the count row: `left: 2,
+    /// right: 1`); passing `false` for `setfilter_procedure_may_bind` fails it (`left: Resolved,
+    /// right: Maybe`); restored, it passes.
     #[test]
     fn a_setfilter_with_two_readings_raises_once_and_conditionally() {
         const TWO: &str = r#"table 50140 "TP Log"
