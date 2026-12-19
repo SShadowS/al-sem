@@ -1739,6 +1739,146 @@ fn failed_recheck_store_still_fails() {
     );
 }
 
+/// ⟨TLS-404⟩ The mkdir stub plants `pass/<name>` as an EMPTY regular file the gate
+/// cannot write (mode 0444; the tests do not run as root, and a root run fails the
+/// callers' "the store failed" precondition loudly). A write to it fails and leaves
+/// it empty and readable. The run folder it planted in goes to [`run_dir_file`].
+fn plant_ro_file_in_pass(fx: &Fx, name: &str) {
+    let bin = fx.root.join("stub/bin");
+    let mkdir = real("mkdir", &bin);
+    exe(
+        &bin.join("mkdir"),
+        &format!(
+            "#!/bin/sh\n'{m}' \"$@\" || exit\n\
+             if [ \"$1\" = -p ] && [ $# -eq 2 ]; then\n\
+             case \"$2\" in */cdo-gate-logs/*/pass) [ -e \"$2/{name}\" ] || \
+             {{ : >\"$2/{name}\" && chmod 444 \"$2/{name}\" && \
+             printf '%s\\n' \"${{2%/pass}}\" >'{d}'; }} ;; esac; fi\n",
+            m = mkdir.display(),
+            d = run_dir_file(fx).display()
+        ),
+    );
+}
+
+/// Where `plant_ro_file_in_pass` writes the run folder it planted in.
+fn run_dir_file(fx: &Fx) -> PathBuf {
+    fx.root.join("stub/run-dir")
+}
+
+/// The moved skip run of `moved_skip_run`, whose end revalidation store fails and
+/// leaves an EMPTY `pass/recheck`, which a replay reads as "nothing moved".
+fn moved_skip_run_empty_recheck(fx: &Fx, extra_act: &str) -> Run {
+    plant_ro_file_in_pass(fx, "recheck");
+    fx.set_exe("lib", "stub lib v2\n");
+    let act = format!(
+        "echo z >> '{}'; {extra_act}",
+        fx.repo().join("src/x.rs").display()
+    );
+    let r = fx.gate(
+        &["--skip-proven"],
+        &[("STUB_ON", "--exact"), ("STUB_DO", &act)],
+    );
+    assert_eq!(
+        r.skipped().len(),
+        5,
+        "precondition, five skipped: {}",
+        r.text
+    );
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(r.text.contains(MOVED), "{}", r.text);
+    assert!(
+        r.text.contains("cannot store the end revalidation"),
+        "precondition, the store failed (not root?): {}",
+        r.text
+    );
+    let recheck = r.logs().join("pass/recheck");
+    assert!(
+        recheck.is_file() && std::fs::metadata(&recheck).unwrap().len() == 0,
+        "precondition, an empty regular pass/recheck: {}",
+        r.text
+    );
+    r
+}
+
+/// ⟨TLS-404⟩ 2a. The twin of `failed_recheck_store_still_fails` whose failed store
+/// leaves an EMPTY regular file: the replay reads it as "nothing moved", so only the
+/// kept marker stops a PASS. Proof: `keep_marker=1` dropped -> red (replay PASS).
+#[test]
+fn empty_recheck_store_still_fails_its_replay() {
+    let fx = Fx::new();
+    fx.record();
+    let r = moved_skip_run_empty_recheck(&fx, ":");
+    let again = replay(&fx, &r.logs());
+    assert_eq!(again.code, Some(1), "{}", again.text);
+    assert!(
+        again.text.contains("was not stored: not judged"),
+        "{}",
+        again.text
+    );
+}
+
+/// ⟨TLS-404⟩ 1. On a system that does not count memory kills (`uname -s` stubbed
+/// to Darwin), a moved run that skipped, whose end revalidation store fails AND
+/// whose late marker write (`keep_marker`) fails too, still replays as a FAIL: the
+/// "not judged" marker written at the start stays. The last phase makes the late
+/// write fail either way, in the exact run folder the mkdir stub recorded: the
+/// marker read-only when it is there, else a dangling symlink in its place (no
+/// file, as on master; the replay tests `-e`, which a dangling link fails). The
+/// replay must show the START marker's own text: had the late write succeeded, it
+/// would say "was not stored" instead. On master's script the replay PASSed (no
+/// marker was ever written off Linux). Proof: the new start write dropped -> red.
+#[test]
+fn non_linux_replay_keeps_not_judged() {
+    let fx = Fx::new();
+    let bin = fx.root.join("stub/bin");
+    let real_uname = real("uname", &bin);
+    exe(
+        &bin.join("uname"),
+        &format!(
+            "#!/bin/sh\n[ \"$*\" = -s ] && {{ echo Darwin; exit 0; }}\nexec '{u}' \"$@\"\n",
+            u = real_uname.display()
+        ),
+    );
+    // (Opus r1) A clean non-Linux run still removes the start marker and replays as a PASS.
+    let rec = fx.gate(&[], &[]).ok();
+    assert!(rec.text.contains(": 6 phase(s)"), "{}", rec.text);
+    assert!(
+        !rec.logs().join("memory-kill").exists(),
+        "a clean end removes the marker: {}",
+        rec.text
+    );
+    assert_eq!(replay(&fx, &rec.logs()).code, Some(0), "{}", rec.text);
+    let fault = format!(
+        "d=$(cat '{}'); if [ -e \"$d/memory-kill\" ]; then chmod 444 \"$d/memory-kill\"; \
+         else ln -s /nonexistent/memory-kill \"$d/memory-kill\"; fi",
+        run_dir_file(&fx).display()
+    );
+    let r = moved_skip_run_empty_recheck(&fx, &fault);
+    assert!(
+        r.text
+            .contains("memory kills not checked: this system doesn't count them"),
+        "precondition, the non-Linux path: {}",
+        r.text
+    );
+    assert_eq!(
+        std::fs::read_to_string(run_dir_file(&fx))
+            .unwrap()
+            .trim_end(),
+        r.logs().to_str().unwrap(),
+        "precondition, the fault hit this run's folder: {}",
+        r.text
+    );
+    let again = replay(&fx, &r.logs());
+    assert_eq!(again.code, Some(1), "{}", again.text);
+    assert!(
+        again
+            .text
+            .contains("this run did not reach its end, or has no final count"),
+        "the start marker's text (the late write failed): {}",
+        again.text
+    );
+}
+
 /// ⟨TLS-401⟩ 2b (Opus r1 P1). A recheck whose cargo listing cannot be written at
 /// the end is no "nothing moved": `pass_listing` set no reason, so the recheck
 /// printed an empty line, which `$(…)` read as nothing. A run that skipped then
@@ -1833,6 +1973,39 @@ fn malformed_key_runs_every_phase() {
              t=$(mktemp) || exit 1\ncat >\"$t\"\n\
              if [ \"$(head -c 3 \"$t\")\" = in= ]; then echo 'abc  -'; rc=0;\n\
              else '{s}' <\"$t\"; rc=$?; fi\nrm -f \"$t\"\nexit $rc\n",
+            s = real_sum.display()
+        ),
+    );
+    let r = fx.skip(&[]);
+    assert!(r.skipped().is_empty(), "{}", r.text);
+    for p in PHASES {
+        assert_eq!(
+            r.why(p).as_deref(),
+            Some("no ctx: cannot make or write the phase key"),
+            "{p}: {}",
+            r.text
+        );
+    }
+}
+
+/// ⟨TLS-404⟩ 2b. A phase key whose hash prints a whole, correct digest but exits
+/// nonzero gives every phase no ctx too: a failed hash is no key. The stub
+/// `sha256sum` hashes the key's input (it starts `in=`) for real and exits 1; every
+/// other hash is real. Proof: the status check (`! key=$(pass_sha …) ||`) dropped
+/// -> red (the phases skip on the digest).
+#[test]
+fn failed_key_hash_runs_every_phase() {
+    let fx = Fx::new();
+    fx.record();
+    let bin = fx.root.join("stub/bin");
+    let real_sum = real("sha256sum", &bin);
+    exe(
+        &bin.join("sha256sum"),
+        &format!(
+            "#!/bin/sh\n[ $# -eq 0 ] || exec '{s}' \"$@\"\n\
+             t=$(mktemp) || exit 1\ncat >\"$t\"\n\
+             '{s}' <\"$t\"; rc=$?\n\
+             if [ \"$(head -c 3 \"$t\")\" = in= ]; then rc=1; fi\nrm -f \"$t\"\nexit $rc\n",
             s = real_sum.display()
         ),
     );
