@@ -2016,14 +2016,14 @@ oom_start() {
     local events count sys
     sys=$(uname -s) && [[ -n "$sys" ]] \
         || { echo "cdo-gate: FAIL: uname -s failed, so whether memory kills are counted is not known; nothing was built"; return 1; }
-    # ⟨TLS-404⟩ On every system: the marker also keeps a run that skipped and could not
-    # store its end revalidation from replaying as a PASS when keep_marker's late write
-    # fails too. A clean end removes it, as on Linux.
-    if ! echo "$oom_unjudged" >"$logs/memory-kill"; then
-        echo "cdo-gate: FAIL: cannot write to the log folder $logs; nothing was built"
-        return 1
-    fi
     if [[ "$sys" != Linux ]]; then
+        # ⟨TLS-404⟩ The marker here too: it also keeps a run that skipped and could not
+        # store its end revalidation from replaying as a PASS when keep_marker's late
+        # write fails too. A clean end removes it, as on Linux.
+        if ! echo "$oom_unjudged" >"$logs/memory-kill"; then
+            echo "cdo-gate: FAIL: cannot write to the log folder $logs; nothing was built"
+            return 1
+        fi
         echo "cdo-gate: memory kills not checked: this system doesn't count them"
         return 0
     fi
@@ -2033,7 +2033,7 @@ oom_start() {
         return 1
     fi
     oom_first=$count
-    if ! echo "$events" >"$logs/memory.events.start"; then
+    if ! { echo "$events" >"$logs/memory.events.start" && echo "$oom_unjudged" >"$logs/memory-kill"; }; then
         echo "cdo-gate: FAIL: cannot write to the log folder $logs; nothing was built"
         return 1
     fi

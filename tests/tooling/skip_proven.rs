@@ -1740,8 +1740,9 @@ fn failed_recheck_store_still_fails() {
 }
 
 /// ⟨TLS-404⟩ The mkdir stub plants `pass/<name>` as an EMPTY regular file the gate
-/// cannot write (mode 0444; the tests do not run as root). A write to it fails and
-/// leaves it empty and readable.
+/// cannot write (mode 0444; the tests do not run as root, and a root run fails the
+/// callers' "the store failed" precondition loudly). A write to it fails and leaves
+/// it empty and readable. The run folder it planted in goes to [`run_dir_file`].
 fn plant_ro_file_in_pass(fx: &Fx, name: &str) {
     let bin = fx.root.join("stub/bin");
     let mkdir = real("mkdir", &bin);
@@ -1751,10 +1752,17 @@ fn plant_ro_file_in_pass(fx: &Fx, name: &str) {
             "#!/bin/sh\n'{m}' \"$@\" || exit\n\
              if [ \"$1\" = -p ] && [ $# -eq 2 ]; then\n\
              case \"$2\" in */cdo-gate-logs/*/pass) [ -e \"$2/{name}\" ] || \
-             {{ : >\"$2/{name}\" && chmod 444 \"$2/{name}\"; }} ;; esac; fi\n",
-            m = mkdir.display()
+             {{ : >\"$2/{name}\" && chmod 444 \"$2/{name}\" && \
+             printf '%s\\n' \"${{2%/pass}}\" >'{d}'; }} ;; esac; fi\n",
+            m = mkdir.display(),
+            d = run_dir_file(fx).display()
         ),
     );
+}
+
+/// Where `plant_ro_file_in_pass` writes the run folder it planted in.
+fn run_dir_file(fx: &Fx) -> PathBuf {
+    fx.root.join("stub/run-dir")
 }
 
 /// The moved skip run of `moved_skip_run`, whose end revalidation store fails and
@@ -1813,10 +1821,12 @@ fn empty_recheck_store_still_fails_its_replay() {
 /// to Darwin), a moved run that skipped, whose end revalidation store fails AND
 /// whose late marker write (`keep_marker`) fails too, still replays as a FAIL: the
 /// "not judged" marker written at the start stays. The last phase makes the late
-/// write fail either way: the marker read-only when it is there, else a dangling
-/// symlink in its place (no file, as on master). On master's script the replay
-/// PASSed (no marker was ever written off Linux). Proof: the new start write
-/// dropped -> red.
+/// write fail either way, in the exact run folder the mkdir stub recorded: the
+/// marker read-only when it is there, else a dangling symlink in its place (no
+/// file, as on master; the replay tests `-e`, which a dangling link fails). The
+/// replay must show the START marker's own text: had the late write succeeded, it
+/// would say "was not stored" instead. On master's script the replay PASSed (no
+/// marker was ever written off Linux). Proof: the new start write dropped -> red.
 #[test]
 fn non_linux_replay_keeps_not_judged() {
     let fx = Fx::new();
@@ -1829,14 +1839,19 @@ fn non_linux_replay_keeps_not_judged() {
             u = real_uname.display()
         ),
     );
-    fx.record();
-    let newest = format!(
-        "d=$(ls -td '{}'/target/cdo-gate-logs/*/ | head -n 1)",
-        fx.repo().display()
+    // (Opus r1) A clean non-Linux run still removes the start marker and replays as a PASS.
+    let rec = fx.gate(&[], &[]).ok();
+    assert!(rec.text.contains(": 6 phase(s)"), "{}", rec.text);
+    assert!(
+        !rec.logs().join("memory-kill").exists(),
+        "a clean end removes the marker: {}",
+        rec.text
     );
+    assert_eq!(replay(&fx, &rec.logs()).code, Some(0), "{}", rec.text);
     let fault = format!(
-        "{newest}; if [ -e \"$d/memory-kill\" ]; then chmod 444 \"$d/memory-kill\"; \
-         else ln -s /nonexistent/memory-kill \"$d/memory-kill\"; fi"
+        "d=$(cat '{}'); if [ -e \"$d/memory-kill\" ]; then chmod 444 \"$d/memory-kill\"; \
+         else ln -s /nonexistent/memory-kill \"$d/memory-kill\"; fi",
+        run_dir_file(&fx).display()
     );
     let r = moved_skip_run_empty_recheck(&fx, &fault);
     assert!(
@@ -1845,9 +1860,23 @@ fn non_linux_replay_keeps_not_judged() {
         "precondition, the non-Linux path: {}",
         r.text
     );
+    assert_eq!(
+        std::fs::read_to_string(run_dir_file(&fx))
+            .unwrap()
+            .trim_end(),
+        r.logs().to_str().unwrap(),
+        "precondition, the fault hit this run's folder: {}",
+        r.text
+    );
     let again = replay(&fx, &r.logs());
     assert_eq!(again.code, Some(1), "{}", again.text);
-    assert!(again.text.contains("not judged"), "{}", again.text);
+    assert!(
+        again
+            .text
+            .contains("this run did not reach its end, or has no final count"),
+        "the start marker's text (the late write failed): {}",
+        again.text
+    );
 }
 
 /// ⟨TLS-401⟩ 2b (Opus r1 P1). A recheck whose cargo listing cannot be written at
