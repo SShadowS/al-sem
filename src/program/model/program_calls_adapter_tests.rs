@@ -1935,3 +1935,56 @@ fn two_apps_same_path_same_expr_pair_within_their_app() {
         );
     }
 }
+
+/// ENG-706: the write-transaction query fact (`PCallSite::write_txn_query`, read by
+/// `pending_writes` as a commit guard) only for a call whose platform route fires by default. A
+/// bare `IsInWriteTransaction()` beside a maybe-absent own procedure of the name (two readings)
+/// gets none; the same call with no own procedure does. `pending_writes` declines the
+/// two-reading guard on its own today too (its condition call converts as ambiguous), so the
+/// CLI row cannot fail on this guard: this pins the fact itself.
+///
+/// Discrimination (2026-12-18): the fact read from every route (no `fires_by_default`) fails the
+/// first row (`true`); restored, passes.
+#[test]
+fn a_two_reading_is_in_write_transaction_is_no_write_txn_query() {
+    let flag = |own: &str| -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"id":"b3b3b3b3-0000-0000-0000-000000000706","name":"B3 Adapter 706","publisher":"T","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        let cu = format!(
+            "#define OTHER\ncodeunit 50106 \"W\"\n{{\n{own}\n    procedure Caller()\n    begin\n#if not FEATURE\n        if IsInWriteTransaction() then\n            Commit();\n#endif\n    end;\n}}\n"
+        );
+        std::fs::write(dir.path().join("src/w.al"), cu).unwrap();
+        let inputs = crate::program::inputs::WorkspaceInputs::read(dir.path(), &Default::default());
+        let m = assemble_and_resolve_workspace_program(
+            &inputs,
+            false,
+            crate::program::model::workspace::AssemblyNeeds::BASE,
+        )
+        .expect("a model");
+        let caller = m
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "Caller")
+            .expect("precondition: Caller");
+        // Review r2 (Opus P3-2): the `IsInWriteTransaction` site itself, not the `Commit` beside it.
+        let site = caller
+            .call_sites
+            .iter()
+            .find(|c| al_syntax::eq_fold_identifier(&c.callee_text, "IsInWriteTransaction"))
+            .unwrap_or_else(|| panic!("precondition: the call site: {:?}", caller.call_sites));
+        site.write_txn_query
+    };
+    let maybe_absent =
+        "#if FEATURE\n    procedure IsInWriteTransaction(): Boolean\n    begin\n    end;\n#endif";
+    assert_eq!(
+        (flag(maybe_absent), flag("")),
+        (false, true),
+        "(own procedure maybe absent, none)"
+    );
+}

@@ -2013,10 +2013,13 @@ fn convert<'a>(
             }
             // ENG-22: the platform's `IsInWriteTransaction()` (bare or
             // `Database.`), as the resolver decided it (a procedure of that
-            // name is no such call).
+            // name is no such call). ENG-706: not one reading of two (an own procedure of the
+            // name may bind instead), or the guard it stands for would clear a commit it
+            // may not guard.
             if program_edge.is_some_and(|ce| {
                 ce.edge.routes.iter().any(|r| {
-                    matches!(&r.target, RouteTarget::Builtin(b)
+                    r.fires_by_default()
+                        && matches!(&r.target, RouteTarget::Builtin(b)
                         if b.0 == "isinwritetransaction" || b.0 == "Database::isinwritetransaction")
                 })
             }) {

@@ -2892,6 +2892,91 @@ pub(crate) fn resolve_bare_with_args(
     places: &[crate::program::resolve::receiver::RecPlace],
     scope_complete: &mut bool,
 ) -> (DispatchShape, Vec<Route>) {
+    // ENG-706: a fresh accumulator per call (the body never re-enters this search).
+    let mut d = Deferral::default();
+    let (shape, routes) = resolve_bare_body(
+        from_object,
+        name_lc,
+        arity,
+        graph,
+        index,
+        surface,
+        with_state,
+        args,
+        build,
+        places,
+        scope_complete,
+        &mut d,
+    );
+    if d.routes.is_empty() {
+        return (shape, routes);
+    }
+    // The other builds' binding is what the search found with the procedures set aside: only a
+    // concrete answer of a complete search (review r2, sol P1 / Opus P2-1: an incomplete one may
+    // have missed the place that answers, so the set-aside reading stays one unknown).
+    let concrete = !routes.is_empty()
+        && routes.iter().all(|r| {
+            !matches!(r.evidence, Evidence::Unknown(_)) && r.target != RouteTarget::Unresolved
+        });
+    // `scope_complete` false: some step set a candidate aside or could not search a scope.
+    if d.open
+        || !*scope_complete
+        || !concrete
+        || !graph.closure_complete(from_object.id.app)
+        || unplaced_extension_declares(from_object, name_lc, graph, index)
+    {
+        return (
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::BuildUnsure)],
+        );
+    }
+    // Review r1 (sol P2) and r2 (Opus P3-1): the search found every procedure set aside again (a
+    // request page over the same table), so there is no other reading: its own answer stands,
+    // one route or an overload set alike, unmarked.
+    if d.routes
+        .iter()
+        .all(|x| routes.iter().any(|r| r.target == x.target))
+    {
+        return (shape, routes);
+    }
+    // Set-aside routes first, then the search's; one route per target (a table's own procedure
+    // is set aside both as the own hit and as its record's).
+    let mut all: Vec<Route> = Vec::new();
+    for r in d.routes.into_iter().chain(routes) {
+        if !all.iter().any(|x| x.target == r.target) {
+            all.push(r);
+        }
+    }
+    mark_two_readings(&mut all, Condition::SomeBuilds);
+    (DispatchShape::Exact, all)
+}
+
+/// ENG-706: the procedures a bare call's search set aside as maybe absent from the call's build
+/// (deduplicated by target on use), and whether the search after a set-aside was incomplete.
+#[derive(Default)]
+struct Deferral {
+    routes: Vec<Route>,
+    open: bool,
+}
+
+/// [`resolve_bare_with_args`]'s search. ENG-706: where ENG-662 returned `BuildUnsure` (a
+/// procedure that may be absent from the call's build, beside another reading), it sets the
+/// procedure aside in `d` and searches on as if it were absent; the wrapper combines.
+#[allow(clippy::too_many_arguments)] // `resolve_bare_with_args`'s inputs plus the accumulator.
+fn resolve_bare_body(
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    with_state: WithState,
+    args: &[ArgDispatchInfo],
+    build: &[(String, bool)],
+    places: &[crate::program::resolve::receiver::RecPlace],
+    scope_complete: &mut bool,
+    d: &mut Deferral,
+) -> (DispatchShape, Vec<Route>) {
     use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith};
     // ENG-595: implicit `with` off switches a record off (`of_place` never does for a dataitem's).
     let places: Vec<&crate::program::resolve::receiver::RecPlace> = places
@@ -3077,19 +3162,18 @@ pub(crate) fn resolve_bare_with_args(
                 && member_builtin(MemberCatalogKind::Record, name_lc)
                 && platform_takes_bare_call(name_lc, arity, args)));
     // ENG-662: so a procedure of the own object (or its set) that may be absent from the build
-    // answers only where none does (probe J's `Update`).
-    if builtin_answers
+    // answers only where none does (probe J's `Update`). ENG-706: where the search would return
+    // it, it is set aside (`d`) and the search goes on, as if it were absent.
+    let own_unsure = builtin_answers
         && own_hit.as_ref().is_some_and(|(_, routes)| {
             routes_all_build_unsure(routes, build, &from_object.id, graph)
-        })
-    {
-        own_hit = Some((
-            DispatchShape::Exact,
-            vec![unresolved_route(UnknownReason::BuildUnsure)],
-        ));
-    }
+        });
     if by_id || (!record_first && with_state == WithState::NoWithProven) {
-        if let Some(hit) = own_hit {
+        if own_unsure {
+            if let Some((_, routes)) = own_hit.take() {
+                d.routes.extend(routes);
+            }
+        } else if let Some(hit) = own_hit {
             return hit;
         }
     } else if own_hit.is_some() && with_state != WithState::NoWithProven {
@@ -3168,13 +3252,15 @@ pub(crate) fn resolve_bare_with_args(
                 })
             };
             // ENG-662: whether the own object's hit would take the call: not when it is only an
-            // arity or access diagnostic.
-            let own_answers = own_hit.as_ref().is_some_and(|(_, routes)| {
-                !routes.iter().all(|r| {
-                    matches!(r.evidence, Evidence::Unknown(reason)
-                        if reason == UnknownReason::ArityMismatch || is_access_exclusion(reason))
-                })
-            });
+            // arity or access diagnostic. ENG-706: an own procedure set aside above exists in some
+            // builds, so it counts (only it: no place has set anything aside yet).
+            let own_answers = !d.routes.is_empty()
+                || own_hit.as_ref().is_some_and(|(_, routes)| {
+                    !routes.iter().all(|r| {
+                        matches!(r.evidence, Evidence::Unknown(reason)
+                            if reason == UnknownReason::ArityMismatch || is_access_exclusion(reason))
+                    })
+                });
             for (step, (table_id, with_unknown)) in steps.into_iter().enumerate() {
                 let table_scope_searched = if let Some(table_id) = table_id {
                     // ENG-266: a symbol-only table (or extension of it) counts as searched;
@@ -3215,24 +3301,30 @@ pub(crate) fn resolve_bare_with_args(
                             let with_decides = own_hit.is_some() && with_unknown;
                             // ENG-662: a procedure that may be absent from the call's build
                             // leaves a later place, the own object or a platform method as
-                            // the other reading.
+                            // the other reading. ENG-706: it is set aside and the place reads
+                            // as one that lacks the name (`NotVisible`, nothing excluded), so
+                            // its Record method, the own object or a later place answers.
+                            // Review r1 (Opus P3-2): where the procedure exists, the collision
+                            // and `with_decides` returns below would read it undecided against
+                            // the same reading the search finds without it, so the pair still
+                            // holds every target; it is not opened (that would undo the
+                            // Record-method pairs: the global catalog lists nearly every name).
                             if routes_all_build_unsure(&routes, build, &from_object.id, graph)
                                 && (own_answers || builtin_answers || later_place_answers(step))
                             {
-                                return (
-                                    DispatchShape::Exact,
-                                    vec![unresolved_route(UnknownReason::BuildUnsure)],
-                                );
+                                d.routes.extend(routes);
+                                true
+                            } else {
+                                if with_decides || is_bare_builtin_or_page_intrinsic(name_lc) {
+                                    return (
+                                        DispatchShape::Exact,
+                                        vec![unresolved_route(
+                                            UnknownReason::BuiltinPrecedenceCollision,
+                                        )],
+                                    );
+                                }
+                                return (shape, routes);
                             }
-                            if with_decides || is_bare_builtin_or_page_intrinsic(name_lc) {
-                                return (
-                                    DispatchShape::Exact,
-                                    vec![unresolved_route(
-                                        UnknownReason::BuiltinPrecedenceCollision,
-                                    )],
-                                );
-                            }
-                            return (shape, routes);
                         }
                         TableScopeOutcome::Ambiguous => {
                             return (
@@ -3339,6 +3431,10 @@ pub(crate) fn resolve_bare_with_args(
                 // record's own method takes a name it has, and a candidate set aside for another
                 // reason than access may take it.
                 if !table_scope_searched || member_builtin(MemberCatalogKind::Record, name_lc) {
+                    // ENG-706: the search ends unsure of this place (a candidate set aside for
+                    // another reason than access, or a Record method it could not bind), so it
+                    // is no answer for the builds a set-aside procedure is absent from.
+                    d.open = true;
                     break;
                 }
             }
@@ -3354,7 +3450,12 @@ pub(crate) fn resolve_bare_with_args(
         reason = UnknownReason::ReportRecExcluded;
     }
     // ENG-595: no implicit record took the name, so the own object or its base does.
-    if let Some(hit) = own_hit {
+    // ENG-706: unless it may be absent from the build (set aside, the search goes on).
+    if own_unsure {
+        if let Some((_, routes)) = own_hit.take() {
+            d.routes.extend(routes);
+        }
+    } else if let Some(hit) = own_hit {
         return hit;
     }
 
