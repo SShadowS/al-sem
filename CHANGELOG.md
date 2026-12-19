@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   key; d4 keeps it on the added `Get`) but not `looseFingerprint`. It also says that
   `--baseline` matches `fingerprint` only; ENG-730 is the card for a baseline that matches
   loose keys. Asked by CentralGauge (Q-10).
+- The same section says that keys can be reused: an operation added above as the first of
+  its kind on a variable takes both keys the old first one had. A baseline then suppresses
+  the new finding and reports the old one as new (the count stays right). The test pins it;
+  ENG-733 is the card to fix it.
 - `tests/cli/cli_tls403_fingerprint_edits.rs` pins these through the real binary on a
   fixture that fires d1, d3, d4, d10, d22, d34 and d53, one case per edit, each finding
   matched to its statement by a tag comment. Hashing the raw site ordinals (fingerprints
