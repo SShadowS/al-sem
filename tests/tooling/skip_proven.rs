@@ -2539,9 +2539,11 @@ fn tmpdir_in_a_walked_folder_records_nothing() {
     for t in [fx.root.join("tmp-out"), fx.root.join("cdo-tmp")] {
         std::fs::create_dir_all(&t).unwrap();
         let t = t.display().to_string();
+        // TMPDIR is keyed (pass_keyed_env), so each control adds 6 records of its own.
+        let before = fx.records().len();
         let r = fx.gate(&[], &[("TMPDIR", &t)]).ok();
         assert!(r.text.contains(": 6 phase(s)"), "{t}: {}", r.text);
-        assert_eq!(fx.records().len(), 6, "{t}: {}", r.text);
+        assert_eq!(fx.records().len(), before + 6, "{t}: {}", r.text);
     }
 }
 
