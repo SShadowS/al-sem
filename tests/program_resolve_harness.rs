@@ -8378,6 +8378,9 @@ fn resolve_module_pick_first_base_function_callers_are_a_known_allowlist() {
             "index.rs",
             "None => graph.resolve_object(from, kind, &args.publisher_name),",
         ),
+        // (ENG-691: `platform_event_routes` finds a platform codeunit's publishers through the
+        // reads facade's `subscribed_platform_publishers`, independent of the caller's closure,
+        // never `resolve_object`.)
         // (ENG-193: `PublisherExtensions::build` lists an extension under every
         // base its app sees by that name, through `ProgramGraph::visible_objects`,
         // never `resolve_object`: a subscriber naming any of them by number may

@@ -1738,6 +1738,10 @@ pub fn format_hop(hop: &HumanHop) -> String {
             "{routine_display} (via trigger {trigger_kind}{})",
             raw_anchor_suffix(source_file, *line, *column)
         ),
+        // ENG-691.
+        HumanHop::TestHandler { routine_display } => {
+            format!("{routine_display} (via the test's handler)")
+        }
     }
 }
 

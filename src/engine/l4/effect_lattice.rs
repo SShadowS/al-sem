@@ -176,7 +176,8 @@ pub fn via_for_edge_kind(kind: &str) -> &'static str {
     match kind {
         "implicit-trigger" => "implicit-trigger",
         // F1: a platform table event's subscriber runs by event dispatch.
-        "event-dispatch" | "table-event" => "event-subscriber",
+        // ENG-691: and a builtin's platform event. A test's handler (`test-handler`) inherits.
+        "event-dispatch" | "table-event" | "platform-event" => "event-subscriber",
         "dynamic" => "dynamic",
         _ => "inherited",
     }

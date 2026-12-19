@@ -110,7 +110,8 @@ pub struct TypedEdge {
 /// leave event fan-out to another detector skip both.
 #[must_use]
 pub fn is_subscriber_edge(kind: &str) -> bool {
-    matches!(kind, "event-dispatch" | "table-event")
+    // ENG-691: a builtin's `platform-event` edge runs a subscriber too.
+    matches!(kind, "event-dispatch" | "table-event" | "platform-event")
 }
 
 /// Whether an `implicit-trigger` edge's trigger runs every time its record
@@ -255,6 +256,9 @@ fn is_edge_kind_enum(kind: DispatchKind) -> bool {
             | DispatchKind::ImplicitTrigger
             | DispatchKind::Dynamic
             | DispatchKind::TableEvent
+            // ENG-691: followed like calls (the solver, touches up).
+            | DispatchKind::PlatformEvent
+            | DispatchKind::TestHandler
     )
 }
 
@@ -291,6 +295,8 @@ fn is_object_run_kind(kind: &str) -> bool {
 pub(crate) fn typed_cone_carries(ce: &CallEdge) -> bool {
     match ce.dispatch_kind {
         DispatchKind::ImplicitTrigger | DispatchKind::TableEvent | DispatchKind::Direct => true,
+        // ENG-691: typed apart, always (`platform-event`, `test-handler`).
+        DispatchKind::PlatformEvent | DispatchKind::TestHandler => true,
         DispatchKind::Method => ce.resolution == Resolution::Resolved,
         DispatchKind::Interface => ce.resolution == Resolution::Maybe,
         k => dispatch_kind_to_object_type(k.as_str()).is_some(),
@@ -368,7 +374,10 @@ pub(crate) fn assemble(
 
     // --- call-derived edges + uncertainty records ---
     for ce in call_edges {
+        // ENG-691: a platform-event edge shares its builtin's call-site id, but its subscriber
+        // is no callee of the site.
         if ce.to.is_some()
+            && ce.dispatch_kind != DispatchKind::PlatformEvent
             && owners.get(ce.callsite_id.as_str()) == Some(&ce.from_ix)
             && let Some(slot @ None) = collided_site_callee.get_mut(&ce.callsite_id)
         {
@@ -1020,6 +1029,42 @@ fn build_typed_edges(
                 target_id_source: None,
                 trigger_kind: None,
                 fires: None,
+            });
+            continue;
+        }
+        // ENG-691: a builtin's platform-event edge and a test's handler edge, typed apart,
+        // always. A platform-event edge carries its raising call's site in `callsite_id` (the
+        // digest tree keeps it) and, as its identity (`operation_id`, what the cone's
+        // `TypedOutEdge::site` reads for the caller's guards, `param_guard` records a call's
+        // guards under its call-site id) the call-site id too. The cone never reads the
+        // `callsite_id` of this kind (`capability_cone::callsite_id_for_edge`), so the subscriber
+        // is no callee of the call (`guard_frames`' `callees_at`, the first hop). A handler edge
+        // has no call site: its synthetic id.
+        if matches!(
+            ce.dispatch_kind,
+            DispatchKind::PlatformEvent | DispatchKind::TestHandler
+        ) {
+            let Some(to) = &ce.to else { continue };
+            let platform = ce.dispatch_kind == DispatchKind::PlatformEvent;
+            typed_edges.push(TypedEdge {
+                kind: ce.dispatch_kind.as_str().to_string(),
+                from: ce.from.clone(),
+                to: Some(to.clone()),
+                callsite_id: platform.then(|| ce.callsite_id.clone()),
+                operation_id: Some(if platform {
+                    ce.callsite_id.clone()
+                } else {
+                    ce.operation_id.clone()
+                }),
+                event_id: ce.table_event.as_ref().map(|t| t.event_id.clone()),
+                receiver_type: None,
+                interface_name: None,
+                candidate_count: None,
+                target_object: None,
+                object_type: None,
+                target_id_source: None,
+                trigger_kind: None,
+                fires: ce.fires,
             });
             continue;
         }

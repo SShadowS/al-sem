@@ -125,7 +125,12 @@ pub fn derive_dispatch_sequencing_from_edge(
     hop_kind: &str,
     ledger_status: Option<&str>,
 ) -> &'static str {
-    if hop_kind == "event-dispatch" || hop_kind == "implicit-trigger" || hop_kind == "table-event" {
+    // ENG-691: a builtin's platform-event subscribers are a broadcast; a test's handler runs at
+    // whichever UI call reaches it, in no order the test's own code shows.
+    if matches!(
+        hop_kind,
+        "event-dispatch" | "implicit-trigger" | "table-event" | "platform-event" | "test-handler"
+    ) {
         return "unordered-broadcast";
     }
     if hop_kind == "interface-dispatch" {
@@ -246,8 +251,10 @@ pub fn reconstruct_call_chains(
                 // the trigger's frame) is compared with the root's.
                 let (callsite_id, callsite_order) = if let Some(cs) = hop.callsite_id.as_deref() {
                     (cs, callsite_by_id.get(cs).and_then(|c| c.order))
-                } else if (hop.kind == "implicit-trigger" || hop.kind == "table-event")
-                    && let Some(op) = hop.operation_id.as_deref()
+                } else if matches!(
+                    hop.kind,
+                    "implicit-trigger" | "table-event" | "platform-event" | "test-handler"
+                ) && let Some(op) = hop.operation_id.as_deref()
                 {
                     (op, operation_by_id.get(op).and_then(|o| o.order))
                 } else {
@@ -274,11 +281,12 @@ pub fn reconstruct_call_chains(
 
                 // Rule 5 §3: look-ahead — next hop event-dispatch. A table-event
                 // hop (F1) is its own event broadcast.
-                let mut broadcast_event_id: Option<String> = if hop.kind == "table-event" {
-                    hop.event_id.clone()
-                } else {
-                    None
-                };
+                let mut broadcast_event_id: Option<String> =
+                    if matches!(hop.kind, "table-event" | "platform-event") {
+                        hop.event_id.clone()
+                    } else {
+                        None
+                    };
                 if let Some(next_hop) = hops.get(hop_idx + 1)
                     && next_hop.kind == "event-dispatch"
                 {
@@ -391,6 +399,8 @@ fn map_edge_kind_to_hop_kind(edge_kind: &str) -> &'static str {
         "event-dispatch" => "event-dispatch",
         "implicit-trigger" => "implicit-trigger",
         "table-event" => "table-event",
+        "platform-event" => "platform-event",
+        "test-handler" => "test-handler",
         "dependency-export" => "dependency-export",
         _ => "unknown",
     }

@@ -857,9 +857,12 @@ fn relation_for(kind: EdgeKind, target: &RouteTarget) -> &'static str {
         EdgeKind::Run => "runs",
         EdgeKind::ImplicitTrigger => "triggers",
         // A record operation raising its table's platform event (F1).
-        EdgeKind::EventFlow | EdgeKind::TableEvent => "raises_event",
+        // ENG-691: a builtin raising a platform codeunit's event (its publisher).
+        EdgeKind::EventFlow | EdgeKind::TableEvent | EdgeKind::PlatformEvent => "raises_event",
         // F3: the target runs in a new session or task, not in the caller's.
         EdgeKind::BackgroundStart => "starts_background",
+        // ENG-691: the test runner hands the test's UI calls to the handler.
+        EdgeKind::TestHandler => "runs_handler",
         EdgeKind::Call => match target {
             RouteTarget::Builtin(_) => "calls_builtin",
             RouteTarget::AbiSymbol { .. } => "calls_external",
@@ -894,6 +897,9 @@ fn condition_str(conditions: &[Condition]) -> Option<&'static str> {
     } else if conditions.contains(&Condition::SomeBuilds) {
         // Before the skip flags: those fire by default, this does not (ENG-618).
         Some("some_builds")
+    } else if conditions.contains(&Condition::MayRaise) {
+        // ENG-691: a platform event the call may raise; not by default.
+        Some("may_raise")
     } else if conditions.contains(&Condition::SkipOnMissingLicense) {
         Some("skip_on_missing_license")
     } else if conditions.contains(&Condition::SkipOnMissingPermission) {
@@ -921,8 +927,10 @@ fn condition_str(conditions: &[Condition]) -> Option<&'static str> {
 fn may_fire_str(conditions: &[Condition]) -> Option<bool> {
     // ENG-707: a route only some builds have may fire as well (ENG-618's subscribers, a
     // two-reading edge's routes).
+    // ENG-691: and a platform event the call may raise (`MayRaise`).
     if conditions.contains(&Condition::AmbiguousDispatch)
         || conditions.contains(&Condition::SomeBuilds)
+        || conditions.contains(&Condition::MayRaise)
     {
         Some(true)
     } else {
@@ -1234,6 +1242,7 @@ mod tests {
             no_implicit_with_apps: Default::default(),
             compiled_symbols: Default::default(),
             own_symbol_objects: Default::default(),
+            platform_event_subscribed: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         };
@@ -1435,6 +1444,7 @@ mod tests {
             no_implicit_with_apps: Default::default(),
             compiled_symbols: Default::default(),
             own_symbol_objects: Default::default(),
+            platform_event_subscribed: Default::default(),
             abi_ingest_errors: Default::default(),
             workspace_rows: Default::default(),
         };

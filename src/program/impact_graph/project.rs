@@ -160,6 +160,9 @@ fn condition_str(c: Condition) -> &'static str {
         Condition::AmbiguousDispatch => "ambiguousDispatch",
         Condition::OnTaskFailure => "onTaskFailure",
         Condition::SomeBuilds => "someBuilds",
+        // ENG-691: its own name (the mask is u16 for it); bc-dev-mcp 0.5.0 reads `conditions` as
+        // plain strings and stores them, so a new value breaks no reader.
+        Condition::MayRaise => "mayRaise",
     }
 }
 
@@ -355,6 +358,9 @@ impl<'a> Builder<'a> {
                 op: trigger_op(r.name_lc.as_str()),
             },
             ("eventFlow", _, _) => Boundary::EventDispatch,
+            // ENG-691: the builtin call raises the event in the caller's own execution; the
+            // publisher's `eventFlow` edges dispatch it.
+            ("platformEvent", _, _) => Boundary::Sync,
             ("backgroundStart", _, _) => Boundary::Background,
             ("lifecycle" | "clientEvent", _, _) => Boundary::Lifecycle,
             ("testRunner", _, _) => Boundary::TestRunner,
@@ -458,12 +464,19 @@ impl<'a> Builder<'a> {
     fn engine_edges(&mut self) {
         let inp = self.inp;
         for ce in inp.edges.all_edges() {
+            // ENG-691: this graph binds a test's handlers itself, by name (`testHandler`, in
+            // `routine_edges`): the engine's kind-checked edge would add a second copy.
+            if ce.obligation_kind() == ObligationKind::TestHandler {
+                continue;
+            }
             let e = &ce.edge;
             let from = Key::Routine(e.from.clone());
             let line = match ce.obligation_kind() {
                 ObligationKind::CallSite
                 | ObligationKind::Background
-                | ObligationKind::TableEvent => Some(Anchor {
+                | ObligationKind::TableEvent
+                | ObligationKind::PlatformEvent
+                | ObligationKind::TestHandler => Some(Anchor {
                     unit: self.sited.unit(&e.site.span.unit),
                     start_line: e.site.span.start.line,
                     start_col: e.site.span.start.col,
@@ -565,6 +578,10 @@ impl<'a> Builder<'a> {
                                 EdgeKind::EventFlow => (Kind::Event, "run"),
                                 EdgeKind::BackgroundStart => (Kind::Run, "backgroundStart"),
                                 EdgeKind::TableEvent => (Kind::Event, "tableEvent"),
+                                // ENG-691: a symbol-only platform publisher.
+                                EdgeKind::PlatformEvent => (Kind::Event, "platformEvent"),
+                                // Never reached: test-handler edges are skipped above.
+                                EdgeKind::TestHandler => (Kind::Event, "testHandler"),
                             };
                             let to = match ekind {
                                 EdgeKind::Run | EdgeKind::Call => self.run_key(&oid),
@@ -688,7 +705,9 @@ impl<'a> Builder<'a> {
                 // call's open bound (`full::resolve_file_obligations`).
                 ObligationKind::Publisher
                 | ObligationKind::Background
-                | ObligationKind::TableEvent => &[],
+                | ObligationKind::TableEvent
+                | ObligationKind::PlatformEvent
+                | ObligationKind::TestHandler => &[],
             };
             let via = if e.shape == DispatchShape::DynamicOpen {
                 "dynamic"
@@ -852,6 +871,19 @@ impl<'a> Builder<'a> {
                 line,
                 conditions,
             ),
+            // ENG-691: a builtin raises a platform codeunit's event; the publisher's own
+            // `eventFlow` edges go on to the subscribers, as for `tableEvent`.
+            EdgeKind::PlatformEvent => self.add(
+                from.clone(),
+                Key::Routine(rid.clone()),
+                Kind::Event,
+                conf,
+                "platformEvent",
+                line,
+                conditions,
+            ),
+            // Skipped in `engine_edges` (this graph binds handlers by name, `testHandler`).
+            EdgeKind::TestHandler => {}
             // F3: a run of the codeunit's object, as `Codeunit.Run` (rule 1),
             // across a background boundary ([`Boundary::Background`]). A
             // failure codeunit's route carries `onTaskFailure`: `OverApprox`.
@@ -1279,7 +1311,9 @@ impl<'a> Builder<'a> {
             let caller = match o {
                 ObligationId::CallSite { caller, .. }
                 | ObligationId::Background { caller, .. }
-                | ObligationId::TableEvent { caller, .. } => caller,
+                | ObligationId::TableEvent { caller, .. }
+                | ObligationId::PlatformEvent { caller, .. }
+                | ObligationId::TestHandler { caller, .. } => caller,
                 ObligationId::Publisher(p) => p,
             };
             self.simple(

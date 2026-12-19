@@ -144,9 +144,13 @@ pub fn closed_interface_sites<'a>(
 ) -> std::collections::HashSet<&'a str> {
     let mut rows: HashMap<&str, HashMap<super::ix::RoutineIx, bool>> = HashMap::new();
     for e in edges {
+        // ENG-691: nor a builtin's platform-event edges nor a test's handler edges.
         if matches!(
             e.dispatch_kind,
-            DispatchKind::ImplicitTrigger | DispatchKind::TableEvent
+            DispatchKind::ImplicitTrigger
+                | DispatchKind::TableEvent
+                | DispatchKind::PlatformEvent
+                | DispatchKind::TestHandler
         ) {
             continue;
         }
@@ -350,7 +354,9 @@ impl PlatformSites {
         let targeted: crate::fxhash::FxHashSet<&str> = edges
             .clone()
             .into_iter()
-            .filter(|e| e.to.is_some())
+            // ENG-691: a platform event's subscriber, keyed by the builtin's own call site, is
+            // no target of the call: the builtin stays a platform method.
+            .filter(|e| e.to.is_some() && e.dispatch_kind != DispatchKind::PlatformEvent)
             .map(|e| e.callsite_id.as_str())
             .collect();
         Self(

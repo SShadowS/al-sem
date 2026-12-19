@@ -877,6 +877,44 @@ pub enum SnapshotGraphEdge {
         #[serde(rename = "edgeId")]
         edge_id: String,
     },
+    /// ENG-691: a builtin call raising a platform codeunit's event (`Round(x)` raises
+    /// `UI Helper Triggers.GetDefaultRoundingPrecision`) that `to` subscribes to. `callsite_id`
+    /// is the raising call's site, where the call's guards are read (`literal_reach`); the
+    /// identity (`operation_id`) is that same id. The generic [`Self::edge_callsite_id`] is
+    /// `None` for it: the subscriber is no callee of the call (the resolution ledger and the
+    /// ordering passes read callees by it). `event_id` names the event. Never dropped for a
+    /// missing anchor (the cone follows it).
+    PlatformEvent {
+        kind: &'static str,
+        #[serde(rename = "callsiteId")]
+        callsite_id: String,
+        from: String,
+        to: String,
+        #[serde(rename = "operationId")]
+        operation_id: String,
+        #[serde(rename = "eventId")]
+        event_id: String,
+        /// `Maybe` when the call only may raise the event (an unseen filter text, a date
+        /// word, a reading one of two: the route's `MayRaise`, the model edge's `fires`): the
+        /// digest's conditionality reads it (review r2).
+        fires: crate::engine::l4::combined_graph::TriggerFires,
+        #[serde(rename = "sourceAnchor", skip_serializing_if = "Option::is_none")]
+        anchor: Option<SnapshotSourceAnchor>,
+        #[serde(rename = "edgeId")]
+        edge_id: String,
+    },
+    /// ENG-691: a `[Test]` routine running a handler its `[HandlerFunctions]` names. Keyed by
+    /// the synthetic `<test>#handler#<name>` id (no call site: the test runner runs it); no
+    /// event. Never dropped (the cone follows it).
+    TestHandler {
+        kind: &'static str,
+        from: String,
+        to: String,
+        #[serde(rename = "operationId")]
+        operation_id: String,
+        #[serde(rename = "edgeId")]
+        edge_id: String,
+    },
 }
 
 impl SnapshotGraphEdge {
@@ -931,6 +969,20 @@ impl SnapshotGraphEdge {
                 to,
                 edge_id,
                 ..
+            }
+            | SnapshotGraphEdge::PlatformEvent {
+                kind,
+                from,
+                to,
+                edge_id,
+                ..
+            }
+            | SnapshotGraphEdge::TestHandler {
+                kind,
+                from,
+                to,
+                edge_id,
+                ..
             } => format!("{kind}|{from}|{to}|{edge_id}"),
             SnapshotGraphEdge::ObjectRunUnresolved {
                 kind,
@@ -950,7 +1002,9 @@ impl SnapshotGraphEdge {
             | SnapshotGraphEdge::ObjectRunUnresolved { edge_id, .. }
             | SnapshotGraphEdge::EventDispatch { edge_id, .. }
             | SnapshotGraphEdge::ImplicitTrigger { edge_id, .. }
-            | SnapshotGraphEdge::TableEvent { edge_id, .. } => edge_id,
+            | SnapshotGraphEdge::TableEvent { edge_id, .. }
+            | SnapshotGraphEdge::PlatformEvent { edge_id, .. }
+            | SnapshotGraphEdge::TestHandler { edge_id, .. } => edge_id,
         }
     }
 
@@ -963,7 +1017,9 @@ impl SnapshotGraphEdge {
             | SnapshotGraphEdge::ObjectRunUnresolved { kind, .. }
             | SnapshotGraphEdge::EventDispatch { kind, .. }
             | SnapshotGraphEdge::ImplicitTrigger { kind, .. }
-            | SnapshotGraphEdge::TableEvent { kind, .. } => kind,
+            | SnapshotGraphEdge::TableEvent { kind, .. }
+            | SnapshotGraphEdge::PlatformEvent { kind, .. }
+            | SnapshotGraphEdge::TestHandler { kind, .. } => kind,
         }
     }
 
@@ -979,7 +1035,9 @@ impl SnapshotGraphEdge {
             | SnapshotGraphEdge::ObjectRunUnresolved { callsite_id, .. } => Some(callsite_id),
             SnapshotGraphEdge::EventDispatch { .. }
             | SnapshotGraphEdge::ImplicitTrigger { .. }
-            | SnapshotGraphEdge::TableEvent { .. } => None,
+            | SnapshotGraphEdge::TableEvent { .. }
+            | SnapshotGraphEdge::PlatformEvent { .. }
+            | SnapshotGraphEdge::TestHandler { .. } => None,
         }
     }
 
@@ -992,7 +1050,9 @@ impl SnapshotGraphEdge {
             | SnapshotGraphEdge::ObjectRunResolved { to, .. }
             | SnapshotGraphEdge::EventDispatch { to, .. }
             | SnapshotGraphEdge::ImplicitTrigger { to, .. }
-            | SnapshotGraphEdge::TableEvent { to, .. } => Some(to),
+            | SnapshotGraphEdge::TableEvent { to, .. }
+            | SnapshotGraphEdge::PlatformEvent { to, .. }
+            | SnapshotGraphEdge::TestHandler { to, .. } => Some(to),
             SnapshotGraphEdge::ObjectRunUnresolved { .. } => None,
         }
     }
@@ -1007,7 +1067,9 @@ impl SnapshotGraphEdge {
             | SnapshotGraphEdge::ObjectRunUnresolved { from, .. }
             | SnapshotGraphEdge::EventDispatch { from, .. }
             | SnapshotGraphEdge::ImplicitTrigger { from, .. }
-            | SnapshotGraphEdge::TableEvent { from, .. } => from,
+            | SnapshotGraphEdge::TableEvent { from, .. }
+            | SnapshotGraphEdge::PlatformEvent { from, .. }
+            | SnapshotGraphEdge::TestHandler { from, .. } => from,
         }
     }
 
@@ -1019,18 +1081,22 @@ impl SnapshotGraphEdge {
     pub fn edge_event_id(&self) -> Option<&str> {
         match self {
             SnapshotGraphEdge::EventDispatch { event_id, .. }
-            | SnapshotGraphEdge::TableEvent { event_id, .. } => Some(event_id),
+            | SnapshotGraphEdge::TableEvent { event_id, .. }
+            | SnapshotGraphEdge::PlatformEvent { event_id, .. } => Some(event_id),
             _ => None,
         }
     }
 
     /// The firing record operation of an implicit-trigger edge (#96 D2) or of
     /// a table-event edge (F1), the `PdEdgeKey`'s last part and digest's
-    /// first-hop selector (#96 D5). `None` on every other kind.
+    /// first-hop selector (#96 D5). ENG-691: a platform-event edge's raising call (its
+    /// operation id) and a test-handler edge's synthetic id. `None` on every other kind.
     pub fn edge_operation_id(&self) -> Option<&str> {
         match self {
             SnapshotGraphEdge::ImplicitTrigger { operation_id, .. }
-            | SnapshotGraphEdge::TableEvent { operation_id, .. } => Some(operation_id),
+            | SnapshotGraphEdge::TableEvent { operation_id, .. }
+            | SnapshotGraphEdge::PlatformEvent { operation_id, .. }
+            | SnapshotGraphEdge::TestHandler { operation_id, .. } => Some(operation_id),
             _ => None,
         }
     }
@@ -3144,6 +3210,30 @@ fn derive_typed_edges(inp: &Ledger<'_>) -> (Vec<SnapshotGraphEdge>, SkippedEdgeK
                         .map(|(a, rid)| anchor_from_panchor(a, rid)),
                     edge_id: edge_id.clone(),
                 },
+                // ENG-691: like a table event, never dropped for a missing anchor (the cone
+                // follows both).
+                "platform-event" => SnapshotGraphEdge::PlatformEvent {
+                    kind: "platform-event",
+                    callsite_id: e.callsite_id.clone().unwrap_or_default(),
+                    from: from_stable.clone(),
+                    to: to_stable.clone().unwrap_or_default(),
+                    operation_id: e.operation_id.clone().unwrap_or_default(),
+                    event_id: event_id_internal.clone().unwrap_or_default(),
+                    // A raise the typed edge does not mark `Always` may not happen.
+                    fires: e
+                        .fires
+                        .unwrap_or(crate::engine::l4::combined_graph::TriggerFires::Maybe),
+                    // The raising call's anchor (its site), when the call is in a body.
+                    anchor: cs_anchor.clone(),
+                    edge_id: edge_id.clone(),
+                },
+                "test-handler" => SnapshotGraphEdge::TestHandler {
+                    kind: "test-handler",
+                    from: from_stable.clone(),
+                    to: to_stable.clone().unwrap_or_default(),
+                    operation_id: e.operation_id.clone().unwrap_or_default(),
+                    edge_id: edge_id.clone(),
+                },
                 // Unmodelled kind (dependency-export) - never built by the combined
                 // graph; skip rather than emit a malformed edge.
                 _ => break 'build None,
@@ -3154,7 +3244,9 @@ fn derive_typed_edges(inp: &Ledger<'_>) -> (Vec<SnapshotGraphEdge>, SkippedEdgeK
             // R6-4: the skipped row's pd key, for `derive_pd_arena`'s check.
             None => {
                 let event = match e.kind.as_str() {
-                    "event-dispatch" | "table-event" => e.event_id.clone().unwrap_or_default(),
+                    "event-dispatch" | "table-event" | "platform-event" | "test-handler" => {
+                        e.event_id.clone().unwrap_or_default()
+                    }
                     _ => String::new(),
                 };
                 skipped.insert((
@@ -3289,8 +3381,11 @@ fn derive_pd_arena(
         for l in cone.links_of(old_ix) {
             let edge = &cone.edges[l.edge()];
             let to = stable_routine_id(&edge.to, map);
+            // ENG-691: the edge index keys every `TableEvent`-shaped edge by its event id.
             let event = match edge.kind.as_str() {
-                "event-dispatch" | "table-event" => edge.event_id.as_deref().unwrap_or(""),
+                "event-dispatch" | "table-event" | "platform-event" | "test-handler" => {
+                    edge.event_id.as_deref().unwrap_or("")
+                }
                 _ => "",
             };
             let key = (
@@ -3672,10 +3767,15 @@ fn derive_callsite_resolutions(
         BTreeMap::new();
     let mut group_order: Vec<String> = Vec::new();
     for ce in base.calls.iter().chain(base.dependency_calls) {
-        // Keyed by a record operation, not a call site (F1: table events too).
+        // Keyed by a record operation, not a call site (F1: table events too). ENG-691: nor
+        // is a builtin's platform event (its subscriber is no callee of the builtin's site)
+        // or a test's handler (no call site).
         if matches!(
             ce.dispatch_kind,
-            DispatchKind::ImplicitTrigger | DispatchKind::TableEvent
+            DispatchKind::ImplicitTrigger
+                | DispatchKind::TableEvent
+                | DispatchKind::PlatformEvent
+                | DispatchKind::TestHandler
         ) {
             continue;
         }

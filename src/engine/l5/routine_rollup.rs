@@ -1222,8 +1222,11 @@ fn hop_joint(rest: &str) -> &'static str {
 pub fn edge_tag(kind: &str) -> &'static str {
     if kind.starts_with("object-run") {
         "[run] "
-    } else if kind == "event-dispatch" || kind == "table-event" {
+    } else if matches!(kind, "event-dispatch" | "table-event" | "platform-event") {
         "[event] "
+    } else if kind == "test-handler" {
+        // ENG-691: the test runner runs the test's handler.
+        "[handler] "
     } else if kind == "implicit-trigger" {
         "[trigger] "
     } else if kind == "interface-dispatch" {

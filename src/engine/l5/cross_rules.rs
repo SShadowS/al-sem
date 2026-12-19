@@ -463,7 +463,12 @@ impl CrossRulesIndex {
             // DISCRIMINATION (2026-11-06): without this skip,
             // `cli_tests_selection::explain_callers_equal_the_cones_direct_callers`
             // fails (explain counts the raiser of `OnAfterInsertLedger`).
-            if e.dispatch_kind == DispatchKind::TableEvent {
+            // ENG-691: so is a builtin's platform-event subscriber, and a test's handler is run
+            // by the test runner, not called (both typed with no call site, as a table event).
+            if matches!(
+                e.dispatch_kind,
+                DispatchKind::TableEvent | DispatchKind::PlatformEvent | DispatchKind::TestHandler
+            ) {
                 continue;
             }
             groups

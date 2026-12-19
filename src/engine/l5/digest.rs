@@ -595,6 +595,26 @@ enum WitnessHop {
         line: Option<u32>,
         column: Option<u32>,
     },
+    /// ENG-691: a `[Test]` routine's handler, run by the test runner (no call site, no
+    /// event). `operation_id`: the synthetic `<test>#handler#<name>` site (review r1: ordering
+    /// keys the link by it).
+    TestHandler {
+        routine_id: String,
+        routine_display: String,
+        operation_id: String,
+    },
+    /// ENG-691: a builtin call raising a platform event that `routine_id` subscribes to. Keeps
+    /// the raising call's site (review r1: ordering and conditionality read it).
+    PlatformEvent {
+        routine_id: String,
+        routine_display: String,
+        event_id: String,
+        event_display: String,
+        callsite_id: String,
+        /// `Maybe` when the call only may raise the event (review r2): read by the
+        /// conditionality arm only, not in the hop's JSON.
+        fires: TriggerFires,
+    },
     Terminal {
         evidence_kind: TerminalKind,
         operation_id: Option<String>,
@@ -623,7 +643,9 @@ impl WitnessHop {
             | WitnessHop::EventDispatch { routine_id, .. }
             | WitnessHop::VariableTypedCall { routine_id, .. }
             | WitnessHop::InterfaceDispatch { routine_id, .. }
-            | WitnessHop::ImplicitTrigger { routine_id, .. } => Some(routine_id),
+            | WitnessHop::ImplicitTrigger { routine_id, .. }
+            | WitnessHop::TestHandler { routine_id, .. }
+            | WitnessHop::PlatformEvent { routine_id, .. } => Some(routine_id),
             WitnessHop::Terminal { .. } => None,
         }
     }
@@ -694,9 +716,15 @@ impl CrossingSite {
     fn of(e: &SnapshotGraphEdge) -> CrossingSite {
         match e {
             // F1: a table event leaves from its raising operation.
+            // ENG-691: a test's handler leaves from its synthetic site (no call site).
             SnapshotGraphEdge::ImplicitTrigger { operation_id, .. }
-            | SnapshotGraphEdge::TableEvent { operation_id, .. } => {
+            | SnapshotGraphEdge::TableEvent { operation_id, .. }
+            | SnapshotGraphEdge::TestHandler { operation_id, .. } => {
                 CrossingSite::Operation(operation_id.clone())
+            }
+            // ENG-691: a platform event leaves from its raising call's site.
+            SnapshotGraphEdge::PlatformEvent { callsite_id, .. } => {
+                CrossingSite::Callsite(callsite_id.clone())
             }
             SnapshotGraphEdge::EventDispatch { event_id, .. } => {
                 CrossingSite::Event(event_id.clone())
@@ -934,7 +962,9 @@ fn edge_has_hop(edge: &SnapshotGraphEdge) -> bool {
         | SnapshotGraphEdge::VariableTypedCall { .. }
         | SnapshotGraphEdge::InterfaceDispatch { .. }
         | SnapshotGraphEdge::ImplicitTrigger { .. }
-        | SnapshotGraphEdge::TableEvent { .. } => true,
+        | SnapshotGraphEdge::TableEvent { .. }
+        | SnapshotGraphEdge::PlatformEvent { .. }
+        | SnapshotGraphEdge::TestHandler { .. } => true,
     }
 }
 
@@ -1007,6 +1037,42 @@ fn edge_to_hop(edge: &SnapshotGraphEdge, idx: &FingerprintIndexes) -> Option<Wit
                     .unwrap_or_else(|| event_id.clone()),
             })
         }
+        // ENG-691: a builtin raising a platform codeunit's event: the hop names that event
+        // (`UI Helper Triggers`' `GetDefaultRoundingPrecision`, ...) and keeps the call's site.
+        SnapshotGraphEdge::PlatformEvent {
+            to,
+            event_id,
+            callsite_id,
+            fires,
+            ..
+        } => Some(WitnessHop::PlatformEvent {
+            fires: *fires,
+            routine_id: to.clone(),
+            routine_display: idx
+                .routine_display_by_id
+                .get(to)
+                .cloned()
+                .unwrap_or_else(|| to.clone()),
+            event_id: event_id.clone(),
+            event_display: idx
+                .event_display_by_id
+                .get(event_id)
+                .cloned()
+                .unwrap_or_else(|| event_id.clone()),
+            callsite_id: callsite_id.clone(),
+        }),
+        // ENG-691: the test runner runs the handler: its own hop, no event.
+        SnapshotGraphEdge::TestHandler {
+            to, operation_id, ..
+        } => Some(WitnessHop::TestHandler {
+            routine_id: to.clone(),
+            routine_display: idx
+                .routine_display_by_id
+                .get(to)
+                .cloned()
+                .unwrap_or_else(|| to.clone()),
+            operation_id: operation_id.clone(),
+        }),
         SnapshotGraphEdge::VariableTypedCall {
             to,
             callsite_id,
@@ -2275,6 +2341,37 @@ fn boundary_terminal(e: &SnapshotGraphEdge, idx: &FingerprintIndexes) -> (Bounda
             None,
             at(publish_anchor),
         ),
+        // ENG-691: a platform event's terminal is its raising call's site: a call site, or for a
+        // record operation's `SetFilter` (keyed by the operation's id) that operation.
+        SnapshotGraphEdge::PlatformEvent { callsite_id, .. } => {
+            let id = callsite_id.as_str();
+            let src = idx
+                .callsite_by_id
+                .get(id)
+                .map(|ev| (ev.source_file.to_string(), ev.start_line, ev.start_column))
+                .or_else(|| {
+                    idx.operation_by_id
+                        .get(id)
+                        .map(|ev| (ev.source_file.to_string(), ev.start_line, ev.start_column))
+                })
+                .map_or((None, None, None), |(f, l, c)| (Some(f), Some(l), Some(c)));
+            (
+                format!("cs:{callsite_id}"),
+                TerminalKind::Callsite,
+                None,
+                Some(callsite_id.clone()),
+                src,
+            )
+        }
+        // ENG-691: a test's handler has no call site and no operation of its own; its
+        // synthetic site is the identity (no anchor).
+        SnapshotGraphEdge::TestHandler { operation_id, .. } => (
+            format!("op:{operation_id}"),
+            TerminalKind::Synthetic,
+            None,
+            None,
+            (None, None, None),
+        ),
         _ => {
             let cs = edge_callsite_id(e).expect("a call-family edge has a call site");
             let src = match idx.callsite_by_id.get(cs) {
@@ -3461,6 +3558,52 @@ fn project_hop(
             candidate_count: None,
             operation_id: None,
         }),
+        // ENG-691: the test runner runs the handler; the link keeps its synthetic site.
+        WitnessHop::TestHandler {
+            routine_id,
+            routine_display,
+            operation_id,
+        } => Some(QueryWitnessHop {
+            kind: "test-handler",
+            from_routine_id: from_id.to_string(),
+            from_display: from_display.to_string(),
+            to_routine_id: Some(routine_id.clone()),
+            to_display: Some(resolve_to_display(routine_id, routine_display)),
+            callee_display: None,
+            callsite_id: None,
+            event_id: None,
+            target_app_guid: None,
+            edge_kind: Some("test-handler".to_string()),
+            anchor: None,
+            receiver_type: None,
+            interface_name: None,
+            candidate_count: None,
+            operation_id: Some(operation_id.clone()),
+        }),
+        // ENG-691: a builtin's platform event, at the raising call's site.
+        WitnessHop::PlatformEvent {
+            routine_id,
+            routine_display,
+            event_id,
+            callsite_id,
+            ..
+        } => Some(QueryWitnessHop {
+            kind: "platform-event",
+            from_routine_id: from_id.to_string(),
+            from_display: from_display.to_string(),
+            to_routine_id: Some(routine_id.clone()),
+            to_display: Some(resolve_to_display(routine_id, routine_display)),
+            callee_display: None,
+            callsite_id: Some(callsite_id.clone()),
+            event_id: Some(event_id.clone()),
+            target_app_guid: None,
+            edge_kind: Some("platform-event".to_string()),
+            anchor: None,
+            receiver_type: None,
+            interface_name: None,
+            candidate_count: None,
+            operation_id: None,
+        }),
         WitnessHop::VariableTypedCall {
             routine_id,
             routine_display,
@@ -3766,6 +3909,31 @@ fn witness_hop_json(hop: &WitnessHop) -> String {
             req_str(&mut s, &mut w, "routineDisplay", routine_display);
             req_str(&mut s, &mut w, "eventId", event_id);
             req_str(&mut s, &mut w, "eventDisplay", event_display);
+        }
+        WitnessHop::TestHandler {
+            routine_id,
+            routine_display,
+            operation_id,
+        } => {
+            req_str(&mut s, &mut w, "kind", "test-handler");
+            req_str(&mut s, &mut w, "routineId", routine_id);
+            req_str(&mut s, &mut w, "routineDisplay", routine_display);
+            req_str(&mut s, &mut w, "operationId", operation_id);
+        }
+        WitnessHop::PlatformEvent {
+            routine_id,
+            routine_display,
+            event_id,
+            event_display,
+            callsite_id,
+            ..
+        } => {
+            req_str(&mut s, &mut w, "kind", "platform-event");
+            req_str(&mut s, &mut w, "routineId", routine_id);
+            req_str(&mut s, &mut w, "routineDisplay", routine_display);
+            req_str(&mut s, &mut w, "eventId", event_id);
+            req_str(&mut s, &mut w, "eventDisplay", event_display);
+            req_str(&mut s, &mut w, "callsiteId", callsite_id);
         }
         WitnessHop::VariableTypedCall {
             routine_id,
@@ -4716,7 +4884,11 @@ fn hop_nonterminal_callsite_id(hop: &WitnessHop) -> Option<&str> {
         | WitnessHop::VariableTypedCall { callsite_id, .. }
         | WitnessHop::InterfaceDispatch { callsite_id, .. } => Some(callsite_id),
         WitnessHop::ObjectRun { callsite_id, .. } => callsite_id.as_deref(),
-        WitnessHop::EventDispatch { .. } | WitnessHop::ImplicitTrigger { .. } => None,
+        // ENG-691: a platform event runs under its raising call's context.
+        WitnessHop::PlatformEvent { callsite_id, .. } => Some(callsite_id),
+        WitnessHop::EventDispatch { .. }
+        | WitnessHop::ImplicitTrigger { .. }
+        | WitnessHop::TestHandler { .. } => None,
         WitnessHop::Terminal { .. } => None,
     }
 }
@@ -4775,6 +4947,22 @@ fn compute_path_conditionality(
             let site =
                 context_to_conditionality(cs_ctx.get(callsite_id.as_str()).copied().flatten());
             path_conditionality(&[site, CONDITIONAL], UNCONDITIONAL)
+        }
+        // ENG-691 (review r2): a platform event the call only MAY raise (an unseen filter
+        // text, a date word, a reading one of two): the call's context plus the conditional
+        // floor. The site falls back to an operation's context (a record-operation raise).
+        WitnessHop::PlatformEvent {
+            callsite_id, fires, ..
+        } => {
+            let site = cs_ctx
+                .get(callsite_id.as_str())
+                .or_else(|| op_ctx.get(callsite_id.as_str()))
+                .map_or(UNKNOWN, |c| context_to_conditionality(*c));
+            if *fires == TriggerFires::Maybe {
+                path_conditionality(&[site, CONDITIONAL], UNCONDITIONAL)
+            } else {
+                site
+            }
         }
         _ => match hop_nonterminal_callsite_id(hop) {
             Some(csid) => context_to_conditionality(cs_ctx.get(csid).copied().flatten()),
@@ -7044,6 +7232,8 @@ pub enum HumanHop {
         line: Option<u32>,
         column: Option<u32>,
     },
+    /// ENG-691: the test runner running the test's handler `routine_display`.
+    TestHandler { routine_display: String },
 }
 
 /// Map a raw non-terminal `WitnessHop` → `HumanHop` (terminals → None; they are
@@ -7127,6 +7317,14 @@ fn raw_hop_to_human(hop: &WitnessHop) -> Option<HumanHop> {
             source_file: source_file.clone(),
             line: *line,
             column: *column,
+        }),
+        WitnessHop::TestHandler {
+            routine_display, ..
+        } => Some(HumanHop::TestHandler {
+            routine_display: routine_display.clone(),
+        }),
+        WitnessHop::PlatformEvent { event_display, .. } => Some(HumanHop::EventDispatch {
+            event_display: event_display.clone(),
         }),
         WitnessHop::Terminal { .. } => None,
     }
