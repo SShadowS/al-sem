@@ -36,7 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Triage (CDO and DO give identical findings; every finding read in source; counts only): d68
   2 findings, 2 true; d69 2 findings, 1 true, 1 a loop calling `SetRecFilter` on its own record
   (fixed by the guard above); d70 0 findings (45 candidates, all id 0). Too few to judge the
-  30 % bar, so all three stay opt-in; CentralGauge enables them with `--detector`.
+  30 % bar, so all three stay opt-in; CentralGauge enables them with `--detector`. With the
+  guard, d69 has 1 finding (the true one). Measured against `72123d8cd` (ENG-718 + ENG-719
+  together): `cdo-before-after` on CDO and DO, default analyze, moved nothing (0 added, 0
+  removed, primary and all), the call graph and dependency-bodies statistics identical;
+  cdo-speed PASS, model build instructions x1.0002, round total x0.9997, peak memory x0.983.
 - Both stay opt-in until their CDO/DO triage. Goldens: the registry-derived lists gain d68 and
   d69 and nothing else (20 cli-a stats and 20 json "all" arrays, 44 SARIF rule lists); the
   `ids_parent_baseline` record re-minted at `4516139d5+ENG-719` for d68's two true positives in
