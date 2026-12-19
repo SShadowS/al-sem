@@ -2181,7 +2181,7 @@ fn lost_grep_temp_write_records_nothing() {
     exe(
         &bin.join("mktemp"),
         &format!(
-            "#!/bin/sh\ncase \"$*\" in */cdo-gate-logs/*/tmp.XXXXXX)\n\
+            "#!/bin/sh\ncase \"$*\" in */cdo-gate-logs/*/grep.XXXXXX)\n\
              t=$('{m}' \"$@\") || exit; rm -f \"$t\"; ln -s /dev/null \"$t\" && echo \"$t\"; exit ;;\n\
              esac\nexec '{m}' \"$@\"\n",
             m = real_mktemp.display()
@@ -2189,7 +2189,41 @@ fn lost_grep_temp_write_records_nothing() {
     );
     let r = fx.gate(&[], &[]);
     assert!(fx.records().is_empty(), "recorded: {}", r.text);
-    assert!(r.text.contains("cannot check for submodules"), "{}", r.text);
+    assert!(
+        r.text
+            .contains("no pass record can be written: the checkout: cannot check for submodules"),
+        "{}",
+        r.text
+    );
+}
+
+/// ⟨TLS-402⟩ 2c (sol r2). pass_grep's temp file changed AFTER it was written
+/// whole, just before grep reads it (a stub `grep` empties a log-folder temp
+/// file, then runs): the compare after the read sees it, so it is no "no match".
+/// A compare before grep passed, and the empty file read as "nothing flagged".
+/// Proof: the cmp moved before the grep -> red (it records).
+#[test]
+fn changed_grep_temp_records_nothing() {
+    let fx = Fx::new();
+    let bin = fx.root.join("stub/bin");
+    let real_grep = real("grep", &bin);
+    exe(
+        &bin.join("grep"),
+        &format!(
+            "#!/bin/sh\nfor last; do :; done\n\
+             case \"$last\" in */cdo-gate-logs/*/grep.*) : > \"$last\" ;; esac\n\
+             exec '{g}' \"$@\"\n",
+            g = real_grep.display()
+        ),
+    );
+    let r = fx.gate(&[], &[]);
+    assert!(fx.records().is_empty(), "recorded: {}", r.text);
+    assert!(
+        r.text
+            .contains("no pass record can be written: the checkout: cannot check for submodules"),
+        "{}",
+        r.text
+    );
 }
 
 /// A `TMPDIR` inside the fixture's CDO workspace (an empty folder: git status
