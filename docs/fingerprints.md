@@ -7,10 +7,12 @@ Each finding in `--format json` carries two keys:
 
 - `fingerprint` — the same problem **in the same routine**. Baselines use it.
 - `looseFingerprint` — the same problem **in the same object**, with the routine ignored.
-  Move the code into another procedure of the same object and it stays the same. For
-  d4, d18 and d60 a renamed record variable does not matter either (when its table is
-  known), nor for d22 (its table is always known), and for d59 neither does a parameter that changes position. It is **not
-  unique**: several findings can share one (same check, object and loose key below).
+  Move the code into another procedure of the same object and it stays the same, unless
+  a check-specific part of the loose key changes with it (Limits below: d19, d32, d38).
+  For d4, d18 and d60 a renamed record variable does not matter either (when its table
+  is known), nor for d22 (its table is always known), and for d59 neither does a
+  parameter that changes position. It is **not unique**: several findings can share one
+  (same check, object and loose key below).
 
 Neither key holds a count or a set of tables that a more precise analysis can change:
 `affectedTables` is in the report, not in `fingerprint`. A check whose finding is about
@@ -40,11 +42,19 @@ So:
 | A `Modify` or a `Get` on the same variable added above the findings | changes for the findings on the operations it renumbers; not for d4, whose key names the loop and the variable | same |
 
 `tests/cli/cli_tls403_fingerprint_edits.rs` pins each row for d1, d3, d4, d10, d22, d34
-and d53, one fixture and one edit per row. Other families and shapes follow the same rules
-but are not run there. A `--baseline` file still suppresses every finding whose
-`fingerprint` the edit leaves the same; across the last two rows, compare on
-`looseFingerprint` as described below. For d4, d18 and d60 a renamed variable changes the
-loose key when the table is unknown.
+and d53, one fixture and one edit per row, with `--single-app` on a workspace with no
+dependencies. Other checks and shapes are not measured there: d60, for one, keys the loop
+and the variable as d4 does. For d4, d18 and d60 a renamed variable changes the loose key
+when the table is unknown.
+
+**Keys can be reused.** An added operation that becomes the first of its kind on a
+variable takes the keys the old first one had. In the `Get` row, the added `Get` is a new
+d3 finding with both keys of the loop's first `Get`, whose own d3 finding gets a new
+`fingerprint`. So a `--baseline` file suppresses the new finding and reports the old one
+as new, and pairing on keys (below) names the old one as new too. The count of new
+findings is still right. ENG-733 is the card to fix this. A baseline still suppresses every finding whose `fingerprint` an
+edit leaves the same; across the last two rows, compare on `looseFingerprint` as
+described below, and read the pairing as a count, not as which statement is new.
 
 Moving code into another procedure of the same object changes `fingerprint` (it names the
 routine). `looseFingerprint` stays, provided the check-specific parts its loose key keeps

@@ -351,7 +351,8 @@ fn same_class_modify_above() {
 
 /// Edit 3c: a `Get` on the lookup's own variable added above the loop makes both of the loop's `Get`s one later in
 /// their class. The d1 and d3 findings on them move their `fingerprint`. d4 does not: its key names the loop and the
-/// variable, not the `Get`'s place. Every `looseFingerprint` stays; the added `Get` is itself a new d3 finding.
+/// variable, not the `Get`'s place. Every `looseFingerprint` stays; the added `Get` is itself a new d3 finding, and it
+/// takes over the keys the loop's first `Get` had.
 #[test]
 fn same_class_get_above() {
     let t = tempfile::tempdir().unwrap();
@@ -387,4 +388,11 @@ fn same_class_get_above() {
     ]);
     let m = moved(&before, &after);
     assert_eq!(m, expected, "{m:#?}");
+    // Key reuse: the added `Get` is now the first `Get` of its variable, so its new d3 finding carries BOTH keys the
+    // loop's first `Get` had. A strict baseline suppresses the new finding and reports the old one as new; pairing on
+    // keys names the wrong one (the count is still right).
+    let d3 = |s: &Findings, tag: &str| {
+        s[&("d3-missing-setloadfields".to_string(), tag.to_string())].clone()
+    };
+    assert_eq!(d3(&after, "above"), d3(&before, "get1"));
 }
