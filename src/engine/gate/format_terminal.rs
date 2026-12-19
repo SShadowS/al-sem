@@ -536,6 +536,7 @@ mod tests {
             affected_tables: tables,
             fix_hint: None,
             path_count: 1,
+            overlaps_rule: None,
         }
     }
 

@@ -318,6 +318,7 @@ fn scope_primary_drops_a_finding_on_another_apps_object() {
         affected_tables: vec![],
         fix_hint: None,
         path_count: 0,
+        overlaps_rule: None,
     };
     let kept: Vec<String> = scope_filter(
         vec![finding("own", &own_id), finding("dep", &dep_id)],

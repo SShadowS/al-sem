@@ -347,5 +347,23 @@
     "detector": "d65-guard-bypass",
     "findingsEmitted": 0,
     "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d68-existence-check-reads-row",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d69-findfirst-before-next-loop",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d70-hard-coded-object-id",
+    "findingsEmitted": 0,
+    "skipped": {}
   }
 ]
