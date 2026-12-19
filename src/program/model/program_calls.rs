@@ -229,6 +229,9 @@ pub struct SiteCensus {
     /// Trigger routes into a dependency table (S3.6): recorded in
     /// `ResolvedCalls::external_targets` under the operation's id, no edge.
     pub adapter_trigger_dependency_routes: usize,
+    /// ENG-691: platform-event subscribers outside the model (a dependency's, in a model
+    /// without its body): no edge, not a loss.
+    pub adapter_platform_event_dependency_routes: usize,
     /// Ambiguous-overload candidates in a dependency (S3.6): recorded in
     /// `ResolvedCalls::external_targets` under the call site's id. The edge
     /// keeps the workspace candidates only, or becomes an external call when
@@ -4090,7 +4093,11 @@ impl Converter<'_> {
                         event_id.clone(),
                         !publisher.conditions.is_empty() || !route.conditions.is_empty(),
                     )),
-                    Target::MissingFromModel | Target::Outside => c.adapter_routes_dropped += 1,
+                    // A workspace subscriber the model lacks: a loss.
+                    Target::MissingFromModel => c.adapter_routes_dropped += 1,
+                    // A dependency subscriber outside this model (a single-app model holds no
+                    // dependency body): no edge, as before ENG-691, and no loss.
+                    Target::Outside => c.adapter_platform_event_dependency_routes += 1,
                 }
             }
         }

@@ -2341,16 +2341,20 @@ fn boundary_terminal(e: &SnapshotGraphEdge, idx: &FingerprintIndexes) -> (Bounda
             None,
             at(publish_anchor),
         ),
-        // ENG-691: a platform event's terminal is its raising call's site.
+        // ENG-691: a platform event's terminal is its raising call's site: a call site, or for a
+        // record operation's `SetFilter` (keyed by the operation's id) that operation.
         SnapshotGraphEdge::PlatformEvent { callsite_id, .. } => {
-            let src = match idx.callsite_by_id.get(callsite_id.as_str()) {
-                Some(ev) => (
-                    Some(ev.source_file.to_string()),
-                    Some(ev.start_line),
-                    Some(ev.start_column),
-                ),
-                None => (None, None, None),
-            };
+            let id = callsite_id.as_str();
+            let src = idx
+                .callsite_by_id
+                .get(id)
+                .map(|ev| (ev.source_file.to_string(), ev.start_line, ev.start_column))
+                .or_else(|| {
+                    idx.operation_by_id
+                        .get(id)
+                        .map(|ev| (ev.source_file.to_string(), ev.start_line, ev.start_column))
+                })
+                .map_or((None, None, None), |(f, l, c)| (Some(f), Some(l), Some(c)));
             (
                 format!("cs:{callsite_id}"),
                 TerminalKind::Callsite,

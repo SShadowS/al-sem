@@ -624,3 +624,105 @@ fn a_raise_the_call_may_not_make_is_not_unconditional() {
         "control: a literal token raises the event every time"
     );
 }
+
+/// The dependency for [`a_record_filter_crossing_names_its_site`]: the platform codeunits and a
+/// subscriber of its own that writes its own table (so a workspace raise crosses into it).
+const PD_SRC: &str = r#"table 60100 "D Tab"
+{
+    fields { field(1; Code; Code[20]) { } }
+    keys { key(PK; Code) { } }
+}
+
+codeunit 60120 "D Subscribers"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Filter Helper Triggers", 'MakeTextFilter', '', false, false)]
+    local procedure OnMakeTextFilter(var TextFilterText: Text)
+    var
+        T: Record "D Tab";
+    begin
+        T.Code := 'F';
+        T.Insert();
+    end;
+}
+"#;
+
+const WD_SRC: &str = r#"table 50101 "W Log"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Name; Text[50]) { }
+    }
+    keys { key(PK; Code) { } }
+}
+
+codeunit 50121 "R Calls"
+{
+    procedure FilterToken()
+    var
+        L: Record "W Log";
+    begin
+        L.SetFilter(Name, '%MYTOKEN');
+    end;
+}
+"#;
+
+/// CDO's presubmit (`cdo_entry_point_counts_agree`): a `Rec.SetFilter` raise is keyed by its
+/// record operation's id, and the digest placed a crossing's site through the call-site index
+/// only, so the crossing into a dependency subscriber printed `entered at` with no place (and
+/// the scope's site count named a site no line showed). Its site is the `SetFilter` line.
+///
+/// Discrimination (2026-12-19): dropping the operation-index fallback in `digest.rs`'s
+/// `boundary_terminal` (the `PlatformEvent` arm) fails it ("the crossing names the SetFilter line
+/// 17": no `entered at ws:src/W.al:17`); restored, it passes.
+#[test]
+fn a_record_filter_crossing_names_its_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        &root.join("p/app.json"),
+        &format!(
+            r#"{{"id":"{P_ID}","name":"P691","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[]}}"#
+        ),
+    );
+    write(&root.join("p/src/P.al"), P_SRC);
+    write(&root.join("p/src/D.al"), PD_SRC);
+    let ws = root.join("ws");
+    write(
+        &ws.join("app.json"),
+        &format!(
+            r#"{{"id":"69169169-0000-4000-8000-000000000002","name":"W691","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[{{"id":"{P_ID}","name":"P691","publisher":"t","version":"1.0.0.0"}}]}}"#
+        ),
+    );
+    write(
+        &ws.join("al-sem.dependencies.json"),
+        r#"{"sources":["../p"]}"#,
+    );
+    write(&ws.join("src/W.al"), WD_SRC);
+    let line = WD_SRC
+        .lines()
+        .position(|l| l.contains("SetFilter"))
+        .expect("precondition: the SetFilter line")
+        + 1;
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args([
+            "explain",
+            ws.to_str().unwrap(),
+            "--routine",
+            "R Calls::FilterToken",
+            "--detail",
+        ])
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let card = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        card.contains("D Subscribers"),
+        "precondition: the raise crosses into the dependency subscriber:\n{card}"
+    );
+    assert!(
+        card.contains(&format!("entered at ws:src/W.al:{line}")),
+        "the crossing names the SetFilter line {line}:\n{card}"
+    );
+    assert!(!card.contains("entered at  "), "an empty site:\n{card}");
+}

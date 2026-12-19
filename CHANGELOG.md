@@ -200,6 +200,12 @@ because `scripts/cdo-gate` is itself keyed by content.
       routines) and lists the handler's own unresolved calls, with the effects unchanged.
     - Speed (`cdo-speed`, CDO, against 71ddd81ea): PASS; instructions x1.0019 (model build) and
       x0.9980 (round total); peak memory x1.000.
+  - Two faults the CDO pre-submit caught, fixed before landing: the model adapter counted a
+    platform-event subscriber outside a single-app model (a dependency's) as a lost route (318
+    on CDO); it is now counted apart, and a workspace subscriber missing from the model stays a
+    loss. And a crossing from a `Rec.SetFilter` raise (keyed by its record operation) printed
+    `entered at` with no place in explain and digest, while the counts counted it; the digest
+    now places it at the operation.
 
 ### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
 
