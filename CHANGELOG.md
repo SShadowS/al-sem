@@ -167,13 +167,37 @@ because `scripts/cdo-gate` is itself keyed by content.
     reads facade version is 6 (`subscribed_platform_publishers`).
   - **The call-graph histogram's totals grow where these edges exist.** It counts every
     obligation edge (`EventFlow`, `TableEvent` and `BackgroundStart` already count), so the new
-    `TestHandler` and `PlatformEvent` edges count too, as resolved. On a test app, or a workspace
-    whose apps subscribe to a platform event, `total` and `resolvedSource` (`aldump
-    --program-call-graph-stats`, `alsem graph`'s `meta.histogram`) rise by the edges added, and
-    the real-unknown rate falls by arithmetic, not by any call being resolved: the test-selection
-    fixture's goes from 38 resolved of 51 to 39 of 52. CDO and DO Cloud have neither (no test,
-    no subscriber visible), so theirs do not move.
-  - Measurements: pending (BA on CDO and DO Cloud, expected no move; DO Test workspace; speed).
+    `TestHandler` and `PlatformEvent` edges count too: a definite edge as `resolvedSource`, a
+    may-raise edge as `conditionalResolved`. `total` (`aldump --program-call-graph-stats`,
+    `alsem graph`'s `meta.histogram`) rises by the edges added, and the real-unknown rate falls
+    by arithmetic, not by any call being resolved: the test-selection fixture's goes from 38
+    resolved of 51 to 39 of 52.
+  - Measured (base af08cdfa5, `cdo-before-after` and `aldump --dependency-bodies-stats`):
+    - CDO and DO Cloud: the System Application's `Filter Tokens` codeunit subscribes to Filter
+      Helper Triggers' `Make*Filter` events, so a workspace `SetFilter` whose filter text the
+      call does not show gets may-raise edges: `conditionalResolved` 0 -> 106 (CDO) and 3 -> 110
+      (DO) in the workspace, `unknown` 0 -> 0. Conditional edges, so no definite answer rests on
+      them. Dependency code: +2,939 `conditionalResolved` and +408 `resolvedSource` (definite
+      edges such as `Round(x)`), `unknown` 0 -> 0 on both.
+    - Findings at `--scope primary`: unchanged (CDO 2,138, DO 2,187, DO Test 453).
+    - Findings at `--scope all` (all in dependency code), CDO 31,216 -> 31,224 and DO 31,189 ->
+      31,197: `d14-dead-routine` +7 on CDO and DO, routines nothing loaded calls in System
+      Application codeunits the new edges now demand (Filter Tokens, Auto Format and its
+      implementation, Amount Auto Format, My Records Filter Sub). Master already reports 18,852
+      of its 18,933 CDO `d14` findings in dependency code for the same reason; ENG-728 tracks
+      it. `d44-event-multi-subscriber-overlap` +1 net: two new subscriber pairs on table 313,
+      one on `OnAfterLogin` and one on `OnCompanyOpenCompleted`, from the subscribers' wider
+      reach through the new edges. One `OnAfterLogin` finding (Core, table 6225382) drops out
+      under d44's per-event cap of 32: master had exactly 32 on that event, and the new one
+      sorts ahead of it.
+    - `GlobalLanguage` (13 sites on CDO and DO, 14 on DO Test) and `WindowsLanguage` (10 on DO
+      Test): no pending-writes finding moved.
+    - DO Test (loaded without its dependencies): `total` and `resolvedSource` +156, one
+      `TestHandler` edge per bound handler; `unknown` 8,393 unchanged, real-unknown rate 0.3614
+      -> 0.3590 by arithmetic. Its 156 tests with `HandlerFunctions` name 97 handlers, none of
+      which writes a record; in a sample of three, `digest` now visits the handler (1-2 more
+      routines) and lists the handler's own unresolved calls, with the effects unchanged.
+    - Speed: pending.
 
 ### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
 
