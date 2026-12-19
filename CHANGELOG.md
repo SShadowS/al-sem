@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `testHandler` edges, TestDemoApp: 14; TestFR has none). `cdo-before-after` on CDO, DO Cloud,
     DO Test and DO TestDemoApp: no finding, fingerprint or call-graph number moved. The moved
     case is pinned on a fixture (a name naming a non-handler routine, and one naming no
-    routine). Speed: pending.
+    routine). Speed (`cdo-speed`, CDO, against 2717e25fc): PASS; instructions x1.0004 (model
+    build) and x0.9985 (round total); peak memory x1.015.
 
 ### Fixed (ENG-706: a bare call keeps its maybe-absent procedure beside what the search finds)
 
