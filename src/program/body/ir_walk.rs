@@ -10,10 +10,10 @@
 //! subsequent increments, which thread the full `Ctx` scope inputs.
 
 use super::features::{
-    FLOW_TEXT_MAX, FlowExpr, FlowFact, PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee,
-    PConditionGuard, PConditionReference, PExpressionInfo, PFieldAccess, PLoop, POperationSite,
-    PRecordOperation, PTempState, PUnreachableStatement, PVarAssignment, PathHint, PlatformBinding,
-    ValueFact, ValueLabel, anchor_unit, shared_vocab,
+    FLOW_TEXT_MAX, FlowExpr, FlowFact, LoopCondition, PAnchor, PCFNNode, PCallArgumentBinding,
+    PCallSite, PCallee, PConditionGuard, PConditionReference, PExpressionInfo, PFieldAccess, PLoop,
+    POperationSite, PRecordOperation, PTempState, PUnreachableStatement, PVarAssignment, PathHint,
+    PlatformBinding, ValueFact, ValueLabel, anchor_unit, shared_vocab,
 };
 use super::node_util::Utf16Cols;
 use super::record_op::{FIELD_ARGS_OPS, record_op_type};
@@ -775,11 +775,11 @@ struct SpineCtx<'a> {
     /// (legacy `collect_identifiers_from` counts it — a non-root identifier in the
     /// receiver subtree). Top-level calls do not count their function.
     count_next_call_fn: bool,
-    /// True while walking a `repeat`'s `until` expression — a record op here is the
-    /// loop terminator (`PRecordOperation.in_until_condition`, an L5/d1 input that is
-    /// serde-skipped so the L2 byte gate cannot see it). `until` is an expression, so
-    /// no nested loop resets the nearest-enclosing-loop context.
-    in_until: bool,
+    /// Set while walking a `repeat`'s `until` or a `while`'s condition — a record op in an
+    /// `until` is the loop terminator (`PRecordOperation.in_until_condition`, an L5/d1 input
+    /// that is serde-skipped so the L2 byte gate cannot see it). A condition is an expression,
+    /// so no nested loop resets the nearest-enclosing-loop context.
+    loop_condition: Option<LoopCondition>,
     call_sites: Vec<PCallSite>,
     /// #160 §4.2: each site's expression index (see [`IrSpine::site_exprs`]).
     site_exprs: crate::program::site_key::SiteExprs,
@@ -1525,7 +1525,9 @@ impl<'a> SpineCtx<'a> {
                 self.enter_loop("while", &st.origin);
                 self.note_tested(*cond);
                 let ops_before = self.record_operations.len();
+                self.loop_condition = Some(LoopCondition::While);
                 self.walk_expr(*cond);
+                self.loop_condition = None;
                 self.loops[loop_ix].condition_ops = self.record_operations[ops_before..]
                     .iter()
                     .map(|o| o.id.clone())
@@ -1540,10 +1542,10 @@ impl<'a> SpineCtx<'a> {
                 let assigns_before = self.bare_assigns.len();
                 self.enter_loop("repeat", &st.origin);
                 self.walk_block(*body);
-                self.in_until = true;
+                self.loop_condition = Some(LoopCondition::Until);
                 self.note_tested(*until);
                 self.walk_expr(*until);
-                self.in_until = false;
+                self.loop_condition = None;
                 self.loops[loop_ix].exhausting_advance =
                     self.exhausting_advance(*body, *until, assigns_before);
                 self.cur_loops.pop();
@@ -1748,7 +1750,7 @@ impl<'a> SpineCtx<'a> {
                         field_argument_infos,
                         loop_stack: loop_stack.clone(),
                         source_anchor: anchor.clone(),
-                        in_until_condition: self.in_until,
+                        in_until_condition: self.loop_condition == Some(LoopCondition::Until),
                         in_statement_position: self.in_stmt_position,
                         // RunTrigger literal arg of a trigger-firing op (Insert/
                         // Modify/Delete/DeleteAll → arg 0; ModifyAll → arg 2) —
@@ -1901,17 +1903,21 @@ impl<'a> SpineCtx<'a> {
                     .filter(|&leaf| is_variable_spelling(self.file, leaf))
                     .map(|leaf| self.raw(&self.file.ir.expr(leaf).origin).to_string())
                     .collect();
-                let rare =
-                    (implicit_receiver.is_some() || !ternary_holders.is_empty() || under_with)
-                        .then(|| {
-                            Box::new(crate::program::body::features::PCallSiteRare {
-                                implicit_receiver,
-                                ternary_holders,
-                                consistent: None,
-                                under_with,
-                                unmodelled_table_write: false,
-                            })
-                        });
+                let loop_condition = self.loop_condition;
+                let rare = (implicit_receiver.is_some()
+                    || !ternary_holders.is_empty()
+                    || under_with
+                    || loop_condition.is_some())
+                .then(|| {
+                    Box::new(crate::program::body::features::PCallSiteRare {
+                        implicit_receiver,
+                        ternary_holders,
+                        consistent: None,
+                        under_with,
+                        unmodelled_table_write: false,
+                        loop_condition,
+                    })
+                });
                 self.site_exprs.calls.push(expr_ix);
                 self.call_sites.push(PCallSite {
                     id: cs_id,
@@ -2184,7 +2190,7 @@ pub fn walk_spine(
         in_stmt_position: false,
         tested_calls: HashSet::new(),
         count_next_call_fn: false,
-        in_until: false,
+        loop_condition: None,
         call_sites: Vec::new(),
         site_exprs: Default::default(),
         cs_arg_exprs: Vec::new(),

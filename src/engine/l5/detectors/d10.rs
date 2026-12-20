@@ -35,7 +35,7 @@ use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, id_list,
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::program::body::features::{FieldAccessKind, PAnchor, PCallee};
+use crate::program::body::features::{FieldAccessKind, PAnchor, PCallee, PLoop};
 use crate::program::model::calls::CallEdge;
 use crate::program::model::taxonomy::DispatchKind;
 use crate::program::model::workspace::{
@@ -643,6 +643,16 @@ fn changed_fields(
     Ok(out)
 }
 
+/// Whether the `Next` `op` is `lp`'s own step: it stands in `lp`'s condition, not in the condition
+/// of a loop inside it (ENG-784).
+fn is_own_advance(lp: &PLoop, op: &ModelRecordOperation) -> bool {
+    if op.in_until_condition {
+        op.loop_stack.last() == Some(&lp.id)
+    } else {
+        lp.condition_ops.contains(&op.id)
+    }
+}
+
 /// ENG-720: the risk of mutating op `op` on the driving record `var` inside the loop at `scope`,
 /// or `None` when the measured rule says it is safe.
 fn risk_of(
@@ -651,7 +661,7 @@ fn risk_of(
     op: &ModelRecordOperation,
     var: &str,
     scope: &PAnchor,
-    own_advance: &[String],
+    lp: &PLoop,
 ) -> Option<Risk> {
     match op.op.as_str() {
         // S4, T10: deleting the current record leaves the cursor in place, so `Delete` reads as
@@ -662,13 +672,13 @@ fn risk_of(
     }
     // The loop body moves or re-filters its own record: not measured (ENG-726), keep firing. The
     // loop's own advance is the `Next` in its `until` condition, or in this loop's own `while`
-    // condition (triage: `while R.Next() = 1 do ... R.Delete()`); a `while` nested in the loop
+    // condition (triage: `while R.Next() = 1 do ... R.Delete()`); a loop nested in this one
     // advancing the same record is an extra advance.
     if let Some(o) = r.record_operations.iter().find(|o| {
         o.record_variable_name.fold_identifier() == var
             && within(&o.source_anchor, scope)
             && (REPOSITIONING_OPS.contains(&o.op.as_str())
-                || (o.op == "Next" && !o.in_until_condition && !own_advance.contains(&o.id)))
+                || (o.op == "Next" && !is_own_advance(lp, o)))
     }) {
         return Some(Risk::Repositions(o.op.clone()));
     }
@@ -843,14 +853,7 @@ pub fn detect_d10(
             let loop_node = routine.loops.iter().find(|l| l.id == loop_id);
             // ENG-720: only a write that moves the record in the loop's order (measured).
             let risk = match loop_node {
-                Some(l) => risk_of(
-                    &cx,
-                    routine,
-                    op,
-                    &driver,
-                    &l.source_anchor,
-                    &l.condition_ops,
-                ),
+                Some(l) => risk_of(&cx, routine, op, &driver, &l.source_anchor, l),
                 None => Some(Risk::WritesUnknown("the loop is not known")),
             };
             let Some(risk) = risk else {
