@@ -2476,7 +2476,8 @@ pub fn default_detectors() -> Vec<Detector> {
             rule_name: "SetBasedOpportunity",
             short_description: "Loop-and-Modify candidate for ModifyAll",
             concern: Concern::Performance,
-            requires: 0,
+            // ENG-758: what runs on the table's modify, over the whole program.
+            requires: substrate::TABLE_EVENTS,
         },
         Detector {
             name: d7::DETECTOR.to_string(),

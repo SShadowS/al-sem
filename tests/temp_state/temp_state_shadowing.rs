@@ -157,6 +157,7 @@ fn make_routine_for_pass2b(variables: Vec<ModelVariable>) -> ModelRoutine {
         rule_drafts: None,
         card_text: None,
         site_guards: None,
+        loop_row_work: Box::default(),
         names_opaque: false,
     }
 }

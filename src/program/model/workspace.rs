@@ -1301,6 +1301,11 @@ pub struct ModelRoutine {
     /// Read through [`ModelRoutine::site_guards`], which fails loudly on
     /// `None`.
     pub site_guards: Option<Box<crate::program::body::site_guards::SiteGuards>>,
+    /// ENG-758: what each `repeat` loop does to every row
+    /// ([`crate::program::body::loop_row_work`]), read by d5. Built at assembly for every
+    /// routine with a body, ungated (a default detector reads it; measured before any gate,
+    /// the `declared-needs` skill). Empty for a routine with no body.
+    pub loop_row_work: Box<crate::program::body::loop_row_work::LoopRowWorks>,
 }
 
 /// One routine's text for `alsem explain` (intent-evidence spec §4.4), read
@@ -1505,6 +1510,12 @@ impl ModelRoutine {
         self.site_guards
             .as_deref()
             .expect("site guards not built: declare ViewNeeds::site_guards")
+    }
+
+    /// ENG-758: the routine's loop row work (empty when it has no body).
+    #[must_use]
+    pub fn loop_row_work(&self) -> &crate::program::body::loop_row_work::LoopRowWorks {
+        &self.loop_row_work
     }
 
     /// Whether this row marks a site of its own with `control_context` as never
@@ -3212,6 +3223,12 @@ fn project_ir(
                     &|origin| anchor_from_origin(origin, source_unit_id, cols),
                 ))
             });
+            // ENG-758: each loop's row work, from the IR still in hand.
+            let loop_row_work = Box::new(crate::program::body::loop_row_work::build_loop_row_work(
+                ir_file,
+                ir_routine,
+                &|origin| anchor_from_origin(origin, source_unit_id, cols),
+            ));
             let names_opaque = crate::program::body::features::names_opaque(
                 statement_tree.as_deref(),
                 body_available,
@@ -3267,6 +3284,7 @@ fn project_ir(
                 rule_drafts,
                 card_text,
                 site_guards,
+                loop_row_work,
             });
         }
     }
@@ -3856,6 +3874,7 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
         rule_drafts,
         card_text: _,
         site_guards: _,
+        loop_row_work: _,
         names_opaque: _,
     } = r;
     // Record variable ids (`{id}/rv/{name}`): no site tag, so a renumbering

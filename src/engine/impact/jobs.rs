@@ -194,7 +194,12 @@ impl Job for MainJob<'_> {
     }
 
     fn demands(&self) -> Vec<ViewDemand> {
-        ViewDemand::one(self.inputs, self.single_app, false, ViewNeeds::MODEL)
+        ViewDemand::one(
+            self.inputs,
+            self.single_app,
+            false,
+            ViewNeeds::default_set(),
+        )
     }
 
     fn resolve(&self, _: SideIx, cx: &ResolveCx<'_>) -> Result<PlanPart, JobFailure> {

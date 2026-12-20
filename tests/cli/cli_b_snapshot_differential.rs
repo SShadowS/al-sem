@@ -154,7 +154,7 @@ fn compose_for(fixture: &str) -> (al_sem::engine::gate::cbor::CborValue, Model, 
     let resolved = assemble_and_resolve_workspace_program(
         &inputs,
         false,
-        al_sem::program::model::workspace::AssemblyNeeds::BASE,
+        al_sem::engine::l5::registry::default_assembly_needs(),
     )
     .unwrap_or_else(|| panic!("{fixture}: workspace did not resolve"));
     let opts = FullSnapshotOptions {

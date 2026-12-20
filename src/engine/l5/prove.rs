@@ -4286,6 +4286,8 @@ impl Job for ProveJob<'_> {
         } else {
             ViewNeeds::MODEL
         };
+        // Every prove runs the default set (`prove_plan`).
+        let needs = needs.union(ViewNeeds::default_set());
         ViewDemand::one(self.inputs, self.single_app, false, needs)
     }
 

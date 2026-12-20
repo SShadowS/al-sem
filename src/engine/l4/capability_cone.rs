@@ -5898,9 +5898,8 @@ pub(crate) fn build_cross_app_base(
 }
 
 /// [`build_cross_app_base`] with `--no-roots-config` (#160 step 9 D1): the
-/// overlay is skipped when `no_roots_config`. Both build the base rows only
-/// ([`crate::program::model::workspace::AssemblyNeeds::BASE`], what a default
-/// `analyze` builds); a view that needs more goes through
+/// overlay is skipped when `no_roots_config`. Both build what a default `analyze`
+/// builds ([`crate::engine::l5::registry::default_assembly_needs`]); a view that needs more goes through
 /// [`build_cross_app_base_from`] with its own needs.
 pub(crate) fn build_cross_app_base_with(
     inputs: &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
@@ -5913,7 +5912,7 @@ pub(crate) fn build_cross_app_base_with(
         ),
         inputs,
         no_roots_config,
-        crate::program::model::workspace::AssemblyNeeds::BASE,
+        crate::engine::l5::registry::default_assembly_needs(),
     )
 }
 

@@ -551,7 +551,8 @@ fn e5_without_a_filter_nothing_changes() {
     let tmp = fixture();
     let inputs = inputs_of(tmp.path());
     let plain = job(&inputs, "KnownOnly", "throws-error", None, false);
-    assert_eq!(plain.demands()[0].needs, ViewNeeds::MODEL);
+    // Every prove runs the default set (ENG-758: its table-event inventory).
+    assert_eq!(plain.demands()[0].needs, ViewNeeds::default_set());
     let filtered = job(
         &inputs,
         "KnownOnly",

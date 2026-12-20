@@ -130,6 +130,12 @@ pub mod substrate {
     /// Not in [`ALL`]: the many `build_detector_context(.., ALL)` callers build
     /// models without rules and read no index.
     pub const RULES: u32 = 1 << 7;
+    /// ENG-758: the table-event inventory (`model.events.tables()`, the global-trigger
+    /// decider), read by d5. A level-1 fact (`ViewNeeds::table_events`, built at model
+    /// assembly): every builder that runs a detector list declares it through
+    /// [`assembly_needs`] / `ViewNeeds::detectors`; reading it from a model built without it
+    /// panics. Not filled in the context: the model holds it.
+    pub const TABLE_EVENTS: u32 = 1 << 8;
     /// Every substrate — the eager, pre-W1.0 behavior. Since #160 step 2 no
     /// command passes it: each builds its context in a `View` at the union of
     /// its runs' `requires`. The callers left are the parity tests' "full"
@@ -151,10 +157,21 @@ pub mod substrate {
 #[must_use]
 pub fn assembly_needs(detectors: &[Detector]) -> crate::program::model::workspace::AssemblyNeeds {
     let rules = detectors.iter().any(|d| d.requires & substrate::RULES != 0);
+    let table_events = detectors
+        .iter()
+        .any(|d| d.requires & substrate::TABLE_EVENTS != 0);
     crate::program::model::workspace::AssemblyNeeds {
         rules,
+        table_events,
         ..crate::program::model::workspace::AssemblyNeeds::BASE
     }
+}
+
+/// [`assembly_needs`] of the registry's default set: what a default `alsem analyze` builds
+/// (since ENG-758 the base rows and the table-event inventory, which d5 reads).
+#[must_use]
+pub fn default_assembly_needs() -> crate::program::model::workspace::AssemblyNeeds {
+    assembly_needs(&crate::engine::l5::detectors::default_detectors())
 }
 
 /// A diagnostic emitted when a detector fails — returns `Err`, or (debug builds

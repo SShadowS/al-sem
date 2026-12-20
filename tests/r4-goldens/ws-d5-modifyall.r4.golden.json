@@ -10,7 +10,7 @@
       "id": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#11b92797a9e67dc9b65bd0221a32a89b7b9021e128450b70c861838631d63fd6/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#11b92797a9e67dc9b65bd0221a32a89b7b9021e128450b70c861838631d63fd6/loop0",
       "rootCauseKey": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#11b92797a9e67dc9b65bd0221a32a89b7b9021e128450b70c861838631d63fd6/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#11b92797a9e67dc9b65bd0221a32a89b7b9021e128450b70c861838631d63fd6/loop0",
       "title": "Loop-and-Modify could be ModifyAll",
-      "rootCause": "InLoopLoadFields loops over Customer and Modifies each row with no conditional branches or inter-record DB calls — ModifyAll on the same filter would issue one SQL statement.",
+      "rootCause": "InLoopLoadFields loops over Customer and writes the same value to Blocked on every row — a ModifyAll (one call) on the same filter runs as one SQL statement instead of one per row, on a database where no installed app subscribes to this table's modify or turns on database triggers for it (the change log, for example).",
       "severity": "info",
       "confidence": {
         "level": "possible",
@@ -101,7 +101,7 @@
       "id": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#680a67e1230cd3fe377f5fb71b2030fe6e4bdd961c97a6e56b01521d6e946894/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#680a67e1230cd3fe377f5fb71b2030fe6e4bdd961c97a6e56b01521d6e946894/loop0",
       "rootCauseKey": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#680a67e1230cd3fe377f5fb71b2030fe6e4bdd961c97a6e56b01521d6e946894/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#680a67e1230cd3fe377f5fb71b2030fe6e4bdd961c97a6e56b01521d6e946894/loop0",
       "title": "Loop-and-Modify could be ModifyAll",
-      "rootCause": "ReversedTerminator loops over Customer and Modifies each row with no conditional branches or inter-record DB calls — ModifyAll on the same filter would issue one SQL statement.",
+      "rootCause": "ReversedTerminator loops over Customer and writes the same value to Blocked on every row — a ModifyAll (one call) on the same filter runs as one SQL statement instead of one per row, on a database where no installed app subscribes to this table's modify or turns on database triggers for it (the change log, for example).",
       "severity": "info",
       "confidence": {
         "level": "possible",
@@ -192,7 +192,7 @@
       "id": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#65f0a3b4654226fef75bf8f5f0b2eb3d0ed4deac0acdd85f89a20c28a50deb51/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#65f0a3b4654226fef75bf8f5f0b2eb3d0ed4deac0acdd85f89a20c28a50deb51/loop0",
       "rootCauseKey": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#65f0a3b4654226fef75bf8f5f0b2eb3d0ed4deac0acdd85f89a20c28a50deb51/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#65f0a3b4654226fef75bf8f5f0b2eb3d0ed4deac0acdd85f89a20c28a50deb51/loop0",
       "title": "Loop-and-Modify could be ModifyAll",
-      "rootCause": "DoneFlagAdvance loops over Customer and Modifies each row with no conditional branches or inter-record DB calls — ModifyAll on the same filter would issue one SQL statement.",
+      "rootCause": "DoneFlagAdvance loops over Customer and writes the same value to Blocked on every row — a ModifyAll (one call) on the same filter runs as one SQL statement instead of one per row, on a database where no installed app subscribes to this table's modify or turns on database triggers for it (the change log, for example).",
       "severity": "info",
       "confidence": {
         "level": "possible",
@@ -283,7 +283,7 @@
       "id": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#d6f7ad324a24d0e7fa99684d5d6575ffa99bb61f4d05c83a6b925a6fc91a382e/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#d6f7ad324a24d0e7fa99684d5d6575ffa99bb61f4d05c83a6b925a6fc91a382e/loop0",
       "rootCauseKey": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#d6f7ad324a24d0e7fa99684d5d6575ffa99bb61f4d05c83a6b925a6fc91a382e/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#d6f7ad324a24d0e7fa99684d5d6575ffa99bb61f4d05c83a6b925a6fc91a382e/loop0",
       "title": "Loop-and-Modify could be ModifyAll",
-      "rootCause": "UnitStepAdvance loops over Customer and Modifies each row with no conditional branches or inter-record DB calls — ModifyAll on the same filter would issue one SQL statement.",
+      "rootCause": "UnitStepAdvance loops over Customer and writes the same value to Blocked on every row — a ModifyAll (one call) on the same filter runs as one SQL statement instead of one per row, on a database where no installed app subscribes to this table's modify or turns on database triggers for it (the change log, for example).",
       "severity": "info",
       "confidence": {
         "level": "possible",
@@ -374,7 +374,7 @@
       "id": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#fb7a8c745a9c558d5e375fbda79681bcc79c2beb5548e44eb977a6839fe1f5e1/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#fb7a8c745a9c558d5e375fbda79681bcc79c2beb5548e44eb977a6839fe1f5e1/loop0",
       "rootCauseKey": "d5/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#fb7a8c745a9c558d5e375fbda79681bcc79c2beb5548e44eb977a6839fe1f5e1/11111111-0000-0000-0000-00000000d50a:Codeunit:50105#fb7a8c745a9c558d5e375fbda79681bcc79c2beb5548e44eb977a6839fe1f5e1/loop0",
       "title": "Loop-and-Modify could be ModifyAll",
-      "rootCause": "BadLoop loops over Customer and Modifies each row with no conditional branches or inter-record DB calls — ModifyAll on the same filter would issue one SQL statement.",
+      "rootCause": "BadLoop loops over Customer and writes the same value to Blocked on every row — a ModifyAll (one call) on the same filter runs as one SQL statement instead of one per row, on a database where no installed app subscribes to this table's modify or turns on database triggers for it (the change log, for example).",
       "severity": "info",
       "confidence": {
         "level": "possible",

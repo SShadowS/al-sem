@@ -259,6 +259,8 @@ impl AnalysisTarget {
 
     /// [`AnalysisTarget::build`] with `--no-roots-config` (#160 step 9 D1): both
     /// arms skip the `roots.config.json` overlay when `no_roots_config`.
+    /// It builds what the default detectors read (ENG-758: d5 reads the table-event
+    /// inventory), as the commands it stands for declare.
     pub fn build_with(
         inputs: &Arc<WorkspaceInputs>,
         single_app: bool,
@@ -269,7 +271,7 @@ impl AnalysisTarget {
             inputs,
             single_app,
             no_roots_config,
-            ViewNeeds::MODEL,
+            ViewNeeds::default_set(),
             command,
         )
     }
