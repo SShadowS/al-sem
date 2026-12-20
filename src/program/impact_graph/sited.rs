@@ -147,6 +147,17 @@ pub struct Anchor {
     pub end_col: u32,
 }
 
+impl Anchor {
+    /// Where the site starts.
+    #[must_use]
+    pub fn start(&self) -> crate::program::resolve::edge::SourcePos {
+        crate::program::resolve::edge::SourcePos {
+            line: self.start_line,
+            col: self.start_col,
+        }
+    }
+}
+
 /// A page action an action-run site stands for: the object declaring it and
 /// its name as declared.
 pub type RunAction = (crate::program::node::ObjectNodeId, Box<str>);

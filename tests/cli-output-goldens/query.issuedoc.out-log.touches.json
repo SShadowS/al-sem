@@ -139,7 +139,7 @@
               "status": "notLoaded"
             }
           ],
-          "version": "1"
+          "version": "2"
         },
         "configured": 0,
         "engine": "reverse-walk",

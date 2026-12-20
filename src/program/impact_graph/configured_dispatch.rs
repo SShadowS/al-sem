@@ -10,10 +10,13 @@
 //! difference is one of meaning). An entry names a `case` statement in one
 //! routine: app id (stable across versions), object, routine name and full
 //! signature, and the scrutinee's member path. Its **configured region** is
-//! that case's arm labels, arm bodies and `else` body ([`Region`]).
+//! that case's arm bodies and `else` body ([`Region`]). A label expression is
+//! not in it (ENG-762 F6): the case evaluates labels to choose its arm, whatever
+//! is configured, so what they do is code.
 //!
-//! The projection marks every site of the matched routine whose anchor line
-//! lies in an arm with the site condition [`CONDITION`]
+//! [`configured_arm`] is the one decider of whether a site is configured: its
+//! start (line and column) lies in an arm's body. The projection marks every
+//! such site of the matched routine with the site condition [`CONDITION`]
 //! (`sited::CONDITIONS`). The site's boundary, `via` and confidence do not
 //! change, and R0's walks do not read conditions: the condition **labels** a
 //! real code path; it never hides one. The through-dependency walk
@@ -21,8 +24,7 @@
 //! site after the others, and `alsem graph` exports it on the edge.
 //!
 //! **No fallback.** A matched routine with no such case, with more than one,
-//! or whose case shares a source line with code outside it, is a
-//! [`Status::Mismatch`]: nothing is labelled (never the whole body), and every
+//! or with a scrutinee that depends on `#if`, is a [`Status::Mismatch`]: nothing is labelled (never the whole body), and every
 //! output that applies the catalog states it ([`CatalogReport`]). So does a
 //! loaded app whose object or routine is missing or whose signature differs.
 //! An app not loaded with source is [`Status::NotLoaded`].
@@ -30,17 +32,22 @@
 use std::collections::{BTreeSet, HashMap};
 
 use al_syntax::IdentifierFoldExt;
-use al_syntax::ir::{AlFile, BlockId, BlockItem, ExprId, ExprKind, ObjectKind, StmtId, StmtKind};
+use al_syntax::ir::{
+    AlFile, BlockId, BlockItem, CaseBranch, ExprId, ExprKind, ObjectKind, StmtId, StmtKind,
+};
 use serde_json::{Value, json};
 
 use crate::program::graph::ProgramGraph;
 use crate::program::node::RoutineNodeId;
+use crate::program::resolve::edge::SourcePos;
 use crate::program::resolve::receiver::unquote_identifier;
 use crate::snapshot::ParsedUnit;
 
 /// The catalog's version: bumped whenever an entry is added, removed or
-/// changed, so an output that changed because the catalog did says so.
-pub const CATALOG_VERSION: &str = "1";
+/// changed, or the rule for which calls of an entry's `case` are configured
+/// ([`configured_arm`]) changes, so an output that changed because the
+/// catalog did says so. 2: the case labels are code (ENG-782).
+pub const CATALOG_VERSION: &str = "2";
 
 /// The site condition's name (in `sited::CONDITIONS`).
 pub const CONDITION: &str = "configuredDispatch";
@@ -88,12 +95,13 @@ pub const CATALOG: &[ConfiguredDispatch] = &[ConfiguredDispatch {
     why: "responses are chosen by Workflow Step Instance rows",
 }];
 
-/// One arm of a configured region: its rows (0-based, inclusive; the label's
-/// first row to the body's last) and its label as written.
+/// One arm of a configured region: where its body is, and its label.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Arm {
-    pub first_row: u32,
-    pub last_row: u32,
+    /// The body's start (the parser's point, as a site's anchor is).
+    pub start: SourcePos,
+    /// The body's end, exclusive.
+    pub end: SourcePos,
     /// The arm's patterns as written (`PostDocumentCode()`), or `else`.
     pub label: String,
 }
@@ -106,14 +114,27 @@ pub struct Region {
     pub arms: Vec<Arm>,
 }
 
-impl Region {
-    /// The arm whose rows hold `row` (a site anchor's 0-based start line).
+impl Arm {
+    /// Whether the body holds `at`, a site's start.
     #[must_use]
-    pub fn arm_at(&self, row: u32) -> Option<&Arm> {
-        self.arms
-            .iter()
-            .find(|a| a.first_row <= row && row <= a.last_row)
+    pub fn holds(&self, at: SourcePos) -> bool {
+        self.start <= at && at < self.end
     }
+}
+
+/// The one decider (ENG-762): the catalogued arm, as `(entry, arm)`, that
+/// configures a site of `routine` starting at `at`, or `None` when the site
+/// is code: not a matched routine, or not in an arm's body (a label, the
+/// header, the rest of the routine, a made-up site at 0:0).
+#[must_use]
+pub fn configured_arm<'r>(
+    regions: &'r HashMap<RoutineNodeId, Region>,
+    routine: &RoutineNodeId,
+    at: SourcePos,
+) -> Option<(u16, &'r Arm)> {
+    let region = regions.get(routine)?;
+    let arm = region.arms.iter().find(|a| a.holds(at))?;
+    Some((region.entry, arm))
 }
 
 /// One entry's outcome in a program.
@@ -179,7 +200,7 @@ impl CatalogReport {
         json!({ "version": CATALOG_VERSION, "entries": entries })
     }
 
-    /// `catalog 1: <entry> matched (<app> <version>); …`.
+    /// `catalog 2: <entry> matched (<app> <version>); …`.
     #[must_use]
     pub fn human(&self) -> String {
         let parts: Vec<String> = CATALOG
@@ -299,6 +320,16 @@ fn child_blocks(file: &AlFile, s: StmtId) -> Vec<BlockId> {
     }
 }
 
+/// Whether `b` is no written branch but the lowerer's marker over a `#if`
+/// group (`push_untrusted_case_branch`): its span holds real labels.
+fn is_marker(file: &AlFile, b: &CaseBranch) -> bool {
+    b.patterns.is_empty()
+        && matches!(
+            file.ir.block(b.body).items.as_slice(),
+            [BlockItem::Stmt(s)] if matches!(file.ir.stmt(*s).kind, StmtKind::Unknown)
+        )
+}
+
 /// The arms of case statement `s` (a [`StmtKind::Case`]).
 fn arms_of(file: &AlFile, text: &str, s: StmtId) -> Vec<Arm> {
     let StmtKind::Case {
@@ -309,37 +340,38 @@ fn arms_of(file: &AlFile, text: &str, s: StmtId) -> Vec<Arm> {
     else {
         return Vec::new();
     };
+    let arm = |body: BlockId, label: String| {
+        let o = &file.ir.block(body).origin;
+        Arm {
+            start: o.start.into(),
+            end: o.end.into(),
+            label,
+        }
+    };
     let mut arms: Vec<Arm> = branches
         .iter()
+        .filter(|b| !is_marker(file, b))
         .map(|b| {
-            let body = &file.ir.block(b.body).origin;
             let labels: Vec<String> = b
                 .patterns
                 .iter()
                 .map(|p| text_of(text, &file.ir.expr(*p).origin.byte()))
                 .collect();
-            let first = b
-                .patterns
-                .iter()
-                .map(|p| file.ir.expr(*p).origin.start.row)
-                .chain([b.origin.start.row, body.start.row])
-                .min()
-                .unwrap_or(b.origin.start.row);
-            Arm {
-                first_row: first,
-                last_row: body.end.row.max(b.origin.end.row),
-                label: labels.join(", "),
+            if !labels.is_empty() {
+                return arm(b.body, labels.join(", "));
             }
+            // No lowered label: they are all inside a `#if` group (the text
+            // before the body names them), or it is another `#if` arm's `else`.
+            let head = b.origin.byte().start..file.ir.block(b.body).origin.byte().start;
+            let head = text_of(text, &head);
+            let label = match head.rfind("#endif") {
+                Some(at) => &head[..at + "#endif".len()],
+                None => "else",
+            };
+            arm(b.body, label.into())
         })
         .collect();
-    if let Some(e) = else_block {
-        let o = &file.ir.block(*e).origin;
-        arms.push(Arm {
-            first_row: o.start.row,
-            last_row: o.end.row,
-            label: "else".into(),
-        });
-    }
+    arms.extend(else_block.map(|e| arm(e, "else".into())));
     arms
 }
 
@@ -379,46 +411,31 @@ fn region_in(
             ));
         }
     };
-    let arms = arms_of(file, text, case);
-    let (Some(lo), Some(hi)) = (
-        arms.iter().map(|a| a.first_row).min(),
-        arms.iter().map(|a| a.last_row).max(),
-    ) else {
-        return Err(format!("`case {scrutinee} of` has no arm"));
-    };
-    // The case's own statements and the statements that hold it may share
-    // its rows; any other statement on those rows makes the region, decided
-    // by lines, ambiguous.
-    let mut inside: BTreeSet<usize> = BTreeSet::new();
-    let mut nested = Vec::new();
-    for b in child_blocks(file, case) {
-        each_stmt(file, b, &mut nested);
-    }
-    inside.extend(nested.iter().map(|s| s.index()));
-    inside.insert(case.index());
-    let holders: BTreeSet<usize> = stmts
-        .iter()
-        .copied()
-        .filter(|s| {
-            let mut sub = Vec::new();
-            for b in child_blocks(file, *s) {
-                each_stmt(file, b, &mut sub);
-            }
-            sub.contains(&case)
-        })
-        .map(|s| s.index())
-        .collect();
-    for s in &stmts {
-        if inside.contains(&s.index()) || holders.contains(&s.index()) {
-            continue;
-        }
-        let o = &file.ir.stmt(*s).origin;
-        if o.start.row <= hi && o.end.row >= lo {
+    // `case #if X <scrutinee> #else <other> #endif of`: the lowerer reads one
+    // build's scrutinee and marks the header.
+    if let StmtKind::Case {
+        scrutinee: e,
+        branches,
+        ..
+    } = &file.ir.stmt(case).kind
+    {
+        let e = file.ir.expr(*e).origin.byte();
+        // Over, before (`#if X 'A' + #endif <scrutinee>`) or right after it
+        // (`<scrutinee> #if X + 'A' #endif`). A marker over arms lies after `of`.
+        let in_header = |b: &CaseBranch| {
+            is_marker(file, b)
+                && (b.origin.byte().start < e.end
+                    || b.origin.kind_text() == "preproc_conditional_expression_tail")
+        };
+        if branches.iter().any(in_header) {
             return Err(format!(
-                "`case {scrutinee} of` shares source line {} with a statement outside it",
-                o.start.row.max(lo) + 1
+                "the scrutinee of `case {scrutinee} of` depends on `#if`"
             ));
         }
+    }
+    let arms = arms_of(file, text, case);
+    if arms.is_empty() {
+        return Err(format!("`case {scrutinee} of` has no arm"));
     }
     Ok(Region {
         entry: entry_ix,
@@ -466,12 +483,9 @@ pub fn extract(
                 .get_or_insert_with(|| (unit.app.name.clone(), unit.app.version.clone()));
         }
         for pf in &unit.files {
-            let decl_nodes = crate::program::split_decls::file_declaration_nodes(
-                graph,
-                &pf.file,
-                app,
-                &crate::program::split_decls::unit_of_parsed(pf),
-            );
+            // Built only for a file that holds a matching routine (the app's
+            // other files are most of its source).
+            let mut decl_nodes = None;
             for (obj_ix, obj) in pf.file.objects.iter().enumerate() {
                 for &i in &entries {
                     let e = &catalog[i];
@@ -493,9 +507,17 @@ pub fn extract(
                             continue;
                         }
                         let region = region_in(i as u16, e, &pf.file, &pf.text, r.body);
+                        let nodes = decl_nodes.get_or_insert_with(|| {
+                            crate::program::split_decls::file_declaration_nodes(
+                                graph,
+                                &pf.file,
+                                app,
+                                &crate::program::split_decls::unit_of_parsed(pf),
+                            )
+                        });
                         found[i]
                             .routines
-                            .push((decl_nodes[obj_ix][routine_ix].clone(), region));
+                            .push((nodes[obj_ix][routine_ix].clone(), region));
                     }
                 }
             }
@@ -567,7 +589,7 @@ pub struct Candidate {
 
 /// Every `case` in the dependency units of `g`'s program with at least
 /// `min_arms` arms making a code call (a resolved code-call site of the
-/// routine whose line lies in the arm), most such arms first.
+/// routine in the arm's body), most such arms first.
 #[must_use]
 pub fn candidates(
     g: &super::SitedGraph,
@@ -618,9 +640,9 @@ pub fn candidates(
                                 .iter()
                                 .copied()
                                 .filter(|&x| {
-                                    g.sites()[x as usize].anchor.is_some_and(|an| {
-                                        a.first_row <= an.start_line && an.start_line <= a.last_row
-                                    })
+                                    g.sites()[x as usize]
+                                        .anchor
+                                        .is_some_and(|an| a.holds(an.start()))
                                 })
                                 .collect();
                             if !in_arm.is_empty() {
@@ -628,7 +650,13 @@ pub fn candidates(
                             }
                             for x in in_arm {
                                 callees.insert(g.sites()[x as usize].to);
-                                catalogued |= g.configured_arm(x).is_some();
+                                // A `case` inside an arm holds marked sites
+                                // too; the entry's scrutinee names one case.
+                                catalogued |= g.configured_arm(x).is_some_and(|c| {
+                                    member_path(&pf.file, *scrutinee).is_some_and(|p| {
+                                        p.iter().eq(CATALOG[usize::from(c.entry)].scrutinee)
+                                    })
+                                });
                             }
                         }
                         if call_arms < min_arms {
