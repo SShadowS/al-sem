@@ -6,10 +6,21 @@ Triage the new/changed L5 detectors' findings against REAL source, in parallel,
 and decide each detector's tier. Use this after building a detector wave and
 before shipping detectors as DEFAULT (see CLAUDE.md "New advisory L5 detector").
 
-Arguments (`$ARGUMENTS`): the workspace to measure on (default: the pinned CDO
-baseline: `/work/src/cdo-baseline/Cloud` in the kraken container, `U:/Git/DO-cdo-baseline/Cloud`
-on Windows; do not set `CDO_WS` globally) and optionally an explicit
-list of detector ids. If none given, triage every detector that emits findings.
+Arguments (`$ARGUMENTS`): the workspace to measure on (default: the LIVE DO workspace,
+`scripts/do-ws` prints it: `$DO_WS`, else the one `DO-<commit>/Cloud` under `/work/src` in the kraken
+container) and optionally an explicit list of detector ids. If none given, triage every
+detector that emits findings. Truth (is a finding real?) is judged on live DO since 2026-12-20
+(TLS-413); the pinned CDO baseline is for speed, regression diffs, goldens and ratchets only,
+never a verdict.
+
+**Stamp every verdict file.** Live DO moves, so the first line of each verdict or tally file
+is `scripts/do-ws --stamp <the alsem binary you ran>` (`do=<commit> dirty=<n> packages=<16 hex>
+alsem=<version> alsem_sha256=<16 hex>`), run with the same `DO_WS` and binary as the analysis
+(resolve `WS=$(scripts/do-ws)` once; stop if it refuses). A verdict without that line cannot be
+compared with a later one; never append to a file whose stamp differs.
+
+**Public text** (CHANGELOG, commits, docs, comments) gives ratios only (an FP rate, x0.93):
+no counts of the workspace's objects, findings or files, no object names or paths from it.
 
 Steps:
 
@@ -37,7 +48,8 @@ Steps:
    re-measure. Only demote when the residual genuinely needs substrate you will not
    build now (record it in the module doc).
 5. **Report** a per-detector table (pre-fix FP → fix → post-fix) and the final tiers.
-   Append the outcome to the wave's session-notes doc.
+   Append the outcome to the wave's session-notes doc outside the repo
+   (`/work/.al-sem/findings/`); anything that enters the repo gives ratios only.
 
 Be honest both ways: never rubber-stamp a rootCause, never rationalize a real issue
 away. Uncertain → mark REAL and let the human arbitrate.
