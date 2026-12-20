@@ -14,8 +14,10 @@
 # One slot per logical CPU; the CDO-gated tests skip by default so the suite is
 # mostly CPU-bound parse/resolve work.
 test-threads = "num-cpus"
-# Fail fast locally but let already-running tests finish.
-fail-fast = true
+# ⟨TLS-411⟩ One run shows up to 20 failing tests, not the first only: each hidden one cost
+# another gate cycle. A change that breaks everything still stops early. This reaches every
+# suite run: ci-steps here and in the gate container, and suite.yml's shards (20 in each).
+fail-fast = { max-fail = 20 }
 # Surface slow tests (parse-heavy differentials) without killing them.
 slow-timeout = { period = "60s" }
 
