@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `filterSyntax`, `setupOnly`: a routine reached only from Install/Upgrade codeunit triggers or
   from `Subtype = Test` codeunits, read from the reverse call graph, and `setupWalkCut` (that
   walk stopped at its cap: not known, so skipped).
+- Measured against `939324f8a` (`cdo-before-after`, default analyze, d66 being opt-in): on the
+  pinned baseline workspace and two private workspaces nothing moved (no finding added or
+  removed, primary and all; the call graph and dependency-bodies statistics identical), so the
+  dependency enum-extension change below moves no other detector there. d66 opt-in found one
+  intended-seeding site there, true as stated: a setup wizard seeding a default row. Its
+  largest skip is `filterSyntax` (about half the candidates): filters such as `'<>%1'` and
+  `'<>X'`; ENG-747 reads `<>X` / `=X` with one literal so they are judged too.
 - An assignment row (`PVarAssignment`) keeps its string literal as written
   (`rhs_string_literal`, internal, never serialized).
 - A dependency enum extension's `TargetObject` is now read into `extends_target_name`, as a
