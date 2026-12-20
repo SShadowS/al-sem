@@ -10,7 +10,9 @@
 //! - `enumerate_dispatch_sites` (ported below from al-sem `engine/dispatch-sites.ts`)
 //!   walks `ctx.cone` (the relation's Cone payload) for caller→publisher edges, finds the publisher's
 //!   `var Boolean` IsHandled formal, binds the caller's actual, and collects post-call
-//!   `conditionReferences` guards + the caller's guarded table writes.
+//!   `conditionReferences` guards + the caller's guarded table writes: since ENG-743 only
+//!   the writes inside the code a TRUE IsHandled skips (`guarded_region`), never the
+//!   caller's whole cone; a guard of another shape skips the site (`unknownGuardShape`).
 //!   It follows `direct-call`, `variable-typed-call` and `object-run-resolved`
 //!   edges. Admitting `variable-typed-call` (#271: calls through a codeunit,
 //!   record or page variable, and `this.`) is a deliberate departure from the
@@ -33,14 +35,18 @@
 //! computed PER-FINDING before the sort (al-sem computes it inside the loop).
 
 use al_syntax::IdentifierFoldExt;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::engine::l4::combined_graph::TypedEdge;
+use crate::engine::l4::cone_derived::{fact_is_known_temp, write_op_bit};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::event_flow::{event_kind_of, is_handled_re};
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, LooseSubject, SourceAnchor,
 };
-use crate::program::body::features::{PAnchor, PCFNNode, PConditionReference};
+use crate::program::body::features::{
+    JunctionGuards, PAnchor, PCFNNode, PConditionGuard, PConditionReference,
+};
 use crate::program::model::workspace::{Model, ModelRoutine};
 
 use super::anchor_of;
@@ -65,8 +71,152 @@ struct DispatchSite {
     handled_actual: Option<DispatchSiteHandledActual>,
     /// Caller conditionReferences referencing the IsHandled actual AFTER the callsite.
     post_call_guards: Vec<PConditionReference>,
-    /// Tables the caller writes (transitively) when a post-call guard exists.
+    /// ENG-743: the code a TRUE IsHandled skips ([`guarded_region`]); `None` when a post-call
+    /// guard has a shape the region cannot be read from (the site gives no finding).
+    region: Option<GuardedRegion>,
+    /// ENG-743: the physical tables written inside `region` (the caller's own writes there,
+    /// and the transitive writes of the calls made there). Not the caller's whole cone: that
+    /// named, per site, mostly tables the guard does not cover.
     guarded_tables_written: Vec<String>,
+}
+
+/// ENG-743: the operation and call-site ids inside the code a TRUE IsHandled skips.
+#[derive(Default)]
+struct GuardedRegion {
+    ops: HashSet<String>,
+    callsites: HashSet<String>,
+}
+
+impl GuardedRegion {
+    /// Every operation and call-site id in `node` and below (conditions included: they run).
+    fn collect(&mut self, node: &PCFNNode) {
+        self.ops.extend(node.operation_id.iter().cloned());
+        self.callsites.extend(node.callsite_id.iter().cloned());
+        [&node.children, &node.else_children, &node.condition_leaves]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .for_each(|c| self.collect(c));
+    }
+}
+
+/// ENG-743: the code a TRUE IsHandled skips, from the guards' `if` statements in the caller's
+/// `statement_tree`, or `None` when any guard has another shape:
+/// - `if not IsHandled then S [else A]` -> S;
+/// - `if IsHandled then [begin .. ;] exit[(..)] [end] [else S]` (the then-branch's last
+///   top-level statement an `exit`) -> the statements after the `if` in each block that
+///   holds it, up to the routine body (and S);
+/// - `if IsHandled then A else S` -> S;
+/// - `if X and not IsHandled then S` reads as `not IsHandled`, `if X or IsHandled then exit`
+///   as `IsHandled` (a top-level conjunct or disjunct decides the whole condition).
+///
+/// `case`, loops, other compound conditions (`IsHandled and X`, `not IsHandled or X`),
+/// `IsHandled = true`, or a guard the tree does not show (no tree, an untrusted body) are
+/// unknown.
+fn guarded_region(
+    caller: &ModelRoutine,
+    actual: &str,
+    guards: &[PConditionReference],
+) -> Option<GuardedRegion> {
+    let tree = caller.statement_tree.as_deref()?;
+    let mut region = GuardedRegion::default();
+    for g in guards {
+        let at = (
+            g.statement_anchor.start_line,
+            g.statement_anchor.start_column,
+        );
+        let mut path = Vec::new();
+        let node = find_if(tree, at, &mut path)?;
+        let is = |cg: &PConditionGuard, polarity: &str| {
+            cg.identifier == actual && cg.polarity == polarity
+        };
+        // A top-level conjunct `not IsHandled` makes the whole `and` false (the then-branch is
+        // skipped); a top-level disjunct `IsHandled` makes the whole `or` true. Any other mix
+        // is unknown.
+        let polarity = match (node.condition_guard.as_deref(), node.junction_guards()) {
+            (Some(cg), _) if cg.identifier == actual => cg.polarity.as_str(),
+            (None, Some(JunctionGuards::All(gs))) if gs.iter().any(|g| is(g, "negative")) => {
+                "negative"
+            }
+            (None, Some(JunctionGuards::Any(gs))) if gs.iter().any(|g| is(g, "positive")) => {
+                "positive"
+            }
+            _ => return None,
+        };
+        match polarity {
+            "negative" => node
+                .children
+                .iter()
+                .flatten()
+                .for_each(|c| region.collect(c)),
+            "positive" => {
+                let then_exits = node
+                    .children
+                    .as_deref()
+                    .is_some_and(|c| c.len() == 1 && ends_in_exit(&c[0]));
+                if !then_exits && node.else_children.is_none() {
+                    return None;
+                }
+                node.else_children
+                    .iter()
+                    .flatten()
+                    .for_each(|c| region.collect(c));
+                if then_exits {
+                    // The rest of each enclosing sequence; an `if`'s other branch or a case's
+                    // other arm is not "after" it.
+                    for (parent, idx) in path {
+                        if matches!(parent.kind.as_str(), "block" | "repeat") {
+                            parent
+                                .children
+                                .iter()
+                                .flatten()
+                                .skip(idx + 1)
+                                .for_each(|c| region.collect(c));
+                        }
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(region)
+}
+
+/// The `if` node starting at `at`, with the (parent, child index) path down to it through
+/// `children`. An `else` branch's parent is an `if`, never a sequence, so it needs no entry.
+fn find_if<'a>(
+    node: &'a PCFNNode,
+    at: (u32, u32),
+    path: &mut Vec<(&'a PCFNNode, usize)>,
+) -> Option<&'a PCFNNode> {
+    if node.kind == "if" && node.source_range.is_some_and(|(l, c, _, _)| (l, c) == at) {
+        return Some(node);
+    }
+    for (i, c) in node.children.iter().flatten().enumerate() {
+        path.push((node, i));
+        if let Some(n) = find_if(c, at, path) {
+            return Some(n);
+        }
+        path.pop();
+    }
+    node.else_children
+        .iter()
+        .flatten()
+        .find_map(|c| find_if(c, at, path))
+}
+
+/// A branch whose last top-level statement is an unconditional `exit` (through `begin .. end`,
+/// never inside a further `if`/`case`/loop). What runs before it runs only on the guard's path.
+fn ends_in_exit(node: &PCFNNode) -> bool {
+    match node.kind.as_str() {
+        "exit" => true,
+        "block" => node
+            .children
+            .as_deref()
+            .and_then(|c| c.last())
+            .is_some_and(ends_in_exit),
+        _ => false,
+    }
 }
 
 /// `/^boolean$/i` — case-insensitive exact "boolean".
@@ -84,15 +234,14 @@ fn enumerate_dispatch_sites(
 ) -> Vec<DispatchSite> {
     let mut out: Vec<DispatchSite> = Vec::new();
 
+    let mut bound = Vec::new();
     for site in crate::engine::l5::raise_sites::raise_sites(
         &ctx.cone,
         &ctx.event_graph,
         &ctx.arm_rows,
         routine_by_id,
     ) {
-        let (event_id, caller, publisher, call_site) =
-            (site.event_id, site.caller, site.publisher, site.call_site);
-        let callsite_id = &call_site.id;
+        let (publisher, call_site) = (site.publisher, site.call_site);
 
         // Publisher's IsHandled-shaped formal: var Boolean matching IS_HANDLED_RE.
         let mut handled_formal_index: Option<usize> = None;
@@ -139,37 +288,106 @@ fn enumerate_dispatch_sites(
                 handled_actual = Some(DispatchSiteHandledActual { variable_name: vn });
             }
         }
+        bound.push((site, handled_actual));
+    }
 
-        // Post-call conditionReferences from the CALLER's features.
+    // ENG-743: where each caller row re-binds an IsHandled actual: another raise site passing
+    // it as its IsHandled actual, an assignment to it, or a call passing it to a formal that
+    // is or may be `var`. A guard after that point may read a new value, not this site's.
+    let pos = |a: &PAnchor| (a.start_line, a.start_column);
+    let row_key = |r: &ModelRoutine| std::ptr::from_ref(r) as usize;
+    let mut rebinds: HashMap<(usize, String), Vec<(u32, u32)>> = HashMap::new();
+    for (site, ha) in &bound {
+        if let Some(ha) = ha {
+            let key = (
+                row_key(site.caller),
+                al_syntax::fold_identifier(&ha.variable_name),
+            );
+            if !rebinds.contains_key(&key) {
+                let mut cuts: Vec<(u32, u32)> = site
+                    .caller
+                    .var_assignments
+                    .iter()
+                    .filter(|a| !a.lhs_is_member && a.lhs_name.eq_fold_identifier(&key.1))
+                    .map(|a| pos(&a.source_anchor))
+                    .collect();
+                // A call that may change it: the variable passed where the callee's formal is
+                // `var`, or may be (unresolved callee, no such formal, a builtin).
+                for cs in &site.caller.call_sites {
+                    let callee = ctx
+                        .resolved_call_edge_by_callsite
+                        .get(&cs.id)
+                        .and_then(|e| e.to.as_deref())
+                        .and_then(|to| routine_by_id.get(to));
+                    let passes_maybe_var =
+                        (0..cs.argument_texts.len().max(cs.argument_bindings.len()))
+                            .filter(|&i| {
+                                let by_binding = cs.argument_bindings.get(i).is_some_and(|b| {
+                                    b.source_variable_name
+                                        .as_deref()
+                                        .is_some_and(|n| n.eq_fold_identifier(&key.1))
+                                });
+                                let by_text = cs
+                                    .argument_texts
+                                    .get(i)
+                                    .is_some_and(|t| t.trim().eq_fold_identifier(&key.1));
+                                by_binding || by_text
+                            })
+                            .any(|i| {
+                                callee
+                                    .and_then(|r| r.parameters.get(i))
+                                    .is_none_or(|p| p.is_var)
+                            });
+                    if passes_maybe_var {
+                        cuts.push(pos(&cs.source_anchor));
+                    }
+                }
+                rebinds.insert(key.clone(), cuts);
+            }
+            rebinds
+                .get_mut(&key)
+                .unwrap()
+                .push(pos(&site.call_site.source_anchor));
+        }
+    }
+
+    for (site, handled_actual) in bound {
+        let (event_id, caller, call_site) = (site.event_id, site.caller, site.call_site);
+        let callsite_id = &call_site.id;
+
+        // Post-call conditionReferences from the CALLER's features, up to the actual's next
+        // re-binding.
         let mut post_call_guards: Vec<PConditionReference> = Vec::new();
         if let Some(ha) = &handled_actual {
-            let call_row = call_site.source_anchor.start_line;
-            let call_col = call_site.source_anchor.start_column;
+            let call = pos(&call_site.source_anchor);
             let actual_lower = al_syntax::fold_identifier(&ha.variable_name);
+            let next_rebind = rebinds
+                .get(&(row_key(caller), actual_lower.clone()))
+                .into_iter()
+                .flatten()
+                .filter(|&&p| p > call)
+                .min()
+                .copied();
             for cref in &caller.condition_references {
                 if cref.identifier != actual_lower {
                     continue;
                 }
-                let r = &cref.reference_anchor;
-                if r.start_line < call_row {
-                    continue;
-                }
-                if r.start_line == call_row && r.start_column <= call_col {
+                let r = pos(&cref.reference_anchor);
+                if r <= call || next_rebind.is_some_and(|n| r >= n) {
                     continue;
                 }
                 post_call_guards.push(cref.clone());
             }
         }
 
-        // Guarded writes: full caller transitive writes when ≥1 post-call guard exists.
-        let mut guarded_tables_written: Vec<String> = Vec::new();
-        if !post_call_guards.is_empty()
-            && let Some(summary) = ctx.summaries.get(&caller.id)
-        {
-            guarded_tables_written = ctx
-                .cone_derived
-                .writes_physical_tables_of(&summary.routine_id);
-        }
+        let region = match &handled_actual {
+            Some(ha) if !post_call_guards.is_empty() => guarded_region(
+                caller,
+                &al_syntax::fold_identifier(&ha.variable_name),
+                &post_call_guards,
+            ),
+            _ => None,
+        };
 
         out.push(DispatchSite {
             event_id: event_id.to_string(),
@@ -177,8 +395,60 @@ fn enumerate_dispatch_sites(
             callsite_id: callsite_id.clone(),
             handled_actual,
             post_call_guards,
-            guarded_tables_written,
+            region,
+            guarded_tables_written: Vec::new(),
         });
+    }
+
+    // Guarded writes (ENG-743): the caller's own physical writes inside the region, and the
+    // transitive physical writes of every cone edge that leaves the caller from inside it (a
+    // call site, or a record operation's trigger), as the cone's fold counts them.
+    let callers: HashSet<&str> = out
+        .iter()
+        .filter(|s| s.region.is_some())
+        .map(|s| s.caller_routine.as_str())
+        .collect();
+    let mut edges_by_from: HashMap<&str, Vec<&TypedEdge>> = HashMap::new();
+    if !callers.is_empty() {
+        for e in ctx.cone.iter() {
+            if e.to.is_some() && callers.contains(e.from.as_str()) {
+                edges_by_from.entry(e.from.as_str()).or_default().push(e);
+            }
+        }
+    }
+    for site in &mut out {
+        let Some(region) = &site.region else {
+            continue;
+        };
+        let inside = |op: &Option<String>, cs: &Option<String>| {
+            op.as_ref().is_some_and(|o| region.ops.contains(o))
+                || cs.as_ref().is_some_and(|c| region.callsites.contains(c))
+        };
+        let mut tables: BTreeSet<String> = BTreeSet::new();
+        if let Some(summary) = ctx.summaries.get(&site.caller_routine) {
+            for f in summary.capability_facts_direct.iter() {
+                if f.resource_kind == "table"
+                    && write_op_bit(f.op).is_some()
+                    && !fact_is_known_temp(f)
+                    && let Some(t) = &f.resource_id
+                    && inside(&f.witness_operation_id, &f.witness_callsite_id)
+                {
+                    tables.insert(t.clone());
+                }
+            }
+        }
+        for e in edges_by_from
+            .get(site.caller_routine.as_str())
+            .into_iter()
+            .flatten()
+        {
+            if inside(&e.operation_id, &e.callsite_id)
+                && let Some(to) = &e.to
+            {
+                tables.extend(ctx.cone_derived.writes_physical_tables_of(to));
+            }
+        }
+        site.guarded_tables_written = tables.into_iter().collect();
     }
 
     // Sort: eventId, callerRoutine, callsiteId (compareStrings).
@@ -361,6 +631,7 @@ pub fn detect_d43(
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates = 0usize;
     let mut skipped_no_guard = 0u64;
+    let mut skipped_unknown_guard_shape = 0u64;
     let mut skipped_no_setter = 0u64;
 
     // Substrate guard: no conditionReference anywhere AND ≥1 event subscriber → bail.
@@ -404,6 +675,10 @@ pub fn detect_d43(
     for site in &sites {
         if site.post_call_guards.is_empty() {
             skipped_no_guard += 1;
+            continue;
+        }
+        if site.region.is_none() {
+            skipped_unknown_guard_shape += 1;
             continue;
         }
         if site.guarded_tables_written.is_empty() {
@@ -603,6 +878,7 @@ pub fn detect_d43(
     let emitted = findings.len();
     let mut stats = DetectorStats::new(DETECTOR, candidates, emitted);
     stats.add_skip("other", skipped_no_guard + skipped_no_setter);
+    stats.add_skip("unknownGuardShape", skipped_unknown_guard_shape);
     Ok(DetectorOutput::no_diag(findings, stats))
 }
 
@@ -673,5 +949,460 @@ mod eng14_tests {
             "precondition"
         );
         assert_eq!(setter(true), SetterClassification::MaySetTrue);
+    }
+}
+
+/// ENG-743: d43 names only the tables written in the code a TRUE IsHandled skips. Each caller
+/// writes tables outside its guard too (the measured flood's shape: a large cone, a narrow
+/// guard), and each subscriber only sets `IsHandled := true` (the test-mock shape).
+///
+/// Discrimination (2026-12-19): the old whole-cone rule (`guarded_tables_written =
+/// writes_physical_tables_of(caller)`) fails rows 1-3 (Post1 {50100,50101,50102} vs {50101};
+/// Post2 {50100..50103} vs {50101,50102}; Post3 {50100,50103} vs {50103}); restored, they pass.
+/// Treating a guard with no simple `condition_guard` as the exit shape fails row 4 (Post4
+/// {50101} vs {}); restored, it passes. (Row 4 was then `IsHandled or Flag`; it is now
+/// `(IsHandled = true) or Flag`, since a top-level disjunct `IsHandled` is read.)
+/// Reading `and` with `not IsHandled` as unknown fails row 5 ({} vs {50101}) and row 4's count
+/// (2 vs 1); reading `or` with `IsHandled` as unknown fails row 6 the same way; restored, they
+/// pass. Counting every later reference as a guard (no re-binding cut) fails row 7 (onbefore7
+/// {50101,50102} vs {50101}); restored, it passes. Ignoring a call that passes the actual to
+/// a `var` formal fails row 8 (Post8 {50101} vs {}); restored, it passes. (The row 5/6
+/// counts "2 vs 1" above were taken before row 10 existed; today they read 3 vs 2.)
+/// The old exactly-one-exit rule fails row 9 (Post9 {} vs {50101}) and row 4's count (3 vs 2);
+/// accepting an exit nested in a further `if` fails row 10 (Post10 {50101} vs {}) and row 4's
+/// count (1 vs 2); restored, they pass.
+#[cfg(test)]
+mod eng743_tests {
+    use super::*;
+    use crate::engine::l5::registry::substrate;
+    use std::collections::BTreeSet;
+
+    const SRC: &str = r#"
+table 50100 "T A" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+table 50101 "T B" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+table 50102 "T C" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+table 50103 "T D" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+
+codeunit 50100 Pub
+{
+    procedure Post1()
+    var
+        IsHandled: Boolean;
+        A: Record "T A";
+        C: Record "T C";
+    begin
+        A.Insert();
+        OnBefore1(IsHandled);
+        if not IsHandled then
+            PasswordProtect();
+        C.Insert();
+    end;
+
+    procedure Post2(Flag: Boolean)
+    var
+        IsHandled: Boolean;
+        A: Record "T A";
+        B: Record "T B";
+        D: Record "T D";
+    begin
+        A.Insert();
+        OnBefore2(IsHandled);
+        if Flag then begin
+            if IsHandled then
+                exit;
+            B.Insert();
+        end else
+            D.Insert();
+        WriteC();
+    end;
+
+    procedure Post3()
+    var
+        IsHandled: Boolean;
+        A: Record "T A";
+        D: Record "T D";
+    begin
+        OnBefore3(IsHandled);
+        if IsHandled then
+            A.Modify()
+        else
+            D.Insert();
+    end;
+
+    procedure Post4(Flag: Boolean)
+    var
+        IsHandled: Boolean;
+        B: Record "T B";
+    begin
+        OnBefore4(IsHandled);
+        if (IsHandled = true) or Flag then
+            exit;
+        B.Insert();
+    end;
+
+    procedure Post5(Flag: Boolean)
+    var
+        IsHandled: Boolean;
+        B: Record "T B";
+        C: Record "T C";
+    begin
+        OnBefore5(IsHandled);
+        if Flag and not IsHandled then
+            B.Insert();
+        C.Insert();
+    end;
+
+    procedure Post6(Flag: Boolean)
+    var
+        IsHandled: Boolean;
+        A: Record "T A";
+        B: Record "T B";
+    begin
+        A.Insert();
+        OnBefore6(IsHandled);
+        if Flag or IsHandled then
+            exit;
+        B.Insert();
+    end;
+
+    procedure Post7()
+    var
+        IsHandled: Boolean;
+        B: Record "T B";
+        C: Record "T C";
+    begin
+        OnBefore7(IsHandled);
+        if not IsHandled then
+            B.Insert();
+        IsHandled := false;
+        OnBefore8(IsHandled);
+        if IsHandled then
+            exit;
+        C.Insert();
+    end;
+
+    procedure Post8()
+    var
+        IsHandled: Boolean;
+        B: Record "T B";
+    begin
+        OnBefore9(IsHandled);
+        Helper(IsHandled);
+        if not IsHandled then
+            B.Insert();
+    end;
+
+    local procedure Helper(var IsHandled: Boolean)
+    begin
+    end;
+
+    procedure Post9()
+    var
+        IsHandled: Boolean;
+        Flag: Boolean;
+        A: Record "T A";
+        B: Record "T B";
+    begin
+        OnBefore10(IsHandled);
+        if IsHandled then begin
+            Flag := true;
+            A.Modify();
+            exit;
+        end;
+        B.Insert();
+    end;
+
+    procedure Post10(Flag: Boolean)
+    var
+        IsHandled: Boolean;
+        B: Record "T B";
+    begin
+        OnBefore11(IsHandled);
+        if IsHandled then begin
+            if Flag then
+                exit;
+        end;
+        B.Insert();
+    end;
+
+    local procedure PasswordProtect()
+    var
+        B: Record "T B";
+    begin
+        B.Insert();
+    end;
+
+    local procedure WriteC()
+    var
+        C: Record "T C";
+    begin
+        C.Insert();
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore1(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore2(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore3(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore4(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore5(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore6(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore7(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore8(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore9(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore10(var IsHandled: Boolean)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBefore11(var IsHandled: Boolean)
+    begin
+    end;
+}
+
+codeunit 50101 Mock
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore1', '', false, false)]
+    local procedure M1(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore2', '', false, false)]
+    local procedure M2(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore3', '', false, false)]
+    local procedure M3(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore4', '', false, false)]
+    local procedure M4(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore5', '', false, false)]
+    local procedure M5(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore6', '', false, false)]
+    local procedure M6(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore7', '', false, false)]
+    local procedure M7(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore8', '', false, false)]
+    local procedure M8(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore9', '', false, false)]
+    local procedure M9(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore10', '', false, false)]
+    local procedure M10(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBefore11', '', false, false)]
+    local procedure M11(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+}
+"#;
+
+    /// d43's findings and its `unknownGuardShape` count on [`SRC`].
+    fn run() -> (Model, Vec<Finding>, u64) {
+        let m = crate::engine::l5::test_support::inline_model(&[("src/T.al", SRC)]);
+        let (findings, unknown) = {
+            let owned =
+                crate::engine::l5::detector_context::build_detector_context(&m, substrate::ALL);
+            let out = detect_d43(&m, &owned.ctx()).expect("d43 runs");
+            let unknown = out
+                .stats
+                .skipped
+                .get("unknownGuardShape")
+                .copied()
+                .unwrap_or(0);
+            (out.findings, unknown)
+        };
+        (m, findings, unknown)
+    }
+
+    /// The table numbers `caller`'s findings name (the root-cause key's last part).
+    fn tables_for(m: &Model, findings: &[Finding], caller: &str) -> BTreeSet<String> {
+        tables_for_event(m, findings, caller, "")
+    }
+
+    /// [`tables_for`], of the findings whose key holds `event` (the event id's last part).
+    fn tables_for_event(
+        m: &Model,
+        findings: &[Finding],
+        caller: &str,
+        event: &str,
+    ) -> BTreeSet<String> {
+        let id = &m
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == caller)
+            .expect("caller")
+            .id;
+        findings
+            .iter()
+            .filter(|f| f.root_cause_key.contains(&format!("|{id}|")))
+            .filter(|f| f.root_cause_key.contains(&format!("/event/{event}")))
+            .map(|f| f.root_cause_key.rsplit('/').next().unwrap().to_string())
+            .collect()
+    }
+
+    fn set(v: &[&str]) -> BTreeSet<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Row 1, `if not IsHandled then PasswordProtect();` (CreateDocuments:390's shape): only
+    /// PasswordProtect's table, not the caller's writes before the call or after the `if`.
+    #[test]
+    fn a_negative_guard_names_only_its_branchs_tables() {
+        let (m, f, _) = run();
+        assert_eq!(tables_for(&m, &f, "Post1"), set(&["50101"]));
+    }
+
+    /// Row 2, `if IsHandled then exit;` inside an `if Flag then begin .. end else ..`: the
+    /// statements after it in its block and after the outer `if` (a call), not the writes
+    /// before the call nor the outer `else` branch.
+    #[test]
+    fn an_exit_guard_names_only_the_writes_after_it() {
+        let (m, f, _) = run();
+        assert_eq!(tables_for(&m, &f, "Post2"), set(&["50101", "50102"]));
+    }
+
+    /// Row 3, `if IsHandled then A.Modify() else D.Insert()`: the `else` branch only.
+    #[test]
+    fn a_positive_guard_with_else_names_only_the_else_tables() {
+        let (m, f, _) = run();
+        assert_eq!(tables_for(&m, &f, "Post3"), set(&["50103"]));
+    }
+
+    /// Row 4, `if (IsHandled = true) or Flag then exit;`: no operand is a guard the tree reads,
+    /// so the region is unknown: no finding, and the site is counted (with row 10's: 2).
+    #[test]
+    fn an_unreadable_guard_gives_no_finding_and_is_counted() {
+        let (m, f, unknown) = run();
+        assert_eq!(tables_for(&m, &f, "Post4"), BTreeSet::new());
+        assert_eq!(unknown, 2);
+    }
+
+    /// Row 5, `if Flag and not IsHandled then B.Insert();`: a true IsHandled makes the `and`
+    /// false, so the then-branch is skipped; the write after the `if` is not.
+    #[test]
+    fn a_conjunct_not_is_handled_names_the_then_branch() {
+        let (m, f, _) = run();
+        assert_eq!(tables_for(&m, &f, "Post5"), set(&["50101"]));
+    }
+
+    /// Row 6, `if Flag or IsHandled then exit;`: a true IsHandled makes the `or` true, so the
+    /// rest is skipped; the write before the call is not.
+    #[test]
+    fn a_disjunct_is_handled_with_exit_names_the_rest() {
+        let (m, f, _) = run();
+        assert_eq!(tables_for(&m, &f, "Post6"), set(&["50101"]));
+    }
+
+    /// Row 7, one variable for two events, re-bound by `IsHandled := false` before the second
+    /// raise: the second event's `if IsHandled then exit; C.Insert();` is not the first
+    /// site's guard, so the first site names only its own branch.
+    #[test]
+    fn a_rebound_actual_ends_the_first_sites_guards() {
+        let (m, f, _) = run();
+        assert_eq!(
+            tables_for_event(&m, &f, "Post7", "onbefore7"),
+            set(&["50101"])
+        );
+        assert_eq!(
+            tables_for_event(&m, &f, "Post7", "onbefore8"),
+            set(&["50102"])
+        );
+    }
+
+    /// Row 8, `OnBefore9(IsHandled); Helper(IsHandled); if not IsHandled then B.Insert();`:
+    /// `Helper` takes it as `var` and may change it, so the `if` is not the raise's guard and
+    /// no guard is left: no finding.
+    #[test]
+    fn a_var_argument_pass_ends_the_sites_guards() {
+        let (m, f, _) = run();
+        assert_eq!(tables_for(&m, &f, "Post8"), BTreeSet::new());
+    }
+
+    /// Row 9, `if IsHandled then begin Flag := true; A.Modify(); exit; end; B.Insert();` (a
+    /// common BC shape): the then-branch ends in `exit`, so the rest is skipped;
+    /// `A.Modify()` runs only when IsHandled is true, so it is not.
+    #[test]
+    fn a_then_branch_ending_in_exit_names_the_rest() {
+        let (m, f, _) = run();
+        assert_eq!(tables_for(&m, &f, "Post9"), set(&["50101"]));
+    }
+
+    /// Row 10, `if IsHandled then begin if Flag then exit; end; B.Insert();`: the exit is
+    /// nested in a further `if`, so a true IsHandled may still reach `B.Insert()`: an unknown
+    /// shape, no finding (row 4's test counts it).
+    #[test]
+    fn a_nested_exit_is_an_unknown_shape() {
+        let (m, f, _) = run();
+        assert_eq!(tables_for(&m, &f, "Post10"), BTreeSet::new());
     }
 }

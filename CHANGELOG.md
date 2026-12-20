@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-743: d43 names only the tables the IsHandled guard actually skips)
+
+- `d43-event-ishandled-skip` reported, for a caller that checks `IsHandled` after raising an
+  event, EVERY table the caller writes (its whole transitive write set, before and after the
+  call, guarded or not) as skipped by a subscriber that sets `IsHandled := true`: one finding
+  per table. On a workspace whose dependencies are loaded this flooded the report: in a
+  measured private test app, nearly every table named per site (about 99 %) was not guarded at
+  all. Now the guarded writes are those of the code a true `IsHandled` skips: the then-branch of `if not IsHandled then ...` (also inside a top-level `and`), the
+  rest of the routine after `if IsHandled then exit` (also inside a top-level `or`, and also
+  when the then-branch is a `begin ... end` whose last statement is that `exit`), and the
+  else-branches mirrored. A guard of any other shape gives no finding (counted as
+  `skipped.unknownGuardShape`), and a site's guards stop where the `IsHandled` variable is
+  re-bound (another event raised with it, an assignment, a `var` pass to any call).
+  Findings stay one per table, so fingerprints do not change (one finding per site is ENG-745).
+  - Measured against 939324f8a: on the pinned baseline workspace (and a second private
+    workspace) `--scope primary` is unchanged in every detector; at `--scope all` only d43
+    moves: about 8 % of its findings removed, none added, every removal read against the Base
+    App source and confirmed (most at one `RecreateSalesLines` guard that only confirms). A
+    private test app with its production app as a source dependency: about 25 % of its primary
+    d43 findings removed, no other detector moves. The remaining d43 output is still mostly
+    false for a second reason, a
+    saturated may-write set (unrelated routines claiming the same large table set): ENG-746.
+    Speed (`cdo-speed` on the pinned baseline): PASS; instructions x0.9993 (model build) and
+    x1.0004 (round total); peak memory x1.004.
+
 ### Changed (TLS-405: `cdo-gate` records nothing when `TMPDIR` is inside a walked folder, and says so up front)
 
 - When `TMPDIR` (by its real path, so through a symlink too) is inside the CDO workspace's
