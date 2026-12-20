@@ -6968,15 +6968,30 @@ fn cdo_gate_is_serial_unless_parallel_is_asked() {
 fn ci_yml_runs_every_step_of_ci_steps_all() {
     let root = env!("CARGO_MANIFEST_DIR");
     let steps = std::fs::read_to_string(format!("{root}/scripts/ci-steps")).unwrap();
-    let ci: serde_yaml::Value = serde_yaml::from_str(
-        &std::fs::read_to_string(format!("{root}/.github/workflows/ci.yml")).unwrap(),
-    )
-    .unwrap();
+    let workflow = |name: &str| -> serde_yaml::Value {
+        serde_yaml::from_str(
+            &std::fs::read_to_string(format!("{root}/.github/workflows/{name}")).unwrap(),
+        )
+        .unwrap()
+    };
+    let ci = workflow("ci.yml");
+    // ⟨TLS-412⟩ The suite's jobs (test-build, test-shard, suite-join) live in the reusable
+    // suite.yml, which ci.yml's `suite` job calls (and gate.yml too).
+    assert_eq!(
+        ci["jobs"]["suite"]["uses"].as_str(),
+        Some("./.github/workflows/suite.yml"),
+        "ci.yml's suite job"
+    );
+    let suite = workflow("suite.yml");
     // One job's steps' run blocks, each as its command lines (comments and blanks dropped).
-    let runs = |job: &str| -> Vec<Vec<String>> {
-        ci["jobs"][job]["steps"]
+    // A job that calls a workflow (`uses:`) has no steps of its own: none.
+    let runs_in = |wf: &serde_yaml::Value, job: &str| -> Vec<Vec<String>> {
+        let j = &wf["jobs"][job];
+        assert!(j.is_mapping(), "no job `{job}`");
+        j["steps"]
             .as_sequence()
-            .unwrap_or_else(|| panic!("ci.yml has no job `{job}`"))
+            .map(|s| s.as_slice())
+            .unwrap_or_default()
             .iter()
             .filter_map(|s| s["run"].as_str())
             .map(|r| {
@@ -6988,6 +7003,7 @@ fn ci_yml_runs_every_step_of_ci_steps_all() {
             })
             .collect()
     };
+    let runs = |job: &str| runs_in(&ci, job);
     // ⟨TLS-375⟩ The old `test` job's steps now run in several jobs beside each other
     // (`test` is only their join), so a step counts in any job.
     let jobs: Vec<String> = ci["jobs"]
@@ -7020,33 +7036,49 @@ fn ci_yml_runs_every_step_of_ci_steps_all() {
     // perf bounds, which CI runs in its own `release` job. ⟨TLS-375⟩ `ci-steps test`'s
     // commands, split: the suite built once into an archive and the doc-tests in
     // `test-build`, the archive run in parts in `test-shard`, and `test` the join of
-    // every job that holds a step.
-    let has = |job: &str, line: &str| runs(job).iter().any(|r| r.iter().any(|l| l == line));
+    // every job that holds a step. ⟨TLS-412⟩ Those two jobs and their join (suite-join)
+    // are suite.yml's; ci.yml's `test` needs its `suite` job, which fails when they do.
+    let srun = |job: &str| runs_in(&suite, job);
+    let has = |job: &str, line: &str| srun(job).iter().any(|r| r.iter().any(|l| l == line));
     assert!(
         has(
             "test-build",
             "cargo nextest archive --workspace --archive-file nextest.tar.zst"
         ),
         "{:?}",
-        runs("test-build")
+        srun("test-build")
     );
     assert!(has("test-build", "cargo test --workspace --doc"));
-    let shard = runs("test-shard").concat().join(" ");
+    let shard = srun("test-shard").concat().join(" ");
     for need in [
         "cargo nextest run --archive-file nextest.tar.zst",
         "--partition count:",
     ] {
         assert!(shard.contains(need), "{need}: {shard}");
     }
-    let needs: Vec<&str> = ci["jobs"]["test"]["needs"]
-        .as_sequence()
-        .expect("the test job's needs")
-        .iter()
-        .filter_map(|n| n.as_str())
-        .collect();
-    for j in ["lint", "lint-windows", "test-build", "test-shard"] {
-        assert!(needs.contains(&j), "test does not need {j}: {needs:?}");
+    let needs_of = |wf: &serde_yaml::Value, job: &str| -> Vec<String> {
+        wf["jobs"][job]["needs"]
+            .as_sequence()
+            .unwrap_or_else(|| panic!("job {job}'s needs"))
+            .iter()
+            .filter_map(|n| n.as_str().map(String::from))
+            .collect()
+    };
+    let needs = needs_of(&ci, "test");
+    for j in ["lint", "lint-windows", "suite"] {
+        assert!(
+            needs.iter().any(|n| n == j),
+            "test does not need {j}: {needs:?}"
+        );
     }
+    let joined = needs_of(&suite, "suite-join");
+    for j in ["test-build", "test-shard"] {
+        assert!(
+            joined.iter().any(|n| n == j),
+            "suite-join does not need {j}: {joined:?}"
+        );
+    }
+    assert_eq!(suite["jobs"]["suite-join"]["if"].as_str(), Some("always()"));
     assert_eq!(ci["jobs"]["test"]["if"].as_str(), Some("always()"));
     let release_runs = runs("release");
     for s in ["build", "perf-bounds"] {
