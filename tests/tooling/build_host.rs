@@ -15,11 +15,13 @@ use std::process::Command;
 /// command line with bash in FAKE_HOME (HOME too), as sshd would with the login shell.
 /// Under SSH_DROP_RUN a `run` call loses its connection (255) after the script ended.
 /// Under SSH_PUSH_FAILS=N the first N pushes (git-receive-pack) fail, as a push racing
-/// another run's did on server1 (TLS-420).
+/// another run's did on server1 (TLS-420). Under SSH_PUSH_WAITS=<file> a push waits until
+/// that file is there.
 const SSH: &str = r#"#!/bin/bash
 echo "$*" >> "$STUB_DIR/ssh-calls"
 if [ -n "${SSH_DOWN:-}" ]; then echo "ssh: connect to host 100.100.153.108 port 22: Connection refused" >&2; exit 255; fi
 case "$*" in *git-receive-pack*)
+    while [ -n "${SSH_PUSH_WAITS:-}" ] && [ ! -e "$SSH_PUSH_WAITS" ]; do sleep 0.1; done
     n=$(cat "$STUB_DIR/push-fails" 2>/dev/null || echo 0)
     if [ "$n" -lt "${SSH_PUSH_FAILS:-0}" ]; then
         echo $((n + 1)) > "$STUB_DIR/push-fails"
@@ -29,7 +31,8 @@ esac
 while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done
 shift
 cd "$FAKE_HOME" || exit 255
-HOME="$FAKE_HOME" bash -c "$*"
+# In a session of its own, as sshd starts it: a kill of the client's group never reaches it.
+HOME="$FAKE_HOME" setsid -w bash -c "$*"
 rc=$?
 case "${SSH_DROP_RUN:-}:$*" in 1:*"build-host 'run'"*) exit 255 ;; esac
 exit $rc
@@ -360,6 +363,325 @@ fn concurrent_runs_of_one_commit_each_push_their_own_ref() {
     let push = std::fs::read_to_string(h.runs().last().unwrap().join("push")).unwrap();
     assert!(push.contains("failed (try 1), trying again"), "{push}");
     assert_eq!(h.build_refs(), "", "refs/build/* left on server1");
+}
+
+/// Waits up to 60 s for `done`; panics with `what`.
+fn until(what: &str, done: &dyn Fn() -> bool) {
+    let began = std::time::Instant::now();
+    while !done() {
+        assert!(began.elapsed().as_secs() < 60, "never: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+impl Host {
+    /// A client in a process group of its own, its output in `<name>.txt`.
+    fn client(&self, name: &str, args: &[&str]) -> crate::cdo_slot::Reap {
+        let out = std::fs::File::create(self.path(&format!("{name}.txt"))).unwrap();
+        let mut cmd = self.cmd(args, &[]);
+        cmd.stderr(out.try_clone().unwrap()).stdout(out);
+        crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap())
+    }
+
+    /// The run id `client(name)` printed.
+    fn run_id(&self, name: &str) -> String {
+        let file = self.path(&format!("{name}.txt"));
+        let id = || {
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            let rest = text.split_once("build-host: run ")?.1.to_string();
+            Some(rest.split_once(':')?.0.to_string())
+        };
+        until("the client names its run", &|| id().is_some());
+        id().unwrap()
+    }
+
+    /// Nobody holds server1's lock `name` (a lock never made is free).
+    fn free(&self, name: &str) -> bool {
+        let lock = self.path("home/work/locks").join(name);
+        !lock.exists()
+            || Command::new("flock")
+                .arg("-n")
+                .arg(lock)
+                .arg("true")
+                .status()
+                .unwrap()
+                .success()
+    }
+}
+
+/// Live processes whose environment names `run`.
+fn marked(run: &str) -> Vec<u32> {
+    let mark = format!("BUILD_HOST_RUN={run}");
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().to_str()?.parse().ok())
+        .filter(|pid| {
+            std::fs::read(format!("/proc/{pid}/environ"))
+                .is_ok_and(|env| env.split(|b| *b == 0).any(|v| v == mark.as_bytes()))
+        })
+        .collect()
+}
+
+fn alive(pid_file: &Path) -> bool {
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+        .is_ok_and(|s| !s.rsplit_once(')').unwrap().1.starts_with(" Z"))
+}
+
+fn kill(target: String, signal: &str) {
+    let ok = Command::new("kill")
+        .args([signal, "--", &target])
+        .status()
+        .unwrap();
+    assert!(ok.success(), "kill {signal} {target}");
+}
+
+/// A command with three processes, each known by one thing only. `a` and `b` left its tree
+/// (re-parented, in sessions of their own): `a` carries the run's mark; `b` has an empty
+/// environment and only the lane lock it inherited. `c` has neither, but the command
+/// started it; it ignores TERM, so it is still there when its parent is gone. Each writes its PID.
+/// `b` and `c` end by themselves after 120 s, should a test fail.
+/// Its parent is the run's own shell there (`shell.pid`).
+const STRAYS: &str = "echo $PPID > \"$1/shell.pid\"; (setsid sh -c 'echo $$ > \"$0/a.pid\"; exec sleep 300' \"$1\" &); \
+    (setsid env -i /bin/sh -c 'echo $$ > \"$0/b.pid\"; exec /bin/sleep 120' \"$1\" &); \
+    env -i /bin/sh -c 'trap \"\" TERM; echo $$ > \"$0/c.pid\"; i=0; \
+        while [ $i -lt 120 ]; do /bin/sleep 1; i=$((i+1)); done' \"$1\" 5>&- & \
+    for p in a b c; do while [ ! -s \"$1/$p.pid\" ]; do sleep 0.1; done; done; \
+    echo up > \"$1/up\"; sleep 300";
+
+/// Which of `STRAYS`' three processes live.
+fn strays(dir: &Path) -> Vec<&'static str> {
+    ["a", "b", "c"]
+        .into_iter()
+        .filter(|p| alive(&dir.join(format!("{p}.pid"))))
+        .collect()
+}
+
+/// ⟨TLS-426⟩ A run whose client is killed ends there with everything it started, also what
+/// left its process tree, and gives back its lane, its run slot and the CDO slot: a running
+/// one (the client's whole group killed) and one still waiting for the CDO slot (only the
+/// client itself killed, its ssh left). A run of another lane beside them goes on.
+#[test]
+fn a_killed_client_leaves_nothing_on_server1() {
+    let h = Host::new();
+    for d in ["one", "other"] {
+        std::fs::create_dir_all(h.path(d)).unwrap();
+    }
+    let one = h.path("one").display().to_string();
+    let other = h.path("other").display().to_string();
+    let running = h.client(
+        "one",
+        &["run", "--cdo", "--", "sh", "-c", STRAYS, "sh", &one],
+    );
+    until("the run is up", &|| h.path("one/up").exists());
+    let run = h.run_id("one");
+    assert!(!marked(&run).is_empty(), "precondition: marked processes");
+    assert!(!h.free("cdo.lock"), "precondition: the CDO slot is held");
+    assert!(!h.free("lane-repo.lock"), "precondition: the lane is held");
+
+    // A second lane's run waits for the CDO slot; only its client is killed.
+    let waiting = h.client(
+        "waits",
+        &["run", "--cdo", "--lane", "l2", "--", "touch", "ran"],
+    );
+    let waits = h.run_id("waits");
+    until(
+        "it waits for the CDO slot, its lane and run slot taken",
+        &|| !h.free("lane-l2.lock") && !h.free("build0.lock") && !h.free("build1.lock"),
+    );
+    kill(waiting.0.id().to_string(), "-KILL");
+    until("the waiting run is gone", &|| marked(&waits).is_empty());
+    assert!(h.free("lane-l2.lock"), "the waiting run's lane");
+    assert!(!h.free("cdo.lock"), "the running one still holds its slot");
+    assert!(!h.path("home/work/wt/l2/ran").exists());
+
+    let bystander = h.client(
+        "other",
+        &[
+            "run", "--lane", "l9", "--", "sh", "-c", STRAYS, "sh", &other,
+        ],
+    );
+    until("the other lane's run is up", &|| {
+        h.path("other/up").exists()
+    });
+    let other_run = h.run_id("other");
+
+    kill(format!("-{}", running.0.id()), "-KILL");
+    until("the run is gone", &|| {
+        marked(&run).is_empty() && strays(&h.path("one")).is_empty()
+    });
+    for lock in ["cdo.lock", "lane-repo.lock"] {
+        assert!(h.free(lock), "{lock} is still held");
+    }
+    let slots = [h.free("build0.lock"), h.free("build1.lock")];
+    assert_eq!(
+        slots.iter().filter(|f| **f).count(),
+        1,
+        "only the other lane's run slot is held: {slots:?}"
+    );
+
+    // The other lane's run never noticed.
+    assert_eq!(strays(&h.path("other")), ["a", "b", "c"]);
+    assert!(!marked(&other_run).is_empty() && !h.free("lane-l9.lock"));
+    // Its own shell there gets a TERM, with its client alive: the same end.
+    let shell = std::fs::read_to_string(h.path("other/shell.pid")).unwrap();
+    kill(shell.trim().to_string(), "-TERM");
+    until("the other run is gone", &|| {
+        marked(&other_run).is_empty()
+            && h.free("lane-l9.lock")
+            && strays(&h.path("other")).is_empty()
+    });
+    drop(bystander);
+}
+
+/// ⟨TLS-426⟩ `stop <run>` ends a run from the checkout that started it, and says so; from
+/// another lane's checkout, for an id this machine never started or for no id it refuses
+/// and asks server1 nothing.
+#[test]
+fn stop_ends_only_the_own_lanes_run() {
+    let h = Host::new();
+    std::fs::create_dir_all(h.path("one")).unwrap();
+    let one = h.path("one").display().to_string();
+    let mut client = h.client(
+        "one",
+        &["run", "--cdo", "--", "sh", "-c", STRAYS, "sh", &one],
+    );
+    until("the run is up", &|| h.path("one/up").exists());
+    let run = h.run_id("one");
+
+    let theirs = h.path("theirs");
+    crate::git::run(h.dir.path(), &["init", "-q", "theirs"]);
+    let calls = || std::fs::read_to_string(h.path("ssh-calls")).unwrap();
+    let before = calls();
+    let stop = |dir: &Path, id: &str| {
+        let out = h.cmd(&["stop", id], &[]).current_dir(dir).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.code(), text)
+    };
+    let (code, text) = stop(&theirs, &run);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("another lane's checkout"), "{text}");
+    for id in ["20260101T000000Z-repo-1", "../one", "repo", ""] {
+        let (code, text) = stop(&h.repo, id);
+        assert_eq!(code, Some(2), "{id:?}: {text}");
+    }
+    assert_eq!(calls(), before, "a refused stop called ssh");
+    assert_eq!(strays(&h.path("one")), ["a", "b", "c"]);
+    assert!(!h.free("cdo.lock"));
+
+    // The lane's next run waits for the lane lock: it has it open, but does not hold it.
+    let next_dir = h.path("next-ran").display().to_string();
+    let mut next = h.client("next", &["run", "--", "touch", &next_dir]);
+    let next_run = h.run_id("next");
+    let lock = h.path("home/work/locks/lane-repo.lock");
+    until("the next run waits for the lane", &|| {
+        marked(&next_run)
+            .iter()
+            .any(|p| std::fs::read_link(format!("/proc/{p}/fd/5")).is_ok_and(|l| l == lock))
+    });
+
+    let (code, text) = stop(&h.repo, &run);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(&format!("run {run}: ended ")), "{text}");
+    assert_eq!(strays(&h.path("one")), [""; 0], "{text}");
+    assert!(marked(&run).is_empty() && h.free("cdo.lock"), "{text}");
+    // Its client says the run was dropped; the waiting one now has the lane, and runs.
+    assert_eq!(client.0.wait().unwrap().code(), Some(75));
+    assert_eq!(next.0.wait().unwrap().code(), Some(0));
+    assert!(h.path("next-ran").exists());
+}
+
+/// ⟨TLS-426⟩ What `stop` leaves alone, and what it says. A process that names another run is
+/// not ended though it holds the lane lock beside one of this run's (the lane's next run just
+/// then); one that names no run and holds the lane when nothing of the run is left is named,
+/// exit 1. A run stopped before it started never starts. And a client ends with its run.
+#[test]
+fn stop_ends_nothing_it_cannot_prove() {
+    let h = Host::new();
+    let dir = h.dir.path().display().to_string();
+    let end = |pid_file: &str| {
+        let pid = std::fs::read_to_string(h.path(pid_file)).unwrap();
+        kill(pid.trim().to_string(), "-KILL");
+    };
+    // Run `script`, which leaves processes that write `<x>.pid`; then stop the ended run.
+    let leave_and_stop = |script: &str| {
+        let before = h.runs();
+        let (code, text) = h.run(&["run", "--", "sh", "-c", script, "sh", &dir], &[]);
+        assert_eq!(code, Some(0), "{text}");
+        let run = h.runs().into_iter().find(|r| !before.contains(r)).unwrap();
+        let run = run.file_name().unwrap().to_str().unwrap().to_string();
+        h.run(&["stop", &run], &[])
+    };
+
+    let (code, text) = leave_and_stop(
+        "(setsid sh -c 'echo $$ > \"$0/own.pid\"; exec sleep 120' \"$1\" >&- 2>&- &); \
+         (BUILD_HOST_RUN=another setsid sh -c 'echo $$ > \"$0/next.pid\"; exec sleep 120' \"$1\" >&- 2>&- &); \
+         while [ ! -s \"$1/own.pid\" ] || [ ! -s \"$1/next.pid\" ]; do sleep 0.1; done",
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!alive(&h.path("own.pid")), "{text}");
+    assert!(
+        alive(&h.path("next.pid")),
+        "ended another run's process: {text}"
+    );
+    end("next.pid");
+
+    let (code, text) = leave_and_stop(
+        "(setsid env -i /bin/sh -c 'echo $$ > \"$0/bare.pid\"; exec /bin/sleep 120' \"$1\" >&- 2>&- &); \
+         while [ ! -s \"$1/bare.pid\" ]; do sleep 0.1; done",
+    );
+    let pid = std::fs::read_to_string(h.path("bare.pid")).unwrap();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(&format!("still held by [{}]", pid.trim())),
+        "{text}"
+    );
+    assert!(alive(&h.path("bare.pid")), "{text}");
+    // A run that only waits for that lane has the lock open and does not hold it: its stop
+    // ends the run, never the holder.
+    let waiting = h.client("waiting", &["run", "--", "true"]);
+    let run = h.run_id("waiting");
+    let lock = h.path("home/work/locks/lane-repo.lock");
+    until("a run waits for the lane", &|| {
+        marked(&run)
+            .iter()
+            .any(|p| std::fs::read_link(format!("/proc/{p}/fd/5")).is_ok_and(|l| l == lock))
+    });
+    let (code, text) = h.run(&["stop", &run], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        marked(&run).is_empty() && alive(&h.path("bare.pid")),
+        "{text}"
+    );
+    drop(waiting);
+    end("bare.pid");
+
+    // Stopped while its client pushes: the stub's first push waits for the stop.
+    let mut cmd = h.cmd(&["run", "--", "touch", &format!("{dir}/ran")], &[]);
+    let out = std::fs::File::create(h.path("early.txt")).unwrap();
+    cmd.env("SSH_PUSH_WAITS", h.path("go"))
+        .stderr(out.try_clone().unwrap())
+        .stdout(out);
+    let mut early = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let (code, text) = h.run(&["stop", &h.run_id("early")], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    std::fs::write(h.path("go"), "").unwrap();
+    assert_eq!(early.0.wait().unwrap().code(), Some(75));
+    let text = std::fs::read_to_string(h.path("early.txt")).unwrap();
+    assert!(text.contains("was stopped before it started"), "{text}");
+    assert!(!h.path("ran").exists());
+
+    // The client waits for no sign of life of its own (one every 5 s) after the run's end.
+    let (code, text) = h.run(&["run", "--", "date", "+at=%s%N"], &[]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    assert_eq!(code, Some(0), "{text}");
+    let at = text.lines().find_map(|l| l.strip_prefix("at=")).unwrap();
+    let late = now.saturating_sub(at.parse().unwrap()) / 1_000_000;
+    assert!(late < 3000, "the client ended {late} ms after its command");
 }
 
 /// Nothing runs, and 75 says so: server1 unreachable (ssh's 255), a busy CDO slot or

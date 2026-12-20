@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # cdo-slot-guard: none skip=build,cdo,scripts,dynamic reason=it runs its command on server1 over ssh, never here: in this container it only snapshots the tree (git), asks cdo-speed --revision-grammar for the grammar commit, and pushes and streams over ssh
-# test-hooks: ALSEM_BUILD_HOST_WAIT_S ALSEM_BUILD_HOST_MEM_MIN_GB ALSEM_BUILD_HOST_OUT
+# test-hooks: ALSEM_BUILD_HOST_WAIT_S ALSEM_BUILD_HOST_MEM_MIN_GB ALSEM_BUILD_HOST_OUT ALSEM_BUILD_HOST_SILENCE_S
 #
 # scripts/build-host: server1 as a second, UNTIMED build host for the lanes (TLS-414).
 #
 #   scripts/build-host status
 #   scripts/build-host run [--cdo] [--lane <name>] [--fetch <path>]... -- <command> [args...]
+#   scripts/build-host stop <run>
 #
 # `run`, from a lane's worktree: the working tree as it is (committed or not, new
 # files included, ignored ones not) goes to server1 as one commit, pushed over ssh
@@ -31,6 +32,18 @@
 # (kept on server1 only). A run waits up to 30 min
 # for its slot and memory, then gives up (75).
 #
+# ⟨TLS-426⟩ A run ends with its client. This side sends a line every 5 s while it lives;
+# when they end (a kill, a closed connection) or stay away for 120 s (this machine asleep
+# too), the run there ends its own processes (TERM, KILL after 10 s), waiting or running,
+# and with them its locks. Its own: those that carry its id (BUILD_HOST_RUN=<run>, set only
+# by this script), those that hold the lane lock together with one of them and name no other
+# run, and the children of both (a run started from inside this one included); never
+# another run's. `stop <run>` does the same from here,
+# with no slot, for a run started from this very checkout (the `owner` file of its folder),
+# also before it has started there; another lane's is refused (2). Exit 0: nothing found of
+# the run is left, and no process that names no run holds its lane; 1: one does (it is named,
+# never ended, as nothing proves whose it is) or a process is left; 75: no answer.
+#
 # What it is NOT. Never a timed run: no speed check, no perf-bounds, no timing of
 # any kind runs there (server1's load is unknown to the Snapdragon's timings, and
 # the reverse). Never `land`. Its results are ADVISORY evidence, like a local run:
@@ -52,10 +65,12 @@ ssh_cmd=(ssh -F /dev/null -i "$keys/id_server1" -o IdentitiesOnly=yes
     -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
 out_root="${ALSEM_BUILD_HOST_OUT:-$keys/runs}"
 wait_s="${ALSEM_BUILD_HOST_WAIT_S:-1800}"
+silence_s="${ALSEM_BUILD_HOST_SILENCE_S:-120}"
 
 usage() {
     echo "usage: scripts/build-host status" >&2
     echo "       scripts/build-host run [--cdo] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
+    echo "       scripts/build-host stop <run>" >&2
     exit 2
 }
 say() { echo "build-host: $*" >&2; }
@@ -94,22 +109,138 @@ avail() {
     echo $(( m / 1048576 ))
 }
 held() { flock -n "$1" true 2>/dev/null && echo free || echo held; }
+# end_run <run> <PID to leave alone, or 0>: end every process of that run, and say how many.
+# A process belongs to the run when its environment names the run, when it holds the very lane
+# lock one of those holds and names no run (a command may clear the environment), or when such
+# a process started it. Once found it stays found, also when its parent ends. A PID counts only with its start
+# time. Nothing else is ever signalled.
+end_run() {
+    local l=${1#*Z-}
+    python3 -I - "$1" "$2" "$w/locks/lane-${l%-*}.lock" <<"PY"
+import os, signal, sys, time
+run, keep, lock = sys.argv[1], int(sys.argv[2]), os.path.realpath(sys.argv[3])
+mark = b"BUILD_HOST_RUN=" + run.encode()
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+def holds(pid):
+    try:
+        fds = os.listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return False
+    for fd in fds:
+        try:
+            if os.readlink(f"/proc/{pid}/fd/{fd}") != lock:
+                continue
+        except OSError:
+            continue
+        if b"lock:" in read(f"/proc/{pid}/fdinfo/{fd}"):  # held, not only opened (a waiter)
+            return True
+    return False
+
+
+def holders(procs):
+    """Those that hold the lane lock and name no run. One that names another run is the lane
+    next run, which took the lock this moment."""
+    return {p for p in procs
+            if holds(p) and b"\0BUILD_HOST_RUN=" not in b"\0" + read(f"/proc/{p}/environ")}
+
+
+def scan(seen):
+    procs = {}
+    for name in os.listdir("/proc"):
+        stat = read(f"/proc/{name}/stat").rpartition(b")")[2].split() if name.isdigit() else []
+        if len(stat) > 19 and stat[0] not in (b"Z", b"X"):
+            procs[int(name)] = (int(stat[1]), stat[19])
+    mine = {p for p, (_, start) in procs.items()
+            if (p, start) in seen or mark in read(f"/proc/{p}/environ").split(b"\0")}
+    if any(holds(p) for p in mine):
+        mine |= holders(procs)
+    more = mine
+    while more:
+        more = {p for p, (parent, _) in procs.items() if parent in mine} - mine
+        mine |= more
+    return {(p, procs[p][1]) for p in mine - {os.getpid(), keep}}
+
+
+seen, told, empty, began = set(), set(), 0, time.monotonic()
+# Looks again after an empty one (until three in a row are): a process started while its parent ended can be missed by one look.
+while (left := scan(seen)) or empty < 2:
+    empty = 0 if left else empty + 1
+    seen |= left
+    waited = time.monotonic() - began
+    if waited > 30:
+        break
+    for pid, start in left:
+        if waited < 10 and (pid, start) in told:
+            continue
+        told.add((pid, start))
+        try:
+            os.kill(pid, signal.SIGTERM if waited < 10 else signal.SIGKILL)
+        except OSError:
+            pass
+    time.sleep(0.2)
+print(f"build-host: run {run}: ended {len(seen) - len(left)} process(es)"
+      + (f"; still there: {sorted(p for p, _ in left)}" if left else ""))
+# Nothing proves whose such a process is, so it is named and left alone. Two looks: one that is
+# just ending shows no environment for a moment.
+def all_holders():
+    return holders(int(n) for n in os.listdir("/proc") if n.isdigit())
+
+
+other = all_holders()
+if other:
+    time.sleep(0.5)
+    other = sorted(other & all_holders())
+if other and not left:
+    print(f"build-host: the lane lock is still held by {other}, which name no run: not ended")
+sys.exit(1 if left or other else 0)
+PY
+}
+if [ "$1" = stop ]; then
+    # A run whose client is still pushing has no process here yet: it finds this file instead.
+    touch "locks/stop-$2"
+    end_run "$2" 0 && echo "build-host: exit 0" || echo "build-host: exit 1"
+    exit 0
+fi
 if [ "$1" = status ]; then
     lanes=$(cd wt && ls -1 2>/dev/null | tr "\n" " ")
     echo "build-host: up, $(nproc) cores, $(avail) GB available; cdo slot $(held locks/cdo.lock), runs $(held locks/build0.lock)/$(held locks/build1.lock); lanes: ${lanes:-none}"
     exit 0
 fi
 shift
-lane=$1 sha=$2 gsha=$3 cdo=$4 mem=$5 wait_s=$6 run=$7 nfetch=$8
-shift 8
+lane=$1 sha=$2 gsha=$3 cdo=$4 mem=$5 wait_s=$6 run=$7 silence_s=$8 nfetch=$9
+shift 9
 fetch=("${@:1:nfetch}")
 shift "$nfetch"
+# ⟨TLS-426⟩ The watcher, before any lock is taken: while the client sends its lines and this
+# shell lives, it only reads. Else it ends the run (this shell too). It keeps no stream of
+# the connection but its own input, and a run that ends by itself ends it.
+exec 9<&0 </dev/null # a background job gets no stdin of its own
+(
+    while read -r -t "$silence_s" _ && kill -0 "$$" 2>/dev/null; do :; done
+    trap "" TERM
+    end_run "$run" "$BASHPID"
+) <&9 9<&- >/dev/null 2>&1 &
+watcher=$!
+exec 9<&-
+# No EXIT trap ends the watcher: bash runs one when a signal ends this shell too, and then the
+# watcher is needed. `fail` and the last line end it.
 # A failed run drops its own refs too (each run has its own since TLS-420, so none is reused).
 fail() {
     git -C grammar.git update-ref -d "refs/build/$run/$gsha" 2>/dev/null
     git -C alsem.git update-ref -d "refs/build/$run/$sha" 2>/dev/null
-    echo "build-host: $*"; echo "build-host: exit 75"; exit 0
+    echo "build-host: $*"; echo "build-host: exit 75" && kill "$watcher" 2>/dev/null; exit 0
 }
+[ ! -e "locks/stop-$run" ] || fail "run $run was stopped before it started"
+find locks -maxdepth 1 -name "stop-*" -mtime +1 -delete
 # Refs no run will drop (a push, then an ssh drop or a kill; a failed delete): a run older than a
 # day has long ended, so its refs go, as do the shared refs/build/<sha> of before TLS-420.
 cut=$(date -u -d "-1 day" +%Y%m%dT%H%M%SZ)
@@ -170,6 +301,7 @@ export TREE_SITTER_AL_PATH=$g CARGO_BUILD_JOBS=$jobs NEXTEST_TEST_THREADS=$jobs 
 unset CDO_WS ENFORCE_CDO_WS
 # cdo-slot and cdo-gate there use a slot folder of server1 own (the default is the Snapdragon one).
 export CDO_SLOT_DIR=$w/cdo-slot
+export ALSEM_BUILD_HOST_RUN=$run # cdo-before-after then times nothing
 [ "$cdo" = 1 ] && export CDO_WS=$cdo_ws
 cd "$t" || fail "no $t"
 echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held")"
@@ -189,11 +321,15 @@ if [ "$nfetch" -gt 0 ]; then
         mkdir -p "$s/$(dirname -- "$p")" && cp -a -- "$r" "$s/$p" || echo "build-host: fetch $p: copy failed"
     done
 fi
-printf "\nbuild-host: exit %s\n" "$rc"'
+printf "\nbuild-host: exit %s\n" "$rc" && kill "$watcher" 2>/dev/null
+exit 0'
 
 remote_call() {
     # One command line: bash with the script above, then its arguments, each quoted.
     local line="bash -c $(q "$remote") build-host" a
+    # ⟨TLS-426⟩ What marks a run's processes there (end_run); a status or a stop has no mark.
+    # Not an ALSEM_ name: cdo-speed's child_env drops those from the engines it starts.
+    [[ "$1" != run ]] || line="BUILD_HOST_RUN=$(q "$run") $line"
     for a in "$@"; do line+=" $(q "$a")"; done
     "${ssh_cmd[@]}" "$host" "$line"
 }
@@ -205,6 +341,18 @@ status)
     out=$(remote_call status 2>&1) || unavailable "server1 unavailable: $(tail -n 1 <<<"$out")"
     echo "$out"
     exit 0
+    ;;
+stop)
+    [[ $# -eq 2 ]] || usage
+    run=$2
+    [[ "$run" =~ ^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9._-]+-[0-9]+$ ]] || { say "'$run' is not a run's id"; exit 2; }
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "not in a git checkout"; exit 2; }
+    owner=$(cat "$out_root/$run/owner" 2>/dev/null) || { say "no run $run was started here (no owner file); nothing stopped"; exit 2; }
+    [[ "$owner" == "$(realpath "$top")" ]] || { say "run $run was started from $owner, another lane's checkout; nothing stopped"; exit 2; }
+    out=$(remote_call stop "$run" 2>&1) || { say "server1 unavailable: $(tail -n 1 <<<"$out") (the run may still go on)"; exit 75; }
+    echo "$out"
+    [[ "$(tail -n 1 <<<"$out")" =~ ^build-host:\ exit\ ([0-9]+)$ ]] || { say "server1 gave no answer; the run may still go on"; exit 75; }
+    exit "${BASH_REMATCH[1]}"
     ;;
 run) shift ;;
 *) usage ;;
@@ -253,7 +401,7 @@ clone=${TREE_SITTER_AL_PATH:-$(dirname "$(git -C "$top" rev-parse --path-format=
 
 run="$(date -u +%Y%m%dT%H%M%SZ)-$lane-$$"
 out="$out_root/$run"
-mkdir -p "$out" || { say "cannot make $out"; exit 2; }
+mkdir -p "$out" && realpath "$top" >"$out/owner" || { say "cannot make $out"; exit 2; }
 say "run $run: $lane at ${sha:0:12} (grammar ${gsha:0:12}) on server1; output in $out"
 
 # Both pushes go to server1 only, by this script's own ssh (GIT_SSH_COMMAND): no global or
@@ -287,8 +435,15 @@ push "$clone" grammar.git "$gsha" >>"$out/push" 2>&1 \
 mem=6
 ((cdo)) && mem=20
 mem="${ALSEM_BUILD_HOST_MEM_MIN_GB:-$mem}"
-remote_call run "$lane" "$sha" "$gsha" "$cdo" "$mem" "$wait_s" "$run" "${#fetch[@]}" "${fetch[@]}" "$@" \
-    2>&1 | tee "$out/log"
+# ⟨TLS-426⟩ ssh's input: a line every 5 s while this process lives. It gives up the pipe to
+# `tee` (stderr) first, so its last `sleep` keeps no one waiting for the end of the log. The state is read too: a
+# killed process nobody has waited for yet still takes a `kill -0`.
+beats() {
+    local st
+    while read -r _ _ st _ <"/proc/$$/stat" && [[ "$st" != [ZX] ]] && echo; do sleep 5; done
+}
+remote_call run "$lane" "$sha" "$gsha" "$cdo" "$mem" "$wait_s" "$run" "$silence_s" "${#fetch[@]}" "${fetch[@]}" "$@" \
+    2>&1 < <(exec 2>/dev/null; beats) | tee "$out/log"
 st=("${PIPESTATUS[@]}")
 src=${st[0]}
 ((st[1] == 0)) || { say "could not keep the run's log in $out/log (tee exit ${st[1]}); exit unknown"; exit 75; }
