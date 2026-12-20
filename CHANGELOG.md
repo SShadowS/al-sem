@@ -25,6 +25,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until `quiet off`. `quiet on` is unchanged: it does not hide the command line, since a step behind
   it may do work nothing else shows. Nothing uses the new mark yet (TLS-423 will).
 
+### Fixed (TLS-436, TLS-437: shorter waits for a build-host run)
+
+- **A `--cdo` run waiting for the CDO slot no longer holds a run place** (TLS-436). server1 has
+  two places; such a run used to take one first and then wait, so a plain run of another lane
+  waited behind it for nothing. The order is now: lane, CDO slot, run place, memory. A `--cdo`
+  run that has the CDO slot gets the next free place before plain runs that came after it.
+- **A push sends only what server1 lacks** (TLS-437). Each run deleted its own ref after the
+  checkout, so a later run's push had nothing to compare with and sent the whole grammar repo
+  again: 835 MiB, measured at about 4 minutes in many runs on 2026-12-20. Each bare repo now
+  keeps `refs/keep/<lane>` at what that lane ran last; no run deletes it and the daily sweep
+  leaves it. Measured in a copy on server1: with no ref, 24660 objects (835 MiB) sent again;
+  with one ref kept, none.
+- A run's first line there now says how long it waited for its lane, slots and memory, and the run folder's
+  `push` file how long the pushes took, so waits and push times can be told apart.
+
 ### Fixed (TLS-426: a build-host run ends with its client)
 
 - A `scripts/build-host` run whose client was stopped went on running on server1 and kept its lane,
