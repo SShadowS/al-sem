@@ -30,7 +30,11 @@
 # untimed CDO probe) also takes ~/work/locks/cdo.lock, one at a time, starts with
 # 20 GB available, and sets CDO_WS to the `cdo_ws=` line of ~/work/build-host.conf there
 # (kept on server1 only). A run waits up to 30 min
-# for its slot and memory, then gives up (75).
+# for its slot and memory, then gives up (75). ⟨TLS-436⟩ The order: its lane, the CDO slot, a run
+# place, the memory. A --cdo run that holds the CDO slot gets the next free place before plain
+# runs. Its first line there says how long it waited; the run folder's `push` file how long the
+# pushes took. ⟨TLS-437⟩ Each bare repo keeps `refs/keep/<lane>` at what the lane ran last, so a
+# push sends only what server1 does not have.
 #
 # ⟨TLS-426⟩ A run ends with its client. This side sends a line every 5 s while it lives;
 # when they end (a kill, a closed connection) or stay away for 120 s (this machine asleep
@@ -259,17 +263,15 @@ if [ "$cdo" = 1 ]; then
     cdo_ws=$(sed -n "s/^cdo_ws=//p" build-host.conf 2>/dev/null | tail -n 1)
     [ -n "$cdo_ws" ] && [ -d "$cdo_ws" ] || fail "no CDO workspace: put a line cdo_ws=<folder> in $w/build-host.conf"
 fi
-deadline=$((SECONDS + wait_s))
+began=$SECONDS deadline=$((SECONDS + wait_s))
 # The lane first (one run per lane: its worktree is moved to the commit of each run;
-# waiting for it holds no run slot), then a run slot (2), the CDO slot for --cdo, the memory.
+# waiting for it holds no run slot), then the CDO slot for --cdo, a run slot (2), the memory.
+# ⟨TLS-436⟩ The CDO slot before a run slot: a --cdo run waiting for the CDO slot holds no run
+# place, so it never stops a plain run. One that has the CDO slot and waits for a place holds
+# locks/cdo-next.lock: plain runs take a place only while nobody holds it, so it gets the next.
 exec 5>"locks/lane-$lane.lock"
 until flock -n 5; do
     [ "$SECONDS" -lt "$deadline" ] || fail "another run of lane $lane stayed busy for ${wait_s} s"
-    sleep 5
-done
-exec 7>/dev/null
-until { exec 7>locks/build0.lock && flock -n 7; } || { exec 7>locks/build1.lock && flock -n 7; }; do
-    [ "$SECONDS" -lt "$deadline" ] || fail "both run slots stayed busy for ${wait_s} s"
     sleep 5
 done
 if [ "$cdo" = 1 ]; then
@@ -279,15 +281,46 @@ if [ "$cdo" = 1 ]; then
         sleep 5
     done
 fi
+exec 4>locks/cdo-next.lock 7>/dev/null
+# A place: a --cdo run asks with cdo-next held (exclusive, kept until it has one), a plain
+# run only with it shared (no --cdo run waits), and lets it go at once.
+place() {
+    if [ "$cdo" = 1 ]; then
+        flock -n 4 || return 1
+    else
+        flock -n -s 4 || return 1
+    fi
+    { exec 7>locks/build0.lock && flock -n 7; } || { exec 7>locks/build1.lock && flock -n 7; } || {
+        [ "$cdo" = 1 ] || flock -u 4
+        return 1
+    }
+    flock -u 4
+}
+# Plain runs ask often (a try costs nothing); the CDO holder needs no hurry: nobody else takes the place.
+poll=0.2
+# A plain run holds cdo-next shared for a few ms: the CDO holder waits those out once, so no
+# place that frees in its first second goes to a plain run.
+[ "$cdo" = 1 ] && { poll=1; flock -w 5 4 || fail "cannot claim the next run place"; }
+until place; do
+    [ "$SECONDS" -lt "$deadline" ] || fail "both run slots stayed busy for ${wait_s} s"
+    sleep "$poll"
+done
+exec 4>&-
 until [ "$(avail)" -ge "$mem" ]; do
     [ "$SECONDS" -lt "$deadline" ] || fail "only $(avail) GB available after ${wait_s} s, $mem GB needed"
     sleep 5
 done
+waited=$((SECONDS - began))
 g=$w/grammar-wt/$gsha
 # Lanes share a grammar checkout: one makes it, under a lock, the others wait for it.
 exec 8>locks/grammar.lock && flock 8 || fail "cannot lock the grammar checkouts"
 [ -d "$g" ] || git -C grammar.git worktree add -q --detach "$g" "$gsha" >/dev/null 2>&1 || fail "cannot check out grammar $gsha"
 exec 8>&-
+# ⟨TLS-437⟩ One ref per lane that no run drops and no sweep deletes, moved to what the lane ran last:
+# with no ref left, git has nothing to compare a push with and sends the whole grammar repo
+# again (835 MiB, about 4 min per run on 2026-12-20).
+# It only makes pushes faster: a failed update (a ref lock held a moment) warns and goes on.
+git -C grammar.git update-ref "refs/keep/$lane" "$gsha" || echo "build-host: could not keep a ref of grammar $gsha"
 git -C grammar.git update-ref -d "refs/build/$run/$gsha" 2>/dev/null
 t=$w/wt/$lane
 if [ -d "$t" ]; then
@@ -295,6 +328,7 @@ if [ -d "$t" ]; then
 else
     git -C alsem.git worktree add -q --detach "$t" "$sha" >/dev/null 2>&1 || fail "cannot make $t at $sha"
 fi
+git -C alsem.git update-ref "refs/keep/$lane" "$sha" || echo "build-host: could not keep a ref of $sha"
 git -C alsem.git update-ref -d "refs/build/$run/$sha"
 n=$(nproc); hi=$((n < 8 ? n - 1 : 7)); jobs=$((hi + 1))
 export TREE_SITTER_AL_PATH=$g CARGO_BUILD_JOBS=$jobs NEXTEST_TEST_THREADS=$jobs RUST_TEST_THREADS=$jobs BUILD_HOST_DATA=$HOME/data
@@ -304,7 +338,7 @@ export CDO_SLOT_DIR=$w/cdo-slot
 export ALSEM_BUILD_HOST_RUN=$run # cdo-before-after then times nothing
 [ "$cdo" = 1 ] && export CDO_WS=$cdo_ws
 cd "$t" || fail "no $t"
-echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held")"
+echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $waited s"
 rc=0
 # A process the command leaves behind holds no run or CDO slot, but keeps its lane (fd 5):
 # the next run of the lane would move the worktree under it.
@@ -372,8 +406,9 @@ done
 [[ $# -ge 1 ]] || usage
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "not in a git checkout"; exit 2; }
 lane=${lane:-$(basename "$top")}
-# A lane name is part of a git ref name (refs/build/<run>/<sha>): no `..`, no leading `.`.
-[[ "$lane" =~ ^[A-Za-z0-9._-]+$ && "$lane" != .* && "$lane" != *..* ]] \
+# A lane name is part of a git ref name (refs/build/<run>/<sha>, refs/keep/<lane>): no `..`, no
+# leading `.`, and (it ends refs/keep/<lane>) no trailing `.` or `.lock`.
+[[ "$lane" =~ ^[A-Za-z0-9._-]+$ && "$lane" != .* && "$lane" != *..* && "$lane" != *. && "$lane" != *.lock ]] \
     || { say "lane name '$lane': letters, digits, . _ - only (no leading . and no ..)"; exit 2; }
 for p in "${fetch[@]}"; do
     [[ "$p" != /* && "/$p/" != */../* ]] || { say "--fetch $p: a path inside the worktree"; exit 2; }
@@ -427,10 +462,13 @@ push() {
 }
 # A first call makes the bare repos (a status), so the pushes have somewhere to go.
 remote_call status >"$out/status" 2>&1 || unavailable "server1 unavailable: $(tail -n 1 "$out/status")"
+pushed=$SECONDS
 push "$top" alsem.git "$sha" >"$out/push" 2>&1 \
     || unavailable "the push to server1 failed: $(tail -n 1 "$out/push")"
 push "$clone" grammar.git "$gsha" >>"$out/push" 2>&1 \
     || unavailable "the grammar push to server1 failed: $(tail -n 1 "$out/push")"
+# ⟨TLS-437⟩ For the wait figures: the pushes' seconds, then the run's line says its wait there.
+echo "build-host: pushed in $((SECONDS - pushed)) s" >>"$out/push"
 
 mem=6
 ((cdo)) && mem=20

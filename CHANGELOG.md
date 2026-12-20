@@ -25,6 +25,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   until `quiet off`. `quiet on` is unchanged: it does not hide the command line, since a step behind
   it may do work nothing else shows. Nothing uses the new mark yet (TLS-423 will).
 
+### Fixed (TLS-436, TLS-437: shorter waits for a build-host run)
+
+- **A `--cdo` run waiting for the CDO slot no longer holds a run place** (TLS-436). server1 has
+  two places; such a run used to take one first and then wait, so a plain run of another lane
+  waited behind it for nothing. The order is now: lane, CDO slot, run place, memory. A `--cdo`
+  run that has the CDO slot gets the next free place before plain runs that came after it.
+- **A push sends only what server1 lacks** (TLS-437). Each run deleted its own ref after the
+  checkout, so a later run's push had nothing to compare with and sent the whole grammar repo
+  again: 835 MiB, measured at about 4 minutes in many runs on 2026-12-20. Each bare repo now
+  keeps `refs/keep/<lane>` at what that lane ran last; no run deletes it and the daily sweep
+  leaves it. Measured in a copy on server1: with no ref, 24660 objects (835 MiB) sent again;
+  with one ref kept, none.
+- A run's first line there now says how long it waited for its lane, slots and memory, and the run folder's
+  `push` file how long the pushes took, so waits and push times can be told apart.
+
 ### Fixed (TLS-426: a build-host run ends with its client)
 
 - A `scripts/build-host` run whose client was stopped went on running on server1 and kept its lane,
@@ -37,6 +52,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run still holds the lane, `stop` names it, leaves it alone and exits 1.
 - `scripts/cdo-before-after` times nothing inside a build-host run, as it already did off x86-64.
   It waited for other lanes' builds there, up to 30 minutes, and then measured nothing.
+
+### Changed (TLS-423: a gate waiting on GitHub no longer holds up a CDO timing, nor waits for one)
+
+- `ALSEM_REMOTE_GATE=gh scripts/ci-steps task|test` says it only waits while it is on GitHub
+  (`cdo-slot quiet wait`, TLS-431), so a timing starts beside it. It may also start under a timing:
+  the slot guard lets exactly that command through, with the switch written out. Before it goes on
+  to the gate container or to a local step it is checked as any build start is, and waits there for
+  a timing that runs by then.
+- `ci-steps` now holds the order GitHub, gate container, GitHub's queue; `remote-gate` runs one of
+  them per call (`--stage`). The order is unchanged, but a third gate that finds a timing running
+  goes straight to GitHub's queue. A run that cannot be sent to GitHub (a changed
+  grammar clone, for one) now says "trying the laptop", whose own check then decides; an exit 255
+  from the GitHub gate is a failure, never a local run.
 
 ### Fixed (TLS-415: a cdo-slot test failed on a host reached over ssh)
 

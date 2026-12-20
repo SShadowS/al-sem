@@ -12882,9 +12882,113 @@ fn cdo_slot_guard_small_container_refuses_builds_beside_a_hold() {
     // Never under a timing.
     let _timing = test_timing(&s, &[]);
     until("the timing runs", &|| s.0.path().join("on").exists());
-    let (code, text) = ask("B", "scripts/ci-steps test", &c17, "");
-    assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("A timing runs"), "{text}");
+    // ⟨TLS-423⟩ But for a run that goes to GitHub first, written out in full.
+    for cmd in [
+        "ALSEM_REMOTE_GATE=gh scripts/ci-steps task",
+        "log=x; FLOW_CARD=T-1 ALSEM_REMOTE_GATE=gh TREE_SITTER_AL_PATH=/g bash scripts/ci-steps test >$log 2>&1",
+    ] {
+        let (code, text) = ask("B", cmd, &c17, "");
+        assert_eq!(code, Some(0), "{cmd}: {text}");
+    }
+    for cmd in [
+        "scripts/ci-steps test",
+        "ALSEM_REMOTE_GATE=1 scripts/ci-steps task",
+        "X=gh; ALSEM_REMOTE_GATE=$X scripts/ci-steps task",
+        "ALSEM_REMOTE_GATE=gh ALSEM_REMOTE_GATE=1 scripts/ci-steps task",
+        "ALSEM_REMOTE_GATE=gh ALSEM_REMOTE_GATE+=x scripts/ci-steps task",
+        "ALSEM_REMOTE_GATE=gh; scripts/ci-steps task",
+        "ALSEM_REMOTE_GATE=gh scripts/ci-steps all",
+        "ALSEM_REMOTE_GATE=gh scripts/ci-steps task-affected",
+        "ALSEM_REMOTE_GATE=gh scripts/ci-steps test --in-run",
+        "ALSEM_REMOTE_GATE=gh scripts/check-goldens task",
+        "ALSEM_REMOTE_GATE=gh scripts/remote-gate test",
+        // Review r1: what would switch off ci-steps' own check for a timing.
+        "X=y ALSEM_REMOTE_GATE=gh scripts/ci-steps task",
+        "CDO_SLOT_DIR=/tmp/none ALSEM_REMOTE_GATE=gh scripts/ci-steps task",
+        "export CDO_SLOT_DIR=/tmp/none; ALSEM_REMOTE_GATE=gh scripts/ci-steps task",
+        "export GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted; ALSEM_REMOTE_GATE=gh scripts/ci-steps task",
+        "ALSEM_REMOTE_GATE=gh scripts/ci-steps task; cargo test",
+        "ALSEM_REMOTE_GATE=gh scripts/ci-steps task; scripts/ci-steps task",
+    ] {
+        let (code, text) = ask("B", cmd, &c17, "");
+        assert_eq!(code, Some(2), "{cmd}: {text}");
+        assert!(text.contains("A timing runs"), "{cmd}: {text}");
+    }
+}
+
+/// ⟨TLS-423⟩ The real ci-steps and cdo-slot, beside a stand-in remote-gate that stays on
+/// GitHub until told, then says that no run could start there (75). While it is on GitHub
+/// a timing starts beside the run, and the run starts under a timing. When it leaves
+/// GitHub it waits for the timing that runs by then before it asks the gate container.
+#[test]
+fn cdo_slot_a_run_on_github_and_a_timing_do_not_wait_for_each_other() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Slot::new();
+    let (gate, script) = gate_folder(&s);
+    let t = s.0.path();
+    let grammar = t.join("grammar");
+    std::fs::create_dir_all(grammar.join("src")).unwrap();
+    std::fs::write(grammar.join("src/node-types.json"), "[]").unwrap();
+    let stages = t.join("stages");
+    let body = format!(
+        "#!/bin/bash\necho \"$2\" >>{}\n[ \"$2\" = gh ] || exit 1\n{}\nexit 75\n",
+        stages.display(),
+        wait_for(&t.join("leave").display().to_string())
+    );
+    std::fs::write(gate.join("remote-gate"), body).unwrap();
+    std::fs::set_permissions(
+        gate.join("remote-gate"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let asked = || std::fs::read_to_string(&stages).unwrap_or_default();
+    let log = t.join("run.log");
+    let start = || {
+        let env = [
+            ("ALSEM_REMOTE_GATE", "gh"),
+            ("TREE_SITTER_AL_PATH", grammar.to_str().unwrap()),
+        ];
+        Reap(
+            gate_cmd(&s, &gate, &format!("{script} test"), &[], &env)
+                .stdout(log_file(&log))
+                .stderr(log_file(&t.join("run.err")))
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let counted = [
+        ("CDO_SLOT_BUILD_SCRIPTS", script.as_str()),
+        ("CDO_SLOT_TIMED_WAIT_S", "2"),
+    ];
+
+    let run = start();
+    until("the run is on GitHub", &|| asked() == "gh\n");
+    let timing = ["run", "lane", "timing", "--timed", "--", "true"];
+    let (code, text) = s.run("A", &timing, &counted);
+    assert_eq!(code, Some(0), "the run held up a timing: {text}");
+    drop(run);
+
+    std::fs::remove_file(&stages).unwrap();
+    let mut timing = test_timing(&s, &[]);
+    until("the timing runs", &|| t.join("on").exists());
+    let mut run = start();
+    until("the run is on GitHub under the timing", &|| {
+        asked() == "gh\n"
+    });
+    std::fs::write(t.join("leave"), "").unwrap();
+    let said = || {
+        [&log, &t.join("run.err")]
+            .map(|p| std::fs::read_to_string(p).unwrap_or_default())
+            .concat()
+    };
+    until("the run waits for the timing, or goes on", &|| {
+        said().contains("waiting for the CDO timing to end") || asked() != "gh\n"
+    });
+    assert_eq!(asked(), "gh\n", "it went on under the timing: {}", said());
+    std::fs::write(t.join("end"), "").unwrap();
+    assert_eq!(timing.0.wait().unwrap().code(), Some(0));
+    assert_eq!(run.0.wait().unwrap().code(), Some(1), "{}", said());
+    assert_eq!(asked(), "gh\nlaptop\n", "{}", said());
 }
 
 /// ⟨TLS-325 r1⟩ The guard from before TLS-325 (data/cdo-slot-guard-6638eb486, the whole

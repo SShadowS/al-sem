@@ -134,7 +134,7 @@ done
 master_before="$(timeout -k 5 60 git ls-remote "$fetch_url" refs/heads/master | cut -f 1)"
 [[ "$master_before" =~ ^[0-9a-f]{40}$ ]] || unavailable "cannot read origin's master"
 git cat-file -e "$master_before^{commit}" 2>/dev/null \
-    || timeout -k 5 120 git fetch --quiet --no-tags --no-write-fetch-head --refmap= "$fetch_url" refs/heads/master 2>>"$ghr_log" \
+    || timeout -k 5 120 git -c pack.threads=1 fetch --quiet --no-tags --no-write-fetch-head --refmap= "$fetch_url" refs/heads/master 2>>"$ghr_log" \
     || unavailable "cannot fetch origin's master"
 # ⟨Opus r1⟩ The scan that decides what goes public is master's (as land runs its own
 # copy), never the lane's: a lane editing privacy-scan, or a stale copy, would judge its
@@ -197,7 +197,8 @@ on_signal() {
 echo "$$ $sha $ref $EPOCHSECONDS" >"$journal" || unavailable "cannot write the journal $journal"
 trap cleanup EXIT
 trap on_signal INT TERM HUP
-timeout -k 5 300 git -c core.hooksPath=/dev/null -c push.followTags=false \
+# One pack thread: a timing may run beside this (TLS-423).
+timeout -k 5 300 git -c core.hooksPath=/dev/null -c push.followTags=false -c pack.threads=1 \
     push --no-follow-tags --quiet "$push_url" "$sha:$ref" 2>>"$ghr_log" \
     || unavailable "the push of $ref failed: $(tail -n 1 "$ghr_log")"
 ghr_call workflow run "$workflow" --repo "$repo_slug" --ref master \

@@ -54,7 +54,9 @@ lines: `# cdo-slot-guard: <build|cdo|none>... [info-first=a,b] [info-any=a,b]
 [info-prefix=a,b] [values=a,b] [wrapper [delimited]] [skip=build,cdo,scripts,dynamic]
 [reason=<text to the end of the line>]`. A line of its own there,
 `# cdo-slot-guard-self-check` (TLS-325; a guard from before it does not read it), counts
-only for ci-steps, check-goldens and remote-gate, and never under a timing. Its info modes run nothing
+only for ci-steps, check-goldens and remote-gate, and never under a timing, but for one
+command (TLS-423): `ALSEM_REMOTE_GATE=gh [bash] scripts/ci-steps task|test`, written out,
+which waits for GitHub and is let through. Its info modes run nothing
 (`info-first`: the first argument; `info-any`: any argument; `info-prefix`: any
 argument starting so); `values`: its options that take the next word as a value
 (`-o out`), skipped when looking for info modes and the wrapped command;
@@ -542,6 +544,7 @@ class Ctx:
     # a word of theirs is no write of a script they run (`retry.py /tmp/drv`).
     origins = frozenset()
     no_files = False  # judge scripts by name only (the command line's code word scan)
+    github = False  # ⟨TLS-423⟩ the script being read was started by to_github's command
     known = {}  # the values the command line gives its variables (readings, the CDO check)
     scope = Scope(os.getcwd())
 
@@ -2447,9 +2450,44 @@ def run_file(word, args, how, line, bare=False, optional=False):
         CTX.seg.ran.add(word)  # naming a script it runs is no write of it
     # ⟨TLS-256 review r3⟩ Read once the whole text is walked: its folders, values and
     # writes are then known (a pending `file` hazard; the text's owner reads it).
-    thunk = functools.partial(read_script, word, tuple(args), how, line, CTX.scope, CTX.depth,
-                              CTX.stack, bare, optional, origins())
+    read = functools.partial(read_script, word, tuple(args), how, line, CTX.scope, CTX.depth,
+                             CTX.stack, bare, optional, origins())
+    github, sc = to_github(word, args), CTX.scope
+
+    def thunk():
+        # Said for every script: never the outer one's answer. The line's values are all
+        # known only now.
+        with scoped(github=github and not check_off(sc)):
+            return read()
     return unk + [Hazard("file", "file", None, False, False, None, thunk)]
+
+
+GITHUB_VARS = {"ALSEM_REMOTE_GATE", "FLOW_CARD", "TREE_SITTER_AL_PATH"}
+
+
+def to_github(word, args):
+    """⟨TLS-423⟩ Whether the command being walked is, word for word, assignments of
+    GITHUB_VARS with a literal `ALSEM_REMOTE_GATE=gh`, then [bash] <word> `task` or `test`.
+    Nothing else counts (`=$X`, `env`, a wrapper, another argument or variable): the
+    command is refused as before."""
+    if CTX.seg is None or list(args) not in (["task"], ["test"]):
+        return False
+    words = list(CTX.seg.words)
+    pre = list(itertools.takewhile(ASSIGNMENT.match, words))
+    rest = words[len(pre):]
+    last = [w for w in pre if w.startswith(("ALSEM_REMOTE_GATE=", "ALSEM_REMOTE_GATE+="))][-1:]
+    return (last == ["ALSEM_REMOTE_GATE=gh"] and rest[rest[:1] == ["bash"]:] == [word, *args]
+            and {re.split(r"\+?=", w, maxsplit=1)[0] for w in pre} <= GITHUB_VARS)
+
+
+def check_off(sc):
+    """⟨TLS-423 review r1⟩ Whether the line may give ci-steps a variable that switches off
+    or replaces its own check for a timing (`export CDO_SLOT_DIR=/tmp/x; ...`), which is
+    the reason to_github's command is let through."""
+    names = ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "PATH", "BASH_ENV", "ENV")
+    return os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" or any(
+        n in names or n.startswith("CDO_SLOT_") or n == "*"
+        for s in sc.chain() for n in {*s.known, *s.unknown_vars})
 
 
 def origins():
@@ -2860,7 +2898,10 @@ def header_hazards(real, args, line):
         # The mark alone is not enough: any script could write it.
         checks = h["self-check"] and any(
             real == f"{w}/scripts/{s}" for w in worktrees() for s in SELF_CHECKS)
-        out += build_hz("self-check" if checks else "build-script")
+        # ⟨TLS-423⟩ A run that goes to GitHub first only waits there (`cdo-slot quiet wait`);
+        # before anything else it waits for a timing itself (ci-steps' github_attempt).
+        github = checks and CTX.github and os.path.basename(real) == "ci-steps"
+        out += build_hz("github" if github else "self-check" if checks else "build-script")
     if "cdo" in h["kinds"]:
         out += cdo_hz("cdo-script")
     starts = {start} if start is not None else set()
@@ -3514,8 +3555,11 @@ def counts(h, held, own, timed, small):
     # refused too. Not inside `cdo-slot run`, which queues; a command line it could not
     # parse at all is never known to be inside one.
     if small and held and not timed and not h.in_run and (
-            h.code in ("internal", "deadline") or (h.kind == "build" and h.code != "self-check")):
+            h.code in ("internal", "deadline")
+            or (h.kind == "build" and h.code not in ("self-check", "github"))):
         return True
+    if h.code == "github":
+        return False  # ⟨TLS-423⟩ under a timing too (header_hazards)
     if h.in_run and not own:
         if held:  # another session's hold: the slot queues what `run` starts
             return timed and h.kind in ("build", "unknown")
