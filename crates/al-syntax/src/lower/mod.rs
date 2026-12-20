@@ -904,18 +904,9 @@ fn lower_object(
 
     // Table fields + keys (Table / TableExtension).
     let mut fields = Vec::new();
-    let mut keys = Vec::new();
-    let mut keys_conditional = Vec::new();
+    let mut keys = LoweredKeys::default();
     if matches!(kind, ObjectKind::Table | ObjectKind::TableExtension) {
-        collect_table_fields_keys(
-            node,
-            source,
-            &mut fields,
-            &mut keys,
-            &mut keys_conditional,
-            issues,
-            false,
-        );
+        collect_table_fields_keys(node, source, &mut fields, &mut keys, issues, false);
     }
 
     // Object globals: var_sections under the declaration_body (not inside routines).
@@ -1045,14 +1036,15 @@ fn lower_object(
         request_page_implicit_with_off: Some(false),
         request_page_tables,
         source_table_in_some_builds,
-        keys_conditional,
+        keys_conditional: keys.conditional,
+        keys_enabled: keys.enabled,
         implements,
         interface_extends,
         implements_qualifiers,
         interface_extends_qualifiers,
         page_controls,
         fields,
-        keys,
+        keys: keys.members,
         run_objects,
         enum_values,
         actions,
@@ -1583,8 +1575,7 @@ fn collect_table_fields_keys(
     node: RawNode,
     source: &str,
     fields: &mut Vec<crate::ir::FieldDecl>,
-    keys: &mut Vec<Vec<String>>,
-    keys_conditional: &mut Vec<bool>,
+    keys: &mut LoweredKeys,
     issues: &mut Vec<SyntaxIssue>,
     in_arm: bool,
 ) {
@@ -1599,8 +1590,7 @@ fn collect_table_fields_keys(
                 // A key in an arm, or with an `#if` group in its list: some
                 // builds may declare other members (sol r11).
                 let (members, grouped) = key_members(child, source);
-                keys.push(members);
-                keys_conditional.push(in_arm || grouped);
+                keys.push(members, in_arm || grouped, key_enabled(child, source));
             }
             // A field or key whose HEADER differs per `#if` arm, with one shared body.
             // The header fields (`id`/`name`/`type`, or `name`/`fields`) repeat once per
@@ -1614,15 +1604,7 @@ fn collect_table_fields_keys(
             // them and was not read here before either.
             RawKind::PreprocSplitTableField | RawKind::PreprocSplitTableFieldOpen => {
                 // Its arms' own complete fields are in an arm.
-                collect_table_fields_keys(
-                    child,
-                    source,
-                    fields,
-                    keys,
-                    keys_conditional,
-                    issues,
-                    true,
-                );
+                collect_table_fields_keys(child, source, fields, keys, issues, true);
                 // GRM-04 (grammar v5.3.0): `preproc_split_table_field_open` may open the
                 // field in several arms (`#elif`/`#else`, or a nested group): the first
                 // arm's header is read ([`lower_field`]), so say so where several arms open
@@ -1660,30 +1642,64 @@ fn collect_table_fields_keys(
                 }
             }
             RawKind::PreprocSplitKey => {
-                collect_table_fields_keys(
-                    child,
-                    source,
-                    fields,
-                    keys,
-                    keys_conditional,
-                    issues,
-                    true,
-                );
+                collect_table_fields_keys(child, source, fields, keys, issues, true);
                 // Its first arm's members only: conditional (sol r11).
                 let (members, _) = key_members(child, source);
-                keys.push(members);
-                keys_conditional.push(true);
+                keys.push(members, true, key_enabled(child, source));
             }
             _ => collect_table_fields_keys(
                 child,
                 source,
                 fields,
                 keys,
-                keys_conditional,
                 issues,
                 in_arm || is_preproc_wrapper(child),
             ),
         }
+    }
+}
+
+/// A table's keys as the IR keeps them: three parallel lists (`ObjectDecl::keys`,
+/// `keys_conditional`, `keys_enabled`).
+#[derive(Default)]
+struct LoweredKeys {
+    members: Vec<Vec<String>>,
+    conditional: Vec<bool>,
+    enabled: Vec<Option<bool>>,
+}
+
+impl LoweredKeys {
+    fn push(&mut self, members: Vec<String>, conditional: bool, enabled: Option<bool>) {
+        self.members.push(members);
+        self.conditional.push(conditional);
+        self.enabled.push(enabled);
+    }
+}
+
+/// A key's `Enabled` (`ObjectDecl::keys_enabled`): `Some(true)` when not written (the default),
+/// `None` when the builds may differ (an `#if` arm, or two entries), the value is no literal, or
+/// the key did not parse (its property may be lost).
+fn key_enabled(key: RawNode, source: &str) -> Option<bool> {
+    if key.has_error() {
+        return None;
+    }
+    let mut props = Vec::new();
+    for c in key
+        .children_by_field(FieldName::Body)
+        .into_iter()
+        .flat_map(|body| body.named_children())
+    {
+        collect_properties(c, source, false, &mut props);
+    }
+    props.retain(|p| p.name == "enabled");
+    match props.as_slice() {
+        [] => Some(true),
+        [p] if !p.conditional => match p.value.fold_identifier().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -9847,6 +9863,86 @@ table 50116 T
         );
         assert_eq!(obj.fields[1].data_type, "Text[2048]", "first arm's header");
         assert_eq!(obj.keys, [vec!["a"], vec!["b"], vec!["c", "b"]]);
+    }
+
+    /// ENG-764: each key's `Enabled`: the default, both literals in any case, and not known when
+    /// it is set in an `#if` arm (alone, or with another value in `#else`), as a whole-value
+    /// `#if`, or in a split key's shared body under an arm. A disabled key keeps its members.
+    #[test]
+    fn a_key_says_whether_it_is_enabled() {
+        let src = r#"table 50764 T
+{
+    fields
+    {
+        field(1; A; Integer) { }
+        field(2; B; Integer) { }
+    }
+    keys
+    {
+        key(PK; A) { Clustered = true; }
+        key(Plain; B) { }
+        key(NoBody; B, A)
+        key(Off; B) { Enabled = false; }
+        key(OffUpper; B) { ENABLED = FALSE; }
+        key(On; B) { Enabled = true; }
+        key(Arm; B)
+        {
+#if X
+            Enabled = false;
+#endif
+        }
+        key(BothArms; B)
+        {
+#if X
+            Enabled = false;
+#else
+            Enabled = true;
+#endif
+        }
+        key(WholeValue; B)
+        {
+            Enabled =
+#if X
+            false;
+#else
+            true;
+#endif
+        }
+#if X
+        key(Split; A)
+#else
+        key(Split; B)
+#endif
+        {
+            Enabled = false;
+        }
+    }
+}
+"#;
+        let af = parse(src);
+        let obj = &af.objects[0];
+        assert_eq!(
+            obj.keys_enabled,
+            [
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(true),
+                None,
+                None,
+                None,
+                Some(false),
+            ]
+        );
+        assert_eq!(af.parse_status, crate::ir::ParseStatus::Clean);
+        // A key that did not parse may have lost its property: not known.
+        let broken = parse("table 50764 T\n{\n    keys { key(K; B) { Enabled false; } }\n}\n");
+        assert_eq!(broken.objects[0].keys_enabled, [None]);
+        assert_eq!(obj.keys.len(), obj.keys_enabled.len());
+        assert_eq!(obj.keys.len(), obj.keys_conditional.len());
+        assert_eq!(obj.keys[3], ["b"]);
     }
 
     /// #26: a field's ObsoleteState / ObsoleteReason reach the IR -- plain, and

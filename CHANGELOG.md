@@ -50,6 +50,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   take it.
 - CLAUDE.md says so, and says what TLS-411 changed at `remote-gate`'s time cap.
 
+### Fixed (ENG-764: a source table's disabled keys are no longer counted as keys)
+
+- A key with `Enabled = false` is no index, and no `SetCurrentKey` walks it. A table read from a
+  dependency's symbols already left such keys out; a table read from source kept them, so the
+  same table could have different keys depending on how it was loaded, and `query --field` /
+  `explain --field` could number them differently. Now one rule builds both: the enabled keys, in
+  declared order, numbered among themselves. Extension keys follow it too. The primary key cannot
+  be disabled (the AL compiler refuses it, AL0263).
+- A key whose `Enabled` differs between `#if` arms, or is no literal, stays, marked as one that
+  builds may declare differently, so nothing is concluded from it.
+- The parsed-dependency cache format moves on (`IR_FORMAT` 10).
+
 ### Fixed (TLS-420: concurrent `scripts/build-host` runs no longer collide on server1)
 
 - Every lane builds against one grammar commit, and often one alsem commit, so runs started
