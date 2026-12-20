@@ -68,6 +68,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   take it.
 - CLAUDE.md says so, and says what TLS-411 changed at `remote-gate`'s time cap.
 
+### Fixed (ENG-736: d10 reads what a delete loop changes)
+
+What `d10-self-modifying-loop` reports now and did not before (each measured on BC 28.4: 1 of 300
+rows visited, unless said otherwise):
+
+- A delete loop whose `Delete` runs an `OnDelete` trigger, or a delete subscriber that takes the
+  record by `var`, that writes a field of the key the loop walks.
+- A delete loop whose record had a field of the walked key changed between its `FindSet` and the
+  loop, on every path to the loop. A change made before `R := Saved`, on a path that leaves, or
+  before a loop around it that reloads the record does not count.
+- A loop whose `until` runs `Next` on its record twice: the second one skips a row. Two `Next` in
+  the two arms of one `? :` are one step.
+- A loop where one variable is written with quotes in one place and without in another
+  (`"Cust".SetCurrentKey(..)`, `Cust.Modify()`): they are now one variable to d10.
+
+What it reports no more:
+
+- A loop that only reads and deletes a routine's own local record, with no change to the record
+  between its `Find` and the `Delete` on any path. Deleting the current record leaves the cursor in
+  place whatever key the loop walks, so the key no longer matters there. A global, a parameter, the
+  implicit `Rec`, a record passed to a call, one inside `with` or `asserterror`, and a record
+  assigned as a whole are still judged as before: other code may change them.
+- Such a loop that d10 cannot read everything its `Delete` runs for (another app's table, or a
+  trigger that makes calls) is counted as `skipped.deleteCodeUnread` in the JSON output, apart from
+  `measuredSafe`.
+
 ### Fixed (ENG-784: a loop's own `Next` on a base object's protected record is not an extra one)
 
 - In an extension, `until P.Next() = 0` with `P` a `protected var` of the base object was not seen

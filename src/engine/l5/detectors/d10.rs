@@ -26,23 +26,30 @@
 //! ([`Risk::KeyUnknown`], [`Risk::WritesUnknown`]). `Modify` also sets the system fields
 //! `SystemModifiedAt`/`SystemModifiedBy`, which a key may name. A loop body that re-reads,
 //! re-filters or advances its own record keeps firing ([`Risk::Repositions`], ENG-726).
+//!
+//! ENG-736: a loop that only reads and deletes a routine's own local record is safe whatever key
+//! it walks ([`only_deletes`]). A `Delete`'s own triggers and subscribers count as writes, and so
+//! does a change between the retrieval and the loop ([`changed_before`]). A quiet `Delete` whose
+//! own code the engine cannot read in full is counted as `deleteCodeUnread`.
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::anchor_of;
+use crate::engine::l5::detectors::{PathQuestion, PathStates, anchor_of, walk_paths};
 use crate::engine::l5::field_writers::field_key;
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, id_list,
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::program::body::features::{FieldAccessKind, PAnchor, PCallee, PLoop};
+use crate::program::body::features::{
+    FieldAccessKind, PAnchor, PCFNNode, PCallSite, PCallee, PLoop, PVarAssignment, PathHint,
+};
 use crate::program::model::calls::CallEdge;
 use crate::program::model::taxonomy::DispatchKind;
 use crate::program::model::workspace::{
     Model, ModelRecordOperation, ModelRoutine, ModelTable, table_by_id_preferring_real,
 };
 use al_syntax::IdentifierFoldExt;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(crate) const DETECTOR: &str = "d10-self-modifying-loop";
 
@@ -285,42 +292,57 @@ fn own_primary_key(table: &ModelTable) -> Option<&crate::program::model::workspa
     table.keys.iter().find(|k| k.declared_by.is_none())
 }
 
-/// Whether call site argument `text` is the record variable `var` or one of its fields.
+/// Whether call site argument `text` is the record variable `var` or one of its fields. `var` is a
+/// [`field_key`] here and below (ENG-736): an operation and an argument keep the quotes they were
+/// written with (`"Cust Rec".Copy(..)`), a declared name has none.
 fn names_var(text: &str, var: &str) -> bool {
-    let t = text.trim().fold_identifier();
-    t == var
-        || t.strip_prefix(var)
-            .is_some_and(|rest| rest.starts_with('.'))
+    let mut quoted = false;
+    let dot = text.char_indices().find(|(_, c)| {
+        quoted ^= *c == '"';
+        *c == '.' && !quoted
+    });
+    field_key(dot.map_or(text, |(i, _)| &text[..i])) == var
 }
 
-/// Whether a call site in `r` may change `var`'s key, filters or fields: it takes the record, or
+/// Whether `a` assigns the record `var` itself (`R := Other`), not a field that has its name
+/// (`Line.Customer := ..`).
+fn assigns_whole(a: &PVarAssignment, var: &str) -> bool {
+    !a.lhs_is_member && field_key(&a.lhs_name) == var
+}
+
+/// Whether `var` is a local record variable of `r`: no parameter, global, implicit `Rec` or
+/// receiver. Only code it is given to can change it, and only `r` gives it.
+fn is_own_local(r: &ModelRoutine, var: &str) -> bool {
+    r.record_variables
+        .iter()
+        .find(|rv| field_key(&rv.name) == var)
+        .is_some_and(|rv| !rv.is_parameter && !rv.is_implicit_rec && !rv.is_receiver)
+        && r.variables
+            .find(|v| field_key(&v.name) == var)
+            .is_some_and(|v| v.scope.as_deref() == Some("local"))
+}
+
+/// Whether call site `c` may change `var`'s key, filters or fields: it takes the record, or
 /// one of its fields, by `var` (`Clear(R)`, `Evaluate(R.Amount, ..)`, a setup procedure with a
 /// `var` parameter), or calls a procedure of its table on it (`R.UpdateAmounts()`). Review r1 (sol
 /// P2, Opus P3): a by-value parameter of a workspace procedure, a platform call reading a field
 /// (`Message('%1', R.Name)`), and a read-only platform method of the record (`R.FieldCaption(..)`)
 /// do not; a whole record given to any other call, or to a callee the engine does not see, does.
-fn a_call_takes(cx: &Cx<'_>, r: &ModelRoutine, var: &str) -> bool {
+fn call_takes(cx: &Cx<'_>, c: &PCallSite, var: &str) -> bool {
     // A record operation (`R.Modify()`, `R.SetRange(..)`) is no call site: a member call on the
     // record here is a procedure of its table or a platform method the body walk does not list.
-    r.call_sites.iter().any(|c| {
-        let receiver_call = matches!(&c.callee, PCallee::Member { receiver, method }
-            if receiver.fold_identifier() == var
-                && !READ_ONLY_RECORD_METHODS.contains(&method.fold_identifier().as_str()));
-        receiver_call
-            || c.argument_texts.iter().enumerate().any(|(i, a)| {
-                names_var(a, var)
-                    && argument_may_change(cx, c, i, a.trim().fold_identifier() == var)
-            })
-    })
+    let receiver_call = matches!(&c.callee, PCallee::Member { receiver, method }
+        if field_key(receiver) == var
+            && !READ_ONLY_RECORD_METHODS.contains(&method.fold_identifier().as_str()));
+    receiver_call
+        || c.argument_texts
+            .iter()
+            .enumerate()
+            .any(|(i, a)| names_var(a, var) && argument_may_change(cx, c, i, field_key(a) == var))
 }
 
 /// Whether call site `c` may change its argument `i` (`whole`: the record itself, else a field).
-fn argument_may_change(
-    cx: &Cx<'_>,
-    c: &crate::program::body::features::PCallSite,
-    i: usize,
-    whole: bool,
-) -> bool {
+fn argument_may_change(cx: &Cx<'_>, c: &PCallSite, i: usize, whole: bool) -> bool {
     let edges = cx
         .calls_by_site
         .get(c.id.as_str())
@@ -375,32 +397,29 @@ fn watched_set(
     var: &str,
     table: &ModelTable,
 ) -> Result<BTreeSet<String>, &'static str> {
-    let rv = r
+    if !r
         .record_variables
         .iter()
-        .find(|rv| rv.name.fold_identifier() == var)
-        .ok_or("the record variable is not known")?;
-    // The routine's own variable list holds the scope (`ModelRecordVariable::scope` is not
-    // filled in): only a local's key is set in this routine.
-    let local = r
-        .variables
-        .find(|v| v.name.fold_identifier() == var)
-        .is_some_and(|v| v.scope.as_deref() == Some("local"));
-    if rv.is_parameter || rv.is_implicit_rec || rv.is_receiver || !local {
+        .any(|rv| field_key(&rv.name) == var)
+    {
+        return Err("the record variable is not known");
+    }
+    // Only a local's key is set in this routine.
+    if !is_own_local(r, var) {
         return Err("the caller sets it");
     }
     for o in r
         .record_operations
         .iter()
-        .filter(|o| o.record_variable_name.fold_identifier() == var)
+        .filter(|o| field_key(&o.record_variable_name) == var)
     {
         // `Copy` carries the source's key (T13); `R := Other` does not (T12). (`SetView` and the
-        // other view calls are no record operation: `a_call_takes` reads them, review r1 Opus P3.)
+        // other view calls are no record operation: `call_takes` reads them, review r1 Opus P3.)
         if o.op == "Copy" {
             return Err("the record copies another record's key");
         }
     }
-    if a_call_takes(cx, r, var) {
+    if r.call_sites.iter().any(|c| call_takes(cx, c, var)) {
         return Err("the record is passed to a call");
     }
     let key_ids =
@@ -419,7 +438,7 @@ fn watched_set(
     for o in r
         .record_operations
         .iter()
-        .filter(|o| o.op == "SetCurrentKey" && o.record_variable_name.fold_identifier() == var)
+        .filter(|o| o.op == "SetCurrentKey" && field_key(&o.record_variable_name) == var)
     {
         let args = o
             .field_arguments
@@ -454,16 +473,13 @@ fn filter_fields(
 ) -> Result<BTreeSet<String>, &'static str> {
     // Review r1 (sol P2-2): `R := Other` may carry `Other`'s filters (not measured: T12 measured
     // only the key), so they are not known.
-    if r.var_assignments
-        .iter()
-        .any(|a| a.lhs_name.fold_identifier() == var)
-    {
+    if r.var_assignments.iter().any(|a| assigns_whole(a, var)) {
         return Err("the record is assigned from another record");
     }
     let mut out = BTreeSet::new();
     for o in r.record_operations.iter().filter(|o| {
         matches!(o.op.as_str(), "SetRange" | "SetFilter")
-            && o.record_variable_name.fold_identifier() == var
+            && field_key(&o.record_variable_name) == var
     }) {
         let f = o
             .field_arguments
@@ -489,23 +505,33 @@ fn effect_writes(
     op: &ModelRecordOperation,
     table: &ModelTable,
 ) -> Result<BTreeSet<String>, &'static str> {
-    if let Some(why) = effects_unseen(cx, table) {
-        return Err(why);
-    }
+    let (writes, unread) = effect_writes_seen(cx, r, op, table);
+    unread.map_or(Ok(writes), Err)
+}
+
+/// [`effect_writes`]'s reading, kept apart: the writes it sees, and the first reason there may be
+/// more. A `Delete` counts the ones it sees even then (ENG-736: an `OnDelete` that writes a key
+/// field and then calls `DeleteLines()`).
+fn effect_writes_seen(
+    cx: &Cx<'_>,
+    r: &ModelRoutine,
+    op: &ModelRecordOperation,
+    table: &ModelTable,
+) -> (BTreeSet<String>, Option<&'static str>) {
+    let mut unread = effects_unseen(cx, table);
     let mut out = BTreeSet::new();
-    let Some(edges) = cx.effects.get(&(r.id.as_str(), op.id.as_str())) else {
-        return Ok(out);
-    };
-    for e in edges {
-        let t =
-            e.to.as_deref()
-                .and_then(|to| cx.routines.get(to))
-                .ok_or("a trigger or subscriber it runs is not known")?;
+    let edges = cx.effects.get(&(r.id.as_str(), op.id.as_str()));
+    for e in edges.into_iter().flatten() {
+        let Some(t) = e.to.as_deref().and_then(|to| cx.routines.get(to)) else {
+            unread = unread.or(Some("a trigger or subscriber it runs is not known"));
+            continue;
+        };
         if !t.body_available || t.parse_incomplete || t.names_opaque {
-            return Err("a trigger or subscriber it runs cannot be read");
+            unread = unread.or(Some("a trigger or subscriber it runs cannot be read"));
+            continue;
         }
         if !t.call_sites.is_empty() {
-            return Err("a trigger or subscriber it runs makes calls");
+            unread = unread.or(Some("a trigger or subscriber it runs makes calls"));
         }
         // The record variables of the table in the trigger (its `Rec`, a subscriber's parameter).
         let of_table: BTreeSet<String> = t
@@ -515,44 +541,294 @@ fn effect_writes(
                 // Review r2 (sol P2): the record the operation runs on, not every record of the
                 // table: a trigger's implicit `Rec`, or a subscriber's first parameter (the event's
                 // `Rec`: `OnBefore/AfterModifyEvent`, `OnBefore/AfterValidateEvent`), never its
-                // `xRec` or a local.
+                // `xRec` or a local. One taken by value is the subscriber's own copy (ENG-736).
                 rv.is_implicit_rec
                     || rv.is_receiver
                     || (rv.is_parameter
                         && rv.parameter_index == Some(0)
+                        && t.parameters.iter().any(|p| p.index == 0 && p.is_var)
                         && rv
                             .table_id
                             .as_deref()
                             .is_some_and(|id| id.eq_fold_identifier(&table.id)))
             })
-            .map(|rv| rv.name.fold_identifier())
+            .map(|rv| field_key(&rv.name))
             .collect();
         if t.record_operations.iter().any(|o| {
-            of_table.contains(&o.record_variable_name.fold_identifier())
+            of_table.contains(&field_key(&o.record_variable_name))
                 && !READ_ONLY_RECORD_METHODS.contains(&o.op.fold_identifier().as_str())
         }) {
-            return Err("a trigger or subscriber it runs changes the record beyond assignments");
+            unread = unread.or(Some(
+                "a trigger or subscriber it runs changes the record beyond assignments",
+            ));
         }
         if t.var_assignments
             .iter()
-            .any(|a| of_table.contains(&a.lhs_name.fold_identifier()))
+            .any(|a| of_table.iter().any(|v| assigns_whole(a, v)))
         {
-            return Err("a trigger or subscriber it runs assigns the record as a whole");
+            unread = unread.or(Some(
+                "a trigger or subscriber it runs assigns the record as a whole",
+            ));
         }
         for (fa, _) in t.field_access_sites() {
             if matches!(
                 fa.access,
                 FieldAccessKind::Write | FieldAccessKind::ReadWrite
-            ) && of_table.contains(&fa.record_variable_name.fold_identifier())
+            ) && of_table.contains(&field_key(&fa.record_variable_name))
             {
-                out.insert(
-                    field_id(table, &fa.field_name)
-                        .ok_or("a field a trigger writes does not resolve")?,
-                );
+                match field_id(table, &fa.field_name) {
+                    Some(id) => {
+                        out.insert(id);
+                    }
+                    None => {
+                        unread = unread.or(Some("a field a trigger writes does not resolve"));
+                    }
+                }
             }
         }
     }
-    Ok(out)
+    (out, unread)
+}
+
+/// Whether the statement `n` holds the source position `at`.
+fn holds(n: &PCFNNode, at: (u32, u32)) -> bool {
+    n.source_range
+        .is_some_and(|(sl, sc, el, ec)| (sl, sc) <= at && at < (el, ec))
+        || [&n.children, &n.else_children]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|k| holds(k, at))
+}
+
+/// The ids in `ops` of the leaves of `n` that sit in an arm of a ternary (a loop's `until` holds
+/// its leaves in `condition_leaves`).
+fn arm_leaves<'a>(n: &'a PCFNNode, ops: &HashSet<&str>, out: &mut Vec<&'a str>) {
+    if n.ternary_arm().is_some()
+        && let Some(id) = n.operation_id.as_deref()
+        && ops.contains(id)
+    {
+        out.push(id);
+    }
+    for k in [&n.condition_leaves, &n.children, &n.else_children]
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        arm_leaves(k, ops, out);
+    }
+}
+
+/// Whether the statement at `p` may be left out on a path to the one at `at`: a branch or loop
+/// body holds `p` and not `at`.
+fn may_be_skipped(n: &PCFNNode, p: (u32, u32), at: (u32, u32)) -> bool {
+    [&n.children, &n.else_children]
+        .into_iter()
+        .flatten()
+        .any(|group| {
+            let Some(k) = group.iter().find(|k| holds(k, p)) else {
+                return false;
+            };
+            let with_at = match n.kind.as_str() {
+                // Review r2 (sol): the error stops the body of an `asserterror` part way.
+                _ if n.path_hint() == Some(PathHint::AssertError) => false,
+                "case" => holds(k, at),
+                "if" | "while" | "for" | "foreach" | "repeat" | "try" => {
+                    group.iter().any(|k| holds(k, at))
+                }
+                _ => true,
+            };
+            !with_at || may_be_skipped(k, p, at)
+        })
+}
+
+/// The fields `r` assigns on `var` between the last operation that loads it before the loop at
+/// `scope` and that loop, on every path to it: they move the record as a change in the loop does
+/// (eng736/probe D8).
+fn changed_before(
+    r: &ModelRoutine,
+    var: &str,
+    table: &ModelTable,
+    scope: &PAnchor,
+) -> Vec<(String, String)> {
+    let start = |a: &PAnchor| (a.start_line, a.start_column);
+    let at = start(scope);
+    let loaded = r
+        .record_operations
+        .iter()
+        .filter(|o| {
+            field_key(&o.record_variable_name) == var
+                && matches!(
+                    o.op.as_str(),
+                    "Get"
+                        | "GetBySystemId"
+                        | "Find"
+                        | "FindFirst"
+                        | "FindLast"
+                        | "FindSet"
+                        | "Next"
+                )
+        })
+        .map(|o| start(&o.source_anchor))
+        .filter(|p| *p < at)
+        .max();
+    let (Some(loaded), Some(tree)) = (loaded, r.statement_tree.as_deref()) else {
+        return Vec::new();
+    };
+    // Review r2 (sol): the key the loop walks must be chosen on every path to it, or a key chosen
+    // on a path that leaves (`SetCurrentKey(..); FindFirst(); exit;`) is charged to the loop.
+    if r.record_operations.iter().any(|o| {
+        o.op == "SetCurrentKey"
+            && field_key(&o.record_variable_name) == var
+            && (start(&o.source_anchor) > at || may_be_skipped(tree, start(&o.source_anchor), at))
+    }) {
+        return Vec::new();
+    }
+    // Review r2 (sol): a loop around this one that leaves out the load reloads the record or
+    // leaves this loop before a `Delete` on a later pass: a change before it is not judged.
+    let holds_load = |l: &PLoop| {
+        let a = &l.source_anchor;
+        (a.start_line, a.start_column) <= loaded && loaded < (a.end_line, a.end_column)
+    };
+    if r.loops.iter().any(|l| {
+        within(scope, &l.source_anchor) && !within(&l.source_anchor, scope) && !holds_load(l)
+    }) {
+        return Vec::new();
+    }
+    // `R := Saved` may put the record back: only a change after the last one counts (Opus r2).
+    let cut = r
+        .var_assignments
+        .iter()
+        .filter(|a| assigns_whole(a, var))
+        .map(|a| start(&a.source_anchor))
+        .filter(|p| loaded < *p && *p < at)
+        .max()
+        .unwrap_or(loaded);
+    let between = |a: &PAnchor| cut < start(a) && start(a) < at;
+    r.field_access_sites()
+        .filter(|(fa, _)| {
+            matches!(
+                fa.access,
+                FieldAccessKind::Write | FieldAccessKind::ReadWrite
+            ) && field_key(&fa.record_variable_name) == var
+                && between(&fa.source_anchor)
+                && !may_be_skipped(tree, start(&fa.source_anchor), at)
+        })
+        .filter_map(|(fa, _)| Some((field_id(table, &fa.field_name)?, fa.field_name.to_string())))
+        .collect()
+}
+
+/// Record operations that leave the row a loop stands on as it is ([`only_deletes`]).
+/// `GetBySystemId` is not one: whether it moves the loop is not measured.
+const KEEPS_THE_ROW: &[&str] = &[
+    "Delete",
+    "Next",
+    "SetLoadFields",
+    "AddLoadFields",
+    "CalcFields",
+    "TestField",
+    "Count",
+    "CountApprox",
+    "IsEmpty",
+    "LockTable",
+];
+
+/// [`only_deletes`]'s question of every path: whether the record is as a `Find` left it when the
+/// `Delete` runs.
+struct UntouchedSinceFind<'a> {
+    delete: &'a str,
+    finds: HashSet<&'a str>,
+    /// The operations and calls that may change it.
+    changes: HashSet<&'a str>,
+    /// The ones the walk met: a call the tree leaves out (one in a `case` label) is not.
+    met: HashSet<&'a str>,
+    seen: PathStates,
+    opaque: bool,
+}
+
+const TOUCHED: PathStates = 1;
+const AS_FOUND: PathStates = 2;
+
+impl PathQuestion for UntouchedSinceFind<'_> {
+    fn leaf(&mut self, leaf: &PCFNNode, s: PathStates) -> PathStates {
+        let ids = [leaf.operation_id.as_deref(), leaf.callsite_id.as_deref()];
+        if ids.contains(&Some(self.delete)) {
+            self.seen |= s;
+        }
+        for id in ids.into_iter().flatten() {
+            if let Some(c) = self.changes.get(id) {
+                self.met.insert(c);
+            }
+        }
+        let is_in = |set: &HashSet<&str>| ids.iter().flatten().any(|id| set.contains(id));
+        if is_in(&self.changes) {
+            TOUCHED
+        } else if is_in(&self.finds) {
+            AS_FOUND
+        } else {
+            s
+        }
+    }
+    fn exit(&mut self, _value: Option<bool>, _s: PathStates) {}
+    fn opaque(&mut self) {
+        self.opaque = true;
+    }
+}
+
+/// ENG-736: whether `r`'s own local record `var` is only read and deleted from its `Find` to
+/// `delete`, on every path. Deleting the current record leaves the cursor in place (S4, T10)
+/// whatever key the loop walks, so the key need not be known. Only an own local: a global, `Rec`
+/// or parameter may be changed by code that is not given it. An assignment to the record or a
+/// field of it anywhere in `r` keeps the finding: assignments are no leaf of the walk.
+fn only_deletes(
+    cx: &Cx<'_>,
+    r: &ModelRoutine,
+    var: &str,
+    table: &ModelTable,
+    delete: &ModelRecordOperation,
+) -> bool {
+    let assigned = r.var_assignments.iter().any(|a| assigns_whole(a, var))
+        || r.field_access_sites().any(|(fa, _)| {
+            fa.access != FieldAccessKind::Read && field_key(&fa.record_variable_name) == var
+        });
+    let Some(tree) = r.statement_tree.as_deref() else {
+        return false;
+    };
+    if !is_own_local(r, var) || r.names_opaque || assigned {
+        return false;
+    }
+    let mut q = UntouchedSinceFind {
+        delete: &delete.id,
+        finds: HashSet::new(),
+        changes: HashSet::new(),
+        met: HashSet::new(),
+        seen: 0,
+        opaque: false,
+    };
+    for o in &r.record_operations {
+        if field_key(&o.record_variable_name) != var {
+            continue;
+        }
+        if matches!(o.op.as_str(), "Find" | "FindFirst" | "FindLast" | "FindSet") {
+            q.finds.insert(&o.id);
+        } else if !KEEPS_THE_ROW.contains(&o.op.as_str())
+            || (o.op == "Delete" && !effect_writes_seen(cx, r, o, table).0.is_empty())
+        {
+            q.changes.insert(&o.id);
+        }
+    }
+    q.changes.extend(
+        r.call_sites
+            .iter()
+            .filter(|c| call_takes(cx, c, var))
+            .map(|c| c.id.as_str()),
+    );
+    walk_paths(tree, TOUCHED, &mut q);
+    // `!q.opaque` is a second lock: an opaque part (`asserterror`) changes the record only through
+    // an assignment (`assigned` refuses it) or an operation or call the walk then never meets
+    // (`met` refuses it), and a `Find` it hides leaves the walk "touched". So no AL pins it alone
+    // (review r2, Opus).
+    !q.opaque && q.seen == AS_FOUND && q.met.len() == q.changes.len()
 }
 
 /// The fields the loop body (`scope`) changes on `var`, as (field id, name as written): its
@@ -573,7 +849,7 @@ fn changed_fields(
     // already: `watched_set` reads the key as not known for any such call in the routine.
     if r.var_assignments
         .iter()
-        .any(|a| a.lhs_name.fold_identifier() == var && within(&a.source_anchor, scope))
+        .any(|a| assigns_whole(a, var) && within(&a.source_anchor, scope))
     {
         return Err("the record is assigned as a whole");
     }
@@ -587,16 +863,18 @@ fn changed_fields(
         if matches!(
             fa.access,
             FieldAccessKind::Write | FieldAccessKind::ReadWrite
-        ) && fa.record_variable_name.fold_identifier() == var
+        ) && field_key(&fa.record_variable_name) == var
             && within(&fa.source_anchor, scope)
         {
             let id = field_id(table, &fa.field_name).ok_or("a field it writes does not resolve")?;
             push(id, &fa.field_name);
         }
     }
-    for o in r.record_operations.iter().filter(|o| {
-        o.record_variable_name.fold_identifier() == var && within(&o.source_anchor, scope)
-    }) {
+    for o in r
+        .record_operations
+        .iter()
+        .filter(|o| field_key(&o.record_variable_name) == var && within(&o.source_anchor, scope))
+    {
         match o.op.as_str() {
             "Init" | "TransferFields" | "Copy" | "Clear" => {
                 return Err("the record is reset or copied in the loop");
@@ -675,12 +953,34 @@ fn risk_of(
     // condition (triage: `while R.Next() = 1 do ... R.Delete()`); a loop nested in this one
     // advancing the same record is an extra advance.
     if let Some(o) = r.record_operations.iter().find(|o| {
-        o.record_variable_name.fold_identifier() == var
+        field_key(&o.record_variable_name) == var
             && within(&o.source_anchor, scope)
             && (REPOSITIONING_OPS.contains(&o.op.as_str())
                 || (o.op == "Next" && !is_own_advance(lp, o)))
     }) {
         return Some(Risk::Repositions(o.op.clone()));
+    }
+    // `until (R.Next() = 0) or (R.Next() = 0)`: the second one is an extra advance too.
+    let steps: HashSet<&str> = r
+        .record_operations
+        .iter()
+        .filter(|o| {
+            o.op == "Next"
+                && field_key(&o.record_variable_name) == var
+                && within(&o.source_anchor, scope)
+        })
+        .map(|o| o.id.as_str())
+        .collect();
+    // Review r2 (sol): a `Next` in an arm of a ternary may not run (`F ? R.Next() : R.Next()` is
+    // one step), so all of them count as one: two in separate ternaries are missed, never false.
+    let mut in_arm = Vec::new();
+    if let Some(tree) = r.statement_tree.as_deref() {
+        arm_leaves(tree, &steps, &mut in_arm);
+    }
+    let in_arm: HashSet<&str> = in_arm.into_iter().collect();
+    let counted = steps.len() - in_arm.len() + usize::from(!in_arm.is_empty());
+    if counted > 1 {
+        return Some(Risk::Repositions("Next".into()));
     }
     let Some(table) = op.table_id.as_deref().and_then(|t| cx.tables.get(t)) else {
         return Some(Risk::KeyUnknown("the record's table is not known"));
@@ -729,15 +1029,27 @@ fn risk_of(
             .find(|id| watched.contains(*id))
             .map(|id| Risk::KeyField(name(id)));
     }
-    // `Modify` / `Validate`.
+    // `Modify` / `Validate` / `Delete`.
+    if op.op == "Delete" && only_deletes(cx, r, var, table, op) {
+        return None;
+    }
     let watched = match watched_set(cx, r, var, table) {
         Ok(w) => w,
         Err(why) => return Some(Risk::KeyUnknown(why)),
     };
-    let changed = match changed_fields(cx, r, var, table, scope) {
+    let mut changed = match changed_fields(cx, r, var, table, scope) {
         Ok(c) => c,
         Err(why) => return Some(Risk::WritesUnknown(why)),
     };
+    changed.extend(changed_before(r, var, table, scope));
+    // ENG-736: `OnDelete` and the delete subscribers run on the record too (eng736/probe D1, D4,
+    // D5). What they do beyond the writes seen is counted (`deleteCodeUnread`), not fired.
+    if op.op == "Delete" {
+        for id in effect_writes_seen(cx, r, op, table).0 {
+            let name = table.field_name(&id).unwrap_or(&id).to_string();
+            changed.push((id, name));
+        }
+    }
     if op.op == "Modify"
         && let Some((_, name)) = changed.iter().find(|(id, _)| pk.contains(id))
     {
@@ -760,6 +1072,8 @@ pub fn detect_d10(
     let mut skipped_parse_incomplete = 0u64;
     let mut skipped_temp_record = 0u64;
     let mut skipped_measured_safe = 0u64;
+    // ENG-736: quiet deletes whose own code (triggers, subscribers) the engine cannot read in full.
+    let mut skipped_delete_code_unread = 0u64;
     let cx = Cx {
         tables: table_by_id_preferring_real(&ws.tables),
         routines: ws.routines.iter().map(|r| (r.id.as_str(), r)).collect(),
@@ -814,7 +1128,7 @@ pub fn detect_d10(
             let Some(loop_id) = loop_id else { continue };
             loop_driver
                 .entry(loop_id)
-                .or_insert_with(|| op.record_variable_name.fold_identifier());
+                .or_insert_with(|| field_key(&op.record_variable_name));
         }
 
         for op in &routine.record_operations {
@@ -827,7 +1141,7 @@ pub fn detect_d10(
                 Some(d) => d.clone(),
                 None => continue,
             };
-            if op.record_variable_name.fold_identifier() != driver {
+            if field_key(&op.record_variable_name) != driver {
                 continue;
             }
 
@@ -857,7 +1171,17 @@ pub fn detect_d10(
                 None => Some(Risk::WritesUnknown("the loop is not known")),
             };
             let Some(risk) = risk else {
-                skipped_measured_safe += 1;
+                let unread = op.op == "Delete"
+                    && op
+                        .table_id
+                        .as_deref()
+                        .and_then(|t| cx.tables.get(t))
+                        .is_some_and(|t| effect_writes_seen(&cx, routine, op, t).1.is_some());
+                if unread {
+                    skipped_delete_code_unread += 1;
+                } else {
+                    skipped_measured_safe += 1;
+                }
                 continue;
             };
 
@@ -936,6 +1260,7 @@ pub fn detect_d10(
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("tempRecord", skipped_temp_record);
     stats.add_skip("measuredSafe", skipped_measured_safe);
+    stats.add_skip("deleteCodeUnread", skipped_delete_code_unread);
     Ok(DetectorOutput {
         findings,
         stats,
