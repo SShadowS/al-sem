@@ -330,6 +330,7 @@ mod cli_eng719_d68_d69;
 mod cli_eng720_d10_key_moves;
 mod cli_eng741_d66;
 mod cli_eng750_d42_dep_keys;
+mod cli_eng751_d37;
 mod cli_eng80_error_scope;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;

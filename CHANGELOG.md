@@ -28,6 +28,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/switch-baseline` no longer carries a private default path for `DO_WS`; `dump` asks
   `scripts/do-ws` (on Windows, set `DO_WS`), and `compare` reads only the saved dumps.
 
+### Fixed (ENG-751: d37 no longer reports a Validate whose record is persisted outside the routine)
+
+- `d37-validate-without-persist` reported a `Validate` on a page's `Rec` in `OnNewRecord`
+  (and the other page triggers after which a modifiable page writes `Rec` itself), though the
+  platform inserts or modifies that record after the trigger. It now uses d39's rule for who
+  persists the implicit `Rec` (same trigger list, same `Editable = false` /
+  `ModifyAllowed = false` exception) and counts the skip as `pagePersistsRec`.
+- It also reported a `Validate` on an object-global record (a dialog page's data buffer, say)
+  whose state outlives the routine. Now it is skipped when another routine of the same object
+  that the object exposes (a trigger, or a procedure that is not `local`) hands that same
+  global out (`exit(G)`, `R := G`, `R.Copy(G)`, `R.TransferFields(G)` into a `var`
+  parameter, or `G` passed to a `var` parameter; `globalHandedOut`) or persists it
+  (`G.Modify` / `G.Insert`; `globalPersistedElsewhere`). A `local` helper, another variable of
+  the same table, or a global used nowhere else still reports. Not seen yet: `R := G` into a
+  named return value (the model does not name it), and names inside a `with`.
+
 ### Fixed (ENG-743: d43 names only the tables the IsHandled guard actually skips)
 
 - `d43-event-ishandled-skip` reported, for a caller that checks `IsHandled` after raising an

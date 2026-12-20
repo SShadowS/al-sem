@@ -27,24 +27,44 @@
 //! `Rec` in a new state after the Validate ([`receiver_reset_after`]: a reload,
 //! a `var` helper that loads it, or a bare `Rec := Other`).
 //!
+//! ENG-751 adds two skips. Stats key `pagePersistsRec`, checked right after G-9:
+//! the implicit `Rec` of a Page / PageExtension trigger after which the platform
+//! writes `Rec` itself (`OnNewRecord`, ...), d39's owner rule
+//! ([`implicit_rec_persisted_by_owner`]: `PAGE_TRIGGERS_REC_PERSISTED` on a page
+//! that is not `Editable = false` / `ModifyAllowed = false`); as for G-9, a reset
+//! after the Validate does not matter there. And last, an object-GLOBAL record
+//! whose state outlives the routine, when ANOTHER routine of its object that the
+//! object exposes (a trigger or a non-`local` procedure) hands that same global
+//! out (stats key `globalHandedOut`: `exit(G)`, `R := G`, `R.Copy(G)` or
+//! `R.TransferFields(G)` with `R` a `var` parameter, or `G` passed to a resolved
+//! `var` parameter) or persists it (`globalPersistedElsewhere`: `G.Modify` /
+//! `G.Insert`). Same global = the same object-level variable id
+//! (`{object_id}/grv/{name}`), so another variable of the same table never
+//! counts. Not seen: `R := G` with `R` a named return value (the model does not
+//! name it, ENG-529), and every name in a routine opaque to names (a `with`).
+//!
 //! Reads the CORE `RoutineSummary.parameterRoles` via
 //! `ctx.parameter_roles_by_routine`, and the post-upgrade per-callsite bindings via
 //! `ctx.upgraded_bindings_by_callsite` joined positionally with
 //! `call_site.argument_bindings`.
 
+use crate::engine::l4::field_touches::field_key;
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{
-    LoadPointCache, anchor_of, before_anchor, is_platform_loaded_trigger_rec,
-    is_table_receiver_rec, receiver_reset_after, table_rec_persisted_by_owner,
+    LoadPointCache, anchor_of, before_anchor, implicit_rec_persisted_by_owner,
+    is_platform_loaded_trigger_rec, is_table_receiver_rec, names_implicit_rec,
+    receiver_reset_after, table_rec_persisted_by_owner,
 };
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::program::body::features::PAnchor;
+use crate::program::body::features::{FlowExpr, FlowFact, PAnchor, PCFNNode};
 use crate::program::model::calls::UpgradedBinding;
-use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine};
+use crate::program::model::symbol_table::SymbolTable;
+use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine, VarScope};
 use al_syntax::IdentifierFoldExt;
+use std::collections::HashMap;
 
 pub(crate) const DETECTOR: &str = "d37-validate-without-persist";
 
@@ -79,8 +99,14 @@ pub fn detect_d37(
     let mut skipped_parameter = 0u64;
     let mut skipped_trigger_rec = 0u64;
     let mut skipped_caller_owned_rec = 0u64;
+    let mut skipped_page_persists_rec = 0u64;
+    let mut skipped_global_handed_out = 0u64;
+    let mut skipped_global_persisted_elsewhere = 0u64;
     // Each routine's load points, built only for a receiver `Validate`, once.
     let mut load_points = LoadPointCache::default();
+    // ENG-751: built on first need, once. The owner rule finds a pageext's base page by name.
+    let mut symbols: Option<SymbolTable> = None;
+    let mut global_exits: Option<GlobalExits> = None;
     // A collided id's call sites, each with its LAST OWNING row (#160 step 11b
     // §4.6): `site_pick` reads that row's callee and bindings.
     let site_owners = crate::program::model::projection::site_owners(
@@ -123,6 +149,20 @@ pub fn detect_d37(
             // (platform) caller's job, not the trigger's.
             if is_platform_loaded_trigger_rec(routine, &op.record_variable_name) {
                 skipped_trigger_rec += 1;
+                continue;
+            }
+            // ENG-751: the implicit `Rec` of a page trigger after which the
+            // platform writes `Rec` itself (OnNewRecord, ...): d39's owner rule.
+            if routine.kind == "trigger"
+                && matches!(routine.object_type.as_str(), "Page" | "PageExtension")
+                && names_implicit_rec(routine, &op.record_variable_name)
+                && implicit_rec_persisted_by_owner(
+                    routine,
+                    ctx,
+                    symbols.get_or_insert_with(|| SymbolTable::build(&ws.objects, &[])),
+                )
+            {
+                skipped_page_persists_rec += 1;
                 continue;
             }
 
@@ -177,6 +217,25 @@ pub fn detect_d37(
                 skipped_caller_owned_rec += 1;
                 continue;
             }
+            // ENG-751: an object-global record outlives this routine; another
+            // exposed routine of its object hands the same global out or persists it.
+            if let Some(global) = op.record_variable_id.as_deref().filter(|id| {
+                routine
+                    .record_variables
+                    .iter()
+                    .any(|rv| rv.id.as_str() == *id && rv.scope == Some(VarScope::Global))
+            }) {
+                let exits =
+                    global_exits.get_or_insert_with(|| GlobalExits::build(&ws.routines, ctx));
+                if elsewhere(&exits.handed_out, global, &routine.id) {
+                    skipped_global_handed_out += 1;
+                    continue;
+                }
+                if elsewhere(&exits.persisted, global, &routine.id) {
+                    skipped_global_persisted_elsewhere += 1;
+                    continue;
+                }
+            }
 
             emit(routine, op, &mut findings, fp_index);
         }
@@ -193,7 +252,167 @@ pub fn detect_d37(
     stats.add_skip("parameter", skipped_parameter);
     stats.add_skip("triggerRec", skipped_trigger_rec);
     stats.add_skip("callerOwnedRec", skipped_caller_owned_rec);
+    stats.add_skip("pagePersistsRec", skipped_page_persists_rec);
+    stats.add_skip("globalHandedOut", skipped_global_handed_out);
+    stats.add_skip(
+        "globalPersistedElsewhere",
+        skipped_global_persisted_elsewhere,
+    );
     Ok(DetectorOutput::no_diag(findings, stats))
+}
+
+/// ENG-751: the object-global record variables (by their object-level id,
+/// `{object_id}/grv/{name}`) that an entry of their object hands out or persists,
+/// each with the ids of the routines that do. An entry is a trigger or a
+/// procedure that is not `local`; a `local` helper never counts.
+#[derive(Default)]
+struct GlobalExits<'m> {
+    handed_out: HashMap<&'m str, Vec<&'m str>>,
+    persisted: HashMap<&'m str, Vec<&'m str>>,
+}
+
+impl<'m> GlobalExits<'m> {
+    fn build(routines: &'m [ModelRoutine], ctx: &DetectorContext) -> Self {
+        let mut exits = Self::default();
+        // A by-var pass hands `G` out only to a callee of ANOTHER object: a helper of
+        // the same object (even a `local` one) keeps it inside (ENG-751 guard).
+        let object_of: HashMap<&str, &str> = routines
+            .iter()
+            .map(|r| (r.id.as_str(), r.object_id.as_str()))
+            .collect();
+        for s in routines {
+            if !s.body_available
+                || s.parse_incomplete
+                || (s.kind != "trigger" && s.access_modifier.as_deref() == Some("local"))
+            {
+                continue;
+            }
+            // The globals `s`'s names reach: the promoted rows (a record param or
+            // local of the name is never promoted), less one a scalar param or
+            // local of the name hides.
+            let globals: Vec<(&'m str, &'m str)> = s
+                .record_variables
+                .iter()
+                .filter(|rv| rv.scope == Some(VarScope::Global))
+                .filter(|rv| {
+                    !s.variables
+                        .own()
+                        .iter()
+                        .any(|v| v.name.eq_fold_identifier(&rv.name))
+                })
+                .map(|rv| (rv.name.as_str(), rv.id.as_str()))
+                .collect();
+            if globals.is_empty() {
+                continue;
+            }
+            let by_name = |name: &str| {
+                globals
+                    .iter()
+                    .find(|(n, _)| n.eq_fold_identifier(name))
+                    .map(|&(_, id)| id)
+            };
+            let by_id = |id: Option<&str>| {
+                globals
+                    .iter()
+                    .find(|&&(_, g)| Some(g) == id)
+                    .map(|&(_, g)| g)
+            };
+            let var_param = |name: &str| {
+                s.parameters
+                    .iter()
+                    .any(|p| p.is_var && p.name.eq_fold_identifier(name))
+            };
+            let mut out: Vec<&'m str> = Vec::new();
+            for op in &s.record_operations {
+                if PERSIST_OPS.contains(&op.op.as_str()) {
+                    if let Some(g) = by_id(op.record_variable_id.as_deref()) {
+                        exits.persisted.entry(g).or_default().push(&s.id);
+                    }
+                } else if (op.op == "Copy" || op.op == "TransferFields")
+                    && var_param(&field_key(&op.record_variable_name))
+                {
+                    // `R.Copy(G)` / `R.TransferFields(G)` into a `var` parameter `R`.
+                    out.extend(
+                        op.transfer_fields_source
+                            .as_deref()
+                            .and_then(|src| by_name(&field_key(src))),
+                    );
+                }
+            }
+            // `G` passed to a resolved `var` parameter of a routine in another object.
+            for cs in &s.call_sites {
+                let pick = crate::program::model::projection::site_pick(
+                    &ctx.graph,
+                    &s.id,
+                    &cs.id,
+                    &ctx.upgraded_bindings_by_callsite,
+                );
+                let other_object = pick
+                    .callee
+                    .is_some_and(|c| object_of.get(c).is_none_or(|o| *o != s.object_id.as_str()));
+                if !other_object {
+                    continue;
+                }
+                let up = pick.bindings;
+                for (i, b) in cs.argument_bindings.iter().enumerate() {
+                    let by_var = up.and_then(|u| u.get(i)).is_some_and(|u| {
+                        u.binding_resolution == "resolved" && u.callee_parameter_is_var
+                    });
+                    if by_var {
+                        out.extend(by_id(b.source_record_variable_id.as_deref()));
+                    }
+                }
+            }
+            // `exit(G)`, `R := G` into a `var` parameter `R`. A routine opaque to
+            // names (a `with`) may mean a field by `G`: nothing read from it.
+            if !s.names_opaque
+                && let Some(tree) = s.statement_tree.as_deref()
+            {
+                tree_hands_out(tree, &by_name, &var_param, &mut out);
+            }
+            for g in out {
+                exits.handed_out.entry(g).or_default().push(&s.id);
+            }
+        }
+        exits
+    }
+}
+
+/// The whole-value hand-outs of a global in the statement tree: `exit(G)` and a
+/// plain `R := G` with `R` a `var` parameter.
+fn tree_hands_out<'m>(
+    n: &PCFNNode,
+    global: &dyn Fn(&str) -> Option<&'m str>,
+    var_param: &dyn Fn(&str) -> bool,
+    out: &mut Vec<&'m str>,
+) {
+    match n.flow.as_deref() {
+        Some(FlowFact::Assign {
+            target: Some(t),
+            value: FlowExpr::Var(v),
+            compound: false,
+        }) if var_param(t.as_str()) => out.extend(global(v.as_str())),
+        Some(FlowFact::ExitValue {
+            expr: FlowExpr::Var(v),
+            ..
+        }) => out.extend(global(v.as_str())),
+        _ => {}
+    }
+    for c in n
+        .children
+        .iter()
+        .chain(n.else_children.iter())
+        .chain(n.condition_leaves.iter())
+        .flatten()
+    {
+        tree_hands_out(c, global, var_param, out);
+    }
+}
+
+/// Whether a routine other than `routine` is listed for `global`.
+fn elsewhere(map: &HashMap<&str, Vec<&str>>, global: &str, routine: &str) -> bool {
+    map.get(global)
+        .is_some_and(|rs| rs.iter().any(|r| *r != routine))
 }
 
 /// Iterate ops in source order on the same record var, after the Validate; the first
