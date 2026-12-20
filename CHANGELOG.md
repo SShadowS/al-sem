@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-413: truth checks run on the live DO workspace, `scripts/do-ws`)
+
+- `scripts/do-ws` prints the live DO workspace where truth checks run (whether a finding is
+  real: precision samples, true/false verdicts, detector admission, CentralGauge gap triage):
+  `$DO_WS`, else the one `DO-<commit>/Cloud` checkout in the kraken container; none or several
+  is a refusal (exit 2), never a guess. `scripts/do-ws --stamp <alsem>` prints the line every
+  verdict file starts with: the checkout's commit, the alsem version and a prefix of the
+  binary's sha256 (two builds of one version differ). The pinned CDO baseline stays for
+  speed, regression diffs, goldens and ratchets. No gate reads the live workspace (a tooling
+  test checks that only `do-ws` and `switch-baseline` name it).
+- `/triage-wave` defaults to the live workspace, stamps its verdicts and keeps public text to
+  ratios (no counts of the workspace's objects, findings or files, no names or paths from it).
+
+### Fixed (TLS-413)
+
+- `scripts/switch-baseline` no longer carries a private default path for `DO_WS`; it asks
+  `scripts/do-ws`.
+
 ### Fixed (ENG-743: d43 names only the tables the IsHandled guard actually skips)
 
 - `d43-event-ishandled-skip` reported, for a caller that checks `IsHandled` after raising an

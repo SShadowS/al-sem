@@ -13,7 +13,8 @@ set -u
 ROOT="${SWITCH_BASELINES:-U:/Git/al-sem-switch-baselines}"
 ALDUMP="${ALDUMP:-target/release-fast/aldump.exe}"
 CDO="${CDO_WS_PIN:-U:/Git/DO-cdo-baseline/Cloud}"
-DO_WS="${DO_WS:-U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud}"
+# The live DO workspace: $DO_WS, else scripts/do-ws's (TLS-413; no private path is written here).
+DO_WS="${DO_WS:-$("$(dirname "$0")/do-ws")}" || exit 2
 
 corpora() {
   echo "cdo|$CDO"

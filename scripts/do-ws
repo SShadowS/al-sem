@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: none reason=it only reads a folder name, git's HEAD there and an alsem --version; it builds and analyzes nothing
+# test-hooks: ALSEM_DO_WS_ROOT
+#
+# scripts/do-ws: the live DO workspace, where truth checks run (TLS-413, owner rule 2026-12-20).
+#
+#   scripts/do-ws                  print the workspace folder
+#   scripts/do-ws --stamp <alsem>  print `do=<commit> alsem=<version> alsem_sha256=<16 hex>`, the
+#                                  first line of every verdict file (live DO moves, so a verdict
+#                                  names what it read and which build judged it)
+#
+# The folder: $DO_WS when set, else the one /work/src/DO-*/Cloud (kraken names the checkout by
+# its commit, so the name moves; none or several is a refusal, exit 2). Truth checks (precision
+# samples, true/false verdicts, detector admission, CentralGauge gap triage) run here; the pinned
+# CDO baseline stays for speed, regression diffs, goldens and ratchets. No gate reads this: a
+# gate that judges speed or goldens must not depend on a workspace that moves.
+# Public text from a run here gives ratios only: no counts of the workspace's objects, findings
+# or files, no object names or paths.
+set -u
+say() { echo "do-ws: $*" >&2; }
+
+ws=${DO_WS:-}
+if [[ -z "$ws" ]]; then
+    root=${ALSEM_DO_WS_ROOT:-/work/src}
+    shopt -s nullglob
+    found=("$root"/DO-*/Cloud)
+    shopt -u nullglob
+    case ${#found[@]} in
+    1) ws=${found[0]} ;;
+    0) say "no live DO checkout ($root/DO-<commit>/Cloud) and DO_WS unset; ask kraken for one"; exit 2 ;;
+    *) say "several live DO checkouts under $root; set DO_WS to the one meant"; exit 2 ;;
+    esac
+fi
+[[ -d "$ws" && ( -f "$ws/app.json" || -d "$ws/.alpackages" ) ]] \
+    || { say "$ws is not an AL workspace (no app.json, no .alpackages)"; exit 2; }
+
+case "${1:-}" in
+"") echo "$ws" ;;
+--stamp)
+    [[ $# -eq 2 ]] || { say "usage: do-ws --stamp <alsem binary>"; exit 2; }
+    commit=$(git -C "$ws" rev-parse --verify HEAD 2>/dev/null) || { say "cannot read the commit of $ws"; exit 2; }
+    version=$("$2" --version 2>/dev/null | head -n 1) && [[ -n "$version" ]] \
+        || { say "cannot read the version of $2"; exit 2; }
+    # The version alone names no build (every build of a release says the same): its bytes do.
+    sum=$(sha256sum <"$2" | cut -c1-16) || { say "cannot read $2"; exit 2; }
+    echo "do=$commit alsem=${version// /_} alsem_sha256=$sum"
+    ;;
+*) say "usage: do-ws [--stamp <alsem binary>]"; exit 2 ;;
+esac
