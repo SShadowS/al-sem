@@ -14,7 +14,7 @@ agents:
     session_name: alsem-orchestrator
     start:
       - /kraken:kraken-join
-      - "/loop You are alsem-orchestrator. Do one sweep: read docs/Handoff/kraken-move.md if you have not in this session, keep the coord board in step with it on lanes engine, engine2 and tools, at most one task in progress per agent, about 10 to 20 tasks queued on engine2 (relaned per its section 7), one merge and one cdo-gate at a time, and the build budget and golden-family leases of its section 7. Its section 2 says start nothing without the owner's go-ahead: for those items file `kraken coord ask --to owner` once and keep the id, and at the start of each sweep check your ids with `kraken coord question <id>`."
+      - "/loop You are alsem-orchestrator. Do one sweep: read docs/Handoff/kraken-move.md if you have not in this session, keep the coord board in step with it on lanes engine, engine2, engine3, engine4 and tools, at most one task in progress per agent, about 10 to 20 tasks queued on engine2 (relaned per its section 7), one merge and one cdo-gate at a time, and the build budget and golden-family leases of its section 7. Its section 2 says start nothing without the owner's go-ahead: for those items file `kraken coord ask --to owner` once and keep the id, and at the start of each sweep check your ids with `kraken coord question <id>`."
   # L4, L5, detectors, lowerer: anything that moves goldens
   - name: lane-engine
     branch: alsem/lane-engine
@@ -30,6 +30,21 @@ agents:
     model: opus
     session_name: alsem-engine2
     coord_lane: engine2
+    start: [/kraken:kraken-join]
+  # third and fourth engine lanes (kraken decision on the owner's behalf, 2026-12-20): same scope
+  # and rules as lane-engine2; they build mostly on the server1 build host (scripts/build-host,
+  # TLS-414), since this container stays at 17 GB
+  - name: lane-engine3
+    branch: alsem/lane-engine3
+    model: opus
+    session_name: alsem-engine3
+    coord_lane: engine3
+    start: [/kraken:kraken-join]
+  - name: lane-engine4
+    branch: alsem/lane-engine4
+    model: opus
+    session_name: alsem-engine4
+    coord_lane: engine4
     start: [/kraken:kraken-join]
   # digest, CLI, outside consumers, docs
   - name: lane-tools
