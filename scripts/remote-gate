@@ -11,6 +11,15 @@
 #                                       what ci-steps' test step (or its `untimed` or
 #                                       `task` run) runs under ALSEM_REMOTE_GATE=1 (the
 #                                       count file is required for untimed and task)
+#   scripts/remote-gate --stage <gh|laptop|overflow|gh-wait> --in-run ...
+#                                       ⟨TLS-423⟩ one stage of ALSEM_REMOTE_GATE=gh, for
+#                                       `test` and `task`; ci-steps' github_attempt holds
+#                                       the order. `gh`: GitHub (75: no run could start; 3:
+#                                       two gates run there already, TLS-421). `laptop`: the
+#                                       laptop, as with no --stage. `overflow`: the laptop
+#                                       for a run GitHub had no place for, whose 75 means
+#                                       "wait for GitHub", never "run locally". `gh-wait`:
+#                                       wait for a place on GitHub; never 75
 #   scripts/remote-gate --commit <sha> <receipt file> <count file>
 #                                       ⟨TLS-299⟩ `run-task task` on that commit, with no
 #                                       working tree involved (merge-and-push's own gate
@@ -103,7 +112,7 @@ cap="${ALSEM_REMOTE_GATE_TIMEOUT_S:-3600}"
 
 usage() {
     echo "usage: scripts/remote-gate [untimed]   (ALSEM_REMOTE_GATE=1 scripts/ci-steps test|untimed)" >&2
-    echo "       scripts/remote-gate --in-run <tree> <receipt file> [untimed|task <count file>]" >&2
+    echo "       scripts/remote-gate [--stage gh|laptop|overflow|gh-wait] --in-run <tree> <receipt file> [untimed|task <count file>]" >&2
     echo "       scripts/remote-gate --commit <sha> <receipt file> <count file>" >&2
     exit 2
 }
@@ -125,7 +134,12 @@ fi
 if [[ "${1:-}" == --hold && $# == 3 && "$2" =~ ^[01]$ && "$3" =~ ^[1-9][0-9]{0,3}$ ]]; then
     exec "${ssh_cmd[@]}" "${hosts[$2]}" "hold $3"
 fi
-request=run-test count_file="" commit="" receipt=""
+request=run-test count_file="" commit="" receipt="" stage=laptop
+if [[ "${1:-}" == --stage ]]; then
+    [[ "${2:-}" =~ ^(gh|laptop|overflow|gh-wait)$ && "${3:-}" == --in-run ]] || usage
+    stage=$2
+    shift 2
+fi
 case "$#:${1:-}:${4:-}" in
     0::) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" test ;;
     1:untimed:) ALSEM_REMOTE_GATE=1 exec bash "$(dirname "$0")/ci-steps" untimed ;;
@@ -139,41 +153,32 @@ esac
 # ⟨TLS-299⟩ Nor is a run with nowhere to put its receipt.
 [[ -n "$receipt" ]] || usage
 [[ "$cap" =~ ^[1-9][0-9]*$ ]] || usage
+# GitHub runs only these two.
+gh_request=""
+case "$stage:$request" in
+    gh:run-test | gh-wait:run-test) gh_request=run-test ;;
+    "gh:run-task task" | "gh-wait:run-task task") gh_request=task ;;
+    gh:* | gh-wait:*) usage ;;
+esac
 
 say() { echo "remote-gate: $*" >&2; }
-# ⟨TLS-421⟩ Set while the laptop takes a run that GitHub's two-run limit turned away: the
-# laptop's 75 then goes back to GitHub's queue, never to a local run (the laptop may be
-# busy because cdo-speed holds it for a timing).
-overflow=""
-github_queue() { # <why the laptop did not take it>
-    local r=0
-    overflow=""
-    say "$1; waiting for a turn on GitHub"
-    # The laptop's attempt ends here (its flow mark), before the wait.
-    if ((${flow_on:-0})); then
-        flow_exiting=1
-        flow_finish 75
-        flow_on=0
-    fi
-    run_gh_gate --wait || r=$?
-    if ((r == 75)); then
-        say "neither GitHub nor the laptop could take this run: nothing was tested, and no local run is started; run it again"
-        r=1
-    fi
-    exit "$r"
-}
-run_gh_gate() { # [--wait]
-    "$(dirname "$0")/gh-gate" "$@" "$sha" "$claim" "$gsha" "$gh_request" "$receipt" ${count_file:+"$count_file"}
-}
+# This stage cannot test the tree: say why and what comes next, then 75 (ci-steps goes on
+# to that). ⟨TLS-421⟩ After GitHub's two-run limit that is never a local run (the laptop
+# may be busy because cdo-speed holds it for a timing), and after the wait for GitHub
+# nothing is left: exit 1.
 local_run() { # <why>
-    [[ -z "$overflow" ]] || github_queue "$1"
-    say "$1, running locally"
+    case "$stage" in
+        gh) say "$1; trying the laptop" ;;
+        laptop) say "$1, running locally" ;;
+        overflow) say "$1; waiting for a turn on GitHub" ;;
+        gh-wait)
+            say "$1: neither GitHub nor the laptop could take this run: nothing was tested, and no local run is started; run it again"
+            exit 1 ;;
+    esac
     exit 75
 }
 unavailable() { # <rc> <the reason: the output line that gives it, or empty>
-    [[ -z "$overflow" ]] || github_queue "laptop unavailable (rc $1)${2:+ (${2:0:200})}"
-    say "laptop unavailable (rc $1)${2:+ (${2:0:200})}, running locally"
-    exit 75
+    local_run "laptop unavailable (rc $1)${2:+ (${2:0:200})}"
 }
 
 if [[ -n "$commit" ]]; then
@@ -203,28 +208,22 @@ gtop="$(git -C "$grammar" rev-parse --show-toplevel 2>/dev/null)" || gtop=""
 gsha="$(git -C "$grammar" rev-parse --verify HEAD)" || local_run "cannot read the grammar's commit in $grammar"
 gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run "git status failed in $grammar"
 [[ -z "$gst" ]] || local_run "the grammar clone $grammar has uncommitted changes"
-# ⟨TLS-412⟩ ALSEM_REMOTE_GATE=gh: GitHub first (scripts/gh-gate) for `test` and `task` run
-# from ci-steps; its 75 (no GitHub run could start) goes on to the laptop below, and so does
-# its 3 (two gates run there already, ⟨TLS-421⟩: `overflow` above); any other exit is the run's own, receipt and count file written by gh-gate. Not for --commit
-# (merge-and-push's own gate stays the laptop's) nor `untimed`.
-if [[ "${ALSEM_REMOTE_GATE:-}" == gh && -z "$commit" ]]; then
-    gh_request=""
-    case "$request" in
-        run-test) gh_request=run-test ;;
-        "run-task task") gh_request=task ;;
+# ⟨TLS-412, TLS-423⟩ The GitHub stages (scripts/gh-gate): 75 (no run could start) and 3 (two
+# gates run there already, TLS-421) go back to ci-steps, which decides what comes next; any
+# other exit is the run's own, receipt and count file written by gh-gate. --commit
+# (merge-and-push's own gate) and `untimed` have no GitHub stage.
+if [[ -n "$gh_request" ]]; then
+    grc=0 wait_turn=()
+    [[ "$stage" != gh-wait ]] || wait_turn=(--wait)
+    "$(dirname "$0")/gh-gate" ${wait_turn[@]+"${wait_turn[@]}"} "$sha" "$claim" "$gsha" "$gh_request" \
+        "$receipt" ${count_file:+"$count_file"} || grc=$?
+    case "$stage:$grc" in
+        gh:3) say "GitHub is at its limit of gate runs" ;; # ci-steps says where it goes
+        *:75) local_run "no GitHub run could start (above)" ;;
+        # ssh's "lost" (a local run): never GitHub's answer.
+        *:255) grc=1 ;;
     esac
-    if [[ -n "$gh_request" ]]; then
-        grc=0
-        run_gh_gate || grc=$?
-        if ((grc == 3)); then
-            say "GitHub is at its limit of gate runs: this run goes to the laptop's gate container"
-            overflow=1
-        elif ((grc != 75)); then
-            exit "$grc"
-        else
-            say "no GitHub run could start (above): trying the laptop"
-        fi
-    fi
+    exit "$grc"
 fi
 # (An assume-unchanged or skip-worktree entry: ci-steps' remote_attempt runs locally
 # before it starts this, TLS-291 item 2; its hidden_flags is the one check.)

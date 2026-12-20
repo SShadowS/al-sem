@@ -41,9 +41,9 @@
 #   `untimed` there and only the steps untimed leaves out (clippy-windows, build,
 #   perf-bounds: x86) here, on the same tree (TLS-297). Each runs here whole when the
 #   laptop is unavailable (remote-gate's 75, or ssh's 255)
-# ⟨TLS-412⟩ ALSEM_REMOTE_GATE=gh: the same, but remote-gate tries GitHub first for `test`
-#   and `task` (scripts/gh-gate, gate.yml), and the laptop only when no GitHub run could
-#   start. `untimed` and `all`'s laptop part go to the laptop. A GitHub `task` receipt
+# ⟨TLS-412⟩ ALSEM_REMOTE_GATE=gh: the same, but `test` and `task` go to GitHub first
+#   (scripts/gh-gate, gate.yml), and to the laptop only when no GitHub run could start.
+#   ⟨TLS-423⟩ While it waits for GitHub no CDO timing waits for it (github_attempt). `untimed` and `all`'s laptop part go to the laptop. A GitHub `task` receipt
 #   counts task-lint's 6 steps (its test step is the suite); the stamp says `github`,
 #   the record is `gh-gate <date> run=<id> attempt=<n> sha= tree= grammar= request=task`.
 #
@@ -545,12 +545,67 @@ remote_attempt() { # [untimed|task <count file>]
         echo "ci-steps: no temp file for the laptop's receipt (mktemp failed), running locally" >&2
         return 75
     fi
-    "$(dirname "$0")/remote-gate" --in-run "$c" "$receipt_file" "$@" || r=$?
+    if github_first "${1:-test}"; then
+        github_attempt "$c" "$@" || r=$?
+    else
+        remote_stage laptop "$c" "$@" || r=$?
+    fi
     ((r != 0)) || take_receipt "${1:-run-test}" "$c"
     rm -f "$receipt_file"
     receipt_file=""
     ((r == 75 || r == 255)) || check_tested_tree
     return "$r"
+}
+
+remote_stage() { # <remote-gate's stage> <claimed tree> [untimed|task <count file>]
+    "$(dirname "$0")/remote-gate" --stage "$1" --in-run "$2" "$receipt_file" "${@:3}"
+}
+# ⟨TLS-423⟩ GitHub first, for `test` and `task` under ALSEM_REMOTE_GATE=gh. The order
+# (TLS-412, TLS-421): GitHub; when no run could start there (75), the laptop, then a local
+# run; when two gates run there already (3), the laptop (not while a timing runs here), then
+# a wait for a place on GitHub, never a local run. While it is on GitHub this run only waits (build_wait_begin), so no
+# timing waits for it, and it is not admitted before its first GitHub stage: it may start
+# under a timing. It is admitted before the laptop's stage, and before any local step
+# (admit_now, on the ways here that reach no laptop stage).
+github_attempt() { # <claimed tree> [task <count file>]
+    local r=0
+    github_stage gh "$@" || r=$?
+    case "$r" in
+        3)
+            # With a timing running, GitHub's queue at once: waiting there disturbs no
+            # timing, and the laptop's stage would first wait for this one to end.
+            if build_wait_try_end "GitHub" "ci-steps $step"; then
+                echo "ci-steps: this run goes to the laptop's gate container" >&2
+                r=0
+                remote_stage overflow "$@" || r=$?
+                ((r == 75 || r == 255)) || return "$r"
+            else
+                echo "ci-steps: a CDO timing runs here: waiting for a turn on GitHub" >&2
+            fi
+            r=0
+            github_stage gh-wait "$@" || r=$?
+            build_wait_over "GitHub"
+            return "$r" ;; # never 75 or 255 (a local run): remote-gate's gh-wait
+        75)
+            build_wait_end "GitHub" "ci-steps $step"
+            r=0
+            remote_stage laptop "$@" || r=$?
+            return "$r" ;;
+    esac
+    build_wait_over "GitHub"
+    return "$r"
+}
+github_stage() { # <gh|gh-wait> <claimed tree> [task <count file>]
+    build_wait_begin "GitHub"
+    nice "$(dirname "$0")/remote-gate" --stage "$1" --in-run "$2" "$receipt_file" "${@:3}"
+}
+github_first() { # <step or request>
+    [[ "${ALSEM_REMOTE_GATE:-}" == gh && ("$1" == test || "$1" == task) ]]
+}
+# ⟨TLS-423⟩ Before a local step of a run that skipped its first admission (github_first) and
+# reached no laptop stage; nothing for a run that is admitted already.
+admit_now() {
+    build_entry "ci-steps $step" || exit 1
 }
 
 # ⟨TLS-299⟩ The receipt in receipt_file, kept (receipt and its r_* fields) only when it
@@ -614,6 +669,7 @@ laptop_judged() { # <want> <where, for the verdict> [<headers, one a line>]
         ((rc != build_not_run_exit)) || rc=1 # ⟨TLS-325⟩ the gate's own 69 is a failure
         exit "$rc"
     fi
+    admit_now
     rc=0
     unset ALSEM_REMOTE_GATE
     export build_what="local fallback" # for build_slot_check's message, in every step
@@ -649,6 +705,7 @@ run_test() {
         local r=0
         remote_attempt || r=$?
         ((r == 75 || r == 255)) || return "$r"
+        admit_now
         build_what="local fallback" # for build_slot_check's message
     fi
     test_ready || return 1
@@ -1448,7 +1505,11 @@ if [[ "$in_run" != --in-run ]]; then
 fi
 # shellcheck source=build-entry
 source "$(dirname "$0")/build-entry" || exit 1
-build_entry "ci-steps${step:+ $step}" || exit 1
+# ⟨TLS-423⟩ A run that goes to GitHub first is admitted when it leaves it (github_attempt,
+# admit_now); a step of a run always checks here.
+if [[ "$in_run" == --in-run ]] || ! github_first "$step"; then
+    build_entry "ci-steps${step:+ $step}" || exit 1
+fi
 # ⟨TLS-199⟩ No step runs a test that may rewrite its expected result (it
 # refuses when a Cargo or nextest config would set a switch).
 clear_rewrite_switches ci-steps || exit 1

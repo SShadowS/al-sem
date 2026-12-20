@@ -53,6 +53,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/cdo-before-after` times nothing inside a build-host run, as it already did off x86-64.
   It waited for other lanes' builds there, up to 30 minutes, and then measured nothing.
 
+### Changed (TLS-423: a gate waiting on GitHub no longer holds up a CDO timing, nor waits for one)
+
+- `ALSEM_REMOTE_GATE=gh scripts/ci-steps task|test` says it only waits while it is on GitHub
+  (`cdo-slot quiet wait`, TLS-431), so a timing starts beside it. It may also start under a timing:
+  the slot guard lets exactly that command through, with the switch written out. Before it goes on
+  to the gate container or to a local step it is checked as any build start is, and waits there for
+  a timing that runs by then.
+- `ci-steps` now holds the order GitHub, gate container, GitHub's queue; `remote-gate` runs one of
+  them per call (`--stage`). The order is unchanged, but a third gate that finds a timing running
+  goes straight to GitHub's queue. A run that cannot be sent to GitHub (a changed
+  grammar clone, for one) now says "trying the laptop", whose own check then decides; an exit 255
+  from the GitHub gate is a failure, never a local run.
+
 ### Fixed (TLS-415: a cdo-slot test failed on a host reached over ssh)
 
 - `cdo_slot_gate_entry_refuses_what_it_cannot_check` faked a timing record without the taker's
