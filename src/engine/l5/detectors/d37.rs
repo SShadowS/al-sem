@@ -68,6 +68,7 @@ use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::{FlowExpr, FlowFact, PAnchor, PCFNNode, PCallee};
 use crate::program::model::calls::UpgradedBinding;
+use crate::program::model::role::Role;
 use crate::program::model::symbol_table::SymbolTable;
 use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine, VarScope};
 use al_syntax::IdentifierFoldExt;
@@ -239,7 +240,12 @@ pub fn detect_d37(
             // routine of its object that hands the same global out or persists it
             // (with no load of it before) DOWNGRADES the finding and is named in it.
             let mut witness = None;
+            // Only in the workspace's own code: a dependency routine's call-site facts
+            // (the var helpers that may reload G: Base App's `SalesLine.AsmToOrderExists(
+            // AsmHeader)` before `TempAsmHeader := AsmHeader`) are not all there, so a
+            // dependency finding keeps its full weight (ENG-751 BA, live workspace).
             if after == After::Nothing
+                && resolved.routine_role(routine) == Role::Primary
                 && let Some(global) = op.record_variable_id.as_deref().filter(|id| {
                     routine
                         .record_variables

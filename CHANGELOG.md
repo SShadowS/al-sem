@@ -45,7 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it (`G.Modify` / `G.Insert`; `downgradedPersistedElsewhere`) with no load or reset of the
   global before that point. The two routines run in an order only the caller decides, so the
   finding's root cause names that routine and says the caller may save the record, and a
-  second evidence step points at it. Its id and fingerprint do not change. `R.Copy(G)`, a
+  second evidence step points at it. Its id and fingerprint do not change. The downgrade
+  applies to the workspace's own code only: a dependency routine's findings keep `medium`,
+  because the facts that rule a witness out there (a `var` helper that may reload the global
+  first) are not all built for dependency code (ENG-769). `R.Copy(G)`, a
   `var` pass of the global to another object, a `local` helper, the validating routine's own
   hand-out, another variable of the same table, and a global used nowhere else keep the
   finding at `medium`.
