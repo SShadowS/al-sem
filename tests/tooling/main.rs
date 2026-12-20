@@ -129,6 +129,9 @@ pub(crate) fn stamp_grammar(repo: &std::path::Path, named: &str, types: &str) {
 // cdo-before-after runs cdo-speed, which reads /proc.
 #[cfg(target_os = "linux")]
 mod before_after;
+// The stub server1 runs `taskset`, `flock` and reads /proc/meminfo: Linux only.
+#[cfg(target_os = "linux")]
+mod build_host;
 #[cfg(unix)]
 mod cdo_slot;
 #[cfg(unix)]
