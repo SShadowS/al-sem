@@ -13,17 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   real: precision samples, true/false verdicts, detector admission, CentralGauge gap triage):
   `$DO_WS`, else the one `DO-<commit>/Cloud` checkout in the kraken container; none or several
   is a refusal (exit 2), never a guess. `scripts/do-ws --stamp <alsem>` prints the line every
-  verdict file starts with: the checkout's commit, the alsem version and a prefix of the
-  binary's sha256 (two builds of one version differ). The pinned CDO baseline stays for
-  speed, regression diffs, goldens and ratchets. No gate reads the live workspace (a tooling
-  test checks that only `do-ws` and `switch-baseline` name it).
+  verdict file starts with: the checkout's commit, whether its tracked files are edited, a hash
+  of its git-ignored packages, the alsem version and a prefix of the binary's sha256 (two
+  builds of one version differ). It refuses a folder that is not the top (or the top's
+  `Cloud/`) of its own git checkout, and says when `$DO_WS` overrides the search. The pinned
+  CDO baseline stays for speed, regression diffs, goldens and ratchets. No gate reads the live
+  workspace (a tooling test checks that only `do-ws` and `switch-baseline` run it or read
+  `DO_WS`).
 - `/triage-wave` defaults to the live workspace, stamps its verdicts and keeps public text to
   ratios (no counts of the workspace's objects, findings or files, no names or paths from it).
 
 ### Fixed (TLS-413)
 
-- `scripts/switch-baseline` no longer carries a private default path for `DO_WS`; it asks
-  `scripts/do-ws`.
+- `scripts/switch-baseline` no longer carries a private default path for `DO_WS`; `dump` asks
+  `scripts/do-ws` (on Windows, set `DO_WS`), and `compare` reads only the saved dumps.
 
 ### Fixed (ENG-743: d43 names only the tables the IsHandled guard actually skips)
 

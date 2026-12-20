@@ -9,7 +9,7 @@
 #                                  first line of every verdict file (live DO moves, so a verdict
 #                                  names what it read and which build judged it)
 #
-# The folder: $DO_WS when set, else the one /work/src/DO-*/Cloud (kraken names the checkout by
+# The folder: $DO_WS when set, else the one DO-*/Cloud under /work/src (kraken names the checkout by
 # its commit, so the name moves; none or several is a refusal, exit 2). Truth checks (precision
 # samples, true/false verdicts, detector admission, CentralGauge gap triage) run here; the pinned
 # CDO baseline stays for speed, regression diffs, goldens and ratchets. No gate reads this: a
@@ -20,6 +20,8 @@ set -u
 say() { echo "do-ws: $*" >&2; }
 
 ws=${DO_WS:-}
+# A stale DO_WS (an old checkout, the pinned baseline) would be used silently: say it is used.
+[[ -n "$ws" ]] && say "DO_WS set: using $ws, not the search"
 if [[ -z "$ws" ]]; then
     root=${ALSEM_DO_WS_ROOT:-/work/src}
     shopt -s nullglob
@@ -38,12 +40,27 @@ case "${1:-}" in
 "") echo "$ws" ;;
 --stamp)
     [[ $# -eq 2 ]] || { say "usage: do-ws --stamp <alsem binary>"; exit 2; }
+    # The checkout's own repository: the workspace or its parent (DO's repo holds Cloud/), never
+    # a repository above it that happens to contain a copied folder.
+    top=$(git -C "$ws" rev-parse --show-toplevel 2>/dev/null) \
+        && real=$(realpath "$ws") && [[ "$top" == "$real" || "$top" == "$(dirname "$real")" ]] \
+        || { say "$ws is not the top (or the top's Cloud/) of its own git checkout"; exit 2; }
     commit=$(git -C "$ws" rev-parse --verify HEAD 2>/dev/null) || { say "cannot read the commit of $ws"; exit 2; }
-    version=$("$2" --version 2>/dev/null | head -n 1) && [[ -n "$version" ]] \
-        || { say "cannot read the version of $2"; exit 2; }
+    # Tracked edits move the input without moving the commit; .alpackages is gitignored, so its
+    # .app files (names and bytes) are hashed apart.
+    st=$(git -C "$ws" status --porcelain --untracked-files=no 2>/dev/null) \
+        || { say "cannot read the git status of $ws"; exit 2; }
+    dirty=0; [[ -z "$st" ]] || dirty=$(wc -l <<<"$st")
+    pk=$(cd "$ws" && find .alpackages -type f -name '*.app' -print0 2>/dev/null | sort -z \
+        | xargs -0 -r sha256sum | sha256sum) && pk=${pk:0:16} && [[ "$pk" =~ ^[0-9a-f]{16}$ ]] \
+        || { say "cannot hash the packages of $ws"; exit 2; }
+    bin=$(command -v -- "$2") || { say "no binary $2"; exit 2; }
+    version=$("$bin" --version 2>/dev/null | head -n 1)
+    [[ -n "$version" ]] || { say "cannot read the version of $bin"; exit 2; }
     # The version alone names no build (every build of a release says the same): its bytes do.
-    sum=$(sha256sum <"$2" | cut -c1-16) || { say "cannot read $2"; exit 2; }
-    echo "do=$commit alsem=${version// /_} alsem_sha256=$sum"
+    sum=$(sha256sum <"$bin" 2>/dev/null) && sum=${sum:0:16} && [[ "$sum" =~ ^[0-9a-f]{16}$ ]] \
+        || { say "cannot hash $bin"; exit 2; }
+    echo "do=$commit dirty=$dirty packages=$pk alsem=${version// /_} alsem_sha256=$sum"
     ;;
 *) say "usage: do-ws [--stamp <alsem binary>]"; exit 2 ;;
 esac

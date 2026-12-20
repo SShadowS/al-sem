@@ -45,6 +45,9 @@ fn checkout(root: &Path, name: &str) -> String {
         .to_string()
 }
 
+/// The packages field of a workspace with no `.app` (sha256 of empty input, 16 hex).
+const EMPTY: &str = "e3b0c44298fc1c14";
+
 #[test]
 fn do_ws_finds_the_one_live_checkout_and_stamps_it() {
     let t = tempfile::tempdir().unwrap();
@@ -78,17 +81,67 @@ fn do_ws_finds_the_one_live_checkout_and_stamps_it() {
     assert_eq!(
         out,
         format!(
-            "do={commit} alsem=al-sem_9.9.9 alsem_sha256={}\n",
+            "do={commit} dirty=0 packages={EMPTY} alsem=al-sem_9.9.9 alsem_sha256={}\n",
             &sum[..16]
         )
     );
+    let stamp = || {
+        let (code, out, err) = do_ws(
+            &["--stamp", bin.to_str().unwrap()],
+            &[("ALSEM_DO_WS_ROOT", root_s)],
+        );
+        assert_eq!(code, Some(0), "{err}");
+        out
+    };
+    // The gitignored packages: a package added moves the stamp, and only its packages field.
+    std::fs::create_dir_all(ws.join(".alpackages")).unwrap();
+    std::fs::write(ws.join(".alpackages/a.app"), "one").unwrap();
+    let with_pkg = stamp();
+    assert!(!with_pkg.contains(EMPTY), "{with_pkg}");
+    let pkg_field = with_pkg.split(' ').nth(2).unwrap();
+    assert_eq!(
+        with_pkg.replace(pkg_field, &format!("packages={EMPTY}")),
+        out
+    );
+    std::fs::write(ws.join(".alpackages/a.app"), "two").unwrap();
+    assert_ne!(stamp(), with_pkg, "a package's bytes");
+    std::fs::remove_dir_all(ws.join(".alpackages")).unwrap();
+    // A tracked edit: dirty=1, same commit.
+    std::fs::write(ws.join("app.json"), "{\"x\": 1}\n").unwrap();
+    assert_eq!(stamp(), out.replace("dirty=0", "dirty=1"));
+    std::fs::write(ws.join("app.json"), "{}\n").unwrap();
+    assert_eq!(stamp(), out);
     // A rebuilt binary with the same version stamps differently.
     std::fs::write(&bin, "#!/bin/sh\necho 'al-sem 9.9.9'\n# rebuilt\n").unwrap();
-    let (_, out2, _) = do_ws(
+    let (code, out2, err) = do_ws(
         &["--stamp", bin.to_str().unwrap()],
         &[("ALSEM_DO_WS_ROOT", root_s)],
     );
-    assert_ne!(out, out2, "two builds, one stamp");
+    assert_eq!(code, Some(0), "{err}");
+    let sum2 =
+        String::from_utf8(Command::new("sha256sum").arg(&bin).output().unwrap().stdout).unwrap();
+    assert_ne!(sum, sum2);
+    assert_eq!(
+        out2,
+        format!(
+            "do={commit} dirty=0 packages={EMPTY} alsem=al-sem_9.9.9 alsem_sha256={}\n",
+            &sum2[..16]
+        ),
+        "two builds, one stamp"
+    );
+
+    // A workspace folder copied into some other repository: its commit is not DO's.
+    let other = t.path().join("other");
+    let inner = other.join("deep/DO-cccc3333/Cloud");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(inner.join("app.json"), "{}\n").unwrap();
+    crate::git::run(&other, &["init", "-q", "-b", "master"]);
+    let (code, out3, err) = do_ws(
+        &["--stamp", bin.to_str().unwrap()],
+        &[("DO_WS", inner.to_str().unwrap())],
+    );
+    assert_eq!((code, out3.as_str()), (Some(2), ""), "{err}");
+    assert!(err.contains("is not the top"), "{err}");
 
     // Several: refused, never a guess.
     checkout(&root, "bbbb2222");
@@ -116,7 +169,16 @@ fn do_ws_finds_the_one_live_checkout_and_stamps_it() {
 #[test]
 fn no_gate_reads_the_live_do_workspace() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
-    let mut readers: Vec<String> = Vec::new();
+    // A bare DO_WS (not CDO_WS or ENFORCE_CDO_WS) on a code line.
+    let bare = |l: &str| {
+        l.match_indices("DO_WS").any(|(i, _)| {
+            !l[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let (mut runs, mut reads): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     for e in std::fs::read_dir(&dir).unwrap() {
         let p = e.unwrap().path();
         if !p.is_file() {
@@ -125,13 +187,19 @@ fn no_gate_reads_the_live_do_workspace() {
         let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
         };
-        if text
-            .lines()
-            .any(|l| !l.trim_start().starts_with('#') && l.contains("do-ws"))
-        {
-            readers.push(p.file_name().unwrap().to_string_lossy().into_owned());
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        let code = || text.lines().filter(|l| !l.trim_start().starts_with('#'));
+        if code().any(|l| l.contains("do-ws")) {
+            runs.push(name.clone());
+        }
+        if code().any(bare) {
+            reads.push(name);
         }
     }
-    readers.sort();
-    assert_eq!(readers, ["do-ws", "switch-baseline"]);
+    runs.sort();
+    reads.sort();
+    assert_eq!(runs, ["do-ws", "switch-baseline"]);
+    // gate-env lists the name (it reads nothing); cdo-gate names it to REFUSE it in a pass
+    // record's environment.
+    assert_eq!(reads, ["cdo-gate", "do-ws", "gate-env", "switch-baseline"]);
 }

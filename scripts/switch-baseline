@@ -13,8 +13,9 @@ set -u
 ROOT="${SWITCH_BASELINES:-U:/Git/al-sem-switch-baselines}"
 ALDUMP="${ALDUMP:-target/release-fast/aldump.exe}"
 CDO="${CDO_WS_PIN:-U:/Git/DO-cdo-baseline/Cloud}"
-# The live DO workspace: $DO_WS, else scripts/do-ws's (TLS-413; no private path is written here).
-DO_WS="${DO_WS:-$("$(dirname "$0")/do-ws")}" || exit 2
+# The live DO workspace: $DO_WS, else scripts/do-ws's (TLS-413; no private path is written here;
+# on Windows set DO_WS). Only `dump` reads it; `compare` reads the saved dumps alone.
+DO_WS="${DO_WS:-}"
 
 corpora() {
   echo "cdo|$CDO"
@@ -28,6 +29,7 @@ corpora() {
 case "${1:-}" in
   dump)
     label="${2:?label}"
+    [ -n "$DO_WS" ] || DO_WS=$("$(dirname "$0")/do-ws") || exit 2
     fail=0
     while IFS='|' read -r name ws; do
       "$ALDUMP" --switch-dump "$ws" "$ROOT/$name/$label" > /dev/null || { echo "FAILED: $name"; fail=1; }
