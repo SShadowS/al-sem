@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-422: CLAUDE.md describes the GitHub lane gate and the server1 build host)
+
+- CLAUDE.md has two new bullets: lane gates run on GitHub first (TLS-412), and builds and tests run
+  on server1 with `scripts/build-host run` (TLS-414). Eight passages that still named the
+  Snapdragon's gate container as the only trusted gate, or as where lanes send their tests, now
+  name both. Docs only.
+
 ### Fixed (TLS-420: concurrent `scripts/build-host` runs no longer collide on server1)
 
 - Every lane builds against one grammar commit, and often one alsem commit, so runs started
