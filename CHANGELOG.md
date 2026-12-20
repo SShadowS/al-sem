@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-427: `mc` in the kraken image)
+
+- `.kraken/Dockerfile` installs Midnight Commander (`mc`) in a layer of its own.
+
+### Changed (TLS-424: example code replaced; the privacy scan says when no partner names are checked)
+
+- While its partner list is empty, `scripts/privacy-scan` ends its verdict line with "partner names
+  NOT checked", and `scripts/gh-gate` prints that line before it pushes. Both were silent about it.
+
 ### Fixed (TLS-415: a cdo-slot test failed on a host reached over ssh)
 
 - `cdo_slot_gate_entry_refuses_what_it_cannot_check` faked a timing record without the taker's
