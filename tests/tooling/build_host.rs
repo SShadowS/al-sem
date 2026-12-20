@@ -26,14 +26,21 @@ case "$*" in *git-receive-pack*)
     if [ "$n" -lt "${SSH_PUSH_FAILS:-0}" ]; then
         echo $((n + 1)) > "$STUB_DIR/push-fails"
         echo "remote: fatal: SHA1 COLLISION FOUND (stub)" >&2; exit 1
-    fi ;;
+    fi
+    tap="$STUB_DIR/sent.$(date +%s%N)" ;;
 esac
 while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done
 shift
 cd "$FAKE_HOME" || exit 255
 # In a session of its own, as sshd starts it: a kill of the client's group never reaches it.
-HOME="$FAKE_HOME" setsid -w bash -c "$*"
-rc=$?
+# A push's input is kept (`sent.*`): the objects it sent.
+if [ -n "${tap:-}" ]; then
+    tee "$tap" | HOME="$FAKE_HOME" setsid -w bash -c "$*"
+    rc=${PIPESTATUS[1]}
+else
+    HOME="$FAKE_HOME" setsid -w bash -c "$*"
+    rc=$?
+fi
 case "${SSH_DROP_RUN:-}:$*" in 1:*"build-host 'run'"*) exit 255 ;; esac
 exit $rc
 "#;
@@ -485,9 +492,13 @@ fn a_killed_client_leaves_nothing_on_server1() {
         &["run", "--cdo", "--lane", "l2", "--", "touch", "ran"],
     );
     let waits = h.run_id("waits");
-    until(
-        "it waits for the CDO slot, its lane and run slot taken",
-        &|| !h.free("lane-l2.lock") && !h.free("build0.lock") && !h.free("build1.lock"),
+    until("it waits for the CDO slot with its lane taken", &|| {
+        !h.free("lane-l2.lock")
+    });
+    // TLS-436: waiting for the CDO slot it holds no run place.
+    assert!(
+        h.free("build0.lock") || h.free("build1.lock"),
+        "a run waiting for the CDO slot holds no run place"
     );
     kill(waiting.0.id().to_string(), "-KILL");
     until("the waiting run is gone", &|| marked(&waits).is_empty());
@@ -786,4 +797,139 @@ fn nothing_ran_is_75_and_bad_arguments_are_2() {
         let after = std::fs::read_to_string(h.path("ssh-calls")).unwrap_or_default();
         assert_eq!(calls, after, "{bad:?} called ssh");
     }
+}
+
+/// A client running `sh -c <script> sh <dir> <name>` in lane `name`, after `extra` flags.
+fn job(h: &Host, name: &str, extra: &[&str], script: &str) -> crate::cdo_slot::Reap {
+    let dir = h.path("t").display().to_string();
+    let mut args = vec!["run"];
+    args.extend_from_slice(extra);
+    args.extend(["--lane", name, "--", "sh", "-c", script, "sh", &dir, name]);
+    h.client(name, &args)
+}
+
+/// ⟨TLS-436⟩ A `--cdo` run waiting for the CDO slot holds no run place: with one `--cdo` run
+/// going and a second waiting, a plain run of another lane starts at once.
+#[test]
+fn a_run_waiting_for_the_cdo_slot_holds_no_place() {
+    let h = Host::new();
+    std::fs::create_dir_all(h.path("t")).unwrap();
+    let up = "touch \"$1/$2\"; sleep 300";
+    let _x = job(&h, "x", &["--cdo"], up);
+    until("x runs", &|| h.path("t/x").exists());
+    let _y = job(&h, "y", &["--cdo"], up);
+    until("y waits for the CDO slot", &|| !h.free("lane-y.lock"));
+    let _z = job(&h, "z", &[], up);
+    until("a plain run starts beside them", &|| h.path("t/z").exists());
+    assert!(!h.path("t/y").exists(), "y never had the CDO slot");
+}
+
+/// ⟨TLS-436⟩ A `--cdo` run that has the CDO slot gets the next free place before plain runs
+/// that came after it. Both places are held by plain runs; `b` takes the CDO slot and waits;
+/// `d` and `e` come later; one place frees: `b` runs first. (Without the rule the three race;
+/// plain runs ask five times as often, so a break of it fails about 10 times in 11.)
+#[test]
+fn a_cdo_slot_holder_gets_the_next_place() {
+    let h = Host::new();
+    std::fs::create_dir_all(h.path("t")).unwrap();
+    // Each run writes what it saw there when it began, then its own name.
+    let seen = "ls \"$1\" > \"$1/$2.seen\"; touch \"$1/$2\"";
+    let long = format!("{seen}; sleep 300");
+    let a = job(&h, "a", &[], &long);
+    let _c = job(&h, "c", &[], &long);
+    until("both places held", &|| {
+        h.path("t/a").exists() && h.path("t/c").exists()
+    });
+    let _b = job(&h, "b", &["--cdo"], seen);
+    until("b has the CDO slot", &|| !h.free("cdo.lock"));
+    let _d = job(&h, "d", &[], seen);
+    let _e = job(&h, "e", &[], seen);
+    until("d and e wait", &|| {
+        !h.free("lane-d.lock") && !h.free("lane-e.lock")
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(!h.path("t/b").exists(), "precondition: b waits for a place");
+    kill(format!("-{}", a.0.id()), "-KILL");
+    until("b ran", &|| h.path("t/b").exists());
+    let before_b = std::fs::read_to_string(h.path("t/b.seen")).unwrap();
+    assert!(
+        !before_b.lines().any(|l| l == "d" || l == "e"),
+        "a plain run went first: {before_b}"
+    );
+    until("d and e ran after it", &|| {
+        h.path("t/d").exists() && h.path("t/e").exists()
+    });
+}
+
+/// The objects in each push this test's ssh saw, oldest first (0 for no pack).
+fn pushed_objects(h: &Host) -> Vec<u32> {
+    let mut files: Vec<_> = std::fs::read_dir(h.dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("sent.")
+        })
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|f| {
+            let b = std::fs::read(f).unwrap();
+            b.windows(12)
+                .find(|w| &w[..8] == b"PACK\0\0\0\x02")
+                .map_or(0, |w| u32::from_be_bytes(w[8..12].try_into().unwrap()))
+        })
+        .collect()
+}
+
+/// ⟨TLS-437⟩ Each bare repo keeps `refs/keep/<lane>` at what the lane ran last, through the
+/// sweep, so a push sends only what server1 lacks: a second run of the same commit sends no
+/// object at all. The kept ref follows a new commit.
+#[test]
+fn a_push_sends_only_what_server1_lacks() {
+    let h = Host::new();
+    let keep = |r: &str| {
+        let out = crate::git::run(
+            &h.path(r),
+            &["for-each-ref", "--format=%(objectname)", "refs/keep/repo"],
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let head = || {
+        let out = crate::git::run(&h.repo, &["rev-parse", "HEAD"]);
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let (code, text) = h.run(&["run", "--", "true"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let first = pushed_objects(&h);
+    assert!(
+        first.len() == 2 && first.iter().all(|n| *n > 0),
+        "precondition: {first:?}"
+    );
+    assert_eq!(keep("home/work/alsem.git"), head());
+    assert_eq!(keep("home/work/grammar.git"), h.grammar);
+
+    let (code, text) = h.run(&["run", "--", "true"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        pushed_objects(&h)[2..],
+        [0, 0],
+        "the second run sent objects again"
+    );
+
+    std::fs::write(h.repo.join("new.txt"), "x").unwrap();
+    crate::git::run(&h.repo, &["add", "new.txt"]);
+    crate::git::run(&h.repo, &["commit", "-qm", "next"]);
+    let (code, text) = h.run(&["run", "--", "true"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        keep("home/work/alsem.git"),
+        head(),
+        "the kept ref follows the lane"
+    );
+    assert_eq!(h.build_refs(), "", "refs/build/* left on server1");
 }
