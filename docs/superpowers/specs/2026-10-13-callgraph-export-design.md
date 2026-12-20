@@ -553,10 +553,12 @@ arrives with Stage C.
 `docs/superpowers/specs/2026-11-06-dependency-callers-design.md`). The edge is an arm of a
 catalogued **configured-dispatch** site: a `case` whose arms the engine resolves as ordinary
 static calls, but whose arm runs only when configuration rows select it. The catalog is
-engine-owned and versioned (`impact_graph::configured_dispatch::CATALOG`, version 1); its one
-entry is Base Application's `Workflow Response Handling::ExecuteResponse`, the arm labels, arm
-bodies and `else` body of its `case WorkflowResponse."Function Name"` (which workflow response
-runs after which workflow event is written in `Workflow Step Instance` rows). The edge's `kind`,
+engine-owned and versioned (`impact_graph::configured_dispatch::CATALOG`, version 2); its one
+entry is Base Application's `Workflow Response Handling::ExecuteResponse`, the arm bodies and
+`else` body of its `case WorkflowResponse."Function Name"` (which workflow response runs after
+which workflow event is written in `Workflow Step Instance` rows). A call in an arm's **label**
+(`PostDocumentCode():`) is not marked: the case evaluates labels to choose its arm, so it is
+ordinary code (ENG-782; before it, labels were marked too). The edge's `kind`,
 `via` and `confidence` are the site's own and unchanged: the condition is a **label** on a real
 code path, never a statement that it cannot run. Like every condition it is unioned when sites
 of equal confidence collapse onto one `(caller, callee, kind)`, so an edge carries it when any of

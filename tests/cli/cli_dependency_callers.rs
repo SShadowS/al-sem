@@ -75,20 +75,16 @@ fn the_export_labels_the_catalogued_arms_and_nothing_else() {
         }
     }
     let er = "Workflow Response Handling::ExecuteResponse".to_string();
-    let expected: BTreeSet<(String, String)> = [
-        "DoNothingCode",
-        "DoNothing",
-        "PostCode",
-        "PostIt",
-        "OnExecuteWorkflowResponse",
-    ]
-    .iter()
-    .map(|r| (er.clone(), format!("Workflow Response Handling::{r}")))
-    .collect();
+    // ENG-762 F6: the arm bodies and the else body; never a case label
+    // (`DoNothingCode()`, `PostCode()` run on every dispatch).
+    let expected: BTreeSet<(String, String)> = ["DoNothing", "PostIt", "OnExecuteWorkflowResponse"]
+        .iter()
+        .map(|r| (er.clone(), format!("Workflow Response Handling::{r}")))
+        .collect();
     // The export prunes to paths between workspace routines: an arm that
-    // leads to none (DoNothing, the label functions) may be pruned with its
-    // node. Every labelled edge is an expected one, and PostIt's (on the
-    // path to the workspace subscriber) is there.
+    // leads to none (DoNothing) may be pruned with its node. Every labelled
+    // edge is an expected one, and PostIt's (on the path to the workspace
+    // subscriber) is there.
     assert!(
         labelled.is_subset(&expected),
         "only ExecuteResponse's arm edges carry the condition: {labelled:?}"
@@ -116,7 +112,7 @@ fn the_probe_lists_the_catalogued_case_and_the_catalog_status() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],
-        "catalog 1: Workflow Response Handling::ExecuteResponse matched (Base Application 1.0.0.0)"
+        "catalog 2: Workflow Response Handling::ExecuteResponse matched (Base Application 1.0.0.0)"
     );
     assert!(
         lines.iter().any(|l| l
@@ -185,7 +181,7 @@ fn query_touches_up_lists_the_callers_through_dependency_code() {
     assert_eq!(td["engine"], "reverse-walk");
     assert_eq!(td["feasibility"], "notChecked");
     assert_eq!(td["limited"], Value::Null);
-    assert_eq!(td["catalog"]["version"], "1");
+    assert_eq!(td["catalog"]["version"], "2");
     assert_eq!(td["catalog"]["entries"][0]["status"], "matched");
     let list = td["list"].as_array().unwrap();
     let rows: Vec<(String, String, u64)> = list

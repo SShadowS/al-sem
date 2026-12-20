@@ -206,6 +206,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hand-out, another variable of the same table, and a global used nowhere else keep the
   finding at `medium`.
 
+### Fixed (ENG-782: a configured-dispatch case label is code)
+
+- The configured-dispatch catalog (Base App's `Workflow Response Handling::ExecuteResponse`)
+  labelled a call in a `case` label (`PostDocumentCode()`) as `configuredDispatch`. The case
+  evaluates labels to choose its arm, whatever is configured, so they are code. Now only a call inside an arm's
+  body or the `else` body is configured.
+- The call's line and column decide it, where only the line did. So when code shares a line
+  with an arm's body, each call keeps its own class: the label before it, the next arm, a
+  loop's `until` after the `case`. A `case` that shares a line with other code is no longer a
+  catalog mismatch; a `case` whose scrutinee depends on `#if` now is.
+- **Consumer notice (`alsem graph`, schema `al-sem.callgraph`, version unchanged; read by
+  bc-dev-mcp).** An edge from the dispatcher to a function called in a case label no longer
+  carries the condition `configuredDispatch`. The edge, its `kind`, `via` and `confidence` stay
+  as they were. A reader that ranks configured edges lower now ranks these as ordinary code. The
+  condition on an edge means that at least one of its calls is configured: when a label and an
+  arm body call the same function with equal confidence, the one edge keeps it.
+- `alsem impact`, `query touches` (up) and explain's callers read the same mark: a caller that
+  reaches a label's function only through the dispatcher now counts as code, not as
+  configuration-dependent. The `--configured-dispatch-candidates` probe counts arm-body calls
+  only, and no longer calls a `case` nested in an arm catalogued.
+- The catalog's version is now 2 (was 1) wherever an output names it (`query touches`, explain,
+  the probe): a change of which calls of an entry's `case` are configured counts as a catalog
+  change.
+- The catalog match builds declaration nodes only for a file that holds a matching routine.
+
 ### Fixed (ENG-743: d43 names only the tables the IsHandled guard actually skips)
 
 - `d43-event-ishandled-skip` reported, for a caller that checks `IsHandled` after raising an

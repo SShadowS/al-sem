@@ -381,15 +381,15 @@ impl<'a> Builder<'a> {
         // A catalogued configured-dispatch arm (design r2 §4.3): a label in
         // the conditions mask; boundary, `via` and confidence stay the site's.
         if let (Key::Routine(r), Some(a)) = (&from, line)
-            && let Some(region) = self.inp.facts.configured.get(r)
-            && let Some(arm) = region.arm_at(a.start_line)
+            && let Some((entry, arm)) =
+                super::configured_dispatch::configured_arm(&self.inp.facts.configured, r, a.start())
         {
             site.conditions |=
                 condition_mask([super::configured_dispatch::CONDITION].iter().copied());
             self.sited.configured_arms.push((
                 self.sited.sites.len() as u32,
                 super::sited::ConfiguredArm {
-                    entry: region.entry,
+                    entry,
                     label: arm.label.as_str().into(),
                 },
             ));

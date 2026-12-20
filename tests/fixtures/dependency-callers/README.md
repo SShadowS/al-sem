@@ -32,9 +32,10 @@ codeunit's own run of its `OnRun`, not a call of a procedure named `Run`.)
 
 `Workflow Response Handling.ExecuteResponse` has the catalogued signature `(var
 Variant: Variant; ResponseWorkflowStepInstance: Record "Workflow Step Instance";
-xVariant: Variant)`. The configured region is its case's arm labels (`DoNothingCode()`,
-`PostCode()`), arm bodies and `else` body (`OnExecuteWorkflowResponse`); its first call,
-`OnBeforeExecuteResponse`, is outside the case and not labelled.
+xVariant: Variant)`. The configured region is its case's arm bodies (`DoNothing`, `PostIt`)
+and `else` body (`OnExecuteWorkflowResponse`). The label calls (`DoNothingCode()`,
+`PostCode()`) run to choose the arm, so they are code (ENG-762 F6), and so is its first call,
+`OnBeforeExecuteResponse`, outside the case.
 
 Ids 52800-52999. Nothing here is compiled; the engine reads the source only. The apps
 sit in `ws/` and `dep/` (no root `app.json`), so `ids_parent_baseline` does not
