@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-415: a cdo-slot test failed on a host reached over ssh)
+
+- `cdo_slot_gate_entry_refuses_what_it_cannot_check` faked a timing record without the taker's
+  start time, which every real record has. Under an ssh login (`scripts/build-host`) the test has
+  an ancestor it may not read (`sshd`), and without that time `cdo-slot` can't rule it out, so it
+  answered "cannot tell". The record is now complete, and the test makes one ancestor unreadable
+  on every host, so it also covers the rule that skips such a process. `cdo-slot` is unchanged.
+
 ### Fixed (TLS-420: concurrent `scripts/build-host` runs no longer collide on server1)
 
 - Every lane builds against one grammar commit, and often one alsem commit, so runs started
