@@ -139,6 +139,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/build-host status`: one line (cores, GB free, the slots, the lanes there).
 - Tests: `build_host::*`, with a stub `ssh` whose "server1" is a scratch home folder.
 
+### Fixed (ENG-750: a dependency table known only from symbols gets its keys)
+
+- A table loaded from a dependency's `SymbolReference.json` reached the model with no keys:
+  the symbols list them, and the symbol reader parsed them, but the model row was built with
+  none. So no detector could see such a table's primary key. d42 kept its primary-key fields
+  (always loaded) in what a callee needs, and fired on a `SetLoadFields` narrow that already
+  sufficed (seen on Base Application's `Customer` in live DO); d10 read such a table's keys as
+  not known.
+- The model now holds the table's ENABLED keys, in declared order: a key whose `Enabled`
+  property is `0` or `false` (any case) is left out, so the primary key is the first enabled
+  key. Members resolve as a source table's do: a declared field by name (any case), a system
+  field by its fixed number, and a name that matches no field is kept as an unresolved member,
+  never dropped (ENG-217). The symbol reader keeps every key with its flag.
+- Expected effect: detectors reading a dependency table's keys now see them. A workspace
+  table extension's key on such a table no longer stands in for its primary key.
+- Tests: `symbol_keys_reach_the_abi_with_their_enabled_flag`,
+  `dep_table_keys_are_its_enabled_keys_resolved`, and the CLI row
+  `cli_eng750_d42_dep_keys::d42_excludes_a_symbol_only_tables_primary_key`.
+
 ### Changed (TLS-405: `cdo-gate` records nothing when `TMPDIR` is inside a walked folder, and says so up front)
 
 - When `TMPDIR` (by its real path, so through a symlink too) is inside the CDO workspace's

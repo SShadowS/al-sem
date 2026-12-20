@@ -14,19 +14,17 @@
 //!
 //! ORDERING (R2.5a Rev 2 #4): every nested collection preserves SymbolReference
 //! array order — `parameters`, `attributes_parsed`, attribute `args`, table
-//! `fields` (Fields[] order), key resolved field-ids (the key's FieldNames[]
-//! order). NO HashMap iteration leaks into output: field-name → id resolution
-//! uses a `BTreeMap` keyed by lowercased name, but emission walks the ordered
-//! `field_names` Vec, so output order is the JSON's. Tables collect into a
+//! `fields` (Fields[] order), `keys` (Keys[] order, each key's FieldNames[]
+//! order; resolved to field ids by `abi_rows::dep_table_to_l3`). NO HashMap
+//! iteration leaks into output. Tables collect into a
 //! `BTreeMap<i64, _>` keyed by object number (al-sem uses `Map<number,Table>`
 //! and emits `[...values()]` in insertion order; with distinct table numbers a
 //! BTreeMap by number is deterministic and matches).
 
 use crate::engine::deps::symbol_reference::{AbiRoutine, SymbolReferenceAbi};
 use crate::engine::ids::{
-    self, CanonicalRoutineKey, ParamSpec, encode_field_id, encode_key_id, encode_object_id,
-    encode_table_id, sha256_hex, sha256_of_strings, to_stable_field_id, to_stable_object_id,
-    to_stable_table_id,
+    self, CanonicalRoutineKey, ParamSpec, encode_field_id, encode_object_id, encode_table_id,
+    sha256_hex, sha256_of_strings, to_stable_field_id, to_stable_object_id, to_stable_table_id,
 };
 use crate::program::attributes::AttributeInfo;
 use al_syntax::IdentifierFoldExt;
@@ -97,13 +95,15 @@ pub struct ProjectedField {
     pub access: Option<String>,
 }
 
-/// A projected dependency key (resolved field-id list, in FieldNames[] order).
+/// A projected dependency key, as the symbols declare it (ENG-750). The model
+/// resolves the names and numbers the enabled keys (`abi_rows::dep_table_to_l3`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectedKey {
-    pub id: String,
-    pub physical_table_id: String,
-    pub declaring_object_id: String,
-    pub fields: Vec<String>,
+    pub name: String,
+    /// The members' field names as the symbols write them, in declared order.
+    pub field_names: Vec<String>,
+    /// [`super::symbol_reference::AbiKey::enabled`].
+    pub enabled: bool,
 }
 
 /// A projected dependency table.
@@ -334,26 +334,13 @@ pub fn project_abi_to_index(abi: &SymbolReferenceAbi, app_guid: &str) -> Project
             })
             .collect();
 
-        // field-name (lowercased) → field id, for key resolution. BTreeMap is used
-        // only as a lookup; key emission walks the ORDERED field_names Vec.
-        let fields_by_name: BTreeMap<String, String> = fields
-            .iter()
-            .map(|f| (f.name.fold_identifier(), f.id.clone()))
-            .collect();
-
         let keys: Vec<ProjectedKey> = t
             .keys
             .iter()
-            .enumerate()
-            .map(|(index, k)| ProjectedKey {
-                id: encode_key_id(&table_id, index),
-                physical_table_id: table_id.clone(),
-                declaring_object_id: object_id.clone(),
-                fields: k
-                    .field_names
-                    .iter()
-                    .filter_map(|n| fields_by_name.get(&n.fold_identifier()).cloned())
-                    .collect(),
+            .map(|k| ProjectedKey {
+                name: k.name.clone(),
+                field_names: k.field_names.clone(),
+                enabled: k.enabled,
             })
             .collect();
 

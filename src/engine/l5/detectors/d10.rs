@@ -412,9 +412,8 @@ fn watched_set(
                 .map(|v| v.into_iter().map(str::to_string).collect())
                 .ok_or("a key member does not resolve")
         };
-    // Review r1 (Opus P2-1): the primary key is the table's own first key. A table loaded from
-    // symbols has no key rows, but a table extension's key is merged into it: that is no
-    // primary key.
+    // Review r1 (Opus P2-1): the primary key is the table's own first key. A table extension's
+    // key merged into a table is no primary key (a symbol table's own keys come first, ENG-750).
     let pk = own_primary_key(table).ok_or("the table's keys are not known")?;
     let mut out: BTreeSet<String> = key_ids(pk)?.into_iter().collect();
     for o in r

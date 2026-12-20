@@ -6,11 +6,13 @@
 //! parameters become record variables so the temp-state rules see them.
 
 use crate::engine::deps::projection::{ProjectedObject, ProjectedRoutine, ProjectedTable};
+use crate::engine::ids::{encode_field_id, encode_key_id};
 use crate::program::body::scope::{ts_known, ts_param_dependent};
 use crate::program::model::workspace::{
-    ModelEntities, ModelField, ModelObject, ModelPageControl, ModelParameter, ModelRoutine,
-    ModelTable, PageControlKind, RoutineVariables,
+    ModelEntities, ModelField, ModelKey, ModelObject, ModelPageControl, ModelParameter,
+    ModelRoutine, ModelTable, PageControlKind, RoutineVariables, SYSTEM_FIELDS,
 };
+use al_syntax::IdentifierFoldExt;
 
 /// Convert one projected dep object into the L3 object shape (identical to the
 /// native source path's `ModelObject`). The dep object carries the same identity
@@ -110,6 +112,44 @@ fn dep_field_to_l3(f: &crate::engine::deps::projection::ProjectedField) -> Model
     }
 }
 
+/// ENG-750: the table's ENABLED keys as the model's keys, in declared order and
+/// numbered among themselves, so the primary key (index 0) is the first enabled
+/// key. Members resolve as a source table's do (`workspace.rs`'s table
+/// indexing): a declared field by folded name, else a system field by its fixed
+/// number, else kept as `None` (ENG-217).
+fn dep_keys_to_l3(t: &ProjectedTable) -> Vec<ModelKey> {
+    t.keys
+        .iter()
+        .filter(|k| k.enabled)
+        .enumerate()
+        .map(|(index, k)| {
+            let members: Vec<String> = k.field_names.iter().map(|n| n.fold_identifier()).collect();
+            ModelKey {
+                id: encode_key_id(&t.id, index),
+                fields: members
+                    .iter()
+                    .map(|name| {
+                        t.fields
+                            .iter()
+                            .find(|f| f.name.fold_identifier() == *name)
+                            .map(|f| f.id.clone())
+                            .or_else(|| {
+                                SYSTEM_FIELDS
+                                    .iter()
+                                    .find(|(lc, _, _)| lc == name)
+                                    .map(|(_, _, n)| encode_field_id(&t.id, *n))
+                            })
+                    })
+                    .collect(),
+                members,
+                declared_by: None,
+                // A symbol carries the compiled key: one build.
+                conditional: false,
+            }
+        })
+        .collect()
+}
+
 /// Convert one projected dep table into the L3 table shape.
 pub(crate) fn dep_table_to_l3(t: &ProjectedTable) -> ModelTable {
     ModelTable {
@@ -118,9 +158,7 @@ pub(crate) fn dep_table_to_l3(t: &ProjectedTable) -> ModelTable {
         table_number: t.table_number,
         name: t.name.clone(),
         fields: t.fields.iter().map(dep_field_to_l3).collect(),
-        // Dep (.app symbol) tables carry no parsed keys (the ABI projection does
-        // not expose them); the cli-b snapshot corpus is source-only anyway.
-        keys: Vec::new(),
+        keys: dep_keys_to_l3(t),
         // Task 6 (G7, RV-4): forward the ABI `TableType = Temporary` marker so the
         // merged-whole `resolve()` table-level override (Task 4) upgrades a record var
         // typed on this dep table to Known(true) — native+ABI shape parity.
@@ -332,5 +370,71 @@ pub(crate) fn append_dep_entities(
             .copied()
             .unwrap_or("");
         workspace.routines.push(dep_routine_to_l3(r, object_type));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::deps::projection::project_abi_to_index;
+    use crate::engine::deps::symbol_reference::parse_symbol_reference;
+
+    /// ENG-750: a symbol-only table's model keys are its ENABLED keys, numbered
+    /// among themselves (the PK is the first enabled key), with members
+    /// resolved to field ids: a declared field by folded name, a system field
+    /// by its fixed number, an unknown name kept as `None` (ENG-217).
+    #[test]
+    fn dep_table_keys_are_its_enabled_keys_resolved() {
+        let json = r#"{"AppId":"g","Name":"D","Publisher":"p","Version":"1.0.0.0",
+            "Tables":[{"Id":18,"Name":"Customer",
+              "Fields":[{"Id":1,"Name":"No.","TypeDefinition":{"Name":"Code"}},
+                        {"Id":2,"Name":"Name","TypeDefinition":{"Name":"Text"}}],
+              "Keys":[{"Name":"Key0","FieldNames":["Name"],"Properties":[{"Name":"Enabled","Value":"0"}]},
+                      {"Name":"Key1","FieldNames":["no."]},
+                      {"Name":"Key2","FieldNames":["Name"],"Properties":[{"Name":"Enabled","Value":"false"}]},
+                      {"Name":"Key3","FieldNames":["Name","SystemModifiedAt","Gone"]}]}]}"#;
+        let abi = parse_symbol_reference(json);
+        assert_eq!(abi.error, None);
+        let projected = project_abi_to_index(&abi, "app");
+        let table = dep_table_to_l3(&projected.tables[0]);
+        type KeyRow<'a> = (&'a str, Vec<Option<&'a str>>, Vec<&'a str>, bool);
+        let keys: Vec<KeyRow> = table
+            .keys
+            .iter()
+            .map(|k| {
+                (
+                    k.id.as_str(),
+                    k.fields.iter().map(Option::as_deref).collect(),
+                    k.members.iter().map(String::as_str).collect(),
+                    k.declared_by.is_none(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (
+                    "app/table/18/key/0",
+                    vec![Some("app/table/18/1")],
+                    vec!["no."],
+                    true
+                ),
+                (
+                    "app/table/18/key/1",
+                    vec![
+                        Some("app/table/18/2"),
+                        Some("app/table/18/2000000003"),
+                        None
+                    ],
+                    vec!["name", "systemmodifiedat", "gone"],
+                    true
+                ),
+            ]
+        );
+        assert_eq!(
+            table.keys[1].resolved(),
+            None,
+            "an unknown member is no shorter key"
+        );
     }
 }
