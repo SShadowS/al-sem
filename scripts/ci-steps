@@ -26,6 +26,8 @@
 #   fmt | clippy | clippy-windows | clippy-shipped | clippy-dev | clippy-dev-all | gen-syntax | locale | test | build | perf-bounds | gate-env | gate-inert
 #   affected-filter — task-affected's path map alone: paths on stdin, the filter out (tests)
 #   task   — the per-task gate: fmt, clippy-dev, gen-syntax, locale, gate-env, gate-inert, test
+#   task-lint — ⟨TLS-412⟩ `task` without its test step, its verdict tagged
+#            (`ci-steps: PASS (task-lint, 6 steps)`): what gate.yml runs beside the suite
 #   task-affected — `task` with only the tests the changed paths can reach (inner loop),
 #                   and only clippy-dev's all-features pass (clippy-dev-all)
 #   all    — the same steps as CI (ci.yml); with scripts/cdo-gate it is the branch gate
@@ -39,6 +41,11 @@
 #   `untimed` there and only the steps untimed leaves out (clippy-windows, build,
 #   perf-bounds: x86) here, on the same tree (TLS-297). Each runs here whole when the
 #   laptop is unavailable (remote-gate's 75, or ssh's 255)
+# ⟨TLS-412⟩ ALSEM_REMOTE_GATE=gh: the same, but remote-gate tries GitHub first for `test`
+#   and `task` (scripts/gh-gate, gate.yml), and the laptop only when no GitHub run could
+#   start. `untimed` and `all`'s laptop part go to the laptop. A GitHub `task` receipt
+#   counts task-lint's 6 steps (its test step is the suite); the stamp says `github`,
+#   the record is `gh-gate <date> run=<id> attempt=<n> sha= tree= grammar= request=task`.
 #
 # ⟨TLS-294⟩ An `untimed` pass is never an `all` pass. It writes no gate-passed record
 # (record_gate_pass; merge-and-push trusts one), its verdict names it (`ci-steps: PASS
@@ -109,6 +116,10 @@ run_id="$$.$RANDOM$RANDOM"
 # ⟨TLS-299⟩ This run's validated laptop receipt (remote_attempt), its fields, and the
 # temp file remote-gate writes it to (removed on every end).
 receipt="" r_repo="" r_sha="" r_tree="" r_grammar="" r_request="" receipt_file=""
+# ⟨TLS-412⟩ Where it ran (laptop or github) and, for github, the run and its attempt.
+r_source="" r_run="" r_attempt=""
+# ⟨TLS-412⟩ Is a remote gate asked for (1: the laptop; gh: GitHub, then the laptop)?
+remote_on() { [[ "${ALSEM_REMOTE_GATE:-}" == 1 || "${ALSEM_REMOTE_GATE:-}" == gh ]]; }
 
 # ⟨TLS-261⟩ The run's verdict line (see the header). <failed...> in step order.
 # Its status is the echo's: a verdict that could not be written writes no stamp.
@@ -127,6 +138,7 @@ verdict() { # <steps run> [<failed step>...]
 # ⟨TLS-294⟩ An `untimed` run's every verdict (PASS, FAILED, stopped, VOID) names it.
 run_tag=""
 [[ "$step" != untimed ]] || run_tag="untimed, "
+[[ "$step" != task-lint ]] || run_tag="task-lint, "
 
 # ⟨TLS-261⟩ The gate stamp (scripts/tree-stamp; the pre-commit hook skips its
 # golden run on that exact tree), written only when the tree did not change
@@ -323,7 +335,7 @@ finish() { # <steps run> [<failed step>...]
     fi
     f="$("$(dirname "$0")/tree-stamp" --path)" || return 0
     write_claimed "$stamp_start" "$f" \
-        "$r_tree laptop repo=$r_repo sha=$r_sha grammar=$r_grammar request=$r_request run=$run_id"
+        "$r_tree $r_source repo=$r_repo sha=$r_sha grammar=$r_grammar request=$r_request run=$run_id"
 }
 
 # ⟨TLS-291 item 2, in TLS-297; r1⟩ The first assume-unchanged (lowercase `git ls-files
@@ -527,7 +539,8 @@ remote_attempt() { # [untimed|task <count file>]
     fi
     # ⟨TLS-299⟩ remote-gate's receipt goes here; it is read only after an exit 0, and
     # the file goes on every end (exit_verdict too), so none reaches a local run.
-    receipt="" receipt_file="$(mktemp -t alsem-receipt.XXXXXX)" || receipt_file=""
+    receipt="" r_source="" r_run="" r_attempt=""
+    receipt_file="$(mktemp -t alsem-receipt.XXXXXX)" || receipt_file=""
     if [[ -z "$receipt_file" ]]; then
         echo "ci-steps: no temp file for the laptop's receipt (mktemp failed), running locally" >&2
         return 75
@@ -546,10 +559,14 @@ remote_attempt() { # [untimed|task <count file>]
 take_receipt() { # <request: run-test|untimed|task> <claimed tree>
     local line
     line="$(cat "$receipt_file" 2>/dev/null)" || line=""
-    if [[ "$line" =~ ^repo=([^[:space:]]+)\ sha=([0-9a-f]{40})\ tree=([0-9a-f]{40})\ grammar=([0-9a-f]{40})\ request=(run-test|untimed|task)$ ]] \
-        && [[ "${BASH_REMATCH[3]}" == "$2" && "${BASH_REMATCH[5]}" == "$1" ]]; then
+    # ⟨TLS-412⟩ scripts/gh-gate's receipt adds where it ran; only `test` and `task` run there.
+    if [[ "$line" =~ ^repo=([^[:space:]]+)\ sha=([0-9a-f]{40})\ tree=([0-9a-f]{40})\ grammar=([0-9a-f]{40})\ request=(run-test|untimed|task)(\ source=github\ run=([1-9][0-9]*)\ attempt=([1-9][0-9]*))?$ ]] \
+        && [[ "${BASH_REMATCH[3]}" == "$2" && "${BASH_REMATCH[5]}" == "$1" ]] \
+        && [[ -z "${BASH_REMATCH[6]}" || "$1" != untimed ]]; then
         receipt=$line r_repo=${BASH_REMATCH[1]} r_sha=${BASH_REMATCH[2]} r_tree=${BASH_REMATCH[3]}
         r_grammar=${BASH_REMATCH[4]} r_request=${BASH_REMATCH[5]}
+        r_source=laptop r_run="" r_attempt=""
+        [[ -z "${BASH_REMATCH[6]}" ]] || r_source=github r_run=${BASH_REMATCH[7]} r_attempt=${BASH_REMATCH[8]}
         return 0
     fi
     echo "ci-steps: the laptop passed, but its receipt is not remote-gate's for '$1' on ${2:-no tree} ('$line'): no stamp or record" >&2
@@ -628,7 +645,7 @@ run_test() {
     # says which) the suite runs here. Its green is this step's: the stamp is written
     # as above. ⟨r1⟩ The laptop must attest the claimed tree (the one a pass stamps),
     # else the tree now when there is no claim (then nothing is stamped).
-    if [[ "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
+    if remote_on; then
         local r=0
         remote_attempt || r=$?
         ((r == 75 || r == 255)) || return "$r"
@@ -1350,8 +1367,14 @@ record_gate_pass() { # <tree id taken before the run>
     claim_holds "$1" || return 0
     dir="$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed"
     tmp="$dir/.$1.$run_id"
-    mkdir -p "$dir" && printf 'task %s laptop repo=%s sha=%s tree=%s grammar=%s request=task run=%s\n' \
-        "$(date -Iseconds)" "$r_repo" "$r_sha" "$r_tree" "$r_grammar" "$run_id" > "$tmp" || {
+    # ⟨TLS-412⟩ A GitHub run's record names the run: merge-and-push trusts its form.
+    if [[ "$r_source" == github ]]; then
+        mkdir -p "$dir" && printf 'gh-gate %s run=%s attempt=%s sha=%s tree=%s grammar=%s request=task\n' \
+            "$(date -Iseconds)" "$r_run" "$r_attempt" "$r_sha" "$r_tree" "$r_grammar" > "$tmp"
+    else
+        mkdir -p "$dir" && printf 'task %s laptop repo=%s sha=%s tree=%s grammar=%s request=task run=%s\n' \
+            "$(date -Iseconds)" "$r_repo" "$r_sha" "$r_tree" "$r_grammar" "$run_id" > "$tmp"
+    fi || {
         rm -f "$tmp"
         return 0
     }
@@ -1461,18 +1484,29 @@ case "$step" in
     # The per-task inner loop: `task` with only the tests the
     # change can reach. The whole suite still runs in `task` and `all`.
     # ⟨TLS-261⟩ task-affected writes no gate stamp: it runs no `test` step.
-    task-affected | task)
+    task-affected | task | task-lint)
         ran=0 failed=() steps=(fmt clippy-dev gen-syntax locale gate-env gate-inert test)
-        [[ "$step" == task ]] || steps=(fmt clippy-dev-all gen-syntax locale gate-env gate-inert task-affected-tests)
+        [[ "$step" != task-affected ]] || steps=(fmt clippy-dev-all gen-syntax locale gate-env gate-inert task-affected-tests)
+        [[ "$step" != task-lint ]] || unset 'steps[-1]'
         tree_before="$(clean_tree_id)" || tree_before=""
         # ⟨TLS-297⟩ Under ALSEM_REMOTE_GATE=1 the laptop runs `task` whole (`run-task
         # task`); its PASS line must count server1's steps. A pass records `task`
-        # (finish), as a local run does.
-        if [[ "$step" == task && "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
+        # (finish), as a local run does. ⟨TLS-412⟩ Under =gh GitHub may run it instead:
+        # its receipt then counts task-lint's steps (all but `test`; the suite passed
+        # beside it, gh-gate checked), and those headers.
+        if [[ "$step" == task ]] && remote_on; then
             laptop_run task
-            if laptop_judged "${#steps[@]}" "on the laptop" "$(printf '=== ci-steps: %s ===\n' "${steps[@]}")"; then
-                run_tag="on the laptop, "
-                finish "$m"
+            want=("${steps[@]}") where="on the laptop"
+            if [[ "$r_source" == github ]]; then
+                unset 'want[-1]'
+                where="on GitHub"
+            elif [[ "${ALSEM_REMOTE_GATE:-}" == gh && -z "$r_source" ]]; then
+                # No receipt: either side's red (its own lines above say which).
+                where="on GitHub or the laptop"
+            fi
+            if laptop_judged "${#want[@]}" "$where" "$(printf '=== ci-steps: %s ===\n' "${want[@]}")"; then
+                run_tag="$where, "
+                finish "${#steps[@]}"
                 exit 0
             fi
         fi
@@ -1535,7 +1569,7 @@ case "$step" in
         [[ "$step" != untimed ]] || pre=("${keep[@]}")
         tree_before="$(clean_tree_id)" || tree_before=""
         on_laptop=""
-        if [[ "${ALSEM_REMOTE_GATE:-}" == 1 ]]; then
+        if remote_on; then
             laptop_run untimed
             where="untimed, on the laptop"
             [[ "$step" == untimed ]] || where="the laptop's untimed"

@@ -145,6 +145,9 @@ mod elf_stub;
 #[cfg(unix)]
 mod flow_mark;
 mod gate_scripts;
+// bash, flock-free; libc::kill for its TERM test.
+#[cfg(unix)]
+mod gh_gate;
 #[cfg(target_os = "linux")]
 mod instr_count;
 #[cfg(target_os = "linux")]
@@ -155,6 +158,8 @@ mod nextest_groups;
 mod nightly_pick;
 mod nightly_publish;
 mod perf_probe;
+#[cfg(unix)]
+mod privacy_scan;
 #[cfg(target_os = "linux")]
 mod prune_worktrees;
 #[cfg(unix)]

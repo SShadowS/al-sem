@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: none reason=it pushes one ref and waits on GitHub; it builds and tests nothing here
+# scripts/gh-gate — ⟨TLS-412⟩ a lane's gate run on GitHub (.github/workflows/gate.yml),
+# run by scripts/remote-gate first under ALSEM_REMOTE_GATE=gh, never by hand.
+#
+#   scripts/gh-gate <sha> <tree> <grammar sha> <run-test|task> <receipt file> [<count file>]
+#
+# <sha> is the commit remote-gate would send to the laptop (HEAD, or a commit of the
+# claimed tree on HEAD), <tree> its tree, <grammar sha> the grammar clone's commit. The
+# count file is required for `task`.
+#
+# The owner's yes (q-20261220T010957-cea2bada): pushes to refs/gate/* only, each deleted
+# after its run, and dispatches of gate.yml on master; never a branch, master or a tag.
+#   1. Every commit the push would publish (origin's master to <sha>) passes
+#      scripts/privacy-scan, or nothing is pushed (exit 1; a scan that cannot run: 75).
+#   2. At most 2 gate runs at once: a third waits (within the cap).
+#   3. A journal line in <git common dir>/gh-gate/<nonce>, then the push of <sha> to
+#      refs/gate/<sha>/<nonce> (that ref only: no tags, no hook), then the dispatch of
+#      gate.yml on master with the nonce in its run name.
+#   4. The run is found by its exact name, on master, as master's commit before or after
+#      the dispatch. None within 5 minutes: the ref is deleted and this exits 75 (no run
+#      exists, so the laptop may run it instead).
+#   5. From here there is no fallback. Green only when: the API says the run is gate.yml,
+#      workflow_dispatch, on master, success, every required job a success; the cache
+#      probe key the run tried to save (`cache-mode: read`'s live proof) does not exist;
+#      exactly one `gate-receipt` artifact whose contract this script knows, every field
+#      equal to what was sent, and its last line `TESTED <sha> <tree>`.
+#   6. The receipt (remote-gate's form plus `source=github run=<id> attempt=<n>`) and,
+#      for task, the count file: task-lint's step count and its step headers.
+# The ref is deleted on every end (EXIT, INT, TERM, HUP; a signal also cancels the run);
+# a journal whose process is gone, or older than 6 h, is cleaned up by the next run.
+#
+# Exits: 0 green; 75 GitHub unavailable before any run existed (remote-gate falls back to
+# the laptop); 1 red or a refusal; 2 usage. Tests put stub `gh` and `git` first on PATH.
+# test-hooks: ALSEM_GH_GATE_TIMEOUT_S ALSEM_GH_GATE_FIND_S ALSEM_GH_GATE_POLL_S
+set -uo pipefail
+
+repo_slug=SShadowS/al-sem
+workflow=gate.yml
+cap="${ALSEM_GH_GATE_TIMEOUT_S:-5400}"
+find_s="${ALSEM_GH_GATE_FIND_S:-300}"
+poll_s="${ALSEM_GH_GATE_POLL_S:-30}"
+max_runs=2
+
+usage() {
+    echo "usage: scripts/gh-gate <sha> <tree> <grammar sha> <run-test|task> <receipt file> [<count file>]" >&2
+    exit 2
+}
+(($# == 5 || $# == 6)) || usage
+sha=$1 claim=$2 gsha=$3 request=$4 receipt=$5 count_file=${6:-}
+[[ "$sha" =~ ^[0-9a-f]{40}$ && "$claim" =~ ^[0-9a-f]{40}$ && "$gsha" =~ ^[0-9a-f]{40}$ ]] || usage
+case "$request" in
+    run-test) kind="test" ;;
+    task) kind="task"; [[ -n "$count_file" ]] || usage ;;
+    *) usage ;;
+esac
+for n in "$cap" "$find_s" "$poll_s"; do [[ "$n" =~ ^[1-9][0-9]*$ ]] || usage; done
+
+say() { echo "gh-gate: $*" >&2; }
+unavailable() { # <why>: no run exists; the laptop may run it
+    say "GitHub unavailable ($1); trying the laptop"
+    exit 75
+}
+red() { # <why>
+    say "$1: not green"
+    exit 1
+}
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)" || unavailable "no temp folder"
+ghr_call_s=60
+ghr_log="$tmp/gh.log"
+# shellcheck source=gh-run
+source "$here/gh-run" || unavailable "cannot read scripts/gh-run"
+deadline=$((SECONDS + cap))
+
+# The repository: origin, fetch and push, is exactly the pinned one, with no URL rewrite.
+url_ok() { [[ "$1" =~ ^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)SShadowS/al-sem(\.git)?/?$ ]]; }
+fetch_url="$(git config --get remote.origin.url)" || fetch_url=""
+push_url="$(git remote get-url --push origin 2>/dev/null)" || push_url=""
+url_ok "$fetch_url" && url_ok "$push_url" || unavailable "origin is not $repo_slug on GitHub"
+rw="$(git config --get-regexp '^url\..*\.(push)?insteadof$')" && [[ -n "$rw" ]] \
+    && unavailable "git config rewrites URLs ($(head -n 1 <<<"$rw"))"
+command -v gh >/dev/null || unavailable "no gh"
+ghr_call auth status >/dev/null 2>&1 || unavailable "gh is not logged in"
+
+common="$(git rev-parse --git-common-dir)" && common="$(realpath "$common")" || unavailable "no git common dir"
+jdir="$common/gh-gate"
+mkdir -p "$jdir" || unavailable "cannot make $jdir"
+
+# The reaper: a journal whose writer is gone, or 6 h old, names a ref that may still
+# exist. Delete it under its lease; drop the journal when it is gone.
+for j in "$jdir"/*; do
+    [[ -f "$j" ]] || continue
+    read -r jpid jsha jref jstart <"$j" 2>/dev/null || continue
+    if kill -0 "$jpid" 2>/dev/null && ((EPOCHSECONDS - jstart < 21600)); then continue; fi
+    rc=0
+    ghr_delete_ref "$PWD" "$push_url" "$jref" "$jsha" || rc=$?
+    ((rc == 1)) || rm -f "$j"
+done
+
+# 1. The privacy scan of every commit the push would publish.
+master_before="$(timeout -k 5 60 git ls-remote "$fetch_url" refs/heads/master | cut -f 1)"
+[[ "$master_before" =~ ^[0-9a-f]{40}$ ]] || unavailable "cannot read origin's master"
+git cat-file -e "$master_before^{commit}" 2>/dev/null \
+    || timeout -k 5 120 git fetch --quiet --no-tags --no-write-fetch-head --refmap= "$fetch_url" refs/heads/master 2>>"$ghr_log" \
+    || unavailable "cannot fetch origin's master"
+# ⟨Opus r1⟩ The scan that decides what goes public is master's (as land runs its own
+# copy), never the lane's: a lane editing privacy-scan, or a stale copy, would judge its
+# own push. Nor do private-list overrides come from a lane's shell (land refuses them too).
+env | grep -q '^ALSEM_PRIVACY_' \
+    && red "ALSEM_PRIVACY_* is set in this shell; the scan before a push reads only the real lists (unset it)"
+git show "$master_before:scripts/privacy-scan" >"$tmp/privacy-scan" 2>/dev/null && chmod +x "$tmp/privacy-scan" \
+    || unavailable "origin's master has no scripts/privacy-scan to scan with"
+rc=0
+"$tmp/privacy-scan" "$master_before" "$sha" >"$tmp/privacy.log" 2>&1 || rc=$?
+case "$rc" in
+    0) ;;
+    1) cat "$tmp/privacy.log" >&2
+       red "the privacy scan found text that may not be published; nothing pushed (fix the commits, then gate again)" ;;
+    *) unavailable "the privacy scan could not run: $(tail -n 1 "$tmp/privacy.log")" ;;
+esac
+
+# 2. At most $max_runs gate runs at once.
+while :; do
+    out="$(ghr_call run list --repo "$repo_slug" --workflow "$workflow" --json status --limit 50)" \
+        || unavailable "cannot list the gate runs"
+    busy="$(jq '[.[] | select(.status != "completed")] | length' <<<"$out")" || unavailable "cannot read the gate runs"
+    ((busy < max_runs)) && break
+    ((SECONDS + poll_s < deadline)) || unavailable "$busy gate runs busy until the cap"
+    say "$busy gate runs are running; waiting"
+    sleep "$poll_s"
+done
+
+# 3. Journal, push, dispatch.
+nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+[[ "$nonce" =~ ^[0-9a-f]{32}$ ]] || unavailable "no random nonce"
+ref="refs/gate/$sha/$nonce"
+title="gate $sha $kind $nonce"
+journal="$jdir/$nonce"
+run_id=""
+cleanup() {
+    local rc=0
+    ghr_delete_ref "$PWD" "$push_url" "$ref" "$sha" || rc=$?
+    if ((rc == 1)); then
+        say "could not delete $ref (the next gh-gate run retries); see its journal $journal"
+    else
+        rm -f "$journal"
+    fi
+    rm -rf "$tmp"
+}
+on_signal() {
+    trap - INT TERM HUP
+    [[ -z "$run_id" ]] || ghr_call run cancel "$run_id" --repo "$repo_slug" >/dev/null 2>&1
+    exit 143
+}
+echo "$$ $sha $ref $EPOCHSECONDS" >"$journal" || unavailable "cannot write the journal $journal"
+trap cleanup EXIT
+trap on_signal INT TERM HUP
+timeout -k 5 300 git -c core.hooksPath=/dev/null -c push.followTags=false \
+    push --no-follow-tags --quiet "$push_url" "$sha:$ref" 2>>"$ghr_log" \
+    || unavailable "the push of $ref failed: $(tail -n 1 "$ghr_log")"
+ghr_call workflow run "$workflow" --repo "$repo_slug" --ref master \
+    -f sha="$sha" -f ref="$ref" -f grammar="$gsha" -f request="$kind" -f nonce="$nonce" >/dev/null \
+    || unavailable "the dispatch failed: $(tail -n 1 "$ghr_log")"
+master_after="$(timeout -k 5 60 git ls-remote "$fetch_url" refs/heads/master | cut -f 1)" || master_after=""
+
+# 4. Find the run.
+find_end=$((SECONDS + find_s))
+while [[ -z "$run_id" ]]; do
+    for m in "$master_before" "$master_after"; do
+        [[ "$m" =~ ^[0-9a-f]{40}$ ]] || continue
+        ghr_find "$workflow" master "$m" "$title" || continue
+        if [[ -n "$ghr_ids" ]]; then
+            (($(wc -l <<<"$ghr_ids") == 1)) || red "more than one run is named \"$title\""
+            run_id=$ghr_ids master_run=$m
+            break
+        fi
+    done
+    [[ -n "$run_id" ]] && break
+    ((SECONDS < find_end)) || unavailable "no run named \"$title\" within $find_s s"
+    sleep 5
+done
+say "run $run_id: $title"
+
+# 5. From here, no fallback.
+required=(check "suite / suite-join" receipt)
+ghr_skippable="task-lint"
+if [[ "$kind" == task ]]; then
+    required+=(task-lint)
+    ghr_skippable=""
+fi
+while :; do
+    if ghr_judge "$run_id" "$master_run" "$title" "${required[@]}"; then
+        [[ "$ghr_state" == pending ]] || break
+    fi
+    ((SECONDS + poll_s < deadline)) || {
+        ghr_call run cancel "$run_id" --repo "$repo_slug" >/dev/null 2>&1
+        red "run $run_id did not end within $cap s (cancelled)"
+    }
+    sleep "$poll_s"
+done
+[[ "$ghr_state" == green ]] || red "run $run_id ($ghr_url): $ghr_why"
+# ⟨Opus r1⟩ This dispatch made attempt 1. A later attempt is a re-run (a "Re-run failed jobs"
+# click) of a run that was red, and its cache probe (in a job not re-run) proves nothing.
+[[ "$ghr_attempt" == 1 ]] || red "run $run_id is attempt $ghr_attempt, a re-run: only a run's first attempt counts"
+
+# The run, by the API: this workflow file, dispatched, on master.
+out="$(ghr_call api "repos/$repo_slug/actions/runs/$run_id")" || red "cannot read run $run_id"
+why="$(jq -r --arg t "$title" --arg s "$master_run" --arg a "$ghr_attempt" '
+    if .path != ".github/workflows/gate.yml" then "its workflow is \(.path)"
+    elif .event != "workflow_dispatch" then "its event is \(.event)"
+    elif .head_branch != "master" then "its branch is \(.head_branch)"
+    elif .head_sha != $s then "it ran master at \(.head_sha), not \($s)"
+    elif .display_title != $t then "its name is \(.display_title)"
+    elif (.run_attempt | tostring) != $a then "its attempt is \(.run_attempt), not \($a)"
+    elif .conclusion != "success" then "its conclusion is \(.conclusion)"
+    else "" end' <<<"$out")" || red "cannot read run $run_id"
+[[ -z "$why" ]] || red "run $run_id: $why"
+
+# cache-mode: read's live proof: the saves the run tried must not have happened, in gate.yml's
+# own job and in suite.yml's test-build, where lane code runs (Opus r1).
+for probe in "gate-cache-mode-probe-$run_id-$ghr_attempt" "gate-cache-mode-probe-suite-$run_id-$ghr_attempt"; do
+    out="$(ghr_call api "repos/$repo_slug/actions/caches?key=$probe")" || red "cannot look up the cache probe $probe"
+    n="$(jq --arg k "$probe" '[.actions_caches[] | select(.key == $k)] | length' <<<"$out")" || red "cannot read the cache list"
+    [[ "$n" == 0 ]] || red "run $run_id SAVED the cache entry $probe: cache-mode read does not hold, so its caches cannot be trusted (tell the orchestrator)"
+done
+
+# The receipt: exactly one artifact of that name.
+out="$(ghr_call api "repos/$repo_slug/actions/runs/$run_id/artifacts?name=gate-receipt")" || red "cannot list run $run_id's artifacts"
+[[ "$(jq '[.artifacts[] | select(.name == "gate-receipt" and .expired == false)] | length' <<<"$out")" == 1 ]] \
+    || red "run $run_id has not exactly one gate-receipt artifact"
+ghr_call run download "$run_id" --repo "$repo_slug" -n gate-receipt -D "$tmp/receipt" >/dev/null \
+    || red "cannot download run $run_id's receipt"
+r="$tmp/receipt/gate-receipt.txt"
+[[ -f "$r" ]] || red "run $run_id's receipt has no gate-receipt.txt"
+mapfile -t rl <"$r"
+nl=${#rl[@]}
+((nl >= 4)) || red "run $run_id's receipt is too short"
+[[ "${rl[0]}" == "contract=1" ]] || red "run $run_id's receipt has an unknown contract (${rl[0]:0:40})"
+want="request=$kind sha=$sha tree=$claim grammar=$gsha run=$run_id attempt=$ghr_attempt nonce=$nonce"
+[[ "${rl[1]}" == "$want" ]] || red "run $run_id's receipt says '${rl[1]:0:300}', not '$want'"
+[[ "${rl[nl - 1]}" == "TESTED $sha $claim" ]] || red "run $run_id's receipt does not end with 'TESTED $sha $claim'"
+[[ "${rl[nl - 2]}" == "suite: PASS" ]] || red "run $run_id's receipt has no 'suite: PASS' before its TESTED line"
+if [[ "$kind" == task ]]; then
+    headers=("${rl[@]:2:nl-5}")
+    pass="${rl[nl - 3]}"
+    [[ "$pass" =~ ^ci-steps:\ PASS\ \(task-lint,\ ([1-9][0-9]*)\ steps\)$ ]] \
+        || red "run $run_id's receipt has no task-lint PASS line"
+    m=${BASH_REMATCH[1]}
+    for h in "${headers[@]}"; do [[ "$h" == "=== ci-steps: "* ]] || red "run $run_id's receipt has a stray line"; done
+    ((${#headers[@]} == m)) || red "run $run_id's task-lint says $m steps but lists ${#headers[@]}"
+    { printf '%s\n' "$m" && printf '%s\n' "${headers[@]}"; } >"$count_file" \
+        || red "cannot write the step count to $count_file"
+else
+    ((nl == 4)) || red "run $run_id's receipt has extra lines for a test request"
+fi
+
+# 6. The receipt for ci-steps: remote-gate's form, then where it came from.
+printf 'repo=%s sha=%s tree=%s grammar=%s request=%s source=github run=%s attempt=%s\n' \
+    "$fetch_url" "$sha" "$claim" "$gsha" "$request" "$run_id" "$ghr_attempt" >"$receipt" \
+    || red "cannot write the receipt to $receipt"
+say "PASS on GitHub: run $run_id ($ghr_url), TESTED $sha $claim"
+exit 0
