@@ -36,6 +36,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/switch-baseline` no longer carries a private default path for `DO_WS`; `dump` asks
   `scripts/do-ws` (on Windows, set `DO_WS`), and `compare` reads only the saved dumps.
 
+### Fixed (ENG-751: d37 tells a Validate the routine loses from one persisted outside it)
+
+- `d37-validate-without-persist` reported a `Validate` on a page's `Rec` in `OnNewRecord`
+  (and the other page triggers after which a modifiable page writes `Rec` itself), though the
+  platform inserts or modifies that record after the trigger. It now uses d39's rule for who
+  persists the implicit `Rec` (same trigger list, same `Editable = false` /
+  `ModifyAllowed = false` exception) and counts the skip as `pagePersistsRec`. A trigger
+  that resets or reloads `Rec` after the `Validate` (`Rec.Init()`, a `Get`) still reports.
+- It also reported a `Validate` on an object-global record (a dialog page's data buffer, say)
+  at full weight, though the record outlives the routine. Now such a finding is downgraded to
+  `info`, and says why, when the validating routine does not reset or reload the global after
+  the `Validate`, and another routine of the same object that the object exposes (a trigger,
+  or a procedure that is not `local`) hands that same global out (`exit(G)`, or `R := G` /
+  `R.TransferFields(G)` into a `var` parameter; counted as `downgradedHandedOut`) or persists
+  it (`G.Modify` / `G.Insert`; `downgradedPersistedElsewhere`) with no load or reset of the
+  global before that point. The two routines run in an order only the caller decides, so the
+  finding's root cause names that routine and says the caller may save the record, and a
+  second evidence step points at it. Its id and fingerprint do not change. The downgrade
+  applies to the workspace's own code only: a dependency routine's findings keep `medium`,
+  because the facts that rule a witness out there (a `var` helper that may reload the global
+  first) are not all built for dependency code (ENG-769). `R.Copy(G)`, a
+  `var` pass of the global to another object, a `local` helper, the validating routine's own
+  hand-out, another variable of the same table, and a global used nowhere else keep the
+  finding at `medium`.
+
 ### Fixed (ENG-743: d43 names only the tables the IsHandled guard actually skips)
 
 - `d43-event-ishandled-skip` reported, for a caller that checks `IsHandled` after raising an

@@ -27,24 +27,52 @@
 //! `Rec` in a new state after the Validate ([`receiver_reset_after`]: a reload,
 //! a `var` helper that loads it, or a bare `Rec := Other`).
 //!
+//! ENG-751 adds a skip and a downgrade. Stats key `pagePersistsRec`, checked right
+//! after G-9: the implicit `Rec` of a Page / PageExtension trigger after which the
+//! platform writes `Rec` itself (`OnNewRecord`, ...), d39's owner rule
+//! ([`implicit_rec_persisted_by_owner`]: `PAGE_TRIGGERS_REC_PERSISTED` on a page
+//! that is not `Editable = false` / `ModifyAllowed = false`), unless the trigger
+//! puts `Rec` in a new state after the Validate ([`receiver_reset_after`]).
+//!
+//! And last, an object-GLOBAL record whose state outlives the routine still fires,
+//! DOWNGRADED to `info`, when the validating routine neither resets nor reloads it
+//! after the Validate ([`After::Nothing`] and no [`load_point_after`] or `G := ...`
+//! after it) and ANOTHER routine of its object that the object exposes (a trigger
+//! or a non-`local` procedure), with no load or reset of the same global before
+//! that point, hands it out (stats key `downgradedHandedOut`: `exit(G)`, or `R := G`
+//! / `R.TransferFields(G)` with `R` a `var` parameter) or persists it
+//! (`downgradedPersistedElsewhere`: `G.Modify` / `G.Insert`). The two routines run
+//! in an order the caller decides, so the finding says so and names the witness
+//! routine (one, the smallest routine id, then source position) in its root cause
+//! and as a second evidence step; id, rootCauseKey and fingerprint stay those of
+//! the plain finding. Same global = the same object-level variable id
+//! (`{object_id}/grv/{name}`), so another variable of the same table never counts.
+//! A routine opaque to names (a `with`) gives no `exit(G)` / `R := G` witness, and
+//! `R := G` into a named return value is not seen (ENG-529): both keep `medium`.
+//!
 //! Reads the CORE `RoutineSummary.parameterRoles` via
 //! `ctx.parameter_roles_by_routine`, and the post-upgrade per-callsite bindings via
 //! `ctx.upgraded_bindings_by_callsite` joined positionally with
 //! `call_site.argument_bindings`.
 
+use crate::engine::l4::field_touches::field_key;
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{
-    LoadPointCache, anchor_of, before_anchor, is_platform_loaded_trigger_rec,
-    is_table_receiver_rec, receiver_reset_after, table_rec_persisted_by_owner,
+    LoadPointCache, anchor_of, before_anchor, implicit_rec_persisted_by_owner,
+    is_platform_loaded_trigger_rec, is_table_receiver_rec, load_point_after, names_implicit_rec,
+    receiver_reset_after, record_load_points, table_rec_persisted_by_owner,
 };
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::program::body::features::PAnchor;
+use crate::program::body::features::{FlowExpr, FlowFact, PAnchor, PCFNNode, PCallee};
 use crate::program::model::calls::UpgradedBinding;
-use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine};
+use crate::program::model::role::Role;
+use crate::program::model::symbol_table::SymbolTable;
+use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine, VarScope};
 use al_syntax::IdentifierFoldExt;
+use std::collections::HashMap;
 
 pub(crate) const DETECTOR: &str = "d37-validate-without-persist";
 
@@ -79,8 +107,14 @@ pub fn detect_d37(
     let mut skipped_parameter = 0u64;
     let mut skipped_trigger_rec = 0u64;
     let mut skipped_caller_owned_rec = 0u64;
+    let mut skipped_page_persists_rec = 0u64;
+    let mut downgraded_handed_out = 0u64;
+    let mut downgraded_persisted_elsewhere = 0u64;
     // Each routine's load points, built only for a receiver `Validate`, once.
     let mut load_points = LoadPointCache::default();
+    // ENG-751: built on first need, once. The owner rule finds a pageext's base page by name.
+    let mut symbols: Option<SymbolTable> = None;
+    let mut global_exits: Option<GlobalExits> = None;
     // A collided id's call sites, each with its LAST OWNING row (#160 step 11b
     // §4.6): `site_pick` reads that row's callee and bindings.
     let site_owners = crate::program::model::projection::site_owners(
@@ -125,9 +159,33 @@ pub fn detect_d37(
                 skipped_trigger_rec += 1;
                 continue;
             }
+            // ENG-751: the implicit `Rec` of a page trigger after which the
+            // platform writes `Rec` itself (OnNewRecord, ...): d39's owner rule.
+            if routine.kind == "trigger"
+                && matches!(routine.object_type.as_str(), "Page" | "PageExtension")
+                && names_implicit_rec(routine, &op.record_variable_name)
+                && implicit_rec_persisted_by_owner(
+                    routine,
+                    ctx,
+                    symbols.get_or_insert_with(|| SymbolTable::build(&ws.objects, &[])),
+                )
+                // sol r1: a reset after the Validate (`Rec.Init`, a reload) discards it
+                // before the platform writes `Rec`, as in the table-owner rule below.
+                && !receiver_reset_after(
+                    routine,
+                    load_points.get(routine, ctx),
+                    &op.record_variable_name,
+                    &op.source_anchor,
+                    &op.id,
+                )
+            {
+                skipped_page_persists_rec += 1;
+                continue;
+            }
 
             // Walk subsequent ops in source order, persistence vs reset.
-            if later_persisted(&routine.record_operations, &var_key, op) == "persisted" {
+            let after = later_persisted(&routine.record_operations, &var_key, op);
+            if after == After::Persisted {
                 skipped_persisted += 1;
                 continue;
             }
@@ -177,8 +235,37 @@ pub fn detect_d37(
                 skipped_caller_owned_rec += 1;
                 continue;
             }
+            // ENG-751: an object-global record outlives this routine when nothing here
+            // resets or reloads it after the Validate (Opus r1 B1); another exposed
+            // routine of its object that hands the same global out or persists it
+            // (with no load of it before) DOWNGRADES the finding and is named in it.
+            let mut witness = None;
+            // Only in the workspace's own code: a dependency routine's call-site facts
+            // (the var helpers that may reload G: Base App's `SalesLine.AsmToOrderExists(
+            // AsmHeader)` before `TempAsmHeader := AsmHeader`) are not all there, so a
+            // dependency finding keeps its full weight (ENG-751 BA, live workspace).
+            if after == After::Nothing
+                && resolved.routine_role(routine) == Role::Primary
+                && let Some(global) = op.record_variable_id.as_deref().filter(|id| {
+                    routine
+                        .record_variables
+                        .iter()
+                        .any(|rv| rv.id.as_str() == *id && rv.scope == Some(VarScope::Global))
+                })
+                && !reset_after_validate(routine, load_points.get(routine, ctx), op)
+            {
+                let exits =
+                    global_exits.get_or_insert_with(|| GlobalExits::build(&ws.routines, ctx));
+                if let Some(w) = pick_witness(&exits.handed_out, global, routine) {
+                    downgraded_handed_out += 1;
+                    witness = Some((w, Witnessed::HandedOut));
+                } else if let Some(w) = pick_witness(&exits.persisted, global, routine) {
+                    downgraded_persisted_elsewhere += 1;
+                    witness = Some((w, Witnessed::Persisted));
+                }
+            }
 
-            emit(routine, op, &mut findings, fp_index);
+            emit(routine, op, witness, ctx, &mut findings, fp_index);
         }
     }
 
@@ -193,16 +280,287 @@ pub fn detect_d37(
     stats.add_skip("parameter", skipped_parameter);
     stats.add_skip("triggerRec", skipped_trigger_rec);
     stats.add_skip("callerOwnedRec", skipped_caller_owned_rec);
+    stats.add_skip("pagePersistsRec", skipped_page_persists_rec);
+    // Not skips: these findings are emitted, at `info` (d1's `downgradedToInfo` precedent).
+    stats.add_skip("downgradedHandedOut", downgraded_handed_out);
+    stats.add_skip(
+        "downgradedPersistedElsewhere",
+        downgraded_persisted_elsewhere,
+    );
     Ok(DetectorOutput::no_diag(findings, stats))
 }
 
+/// A source position `(line, column)`, compared in source order.
+type Pos = (u32, u32);
+
+fn pos(a: &PAnchor) -> Pos {
+    (a.start_line, a.start_column)
+}
+
+/// A hand-out or persist found in a routine: the global `(name, id)`, where, and
+/// the shape ([`Witness::how`]).
+type Exit<'m> = ((&'m str, &'m str), Pos, &'m str);
+
+/// ENG-751: one routine that hands a global out or persists it, at `at`.
+struct Witness<'m> {
+    routine: &'m ModelRoutine,
+    at: Pos,
+    /// The shape: `exit`, an assignment or `TransferFields` into a `var`
+    /// parameter, or the persisting op's name (`Modify` / `Insert`).
+    how: &'m str,
+}
+
+/// Which list a [`Witness`] came from: it picks the stats key and the wording.
+#[derive(Clone, Copy)]
+enum Witnessed {
+    HandedOut,
+    Persisted,
+}
+
+/// ENG-751: the object-global record variables (by their object-level id,
+/// `{object_id}/grv/{name}`) that an entry of their object hands out or persists
+/// with no load or reset of the global before that point in the entry, each with
+/// its witnesses. An entry is a trigger or a procedure that is not `local`; a
+/// `local` helper never counts.
+#[derive(Default)]
+struct GlobalExits<'m> {
+    handed_out: HashMap<&'m str, Vec<Witness<'m>>>,
+    persisted: HashMap<&'m str, Vec<Witness<'m>>>,
+}
+
+impl<'m> GlobalExits<'m> {
+    fn build(routines: &'m [ModelRoutine], ctx: &DetectorContext) -> Self {
+        let mut exits = Self::default();
+        for s in routines {
+            if !s.body_available
+                || s.parse_incomplete
+                || (s.kind != "trigger" && s.access_modifier.as_deref() == Some("local"))
+            {
+                continue;
+            }
+            // The globals `s`'s names reach: the promoted rows (a record param or
+            // local of the name is never promoted), less one a scalar param or
+            // local of the name hides.
+            let globals: Vec<(&'m str, &'m str)> = s
+                .record_variables
+                .iter()
+                .filter(|rv| rv.scope == Some(VarScope::Global))
+                .filter(|rv| {
+                    !s.variables
+                        .own()
+                        .iter()
+                        .any(|v| v.name.eq_fold_identifier(&rv.name))
+                })
+                .map(|rv| (rv.name.as_str(), rv.id.as_str()))
+                .collect();
+            if globals.is_empty() {
+                continue;
+            }
+            let by_name = |name: &str| {
+                globals
+                    .iter()
+                    .find(|(n, _)| n.eq_fold_identifier(name))
+                    .copied()
+            };
+            let by_id = |id: Option<&str>| globals.iter().find(|&&(_, g)| Some(g) == id).copied();
+            let var_param = |name: &str| {
+                s.parameters
+                    .iter()
+                    .any(|p| p.is_var && p.name.eq_fold_identifier(name))
+            };
+            let mut persists: Vec<Exit<'m>> = Vec::new();
+            let mut out: Vec<Exit<'m>> = Vec::new();
+            for op in &s.record_operations {
+                let at = pos(&op.source_anchor);
+                if PERSIST_OPS.contains(&op.op.as_str()) {
+                    persists.extend(
+                        by_id(op.record_variable_id.as_deref()).map(|g| (g, at, op.op.as_str())),
+                    );
+                } else if op.op == "TransferFields"
+                    && var_param(&field_key(&op.record_variable_name))
+                {
+                    // `R.TransferFields(G)` into a `var` parameter `R`. Not `R.Copy(G)`
+                    // (sol r1: not shown to copy the field values).
+                    out.extend(
+                        op.transfer_fields_source
+                            .as_deref()
+                            .and_then(|src| by_name(&field_key(src)))
+                            .map(|g| (g, at, "TransferFields into a var parameter")),
+                    );
+                }
+            }
+            // `exit(G)`, `R := G` into a `var` parameter `R`. A routine opaque to
+            // names (a `with`) may mean a field by `G`: nothing read from it.
+            if !s.names_opaque
+                && let Some(tree) = s.statement_tree.as_deref()
+            {
+                tree_hands_out(tree, &by_name, &var_param, &mut out);
+            }
+            if persists.is_empty() && out.is_empty() {
+                continue;
+            }
+            // Opus r1 I1: a load or reset of the global (name, id) before `at` in `s`
+            // (its own Get / Find* / Next / Init / Reset / Copy / TransferFields, a
+            // `var` helper that loads it, or an assignment to it) means what `s`
+            // hands out or persists is not the record another routine Validated.
+            // Source order, any arm.
+            let points = record_load_points(s, ctx);
+            let loaded_before = |(name, id): (&str, &str), at: Pos| {
+                s.record_operations.iter().any(|o| {
+                    o.record_variable_id.as_deref() == Some(id)
+                        && RESET_LIKE_OPS.contains(&o.op.as_str())
+                        && pos(&o.source_anchor) < at
+                }) || points.get(&name.fold_identifier()).is_some_and(|ps| {
+                    ps.iter()
+                        .any(|p| p.is_variable(Some(id)) && pos(p.anchor) < at)
+                }) || assignments_to(s, name).any(|a| pos(a) < at)
+            };
+            for (map, list) in [
+                (&mut exits.persisted, persists),
+                (&mut exits.handed_out, out),
+            ] {
+                for (g, at, how) in list {
+                    if !loaded_before(g, at) {
+                        map.entry(g.1).or_default().push(Witness {
+                            routine: s,
+                            at,
+                            how,
+                        });
+                    }
+                }
+            }
+        }
+        exits
+    }
+}
+
+/// The whole-value hand-outs of a global in the statement tree: `exit(G)` and a
+/// plain `R := G` with `R` a `var` parameter, each at its statement's start. A
+/// node with no source range gives none.
+fn tree_hands_out<'m>(
+    n: &PCFNNode,
+    global: &dyn Fn(&str) -> Option<(&'m str, &'m str)>,
+    var_param: &dyn Fn(&str) -> bool,
+    out: &mut Vec<Exit<'m>>,
+) {
+    let at = n.source_range.map(|(l, c, _, _)| (l, c));
+    match (n.flow.as_deref(), at) {
+        (
+            Some(FlowFact::Assign {
+                target: Some(t),
+                value: FlowExpr::Var(v),
+                compound: false,
+            }),
+            Some(at),
+        ) if var_param(t.as_str()) => {
+            out.extend(global(v.as_str()).map(|g| (g, at, "assignment to a var parameter")))
+        }
+        (
+            Some(FlowFact::ExitValue {
+                expr: FlowExpr::Var(v),
+                ..
+            }),
+            Some(at),
+        ) => out.extend(global(v.as_str()).map(|g| (g, at, "exit"))),
+        _ => {}
+    }
+    for c in n
+        .children
+        .iter()
+        .chain(n.else_children.iter())
+        .chain(n.condition_leaves.iter())
+        .flatten()
+    {
+        tree_hands_out(c, global, var_param, out);
+    }
+}
+
+/// The anchors of `routine`'s whole-variable assignments to `name` (`G := X`, any
+/// value; a field write `G.F := X` is not one).
+fn assignments_to<'r>(routine: &'r ModelRoutine, name: &str) -> impl Iterator<Item = &'r PAnchor> {
+    let name = name.to_string();
+    let assigned = routine
+        .var_assignments
+        .iter()
+        .filter({
+            let name = name.clone();
+            move |a| !a.lhs_is_member && a.lhs_name.eq_fold_identifier(&name)
+        })
+        .map(|a| &a.source_anchor);
+    // sol r2: a firm built-in `Clear(G)`, or `ClearAll()` (every global of the object), also
+    // replaces the whole record (record_loaded.rs reads `Clear` the same way, ENG-382).
+    let cleared = routine
+        .call_sites
+        .iter()
+        .filter(move |c| {
+            c.platform_firm()
+                && match &c.callee {
+                    PCallee::Bare { name: f } if f.eq_fold_identifier("clearall") => true,
+                    PCallee::Bare { name: f } if f.eq_fold_identifier("clear") => {
+                        c.argument_texts.iter().any(|t| {
+                            crate::record_ops::receiver_key_text(t)
+                                .trim_matches('"')
+                                .eq_fold_identifier(&name)
+                        })
+                    }
+                    _ => false,
+                }
+        })
+        .map(|c| &c.source_anchor);
+    assigned.chain(cleared)
+}
+
+/// Opus r1 B1: does the validating routine put the record in a new state after the
+/// Validate, beyond the ops [`later_persisted`] reads? A `var` helper that loads it
+/// ([`load_point_after`], the shared "loaded" definition; a point in the other arm
+/// of a branch holding the Validate does not count), or an assignment to it.
+fn reset_after_validate(
+    routine: &ModelRoutine,
+    points: &HashMap<String, Vec<crate::engine::l5::detectors::LoadPoint<'_>>>,
+    op: &ModelRecordOperation,
+) -> bool {
+    load_point_after(
+        points,
+        routine.statement_tree.as_deref(),
+        &op.record_variable_name.fold_identifier(),
+        op.record_variable_id.as_deref(),
+        &op.source_anchor,
+        &op.id,
+    ) || assignments_to(routine, &op.record_variable_name)
+        .any(|a| before_anchor(&op.source_anchor, a))
+}
+
+/// The witness for `global` in a routine other than `routine` (other by id): the
+/// smallest routine id, then the earliest position.
+fn pick_witness<'a, 'm>(
+    map: &'a HashMap<&'m str, Vec<Witness<'m>>>,
+    global: &str,
+    routine: &ModelRoutine,
+) -> Option<&'a Witness<'m>> {
+    map.get(global)?
+        .iter()
+        .filter(|w| w.routine.id != routine.id)
+        .min_by_key(|w| (w.routine.id.as_str(), w.at))
+}
+
+/// What follows a Validate on its record, in source order ([`later_persisted`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum After {
+    /// A Modify / Insert comes first.
+    Persisted,
+    /// A reset-like op (`RESET_LIKE_OPS`) comes first.
+    Reset,
+    /// Neither.
+    Nothing,
+}
+
 /// Iterate ops in source order on the same record var, after the Validate; the first
-/// persist OR reset wins. Default "unpersisted".
+/// persist OR reset wins.
 fn later_persisted(
     ops: &[ModelRecordOperation],
     var_key: &str,
     validate_op: &ModelRecordOperation,
-) -> &'static str {
+) -> After {
     let mut sorted: Vec<&ModelRecordOperation> = ops
         .iter()
         .filter(|o| o.record_variable_name.fold_identifier() == var_key)
@@ -217,13 +575,13 @@ fn later_persisted(
     });
     for o in sorted {
         if PERSIST_OPS.contains(&o.op.as_str()) {
-            return "persisted";
+            return After::Persisted;
         }
         if RESET_LIKE_OPS.contains(&o.op.as_str()) {
-            return "unpersisted";
+            return After::Reset;
         }
     }
-    "unpersisted"
+    After::Nothing
 }
 
 /// After the Validate op, walk callsites in source order. If any post-Validate helper
@@ -324,23 +682,71 @@ fn post_validate_helper_verdict(
     "do-not-suppress"
 }
 
+/// `witness`: ENG-751's downgrade. The finding keeps its id, rootCauseKey and
+/// fingerprint inputs; it gets severity `info`, the witness in its root cause, and a
+/// second evidence step at the witness routine.
 fn emit(
     routine: &ModelRoutine,
     op: &ModelRecordOperation,
+    witness: Option<(&Witness<'_>, Witnessed)>,
+    ctx: &DetectorContext,
     findings: &mut Vec<Finding>,
     fp_index: &FingerprintIndex,
 ) {
-    let path = vec![EvidenceStep {
+    let g = &op.record_variable_name;
+    let mut path = vec![EvidenceStep {
         routine_id: routine.id.clone(),
         operation_id: Some(op.id.clone()),
         callsite_id: None,
         loop_id: None,
         source_anchor: anchor_of(&op.source_anchor, routine),
         note: format!(
-            "Validate on {} with no later Modify/Insert before the record is reloaded or the routine exits",
-            op.record_variable_name
+            "Validate on {g} with no later Modify/Insert before the record is reloaded or the routine exits"
         ),
     }];
+    let mut root_cause = format!(
+        "{} calls Validate on {g} but never persists the change with Modify / Insert before the record is reloaded or the routine returns — the field write is discarded",
+        routine.name
+    );
+    if let Some((w, kind)) = witness {
+        let object = ctx
+            .declaring
+            .of(w.routine)
+            .map_or(w.routine.object_id.as_str(), |o| o.name.as_str());
+        let r = &w.routine.name;
+        let (tail, note) = match kind {
+            Witnessed::HandedOut => (
+                format!(
+                    " — but {object} hands {g} out through {r} ({}); the caller may save it",
+                    w.how
+                ),
+                format!(
+                    "{r} hands {g} out ({}) with no load of {g} before it",
+                    w.how
+                ),
+            ),
+            Witnessed::Persisted => (
+                format!(
+                    " — but {object} persists {g} in {r} ({g}.{}); a caller may run it after this routine",
+                    w.how
+                ),
+                format!(
+                    "{r} persists {g} ({g}.{}) with no load of {g} before it",
+                    w.how
+                ),
+            ),
+        };
+        root_cause.push_str(&tail);
+        path.push(EvidenceStep {
+            routine_id: w.routine.id.clone(),
+            operation_id: None,
+            callsite_id: None,
+            loop_id: None,
+            source_anchor: anchor_of(&w.routine.source_anchor, w.routine),
+            note,
+        });
+    }
+    root_cause.push('.');
 
     let id = format!("d37/{}/{}", routine.id, op.id);
     let affected_tables: Vec<String> = match &op.table_id {
@@ -353,11 +759,8 @@ fn emit(
         root_cause_key: id,
         detector: DETECTOR.to_string(),
         title: "Validate changes are not persisted".into(),
-        root_cause: format!(
-            "{} calls Validate on {} but never persists the change with Modify / Insert before the record is reloaded or the routine returns — the field write is discarded.",
-            routine.name, op.record_variable_name
-        ),
-        severity: "medium".to_string(),
+        root_cause,
+        severity: if witness.is_some() { "info" } else { "medium" }.to_string(),
         confidence: to_confidence(&[], "possible"),
         primary_location: anchor_of(&op.source_anchor, routine),
         evidence_path: path,
