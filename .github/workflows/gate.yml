@@ -1,0 +1,206 @@
+name: Gate
+
+# TLS-412: a lane's gate run, dispatched by scripts/gh-gate (through scripts/remote-gate,
+# ALSEM_REMOTE_GATE=gh) on MASTER only, so this file, suite.yml and the receipt job are
+# always master's, never the tested commit's. The tested commit comes from
+# refs/gate/<sha>/<nonce>, which gh-gate pushed after scripts/privacy-scan passed it, and
+# deletes when the run ends. Owner's yes: q-20261220T010957-cea2bada (refs/gate/* pushes
+# and this dispatch only).
+#
+# Trust (TLS-299): scripts/gh-gate believes a run only through the GitHub API (this file's
+# path, workflow_dispatch, master, the run's nonce in its name, success, every job) and the
+# `gate-receipt` artifact the `receipt` job writes; then it writes a `gh-gate` record.
+#
+# Cache: `cache-mode: read` (top and on the suite call). GitHub enforces it with a scoped
+# cache token, so the lane's code (build scripts, tests) can restore master's caches but
+# never save one into master's scope. The `check` job tries a save on purpose and gh-gate
+# refuses the run if that entry exists (the live proof, each run).
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: the lane commit to test (40 hex)
+        required: true
+      ref:
+        description: the ref that holds it, refs/gate/<sha>/<nonce>
+        required: true
+      grammar:
+        description: tree-sitter-al commit (40 hex)
+        required: true
+      request:
+        description: test (the suite) or task (ci-steps task's lint steps and the suite)
+        required: true
+      nonce:
+        description: gh-gate's random run id (32 hex); names the run
+        required: true
+
+run-name: gate ${{ inputs.sha }} ${{ inputs.request }} ${{ inputs.nonce }}
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The inputs, by form, and the ref: a dispatch of this file from any other branch is
+  # refused here (and by gh-gate's check of the run's branch).
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Inputs and branch
+        env:
+          SHA: ${{ inputs.sha }}
+          REF: ${{ inputs.ref }}
+          GRAMMAR: ${{ inputs.grammar }}
+          REQUEST: ${{ inputs.request }}
+          NONCE: ${{ inputs.nonce }}
+          RUN_REF: ${{ github.ref }}
+        run: |
+          [[ "$RUN_REF" == refs/heads/master ]] || { echo "::error::dispatched on $RUN_REF, not master"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ && "$GRAMMAR" =~ ^[0-9a-f]{40}$ && "$NONCE" =~ ^[0-9a-f]{32}$ ]] \
+            || { echo "::error::sha, grammar or nonce is not of its form"; exit 1; }
+          [[ "$REF" == "refs/gate/$SHA/$NONCE" ]] || { echo "::error::ref is not refs/gate/<sha>/<nonce>"; exit 1; }
+          [[ "$REQUEST" == test || "$REQUEST" == task ]] || { echo "::error::request is not test or task"; exit 1; }
+
+      # The live proof that cache-mode: read holds: this save must not happen. gh-gate
+      # asks the API for this key after the run and refuses a green if it exists.
+      - name: A cache save that must be refused
+        continue-on-error: true
+        run: |
+          mkdir -p cache-mode-probe
+          echo "${{ github.run_id }}" > cache-mode-probe/x
+      - name: Try to save it
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: cache-mode-probe
+          key: gate-cache-mode-probe-${{ github.run_id }}-${{ github.run_attempt }}
+
+  # `ci-steps task`'s steps other than its test step, on the lane's commit, as one
+  # request with its own PASS line (`ci-steps: PASS (task-lint, 6 steps)`).
+  task-lint:
+    needs: check
+    if: inputs.request == 'task'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the lane commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: It is the commit asked for
+        env:
+          SHA: ${{ inputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$SHA"
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+          ref: ${{ inputs.grammar }}
+          persist-credentials: false
+
+      - name: The grammar is the commit asked for
+        env:
+          GRAMMAR: ${{ inputs.grammar }}
+        run: test "$(git -C tree-sitter-al rev-parse HEAD)" = "$GRAMMAR"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo builds (restore only, cache-mode read)
+        uses: Swatinem/rust-cache@v2
+
+      - name: ci-steps task-lint
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: |
+          set -o pipefail
+          scripts/ci-steps task-lint 2>&1 | tee task-lint.log
+
+      - name: Upload its output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-lint-log
+          path: task-lint.log
+          retention-days: 7
+
+  suite:
+    needs: check
+    cache-mode: read
+    uses: ./.github/workflows/suite.yml
+    with:
+      sha: ${{ inputs.sha }}
+      ref: ${{ inputs.ref }}
+      grammar_ref: ${{ inputs.grammar }}
+
+  # The receipt, master's code: every job the request needs passed, then the lines
+  # gh-gate checks. The tree is computed here from the commit, not taken from the lane.
+  receipt:
+    needs: [check, task-lint, suite]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every needed job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          REQUEST: ${{ inputs.request }}
+        run: |
+          want='["check","suite"]'
+          [[ "$REQUEST" != task ]] || want='["check","suite","task-lint"]'
+          bad=$(jq -r --argjson w "$want" 'to_entries[] | select(.key as $k | $w | index($k)) | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          [[ -z "$bad" ]] || { echo "::error::$bad"; exit 1; }
+
+      - name: Checkout the lane commit (for its tree)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          path: lane
+          persist-credentials: false
+
+      - name: Download the task-lint output
+        if: inputs.request == 'task'
+        uses: actions/download-artifact@v4
+        with:
+          name: task-lint-log
+          path: task-lint
+
+      - name: Write the receipt
+        env:
+          SHA: ${{ inputs.sha }}
+          GRAMMAR: ${{ inputs.grammar }}
+          REQUEST: ${{ inputs.request }}
+          NONCE: ${{ inputs.nonce }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          [[ "$(git -C lane rev-parse HEAD)" == "$SHA" ]] || { echo "::error::the ref holds another commit"; exit 1; }
+          tree=$(git -C lane rev-parse "$SHA^{tree}")
+          {
+            echo "contract=1"
+            echo "request=$REQUEST sha=$SHA tree=$tree grammar=$GRAMMAR run=$RUN_ID attempt=$ATTEMPT nonce=$NONCE"
+            if [[ "$REQUEST" == task ]]; then
+              grep -a '^=== ci-steps: ' task-lint/task-lint.log || true
+              last=$(tail -n 1 task-lint/task-lint.log)
+              [[ "$last" =~ ^ci-steps:\ PASS\ \(task-lint,\ [1-9][0-9]*\ steps\)$ ]] \
+                || { echo "::error::task-lint's last line is not its PASS line" >&2; exit 1; }
+              echo "$last"
+            fi
+            echo "suite: PASS"
+            echo "TESTED $SHA $tree"
+          } > gate-receipt.txt
+          cat gate-receipt.txt
+
+      - name: Upload the receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-receipt
+          path: gate-receipt.txt
+          retention-days: 7

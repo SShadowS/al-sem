@@ -139,168 +139,35 @@ jobs:
           rustup target add x86_64-pc-windows-gnu
           scripts/ci-steps clippy-windows
 
-  # TLS-375: the test binaries, built once (the commands `scripts/ci-steps test`
-  # runs, split in two: nextest's build here, its run in `test-shard`). The
-  # gate container's `--lib --no-run` first build (TLS-338, a 10 GiB memory limit)
-  # is left out: a GitHub runner has 16 GB. The doc-tests (nextest does not run
-  # them) run here too.
-  test-build:
-    runs-on: ubuntu-latest
-    outputs:
-      total: ${{ steps.list.outputs.total }}
-    steps:
-      - name: Checkout al-call-hierarchy
-        uses: actions/checkout@v4
-
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
-        with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
-          ref: ${{ inputs.grammar_ref || 'main' }}
-
-      - name: Install Rust
-        # Version pinned by rust-toolchain.toml; see the `lint` job.
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo builds
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-nextest
-        # v2.87.23, pinned by commit
-        uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
-        with:
-          tool: cargo-nextest
-
-      - name: Build the tests into a nextest archive
-        env:
-          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
-        run: cargo nextest archive --workspace --archive-file nextest.tar.zst
-
-      # The number of tests the shards must run between them: every test the
-      # suite's own command (`cargo nextest run --workspace`) would run.
-      - name: Count the tests
-        id: list
-        env:
-          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
-        run: |
-          cargo nextest list --workspace --message-format json > nextest-list.json
-          total=$(jq '[."rust-suites"[].testcases[] | select(."filter-match".status == "matches")] | length' nextest-list.json)
-          echo "total=$total" >> "$GITHUB_OUTPUT"
-          echo "Tests to run: $total" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Doc-tests
-        env:
-          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
-        run: cargo test --workspace --doc
-
-      - name: Upload the archive
-        uses: actions/upload-artifact@v4
-        with:
-          name: nextest-archive
-          path: nextest.tar.zst
-          retention-days: 1
-          compression-level: 0 # zstd already
-
-  # TLS-375: the archive's tests in 4 parts, one runner each. `count:` deals each
-  # test binary's tests out in turn, so the `tooling` umbrella (most of the test
-  # seconds) is spread over all four. The checkout sits at the same path as the
-  # build's and the archive is unpacked into its target/, so the paths the tests
-  # were compiled with (`CARGO_MANIFEST_DIR`, `CARGO_BIN_EXE_*`) hold here.
-  test-shard:
-    needs: test-build
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    steps:
-      - name: Checkout al-call-hierarchy
-        uses: actions/checkout@v4
-
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
-        with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
-          ref: ${{ inputs.grammar_ref || 'main' }}
-
-      - name: Install Rust
-        # Version pinned by rust-toolchain.toml; see the `lint` job.
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install cargo-nextest
-        # v2.87.23, pinned by commit
-        uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
-        with:
-          tool: cargo-nextest
-
-      - name: Download the archive
-        uses: actions/download-artifact@v4
-        with:
-          name: nextest-archive
-
-      - name: Test (part ${{ matrix.shard }} of 4)
-        env:
-          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
-        run: >-
-          cargo nextest run --archive-file nextest.tar.zst
-          --workspace-remap "$GITHUB_WORKSPACE"
-          --extract-to "$GITHUB_WORKSPACE" --extract-overwrite
-          --partition count:${{ matrix.shard }}/4
-
-      # The tests this part ran, from nextest's JUnit report, for the `test` job's sum.
-      - name: Count the tests run
-        run: |
-          mkdir -p shard-count
-          n=$(grep -o '<testsuites [^>]*' target/nextest/default/junit.xml | grep -o ' tests="[0-9]*"' | grep -o '[0-9]\+')
-          echo "$n" > "shard-count/shard-${{ matrix.shard }}.count"
-          echo "Part ${{ matrix.shard }} of 4 ran $n tests" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload the count
-        uses: actions/upload-artifact@v4
-        with:
-          name: shard-count-${{ matrix.shard }}
-          path: shard-count/
-          retention-days: 1
+  # TLS-375, TLS-412: the test suite (the test binaries built once into a nextest
+  # archive, the doc-tests, the archive's tests in 4 parts, and a join that checks
+  # the parts ran exactly the listed tests, by name). It lives in suite.yml, which
+  # gate.yml (a lane's gate run) calls too, so both run the same suite.
+  suite:
+    uses: ./.github/workflows/suite.yml
+    with:
+      grammar_ref: ${{ inputs.grammar_ref || 'main' }}
 
   # TLS-228, TLS-375: the job land requires. It succeeds only when every job it
-  # needs succeeded and the four parts ran exactly the tests `test-build` listed,
-  # so its success means what the old single `test` job's did. `always()`: a
-  # failed need must make this job fail, not skip it.
+  # needs succeeded (the suite's own join checks the parts ran exactly the listed
+  # tests), so its success means what the old single `test` job's did. `always()`:
+  # a failed need must make this job fail, not skip it.
   test:
-    needs: [lint, lint-windows, test-build, test-shard]
+    needs: [lint, lint-windows, suite]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Download the counts
-        if: needs.test-shard.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          pattern: shard-count-*
-          merge-multiple: true
-          path: shard-count
-
-      - name: Every job passed and the parts ran every test
+      - name: Every job passed
         env:
           NEEDS: ${{ toJSON(needs) }}
-          TOTAL: ${{ needs.test-build.outputs.total }}
+          TOTAL: ${{ needs.suite.outputs.total }}
         run: |
           failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")
           if [ -n "$failed" ]; then
             echo "::error::a job this one needs did not pass: $failed"
             exit 1
           fi
-          parts=0 sum=0
-          for f in shard-count/shard-*.count; do
-            parts=$((parts + 1))
-            sum=$((sum + $(cat "$f")))
-          done
-          echo "The 4 parts ran $sum tests; the build listed $TOTAL" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$parts" != 4 ] || [ -z "$TOTAL" ] || [ "$sum" != "$TOTAL" ]; then
-            echo "::error::$parts parts ran $sum tests, the build listed ${TOTAL:-none}"
-            exit 1
-          fi
+          echo "The suite ran exactly the ${TOTAL:-?} listed tests" >> "$GITHUB_STEP_SUMMARY"
 
   # The release build and perf bounds run in their own job, beside `test`, instead of
   # after it: one job ran fmt, lint, test, build and perf one after another (~6.5 min of

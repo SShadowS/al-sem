@@ -1,0 +1,8 @@
+# actionlint 1.7.12 (the image's) does not know GitHub's `cache-mode` key yet. gate.yml
+# relies on it (TLS-412: a lane's gate run may restore master's caches, never save into
+# them), so only that file, and only that message, is ignored. Drop this when actionlint knows
+# the key.
+paths:
+  .github/workflows/gate.yml:
+    ignore:
+      - 'unexpected key "cache-mode"'
