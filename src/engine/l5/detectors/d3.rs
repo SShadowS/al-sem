@@ -249,7 +249,7 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             let field_name_by_id: HashMap<&str, String> = table
                 .fields
                 .iter()
-                .map(|f| (f.id.as_str(), f.name.fold_identifier()))
+                .map(|f| (f.id.as_str(), normalize_load_field_arg(&f.name)))
                 .collect();
 
             // G-12 refinement 1: the table's PRIMARY KEY (first key) fields are
@@ -265,7 +265,7 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 .fields
                 .iter()
                 .filter(|f| f.field_class == "FlowField")
-                .map(|f| f.name.fold_identifier())
+                .map(|f| normalize_load_field_arg(&f.name))
                 .collect();
             // A field whose load is never d3's concern. Unresolved field names
             // are NOT excluded (suppression-direction: when unsure, keep firing).
@@ -330,7 +330,7 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 if !in_window(&fa.source_anchor) {
                     continue;
                 }
-                let name_lc = fa.field_name.fold_identifier();
+                let name_lc = normalize_load_field_arg(&fa.field_name);
                 // G-15(a): an access that is the TARGET of an assignment is a
                 // WRITE — it never needs the field loaded. Exact structural
                 // match: same start position AND same member name as a recorded

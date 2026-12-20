@@ -520,7 +520,7 @@ pub(crate) fn primary_key_field_names_lc(table: &ModelTable) -> HashSet<String> 
             k.fields
                 .iter()
                 .flatten()
-                .filter_map(|fid| table.field_name(fid).map(|n| n.fold_identifier()))
+                .filter_map(|fid| table.field_name(fid).map(normalize_load_field_arg))
                 .collect()
         })
         .unwrap_or_default()
@@ -538,23 +538,19 @@ pub(crate) fn flow_field_names_lc(table: &ModelTable) -> HashSet<String> {
         .fields
         .iter()
         .filter(|f| f.field_class == "FlowField" || f.field_class == "FlowFilter")
-        .map(|f| f.name.fold_identifier())
+        .map(|f| normalize_load_field_arg(&f.name))
         .collect()
 }
 
 /// Normalize a `SetLoadFields` / `AddLoadFields` field argument (or any raw
 /// field-name token) for matching against field-access names: trim, strip ONE
 /// pair of surrounding quotes (the L2 body walk keeps the raw `"Unit Price"`
-/// argument text, while field accesses are recorded unquoted), lowercase.
-/// (G-12 refinement 4; shared with d42's G-15 PK exclusion.)
+/// argument text, while field accesses are recorded unquoted), `""` read as
+/// `"`, case folded: the one field-name reading,
+/// [`crate::engine::l4::field_touches::field_key`] (ENG-645, ENG-750).
+/// (G-12 refinement 4; shared with d42's G-15 PK exclusion and its narrow check.)
 pub(crate) fn normalize_load_field_arg(raw: &str) -> String {
-    let t = raw.trim();
-    let t = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-        &t[1..t.len() - 1]
-    } else {
-        t
-    };
-    t.fold_identifier()
+    crate::engine::l4::field_touches::field_key(raw)
 }
 
 /// G-9: page triggers in which the platform has already loaded the implicit

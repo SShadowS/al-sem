@@ -43,8 +43,6 @@
 
 use std::collections::HashMap;
 
-use al_syntax::IdentifierFoldExt;
-
 use crate::program::body::features::{FieldAccessKind, PAnchor};
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{Model, ModelTable, table_by_id_preferring_real};
@@ -88,15 +86,9 @@ pub struct FieldWrite<'m> {
 }
 
 /// A field name as the body walk records it, compared the AL way: surrounding
-/// quotes dropped, `""` read as `"`, case folded. Shared with d10 (ENG-720).
-pub(crate) fn field_key(name: &str) -> String {
-    let t = name.trim();
-    let inner = t
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(t);
-    inner.replace("\"\"", "\"").fold_identifier()
-}
+/// quotes dropped, `""` read as `"`, case folded. Shared with d10 (ENG-720); the
+/// one reading lives in `field_touches` (ENG-750).
+pub(crate) use crate::engine::l4::field_touches::field_key;
 
 /// Every field write of every primary-app routine, in model order and, per
 /// routine, assignments first, then record operations, each in body order.
