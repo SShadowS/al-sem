@@ -76,6 +76,8 @@ run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
         late) trap '' TERM; sleep 4; echo "TESTED $sha $tree"; exit 137 ;;
         drop) echo "Timeout, server stub not responding." >&2; exit 255 ;;
         hang) exec sleep 30 ;;
+        # TLS-411: a test failed (nextest's line, plain or coloured), the run went on past the cap.
+        failhang) printf "${FAIL_LINE:?}\n"; exec sleep 30 ;;
         # TLS-291 item 5: queued behind another run (it waits up to 20 min); its pid kept.
         queue) echo "gate-cmd: waiting for the run ahead"; echo $$ >> "$QUEUE_PIDS"; exec sleep 300 ;;
         # TLS-374: queued for a while, then a green run.
@@ -1004,6 +1006,37 @@ fn remote_gate_time_cap_falls_back() {
         r.text
     );
     assert!(r.local && r.code == Some(0), "{}", r.text);
+
+    // ⟨TLS-411⟩ After a failed test the cap's end is red, with no second run here; a
+    // passing test whose name says FAIL is no failed test.
+    for (line, red) in [
+        (r"        FAIL [   1.0s] al-sem::tooling broken", true),
+        (
+            r"\033[31;1m        FAIL\033[0m [   1.0s] al-sem::tooling broken",
+            true,
+        ),
+        (r" FAIL + LEAK [   1.0s] al-sem::tooling broken", true),
+        (r"ci-steps: FAILED at 'fmt'", true),
+        (r"        PASS [   1.0s] al-sem::tooling FAIL [x]", false),
+    ] {
+        let r = f.run(
+            &["ci-steps", "test"],
+            &[
+                REMOTE,
+                ("MODE", "failhang"),
+                ("FAIL_LINE", line),
+                ("ALSEM_REMOTE_GATE_TIMEOUT_S", "2"),
+            ],
+        );
+        assert_eq!(r.local, !red, "{line}: {}", r.text);
+        assert_eq!(r.code, Some(i32::from(red)), "{line}: {}", r.text);
+        assert_eq!(
+            r.text.contains("a test or step had already failed"),
+            red,
+            "{line}: {}",
+            r.text
+        );
+    }
 
     // ⟨r2 item 1⟩ The same deadline bounds the push: an ssh that hangs during it
     // ends within the cap plus the kill grace, then the local run.
