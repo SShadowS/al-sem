@@ -332,6 +332,7 @@ mod cli_eng741_d66;
 mod cli_eng750_d42_dep_keys;
 mod cli_eng751_d37;
 mod cli_eng753_live_routines;
+mod cli_eng784_derived_next;
 mod cli_eng80_error_scope;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;

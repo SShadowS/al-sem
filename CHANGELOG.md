@@ -61,6 +61,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   take it.
 - CLAUDE.md says so, and says what TLS-411 changed at `remote-gate`'s time cap.
 
+### Fixed (ENG-784: a loop's own `Next` on a base object's protected record is not an extra one)
+
+- In an extension, `until P.Next() = 0` with `P` a `protected var` of the base object was not seen
+  as the loop's own step, and neither was a `Next` on a record a call returns. d10 said "the loop
+  also runs Next on P", and d1 and d2 could count that `Next` as a database read in the loop. The
+  same holds for d10 on `while P.Next() <> 0`. An extra `Next` in the loop's body is still
+  reported. d10 still reports such a loop when it cannot see which key the loop walks, and now
+  gives that as the reason.
+- d10 now also reports a loop whose record is stepped by the `until` of a loop inside it. It took
+  that `Next` for the outer loop's own, on every record.
+
+### Fixed (ENG-779: a field reached through `this.` is seen as a read or write of that field)
+
+- `this.G.Amount := 0` was recorded nowhere as a write of `G`'s field, while `this.G.Modify()` was
+  recorded as an operation on `G`. Detectors that ask which fields a routine reads or writes
+  missed it. The access is now recorded under `G`, the name its operations carry.
+
+### Fixed (ENG-764: a source table's disabled keys are no longer counted as keys)
+
+- A key with `Enabled = false` is no index, and no `SetCurrentKey` walks it. A table read from a
+  dependency's symbols already left such keys out; a table read from source kept them, so the
+  same table could have different keys depending on how it was loaded, and `query --field` /
+  `explain --field` could number them differently. Now one rule builds both: the enabled keys, in
+  declared order, numbered among themselves. Extension keys follow it too. The primary key cannot
+  be disabled (the AL compiler refuses it, AL0263).
+- A key whose `Enabled` differs between `#if` arms, or is no literal, stays, marked as one that
+  builds may declare differently, so nothing is concluded from it.
+- The parsed-dependency cache format moves on (`IR_FORMAT` 10).
+
 ### Fixed (TLS-420: concurrent `scripts/build-host` runs no longer collide on server1)
 
 - Every lane builds against one grammar commit, and often one alsem commit, so runs started

@@ -10,10 +10,10 @@
 //! subsequent increments, which thread the full `Ctx` scope inputs.
 
 use super::features::{
-    FLOW_TEXT_MAX, FlowExpr, FlowFact, PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee,
-    PConditionGuard, PConditionReference, PExpressionInfo, PFieldAccess, PLoop, POperationSite,
-    PRecordOperation, PTempState, PUnreachableStatement, PVarAssignment, PathHint, PlatformBinding,
-    ValueFact, ValueLabel, anchor_unit, shared_vocab,
+    FLOW_TEXT_MAX, FlowExpr, FlowFact, LoopCondition, PAnchor, PCFNNode, PCallArgumentBinding,
+    PCallSite, PCallee, PConditionGuard, PConditionReference, PExpressionInfo, PFieldAccess, PLoop,
+    POperationSite, PRecordOperation, PTempState, PUnreachableStatement, PVarAssignment, PathHint,
+    PlatformBinding, ValueFact, ValueLabel, anchor_unit, shared_vocab,
 };
 use super::node_util::Utf16Cols;
 use super::record_op::{FIELD_ARGS_OPS, record_op_type};
@@ -775,11 +775,11 @@ struct SpineCtx<'a> {
     /// (legacy `collect_identifiers_from` counts it — a non-root identifier in the
     /// receiver subtree). Top-level calls do not count their function.
     count_next_call_fn: bool,
-    /// True while walking a `repeat`'s `until` expression — a record op here is the
-    /// loop terminator (`PRecordOperation.in_until_condition`, an L5/d1 input that is
-    /// serde-skipped so the L2 byte gate cannot see it). `until` is an expression, so
-    /// no nested loop resets the nearest-enclosing-loop context.
-    in_until: bool,
+    /// Set while walking a `repeat`'s `until` or a `while`'s condition — a record op in an
+    /// `until` is the loop terminator (`PRecordOperation.in_until_condition`, an L5/d1 input
+    /// that is serde-skipped so the L2 byte gate cannot see it). A condition is an expression,
+    /// so no nested loop resets the nearest-enclosing-loop context.
+    loop_condition: Option<LoopCondition>,
     call_sites: Vec<PCallSite>,
     /// #160 §4.2: each site's expression index (see [`IrSpine::site_exprs`]).
     site_exprs: crate::program::site_key::SiteExprs,
@@ -1525,7 +1525,9 @@ impl<'a> SpineCtx<'a> {
                 self.enter_loop("while", &st.origin);
                 self.note_tested(*cond);
                 let ops_before = self.record_operations.len();
+                self.loop_condition = Some(LoopCondition::While);
                 self.walk_expr(*cond);
+                self.loop_condition = None;
                 self.loops[loop_ix].condition_ops = self.record_operations[ops_before..]
                     .iter()
                     .map(|o| o.id.clone())
@@ -1540,10 +1542,10 @@ impl<'a> SpineCtx<'a> {
                 let assigns_before = self.bare_assigns.len();
                 self.enter_loop("repeat", &st.origin);
                 self.walk_block(*body);
-                self.in_until = true;
+                self.loop_condition = Some(LoopCondition::Until);
                 self.note_tested(*until);
                 self.walk_expr(*until);
-                self.in_until = false;
+                self.loop_condition = None;
                 self.loops[loop_ix].exhausting_advance =
                     self.exhausting_advance(*body, *until, assigns_before);
                 self.cur_loops.pop();
@@ -1748,7 +1750,7 @@ impl<'a> SpineCtx<'a> {
                         field_argument_infos,
                         loop_stack: loop_stack.clone(),
                         source_anchor: anchor.clone(),
-                        in_until_condition: self.in_until,
+                        in_until_condition: self.loop_condition == Some(LoopCondition::Until),
                         in_statement_position: self.in_stmt_position,
                         // RunTrigger literal arg of a trigger-firing op (Insert/
                         // Modify/Delete/DeleteAll → arg 0; ModifyAll → arg 2) —
@@ -1901,17 +1903,21 @@ impl<'a> SpineCtx<'a> {
                     .filter(|&leaf| is_variable_spelling(self.file, leaf))
                     .map(|leaf| self.raw(&self.file.ir.expr(leaf).origin).to_string())
                     .collect();
-                let rare =
-                    (implicit_receiver.is_some() || !ternary_holders.is_empty() || under_with)
-                        .then(|| {
-                            Box::new(crate::program::body::features::PCallSiteRare {
-                                implicit_receiver,
-                                ternary_holders,
-                                consistent: None,
-                                under_with,
-                                unmodelled_table_write: false,
-                            })
-                        });
+                let loop_condition = self.loop_condition;
+                let rare = (implicit_receiver.is_some()
+                    || !ternary_holders.is_empty()
+                    || under_with
+                    || loop_condition.is_some())
+                .then(|| {
+                    Box::new(crate::program::body::features::PCallSiteRare {
+                        implicit_receiver,
+                        ternary_holders,
+                        consistent: None,
+                        under_with,
+                        unmodelled_table_write: false,
+                        loop_condition,
+                    })
+                });
                 self.site_exprs.calls.push(expr_ix);
                 self.call_sites.push(PCallSite {
                     id: cs_id,
@@ -1998,11 +2004,28 @@ impl<'a> SpineCtx<'a> {
                 // Value-position `X.Field` where X is a record var → field access,
                 // anchored on the member_expression. Enum-scope refs go through the
                 // QualifiedEnum arm (object recursed directly), never here.
-                if let Identifier(x) | QuotedIdentifier(x) = &self.file.ir.expr(*object).kind
-                    && self.scope.frvars.contains(&x.fold_identifier())
-                {
-                    let record_variable_name =
-                        self.raw(&self.file.ir.expr(*object).origin).to_string();
+                // ENG-779: `this.G.Field` is a field of the global `G`, named as `G`'s record
+                // operations name it (`record_ops::receiver_key_text`).
+                let on_record = match &self.file.ir.expr(*object).kind {
+                    Identifier(x) | QuotedIdentifier(x) => {
+                        self.scope.frvars.contains(&x.fold_identifier())
+                    }
+                    Member {
+                        object: this,
+                        member: x,
+                        ..
+                    } => {
+                        is_this(self.file, *this)
+                            && self.scope.frvars.contains(
+                                &crate::record_ops::this_key(&strip_quotes(x)).fold_identifier(),
+                            )
+                    }
+                    _ => false,
+                };
+                if on_record {
+                    let record_variable_name = crate::record_ops::receiver_key_text(
+                        self.raw(&self.file.ir.expr(*object).origin),
+                    );
                     let quoted = self.file.ir.member_origin(*member_origin).kind_text()
                         == "quoted_identifier";
                     let field_name = if quoted {
@@ -2167,7 +2190,7 @@ pub fn walk_spine(
         in_stmt_position: false,
         tested_calls: HashSet::new(),
         count_next_call_fn: false,
-        in_until: false,
+        loop_condition: None,
         call_sites: Vec::new(),
         site_exprs: Default::default(),
         cs_arg_exprs: Vec::new(),
@@ -5363,6 +5386,56 @@ codeunit 50003 F
                 ("Total", Write),
                 ("Total", Read),
                 ("Idx", Read), // an index INSIDE a target is still a read
+            ]
+        );
+    }
+
+    /// ENG-779: a field reached through `this.` is an access of the global, under the name its
+    /// record operations carry. Not recorded: a global that is no record, and `this.G` where a local
+    /// `G` hides the global (one name would stand for two records; its operations are left out too).
+    #[test]
+    fn a_field_through_this_is_the_globals_field() {
+        use crate::program::body::features::FieldAccessKind::{Read, Write};
+        const SRC: &str = r#"
+codeunit 50003 F
+{
+    var
+        G: Record Customer;
+        "Q R": Record Customer;
+        Tool: Codeunit "Some Tool";
+
+    procedure Caller()
+    var
+        G: Record Vendor;
+        D: Decimal;
+    begin
+        this.G.Amt := 1;
+        D := this."Q R"."Net Amt";
+        this."Q R".Cnt := 3;
+        D := this.Tool.Amt;
+        G.Amt := 2;
+    end;
+}
+"#;
+        let (features, _, _) =
+            ir_features_for_named_routine(SRC, "Caller", "g", "u").expect("routine");
+        let got: Vec<(&str, &str, _)> = features
+            .field_accesses
+            .iter()
+            .map(|fa| {
+                (
+                    fa.record_variable_name.as_str(),
+                    fa.field_name.as_str(),
+                    fa.access,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("\"Q R\"", "Net Amt", Read),
+                ("\"Q R\"", "Cnt", Write),
+                ("G", "Amt", Write), // the local's own field
             ]
         );
     }

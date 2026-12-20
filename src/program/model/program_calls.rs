@@ -126,7 +126,7 @@ use super::calls::{
 use super::ix::RoutineIx;
 use super::taxonomy::{DispatchKind, Resolution};
 use super::workspace::{AssemblyNeeds, ModelEntities, ModelRecordOperation, ModelRoutine};
-use crate::program::body::features::{PCallSite, PCallee};
+use crate::program::body::features::{LoopCondition, PCallSite, PCallee};
 use crate::program::graph::{InterfaceBinding, ProgramGraph};
 use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{AbiParams, ObjectNode};
@@ -437,7 +437,7 @@ fn media_import_operation(cs: &PCallSite) -> ModelRecordOperation {
         source_anchor: cs.source_anchor.clone(),
         loop_stack: cs.loop_stack.clone(),
         field_argument_infos: None,
-        in_until_condition: false,
+        in_until_condition: cs.in_until(),
         // No "ok" Boolean of its own to discard: the import returns a Guid (`ImportStream`) or
         // nothing (`ImportFile`) and writes a fresh media id, so it never fails as an `Insert`
         // on an existing key. A bare import statement is no G20 implicit error.
@@ -712,6 +712,12 @@ fn attach_program_calls_with(
         let r = &mut rows.workspace.routines[ri];
         appended.entry(ri).or_insert(r.record_operations.len());
         r.record_operations.extend(ops);
+    }
+    for (ri, loop_id, op_id) in dataset_ops.while_ops {
+        let loops = &mut rows.workspace.routines[ri].loops;
+        if let Some(l) = loops.iter_mut().find(|l| l.id == loop_id) {
+            l.condition_ops.push(op_id);
+        }
     }
     // ENG-482: after the append, so a call result's `Truncate` is marked too.
     mark_delete_events_subscribed(&mut rows.workspace, program.body().ctx.graph());
@@ -2213,6 +2219,11 @@ fn convert<'a>(
                 // receiver's own temporary state is known (`CopyLinks` onto a
                 // temporary record writes nothing).
                 crate::program::model::record_types::record_link_operation(&mut op);
+                if cs.loop_condition() == Some(LoopCondition::While)
+                    && let Some(l) = cs.loop_stack.last()
+                {
+                    dataset_ops.while_ops.push((ri, l.clone(), op.id.clone()));
+                }
                 dataset_edges.extend(op_edges);
                 dataset_ops.ops.push((ri, vec![op]));
             }
@@ -2323,6 +2334,9 @@ struct DatasetOps {
     /// sites ([`Converter::dataset_operations`]), appended to the row's
     /// `record_operations`.
     ops: Vec<(usize, Vec<ModelRecordOperation>)>,
+    /// ENG-784: (row, loop id, operation id) of the call-result operations in a `while`'s
+    /// condition (`PLoop::condition_ops`).
+    while_ops: Vec<(usize, String, String)>,
     /// ENG-08: the (row, call site) indexes whose XmlPort start may fail
     /// (`PCallSite::start_may_fail`).
     may_fail_sites: Vec<(usize, usize)>,
@@ -3539,7 +3553,7 @@ impl<'a> Converter<'a> {
                 source_anchor: cs.source_anchor.clone(),
                 loop_stack: cs.loop_stack.clone(),
                 field_argument_infos: None,
-                in_until_condition: false,
+                in_until_condition: cs.in_until(),
                 in_statement_position: false,
                 run_trigger: None,
                 modify_all_field: None,
@@ -3630,7 +3644,7 @@ impl<'a> Converter<'a> {
             source_anchor: cs.source_anchor.clone(),
             loop_stack: cs.loop_stack.clone(),
             field_argument_infos: None,
-            in_until_condition: false,
+            in_until_condition: cs.in_until(),
             in_statement_position: false,
             run_trigger: None,
             modify_all_field: None,
@@ -3737,7 +3751,7 @@ impl<'a> Converter<'a> {
             source_anchor: cs.source_anchor.clone(),
             loop_stack: cs.loop_stack.clone(),
             field_argument_infos: None,
-            in_until_condition: false,
+            in_until_condition: cs.in_until(),
             in_statement_position: cs.in_statement_position,
             run_trigger: None,
             // `ModifyAll(Field, …)`: the field it writes, as written.

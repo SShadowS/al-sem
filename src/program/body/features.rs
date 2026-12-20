@@ -563,6 +563,19 @@ pub struct PCallSiteRare {
     /// fact stands for (`member_catalog::builtin_may_write_unmodelled_table`): `query touches`
     /// cannot say such a cone does not touch a table. Set by `program_calls` after resolution.
     pub unmodelled_table_write: bool,
+    /// ENG-784: the call stands in the condition of its innermost loop. An operation made from
+    /// the call (`program_calls`: a base object's protected record, a call's result) reads it,
+    /// as the body walk's own operations read `in_until_condition` and `PLoop::condition_ops`.
+    pub loop_condition: Option<LoopCondition>,
+}
+
+/// Which loop's condition a call stands in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopCondition {
+    /// `repeat … until <here>`.
+    Until,
+    /// `while <here> do …`.
+    While,
 }
 
 /// The parameter index a table method's implicit `Rec` depends on: `Rec` is the
@@ -633,6 +646,18 @@ impl PCallSite {
     #[must_use]
     pub fn under_with(&self) -> bool {
         self.rare.as_deref().is_some_and(|r| r.under_with)
+    }
+
+    /// [`PCallSiteRare::loop_condition`].
+    #[must_use]
+    pub fn loop_condition(&self) -> Option<LoopCondition> {
+        self.rare.as_deref()?.loop_condition
+    }
+
+    /// Whether the call stands in its `repeat` loop's `until`.
+    #[must_use]
+    pub fn in_until(&self) -> bool {
+        self.loop_condition() == Some(LoopCondition::Until)
     }
 
     /// [`PCallSiteRare::ternary_holders`], empty when there is none.
