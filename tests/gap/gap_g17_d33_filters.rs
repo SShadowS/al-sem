@@ -93,8 +93,8 @@ table 50171 "G17 Line Report"
 
 // --- Suppression (a): receiver-method filter helper before the bulk write -------
 
-/// The real-world G-3 miss (CDO `EMailTemplLineReport.SetEMailTemplateLineFilter(Rec);
-/// EMailTemplLineReport.DeleteAll();`): the helper is defined ON the receiver's
+/// The real-world G-3 miss (`LineReport.SetLineFilter(Rec);
+/// LineReport.DeleteAll();`): the helper is defined ON the receiver's
 /// table and filters its implicit self record. The receiver IS filtered — NO d33.
 #[test]
 fn receiver_table_method_filter_suppresses_d33() {

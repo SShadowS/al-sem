@@ -81,7 +81,7 @@ ws-callsite-resolutions/src/Caller.Codeunit.al::0::RunByVariable	777bd0743892abe
 ws-callsite-resolutions/src/Caller.Codeunit.al::1::CallViaVariable	e49366968cffa5f7
 ws-chain-tables/src/CTCaller.Codeunit.al::0::TestXmlElementCreateArity1AsXmlNode	260dc6b96dc49795
 ws-chain-tables/src/CTCaller.Codeunit.al::0::TestXmlElementCreateArity3AsXmlNode	9af989087b915f44
-ws-chain-tables/src/CTCaller.Codeunit.al::0::TestXmlNodeAsXmlElementGetChildNodes	be03169704a65998
+ws-chain-tables/src/CTCaller.Codeunit.al::0::TestXmlNodeAsXmlElementGetChildNodes	b6f1a7b801799647
 ws-chain-tables/src/CTCaller.Codeunit.al::0::TestXmlNodeAsXmlTextValue	85fe6cb14d12c333
 ws-chain-tables/src/CTCaller.Codeunit.al::0::TestRecordRefKeyIndexFieldIndexValue	ee9d624a1cb1bd26
 ws-chain-tables/src/CTCaller.Codeunit.al::0::TestRecordRefFieldCaption	5971681ab1a289e2

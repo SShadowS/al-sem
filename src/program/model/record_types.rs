@@ -751,9 +751,9 @@ pub fn resolve_routine_record_types(
     // a temporary table on every path, branches or not: an op before any Open is a
     // runtime error, not a write. Only when nothing else can bind it: no
     // `GetTable`/`Copy`, no assignment to it, and never passed as an argument
-    // (a callee could open it otherwise). Continia DO's `TryMatchTypedFilter`
-    // opens `CDO Typed Value Buffer` temporary under a `case`; its
-    // `RecRef.Insert` was a write to an unknown, possibly persistent, table.
+    // (a callee could open it otherwise). Without this, a buffer opened temporary
+    // beside a `case` made its `RecRef.Insert` a write to an unknown, possibly
+    // persistent, table.
     if routine.has_branching {
         let locals: Vec<crate::program::model::recref_alias::HolderKey> = routine
             .variables

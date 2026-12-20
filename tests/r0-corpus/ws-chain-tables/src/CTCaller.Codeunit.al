@@ -37,14 +37,14 @@ codeunit 51201 "CT Caller"
     procedure TestXmlNodeAsXmlElementGetChildNodes()
     var
         Node: XmlNode;
-        NodeList: XmlNodeList;
+        Children: XmlNodeList;
     begin
-        NodeList := Node.AsXmlElement().GetChildNodes();
+        Children := Node.AsXmlElement().GetChildNodes();
     end;
 
     // (a4) `Child.AsXmlText()` [chain] -> `.Value()` [leaf]. Real CDO shape
     // (property form there): `Codeunit 6175324 "CDO Xml Node"`,
-    // `ChildNode.AsXmlText().Value := NewInnerText`. Exercised here in the
+    // `Child.AsXmlText().Value := V`. Exercised here in the
     // method-call form (also real AL syntax — confirmed elsewhere in CDO for
     // the sibling `FieldRef.Value()`, see PROOF.md) to prove the table entry
     // is form-correct (`is_method: true`).

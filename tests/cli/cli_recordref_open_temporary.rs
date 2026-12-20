@@ -1,7 +1,7 @@
 //! A LOCAL RecordRef whose every `Open` is `Open(_, true)` holds a temporary
 //! table on every path, also in a routine that branches: its record ops are
-//! `known(true)`. Continia DO's `TryMatchTypedFilter` opens `CDO Typed Value
-//! Buffer` temporary under a `case`, and its `RecRef.Insert` read `unknown`.
+//! `known(true)`. Real code opens a buffer temporary beside a `case`, and its
+//! `RecRef.Insert` read `unknown`.
 //! The rule needs that nothing else binds it: an `Open` without `true`, a
 //! `GetTable`, an assignment, or passing it on leaves it `unknown`.
 

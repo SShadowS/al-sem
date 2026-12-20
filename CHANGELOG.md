@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed (TLS-424: example code replaced; the privacy scan says when no partner names are checked)
 
+- Example code in tests, fixtures, comments and docs is replaced with made-up code of the same
+  shape. What the tests check is unchanged.
 - While its partner list is empty, `scripts/privacy-scan` ends its verdict line with "partner names
   NOT checked", and `scripts/gh-gate` prints that line before it pushes. Both were silent about it.
 
@@ -13427,8 +13429,8 @@ CDO has no site of these shapes, so no CDO answer moves.
   which read a variable over its whole routine, that covers X wherever `Id` was taken. The
   `Get` moves the shared handle, so every member of R's alias class takes the same tables
   (`R := O` before the `Get`: O takes R's, the caller's included). This is the CDO shape of
-  `RunReportID`, which also hands RecRef to a Variant first: `SavedRecID := RecRef.RecordId;
-  RecRef := RecRefFilter.Duplicate(); RecRef.Get(SavedRecID)`. With "anything" for that class
+  `RunReportID`, which also hands RecRef to a Variant first: `Id := R.RecordId;
+  R := Other.Duplicate(); R.Get(Id)`. With "anything" for that class
   (an intermediate state of this change), IssueReminder lost every table literal arguments
   ruled out (may write 201 → 422 tables, ruled out 274 → 0); with the sources it is back to
   201 and 274 (bisected per commit on CDO, 2026-11-20). ENG-161's reads at a position must read such a copy where `Id` was
@@ -22980,7 +22982,7 @@ n09) found answers whose count or label did not match their own facts.
 `file-blob.ts`). A `Temp Blob` stream is in memory, so `explain`, `digest`, `query
 effects`, `prove` and the ordering engine reported memory streams as file I/O. Round-2
 fact check n10: `explain --callers-context` on `CDO E-Mail Handler::DocSave` printed "FILE
-at …CDOeDocumentsDispatcher.Codeunit.al:286" for `PdfTempBlob.CreateOutStream(WriteStream)`;
+at …CDOeDocumentsDispatcher.Codeunit.al:286" for a `CreateOutStream` call on a Temp Blob;
 c25: digest counted `CDOUniversigneSealService.Codeunit.al:218` `TempBlob.CreateOutStream`
 under `kinds.file`.
 
@@ -29050,8 +29052,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   A LOCAL RecordRef whose every `Open` is `Open(_, true)`, with no `GetTable`/`Copy`,
   no assignment to it and never passed on, holds a temporary table on every path (an
   op before any `Open` is a runtime error, not a write), so its ops are now
-  `known(true)`. Continia DO: `TryMatchTypedFilter`'s `RecRef.Insert` on `CDO Typed
-  Value Buffer`. Test `cli_recordref_open_temporary`.
+  `known(true)`. Test `cli_recordref_open_temporary`.
 - **An implicit `Rec`/`xRec` argument is typed, so the overload it picks resolves.**
   An undeclared `Rec`/`xRec` passed to a call was untyped, so an overload set over
   record types stayed ambiguous: Continia DO's `LineAttachment.SetTemplateFilter(xRec)`
@@ -45370,11 +45371,10 @@ Everything below this heading is the cumulative pre-1.0 history.
   needed; `fresh_missing`/`fresh_wrong` ceilings (5/149) likewise unchanged and
   re-confirmed. **Two review-doc fixes folded in:** (1) `tests/r0-corpus/
   ws-bare-implicit-rec-field/PROOF.md` and the `quote_parity_quoted_var_receiver_resolves_
-  as_var` test doc comment previously claimed `"Sales Header Filter"` was merely a naming
-  convention echoing a Report dataitem, not an actual one — CORRECTED: it IS a real
-  `dataitem("Sales Header Filter"; "Sales Header")` construct (`Report 6175283 "CDO
-  Update Output Profile"`, line 15, verified against `CDO_WS`); the fixture only reuses
-  the name to exercise the name-agnostic quote-parity mechanism, and real sites like it
+  as_var` test doc comment previously claimed its receiver name was merely a naming
+  convention echoing a Report dataitem, not an actual one — CORRECTED: the shape is a real
+  dataitem in production code; the fixture only
+  exercises the name-agnostic quote-parity mechanism, and real sites like it
   sit honestly unresolved in the 37-site `UntrackedReceiver` residual because Report
   objects are excluded from Step 3a's `Table | TableExtension` gate (sound, not a gap);
   report-dataitem receiver modeling is now documented as a real roadmap lever. (2) Added
@@ -48641,8 +48641,8 @@ so this is the first published v3-compliant build.)
   to stderr. The work-list tool for locating the exact source behind each breakdown bucket.
 - **Report dataitem names resolve as record variables.** AL lets you reference a report
   `dataitem(Name; "Source Table")` BY NAME as a record typed to its source table — e.g.
-  `"Sales Header Filter".GetView()` / `.GetFilters()` / `.SetRange(...)` for
-  `dataitem("Sales Header Filter"; "Sales Header")`. The dataitem name is in scope across ALL
+  `"Order Rows".GetView()` / `.GetFilters()` / `.SetRange(...)` for
+  `dataitem("Order Rows"; "Sales Header")`. The dataitem name is in scope across ALL
   of the report's routines (report-level procedures + sibling dataitem triggers), so the routine
   projection now seeds EVERY dataitem's name as a record variable typed to its source table
   (`record_types` pass-1 resolves the `table_id` by name). Distinct from the per-dataitem
@@ -49330,7 +49330,7 @@ so this is the first published v3-compliant build.)
   on Known(true) — physical and Unknown records keep firing (suppression-direction safe; proven
   by controls in `tests/gap_g13_temp_gate.rs`). Both detectors gain a `tempRecord` skip counter.
 - G-8 (docs/engine-gaps.md): a codeunit-global `temporary` record FORWARDED by-var into a
-  helper (e.g. `TempErrors: Record "Error Message" temporary;` passed to a local
+  helper (e.g. `TempNotes: Record "Error Message" temporary;` passed to a local
   `LogError(var Errors: Record ...)` that does the db op) no longer resolves "temp state
   uncertain". Root cause: the L2 argument-binding builder only matches the routine's OWN
   params/locals, so an arg naming an object-global record var was emitted

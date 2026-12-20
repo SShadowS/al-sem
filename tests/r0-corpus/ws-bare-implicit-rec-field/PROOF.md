@@ -40,8 +40,8 @@ and `src/program/resolve/receiver.rs` (`infer_receiver_type`'s Step 2 quote-pari
 
 The plan's own measured population (grepped 2026-07-02, `CDO_WS`): **38 real sites** in the
 `UntrackedReceiver` bucket — bare `"Field".X()` inside a Table/TableExtension routine, ~35 Blob + 1 Text.
-Representative real site: `Table 6175301 "CDO File"` field(20; "File Blob"; Blob), accessed bare
-(`"File Blob".CreateOutStream(WriteStream); Clear(Rec."File Blob");`) from within the table's own code —
+Representative real site: the Blob field of `Table 6175301 "CDO File"`, accessed bare
+(`"File Blob".CreateOutStream(...)`) from within the table's own code —
 this fixture's naming and field shape directly echo that real declaration (see also
 `ws-record-field-chain/PROOF.md`'s sibling grounding for the same `"File Blob"` field, there accessed via
 the explicit `Rec.` form).
@@ -70,21 +70,20 @@ duplicate-field fixture already established for `field_in_table`'s own duplicate
 
 ## Note on the quote-parity fixture's dataitem framing (corrected — Task 5 review)
 
-**Correction:** the Task 4 report's framing here was backwards. `"Sales Header Filter"` is NOT merely a
-naming convention that echoes a Report dataitem — it IS a real `dataitem(...)` construct in production CDO
-source: `Report 6175283 "CDO Update Output Profile"`, line 15, `dataitem("Sales Header Filter"; "Sales
-Header")`, referenced bare as `"Sales Header Filter".GetView()` (line 426) and
-`"Sales Header Filter".GetFilters()` (line 507). Verified directly against `CDO_WS`.
+**Correction:** the earlier framing here was backwards. A quoted receiver name is NOT merely a
+naming convention that echoes a Report dataitem — production source has a real `dataitem(...)` with a
+quoted name, used bare as a receiver (`"Order Rows".GetView()`, `"Order Rows".GetFilters()`; the name is
+made up here). Verified directly against the pinned baseline workspace.
 
-The `quote_parity_quoted_var_receiver_resolves_as_var` unit test reuses that name only to exercise the
+The `quote_parity_quoted_var_receiver_resolves_as_var` unit test uses the same made-up name only to exercise the
 GENERIC mechanism under test — Step 2's quote-parity fix compares a quoted receiver against `VarDecl`/
 `Param`/global names and is receiver-name-agnostic; it does not, and was never intended to, claim the real
 report-dataitem site resolves through this path. The fresh engine (`src/program`) does not model Report
 dataitems as record vars at all (`al_syntax::ir::ObjectDecl.report_dataitems` exists but is consumed only
 by the legacy L2 engine, `src/engine/l2/ir_walk.rs` — see the Task 4 report's static var-extraction audit),
 and Report/ReportExtension objects are excluded from Step 3a's `ObjectKind::Table | TableExtension` gate
-entirely. Consequence: the real `"Sales Header Filter"`-shaped sites (and the ~27 like it) sit HONESTLY
-unresolved in the 37-site `UntrackedReceiver` residual after Task 4 — this is sound fail-closed behavior,
+entirely. Consequence: the real sites of this shape sit HONESTLY
+unresolved in the `UntrackedReceiver` residual after Task 4 — this is sound fail-closed behavior,
 not a gap this fixture papers over. Report-dataitem receiver modeling (teaching the fresh engine to treat
 `ObjectDecl.report_dataitems` entries as implicit record-typed receivers, the way `VarDecl` already is) is
 a real, currently-deferred roadmap lever for a future task, not something claimed here.

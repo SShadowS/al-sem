@@ -48,10 +48,10 @@ AL allows a zero-argument call without `()`. When such a call sits inside an exp
 | 6175277 UpdateDOBasic | same | same file `:48` |
 | 6175277 SetApplicationArea | same | same file `:99` |
 | 6175277 UpdateeDocumentApplicationArea | same | same file `:185` |
-| codeunit 6175301 PostAndHandle | 9179 IsFoundationEnabled; table 36 IsApprovedForPosting | `src/Features/SendOnPosting/CDOSalesPostandHandle.Codeunit.al:33` `if ApplicationAreaSetup.IsFoundationEnabled then`; `:36` `if not SalesHeader.IsApprovedForPosting then` |
+| codeunit 6175301 PostAndHandle | 9179 IsFoundationEnabled; table 36 IsApprovedForPosting | `src/Features/SendOnPosting/CDOSalesPostandHandle.Codeunit.al:33`, `:36` (each call is an `if` condition, without parentheses) |
 | codeunit 6175350 PostAndHandle | 9179 IsFoundationEnabled; table 38 IsApprovedForPostingBatch | `src/Features/SendOnPosting/CDOPurchPostandHandle.Codeunit.al:30`, `:33` |
-| page 6175291 OnClosePage | 6175277 SetApplicationArea | `src/Platform/Setup/CDOSetup.Page.al:744` `IF ApplicationAreaMgmt.SetApplicationArea THEN` |
-| codeunit 6175373 DoXmlExportWasUsed | 6175373 eDocumentAppendedToPDFAndSentInDO (bare identifier, no receiver) | `src/Features/EDocuments/CDOeDocSetupStatusRetr.Codeunit.al:100` `exit(eDocumentAppendedToPDFAndSentInDO);` |
+| page 6175291 OnClosePage | 6175277 SetApplicationArea | `src/Platform/Setup/CDOSetup.Page.al:744` (an `IF` condition, without parentheses) |
+| codeunit 6175373 DoXmlExportWasUsed | 6175373 eDocumentAppendedToPDFAndSentInDO (bare identifier, no receiver) | `src/Features/EDocuments/CDOeDocSetupStatusRetr.Codeunit.al:100` (the argument of `exit`) |
 
 Cause in our code: `collect_calls_v2` emits a site only for `ExprKind::Call`. Its
 `ExprKind::Member` arm only recurses into the receiver (`src/program/resolve/extract.rs:699-702`),
@@ -237,7 +237,7 @@ as `Run`. Examples: `src/Features/HandledState/CDOUnhandledPostedSalesShipt.Page
 `WarningPage.RunModal()` (13 pages → page 6175461); `src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:19, 34`
 `ReminderIssue.RUN;` / `FinChrgMemoIssue.RUN;` (→ 393/395 OnRun); `src/Features/SendOnPosting/CDOSubscribers.Codeunit.al:1206, 1239`
 `LogRunner.Run()`, `AutoSendRunner.Run()`; `src/Features/EDocuments/CDOInvResponseProcessor.Codeunit.al:71` `DocProcessor.Run(…)`;
-`src/DocumentTypes/Warehouse/General/CDOWhseSalesOrderActions.Page.al:230` `CreateInvtPutAwayPickMvmtReport.RUNMODAL;` (4 pages → report 7323 OnPreReport);
+`src/DocumentTypes/Warehouse/General/CDOWhseSalesOrderActions.Page.al:230` (`RUNMODAL` on a report variable; 4 pages → report 7323 OnPreReport);
 plus page/table variables at `CDOEMailTemplateImportExport.Codeunit.al:687`, `CDOFunctions.Codeunit.al:384`,
 `CDOMailManagement.Codeunit.al:124`, `CDORemittanceManagement.Codeunit.al:39`, `CDOSenderProfileErrorHndl.Codeunit.al:40`,
 `CDOABSAuthSettingsMgt.Codeunit.al:16`, `CDOEMailTemplates.Page.al:157`, `CDOEMailTemplateCard.Page.al:290`,

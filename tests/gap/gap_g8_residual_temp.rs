@@ -5,7 +5,7 @@
 //! epoch:
 //!
 //! 1. **Case A — codeunit-global temporary record** (CDO eDocuments Dispatcher
-//!    `TempErrors: Record "Error Message" temporary;`): ops on the global
+//!    `TempNotes: Record "Error Message" temporary;`): ops on the global
 //!    (Insert / FindSet / Next in loops) flagged temp-uncertain. The epoch's
 //!    Task-3 object-global promotion (`l3_workspace.rs`) + pass-2a rebind
 //!    (`record_types.rs`) should already resolve these `Known(true)` — note the
@@ -60,7 +60,7 @@ const DISPATCHER_SRC: &str = r#"
 codeunit 50980 "G8 Dispatcher"
 {
     var
-        TempErrors: Record "Error Message" temporary;
+        TempNotes: Record "Error Message" temporary;
 
     procedure CollectErrors()
     var
@@ -68,16 +68,16 @@ codeunit 50980 "G8 Dispatcher"
     begin
         I := 0;
         repeat
-            TempErrors.Insert();
+            TempNotes.Insert();
             I := I + 1;
         until I > 10;
     end;
 
     procedure DrainErrors()
     begin
-        if TempErrors.FindSet() then
+        if TempNotes.FindSet() then
             repeat
-            until TempErrors.Next() = 0;
+            until TempNotes.Next() = 0;
     end;
 }
 "#;
@@ -112,21 +112,21 @@ fn case_a_global_temporary_record_ops_resolve_known_true() {
         .routine_by_name("CollectErrors")
         .expect("CollectErrors must be resolved");
     assert_eq!(
-        collect.record_var_scope("TempErrors").as_deref(),
+        collect.record_var_scope("TempNotes").as_deref(),
         Some("global"),
-        "TempErrors must be the PROMOTED object-global record var",
+        "TempNotes must be the PROMOTED object-global record var",
     );
     assert_eq!(
-        collect.record_var_temp_known("TempErrors"),
+        collect.record_var_temp_known("TempNotes"),
         Some(true),
         "a codeunit-global `Record \"Error Message\" temporary` var must resolve \
          Known(true) — from the `temporary` keyword alone (the table is NOT in \
          the workspace)",
     );
     assert_eq!(
-        collect.first_record_op_temp_known("TempErrors"),
+        collect.first_record_op_temp_known("TempNotes"),
         Some(true),
-        "`TempErrors.Insert()` in a loop must resolve Known(true) via the \
+        "`TempNotes.Insert()` in a loop must resolve Known(true) via the \
          Task-3 promotion + pass-2a rebind",
     );
 
@@ -134,9 +134,9 @@ fn case_a_global_temporary_record_ops_resolve_known_true() {
         .routine_by_name("DrainErrors")
         .expect("DrainErrors must be resolved");
     assert_eq!(
-        drain.first_record_op_temp_known("TempErrors"),
+        drain.first_record_op_temp_known("TempNotes"),
         Some(true),
-        "`TempErrors.FindSet()` / `.Next()` must also resolve Known(true) — \
+        "`TempNotes.FindSet()` / `.Next()` must also resolve Known(true) — \
          the promotion reaches EVERY routine of the object",
     );
 }
@@ -188,7 +188,7 @@ const FORWARDING_SRC: &str = r#"
 codeunit 50985 "G8 Fwd Dispatcher"
 {
     var
-        TempErrors: Record "Error Message" temporary;
+        TempNotes: Record "Error Message" temporary;
 
     procedure DispatchAll()
     var
@@ -196,7 +196,7 @@ codeunit 50985 "G8 Fwd Dispatcher"
     begin
         I := 0;
         repeat
-            LogError(TempErrors);
+            LogError(TempNotes);
             I := I + 1;
         until I > 10;
     end;
