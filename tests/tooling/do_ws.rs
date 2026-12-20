@@ -30,17 +30,20 @@ fn do_ws(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
     )
 }
 
-/// A DO checkout `<root>/DO-<name>/Cloud` (a git repo with app.json); its commit.
+/// A DO checkout `<root>/DO-<name>/Cloud`, shaped as DO is: the git repo is `DO-<name>`,
+/// the workspace (app.json) its `Cloud/`. Its commit.
 fn checkout(root: &Path, name: &str) -> String {
-    let ws = root.join(format!("DO-{name}")).join("Cloud");
+    let top = root.join(format!("DO-{name}"));
+    let ws = top.join("Cloud");
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::write(ws.join("app.json"), "{}\n").unwrap();
-    crate::git::run(&ws, &["init", "-q", "-b", "master"]);
-    crate::git::run(&ws, &["config", "user.name", "t"]);
-    crate::git::run(&ws, &["config", "user.email", "t@example.invalid"]);
-    crate::git::run(&ws, &["add", "app.json"]);
-    crate::git::run(&ws, &["commit", "-qm", "c"]);
-    String::from_utf8_lossy(&crate::git::run(&ws, &["rev-parse", "HEAD"]).stdout)
+    std::fs::write(top.join(".gitignore"), ".alpackages/\n").unwrap();
+    crate::git::run(&top, &["init", "-q", "-b", "master"]);
+    crate::git::run(&top, &["config", "user.name", "t"]);
+    crate::git::run(&top, &["config", "user.email", "t@example.invalid"]);
+    crate::git::run(&top, &["add", "."]);
+    crate::git::run(&top, &["commit", "-qm", "c"]);
+    String::from_utf8_lossy(&crate::git::run(&top, &["rev-parse", "HEAD"]).stdout)
         .trim()
         .to_string()
 }
@@ -106,9 +109,22 @@ fn do_ws_finds_the_one_live_checkout_and_stamps_it() {
     std::fs::write(ws.join(".alpackages/a.app"), "two").unwrap();
     assert_ne!(stamp(), with_pkg, "a package's bytes");
     std::fs::remove_dir_all(ws.join(".alpackages")).unwrap();
-    // A tracked edit: dirty=1, same commit.
+    // The checkout top's packages count too (the loader reads ancestors up to the git top).
+    let top = root.join("DO-aaaa1111");
+    std::fs::create_dir_all(top.join(".alpackages")).unwrap();
+    std::fs::write(top.join(".alpackages/b.app"), "one").unwrap();
+    assert_ne!(stamp(), out, "the top's packages");
+    std::fs::remove_dir_all(top.join(".alpackages")).unwrap();
+    // A tracked edit moves dirty= (same commit), and two edits of one file stamp apart.
     std::fs::write(ws.join("app.json"), "{\"x\": 1}\n").unwrap();
-    assert_eq!(stamp(), out.replace("dirty=0", "dirty=1"));
+    let edit1 = stamp();
+    std::fs::write(ws.join("app.json"), "{\"x\": 2}\n").unwrap();
+    let edit2 = stamp();
+    for e in [&edit1, &edit2] {
+        assert!(!e.contains("dirty=0"), "{e}");
+        assert!(e.starts_with(&format!("do={commit} dirty=")), "{e}");
+    }
+    assert_ne!(edit1, edit2, "two edits, one stamp");
     std::fs::write(ws.join("app.json"), "{}\n").unwrap();
     assert_eq!(stamp(), out);
     // A rebuilt binary with the same version stamps differently.
@@ -179,15 +195,29 @@ fn no_gate_reads_the_live_do_workspace() {
         })
     };
     let (mut runs, mut reads): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-    for e in std::fs::read_dir(&dir).unwrap() {
-        let p = e.unwrap().path();
-        if !p.is_file() {
-            continue;
+    // Every file under scripts/, nested helpers (claude-hooks/, git-hooks/, ...) included.
+    let mut todo = vec![dir.clone()];
+    let mut files = Vec::new();
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.is_file() {
+                files.push(p);
+            }
         }
+    }
+    assert!(
+        files
+            .iter()
+            .any(|p| p.ends_with("claude-hooks/cdo-slot-guard"))
+    );
+    for p in files {
         let Ok(text) = std::fs::read_to_string(&p) else {
             continue;
         };
-        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        let name = p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned();
         let code = || text.lines().filter(|l| !l.trim_start().starts_with('#'));
         if code().any(|l| l.contains("do-ws")) {
             runs.push(name.clone());
