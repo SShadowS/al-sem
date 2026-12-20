@@ -1612,8 +1612,24 @@ fn query_analysis_counts_the_families_blockers() {
     assert!(head.contains("beyondDependencyCalls"), "{head}");
 }
 
-/// Round-2 c20's diff (the bundle's argument, verbatim).
-const C20_DIFF: &str = "diff --git a/Cloud/src/Features/SendOnPosting/CDOSubscribers.Codeunit.al b/Cloud/src/Features/SendOnPosting/CDOSubscribers.Codeunit.al\nindex fa85c71..de30f55 100644\n--- a/Cloud/src/Features/SendOnPosting/CDOSubscribers.Codeunit.al\n+++ b/Cloud/src/Features/SendOnPosting/CDOSubscribers.Codeunit.al\n@@ -36,6 +36,29 @@ codeunit 6175310 \"CDO Subscribers\"\n         if CDOSetup.Get() then begin\n             CDOSetup.\"Azure Blob Container Name\" := '';\n             CDOSetup.\"Azure Blob Private Endpoint URL\" := '';\n+            CDOSetup.\"Azure Blob Folder\" := '';\n+            CDOSetup.Modify(false);\n+        end;\n+    end;\n+\n+    // A copied company must not inherit the source company's folder along with its container -\n+    // sharing both would collide the moment the copy starts writing blobs. Clearing the\n+    // container here also forces a fresh blank-to-value fill next time it is configured.\n+    // Internal (not local) so the test suite can invoke this subscriber directly, the same way\n+    // Environment Triggers' own published events are invoked - the base app's Copy Company event\n+    // is itself declared local on the report and cannot be raised from a test codeunit otherwise.\n+    [EventSubscriber(ObjectType::Report, Report::\"Copy Company\", 'OnAfterCreatedNewCompanyByCopyCompany', '', true, false)]\n+    internal procedure OnAfterCreatedNewCompanyByCopyCompany(NewCompanyName: Text[30]; Company: Record Company)\n+    var\n+        CDOSetup: Record \"CDO Setup\";\n+    begin\n+        CDOSetup.ChangeCompany(NewCompanyName);\n+        if CDOSetup.Get() then begin\n+            // A copied company stays in the same environment, so its private endpoint URL is\n+            // still correct - only the container and folder are company-specific and must be\n+            // cleared so the copy does not silently share the source company's blob location.\n+            CDOSetup.\"Azure Blob Container Name\" := '';\n+            CDOSetup.\"Azure Blob Folder\" := '';\n             CDOSetup.Modify(false);\n         end;\n     end;\n";
+/// Round-2 c20's diff: the bundle's file, hunk and line kinds (3 context, 23 added, 3 context).
+/// `impact` compares each line with the analyzed file, so the text is read from the workspace;
+/// the repo keeps no copy of it.
+fn c20_diff(ws: &std::path::Path) -> String {
+    const FILE: &str = "src/Features/SendOnPosting/CDOSubscribers.Codeunit.al";
+    let text = std::fs::read_to_string(ws.join(FILE)).unwrap();
+    let hunk: Vec<&str> = text.lines().skip(35).take(29).collect();
+    assert_eq!(hunk.len(), 29, "c20: the hunk's lines");
+    let mut diff = format!(
+        "diff --git a/Cloud/{FILE} b/Cloud/{FILE}\nindex fa85c71..de30f55 100644\n--- a/Cloud/{FILE}\n+++ b/Cloud/{FILE}\n@@ -36,6 +36,29 @@\n"
+    );
+    for (i, line) in hunk.iter().enumerate() {
+        diff.push(if (3..26).contains(&i) { '+' } else { ' ' });
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    diff
+}
 
 /// Round-2 W5 (spec §5, §7's W5 row): the size ratchets of the round-2
 /// calls whose size the owner decided, on the CDO baseline `bc3ccb18`, each
@@ -1663,7 +1679,7 @@ pub(crate) fn cdo_round2_size_ratchets() {
         (
             "c20",
             "alsem_impact",
-            json!({"diff": C20_DIFF, "detail": true}),
+            json!({"diff": c20_diff(&ws), "detail": true}),
             // 6_150 -> 6_500 on 2026-11-08 (r3 X3, measured 6,411 B): H1's
             // one folding rule prints the UI-navigation entries by kind and
             // by context with `detail: true` in diff mode too (c20 asks for
@@ -1705,6 +1721,10 @@ pub(crate) fn cdo_round2_size_ratchets() {
         eprintln!("{label}: {} bytes (budget {budget})", stdout.len());
         if stdout.len() > *budget {
             failures.push(format!("{label}: {} > {budget}", stdout.len()));
+        }
+        // Else the size is of another answer: the one for a diff of some other text.
+        if String::from_utf8_lossy(&stdout).contains("does not match the working tree") {
+            failures.push(format!("{label}: its diff does not match the workspace"));
         }
     }
     crate::output_cdo::release_cdo_server("cdo_round2_size_ratchets");

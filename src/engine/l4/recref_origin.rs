@@ -6,9 +6,9 @@
 //! parameter) or from wherever a global was last set. The reason names the
 //! origins that can REACH the operation: a reaching-definitions walk over the
 //! routine's statement tree (every statement node carries its source range).
-//! At `CDOEMailHandler.Codeunit.al:450` (`RecRef.Get(SavedRecID)`) only the
-//! `RecRef := RecRefFilter.Duplicate()` at :449 reaches, not the routine's
-//! `RecRef.GetTable(VariantRec)` at :308, which an earlier answer named.
+//! At a `R.Get(Id)` right after `R := Other.Duplicate()`, only that assignment
+//! reaches, not a `R.GetTable(V)` far above it in the routine, which an
+//! earlier answer named.
 //!
 //! The walk is the usual over-approximation: both arms of a branch, a loop's
 //! back edge, `break`/`continue` to their loop's exit and head. A routine
@@ -441,27 +441,27 @@ mod tests {
     const HANDLER: &str = "codeunit 50100 Handler
 {
     var
-        RecRefFilter: RecordRef;
+        HeldRef: RecordRef;
 
-    procedure SetRecRefFilter(var RecRef: RecordRef)
+    procedure HoldRef(var NewRef: RecordRef)
     begin
-        RecRefFilter := RecRef;
+        HeldRef := NewRef;
     end;
 
-    procedure RunReportID(VariantRec: Variant; SavedRecID: RecordId)
+    procedure WalkRows(AnyRow: Variant; RowId: RecordId)
     var
         RecRef: RecordRef;
     begin
-        if RecRefFilter.Number > 0 then
-            RecRef := RecRefFilter.Duplicate()
+        if HeldRef.Number > 0 then
+            RecRef := HeldRef.Duplicate()
         else
-            RecRef.GetTable(VariantRec);
+            RecRef.GetTable(AnyRow);
         if RecRef.FindSet() then
             repeat
                 RecRef.Reset();
-                if RecRefFilter.Number > 0 then begin
-                    RecRef := RecRefFilter.Duplicate();
-                    RecRef.Get(SavedRecID);
+                if HeldRef.Number > 0 then begin
+                    RecRef := HeldRef.Duplicate();
+                    RecRef.Get(RowId);
                 end;
             until RecRef.Next() = 0;
     end;
@@ -470,7 +470,7 @@ mod tests {
 
     #[test]
     fn the_get_after_a_duplicate_names_the_duplicate_not_gettable() {
-        let got = reasons(HANDLER, "RunReportID");
+        let got = reasons(HANDLER, "WalkRows");
         let at = |line: u32| {
             got.iter()
                 .find(|(l, _)| *l == line)
@@ -478,7 +478,7 @@ mod tests {
                 .1
                 .clone()
         };
-        let dup = "copied by Duplicate() from the global RecRefFilter, which SetRecRefFilter sets";
+        let dup = "copied by Duplicate() from the global HeldRef, which HoldRef sets";
         let get_table = "set by GetTable from a record whose table is not resolved";
         // :24 `RecRef.Get` — only the Duplicate at :23 reaches it.
         assert_eq!(at(24), format!("RecordRef RecRef: {dup}"));

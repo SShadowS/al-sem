@@ -12,7 +12,7 @@ codeunit 51504 "RFC Caller"
     // (a) `Rec."Error Message".CreateInStream(S)` — Blob field -> Framework
     // (Blob) -> CreateInStream is a real Blob catalog member. Real CDO shape:
     // `Table 6175273 "CDO E-Mail Log"`,
-    // `Rec."Error Message".CreateInStream(IStream);`.
+    // the same chain on a Blob field.
     procedure TestBlobFieldChain()
     var
         Rec: Record "RFC Base";

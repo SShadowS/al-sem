@@ -4,7 +4,7 @@
 //! (`literal_reach` + `recref_flow`).
 //!
 //! Continia DO's `VendorLedgerPrint` puts a Vendor Ledger Entry in a RecordRef,
-//! hands it to the e-mail handler (`SetRecRefFilter` keeps it in a global) and
+//! hands it to the e-mail handler (a setter keeps it in a global) and
 //! prints; the print path copies the global and reaches `CDO File.CalcSalesDisc`,
 //! which exits unless the RecordRef holds a Sales Header. Its `Sales-Calc.
 //! Discount` run cannot happen from there, but `prove … writes-table:Vendor`
@@ -31,11 +31,11 @@ table 50402 "RG Log"
 codeunit 50403 "RG Handler"
 {
     var
-        RecRefFilter: RecordRef;
+        HeldRecRef: RecordRef;
 
-    procedure SetRecRefFilter(var RecRef: RecordRef)
+    procedure HoldRecRef(var RecRef: RecordRef)
     begin
-        RecRefFilter := RecRef;
+        HeldRecRef := RecRef;
     end;
 
     procedure Print(VariantRec: Variant)
@@ -66,8 +66,8 @@ codeunit 50403 "RG Handler"
         RecRef: RecordRef;
         Output: Codeunit "RG Output";
     begin
-        if RecRefFilter.Number > 0 then
-            RecRef := RecRefFilter.Duplicate()
+        if HeldRecRef.Number > 0 then
+            RecRef := HeldRecRef.Duplicate()
         else
             RecRef.GetTable(VariantRec);
         Output.Create(RecRef);
@@ -131,7 +131,7 @@ codeunit 50406 "RG Pages"
         RecRef: RecordRef;
     begin
         RecRef.GetTable(Entry);
-        Handler.SetRecRefFilter(RecRef);
+        Handler.HoldRecRef(RecRef);
         Handler.Print(Entry);
     end;
 
@@ -141,7 +141,7 @@ codeunit 50406 "RG Pages"
         RecRef: RecordRef;
     begin
         RecRef.GetTable(Doc);
-        Handler.SetRecRefFilter(RecRef);
+        Handler.HoldRecRef(RecRef);
         Handler.Print(Doc);
     end;
 
@@ -151,7 +151,7 @@ codeunit 50406 "RG Pages"
         RecRef: RecordRef;
     begin
         RecRef.GetTable(Entry);
-        Handler.SetRecRefFilter(RecRef);
+        Handler.HoldRecRef(RecRef);
         Reopen(RecRef);
         Handler.Print(Entry);
     end;
@@ -184,7 +184,7 @@ codeunit 50406 "RG Pages"
     begin
         RecRef.GetTable(Entry);
         AliasReopen(RecRef);
-        Handler.SetRecRefFilter(RecRef);
+        Handler.HoldRecRef(RecRef);
         Handler.Print(Entry);
     end;
 
@@ -390,7 +390,7 @@ fn recordref_guard_answers(source: &str) {
     assert_eq!(entry["answer"], "yes", "{entry}");
 
     // Rebinding the RecordRef after it went into the global rebinds the
-    // global too (`RecRefFilter := RecRef` shares it): it may hold a Doc.
+    // global too (`HeldRecRef := RecRef` shares it): it may hold a Doc.
     let reopened = prove("PrintEntryReopened");
     assert_eq!(reopened["answer"], "yes", "{reopened}");
 

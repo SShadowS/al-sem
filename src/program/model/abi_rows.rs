@@ -6,11 +6,10 @@
 //! parameters become record variables so the temp-state rules see them.
 
 use crate::engine::deps::projection::{ProjectedObject, ProjectedRoutine, ProjectedTable};
-use crate::engine::ids::{encode_field_id, encode_key_id};
 use crate::program::body::scope::{ts_known, ts_param_dependent};
 use crate::program::model::workspace::{
-    ModelEntities, ModelField, ModelKey, ModelObject, ModelPageControl, ModelParameter,
-    ModelRoutine, ModelTable, PageControlKind, RoutineVariables, SYSTEM_FIELDS,
+    DeclaredKey, ModelEntities, ModelField, ModelKey, ModelObject, ModelPageControl,
+    ModelParameter, ModelRoutine, ModelTable, PageControlKind, RoutineVariables, model_keys,
 };
 use al_syntax::IdentifierFoldExt;
 
@@ -112,42 +111,23 @@ fn dep_field_to_l3(f: &crate::engine::deps::projection::ProjectedField) -> Model
     }
 }
 
-/// ENG-750: the table's ENABLED keys as the model's keys, in declared order and
-/// numbered among themselves, so the primary key (index 0) is the first enabled
-/// key. Members resolve as a source table's do (`workspace.rs`'s table
-/// indexing): a declared field by folded name, else a system field by its fixed
-/// number, else kept as `None` (ENG-217).
+/// ENG-750: the table's keys from its symbols, by the one rule ([`model_keys`]).
 fn dep_keys_to_l3(t: &ProjectedTable) -> Vec<ModelKey> {
-    t.keys
-        .iter()
-        .filter(|k| k.enabled)
-        .enumerate()
-        .map(|(index, k)| {
-            let members: Vec<String> = k.field_names.iter().map(|n| n.fold_identifier()).collect();
-            ModelKey {
-                id: encode_key_id(&t.id, index),
-                fields: members
-                    .iter()
-                    .map(|name| {
-                        t.fields
-                            .iter()
-                            .find(|f| f.name.fold_identifier() == *name)
-                            .map(|f| f.id.clone())
-                            .or_else(|| {
-                                SYSTEM_FIELDS
-                                    .iter()
-                                    .find(|(lc, _, _)| lc == name)
-                                    .map(|(_, _, n)| encode_field_id(&t.id, *n))
-                            })
-                    })
-                    .collect(),
-                members,
-                declared_by: None,
-                // A symbol carries the compiled key: one build.
-                conditional: false,
-            }
-        })
-        .collect()
+    model_keys(
+        &t.id,
+        t.keys.iter().map(|k| DeclaredKey {
+            members: k.field_names.iter().map(|n| n.fold_identifier()).collect(),
+            enabled: Some(k.enabled),
+            // A symbol carries the compiled key: one build.
+            conditional: false,
+        }),
+        |name| {
+            t.fields
+                .iter()
+                .find(|f| f.name.fold_identifier() == name)
+                .map(|f| f.id.clone())
+        },
+    )
 }
 
 /// Convert one projected dep table into the L3 table shape.
@@ -436,5 +416,85 @@ mod tests {
             None,
             "an unknown member is no shorter key"
         );
+    }
+
+    /// ENG-764: a source table follows the same rule: a disabled key is left out and the rest are
+    /// numbered among themselves; one some builds may disable stays, `conditional`. The table
+    /// extension's keys too.
+    #[test]
+    fn source_table_keys_are_its_enabled_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"id":"e7640764-0000-4000-8000-0000000000cc","name":"K","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("k.al"),
+            r#"table 50764 "K Row"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Amount; Decimal) { }
+        field(3; Note; Text[50]) { }
+    }
+    keys
+    {
+        key(PK; Code) { Clustered = true; }
+        key(Off; Amount) { Enabled = false; }
+        key(ByNote; Note) { }
+        key(Maybe; Note, Amount)
+        {
+#if X
+            Enabled = false;
+#endif
+        }
+    }
+}
+tableextension 50765 "K Row Ext" extends "K Row"
+{
+    keys
+    {
+        key(ExtOff; Amount, Code) { Enabled = false; }
+        key(ExtOn; Amount, Note) { }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let m = crate::program::model::program_calls::assemble_and_resolve_workspace_program(
+            &crate::program::inputs::WorkspaceInputs::read(dir.path(), &Default::default()),
+            false,
+            crate::program::model::workspace::AssemblyNeeds::BASE,
+        )
+        .expect("a model");
+        let table = m
+            .workspace
+            .tables
+            .iter()
+            .find(|t| t.name == "K Row" && !t.is_extension_stub)
+            .expect("the table");
+        let keys: Vec<(Vec<&str>, bool, bool)> = table
+            .keys
+            .iter()
+            .map(|k| {
+                (
+                    k.members.iter().map(String::as_str).collect(),
+                    k.conditional,
+                    k.declared_by.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                (vec!["code"], false, false),
+                (vec!["note"], false, false),
+                (vec!["note", "amount"], true, false),
+                (vec!["amount", "note"], false, true),
+            ]
+        );
+        assert!(table.keys[1].id.ends_with("/key/1"), "{}", table.keys[1].id);
     }
 }

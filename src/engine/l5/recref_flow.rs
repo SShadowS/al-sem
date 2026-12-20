@@ -4,7 +4,7 @@
 //! On Continia DO, `VendorLedgerPrint` puts a Vendor Ledger Entry in a
 //! RecordRef, hands it to the e-mail handler (`SetRecRefFilter` keeps it in a
 //! codeunit global), and prints through that handler. The print path copies the
-//! global (`RecRef := RecRefFilter.Duplicate()`) and passes the copy down to
+//! global (with `Duplicate()`) and passes the copy down to
 //! `CDO File.CalcSalesDisc`, which starts with `if RecRef.Number <>
 //! Database::"Sales Header" then exit;`: its `Codeunit.Run(Sales-Calc.
 //! Discount)` cannot run from there, but `prove … writes-table:Vendor` answered
@@ -2214,8 +2214,8 @@ fn in_place_part(site: &BindSite<'_>, f: &Facts) -> Part {
 /// every `Id := X.RecordId`, when `Id` is a local that only such assignments write. Measured on
 /// BC 28.4, `Get(Id)` moves R to the RecordId's table (or leaves it, when it finds nothing), and a
 /// RecordId keeps the table of what it was taken from. In a summary that reads each variable
-/// over the whole routine, `Copy(X)` covers X at every assignment; it is the CDO shape
-/// `SavedRecID := RecRef.RecordId; RecRef := Filter.Duplicate(); RecRef.Get(SavedRecID)`.
+/// over the whole routine, `Copy(X)` covers X at every assignment; it is the shape
+/// `Id := R.RecordId; R := Other.Duplicate(); R.Get(Id)`.
 /// `None` (anything) when `Id` is anything else: a parameter or global, passed to a call (it may
 /// be written), a `for`/`foreach` variable (Fable on ENG-160), or written another way.
 fn get_id_sources(
@@ -2693,7 +2693,7 @@ fn facts_of(
             let at = (site.anchor.start_line, site.anchor.start_column);
             // A `Get` whose record ID's sources the routine names moves the shared handle to
             // one of their tables, for every member of the class alike (Continia DO's
-            // `RunReportID` hands its RecRef to a Variant before `RecRef.Get(SavedRecID)`).
+            // `RunReportID` hands its RecRef to a Variant before its `Get` of a saved ID).
             let parts = match (site.how, site.call) {
                 (RecRefBind::Get, None) => get_id_sources(r, site, own_id_tables)
                     .map(|xs| xs.into_iter().map(Part::Copy).collect::<Vec<_>>()),

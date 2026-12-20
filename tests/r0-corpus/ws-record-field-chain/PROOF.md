@@ -31,9 +31,9 @@ Grepped `CDO_WS` (`U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`) on 2026-
 
 | Fixture | Real CDO site |
 |---|---|
-| (a) `Rec."Error Message".CreateInStream(S)` | `Table 6175273 "CDO E-Mail Log"` line 1074: `Rec."Error Message".CreateInStream(IStream);` (guarded by `Rec."Error Message".HasValue()` at line 1072 — a second real Blob-field-chain site, same field) |
-| — sibling Blob field | `Table 6175301 "CDO File"` lines 160-161: `Rec."File Blob".CreateOutStream(WriteStream); Clear(Rec."File Blob");` — the field this fixture's naming echoes |
-| (b) `Rec."eSeal Service".Ordinals().Count()` | `Page 6175455 "CDO E-Seal Setup Wizard"` line 342: `Rec."eSeal Service".Ordinals().Count() = 1` — field declared `Table 6175329 "CDO E-Seal Setup"` line 13: `field(2; "eSeal Service"; Enum CDOESealService)` |
+| (a) `Rec."Error Message".CreateInStream(S)` | the e-mail log table (guarded by a `HasValue()` on the field — a second real Blob-field-chain site, same field) |
+| — sibling Blob field | the file table (`CreateOutStream`, then `Clear`) — the field this fixture's naming echoes |
+| (b) `Rec."eSeal Service".Ordinals().Count()` | the e-seal setup wizard page (compared with a number) — the field is declared in the e-seal setup table, with an Enum type |
 | (c) TableExtension-folded field | Established pattern (`ResolveIndex::table_extensions_of`, `tests/r0-corpus/ws-bare-extbase-visibility`) generalized to fields — no single CDO grep line, proven structurally by the same folding mechanism routines already use |
 | (d) ABI-tier field | `Table 6175273`/`Table 6175301`/`Table 6175329` above are all EmbeddedSource-tier in CDO's own deps (per the CDO harness's own ABI-coverage note in `tests/program_resolve_harness.rs`), so CDO itself does not exercise the ABI-tier field path — covered by the dedicated unit test instead (see item 1 above) |
 

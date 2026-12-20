@@ -31,12 +31,12 @@ real CDO workspace, not an invented scenario:
 
 | Fixture | Real CDO site |
 |---|---|
-| (a1) `XmlElement.Create(Text).AsXmlNode()` | `Codeunit 6175323 "CDO Xml Document"` line 25: `XmlNewNode := XmlElement.Create(Name).AsXmlNode();`; `Codeunit 6175326 "CDO Xml Management"` line 30 (same shape) |
-| (a2) `XmlElement.Create(Text,Text,Any).AsXmlNode()` | `Codeunit 6175324 "CDO Xml Node"` lines 120/131: `XmlElement.Create(Name, '', '').AsXmlNode()` / `XmlElement.Create(Name, '', InnerText).AsXmlNode()` |
-| (a3) `Node.AsXmlElement().GetChildNodes()` | `Codeunit 6175324 "CDO Xml Node"` line 90: `NodeList := Node.AsXmlElement().GetChildNodes();` — the SAME `AsXmlElement()` chain entry also resolves 3 more real sites in the same file (lines 94/121/132/142: `....AsXmlElement().Add(...)`) |
-| (a4) `Child.AsXmlText().Value()` | `Codeunit 6175324 "CDO Xml Node"` line 100 (property form there): `ChildNode.AsXmlText().Value := NewInnerText;` |
-| (b) `RecRef.KeyIndex(1).FieldIndex(1).Value()` | `Codeunit 6175310 "CDO Subscribers"` line 1084: `DocNo := Format(KeyRef.FieldIndex(1).Value, 0, 2);` (KeyRef is a local var of type `KeyRef`); `Codeunit 6175399 "CDO Data Delete Handler"` line 217: `SourceFieldRef := SourceRecRef.KeyIndex(1).FieldIndex(1);` |
-| — `RecordRef.KeyIndex(1)` chain alone | `Codeunit 6175399 "CDO Data Delete Handler"` line 212: `if SourceRecRef.KeyIndex(1).FieldCount = 0 then` — the SAME `KeyIndex` entry this fixture set exercises |
+| (a1) `XmlElement.Create(Text).AsXmlNode()` | the Xml document codeunit and the Xml management codeunit (both the fixture's shape) |
+| (a2) `XmlElement.Create(Text,Text,Any).AsXmlNode()` | the Xml node codeunit, twice (the third argument empty / a text) |
+| (a3) `Node.AsXmlElement().GetChildNodes()` | the Xml node codeunit — the SAME `AsXmlElement()` chain entry also resolves the `....AsXmlElement().Add(...)` sites in the same file |
+| (a4) `Child.AsXmlText().Value()` | the Xml node codeunit (property form there: an assignment to `.Value`) |
+| (b) `RecRef.KeyIndex(1).FieldIndex(1).Value()` | the subscribers codeunit (`.FieldIndex(1).Value` on a local var of type `KeyRef`); the data delete codeunit (`.KeyIndex(1).FieldIndex(1)` on a `RecordRef`) |
+| — `RecordRef.KeyIndex(1)` chain alone | the data delete codeunit (`.KeyIndex(1).FieldCount` in a condition) — the SAME `KeyIndex` entry this fixture set exercises |
 | (c) `RecRef.Field(1).Caption()` | No real CDO chain uses `.Field(n)` as an intermediate receiver (every real `.Field(n)` site assigns straight to a `FieldRef` var) — this fixture proves the `Field` row of the table independently, since it is validated (methods-auto/recordref) even though unexercised as a chain prefix in this corpus |
 | (n8) `Content.AsText()` on `HttpContent` | See "HTTPCONTENT investigation finding" below |
 

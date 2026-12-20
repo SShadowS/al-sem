@@ -53,39 +53,30 @@ This is a conservative, DOCUMENTED scope narrowing, not an oversight — see
 
 ## Real-world validation (stronger than the spec citation alone)
 
-`Page 6175313 "CDO eDocuments Setup Wizard"` (real CDO source, Continia Document Output) contains,
-verbatim:
+`Page 6175313 "CDO eDocuments Setup Wizard"` (real CDO source, Continia Document Output) has this
+shape (the code below is made up):
 
 ```al
     var
-        ...
-        DialogWindow: Dialog;
-        ...
+        Progress: Dialog;
 
-    local procedure InitializeDialogWindow()
+    local procedure ShowProgress()
     begin
-        if not GuiAllowed then
-            exit;
-
-        this.DialogWindow.Open(this.StatusTxt);
+        this.Progress.Open(this.ProgressTxt);
     end;
 
-    local procedure CloseDialogWindow()
+    local procedure HideProgress()
     begin
-        if not GuiAllowed then
-            exit;
-
-        this.DialogWindow.Close();
+        this.Progress.Close();
     end;
 ```
 
-`DialogWindow: Dialog;` is declared in the object's OWN `var` section (confirmed by reading the
-surrounding lines — it sits directly after `trigger OnClosePage()`, alongside other genuine
-object-level globals like `MediaRepositoryDone: Record "Media Repository"`), not inside either
-procedure shown. This is EXACTLY the `this.<Global>.<Member>()` shape this task's positive fixture
+In the real page the `Dialog` is declared in the object's OWN `var` section (confirmed by reading the
+surrounding lines: it sits among other object-level globals), not inside either
+procedure. This is EXACTLY the `this.<Global>.<Member>()` shape this task's positive fixture
 (`TestThisStripDialogWindow` in `tests/r0-corpus/ws-compound-framework/src/CFCaller.Codeunit.al`)
 models — the fixture was written to mirror this real, compiling, shipped AL code, not an invented
-scenario. Both real call sites (`this.DialogWindow.Open(...)` and `this.DialogWindow.Close()`) were
+scenario. Both real call sites (the `Open(...)` and the `Close()`) were
 independently hand-adjudicated as CORRECT resolutions to the `Dialog` catalog's `Open`/`Close`
 members during this task's CDO gate pass (`.superpowers/sdd/task-4-report.md` §6, rows 4-5).
 

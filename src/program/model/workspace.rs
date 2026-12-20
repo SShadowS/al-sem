@@ -582,6 +582,51 @@ impl ModelKey {
     }
 }
 
+/// A key as a source or a symbol file declares it, for [`model_keys`].
+pub(crate) struct DeclaredKey {
+    /// The members' names, unquoted and folded, in declared order.
+    pub members: Vec<String>,
+    /// The `Enabled` property; `None`: not known (`ObjectDecl::keys_enabled`).
+    pub enabled: Option<bool>,
+    /// [`ModelKey::conditional`].
+    pub conditional: bool,
+}
+
+/// The one rule for a table's keys, source or symbols (ENG-750, ENG-764): its ENABLED keys, in
+/// declared order and numbered among themselves. A disabled key is no index, and no
+/// `SetCurrentKey` walks it. The primary key is the first: alc refuses a disabled one (AL0263). A
+/// key whose `Enabled` is not known stays, as `conditional`. A member resolves to a declared field
+/// (`field_id`), else to a system field by its fixed number (round-3 n03: Customer's Key17 was
+/// dropped); one that names neither stays, as `None` (ENG-217).
+pub(crate) fn model_keys(
+    table_id: &str,
+    declared: impl Iterator<Item = DeclaredKey>,
+    field_id: impl Fn(&str) -> Option<String>,
+) -> Vec<ModelKey> {
+    declared
+        .filter(|k| k.enabled != Some(false))
+        .enumerate()
+        .map(|(index, k)| ModelKey {
+            id: crate::engine::ids::encode_key_id(table_id, index),
+            fields: k
+                .members
+                .iter()
+                .map(|name| {
+                    field_id(name).or_else(|| {
+                        SYSTEM_FIELDS
+                            .iter()
+                            .find(|(lc, _, _)| lc == name)
+                            .map(|(_, _, n)| crate::engine::ids::encode_field_id(table_id, *n))
+                    })
+                })
+                .collect(),
+            members: k.members,
+            declared_by: None,
+            conditional: k.conditional || k.enabled.is_none(),
+        })
+        .collect()
+}
+
 impl ModelTable {
     /// The name of the table's field `id` (`${tableId}/${fieldNumber}`): a
     /// declared field (an extension's merged in), else a system field
@@ -1575,32 +1620,16 @@ fn index_table_ir(
         .iter()
         .map(|f| (al_syntax::fold_identifier(&f.name), f.id.clone()))
         .collect();
-    let keys: Vec<ModelKey> = o
-        .keys
-        .iter()
-        .enumerate()
-        .map(|(index, members)| ModelKey {
-            id: format!("{table_id}/key/{index}"),
-            // `members` are already unquoted + lowercased by the lowerer. A
-            // system field (`SystemModifiedAt`) is no declared field; it has
-            // its fixed number (round-3 n03: Customer's Key17 was dropped). A
-            // member that names neither stays, as `None` (ENG-217).
-            fields: members
-                .iter()
-                .map(|name| {
-                    fields_by_name.get(name).cloned().or_else(|| {
-                        SYSTEM_FIELDS
-                            .iter()
-                            .find(|(lc, _, _)| lc == name)
-                            .map(|(_, _, n)| format!("{table_id}/{n}"))
-                    })
-                })
-                .collect(),
+    // `members` are already unquoted + lowercased by the lowerer.
+    let keys = model_keys(
+        &table_id,
+        o.keys.iter().enumerate().map(|(i, members)| DeclaredKey {
             members: members.clone(),
-            declared_by: None,
-            conditional: o.keys_conditional.get(index).copied().unwrap_or(false),
-        })
-        .collect();
+            enabled: o.keys_enabled.get(i).copied().unwrap_or(Some(true)),
+            conditional: o.keys_conditional.get(i).copied().unwrap_or(false),
+        }),
+        |name| fields_by_name.get(name).cloned(),
+    );
     // Engine limits B2: only a `TableType = Temporary` every build has makes
     // the table temporary; an `#if`-only one leaves `Normal` possible.
     let table_type_temporary = o

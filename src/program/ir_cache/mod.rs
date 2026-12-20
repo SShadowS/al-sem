@@ -42,7 +42,8 @@ pub(crate) use seam::parse_package;
 /// 9: ENG-741's `FieldDecl::table_relation`, `table_relation_in_some_builds` and
 /// `option_members`, `FieldDecl::option_caption` as one `Option` per arm, and
 /// `EnumValueDecl::ordinal` and `caption`.
-pub(crate) const IR_FORMAT: u32 = 9;
+/// 10: ENG-764's `ObjectDecl::keys_enabled`.
+pub(crate) const IR_FORMAT: u32 = 10;
 
 /// One process's IR cache: where it lives, whether it reads and writes, and its counters.
 pub struct IrCache {

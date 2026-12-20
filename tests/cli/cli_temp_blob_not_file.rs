@@ -22,10 +22,10 @@ codeunit 50321 "TB Writer"
 {
     procedure ToBlob()
     var
-        PdfTempBlob: Codeunit "Temp Blob";
-        WriteStream: OutStream;
+        Blob: Codeunit "Temp Blob";
+        Out: OutStream;
     begin
-        PdfTempBlob.CreateOutStream(WriteStream);
+        Blob.CreateOutStream(Out);
     end;
 
     procedure ToFile()

@@ -107,6 +107,10 @@ pub struct ObjectDecl {
     /// or its header is split across arms, or it sits in an arm, so some
     /// builds may declare other members (review sol r11).
     pub keys_conditional: Vec<bool>,
+    /// ENG-764: parallel to `keys`: the key's `Enabled` property. `Some(true)` when it has none
+    /// (the default), `Some(false)` for a key disabled in every build, `None` when that is not
+    /// known: set in an `#if` arm, more than once, or to no literal.
+    pub keys_enabled: Vec<Option<bool>>,
     /// Interface names from an `implements` clause (unquoted, document order) — for
     /// Codeunit / Enum / Interface objects; empty otherwise.
     pub implements: Vec<String>,
@@ -1016,6 +1020,7 @@ impl ObjectDecl {
             request_page_tables,
             source_table_in_some_builds: _,
             keys_conditional,
+            keys_enabled,
             dataitem_tables_written,
             conditional: _,
             preproc_context,
@@ -1028,6 +1033,7 @@ impl ObjectDecl {
         exact_size(dataitem_tables_written);
         exact_size(using_namespaces);
         exact_size(keys_conditional);
+        exact_size(keys_enabled);
         routines.iter_mut().for_each(RoutineDecl::exact_size);
         globals.iter_mut().for_each(VarDecl::exact_size);
         actions.iter_mut().for_each(ActionDecl::exact_size);
