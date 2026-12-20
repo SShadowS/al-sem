@@ -109,6 +109,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The IR cache format moves from 8 to 9 (`IR_FORMAT`): the new `FieldDecl` and
   `EnumValueDecl` facts, and `FieldDecl::option_caption`'s new shape.
 
+### Added (TLS-414: `scripts/build-host`, server1 as a second, untimed build host for the lanes)
+
+- `scripts/build-host run [--cdo] [--lane <name>] [--fetch <path>]... -- <command>` runs a
+  command on server1, for a lane's inner loop, break proofs, goldens, before/after
+  comparisons and presubmits. It sends the lane's working tree as it is, uncommitted and new
+  files included, ignored ones never. The tree goes as one commit over ssh to a bare repo
+  on server1 (`refs/build/<sha>`, deleted once checked out; never GitHub), with the grammar
+  commit the tree's stamp names. Each lane keeps one worktree there, so its builds stay
+  warm. The command runs with cargo and the tests capped to the host's cores 0-7 and
+  `BUILD_HOST_DATA` at the read-only data there. Its output streams back and is kept in
+  `/work/.al-sem/build-host/runs/<run>/` with every `--fetch` path (copied there while the
+  run still holds its lane; a path that leaves the worktree, through a symlink too, is
+  refused). The exit is the command's own, read from the run's last line when ssh itself
+  ended cleanly (so a 255 of the command is not ssh's); 75 means nothing ran or the
+  connection was lost. The pushes read no global or system git config and use ssh only,
+  so no URL rewrite can send them anywhere but server1. A tree with an assume-unchanged or
+  skip-worktree entry is refused (git cannot see its edits).
+- server1's own slot, apart from the Snapdragon's CDO slot: at most 2 runs at a time, one
+  run per lane, and `--cdo` runs one at a time with `CDO_WS` at the workspace named in
+  server1's own `~/work/build-host.conf` and a slot folder of server1's own. Each run
+  waits up to 30 minutes for its slot and memory (6 GB free, 20 GB for `--cdo`, counted as
+  the smaller of MemAvailable and the room the user's cgroup has left, page cache not
+  counted as used). A process the command leaves behind holds no run or CDO slot, but
+  keeps its lane's (the lane's worktree is still in use).
+- Its results are advisory, like a local run: no gate-passed record, no tree stamp, no
+  presubmit record here. land still runs or re-proves every CDO phase on the Snapdragon.
+  Never a timed run, never `land`.
+- `scripts/build-host status`: one line (cores, GB free, the slots, the lanes there).
+- Tests: `build_host::*`, with a stub `ssh` whose "server1" is a scratch home folder.
+
 ### Changed (TLS-405: `cdo-gate` records nothing when `TMPDIR` is inside a walked folder, and says so up front)
 
 - When `TMPDIR` (by its real path, so through a symlink too) is inside the CDO workspace's

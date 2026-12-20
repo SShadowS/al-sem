@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: none skip=build,cdo,scripts,dynamic reason=it runs its command on server1 over ssh, never here: in this container it only snapshots the tree (git), asks cdo-speed --revision-grammar for the grammar commit, and pushes and streams over ssh
+# test-hooks: ALSEM_BUILD_HOST_WAIT_S ALSEM_BUILD_HOST_MEM_MIN_GB ALSEM_BUILD_HOST_OUT
+#
+# scripts/build-host: server1 as a second, UNTIMED build host for the lanes (TLS-414).
+#
+#   scripts/build-host status
+#   scripts/build-host run [--cdo] [--lane <name>] [--fetch <path>]... -- <command> [args...]
+#
+# `run`, from a lane's worktree: the working tree as it is (committed or not, new
+# files included, ignored ones not) goes to server1 as one commit, pushed over ssh
+# to a bare repo there (refs/build/<sha>, deleted once checked out; never GitHub).
+# There, one worktree per lane (~/work/wt/<lane>, its target/ kept between runs,
+# so builds stay warm) is moved to that commit, and the grammar the tree's
+# CACHE_VERSION_GRAMMAR stamp names (`cdo-speed --revision-grammar`, pushed from the
+# lane's grammar clone) is checked out at ~/work/grammar-wt/<commit>. The command
+# runs in the lane's worktree with TREE_SITTER_AL_PATH at that grammar, cargo, rustc
+# and the tests capped to cores 0-7 (`taskset`, CARGO_BUILD_JOBS, NEXTEST_TEST_THREADS,
+# RUST_TEST_THREADS) and BUILD_HOST_DATA=~/data (read-only: the live DO checkout,
+# the CDO baseline and its packages). Its output streams here and is kept, with
+# each `--fetch` path (relative to the worktree: a BA report, a gate's logs), in
+# /work/.al-sem/build-host/runs/<run>/. Exit: the command's own; 75 when server1
+# cannot be reached or could not start the run (nothing ran).
+#
+# server1's own slot, apart from the Snapdragon's CDO slot (which this never takes):
+# at most 2 runs at a time (~/work/locks/build{0,1}.lock), one per lane (its worktree
+# moves; ~/work/locks/lane-<lane>.lock), each starting only with
+# 6 GB available (the smaller of MemAvailable and the room its cgroup has left); `--cdo` (a CDO run: a presubmit subset, a BA, an
+# untimed CDO probe) also takes ~/work/locks/cdo.lock, one at a time, starts with
+# 20 GB available, and sets CDO_WS to the `cdo_ws=` line of ~/work/build-host.conf there
+# (kept on server1 only). A run waits up to 30 min
+# for its slot and memory, then gives up (75).
+#
+# What it is NOT. Never a timed run: no speed check, no perf-bounds, no timing of
+# any kind runs there (server1's load is unknown to the Snapdragon's timings, and
+# the reverse). Never `land`. Its results are ADVISORY evidence, like a local run:
+# it writes no gate-passed record, no TLS-299 tree stamp and no presubmit record
+# here, and land re-runs or re-proves every CDO phase on the Snapdragon. Nothing it
+# makes on server1 is pushed anywhere; the data there stays read-only.
+#
+# Exactly this host, this key and this pinned host key (no ~/.ssh/config can move
+# the destination); tests put a stub `ssh` first on PATH.
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd) || exit 2
+keys=/work/.al-sem/build-host
+host=alsem-build@100.100.153.108
+ssh_cmd=(ssh -F /dev/null -i "$keys/id_server1" -o IdentitiesOnly=yes
+    -o UserKnownHostsFile="$keys/known_hosts" -o StrictHostKeyChecking=yes
+    -o GlobalKnownHostsFile=none -o ConnectTimeout=10 -o BatchMode=yes
+    -o ForwardAgent=no -o ClearAllForwardings=yes
+    -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+out_root="${ALSEM_BUILD_HOST_OUT:-$keys/runs}"
+wait_s="${ALSEM_BUILD_HOST_WAIT_S:-1800}"
+
+usage() {
+    echo "usage: scripts/build-host status" >&2
+    echo "       scripts/build-host run [--cdo] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
+    exit 2
+}
+say() { echo "build-host: $*" >&2; }
+unavailable() { say "$* (nothing ran there)"; exit 75; }
+# A POSIX single-quoted word: server1's login shell gets the command line as text.
+q() { local s=${1//\'/\'\\\'\'}; printf "'%s'" "$s"; }
+
+# The part that runs on server1 (bash), given as one argument. Its last line is
+# always `build-host: exit <n>`, which is how a 255 or 75 of the command is told
+# from ssh's own.
+# shellcheck disable=SC2016
+remote='set -uo pipefail
+# One stream: ssh carries stderr apart, so its last lines could come after the exit line.
+exec 2>&1
+w=$HOME/work
+mkdir -p "$w/locks" "$w/wt" "$w/grammar-wt" "$w/runs" || { echo "build-host: no $w"; echo "build-host: exit 75"; exit 0; }
+cd "$w" || exit 0
+for r in alsem grammar; do [ -d "$r.git" ] || git init -q --bare "$r.git"; done
+# GB free: MemAvailable, or less when a cgroup above this one has a smaller room left
+# (server1 caps this user at 32 GiB in its user slice).
+avail() {
+    # In KiB: some awks print a byte count this large as 5.6e+10.
+    m=$(awk "/^MemAvailable:/ {print \$2}" /proc/meminfo)
+    d=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup 2>/dev/null)
+    while [ "${#d}" -gt 14 ]; do
+        # Used = what cannot be reclaimed (as scripts/mem-floor counts it): memory.current
+        # also counts page cache, which builds fill and the kernel gives back.
+        if [ -r "$d/memory.max" ] && [ -r "$d/memory.stat" ] && [ "$(cat "$d/memory.max")" != max ]; then
+            u=$(awk "\$1 == \"anon\" || \$1 == \"shmem\" || \$1 == \"kernel\" { n += \$2 / 1024 }
+                     \$1 == \"slab_reclaimable\" { n -= \$2 / 1024 } END { printf \"%d\", n }" "$d/memory.stat")
+            f=$(( $(cat "$d/memory.max") / 1024 - u ))
+            [ "$f" -lt "$m" ] && m=$f
+        fi
+        d=$(dirname "$d")
+    done
+    echo $(( m / 1048576 ))
+}
+held() { flock -n "$1" true 2>/dev/null && echo free || echo held; }
+if [ "$1" = status ]; then
+    lanes=$(cd wt && ls -1 2>/dev/null | tr "\n" " ")
+    echo "build-host: up, $(nproc) cores, $(avail) GB available; cdo slot $(held locks/cdo.lock), runs $(held locks/build0.lock)/$(held locks/build1.lock); lanes: ${lanes:-none}"
+    exit 0
+fi
+shift
+lane=$1 sha=$2 gsha=$3 cdo=$4 mem=$5 wait_s=$6 run=$7 nfetch=$8
+shift 8
+fetch=("${@:1:nfetch}")
+shift "$nfetch"
+fail() { echo "build-host: $*"; echo "build-host: exit 75"; exit 0; }
+# The CDO workspace of a --cdo run: a line `cdo_ws=<path>` in ~/work/build-host.conf on
+# server1 (written there by hand; no host path lives in this public script).
+cdo_ws=""
+if [ "$cdo" = 1 ]; then
+    cdo_ws=$(sed -n "s/^cdo_ws=//p" build-host.conf 2>/dev/null | tail -n 1)
+    [ -n "$cdo_ws" ] && [ -d "$cdo_ws" ] || fail "no CDO workspace: put a line cdo_ws=<folder> in $w/build-host.conf"
+fi
+deadline=$((SECONDS + wait_s))
+# The lane first (one run per lane: its worktree is moved to the commit of each run;
+# waiting for it holds no run slot), then a run slot (2), the CDO slot for --cdo, the memory.
+exec 5>"locks/lane-$lane.lock"
+until flock -n 5; do
+    [ "$SECONDS" -lt "$deadline" ] || fail "another run of lane $lane stayed busy for ${wait_s} s"
+    sleep 5
+done
+exec 7>/dev/null
+until { exec 7>locks/build0.lock && flock -n 7; } || { exec 7>locks/build1.lock && flock -n 7; }; do
+    [ "$SECONDS" -lt "$deadline" ] || fail "both run slots stayed busy for ${wait_s} s"
+    sleep 5
+done
+if [ "$cdo" = 1 ]; then
+    exec 6>locks/cdo.lock
+    until flock -n 6; do
+        [ "$SECONDS" -lt "$deadline" ] || fail "the CDO slot stayed busy for ${wait_s} s"
+        sleep 5
+    done
+fi
+until [ "$(avail)" -ge "$mem" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || fail "only $(avail) GB available after ${wait_s} s, $mem GB needed"
+    sleep 5
+done
+g=$w/grammar-wt/$gsha
+# Lanes share a grammar checkout: one makes it, under a lock, the others wait for it.
+exec 8>locks/grammar.lock && flock 8 || fail "cannot lock the grammar checkouts"
+[ -d "$g" ] || git -C grammar.git worktree add -q --detach "$g" "$gsha" >/dev/null 2>&1 || fail "cannot check out grammar $gsha"
+exec 8>&-
+git -C grammar.git update-ref -d "refs/build/$gsha" 2>/dev/null
+t=$w/wt/$lane
+if [ -d "$t" ]; then
+    git -C "$t" checkout -q --detach -f "$sha" && git -C "$t" clean -qfd || fail "cannot move $t to $sha"
+else
+    git -C alsem.git worktree add -q --detach "$t" "$sha" >/dev/null 2>&1 || fail "cannot make $t at $sha"
+fi
+git -C alsem.git update-ref -d "refs/build/$sha"
+n=$(nproc); hi=$((n < 8 ? n - 1 : 7)); jobs=$((hi + 1))
+export TREE_SITTER_AL_PATH=$g CARGO_BUILD_JOBS=$jobs NEXTEST_TEST_THREADS=$jobs RUST_TEST_THREADS=$jobs BUILD_HOST_DATA=$HOME/data
+unset CDO_WS ENFORCE_CDO_WS
+# cdo-slot and cdo-gate there use a slot folder of server1 own (the default is the Snapdragon one).
+export CDO_SLOT_DIR=$w/cdo-slot
+[ "$cdo" = 1 ] && export CDO_WS=$cdo_ws
+cd "$t" || fail "no $t"
+echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held")"
+rc=0
+# A process the command leaves behind holds no run or CDO slot, but keeps its lane (fd 5):
+# the next run of the lane would move the worktree under it.
+taskset -c "0-$hi" "$@" </dev/null 6>&- 7>&- || rc=$?
+# The --fetch paths, staged while the lane lock still holds the worktree still; each must
+# resolve inside it (a symlink out of it is refused).
+s=$w/runs/$run
+rm -rf "$s"
+if [ "$nfetch" -gt 0 ]; then
+    mkdir -p "$s"
+    for p in "${fetch[@]}"; do
+        r=$(realpath -e -- "$p" 2>/dev/null) || { echo "build-host: fetch $p: not there"; continue; }
+        case "$r/" in "$(realpath "$t")"/*) ;; *) echo "build-host: fetch $p: outside the worktree, refused"; continue ;; esac
+        mkdir -p "$s/$(dirname -- "$p")" && cp -a -- "$r" "$s/$p" || echo "build-host: fetch $p: copy failed"
+    done
+fi
+printf "\nbuild-host: exit %s\n" "$rc"'
+
+remote_call() {
+    # One command line: bash with the script above, then its arguments, each quoted.
+    local line="bash -c $(q "$remote") build-host" a
+    for a in "$@"; do line+=" $(q "$a")"; done
+    "${ssh_cmd[@]}" "$host" "$line"
+}
+
+[[ $# -ge 1 ]] || usage
+case "$1" in
+status)
+    [[ $# -eq 1 ]] || usage
+    out=$(remote_call status 2>&1) || unavailable "server1 unavailable: $(tail -n 1 <<<"$out")"
+    echo "$out"
+    exit 0
+    ;;
+run) shift ;;
+*) usage ;;
+esac
+
+cdo=0 lane="" fetch=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --cdo) cdo=1 ;;
+    --lane) [[ $# -ge 2 ]] || usage; lane=$2; shift ;;
+    --fetch) [[ $# -ge 2 ]] || usage; fetch+=("$2"); shift ;;
+    --) shift; break ;;
+    *) usage ;;
+    esac
+    shift
+done
+[[ $# -ge 1 ]] || usage
+top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "not in a git checkout"; exit 2; }
+lane=${lane:-$(basename "$top")}
+[[ "$lane" =~ ^[A-Za-z0-9._-]+$ && "$lane" != .* ]] || { say "lane name '$lane': letters, digits, . _ - only"; exit 2; }
+for p in "${fetch[@]}"; do
+    [[ "$p" != /* && "/$p/" != */../* ]] || { say "--fetch $p: a path inside the worktree"; exit 2; }
+done
+
+# The working tree as one commit: HEAD itself when nothing differs.
+tmp=$(mktemp -d) || exit 2
+trap 'rm -rf "$tmp"' EXIT
+# git cannot see the edits of an assume-unchanged or skip-worktree file: refuse rather than
+# send a tree that is not the one on disk.
+if git -C "$top" ls-files -v | grep -q '^[a-zS]'; then
+    say "an assume-unchanged or skip-worktree entry hides edits from git (git ls-files -v); clear it first"
+    exit 2
+fi
+idx=$(git -C "$top" rev-parse --path-format=absolute --git-path index) && cp "$idx" "$tmp/index" \
+    || { say "cannot copy the index"; exit 2; }
+tree=$(cd "$top" && GIT_INDEX_FILE="$tmp/index" git add -A . && GIT_INDEX_FILE="$tmp/index" git write-tree) \
+    || { say "cannot snapshot the working tree"; exit 2; }
+sha=$(git -C "$top" rev-parse HEAD) || exit 2
+if [[ "$tree" != "$(git -C "$top" rev-parse "$sha^{tree}")" ]]; then
+    sha=$(git -C "$top" commit-tree -p "$sha" -m "build-host snapshot of $lane" "$tree") || { say "cannot commit the snapshot"; exit 2; }
+fi
+gsha=$("$here/cdo-speed" --revision-grammar "$top" "$sha") || { say "cannot derive the tree's grammar commit"; exit 2; }
+clone=${TREE_SITTER_AL_PATH:-$(dirname "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir)")/tree-sitter-al}
+
+run="$(date -u +%Y%m%dT%H%M%SZ)-$lane-$$"
+out="$out_root/$run"
+mkdir -p "$out" || { say "cannot make $out"; exit 2; }
+say "run $run: $lane at ${sha:0:12} (grammar ${gsha:0:12}) on server1; output in $out"
+
+# Both pushes go to server1 only, by this script's own ssh (GIT_SSH_COMMAND): no global or
+# system git config (an insteadOf there could reroute the URL), only the ssh transport (a
+# rewrite in the repo's own config to another host fails the pinned host key), no submodules.
+printf -v gitssh '%q ' "${ssh_cmd[@]}"
+push() {
+    GIT_SSH_COMMAND="$gitssh" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+        git -C "$1" -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.ssh.allow=always \
+        -c protocol.https.allow=never -c protocol.http.allow=never -c protocol.file.allow=never \
+        -c protocol.git.allow=never -c protocol.ext.allow=never \
+        push --quiet --no-follow-tags --recurse-submodules=no "$host:work/$2" "+$3:refs/build/$3"
+}
+# A first call makes the bare repos (a status), so the pushes have somewhere to go.
+remote_call status >"$out/status" 2>&1 || unavailable "server1 unavailable: $(tail -n 1 "$out/status")"
+push "$top" alsem.git "$sha" >"$out/push" 2>&1 \
+    || unavailable "the push to server1 failed: $(tail -n 1 "$out/push")"
+push "$clone" grammar.git "$gsha" >>"$out/push" 2>&1 \
+    || unavailable "the grammar push to server1 failed: $(tail -n 1 "$out/push")"
+
+mem=6
+((cdo)) && mem=20
+mem="${ALSEM_BUILD_HOST_MEM_MIN_GB:-$mem}"
+remote_call run "$lane" "$sha" "$gsha" "$cdo" "$mem" "$wait_s" "$run" "${#fetch[@]}" "${fetch[@]}" "$@" \
+    2>&1 | tee "$out/log"
+st=("${PIPESTATUS[@]}")
+src=${st[0]}
+((st[1] == 0)) || { say "could not keep the run's log in $out/log (tee exit ${st[1]}); exit unknown"; exit 75; }
+last=$(tail -n 1 "$out/log")
+# Both: the script there ended (ssh exit 0) and its own last line (a command that prints
+# such a line and then loses the connection is ssh's 255).
+if ((src != 0)) || [[ ! "$last" =~ ^build-host:\ exit\ ([0-9]+)$ ]]; then
+    say "server1 dropped the run (ssh exit $src) before it ended; see $out/log"
+    exit 75
+fi
+rc=${BASH_REMATCH[1]}
+# The paths the run staged for it (under its lane lock), then their folder there goes.
+if ((${#fetch[@]})); then
+    "${ssh_cmd[@]}" "$host" "cd work/runs/$(q "$run") && tar -cf - . && cd .. && rm -rf -- $(q "$run")" \
+        2>>"$out/fetch.err" | tar -xf - --no-same-owner -C "$out" 2>>"$out/fetch.err" \
+        || say "could not fetch every --fetch path (see $out/fetch.err)"
+    grep -E '^build-host: fetch ' "$out/log" >&2
+fi
+exit "$rc"
