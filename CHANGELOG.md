@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - While its partner list is empty, `scripts/privacy-scan` ends its verdict line with "partner names
   NOT checked", and `scripts/gh-gate` prints that line before it pushes. Both were silent about it.
 
+### Added (TLS-431: `cdo-slot quiet wait`, for a run that only waits)
+
+- A timed acquire counts every running `ci-steps` by its command line, also one that only waits for
+  its GitHub gate. `scripts/cdo-slot quiet wait` lets such a run say so: it is then not counted,
+  until `quiet off`. `quiet on` is unchanged: it does not hide the command line, since a step behind
+  it may do work nothing else shows. Nothing uses the new mark yet (TLS-423 will).
+
 ### Fixed (TLS-415: a cdo-slot test failed on a host reached over ssh)
 
 - `cdo_slot_gate_entry_refuses_what_it_cannot_check` faked a timing record without the taker's

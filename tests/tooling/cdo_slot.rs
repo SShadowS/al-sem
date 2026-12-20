@@ -6843,6 +6843,71 @@ fn cdo_slot_timed_waits_for_build_scripts_and_late_builds() {
     assert!(!ran.exists());
 }
 
+/// ⟨TLS-431⟩ A build script that said `quiet wait` does not hold up a timing, recorded
+/// entry or not. One with no mark does, and so does one that said `quiet on` and runs a
+/// plain Python step (its command line is all that shows it), one that ended its wait, and
+/// one whose mark names another process of the same PID.
+///
+/// Mutations, each red, restored, green: `only_waits` always false -> the waiting script
+/// holds the timing up; it accepts any mark -> the `quiet on` script is missed; it reads
+/// any mark of the PID, or does not compare the start time in it -> the old marks hide the
+/// script; `quiet off` removing nothing -> the script that ended its wait is missed.
+#[test]
+fn cdo_slot_timed_skips_only_a_build_script_that_waits() {
+    let s = Slot::new();
+    let name = format!("ci-steps-t431-{}", std::process::id());
+    let script = s.0.path().join(&name);
+    let ready = s.0.path().join("ready");
+    let start =
+        "st=$(awk '{print $22}' /proc/$$/stat); q=\"$CDO_SLOT_DIR/quiet\"; mkdir -p \"$q\";";
+    let quiet = |mode: &str| format!("bash '{SLOT}' quiet {mode} || exit 9;");
+    for (what, says, waits) in [
+        ("no mark", String::new(), false),
+        ("quiet wait", quiet("wait"), true),
+        (
+            "a recorded entry's quiet wait",
+            format!("{RECORD_SELF} {}", quiet("wait")),
+            true,
+        ),
+        (
+            "quiet on, with a Python step",
+            format!(
+                "{RECORD_SELF} {} python3 -c 'import time; time.sleep(600)' &",
+                quiet("on")
+            ),
+            false,
+        ),
+        ("quiet wait, then off", quiet("wait") + &quiet("off"), false),
+        (
+            "an older process's mark",
+            format!("{start} echo \"$$ $((st - 1)) wait\" >\"$q/$$.$((st - 1))\";"),
+            false,
+        ),
+        (
+            "a mark that names another start time",
+            format!("{start} echo \"$$ $((st - 1)) wait\" >\"$q/$$.$st\";"),
+            false,
+        ),
+    ] {
+        let _ = std::fs::remove_file(&ready);
+        let body = format!("{says}\ntouch '{}'\nsleep 600\ntrue\n", ready.display());
+        std::fs::write(&script, body).unwrap();
+        let run = stand_in(&s, "bash", &[script.as_os_str()]);
+        until(what, &|| ready.exists());
+        let (code, text) = s.run(
+            "A",
+            &["run", "lane", "timing", "--timed", "--", "true"],
+            &[
+                ("CDO_SLOT_BUILD_SCRIPTS", name.as_str()),
+                ("CDO_SLOT_TIMED_WAIT_S", "2"),
+            ],
+        );
+        assert_eq!(code, Some(if waits { 0 } else { 6 }), "{what}: {text}");
+        let counted = text.contains(&format!("PID {} ({name})", run.id()));
+        assert_eq!(counted, !waits, "{what}: {text}");
+    }
+}
+
 /// ⟨TLS-89⟩ Timings by `acquire --bind --timed`, in a hold taken by hand:
 /// - A timing ends with its bound process; the hold stays.
 /// - One timing at a time (TLS-135 review r8, replacing TLS-89's "a second
