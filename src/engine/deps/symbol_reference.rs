@@ -288,6 +288,10 @@ pub struct AbiField {
 pub struct AbiKey {
     pub name: String,
     pub field_names: Vec<String>,
+    /// ENG-750: false when the key's `Enabled` property reads `"0"`/`"false"`
+    /// (any case); absent or any other value = enabled. Disabled keys are kept
+    /// here; consumers decide (the model keeps only enabled ones).
+    pub enabled: bool,
 }
 
 /// An ABI object — codeunit/page/table/etc.
@@ -554,6 +558,8 @@ struct RawKey {
     name: Option<String>,
     #[serde(rename = "FieldNames")]
     field_names: Option<Vec<String>>,
+    #[serde(rename = "Properties")]
+    properties: Option<Vec<RawProperty>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -1343,6 +1349,8 @@ fn parse_key(k: &RawKey) -> AbiKey {
     AbiKey {
         name: k.name.clone().unwrap_or_default(),
         field_names: k.field_names.clone().unwrap_or_default(),
+        enabled: raw_object_property(&k.properties, "Enabled").and_then(|v| abi_bool(&v))
+            != Some(false),
     }
 }
 
@@ -2032,6 +2040,43 @@ mod tests {
         assert!(!gone("Pending", "Table"), "pending is live");
         assert!(!gone("Live", "Table"), "no state is live");
         assert!(gone("Cu", "Codeunit"), "any object kind");
+    }
+
+    /// ENG-750: every key reaches the ABI in declared order, with its
+    /// `Enabled` property read (`"0"`/`"false"`, any case = disabled; absent
+    /// or another value = enabled).
+    #[test]
+    fn symbol_keys_reach_the_abi_with_their_enabled_flag() {
+        let json = r#"{"AppId":"g","Name":"D","Publisher":"p","Version":"1.0.0.0",
+            "Tables":[{"Id":18,"Name":"Customer",
+              "Fields":[{"Id":1,"Name":"No.","TypeDefinition":{"Name":"Code"}},
+                        {"Id":2,"Name":"Name","TypeDefinition":{"Name":"Text"}}],
+              "Keys":[{"Name":"Key1","FieldNames":["No."]},
+                      {"Name":"Key2","FieldNames":["Name"],"Properties":[{"Name":"Enabled","Value":"0"}]},
+                      {"Name":"Key3","FieldNames":["Name","No."],"Properties":[{"Name":"enabled","Value":"1"}]},
+                      {"Name":"Key4","FieldNames":["Name"],"Properties":[{"Name":"Enabled","Value":"FALSE"}]}]}]}"#;
+        let abi = parse_symbol_reference(json);
+        assert_eq!(abi.error, None);
+        let keys: Vec<(&str, Vec<&str>, bool)> = abi.tables[0]
+            .keys
+            .iter()
+            .map(|k| {
+                (
+                    k.name.as_str(),
+                    k.field_names.iter().map(String::as_str).collect(),
+                    k.enabled,
+                )
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("Key1", vec!["No."], true),
+                ("Key2", vec!["Name"], false),
+                ("Key3", vec!["Name", "No."], true),
+                ("Key4", vec!["Name"], false),
+            ]
+        );
     }
 
     /// ENG-163 (Fable r16): the symbols' object `Access = Internal` and a
