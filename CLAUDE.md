@@ -260,9 +260,23 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 | 2b. Pre-submit CDO subset | once per task, before `coord submit` (in a CDO slot) | `scripts/cdo-gate --only harness,l4[,lsp,lib,output] <CDO_WS>` | the named CDO phases only (`harness` = `program_resolve_harness`, `l4` = `l4_summary_differential`, `lsp` = `lsp`'s `program_graph::` and `snapshot_robustness::`, `lib` = `lib_cdo`, `output` = `output_cdo`), with `ENFORCE_CDO_WS=1` and the memory sampler; no speed check, no impact ratchets; its verdict says SUBSET, never a landing gate. `--dry-run` shows what it would run. `harness,l4` took 77 s warm on 2026-11-14 (harness 55 s, l4 22 s; a cold build of the two targets adds ~140 s) (TLS-58). **Checked, not remembered (TLS-87, TLS-318):** a passing run on a COMMITTED, clean tree, run from that checkout itself, records its phases under that tree in `<git common dir>/cdo-presubmit/<tree>`. It records nothing after a dirty tree, a failing run, a run from another folder, or a tracked file or non-ignored folder changed during the run (ctime: a `cp -p` restore and a file added and removed are caught). It also records nothing with an assume-unchanged or skip-worktree entry at either end. A rebase makes a new tree, so run it after the last rebase; a full gate's pass records too. The record means "a presubmit passed on a clean tree with these phases": an admission reminder for land, not evidence. land re-runs or re-proves every CDO phase in its designated worktree. `scripts/land` checks every branch's head tree: product code (anything but docs, scripts, top-level Markdown, `.claude`/`.kraken`/`.github`/`.agent` and tests, test data under `tests/fixtures`/`tests/r0-corpus` included as product) needs `harness,l4,output` (output's rendering goldens are the only pre-landing check of explain/query/digest text; it adds ~160 s); the subset's own tests and goldens need their phases; other tests none. A missing record is a loud warning, said again if a landing step fails (a new gate starts advisory); `LAND_REQUIRE_PRESUBMIT=1` makes it a refusal. A passing subset also writes TLS-232's pass records (row 3), which a landing can skip on; the TLS-87 record alone never skips a phase |
 | 3. Branch gate | once, before a merge | `scripts/ci-steps all` + `scripts/cdo-gate <CDO_WS>` | CI's exact bar (release clippy, the `release-fast` build, `perf_bounds` on it), `gate-env` and `gate-inert`, plus the CDO suite and the CDO speed and memory check. `scripts/land --gh-ci` runs the `ci-steps all` part on GitHub (ci.yml's `test` and `release` jobs, dispatched on the landing commit) and nothing of it here. **Skipped as proven (TLS-232):** land runs `cdo-gate --skip-proven`, which skips a test phase when a pass record (`<git common dir>/cdo-pass/bins/<phase>/<key>`, written by any passing gate on a clean, committed checkout) shows the same phase passed with the same executables (sha256), the same tracked files (inert paths, such as docs, top-level Markdown, `.claude`, `.kraken`, `.github`, `.agent`, `.config`, `tests/tooling` and the scripts the phase does not run, by name only), the same grammar, toolchain, cargo configs, CDO workspace, keyed environment and command, within 30 days. An engine switch, test seam or build override in the environment means no skip and no record; inputs that move during a run void its record, and FAIL a run that skipped. The summary and land's PASS line name the skipped phases. **Accepted risks (owner, 2026-12-04):** the host is not keyed (the image, tools on PATH beyond rustc and cc, git's config files, cgroup limits, names built at run time, a flaky phase), nor an inert file a CDO test reaches through a path not written as a literal (`gate-inert` catches the literal ones). A skipped phase can then PASS where a fresh run would fail; `scripts/land --full-cdo` runs every phase. **In practice it skips only within one checkout (TLS-376):** the cdo executables are never byte-identical across two checkouts of a tree (LLVM symbol suffixes, a C `__TIME__`, `env!` paths), so a lane's presubmit never proves a phase for land. Every cdo-gate run therefore also REPORTS an inputs key (the tree, grammar, toolchain, cargo configs, CDO workspace, env and command; no executable bytes and no checkout path): each phase's line in `<git common dir>/cdo-pass/inputs-report.jsonl` says whether it would have been skipped and whether it then came out as its record did (`mismatch`: true, false, or null when not judged; the first record is never replaced). Nothing is skipped on it until TLS-383's figures and the owner say so |
 
+- **Lane gates run on GitHub first (TLS-412).** `ALSEM_REMOTE_GATE=gh scripts/ci-steps task` (or
+  `test`) pushes the commit to `refs/gate/<sha>/<nonce>` on the public repo (deleted after the run),
+  starts `gate.yml` on master and waits for it. Green = `ci-steps: PASS (on GitHub, 7 steps)`; it
+  writes the tested-tree stamp, and for `task` a `gh-gate` pass record. The first run took
+  17 min cold. When no GitHub run could start, the Snapdragon's gate container runs it instead (next
+  bullet); once a GitHub run exists there is no fallback. `untimed` always goes to the gate
+  container. At most 2 gate runs go at once; a third waits.
+  - **The repo is public, so `scripts/privacy-scan origin/master HEAD` runs before every push** and a
+    hit stops it: copied private source, private paths or names, partner names, counts of the private
+    workspace, binary files. Its lists live in `/work/.al-sem/privacy/`, never in the repo. Fix the
+    commit; never work around a hit. The only allowed pushes are to `refs/gate/*` (owner, 2026-12-20).
+  - A change under `.github/workflows/` or `.github/actions/` does not land with `scripts/land`: it
+    needs a GitHub pull request with the owner's yes.
 - **Lane gates run in the Snapdragon's gate container (TLS-290, TLS-297).** The scripts'
   messages call it "the laptop". With
-  `ALSEM_REMOTE_GATE=1` (the lanes set it), `ci-steps test` runs its suite there (`run-test`;
+  `ALSEM_REMOTE_GATE=1` (or with `gh`, which the lanes set, when no GitHub run could
+  start), `ci-steps test` runs its suite there (`run-test`;
   run alone, `scripts/remote-gate` is `ALSEM_REMOTE_GATE=1 ci-steps test`), `ci-steps task`
   runs there whole (`run-task task`, verdict `ci-steps: PASS (on the laptop, 7 steps)`), and
   `ci-steps all`, only when started on an x86-64 host, runs `untimed` there and then, here and
@@ -274,15 +288,15 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   exactly `TESTED <sha> <claimed tree>`, and for a `run-task` the line before it is exactly
   that command's own PASS line with our own step count (for `task` also its step headers,
   exactly `task`'s list: `task-affected` prints `PASS (7 steps)` too); it then writes the
-  tested-tree stamp, from the receipt remote-gate wrote for that run. **Only the
-  gate container's receipts count (TLS-299).** A whole `task` there on a clean tree also writes the
+  tested-tree stamp, from the receipt remote-gate wrote for that run. **Only a
+  receipt of the gate container or of a GitHub gate run counts (TLS-299, TLS-412).** A whole `task` there on a clean tree also writes the
   `gate-passed` record merge-and-push trusts: `task <date> laptop repo=... sha=... tree=...
   grammar=... request=task run=...`. `all` writes the stamp but no record, because its x86 steps ran
   here. A local pass (the switch unset, or the fallback below) writes neither: only a line under
   `<git common dir>/gate-local/`, which nothing reads. Each is written only when the tree did not
-  change during the run and the run still holds its claim. merge-and-push trusts three kinds of
-  record, each one whole line for exactly the merged tree: that `task` record, land's `all <date>
-  land ...`, and land's `gh-ci <date> run=...`. Its header says what each one proves. A
+  change during the run and the run still holds its claim. merge-and-push trusts four kinds of
+  record, each one whole line for exactly the merged tree: that `task` record, a GitHub gate's
+  `gh-gate <date> run=...`, land's `all <date> land ...`, and land's `gh-ci <date> run=...`. Its header says what each one proves. A
   checkout (scanned from its top) or grammar clone with an assume-unchanged or skip-worktree
   entry (`git ls-files -v`: a lowercase tag or `S`) runs locally, saying why, so its pass
   writes no record and no tree stamp, even when the flag is cleared before the run ends: git
@@ -317,7 +331,7 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   FAILED); a fallback runs every step here. gate-cmd accepts exactly that request (since
   2026-12-10); any other it refuses with 64, which never falls back. **The rule: an `untimed` pass is never an
   `all` pass.** It writes no `gate-passed` record, and merge-and-push trusts only a `task`,
-  `all` or `gh-ci` record that is one whole line, so an `untimed` pass never stands in for that
+  `gh-gate`, `all` or `gh-ci` record that is one whole line, so an `untimed` pass never stands in for that
   record (it does write the pre-commit hook's stamp); it counts
   toward a branch gate only together with passes of `perf-bounds` and `clippy-windows` on
   the SAME tree, on an x86-64 host or in GitHub's x86 CI (`ALSEM_REMOTE_GATE=1 ci-steps all` on an
@@ -480,8 +494,9 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   gate with it: ~1,300 s on 2026-11-09 (test build 243 s, speed 203 s, then the lanes
   853 s), and ~935 s on a second run the same day with the test build fresh (speed 178 s,
   the lanes 756 s), against 834-910 s without it.
-- **The pre-commit hook trusts only a gate that ran on the Snapdragon (TLS-299).** A green
-  remote run (`ALSEM_REMOTE_GATE=1`, with its TESTED receipt) writes a stamp of the tested
+- **The pre-commit hook trusts only a gate that ran in the Snapdragon's gate container or on
+  GitHub (TLS-299, TLS-412).** A green
+  remote run (`ALSEM_REMOTE_GATE=1` or `gh`, with its TESTED receipt) writes a stamp of the tested
   tree (stored at `git rev-parse --git-path gate-stamp`), and only when the tree did not
   change during the run, after its PASS line; a `task`/`task-affected`/`all`/`test` run first
   of all removes a stamp for its own tree (TLS-261). The hook skips its golden run only when
@@ -687,13 +702,22 @@ with the IR cache off.
     test universe: TLS-347 (open) measures that and proposes limits.
   - Changing the entry in any way (state, floor, jobs, cores) needs the owner's yes for exactly that
     tree (TLS-330).
-- `ALSEM_REMOTE_GATE=1` still goes over ssh to the gate container on the same machine. Only its
-  receipts are trusted; a local run is not.
+- `ALSEM_REMOTE_GATE=gh` (what lanes use) runs the gate on GitHub; `=1` goes over ssh to the
+  gate container on the same machine. The receipts of both are trusted; a local run is not.
+- **Build and test on server1 with `scripts/build-host run -- <command>` (TLS-414).** It sends the
+  working tree as it is (uncommitted and new files included, ignored ones not) to server1 over ssh and
+  runs the command there in the lane's own warm worktree, with the tree's grammar. Output streams here
+  and is kept in `/work/.al-sem/build-host/runs/<run>/`; `--fetch <path>` brings a file back; the exit
+  code is the command's, or 75 when nothing ran. `--cdo` sets `CDO_WS` and takes server1's own CDO
+  lock. At most 2 runs at once, one per lane. `scripts/build-host status` says what is free.
+  - Its results are evidence for you, not for a landing: no gate record, stamp or presubmit record.
+  - Never a timed run there, and never `land`.
 - "OUT OF MEMORY" from a gate means: run it again. Never score it as a test failure.
 - Memory: our container 17 GB, the gate container 10 GB, neither with swap. `land` and the CDO
   slot start only with min(20, container limit - 4) GB free, so 13 there. **During another
   session's landing or CDO run no lane builds in our container**: the scripts refuse it with
-  `ci-steps: NOT RUN`, exit 69 (TLS-325). Send tests to the gate with `ALSEM_REMOTE_GATE=1`.
+  `ci-steps: NOT RUN`, exit 69 (TLS-325). Send the gate to GitHub with
+  `ALSEM_REMOTE_GATE=gh`, and builds and tests to server1 with `scripts/build-host run`.
 - Never compare absolute times or memory from server1 with the Snapdragon's.
 
 ## Architecture
@@ -1077,7 +1101,8 @@ metric-definition change is never stat-juked.
   enabled via the absolute `core.hooksPath`, see Prerequisites) blocks a commit
   touching any of those paths unless `check-goldens` passes; enable it once per
   clone. It costs ~23s warm-cache when it fires, plus any debug rebuild, and it
-  skips the golden run only on a Snapdragon gate's stamp of the exact staged tree
+  skips the golden run only on a remote gate's stamp (the gate container's or GitHub's) of the
+  exact staged tree
   (TLS-299: a local run's pass never skips it; see Test tiers).
 - **A NEW `tests/r0-corpus/` fixture moves THREE golden families, and
   `--test r4` alone will not tell you.** Adding `ws-d2-uncertain` (2026-07-31) needed
