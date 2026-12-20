@@ -1878,7 +1878,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // 6175273, `"HTML E-Mail Template"`/`"Plain Text E-Mail Template"`/
     // `"Request Page (xml)"` on Table 6175284, `"Request Page (XML)"` on
     // Table 6175282) and 1 `Text::trim` (Table 6175281 "CDO Setup",
-    // field(203; "Azure Blob Private Endpoint URL"; Text[250])'s own
+    // a `Text[250]` field's own
     // `OnValidate` trigger — this ONE site was also `genuine_wrong` against
     // the frozen L3 golden until adjudicated: L3's golden misattributes
     // this callee_fp to an UNRELATED procedure `CheckAzureContainerPerCompany`

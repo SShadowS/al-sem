@@ -8225,7 +8225,7 @@ controladdin "CDO.Editor"
 
     event StartupCompleted();
 
-    procedure InitEditor(mergeItemsAsJson: Text; localizationAsJson: Text)
+    procedure StartWidget(firstText: Text; secondText: Text)
     procedure GetHTML()
 }
 "#;
@@ -8236,8 +8236,8 @@ controladdin "CDO.Editor"
         let init = obj
             .routines
             .iter()
-            .find(|r| r.name.eq_ignore_ascii_case("InitEditor"))
-            .expect("InitEditor must be lowered");
+            .find(|r| r.name.eq_ignore_ascii_case("StartWidget"))
+            .expect("StartWidget must be lowered");
         assert_eq!(init.params.len(), 2, "arity must be captured");
         assert!(init.body.is_none(), "a signature has no body");
         assert!(!init.parse_incomplete);

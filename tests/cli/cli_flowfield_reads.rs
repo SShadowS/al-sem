@@ -298,9 +298,9 @@ fn dependency_flowfield_reads_its_symbol_formula() {
         r#"
 codeunit 50101 "B5 Setup"
 {
-    procedure Balance(Cust: Record Customer; EndDate: Date): Boolean
+    procedure HasChange(Cust: Record Customer; UpTo: Date): Boolean
     begin
-        Cust.SetFilter("Date Filter", '..%1', EndDate);
+        Cust.SetFilter("Date Filter", '..%1', UpTo);
         Cust.CalcFields("Net Change (LCY)");
         exit(Cust."Net Change (LCY)" <> 0);
     end;
@@ -315,7 +315,7 @@ codeunit 50101 "B5 Setup"
     );
     let ws = ws.to_str().unwrap();
 
-    let out = touches_down(ws, "Detailed Cust. Ledg. Entry", "Balance");
+    let out = touches_down(ws, "Detailed Cust. Ledg. Entry", "HasChange");
     assert!(
         answer_line(&out).starts_with("answer: down: yes"),
         "the symbols' CalcFormula names the table: {out}"

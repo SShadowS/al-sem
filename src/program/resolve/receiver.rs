@@ -870,7 +870,7 @@ pub fn infer_receiver_type(
     // (`al_syntax::lower`) strips the wrapping quotes at lowering time.
     // Comparing the two directly, as this step did before this fix, meant a
     // QUOTED identifier naming a real local/param/global var (e.g. a var
-    // declared `"Sales Header Filter": Record "Sales Header"`, or a helper
+    // declared `"Order Rows": Record "Sales Header"`, or a helper
     // local shadowing a field-like name, `"File Blob": Text[100]`) could
     // NEVER match here — it silently fell through past Step 2 instead, an
     // AL-scoping violation (a var/param/global ALWAYS shadows a same-named
@@ -4006,8 +4006,7 @@ pub(crate) fn parsed_type_to_receiver(
 /// Currently just `webpageviewer`. Grounded empirically against the real CDO
 /// corpus (`grep -rn "usercontrol(" **/*.al`): every one of its 7
 /// `CurrPage.<control>.SetContent(...)` sites declares
-/// `usercontrol(WebPageViewer; WebPageViewer)` / `usercontrol(WebViewer;
-/// WebPageViewer)` — the BARE, unqualified identifier `WebPageViewer`, not
+/// `usercontrol(<name>; WebPageViewer)` — the BARE, unqualified identifier `WebPageViewer`, not
 /// the fully-qualified name Microsoft's System Application actually ships
 /// the object under
 /// (`"Microsoft.Dynamics.Nav.Client.WebPageViewer"` — verified directly from
@@ -9671,11 +9670,9 @@ codeunit 50100 "C"
     // -----------------------------------------------------------------------
 
     /// POSITIVE (c): a quoted RECORD VAR receiver with no colliding field.
-    /// `"Sales Header Filter"` is NOT a made-up name — it IS a real Report
-    /// dataitem in production CDO source (`Report 6175283 "CDO Update Output
-    /// Profile"`, line 15: `dataitem("Sales Header Filter"; "Sales Header")`,
-    /// referenced bare as `"Sales Header Filter".GetFilters()`/`.GetView()`
-    /// at lines 507/426). This fixture reuses that name only to model the
+    /// Production code has the shape: a Report dataitem with a quoted name,
+    /// used bare as a receiver (`"Order Rows".GetView()`). The name here is
+    /// made up and models the
     /// GENERIC mechanism under test (Step 2's quote-parity fix is
     /// receiver-name-agnostic and applies identically to any quoted
     /// `VarDecl`) — the object here is a Codeunit, not a Report, so Step 2b's
@@ -9686,8 +9683,8 @@ codeunit 50100 "C"
     /// `VarDecl` name and this fell through to `Unknown`
     /// (`UntrackedReceiver`).
     ///
-    /// UPDATE (dataitem-receivers plan, Task 1): the real
-    /// `"Sales Header Filter"` site this name is grounded in is now modeled
+    /// UPDATE (dataitem-receivers plan, Task 1): the real dataitem shape
+    /// is now modeled
     /// end to end — see `tests/r0-corpus/ws-report-dataitem/` for the
     /// Report-object integration coverage (Step 2b resolves the dataitem
     /// NAME receiver directly; a local var of the identical name would still
@@ -9707,13 +9704,13 @@ codeunit 50100 "C"
         // (no unquoting — unlike the real lowerer's `ident_text`, which
         // strips AL quote characters at parse time), so this must be
         // written UNQUOTED to faithfully simulate what a real quoted
-        // declaration `"Sales Header Filter": Record Customer` would
+        // declaration `"Order Rows": Record Customer` would
         // actually produce.
-        let routine = routine_with_locals(vec![var_decl("Sales Header Filter", "Record Customer")]);
+        let routine = routine_with_locals(vec![var_decl("Order Rows", "Record Customer")]);
         let from_obj = make_object_node(app, ObjectKind::Codeunit, "CallerCu", Some(999), None);
 
         let result = infer_receiver_type(
-            "\"sales header filter\"",
+            "\"order rows\"",
             &routine,
             &[],
             &from_obj,

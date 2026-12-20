@@ -261,7 +261,7 @@ suppressed or down-confidenced. Low volume; lowest priority.
 bindings — forwarded codeunit-global temp records resolved "uncertain"`).**
 Investigation ground truth (all regression-guarded in `tests/gap_g8_residual_temp.rs`):
 
-- **Direct ops on a codeunit-global `temporary` record** (`TempErrors.Insert()` /
+- **Direct ops on a codeunit-global `temporary` record** (`TempNotes.Insert()` /
   `FindSet()` / `Next()` in the global's own object, table NOT in the workspace): already
   `Known(true)` via Task-3 promotion + pass-2a rebind — NOT a bug.
 - **Keyword-temp by-var param** (`GetUpgradeData(var Temp: Record X temporary)`):
@@ -272,7 +272,7 @@ Investigation ground truth (all regression-guarded in `tests/gap_g8_residual_tem
   temp local only binds the TRANSITIVE finding rooted at that caller) — out-of-model by
   design, documented in the regression guard.
 - **THE REAL RESIDUAL BUG — temp global FORWARDED by-var into a helper** (the
-  eDocuments-Dispatcher shape: `LogError(TempErrors)` in a loop, op inside the helper's
+  shape `LogError(TempNotes)` in a loop, op inside the helper's
   keyword-less by-var param): the L2 binding builder only matches the routine's OWN
   params/locals, so the global arg's binding was `sourceKind:"unknown"` with NO
   `sourceTempState`; L4 `substitute_pd_temp_state` and L5 `resolve_temp_along_path` both
@@ -289,12 +289,11 @@ Investigation ground truth (all regression-guarded in `tests/gap_g8_residual_tem
 so these should mostly be covered — worth confirming whether the remaining cases are a real
 residual gap or an out-of-model shape.
 
-**Evidence:** batch 7 (CDO Aut. Statement Upgrade Mgt `GetUpgradeData` Temp* by-var params from
-Page 6175450 caller), batch 9 (CDO eDocuments Dispatcher `TempErrors: Record "Error Message"
-temporary` codeunit global). 
+**Evidence:** batch 7 (an upgrade codeunit's `GetUpgradeData` Temp* by-var params, called from a
+page), batch 9 (a dispatcher codeunit's `temporary` record global).
 
 **Approach:** verify against the temp-state model: do these go through the object-global
-promotion path (G2/Task-3) and PD substitution (Task-7/8)? If `TempErrors` is a codeunit global
+promotion path (G2/Task-3) and PD substitution (Task-7/8)? If `TempNotes` is a codeunit global
 declared `temporary` and still uncertain, that's a promotion miss to investigate; if it's a
 by-var param resolved per-path where one path is genuinely unbound, the Unknown is correct.
 Confirm before treating as a bug.
@@ -559,7 +558,7 @@ CurrPage.SetSelectionFilter (G-17)`).** (Sub-class (b), dependency-table helpers
 deferred — needs the ABI side.)
 ROOT CAUSE of the (a) "G-3 bug": the missed helpers are not by-`var`-argument helpers at all —
 they are procedures defined ON THE RECEIVER'S OWN TABLE
-(`EMailTemplLineReport.SetEMailTemplateLineFilter(Rec); EMailTemplLineReport.DeleteAll();`).
+(`LineReport.SetLineFilter(Rec); LineReport.DeleteAll();`).
 The argument (`Rec`) is passed BY VALUE and only supplies the filter VALUES; the helper filters
 its implicit SELF record (bare `SetRange(...)` in the table-method body), which aliases the
 caller's receiver. G-3's resolved-by-`var`-binding join can never match that shape, and the
