@@ -8881,10 +8881,24 @@ fn cdo_slot_gate_entry_refuses_what_it_cannot_check() {
         "mkdir -p {d}/id {d}/timings; \
          flock -s {d}/timed.lock sleep 600 & l1=$!; flock -x {d}/id/timed.feedfeedfeedfeed sleep 600 & l2=$!; \
          timeout 30 bash -c 'until ! flock -n -x {d}/timed.lock true && ! flock -n -s {d}/id/timed.feedfeedfeedfeed true; do sleep 0.05; done' || exit 9; \
-         printf 'owner=old\\nreason=r\\nsince=2026-11-26T00:00:00Z\\npid=%s\\npid_start=1\\nkept=1\\n' $$ >{d}/timings/feedfeedfeedfeed; \
+         printf 'owner=old\\nreason=r\\nsince=2026-11-26T00:00:00Z\\npid=%s\\npid_start=1\\ntaker_start=%s\\nkept=1\\n' $$ \"$(awk '{{print $22}}' /proc/$l2/stat)\" >{d}/timings/feedfeedfeedfeed; \
          bash '{gate_script}' fmt; rc=$?; pkill -P $l1; pkill -P $l2; kill $l1 $l2; exit $rc"
     );
-    let env = gate_cmd(&s, &gate, &script, &[], &[("CDO_SLOT_ENTRY_WAIT_S", "1")]);
+    // ⟨TLS-415⟩ An ancestor of our user that cannot be read, older than the
+    // taker (here this process, by the test hook; on a host reached over ssh,
+    // its `sshd: <user>@notty`), holds nothing: the record says when its taker
+    // started, as a real one does.
+    let me = std::process::id().to_string();
+    let env = gate_cmd(
+        &s,
+        &gate,
+        &script,
+        &[],
+        &[
+            ("CDO_SLOT_ENTRY_WAIT_S", "1"),
+            ("CDO_SLOT_TEST_UNREADABLE_PID", me.as_str()),
+        ],
+    );
     let mut c = scrubbed(std::process::Command::new("bash"));
     c.args(["-c", &body]);
     for (k, v) in env.get_envs() {
