@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-418: CLAUDE.md's detector rule judges on the live DO workspace)
+
+- CLAUDE.md's "New advisory L5 detector" rule (owner rule 2026-12-20): a new detector is triaged
+  on the live DO workspace (`scripts/do-ws`), every verdict file carries the `--stamp` line,
+  public text quotes ratios only, and the pinned CDO baseline is for speed, regression diffs,
+  goldens and ratchets, never a verdict. The TypeScript-era `al-sem-detector` user skill is
+  retired (moved out of the skills folder, not deleted).
+
 ### Added (TLS-413: truth checks run on the live DO workspace, `scripts/do-ws`)
 
 - `scripts/do-ws` prints the live DO workspace where truth checks run (whether a finding is

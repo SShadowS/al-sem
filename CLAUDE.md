@@ -1096,13 +1096,17 @@ metric-definition change is never stat-juked.
   altool limit (a new `Verdict` in `compiler_golden.rs`, an "oracle cannot see X" limit, a
   bc-dev-mcp altool workaround) gets an entry with a repro, versions and how al-sem compares.
   Always name which side a tool is on.
-- **New advisory L5 detector = triage on a real workspace BEFORE shipping DEFAULT.**
-  Run it on the pinned CDO workspace (`/work/src/cdo-baseline/Cloud` in kraken,
-  `U:/Git/DO-cdo-baseline/Cloud` on Windows) and triage every finding against real source
-  (the `triage-findings` skill; or `/triage-wave` to fan out one subagent per detector).
-  Measure in `alsem analyze`'s default (cross-app) mode: `--single-app` hides findings that
-  need dependency code (d43/d44/d45 report none there). Measure event detectors at both
-  `--scope primary` and `--scope all`. Quote the counts from that run, never older ones.
+- **New advisory L5 detector = triage on the LIVE DO workspace BEFORE shipping DEFAULT**
+  (owner rule 2026-12-20). Run it on live DO (`scripts/do-ws` prints it: `$DO_WS`, else the
+  one `/work/src/DO-<commit>/Cloud` in kraken; `$DO_WS` on Windows) and triage every finding
+  against real source (the `triage-findings` skill; or `/triage-wave` to fan out one subagent
+  per detector). Every verdict file starts with `scripts/do-ws --stamp <the alsem binary>`
+  (live DO moves). Measure in `alsem analyze`'s default (cross-app) mode: `--single-app` hides
+  findings that need dependency code (d43/d44/d45 report none there). Measure event detectors
+  at both `--scope primary` and `--scope all`. Quote ratios from that run (an FP rate), never
+  older ones; public text gives no counts of the workspace's objects, findings or files and no
+  names or paths from it. The pinned CDO baseline is for speed, regression diffs, goldens and
+  ratchets, never a verdict.
   A detector with **> 30% false positives on its sample ships OPT-IN, not default, and gets
   a card to fix the root cause** of its false positives: opt-in is not a resting place.
   When a detector is systematically wrong, **fix the root cause — do not
