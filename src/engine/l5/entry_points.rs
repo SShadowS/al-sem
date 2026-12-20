@@ -23,7 +23,8 @@
 //!     `internalReachableExternally` (al-sem `model.identity.
 //!     primaryInternalsVisibleTo`). For Task 2a we take BOTH as EXPLICIT INPUTS:
 //!     `access_modifiers: &HashMap<RoutineId, AccessModifier>` (absent ⇒ public,
-//!     the al-sem default-access case) and a `internal_reachable_externally: bool`.
+//!     the al-sem default-access case) and an `internal_reachable_externally`
+//!     test per routine (ENG-753: per app, from the model's `friended_apps`).
 //!     So `find_reachable_roots` is fully correct and testable NOW; WIRING the
 //!     access modifier from the model is a known follow-up for the D14 / R4-G wave
 //!     (do NOT add a model field in this task — keep it additive-later).
@@ -76,22 +77,20 @@ pub fn find_entry_points(
 /// Root set for "is this routine ever invoked?" reachability (D14). Adds to
 /// `find_entry_points` the procedures we cannot prove are app-scoped: non-`local`
 /// procedures, with `internal` included only when `internal_reachable_externally`
-/// is true. Sorted by internal id.
+/// holds for the routine. Sorted by internal id.
 ///
 /// `dep_routine_ids` — the role oracle (empty ⇒ all primary).
 /// `access_modifiers` — internal RoutineId → its `AccessModifier`; a routine with
 /// NO entry is treated as `Public` (al-sem default-access). See module docs for
 /// why this is an explicit input rather than a model field.
-/// `internal_reachable_externally` — al-sem
-/// `model.identity.primaryInternalsVisibleTo` non-empty (some app granted
-/// `internal` access).
-///
-/// Mirrors al-sem `findReachableRoots(model, { internalReachableExternally })`.
+/// `internal_reachable_externally` — whether another app may call the routine's
+/// `internal` members: its app grants `internalsVisibleTo` (ENG-753,
+/// `DetectorContext::internal_reachable_externally`).
 pub fn find_reachable_roots(
     routines: &[ModelRoutine],
     dep_routine_ids: &BTreeSet<String>,
     access_modifiers: &HashMap<String, AccessModifier>,
-    internal_reachable_externally: bool,
+    internal_reachable_externally: impl Fn(&ModelRoutine) -> bool,
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for r in routines {
@@ -111,7 +110,7 @@ pub fn find_reachable_roots(
             .unwrap_or(AccessModifier::Public);
         match access {
             AccessModifier::Local => continue,
-            AccessModifier::Internal if !internal_reachable_externally => continue,
+            AccessModifier::Internal if !internal_reachable_externally(r) => continue,
             _ => out.push(r.id.clone()),
         }
     }
@@ -166,11 +165,11 @@ mod tests {
         access.insert("int_proc".to_string(), AccessModifier::Internal);
 
         // internalReachableExternally = false: internal collapses to local-case.
-        let roots = find_reachable_roots(&routines, &no_deps, &access, false);
+        let roots = find_reachable_roots(&routines, &no_deps, &access, |_| false);
         assert_eq!(roots, vec!["pub_proc", "trig"]);
 
         // internalReachableExternally = true: internal now a root.
-        let roots = find_reachable_roots(&routines, &no_deps, &access, true);
+        let roots = find_reachable_roots(&routines, &no_deps, &access, |_| true);
         assert_eq!(roots, vec!["int_proc", "pub_proc", "trig"]);
     }
 
@@ -180,7 +179,7 @@ mod tests {
         let routines = vec![routine("p", "procedure")];
         let no_deps = BTreeSet::new();
         let access = HashMap::new();
-        let roots = find_reachable_roots(&routines, &no_deps, &access, false);
+        let roots = find_reachable_roots(&routines, &no_deps, &access, |_| false);
         assert_eq!(roots, vec!["p"]);
     }
 
@@ -189,7 +188,7 @@ mod tests {
         let routines = vec![routine("a", "procedure"), routine("b", "trigger")];
         let deps: BTreeSet<String> = ["a".to_string(), "b".to_string()].into_iter().collect();
         let access = HashMap::new();
-        let roots = find_reachable_roots(&routines, &deps, &access, true);
+        let roots = find_reachable_roots(&routines, &deps, &access, |_| true);
         assert!(roots.is_empty());
     }
 }

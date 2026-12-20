@@ -5276,6 +5276,11 @@ pub struct Model {
     /// table's field list may lack an extension's fields (`field-list-incomplete`).
     /// `false` for a model built without a program build.
     pub dependency_package_not_loaded: bool,
+    /// ENG-753: the apps (lower-case guids) whose `internal` members another
+    /// app may call: their manifest names an `internalsVisibleTo` friend, loaded
+    /// or not ([`crate::program::build::apps_granting_internals`]). Empty for a
+    /// model built without a program build.
+    pub friended_apps: std::collections::BTreeSet<String>,
     /// ENG-163: each object's declared references, by its position in
     /// `workspace.objects` ([`Model::declared_of`]). Set once: at attach, when
     /// the view declared `ViewNeeds::declared_refs` (the rows' own

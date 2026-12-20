@@ -267,6 +267,7 @@ mod tests {
             events: Default::default(),
             page_ui_blocked: Default::default(),
             dependency_package_not_loaded: false,
+            friended_apps: Default::default(),
             declared: Default::default(),
             no_implicit_with_apps: Default::default(),
             table_scope: None,

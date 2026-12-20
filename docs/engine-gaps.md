@@ -232,8 +232,9 @@ Cheap, eliminates a clean FP class.
 
 **Status: FIXED (down-confidence) (commit `fix(engine-g7): down-confidence perf findings in provably-dead routines (G-7)`).**
 d14's dead-determination is factored into the reusable `provably_dead_routine_ids`
-(`src/engine/l5/detectors/d14.rs` — the SAME `classify_routine` criteria d14 emits from:
-forward-BFS unreachable from the entry-point closure + `local`/app-scoped-`internal` access +
+(`src/engine/l5/detectors/d14.rs` — the SAME `classify_all` criteria d14 emits from: a workspace
+routine + unreachable from the entry points and from every workspace routine d14 skips (ENG-753) +
+`local` access, or `internal` when no friend app may call it + not a possible interface member +
 not a Test object + not a property-expression host + not itself a root). d1 consults it
 post-merge: when EVERY path root routine (canonical + additionalPaths) is provably dead, the
 finding KEEPS FIRING at the same severity but its confidence drops one notch

@@ -338,6 +338,7 @@ mod tests {
             workspace_diagnostics: Vec::new(),
             dependency_diagnostics: Vec::new(),
             dependency_package_not_loaded: false,
+            friended_apps: Default::default(),
             declared: Default::default(),
             no_implicit_with_apps: Default::default(),
             table_scope: None,

@@ -33,7 +33,8 @@ use crate::engine::l4::effect_lattice::EffectPresence;
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{
-    anchor_of, before_anchor, callee_param_table_subject, owner_is_judged, record_load_points,
+    anchor_of, before_anchor, callee_param_table_subject, interface_member_test, owner_is_judged,
+    record_load_points,
 };
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
@@ -46,6 +47,7 @@ pub fn detect_d40(
     ctx: &DetectorContext,
 ) -> Result<DetectorOutput, DetectorError> {
     let ws = &resolved.workspace;
+    let implements_member = interface_member_test(ws);
     let fp_index = &ctx.fingerprint_index;
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates_considered = 0usize;
@@ -152,7 +154,7 @@ pub fn detect_d40(
                 // only when those callers are visible (`owner_is_judged`): a public
                 // routine with no workspace caller keeps the finding.
                 if binding.source_kind == "parameter"
-                    && owner_is_judged(routine, ctx)
+                    && owner_is_judged(routine, ctx, &implements_member)
                     && let Some(src_ix) = binding.source_parameter_index
                     && ctx
                         .parameter_roles_by_routine
