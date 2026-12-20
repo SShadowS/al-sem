@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keeps `refs/keep/<lane>` at what that lane ran last; no run deletes it and the daily sweep
   leaves it. Measured in a copy on server1: with no ref, 24660 objects (835 MiB) sent again;
   with one ref kept, none.
-- A run's first line there now says how long it waited for its place, and the run folder's
+- A run's first line there now says how long it waited for its lane, slots and memory, and the run folder's
   `push` file how long the pushes took, so waits and push times can be told apart.
 
 ### Fixed (TLS-426: a build-host run ends with its client)

@@ -786,6 +786,8 @@ fn nothing_ran_is_75_and_bad_arguments_are_2() {
         vec!["run", "--lane", "../x", "--", "true"],
         // ⟨TLS-420⟩ `..` is no part of a git ref name (refs/build/<run>/<sha>).
         vec!["run", "--lane", "a..b", "--", "true"],
+        vec!["run", "--lane", "x.lock", "--", "true"],
+        vec!["run", "--lane", "x.", "--", "true"],
         vec!["run", "--fetch", "../x", "--", "true"],
         vec!["run", "--fetch", "/etc/passwd", "--", "true"],
         vec!["run", "--"],

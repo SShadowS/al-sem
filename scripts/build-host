@@ -298,7 +298,9 @@ place() {
 }
 # Plain runs ask often (a try costs nothing); the CDO holder needs no hurry: nobody else takes the place.
 poll=0.2
-[ "$cdo" = 1 ] && poll=1
+# A plain run holds cdo-next shared for a few ms: the CDO holder waits those out once, so no
+# place that frees in its first second goes to a plain run.
+[ "$cdo" = 1 ] && { poll=1; flock -w 5 4 || fail "cannot claim the next run place"; }
 until place; do
     [ "$SECONDS" -lt "$deadline" ] || fail "both run slots stayed busy for ${wait_s} s"
     sleep "$poll"
@@ -308,6 +310,7 @@ until [ "$(avail)" -ge "$mem" ]; do
     [ "$SECONDS" -lt "$deadline" ] || fail "only $(avail) GB available after ${wait_s} s, $mem GB needed"
     sleep 5
 done
+waited=$((SECONDS - began))
 g=$w/grammar-wt/$gsha
 # Lanes share a grammar checkout: one makes it, under a lock, the others wait for it.
 exec 8>locks/grammar.lock && flock 8 || fail "cannot lock the grammar checkouts"
@@ -316,7 +319,8 @@ exec 8>&-
 # ⟨TLS-437⟩ One ref per lane that no run drops and no sweep deletes, moved to what the lane ran last:
 # with no ref left, git has nothing to compare a push with and sends the whole grammar repo
 # again (835 MiB, about 4 min per run on 2026-12-20).
-git -C grammar.git update-ref "refs/keep/$lane" "$gsha" || fail "cannot keep a ref of grammar $gsha"
+# It only makes pushes faster: a failed update (a ref lock held a moment) warns and goes on.
+git -C grammar.git update-ref "refs/keep/$lane" "$gsha" || echo "build-host: could not keep a ref of grammar $gsha"
 git -C grammar.git update-ref -d "refs/build/$run/$gsha" 2>/dev/null
 t=$w/wt/$lane
 if [ -d "$t" ]; then
@@ -324,7 +328,7 @@ if [ -d "$t" ]; then
 else
     git -C alsem.git worktree add -q --detach "$t" "$sha" >/dev/null 2>&1 || fail "cannot make $t at $sha"
 fi
-git -C alsem.git update-ref "refs/keep/$lane" "$sha" || fail "cannot keep a ref of $sha"
+git -C alsem.git update-ref "refs/keep/$lane" "$sha" || echo "build-host: could not keep a ref of $sha"
 git -C alsem.git update-ref -d "refs/build/$run/$sha"
 n=$(nproc); hi=$((n < 8 ? n - 1 : 7)); jobs=$((hi + 1))
 export TREE_SITTER_AL_PATH=$g CARGO_BUILD_JOBS=$jobs NEXTEST_TEST_THREADS=$jobs RUST_TEST_THREADS=$jobs BUILD_HOST_DATA=$HOME/data
@@ -334,7 +338,7 @@ export CDO_SLOT_DIR=$w/cdo-slot
 export ALSEM_BUILD_HOST_RUN=$run # cdo-before-after then times nothing
 [ "$cdo" = 1 ] && export CDO_WS=$cdo_ws
 cd "$t" || fail "no $t"
-echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $((SECONDS - began)) s"
+echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $waited s"
 rc=0
 # A process the command leaves behind holds no run or CDO slot, but keeps its lane (fd 5):
 # the next run of the lane would move the worktree under it.
@@ -402,8 +406,9 @@ done
 [[ $# -ge 1 ]] || usage
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "not in a git checkout"; exit 2; }
 lane=${lane:-$(basename "$top")}
-# A lane name is part of a git ref name (refs/build/<run>/<sha>): no `..`, no leading `.`.
-[[ "$lane" =~ ^[A-Za-z0-9._-]+$ && "$lane" != .* && "$lane" != *..* ]] \
+# A lane name is part of a git ref name (refs/build/<run>/<sha>, refs/keep/<lane>): no `..`, no
+# leading `.`, and (it ends refs/keep/<lane>) no trailing `.` or `.lock`.
+[[ "$lane" =~ ^[A-Za-z0-9._-]+$ && "$lane" != .* && "$lane" != *..* && "$lane" != *. && "$lane" != *.lock ]] \
     || { say "lane name '$lane': letters, digits, . _ - only (no leading . and no ..)"; exit 2; }
 for p in "${fetch[@]}"; do
     [[ "$p" != /* && "/$p/" != */../* ]] || { say "--fetch $p: a path inside the worktree"; exit 2; }
