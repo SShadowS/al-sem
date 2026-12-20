@@ -15,7 +15,7 @@ fn script() -> PathBuf {
 
 /// (exit, stdout, stderr) of do-ws with a clean DO_WS and the given environment.
 fn do_ws(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
-    let mut c = Command::new(script());
+    let mut c = crate::clean_env::command(script());
     c.args(args)
         .env_remove("DO_WS")
         .env_remove("ALSEM_DO_WS_ROOT");
