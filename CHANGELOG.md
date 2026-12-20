@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-420: concurrent `scripts/build-host` runs no longer collide on server1)
+
+- Every lane builds against one grammar commit, and often one alsem commit, so runs started
+  together pushed to the same `refs/build/<sha>` on the build host and failed before running
+  anything ("reference already exists", or index-pack's "SHA1 COLLISION FOUND" from two pushes
+  writing the same objects). Each run now pushes to a ref of its own, `refs/build/<run>/<sha>`,
+  and drops only that, on success and on a failed run alike; a failed push is tried up to three
+  times (by then the objects are there). Refs no run will drop (an ssh drop, a kill) are swept
+  once a day old, with the shared refs of before. A lane name with `..` is refused: it would make
+  no valid ref.
+
 ### Changed (TLS-418: CLAUDE.md's detector rule judges on the live DO workspace)
 
 - CLAUDE.md's "New advisory L5 detector" rule (owner rule 2026-12-20): a new detector is triaged
