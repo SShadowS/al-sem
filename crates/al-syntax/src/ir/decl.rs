@@ -524,6 +524,14 @@ pub struct EnumValueDecl {
     /// directive lines in its text, so a consumer must treat text holding `#` as
     /// unreadable (fail open), not parse past it.
     pub implementations: Vec<String>,
+    /// ENG-741: the value's ordinal (`value(<n>; …)`); `None` when the number
+    /// does not read.
+    pub ordinal: Option<i64>,
+    /// ENG-741: the value's `Caption`, one entry per `Caption` property (one
+    /// per textually present `#if` arm), by [`FieldDecl::option_caption`]'s
+    /// rule: `None` for an arm whose value is no plain literal, and for a
+    /// property only some builds have.
+    pub caption: Vec<Option<String>>,
     pub origin: Origin,
 }
 
@@ -563,13 +571,36 @@ pub struct FieldDecl {
     pub caption: Vec<String>,
     /// The field's `ToolTip` text(s), same rule.
     pub tooltip: Vec<String>,
-    /// The field's `OptionCaption` text(s), same rule (the whole comma list as one
-    /// string: `A,B`).
-    pub option_caption: Vec<String>,
+    /// ENG-741: the field's `OptionCaption` text(s) (the whole comma list as
+    /// one string: `A,B`), one entry per `OptionCaption` property (one per
+    /// textually present `#if` arm). Unlike [`Self::caption`] an arm is never
+    /// dropped: an arm whose value is no plain literal is `None`, and so is a
+    /// property only some builds may have (`ObjectProperty::conditional`: in
+    /// an `#if` arm or a whole-value `#if`), so arms that differ never read as
+    /// one agreed text.
+    pub option_caption: Vec<Option<String>>,
     /// The field's `CalcFormula` value text(s) as written (`sum("Cust. Ledger
     /// Entry".Amount where(...))`), one per textually present `#if` arm; empty
     /// = none declared. Read by the FlowField read rule (engine limits B5).
     pub calc_formula: Vec<String>,
+    /// ENG-741: the field's `TableRelation` value text(s) as written, one per
+    /// textually present `#if` arm; empty = none declared. An arm is never
+    /// dropped (an empty value stays `""`, which reads as unread). An `#if`
+    /// INSIDE the value (`T #if X where(…) #endif`) is not split: its directive
+    /// lines stay in the text.
+    pub table_relation: Vec<String>,
+    /// ENG-741: some `TableRelation` property here is conditional
+    /// (`ObjectProperty::conditional`: in an `#if` arm or a whole-value `#if`),
+    /// so some build may have another relation or none. Imprecise one way
+    /// only: arms that cover every build still set it.
+    pub table_relation_in_some_builds: bool,
+    /// ENG-741: the field's `OptionMembers`, one entry per property (one per
+    /// textually present `#if` arm): the members in ordinal order, read from
+    /// the tree's `option_member` nodes (quotes removed, `""` read as `"`,
+    /// each trimmed, a blank slot between commas kept as `""`). `None` when
+    /// the members are not known: an `#if` inside the list, a value that is no
+    /// member list, a property only some builds may have.
+    pub option_members: Vec<Option<Vec<String>>>,
     /// The comment run directly above the field (see [`RoutineDecl::doc`]).
     pub doc: Option<String>,
     /// ENG-163: the field sits in an `#if` arm, so some builds may not have it
@@ -1118,9 +1149,12 @@ impl EnumValueDecl {
         let EnumValueDecl {
             name: _,
             implementations,
+            ordinal: _,
+            caption,
             origin: _,
         } = self;
         exact_size(implementations);
+        exact_size(caption);
     }
 }
 
@@ -1160,6 +1194,9 @@ impl FieldDecl {
             tooltip,
             option_caption,
             calc_formula,
+            table_relation,
+            table_relation_in_some_builds: _,
+            option_members,
             doc: _,
             conditional: _,
             origin: _,
@@ -1171,7 +1208,45 @@ impl FieldDecl {
         exact_size(tooltip);
         exact_size(option_caption);
         exact_size(calc_formula);
+        exact_size(table_relation);
+        for arm in option_members.iter_mut().flatten() {
+            exact_size(arm);
+        }
+        exact_size(option_members);
     }
+}
+
+/// ENG-741: an `OptionMembers` list split into its members, quote-aware: a
+/// `,` inside `"…"` does not split, the quotes are removed and a doubled `""`
+/// inside them reads as one `"`. Each member is trimmed, so a blank member
+/// (`" "` or nothing between two commas) is `""` and keeps its place (a
+/// member's index is its ordinal). For a symbol file's unquoted `OptionMembers`
+/// property (`,Table,,Report`) when its `TypeDefinition` array is absent; the
+/// lowerer reads source members from the tree instead, where comments and
+/// `#if` lines are nodes of their own. An empty or all-blank text is no list
+/// (`[]`).
+#[must_use]
+pub fn split_option_members(raw: &str) -> Vec<String> {
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                cur.push('"');
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => out.push(std::mem::take(&mut cur).trim().to_string()),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur.trim().to_string());
+    out
 }
 
 /// The text of an AL string literal (`'it''s'` is `it's`), or `None` when `raw`
@@ -1190,4 +1265,27 @@ pub fn al_string_literal_text(raw: &str) -> Option<String> {
         out.push(c);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_option_members;
+
+    /// ENG-741: the member split is quote-aware (a `,` inside `"…"` does not
+    /// split, `""` inside quotes is one `"`), keeps blanks as `""` in place,
+    /// and reads a symbol file's unquoted property the same way.
+    #[test]
+    fn split_option_members_reads_every_shape() {
+        let cases: [(&str, &[&str]); 6] = [
+            (r#"" ",Open,"In Progress""#, &["", "Open", "In Progress"]),
+            (r#""A, B",C"#, &["A, B", "C"]),
+            (r#""Say ""Hi""",X"#, &["Say \"Hi\"", "X"]),
+            (",Table,,Report", &["", "Table", "", "Report"]),
+            ("A , B ,", &["A", "B", ""]),
+            ("  ", &[]),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(split_option_members(raw), want, "{raw}");
+        }
+    }
 }

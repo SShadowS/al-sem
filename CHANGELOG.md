@@ -32,6 +32,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Speed (`cdo-speed` on the pinned baseline): PASS; instructions x0.9993 (model build) and
     x1.0004 (round total); peak memory x1.004.
 
+### Added (ENG-741 step B: d66, a hard-coded value for a related field, opt-in)
+
+- New OPT-IN detector `d66-hard-coded-related-value` (low), until its CDO/DO triage. It fires
+  on a primary-app routine that gives a related field a string literal:
+  - `R.F := 'X'` (or a bare `F := 'X'` through the implicit record), `R.SetRange(F, 'X')`,
+    `R.Validate(F, 'X')` or `R.TestField(F, 'X')` on a field with a `TableRelation`: "a code
+    written into the program" (likely);
+  - `R.SetFilter(F, '<text>')` on a field with a `TableRelation`, judged as the value shapes
+    are, when the filter is a plain `|` list of literals (`'HQ|NORTH'`, `'%1'` with a literal
+    argument, taken as a value and never parsed); any filter syntax (`<>`, `=`, `..`, `*`, `?`,
+    `@`, `&`, parentheses) skips the whole filter (`filterSyntax`): a miss rather than reading
+    part of a pattern as a code;
+  - `R.SetFilter(F, '<text>')` on an Option or Enum field where a token of the filter is no
+    member, caption or ordinal (possible: a translated caption is accepted too). `%n`
+    arguments that are literals are read into the filter; a wildcard skips it.
+- Skips, each counted: `parseIncomplete`, `tempRecord`, `blankLiteral`, `tableUnresolved`,
+  `fieldUnresolved`, `relationUnread` (a branch the relation reader did not read),
+  `relationConditional` (an `if` with no final `else`, or a relation that differs by build),
+  `relationConst` (the relation itself fixes the value: `T.F where(F = const(X))`, compared
+  per predicate field), `membersUnknown`, `filterUnread` (a wildcard or a non-literal `%n`),
+  `filterSyntax`, `setupOnly`: a routine reached only from Install/Upgrade codeunit triggers or
+  from `Subtype = Test` codeunits, read from the reverse call graph, and `setupWalkCut` (that
+  walk stopped at its cap: not known, so skipped).
+- Measured against `939324f8a` (`cdo-before-after`, default analyze, d66 being opt-in): on the
+  pinned baseline workspace and two private workspaces nothing moved (no finding added or
+  removed, primary and all; the call graph and dependency-bodies statistics identical), so the
+  dependency enum-extension change below moves no other detector there. d66 opt-in found one
+  intended-seeding site there, true as stated: a setup wizard seeding a default row. Its
+  largest skip is `filterSyntax` (about half the candidates): filters such as `'<>%1'` and
+  `'<>X'`; ENG-747 reads `<>X` / `=X` with one literal so they are judged too.
+- An assignment row (`PVarAssignment`) keeps its string literal as written
+  (`rhs_string_literal`, internal, never serialized).
+- A dependency enum extension's `TargetObject` is now read into `extends_target_name`, as a
+  table extension's is, and `workspace::enum_value_set` gives an enum's full value set: the enum
+  and every extension of it. An extension whose target was not read makes the set not known.
+  This also reaches the literal reach and the program graph's `ObjectNode::extends_target`,
+  which now see a dependency enum extension as extending its enum.
+
+### Added (ENG-741 step A: a field's TableRelation and Option members and captions on the model)
+
+- `ModelField` gains three facts, for the coming d66 detector (a hard-coded value for a
+  related field):
+  - `table_relation`: the `TableRelation` text. From source one entry per `#if` arm (the
+    IR's new `FieldDecl::table_relation`, kept as written, like `calc_formula`); from a
+    symbol-only dependency the `SymbolReference.json` property.
+  - `table_relation_conditional`: some build may have another relation or none (the
+    property sits in an `#if` arm or has a whole-value `#if`), so d66 can skip it.
+  - `option_members`: an Option field's members, in ordinal order, a blank member as `""`,
+    or `None` when they are not known. From source the IR's new `FieldDecl::option_members`,
+    read from the tree's `option_member` nodes: a blank slot (`,,`, a leading or trailing
+    `,`) has no node and is counted from the commas, and comments drop out. An `#if` inside
+    the list, or a property only some builds have, gives "not known". From symbols the
+    `TypeDefinition.OptionMembers` array, else the property split (the array keeps a member
+    that holds a comma).
+  - `option_captions`: the `OptionCaption` split at `,`, or `None`, from source and symbols
+    alike (before this, a symbol field's captions were not read). `FieldDecl::option_caption`
+    now keeps one entry per arm, `None` for an arm that is no plain literal or a property
+    only some builds have, so a dropped arm can no longer make two arms look like one.
+  - Members and captions take the one list every `#if` arm agrees on (`one_known`); an arm
+    not known, or arms that differ, give `None`.
+  - Table-extension fields carry all of these onto the base table. A `modify(F)` block that
+    sets a `TableRelation` is not read.
+- `ModelObject::enum_values`: an Enum's or EnumExtension's own values (name, ordinal,
+  caption), from source (the IR's `EnumValueDecl` gains `ordinal` and `caption`) and, new,
+  from a symbol-only dependency's `SymbolReference.json` (`Values`: `Ordinal` absent means 0,
+  the caption is a `Caption` property). It is a field of its own, apart from `enum_impls`,
+  whose `None` tells the literal reach that a symbol-only enum's values were not read.
+- `table_relation::read_relation` reads a relation text into its branches: each branch's
+  target (its dotted segments; whether `A.B` is a table and its field is left to the model),
+  its `if` condition on host fields and its `where` filters on target fields (field,
+  `const`/`filter`/`field`, value), whether a final `else` exists, and whether the branch was
+  read at all. It skips comments and `#if` lines inside the text. A shape it does not know
+  marks the branch unread, never drops it. A test checks that its targets equal the
+  declared-references pass's on source.
+- The IR cache format moves from 8 to 9 (`IR_FORMAT`): the new `FieldDecl` and
+  `EnumValueDecl` facts, and `FieldDecl::option_caption`'s new shape.
+
 ### Changed (TLS-405: `cdo-gate` records nothing when `TMPDIR` is inside a walked folder, and says so up front)
 
 - When `TMPDIR` (by its real path, so through a symlink too) is inside the CDO workspace's

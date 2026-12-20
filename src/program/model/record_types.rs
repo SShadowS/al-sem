@@ -1051,6 +1051,7 @@ mod tests {
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            enum_values: Vec::new(),
             declared_refs: None,
         };
         let symbols = SymbolTable::build(std::slice::from_ref(&page), &[]);

@@ -164,6 +164,14 @@ pub struct ModelObject {
     /// reach narrows an interface call on a variable assigned from a known
     /// enum value to that value's implementation.
     pub enum_impls: Option<ModelEnumImpls>,
+    /// ENG-741: an Enum's or EnumExtension's own values, document order, from
+    /// source and from symbols alike (an extension holds only the values it
+    /// adds: the enum's full set is the enum's plus every extension's that
+    /// extends it). Empty for every other object. A value declared in an `#if`
+    /// arm is listed as if every build had it. Kept apart from
+    /// [`Self::enum_impls`], whose `None` means "values not read" to the
+    /// literal reach.
+    pub enum_values: Vec<ModelEnumValue>,
     /// ENG-163: the object's declared field references (page columns,
     /// `CalcFormula`, `TableRelation`, page links), raw and unresolved, as the
     /// assembly projects them (`al_syntax::declared_refs`) when the view
@@ -354,6 +362,27 @@ pub struct ModelField {
     /// formula is not known, never that the field reads nothing
     /// ([`super::flow_fields`], engine limits B5).
     pub calc_formula: Vec<String>,
+    /// ENG-741: the field's `TableRelation` text(s), as [`Self::calc_formula`]:
+    /// from source one per textually present `#if` arm
+    /// (`FieldDecl::table_relation`), from a symbol-only dependency the
+    /// `SymbolReference.json` property (0 or 1). Read by
+    /// [`super::table_relation::read_relation`].
+    pub table_relation: Vec<String>,
+    /// ENG-741: some build may have another relation or none
+    /// (`FieldDecl::table_relation_in_some_builds`); `false` for a symbol-only
+    /// field (its symbols hold the one compiled value).
+    pub table_relation_conditional: bool,
+    /// ENG-741: an Option field's members in ordinal order, a blank as `""`.
+    /// `Some` only when they are known: from source the one list every `#if`
+    /// arm agrees on and reads ([`one_known`]), from a symbol-only dependency
+    /// the symbols' (`AbiField::option_members`). `None` when not known (arms
+    /// that differ, an `#if` inside the list, a property only some builds
+    /// have) and for a field that declares none (no Option field).
+    pub option_members: Option<Vec<String>>,
+    /// ENG-741: an Option field's `OptionCaption` split at `,`
+    /// ([`split_option_captions`]), by the same rule, from source and from
+    /// symbols alike; `None` when none is declared or it is not known.
+    pub option_captions: Option<Vec<String>>,
     /// ENG-163: declared in an `#if` arm (`FieldDecl::conditional`), so some
     /// builds may lack it; `false` for a symbol-only field.
     pub conditional: bool,
@@ -362,6 +391,75 @@ pub struct ModelField {
     /// by `,` when builds differ, e.g. `internal,public`); `None` for a
     /// public field ([`access_of`]).
     pub access: Option<String>,
+}
+
+/// ENG-741: the one value every `#if` arm agrees on (one entry per arm, as the
+/// IR keeps them: `None` for an arm that is not known), else `None`: no arm,
+/// an arm not known, or arms that differ. The same rule as a card's text read
+/// from the IR's per-arm list (`explain`'s `one_text`): arms that differ
+/// answer nothing, never one arm's guess.
+#[must_use]
+pub fn one_known<T: Clone + PartialEq>(arms: &[Option<T>]) -> Option<T> {
+    let (first, rest) = arms.split_first()?;
+    let first = first.as_ref()?;
+    rest.iter()
+        .all(|a| a.as_ref() == Some(first))
+        .then(|| first.clone())
+}
+
+/// ENG-741: one value of an Enum or EnumExtension ([`ModelObject::enum_values`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ModelEnumValue {
+    /// The name, unquoted, as written.
+    pub name: String,
+    /// The ordinal: from source `value(<n>; …)` (`None` when it does not
+    /// read), from symbols `Ordinal` (absent: 0).
+    pub ordinal: Option<i64>,
+    /// The `Caption`: from source the text every `#if` arm agrees on
+    /// ([`one_known`]), from symbols the `Caption` property; `None` when none
+    /// is declared or it is not known.
+    pub caption: Option<String>,
+}
+
+/// ENG-741: an enum's FULL value set in `objects` (the model's): the values of
+/// the one `Enum` object named `enum_name` (folded) and of every
+/// `EnumExtension` whose `extends_target_name` names it, enum first, then the
+/// extensions in object order. `None` (not known) when no enum or more than
+/// one has the name, or when any `EnumExtension` has no target read (it may
+/// extend this enum), so a caller treats a value as possibly valid.
+#[must_use]
+pub fn enum_value_set<'m>(
+    objects: &'m [ModelObject],
+    enum_name: &str,
+) -> Option<Vec<&'m ModelEnumValue>> {
+    let name = al_syntax::fold_identifier(enum_name);
+    let mut enums = objects
+        .iter()
+        .filter(|o| o.object_type == "Enum" && al_syntax::fold_identifier(&o.name) == name);
+    let base = enums.next()?;
+    if enums.next().is_some() {
+        return None;
+    }
+    let mut out: Vec<&ModelEnumValue> = base.enum_values.iter().collect();
+    for o in objects.iter().filter(|o| o.object_type == "EnumExtension") {
+        let target = o.extends_target_name.as_deref()?;
+        if al_syntax::fold_identifier(target) == name {
+            out.extend(&o.enum_values);
+        }
+    }
+    Some(out)
+}
+
+/// ENG-741: an `OptionCaption` text (the whole comma list, quotes already
+/// removed: `FieldDecl::option_caption`, or the symbols' property) split at
+/// every `,`, each part trimmed; an empty text is no list. A caption holds no
+/// quoting of its own, so every comma separates.
+#[must_use]
+pub fn split_option_captions(text: &str) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    text.split(',').map(|c| c.trim().to_string()).collect()
 }
 
 /// ENG-163: a field's or an object's `Access` texts (one per `#if` arm) as
@@ -1460,6 +1558,15 @@ fn index_table_ir(
             is_blob_like: f.is_blob_like,
             captions: f.caption.clone(),
             calc_formula: f.calc_formula.clone(),
+            table_relation: f.table_relation.clone(),
+            table_relation_conditional: f.table_relation_in_some_builds,
+            option_members: one_known(&f.option_members),
+            option_captions: one_known(
+                &f.option_caption
+                    .iter()
+                    .map(|c| c.as_deref().map(split_option_captions))
+                    .collect::<Vec<_>>(),
+            ),
             conditional: f.conditional,
             access: access_of(&f.access),
         })
@@ -2412,6 +2519,15 @@ fn project_ir(
                     .collect()
             }),
             enum_impls: crate::program::node_extract::enum_value_impls(o),
+            enum_values: o
+                .enum_values
+                .iter()
+                .map(|v| ModelEnumValue {
+                    name: v.name.clone(),
+                    ordinal: v.ordinal,
+                    caption: one_known(&v.caption),
+                })
+                .collect(),
             declared_refs: declared
                 .as_ref()
                 .and_then(|d| project_declared_refs(o, &d[oi], source_unit_id, cols)),
@@ -5566,6 +5682,70 @@ impl TableView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENG-741: members and captions take the list every `#if` arm agrees on;
+    /// arms that differ, an arm not known (`None`), or no arm give `None` (not
+    /// known), never one arm's; a known empty list stays `Some([])`.
+    /// Captions split at every `,`, each trimmed.
+    #[test]
+    fn option_lists_take_the_arm_every_build_agrees_on() {
+        let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| x.to_string()).collect() };
+        let ab = Some(s(&["A", "B"]));
+        assert_eq!(one_known(std::slice::from_ref(&ab)), ab);
+        assert_eq!(one_known(&[ab.clone(), ab.clone()]), ab);
+        assert_eq!(one_known(&[ab.clone(), Some(s(&["A", "B", "C"]))]), None);
+        assert_eq!(one_known(&[ab.clone(), None]), None, "an arm not known");
+        assert_eq!(one_known(&[None, ab.clone()]), None, "the first not known");
+        assert_eq!(one_known::<Vec<String>>(&[]), None);
+        assert_eq!(one_known(&[Some(s(&[]))]), Some(s(&[])));
+        assert_eq!(
+            split_option_captions(" ,Alpha, Beta"),
+            s(&["", "Alpha", "Beta"])
+        );
+        assert!(split_option_captions("").is_empty());
+    }
+
+    /// ENG-741: a symbol enum and a symbol enum extension targeting it
+    /// (`TargetObject`, read by the BARE loop) give the union, base first; an
+    /// extension of another enum adds nothing; an extension whose target was
+    /// not read makes every enum's set not known. Built through the real
+    /// symbol path (parse, projection, `dep_object_to_l3`).
+    ///
+    /// Proposed DISCRIMINATIONS: the BARE loop not setting
+    /// `extends_target_name` -> the union is `None` (the first assert); the
+    /// `?` on an unread target replaced by `continue` -> the last assert fails.
+    #[test]
+    fn enum_value_set_is_the_enum_and_its_extensions() {
+        let objects = |json: &str| -> Vec<ModelObject> {
+            let abi = crate::engine::deps::symbol_reference::parse_symbol_reference(json);
+            crate::engine::deps::projection::project_abi_to_index(
+                &abi,
+                "11111111-2222-3333-4444-555555555555",
+            )
+            .objects
+            .iter()
+            .map(crate::program::model::abi_rows::dep_object_to_l3)
+            .collect()
+        };
+        let base = r#""EnumTypes":[{"Id":1,"Name":"Kind","Values":[{"Name":"A"},{"Name":"B","Ordinal":1}]},{"Id":2,"Name":"Other","Values":[{"Name":"Z"}]}]"#;
+        let names = |set: Option<Vec<&ModelEnumValue>>| -> Option<Vec<String>> {
+            set.map(|vs| vs.iter().map(|v| v.name.clone()).collect())
+        };
+        let with_ext = objects(&format!(
+            r#"{{{base},"EnumExtensionTypes":[{{"Id":3,"Name":"Kind Ext","TargetObject":"Kind","Values":[{{"Name":"C","Ordinal":50000}}]}},{{"Id":4,"Name":"Other Ext","TargetObject":"Other","Values":[{{"Name":"Y","Ordinal":9}}]}}]}}"#
+        ));
+        let s = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            names(enum_value_set(&with_ext, "kind")),
+            s(&["A", "B", "C"])
+        );
+        assert_eq!(names(enum_value_set(&with_ext, "Other")), s(&["Z", "Y"]));
+        assert_eq!(names(enum_value_set(&with_ext, "Missing")), None);
+        let unread = objects(&format!(
+            r#"{{{base},"EnumExtensionTypes":[{{"Id":3,"Name":"Kind Ext","Values":[{{"Name":"C","Ordinal":50000}}]}}]}}"#
+        ));
+        assert_eq!(names(enum_value_set(&unread, "Kind")), None);
+    }
 
     /// ENG-163 speed fix: the declared-reference pass and the lowerer read the
     /// same text with one object walk, so they match object by object; a pass

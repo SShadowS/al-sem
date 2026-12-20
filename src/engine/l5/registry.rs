@@ -572,6 +572,7 @@ pub fn incompleteness_signals(detector: &str) -> Option<&'static [Incomplete]> {
         | d62::DETECTOR
         | d63::DETECTOR
         | d64::DETECTOR
+        | d66::DETECTOR
         | d68::DETECTOR
         | d69::DETECTOR
         | d70::DETECTOR => Some(&[]),

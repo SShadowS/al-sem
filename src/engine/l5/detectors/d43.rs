@@ -907,6 +907,7 @@ mod eng14_tests {
                 lhs_text: "IsHandled".to_string(),
                 rhs_text: None,
                 ternary_leaf: false,
+                rhs_string_literal: None,
             });
         let by_id: HashMap<&str, &ModelRoutine> = HashMap::from([("sub", &r)]);
         assert_eq!(
@@ -939,6 +940,7 @@ mod eng14_tests {
                     lhs_text: "IsHandled".to_string(),
                     rhs_text: None,
                     ternary_leaf,
+                    rhs_string_literal: None,
                 });
             let by_id: HashMap<&str, &ModelRoutine> = HashMap::from([("sub", &r)]);
             classify_subscriber("sub", &by_id)

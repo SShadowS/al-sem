@@ -30,6 +30,7 @@ pub mod role;
 pub mod row_cache;
 pub mod symbol_table;
 pub mod table_events;
+pub mod table_relation;
 pub mod taxonomy;
 pub mod workspace;
 

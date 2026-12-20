@@ -171,6 +171,10 @@ pub fn merge_extension_fields(
                 is_blob_like: field.is_blob_like,
                 captions: field.captions.clone(),
                 calc_formula: field.calc_formula.clone(),
+                table_relation: field.table_relation.clone(),
+                table_relation_conditional: field.table_relation_conditional,
+                option_members: field.option_members.clone(),
+                option_captions: field.option_captions.clone(),
                 conditional: field.conditional,
                 access: field.access.clone(),
             };

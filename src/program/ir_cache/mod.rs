@@ -39,7 +39,10 @@ pub(crate) use seam::parse_package;
 /// 6: ENG-593's `AlFile::recovery`.
 /// 7: ENG-595's `ObjectDecl::request_page_tables` (back in the IR, read by the lowerer).
 /// 8: ENG-652's `ObjectDecl::preproc_context`.
-pub(crate) const IR_FORMAT: u32 = 8;
+/// 9: ENG-741's `FieldDecl::table_relation`, `table_relation_in_some_builds` and
+/// `option_members`, `FieldDecl::option_caption` as one `Option` per arm, and
+/// `EnumValueDecl::ordinal` and `caption`.
+pub(crate) const IR_FORMAT: u32 = 9;
 
 /// One process's IR cache: where it lives, whether it reads and writes, and its counters.
 pub struct IrCache {
