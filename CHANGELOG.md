@@ -15,6 +15,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answered "cannot tell". The record is now complete, and the test makes one ancestor unreadable
   on every host, so it also covers the rule that skips such a process. `cdo-slot` is unchanged.
 
+### Changed (TLS-422: CLAUDE.md describes the GitHub lane gate and the server1 build host)
+
+- CLAUDE.md has two new bullets: lane gates run on GitHub first (TLS-412), and builds and tests run
+  on server1 with `scripts/build-host run` (TLS-414). Eight passages that still named the
+  Snapdragon's gate container as the only trusted gate, or as where lanes send their tests, now
+  name both. Docs only.
+
+### Changed (TLS-411: a red test run shows up to 20 failing tests, not the first only)
+
+- nextest's default profile (`.config/nextest.toml`) stops a run after 20 failures; it stopped at
+  the first, so each hidden failure cost another gate cycle. This holds for `ci-steps`' test runs,
+  in the gate container and in each of the GitHub suite's shards (20 per shard), and for a run by
+  hand. A run with one failure now takes the whole suite's time; a green run costs the same.
+- After failed tests `ci-steps` says how many: `ci-steps: 3 test(s) failed (a run stops after 20;
+  names above)`. The verdict and exit code are unchanged.
+- A gate container run that reaches `remote-gate`'s time cap after a test or step has failed is red
+  (exit 1). It counted as "laptop unavailable", so the whole suite ran again locally.
+
 ### Fixed (TLS-420: concurrent `scripts/build-host` runs no longer collide on server1)
 
 - Every lane builds against one grammar commit, and often one alsem commit, so runs started

@@ -18260,6 +18260,68 @@ fn ci_steps_runs_no_test_under_a_rewrite_switch() {
     }
 }
 
+/// ⟨TLS-411⟩ A red test run says how many tests failed, and stays red: the `test`
+/// step, the inner loop's whole-suite run and its filtered run. After a build
+/// error (cargo's 101) the JUnit report is an older run's, so no count is said.
+/// (The limit of 20 itself: `nextest_groups::a_suite_run_goes_on_to_20_failures`.)
+#[cfg(unix)]
+#[test]
+fn ci_steps_counts_the_failed_tests() {
+    let s = T199CiSteps::new();
+    let cargo = s.dir.path().join("bin/cargo");
+    let body = std::fs::read_to_string(&cargo).unwrap();
+    let stub = r#"case "$*" in *--no-run*) ;; "nextest run "*)
+  [ -z "${NX_NO_REPORT:-}" ] || exit "$NX_RC"
+  mkdir -p "$CARGO_TARGET_DIR/nextest/default"
+  echo '<testsuites name="nextest-run" tests="9" skipped="0" failures="2" errors="1" uuid="u" time="1">' > "$CARGO_TARGET_DIR/nextest/default/junit.xml"
+  echo '    <testsuite name="x" tests="9" skipped="0" errors="7" failures="7">' >> "$CARGO_TARGET_DIR/nextest/default/junit.xml"
+  exit "$NX_RC" ;; esac
+"#;
+    std::fs::write(&cargo, body + stub).unwrap();
+    let count = "ci-steps: 3 test(s) failed";
+    let red = |step: &str, call: &str| {
+        for (rc, said) in [("100", true), ("101", false)] {
+            let (code, text) = s.run_env(step, &s.repo, &[("NX_RC", rc)]);
+            // `test` fails with 1; the inner loop passes nextest's own code on.
+            let want = if step == "test" { "1" } else { rc };
+            assert_eq!(code, want.parse().ok(), "{step} {rc}: {text}");
+            assert_eq!(text.contains(count), said, "{step} {rc}: {text}");
+            let log = std::fs::read_to_string(&s.log).unwrap();
+            assert!(
+                log.lines()
+                    .any(|l| l.starts_with(call) && !l.contains("--no-run")),
+                "{step}: {log}"
+            );
+        }
+    };
+    red("test", "nextest run --workspace");
+    // A run that wrote no report: never the last run's count.
+    let (code, text) = s.run_env("test", &s.repo, &[("NX_RC", "100"), ("NX_NO_REPORT", "1")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(!text.contains("test(s) failed"), "{text}");
+    red("task-affected-tests", "nextest run --workspace");
+    // A committed tree and one changed bench: the filtered run.
+    crate::git::run(&s.repo, &["add", "-A"]);
+    crate::git::run(
+        &s.repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    );
+    std::fs::create_dir(s.repo.join("benches")).unwrap();
+    std::fs::write(s.repo.join("benches/b.rs"), "").unwrap();
+    red(
+        "task-affected-tests",
+        "nextest run -p al-sem --lib --test cli -E",
+    );
+}
+
 /// A scratch copy of `scripts/` in a git repo, with a stub `cargo` that logs
 /// the switches it sees, stub `tree-stamp`, `require-rttime` and
 /// `nextest-priority-check`, a fake grammar and no CDO slot.

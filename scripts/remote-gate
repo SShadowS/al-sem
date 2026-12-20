@@ -365,7 +365,15 @@ rc=${st[0]}
 last="$(tail -n 1 "$tmp/out")"
 # ⟨TLS-322⟩ An answer that ends with gate-cmd's TESTED line was delivered: a 124 or 137 at
 # the cap is then the run's own red, not the cap's.
-! capped "$rc" || [[ "$last" == "TESTED "* ]] || unavailable 75 "no end within $cap s"
+# ⟨TLS-411⟩ A run the cap ended after a test (nextest's status line) or a step had already
+# failed is red too: running it all again here would only find the same failure.
+if capped "$rc" && [[ "$last" != "TESTED "* ]]; then
+    if grep -aqE $'^((\x1b\\[[0-9;]*m)* *(FAIL|FAIL \\+ LEAK|LEAK-FAIL|XFAIL|TIMEOUT|ABORT|SIG[A-Z]+)(\x1b\\[[0-9;]*m)* \\[|ci-steps: FAILED at \')' "$tmp/out"; then
+        say "no end within $cap s, and a test or step had already failed (above); no fallback"
+        exit 1
+    fi
+    unavailable 75 "no end within $cap s"
+fi
 # The reason on 75/255: the last line before any TESTED (gate-cmd's or ssh's own).
 ((rc != 75 && rc != 255)) || unavailable "$rc" "$(grep -v -e '^[[:space:]]*$' -e '^TESTED ' "$tmp/out" | tail -n 1 | tr -d '\r')"
 if ((rc != 0)); then
