@@ -495,7 +495,6 @@ fn a_transcript_answers_what_the_cli_answers() {
         ),
     ];
     let mut id = 100;
-    let mut widenings = 0;
     for (tool, args, argv, stdin) in &cases {
         id += 1;
         // Output validation §6.1: the front end passes `--surface=mcp`; the
@@ -519,17 +518,13 @@ fn a_transcript_answers_what_the_cli_answers() {
         // Discrimination (2026-11-04): dropping the insert in `pool.rs`'s
         // `wrap` fails here (`null`); restored, it passes.
         assert_eq!(env["lineBase"], 1, "{tool}: {env}");
-        // The resident child: every call off one revision of the workspace,
-        // widened by a rebuild once, for `events table`'s inventory. Explain
-        // `--field`'s declared references are filled into the revision in
-        // place: no new generation (ENG-163).
-        if *tool == "alsem_events_table" {
-            widenings += 1;
-        }
+        // The resident child: every call off one revision of the workspace.
+        // Its first build holds `events table`'s inventory (ENG-758: the default
+        // set reads it, `REVISION_NEEDS`), and explain `--field`'s declared
+        // references are filled into it in place (ENG-163): no new generation.
         assert_eq!(
-            env["revision"]["generation"],
-            1 + widenings,
-            "one resident revision, widened per need: {env}"
+            env["revision"]["generation"], 1,
+            "one resident revision: {env}"
         );
     }
 
@@ -661,14 +656,14 @@ fn a_transcript_answers_what_the_cli_answers() {
     assert_eq!(refresh["structuredContent"]["kind"], "refresh", "{refresh}");
     assert_eq!(refresh["isError"], false);
     // `alsem_refresh` is `session/refresh`: with `wait`, the child's
-    // revision after its freshness check (nothing changed: generation 2, the
-    // revision `events table` widened; explain `--field` filled in place);
+    // revision after its freshness check (nothing changed: generation 1, the
+    // first build, which already held the inventory; explain `--field` filled in place);
     // without, `{started: true}` at once. DISCRIMINATION (2026-11-02): not
     // calling `front.refresh` (the stage-2 reset-only refresh) fails the
     // generation assertion (`engine: {}`).
     let waited = s.call(142, "alsem_refresh", json!({"wait": true}));
     let engine = &waited["structuredContent"]["engine"];
-    assert_eq!(engine["revision"]["generation"], 1 + widenings, "{waited}");
+    assert_eq!(engine["revision"]["generation"], 1, "{waited}");
     assert!(engine["wallMs"].is_number(), "{waited}");
     let started = s.call(143, "alsem_refresh", json!({"wait": false}));
     assert_eq!(

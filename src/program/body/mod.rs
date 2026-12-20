@@ -14,6 +14,7 @@ mod eng80_error_tests;
 pub mod features;
 pub mod ir_walk;
 pub mod l2_workspace;
+pub mod loop_row_work;
 pub mod node_util;
 pub mod operation_order;
 pub mod record_op;

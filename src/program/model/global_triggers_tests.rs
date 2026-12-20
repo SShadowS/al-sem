@@ -337,6 +337,7 @@ fn a_symbol_only_app_without_such_a_subscriber_adds_nothing() {
             source: false,
             codeunits: 12,
             table_objects: 0,
+            dependency_missing: false,
         });
     let v = GlobalTriggers::new(&i).verdict(&table("U", 2), DbOp::Insert);
     // The verdict is the visible code's, never a blanket unknown ...

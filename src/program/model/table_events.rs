@@ -23,6 +23,7 @@ use al_syntax::IdentifierFoldExt;
 use al_syntax::ir::ObjectKind;
 
 use super::global_triggers as gt;
+use crate::program::body::loop_row_work::SESSION_VALUES;
 use crate::program::graph::ProgramGraph;
 use crate::program::node::{ObjKey, ObjectNodeId, RoutineNodeId};
 use crate::program::resolve::edge::Condition;
@@ -289,6 +290,8 @@ pub struct InventoryApp {
     /// Tables and table extensions it declares (a symbol file carries no
     /// table trigger, so a symbol-only app's are not seen).
     pub table_objects: usize,
+    /// A dependency of it, direct or not, is not loaded: which tables it sees is not known.
+    pub dependency_missing: bool,
 }
 
 /// The per-table inventory (module doc).
@@ -304,6 +307,9 @@ pub struct TableEventInventory {
     /// app loaded from symbols only (a symbol file has no table triggers),
     /// each with that app's guid.
     pub unseen_triggers: Vec<(TableRef, String)>,
+    /// The [`SESSION_VALUES`] names some object declares a procedure of: where an object or a
+    /// table is in scope, a bare name may be that procedure (ENG-758, d5).
+    pub session_names_taken: Vec<String>,
 }
 
 impl TableEventInventory {
@@ -1010,6 +1016,18 @@ fn push_lost_code(
 /// The Base Application, the only app whose codeunit 49 is GlobalTriggerManagement.
 const BASE_APPLICATION: &str = "437dbf0e-84ff-417a-965d-ed2bb9650972";
 
+/// ENG-758: whether `loc` is a routine of the Base Application's codeunit 49
+/// "GlobalTriggerManagement". Its own setup subscribers are in every BC database and pass the
+/// flags on to run-time settings (the change log, for one): a `Conditional` they give is a
+/// condition of the database, not of the code d5 reads.
+#[must_use]
+pub fn is_base_global_trigger_management(loc: &RoutineLoc) -> bool {
+    loc.app_guid.eq_fold_identifier(BASE_APPLICATION)
+        && loc
+            .routine
+            .starts_with("Codeunit \"GlobalTriggerManagement\"::")
+}
+
 /// An object's declared id as a global-trigger identity: codeunit 49 counts
 /// only in the Base Application (another app's codeunit 49 is not it).
 fn identity_id(graph: &ProgramGraph, o: &crate::program::node_extract::ObjectNode) -> Option<i64> {
@@ -1362,6 +1380,9 @@ pub fn build(
 
     let triggers_span = crate::engine::perf_trace::span("b3", "b3.table_events.triggers");
     for r in graph.routines.iter() {
+        if !r.is_trigger && SESSION_VALUES.contains(&&*r.id.name_lc) {
+            inv.session_names_taken.push(r.id.name_lc.to_string());
+        }
         for s in r.event_subscribers.iter().filter(|s| s.is_unreadable()) {
             let part = |x: &str| (!x.is_empty()).then(|| x.fold_identifier());
             inv.unreadable.push(UnreadableSub {
@@ -1517,6 +1538,9 @@ pub fn build(
             source,
             codeunits,
             table_objects: table_objects.len(),
+            dependency_missing: objects
+                .first()
+                .is_some_and(|o| !graph.topology.closure_complete(o.id.app)),
         });
         if !source {
             // A symbol file carries no table trigger: the triggers of this
@@ -1702,6 +1726,8 @@ pub fn build(
     inv.apps.sort();
     inv.unseen_triggers.sort();
     inv.unseen_triggers.dedup();
+    inv.session_names_taken.sort();
+    inv.session_names_taken.dedup();
     inv
 }
 

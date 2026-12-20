@@ -243,7 +243,12 @@ impl Job for DiffJob<'_> {
                 Some(ViewDemand::new(
                     view_key(self.arg(SideIx(i)), self.cross_app()),
                     SideIx(i),
-                    ViewNeeds::MODEL,
+                    // `--strict` runs the default set (`diff_plan`).
+                    if self.opts.strict {
+                        ViewNeeds::default_set()
+                    } else {
+                        ViewNeeds::MODEL
+                    },
                     inputs,
                 ))
             })

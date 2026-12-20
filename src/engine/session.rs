@@ -1233,6 +1233,12 @@ pub(crate) fn run_once(
     key: &RunKey,
     cross_base: Option<&crate::engine::l4::capability_cone::R3a5CrossAppBase>,
 ) -> RunOutput {
+    // A job that runs detectors declares their model facts (`ViewNeeds::detectors`). Checked for
+    // every run, not only where a detector reaches the read: the shipped build aborts there.
+    debug_assert!(
+        key.demanded & substrate::TABLE_EVENTS == 0 || model.events.table_events.is_some(),
+        "a detector run needs the table-event inventory, and the job did not declare it"
+    );
     let ctx: DetectorContext<'_> = dc::detector_context(model, det, ordering, rules);
     let summarize: &[SummarizeDiagnostic] = if key.demanded & substrate::CORE_SUMMARIES != 0 {
         &l4.expect("l4 filled with CORE_SUMMARIES")

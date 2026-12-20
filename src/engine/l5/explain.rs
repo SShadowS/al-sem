@@ -296,11 +296,13 @@ impl Job for ExplainJob<'_> {
 
     fn demands(&self) -> Vec<ViewDemand> {
         let needs = if self.callers_context {
+            // `resolve` adds the default detector run, so its model needs are this job's too.
             ViewNeeds {
                 graph: true,
                 sited: true,
                 ..ViewNeeds::EXPLAIN
             }
+            .union(ViewNeeds::default_set())
         } else {
             ViewNeeds::EXPLAIN
         };

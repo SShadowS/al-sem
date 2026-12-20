@@ -465,7 +465,7 @@ impl Job for EventsJob<'_> {
         // dependency event is BC's main events case), the workspace alone
         // under `--single-app`.
         let (inputs, single_app, ..) = self.head();
-        ViewDemand::one(inputs, single_app, false, ViewNeeds::MODEL)
+        ViewDemand::one(inputs, single_app, false, ViewNeeds::default_set())
     }
 
     fn resolve(&self, _: SideIx, _: &ResolveCx<'_>) -> Result<PlanPart, JobFailure> {

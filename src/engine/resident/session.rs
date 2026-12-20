@@ -55,7 +55,16 @@ pub const REVISION_READ: WorkspaceNeeds = WorkspaceNeeds {
 /// [`ResidentSession::pin_needs`], which widens the session's needs for
 /// every later build (engine limits B1). Guard arms stay out of this
 /// constant so a session that never sees a filter does not pay for them.
-pub const REVISION_NEEDS: ViewNeeds = ViewNeeds::EXPLAIN;
+///
+/// ENG-758: it holds the table-event inventory, which every default-set ask (prove, digest,
+/// impact, fingerprint, events) reads through d5, so a session builds once, not twice. An
+/// explain- or query-only session pays it too (~0.13 s per refresh on the pinned baseline,
+/// ~2.5-3 s under `--low-mem` until ENG-770). A test pins that it covers
+/// `ViewNeeds::default_set()`.
+pub const REVISION_NEEDS: ViewNeeds = ViewNeeds {
+    table_events: true,
+    ..ViewNeeds::EXPLAIN
+};
 
 /// A request's freshness mode (§5.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

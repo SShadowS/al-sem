@@ -35,7 +35,7 @@ fn program_model(workspace: &std::path::Path) -> Option<al_sem::program::model::
         &al_sem::program::inputs::WorkspaceInputs::read(workspace, &Default::default()),
         false,
         // What a default `analyze` builds: none of these modes reads rules.
-        al_sem::program::model::workspace::AssemblyNeeds::BASE,
+        al_sem::engine::l5::registry::default_assembly_needs(),
     )
 }
 
@@ -361,7 +361,7 @@ fn process_cpu_ms() -> Option<u64> {
 ///
 /// The chosen file (`--file`, else the median-sized codeunit file with a
 /// procedure body) is restored after each pair, and the session's model
-/// needs are `AssemblyNeeds::BASE` (what a default command builds).
+/// needs are `registry::default_assembly_needs()` (what a default command builds).
 /// `--low-mem` measures a session that keeps no dependency tree
 /// (`MemoryMode::LowMem`); each line then also counts the dependency files
 /// parsed by the program build and by the model assembly. `--sited` also
@@ -370,10 +370,11 @@ fn process_cpu_ms() -> Option<u64> {
 /// `sited: {ms, nodes, sites, bytes}` (its build is inside `refreshMs`).
 fn session_refresh_cmd(args: &[String]) -> ExitCode {
     use al_sem::program::inputs::WorkspaceInputs;
-    use al_sem::program::model::workspace::AssemblyNeeds;
     use al_sem::program::session::WorkspaceSession;
     use serde_json::json;
     use std::path::{Path, PathBuf};
+    // What a default command builds (ENG-758: with the table-event inventory d5 reads).
+    let default_needs = al_sem::engine::l5::registry::default_assembly_needs();
 
     const USAGE: &str = "usage: aldump --session-refresh <workspace-copy> [--file <src-relative .al>] [--implements <interface>] [--verify] [--low-mem] [--sited]";
     let (mut ws, mut file, mut verify) = (None::<PathBuf>, None::<String>, false);
@@ -517,7 +518,7 @@ fn session_refresh_cmd(args: &[String]) -> ExitCode {
         let state = state_key();
         let mut sited_ms = None;
         let mut sited_cpu_ms = None;
-        let out = session.refresh_lending(&inputs, false, AssemblyNeeds::BASE, &mut |p| {
+        let out = session.refresh_lending(&inputs, false, default_needs, &mut |p| {
             if sited {
                 // The old graph is dropped first, as a revision's build
                 // never holds two (the next revision replaces it).
@@ -598,7 +599,7 @@ fn session_refresh_cmd(args: &[String]) -> ExitCode {
                             let cold = al_sem::program::model::program_calls::assemble_and_resolve_cross_app_program(
                                 &inputs,
                                 false,
-                                AssemblyNeeds::BASE,
+                                default_needs,
                             );
                             row["coldMs"] = json!(t.elapsed().as_millis());
                             cold.ok().map(|c| {
@@ -947,7 +948,7 @@ fn compiler_oracle_cmd(args: &[String]) -> ExitCode {
 ///
 /// Needs (the `declared-needs` skill): the scope fixes the build profile
 /// (cross-app → `FULL`, single-app → summary bodies) and the assembly needs
-/// are `AssemblyNeeds::BASE`, what a default `analyze` builds, under the
+/// are `registry::default_assembly_needs()`, what a default `analyze` builds, under the
 /// workspace's gate model-instance id, so the counts and hashes are those of
 /// the model a real run composes from.
 fn snapshot_memory_cmd(args: &[String]) -> ExitCode {
@@ -1023,7 +1024,7 @@ fn snapshot_memory_cmd(args: &[String]) -> ExitCode {
         eprintln!("aldump: error: {why}");
         return ExitCode::FAILURE;
     }
-    let needs = al_sem::program::model::workspace::AssemblyNeeds::BASE;
+    let needs = al_sem::engine::l5::registry::default_assembly_needs();
     let model = if single_app {
         al_sem::program::model::program_calls::assemble_and_resolve_workspace_program(
             &inputs, false, needs,

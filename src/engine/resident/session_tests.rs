@@ -1539,3 +1539,12 @@ fn the_input_descriptor_round_trips_the_published_manifest() {
     s.pin(Freshness::Fresh, &never).unwrap();
     assert_eq!(s.descriptor().and_then(|d| d.generation), Some(2));
 }
+
+/// ENG-758: a session's first revision serves every default-set ask (prove, digest,
+/// impact, ...) without a second build: its needs cover what the default detectors read.
+#[test]
+fn revision_needs_cover_the_default_set() {
+    let have = REVISION_NEEDS.assembly();
+    let want = ViewNeeds::default_set().assembly();
+    assert!(have.covers(want), "{have:?} does not cover {want:?}");
+}

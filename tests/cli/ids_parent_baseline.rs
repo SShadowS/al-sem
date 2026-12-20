@@ -142,6 +142,15 @@
 //! `ws-d14-public-dead` names one, so its `DeadInternal` finding left that entry's findings and
 //! baseline by hand; its stable ids, `mintedAt` and every other fixture are unchanged.
 //!
+//! Re-minted 2026-12-20 (ENG-758, licensed by the orchestrator): d5 fires only where one
+//! ModifyAll could do the loop's work, so two d5 findings left `ws-d60`, with their baseline
+//! entries and the stable id of each one's op: `UpgradeWithConditional` (`76bb0ed174fcaaf8`,
+//! `#0f1cf10b…/op0`; an `if`/`else`) and `UpgradeWithCase` (`16f4c7ed94acfe6c`, `#5e22e2fd…/op0`;
+//! a `case`). The value each writes depends on the row's `"No."`. The id, routine and op of each
+//! are from the parent's own binary (`f8ec703fe`, no product change up to `72c560f75`). Every
+//! other fixture's record is byte-identical (compared with the pre-mint copy; both in
+//! `/work/.al-sem/engine-notes/eng758/goldens/`).
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.
