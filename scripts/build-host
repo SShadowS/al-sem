@@ -9,7 +9,7 @@
 #
 # `run`, from a lane's worktree: the working tree as it is (committed or not, new
 # files included, ignored ones not) goes to server1 as one commit, pushed over ssh
-# to a bare repo there (refs/build/<sha>, deleted once checked out; never GitHub).
+# to a bare repo there (refs/build/<run>/<sha>, the run's own, deleted once checked out; never GitHub).
 # There, one worktree per lane (~/work/wt/<lane>, its target/ kept between runs,
 # so builds stay warm) is moved to that commit, and the grammar the tree's
 # CACHE_VERSION_GRAMMAR stamp names (`cdo-speed --revision-grammar`, pushed from the
@@ -104,7 +104,23 @@ lane=$1 sha=$2 gsha=$3 cdo=$4 mem=$5 wait_s=$6 run=$7 nfetch=$8
 shift 8
 fetch=("${@:1:nfetch}")
 shift "$nfetch"
-fail() { echo "build-host: $*"; echo "build-host: exit 75"; exit 0; }
+# A failed run drops its own refs too (each run has its own since TLS-420, so none is reused).
+fail() {
+    git -C grammar.git update-ref -d "refs/build/$run/$gsha" 2>/dev/null
+    git -C alsem.git update-ref -d "refs/build/$run/$sha" 2>/dev/null
+    echo "build-host: $*"; echo "build-host: exit 75"; exit 0
+}
+# Refs no run will drop (a push, then an ssh drop or a kill; a failed delete): a run older than a
+# day has long ended, so its refs go, as do the shared refs/build/<sha> of before TLS-420.
+cut=$(date -u -d "-1 day" +%Y%m%dT%H%M%SZ)
+for r in alsem.git grammar.git; do
+    git -C "$r" for-each-ref --format="%(refname)" refs/build/ 2>/dev/null | while read -r ref; do
+        id=${ref#refs/build/}; id=${id%%/*}
+        if [[ "$id" =~ ^[0-9a-f]{40}$ ]] || [[ "$id" =~ ^[0-9]{8}T[0-9]{6}Z- && "${id:0:16}" < "$cut" ]]; then
+            git -C "$r" update-ref -d "$ref" 2>/dev/null
+        fi
+    done
+done
 # The CDO workspace of a --cdo run: a line `cdo_ws=<path>` in ~/work/build-host.conf on
 # server1 (written there by hand; no host path lives in this public script).
 cdo_ws=""
@@ -141,14 +157,14 @@ g=$w/grammar-wt/$gsha
 exec 8>locks/grammar.lock && flock 8 || fail "cannot lock the grammar checkouts"
 [ -d "$g" ] || git -C grammar.git worktree add -q --detach "$g" "$gsha" >/dev/null 2>&1 || fail "cannot check out grammar $gsha"
 exec 8>&-
-git -C grammar.git update-ref -d "refs/build/$gsha" 2>/dev/null
+git -C grammar.git update-ref -d "refs/build/$run/$gsha" 2>/dev/null
 t=$w/wt/$lane
 if [ -d "$t" ]; then
     git -C "$t" checkout -q --detach -f "$sha" && git -C "$t" clean -qfd || fail "cannot move $t to $sha"
 else
     git -C alsem.git worktree add -q --detach "$t" "$sha" >/dev/null 2>&1 || fail "cannot make $t at $sha"
 fi
-git -C alsem.git update-ref -d "refs/build/$sha"
+git -C alsem.git update-ref -d "refs/build/$run/$sha"
 n=$(nproc); hi=$((n < 8 ? n - 1 : 7)); jobs=$((hi + 1))
 export TREE_SITTER_AL_PATH=$g CARGO_BUILD_JOBS=$jobs NEXTEST_TEST_THREADS=$jobs RUST_TEST_THREADS=$jobs BUILD_HOST_DATA=$HOME/data
 unset CDO_WS ENFORCE_CDO_WS
@@ -208,7 +224,9 @@ done
 [[ $# -ge 1 ]] || usage
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "not in a git checkout"; exit 2; }
 lane=${lane:-$(basename "$top")}
-[[ "$lane" =~ ^[A-Za-z0-9._-]+$ && "$lane" != .* ]] || { say "lane name '$lane': letters, digits, . _ - only"; exit 2; }
+# A lane name is part of a git ref name (refs/build/<run>/<sha>): no `..`, no leading `.`.
+[[ "$lane" =~ ^[A-Za-z0-9._-]+$ && "$lane" != .* && "$lane" != *..* ]] \
+    || { say "lane name '$lane': letters, digits, . _ - only (no leading . and no ..)"; exit 2; }
 for p in "${fetch[@]}"; do
     [[ "$p" != /* && "/$p/" != */../* ]] || { say "--fetch $p: a path inside the worktree"; exit 2; }
 done
@@ -242,12 +260,22 @@ say "run $run: $lane at ${sha:0:12} (grammar ${gsha:0:12}) on server1; output in
 # system git config (an insteadOf there could reroute the URL), only the ssh transport (a
 # rewrite in the repo's own config to another host fails the pinned host key), no submodules.
 printf -v gitssh '%q ' "${ssh_cmd[@]}"
+# The ref is this run's own (refs/build/<run>/<sha>; TLS-420): lanes push one grammar commit, and
+# often one alsem commit, at once, and a shared refs/build/<sha> collided with another run's push or
+# delete. Two receive-packs writing the same objects at once can still fail ("SHA1 COLLISION FOUND"):
+# a failed push is tried again, and by then the objects are there.
 push() {
-    GIT_SSH_COMMAND="$gitssh" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-        git -C "$1" -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.ssh.allow=always \
-        -c protocol.https.allow=never -c protocol.http.allow=never -c protocol.file.allow=never \
-        -c protocol.git.allow=never -c protocol.ext.allow=never \
-        push --quiet --no-follow-tags --recurse-submodules=no "$host:work/$2" "+$3:refs/build/$3"
+    local try
+    for try in 1 2 3; do
+        GIT_SSH_COMMAND="$gitssh" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+            git -C "$1" -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.ssh.allow=always \
+            -c protocol.https.allow=never -c protocol.http.allow=never -c protocol.file.allow=never \
+            -c protocol.git.allow=never -c protocol.ext.allow=never \
+            push --quiet --no-follow-tags --recurse-submodules=no "$host:work/$2" "+$3:refs/build/$run/$3" \
+            && return 0
+        [ "$try" = 3 ] || { echo "build-host: push to $2 failed (try $try), trying again"; sleep $((try * 3 + RANDOM % 3)); }
+    done
+    return 1
 }
 # A first call makes the bare repos (a status), so the pushes have somewhere to go.
 remote_call status >"$out/status" 2>&1 || unavailable "server1 unavailable: $(tail -n 1 "$out/status")"
