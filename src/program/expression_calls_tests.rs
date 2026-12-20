@@ -271,3 +271,34 @@ report 50130 Rep
         ["Helper.Help", "Twin.Help"]
     );
 }
+
+/// A subscriber whose `#if` arms subscribe differently is one node per declaration
+/// (`split_decls`); name lookup shows one of them, and either may be the one built.
+#[test]
+fn every_declaration_of_a_split_routine_is_marked() {
+    let source = r#"
+codeunit 50140 Pub
+{
+    [IntegrationEvent(false, false)] procedure OnA() begin end;
+    [IntegrationEvent(false, false)] procedure OnB() begin end;
+}
+codeunit 50141 Split
+{
+#if X
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnA', '', false, false)]
+    procedure Label() begin end;
+#else
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnB', '', false, false)]
+    procedure Label() begin end;
+#endif
+}
+table 50142 T { fields { field(1; A; Integer) { } } }
+page 50143 P
+{
+    SourceTable = T;
+    layout { area(Content) { field(F; H.Label()) { } } }
+    var H: Codeunit Split;
+}
+"#;
+    assert_eq!(marked(source), ["Split.Label", "Split.Label"]);
+}

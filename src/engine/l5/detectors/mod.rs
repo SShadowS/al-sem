@@ -498,7 +498,7 @@ pub(crate) fn owner_is_judged(
     ctx: &DetectorContext,
     implements_member: &impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember,
 ) -> bool {
-    if resolved.calls.expression_called.contains(&routine.id) {
+    if resolved.may_have_unseen_caller(routine) {
         return false;
     }
     let access = routine.access_modifier.as_deref();

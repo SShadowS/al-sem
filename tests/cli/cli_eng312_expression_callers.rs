@@ -188,6 +188,107 @@ fn explain_says_an_expression_may_call_it() {
     assert!(!card.contains("an expression outside"), "control: {card}");
 }
 
+/// A page action checks `Name` before it calls `Stamp`; the page's field calls it with no
+/// check. `explain` printed the check as a `caller rule` (d65 reads the same rules).
+#[test]
+fn no_caller_rule_for_a_routine_a_page_may_call() {
+    let card = |source: &str| {
+        let mut files = sources(source, "");
+        files[0].1 = files[0].1.replace(
+            "    var Help:",
+            "    actions { area(Processing) { action(DoStamp) { trigger OnAction() begin Rec.TestField(Name); Stamp(); end; } } }\n\n    local procedure Stamp(): Text\n    begin\n        Rec.Name := 'x';\n        Rec.Modify();\n    end;\n\n    var Help:",
+        );
+        let dir = workspace(&files);
+        alsem(
+            dir.path(),
+            &[
+                "explain",
+                ".",
+                "--routine",
+                "E312 Card::Stamp",
+                "--format",
+                "human",
+            ],
+        )
+    };
+    let control = card("''");
+    assert!(
+        control.contains("caller rule (checked by 1 caller"),
+        "control: {control}"
+    );
+    let marked = card("Stamp()");
+    assert!(!marked.contains("caller rule"), "{marked}");
+}
+
+/// `query touches --direction up` said "no transitive callers" of a routine a page calls.
+#[test]
+fn query_up_does_not_say_no_callers() {
+    let helper = "    internal procedure Label(): Text\n    var C: Record \"E312 Cust\";\n    begin\n        C.ModifyAll(Name, 'x');\n    end;\n";
+    let up = |source: &str| {
+        let dir = workspace(&sources(source, helper));
+        alsem(
+            dir.path(),
+            &[
+                "query",
+                "touches",
+                ".",
+                "--from",
+                "E312 Help::Label",
+                "--table",
+                "E312 Cust",
+                "--direction",
+                "up",
+            ],
+        )
+    };
+    let control = up("''");
+    assert!(
+        control.contains("up: no transitive callers\n"),
+        "control: {control}"
+    );
+    let marked = up("Help.Label()");
+    assert!(
+        marked.contains("one the call graph does not show may call it"),
+        "{marked}"
+    );
+}
+
+/// Code the parser lost may call any routine that is not `local`: `explain` says so too
+/// (the attribute is ENG-593's, whose recovery drops every routine after it; the
+/// subscriber comment lets the lost code run from other files, `Recovery::anywhere`).
+#[test]
+fn explain_says_lost_code_may_call_it() {
+    let broken = "codeunit 50314 \"E312 Broken\"\n{\n    // [EventSubscriber(\n    [IntegrationEvent(\n#if OLD\n    false, false\n#else\n    true, false\n#endif\n    procedure Gone()\n    begin\n        Help.Label();\n    end;\n\n    var Help: Codeunit \"E312 Help\";\n}\n".to_string();
+    assert!(
+        al_syntax::parse(&broken)
+            .recovery
+            .is_some_and(|r| r.lost && r.anywhere),
+        "precondition: lost code that may run from anywhere"
+    );
+    let card = |files: &[(&str, String)]| {
+        let dir = workspace(files);
+        alsem(
+            dir.path(),
+            &[
+                "explain",
+                ".",
+                "--routine",
+                "E312 Help::Label",
+                "--format",
+                "human",
+            ],
+        )
+    };
+    let [page, help] = sources("''", INTERNAL_HELPER);
+    let control = card(&[page.clone(), help.clone()]);
+    assert!(!control.contains("could not parse"), "control: {control}");
+    let lost = card(&[page, help, ("src/Broken.al", broken)]);
+    assert!(
+        lost.contains("code al-sem could not parse may call it"),
+        "{lost}"
+    );
+}
+
 /// `impact` printed no hidden reason at all; `tests` named the reason "other".
 #[test]
 fn impact_and_tests_name_the_expression() {

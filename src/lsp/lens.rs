@@ -62,8 +62,16 @@ pub fn code_lenses(
 
         let mut title = format_lens_title(ref_count, complexity, line_count, parameter_count, cfg);
         // ENG-312: an expression outside a routine makes no reference al-sem can count.
-        if ref_count == 0 && snap.expression_may_call(&decl.id) {
-            title = title.replacen("0 references", "references not known", 1);
+        if snap.expression_may_call(&decl.id) {
+            let (shown, said) = match ref_count {
+                0 => (
+                    "0 references".to_string(),
+                    "references not known".to_string(),
+                ),
+                1 => ("1 reference".to_string(), "1+ references".to_string()),
+                n => (format!("{n} references"), format!("{n}+ references")),
+            };
+            title = title.replacen(&shown, &said, 1);
         }
         let object_name = object_name_for(&snap.graph, &decl.id.object).unwrap_or("Unknown");
 
@@ -373,6 +381,50 @@ mod tests {
             "singular form for exactly 1 reference; got {:?}",
             callee_lens.command
         );
+    }
+
+    /// ENG-312: a routine a page field may call has no complete reference count:
+    /// `Shown` only from the field, `Both` from the field and one call site.
+    #[test]
+    fn code_lenses_say_a_count_an_expression_may_add_to_is_not_complete() {
+        let titles = |source: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join("app.json"),
+                r#"{"id":"88888888-0000-0000-0000-000000000312","name":"E312","publisher":"p","version":"1.0.0.0"}"#,
+            )
+            .unwrap();
+            let page = format!(
+                "table 50300 T {{ fields {{ field(1; A; Integer) {{ }} }} }}\n\
+                 page 50301 P\n{{\n    SourceTable = T;\n    layout {{ area(Content) {{ field(F; {source}) {{ }} field(G; {source2}) {{ }} }} }}\n\
+                 \n    trigger OnOpenPage()\n    begin\n        Both();\n    end;\n\n    procedure Shown(): Integer\n    begin\n    end;\n\n    procedure Both(): Integer\n    begin\n    end;\n}}\n",
+                source2 = source.replace("Shown", "Both"),
+            );
+            std::fs::write(dir.path().join("P.al"), page).unwrap();
+            let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
+            let uri = uri_string(dir.path(), "P.al");
+            let lenses = code_lenses(
+                &snap,
+                PositionEncoding::Utf16,
+                &uri,
+                &DiagnosticConfig::default(),
+            );
+            let title = |name: &str| {
+                lens_for(&lenses, name)
+                    .command
+                    .as_ref()
+                    .unwrap()
+                    .title
+                    .clone()
+            };
+            (title("Shown"), title("Both"))
+        };
+        let (shown, both) = titles("0");
+        assert!(shown.starts_with("0 references"), "control: {shown}");
+        assert!(both.starts_with("1 reference "), "control: {both}");
+        let (shown, both) = titles("Shown()");
+        assert!(shown.starts_with("references not known"), "{shown}");
+        assert!(both.starts_with("1+ references"), "{both}");
     }
 
     // ── complexity delegates to the canonical IR walker, never re-derived ──

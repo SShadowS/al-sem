@@ -3518,6 +3518,8 @@ struct DirectCallers {
     reached: usize,
     /// ENG-312: an expression outside a routine may call it; no caller here shows it.
     expression: bool,
+    /// Code the parser lost may call it (`LostCode::may_call`).
+    lost: bool,
 }
 
 impl DirectCallers {
@@ -3526,6 +3528,8 @@ impl DirectCallers {
     fn tail(&self, reach: String) -> String {
         if self.expression {
             reach + "; an expression outside a routine may call it"
+        } else if self.lost {
+            reach + "; code al-sem could not parse may call it"
         } else {
             reach
         }
@@ -3653,6 +3657,9 @@ impl DirectCallers {
         });
         if self.expression {
             v["expressionCaller"] = Value::from(true);
+        }
+        if self.lost {
+            v["lostCodeCaller"] = Value::from(true);
         }
         v
     }
@@ -5203,10 +5210,13 @@ impl Card {
             actions: action_callers,
             action_objects,
             reached: reached_from.len(),
-            // `rid` is the stable id; the mark holds each row's internal one.
+            // `rid` is the stable id: ask each row.
             expression: rows
                 .iter()
                 .any(|&i| model.calls.expression_called.contains(&ix.row(i).id)),
+            lost: rows
+                .iter()
+                .any(|&i| model.events.graph.lost_code.may_call(ix.row(i))),
         };
         let run_by = RunBy::of(ix, &rows, rid, &direct, opts);
         totals.callers = Some(routine_callers.len());

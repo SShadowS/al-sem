@@ -299,6 +299,9 @@ fn write_expression_calls(h: &mut Hasher, o: &al_syntax::ir::ObjectDecl) {
         let at = c.origin.byte().start;
         write_bool(h, o.request_pages.iter().any(|p| p.byte().contains(&at)));
     });
+    // An extension of this page marks more when its table is in only some builds, so
+    // this counts even for a page with no expression of its own.
+    write_bool(h, o.source_table_in_some_builds);
     if o.declared_calls.is_empty() {
         return;
     }
@@ -848,6 +851,17 @@ page 50100 "Card"
     layout { area(Content) { } }
 }
 "#;
+        assert_ne!(fp(base), fp(variant));
+    }
+
+    /// ENG-312: an extension of a page marks more when its table is in only some builds,
+    /// so wrapping `SourceTable` in `#if` must take rung 2 even with no expression here.
+    #[test]
+    fn source_table_in_some_builds_changes_fingerprint() {
+        let base = "page 50100 \"Card\"\n{\n    SourceTable = Customer;\n    layout { area(Content) { } }\n}\n";
+        let variant = "page 50100 \"Card\"\n{\n#if X\n    SourceTable = Customer;\n#endif\n    layout { area(Content) { } }\n}\n";
+        let bit = |s: &str| al_syntax::parse(s).objects[0].source_table_in_some_builds;
+        assert!(!bit(base) && bit(variant), "precondition: the bit moves");
         assert_ne!(fp(base), fp(variant));
     }
 

@@ -6,7 +6,9 @@
 //! It marks EVERY routine a name may mean and picks no winner: one mark too many turns
 //! a "no" into "can't tell", one too few leaves a silent wrong "nobody calls it". The
 //! rules are alc 18.0.41's, probed 2026-12-20; a name without parentheses calls too, and
-//! wins over a field of that name.
+//! wins over a field of that name. It marks routines by name only: an expression that
+//! runs an object (`Codeunit.Run(Codeunit::X)`) or a record trigger (`Rec.Modify(true)`)
+//! marks nothing yet (ENG-813). An `#if`-split routine is marked in every declaration.
 //! - **A bare name**: the object itself (its `local` routines too), the object it
 //!   extends and that one's other extensions, and every record in scope: the source
 //!   table, a dataitem's or table element's table, a request page's table. alc lets the
@@ -113,6 +115,10 @@ pub(crate) fn expression_calls(graph: &ProgramGraph, units: &[ParsedUnit]) -> Ex
                         && (r.access != Access::Local || *object == own)
                     {
                         out.called.insert(r.id.clone());
+                        // The lookup shows one declaration of an `#if`-split
+                        // routine; any of them may be the one built.
+                        out.called
+                            .extend(graph.declarations_of(&r.id).iter().cloned());
                     }
                 }
             };
