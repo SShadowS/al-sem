@@ -88,6 +88,11 @@ pub struct ProjectedField {
     pub is_blob_like: bool,
     /// The symbols' `CalcFormula` text ([`super::symbol_reference::AbiField`]).
     pub calc_formula: Option<String>,
+    /// ENG-741: the symbols' `TableRelation` text, Option members and
+    /// captions ([`super::symbol_reference::AbiField`]).
+    pub table_relation: Option<String>,
+    pub option_members: Vec<String>,
+    pub option_captions: Vec<String>,
     /// The symbols' `Access` when not `Public` (ENG-163, Fable r16).
     pub access: Option<String>,
 }
@@ -148,6 +153,8 @@ pub struct ProjectedObject {
     pub page_controls: Vec<(String, String, String)>,
     /// A page's write-surface booleans (#302), forwarded from the ABI.
     pub page_props: crate::engine::deps::symbol_reference::AbiPageProps,
+    /// ENG-741: an Enum's or EnumExtension's values (`AbiObject::enum_values`).
+    pub enum_values: Vec<crate::program::model::workspace::ModelEnumValue>,
 }
 
 /// The projection result — dependency model entities.
@@ -320,6 +327,9 @@ pub fn project_abi_to_index(abi: &SymbolReferenceAbi, app_guid: &str) -> Project
                 data_type: f.data_type.clone(),
                 is_blob_like: f.is_blob_like,
                 calc_formula: f.calc_formula.clone(),
+                table_relation: f.table_relation.clone(),
+                option_members: f.option_members.clone(),
+                option_captions: f.option_captions.clone(),
                 access: f.access.clone(),
             })
             .collect();
@@ -391,6 +401,7 @@ pub fn project_abi_to_index(abi: &SymbolReferenceAbi, app_guid: &str) -> Project
             inherent_commit_behavior: o.inherent_commit_behavior.clone(),
             page_controls: o.page_controls.clone(),
             page_props: o.page_props,
+            enum_values: o.enum_values.clone(),
         });
         for r in &o.routines {
             routines.push(abi_routine_to_routine(

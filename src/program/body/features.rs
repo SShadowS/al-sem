@@ -54,6 +54,7 @@
 //!   - `PVarAssignment.lhs_text`
 //!   - `PVarAssignment.rhs_text`
 //!   - `PVarAssignment.ternary_leaf`
+//!   - `PVarAssignment.rhs_string_literal`
 //!   - `PConditionReference.platform`
 //!   - `PCFNNode.rare`
 //!   - `PCFNNode.source_range`
@@ -1026,6 +1027,12 @@ pub struct PVarAssignment {
     /// INTERNAL-ONLY (`serde(skip)`, excluded from PartialEq).
     #[serde(skip)]
     pub ternary_leaf: bool,
+    /// ENG-741 (d66): the value as the text of a string literal, as written (`'HQ'` gives
+    /// `HQ`, `''` inside read as `'`), when the value (this leaf) is one; `rhs_literal_value`
+    /// folds the case and cannot tell a text from a number. INTERNAL-ONLY like
+    /// `rhs_identifier`, and excluded from `PartialEq`.
+    #[serde(skip)]
+    pub rhs_string_literal: Option<String>,
 }
 
 /// MANUAL PartialEq: compares exactly the SERIALIZED L2 contract surface.
@@ -1815,7 +1822,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 31, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 32, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 

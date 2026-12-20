@@ -456,6 +456,12 @@
           "detector": "d70-hard-coded-object-id",
           "findingsEmitted": 0,
           "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d66-hard-coded-related-value",
+          "findingsEmitted": 0,
+          "skipped": {}
         }
       ],
       "encryptedPackages": [],

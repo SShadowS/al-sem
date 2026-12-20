@@ -1150,6 +1150,99 @@ fn literal_values(props: &[crate::ir::ObjectProperty], name: &str) -> Vec<String
         .collect()
 }
 
+/// ENG-741: every `name` property's leading literal text, one entry per
+/// property (per `#if` arm), never dropping an arm: `None` for a value that is
+/// no plain literal ([`leading_literal_text`]) and for a property only some
+/// builds may have (`conditional`), so arms that differ never read as one.
+fn arm_literals(props: &[crate::ir::ObjectProperty], name: &str) -> Vec<Option<String>> {
+    props
+        .iter()
+        .filter(|p| p.name == name)
+        .map(|p| {
+            if p.conditional {
+                None
+            } else {
+                leading_literal_text(&p.value)
+            }
+        })
+        .collect()
+}
+
+/// ENG-741: every `OptionMembers` property under `node` (a field body member),
+/// one entry per property, descending preproc wrappers as
+/// [`collect_properties`] does: its members ([`option_member_list`]), or
+/// `None` when they are not known, which a property inside an `#if` arm or
+/// with a whole-value `#if` always is (some build may have other members).
+fn collect_option_members(
+    node: RawNode,
+    source: &str,
+    in_arm: bool,
+    out: &mut Vec<Option<Vec<String>>>,
+) {
+    match node.kind() {
+        RawKind::Property => {
+            let is_members = node
+                .field(FieldName::Name)
+                .is_some_and(|n| n.text(source).trim().fold_identifier() == "optionmembers");
+            if is_members {
+                out.push(if in_arm {
+                    None
+                } else {
+                    node.field(FieldName::Value)
+                        .and_then(|v| option_member_list(v, source))
+                });
+            }
+        }
+        _ if is_preproc_wrapper(node) => {
+            for c in node.named_children() {
+                collect_option_members(c, source, true, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// ENG-741: an `OptionMembers` value's members in ordinal order. A blank
+/// member has no node (`,,`, a leading or trailing `,`), so the slots are
+/// counted by the commas between the named children: a slot no
+/// `option_member` fills is `""`. Comments are nodes of their own and drop
+/// out. `None` for anything else in the list (an `#if` group, so the members
+/// differ by build; a recovery node) and for a value that is neither a list
+/// nor one name (a whole-value `#if`).
+fn option_member_list(v: RawNode, source: &str) -> Option<Vec<String>> {
+    let member = |n: RawNode| {
+        ident_text(n, source)
+            .replace("\"\"", "\"")
+            .trim()
+            .to_string()
+    };
+    match v.kind() {
+        RawKind::OptionMemberList => {}
+        RawKind::Identifier | RawKind::QuotedIdentifier => return Some(vec![member(v)]),
+        _ => return None,
+    }
+    let mut out = Vec::new();
+    let mut slot: Option<String> = None;
+    let mut pos = v.byte_range().start;
+    for c in v.named_children() {
+        let range = c.byte_range();
+        for _ in source[pos..range.start].matches(',') {
+            out.push(slot.take().unwrap_or_default());
+        }
+        pos = range.end;
+        match c.kind() {
+            RawKind::OptionMember if slot.is_none() => slot = Some(member(c)),
+            RawKind::Comment | RawKind::MultilineComment => {}
+            _ => return None,
+        }
+    }
+    for _ in source[pos..v.byte_range().end].matches(',') {
+        out.push(slot.take().unwrap_or_default());
+    }
+    out.push(slot.unwrap_or_default());
+    Some(out)
+}
+
 /// The text of the string literal a raw property value starts with, when the
 /// literal is the whole value or is followed by `,` (`'It''s', Comment = 'c'`
 /// gives `It's`; the grammar's `caption_value` is that literal followed by its
@@ -1197,6 +1290,10 @@ fn collect_enum_values(node: RawNode, source: &str, out: &mut Vec<crate::ir::Enu
             }
             out.push(crate::ir::EnumValueDecl {
                 name: ident_text(name, source),
+                ordinal: node
+                    .field(FieldName::ValueId)
+                    .and_then(|n| n.text(source).trim().parse().ok()),
+                caption: arm_literals(&properties, "caption"),
                 implementations: properties
                     .into_iter()
                     .filter(|p| p.name == "implementation")
@@ -1742,11 +1839,15 @@ fn lower_field(node: RawNode, source: &str) -> crate::ir::FieldDecl {
     // direct children only missed any `#if`-wrapped property (#26 for
     // ObsoleteState, #62 for FieldClass).
     let mut props = Vec::new();
+    // ENG-741: `OptionMembers` is read from its nodes (comments and an `#if`
+    // inside the list are nodes there, not text to split).
+    let mut option_members = Vec::new();
     let mut bodies = Vec::new();
     field_bodies(node, false, &mut bodies);
     for (body, in_arm) in bodies {
         for member in body.named_children() {
             collect_properties(member, source, in_arm, &mut props);
+            collect_option_members(member, source, in_arm, &mut option_members);
         }
     }
     let values_of = |name: &str| -> Vec<String> {
@@ -1800,12 +1901,22 @@ fn lower_field(node: RawNode, source: &str) -> crate::ir::FieldDecl {
         access,
         caption: literal_values(&props, "caption"),
         tooltip: literal_values(&props, "tooltip"),
-        option_caption: literal_values(&props, "optioncaption"),
+        option_caption: arm_literals(&props, "optioncaption"),
         calc_formula: props
             .iter()
             .filter(|p| p.name == "calcformula" && !p.value.is_empty())
             .map(|p| p.value.clone())
             .collect(),
+        // Every arm, an empty one too (it reads as unread, never as "no arm").
+        table_relation: props
+            .iter()
+            .filter(|p| p.name == "tablerelation")
+            .map(|p| p.value.clone())
+            .collect(),
+        table_relation_in_some_builds: props
+            .iter()
+            .any(|p| p.name == "tablerelation" && p.conditional),
+        option_members,
         doc: None,
         conditional: false,
         origin: origin_of(node),
@@ -9834,6 +9945,130 @@ table 50121 T
         assert!(f[2].calc_formula.is_empty());
     }
 
+    /// ENG-741: a field's `TableRelation` text is kept as written, one per
+    /// `#if` arm (an `#if` inside the value stays in its text), marked when a
+    /// build may lack it; its `OptionMembers` are read from the tree, blanks
+    /// kept as `""` in place, comments dropped, and "not known" (`None`) for
+    /// an `#if` inside the list and for a property in an `#if` arm; its
+    /// `OptionCaption` is `None` for a property in an `#if` arm. The members
+    /// shapes were confirmed with `tree-sitter parse` (2026-12-19): `,,` and a
+    /// leading or trailing `,` give no node; a comment and an `#if` group are
+    /// children of the `option_member_list`.
+    #[test]
+    fn field_table_relation_and_option_members_are_kept_per_arm() {
+        let src = r#"
+table 50122 T
+{
+    fields
+    {
+        field(1; "Customer No."; Code[20])
+        {
+            TableRelation = Customer."No." where(Blocked = const(" "));
+        }
+        field(2; Moving; Code[20])
+        {
+#if not CLEAN24
+            TableRelation = "Old Entry";
+#else
+            TableRelation = "New Entry";
+#endif
+        }
+        field(3; Status; Option)
+        {
+            OptionMembers = " ",Open,"In Progress",,Done;
+            OptionCaption = ' ,Open,In Progress,,Done';
+        }
+        field(4; Kind; Option)
+        {
+#if not CLEAN24
+            OptionMembers = A,B;
+#else
+            OptionMembers = A,B,C;
+#endif
+#if CLEAN24
+            OptionCaption = 'A,B,C';
+#endif
+        }
+        field(5; Plain; Integer) { }
+        field(6; Commented; Option)
+        {
+            OptionMembers = One, // c
+                Two;
+        }
+        field(7; Inline; Option)
+        {
+            OptionMembers = X,
+#if CLEAN
+                Y,
+#endif
+                Z;
+        }
+        field(8; Edges; Option)
+        {
+            OptionMembers = ,Table,"A""B",;
+        }
+        field(9; Solo; Option)
+        {
+            OptionMembers = Only;
+        }
+    }
+}
+"#;
+        let af = parse(src);
+        assert_eq!(af.parse_status, crate::ir::ParseStatus::Clean);
+        let f = &af.objects[0].fields;
+        let some = |v: &[&str]| Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            f[0].table_relation,
+            [r#"Customer."No." where(Blocked = const(" "))"#]
+        );
+        assert!(!f[0].table_relation_in_some_builds);
+        assert_eq!(f[1].table_relation, [r#""Old Entry""#, r#""New Entry""#]);
+        assert!(f[1].table_relation_in_some_builds, "in `#if` arms");
+        assert_eq!(
+            f[2].option_members,
+            [some(&["", "Open", "In Progress", "", "Done"])]
+        );
+        assert_eq!(
+            f[2].option_caption,
+            [Some(" ,Open,In Progress,,Done".to_string())]
+        );
+        assert_eq!(f[3].option_members, [None, None], "in `#if` arms");
+        assert_eq!(f[3].option_caption, [None], "in some builds only");
+        assert!(f[4].table_relation.is_empty() && f[4].option_members.is_empty());
+        assert!(!f[4].table_relation_in_some_builds);
+        assert_eq!(f[5].option_members, [some(&["One", "Two"])], "a comment");
+        assert_eq!(f[6].option_members, [None], "an `#if` inside the list");
+        assert_eq!(f[7].option_members, [some(&["", "Table", "A\"B", ""])]);
+        assert_eq!(f[8].option_members, [some(&["Only"])]);
+    }
+
+    /// ENG-741: an `OptionCaption` (or enum value `Caption`) arm is never
+    /// dropped: a value that is no plain literal is `None`, and so is a
+    /// conditional property, beside a literal arm. Precondition stated by
+    /// assignment (the properties are built by hand).
+    #[test]
+    fn arm_literals_keep_every_arm() {
+        let origin = parse("table 1 T { Caption = 'x'; }").objects[0].properties[0]
+            .origin
+            .clone();
+        let prop = |value: &str, conditional: bool| crate::ir::ObjectProperty {
+            name: "optioncaption".into(),
+            value: value.into(),
+            origin: origin.clone(),
+            conditional,
+        };
+        let props = [
+            prop("'A,B'", false),
+            prop("SomeLabel", false),
+            prop("'A,B'", true),
+        ];
+        assert_eq!(
+            crate::lower::arm_literals(&props, "optioncaption"),
+            [Some("A,B".to_string()), None, None]
+        );
+    }
+
     /// A whole-value `#if` property gives one `ObjectProperty` per nonempty arm,
     /// nested conditionals included, never one entry holding the directive text.
     #[test]
@@ -11687,6 +11922,49 @@ enumextension 50103 "K Ext" extends "K"
         assert_eq!(enum_impls(&values[0]), [r#""I" = "Impl X""#]);
     }
 
+    /// ENG-741: an enum value's ordinal and `Caption` (the leading literal,
+    /// as a field's; `None` for a property only some builds have), shapes
+    /// confirmed with `tree-sitter parse` (`value_id`, a `caption_value` with
+    /// attributes, a value inside an `#if`).
+    #[test]
+    fn enum_value_ordinals_and_captions_are_lowered() {
+        let src = r#"
+enum 50104 "P Kind"
+{
+    value(0; " ") { Caption = ' '; }
+    value(1; Open) { Caption = 'Open', Comment = 'c'; }
+    value(7; "It's") { Caption = 'It''s'; }
+    value(8; Armed)
+    {
+#if CLEAN
+        Caption = 'New';
+#endif
+    }
+#if CLEAN
+    value(2; Late) { }
+#endif
+}
+"#;
+        let af = parse(src);
+        assert_eq!(af.parse_status, crate::ir::ParseStatus::Clean);
+        let got: Vec<(&str, Option<i64>, Vec<Option<String>>)> = af.objects[0]
+            .enum_values
+            .iter()
+            .map(|v| (v.name.as_str(), v.ordinal, v.caption.clone()))
+            .collect();
+        let c = |s: &str| vec![Some(s.to_string())];
+        assert_eq!(
+            got,
+            [
+                (" ", Some(0), c(" ")),
+                ("Open", Some(1), c("Open")),
+                ("It's", Some(7), c("It's")),
+                ("Armed", Some(8), vec![None]),
+                ("Late", Some(2), vec![]),
+            ]
+        );
+    }
+
     /// #264: an `#if` around a value's `Implementation` gives one entry per arm.
     #[test]
     fn enum_value_implementation_if_arms_give_one_entry_per_arm() {
@@ -12050,7 +12328,7 @@ tableextension 50131 TE extends Customer
         let f = &af.objects[0].fields;
         assert_eq!(f[0].caption, ["It's"], "first literal, `''` unescaped");
         assert_eq!(f[0].tooltip, ["Tip"]);
-        assert_eq!(f[0].option_caption, ["A,B"]);
+        assert_eq!(f[0].option_caption, [Some("A,B".to_string())]);
         assert_eq!(f[1].caption, ["New", "Old"], "one per #if arm");
         assert!(f[2].caption.is_empty() && f[2].tooltip.is_empty());
         let te = &af.objects[1];

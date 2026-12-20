@@ -1237,6 +1237,10 @@ codeunit 50102 "C"
                     is_blob_like: false,
                     captions: Vec::new(),
                     calc_formula: Vec::new(),
+                    table_relation: Vec::new(),
+                    table_relation_conditional: false,
+                    option_members: None,
+                    option_captions: None,
                     conditional: false,
                     access: None,
                 })
@@ -1311,6 +1315,7 @@ codeunit 50102 "C"
             declaration_only_routines: Vec::new(),
             run_actions: None,
             enum_impls: None,
+            enum_values: Vec::new(),
             declared_refs: None,
         };
         assert_eq!(

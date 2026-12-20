@@ -1454,6 +1454,12 @@ impl<'a> SpineCtx<'a> {
                             lhs_text,
                             rhs_text,
                             ternary_leaf,
+                            rhs_string_literal: match &self.file.ir.expr(leaf).kind {
+                                ExprKind::Literal(al_syntax::ir::Literal::Text(s)) => {
+                                    al_syntax::ir::al_string_literal_text(s)
+                                }
+                                _ => None,
+                            },
                         });
                     }
                 }

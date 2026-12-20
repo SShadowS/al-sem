@@ -448,8 +448,9 @@ mod tests {
             ("d68", P),
             ("d69", P),
             ("d70", M),
+            ("d66", M),
         ];
-        assert_eq!(table.len(), 58);
+        assert_eq!(table.len(), 59);
         let registry = registered_detectors();
         assert_eq!(registry.len(), table.len(), "detector count");
         for d in &registry {

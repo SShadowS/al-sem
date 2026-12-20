@@ -549,6 +549,90 @@ fn declared_refs_follow_column_and_relation_edits(mode: MemoryMode) {
     assert!(refs(&ws, "SR Item")[0].contains("Other"));
 }
 
+const TR_TABLE: &str = "table 50180 \"TR Item\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Rel; Code[20]) { TableRelation = \"TR Item\".Code where(Kind = const(A)); }\n        field(3; Kind; Option) { OptionMembers = \" \",A,B; OptionCaption = ' ,Alpha,Beta'; }\n    }\n}\n";
+const TR_EXT: &str = "tableextension 50181 \"TR Ext\" extends \"TR Item\"\n{\n    fields\n    {\n        field(50100; Link; Code[20]) { TableRelation = \"TR Item\"; }\n    }\n}\n";
+
+/// ENG-741: a field's `TableRelation`, Option members and Option captions on
+/// the model follow every edit, and each refresh equals a cold build (the
+/// model text prints every `ModelField`). A relation-only edit (its class not
+/// asserted: the declaration projection hashes `FieldNode`, which holds no
+/// relation, so it may classify B; a file's rows are reused only for equal
+/// text), a table-extension field's relation (copied onto the base table by
+/// `extension_fields`), and a declaration edit (S: a field added) that also
+/// changes the members and captions. Stated preconditions: each edit reaches
+/// the cold model's field.
+///
+/// Proposed DISCRIMINATION: `row_cache::CachedFile::matches` without its
+/// `self.text == *i.text` -> "a relation edit: model differs from cold".
+fn table_relation_and_option_members_follow_edits(mode: MemoryMode) {
+    let ws = Ws::new(&[
+        ("Callee.Codeunit.al", CALLEE),
+        ("TrItem.Table.al", TR_TABLE),
+        ("TrExt.TableExt.al", TR_EXT),
+    ]);
+    type Facts = (Vec<String>, Option<Vec<String>>, Option<Vec<String>>);
+    let field = |ws: &Ws, name: &str| -> Facts {
+        let x = assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED)
+            .expect("cold model");
+        let f = x
+            .resolved
+            .workspace
+            .tables
+            .iter()
+            .flat_map(|t| t.fields.iter())
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("field {name}"))
+            .clone();
+        (f.table_relation, f.option_members, f.option_captions)
+    };
+    let strings = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+    assert_eq!(
+        field(&ws, "Rel").0,
+        strings(&["\"TR Item\".Code where(Kind = const(A))"]),
+        "precondition: the relation's text"
+    );
+    assert_eq!(
+        field(&ws, "Kind"),
+        (
+            vec![],
+            Some(strings(&["", "A", "B"])),
+            Some(strings(&["", "Alpha", "Beta"]))
+        ),
+        "precondition: the members and captions"
+    );
+    assert_eq!(field(&ws, "Link").0, strings(&["\"TR Item\""]));
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.edit("TrItem.Table.al", "const(A)", "const(B)");
+    refresh_and_compare(&mut s, &ws, "a relation edit");
+    assert_eq!(
+        field(&ws, "Rel").0,
+        strings(&["\"TR Item\".Code where(Kind = const(B))"])
+    );
+    ws.edit(
+        "TrExt.TableExt.al",
+        "TableRelation = \"TR Item\";",
+        "TableRelation = \"TR Item\".Rel;",
+    );
+    refresh_and_compare(&mut s, &ws, "an extension field's relation edit");
+    assert_eq!(field(&ws, "Link").0, strings(&["\"TR Item\".Rel"]));
+    ws.edit(
+        "TrItem.Table.al",
+        "OptionMembers = \" \",A,B; OptionCaption = ' ,Alpha,Beta'; }",
+        "OptionMembers = \" \",A,B,C; OptionCaption = ' ,Alpha,Beta,Gamma'; }\n        field(4; Extra; Integer) { }",
+    );
+    let r = refresh_and_compare(&mut s, &ws, "a field added, the members edited");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert_eq!(
+        field(&ws, "Kind"),
+        (
+            vec![],
+            Some(strings(&["", "A", "B", "C"])),
+            Some(strings(&["", "Alpha", "Beta", "Gamma"]))
+        )
+    );
+}
+
 const BG_JOB: &str = "codeunit 50160 \"BG Job\"\n{\n    trigger OnRun()\n    begin\n    end;\n}\ncodeunit 50162 \"BG Other\"\n{\n    trigger OnRun()\n    begin\n    end;\n}\n";
 const BG_USE: &str = "codeunit 50161 \"BG Use\"\n{\n    procedure Go()\n    var\n        S: Integer;\n    begin\n        StartSession(S, Codeunit::\"BG Job\");\n        StartSession(S, Codeunit::\"BG Job\");\n    end;\n\n    procedure Touch(var RR: RecordRef)\n    begin\n        RR.Modify(true);\n    end;\n}\n";
 
@@ -1939,6 +2023,89 @@ fn abi_routine_rows(x: &CrossAppProgram) -> usize {
         .count()
 }
 
+const EN_GUID: &str = "5e550000-0000-4000-8000-0000000000ac";
+const EN_SYMBOLS: &str = r#"{"EnumTypes":[{"Id":71010,"Name":"Sym Kind","Values":[{"Name":"Open","Properties":[{"Name":"Caption","Value":"Opened"}]},{"Name":"Closed","Ordinal":1}]}],"Tables":[{"Id":71011,"Name":"Sym Doc","Fields":[{"Id":1,"Name":"No.","TypeDefinition":{"Name":"Code","Subtype":{"Name":"20"}}},{"Id":2,"Name":"Kind","TypeDefinition":{"Name":"Enum","Subtype":{"Name":"Sym Kind","Id":71010}}}]}]}"#;
+const EN_ENUM: &str = "enum 50190 \"WS Kind\"\n{\n    value(0; Draft) { Caption = 'Draft doc'; }\n    value(3; Final) { }\n}\n";
+const EN_TABLE: &str = "table 50191 \"WS Doc\"\n{\n    fields\n    {\n        field(1; \"No.\"; Code[20]) { }\n        field(2; Kind; Enum \"WS Kind\") { }\n    }\n}\n";
+const EN_USE: &str = "codeunit 50192 \"EN Use\"\n{\n    procedure Go()\n    var\n        S: Record \"Sym Doc\";\n        W: Record \"WS Doc\";\n    begin\n        S.FindFirst();\n        W.FindFirst();\n    end;\n}\n";
+
+/// ENG-741: a field typed `Enum "X"` reaches X's values (names, ordinals,
+/// captions) on the model (`ModelObject::enum_values`), for a source enum and
+/// for an enum known only from a symbol-only dependency's
+/// `SymbolReference.json`. The lookup is the one d66 will make: the field's
+/// type names the enum, an `Enum` object of that name holds its values.
+/// Stated preconditions: both fields are typed `Enum`.
+///
+/// Proposed DISCRIMINATIONS: `abi_rows::dep_object_to_l3` with
+/// `enum_values: Vec::new()` -> the symbol enum's values are empty; the
+/// workspace's `enum_values` mapping with `caption: None` -> "Draft doc" is
+/// gone.
+#[test]
+fn an_enum_field_reaches_its_enum_values_from_source_and_symbols() {
+    use crate::engine::deps::app_package_zip::test_apps;
+    let ws = Ws::new(&[
+        ("WsKind.Enum.al", EN_ENUM),
+        ("WsDoc.Table.al", EN_TABLE),
+        ("EnUse.Codeunit.al", EN_USE),
+    ]);
+    std::fs::write(
+        ws.root.join("app.json"),
+        format!(
+            r#"{{"id":"{WS_GUID}","name":"Session Ws","publisher":"probe","version":"1.0.0.0","dependencies":[{{"id":"{DEP_GUID}","name":"Dep App","publisher":"Microsoft","version":"1.0.0.0"}},{{"id":"{EN_GUID}","name":"Enum App","publisher":"Microsoft","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    let manifest = test_apps::manifest_xml(EN_GUID, "Enum App");
+    std::fs::write(
+        ws.root
+            .join(".alpackages")
+            .join("Microsoft_Enum App_1.0.0.0.app"),
+        test_apps::build_app(&[
+            ("NavxManifest.xml", manifest.as_bytes()),
+            ("SymbolReference.json", EN_SYMBOLS.as_bytes()),
+        ]),
+    )
+    .unwrap();
+    let x =
+        assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED).expect("cold model");
+    let w = &x.resolved.workspace;
+    let values_of = |table: &str| -> Vec<(String, Option<i64>, Option<String>)> {
+        let t = w
+            .tables
+            .iter()
+            .find(|t| t.name == table)
+            .unwrap_or_else(|| panic!("table {table}"));
+        let f = t.fields.iter().find(|f| f.name == "Kind").expect("Kind");
+        let name = f
+            .data_type
+            .strip_prefix("Enum")
+            .unwrap_or_else(|| panic!("precondition: an Enum field, got {}", f.data_type))
+            .trim()
+            .trim_matches('"');
+        let e = w
+            .objects
+            .iter()
+            .find(|o| {
+                o.object_type == "Enum"
+                    && al_syntax::fold_identifier(&o.name) == al_syntax::fold_identifier(name)
+            })
+            .unwrap_or_else(|| panic!("enum {name}"));
+        e.enum_values
+            .iter()
+            .map(|v| (v.name.clone(), v.ordinal, v.caption.clone()))
+            .collect()
+    };
+    let v = |n: &str, o: i64, c: Option<&str>| (n.to_string(), Some(o), c.map(str::to_string));
+    assert_eq!(
+        values_of("WS Doc"),
+        [v("Draft", 0, Some("Draft doc")), v("Final", 3, None)]
+    );
+    assert_eq!(
+        values_of("Sym Doc"),
+        [v("Open", 0, Some("Opened")), v("Closed", 1, None)]
+    );
+}
+
 /// T-rows (§6.8 L3/L4): the ABI block of a symbol-only dependency is reused
 /// across B and S, and reprojected when the assembly needs change (a
 /// symbol-only row's `rule_drafts` / `card_text` follow the needs). Every
@@ -2822,6 +2989,7 @@ in_both_modes!(
     consistent_marks_follow_edits,
     under_with_follows_edits,
     declared_refs_follow_column_and_relation_edits,
+    table_relation_and_option_members_follow_edits,
     declared_rows_stay_shared_across_refreshes,
     a_duplicate_object_is_refused_then_built_again,
 );

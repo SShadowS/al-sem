@@ -79,6 +79,7 @@ pub(crate) fn dep_object_to_l3(o: &ProjectedObject) -> ModelObject {
         run_actions: None,
         // A symbol-only enum: its values' implementations are not read.
         enum_impls: None,
+        enum_values: o.enum_values.clone(),
         // ENG-163: a symbol-only object's declarations are not parsed (spec §4.7).
         declared_refs: None,
     }
@@ -99,6 +100,11 @@ fn dep_field_to_l3(f: &crate::engine::deps::projection::ProjectedField) -> Model
         // A symbol-only field: no caption is read (spec open question 2).
         captions: Vec::new(),
         calc_formula: f.calc_formula.iter().cloned().collect(),
+        table_relation: f.table_relation.iter().cloned().collect(),
+        table_relation_conditional: false,
+        // An empty list in the symbols: none declared (no Option field).
+        option_members: Some(f.option_members.clone()).filter(|m| !m.is_empty()),
+        option_captions: Some(f.option_captions.clone()).filter(|c| !c.is_empty()),
         conditional: false,
         access: f.access.clone(),
     }
