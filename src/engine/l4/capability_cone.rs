@@ -5977,6 +5977,7 @@ pub(crate) fn cross_app_base_of(
         background_starts,
         loaded_only_tables,
         platform_sites,
+        expression_called,
     } = std::sync::Arc::try_unwrap(std::mem::take(&mut x.resolved.calls))
         .unwrap_or_else(|shared| (*shared).clone());
     let (dependency_calls, primary_calls): (
@@ -6003,6 +6004,7 @@ pub(crate) fn cross_app_base_of(
         background_starts,
         loaded_only_tables,
         platform_sites,
+        expression_called,
     };
 
     let _s_index = crate::engine::perf_trace::span("crossapp", "crossapp.field_index");

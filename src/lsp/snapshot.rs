@@ -544,6 +544,10 @@ pub struct LspSnapshot {
     /// Over [`Self::ws_event_edges`] only; read it with
     /// [`Self::publisher_fanout`], which adds [`Self::dep_events`]' part.
     pub ws_publisher_fanout: Arc<HashMap<RoutineNodeId, usize>>,
+    /// ENG-312: what the workspace's expressions outside routines may call. They make no
+    /// edge, so a count of 0 is no "never called" for those ([`Self::expression_may_call`]).
+    /// Taken again at rung 2, forwarded at rung 1 (the definition surface holds its input).
+    pub(crate) expression_callers: Arc<crate::program::expression_calls::ExpressionCallers>,
     /// Sorted by `origin.byte().start` within each file. `Arc`-wrapped per file
     /// (T3 Task 9) so an incremental rung-1/rung-2 rebuild can share every
     /// UNCHANGED file's decl list via a cheap `Arc::clone` instead of
@@ -746,6 +750,7 @@ impl LspSnapshot {
         ctx: ProgramContext,
         workspace_root: &Path,
     ) -> (LspSnapshot, ParsedUnit) {
+        let expression_callers = Arc::new(ctx.expression_callers());
         let ProgramContext {
             snap,
             graph,
@@ -906,6 +911,7 @@ impl LspSnapshot {
             dep_events,
             ws_incoming: incoming,
             ws_publisher_fanout: Arc::new(publisher_fanout),
+            expression_callers,
             decls_by_file,
             decl_by_id,
             dep_lines,
@@ -928,6 +934,13 @@ impl LspSnapshot {
         };
         crate::census_hook::mark("9.publish_snapshot");
         (snapshot, workspace_unit)
+    }
+
+    /// Whether an expression outside a routine may call `id` (ENG-312).
+    #[must_use]
+    pub fn expression_may_call(&self, id: &RoutineNodeId) -> bool {
+        crate::program::resolve::reads::GraphReads::routine(&*self.graph, id)
+            .is_some_and(|r| self.expression_callers.may_call(r))
     }
 
     /// Position lookup: file + 0-based line + UTF-8 byte col → routine whose

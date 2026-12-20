@@ -669,10 +669,22 @@ fn attach_program_calls_with(
     SiteCensus,
 ) {
     use crate::engine::perf_trace as pt;
-    let (calls, census, dataset_ops) = {
+    let (mut calls, census, dataset_ops) = {
         let _s = pt::span("b3", "b3.adapter");
         let body = program.body();
         adapter(body.edge_view(), &body.ctx, &rows, true, abi_rows, demand)
+    };
+    // ENG-312: while the rows still know their nodes.
+    calls.expression_called = {
+        let ctx = &program.body().ctx;
+        let callers = ctx.expression_callers();
+        let nodes = &rows.row_nodes.node_of;
+        let called = rows.workspace.routines.iter().zip(nodes).filter(|(_, n)| {
+            n.as_ref()
+                .and_then(|n| crate::program::resolve::reads::GraphReads::routine(ctx.graph(), n))
+                .is_some_and(|n| callers.may_call(n))
+        });
+        std::sync::Arc::new(called.map(|(r, _)| r.id.clone()).collect())
     };
     // Engine-switch S4.2: the detector event graph, from the same program build;
     // each row's node is `row_nodes.node_of` (#160 step 11b §4.2).
@@ -2325,6 +2337,7 @@ fn convert<'a>(
             background_starts: std::sync::Arc::new(background_starts),
             loaded_only_tables: std::sync::Arc::new(loaded_only_tables),
             platform_sites,
+            expression_called: Default::default(),
         },
         c,
         dataset_ops,

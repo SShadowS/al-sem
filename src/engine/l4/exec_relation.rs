@@ -246,6 +246,7 @@ mod tests {
             background_starts: all_calls.background_starts.clone(),
             loaded_only_tables: all_calls.loaded_only_tables.clone(),
             platform_sites: all_calls.platform_sites.clone(),
+            expression_called: all_calls.expression_called.clone(),
         };
         let mut graph = build_combined_graph(ws, &calls, events);
         let scc = crate::engine::l4::analysis::graph_scc(&graph);
@@ -262,6 +263,7 @@ mod tests {
             background_starts: all_calls.background_starts.clone(),
             loaded_only_tables: all_calls.loaded_only_tables.clone(),
             platform_sites: all_calls.platform_sites.clone(),
+            expression_called: all_calls.expression_called.clone(),
         };
         let no_events = EventGraph::default();
         let half = build_combined_graph(ws, &dep_calls, &no_events);

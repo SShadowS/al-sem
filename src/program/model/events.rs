@@ -131,6 +131,13 @@ impl LostCode {
         self.files.iter().any(|f| f.anywhere)
     }
 
+    /// Whether lost code may call `r`: a `local` routine only from its own object.
+    #[must_use]
+    pub fn may_call(&self, r: &super::workspace::ModelRoutine) -> bool {
+        self.objects.contains(&r.object_id)
+            || (r.access_modifier.as_deref() != Some("local") && self.anywhere())
+    }
+
     /// The files to name beside an `unknown`; `None` when nothing was lost.
     #[must_use]
     pub fn named(&self) -> Option<String> {

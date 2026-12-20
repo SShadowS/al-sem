@@ -2052,6 +2052,9 @@ impl ConeVisitor for Visitor<'_, '_> {
         let d = self.ix.display(self.cx.g, n);
         let what = match ch {
             HiddenChannel::Universal => "the universal hub (a caller of every node)".to_string(),
+            HiddenChannel::Flag("expressionCaller") => {
+                "an expression outside a routine may call it".to_string()
+            }
             HiddenChannel::Flag(f) => f.to_string(),
         };
         // ENG-593: the hub has a caller in lost code; name the file.

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-312 step 1: a routine a page field or property may call is never "not called")
+
+- An expression outside a routine (a page field's or report column's source, a property value
+  such as `Visible = CanSee()`, a table field's `CaptionClass`) makes no call site, so al-sem said
+  "nobody calls it" of a routine only such an expression calls. Now every routine the expression
+  may call is marked, by alc 18.0.41's rules (probed): a name without parentheses calls too, a
+  procedure wins over a field of its name, `this.X()` means the object, `CurrPage.X()` nothing, and
+  where al-sem can't type the receiver every routine of the name that is not `local`. No winner is
+  picked. Query columns and XmlPort elements can't call (alc), so they mark nothing.
+- What reads the mark: the call graph's `hiddenCallers` gets `expressionCaller` (so `tests` and
+  bc-dev-mcp see that static selection is incomplete there); `impact` prints its hidden reasons
+  (`may also run with no call site shown: ...`), which it never printed; `explain`'s callers line
+  and `digest --tests` (`expression-caller`) say a caller may be missing; d14 no longer calls such a
+  routine dead (skip `unseenCaller`), d32, d40 and d66 no longer judge its callers as complete, and
+  a `local` parameter is no longer proven temporary for it. The LSP's "never called" hint and
+  `--analyze`'s `unused_procedure` skip it, and its lens says `references not known`.
+- Step 2 makes these expressions call sites.
+
 ### Fixed (ENG-312: the call graph export dropped the path from a flagged routine to the workspace)
 
 - `alsem graph` kept a routine with `hiddenCallers` but could prune the routines between it and the

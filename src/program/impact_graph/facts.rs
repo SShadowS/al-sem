@@ -105,6 +105,9 @@ pub struct SourceFacts {
     /// node with more than one declaration in the source (`#if` arms, or two
     /// files, none of them split): `graph`'s `otherDeclarations`.
     pub declaration_places: HashMap<RoutineNodeId, Vec<(String, u32, u32)>>,
+    /// ENG-312: the routines an expression outside a routine may call. Set by the graph's
+    /// builders, not by [`extract_source_facts`]: it comes from the whole program.
+    pub expression_callers: crate::program::expression_calls::ExpressionCallers,
 }
 
 /// Read the facts from every unit in `units` (the workspace and the dependency

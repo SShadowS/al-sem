@@ -383,6 +383,12 @@ pub(crate) fn hidden_class(
             true,
             "a subscriber no event edge reaches: its publisher may be raised by a test",
         ),
+        "expressionCaller" => (
+            "expression-caller",
+            true,
+            "an expression outside a routine (a page field's source, a property value) may \
+             call it, and no call site shows that",
+        ),
         // `unmodeledRecordTrigger` is no longer emitted (ENG-15 closed F5).
         _ => ("other", true, "a way to run no site shows"),
     }

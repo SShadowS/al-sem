@@ -1,0 +1,273 @@
+//! ENG-312: which routines an expression outside a routine may call. The rows follow what
+//! alc 18.0.41 binds (probed 2026-12-20).
+
+use crate::lsp::snapshot::LspSnapshot;
+use crate::program::resolve::full::OnDuplicate;
+
+/// `Object.Routine` of every marked routine, sorted.
+fn marked(source: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"id":"e3120000-0000-4000-8000-000000000001","name":"E","publisher":"p","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("A.al"), source).unwrap();
+    let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build");
+    let mut out: Vec<String> = snap
+        .graph
+        .routines
+        .iter()
+        .filter(|r| snap.expression_may_call(&r.id))
+        .map(|r| {
+            let object = snap.graph.object(&r.id.object).expect("its object");
+            format!("{}.{}", object.name, r.name)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The source table, another table, and a codeunit: every routine a row below may mean,
+/// and one beside it that it may not.
+const SHARED: &str = r#"
+table 50100 Src
+{
+    fields { field(1; "No."; Code[20]) { } field(2; Both; Integer) { } }
+    procedure Both(): Integer begin end;
+    procedure OfTable(): Text begin end;
+    local procedure LocalOfTable(): Text begin end;
+    procedure Takes(I: Integer): Text begin end;
+}
+tableextension 50101 SrcExt extends Src { procedure OfTableExt(): Text begin end; }
+table 50102 Other { fields { field(1; A; Integer) { } } procedure OfTable(): Text begin end; }
+codeunit 50103 Helper
+{
+    procedure Help(): Text begin end;
+    local procedure Hidden(): Text begin end;
+    procedure Unused(): Text begin end;
+}
+codeunit 50104 Twin { procedure Help(): Text begin end; }
+"#;
+
+fn page(head: &str, body: &str) -> String {
+    format!(
+        "{SHARED}
+page 50110 Pg
+{{
+    SourceTable = Src;
+    {head}
+    layout {{ area(Content) {{ {body} }} }}
+    var H: Codeunit Helper;
+    local procedure Own(): Text begin end;
+    procedure NotCalled(): Text begin end;
+}}"
+    )
+}
+
+#[test]
+fn a_bare_name_means_the_object_or_its_source_table() {
+    for (source, want) in [
+        // A `local` routine of the page itself, with and without parentheses.
+        ("Own()", "Pg.Own"),
+        ("Own", "Pg.Own"),
+        ("OfTable()", "Src.OfTable"),
+        ("OfTableExt()", "SrcExt.OfTableExt"),
+        // A field and a procedure of one name: alc takes the procedure.
+        ("Both", "Src.Both"),
+        ("Rec.Both", "Src.Both"),
+        ("Rec.OfTable()", "Src.OfTable"),
+        ("this.Own()", "Pg.Own"),
+        ("H.Help()", "Helper.Help"),
+        ("Takes(1)", "Src.Takes"),
+    ] {
+        assert_eq!(
+            marked(&page("", &format!("field(F; {source}) {{ }}"))),
+            [want],
+            "{source}"
+        );
+    }
+    for source in [
+        "Rec.\"No.\"",
+        // Another table's, or its own object's `local` routine, is out of reach.
+        "LocalOfTable()",
+        "H.Hidden()",
+        "this.OfTable()",
+        // Without parentheses only a routine without parameters is meant.
+        "Takes",
+        // alc 18.0.41 refuses these (AL0161).
+        "CurrPage.Own()",
+    ] {
+        assert!(
+            marked(&page("", &format!("field(F; {source}) {{ }}"))).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_receiver_al_sem_cannot_type_means_every_routine_of_the_name() {
+    // A part's page, a call's result: not a `local` one.
+    for source in ["CurrPage.Lines.Page.Help()", "H.Get().Help()"] {
+        assert_eq!(
+            marked(&page("", &format!("field(F; {source}) {{ }}"))),
+            ["Helper.Help", "Twin.Help"],
+            "{source}"
+        );
+    }
+    assert!(
+        marked(&page("", "field(F; CurrPage.Lines.Page.Hidden()) { }")).is_empty(),
+        "a `local` routine of another object"
+    );
+}
+
+#[test]
+fn every_place_is_read() {
+    for (head, body) in [
+        ("DataCaptionExpression = Own();", ""),
+        ("", "field(F; Rec.\"No.\") { Visible = Own() = ''; }"),
+        ("", "group(G) { Editable = Own() = ''; }"),
+        ("", "part(Sub; Pg) { Enabled = Own() = ''; }"),
+    ] {
+        assert_eq!(marked(&page(head, body)), ["Pg.Own"], "{head}{body}");
+    }
+    let action = page("", "").replace(
+        "    var H:",
+        "    actions { area(Processing) { action(Do) { Enabled = Own() = ''; } } }\n    var H:",
+    );
+    assert_eq!(marked(&action), ["Pg.Own"]);
+    // Code in a trigger is a call site, not this.
+    assert!(
+        marked(&page(
+            "",
+            "field(F; Rec.\"No.\") { trigger OnValidate() begin Own(); end; }"
+        ))
+        .is_empty()
+    );
+    let table = "table 50120 Tab
+{
+    fields { field(1; A; Integer) { CaptionClass = Cap(1); } }
+    local procedure Cap(I: Integer): Text begin end;
+}";
+    assert_eq!(marked(table), ["Tab.Cap"]);
+}
+
+#[test]
+fn extensions_see_the_base_and_its_other_extensions() {
+    let with = |source: &str| {
+        format!(
+            "{}
+pageextension 50111 E1 extends Pg {{ procedure OfSibling(): Text begin end; }}
+pageextension 50112 E2 extends Pg
+{{
+    layout {{ modify(F) {{ Visible = {source} = ''; }} }}
+    local procedure OwnOfE2(): Text begin end;
+}}",
+            page("", "field(F; Rec.\"No.\") { }")
+        )
+    };
+    for (source, want) in [
+        ("NotCalled()", "Pg.NotCalled"),
+        ("OfSibling()", "E1.OfSibling"),
+        ("OwnOfE2()", "E2.OwnOfE2"),
+        ("OfTable()", "Src.OfTable"),
+    ] {
+        assert_eq!(marked(&with(source)), [want], "{source}");
+    }
+    assert!(
+        marked(&with("Own()")).is_empty(),
+        "the base's `local` (AL0161)"
+    );
+}
+
+/// A dependency's page calls its own `Help.Label()`. A build that reads no dependency tree
+/// (`LIGHT`, the LSP) shares its tier with `ON_DEMAND` (`--low-mem`): built first, it must
+/// not leave its empty answer in the tier's cell. `FULL` and `ON_DEMAND` mark the routine.
+#[test]
+fn a_build_without_trees_leaves_the_dependency_marks_to_the_next() {
+    use crate::engine::deps::app_package_zip::test_apps;
+    use crate::program::dep_cache::DepCache;
+    use crate::program::profile::BuildProfile;
+    use crate::program::resolve::full::build_context_with;
+    use crate::snapshot::DependencySource;
+    const DEP: &str = "e3120000-0000-4000-8000-0000000000d1";
+    let dir = tempfile::tempdir().unwrap();
+    let packages = dir.path().join(".alpackages");
+    std::fs::create_dir_all(&packages).unwrap();
+    let page = "page 50200 DepPage\n{\n    layout { area(Content) { field(F; H.Label()) { } } }\n    var H: Codeunit DepHelp;\n}\n";
+    let help = "codeunit 50201 DepHelp\n{\n    procedure Label(): Text\n    begin\n    end;\n}\n";
+    let manifest = test_apps::manifest_xml(DEP, "Dep");
+    let symbols =
+        r#"{"Codeunits":[{"Id":50201,"Name":"DepHelp","Methods":[{"Name":"Label","Id":1}]}]}"#;
+    let app = test_apps::build_app(&[
+        ("NavxManifest.xml", manifest.as_bytes()),
+        ("SymbolReference.json", symbols.as_bytes()),
+        ("src/Page.al", page.as_bytes()),
+        ("src/Help.al", help.as_bytes()),
+    ]);
+    std::fs::write(packages.join("probe_Dep_1.0.0.0.app"), app).unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        format!(
+            r#"{{"id":"e3120000-0000-4000-8000-0000000000a2","name":"W","publisher":"p","version":"1.0.0.0","dependencies":[{{"id":"{DEP}","name":"Dep","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("W.al"), "codeunit 50100 W { }\n").unwrap();
+    let cache = DepCache::default();
+    let marked = |profile| {
+        let ctx = build_context_with(
+            dir.path(),
+            DependencySource::Embedded,
+            profile,
+            OnDuplicate::Label,
+            &cache,
+        )
+        .expect("context");
+        let callers = ctx.expression_callers();
+        let label = ctx
+            .graph()
+            .routines
+            .iter()
+            .find(|r| &*r.name == "Label")
+            .expect("precondition: the dependency's Label is a node");
+        callers.may_call(label)
+    };
+    assert!(!marked(BuildProfile::LIGHT), "no tree read, no mark");
+    assert!(marked(BuildProfile::ON_DEMAND), "after a LIGHT build");
+    assert!(marked(BuildProfile::FULL));
+}
+
+#[test]
+fn reports_read_their_dataitems_and_request_page() {
+    let report = |column: &str, control: &str| {
+        format!(
+            "{SHARED}
+report 50130 Rep
+{{
+    dataset {{ dataitem(D; Src) {{ column(C; {column}) {{ }} }} }}
+    requestpage
+    {{
+        SourceTable = Other;
+        layout {{ area(Content) {{ field(R; {control}) {{ }} }} }}
+    }}
+    var H: Codeunit Helper;
+    local procedure Own(): Text begin end;
+}}"
+        )
+    };
+    assert_eq!(marked(&report("Own()", "1")), ["Rep.Own"]);
+    assert_eq!(marked(&report("D.OfTable()", "1")), ["Src.OfTable"]);
+    assert_eq!(marked(&report("H.Help()", "1")), ["Helper.Help"]);
+    assert_eq!(marked(&report("1", "Own()")), ["Rep.Own"]);
+    // Both tables are in scope: no winner is picked.
+    assert_eq!(
+        marked(&report("1", "OfTable()")),
+        ["Other.OfTable", "Src.OfTable"]
+    );
+    // A request page may declare its own `H`: any routine of the name.
+    assert_eq!(
+        marked(&report("1", "H.Help()")),
+        ["Helper.Help", "Twin.Help"]
+    );
+}

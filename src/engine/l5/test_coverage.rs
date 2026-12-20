@@ -78,6 +78,8 @@ pub struct CoverageGraph {
     pub(crate) boundary: BTreeMap<String, BTreeSet<&'static str>>,
     /// subscriber → why it may be out of reach.
     pub(crate) subscriber_facts: BTreeMap<String, SubscriberFacts>,
+    /// Routines an expression outside a routine may call (ENG-312): no edge shows it.
+    pub(crate) expression_called: BTreeSet<String>,
 }
 
 impl CoverageGraph {
@@ -410,6 +412,21 @@ pub fn compute_test_coverage(g: &CoverageGraph, changed: &[ChangedRoutine]) -> T
         });
     }
 
+    // ENG-312: a test that opens a page runs its expressions, and what they call: "no path"
+    // to a routine behind such a call is not known.
+    let mut behind: BTreeSet<&str> = BTreeSet::new();
+    let mut stack: Vec<&str> = g.expression_called.iter().map(String::as_str).collect();
+    while let Some(n) = stack.pop() {
+        if behind.insert(n) {
+            stack.extend(adj.get(n).into_iter().flatten().map(|(to, _)| *to));
+        }
+    }
+    if uncovered.iter().any(|u: &UncoveredItem| {
+        u.reason == UncoveredReason::NoPath && behind.contains(u.stable_id.as_str())
+    }) {
+        reasons.insert("expression-caller");
+    }
+
     // No test was searched from: the block cannot be `complete` (round-1
     // c25 read "complete" with 0 tests considered).
     if g.roots.is_empty() {
@@ -570,6 +587,9 @@ impl CoverageGraph {
         for r in routines() {
             let id = r.stable_routine_id.as_str();
             let dependency = resolved.routine_role(r) == Role::Dependency;
+            if resolved.calls.expression_called.contains(&r.id) {
+                g.expression_called.insert(id.to_string());
+            }
             // The routine's OWN state: a record's reasons are inherited from the
             // whole cone, so they are not read here.
             if r.parse_incomplete {

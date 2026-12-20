@@ -14,7 +14,9 @@
 //!   - NOT on a Test/Tests object,
 //!   - NOT on a property-expression host object (Page / PageExtension / Report /
 //!     XmlPort / Query — whose call graph the resolver does not fully model),
-//!   - NOT itself a reachable root.
+//!   - NOT itself a reachable root,
+//!   - NOT maybe called by an expression outside a routine or by lost code
+//!     (`Model::may_have_unseen_caller`, ENG-312).
 //!
 //! NOTE: al-sem does NOT gate d14 on `parse_incomplete` (unlike d46) — only
 //! `roleOf == primary` and `body_available`. Faithfully reproduced here.
@@ -121,6 +123,10 @@ enum D14Class {
     PropertyExpressionHost,
     /// Itself a reachable root → skip "other".
     Root,
+    /// ENG-312: an expression outside a routine (a page field's source, a
+    /// property value), or code the parser lost, may call it → skip
+    /// "unseenCaller".
+    UnseenCaller,
     /// Provably dead per every d14 criterion — d14 emits a finding.
     Dead,
 }
@@ -167,6 +173,9 @@ fn classify_routine(
     }
     if ctx.reachable_roots.contains(&r.id) {
         return D14Class::Root;
+    }
+    if resolved.may_have_unseen_caller(r) {
+        return D14Class::UnseenCaller;
     }
     D14Class::Dead
 }
@@ -247,6 +256,7 @@ pub fn detect_d14(
     let mut skipped_property_expression_host = 0u64;
     let mut skipped_interface_member = 0u64;
     let mut skipped_interface_member_unknown = 0u64;
+    let mut skipped_unseen_caller = 0u64;
 
     for (r, class) in ws.routines.iter().zip(classify_all(resolved, ctx)) {
         match class {
@@ -274,6 +284,11 @@ pub fn detect_d14(
             D14Class::InterfaceMemberUnknown => {
                 candidates_considered += 1;
                 skipped_interface_member_unknown += 1;
+                continue;
+            }
+            D14Class::UnseenCaller => {
+                candidates_considered += 1;
+                skipped_unseen_caller += 1;
                 continue;
             }
             D14Class::Dead => {
@@ -352,6 +367,7 @@ pub fn detect_d14(
     stats.add_skip("propertyExpressionHost", skipped_property_expression_host);
     stats.add_skip("interfaceMember", skipped_interface_member);
     stats.add_skip("interfaceMemberUnknown", skipped_interface_member_unknown);
+    stats.add_skip("unseenCaller", skipped_unseen_caller);
     Ok(DetectorOutput {
         findings,
         stats,

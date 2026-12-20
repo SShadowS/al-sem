@@ -1000,8 +1000,22 @@ fn lower_object(
     let mut run_objects = Vec::new();
     collect_run_objects(node, source, &mut run_objects);
 
-    // Page actions (pages, page extensions, and a report's request page).
+    // Page actions (pages, page extensions, and a report's request page), and the names
+    // expressions outside the routines may call.
     let mut actions = Vec::new();
+    let mut declared_calls = Vec::new();
+    if matches!(
+        kind,
+        ObjectKind::Page
+            | ObjectKind::PageExtension
+            | ObjectKind::Report
+            | ObjectKind::ReportExtension
+            | ObjectKind::XmlPort
+            | ObjectKind::Table
+            | ObjectKind::TableExtension
+    ) {
+        declared_calls = declared_calls::collect(node, source, object_ctx);
+    }
     if matches!(
         kind,
         ObjectKind::Page
@@ -1046,6 +1060,7 @@ fn lower_object(
         fields,
         keys: keys.members,
         run_objects,
+        declared_calls,
         enum_values,
         actions,
         // A header split across arms; `collect_objects` adds "in an arm".
@@ -6402,6 +6417,9 @@ pub(crate) fn origin_of(n: RawNode) -> Origin {
     )
 }
 
+mod declared_calls;
+#[cfg(test)]
+mod declared_calls_tests;
 mod declared_refs;
 #[cfg(test)]
 mod declared_refs_tests;

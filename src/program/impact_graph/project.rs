@@ -1523,6 +1523,11 @@ impl<'a> Builder<'a> {
             {
                 flags.push("unboundSubscriber");
             }
+            // ENG-312: a page field, a report column or a property may call it, and
+            // such an expression makes no site.
+            if self.inp.facts.expression_callers.may_call(r) {
+                flags.push("expressionCaller");
+            }
             if !flags.is_empty() {
                 out.insert(r.id.clone(), flags);
             }

@@ -2313,6 +2313,7 @@ fn root_block(r: &Value, opts: RenderOpts, hubs: bool) -> Vec<String> {
                 direct_both,
                 if hubs { Reach::Full } else { Reach::Nearest },
             ));
+            out.extend(hidden_line(&up["hidden"]).map(|l| format!("      {l}")));
             // Round-2 n09: "raised by" is the events that raise the routine
             // itself (its own subscriptions); the publishers anywhere among
             // its ancestors are a different count, said so.
@@ -2357,6 +2358,30 @@ fn root_block(r: &Value, opts: RenderOpts, hubs: bool) -> Vec<String> {
         }
     }
     out
+}
+
+/// ENG-312: how many of the ancestors above (the routine itself included) may run in a way
+/// no call site shows, by reason; `None` when none may.
+fn hidden_line(hidden: &Value) -> Option<String> {
+    let reasons: Vec<String> = hidden["byChannel"]
+        .as_object()?
+        .iter()
+        .map(|(channel, n)| {
+            let why = match channel.as_str() {
+                "expressionCaller" => "an expression outside a routine may call it",
+                "unraisedPublisher" => "an event no code here raises",
+                "unboundSubscriber" => "a subscriber of no event here",
+                other => other,
+            };
+            format!("{} ({why})", thousands(n.as_u64().unwrap_or(0) as usize))
+        })
+        .collect();
+    (!reasons.is_empty()).then(|| {
+        format!(
+            "may also run with no call site shown: {}",
+            reasons.join(", ")
+        )
+    })
 }
 
 /// The deleted routines and the schema findings of a before/after answer.

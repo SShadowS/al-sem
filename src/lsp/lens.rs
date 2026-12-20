@@ -60,7 +60,11 @@ pub fn code_lenses(
         let line_count = decl.origin.end.row.saturating_sub(decl.origin.start.row) + 1;
         let ref_count = effective_incoming_count(snap, &decl.id);
 
-        let title = format_lens_title(ref_count, complexity, line_count, parameter_count, cfg);
+        let mut title = format_lens_title(ref_count, complexity, line_count, parameter_count, cfg);
+        // ENG-312: an expression outside a routine makes no reference al-sem can count.
+        if ref_count == 0 && snap.expression_may_call(&decl.id) {
+            title = title.replacen("0 references", "references not known", 1);
+        }
         let object_name = object_name_for(&snap.graph, &decl.id.object).unwrap_or("Unknown");
 
         out.push(CodeLens {
