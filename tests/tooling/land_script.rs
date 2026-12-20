@@ -8,6 +8,9 @@ use crate::git;
 use std::path::{Path, PathBuf};
 
 const LAND: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/land");
+/// ⟨TLS-412⟩ A line of the fixture's private source (40+ characters): a landing that
+/// copies it is refused before any push.
+const PRIVATE_LINE: &str = "the fixture's private routine body, never to be published";
 
 struct Repo {
     _dir: tempfile::TempDir,
@@ -237,6 +240,10 @@ impl Repo {
             // ⟨TLS-228⟩ A shared grammar clone of its own, and land's checkout.
             .env("TREE_SITTER_AL_PATH", self.grammar())
             .env("LAND_GRAMMAR", self.land_grammar())
+            // ⟨TLS-412⟩ The privacy scan's folders (the fixture's own; never this host's).
+            .env("ALSEM_PRIVACY_DIR", self.root.join("privacy"))
+            .env("ALSEM_PRIVACY_DO", self.root.join("private-do"))
+            .env("ALSEM_PRIVACY_CDO", self.root.join("private-cdo"))
             .env("STUB_LOG", self.root.join("calls"));
         for (k, v) in env {
             cmd.env(k, v);
@@ -455,6 +462,22 @@ fn repo() -> Repo {
             std::os::unix::fs::symlink(e.path(), r.scripts().join(e.file_name())).unwrap();
         }
     }
+    // ⟨TLS-412⟩ land's privacy scan (before any push) reads private folders of its own:
+    // an empty partner list, one private source file, and a public snapshot of it.
+    std::fs::create_dir_all(r.root.join("privacy")).unwrap();
+    std::fs::write(r.root.join("privacy/partners.txt"), "# none\n").unwrap();
+    std::fs::write(r.root.join("privacy/owners.txt"), "OWN\n").unwrap();
+    for (d, extra) in [
+        ("private-do", "codeunit 50101 \"Unreleased Helper\" { }\n"),
+        ("private-cdo", ""),
+    ] {
+        std::fs::create_dir_all(r.root.join(d)).unwrap();
+        std::fs::write(
+            r.root.join(d).join("Main.Codeunit.al"),
+            format!("codeunit 50100 \"Released Main\"\n{{\n    // {PRIVATE_LINE}\n}}\n{extra}"),
+        )
+        .unwrap();
+    }
     let gate = r.scripts().join("cdo-gate");
     crate::gate_scripts::own_owner_yes_folder(&gate, &r.root.join("bin"));
     std::fs::write(
@@ -572,6 +595,55 @@ fn land_never_passes_the_remote_switch_on() {
             && calls.iter().any(|c| c == "remote=unset"),
         "{calls:?}: {text}"
     );
+}
+
+/// ⟨TLS-412⟩ A landing that would publish text the privacy scan refuses (here a copied
+/// private line) stops before any gate or push with `--push` (and `--gh-ci`, which
+/// pushes landing/*); a scan that cannot run refuses too. Without either nothing is
+/// published, so nothing is scanned and the gates run.
+#[test]
+fn land_scans_what_it_would_publish_before_any_push() {
+    let r = repo();
+    // The private file's whole line (its `//` included): the rule matches whole lines.
+    let leak = format!("notes\n    // {PRIVATE_LINE}\n");
+    r.branch("tools/tls-412-leak", &[("leak.txt", leak.as_bytes())]);
+    let before = r.remote_branches();
+    let (code, text) = r.land(&["--push", "tools/tls-412-leak"], &[]);
+    assert_ne!(code, Some(0), "{text}");
+    assert!(
+        // The branch's commit and land's merge commit each add the line.
+        text.contains("the privacy scan found text that may not be published ("),
+        "{text}"
+    );
+    assert!(text.contains("nothing pushed"), "{text}");
+    assert!(
+        !text.contains(PRIVATE_LINE),
+        "the scan never prints the text: {text}"
+    );
+    assert!(r.calls().is_empty(), "no gate ran: {:?}", r.calls());
+    assert_eq!(r.remote_branches(), before);
+
+    // A scan that cannot run (no partner list) refuses as well.
+    r.reset_calls();
+    let (code, text) = r.land(
+        &["--push", "tools/tls-58-x"],
+        &[(
+            "ALSEM_PRIVACY_DIR",
+            r.root.join("no-privacy").to_str().unwrap(),
+        )],
+    );
+    assert_ne!(code, Some(0), "{text}");
+    assert!(
+        text.contains("the privacy scan could not run (exit 2"),
+        "{text}"
+    );
+    assert!(r.calls().is_empty(), "{:?}", r.calls());
+
+    // No --push: nothing is published, so the leak is no refusal here.
+    r.reset_calls();
+    let (code, text) = r.land(&["tools/tls-412-leak"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("privacy scan"), "{text}");
 }
 
 /// ⟨TLS-190⟩ A step's VOID (exit 66 AND that script's own line: `ci-steps:
@@ -986,6 +1058,7 @@ fn land_mem_wait_across_a_suspend(delay_s: u64, naps_s: &[u64], gave_up_s: u64) 
             "cdo-slot",
             "awake-clock",
             "mem-floor",
+            "gh-run",
             "gate-env",
         ],
     );
@@ -1123,6 +1196,7 @@ fn land_without_its_clock_helper_still_helps_and_predicts() {
             "changelog-merge",
             "cdo-slot",
             "mem-floor",
+            "gh-run",
             "gate-env",
         ],
     );
@@ -3241,6 +3315,9 @@ fn land_publishes_only_what_ci_steps_itself_would_record() {
         "awake-clock",
         "mem-floor",
         "gate-env",
+        // TLS-412: land sources it, and runs privacy-scan before a push.
+        "gh-run",
+        "privacy-scan",
     ] {
         let from = r.scripts().join(f);
         if f == "land" {
@@ -3853,6 +3930,21 @@ fn land_gh_ci_refuses_a_landing_that_changes_ci_yml() {
         r.gh_calls()
     );
     assert!(r.remote_branches().is_empty());
+
+    // ⟨TLS-412⟩ The reusable workflow ci.yml calls runs from the branch too.
+    let r = repo();
+    r.branch(
+        "tools/tls-62-suite",
+        &[(".github/workflows/suite.yml", b"name: weaker\n")],
+    );
+    let (code, text) = r.gh_land(&["tools/tls-62-suite"], GH_LIST, &[GH_GREEN], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("FAIL at ci-yml"), "{text}");
+    assert!(
+        r.gh_calls().iter().all(|c| !c.contains("workflow run")),
+        "{:?}",
+        r.gh_calls()
+    );
 }
 
 /// ⟨TLS-322⟩ What a dispatch would run is judged against origin's master, on every host:

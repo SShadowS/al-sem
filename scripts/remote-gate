@@ -177,6 +177,22 @@ gtop="$(git -C "$grammar" rev-parse --show-toplevel 2>/dev/null)" || gtop=""
 gsha="$(git -C "$grammar" rev-parse --verify HEAD)" || local_run "cannot read the grammar's commit in $grammar"
 gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run "git status failed in $grammar"
 [[ -z "$gst" ]] || local_run "the grammar clone $grammar has uncommitted changes"
+# ⟨TLS-412⟩ ALSEM_REMOTE_GATE=gh: GitHub first (scripts/gh-gate) for `test` and `task` run
+# from ci-steps; its 75 (no GitHub run could start) goes on to the laptop below; any other
+# exit is the run's own, receipt and count file written by gh-gate. Not for --commit
+# (merge-and-push's own gate stays the laptop's) nor `untimed`.
+if [[ "${ALSEM_REMOTE_GATE:-}" == gh && -z "$commit" ]]; then
+    gh_request=""
+    case "$request" in
+        run-test) gh_request=run-test ;;
+        "run-task task") gh_request=task ;;
+    esac
+    if [[ -n "$gh_request" ]]; then
+        grc=0
+        "$(dirname "$0")/gh-gate" "$sha" "$claim" "$gsha" "$gh_request" "$receipt" ${count_file:+"$count_file"} || grc=$?
+        ((grc == 75)) || exit "$grc"
+    fi
+fi
 # (An assume-unchanged or skip-worktree entry: ci-steps' remote_attempt runs locally
 # before it starts this, TLS-291 item 2; its hidden_flags is the one check.)
 tmp="$(mktemp -d)" || local_run "no temp folder (mktemp -d failed)"

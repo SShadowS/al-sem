@@ -1,0 +1,75 @@
+# shellcheck shell=bash
+# cdo-slot-guard: none
+# scripts/gh-run — ⟨TLS-412⟩ sourced by land (--gh-ci) and remote-gate (the GitHub gate),
+# not run: the one copy of the GitHub Actions calls both make (dispatch, find a run by
+# its exact title, judge it, cancel it, delete a pushed ref under a lease).
+#
+# The caller sets, before any call:
+#   ghr_call_s   seconds each gh or git call may take (timeout -k 5)
+#   ghr_log      the file gh's stderr is appended to
+# Descriptors 7, 8 and 9 are closed for every call (land holds its locks on them).
+# Results come back in ghr_* variables; every function returns 1 when gh failed or
+# answered something it could not read, and sets nothing then that a caller may trust.
+
+# ghr_call <gh args...>: one gh call, bounded.
+ghr_call() {
+    timeout -k 5 "$ghr_call_s" gh "$@" 2>>"$ghr_log" 7>&- 8>&- 9>&-
+}
+
+# ghr_find <workflow file> <branch> <head sha> <title>: the workflow_dispatch runs of
+# <workflow file> on <branch>. ghr_ids: the ids of those for <head sha> whose title is
+# exactly <title> (a run someone else dispatched has another title); ghr_other: the
+# rest, said for the log. (land: the landing branch and the landed commit; the gate:
+# master and master's commit at dispatch, the title carrying the run's nonce.)
+ghr_find() {
+    local ghr_out
+    ghr_out=$(ghr_call run list --workflow "$1" --branch "$2" --event workflow_dispatch \
+        --json databaseId,headSha,displayTitle --limit 50) || return 1
+    ghr_ids=$(jq -r --arg s "$3" --arg t "$4" \
+        '.[] | select(.headSha == $s and .displayTitle == $t) | .databaseId' <<<"$ghr_out") || return 1
+    ghr_other=$(jq -r --arg s "$3" --arg t "$4" \
+        '[.[] | select(.headSha != $s or .displayTitle != $t)
+          | "\(.databaseId) for \(.headSha[0:8]) \"\(.displayTitle)\""] | join(", ")' <<<"$ghr_out") || return 1
+}
+
+# ghr_judge <run id> <head sha> <title> <required job>...: one look at the run.
+# ghr_state pending, green or red, ghr_why, ghr_url, ghr_attempt. Green only for a run
+# on <head sha> titled exactly <title>, completed, success, with every required job
+# present (by name: a job with no `name:` key reports its id) and every job a success,
+# except the jobs named in the caller's ghr_skippable (space-separated; default none),
+# which may also be "skipped" (gate.yml's task-lint on a `test` request).
+ghr_judge() {
+    local ghr_rid=$1 ghr_sha=$2 ghr_title=$3 ghr_out
+    shift 3
+    ghr_out=$(ghr_call run view "$ghr_rid" --json headSha,displayTitle,status,conclusion,jobs,url,attempt) || return 1
+    ghr_state="" ghr_why="" ghr_url="" ghr_attempt=""
+    IFS=$'\t' read -r ghr_state ghr_why ghr_url ghr_attempt < <(jq -r --arg s "$ghr_sha" --arg t "$ghr_title" \
+        --arg skip " ${ghr_skippable:-} " --arg want "$(printf '%s\n' "$@")" '
+        def ok: .conclusion == "success"
+            or (.conclusion == "skipped" and (.name as $n | $skip | contains(" " + $n + " ")));
+        def missing: [($want | split("\n")[] | select(length > 0)) as $j | select(any(.jobs[]; .name == $j) | not) | $j];
+        (if .headSha != $s then ["red", "the run is for \(.headSha), not \($s)"]
+         elif .displayTitle != $t then ["red", "the run is \"\(.displayTitle)\", not \"\($t)\""]
+         elif .status != "completed" then ["pending", .status]
+         elif .conclusion != "success" then ["red", .conclusion]
+         elif (missing | length > 0) then ["red", "it has no job " + (missing | join(", "))]
+         elif any(.jobs[]; ok | not) then
+             ["red", "job " + ([.jobs[] | select(ok | not) | "\(.name) \(.conclusion)"] | join(", "))]
+         else ["green", "success"] end) + [.url, (.attempt | tostring)] | @tsv' <<<"$ghr_out") || return 1
+    [[ -n "$ghr_state" ]]
+}
+
+# ghr_delete_ref <git dir> <remote> <full ref> <sha>: delete the ref this run pushed,
+# only while it still points at <sha> (the lease). Returns 0 deleted, 2 the remote
+# has no such ref (the push made none), 1 kept (a failed delete, or the answer lost).
+ghr_delete_ref() {
+    local ghr_there
+    if timeout -k 5 "$ghr_call_s" git -C "$1" push --quiet --delete --force-with-lease="$3:$4" \
+        "$2" "$3" >>"$ghr_log" 2>&1 7>&- 8>&- 9>&-; then
+        return 0
+    fi
+    if ghr_there=$(timeout -k 5 "$ghr_call_s" git -C "$1" ls-remote "$2" "$3" 7>&- 8>&- 9>&-) && [[ -z "$ghr_there" ]]; then
+        return 2
+    fi
+    return 1
+}

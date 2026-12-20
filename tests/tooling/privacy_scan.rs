@@ -1,0 +1,472 @@
+//! ⟨TLS-412⟩ `scripts/privacy-scan <base> <sha>`: every commit from base to sha may be
+//! published (0), carries something that may not (1), or cannot be judged (2). Each
+//! rule has a hit and a near miss, on a scratch repo and scratch private folders (two
+//! private roots, a released snapshot, partner and owner lists, a path list); a hit
+//! names where, never the text. The owner names here are made up (`OWN`, all capitals:
+//! that case only; `Northwind Traders`: any case).
+//!
+//! Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls412/proofs.md.
+
+use std::path::{Path, PathBuf};
+
+const SCAN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/privacy-scan");
+/// 40+ characters once whitespace is folded: a copied line.
+const PRIVATE: &str = "SalesHeader.CalcFields(\"Amount Including VAT\", \"Amount\");";
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+    base: String,
+}
+
+fn write(p: &Path, text: &str) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let repo = root.join("repo");
+        write(
+            &root.join("privacy/partners.txt"),
+            "# partners\nAcme Partner\n",
+        );
+        write(
+            &root.join("privacy/owners.txt"),
+            "# owners\nOWN\nNorthwind Traders\n",
+        );
+        // paths.txt names the same folders the settings do (its own test unsets them).
+        write(
+            &root.join("privacy/paths.txt"),
+            &format!(
+                "private={}\nprivate={}\npublic={}\n",
+                root.join("do1").display(),
+                root.join("do2").display(),
+                root.join("cdo").display()
+            ),
+        );
+        // Two private roots; the released snapshot has the first object only.
+        write(
+            &root.join("do1/src/Sales/Posting.Codeunit.al"),
+            &format!(
+                "codeunit 50100 \"Released Posting\"\n{{\n        {PRIVATE}\n    short line;\n}}\n"
+            ),
+        );
+        write(
+            &root.join("do2/Hidden.Table.al"),
+            "table 50200 \"Unreleased Ledger\"\n{\n}\n",
+        );
+        write(
+            &root.join("cdo/Posting.Codeunit.al"),
+            "codeunit 50100 \"Released Posting\"\n{\n}\n",
+        );
+        write(&repo.join("README.txt"), "start\n");
+        crate::git::run(&repo, &["init", "-q", "-b", "master"]);
+        crate::git::run(&repo, &["add", "."]);
+        crate::git::run(&repo, &["commit", "-q", "-m", "base"]);
+        let base = crate::git::run(&repo, &["rev-parse", "HEAD"]);
+        let base = String::from_utf8_lossy(&base.stdout).trim().to_string();
+        Fixture {
+            _dir: dir,
+            root,
+            repo,
+            base,
+        }
+    }
+
+    /// One commit writing `files` (path, text) with `message`.
+    fn commit(&self, files: &[(&str, &[u8])], message: &str) {
+        for (p, bytes) in files {
+            let p = self.repo.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        crate::git::run(&self.repo, &["add", "-A"]);
+        crate::git::run(
+            &self.repo,
+            &["commit", "-q", "--allow-empty", "-m", message],
+        );
+    }
+
+    /// (exit, stdout + stderr) of a scan from base to HEAD.
+    fn scan(&self, env: &[(&str, &str)]) -> (Option<i32>, String) {
+        let do_roots = format!(
+            "{}:{}",
+            self.root.join("do1").display(),
+            self.root.join("do2").display()
+        );
+        let mut cmd = crate::clean_env::command("python3");
+        cmd.arg(SCAN)
+            .args([self.base.as_str(), "HEAD"])
+            .current_dir(&self.repo)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("ALSEM_PRIVACY_DIR", self.root.join("privacy"))
+            .env("ALSEM_PRIVACY_DO", do_roots)
+            .env("ALSEM_PRIVACY_CDO", self.root.join("cdo"));
+        // An empty value unsets the setting.
+        for (k, v) in env {
+            if v.is_empty() {
+                cmd.env_remove(k);
+            } else {
+                cmd.env(k, v);
+            }
+        }
+        let out = cmd.output().expect("python3 runs");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.code(), text)
+    }
+}
+
+/// (label, files to commit, commit message, the scan's exit, the rule a hit names).
+type Case<'a> = (&'a str, Vec<(&'a str, Vec<u8>)>, &'a str, i32, &'a str);
+
+/// Each case: one commit, then the scan's exit and, for a hit, the rule it names.
+#[test]
+fn each_rule_hits_and_its_near_miss_passes() {
+    let indented = format!("fn x() {{\n\t\t{}\n}}\n", PRIVATE.replace(' ', "   "));
+    let cases: Vec<Case> = vec![
+        ("clean", vec![("a.txt", b"hello\n".to_vec())], "c", 0, ""),
+        // A copied line, re-indented and re-spaced: still a copy.
+        (
+            "source",
+            vec![("a.rs", indented.clone().into_bytes())],
+            "c",
+            1,
+            "a.rs:2: source",
+        ),
+        // A copied line under 40 characters is no copy.
+        (
+            "short",
+            vec![("a.rs", b"short line;\n".to_vec())],
+            "c",
+            0,
+            "",
+        ),
+        // A DO file's path, or its .al file name anywhere.
+        (
+            "path",
+            vec![("src/Sales/Posting.Codeunit.al", b"x\n".to_vec())],
+            "c",
+            1,
+            "path",
+        ),
+        (
+            "name",
+            vec![("tests/fixtures/posting.codeunit.al", b"x\n".to_vec())],
+            "c",
+            1,
+            "path",
+        ),
+        // Names git's patch header mangles: an empty new file (no `+++` line at all), a name
+        // with a space (a trailing tab there) and a non-ASCII one (quoted there).
+        (
+            "empty file",
+            vec![("tests/fixtures/posting.codeunit.al", Vec::new())],
+            "c",
+            1,
+            "path",
+        ),
+        (
+            "space",
+            vec![("my notes.rs", indented.clone().into_bytes())],
+            "c",
+            1,
+            "my notes.rs:2: source",
+        ),
+        (
+            "non-ascii",
+            vec![("nøtes.rs", indented.clone().into_bytes())],
+            "c",
+            1,
+            "nøtes.rs:2: source",
+        ),
+        // ⟨sol r2⟩ An added line whose text starts `++ ` shows as `+++ ...` in the patch: it
+        // is scanned, and the lines after it too.
+        (
+            "plus-plus",
+            vec![(
+                "n.md",
+                b"++ /dev/null\nfor ACME PARTNER only\n++ b/other\n".to_vec(),
+            )],
+            "c",
+            1,
+            "n.md:2: partner",
+        ),
+        (
+            "plus-plus-self",
+            vec![("n.md", b"x\n++ for ACME PARTNER only\n".to_vec())],
+            "c",
+            1,
+            "n.md:2: partner",
+        ),
+        // An object only DO has (not released): a hit, whole word, any case.
+        (
+            "unreleased",
+            vec![("n.md", b"the \"unreleased ledger\" table\n".to_vec())],
+            "c",
+            1,
+            "name",
+        ),
+        (
+            "released",
+            vec![("n.md", b"the \"Released Posting\" codeunit\n".to_vec())],
+            "c",
+            0,
+            "",
+        ),
+        (
+            "partner",
+            vec![("n.md", b"for ACME PARTNER only\n".to_vec())],
+            "c",
+            1,
+            "partner",
+        ),
+        // A count of the customer's findings near its name; ratios and edges are fine.
+        (
+            "count",
+            vec![("notes.md", b"- d43: 12 findings on OWN\n".to_vec())],
+            "c",
+            1,
+            "count",
+        ),
+        (
+            "count-near",
+            vec![("notes.md", b"- on OWN:\n- 12 findings went\n".to_vec())],
+            "c",
+            1,
+            "count",
+        ),
+        (
+            "ratio",
+            vec![("notes.md", b"- instructions x0.93 on OWN, 41 s\n".to_vec())],
+            "c",
+            0,
+            "",
+        ),
+        (
+            "edges",
+            vec![(
+                "notes.md",
+                b"- OWN: unknown 12 edges in 3 resolved routines\n".to_vec(),
+            )],
+            "c",
+            0,
+            "",
+        ),
+        (
+            "no-owner",
+            vec![("notes.md", b"- 12 findings on a fixture\n".to_vec())],
+            "c",
+            0,
+            "",
+        ),
+        // An all-capitals owner name matches in that case only.
+        (
+            "owner-case",
+            vec![("notes.md", b"- 12 findings in own code\n".to_vec())],
+            "c",
+            0,
+            "",
+        ),
+        (
+            "card-ids",
+            vec![(
+                "notes.md",
+                b"- TLS-405, ENG-743/744 files on OWN\n".to_vec(),
+            )],
+            "c",
+            0,
+            "",
+        ),
+        (
+            "message",
+            vec![],
+            "fix: 7 findings fewer on northwind traders",
+            1,
+            "message line 1: count",
+        ),
+        (
+            "binary",
+            vec![("b.bin", vec![0, 1, 2, 0, 255])],
+            "c",
+            1,
+            "binary",
+        ),
+    ];
+    for (label, files, message, want, rule) in cases {
+        let f = Fixture::new();
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (*p, b.as_slice())).collect();
+        f.commit(&files, message);
+        let (code, text) = f.scan(&[]);
+        assert_eq!(code, Some(want), "{label}: {text}");
+        if want == 1 {
+            assert!(
+                text.lines()
+                    // `<where>: <rule> (<why>)`: the rule word in place, not anywhere
+                    // (a path hit says "file name").
+                    .any(
+                        |l| l.starts_with("privacy-scan: HIT ") && l.contains(&format!("{rule} ("))
+                    ),
+                "{label}: no HIT naming {rule:?}: {text}"
+            );
+            assert!(text.contains("REFUSED"), "{label}: {text}");
+        }
+        // Never the text itself.
+        for secret in [PRIVATE, "Unreleased Ledger", "Acme Partner"] {
+            assert!(
+                !text.to_lowercase().contains(&secret.to_lowercase()),
+                "{label}: {text}"
+            );
+        }
+    }
+}
+
+/// A deleted binary publishes nothing new.
+#[test]
+fn a_deleted_binary_is_no_hit() {
+    let f = Fixture::new();
+    std::fs::write(f.repo.join("b.bin"), [0u8, 1, 2, 0, 255]).unwrap();
+    crate::git::run(&f.repo, &["add", "b.bin"]);
+    crate::git::run(&f.repo, &["commit", "-q", "-m", "c"]);
+    let f2_base = crate::git::run(&f.repo, &["rev-parse", "HEAD"]);
+    let base = String::from_utf8_lossy(&f2_base.stdout).trim().to_string();
+    crate::git::run(&f.repo, &["rm", "-q", "b.bin"]);
+    crate::git::run(&f.repo, &["commit", "-q", "-m", "drop"]);
+    let f = Fixture { base, ..f };
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(0), "{text}");
+}
+
+/// ⟨sol r2⟩ What a push publishes beyond the message and the files: the author and committer
+/// identities, and the real objects behind any local `refs/replace/` stand-in.
+#[test]
+fn identities_and_replaced_objects_are_scanned() {
+    // (role, committer name, author): each identity alone carries the name.
+    for (label, committer, author) in [
+        ("author", "Plain", "ACME PARTNER <a@example.invalid>"),
+        ("committer", "ACME PARTNER", "Plain <p@example.invalid>"),
+    ] {
+        let f = Fixture::new();
+        std::fs::write(f.repo.join("a.txt"), "hello\n").unwrap();
+        crate::git::run(&f.repo, &["add", "a.txt"]);
+        let committer = format!("user.name={committer}");
+        let author = format!("--author={author}");
+        crate::git::run(
+            &f.repo,
+            &["-c", &committer, "commit", "-q", &author, "-m", "c"],
+        );
+        let (code, text) = f.scan(&[]);
+        assert_eq!(code, Some(1), "{label}: {text}");
+        assert!(
+            text.contains(&format!(" {label}: partner (")),
+            "{label}: {text}"
+        );
+        assert!(
+            !text.to_lowercase().contains("acme partner"),
+            "{label}: {text}"
+        );
+    }
+
+    // A private commit replaced locally by a clean one: the scan reads the private one, as the
+    // push sends it.
+    let f = Fixture::new();
+    f.commit(&[("n.md", b"for ACME PARTNER only\n")], "c");
+    let private = crate::git::run(&f.repo, &["rev-parse", "HEAD"]);
+    let private = String::from_utf8_lossy(&private.stdout).trim().to_string();
+    crate::git::run(&f.repo, &["reset", "-q", "--hard", f.base.as_str()]);
+    f.commit(&[("n.md", b"hello\n")], "c");
+    let clean = crate::git::run(&f.repo, &["rev-parse", "HEAD"]);
+    let clean = String::from_utf8_lossy(&clean.stdout).trim().to_string();
+    crate::git::run(&f.repo, &["replace", private.as_str(), clean.as_str()]);
+    crate::git::run(&f.repo, &["reset", "-q", "--hard", private.as_str()]);
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(1), "replaced: {text}");
+    assert!(text.contains("n.md:1: partner ("), "replaced: {text}");
+}
+
+/// What it cannot judge, it refuses (2): fail closed.
+#[test]
+fn it_refuses_what_it_cannot_judge() {
+    let f = Fixture::new();
+    f.commit(&[("a.txt", b"hello\n")], "c");
+    let inside = f.repo.join("priv");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(inside.join("partners.txt"), "").unwrap();
+    // A privacy folder with no owner list, and one whose list names nothing.
+    let (no_owners, empty_owners) = (f.root.join("p-no-owners"), f.root.join("p-empty-owners"));
+    write(&no_owners.join("partners.txt"), "");
+    write(&empty_owners.join("partners.txt"), "");
+    write(&empty_owners.join("owners.txt"), "# none\n");
+    for (env, why) in [
+        (
+            ("ALSEM_PRIVACY_DIR", f.root.join("nowhere")),
+            "no partner list",
+        ),
+        (
+            ("ALSEM_PRIVACY_DIR", inside.clone()),
+            "inside the repository",
+        ),
+        (("ALSEM_PRIVACY_DIR", no_owners), "no owner list"),
+        (("ALSEM_PRIVACY_DIR", empty_owners), "names nothing"),
+        (
+            ("ALSEM_PRIVACY_CDO", f.root.join("nowhere")),
+            "no released snapshot folder",
+        ),
+        (
+            (
+                "ALSEM_PRIVACY_DO",
+                f.root.join("do1").join("..").join("nowhere"),
+            ),
+            "no private source folder",
+        ),
+        (("ALSEM_PRIVACY_DO", f.root.join("privacy")), "no .al file"),
+    ] {
+        let (code, text) = f.scan(&[(env.0, env.1.to_str().unwrap())]);
+        assert_eq!(code, Some(2), "{env:?}: {text}");
+        assert!(text.contains(why), "{env:?}: {text}");
+        assert!(text.contains("nothing may be pushed"), "{env:?}: {text}");
+    }
+}
+
+/// With the settings unset the folders come from paths.txt, and DO_WS adds a private
+/// root: an object only DO_WS's root declares is unreleased only when DO_WS is read.
+#[test]
+fn paths_txt_and_do_ws_name_the_private_roots() {
+    let f = Fixture::new();
+    f.commit(&[("n.md", b"the Unreleased Ledger table\n")], "c");
+    let unset = [("ALSEM_PRIVACY_DO", ""), ("ALSEM_PRIVACY_CDO", "")];
+    // paths.txt names both roots: a hit.
+    let (code, text) = f.scan(&unset);
+    assert_eq!(code, Some(1), "{text}");
+    // Only the first root there: the name is no private name.
+    write(
+        &f.root.join("privacy/paths.txt"),
+        &format!(
+            "private={}\npublic={}\n",
+            f.root.join("do1").display(),
+            f.root.join("cdo").display()
+        ),
+    );
+    let (code, text) = f.scan(&unset);
+    assert_eq!(code, Some(0), "{text}");
+    // DO_WS adds the second.
+    let do2 = f.root.join("do2");
+    let (code, text) = f.scan(&[unset[0], unset[1], ("DO_WS", do2.to_str().unwrap())]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(": name ("), "{text}");
+    // No public= line: refused.
+    write(
+        &f.root.join("privacy/paths.txt"),
+        &format!("private={}\n", f.root.join("do1").display()),
+    );
+    let (code, text) = f.scan(&unset);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no released snapshot"), "{text}");
+}

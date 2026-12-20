@@ -155,7 +155,7 @@ def declared_test_hooks() -> tuple[str, ...]:
 # TARGET_HEAL_TEST=1); land refuses to start with one set.
 # MERGE_AND_PUSH_TEST_ (TLS-299): merge-and-push's declared test hook (a step after its master swap;
 # refused on the real repository); land refuses to start with one set.
-GATE_ENV_PREFIXES = ("ALSEM_BUILD_HOST_", "ALSEM_IR_CACHE", "ALSEM_REMOTE_GATE", "ALSEM_SPEED_", "ALSEM_TEST_", "CDO_", "CHECK_GOLDENS_", "CI_STEPS_", "CS_",
+GATE_ENV_PREFIXES = ("ALSEM_BUILD_HOST_", "ALSEM_GH_GATE_", "ALSEM_IR_CACHE", "ALSEM_PRIVACY_", "ALSEM_REMOTE_GATE", "ALSEM_SPEED_", "ALSEM_TEST_", "CDO_", "CHECK_GOLDENS_", "CI_STEPS_", "CS_",
                      "INSTR_COUNT_", "LAND_", "MERGE_AND_PUSH_TEST_", "MERGE_EXPECT_", "PERF_PROBE_", "PRUNE_WORKTREES_", "REGEN_",
                      "REMINT_", "TARGET_HEAL_") + script_tuple("cdo-speed", "BUILD_ENV_PREFIXES")
 # ALSEM_BUILD_HOST_ (TLS-414): scripts/build-host's test hooks (its wait, memory floor and output folder).
@@ -168,6 +168,9 @@ GATE_ENV_PREFIXES = ("ALSEM_BUILD_HOST_", "ALSEM_IR_CACHE", "ALSEM_REMOTE_GATE",
 # what counts as HOT, never the limits; cdo-speed refuses values outside 40-100 C and 0-3600 s and logs the
 # ones it uses. Its stand-in zone folder, CDO_SPEED_THERMAL_DIR, is a test hook (cdo-speed's TEST_HOOKS), which
 # cdo-speed itself also refuses outside a test.
+# ALSEM_PRIVACY_ (TLS-412): privacy-scan's private folders (the privacy list, the DO checkouts, the CDO
+# snapshot); they decide what land and gh-gate may publish. ALSEM_GH_GATE_ (TLS-412): gh-gate's time cap,
+# run-find wait and poll interval (its `# test-hooks:` line), so land refuses them.
 # RUNNER_ENVIRONMENT (TLS-316): `github-hosted` with GITHUB_ACTIONS=true selects the hosted-runner mode
 # (build-entry: no slot checks; target_heal.py: no boot rule); neither does alone.
 # CDO_SLOT_TEST_GIT_TIMEOUT_S (TLS-349): the copy check's git timeout, shortened by tests; named for the record

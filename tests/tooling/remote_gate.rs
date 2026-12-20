@@ -1878,6 +1878,13 @@ exit 0"#,
             format!("gh-ci {when} run=7 attempt=1 sha=@SHA@ grammar=@G@\n"),
             "already passed GitHub CI (land --gh-ci)",
         ),
+        // ⟨TLS-412⟩ The GitHub gate's task (gate.yml).
+        (
+            format!(
+                "gh-gate {when} run=77 attempt=1 sha=@SHA@ tree=@TREE@ grammar=@G@ request=task\n"
+            ),
+            "already passed 'ci-steps task' on GitHub (gate.yml)",
+        ),
     ]
     .iter()
     .enumerate()
@@ -1889,7 +1896,10 @@ exit 0"#,
             "{record:?}: {text}"
         );
     }
-    const NONE: &str = "it is none of the trusted forms (a laptop task, land's all, gh-ci)";
+    const NONE: &str =
+        "it is none of the trusted forms (a laptop task, land's all, gh-ci, gh-gate)";
+    let gh_gate =
+        format!("gh-gate {when} run=77 attempt=1 sha=@SHA@ tree=@TREE@ grammar=@G@ request=task\n");
     const ONE: &str = "it is not one whole line";
     const MERGED: &str = "its commit or tree is not the merged tree";
     for (n, (record, why)) in [
@@ -1941,6 +1951,18 @@ exit 0"#,
             "its grammar cccccccc is not",
         ),
         (format!("gh-ci {when}\n"), NONE),
+        // ⟨TLS-412⟩ gh-gate: only a task, of the merged tree, with this grammar.
+        (gh_gate.replace("request=task", "request=run-test"), NONE),
+        (gh_gate.replace(" run=77", ""), NONE),
+        (gh_gate.replace("sha=@SHA@", "sha=@OLD@"), MERGED),
+        (
+            gh_gate.replace("tree=@TREE@", &format!("tree={}", "d".repeat(40))),
+            MERGED,
+        ),
+        (
+            gh_gate.replace("grammar=@G@", &format!("grammar={}", "c".repeat(40))),
+            "its grammar cccccccc is not",
+        ),
         // Not one whole line.
         (String::new(), ONE),
         (task.trim_end().to_string(), ONE),
@@ -1950,7 +1972,7 @@ exit 0"#,
     .iter()
     .enumerate()
     {
-        let (tree, record, text) = forged(n + 3, record);
+        let (tree, record, text) = forged(n + 4, record);
         assert!(
             text.contains(&format!(
                 "the gate-passed record for {tree} is not trusted: {why}"
@@ -3865,7 +3887,7 @@ fn gate_build_without_flock_fails_off_windows() {
     assert!(l.starts_with("cargo build "), "{l}");
 }
 
-/// ⟨TLS-299 TB1, TB2, TB3⟩ The pre-commit hook skips its goldens only on the laptop's
+/// ⟨TLS-299 TB1, TB2, TB3⟩ The pre-commit hook skips its goldens only on a trusted gate's
 /// stamp of exactly the staged tree. A local green pass writes no stamp (only its
 /// gate-local diagnostic), so the goldens run; the laptop's pass stamps from its
 /// receipt and the hook trusts it (the control, also with the grammar taken from the
@@ -3897,7 +3919,7 @@ fn the_hook_skips_its_goldens_only_on_a_laptop_stamp_of_the_staged_tree() {
     let r = f.run(&["ci-steps", "test"], &[REMOTE]);
     assert_eq!(r.code, Some(0), "{}", r.text);
     let stamp = r.stamp.expect("the laptop's pass stamps");
-    let trusted = "pre-commit: this exact tree passed the laptop's gate";
+    let trusted = "pre-commit: this exact tree passed a trusted gate (laptop or GitHub)";
     let (code, text, ran) = f.hook(&[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(!ran && text.contains(trusted), "{text}");
@@ -3993,8 +4015,25 @@ fn the_hook_skips_its_goldens_only_on_a_laptop_stamp_of_the_staged_tree() {
         f.git(&["rev-parse", "HEAD"]),
         f.git(&["rev-parse", "HEAD^{tree}"]),
     );
-    let not_laptop = "it is not a laptop receipt's stamp";
+    // ⟨TLS-412⟩ A GitHub receipt's stamp (gh-gate) is trusted as the laptop's is.
+    let github = stamp.replacen(" laptop repo=", " github repo=", 1);
+    assert_ne!(github, stamp);
+    std::fs::write(f.stamp_file(), &github).unwrap();
+    let (code, text, ran) = f.hook(&[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!ran && text.contains(trusted), "github stamp: {text}");
+
+    let not_laptop = "it is not a laptop or GitHub receipt's stamp";
     let cases = [
+        // ⟨TLS-412⟩ GitHub runs no `untimed`: such a stamp is no GitHub receipt's.
+        (
+            github.replace("request=run-test", "request=untimed"),
+            not_laptop.to_string(),
+        ),
+        (
+            stamp.replacen(" laptop repo=", " server1 repo=", 1),
+            not_laptop.to_string(),
+        ),
         (format!("{tree}\n"), not_laptop.to_string()),
         (
             format!(
@@ -4331,4 +4370,143 @@ fn ci_steps_refuses_the_x86_steps_off_x86_64() {
     let out = crate::on_host(&mut fmt, "aarch64").output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{text}");
+}
+
+/// ⟨TLS-412⟩ A stand-in for scripts/gh-gate (its own tests: gh_gate.rs): GHGATE_MODE
+/// pass (a receipt `source=github`, and for task task-lint's 6 headers), count7 (a
+/// pass whose count also names `test`), unavailable (75) or red (1); its argv logged.
+const GH_GATE_STUB: &str = r#"
+echo "GHGATE $*" >> "$GHGATE_LOG"
+case "${GHGATE_MODE:-pass}" in
+unavailable) echo "gh-gate: GitHub unavailable (stub); trying the laptop" >&2; exit 75 ;;
+red) echo "gh-gate: run 77: failure: not green" >&2; exit 1 ;;
+esac
+steps="fmt clippy-dev gen-syntax locale gate-env gate-inert"
+[ "$GHGATE_MODE" != count7 ] || steps="$steps test"
+if [ "$4" = task ]; then
+    { echo $(echo $steps | wc -w); for s in $steps; do echo "=== ci-steps: $s ==="; done; } > "$6"
+fi
+echo "repo=$(git config --get remote.origin.url) sha=$1 tree=$2 grammar=$3 request=$4 source=github run=77 attempt=1" > "$5"
+"#;
+
+/// ⟨TLS-412⟩ ALSEM_REMOTE_GATE=gh: ci-steps' `task` and `test` go to GitHub first
+/// (scripts/gh-gate, through remote-gate); a GitHub pass counts task-lint's steps and
+/// writes a `gh-gate` record and a `github` stamp; GitHub's 75 goes on to the laptop;
+/// its red is final (no laptop, no local run); `untimed` never goes to GitHub; a GitHub
+/// receipt whose headers name `test` is no pass.
+#[test]
+fn gh_runs_task_on_github_first_and_the_laptop_only_on_75() {
+    let f = Fixture::new();
+    exe(&f.repo.join("scripts/gh-gate"), GH_GATE_STUB);
+    // An untracked stand-in would make the tree unclean (no record).
+    std::fs::write(
+        f.repo.join(".git/info/exclude"),
+        "tree-sitter-al\nscripts/gh-gate\n",
+    )
+    .unwrap();
+    let ghlog = f.root.join("ghgate.log");
+    let ghlog_s = ghlog.to_str().unwrap().to_string();
+    let sha = f.git(&["rev-parse", "HEAD"]);
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let g = f.gsha();
+    let origin = f.origin();
+    let gh = ("ALSEM_REMOTE_GATE", "gh");
+    let run = |mode: &str, argv: &[&str]| {
+        let _ = std::fs::remove_file(&ghlog);
+        let _ = std::fs::remove_dir_all(f.repo.join(".git/gate-passed"));
+        let r = f.run(
+            argv,
+            &[gh, ("GHGATE_LOG", ghlog_s.as_str()), ("GHGATE_MODE", mode)],
+        );
+        (r, std::fs::read_to_string(&ghlog).unwrap_or_default())
+    };
+
+    // GitHub passes task: no laptop, no local suite.
+    let (r, log) = run("pass", &["ci-steps", "task"]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    // Then the receipt and count files: temp paths.
+    assert!(
+        log.contains(&format!("GHGATE {sha} {tree} {g} task ")),
+        "{log}"
+    );
+    assert!(!r.ssh.contains("run-"), "{}", r.ssh);
+    assert!(!r.local, "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (on GitHub, 7 steps)",
+        "{}",
+        r.text
+    );
+    let rec = f.record(&tree).expect("a gh-gate record");
+    assert!(
+        rec.starts_with("gh-gate ")
+            && rec.ends_with(&format!(
+                " run=77 attempt=1 sha={sha} tree={tree} grammar={g} request=task\n"
+            )),
+        "{rec:?}"
+    );
+    assert!(
+        r.stamp.as_deref().is_some_and(|s| s.starts_with(&format!(
+            "{tree} github repo={origin} sha={sha} grammar={g} request=task run="
+        ))),
+        "{:?}",
+        r.stamp
+    );
+
+    // GitHub unavailable before a run: the laptop runs it, as under =1.
+    let (r, log) = run("unavailable", &["ci-steps", "task"]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(log.starts_with("GHGATE "), "{log}");
+    assert!(
+        r.ssh.contains(&format!("run-task task {sha} {g}")),
+        "{}",
+        r.ssh
+    );
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (on the laptop, 7 steps)"
+    );
+    assert!(f.record(&tree).is_some_and(|rec| rec.starts_with("task ")));
+
+    // GitHub's red is final: no laptop, no local suite, no record.
+    let (r, _) = run("red", &["ci-steps", "task"]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert!(!r.ssh.contains("run-"), "{}", r.ssh);
+    assert!(!r.local, "{}", r.text);
+    assert!(
+        last_line(&r.text).starts_with("ci-steps: FAILED (on GitHub or the laptop"),
+        "{}",
+        r.text
+    );
+    assert!(r.text.contains("gh-gate: run 77: failure"), "{}", r.text);
+    assert_eq!(f.record(&tree), None);
+
+    // A GitHub receipt that counts `test` among task-lint's steps is no pass.
+    let (r, _) = run("count7", &["ci-steps", "task"]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(f.record(&tree), None);
+    assert_eq!(r.stamp, None);
+
+    // `test` alone: GitHub's pass stamps `github` for run-test.
+    let (r, log) = run("pass", &["ci-steps", "test"]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    // Then the receipt file: a temp path; no count file for run-test.
+    assert!(
+        log.starts_with(&format!("GHGATE {sha} {tree} {g} run-test "))
+            && log.trim().split(' ').count() == 6,
+        "{log}"
+    );
+    assert!(
+        r.stamp.as_deref().is_some_and(|s| s.starts_with(&format!(
+            "{tree} github repo={origin} sha={sha} grammar={g} request=run-test run="
+        ))),
+        "{:?}",
+        r.stamp
+    );
+
+    // `untimed` never goes to GitHub.
+    let (r, log) = run("pass", &["ci-steps", "untimed"]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert_eq!(log, "", "untimed went to GitHub");
+    assert!(r.ssh.contains("run-task untimed"), "{}", r.ssh);
 }

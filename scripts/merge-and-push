@@ -27,6 +27,9 @@
 #              designated gate worktree, with that grammar (not cdo-gate)
 #       gh-ci <date> run=N attempt=N sha=<sha> grammar=<gsha>
 #              land --gh-ci's: GitHub CI's jobs (`ci-steps all`'s steps, TLS-230)
+#       gh-gate <date> run=N attempt=N sha=<sha> tree=<tree> grammar=<gsha> request=task
+#              ⟨TLS-412⟩ ci-steps' record of a `task` run on GitHub (gate.yml: task-lint
+#              and the suite, checked by scripts/gh-gate through the API and its receipt)
 #     and, for each, <sha>'s tree is the merged tree and <gsha> is the HEAD of
 #     `<main>/tree-sitter-al` (⟨TLS-299 r1⟩ gh-ci's too); a `task` record's <url> is
 #     origin's (`all` and `gh-ci` carry no origin).
@@ -197,8 +200,18 @@ judge_record() { # <file>
         else
             kind=gh-ci trusted="GitHub CI (land --gh-ci)"
         fi
+    elif [[ "$line" =~ ^gh-gate\ $iso\ run=[1-9][0-9]*\ attempt=[1-9][0-9]*\ sha=($h)\ tree=($h)\ grammar=($h)\ request=task$ ]]; then
+        # ⟨TLS-412⟩ The GitHub gate's `task` (gate.yml, on master's workflow).
+        r_sha=${BASH_REMATCH[2]} r_tree=${BASH_REMATCH[3]} r_grammar=${BASH_REMATCH[4]}
+        if [[ "$r_tree" != "$tree" || "$(git rev-parse --verify -q "$r_sha^{tree}")" != "$tree" ]]; then
+            why="its commit or tree is not the merged tree"
+        elif [[ -z "$grammar" || "$r_grammar" != "$grammar" ]]; then
+            why="its grammar ${r_grammar:0:8} is not $main/tree-sitter-al's HEAD"
+        else
+            kind=gh-gate trusted="'ci-steps task' on GitHub (gate.yml)"
+        fi
     else
-        why="it is none of the trusted forms (a laptop task, land's all, gh-ci)"
+        why="it is none of the trusted forms (a laptop task, land's all, gh-ci, gh-gate)"
     fi
 }
 judge_record "$(git rev-parse --path-format=absolute --git-common-dir)/gate-passed/$tree"
