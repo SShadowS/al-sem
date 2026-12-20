@@ -124,7 +124,8 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # bound process, never as a later Bash call. A timed acquire first
                                # waits for the build processes already running (cargo, cargo-nextest, rustc,
                                # rustdoc by exact name; ci-steps and check-goldens by argv and by the
-                               # record `cdo-slot enter` keeps of each live entry; never a
+                               # record `cdo-slot enter` keeps of each live entry, but not a ci-steps that is
+                               # only waiting for its GitHub gate, TLS-423; never a
                                # self-matching `pgrep -f`) until none is seen for CDO_SLOT_TIMED_GRACE_S (3 s)
                                # in a row, up to CDO_SLOT_TIMED_WAIT_S (1800 s), then refuses (exit 6) rather
                                # than start beside one. A build whose descendant is blocked on this slot
@@ -134,7 +135,9 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # one queued behind a lock before a timing, or started where no hook is wired,
                                # waits for a timing that is not its own line's ("waiting for the CDO timing to
                                # end"), up to CDO_SLOT_ENTRY_WAIT_S (3600 s) of awake time in all, then refuses
-                               # (exit 1; a check that fails refuses too). Every step of a run checks for
+                               # (exit 1; a check that fails refuses too). With `ALSEM_REMOTE_GATE=gh`,
+                               # `ci-steps task` and `test` make this check only when the run leaves GitHub
+                               # for the gate container or a local step (TLS-423). Every step of a run checks for
                                # itself; the run is quiet while a step runs (`cdo-slot quiet`), and after the
                                # step it is admitted afresh, so under a timing that began mid-run it waits there
                                # (a refusal ends the whole run). One timing per slot at a time: a timed start is
@@ -159,7 +162,8 @@ scripts/cdo-slot acquire|release|status|run <owner> <reason>  # The one CDO slot
                                # ANOTHER session's untimed hold, its gate scripts and aldump/alsem (or cargo)
                                # naming CDO, and a command it cannot judge (a script file it cannot read);
                                # under a TIMING, every session's builds, tests, CDO runs and commands it
-                               # cannot judge, the timing holder's own included. An untimed hold allows
+                               # cannot judge, the timing holder's own included, but not `ci-steps task` or
+                               # `test` with `ALSEM_REMOTE_GATE=gh` written out in the command (TLS-423). An untimed hold allows
                                # builds; the holder's own untimed hold refuses it nothing. It reads the
                                # scripts a command runs (TLS-256): a repo script by its `# cdo-slot-guard:`
                                # header (every file in scripts/ has one; `cdo-slot-guard --check-headers`
@@ -268,7 +272,7 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   container runs it instead (next bullet); once a GitHub run exists there is no fallback. `untimed`
   always goes to the gate
   container. At most 2 gate runs go at once on GitHub. A third goes to the gate container; if that cannot
-  take it, it waits for a place on GitHub. It never runs locally: if neither can take it, nothing was
+  take it, or a CDO timing runs here, it waits for a place on GitHub. It never runs locally: if neither can take it, nothing was
   tested and it fails (TLS-421).
   - **The repo is public, so `scripts/privacy-scan origin/master HEAD` runs before every push** and a
     hit stops it: copied private source, private paths or names, partner names, counts of the private

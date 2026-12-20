@@ -2946,7 +2946,9 @@ fn a_receipt_for_another_request_or_tree_stamps_nothing() {
     .unwrap();
     exe(
         &scripts.join("remote-gate"),
+        // ci-steps puts `--stage <name>` first: past it, $3 is the receipt.
         r#"bash "$(dirname "$0")/remote-gate.real" "$@"; rc=$?
+while [ $# -gt 0 ] && [ "$1" != --in-run ]; do shift; done
 if [ "$rc" = 0 ] && [ -n "${FORGE_FROM:-}" ]; then r=$(cat "$3"); printf '%s\n' "${r/"$FORGE_FROM"/"$FORGE_TO"}" > "$3"; fi
 exit "$rc""#,
     );
@@ -4513,6 +4515,121 @@ fn a_run_over_githubs_limit_goes_to_the_laptop_and_never_runs_locally() {
     assert_eq!((r.code, waits), (Some(1), 1), "{}", r.text);
     assert!(r.text.contains("nothing was tested"), "{}", r.text);
     assert_eq!(r.stamp, None);
+}
+
+/// ⟨TLS-423⟩ While a run is on GitHub it says it only waits (`cdo-slot quiet wait`), and it is
+/// not admitted before (`enter`, which waits out a timing). It is admitted when it leaves
+/// GitHub for the laptop, and before a local step on a way that reaches no laptop. One that
+/// cannot say it waits, or is refused at that admission, stops: no gate, no local run.
+#[test]
+fn a_run_on_github_only_waits_and_is_admitted_when_it_leaves() {
+    let f = Fixture::new();
+    exe(&f.repo.join("scripts/gh-gate"), GH_GATE_STUB);
+    exe(
+        &f.repo.join("scripts/cdo-slot"),
+        r#"case "$1" in
+probe) echo "held=0 own=0 timed=0 small=0"; exit 0 ;;
+enter) echo "SLOT $*" >> "$GHGATE_LOG"; exit "${ENTER_RC:-0}" ;;
+*) echo "SLOT $*" >> "$GHGATE_LOG"; [ "$*" != "${SLOT_FAILS:-}" ] || exit 5 ;;
+esac"#,
+    );
+    std::fs::write(
+        f.repo.join(".git/info/exclude"),
+        "tree-sitter-al\nscripts/gh-gate\nscripts/cdo-slot\n",
+    )
+    .unwrap();
+    let (log, slot) = (f.root.join("order.log"), f.root.join("slot"));
+    let run = |step: &str, env: &[(&str, &str)]| {
+        let _ = std::fs::remove_file(&log);
+        let base = [
+            ("ALSEM_REMOTE_GATE", "gh"),
+            ("CDO_SLOT_DIR", slot.to_str().unwrap()),
+            ("GHGATE_LOG", log.to_str().unwrap()),
+        ];
+        let r = f.run(&["ci-steps", step], &[&base, env].concat());
+        let calls: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| match l.strip_prefix("GHGATE ") {
+                Some(a) if a.starts_with("--wait") => "gh --wait".to_string(),
+                Some(_) => "gh".to_string(),
+                None => l.trim_start_matches("SLOT ").to_string(),
+            })
+            .collect();
+        (r, calls)
+    };
+    for step in ["task", "test"] {
+        let enter = format!("enter ci-steps {step}");
+        let alone = ["quiet wait", "gh", "quiet off"];
+        let left = [&alone[..], &[enter.as_str()]].concat();
+
+        let (r, calls) = run(step, &[]);
+        assert_eq!(r.code, Some(0), "{}", r.text);
+        assert_eq!(calls, alone, "{step}: {}", r.text);
+
+        let (r, calls) = run(step, &[("GHGATE_MODE", "unavailable")]);
+        assert_eq!(r.code, Some(0), "{}", r.text);
+        assert_eq!(calls, left, "{step}: {}", r.text);
+        assert!(r.ssh.contains("run-") && !r.local, "{}", r.text);
+
+        let full = [
+            ("GHGATE_MODE", "full"),
+            ("GHGATE_WAIT", "pass"),
+            ("MODE", "busy"),
+        ];
+        let (r, calls) = run(step, &full);
+        assert_eq!(r.code, Some(0), "{}", r.text);
+        let want = [&left[..], &["quiet wait", "gh --wait", "quiet off"]].concat();
+        assert_eq!(calls, want, "{step}: {}", r.text);
+
+        // A timing runs when GitHub has no place: its queue at once, waiting all the time;
+        // not the laptop, and never a local run, also when GitHub can't take it then.
+        for (wait, code) in [("pass", 0), ("unavailable", 1)] {
+            let env = [
+                ("GHGATE_MODE", "full"),
+                ("GHGATE_WAIT", wait),
+                ("ENTER_RC", "3"),
+            ];
+            let (r, calls) = run(step, &env);
+            assert_eq!(r.code, Some(code), "{}", r.text);
+            assert_eq!(calls, want, "{step}, {wait}: {}", r.text);
+            assert!(!r.ssh.contains("run-") && !r.local, "{}", r.text);
+            assert_eq!(
+                r.text.contains("nothing was tested"),
+                code == 1,
+                "{}",
+                r.text
+            );
+        }
+
+        // Refused at the admission (its wait for a timing ran out; or the check failed,
+        // which is no timing and asks GitHub no more).
+        for mode in ["unavailable", "full"] {
+            let (r, calls) = run(step, &[("GHGATE_MODE", mode), ("ENTER_RC", "6")]);
+            assert_eq!(r.code, Some(1), "{}", r.text);
+            assert_eq!(calls[..4], left, "{step}, {mode}: {}", r.text);
+            assert!(calls[4..].iter().all(|c| *c == enter), "{mode}: {calls:?}");
+            assert!(!r.ssh.contains("run-") && !r.local, "{}", r.text);
+        }
+
+        for (fails, want) in [("quiet wait", &alone[..1]), ("quiet off", &alone[..])] {
+            let (r, calls) = run(
+                step,
+                &[("GHGATE_MODE", "unavailable"), ("SLOT_FAILS", fails)],
+            );
+            assert_eq!(r.code, Some(1), "{}", r.text);
+            assert_eq!(calls, want, "{step}, {fails} fails: {}", r.text);
+            assert!(!r.ssh.contains("run-") && !r.local, "{}", r.text);
+        }
+    }
+    // The ways to a local run that never reach GitHub: admitted before the first local step.
+    f.git(&["update-index", "--assume-unchanged", "file.txt"]);
+    for step in ["task", "test"] {
+        let (r, calls) = run(step, &[]);
+        assert!(r.local, "{}", r.text);
+        assert_eq!(calls[0], format!("enter ci-steps {step}"), "{}", r.text);
+        assert!(!calls.iter().any(|c| c.starts_with("gh")), "{calls:?}");
+    }
 }
 
 /// ⟨TLS-412⟩ ALSEM_REMOTE_GATE=gh: ci-steps' `task` and `test` go to GitHub first

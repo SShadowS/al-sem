@@ -142,6 +142,50 @@ build_quiet_stop() {
     exit 1
 }
 
+# ⟨TLS-423⟩ build_wait_begin <what>: from here this process only waits for GitHub
+# (`cdo-slot quiet wait`, TLS-431): no timing waits for it. It need not be admitted: a run
+# that starts under a timing goes to GitHub first. It stops (exit 1) when it cannot say so.
+# build_wait_end <what>: before it goes on to anything else (the gate container, a local
+# step), it is admitted afresh, and waits there for a timing that runs by then.
+# build_wait_try_end <what> <name>: the same, but with a timing running it does not wait for
+# it: exit 1, not admitted; the caller may only wait again (build_wait_begin).
+# build_wait_over <what>: nothing is left to run, so no admission: it could wait an hour.
+build_wait_begin() {
+    [ -z "$(cdo_slot_unavailable)" ] || return 0
+    if ! bash "$build_entry_slot" quiet wait; then
+        echo "build_entry: could not say that this run only waits: $1; stopping" >&2
+        exit 1
+    fi
+}
+build_wait_end() { # <what> <name for build_entry> [try]
+    [ -z "$(cdo_slot_unavailable)" ] || return 0
+    local rc=0
+    # First: while the mark stands, a timing that starts would not see the record below.
+    if ! bash "$build_entry_slot" quiet off; then
+        echo "build_entry: could not end the wait: $1; stopping" >&2
+        exit 1
+    fi
+    build_entry_admitted=""
+    if [ "${3:-}" = try ]; then
+        bash "$build_entry_slot" enter "$2" || rc=$?
+        case "$rc" in
+            0) build_entry_admitted=$BASHPID build_entry_name=$2; return 0 ;;
+            3) return 1 ;;
+        esac # any other: build_entry asks again and judges it
+    fi
+    if ! build_entry "$2"; then
+        echo "build_entry: not admitted after the wait: $1; stopping" >&2
+        exit 1
+    fi
+}
+build_wait_try_end() { # <what> <name for build_entry>
+    build_wait_end "$1" "$2" try
+}
+build_wait_over() {
+    [ -z "$(cdo_slot_unavailable)" ] || return 0
+    bash "$build_entry_slot" quiet off || echo "build_entry: could not end the wait: $1" >&2
+}
+
 # ⟨TLS-325⟩ build_slot_check <who>: in a small container (scripts/mem-floor `mem_small`)
 # no local build starts beside a CDO hold that is not this run's own: a landing and a
 # lane's build together do not fit. ⟨TLS-327⟩ Also while the hold is timed: a timing that
