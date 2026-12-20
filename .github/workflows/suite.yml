@@ -1,0 +1,242 @@
+name: Test suite
+
+# TLS-412: the test suite as one reusable unit (TLS-375's split, moved here from ci.yml):
+# `test-build` builds every test binary once into a nextest archive (and runs the
+# doc-tests), `test-shard` runs that archive in 4 parts on 4 runners, and `suite-join`
+# succeeds only when every part passed and the parts ran EXACTLY the tests the build
+# listed (the same set of names, not only the same count). ci.yml calls it for push,
+# PR and land runs; gate.yml calls it for a lane's gate run (scripts/remote-gate).
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: the commit to test (empty = the caller's own); a gate run's lane commit, reachable from refs/gate/*
+        type: string
+        default: ''
+      ref:
+        description: a ref to fetch the commit from when it is on no branch (refs/gate/<sha>/<nonce>); empty for the caller's own
+        type: string
+        default: ''
+      grammar_ref:
+        description: tree-sitter-al commit to build against
+        type: string
+        required: true
+    outputs:
+      total:
+        description: the number of tests the build listed
+        value: ${{ jobs.test-build.outputs.total }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    outputs:
+      total: ${{ steps.list.outputs.total }}
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || inputs.sha }}
+          persist-credentials: false
+
+      - name: It is the commit asked for
+        if: inputs.sha != ''
+        env:
+          SHA: ${{ inputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$SHA"
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+          ref: ${{ inputs.grammar_ref }}
+          persist-credentials: false
+
+      - name: Install Rust
+        # Version pinned by rust-toolchain.toml.
+        uses: dtolnay/rust-toolchain@stable
+
+      # TLS-412: what this may save is the CALLER's to decide: gate.yml calls with
+      # `cache-mode: read` (GitHub enforces it with a scoped cache token, so a lane's
+      # code cannot save into master's scope), ci.yml with its trigger's default.
+      # A lane's commit (a sha given) never even tries (Opus r1: defense in depth).
+      - name: Cache cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ inputs.sha == '' }}
+
+      # TLS-412 (Opus r1): the live proof that cache-mode: read reaches this called
+      # workflow too, where lane code runs: this save must not happen (gh-gate looks
+      # the key up and goes red when it exists).
+      - name: Cache-mode probe (must not save)
+        if: inputs.sha != ''
+        run: mkdir -p cache-mode-probe && echo "${{ github.run_id }}" > cache-mode-probe/x
+      - name: Cache-mode probe save
+        if: inputs.sha != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: cache-mode-probe
+          key: gate-cache-mode-probe-suite-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Install cargo-nextest
+        # v2.87.23, pinned by commit
+        uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
+        with:
+          tool: cargo-nextest
+
+      - name: Build the tests into a nextest archive
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: cargo nextest archive --workspace --archive-file nextest.tar.zst
+
+      # Every test the suite's own command (`cargo nextest run --workspace`) would
+      # run, by name: the join compares the parts' names with this list.
+      - name: List the tests
+        id: list
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: |
+          cargo nextest list --workspace --message-format json > nextest-list.json
+          jq -r '."rust-suites"[] | ."binary-id" as $b | .testcases | to_entries[]
+                 | select(.value."filter-match".status == "matches") | "\($b) \(.key)"' \
+            nextest-list.json | LC_ALL=C sort > tests-listed.txt
+          total=$(wc -l < tests-listed.txt)
+          echo "total=$total" >> "$GITHUB_OUTPUT"
+          echo "Tests to run: $total" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Doc-tests
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: cargo test --workspace --doc
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextest-archive
+          path: nextest.tar.zst
+          retention-days: 1
+          compression-level: 0 # zstd already
+
+      - name: Upload the test list
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-listed
+          path: tests-listed.txt
+          retention-days: 1
+
+  # The archive's tests in 4 parts, one runner each (`count:` deals each binary's tests
+  # out in turn). The checkout sits at the same path as the build's and the archive is
+  # unpacked into its target/, so the compiled-in paths hold.
+  test-shard:
+    needs: test-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || inputs.sha }}
+          persist-credentials: false
+
+      - name: It is the commit asked for
+        if: inputs.sha != ''
+        env:
+          SHA: ${{ inputs.sha }}
+        run: test "$(git rev-parse HEAD)" = "$SHA"
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+          ref: ${{ inputs.grammar_ref }}
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-nextest
+        # v2.87.23, pinned by commit
+        uses: taiki-e/install-action@861a07ce7084f55488e375df125cdc99bba60eb7
+        with:
+          tool: cargo-nextest
+
+      - name: Download the archive
+        uses: actions/download-artifact@v4
+        with:
+          name: nextest-archive
+
+      - name: Test (part ${{ matrix.shard }} of 4)
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: >-
+          cargo nextest run --archive-file nextest.tar.zst
+          --workspace-remap "$GITHUB_WORKSPACE"
+          --extract-to "$GITHUB_WORKSPACE" --extract-overwrite
+          --partition count:${{ matrix.shard }}/4
+
+      # The tests this part ran, by name, from nextest's JUnit report.
+      - name: List the tests run
+        run: |
+          mkdir -p shard-ran
+          # <testcase name="<test>" classname="<binary id>" ...>, either attribute order.
+          grep -o '<testcase [^>]*>' target/nextest/default/junit.xml \
+            | jq -Rr '(capture(" classname=\"(?<b>[^\"]*)\"").b) + " " + (capture(" name=\"(?<n>[^\"]*)\"").n)' \
+            > "shard-ran/shard-${{ matrix.shard }}.txt" || true
+          echo "Part ${{ matrix.shard }} of 4 ran $(wc -l < "shard-ran/shard-${{ matrix.shard }}.txt") tests" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the names
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-ran-${{ matrix.shard }}
+          path: shard-ran/
+          retention-days: 1
+
+  # Succeeds only when both jobs above did and the 4 parts together ran exactly the
+  # listed tests: no test missing, none twice, none unlisted. `always()`: a failed need
+  # must fail this job, not skip it. The files are read as data (sorted text compared),
+  # never evaluated.
+  suite-join:
+    needs: [test-build, test-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the lists
+        if: needs.test-shard.result == 'success' && needs.test-build.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '{tests-listed,shard-ran-*}'
+          merge-multiple: true
+          path: lists
+
+      - name: Every job passed and the parts ran exactly the listed tests
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$failed" ]; then
+            echo "::error::a job this one needs did not pass: $failed"
+            exit 1
+          fi
+          parts=$(find lists -name 'shard-*.txt' | wc -l)
+          if [ "$parts" != 4 ] || [ ! -s lists/tests-listed.txt ]; then
+            echo "::error::$parts part lists (want 4), or no test list"
+            exit 1
+          fi
+          cat lists/shard-*.txt | LC_ALL=C sort > ran.txt
+          if ! cmp -s ran.txt lists/tests-listed.txt; then
+            echo "::error::the parts did not run exactly the listed tests"
+            diff lists/tests-listed.txt ran.txt | head -n 40
+            exit 1
+          fi
+          echo "The 4 parts ran exactly the $(wc -l < ran.txt) listed tests" >> "$GITHUB_STEP_SUMMARY"
