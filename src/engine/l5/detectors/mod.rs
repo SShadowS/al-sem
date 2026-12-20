@@ -89,7 +89,7 @@ use crate::program::body::features::{
 };
 use crate::program::model::symbol_table::SymbolTable;
 use crate::program::model::workspace::{
-    ModelRecordOperation, ModelRecordVariable, ModelRoutine, ModelTable,
+    ModelEntities, ModelObject, ModelRecordOperation, ModelRecordVariable, ModelRoutine, ModelTable,
 };
 
 /// `beforeAnchor(a, b)` — true iff `a` is strictly before `b` by source position.
@@ -486,16 +486,139 @@ fn walk_path_kind(
 /// Whether every caller of `routine` is visible, so a detector that hands a
 /// finding up to the callers ("the owner decides") will actually judge them:
 /// either the routine has a resolved workspace caller, or it cannot be called
-/// from outside (`local`; `internal` when no app gets internal access — the same
-/// facts d14 uses). A public routine with no workspace caller has its owner
-/// outside the workspace, so the finding must stay on the routine itself.
-pub(crate) fn owner_is_judged(routine: &ModelRoutine, ctx: &DetectorContext) -> bool {
+/// from outside (`local`; `internal` when its app gives no other app internal
+/// access and no interface can dispatch to it — the same facts d14 uses). A
+/// public routine with no workspace caller has its owner outside the workspace,
+/// so the finding must stay on the routine itself.
+pub(crate) fn owner_is_judged(
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
+    implements_member: &impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember,
+) -> bool {
     let access = routine.access_modifier.as_deref();
     let closed = access == Some("local")
-        || (access == Some("internal") && !ctx.internal_reachable_externally);
+        || (access == Some("internal")
+            && !ctx.internal_reachable_externally(routine)
+            && internal_interface_member(routine, ctx, implements_member) == IfaceMember::No);
     closed
         || !crate::engine::l5::reverse_call_graph::callers_of(&ctx.reverse_call_graph, &routine.id)
             .is_empty()
+}
+
+/// ENG-753: whether an app holding an interface may call this `internal`
+/// routine through it, with no edge in this program. A `local` routine is never
+/// an interface member.
+pub(crate) fn internal_interface_member(
+    r: &ModelRoutine,
+    ctx: &DetectorContext,
+    implements_member: &impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember,
+) -> IfaceMember {
+    if r.access_modifier.as_deref() == Some("internal") {
+        implements_member(ctx.declaring.of(r), r)
+    } else {
+        IfaceMember::No
+    }
+}
+
+/// ENG-151: whether a routine implements an interface member: its object
+/// implements an interface that is, or extends (transitively, ENG-142's
+/// `interface_bases`), one declaring a member of the routine's name (the
+/// model keeps no arity for a source interface's members: ENG-768). alc makes an
+/// implementer keep the member's signature (AL0582 when a
+/// member is missing). Read by d19 (an implementer's unused parameters are not
+/// the author's to drop) and d14 (ENG-753: another app holding the interface may
+/// call it). The test does not read the routine's kind or access: each caller
+/// does.
+/// An interface not in the model leaves its members unknown
+/// ([`IfaceMember::Unknown`]); the caller skips only a method that could be a
+/// member then (review, sol: not a `local` one). Interfaces are matched by
+/// name, as the model's `implements_interfaces` lists them, unescaped as the
+/// object names are (`"I""Foo"` names `I"Foo`). The routine's object is the
+/// copy that DECLARES it (`DeclaringObjects::of`), so whole-object `#if` arms
+/// do not borrow each other's `implements` (review, sol).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IfaceMember {
+    /// An interface the object implements (or one of its bases) declares it.
+    Member,
+    /// None declares it, but one of them is not in the model.
+    Unknown,
+    /// None declares it, and all of them are in the model (or none at all).
+    No,
+}
+
+pub(crate) fn interface_member_test(
+    ws: &ModelEntities,
+) -> impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember + '_ {
+    // Object, member and routine names are logical already; `implements` and
+    // `extends` entries are reference text as written (quoted, escaped), so
+    // only they are unquoted and unescaped (review, Fable: unescaping a
+    // logical `A""B` twice lost the match).
+    let fold = |s: &str| al_syntax::fold_identifier(s);
+    let fold_ref = |s: &str| {
+        al_syntax::fold_identifier(&crate::program::body::scope::unescape_al_identifier(
+            s.trim().trim_matches('"'),
+        ))
+    };
+    let objects: HashMap<&str, &ModelObject> =
+        ws.objects.iter().map(|o| (o.id.as_str(), o)).collect();
+    let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+    for o in ws.objects.iter().filter(|o| o.object_type == "Interface") {
+        bases
+            .entry(fold(&o.name))
+            .or_default()
+            .extend(o.interface_bases.iter().map(|b| fold_ref(b)));
+    }
+    // A source interface's members are `interface_members`, ALL of them: not
+    // `declaration_only_routines`, which the cross-app model cuts to the demanded
+    // population, and a dependency interface's bodyless members are never
+    // demanded (ENG-151's CDO measurement: System Application's "Email
+    // Connector" read as memberless). A symbol-only interface has its members as
+    // routines. Names only: a same-named method of another arity (an overload)
+    // is skipped too, the safe side.
+    let mut members: HashMap<String, HashSet<String>> = HashMap::new();
+    for o in ws.objects.iter().filter(|o| o.object_type == "Interface") {
+        members
+            .entry(fold(&o.name))
+            .or_default()
+            .extend(o.interface_members.iter().map(|m| fold(m)));
+    }
+    for r in &ws.routines {
+        if let Some(o) = objects.get(r.object_id.as_str())
+            && o.object_type == "Interface"
+        {
+            members
+                .entry(fold(&o.name))
+                .or_default()
+                .insert(fold(&r.name));
+        }
+    }
+    move |object: Option<&ModelObject>, r: &ModelRoutine| {
+        let Some(impls) = object.and_then(|o| o.implements_interfaces.as_ref()) else {
+            return IfaceMember::No;
+        };
+        let key = fold(&r.name);
+        let mut unknown = false;
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut stack: Vec<String> = impls.iter().map(|i| fold_ref(i)).collect();
+        while let Some(i) = stack.pop() {
+            if !seen.insert(i.clone()) {
+                continue;
+            }
+            let Some(more) = bases.get(&i) else {
+                unknown = true; // not in the model: its members are unknown
+                continue;
+            };
+            if members.get(&i).is_some_and(|m| m.contains(&key)) {
+                return IfaceMember::Member;
+            }
+            stack.extend(more.iter().cloned());
+        }
+        if unknown {
+            IfaceMember::Unknown
+        } else {
+            IfaceMember::No
+        }
+    }
 }
 
 /// G-12/G-15: the table's PRIMARY KEY (first key) field NAMES, lowercased.

@@ -136,6 +136,46 @@ codeunit 50711 "G7 Dead"
     );
 }
 
+/// ENG-753: the loop's only caller is an internal interface member, which an app
+/// holding the interface may call. d14 calls neither dead, so d1 (which reads
+/// the same dead set) keeps full confidence and adds no note.
+#[test]
+fn a_loop_behind_an_interface_member_keeps_full_confidence() {
+    let src = format!(
+        r#"{TABLES}
+interface "G7 IRun"
+{{
+    procedure Go();
+}}
+
+codeunit 50713 "G7 Member" implements "G7 IRun"
+{{
+    internal procedure Go()
+    begin
+        Worker();
+    end;
+
+    local procedure Worker()
+    var
+        Cust: Record "G7 Cust";
+        Log: Record "G7 Log";
+    begin
+        if Cust.FindSet() then
+            repeat
+                Log.Insert();
+            until Cust.Next() = 0;
+    end;
+}}
+"#
+    );
+    let files = [al("G7Member", &src)];
+    assert!(run_one("d14-dead-routine", &files).is_empty());
+    let findings = run_one("d1-db-op-in-loop", &files);
+    assert_eq!(findings.len(), 1, "{:#?}", root_causes(&findings));
+    assert_eq!(findings[0].confidence.level, "likely");
+    assert!(!findings[0].root_cause.contains(UNREACHABLE_NOTE));
+}
+
 // --- (b) CONTROL: live caller → full confidence, no note --------------------
 
 /// Identical workspace except the caller is LIVE: `DeadWorker` is reachable

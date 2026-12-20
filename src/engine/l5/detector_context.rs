@@ -18,7 +18,7 @@
 //! The R4-G wave wired `reachable_roots` + `internal_reachable_externally` (D14):
 //! `reachable_roots` is built via `entry_points::find_reachable_roots` over the
 //! `access_modifiers` map harvested from `ModelRoutine.access_modifier`;
-//! `internal_reachable_externally` DEFAULTS to `false` (see field doc).
+//! `internal_reachable_externally` is per app since ENG-753 (`friended_apps`).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -1082,17 +1082,11 @@ pub struct DetectorArtifacts {
     /// by `entry_points::find_reachable_roots` over the `access_modifiers` map
     /// harvested from `ModelRoutine.access_modifier`. Sorted; d14 BFS-seeds from it.
     pub reachable_roots: BTreeSet<String>,
-    /// al-sem `(model.identity.primaryInternalsVisibleTo?.length ?? 0) > 0` — true
-    /// when some other app is granted `internal` access (so `internal` procedures
-    /// stay external API surface and are NOT flaggable as dead).
-    ///
-    /// DEFAULTS to `false`: the Rust model does NOT carry `primaryInternalsVisibleTo`
-    /// and the source-only fixtures never set `internalsVisibleTo`. This is the
-    /// source-only common case (no granted consumer ⇒ `internal` is app-scoped ⇒
-    /// flaggable).
-    /// TODO(R4-G+): if any fixture ever sets `internalsVisibleTo`, forward
-    /// `primaryInternalsVisibleTo` from the L3 identity and replace this default.
-    pub internal_reachable_externally: bool,
+    /// ENG-753: the apps (lower-case guids) that grant another app access to
+    /// their `internal` members (`Model::friended_apps`): read through
+    /// [`Self::internal_reachable_externally`], per the routine's own app, so a
+    /// dependency's routine is judged by its own manifest.
+    pub friended_apps: BTreeSet<String>,
     /// R4-F root classifications (`model.rootClassifications`), keyed by INTERNAL
     /// RoutineId — d50/d51 look these up exactly like al-sem's
     /// `model.rootClassifications.find(r => r.routineId === routine.id)`. Carried
@@ -1182,6 +1176,13 @@ impl GraphSccs {
 }
 
 impl DetectorArtifacts {
+    /// ENG-753: whether another app may call `r`'s `internal` members: its app
+    /// names an `internalsVisibleTo` friend ([`Self::friended_apps`]).
+    pub fn internal_reachable_externally(&self, r: &ModelRoutine) -> bool {
+        self.friended_apps
+            .contains(&r.app_guid.to_ascii_lowercase())
+    }
+
     /// The SCCs of [`Self::graph`]. Panics when they were set for another graph (see
     /// [`GraphSccs`]).
     pub fn graph_sccs(&self) -> &SccResult {
@@ -2037,15 +2038,13 @@ pub(crate) fn harvest_detector_artifacts(
         .collect();
     let access_modifiers: HashMap<String, AccessModifier> =
         projection::last_per_id(&projection::RowsOfId::build(&ws.routines), access_per_row);
-    // See `DetectorContext::internal_reachable_externally` doc: defaults to false
-    // (the Rust model carries no `primaryInternalsVisibleTo`; source-only fixtures
-    // never set `internalsVisibleTo`).
-    let internal_reachable_externally = false;
+    // ENG-753: per the routine's own app (`DetectorArtifacts::internal_reachable_externally`).
+    let friended_apps = resolved.friended_apps.clone();
     let reachable_roots: BTreeSet<String> = crate::engine::l5::entry_points::find_reachable_roots(
         &ws.routines,
         dep_routine_ids,
         &access_modifiers,
-        internal_reachable_externally,
+        |r| friended_apps.contains(&r.app_guid.to_ascii_lowercase()),
     )
     .into_iter()
     .collect();
@@ -2304,7 +2303,7 @@ pub(crate) fn harvest_detector_artifacts(
         parameter_roles_by_routine,
         upgraded_bindings_by_callsite,
         reachable_roots,
-        internal_reachable_externally,
+        friended_apps,
         dep_routine_ids: dep_routine_ids.clone(),
         declared_dependencies: cross
             .as_ref()
@@ -2446,8 +2445,10 @@ fn census_context(c: &DetectorArtifacts) {
             .strs(&c.reachable_roots),
     );
     emit(
-        "context.internal_reachable_externally",
-        &mut Tally::default(),
+        "context.friended_apps",
+        Tally::default()
+            .buf::<String>(c.friended_apps.len())
+            .strs(&c.friended_apps),
     );
     emit(
         "context.root_classifications_by_routine",
@@ -2682,6 +2683,7 @@ mod tests {
             workspace_diagnostics: Vec::new(),
             dependency_diagnostics: Vec::new(),
             dependency_package_not_loaded: false,
+            friended_apps: Default::default(),
             declared: Default::default(),
             no_implicit_with_apps: Default::default(),
             table_scope: None,

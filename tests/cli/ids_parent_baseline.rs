@@ -137,6 +137,11 @@
 //! fixture's record is byte-identical (compared with the pre-mint copy
 //! `/work/.al-sem/engine-notes/eng719/record.pre.json`).
 //!
+//! Updated 2026-12-20 (ENG-753, licensed by the orchestrator): d14 no longer calls an `internal`
+//! procedure dead when the app's `internalsVisibleTo` names a friend that may call it.
+//! `ws-d14-public-dead` names one, so its `DeadInternal` finding left that entry's findings and
+//! baseline by hand; its stable ids, `mintedAt` and every other fixture are unchanged.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.

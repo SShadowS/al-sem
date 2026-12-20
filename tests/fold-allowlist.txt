@@ -45,7 +45,7 @@
 2 src/engine/l5/commit_between.rs
 1 src/engine/l5/commit_scope.rs
 3 src/engine/l5/cross_rules.rs
-4 src/engine/l5/detector_context.rs
+6 src/engine/l5/detector_context.rs
 2 src/engine/l5/detector_context_11b_tests.rs
 1 src/engine/l5/detector_context_arm_tests.rs
 2 src/engine/l5/detectors/d1.rs
@@ -86,7 +86,7 @@
 7 src/program/abi_ingest.rs
 2 src/program/attributes.rs
 12 src/program/body/ir_walk.rs
-6 src/program/build.rs
+9 src/program/build.rs
 2 src/program/graph.rs
 2 src/program/graphify_export.rs
 1 src/program/impact_graph/configured_dispatch.rs
