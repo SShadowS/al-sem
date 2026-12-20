@@ -35,7 +35,6 @@
 //!
 //! Severity: medium. Confidence: likely.
 
-use al_syntax::IdentifierFoldExt;
 use std::collections::HashSet;
 
 use crate::engine::l5::confidence::to_confidence;
@@ -308,10 +307,10 @@ pub fn detect_d56(
                     && write_targets.contains(&(
                         fa.source_anchor.start_line,
                         fa.source_anchor.start_column,
-                        fa.field_name.fold_identifier(),
+                        normalize_load_field_arg(&fa.field_name),
                     ))
-                    && (pk_fields.contains(&fa.field_name.fold_identifier())
-                        || current_key_fields.contains(&fa.field_name.fold_identifier()))
+                    && (pk_fields.contains(&normalize_load_field_arg(&fa.field_name))
+                        || current_key_fields.contains(&normalize_load_field_arg(&fa.field_name)))
             });
             if key_field_reassigned {
                 skipped_key_remapped_clone += 1;

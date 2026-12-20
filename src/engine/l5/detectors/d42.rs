@@ -16,7 +16,7 @@
 //! The post-upgrade `bindingResolution` lives on `ctx.upgraded_bindings_by_callsite`,
 //! joined POSITIONALLY with `cs.argument_bindings` by index.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::engine::l4::summary::FieldList;
 use crate::engine::l5::confidence::to_confidence;
@@ -235,9 +235,14 @@ pub fn detect_d42(
                     }
                     Some(Narrow::Known(fields)) => fields,
                 };
+                // Compare normalized names: a `SetLoadFields("CDO Send Code")` argument keeps
+                // its quotes, the callee's required field does not (ENG-750: every quoted
+                // field read as missing).
+                let loaded_keys: HashSet<String> =
+                    loaded.iter().map(|f| normalize_load_field_arg(f)).collect();
                 let missing: Vec<String> = rf
                     .iter()
-                    .filter(|f| !loaded.contains(*f))
+                    .filter(|f| !loaded_keys.contains(&normalize_load_field_arg(f)))
                     .cloned()
                     .collect();
                 if missing.is_empty() {
