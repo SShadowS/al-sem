@@ -122,11 +122,16 @@
 #       CDO_SLOT_ENTRY_WAIT_S (3600) s of awake time have passed since the wait
 #       began: one deadline for all its rounds (checked after every round), no
 #       sleep past it.
-#   quiet <on|off>
-#       For a recorded entry (the caller), around a foreground step it waits
+#   quiet <on|wait|off>
+#       on: for a recorded entry (the caller), around a foreground step it waits
 #       for (scripts/build-entry `build_step`): while on (`quiet/<pid>.<start
-#       time>`) a timed acquire does not count the caller; the step counts by
-#       itself. Exit 5 when the state cannot be set or cleared.
+#       time>`) a timed acquire does not count the caller's record; the step counts
+#       by itself. The caller still counts by its command line when that names a build
+#       script (a step may be work nothing else shows, as build-entry's folder check).
+#       ⟨TLS-431⟩ wait: the caller builds, tests and runs nothing on CDO, nor does
+#       anything it started: it waits for its GitHub gate, which takes a few seconds of
+#       one core to start. Not counted at all. Any caller may say it,
+#       recorded or not. off: ends both. Exit 5 when the state cannot be set or cleared.
 #   run <owner> <reason> [--timed] -- <command...>
 #       acquire --wait, in this process, run the command. The hold (and the
 #       timing) is this process's and its command's: it ends when the last of
@@ -1582,6 +1587,15 @@ script_operand() {
         fi
     done
 }
+# ⟨TLS-431⟩ only_waits <pid>: it said `quiet wait`. Only a whole mark of exactly this PID
+# and start time; anything else (no mark, `quiet on`, one that cannot be read) is a no.
+only_waits() {
+    local s mark=""
+    s=$(proc_start "$1")
+    [[ -n "$s" ]] || return 1
+    { mark=$(<"$quiet_dir/$1.$s"); } 2>/dev/null
+    [[ "$mark" == "$1 $s wait" ]]
+}
 script_builds() {
     local d a i read=0
     for d in /proc/[0-9]*; do
@@ -1602,7 +1616,7 @@ script_builds() {
         esac
         ((i < ${#a[@]})) || continue
         case " $build_scripts " in
-            *" ${a[i]##*/} "*) echo "${d#/proc/} ${a[i]##*/}" ;;
+            *" ${a[i]##*/} "*) only_waits "${d#/proc/}" || echo "${d#/proc/} ${a[i]##*/}" ;;
         esac
     done
     # ⟨TLS-369⟩ No process's argv read (this shell's own included): /proc was
@@ -1618,7 +1632,8 @@ script_builds() {
 # counting it made two timings wait on each other until CDO_SLOT_TIMED_WAIT_S
 # (TLS-108, review Fable and sol); and (TLS-135) every live recorded build
 # entry (`entries/`, "PID entry") that is not quiet (`quiet/`: it waits for a
-# step that counts by itself); "PID name" lines.
+# step that counts by itself); "PID name" lines. ⟨TLS-431⟩ Not a build script that said
+# `quiet wait` (only_waits).
 # ⟨TLS-289⟩ A counted build that is an ancestor of a parked or queued waiter:
 # "PID name <waiter PID> <its start time> <its ticket>" (three more fields),
 # one line per waiter (review r2, sol).
@@ -1752,16 +1767,18 @@ foreign_builds() {
 # caller enters, never one read from the process tree (a backgrounded waiter's
 # parent is free to run), and it admits nothing: every step checks for itself.
 # `off` that cannot remove the state fails (exit 5): the caller must not work
-# on while a timing may skip it.
+# on while a timing may skip it. ⟨TLS-431⟩ `wait`: the caller only waits, and nothing it
+# started works here (header): its command line is not counted either.
 quiet() {
     local caller=$PPID cstart q
     cstart=$(proc_start "$caller")
     [[ -n "$cstart" ]] || { echo "cdo-slot: quiet: cannot read the caller's start time" >&2; exit 5; }
     q="$quiet_dir/$caller.$cstart"
     case "$1" in
-        on)
+        on | wait)
+            [[ "$1" == on ]] || cstart+=" wait"
             mkdir -p "$quiet_dir" 2>/dev/null && write_atomic "$q" "$caller $cstart" 2>/dev/null \
-                || { echo "cdo-slot: quiet on: cannot write $q (the caller stays counted)" >&2; exit 5; }
+                || { echo "cdo-slot: quiet $1: cannot write $q (the caller stays counted)" >&2; exit 5; }
             ;;
         off)
             rm -f "$q" 2>/dev/null && [[ ! -e "$q" ]] \
