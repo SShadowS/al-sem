@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-312: the call graph export dropped the path from a flagged routine to the workspace)
+
+- `alsem graph` kept a routine with `hiddenCallers` but could prune the routines between it and the
+  workspace, so a consumer walking back from a changed routine never met the flag. The paths below
+  a flagged routine are kept now. This holds for the existing reasons as well.
+
 ### Added (TLS-427: `mc` in the kraken image)
 
 - `.kraken/Dockerfile` installs Midnight Commander (`mc`) in a layer of its own.

@@ -468,7 +468,10 @@ callers and no history is `uncoverable`, and with al-sem that is now a proof.
     reverse cone without the flag, and the consumer would report the change
     `uncoverable`, which 4.5 calls a proof. So every node of the backward closure
     that carries `hiddenCallers` is kept, with the edges from it that stay inside
-    the kept set.
+    the kept set. ENG-312 (2026-12-20): so is every node of the backward closure
+    such a node reaches. Until then only its direct edge into the kept set survived:
+    with a routine between it and the workspace, that routine was dropped, and the
+    consumer's walk up from the workspace never met the flag.
   This loses nothing for test selection (changed routines and tests are both
   workspace routines) and drops the dependency code that can never call back into the
   workspace, which is most of it (fact 10).
