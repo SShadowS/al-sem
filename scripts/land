@@ -360,6 +360,8 @@ flow_log="${FLOW_LOG:-/work/.al-sem/flow-timings.jsonl}"
 # ⟨TLS-322⟩ One memory rule with cdo-slot: host and container both.
 # shellcheck source=mem-floor
 source "$(dirname "$0")/mem-floor" || die "$(dirname "$0")/mem-floor is missing: the mem-wait needs it; nothing was done"
+# shellcheck source=gh-run
+source "$(dirname "$0")/gh-run" || die "$(dirname "$0")/gh-run is missing: --gh-ci's GitHub calls need it; nothing was done"
 mem_min_gb="${LAND_MEM_MIN_GB:-$(mem_floor_gb)}"
 mem_timeout="${LAND_MEM_TIMEOUT_S:-1800}"
 # A non-number would make `((...))` false with only a warning: no wait at all.
@@ -760,14 +762,16 @@ read_published() {
 }
 # ci_yml_refusal <merged commit>: why a dispatch may not judge it, or nothing: it runs
 # the BRANCH's ci.yml, so a landing that edits it would judge itself by its own
-# workflow (Fable P2-1). Not knowing is a refusal.
+# workflow (Fable P2-1). ⟨TLS-412, Opus r1⟩ ci.yml calls local reusable workflows
+# (suite.yml) and could call local actions, which run from the branch too: any change
+# under .github/workflows/ or .github/actions/ counts. Not knowing is a refusal.
 ci_yml_refusal() {
-    local rc=2
-    [[ -z "$pub" ]] || { G diff --quiet "$pub" "$1" -- .github/workflows/ci.yml && rc=0; } || rc=$?
+    local rc=2 what=".github/workflows/ci.yml or a workflow or action it can call (.github/workflows/, .github/actions/)"
+    [[ -z "$pub" ]] || { G diff --quiet "$pub" "$1" -- .github/workflows .github/actions && rc=0; } || rc=$?
     case "$rc" in
         0) ;;
-        1) echo "the landing changes .github/workflows/ci.yml (or local master is behind origin), and a dispatch runs the branch's own workflow: $ci_yml_way" ;;
-        *) echo "cannot compare the landing with origin's master, so whether it changes .github/workflows/ci.yml is not known" ;;
+        1) echo "the landing changes $what (or local master is behind origin), and a dispatch runs the branch's own workflow: $ci_yml_way" ;;
+        *) echo "cannot compare the landing with origin's master, so whether it changes $what is not known" ;;
     esac
 }
 # ⟨TLS-330⟩ The same for product_refusal, on every path. A run with neither --push nor --gh-ci
@@ -1209,6 +1213,21 @@ if [[ -z "$ci_yml_why" ]]; then
     product_refusal "$landed" || merge_failed "refused: the product check failed"
     [[ -z "$refusal" ]] || merge_failed "$refusal"
 fi
+# ⟨TLS-412⟩ Before anything is gated or pushed: every commit this landing would publish
+# (origin's master to the merged commit) passes the privacy scan, or nothing is pushed.
+# The repo is public; a branch deleted after its run has still been published. A ci.yml
+# refusal (its stop, the ci-yml step, comes before any push) keeps its own reason.
+if ((push || gh_ci)) && [[ -z "$ci_yml_why" ]]; then
+    [[ -n "$pub" ]] || merge_failed "refused: cannot read origin's master, so the privacy scan cannot run; nothing pushed"
+    rc=0
+    (cd "$worktree" && "$land_scripts/privacy-scan" "$pub" "$landed") \
+        >"$run/privacy.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+    case "$rc" in
+        0) ;;
+        1) merge_failed "refused: the privacy scan found text that may not be published ($(grep -c '^privacy-scan: HIT' "$run/privacy.log") hit(s), see $run/privacy.log); nothing pushed" ;;
+        *) merge_failed "refused: the privacy scan could not run (exit $rc: $(tail -n 1 "$run/privacy.log")); nothing pushed" ;;
+    esac
+fi
 # The branch only now, with no hook in between (`switch -c` runs post-checkout
 # after it made the branch); the cleanup stays armed until the worktree is on it.
 G branch "$landing" "$landed" >>"$run/merge.log" 2>&1 || merge_failed "cannot create $landing"
@@ -1376,35 +1395,21 @@ if ((gh_ci)); then
         done
         [[ -s "$1" ]] && cat "$1"
     }
+    # ⟨TLS-412⟩ The GitHub calls are scripts/gh-run's, shared with remote-gate's
+    # GitHub gate; these keep land's own names and variables.
+    ghr_call_s=$call_s ghr_log=$gh_log
     # gh_find: the dispatched runs of $landing; gh_ids this landing's for $landed.
     gh_find() {
-        local out
-        out=$(GH run list --workflow ci.yml --branch "$landing" --event workflow_dispatch \
-            --json databaseId,headSha,displayTitle --limit 50) || return 1
-        gh_ids=$(jq -r --arg s "$landed" --arg t "$gh_title" \
-            '.[] | select(.headSha == $s and .displayTitle == $t) | .databaseId' <<<"$out") || return 1
-        gh_other=$(jq -r --arg s "$landed" --arg t "$gh_title" \
-            '[.[] | select(.headSha != $s or .displayTitle != $t)
-              | "\(.databaseId) for \(.headSha[0:8]) \"\(.displayTitle)\""] | join(", ")' <<<"$out") || return 1
+        ghr_find ci.yml "$landing" "$landed" "$gh_title" || return 1
+        gh_ids=$ghr_ids gh_other=$ghr_other
     }
     # gh_judge: one look at run $gh_run: gh_state pending, green or red, and why.
     # Green only for this landing's run on $landed, completed, success, and both
     # jobs land relies on (`test`, `release`: ci.yml's contract) present, every
     # job a success.
     gh_judge() {
-        local out
-        out=$(GH run view "$gh_run" --json headSha,displayTitle,status,conclusion,jobs,url,attempt) || return 1
-        IFS=$'\t' read -r gh_state gh_why gh_url gh_attempt < <(jq -r --arg s "$landed" --arg t "$gh_title" '
-            (if .headSha != $s then ["red", "the run is for \(.headSha), not \($s)"]
-             elif .displayTitle != $t then ["red", "the run is \"\(.displayTitle)\", not \"\($t)\""]
-             elif .status != "completed" then ["pending", .status]
-             elif .conclusion != "success" then ["red", .conclusion]
-             elif (any(.jobs[]; .name == "test") | not) then ["red", "it has no job test"]
-             elif (any(.jobs[]; .name == "release") | not) then ["red", "it has no job release"]
-             elif any(.jobs[]; .conclusion != "success") then
-                 ["red", "job " + ([.jobs[] | select(.conclusion != "success") | "\(.name) \(.conclusion)"] | join(", "))]
-             else ["green", "success"] end) + [.url, (.attempt | tostring)] | @tsv' <<<"$out") || return 1
-        [[ -n "$gh_state" ]]
+        ghr_judge "$gh_run" "$landed" "$gh_title" test release || return 1
+        gh_state=$ghr_state gh_why=$ghr_why gh_url=$ghr_url gh_attempt=$ghr_attempt
     }
     # gh_cancel: every run of this landing for $landed, looked up afresh (a
     # dispatch can have made one while gh said it failed, or after the last
@@ -1434,19 +1439,22 @@ if ((gh_ci)); then
     # after any push of it, failed ones too (origin may have taken the branch
     # and lost the answer): a branch origin does not have is said so.
     remote_delete() {
-        local there
-        if timeout -k 5 "$call_s" git -C "$worktree" push --quiet --delete --force-with-lease="refs/heads/$landing:$landed" \
-            origin "refs/heads/$landing" >>"$run/cleanup.log" 2>&1 7>&- 8>&- 9>&-; then
-            echo "land: deleted the remote $landing"
-            echo "cleanup 0" >>"$run/verdict"
-        elif there=$(timeout -k 5 "$call_s" git -C "$worktree" ls-remote origin "refs/heads/$landing" 7>&- 8>&- 9>&-) \
-            && [[ -z "$there" ]]; then
-            echo "land: origin has no $landing (the push made none)"
-            echo "cleanup -" >>"$run/verdict"
-        else
-            echo "land: remote $landing kept (see $run/cleanup.log); the owner may delete it: git push origin --delete $landing"
-            echo "cleanup 1" >>"$run/verdict"
-        fi
+        local rc=0
+        ghr_log="$run/cleanup.log" ghr_delete_ref "$worktree" origin "refs/heads/$landing" "$landed" || rc=$?
+        case "$rc" in
+            0)
+                echo "land: deleted the remote $landing"
+                echo "cleanup 0" >>"$run/verdict"
+                ;;
+            2)
+                echo "land: origin has no $landing (the push made none)"
+                echo "cleanup -" >>"$run/verdict"
+                ;;
+            *)
+                echo "land: remote $landing kept (see $run/cleanup.log); the owner may delete it: git push origin --delete $landing"
+                echo "cleanup 1" >>"$run/verdict"
+                ;;
+        esac
     }
     # tree_pids <sid>: the live (not zombie) processes of session <sid> and every
     # descendant of its leader, one a line.
@@ -1573,7 +1581,8 @@ if ((gh_ci)); then
     # branch and the answer been lost (sol code r1); the cleanup's lease-guarded
     # delete decides.
     push_called=1
-    timeout -k 5 "$call_s" git -C "$worktree" push --quiet origin "$landed:refs/heads/$landing" \
+    # No tag rides along, whatever push.followTags says (sol r2).
+    timeout -k 5 "$call_s" git -C "$worktree" -c push.followTags=false push --no-follow-tags --quiet origin "$landed:refs/heads/$landing" \
         >"$run/push-landing.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
     verdict push-landing "$rc" "$start"
     ((rc == 0)) || fail push-landing "git push of $landing to origin failed: $(tail -n 1 "$run/push-landing.log")"

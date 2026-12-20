@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
+# cdo-slot-guard: none reason=reads git history and two source folders; builds and runs nothing
+__doc__ = """scripts/privacy-scan: may these commits be pushed to the PUBLIC al-sem repo? (TLS-412)
+
+  scripts/privacy-scan <base> <sha>
+
+Scans every commit in <base>..<sha> (merges against each parent: content a merge
+brings in is scanned too): each commit's message, every line it adds, and every
+path it adds. Exit 0: nothing found. Exit 1: a hit (one line each, never the text
+that matched, so a log does not repeat a private name). Exit 2: the scan could not
+run (a missing folder or list, git failed): nothing may be pushed then either.
+
+The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bda51e):
+  source  an added line holding a line of the private source, 40 characters or
+          more after whitespace is collapsed (copied code; object and app names are
+          allowed, so short lines never count)
+  path    a private source path (relative to its root) or a private `.al` file name
+  name    an object name of the private source that the released snapshot does not
+          have (unreleased work): the set difference of the two, whole identifier,
+          case-insensitive
+  partner a name in <privacy dir>/partners.txt (an empty list is fine, a missing one
+          is not)
+  count   a count of the private workspace's own objects, findings or files within
+          two added lines of one of the names in <privacy dir>/owners.txt (the owner allowed
+          ratios, seconds, sizes and edge counts or rates)
+  binary  an added binary file (its text cannot be read)
+
+Every private name and path lives in the privacy folder, never in this public script:
+  partners.txt  partner names
+  owners.txt    the names a count may not stand beside (at least one); an all-capitals
+                name matches in that case only, any other in any case
+  paths.txt     `private=<folder>` (one or more) and `public=<folder>`: the private
+                source roots and the released snapshot, when the settings below are unset
+Lists hold one entry a line; `#` starts a comment line.
+
+Settings: ALSEM_PRIVACY_DIR (/work/.al-sem/privacy); ALSEM_PRIVACY_DO (the private
+roots, colon-separated; unset: paths.txt's, plus DO_WS when set, TLS-413) and
+ALSEM_PRIVACY_CDO (the released snapshot; unset: paths.txt's). The privacy folder must
+not be inside the repository scanned: a list of private names in a public repo would
+publish them.
+"""
+import os
+import re
+import subprocess
+import sys
+
+MIN_LINE = 40
+OBJECT_RE = re.compile(
+    r'^\s*(table|tableextension|page|pageextension|codeunit|report|reportextension|query|xmlport|'
+    r'enum|enumextension|interface|controladdin|permissionset|permissionsetextension|profile|entitlement)'
+    r'\s+(?:\d+\s+)?("([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))',
+    re.IGNORECASE,
+)
+# A count of the customer's own things: a word that counts objects, findings or files...
+COUNT_WORD_RE = re.compile(
+    r'\b(findings?|fingerprints?|sites?|routines?|procedures?|triggers?|objects?|files?|codeunits?|'
+    r'tables?|pages?|reports?|queries|xmlports?|enums?|interfaces?|fields?|keys?|loops?|'
+    r'subscribers?|publishers?|suppressions?|primary)\b',
+    re.IGNORECASE,
+)
+# ...and a number left once the allowed forms are taken out (the owner allowed
+# ratios, seconds, sizes and edge counts or rates; ids are no counts).
+ALLOWED_NUM_RES = [
+    re.compile(r'\b[0-9a-f]*[a-f][0-9a-f]*\b|\b[0-9a-f]{7,40}\b', re.IGNORECASE),  # commit hashes
+    re.compile(r'\b[A-Za-z][A-Za-z0-9]*-\d+(?:/\d+)*\b'),  # card ids: TLS-405, ENG-743/744, q-ids
+    re.compile(r'\b[A-Za-z_]+\d+[A-Za-z0-9_]*\b'),  # identifiers and ids: d43, G2, r4, v2
+    re.compile(r'\b(?:unknown|edges?)\s+\d+(?:[.,]\d+)*\b', re.IGNORECASE),  # edge counts, word first
+    re.compile(r'\bx\s?\d+(?:[.,]\d+)*\b', re.IGNORECASE),  # ratios: x0.93
+    re.compile(r'\d+(?:[.,]\d+)*\s*(?:%|s|ms|us|min|mins|minutes?|seconds?|h|hours?|[KMGT]i?B|cores?|jobs?|threads?)\b',
+               re.IGNORECASE),
+    re.compile(r'\d+(?:[.,]\d+)*\s*(?:unknown|edges?|resolved\w*|ambiguous\w*|dynamic\w*|catalog\w*|rate)\b',
+               re.IGNORECASE),  # call-graph edge counts
+    re.compile(r'\b\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z?)?\b'),  # dates
+    re.compile(r'\b\d+\.\d+\.\d+\b'),  # versions
+    re.compile(r'\b0\.\d+\b'),  # rates
+]
+NUM_RE = re.compile(r'\d')
+
+
+def die(msg):
+    print(f"privacy-scan: cannot scan: {msg}; nothing may be pushed", file=sys.stderr)
+    sys.exit(2)
+
+
+def norm(line):
+    return " ".join(line.split())
+
+
+def al_files(root):
+    out = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in (".git", ".alpackages", ".snapshots")]
+        for f in files:
+            if f.lower().endswith(".al"):
+                out.append(os.path.join(d, f))
+    return out
+
+
+def object_names(root):
+    names = set()
+    for p in al_files(root):
+        try:
+            with open(p, encoding="utf-8-sig", errors="replace") as fh:
+                for line in fh:
+                    m = OBJECT_RE.match(line)
+                    if m:
+                        names.add((m.group(3) or m.group(4)).lower())
+        except OSError as e:
+            die(f"cannot read {p} ({e.strerror})")
+    return names
+
+
+def git(repo, *args):
+    # The objects a push sends, never a local `refs/replace/` stand-in (sol r2).
+    env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1")
+    r = subprocess.run(["git", "--no-replace-objects", "-C", repo, *args], capture_output=True, env=env)
+    if r.returncode != 0:
+        die(f"git {args[0]} failed ({r.stderr.decode(errors='replace').strip()[:200]})")
+    return r.stdout
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1].startswith("-"):
+        print("usage: scripts/privacy-scan <base> <sha>", file=sys.stderr)
+        return 2
+    base, sha = argv[1], argv[2]
+    repo = os.getcwd()
+    top = git(repo, "rev-parse", "--show-toplevel").decode().strip()
+    pdir = os.path.realpath(os.environ.get("ALSEM_PRIVACY_DIR", "/work/.al-sem/privacy"))
+    rtop = os.path.realpath(top)
+    if pdir == rtop or pdir.startswith(rtop + os.sep):
+        die(f"the privacy folder is inside the repository ({top})")
+
+    def entries(name, what, at_least_one=False):
+        p = os.path.join(pdir, name)
+        try:
+            with open(p, encoding="utf-8") as fh:
+                out = [l.strip() for l in fh if l.strip() and not l.lstrip().startswith("#")]
+        except OSError as e:
+            die(f"no {what} {p} ({e.strerror})" + ("" if at_least_one else "; an empty file is fine"))
+        if at_least_one and not out:
+            die(f"the {what} {p} names nothing")
+        return out
+
+    partners = entries("partners.txt", "partner list")
+    owners = entries("owners.txt", "owner list", at_least_one=True)
+    # The private roots and the released snapshot: the settings, else paths.txt.
+    if os.environ.get("ALSEM_PRIVACY_DO") and os.environ.get("ALSEM_PRIVACY_CDO"):
+        paths = []
+    else:
+        paths = entries("paths.txt", "path list", at_least_one=True)
+    if os.environ.get("ALSEM_PRIVACY_DO"):
+        dos = list(filter(None, os.environ["ALSEM_PRIVACY_DO"].split(":")))
+    else:
+        dos = [l[len("private="):] for l in paths if l.startswith("private=")]
+        dos += [d for d in [os.environ.get("DO_WS", "")] if d]
+    dos = list(dict.fromkeys(os.path.realpath(d) for d in dos))
+    if not dos:
+        die("no private source root (ALSEM_PRIVACY_DO, or private= in paths.txt)")
+    publics = [l[len("public="):] for l in paths if l.startswith("public=")]
+    cdo = os.environ.get("ALSEM_PRIVACY_CDO") or (publics[0] if len(publics) == 1 else "")
+    if not cdo:
+        die("no released snapshot (ALSEM_PRIVACY_CDO, or exactly one public= in paths.txt)")
+    cdo = os.path.realpath(cdo)
+    for name, d in [("private source", d) for d in dos] + [("released snapshot", cdo)]:
+        if not os.path.isdir(d):
+            die(f"no {name} folder {d}")
+    owner_res = [re.compile(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])',
+                            0 if n.isupper() else re.IGNORECASE) for n in owners]
+
+    # The private source, by normalized line; its paths and file names.
+    do_lines, do_paths, do_names, do_objects = set(), set(), set(), set()
+    for do in dos:
+        files = al_files(do)
+        if not files:
+            die(f"no .al file under {do}")
+        for p in files:
+            rel = os.path.relpath(p, do).replace(os.sep, "/")
+            do_paths.add(rel.lower())
+            do_names.add(os.path.basename(p).lower())
+            try:
+                with open(p, encoding="utf-8-sig", errors="replace") as fh:
+                    for line in fh:
+                        n = norm(line)
+                        if len(n) >= MIN_LINE:
+                            do_lines.add(n)
+            except OSError as e:
+                die(f"cannot read {p} ({e.strerror})")
+        do_objects |= object_names(do)
+    unreleased = do_objects - object_names(cdo)
+    name_res = [re.compile(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])', re.IGNORECASE)
+                for n in sorted(unreleased)]
+    partner_res = [re.compile(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])', re.IGNORECASE)
+                   for n in partners]
+
+    hits = []
+
+    # Each private line by its first MIN_LINE characters: an added line is looked up at
+    # each of its positions, so a copied line inside a string literal or comment counts.
+    by_prefix = {}
+    for l in do_lines:
+        by_prefix.setdefault(l[:MIN_LINE], []).append(l)
+
+    def copied(n):
+        for i in range(len(n) - MIN_LINE + 1):
+            for l in by_prefix.get(n[i:i + MIN_LINE], ()):
+                if n.startswith(l, i):
+                    return True
+        return False
+
+    def text_hits(where, text):
+        n = norm(text)
+        if len(n) >= MIN_LINE and copied(n):
+            hits.append(f"{where}: source (a copied line of the private source)")
+        for i, r in enumerate(name_res):
+            if r.search(text):
+                hits.append(f"{where}: name (unreleased private object name #{i + 1} of {len(name_res)})")
+                break
+        for i, r in enumerate(partner_res):
+            if r.search(text):
+                hits.append(f"{where}: partner (partners.txt entry {i + 1})")
+                break
+
+    def owner_named(text):
+        return any(r.search(text) for r in owner_res)
+
+    def a_count(text):
+        if not COUNT_WORD_RE.search(text):
+            return False
+        for r in ALLOWED_NUM_RES:
+            text = r.sub(" ", text)
+        return bool(NUM_RE.search(text))
+
+    # A wrapped paragraph names an owner on one line and gives its counts on the next:
+    # the owner's name counts within two added lines of the count, in the same block.
+    def count_hits(block):
+        for k, (where, text) in enumerate(block):
+            if a_count(text) and any(owner_named(t) for _, t in block[max(0, k - 2):k + 3]):
+                hits.append(f"{where}: count (a count of objects, findings or files beside an owner name)")
+
+    def path_hits(where, path):
+        lp = path.lower()
+        if any(lp == p or lp.endswith("/" + p) for p in do_paths) or os.path.basename(lp) in do_names:
+            hits.append(f"{where}: path (a private source path or file name)")
+        text_hits(where + " (its path)", path)
+
+    commits = git(repo, "rev-list", f"{base}..{sha}").decode().split()
+    for c in commits:
+        short = c[:12]
+        msg = git(repo, "log", "-1", "--format=%B", c).decode(errors="replace")
+        # The author and committer go public with the commit too (sol r2).
+        who = git(repo, "log", "-1", "--format=%an <%ae>%x00%cn <%ce>", c).decode(errors="replace")
+        for role, ident in zip(("author", "committer"), who.strip("\n").split("\0")):
+            text_hits(f"commit {short} {role}", ident)
+        block = []
+        for k, line in enumerate(msg.splitlines(), 1):
+            text_hits(f"commit {short} message line {k}", line)
+            block.append((f"commit {short} message line {k}", line))
+        count_hits(block)
+        # -m: a merge against each parent; --no-renames: a rename is a delete and an add.
+        # The names come from git's NUL-separated list, never the patch's `+++` lines: those are
+        # quoted (a non-ASCII name), end in a tab (a name with a space), or are missing (an
+        # empty new file), and each of those would skip a file.
+        names = git(repo, "diff-tree", "-r", "-z", "-m", "--root", "--no-renames", "--name-status",
+                    "--no-commit-id", c).decode(errors="replace").split("\0")
+        for status, name in zip(names[0::2], names[1::2]):
+            if status and status[0] != "D":
+                path_hits(f"commit {short} {name}", name)
+        out = git(repo, "-c", "core.quotepath=false", "diff-tree", "-r", "-p", "-m", "--root",
+                  "--no-renames", "--no-color", "--no-ext-diff", "--no-commit-id", c).decode(errors="replace")
+        # A file's header runs from its `diff ` line to its first `@@`; inside a hunk a line
+        # `+++ x` is an ADDED line whose text starts `++ ` (sol r2), never a header.
+        path, ln, block, in_hunk = None, 0, [], False
+        for line in out.splitlines():
+            if line.startswith("diff "):
+                in_hunk = False
+            if line.startswith(("diff ", "@@")) or (line.startswith("+++ ") and not in_hunk):
+                count_hits(block)  # a hunk's added lines are one block
+                block = []
+            if line.startswith("+++ ") and not in_hunk:
+                # Every added line is scanned; the name only labels the hit.
+                p = line[4:].rstrip("\t").strip('"')
+                path = None if p == "/dev/null" else (p[2:] if p.startswith("b/") else p)
+            elif not in_hunk and line.startswith("Binary files ") and line.endswith(" differ"):
+                added = line[len("Binary files "):-len(" differ")].split(" and ")[-1]
+                if added != "/dev/null":  # a deleted binary publishes nothing new
+                    hits.append(f"commit {short}: binary (an added binary file: {added[2:] if added.startswith('b/') else added})")
+            elif line.startswith("@@"):
+                m = re.search(r'\+(\d+)', line)
+                ln = int(m.group(1)) if m else 0
+                in_hunk = True
+            elif line.startswith("+") and in_hunk:
+                text_hits(f"commit {short} {path or '?'}:{ln}", line[1:])
+                block.append((f"commit {short} {path or '?'}:{ln}", line[1:]))
+                ln += 1
+            elif line.startswith(" "):
+                ln += 1
+        count_hits(block)
+    seen = set()
+    for h in hits:
+        if h not in seen:
+            seen.add(h)
+            print(f"privacy-scan: HIT {h}")
+    if hits:
+        print(f"privacy-scan: REFUSED ({len(seen)} hit(s) in {len(commits)} commit(s)); nothing may be pushed")
+        return 1
+    print(f"privacy-scan: clean ({len(commits)} commit(s) from {base} to {sha})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

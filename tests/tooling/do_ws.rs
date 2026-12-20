@@ -230,6 +230,16 @@ fn no_gate_reads_the_live_do_workspace() {
     reads.sort();
     assert_eq!(runs, ["do-ws", "switch-baseline"]);
     // gate-env lists the name (it reads nothing); cdo-gate names it to REFUSE it in a pass
-    // record's environment.
-    assert_eq!(reads, ["cdo-gate", "do-ws", "gate-env", "switch-baseline"]);
+    // record's environment; privacy-scan (TLS-412) adds the live checkout to the private source
+    // it refuses to see copied into a push: more refusals, never a verdict that moves with it.
+    assert_eq!(
+        reads,
+        [
+            "cdo-gate",
+            "do-ws",
+            "gate-env",
+            "privacy-scan",
+            "switch-baseline"
+        ]
+    );
 }

@@ -209,11 +209,14 @@ stamp_trusted() {
         stamp_why="it is not one whole line"
         return 1
     fi
-    if [[ ! "$line" =~ ^([0-9a-f]{40})\ laptop\ repo=([^[:space:]]+)\ sha=([0-9a-f]{40})\ grammar=([0-9a-f]{40})\ request=(run-test|task|untimed)\ run=[^[:space:]]+$ ]]; then
-        stamp_why="it is not a laptop receipt's stamp"
+    # ⟨TLS-412⟩ Or GitHub's (scripts/gh-gate's receipt): `github` in place of `laptop`,
+    # for run-test or task only (gate.yml runs no `untimed`).
+    if [[ ! "$line" =~ ^([0-9a-f]{40})\ (laptop|github)\ repo=([^[:space:]]+)\ sha=([0-9a-f]{40})\ grammar=([0-9a-f]{40})\ request=(run-test|task|untimed)\ run=[^[:space:]]+$ ]] \
+        || [[ "${BASH_REMATCH[2]} ${BASH_REMATCH[6]}" == "github untimed" ]]; then
+        stamp_why="it is not a laptop or GitHub receipt's stamp"
         return 1
     fi
-    local tree=${BASH_REMATCH[1]} repo=${BASH_REMATCH[2]} sha=${BASH_REMATCH[3]} grammar=${BASH_REMATCH[4]}
+    local tree=${BASH_REMATCH[1]} repo=${BASH_REMATCH[3]} sha=${BASH_REMATCH[4]} grammar=${BASH_REMATCH[5]}
     if [[ "$tree" != "$(git write-tree)" ]]; then
         stamp_why="it names another tree than the one staged"
         return 1
@@ -260,7 +263,7 @@ stamp_trusted() {
     fi
 }
 if stamp_trusted; then
-    echo "pre-commit: this exact tree passed the laptop's gate — goldens already verified"
+    echo "pre-commit: this exact tree passed a trusted gate (laptop or GitHub) — goldens already verified"
     exit "$fmt_rc"
 fi
 [ -z "$stamp_why" ] || echo "pre-commit: the gate stamp is not trusted ($stamp_why)"

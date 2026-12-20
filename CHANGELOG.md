@@ -236,6 +236,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cli_eng750_d42_dep_keys` (a symbol table's primary key; a quoted narrow that covers the
   callee's field, and one that does not).
 
+### Added (TLS-412: a lane's gate on GitHub, and a privacy scan before anything is published)
+
+- `ALSEM_REMOTE_GATE=gh`: `ci-steps task` and `test` run on GitHub first, through the new
+  `scripts/gh-gate`, which remote-gate calls before the laptop. It runs the new
+  `.github/workflows/gate.yml`. That workflow is dispatched on master only, so its code is
+  always master's. It tests the lane's commit from `refs/gate/<sha>/<nonce>`, a ref pushed
+  for the run and deleted after it. gh-gate trusts a run only when GitHub's API confirms it:
+  this workflow file, a dispatch, master, the run's own nonce in its name, every required job
+  green. It also needs exactly one receipt artifact whose fields match what was sent and
+  whose last line is `TESTED <sha> <tree>`. Before any run exists (gh missing or logged out,
+  the scan unable to run, a failed dispatch, no run within 5 minutes), gh-gate exits 75 and
+  the laptop runs the gate as before. Once a run exists, its red is final. At most 2 gate
+  runs go at once. A stopped gate cancels its run, and a ref left by a dead gh-gate is
+  deleted by the next one. `untimed` and merge-and-push's own gate stay on the laptop.
+  - A GitHub `task` is the new `ci-steps task-lint` request (`task` without its test step,
+    `ci-steps: PASS (task-lint, 6 steps)`) beside the suite. ci-steps' verdict is
+    `ci-steps: PASS (on GitHub, 7 steps)`.
+  - It writes a `github` gate stamp, which the pre-commit hook trusts as it does the
+    laptop's, and the record `gh-gate <date> run=<id> attempt=<n> sha= tree= grammar=
+    request=task`, which merge-and-push trusts.
+  - `.github/workflows/suite.yml` is the test suite as one reusable workflow, called by both
+    `ci.yml` and `gate.yml`. Its join now checks that the 4 parts ran exactly the listed
+    tests by name, not only by count. `ci.yml`'s `test` job is the same contract for
+    `land --gh-ci`.
+  - Cache: `gate.yml` runs with `cache-mode: read`. GitHub enforces this with a scoped
+    cache token, so a lane's code can restore master's caches but never save one. Every run
+    tries one save on purpose, in `gate.yml`'s own job and in `suite.yml`'s test build (where
+    lane code runs), and gh-gate refuses a green when either entry exists (the live proof, on
+    every run). Besides, `suite.yml`'s cargo cache saves only for a run without a lane sha and
+    `gate.yml`'s task lint only restores. actionlint 1.7.12 does not know the key yet:
+    `.github/actionlint.yaml` ignores that one message, for `gate.yml` only.
+- `scripts/privacy-scan <base> <sha>`: every commit from base to sha may be published (exit
+  0), carries text that may not be (1), or cannot be judged (2, refused). It looks for
+  copied private source lines of 40+ characters, private file paths and names, object
+  names that exist only in the unreleased private source, partner names
+  (`partners.txt`, kept outside the repository), counts of the private workspace's own
+  findings, objects or files next to its name, and added binaries. Ratios, seconds, sizes
+  and call-graph edge counts are allowed. A hit names where and which rule, never the text.
+  Its private folders come from `ALSEM_PRIVACY_DIR`, `ALSEM_PRIVACY_DO` (or `DO_WS` and the
+  clean checkout) and `ALSEM_PRIVACY_CDO`.
+  - gh-gate scans before its push, and `scripts/land` scans before any push (`--push` and
+    `--gh-ci`, from origin's master to the merged commit). A hit or a failed scan stops the
+    landing: "nothing pushed".
+- `scripts/gh-run` holds the GitHub calls land and gh-gate share (find a run by its exact
+  title, judge it, delete a pushed ref under a lease). land's `--gh-ci` now uses it.
+- Tests: `gh_gate::*` (stub `gh` and `git`), `privacy_scan::*` (a hit and a near miss per
+  rule; fail-closed cases), `land_script::land_scans_what_it_would_publish_before_any_push`,
+  `remote_gate::gh_runs_task_on_github_first_and_the_laptop_only_on_75`, and the `gh-gate`
+  rows in merge-and-push's record table.
+
 ### Changed (TLS-405: `cdo-gate` records nothing when `TMPDIR` is inside a walked folder, and says so up front)
 
 - When `TMPDIR` (by its real path, so through a symlink too) is inside the CDO workspace's
