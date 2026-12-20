@@ -146,7 +146,7 @@ git show "$master_before:scripts/privacy-scan" >"$tmp/privacy-scan" 2>/dev/null 
 rc=0
 "$tmp/privacy-scan" "$master_before" "$sha" >"$tmp/privacy.log" 2>&1 || rc=$?
 case "$rc" in
-    0) ;;
+    0) tail -n 1 "$tmp/privacy.log" >&2 ;; # its verdict line says what it did not check (TLS-424)
     1) cat "$tmp/privacy.log" >&2
        red "the privacy scan found text that may not be published; nothing pushed (fix the commits, then gate again)" ;;
     *) unavailable "the privacy scan could not run: $(tail -n 1 "$tmp/privacy.log")" ;;

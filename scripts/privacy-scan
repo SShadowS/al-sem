@@ -19,8 +19,8 @@ The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bd
   name    an object name of the private source that the released snapshot does not
           have (unreleased work): the set difference of the two, whole identifier,
           case-insensitive
-  partner a name in <privacy dir>/partners.txt (an empty list is fine, a missing one
-          is not)
+  partner a name in <privacy dir>/partners.txt (with an empty list the verdict line says
+          that no partner names were checked; a missing list is refused)
   count   a count of the private workspace's own objects, findings or files within
           two added lines of one of the names in <privacy dir>/owners.txt (the owner allowed
           ratios, seconds, sizes and edge counts or rates)
@@ -302,10 +302,12 @@ def main(argv):
         if h not in seen:
             seen.add(h)
             print(f"privacy-scan: HIT {h}")
+    # On the verdict line itself, so nobody reads "clean" as a partner check that never ran.
+    unchecked = "" if partners else "; partner names NOT checked: partners.txt is empty"
     if hits:
-        print(f"privacy-scan: REFUSED ({len(seen)} hit(s) in {len(commits)} commit(s)); nothing may be pushed")
+        print(f"privacy-scan: REFUSED ({len(seen)} hit(s) in {len(commits)} commit(s)); nothing may be pushed{unchecked}")
         return 1
-    print(f"privacy-scan: clean ({len(commits)} commit(s) from {base} to {sha})")
+    print(f"privacy-scan: clean ({len(commits)} commit(s) from {base} to {sha}){unchecked}")
     return 0
 
 

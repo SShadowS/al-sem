@@ -147,7 +147,7 @@ impl Fixture {
         }
         exe(
             &repo.join("scripts/privacy-scan"),
-            r#"echo "$*" >> "$PRIV_LOG"; [ "${PRIV_RC:-0}" = 0 ] || echo "privacy-scan: stub says ${PRIV_RC}"; exit "${PRIV_RC:-0}""#,
+            r#"echo "$*" >> "$PRIV_LOG"; echo "privacy-scan: stub says ${PRIV_RC:-0}"; exit "${PRIV_RC:-0}""#,
         );
         exe(&bin.join("gh"), GH_STUB);
         exe(
@@ -328,6 +328,8 @@ fn a_green_test_run_writes_the_receipt_and_leaves_no_ref() {
         "{push}"
     );
     assert_eq!(f.log("priv.log").trim(), format!("{} {sha}", f.master()));
+    // ⟨TLS-424⟩ A passing scan's verdict line is shown: it says what was not checked.
+    assert!(r.out.contains("privacy-scan: stub says 0"), "{}", r.out);
     let gsha = "ab".repeat(20);
     assert_eq!(
         r.receipt.as_deref(),

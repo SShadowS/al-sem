@@ -344,6 +344,34 @@ fn a_deleted_binary_is_no_hit() {
     assert_eq!(code, Some(0), "{text}");
 }
 
+/// ⟨TLS-424⟩ An empty partner list checks no partner names: the verdict line itself says so,
+/// clean or refused, and stops saying it once the list has an entry.
+#[test]
+fn an_empty_partner_list_is_said_on_the_verdict_line() {
+    for (list, unchecked) in [
+        ("# partners\n", true),
+        ("# partners\nAcme Partner\n", false),
+    ] {
+        for (message, code, verdict) in [
+            ("c", 0, "privacy-scan: clean"),
+            ("the Unreleased Ledger table", 1, "privacy-scan: REFUSED"),
+        ] {
+            let f = Fixture::new();
+            write(&f.root.join("privacy/partners.txt"), list);
+            f.commit(&[("a.txt", b"hello\n")], message);
+            let (got, text) = f.scan(&[]);
+            assert_eq!(got, Some(code), "{list:?}: {text}");
+            let line = text.lines().last().unwrap();
+            assert!(line.starts_with(verdict), "{list:?}: {text}");
+            assert_eq!(
+                line.contains("partner names NOT checked"),
+                unchecked,
+                "{list:?}: {text}"
+            );
+        }
+    }
+}
+
 /// ⟨sol r2⟩ What a push publishes beyond the message and the files: the author and committer
 /// identities, and the real objects behind any local `refs/replace/` stand-in.
 #[test]
