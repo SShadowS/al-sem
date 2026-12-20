@@ -118,6 +118,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends linux-perf \
 # 2026-12-04 for TLS-231/232's design work). Its own late layer, as gdb's and perf's.
 RUN apt-get update && apt-get install -y --no-install-recommends strace \
     && rm -rf /var/lib/apt/lists/* && strace --version | head -n 1
+# mc: Midnight Commander, asked for by the owner on 2026-12-20 (TLS-427). Its own late layer, as strace's.
+RUN apt-get update && apt-get install -y --no-install-recommends mc \
+    && rm -rf /var/lib/apt/lists/* && mc --version | head -n 1
 # ~/.al-sem (timings.jsonl, the analyzer's cache) lives on the work volume: a rebuild keeps only /work,
 # /coord and a few home folders, so a plain ~/.al-sem was wiped every time. scripts/kraken-setup.sh makes
 # the target; the link is made here, not there, because kraken re-runs setup only when its inputs change.
