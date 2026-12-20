@@ -14,7 +14,7 @@ Inputs: the prototype `proto/dep-callers` (`5cca3e07`) and its report
 | # | Question | Decision |
 |---|---|---|
 | 1 | One graph or two relations | **Two relations, one existing walk.** The solve graph stays as it is. The second relation, **callers through dependency code**, is not a new kept structure: it is R0's existing reverse walk over the sited graph, restricted to code-call sites (`reverse::CodeCalls`), run per root with a visitor that records each state's parent and marks the states whose path passed dependency code (§3.2). It composes transitive callers natively, across any number of crossings between workspace and dependency code. It never feeds a summary, the SCC, the solver or `DbEffectQuery`. *Upward* questions may read it; *downward* questions read the cone. A kept all-pairs structure is a phase-4 option only. |
-| 2 | Response engines | **An explicit, engine-owned, versioned catalog of configured-dispatch sites**, applied as a **site condition** (`configuredDispatch` in the sited graph's conditions mask), not a `Boundary` variant. v1 holds one entry: Base App `Workflow Response Handling::ExecuteResponse`, its `case WorkflowResponse."Function Name"` arm labels, arm bodies and `else` body. Matched on app id, full routine signature and the normalized scrutinee; a missing or ambiguous shape never falls back to the whole body and is reported. **The catalog labels; it never hides**: a caller reachable only through a configured site is listed, with its configured hop, ranked after the others, and never turns any answer into "no". A structural detector is kept as a discovery probe. |
+| 2 | Response engines | **An explicit, engine-owned, versioned catalog of configured-dispatch sites**, applied as a **site condition** (`configuredDispatch` in the sited graph's conditions mask), not a `Boundary` variant. v1 holds one entry: Base App `Workflow Response Handling::ExecuteResponse`, its `case WorkflowResponse."Function Name"` arm bodies and `else` body (the arm labels too as first built; code since ENG-782). Matched on app id, full routine signature and the normalized scrutinee; a missing or ambiguous shape never falls back to the whole body and is reported. **The catalog labels; it never hides**: a caller reachable only through a configured site is listed, with its configured hop, ranked after the others, and never turns any answer into "no". A structural detector is kept as a discovery probe. |
 | 3 | Literal pruning through dependency code | **Not in v1.** Passing values across events is its own milestone, before transaction spans, with a conservative may-write rule for `var` event parameters (§5). |
 | 4 | Evidence | Every listed caller carries the **full witness** from the same walk that found it: the caller, every dependency routine, every event by name, each hop's kind and site, ending at the **queried routine**. Never a bare "X calls W". |
 | 5 | Detectors | **No detector reads the new relation in v1**, and `alsem analyze` does not build the sited graph at all. Transaction spans (d9/d8/d50) are phase 4, as a transaction-aware traversal of their own (§7). d54 through the cone is the next small, separate design; d1 is not planned. |
@@ -300,7 +300,7 @@ event with an arbitrary response.
 `src/program/impact_graph/configured_dispatch.rs`, one entry per site, **engine-owned in v1**:
 
 ```rust
-pub const CATALOG_VERSION: &str = "1";
+pub const CATALOG_VERSION: &str = "1";  // "2" since ENG-782 (labels are code)
 pub struct ConfiguredDispatch {
     pub name: &'static str,        // "Workflow Response Handling::ExecuteResponse"
     pub app_id: &'static str,      // "437dbf0e-84ff-417a-965d-ed2bb9650972" (Base Application), any version
@@ -322,17 +322,20 @@ pub struct ConfiguredDispatch {
   app's name, publisher and version are reported with the match.
 - **Scope: one `case`.** Inside the matched routine, the one `case` statement whose scrutinee is
   the entry's member path, compared folded and unquoted (`WorkflowResponse."Function Name"`
-  matches `workflowresponse."function name"`). The configured region is that case's **arm labels,
-  arm bodies and `else` body** (the labels are calls too: `DoNothingCode()`, `PostDocumentCode()`,
-  constant-returning; the `else` raises `OnExecuteWorkflowResponse`, the custom-response event,
-  just as configured). The routine's other calls (`OnBeforeExecuteResponse`, telemetry) stay
-  unlabelled. Verified against Base App 28.1.49838.50268 (`ExecuteResponse(var Variant: Variant;
+  matches `workflowresponse."function name"`). The configured region is that case's **arm bodies
+  and `else` body** (the `else` raises `OnExecuteWorkflowResponse`, the custom-response event,
+  just as configured). The labels are calls too (`DoNothingCode()`, `PostDocumentCode()`), but the
+  case evaluates them to choose its arm, whatever is configured, so they are code. A call is in the
+  region when its start, line and column, lies in a body (its end exclusive), so `A(): B();` gives a
+  code `A` and a configured `B`. A nested `case` inside a body belongs to its arm as a whole. An arm
+  whose labels all sit in a `#if` group is named by that text. (ENG-782; as first built, labels were
+  in the region and it was decided by lines.) The routine's other calls
+  (`OnBeforeExecuteResponse`, telemetry) stay unlabelled. Verified against Base App 28.1.49838.50268 (`ExecuteResponse(var Variant: Variant;
   ResponseWorkflowStepInstance: Record "Workflow Step Instance"; xVariant: Variant)`, case at
   line 381, `else` event at 453; review fable 9). The entry keys on routine + scrutinee because the
   same scrutinee text appears in `GetDescription` (line 1148), which is not dispatch.
-- **No fallback.** A matched routine with no such case, with more than one, or whose case shares
-  a source line with code outside it (the region is decided by lines, so a shared line would be
-  ambiguous) is a **mismatch**: nothing is labelled, never the whole body, and the mismatch is a
+- **No fallback.** A matched routine with no such case, with more than one, or with a scrutinee
+  that depends on `#if`, is a **mismatch**: nothing is labelled, never the whole body, and the mismatch is a
   diagnostic. So is an app present with the object or routine missing, or a signature that
   differs. An app that is not loaded at all is `notLoaded`, not a mismatch.
 - **Reported everywhere it applies.** Every output that can carry the label carries the
@@ -361,12 +364,13 @@ pub struct ConfiguredDispatch {
 
 - **A site condition, not a boundary.** The projection sets condition `configuredDispatch` in the
   site's conditions mask (`sited::CONDITIONS`) for every site whose caller is a matched routine
-  and whose anchor's line lies in the configured region. The site's `Boundary` (`Sync`, `Run`,
-  `EventDispatch`, …), `via` and confidence are unchanged: a configured arm is a real call in the
-  caller's transaction, and `callers_context`'s per-boundary steps keep working.
+  and whose anchor starts in the configured region. The site's `Boundary` (`Sync`, `Run`,
+  `EventDispatch`, …), `via` and confidence are unchanged: a configured arm is a real call with the
+  boundary it has anywhere else, and `callers_context`'s per-boundary steps keep working.
 - **R0's walks are unchanged.** `is_code_call_site` still keeps the site (it is a resolved arm),
-  and the may-execute walks (`alsem tests`, impact, `--field --from`, `--callers-context`) do not
-  read conditions. Only the through-dependency visitor reads it, to set its `CONFIGURED` bit.
+  and the may-execute walks (`alsem tests`, impact, `--field --from`, `--callers-context`) reach the
+  same nodes with or without it. The through-dependency visitor reads it to set its `CONFIGURED`
+  bit, and impact's visitor (later than this design) to class a caller as configuration-dependent.
 - **The catalog labels, never hides.** A caller reachable only through a configured site is
   listed (tier `configured`), with the configured hop on its witness (entry name, arm label,
   response routine), ranked after every `code` caller, and counted apart. The human text calls
@@ -680,7 +684,7 @@ The shapes are the proposal; the implementation's goldens hold the exact text. T
     "feasibility": "notChecked",
     "callers": 2,
     "configured": 84,
-    "catalog": {"version": "1", "entries": [{"name": "Workflow Response Handling::ExecuteResponse", "status": "matched", "app": "Base Application", "appVersion": "28.1.49838.50268"}]},
+    "catalog": {"version": "2", "entries": [{"name": "Workflow Response Handling::ExecuteResponse", "status": "matched", "app": "Base Application", "appVersion": "28.1.49838.50268"}]},
     "limited": null,
     "list": [{
       "routine": {"display": "SendCustomAction", "objectDisplay": "Page CDO UnhandledPostedSalesInv.", "...": ""},
@@ -716,7 +720,7 @@ Single-app, or no dependency loaded: `"throughDependency": {"relation":
 callers: 12 — …
   through dependency code: 2 more by code calls (nearest: Page CDO
   UnhandledPostedSalesInv.::SendCustomAction, 11 hops, via Table Document Sending Profile::Send
-  -[event OnBeforeSend]->); 84 only through configured dispatch (catalog 1: matched)
+  -[event OnBeforeSend]->); 84 only through configured dispatch (catalog 2: matched)
 ```
 
 Without `--callers-context` the card does not build the sited graph and the line is unchanged.
@@ -729,7 +733,7 @@ already declares the graph, so the count costs one walk there.
 
 ```
 $ aldump --configured-dispatch-candidates <ws> --min-arms 12
-catalog 1: Workflow Response Handling::ExecuteResponse matched (Base Application 28.1.49838.50268)
+catalog 2: Workflow Response Handling::ExecuteResponse matched (Base Application 28.1.49838.50268)
 candidates (dependency code, a case with >= 12 call-making arms):
   Codeunit Workflow Response Handling::ExecuteResponse  arms 35  callees 35  scrutinee WorkflowResponse."Function Name"  [catalogued]
   Codeunit Workflow Response Handling::AddResponsePredecessors  arms 25  callees 63  scrutinee ResponseFunctionName
