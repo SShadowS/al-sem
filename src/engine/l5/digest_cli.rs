@@ -5383,7 +5383,7 @@ impl Job for DigestJob<'_> {
             self.req.inputs,
             self.req.single_app,
             false,
-            ViewNeeds::MODEL,
+            ViewNeeds::default_set(),
         )
     }
 

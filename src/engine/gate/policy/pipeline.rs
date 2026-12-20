@@ -343,6 +343,7 @@ impl PolicyJob<'_> {
             rules: self.pins(),
             ..ViewNeeds::MODEL
         }
+        .union(ViewNeeds::default_set())
     }
 
     /// The cells the check reads after the run: `det.summaries`, and the

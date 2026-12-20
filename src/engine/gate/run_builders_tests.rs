@@ -51,7 +51,9 @@ fn three(ws: &Path, no_roots_config: bool) -> [Option<Vec<String>>; 3] {
         assemble_and_resolve_workspace_program(&full, no_roots_config, AssemblyNeeds::BASE)
             .map(|m| rows(&m))
     });
-    let target = AnalysisTarget::build(&other, true, "t16")
+    // The same needs as the other two (`build` declares the default detectors' facts).
+    let needs = crate::engine::batch::job::ViewNeeds::MODEL;
+    let target = AnalysisTarget::build_needs(&other, true, false, needs, "t16")
         .ok()
         .map(|t| rows(t.resolved()));
     let analysis = build_analysis_model(&other, true, &[])

@@ -183,8 +183,30 @@ impl ViewNeeds {
     #[must_use]
     pub fn analyze_for(detectors: &[crate::engine::l5::registry::Detector]) -> ViewNeeds {
         ViewNeeds {
-            rules: crate::engine::l5::registry::assembly_needs(detectors).rules,
-            ..ViewNeeds::ANALYZE
+            analyze_extras: true,
+            ..ViewNeeds::detectors(detectors)
+        }
+    }
+
+    /// The model the registry's default set runs on ([`ViewNeeds::detectors`]): every job
+    /// whose plan runs `default_detectors()` (digest, prove, diff --strict, policy,
+    /// fingerprint, events fanout/chains, impact) declares it.
+    #[must_use]
+    pub fn default_set() -> ViewNeeds {
+        ViewNeeds::detectors(&crate::engine::l5::detectors::default_detectors())
+    }
+
+    /// A model that `detectors` run on (ENG-758): [`ViewNeeds::MODEL`] with the level-1
+    /// facts their `requires` name (`registry::assembly_needs`). Every job whose plan runs
+    /// detectors declares its model through this, so a detector never meets a model
+    /// without its facts (the inventory and the rules panic when read unbuilt).
+    #[must_use]
+    pub fn detectors(detectors: &[crate::engine::l5::registry::Detector]) -> ViewNeeds {
+        let a = crate::engine::l5::registry::assembly_needs(detectors);
+        ViewNeeds {
+            rules: a.rules,
+            table_events: a.table_events,
+            ..ViewNeeds::MODEL
         }
     }
 

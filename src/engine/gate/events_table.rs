@@ -1053,6 +1053,7 @@ mod tests {
             source: false,
             codeunits: 0,
             table_objects: 1,
+            dependency_missing: false,
         };
         let inv = TableEventInventory {
             tables: vec![s1.clone(), s2.clone()],

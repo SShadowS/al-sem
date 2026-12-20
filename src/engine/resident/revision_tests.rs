@@ -513,9 +513,14 @@ fn a_job_needing_rows_the_revision_lacks_is_refused_with_its_needs() {
         "precondition: the revision holds no guard arms"
     );
     let err = rev.answer(&prove(), &Control::unreserved()).unwrap_err();
+    // The job's whole needs: the slice's, and the default set's (every prove runs it).
     assert_eq!(
         err,
-        PrepareError::Needs(crate::engine::batch::job::ViewNeeds::PROVE_SLICE.assembly())
+        PrepareError::Needs(
+            crate::engine::batch::job::ViewNeeds::PROVE_SLICE
+                .union(crate::engine::batch::job::ViewNeeds::default_set())
+                .assembly()
+        )
     );
     // The widened revision (the session's needs after `pin_needs`).
     let widened = REVISION_NEEDS.union(crate::engine::batch::job::ViewNeeds::PROVE_SLICE);

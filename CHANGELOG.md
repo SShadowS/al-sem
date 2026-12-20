@@ -109,6 +109,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   take it.
 - CLAUDE.md says so, and says what TLS-411 changed at `remote-gate`'s time cap.
 
+### Fixed (ENG-736: d10 reads what a delete loop changes)
+
+What `d10-self-modifying-loop` reports now and did not before (each measured on BC 28.4: 1 of 300
+rows visited, unless said otherwise):
+
+- A delete loop whose `Delete` runs an `OnDelete` trigger, or a delete subscriber that takes the
+  record by `var`, that writes a field of the key the loop walks.
+- A delete loop whose record had a field of the walked key changed between its `FindSet` and the
+  loop, on every path to the loop. A change made before `R := Saved`, on a path that leaves, or
+  before a loop around it that reloads the record does not count.
+- A loop whose `until` runs `Next` on its record twice: the second one skips a row. Two `Next` in
+  the two arms of one `? :` are one step.
+- A loop where one variable is written with quotes in one place and without in another
+  (`"Cust".SetCurrentKey(..)`, `Cust.Modify()`): they are now one variable to d10.
+
+What it reports no more:
+
+- A loop that only reads and deletes a routine's own local record, with no change to the record
+  between its `Find` and the `Delete` on any path. Deleting the current record leaves the cursor in
+  place whatever key the loop walks, so the key no longer matters there. A global, a parameter, the
+  implicit `Rec`, a record passed to a call, one inside `with` or `asserterror`, and a record
+  assigned as a whole are still judged as before: other code may change them.
+- Such a loop that d10 cannot read everything its `Delete` runs for (another app's table, or a
+  trigger that makes calls) is counted as `skipped.deleteCodeUnread` in the JSON output, apart from
+  `measuredSafe`.
+
 ### Fixed (ENG-784: a loop's own `Next` on a base object's protected record is not an extra one)
 
 - In an extension, `until P.Next() = 0` with `P` a `protected var` of the base object was not seen
@@ -200,6 +226,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   routines that are no longer "dead" keep their confidence.
 - Not fixed here: a procedure named by a literal in `ErrorInfo.AddAction` /
   `Notification.AddAction` still has no caller. The resolver change is ENG-767.
+
+### Fixed (ENG-758: d5 fires only where ModifyAll could do the loop's work)
+
+- `d5-set-based-opportunity` (loop + Modify -> ModifyAll) fired on loops ModifyAll cannot
+  replace: counters, increments, field-to-field copies, `case` on row data. It now reads what
+  each `repeat` loop does to every row (`program::body::loop_row_work`, a new fact built at
+  assembly for every routine with a body) and fires only when all of these hold:
+  - the driver is a `Record` (RecordRef has no ModifyAll), entered by FindSet / FindFirst /
+    `Find('-')` (the platform's, not a table procedure of that name) with nothing between the
+    find and the loop that can move or change it, and no `with` in the routine. That
+    is a read of its fields too, any write to a record, any call but the platform's, and any
+    move of a `var` parameter that may be the same record;
+  - the loop body is assignments to the driver's own fields, then one Modify, then at most the
+    advance (`until R.Next() = 0`, or a `Done := R.Next() = 0` flag, a local nothing else
+    reads); at most one `if` (no
+    `else`) around it all, whose condition is an AND of tests on driver fields the loop does not
+    write and no filter names already (the finding then says to add it as a filter);
+  - every value is the same for every row: a literal, an enum or option constant, a local or
+    by-value parameter not written in the loop, a label, or one of the session's values
+    `Today`, `WorkDate`, `UserId` and `CompanyName` (with or without `()`, and only where no
+    variable, field of the implicit `Rec` or procedure has the name; AL picks that one, checked
+    with the compiler), or a stored field of another record that is a local or a parameter
+    (`Line."Shipment Date" := Header."Shipment Date"`) and cannot be the driver under another
+    name. With `Today` the loop and ModifyAll differ only if the date changes while the loop
+    runs. Not: another field of the row, `xRec`, a FlowField, a global variable or a field of a
+    global record, a `var` parameter of a simple type, a division by anything but a
+    number that is not 0 (it fails on 0 even when no row matches), any other platform function
+    (`CurrentDateTime`, `Time`), a compound assignment;
+  - one ModifyAll per field gives the same rows: the written fields are stored ones, at most one
+    of them is filtered before the loop (the finding says to keep the loop if the caller filters
+    two), and no key of any declaration of the table holds two of them (the first ModifyAll
+    could break a unique key; the model does not know which keys are unique);
+  - the record is not temporary; Modify has no argument, `false`, or `true` on a table with no
+    OnModify trigger in the table or a table extension;
+  - nothing in the loaded program makes ModifyAll run row by row anyway: no OnBeforeModifyEvent
+    or OnAfterModifyEvent subscriber of the table (one the engine could not bind, and that may be
+    this table's, counts), no database trigger turned on for it (the
+    global-trigger decider `global_triggers::verdict`; the Base Application's codeunit 49 alone
+    is a run-time setting, stated in the text, not a skip), no app loaded from symbols only that
+    has a codeunit and sees the table through its dependencies (or whose dependencies are not all
+    loaded),
+    no code that did not parse.
+  Each skip is counted by reason in the detector's stats.
+- Measured on BC 28.4 (Windows, no test libraries; probes in the ENG-758 notes): ModifyAll(false)
+  is one SQL statement where the loop is one per row, also on a table with an OnModify trigger;
+  ModifyAll(true) is one statement on a table with no OnModify and one per row with one; ONE
+  OnBefore/OnAfterModifyEvent subscriber makes ModifyAll(false) row by row (the subscriber runs
+  per row with RunTrigger false); a database trigger turned on for the table (the test libraries
+  turn them on for every table) makes every ModifyAll row by row. The finding text now states
+  that fact with its conditions instead of "may avoid a round trip".
+- Re-triage: the earlier sample's verdict ("6 real of 15") was wrong twice. One "real" loop drove
+  a RecordRef, and the four header-table loops (sales, service, service contract, purchase) were
+  not set-based wins: the Base Application subscribes to those tables' modify, so ModifyAll runs
+  row by row there too. One of the fifteen was a real opportunity.
+- Open: d5 stays silent when the loop's guard tests a field the filter already fixes
+  (`SetRange(F, X)` and `if R.F = X`), although every row passes it and ModifyAll does the
+  same work: ENG-821.
+
+### Changed (ENG-758)
+
+- d5 reads the table-event inventory (`substrate::TABLE_EVENTS`), so every command that runs
+  the default detector set builds it: `ViewNeeds::detectors` / `default_set` declare it for
+  analyze, digest, prove, diff `--strict`, policy, fingerprint, events fanout/chains, impact and
+  explain `--callers-context`;
+  `registry::default_assembly_needs` for the builders that build "what a default analyze
+  builds" (aldump's detector modes, `--session-refresh`, `--snapshot-memory`, the cross-app
+  base, the test builders). The resident engine's first revision (`REVISION_NEEDS`) holds it,
+  so a session builds once. Measured cost on the pinned baseline workspace (server1): ~0.13 s
+  per resident refresh in the default mode (the traced inventory span, 104-184 ms; within the
+  run-to-run spread of untimed pairs, peak RSS unchanged), and ~2.5-3 s per non-package refresh
+  under `--low-mem`, which re-parses the dependency trees it does not keep (body refresh ~2.5 s
+  -> ~5-6 s). Explain- and query-only sessions pay it too. ENG-770 makes the inventory survive a
+  workspace-only refresh. A save in the editor does not pay it: it marks files dirty, and the
+  rebuild runs at the next engine ask.
 
 ### Added (TLS-413: truth checks run on the live DO workspace, `scripts/do-ws`)
 

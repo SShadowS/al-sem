@@ -586,7 +586,12 @@ impl Job for FingerprintJob<'_> {
             o.inventory_only,
             o.single_app,
         );
-        ViewDemand::one(o.inputs, single_app, o.no_roots_config, ViewNeeds::MODEL)
+        ViewDemand::one(
+            o.inputs,
+            single_app,
+            o.no_roots_config,
+            ViewNeeds::default_set(),
+        )
     }
 
     fn resolve(&self, _: SideIx, cx: &ResolveCx<'_>) -> Result<PlanPart, JobFailure> {

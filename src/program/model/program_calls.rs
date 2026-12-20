@@ -921,7 +921,7 @@ pub(crate) fn census_calls(c: &ResolvedCalls) -> crate::engine::census::Tally {
 /// `None` if the build fails. For tests that pin detector output (r4/r4f
 /// goldens). Until engine-switch S9.3 it built L3's disk model and attached the
 /// program calls to it; no golden moved when it switched. It builds what a
-/// default `analyze` builds ([`AssemblyNeeds::BASE`]: no rules).
+/// default `analyze` builds (`registry::default_assembly_needs`: no rules).
 #[must_use]
 pub fn assemble_and_resolve_workspace_with_program_calls(
     workspace: &std::path::Path,
@@ -929,7 +929,7 @@ pub fn assemble_and_resolve_workspace_with_program_calls(
     assemble_and_resolve_workspace_program(
         &crate::program::inputs::WorkspaceInputs::read(workspace, &Default::default()),
         false,
-        AssemblyNeeds::BASE,
+        crate::engine::l5::registry::default_assembly_needs(),
     )
 }
 
@@ -972,7 +972,11 @@ pub fn assemble_and_resolve_inline_program(
     app_guid: &str,
 ) -> crate::program::model::workspace::Model {
     // What a default `analyze` builds: no rules.
-    assemble_and_resolve_inline_program_with(files, app_guid, AssemblyNeeds::BASE)
+    assemble_and_resolve_inline_program_with(
+        files,
+        app_guid,
+        crate::engine::l5::registry::default_assembly_needs(),
+    )
 }
 
 /// [`assemble_and_resolve_inline_program`] with stated `needs` (a test that
@@ -1016,7 +1020,7 @@ pub fn assemble_and_resolve_inline_program_reversed_groups(
                 true,
             &program.body().ctx,
             &program.body().parenless_calls,
-            AssemblyNeeds::BASE,
+            crate::engine::l5::registry::default_assembly_needs(),
         )
         .unwrap_or_else(|| panic!("model assembly failed for inline workspace {app_guid}"));
     attach_program_calls(rows, program).0
@@ -1076,7 +1080,7 @@ pub fn assemble_and_resolve_workspace_program_shared_site_ids(
         skip_roots_config,
         &program.body().ctx,
         &program.body().parenless_calls,
-        AssemblyNeeds::BASE,
+        crate::engine::l5::registry::default_assembly_needs(),
         |ws, node_of| {
             share_collided_site_ids(&mut ws.routines);
             if reversed {
@@ -4509,9 +4513,23 @@ mod tests {
                 || manifest.get("application").is_some();
             let must_warn = declares && !ws.join(".alpackages").exists();
             let inputs = crate::program::inputs::WorkspaceInputs::read(&ws, &Default::default());
-            let disk = assemble_and_resolve_workspace_program(&inputs, true, AssemblyNeeds::BASE)
-                .expect("disk");
+            // The inline builder's needs: what a default `analyze` builds.
+            let mut disk = assemble_and_resolve_workspace_program(
+                &inputs,
+                true,
+                crate::engine::l5::registry::default_assembly_needs(),
+            )
+            .expect("disk");
             let inline = assemble_and_resolve_inline_program(&files, guid);
+            // The same ledger in the table-event inventory: the workspace app misses a
+            // dependency exactly when it must warn (ENG-758). Compared as the inline model has it.
+            let events = std::sync::Arc::make_mut(&mut disk.events);
+            for a in &mut events.table_events.as_mut().expect("inventory").apps {
+                if a.guid.eq_ignore_ascii_case(guid) {
+                    assert_eq!(a.dependency_missing, must_warn, "{}", ws.display());
+                }
+                a.dependency_missing = false;
+            }
             let mut disk_text = model_text(&disk);
             let inline_text = model_text(&inline);
             // The inline builder writes an app.json with no dependencies, so it
