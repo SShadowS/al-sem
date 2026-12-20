@@ -213,6 +213,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a RecordRef, and the four header-table loops (sales, service, service contract, purchase) were
   not set-based wins: the Base Application subscribes to those tables' modify, so ModifyAll runs
   row by row there too. One of the fifteen was a real opportunity.
+- Open: d5 stays silent when the loop's guard tests a field the filter already fixes
+  (`SetRange(F, X)` and `if R.F = X`), although every row passes it and ModifyAll does the
+  same work: ENG-821.
 
 ### Changed (ENG-758)
 
