@@ -264,9 +264,12 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   `test`) pushes the commit to `refs/gate/<sha>/<nonce>` on the public repo (deleted after the run),
   starts `gate.yml` on master and waits for it. Green = `ci-steps: PASS (on GitHub, 7 steps)`; it
   writes the tested-tree stamp, and for `task` a `gh-gate` pass record. The first run took
-  17 min cold. When no GitHub run could start, the Snapdragon's gate container runs it instead (next
-  bullet); once a GitHub run exists there is no fallback. `untimed` always goes to the gate
-  container. At most 2 gate runs go at once; a third waits.
+  17 min cold. When no GitHub run could start, or 2 gate runs are already going there, the Snapdragon's gate
+  container runs it instead (next bullet); once a GitHub run exists there is no fallback. `untimed`
+  always goes to the gate
+  container. At most 2 gate runs go at once on GitHub. A third goes to the gate container; if that cannot
+  take it, it waits for a place on GitHub. It never runs locally: if neither can take it, nothing was
+  tested and it fails (TLS-421).
   - **The repo is public, so `scripts/privacy-scan origin/master HEAD` runs before every push** and a
     hit stops it: copied private source, private paths or names, partner names, counts of the private
     workspace, binary files. Its lists live in `/work/.al-sem/privacy/`, never in the repo. Fix the
@@ -276,7 +279,7 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 - **Lane gates run in the Snapdragon's gate container (TLS-290, TLS-297).** The scripts'
   messages call it "the laptop". With
   `ALSEM_REMOTE_GATE=1` (or with `gh`, which the lanes set, when no GitHub run could
-  start), `ci-steps test` runs its suite there (`run-test`;
+  start or 2 are already going), `ci-steps test` runs its suite there (`run-test`;
   run alone, `scripts/remote-gate` is `ALSEM_REMOTE_GATE=1 ci-steps test`), `ci-steps task`
   runs there whole (`run-task task`, verdict `ci-steps: PASS (on the laptop, 7 steps)`), and
   `ci-steps all`, only when started on an x86-64 host, runs `untimed` there and then, here and
@@ -306,9 +309,11 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   queues the request, printing `gate-cmd: waiting for the run ahead`, for up to 20 min
   (TLS-291 item 5), all inside remote-gate's 3600 s cap. 20 min plus `untimed`'s ~13 min
   there (`test` alone ~7 min) fits; a run that does not end within the cap falls
-  back to a local run like any other 75. On 75 (gate-cmd's queue wait ran out, no image for
+  back to a local run like any other 75, unless its output already shows a failed test or step: then
+  it has failed (exit 1, TLS-411). On 75 (gate-cmd's queue wait ran out, no image for
   the toolchain, Docker down, the 3600 s cap) or 255 (the gate unreachable, a dropped session)
-  it says `remote-gate: laptop unavailable (rc N), running locally` and runs every step
+  it says `remote-gate: laptop unavailable (rc N), running locally` and (except for a third gate
+  that GitHub had no place for, above) runs every step
   here (a fallback is a local run: it writes no stamp and no record, so run it again on the
   gate before you hand the branch over for merge-and-push); a test failure or a 64
   (refused request) never falls back. **To stop such a
