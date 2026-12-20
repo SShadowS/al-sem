@@ -4408,9 +4408,12 @@ fn ci_steps_refuses_the_x86_steps_off_x86_64() {
 /// ⟨TLS-412⟩ A stand-in for scripts/gh-gate (its own tests: gh_gate.rs): GHGATE_MODE
 /// pass (a receipt `source=github`, and for task task-lint's 6 headers), count7 (a
 /// pass whose count also names `test`), unavailable (75) or red (1); its argv logged.
+/// ⟨TLS-421⟩ full: two gates run already (3), and with --wait what GHGATE_WAIT says.
 const GH_GATE_STUB: &str = r#"
 echo "GHGATE $*" >> "$GHGATE_LOG"
+if [ "$1" = --wait ]; then shift; GHGATE_MODE=$GHGATE_WAIT; fi
 case "${GHGATE_MODE:-pass}" in
+full) echo "gh-gate: 2 gate runs are running on GitHub (at most 2)" >&2; exit 3 ;;
 unavailable) echo "gh-gate: GitHub unavailable (stub); trying the laptop" >&2; exit 75 ;;
 red) echo "gh-gate: run 77: failure: not green" >&2; exit 1 ;;
 esac
@@ -4421,6 +4424,96 @@ if [ "$4" = task ]; then
 fi
 echo "repo=$(git config --get remote.origin.url) sha=$1 tree=$2 grammar=$3 request=$4 source=github run=77 attempt=1" > "$5"
 "#;
+
+/// ⟨TLS-421⟩ While GitHub is at its limit of gate runs, a run goes to the laptop and says
+/// so. When the laptop can't take it (busy: cdo-speed may hold it; unreachable; the cap),
+/// it waits for GitHub; it never runs locally, also when GitHub then can't take it. The
+/// laptop's red stays red.
+#[test]
+fn a_run_over_githubs_limit_goes_to_the_laptop_and_never_runs_locally() {
+    let f = Fixture::new();
+    exe(&f.repo.join("scripts/gh-gate"), GH_GATE_STUB);
+    std::fs::write(
+        f.repo.join(".git/info/exclude"),
+        "tree-sitter-al\nscripts/gh-gate\n",
+    )
+    .unwrap();
+    let ghlog = f.root.join("ghgate.log");
+    let flow = f.root.join("flow.jsonl");
+    let run = |wait: &str, env: &[(&str, &str)]| {
+        for p in [&ghlog, &flow] {
+            let _ = std::fs::remove_file(p);
+        }
+        let mut all = vec![
+            ("ALSEM_REMOTE_GATE", "gh"),
+            ("GHGATE_LOG", ghlog.to_str().unwrap()),
+            ("GHGATE_MODE", "full"),
+            ("GHGATE_WAIT", wait),
+            ("FLOW_CARD", "TLS-1"),
+            ("FLOW_LOG", flow.to_str().unwrap()),
+        ];
+        all.extend(env);
+        let r = f.run(&["ci-steps", "task"], &all);
+        assert!(!r.local, "ran locally: {}", r.text);
+        assert!(!r.text.contains("running locally"), "{}", r.text);
+        let log = std::fs::read_to_string(&ghlog).unwrap();
+        (r, log.matches("GHGATE --wait ").count())
+    };
+    let said = "this run goes to the laptop's gate container";
+
+    let (r, waits) = run("red", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(r.text.contains(said), "{}", r.text);
+    assert_eq!(
+        last_line(&r.text),
+        "ci-steps: PASS (on the laptop, 7 steps)"
+    );
+    assert_eq!(waits, 0);
+
+    let (r, waits) = run("pass", &[("MODE", "fail")]);
+    assert_eq!((r.code, waits), (Some(1), 0), "{}", r.text);
+
+    let cap = ("ALSEM_REMOTE_GATE_TIMEOUT_S", "2");
+    for env in [
+        &[("MODE", "busy")][..],
+        &[("MODE", "drop")],
+        &[("PUSH_RC", "255")],
+        &[("PUSH_RC", "75")],
+        &[("MODE", "hang"), cap],
+    ] {
+        let (r, waits) = run("pass", env);
+        assert_eq!((r.code, waits), (Some(0), 1), "{env:?}: {}", r.text);
+        assert!(
+            r.text.contains("; waiting for a turn on GitHub"),
+            "{env:?}: {}",
+            r.text
+        );
+        assert_eq!(
+            last_line(&r.text),
+            "ci-steps: PASS (on GitHub, 7 steps)",
+            "{env:?}"
+        );
+        // The laptop's attempt is marked once, ended with its own 75.
+        let marks = std::fs::read_to_string(&flow).unwrap();
+        let ends: Vec<&str> = marks
+            .lines()
+            .filter(|l| l.contains("laptop-gate") && l.contains("\"end\""))
+            .collect();
+        assert!(
+            ends.len() == 1 && ends[0].contains("\"rc\":75"),
+            "{env:?}: {marks}"
+        );
+    }
+    // The laptop's attempt ends before it starts.
+    let (r, waits) = run("pass", &[("MKTEMP_FAIL", "1")]);
+    assert_eq!((r.code, waits), (Some(0), 1), "{}", r.text);
+    assert!(r.text.contains("mktemp -d failed"), "{}", r.text);
+
+    let (r, waits) = run("unavailable", &[("MODE", "busy")]);
+    assert_eq!((r.code, waits), (Some(1), 1), "{}", r.text);
+    assert!(r.text.contains("nothing was tested"), "{}", r.text);
+    assert_eq!(r.stamp, None);
+}
 
 /// ⟨TLS-412⟩ ALSEM_REMOTE_GATE=gh: ci-steps' `task` and `test` go to GitHub first
 /// (scripts/gh-gate, through remote-gate); a GitHub pass counts task-lint's steps and

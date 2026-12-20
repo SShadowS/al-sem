@@ -31,18 +31,25 @@ case "$1 $2" in
     git -C "$BARE" for-each-ref --format='%(refname)' refs/gate > "$S/refs-at-dispatch"
     exit 0 ;;
 "run list")
-    case " $* " in *" --json status "*) jq -n --argjson n "${GH_BUSY:-0}" '[range($n) | {status: "in_progress"}]'; exit 0 ;; esac
+    # GH_LIST_FAILS: that many status lists fail first.
+    case " $* " in *" --json status "*)
+        n=$(cat "$S/listed" 2>/dev/null || echo 0); echo $((n + 1)) > "$S/listed"
+        [ "$n" -ge "${GH_LIST_FAILS:-0}" ] || { echo "HTTP 502" >&2; exit 1; }
+        jq -n --argjson n "${GH_BUSY:-0}" '[range($n) | {status: "in_progress"}]'; exit 0 ;; esac
     if [ ! -s "$S/inputs" ] || [ -n "${GH_NORUN:-}" ]; then echo '[]'; exit 0; fi
     jq -n --arg m "$(master)" --arg t "$(title)" '[{databaseId: 77, headSha: $m, displayTitle: $t},
         {databaseId: 78, headSha: $m, displayTitle: "gate someone else"}]' ;;
 "run view")
+    case " $* " in *" --log-failed "*)
+        [ -z "${GH_LOG_RC:-}" ] || exit "$GH_LOG_RC"
+        printf '%s\n' "${GH_FAILED_LOG:-}"; exit 0 ;; esac
     tl=skipped; [ "$(inp request)" = task ] && tl=success
     jq -n --arg m "$(master)" --arg t "$(title)" --arg c "${GH_CONCL-success}" --arg tl "${GH_TASKLINT:-$tl}" \
         --arg j "${GH_JOIN:-suite / suite-join}" \
         --argjson a "${GH_ATTEMPT:-1}" \
         '{headSha: $m, displayTitle: $t, status: "completed", conclusion: $c, url: "https://x/77", attempt: $a,
           jobs: [{name: "check", conclusion: "success"}, {name: "task-lint", conclusion: $tl},
-                 {name: $j, conclusion: "success"}, {name: "receipt", conclusion: "success"}]}' ;;
+                 {name: $j, conclusion: (if $c == "failure" then $c else "success" end)}, {name: "receipt", conclusion: "success"}]}' ;;
 "run cancel") echo "$3" >> "$S/cancelled" ;;
 "run download")
     while [ $# -gt 0 ] && [ "$1" != -D ]; do shift; done
@@ -78,6 +85,9 @@ case "$1 $2" in
 *) exit 1 ;;
 esac
 "#;
+
+/// Among a run's environment: start gh-gate with `--wait`.
+const WAIT: (&str, &str) = ("GATE_WAIT", "1");
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -249,6 +259,7 @@ exec {:?} "${{a[@]}}""#,
         let mut cmd = crate::clean_env::command("bash");
         cmd.args(["-c", r#"exec bash "$@" 2>&1"#, "bash"])
             .arg(self.repo.join("scripts/gh-gate"))
+            .args(env.contains(&WAIT).then_some("--wait"))
             .args([sha, tree, gsha.as_str(), request])
             .arg(receipt);
         if request == "task" {
@@ -499,13 +510,76 @@ fn a_task_run_needs_task_lint() {
     }
 }
 
-/// A third gate run waits while two run, and goes on to GitHub's 75 at its cap.
+/// ⟨TLS-421⟩ A red run names its failed tests, once each, from nextest's lines as `gh`
+/// prints them (the escape character as `^[`) or raw; with none there, its failed jobs.
+/// What cannot be read changes no verdict.
+#[test]
+fn a_red_run_names_its_failed_tests() {
+    let line = |body: &str| {
+        format!("suite / test-shard (3)\tUNKNOWN STEP\t2026-12-20T02:01:49.15Z {body}")
+    };
+    let log = [
+        line("^[[31;1m        FAIL^[[0m [   0.038s] ( 649/2043) ^[[35;1mal-sem::tooling^[[0m ^[[36mgate_scripts^[[0m^[[36m::^[[0m^[[34;1mone^[[0m"),
+        line("\x1b[31;1m     TIMEOUT\x1b[0m [  60.001s] (   9/2043) \x1b[35;1mal-sem\x1b[0m \x1b[36mlsp::two\x1b[0m"),
+        line("     SIGKILL [   1.000s] al-sem::cli three"),
+        line(" FAIL + LEAK [   1.000s] (  10/2043) al-sem::bin/al-call-hierarchy four"),
+        // A failed test's own output, not a status line.
+        line("    FAIL [1.0s] al-sem::tooling broken"),
+        line("^[[32;1m        PASS^[[0m [   0.01s] al-sem::tooling fine::FAIL"),
+        line("    test gate_scripts::one ... FAILED"),
+        line("^[[31;1m        FAIL^[[0m [   0.038s] ( 649/2043) ^[[35;1mal-sem::tooling^[[0m ^[[36mgate_scripts^[[0m^[[36m::^[[0m^[[34;1mone^[[0m"),
+    ]
+    .join("\n");
+    let red = ("GH_CONCL", "failure");
+    let f = Fixture::new();
+    let r = f.run("run-test", &[red, ("GH_FAILED_LOG", &log)]);
+    assert_eq!(r.code, Some(1), "{}", r.out);
+    let said: Vec<&str> = r
+        .out
+        .lines()
+        .skip_while(|l| !l.contains("failed:"))
+        .take_while(|l| !l.contains("not green"))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "gh-gate: 4 test(s) failed:",
+            "gh-gate:   al-sem lsp::two",
+            "gh-gate:   al-sem::bin/al-call-hierarchy four",
+            "gh-gate:   al-sem::cli three",
+            "gh-gate:   al-sem::tooling gate_scripts::one",
+        ],
+        "{}",
+        r.out
+    );
+
+    for (env, why) in [
+        (("GH_FAILED_LOG", "a lint error"), "no failed test found"),
+        (("GH_LOG_RC", "1"), "cannot read the failed jobs' logs"),
+    ] {
+        let f = Fixture::new();
+        let r = f.run("run-test", &[red, env]);
+        assert_eq!(r.code, Some(1), "{env:?}: {}", r.out);
+        assert!(r.out.contains(why), "{env:?}: {}", r.out);
+        assert!(
+            r.out.contains("gh-gate:   suite / suite-join (failure)\n"),
+            "{env:?}: {}",
+            r.out
+        );
+    }
+}
+
+/// ⟨TLS-421⟩ While two gates run, a third ends at once with 3, nothing pushed; with
+/// --wait it waits, and goes on to GitHub's 75 at its cap.
 #[test]
 fn at_most_two_gate_runs() {
     let f = Fixture::new();
+    let r = f.run("run-test", &[("GH_BUSY", "2")]);
+    assert_eq!(r.code, Some(3), "{}", r.out);
+    assert_eq!(f.log("push.log"), "");
     let r = f.run(
         "run-test",
-        &[("GH_BUSY", "2"), ("ALSEM_GH_GATE_TIMEOUT_S", "3")],
+        &[WAIT, ("GH_BUSY", "2"), ("ALSEM_GH_GATE_TIMEOUT_S", "3")],
     );
     assert_eq!(r.code, Some(75), "{}", r.out);
     assert!(
@@ -516,6 +590,21 @@ fn at_most_two_gate_runs() {
     assert_eq!(f.log("push.log"), "");
     let r = f.run("run-test", &[("GH_BUSY", "1")]);
     assert_eq!(r.code, Some(0), "{}", r.out);
+    // One failed list: no GitHub without --wait; a wait goes on.
+    for (wait, want) in [(&[][..], 75), (&[WAIT][..], 0)] {
+        let f = Fixture::new();
+        let r = f.run("run-test", &[wait, &[("GH_LIST_FAILS", "1")]].concat());
+        assert_eq!(r.code, Some(want), "{}", r.out);
+    }
+    // No run left its temp folder.
+    let left = std::fs::read_dir(&f.root)
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("tmp.")
+        })
+        .count();
+    assert_eq!(left, 0);
 }
 
 /// Origin must be the pinned repository: anything else never reaches GitHub.
