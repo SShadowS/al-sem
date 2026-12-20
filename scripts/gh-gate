@@ -3,7 +3,7 @@
 # scripts/gh-gate — ⟨TLS-412⟩ a lane's gate run on GitHub (.github/workflows/gate.yml),
 # run by scripts/remote-gate first under ALSEM_REMOTE_GATE=gh, never by hand.
 #
-#   scripts/gh-gate <sha> <tree> <grammar sha> <run-test|task> <receipt file> [<count file>]
+#   scripts/gh-gate [--wait] <sha> <tree> <grammar sha> <run-test|task> <receipt file> [<count file>]
 #
 # <sha> is the commit remote-gate would send to the laptop (HEAD, or a commit of the
 # claimed tree on HEAD), <tree> its tree, <grammar sha> the grammar clone's commit. The
@@ -13,7 +13,9 @@
 # after its run, and dispatches of gate.yml on master; never a branch, master or a tag.
 #   1. Every commit the push would publish (origin's master to <sha>) passes
 #      scripts/privacy-scan, or nothing is pushed (exit 1; a scan that cannot run: 75).
-#   2. At most 2 gate runs at once: a third waits (within the cap).
+#   2. At most 2 gate runs at once, so landings' CI does not queue (one gate uses 5 of
+#      GitHub's 20 jobs). ⟨TLS-421⟩ A third exits 3 at once, nothing pushed (remote-gate
+#      then tries the laptop); with --wait it waits here (within the cap).
 #   3. A journal line in <git common dir>/gh-gate/<nonce>, then the push of <sha> to
 #      refs/gate/<sha>/<nonce> (that ref only: no tags, no hook), then the dispatch of
 #      gate.yml on master with the nonce in its run name.
@@ -30,8 +32,10 @@
 # The ref is deleted on every end (EXIT, INT, TERM, HUP; a signal also cancels the run);
 # a journal whose process is gone, or older than 6 h, is cleaned up by the next run.
 #
+# ⟨TLS-421⟩ A red run prints the failing tests' names, or else its failed jobs'.
+#
 # Exits: 0 green; 75 GitHub unavailable before any run existed (remote-gate falls back to
-# the laptop); 1 red or a refusal; 2 usage. Tests put stub `gh` and `git` first on PATH.
+# the laptop); 3 two gates are running (without --wait); 1 red or a refusal; 2 usage. Tests put stub `gh` and `git` first on PATH.
 # test-hooks: ALSEM_GH_GATE_TIMEOUT_S ALSEM_GH_GATE_FIND_S ALSEM_GH_GATE_POLL_S
 set -uo pipefail
 
@@ -43,9 +47,11 @@ poll_s="${ALSEM_GH_GATE_POLL_S:-30}"
 max_runs=2
 
 usage() {
-    echo "usage: scripts/gh-gate <sha> <tree> <grammar sha> <run-test|task> <receipt file> [<count file>]" >&2
+    echo "usage: scripts/gh-gate [--wait] <sha> <tree> <grammar sha> <run-test|task> <receipt file> [<count file>]" >&2
     exit 2
 }
+wait_turn=""
+[[ "${1:-}" != --wait ]] || { wait_turn=1; shift; }
 (($# == 5 || $# == 6)) || usage
 sha=$1 claim=$2 gsha=$3 request=$4 receipt=$5 count_file=${6:-}
 [[ "$sha" =~ ^[0-9a-f]{40}$ && "$claim" =~ ^[0-9a-f]{40}$ && "$gsha" =~ ^[0-9a-f]{40}$ ]] || usage
@@ -58,16 +64,41 @@ for n in "$cap" "$find_s" "$poll_s"; do [[ "$n" =~ ^[1-9][0-9]*$ ]] || usage; do
 
 say() { echo "gh-gate: $*" >&2; }
 unavailable() { # <why>: no run exists; the laptop may run it
-    say "GitHub unavailable ($1); trying the laptop"
+    say "GitHub unavailable ($1)"
     exit 75
 }
 red() { # <why>
     say "$1: not green"
     exit 1
 }
+# ⟨TLS-421⟩ What failed in the red run, for the lane to read; it decides nothing. The names
+# are nextest's status lines in the failed jobs' logs (coloured there, and said twice: as
+# each test ends and in the summary). Only names are printed, at most 100.
+say_failures() {
+    local log="$tmp/failed.log" names jobs
+    if ghr_call run view "$run_id" --repo "$repo_slug" --log-failed >"$log"; then
+        # gh writes the escape character as the two characters `^[`; a raw one goes too.
+        names="$(sed -E $'s/(\x1b|\\^\\[)\\[[0-9;]*m//g' "$log" \
+            | sed -nE 's/^.*Z +(FAIL|FAIL \+ LEAK|LEAK-FAIL|XFAIL|TIMEOUT|ABORT|SIG[A-Z]+) \[ *[0-9]+\.[0-9]{3}s\] (\([^)]*\) )?([[:alnum:]_:./-]+ [[:alnum:]_:.-]+).*$/\3/p' \
+            | sort -u)"
+        if [[ -n "$names" ]]; then
+            say "$(wc -l <<<"$names") test(s) failed:"
+            head -n 100 <<<"$names" | sed 's/^/gh-gate:   /' >&2
+            return 0
+        fi
+    else
+        say "cannot read the failed jobs' logs; open the run's page"
+    fi
+    jobs="$(ghr_call run view "$run_id" --repo "$repo_slug" --json jobs \
+        | jq -r '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.name) (\(.conclusion))"')" \
+        && [[ -n "$jobs" ]] || return 0
+    say "no failed test found; failed jobs:"
+    sed 's/^/gh-gate:   /' <<<"$jobs" >&2
+}
 
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)" || unavailable "no temp folder"
+trap 'rm -rf "$tmp"' EXIT # until `cleanup` (below) takes over
 ghr_call_s=60
 ghr_log="$tmp/gh.log"
 # shellcheck source=gh-run
@@ -123,14 +154,23 @@ esac
 
 # 2. At most $max_runs gate runs at once.
 while :; do
-    out="$(ghr_call run list --repo "$repo_slug" --workflow "$workflow" --json status --limit 50)" \
-        || unavailable "cannot list the gate runs"
-    busy="$(jq '[.[] | select(.status != "completed")] | length' <<<"$out")" || unavailable "cannot read the gate runs"
-    ((busy < max_runs)) && break
+    if out="$(ghr_call run list --repo "$repo_slug" --workflow "$workflow" --json status --limit 50)" \
+        && busy="$(jq -e '[.[] | select(.status != "completed")] | length' <<<"$out")"; then
+        ((busy < max_runs)) && break
+    elif [[ -z "$wait_turn" ]]; then
+        unavailable "cannot list the gate runs"
+    else
+        busy="an unknown number of" # one failed call does not end a long wait
+    fi
+    if [[ -z "$wait_turn" ]]; then
+        say "$busy gate runs are running on GitHub (at most $max_runs)"
+        exit 3
+    fi
     ((SECONDS + poll_s < deadline)) || unavailable "$busy gate runs busy until the cap"
     say "$busy gate runs are running; waiting"
     sleep "$poll_s"
 done
+deadline=$((SECONDS + cap)) # the run's own time: a late turn is not cut short by the wait
 
 # 3. Journal, push, dispatch.
 nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
@@ -200,7 +240,10 @@ while :; do
     }
     sleep "$poll_s"
 done
-[[ "$ghr_state" == green ]] || red "run $run_id ($ghr_url): $ghr_why"
+if [[ "$ghr_state" != green ]]; then
+    say_failures
+    red "run $run_id ($ghr_url): $ghr_why"
+fi
 # ⟨Opus r1⟩ This dispatch made attempt 1. A later attempt is a re-run (a "Re-run failed jobs"
 # click) of a run that was red, and its cache probe (in a job not re-run) proves nothing.
 [[ "$ghr_attempt" == 1 ]] || red "run $run_id is attempt $ghr_attempt, a re-run: only a run's first attempt counts"

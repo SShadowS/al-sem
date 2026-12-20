@@ -141,11 +141,37 @@ esac
 [[ "$cap" =~ ^[1-9][0-9]*$ ]] || usage
 
 say() { echo "remote-gate: $*" >&2; }
+# ⟨TLS-421⟩ Set while the laptop takes a run that GitHub's two-run limit turned away: the
+# laptop's 75 then goes back to GitHub's queue, never to a local run (the laptop may be
+# busy because cdo-speed holds it for a timing).
+overflow=""
+github_queue() { # <why the laptop did not take it>
+    local r=0
+    overflow=""
+    say "$1; waiting for a turn on GitHub"
+    # The laptop's attempt ends here (its flow mark), before the wait.
+    if ((${flow_on:-0})); then
+        flow_exiting=1
+        flow_finish 75
+        flow_on=0
+    fi
+    run_gh_gate --wait || r=$?
+    if ((r == 75)); then
+        say "neither GitHub nor the laptop could take this run: nothing was tested, and no local run is started; run it again"
+        r=1
+    fi
+    exit "$r"
+}
+run_gh_gate() { # [--wait]
+    "$(dirname "$0")/gh-gate" "$@" "$sha" "$claim" "$gsha" "$gh_request" "$receipt" ${count_file:+"$count_file"}
+}
 local_run() { # <why>
+    [[ -z "$overflow" ]] || github_queue "$1"
     say "$1, running locally"
     exit 75
 }
 unavailable() { # <rc> <the reason: the output line that gives it, or empty>
+    [[ -z "$overflow" ]] || github_queue "laptop unavailable (rc $1)${2:+ (${2:0:200})}"
     say "laptop unavailable (rc $1)${2:+ (${2:0:200})}, running locally"
     exit 75
 }
@@ -178,8 +204,8 @@ gsha="$(git -C "$grammar" rev-parse --verify HEAD)" || local_run "cannot read th
 gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run "git status failed in $grammar"
 [[ -z "$gst" ]] || local_run "the grammar clone $grammar has uncommitted changes"
 # ⟨TLS-412⟩ ALSEM_REMOTE_GATE=gh: GitHub first (scripts/gh-gate) for `test` and `task` run
-# from ci-steps; its 75 (no GitHub run could start) goes on to the laptop below; any other
-# exit is the run's own, receipt and count file written by gh-gate. Not for --commit
+# from ci-steps; its 75 (no GitHub run could start) goes on to the laptop below, and so does
+# its 3 (two gates run there already, ⟨TLS-421⟩: `overflow` above); any other exit is the run's own, receipt and count file written by gh-gate. Not for --commit
 # (merge-and-push's own gate stays the laptop's) nor `untimed`.
 if [[ "${ALSEM_REMOTE_GATE:-}" == gh && -z "$commit" ]]; then
     gh_request=""
@@ -189,8 +215,15 @@ if [[ "${ALSEM_REMOTE_GATE:-}" == gh && -z "$commit" ]]; then
     esac
     if [[ -n "$gh_request" ]]; then
         grc=0
-        "$(dirname "$0")/gh-gate" "$sha" "$claim" "$gsha" "$gh_request" "$receipt" ${count_file:+"$count_file"} || grc=$?
-        ((grc == 75)) || exit "$grc"
+        run_gh_gate || grc=$?
+        if ((grc == 3)); then
+            say "GitHub is at its limit of gate runs: this run goes to the laptop's gate container"
+            overflow=1
+        elif ((grc != 75)); then
+            exit "$grc"
+        else
+            say "no GitHub run could start (above): trying the laptop"
+        fi
     fi
 fi
 # (An assume-unchanged or skip-worktree entry: ci-steps' remote_attempt runs locally

@@ -33,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Snapdragon's gate container as the only trusted gate, or as where lanes send their tests, now
   name both. Docs only.
 
+### Changed (TLS-421: a red GitHub gate names its failed tests, and a third gate goes to the gate container)
+
+- A red gate run on GitHub (`ALSEM_REMOTE_GATE=gh`) prints the failed tests' names, read from the
+  failed jobs' logs, or else the failed jobs' names. It printed only the run's link.
+- Two gate runs may be on GitHub at once. A third waited for one of them; it now goes to the gate
+  container at once and says so. When the gate container can't take it (a timing may be holding
+  it), it waits for a turn on GitHub. It never starts a local run, and says so when neither could
+  take it.
+- CLAUDE.md says so, and says what TLS-411 changed at `remote-gate`'s time cap.
+
 ### Fixed (TLS-420: concurrent `scripts/build-host` runs no longer collide on server1)
 
 - Every lane builds against one grammar commit, and often one alsem commit, so runs started
