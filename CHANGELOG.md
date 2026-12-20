@@ -50,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   take it.
 - CLAUDE.md says so, and says what TLS-411 changed at `remote-gate`'s time cap.
 
+### Fixed (ENG-779: a field reached through `this.` is seen as a read or write of that field)
+
+- `this.G.Amount := 0` was recorded nowhere as a write of `G`'s field, while `this.G.Modify()` was
+  recorded as an operation on `G`. Detectors that ask which fields a routine reads or writes
+  missed it. The access is now recorded under `G`, the name its operations carry.
+
 ### Fixed (ENG-764: a source table's disabled keys are no longer counted as keys)
 
 - A key with `Enabled = false` is no index, and no `SetCurrentKey` walks it. A table read from a

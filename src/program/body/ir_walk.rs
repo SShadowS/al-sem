@@ -1998,11 +1998,28 @@ impl<'a> SpineCtx<'a> {
                 // Value-position `X.Field` where X is a record var → field access,
                 // anchored on the member_expression. Enum-scope refs go through the
                 // QualifiedEnum arm (object recursed directly), never here.
-                if let Identifier(x) | QuotedIdentifier(x) = &self.file.ir.expr(*object).kind
-                    && self.scope.frvars.contains(&x.fold_identifier())
-                {
-                    let record_variable_name =
-                        self.raw(&self.file.ir.expr(*object).origin).to_string();
+                // ENG-779: `this.G.Field` is a field of the global `G`, named as `G`'s record
+                // operations name it (`record_ops::receiver_key_text`).
+                let on_record = match &self.file.ir.expr(*object).kind {
+                    Identifier(x) | QuotedIdentifier(x) => {
+                        self.scope.frvars.contains(&x.fold_identifier())
+                    }
+                    Member {
+                        object: this,
+                        member: x,
+                        ..
+                    } => {
+                        is_this(self.file, *this)
+                            && self.scope.frvars.contains(
+                                &crate::record_ops::this_key(&strip_quotes(x)).fold_identifier(),
+                            )
+                    }
+                    _ => false,
+                };
+                if on_record {
+                    let record_variable_name = crate::record_ops::receiver_key_text(
+                        self.raw(&self.file.ir.expr(*object).origin),
+                    );
                     let quoted = self.file.ir.member_origin(*member_origin).kind_text()
                         == "quoted_identifier";
                     let field_name = if quoted {
@@ -5363,6 +5380,56 @@ codeunit 50003 F
                 ("Total", Write),
                 ("Total", Read),
                 ("Idx", Read), // an index INSIDE a target is still a read
+            ]
+        );
+    }
+
+    /// ENG-779: a field reached through `this.` is an access of the global, under the name its
+    /// record operations carry. Not recorded: a global that is no record, and `this.G` where a local
+    /// `G` hides the global (one name would stand for two records; its operations are left out too).
+    #[test]
+    fn a_field_through_this_is_the_globals_field() {
+        use crate::program::body::features::FieldAccessKind::{Read, Write};
+        const SRC: &str = r#"
+codeunit 50003 F
+{
+    var
+        G: Record Customer;
+        "Q R": Record Customer;
+        Tool: Codeunit "Some Tool";
+
+    procedure Caller()
+    var
+        G: Record Vendor;
+        D: Decimal;
+    begin
+        this.G.Amt := 1;
+        D := this."Q R"."Net Amt";
+        this."Q R".Cnt := 3;
+        D := this.Tool.Amt;
+        G.Amt := 2;
+    end;
+}
+"#;
+        let (features, _, _) =
+            ir_features_for_named_routine(SRC, "Caller", "g", "u").expect("routine");
+        let got: Vec<(&str, &str, _)> = features
+            .field_accesses
+            .iter()
+            .map(|fa| {
+                (
+                    fa.record_variable_name.as_str(),
+                    fa.field_name.as_str(),
+                    fa.access,
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("\"Q R\"", "Net Amt", Read),
+                ("\"Q R\"", "Cnt", Write),
+                ("G", "Amt", Write), // the local's own field
             ]
         );
     }
