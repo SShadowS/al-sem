@@ -65,8 +65,25 @@ jobs:
       # TLS-412: what this may save is the CALLER's to decide: gate.yml calls with
       # `cache-mode: read` (GitHub enforces it with a scoped cache token, so a lane's
       # code cannot save into master's scope), ci.yml with its trigger's default.
+      # A lane's commit (a sha given) never even tries (Opus r1: defense in depth).
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ inputs.sha == '' }}
+
+      # TLS-412 (Opus r1): the live proof that cache-mode: read reaches this called
+      # workflow too, where lane code runs: this save must not happen (gh-gate looks
+      # the key up and goes red when it exists).
+      - name: Cache-mode probe (must not save)
+        if: inputs.sha != ''
+        run: mkdir -p cache-mode-probe && echo "${{ github.run_id }}" > cache-mode-probe/x
+      - name: Cache-mode probe save
+        if: inputs.sha != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: cache-mode-probe
+          key: gate-cache-mode-probe-suite-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Install cargo-nextest
         # v2.87.23, pinned by commit
