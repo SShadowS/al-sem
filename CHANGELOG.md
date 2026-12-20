@@ -18,6 +18,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - While its partner list is empty, `scripts/privacy-scan` ends its verdict line with "partner names
   NOT checked", and `scripts/gh-gate` prints that line before it pushes. Both were silent about it.
 
+### Fixed (TLS-426: a build-host run ends with its client)
+
+- A `scripts/build-host` run whose client was stopped went on running on server1 and kept its lane,
+  its run place and the CDO slot. Now the client sends a sign of life every 5 seconds. When those
+  end, or stay away for 120 seconds, the run ends its own processes on server1, waiting or running,
+  and its locks are free. It counts as its own only what carries the run's id, what holds the lane
+  lock together with such a process and names no other run, and what those started.
+- New: `scripts/build-host stop <run>` does the same by hand, only for a run started from the same
+  checkout. A run stopped while its client still pushes never starts. When a process that names no
+  run still holds the lane, `stop` names it, leaves it alone and exits 1.
+- `scripts/cdo-before-after` times nothing inside a build-host run, as it already did off x86-64.
+  It waited for other lanes' builds there, up to 30 minutes, and then measured nothing.
+
 ### Fixed (TLS-415: a cdo-slot test failed on a host reached over ssh)
 
 - `cdo_slot_gate_entry_refuses_what_it_cannot_check` faked a timing record without the taker's

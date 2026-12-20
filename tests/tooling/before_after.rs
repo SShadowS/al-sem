@@ -1299,6 +1299,44 @@ fn before_after_measures_nothing_beside_a_build() {
     );
 }
 
+/// ⟨TLS-426⟩ The same build beside it in a `scripts/build-host run` (server1 is x86-64 and
+/// takes two runs at once): it waits for nobody, takes an untimed hold and compares the
+/// outputs without seconds.
+#[test]
+fn before_after_finishes_beside_a_build_under_build_host() {
+    let t = Ba::new();
+    let name = format!("t426{}", std::process::id());
+    let fake = t.path(&name);
+    std::os::unix::fs::symlink("/bin/bash", &fake).unwrap();
+    let build = crate::cdo_slot::Reap(
+        crate::cdo_slot::owned(&mut crate::clean_env::command(&fake))
+            .args(["-c", "read -t 600 _ || true"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let out = t.out("out");
+    let (code, text) = t.run(
+        &["--out", &out, &t.c1, &t.c2],
+        &[
+            ("ALSEM_BUILD_HOST_RUN", "20261220T000000Z-l1-1"),
+            ("CDO_SLOT_BUILD_NAMES", name.as_str()),
+            ("CDO_SLOT_TIMED_WAIT_S", "1"),
+        ],
+    );
+    drop(build);
+    assert_eq!(code, Some(0), "{text}");
+    let rep = t.report("out");
+    for side in ["base", "head"] {
+        assert_eq!(rep[side]["timed"], json!(false), "{side}: {rep}");
+    }
+    let log = t.log();
+    assert!(log.contains("slot: held by before-after"), "{log}");
+    assert!(!log.contains("timed by"), "{log}");
+}
+
 /// Run inside a hold it shares (the holder's `CDO_SLOT_TOKEN`, as under
 /// `cdo-slot run` or `land`), it measures and leaves that hold in place.
 ///

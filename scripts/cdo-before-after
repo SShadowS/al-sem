@@ -64,7 +64,8 @@ can load the machine beside another's untimed hold.
 (scripts/timed-hosts: that is cdo-speed's alone, TLS-323). The run takes an ordinary,
 untimed hold and compares the outputs as everywhere; meta.json has `seconds: null` for
 every step, `timed: false` and `timing: "not timed on this host"`, and no `void`. Its
-builds use the number of jobs in this machine's entry, if it has one.
+builds use the number of jobs in this machine's entry, if it has one. ⟨TLS-426⟩ The same
+in a `scripts/build-host run` on server1, where another lane's build may run beside it.
 
 ⟨TLS-387⟩ Reuse. The base revision takes a build of the same build inputs (cdo-speed's
 `inputs/`, TLS-379); a revision head never does. Where nothing is timed and without
@@ -947,7 +948,9 @@ def main():
                          "ones)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    timed = speed.no_timed_host() is None
+    # ⟨TLS-426⟩ Nor in a scripts/build-host run: server1 takes two runs at once, so a timed
+    # hold would wait for the other lane's build until it gives up.
+    timed = speed.no_timed_host() is None and not os.environ.get("ALSEM_BUILD_HOST_RUN")
     repo = os.path.dirname(HERE)
     if not timed and (host := speed.timed_host(repo)[0]):
         os.environ["CARGO_BUILD_JOBS"] = str(host["jobs"])
