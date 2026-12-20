@@ -778,6 +778,30 @@ fn wire_friend_authorizations(
     friends
 }
 
+/// ENG-753: the apps (lower-case guids) whose `internalsVisibleTo` lets some
+/// other app call their `internal` members, loaded or not: the friend is
+/// usually absent (an app's Test app), so an entry naming no loaded app
+/// grants (open world). An entry with no id names no app, and one whose id
+/// is a loaded app grants only with that app's publisher, as alc does
+/// ([`loaded_friend`]). An entry naming the app itself grants no other app.
+pub(crate) fn apps_granting_internals(snap: &AppSetSnapshot) -> BTreeSet<String> {
+    snap.apps
+        .iter()
+        .filter(|u| {
+            u.internals_visible_to.iter().any(|f| {
+                !f.app_id.is_empty()
+                    && !u.id.guid.eq_ignore_ascii_case(&f.app_id)
+                    && (loaded_friend(snap, f).is_some()
+                        || !snap
+                            .apps
+                            .iter()
+                            .any(|a| a.id.guid.eq_ignore_ascii_case(&f.app_id)))
+            })
+        })
+        .map(|u| u.id.guid.to_ascii_lowercase())
+        .collect()
+}
+
 /// The index in `snap.apps` of the loaded app a friend entry names, or `None`
 /// when no loaded app matches. alc 18.0.41 grants a friend when the entry's
 /// id and publisher match the app, both ignoring case; the name is not read

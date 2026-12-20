@@ -292,6 +292,14 @@ fn model_fingerprint_sees_background_starts_and_loaded_only_tables() {
         "precondition: a new loaded-only routine"
     );
     assert_ne!(fp, model_fingerprint(&c), "one more loaded-only routine");
+
+    // ENG-753: the apps whose internals a friend may call.
+    let mut d = build();
+    assert!(
+        d.resolved.friended_apps.insert("eng753-app".into()),
+        "precondition: a new friended app"
+    );
+    assert_ne!(fp, model_fingerprint(&d), "one more friended app");
 }
 
 const DR_TABLE: &str = "table 50170 \"SR Item\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n        field(2; Other; Code[20]) { }\n        field(3; Rel; Code[20]) { TableRelation = \"SR Item\".Code; }\n    }\n}\n";

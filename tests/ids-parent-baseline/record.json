@@ -827,8 +827,7 @@
     },
     "r0-corpus/ws-d14-public-dead": {
       "findings": [
-        "d14-dead-routine|al-sem/v2=2dc563620ce64c85",
-        "d14-dead-routine|al-sem/v2=68ead05771a45a3a"
+        "d14-dead-routine|al-sem/v2=2dc563620ce64c85"
       ],
       "stableIds": [
         "11111111-0000-0000-0000-00000000d14b:Codeunit:50115#3ae8176169d7a733d390b529ec57c485271e9f5de2736328611bf6b3d2cf547c",
@@ -840,7 +839,7 @@
         "11111111-0000-0000-0000-00000000d14b:Codeunit:50115#f4e95dc1a40ad0e140415094a938b69f1f0ffed4e41459bf7caddd1a3978e44b",
         "11111111-0000-0000-0000-00000000d14b:Codeunit:50115#fc16d01edf836c03ea90ac87d7ccf47c01c56330d4465050cc5f103d3f332ced"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-0000-0000-0000-00000000d14b\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"2dc563620ce64c85\",\n    \"68ead05771a45a3a\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"2dc563620ce64c85\",\n      \"detector\": \"d14-dead-routine\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"68ead05771a45a3a\",\n      \"detector\": \"d14-dead-routine\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-0000-0000-0000-00000000d14b\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"2dc563620ce64c85\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"2dc563620ce64c85\",\n      \"detector\": \"d14-dead-routine\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-d16-obsolete": {
       "findings": [

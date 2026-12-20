@@ -778,6 +778,8 @@ fn attach_program_calls_with(
             .map(|u| u.id.guid.to_ascii_lowercase())
             .collect::<std::collections::HashSet<String>>(),
     );
+    let friended_apps =
+        crate::program::build::apps_granting_internals(program.body().ctx.snapshot());
     let (meta, body) = program.into_parts();
     body.release();
     // #160 §4.1.4: everything retained from here on is post-attach.
@@ -794,6 +796,7 @@ fn attach_program_calls_with(
             ),
         dependency_diagnostics: meta.coverage.dependency_diagnostics(),
         dependency_package_not_loaded: meta.coverage.a_package_not_loaded(),
+        friended_apps,
         declared: std::sync::OnceLock::new(),
         no_implicit_with_apps,
         table_scope: Some(table_scope),
@@ -4387,6 +4390,7 @@ mod tests {
             ],
             dependency_diagnostics: vec![],
             dependency_package_not_loaded: false,
+            friended_apps: Default::default(),
             declared: Default::default(),
             no_implicit_with_apps: Default::default(),
             table_scope: None,

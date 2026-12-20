@@ -34,6 +34,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goldens and ratchets, never a verdict. The TypeScript-era `al-sem-detector` user skill is
   retired (moved out of the skills folder, not deleted).
 
+### Fixed (ENG-753, ENG-728: d14 no longer calls dead what a friend app, an interface or a property expression may call)
+
+- `d14-dead-routine` reported routines another app can call. On a real workspace a sample of
+  its findings was 60 % false; after the fix every finding left there was checked, and none is
+  false. Four causes are fixed:
+  - **Friend apps.** An `internal` procedure is callable by the apps the app's `internalsVisibleTo`
+    names. d14 assumed no app ever names one, so it reported internal procedures called only by
+    the app's own Test app. Now each app's manifest decides: an entry naming an app that is not
+    loaded counts as a possible caller (the Test app is usually absent); an entry with no id, or
+    naming the app itself, does not; an entry naming a loaded app counts only with that app's
+    publisher, as in the resolver. The model carries the result per app (`Model::friended_apps`,
+    part of the model fingerprint).
+  - **Interface members.** An `internal` procedure that implements a member of an interface its
+    codeunit implements may be called through the interface by any app holding it, with no
+    call in this program. d14 now skips it (stats `interfaceMember`), and also when an
+    implemented interface is not in the model, so the procedure may be a member
+    (`interfaceMemberUnknown`). The member test is d19's, moved to `detectors/mod.rs`. A dead
+    implementation of an interface only this app can use, and a dead overload sharing a
+    member's name, are left to ENG-768 (the model has no object access or member arity yet).
+  - **What a skipped routine calls.** d14 skips a routine that may be called in a way the call
+    graph does not show (an interface member, a page procedure used by a property expression, a
+    procedure of a Test object), but it still called that routine's own callees dead. Now every
+    workspace routine with a body that d14 skips also starts its walk; both come from one
+    classification. Report extensions join the objects whose expressions the graph does not show
+    (reports were already there).
+  - **Dependency code (ENG-728).** d14 judged dependency routines at `--scope all`, but its walk
+    starts only from the workspace's entry points, so almost every dependency routine it saw
+    read as dead, however much of the dependency was loaded. It now judges the workspace's own
+    routines only, as its documentation always said.
+- **The cost:** d14 no longer reports any `internal` procedure of an app that names a friend app
+  which is not loaded, and some of those are truly dead: on the same workspace about 40 % of the
+  truly dead routines d14 used to report. It cannot prove them dead, so it stays silent; ENG-787
+  weighs reporting them in their own words.
+- d14's finding text no longer says app.json has no `internalsVisibleTo` entries when it has
+  some that let no app in.
+- The same friend and interface facts now feed `owner_is_judged`. `d40-transitive-load-missing`
+  therefore blames an internal forwarder with no workspace caller when a friend, or an app
+  holding the interface it implements, may be the caller. Before, it handed the finding to
+  callers that do not exist.
+  d1's down-confidence of findings in provably dead routines reads d14's set, so d1 findings in
+  routines that are no longer "dead" keep their confidence.
+- Not fixed here: a procedure named by a literal in `ErrorInfo.AddAction` /
+  `Notification.AddAction` still has no caller. The resolver change is ENG-767.
+
 ### Added (TLS-413: truth checks run on the live DO workspace, `scripts/do-ws`)
 
 - `scripts/do-ws` prints the live DO workspace where truth checks run (whether a finding is
