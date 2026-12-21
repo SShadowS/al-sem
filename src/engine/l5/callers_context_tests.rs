@@ -481,6 +481,39 @@ fn a_checked_codeunit_run_between_the_writer_and_r_stops_the_path() {
     assert_eq!(v["payload"]["result"]["stopped"]["checked-run"], 1, "{v:#}");
 }
 
+#[test]
+fn a_write_in_a_run_pages_part_is_pending_at_a_later_call() {
+    // ENG-828: C runs `Pw Host`, whose part's OnOpenPage writes, then calls R:
+    // the part's write ran before the call, as a page's own OnOpenPage's does.
+    let writes = |id: u32, name: &str| {
+        format!(
+            "page {id} \"{name}\"\n{{\n    trigger OnOpenPage()\n    var\n        Rec: Record \"Pw Rec\";\n    \
+             begin\n        Rec.Modify();\n    end;\n}}\n"
+        )
+    };
+    let host = "page 50123 \"Pw Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n            \
+                part(Lines; \"Pw Part\") { }\n        }\n    }\n}\n";
+    let run = |page: &str| {
+        caller(
+            50110,
+            "C1",
+            "",
+            &format!("        Page.Run(Page::\"{page}\");\n        Target.R();"),
+        )
+    };
+    let own = writes(50122, "Pw Own");
+    let control = pending(&[("Own.al", &own), ("C.al", &run("Pw Own"))]);
+    assert_eq!(answer(&control), "yes", "precondition: {control:#}");
+    let part = writes(50124, "Pw Part");
+    let v = pending(&[
+        ("Host.al", host),
+        ("Part.al", &part),
+        ("C.al", &run("Pw Host")),
+    ]);
+    assert_eq!(answer(&v), "yes", "{v:#}");
+    assert_eq!(kinds(&v), kinds(&control), "{v:#}");
+}
+
 // ---------------------------------------------------------------------------
 // callers-intercept-errors
 // ---------------------------------------------------------------------------

@@ -150,3 +150,44 @@ fn a_qualified_or_numeric_part_source_names_its_page() {
     assert_eq!(targets, vec!["P", "50162"]);
     assert_eq!(af.objects.len(), 2, "the table after the page");
 }
+
+/// ENG-828: a page extension's layout `modify()` that writes `Visible` is listed as a
+/// `visibleoverride` of that control; one that writes no `Visible` is not.
+#[test]
+fn a_modify_that_writes_visible_is_an_override() {
+    let af = parse(
+        "pageextension 50166 \"P Vis X\" extends \"P Vis\"\n{\n    layout\n    {\n        modify(A)\n        {\n            Visible = ShowIt;\n        }\n        modify(\"B 2\")\n        {\n            Caption = 'B';\n        }\n    }\n    var\n        ShowIt: Boolean;\n}\n",
+    );
+    assert_eq!(af.parse_status, ParseStatus::Clean);
+    let got: Vec<(&str, &str)> = af.objects[0]
+        .page_controls
+        .iter()
+        .map(|c| (c.name.as_str(), c.kind.as_str()))
+        .collect();
+    assert_eq!(got, vec![("A", "visibleoverride")]);
+}
+
+/// ENG-828: a part is hidden only when `Visible = false` in every build; a `Visible`
+/// expression, `Visible = true`, a `#if`-only `Visible = false` and no `Visible` are not.
+#[test]
+fn a_part_with_visible_false_is_hidden() {
+    let af = parse(
+        "page 50165 \"P Vis\"\n{\n    layout\n    {\n        area(Content)\n        {\n            part(A; P1) { Visible = false; }\n            part(B; P2) { Visible = Show; }\n            part(C; P3) { Visible = true; }\n            part(D; P4)\n            {\n#if X\n                Visible = false;\n#endif\n            }\n            part(E; P5) { ApplicationArea = All; }\n        }\n    }\n    var\n        Show: Boolean;\n}\n",
+    );
+    assert_eq!(af.parse_status, ParseStatus::Clean);
+    let hidden: Vec<(&str, bool)> = af.objects[0]
+        .page_controls
+        .iter()
+        .map(|c| (c.name.as_str(), c.hidden))
+        .collect();
+    assert_eq!(
+        hidden,
+        vec![
+            ("A", true),
+            ("B", false),
+            ("C", false),
+            ("D", false),
+            ("E", false)
+        ]
+    );
+}

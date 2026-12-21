@@ -13,7 +13,7 @@ use super::sited::{
 use super::{Edge, Node};
 use crate::program::graph::ProgramGraph;
 use crate::program::node::{AppRef, ObjectNodeId, RoutineNodeId};
-use crate::program::node_extract::{Access, ObjectNode, ObjectRef, RoutineNode};
+use crate::program::node_extract::{Access, ObjectNode, ObjectRef, PageControlKind, RoutineNode};
 use crate::program::resolve::decl_surface::DeclSurface;
 use crate::program::resolve::edge::{
     AbiRoutineKey, Condition, DispatchShape, EdgeKind, EvidenceKind, OpenBound, Route, RouteTarget,
@@ -362,7 +362,7 @@ impl<'a> Builder<'a> {
             // publisher's `eventFlow` edges dispatch it.
             ("platformEvent", _, _) => Boundary::Sync,
             ("backgroundStart", _, _) => Boundary::Background,
-            ("lifecycle" | "clientEvent", _, _) => Boundary::Lifecycle,
+            ("lifecycle" | "clientEvent" | "part", _, _) => Boundary::Lifecycle,
             ("testRunner", _, _) => Boundary::TestRunner,
             ("testHandler", _, _) => Boundary::TestHandler,
             _ => Boundary::Open,
@@ -619,6 +619,24 @@ impl<'a> Builder<'a> {
                     line,
                     BTreeSet::new(),
                 );
+                // ENG-828: the lookup pages whose parts run, when the run names their table.
+                let hosts = inp
+                    .edges
+                    .site_facts
+                    .get(&ce.obligation_id())
+                    .map_or(&[][..], |f| f.rare().part_hosts.as_slice());
+                for page in hosts {
+                    let to = Key::Object(self.run_object(page));
+                    self.add(
+                        from.clone(),
+                        to,
+                        Kind::Run,
+                        Conf::Resolved,
+                        "run",
+                        line,
+                        BTreeSet::new(),
+                    );
+                }
             }
             // B6 round 2: the platform's own dataset operations at a run (an
             // XmlPort import's insert or modify) may run the table's
@@ -1055,6 +1073,16 @@ impl<'a> Builder<'a> {
         // declaring it, its name)` (round-2 r2 §2.1 step 3).
         let mut action_names: HashMap<Key, Vec<(ObjectNodeId, Box<str>)>> = HashMap::new();
         let mut tables: Vec<ObjectNodeId> = Vec::new();
+        // ENG-828: the pages this page shows as parts, `true` for an ambiguous part's candidate.
+        let mut parts: Vec<(ObjectNodeId, bool)> = Vec::new();
+        // A `Visible = false` part runs nothing, unless an extension's `modify()` may show it.
+        let overridden: Vec<&str> = members
+            .iter()
+            .filter_map(|m| self.obj_by_id.get(*m))
+            .flat_map(|o| o.page_controls.iter())
+            .filter(|c| c.kind == PageControlKind::VisibleOverride)
+            .map(|c| c.name_lc.as_str())
+            .collect();
         for m in &members {
             if let Some(f) = self.inp.facts.objects.get(*m) {
                 opens.extend(f.opens.iter().map(|t| self.run_target_key(t)));
@@ -1067,12 +1095,36 @@ impl<'a> Builder<'a> {
                 }
                 tables.extend(f.tables.iter().cloned());
             }
+            // ENG-828: a part's page runs with this page (code, not a user's
+            // step), as `resolver::page_part_triggers` follows it; each candidate
+            // of an ambiguous part, marked so.
             if let Some(mo) = self.obj_by_id.get(*m) {
                 for c in &mo.page_controls {
-                    if c.kind == crate::program::node_extract::PageControlKind::Part
-                        && let Some(t) = self.resolve_ref(m, ObjectKind::Page, &c.target)
+                    if c.kind != PageControlKind::Part
+                        || (c.hidden && !overridden.contains(&c.name_lc.as_str()))
                     {
-                        opens.push(self.run_target_key(&t));
+                        continue;
+                    }
+                    match self.inp.index.resolve_object_ref(
+                        self.inp.graph,
+                        (*m).clone(),
+                        ObjectKind::Page,
+                        &c.target,
+                    ) {
+                        ObjectRefResolution::Unique(t) => parts.push((self.run_object(&t), false)),
+                        ObjectRefResolution::Ambiguous => parts.extend(
+                            self.inp
+                                .index
+                                .object_ref_candidates(
+                                    self.inp.graph,
+                                    (*m).clone(),
+                                    ObjectKind::Page,
+                                    &c.target,
+                                )
+                                .iter()
+                                .map(|t| (self.run_object(t), true)),
+                        ),
+                        ObjectRefResolution::OutOfClosure | ObjectRefResolution::Unresolved => {}
                     }
                 }
             }
@@ -1119,6 +1171,25 @@ impl<'a> Builder<'a> {
             }
             page_source = Some(table.clone());
             tables.push(table);
+        }
+        // One hop per part page (a page and its extension may both show it), resolved first.
+        parts.sort();
+        parts.dedup_by(|b, a| a.0 == b.0);
+        for (part, ambiguous) in parts {
+            let (conf, conditions) = if ambiguous {
+                (Conf::OverApprox, BTreeSet::from(["ambiguousDispatch"]))
+            } else {
+                (Conf::Resolved, BTreeSet::new())
+            };
+            self.add(
+                from.clone(),
+                Key::Object(part),
+                Kind::Trigger,
+                conf,
+                "part",
+                None,
+                conditions,
+            );
         }
         for to in opens {
             let action = action_runs.contains(&to);
@@ -1745,7 +1816,7 @@ pub(crate) mod tests {
     use crate::program::graph::ObjectIndex;
     use crate::program::impact_graph::{ObjectFacts, RoutineFacts};
     use crate::program::node::{AppRegistry, ObjKey};
-    use crate::program::node_extract::{AbiParams, PageControlKind, PageControlNode};
+    use crate::program::node_extract::{AbiParams, PageControlNode};
     use crate::program::resolve::edge::{
         CanonicalSpan, Edge as EngineEdge, Evidence, OpenWorldReason, Route, SetCompleteness,
         SiteId, SourcePos, UnknownReason, Witness,
@@ -2279,7 +2350,7 @@ pub(crate) mod tests {
     }
 
     /// A run reaches every trigger of the object, its extensions' triggers, a
-    /// page's parts, its source table's triggers and the pages its actions open;
+    /// page's parts (via `part`), its source table's triggers and the pages its actions open;
     /// only the run object's own entry trigger is `Resolved`.
     #[test]
     fn lifecycle_reaches_the_whole_object() {
@@ -2299,6 +2370,7 @@ pub(crate) mod tests {
         let opened = w.obj(a, ObjectKind::Page, 6, "Opened", TrustTier::Workspace);
         w.object_mut(&page).source_table = Some(ObjectRef::Id(2));
         w.object_mut(&page).page_controls = vec![PageControlNode {
+            hidden: false,
             name_lc: "lines".into(),
             kind: PageControlKind::Part,
             target: ObjectRef::Id(5),
@@ -2343,7 +2415,6 @@ pub(crate) mod tests {
         for (to, what) in [
             ("Card.OnAfterGetRecord", "own trigger"),
             ("CardExt.OnOpenPage", "extension trigger"),
-            ("Part", "part"),
             ("Tab.OnModify", "source-table trigger"),
             ("Opened", "opened page"),
         ] {
@@ -2353,9 +2424,103 @@ pub(crate) mod tests {
                 "{what}"
             );
         }
+        // ENG-828: a part runs with its page, a site of its own.
+        assert_eq!(o.edge("Card", "Part"), ("Trigger", "Resolved", "part"));
         assert_eq!(
             o.edge("Part", "Part.OnOpenPage"),
             ("Trigger", "Resolved", "lifecycle")
+        );
+    }
+
+    /// ENG-828: a page that a host shows as a part AND runs from an action gets
+    /// two sites: the part (code, untagged) and the action's run (a user's step,
+    /// tagged as the action run).
+    #[test]
+    fn a_part_also_run_by_an_action_has_two_sites() {
+        let mut w = World::default();
+        let a = w.app("A");
+        let page = w.obj(a, ObjectKind::Page, 3, "Card", TrustTier::Workspace);
+        let part = w.obj(a, ObjectKind::Page, 5, "Part", TrustTier::Workspace);
+        // Two controls on the same part page: still one hop.
+        w.object_mut(&page).page_controls = ["lines", "more"]
+            .into_iter()
+            .map(|n| PageControlNode {
+                hidden: false,
+                name_lc: n.into(),
+                kind: PageControlKind::Part,
+                target: ObjectRef::Id(5),
+            })
+            .collect();
+        // A hidden part (`Visible = false`) runs nothing: no hop.
+        let hidden = w.obj(a, ObjectKind::Page, 6, "Hidden", TrustTier::Workspace);
+        w.object_mut(&page).page_controls.push(PageControlNode {
+            hidden: true,
+            name_lc: "hid".into(),
+            kind: PageControlKind::Part,
+            target: ObjectRef::Id(6),
+        });
+        // A hidden part a `modify()` writes `Visible` of (stated by hand on the page;
+        // `members` holds the page and its extensions alike): it may show, so a hop.
+        let shown = w.obj(a, ObjectKind::Page, 7, "Shown", TrustTier::Workspace);
+        w.object_mut(&page).page_controls.extend([
+            PageControlNode {
+                hidden: true,
+                name_lc: "again".into(),
+                kind: PageControlKind::Part,
+                target: ObjectRef::Id(7),
+            },
+            PageControlNode {
+                hidden: false,
+                name_lc: "again".into(),
+                kind: PageControlKind::VisibleOverride,
+                target: ObjectRef::Id(0),
+            },
+        ]);
+        w.facts.objects.insert(
+            page.clone(),
+            ObjectFacts {
+                opens: vec![RunTarget::Object(part.clone())],
+                action_runs: vec![RunTarget::Object(part.clone())],
+                ..Default::default()
+            },
+        );
+        let cu = w.obj(a, ObjectKind::Codeunit, 1, "Cu", TrustTier::Workspace);
+        let sink = w.rtn(&cu, "Sink");
+        let part_t = w.trigger(&part, "OnOpenPage");
+        w.call(&part_t, &sink, 9);
+        let g = sited_of(&w, a, &[]);
+        let card_to_part: Vec<(u32, &str, bool)> = g
+            .sites()
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                g.object_node(s.from).as_ref() == Some(&page)
+                    && g.object_node(s.to).as_ref() == Some(&part)
+            })
+            .map(|(i, s)| (i as u32, s.via(), g.is_action_run(i as u32)))
+            .collect();
+        let shape: Vec<(&str, bool)> = card_to_part.iter().map(|&(_, v, a)| (v, a)).collect();
+        assert_eq!(
+            shape,
+            [("part", false), ("lifecycle", true)],
+            "{card_to_part:?}"
+        );
+        let code: Vec<bool> = card_to_part
+            .iter()
+            .map(|&(i, _, _)| super::super::reverse::is_code_call_site(&g, i))
+            .collect();
+        assert_eq!(code, [true, false], "only the part is code");
+        assert!(
+            !g.sites()
+                .iter()
+                .any(|s| g.object_node(s.to).as_ref() == Some(&hidden)),
+            "a hidden part has no site"
+        );
+        assert!(
+            g.sites()
+                .iter()
+                .any(|s| s.via() == "part" && g.object_node(s.to).as_ref() == Some(&shown)),
+            "an overridden hidden part has its part site"
         );
     }
 

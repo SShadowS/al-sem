@@ -2789,6 +2789,18 @@ impl<'a> Converter<'a> {
         // edge. An empty one is a run of an object whose source declares no
         // entry trigger: L3's run shape, `Opaque`, with no callee to name.
         if edge.shape == DispatchShape::Multicast {
+            // ENG-828: a page run also runs its parts' triggers (a site fact,
+            // `RareSiteFacts::part_triggers`), each an edge of this site too.
+            let parts: &[crate::program::resolve::edge::Route] = self
+                .site_facts
+                .get(&ce.obligation_id())
+                .map_or(&[], |f| f.rare().part_triggers.as_slice());
+            let mut part_edges = Vec::with_capacity(parts.len());
+            for route in parts {
+                let mut one = e.clone();
+                self.route_into(&mut one, route, cs, ce, external, is_run, &mut state, c)?;
+                part_edges.push(one);
+            }
             if edge.routes.is_empty() {
                 // The L3 shape of a run that reaches no entry trigger, as it
                 // was when the resolver still invented an Opaque trigger route
@@ -2835,14 +2847,17 @@ impl<'a> Converter<'a> {
                         e.resolution = Resolution::Opaque;
                     }
                 }
-                return Some((vec![e], state.bindings));
+                let mut edges = vec![e];
+                edges.extend(part_edges);
+                return Some((edges, state.bindings));
             }
-            let mut edges = Vec::with_capacity(edge.routes.len());
+            let mut edges = Vec::with_capacity(edge.routes.len() + part_edges.len());
             for route in &edge.routes {
                 let mut one = e.clone();
                 self.route_into(&mut one, route, cs, ce, external, is_run, &mut state, c)?;
                 edges.push(one);
             }
+            edges.extend(part_edges);
             return Some((edges, state.bindings));
         }
         // A direct call to a split subscriber: one edge per declaration
@@ -3014,7 +3029,11 @@ impl<'a> Converter<'a> {
                         id.object.kind,
                         id.name_lc.as_str(),
                         crate::program::resolve::resolver::TriggerLevel::of_routine(&id),
-                    ) || self.request_page_cancel_skips(ce, &id))
+                    ) || self.request_page_cancel_skips(ce, &id)
+                        // ENG-828: a page reached through an ambiguous part may be another.
+                        || route
+                            .conditions
+                            .contains(&crate::program::resolve::edge::Condition::AmbiguousDispatch))
                 {
                     e.fires = Some(crate::engine::l4::combined_graph::TriggerFires::Maybe);
                 }

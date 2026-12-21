@@ -1953,15 +1953,28 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 out.open
                     .push((s2, bs.id().to_string(), anchor_place(g, c, &a)));
             }
-            // A run of an object: its lifecycle targets (OnRun, triggers).
+            // A run of an object: its lifecycle targets (OnRun, triggers), and
+            // (ENG-828) those of the pages it shows as parts, transitively.
             let targets: Vec<NodeIx> = if g.object_node(o.to).is_some() {
-                self.ix
-                    .sites_from(o.to)
-                    .iter()
-                    .map(|&x| g.sites()[x as usize])
-                    .filter(|x| x.boundary == Boundary::Lifecycle)
-                    .map(|x| x.to)
-                    .collect()
+                let mut out = Vec::new();
+                let mut objects = vec![o.to];
+                let mut seen = HashSet::from([o.to]);
+                while let Some(ob) = objects.pop() {
+                    for &x in self.ix.sites_from(ob) {
+                        let x = g.sites()[x as usize];
+                        if x.boundary != Boundary::Lifecycle {
+                            continue;
+                        }
+                        if x.via() == "part" {
+                            if seen.insert(x.to) {
+                                objects.push(x.to);
+                            }
+                        } else {
+                            out.push(x.to);
+                        }
+                    }
+                }
+                out
             } else {
                 vec![o.to]
             };

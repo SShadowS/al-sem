@@ -186,6 +186,9 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
                 &ix.resolve_object_ref_strict(g, from.clone(), *kind, &r.to_ref()),
             );
         }
+        Query::ObjectRefCandidates(from, kind, r) => ix
+            .object_ref_candidates(g, from.clone(), *kind, &r.to_ref())
+            .classify(&mut h),
         Query::NameIsUnique(kind, name) => ix.name_is_unique(*kind, name).classify(&mut h),
         Query::UniqueObject(kind, name) => ix.unique_object(*kind, name).cloned().classify(&mut h),
         Query::TableExtensionsOf(name) => ix.table_extensions_of(name).classify(&mut h),
@@ -358,6 +361,11 @@ fn query_heap(q: &Query) -> usize {
             crate::program::resolve::reads::RefKey::Name { raw, normalized_lc },
         )
         | Query::ResolveObjectRefStrict(
+            _,
+            _,
+            crate::program::resolve::reads::RefKey::Name { raw, normalized_lc },
+        )
+        | Query::ObjectRefCandidates(
             _,
             _,
             crate::program::resolve::reads::RefKey::Name { raw, normalized_lc },

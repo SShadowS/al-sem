@@ -21,7 +21,8 @@
 //!   raising a platform table event is not such a raiser (see the edge loop).
 //! - A record operation the site facts carry instead of the edge (a call
 //!   result's, ENG-12, `GetRef().Modify(true)`; a FieldRef's `Validate`,
-//!   ENG-06) reaches its triggers as a call and its table events as one.
+//!   ENG-06) reaches its triggers as a call and its table events as one; a page
+//!   run's parts' triggers (ENG-828, `part_triggers`) are reached as triggers too.
 
 use std::collections::HashSet;
 
@@ -52,6 +53,10 @@ pub fn cross_app_demand(
             let f = f.rare();
             if let Some(cr) = &f.call_result_record {
                 return Some((ob, (&cr.triggers[..], &cr.table_events[..])));
+            }
+            // ENG-828: a page run's parts' triggers (never on a record operation).
+            if !f.part_triggers.is_empty() {
+                return Some((ob, (&f.part_triggers[..], &[][..])));
             }
             match &f.field_ref_validate {
                 Some(FieldRefValidate::Decided {
@@ -346,6 +351,34 @@ mod tests {
         assert!(
             demand.contains(&event),
             "the call result's table event is demanded"
+        );
+    }
+
+    /// ENG-828: a dependency part page's trigger that a workspace page run
+    /// reaches (the site's `part_triggers`, not its edge) is demanded.
+    #[test]
+    fn a_page_runs_part_triggers_are_demanded() {
+        use crate::program::resolve::full::{RareSiteFacts, SiteFacts};
+        let mut w = World::default();
+        let a = w.app("W");
+        let d = w.app("D");
+        w.deps.push((a, d));
+        let cu = w.obj(a, ObjectKind::Codeunit, 1, "Cu", TrustTier::Workspace);
+        let part = w.obj(d, ObjectKind::Page, 60, "Part", TrustTier::EmbeddedSource);
+        let part_open = w.trigger(&part, "OnOpenPage");
+        let p = w.rtn(&cu, "P");
+        let site = w.edge(&p, EdgeKind::Run, DispatchShape::Multicast, vec![], 1);
+        w.site_facts.insert(
+            site,
+            SiteFacts::from(RareSiteFacts {
+                part_triggers: vec![src(&part_open)],
+                ..Default::default()
+            }),
+        );
+        let demand = w.with_inputs(a, |inp| cross_app_demand(a, inp.graph, inp.edges));
+        assert!(
+            demand.contains(&part_open),
+            "the part's trigger is demanded"
         );
     }
 }

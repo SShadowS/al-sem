@@ -124,8 +124,9 @@ pub fn site_bits(g: &SitedGraph, s: SiteIx) -> u8 {
         // runtime): a UI step a rule allows but no fact establishes.
         Boundary::Lifecycle if g.is_ui_candidate(s) => bit::NAV | bit::RULE,
         Boundary::Lifecycle => {
-            let code =
-                !g.is_routine(st.from) && !g.is_action_run(s) && object_run_reaches(g, st.to);
+            // ENG-828: a page's part runs with the page (`is_code_call_site`).
+            let code = st.via() == "part"
+                || (!g.is_routine(st.from) && !g.is_action_run(s) && object_run_reaches(g, st.to));
             if code { 0 } else { bit::NAV }
         }
         // Every `declaredRunnable` site is a `TestPage`/`TestRequestPage`
