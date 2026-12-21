@@ -2175,6 +2175,7 @@ codeunit 50390 "Eng80 B4"
                 ..dummy_anchor()
             },
             access: Default::default(),
+            raises: None,
         }];
         let idx = build_indexes(&r);
         let param = ParamCtx {

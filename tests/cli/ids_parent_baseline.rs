@@ -151,6 +151,13 @@
 //! other fixture's record is byte-identical (compared with the pre-mint copy; both in
 //! `/work/.al-sem/engine-notes/eng758/goldens/`).
 //!
+//! Re-minted 2026-12-21 (ENG-727, licensed by the orchestrator) at `02cc7960e+ENG-727`: d10 now
+//! sees a loop's row moved through another variable, and `ws-d56`'s `CloneAndRemapCurrentKey`
+//! gained one true d10 finding (`a45cccb920cf7125`) with its baseline entry: the loop walks
+//! `Name`, and `CustCopy := Cust; CustCopy.Name := Cust.Name + '-COPY'; CustCopy.Modify()` moves
+//! the row ahead of it, so the loop meets it again. Every other fixture's record is
+//! byte-identical (compared with `ws-d56` and `mintedAt` left out).
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.
