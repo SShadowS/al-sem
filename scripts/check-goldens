@@ -50,6 +50,14 @@
 # query on the cross-app fixture `tests/fixtures/mcp-output/`, whose dependency
 # ships bodies) is the `cli` member `output_fixture`.
 #
+# ⟨TLS-449⟩ The CDO rendering goldens are NOT in the repo, and never go back there:
+# they are analyzer output on the pinned baseline workspace. The repo keeps only
+# `tests/cli-output-goldens/cdo.manifest` (a sha256 per golden); the bytes are blobs
+# in a private store outside any git tree (tests/common/cdo_goldens.rs). This script
+# never runs them (no CDO_WS here); cdo-gate's output phase does, and a re-mint
+# writes new blobs plus a manifest diff. privacy-scan refuses any file added under
+# tests/cli-output-goldens/cdo/.
+#
 # ⟨Task 6⟩ `tests/cli-query-goldens/` (the `alsem query` db-effect query family)
 # needs no new target — it is a member of the `cli` umbrella, which is already
 # listed. It IS the reason `ReverseEffectIndex` cannot go back to having zero
