@@ -158,6 +158,14 @@
 //! the row ahead of it, so the loop meets it again. Every other fixture's record is
 //! byte-identical (compared with `ws-d56` and `mintedAt` left out).
 //!
+//! Re-minted 2026-12-21 (ENG-830, licensed by the orchestrator) at `a8b876cd7+ENG-830`: a span
+//! not proven to fire its Commit once is read over each routine's whole body, and
+//! `r0-corpus/ws-callsite-resolutions` gained one d9 finding (`606e41bcb620cae8`), its stable id
+//! and its baseline entry. A real re-entry: `OnRun` calls `DirectTarget` (which commits) twice,
+//! and `Codeunit.Run(CodeunitId)` with `CodeunitId := 50100` runs `OnRun` again, so the whole body
+//! takes in that unresolved run and the span's effect scope is unknown. Every other fixture's
+//! record is byte-identical (the diff is that entry and `mintedAt` only).
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.

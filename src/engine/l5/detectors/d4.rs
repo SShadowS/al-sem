@@ -18,7 +18,9 @@
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::{anchor_of, is_known_temp, op_targets_virtual_system_table};
+use crate::engine::l5::detectors::{
+    anchor_of, is_known_temp, lower_if_expected_temporary, op_targets_virtual_system_table,
+};
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, LooseSubject, id_list,
 };
@@ -45,6 +47,7 @@ pub fn detect_d4(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     let mut candidates_considered = 0usize;
     let mut skipped_other = 0u64;
     let mut skipped_temp_record = 0u64;
+    let mut lowered = 0u64;
 
     for routine in &ws.routines {
         // roleOf(routine) !== "primary" → skip. Source-only: every routine is
@@ -244,6 +247,13 @@ pub fn detect_d4(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                         own_table: true,
                     }),
                 };
+                lowered += u64::from(lower_if_expected_temporary(
+                    &mut finding,
+                    op_idxs.iter().map(|&i| &routine.record_operations[i]),
+                    routine,
+                    ctx,
+                    "If a caller passes a real one, the advice applies.",
+                ));
                 finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
                 findings.push(finding);
             }
@@ -261,6 +271,8 @@ pub fn detect_d4(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     let mut stats = DetectorStats::new(DETECTOR, candidates_considered, emitted);
     stats.add_skip("other", skipped_other);
     stats.add_skip("tempRecord", skipped_temp_record);
+    // Not skips: emitted, at `info` (d1's `downgradedToInfo` precedent).
+    stats.add_skip("expectedTemporaryToInfo", lowered);
     Ok(DetectorOutput {
         findings,
         stats,

@@ -42,7 +42,9 @@ use crate::engine::l5::event_flow::{EventFlowIndexes, build_event_flow_indexes};
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::reverse_call_graph::{ReverseCallGraph, build_reverse_call_graph};
 use crate::engine::l5::rules_index::RulesIndex;
-use crate::engine::l5::transaction_spans::{TransactionSpan, compute_transaction_spans};
+use crate::engine::l5::transaction_spans::{
+    TransactionSpan, commit_declarers_of, compute_transaction_spans_with_gaps, site_gaps_of,
+};
 use crate::engine::perf_trace as pt;
 use crate::program::body::features::PCallSite;
 use crate::program::model::calls::{CallEdge, UpgradedBinding};
@@ -1118,6 +1120,9 @@ pub struct DetectorArtifacts {
     /// Built by `closed_world_temp::prove_closed_world_temp_params`; EVERY
     /// uncertainty fails the proof (the firing direction) — see module docs.
     pub closed_world_temp_params: crate::engine::l5::closed_world_temp::ClosedWorldTempParams,
+    /// ENG-541: `closed_world_temp::expected_temp_params`, read through
+    /// `detectors::lower_if_expected_temporary`. Same substrate bit.
+    pub expected_temp_params: HashSet<(String, u32)>,
     /// L4 summarize-stage diagnostics — presently just the roles-fixpoint
     /// cap-hit raised by `summary_runner::run_one_scc_roles` (the roles-only
     /// fixpoint that replaced the retired Jacobi `run_one_scc` at `b4181d8`).
@@ -1460,6 +1465,13 @@ pub struct OwnedContext<'m> {
 }
 
 impl OwnedContext<'_> {
+    /// Test-only: the owned artifacts, for a test that hand-states a fact the build cannot make
+    /// (ENG-842: an uncertainty edge with no site).
+    #[cfg(test)]
+    pub(crate) fn art_mut(&mut self) -> &mut DetectorArtifacts {
+        &mut self.art
+    }
+
     pub fn ctx(&self) -> DetectorContext<'_> {
         detector_context(
             self.model,
@@ -2064,6 +2076,24 @@ pub(crate) fn harvest_detector_artifacts(
     } else {
         Default::default()
     };
+    let expected_temp_params = if demanded & substrate::CLOSED_WORLD_TEMP != 0 {
+        let expecting = crate::program::model::workspace::table_by_id_preferring_real(&ws.tables)
+            .into_iter()
+            .filter(|(_, t)| t.expects_temporary)
+            .collect();
+        crate::engine::l5::closed_world_temp::expected_temp_params(
+            &ws.routines,
+            &ws.objects,
+            &expecting,
+            dep_routine_ids,
+            &graph,
+            &reverse_call_graph,
+            &resolved.calls.platform_sites,
+            &|r| resolved.may_have_unseen_caller(r),
+        )
+    } else {
+        Default::default()
+    };
 
     // Transaction spans — SUBSTRATE-GATED on TRANSACTION_SPANS (which also forced
     // `need_summaries`, so the `summaries` map above is populated here).
@@ -2073,7 +2103,9 @@ pub(crate) fn harvest_detector_artifacts(
             // ENG-24: unknown code may write (the trap search's rule). ENG-464: the
             // relation's facts, over every caller's calls: cross-app, `resolved.calls` holds
             // the workspace callers' only.
-            compute_transaction_spans(
+            // ENG-827: the same gaps the coverage fold reads, per site.
+            let site_gaps = site_gaps_of(rel.uncertainty_all(), &DeadSites::of(&ws.routines));
+            compute_transaction_spans_with_gaps(
                 &ws.routines,
                 dep_routine_ids,
                 &reverse_call_graph,
@@ -2081,6 +2113,11 @@ pub(crate) fn harvest_detector_artifacts(
                 &cone_derived,
                 &cone,
                 Some(rel.unknown_facts()),
+                Some(&site_gaps),
+                // ENG-850: a checked run's span reads past a Commit an Ignore may suppress.
+                Some(&commit_declarers_of(&ws.routines, &ws.objects, &|r| {
+                    resolved.may_have_unseen_caller(r)
+                })),
             )
         } else {
             Vec::new()
@@ -2329,6 +2366,7 @@ pub(crate) fn harvest_detector_artifacts(
             .unwrap_or_default(),
         root_classifications_by_routine,
         closed_world_temp_params,
+        expected_temp_params,
         summarize_diagnostics,
         reverse_effect_index,
         cross_extension_subscribers,

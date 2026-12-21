@@ -97,6 +97,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into `grep -q` and a pipe into `head` whose status is read. Its only exceptions are two
   cdo-slot sites, which TLS-448 fixes in a landing of its own (cdo-slot's two-step rule).
 
+### Fixed (ENG-850: d50 reads a Commit that `[CommitBehavior(Ignore)]` may suppress as clearing nothing)
+
+- d50 reports the writes pending at a checked `Codeunit.Run` (the run raises an error then).
+  Its span read treated every earlier `Commit()` as ending the transaction, even one an
+  `Ignore` behavior suppresses. Measured on the BC 28.4 Linux sidecar (not yet confirmed on a
+  Windows Cronus): under `Ignore`, on the routine itself or on a caller, `Insert; Commit()`
+  leaves the write open and a later checked run raises "An error occurred and the transaction
+  is stopped"; under `Error` the Commit itself raises; the `Ignore` reaches a Commit inside an
+  unchecked `Codeunit.Run` started under it.
+- Now a checked run's span reads a member's own Commit as clearing nothing when an `Ignore` may
+  be in force at it: declared by the member (its attribute, or its object's
+  `InherentCommitBehavior`, read as commit_scope reads them), or passed to it down a route the
+  span walk took (its parameter requirements met). A dependency caller the walk cannot follow
+  counts as such a route. Past a Commit like that, the walk follows only callers an `Ignore`
+  may cover, so a helper also called from normal code gains nothing from that code. Under
+  `Error` the Commit raises: the route ends there, also when an `Ignore` is declared above it
+  (the strictest behavior holds), and an `Error` in only some builds is no `Ignore`. A local
+  declarer that can only be reached through an `Error` counts for nothing.
+- An explicit Commit's span (d8, d9) is unchanged: when that Commit commits, every Commit on
+  its stack runs normally. A seed Commit that may itself be suppressed is ENG-854. A mark a
+  callee leaves open past its own suppressed Commit is ENG-855.
+
+### Changed (ENG-842: a d1 finding's confidence is capped only by gaps that may run inside its loop)
+
+- d1 (database operation in a loop) used to read `possible` whenever the loop's routine had any
+  gap in its whole call cone (an unresolved call, a dynamic dispatch, an opaque callee), even one
+  before or after the loop. Such a gap cannot change what d1 claims, that a database operation
+  runs on each pass of the loop. It now caps the finding only when its site is inside the loop
+  (the condition or the body), or at a site the statement tree does not hold
+  (`confidence::loop_coverage_lites`).
+- Each source of the coverage fold is matched to its site by structure: the routine's own gaps,
+  its unresolved object runs, and each callee's cone. A call's dispatch gap, keyed by its
+  operation id, is matched to the call-site id the tree holds. Today's read is kept when that
+  cannot be done: the routine has a body hole of its own (no body, an unfinished parse), it has
+  two or more rows under its id, its loop node is not found, an edge has no site, or a reason
+  of the routine's record comes from no site.
+- On the live workspace about 7 % of d1's `possible` findings move to `likely` at
+  `--scope primary` and about 17 % at `--scope all`, and the pinned baseline moves about the
+  same. None moves the other way, and nothing else in any finding changed on either workspace.
+  A sample of the moved findings was checked against the source. d3 keeps the whole-routine
+  read: its access window runs past the retrieval, and a callee there may read the record.
+  d2, d35, d46 and d48 are unchanged.
+- The statement-order helpers now live in `l5::site_order`: ENG-830's `sites_after_all` and
+  `site_gaps_of`, and the new `sites_in_loop`.
+
+### Fixed (ENG-830: a transaction span reads past a call only when that call cannot run again first)
+
+- A transaction span (what d9 reports, and what the pending-write checks read) used to read
+  each routine on the way to a `Commit()` only up to its call toward that Commit. That is right
+  only when the call runs once per transaction: if it can run again, the code after its first
+  run comes before the second Commit. The span now proves this for every call on the way (and
+  for the Commit itself), and a span it cannot prove reads every routine in it over its whole
+  body. The proof fails when a call or the Commit sits in a loop; a routine calls toward the
+  Commit from two places, or one statement runs two routines of the span (a trigger and a
+  subscriber); an edge into the span is not one of the kinds known to run its target once, or
+  leads into a trigger that runs once per row (a report dataitem's, a page's `OnAfterGetRecord`,
+  run by kind or through a variable such as `Rep.Run()`), or into a subscriber that may be bound
+  manually; a routine reaches itself; a routine of the span has a caller the walk did not follow
+  (dependency code calling back); the walk was cut short; or code nobody read (a call, a callee
+  that reaches it, a record trigger) may call back in.
+- **The assumption it rests on: an entry point runs once per transaction.** A span's root (a
+  routine with no caller in the model: a trigger, a page action, a public procedure, an event
+  raised from outside the model) is trusted to run once; nothing in the model can prove it. A
+  trigger that runs once per row is never trusted. A routine the workspace calls is never a
+  root, so reaching it a second time through workspace code is not trusted (the test
+  `a_root_reached_again_through_workspace_code_is_not_trusted_to_run_once`). The assumption is
+  named in one place in the code, `TRUST_ENTRY_POINTS_RUN_ONCE` in
+  `src/engine/l5/transaction_spans_once.rs`.
+- The whole-body read takes every statement except the calls toward the Commit (what those run
+  is read at the routine they call). When the call toward the Commit is a record operation
+  (`F.Modify(true)`, whose trigger leads to the Commit), the record's own write in the first
+  run is pending at the second, and so is what every other subscriber of that operation writes,
+  the ones that run after the trigger included.
+- The whole-body read also counts each routine's pending tables, so d8 (a routine that manages
+  a transaction) sees them too.
+- A rule that stopped the whole-body read at a commit that surely runs was built and then
+  removed before landing: on the live workspace and on the pinned baseline it removed no
+  finding. ENG-852 carries the idea.
+- The other way round (ENG-827, folded in): in a span proven to fire once, a routine's own
+  coverage gap on a statement that runs only after its call toward the Commit (an ENG-312 page
+  run, for one) no longer makes the span "effect scope unknown". It counts only on positive
+  evidence from the statement tree that the gap's site follows the call, and only for a routine
+  with one body of its own and its gaps known per site.
+- On the live workspace, d9 reports 1.07 times as many findings as before (all info-level). No
+  finding disappeared, and no other detector moved. About two-thirds of the existing d9 findings
+  list more pending tables, and some of them now say the effect scope is unknown.
+- `ALSEM_TXSPAN_ONCE=<file>` writes one JSON line per span: the clauses that failed, its roots'
+  kinds, and coverage and pending tables as read narrowly and as reported.
+
 ### Changed (ENG-312 step 1: a routine a page field or property may call is never "not called")
 
 - An expression outside a routine (a page field's or report column's source, a property value
@@ -296,6 +385,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes straight to GitHub's queue. A run that cannot be sent to GitHub (a changed
   grammar clone, for one) now says "trying the laptop", whose own check then decides; an exit 255
   from the GitHub gate is a failure, never a local run.
+
+### Changed (ENG-541: a table whose OnInsert refuses real records expects temporary ones, it does not prove them)
+
+- A table whose `OnInsert` starts with `if not IsTemporary then Error(..)` (or `Rec.IsTemporary`,
+  or `= false`) is meant for temporary records, but the guard is no proof: measured on BC 28.4,
+  `Insert(false)` and `RecordRef.Insert()` skip it and leave a real row. Until now the
+  `Rec.IsTemporary` spelling, in any of the four table triggers, made every record of the table
+  temporary, and the plain `IsTemporary` spelling did nothing.
+- Now both spellings count, in `OnInsert` only, and make no record temporary. d3, d4 and d69
+  lower a finding to `info`, with the reason in its text, when al-sem can't tell whether the record
+  is temporary and can name every way the routine is called: a procedure with at least one caller,
+  each passing a temporary record or its own parameter that meets the same test. A plain local or
+  global record is a real one and keeps its severity. So does a record that may come from a caller
+  al-sem can't name: a trigger's, an event subscriber's, an interface member's, the table's own
+  `Rec` when a page or report shows the table's real records, one that a page or report expression
+  may pass, and one passed by a call that did not resolve or could not be classified. Fingerprints
+  do not change.
+- `analyze` says in one line how many findings were lowered and what it can't see. JSON and the
+  plain terminal output list it under diagnostics; the other formats print it to stderr.
+- What you may notice: `--fail-on low` and above can newly pass, `--min-severity low` and above
+  hides the lowered findings, and SARIF reports them as `note`. On a table with the
+  `Rec.IsTemporary` spelling new findings can appear, `policy check`, `diff` and `prove` can newly
+  fail, and d43 and d57 can go quiet, because its records no longer count as temporary.
 
 ### Fixed (TLS-415: a cdo-slot test failed on a host reached over ssh)
 

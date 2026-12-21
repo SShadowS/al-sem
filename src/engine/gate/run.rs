@@ -988,6 +988,15 @@ fn analyze_view(
     // ENG-28: the site ids the projection (loose fingerprints) hashed as written; the detector run reported its own
     // through `run.diagnostics`. Each index counts its own run, so `alsem batch` reports each job's.
     run_diagnostics.extend(idx.fingerprints.unmapped().diagnostic());
+    // ENG-541: counted before the filters, so `--min-severity` can't hide the findings and the line.
+    let expected_temporary = crate::engine::l5::detectors::expected_temporary_note(&run.findings);
+    if let Some(message) = &expected_temporary {
+        run_diagnostics.push(crate::engine::l5::registry::Diagnostic {
+            severity: "info".to_string(),
+            stage: "detect".to_string(),
+            message: message.clone(),
+        });
+    }
     // `--update-baseline` (TLS-106): every finding the detectors emitted, each
     // with its scope by the registry's own predicate: the run's findings, and
     // those the primary-scope tail dropped (always `dependency`), all before
@@ -1285,6 +1294,15 @@ fn analyze_view(
         && let Some(f) = &focus
     {
         stderr_warning.push(f.sarif_warning());
+    }
+    // These outputs have no diagnostics list.
+    let no_list = match args.format {
+        OutputFormat::Json => false,
+        OutputFormat::Terminal => args.group_by.is_some(),
+        _ => true,
+    };
+    if no_list {
+        stderr_warning.extend(expected_temporary);
     }
 
     // --- exit-code gate (precedence: PREFLIGHT_FAILED (4) > FINDINGS (1) > CLEAN (0)). ---
