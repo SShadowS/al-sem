@@ -27,14 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of routines' definite answers into `unknown` (a lower bound: the count matched runs by name only,
   not by number or source table). Not reached yet: a dependency page's run in a single-app build,
   `Page.Run(0, Rec)` lookup-page runs and page parts (ENG-805).
-- Known side effect, tracked by ENG-830: d9 (transaction span summary) can now report a span as
+- Tracked by ENG-830: d9 (transaction span summary) can now report a span as
   "effect scope unknown" when a routine in it runs such a page only after its call toward the
   Commit. A transaction span reads a routine's gaps for its whole body, not only the part before
   the Commit. The extra finding is info-level and errs the safe way; ENG-830 builds the analysis
   that can tell when the code after a call cannot run again before the Commit.
 - What reads the mark: the call graph's `hiddenCallers` gets `expressionCaller` (so `tests` and
   bc-dev-mcp see that static selection is incomplete there); `impact` prints its hidden reasons
-  (`may also run with no call site shown: ...`), which it never printed; `explain`'s callers line
+  (`may also run with no call site shown: ...`), which it never printed: both channels, the new
+  `expressionCaller` and `unraisedPublisher` (an event no code here raises; in the JSON before,
+  shown now); `explain`'s callers line
   and `digest --tests` (`expression-caller`) say a caller may be missing; d14 no longer calls such a
   routine dead (skip `unseenCaller`), d32, d40 and d66 no longer judge its callers as complete, and
   a `local` parameter is no longer proven temporary for it. No caller rule is credited to it

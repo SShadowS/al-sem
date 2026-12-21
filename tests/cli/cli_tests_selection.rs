@@ -633,6 +633,9 @@ pub(crate) fn cdo_selection_ratchets() {
     // call reaches the universal hub, which brings IssueReminder's nearest test to `via-hub` (was
     // `via-dependency`) and adds the `universal-hub` fallback. The selection itself is unchanged:
     // incomplete, the whole suite (1,844 tests). Narrowing the condition: ENG-661.
+    // ENG-312: a routine marked by an object's expressions (a page field's source calling it)
+    // gets the `expressionCaller` hidden caller, a caller no test path shows, so the
+    // `hidden-callers` fallback joins the list. The selection stays the whole suite.
     assert_eq!(ir["nearest"]["tier"], "via-hub", "{ir}");
     assert_eq!(v["selectionComplete"], false);
     let reasons: Vec<&str> = v["requiredFallback"]
@@ -643,7 +646,7 @@ pub(crate) fn cdo_selection_ratchets() {
         .collect();
     assert_eq!(
         reasons,
-        ["universal-hub", "unresolved-test-calls"],
+        ["universal-hub", "hidden-callers", "unresolved-test-calls"],
         "{reasons:?}"
     );
 }
