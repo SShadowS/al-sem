@@ -2470,8 +2470,62 @@ psub_walk() {
         dev=${e%% *}
         p=${e#* }
         [[ "$dev" == "$psub_dev" ]] || { echo "${p#./} is on another filesystem than the run's stamp"; return; }
-        [[ "$kind" != N ]] || { echo "${p#./} changed during the run (ctime)"; return; }
+        [[ "$kind" != N ]] || { echo "${p#./} changed during the run (ctime)$(psub_top_names "$p")"; return; }
     done <"$d/walk"
+}
+# ⟨TLS-438⟩ An entry made and removed in the checkout's top folder leaves only
+# that folder's ctime, so the walk could not say what it was (ENG-782's landing,
+# 2026-12-20). From psub_start on (the gate waits up to 1 s for the watch to be
+# set), an inotify watch (stdlib, in the background)
+# writes each entry made, removed, moved or re-attributed there, with its UTC
+# time, to psub/top-events. Report only: it changes no verdict and no record,
+# and a watcher that fails writes nothing. It blocks in read (no CPU while the
+# folder is quiet) and dies with the gate: PR_SET_PDEATHSIG on any exit (its
+# parent checked against the gate's PID after it, so a gate gone before is
+# seen), stop_gate's descendants, a group kill. Attributes changed on an entry
+# below the folder do not move the folder's ctime and are left out.
+psub_top_watch() {
+    mkdir -p "$logs/psub" 2>/dev/null || return 0
+    python3 -I -c '# cdo-gate top watch (TLS-438)
+import ctypes, os, signal, struct, sys, time
+os.closerange(3, os.sysconf("SC_OPEN_MAX"))  # a slot flock kept here would read as its holder
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.prctl(1, signal.SIGKILL) != 0 or os.getppid() != int(sys.argv[2]):  # 1: PR_SET_PDEATHSIG
+    sys.exit()
+fd = libc.inotify_init1(os.O_CLOEXEC)
+if fd < 0 or libc.inotify_add_watch(fd, os.fsencode(sys.argv[1]), 0x3C4) < 0:
+    sys.exit()
+open(sys.argv[3], "w").close()  # watching: the gate goes on
+kinds = {0x4: "attrib", 0x40: "moved-from", 0x80: "moved-to", 0x100: "create", 0x200: "delete",
+         0x4000: "overflow", 0x8000: "watch-removed"}
+left = 1000  # lines kept: a busy folder must not fill the disk
+while left > 0:
+    buf = os.read(fd, 65536)
+    i = 0
+    while i < len(buf) and left > 0:
+        _, mask, _, n = struct.unpack_from("iIII", buf, i)
+        raw = buf[i + 16:i + 16 + n].rstrip(b"\0")
+        i += 16 + n
+        if (mask & ~0x40000004) == 0 and raw:  # IN_ATTRIB (with IN_ISDIR) on an entry
+            continue
+        name = ascii(raw.decode("utf-8", "backslashreplace"))[1:-1]
+        kind = ",".join(v for k, v in kinds.items() if mask & k) or hex(mask)
+        now = time.time()
+        print(time.strftime("%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (now % 1 * 1000), kind, name or ".", flush=True)
+        left -= 1
+' "$repo" "$$" "$logs/psub/top-ready" </dev/null >"$logs/psub/top-events" 2>/dev/null &
+    # Up to 1 s for the watch to be set, so an entry made right after this is
+    # named too; a watcher that never says so is passed by in silence.
+    local i
+    for ((i = 0; i < 20; i++)); do
+        [[ ! -e "$logs/psub/top-ready" ]] || return 0
+        sleep 0.05
+    done
+}
+# ": entries changed there: ..." for the top folder, when the watcher saw any.
+psub_top_names() {
+    [[ "$1" == . && -s "$logs/psub/top-events" ]] || return 0
+    printf ': entries changed there: %s' "$(head -n 5 "$logs/psub/top-events" | sed '2,$s/^/; /' | tr -d '\n')"
 }
 record_presubmit() { # <phase>...
     local after dir file tmp touched why
@@ -2613,6 +2667,7 @@ if [[ ! -e "$psub_map" && ! -L "$psub_map" && -d "${psub_map%/*}" ]] &&
     (set -C; echo '{}' >"$psub_map") 2>/dev/null || :
 fi
 psub_start
+psub_top_watch
 psub_start_why=$(pass_flagged "$repo")
 presubmit_tree=$(presubmit_clean_tree) || presubmit_tree=""
 presubmit_stamp="$logs/presubmit-start"

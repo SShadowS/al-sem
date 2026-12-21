@@ -569,6 +569,21 @@ impl Psub {
     }
     /// One gate run, which must exit 0; its stdout and stderr.
     fn gate(&self, env: &[(&str, &str)]) -> String {
+        let out = self
+            .gate_command(env, false)
+            .output()
+            .expect("spawn bash scripts/cdo-gate");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(0), "{text}");
+        text
+    }
+    /// The command of one gate run; `fd9`: started with a descriptor 9 open,
+    /// as land starts it with its lock descriptors.
+    fn gate_command(&self, env: &[(&str, &str)], fd9: bool) -> std::process::Command {
         let path = format!(
             "{}:{}:{}",
             self.root.join("wrap").display(),
@@ -581,7 +596,10 @@ impl Psub {
         for (k, v) in env {
             cmd.env(k, v);
         }
-        let out = crate::cdo_slot::owned(&mut cmd)
+        if fd9 {
+            cmd.args(["-c", "exec 9>>\"$OUT/fd9\" && exec bash \"$@\"", "bash"]);
+        }
+        crate::cdo_slot::owned(&mut cmd)
             .current_dir(self.repo())
             .arg(self.repo().join("scripts/cdo-gate"))
             .args(["--only", "harness,l4"])
@@ -591,16 +609,8 @@ impl Psub {
             .env("OUT", self.out())
             .env("CDO_SLOT_DIR", self.root.join("slot"))
             .env("CDO_SLOT_MEM_MIN_GB", "0")
-            .env("CDO_PRESUBMIT_DIR", self.root.join("presubmit"))
-            .output()
-            .expect("spawn bash scripts/cdo-gate");
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(out.status.code(), Some(0), "{text}");
-        text
+            .env("CDO_PRESUBMIT_DIR", self.root.join("presubmit"));
+        cmd
     }
     /// The record for the committed tree, if any.
     fn record(&self) -> Option<String> {
@@ -738,6 +748,186 @@ fn presubmit_untracked_folder_case(fx: &Psub, glob: bool) {
         "({glob}) {text}"
     );
     assert_eq!(fx.record(), None, "({glob}) {text}");
+}
+
+/// The comment that marks the watcher's code in its argv.
+#[cfg(unix)]
+const TOP_WATCH_MARK: &str = "cdo-gate top watch";
+
+/// Shell for a stub: waits up to 10 s for `repo`'s watcher to have its inotify
+/// descriptor, and sets `w` to its /proc folder ("" if none came).
+#[cfg(unix)]
+fn wait_for_watch(repo: &std::path::Path) -> String {
+    format!(
+        "w=''; end=$(($(date +%s) + 10)); while [ -z \"$w\" ] && [ $(date +%s) -lt $end ]; do \
+           for p in $(pgrep -x python3); do f=/proc/$p/cmdline; \
+             tr '\\0' '\\n' < \"$f\" 2>/dev/null | grep -qF '{TOP_WATCH_MARK}' && \
+             tr '\\0' '\\n' < \"$f\" 2>/dev/null | grep -qxF '{0}' && \
+             ls -l \"/proc/$p/fd\" 2>/dev/null | grep -q inotify && w=/proc/$p; \
+           done; [ -n \"$w\" ] || sleep 0.05; \
+         done; ",
+        repo.display()
+    )
+}
+
+/// The PIDs of TLS-438's top-folder watchers started for `repo`.
+#[cfg(unix)]
+fn top_watchers(repo: &std::path::Path) -> Vec<String> {
+    let want = repo.to_string_lossy().into_owned();
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let c = std::fs::read(e.path().join("cmdline")).ok()?;
+            let args: Vec<_> = c.split(|b| *b == 0).map(String::from_utf8_lossy).collect();
+            (args.iter().any(|a| a.contains(TOP_WATCH_MARK)) && args.iter().any(|a| *a == want))
+                .then(|| e.file_name().to_string_lossy().into_owned())
+        })
+        .collect()
+}
+
+/// Waits up to 10 s for every watcher of `repo` to end.
+#[cfg(unix)]
+fn assert_no_watcher_left(repo: &std::path::Path, why: &str) {
+    for _ in 0..100 {
+        if top_watchers(repo).is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("{why}: a watcher was left behind: {:?}", top_watchers(repo));
+}
+
+/// ⟨TLS-438⟩ An entry made and removed in the checkout's top folder during a
+/// phase moves only `.`'s ctime: no record, and the refusal names the entry
+/// (the watcher's events). The watcher is gone after the run, and after a
+/// SIGKILL of the gate itself, where no trap runs, and it keeps none of the
+/// gate's descriptors; an entry made at once after the watcher starts is named
+/// (the gate waits for the watch). Proofs: names dropped from the message; no
+/// PR_SET_PDEATHSIG; no closerange; no wait for the watch; the kill walk
+/// stopping at the innermost shell.
+#[cfg(unix)]
+#[test]
+fn presubmit_refusal_names_an_entry_made_and_removed_at_the_top() {
+    let fx = Psub::new(&[("tests/fixtures/a.al", "a\n")]);
+    let repo = fx.repo();
+    let act = format!(
+        "{}[ -n \"$w\" ] && echo yes > \"$OUT/watching\"; echo x > '{1}/.stray'; rm '{1}/.stray'",
+        wait_for_watch(&repo),
+        repo.display()
+    );
+    let text = fx.gate(&[("STUB_DO", &act)]);
+    assert!(
+        fx.out().join("watching").exists(),
+        "precondition: the watch was up: {text}"
+    );
+    assert_eq!(fx.status(), "", "clean at the end");
+    assert!(
+        text.contains(
+            "no pre-submit record: . changed during the run (ctime): entries changed there: "
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(" create .stray") && text.contains(" delete .stray"),
+        "{text}"
+    );
+    assert_eq!(fx.record(), None, "{text}");
+    assert_no_watcher_left(&repo, "after a run");
+
+    // An entry made at once after the watcher starts (the first `git` call
+    // after its events file exists) is named too: the gate waited for the watch.
+    let _ = std::fs::remove_file(fx.out().join("done"));
+    std::fs::remove_dir_all(fx.root.join("target/cdo-gate-logs")).unwrap();
+    fx.wrap(
+        "git",
+        "bash",
+        &format!(
+            "for e in \"$CARGO_TARGET_DIR\"/cdo-gate-logs/*/psub/top-events; do \
+               if [ -e \"$e\" ] && mkdir \"$OUT/early\" 2>/dev/null; then \
+                 echo x > '{0}/.early'; rm '{0}/.early'; fi; \
+             done; exec \"$REAL\" \"$@\"\n",
+            repo.display()
+        ),
+    );
+    let text = fx.gate(&[]);
+    assert!(
+        fx.out().join("early").is_dir(),
+        "precondition: the early entry was made: {text}"
+    );
+    assert!(
+        text.contains(" create .early") && text.contains(" delete .early"),
+        "{text}"
+    );
+    assert_no_watcher_left(&repo, "after the early run");
+    std::fs::remove_file(fx.root.join("wrap/git")).unwrap();
+
+    // A SIGKILL of the gate's own shell (the watcher's parent): every ancestor
+    // of the stub running this fixture's cdo-gate, so the main shell too. Its
+    // own process group and output files: the gate's other children (the
+    // memory sampler) outlive it and would hold pipes open; the group is
+    // killed at the end.
+    let _ = std::fs::remove_file(fx.out().join("done"));
+    let kill = format!(
+        "{0}[ -n \"$w\" ] && ls \"$w/fd\" | sort -n | xargs > \"$OUT/watchers\"; \
+         [ -e /proc/$$/fd/9 ] && echo yes > \"$OUT/stub-fd9\"; \
+         p=$PPID; k=''; n=0; while [ \"$p\" -gt 1 ] && [ $n -lt 64 ]; do \
+           case \"$(ps -o args= -p $p)\" in *'{1}/scripts/cdo-gate'*) k=\"$k $p\" ;; esac; \
+           p=$(ps -o ppid= -p $p | tr -d ' '); n=$((n + 1)); \
+         done; kill -KILL $k",
+        wait_for_watch(&repo),
+        repo.display()
+    );
+    let log = |n: &str| std::fs::File::create(fx.out().join(n)).unwrap();
+    let mut child = {
+        use std::os::unix::process::CommandExt;
+        fx.gate_command(&[("STUB_DO", &kill)], true)
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(log("kill.out"))
+            .stderr(log("kill.err"))
+            .spawn()
+            .expect("spawn bash scripts/cdo-gate")
+    };
+    let pgid = child.id();
+    let mut status = None;
+    for _ in 0..1200 {
+        status = child.try_wait().unwrap();
+        if status.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let gone = top_watchers(&repo).is_empty() || {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        top_watchers(&repo).is_empty()
+    };
+    let left = top_watchers(&repo);
+    // SAFETY: kill(2) on this test's own process group; no memory is touched.
+    unsafe { libc::kill(-(pgid as i32), libc::SIGKILL) };
+    let _ = child.wait();
+    assert!(status.is_some(), "the gate did not end within 120 s");
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(
+            status.unwrap().signal(),
+            Some(libc::SIGKILL),
+            "the gate's main shell was killed"
+        );
+    }
+    assert!(
+        fx.out().join("stub-fd9").exists(),
+        "precondition: the gate's descendants inherit descriptor 9"
+    );
+    // The watcher ran, holding only stdin, stdout, stderr and its inotify
+    // descriptor: none of the gate's (a slot lock would read as its holder).
+    let seen = std::fs::read_to_string(fx.out().join("watchers")).unwrap_or_default();
+    assert_eq!(seen, "0 1 2 3\n", "the watcher's descriptors");
+    assert!(
+        gone,
+        "after a SIGKILL of the gate: a watcher was left behind: {left:?}"
+    );
 }
 
 /// ⟨TLS-318⟩ T3 (E3), flag-only on a byte-clean tracked file, so only the guard
