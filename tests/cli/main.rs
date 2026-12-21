@@ -329,6 +329,7 @@ mod cli_eng714_handler_binding;
 mod cli_eng718_d70_object_ids;
 mod cli_eng719_d68_d69;
 mod cli_eng720_d10_key_moves;
+mod cli_eng727_d10_other_variable;
 mod cli_eng736_d10_deletes;
 mod cli_eng741_d66;
 mod cli_eng750_d42_dep_keys;

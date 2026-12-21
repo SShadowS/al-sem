@@ -328,6 +328,250 @@ fn each_rule_hits_and_its_near_miss_passes() {
     }
 }
 
+/// A small CBOR value for the TLS-441 cases.
+enum Cbor {
+    T(&'static str),
+    I(u64),
+    A(Vec<Cbor>),
+    M(Vec<(Cbor, Cbor)>),
+}
+
+fn cbor(c: &Cbor) -> Vec<u8> {
+    fn head(out: &mut Vec<u8>, mt: u8, n: u64) {
+        match n {
+            0..=23 => out.push(mt << 5 | n as u8),
+            24..=255 => out.extend([mt << 5 | 24, n as u8]),
+            256..=65535 => {
+                out.push(mt << 5 | 25);
+                out.extend((n as u16).to_be_bytes());
+            }
+            _ => {
+                out.push(mt << 5 | 26);
+                out.extend((n as u32).to_be_bytes());
+            }
+        }
+    }
+    fn go(c: &Cbor, out: &mut Vec<u8>) {
+        match c {
+            Cbor::I(n) => head(out, 0, *n),
+            Cbor::T(s) => {
+                head(out, 3, s.len() as u64);
+                out.extend(s.as_bytes());
+            }
+            Cbor::A(v) => {
+                head(out, 4, v.len() as u64);
+                v.iter().for_each(|c| go(c, out));
+            }
+            Cbor::M(v) => {
+                head(out, 5, v.len() as u64);
+                for (k, c) in v {
+                    go(k, out);
+                    go(c, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(c, &mut out);
+    out
+}
+
+/// ⟨TLS-441⟩ A `.cbor`/`.cbor.gz` golden that decodes completely is scanned: every text string
+/// and map key by a text line's rules, the hit naming the file and the decoded path but never
+/// the matched text (not even as a key in the path). A real golden passes; one that does not
+/// decode completely (truncated, trailing bytes, not CBOR, a broken gzip) stays refused.
+#[test]
+fn cbor_goldens_are_decoded_and_scanned() {
+    use Cbor::{A, I, M, T};
+    let golden = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/cli-b-goldens/fingerprint/ws-d1-multi-caller.cbor"
+    );
+    let real = std::fs::read(golden).unwrap();
+    let real_gz = std::fs::read(format!("{golden}.gz")).unwrap();
+    let mut broken_gz = real_gz.clone();
+    let mid = broken_gz.len() / 2;
+    broken_gz[mid] ^= 0xFF;
+    let mut trailing = real.clone();
+    trailing.push(0);
+    // The golden's gzip header has no flags (10 bytes): set FNAME and store a name after it.
+    assert_eq!(real_gz[3], 0, "the golden's gzip header carries flags");
+    let mut gz_named = real_gz[..10].to_vec();
+    gz_named[3] |= 0x08;
+    gz_named.extend(b"r.cbor\0");
+    gz_named.extend(&real_gz[10..]);
+    let mut indefinite = vec![0xA2, 0x61, b'm', 0x7F, 0x6B];
+    indefinite.extend(b"Unreleased ");
+    indefinite.push(0x66);
+    indefinite.extend(b"Ledger");
+    indefinite.extend([0xFF, 0x61, b'n', 0]);
+    // An integer 0 in each: a NUL byte, so git sees a binary file even without the attribute.
+    let in_string = cbor(&M(vec![(
+        T("findings"),
+        A(vec![M(vec![
+            (T("message"), T("see the Unreleased Ledger table")),
+            (T("line"), I(0)),
+        ])]),
+    )]));
+    // The value under the banned key hits too (a partner name): its path must not show the key.
+    let in_string_again = in_string.clone();
+    let in_key = cbor(&M(vec![
+        (T("Unreleased Ledger"), T("for Acme Partner")),
+        (T("n"), I(0)),
+    ]));
+    let a_count = cbor(&A(vec![T("Northwind Traders has 12 findings"), I(0)]));
+    // (label, file, bytes, exit, what the output must hold)
+    let cases: Vec<(&str, &str, Vec<u8>, i32, &str)> = vec![
+        (
+            "string",
+            "g/s.cbor",
+            in_string,
+            1,
+            "g/s.cbor at .findings[0].message: name (",
+        ),
+        ("key", "g/k.cbor", in_key, 1, "g/k.cbor at .<key 0>: name ("),
+        // The partner hit under that key: the path names the key by number.
+        (
+            "value under a banned key",
+            "g/v.cbor",
+            cbor(&M(vec![
+                (T("Unreleased Ledger"), T("for Acme Partner")),
+                (T("n"), I(0)),
+            ])),
+            1,
+            "g/v.cbor at .<key 0's value>: partner (",
+        ),
+        ("count", "g/c.cbor", a_count, 1, "g/c.cbor at [0]: count ("),
+        ("real golden", "g/r.cbor", real.clone(), 0, "clean"),
+        ("real golden gzipped", "g/r.cbor.gz", real_gz, 0, "clean"),
+        (
+            "truncated",
+            "g/t.cbor",
+            real[..real.len() / 2].to_vec(),
+            1,
+            "decode as CBOR completely: g/t.cbor",
+        ),
+        (
+            "trailing bytes",
+            "g/x.cbor",
+            trailing,
+            1,
+            "decode as CBOR completely: g/x.cbor",
+        ),
+        (
+            "not CBOR",
+            "g/n.cbor",
+            vec![0xFF, 0, 1, 2],
+            1,
+            "decode as CBOR completely: g/n.cbor",
+        ),
+        (
+            "broken gzip",
+            "g/b.cbor.gz",
+            broken_gz,
+            1,
+            "decode as CBOR completely: g/b.cbor.gz",
+        ),
+        // A stored file name in the gzip header would go public unscanned.
+        (
+            "gzip header text",
+            "g/h.cbor.gz",
+            gz_named,
+            1,
+            "decode as CBOR completely: g/h.cbor.gz",
+        ),
+        // {"a": h'78797a', "n": 0}: a byte string could hide text.
+        (
+            "byte string",
+            "g/y.cbor",
+            vec![0xA2, 0x61, b'a', 0x43, b'x', b'y', b'z', 0x61, b'n', 0],
+            1,
+            "decode as CBOR completely: g/y.cbor",
+        ),
+        (
+            "control character",
+            "g/z.cbor",
+            cbor(&M(vec![(T("a"), T("x\u{1}y")), (T("n"), I(0))])),
+            1,
+            "decode as CBOR completely: g/z.cbor",
+        ),
+        // [0, break]: a break inside a definite array.
+        (
+            "break in a definite array",
+            "g/d.cbor",
+            vec![0x82, 0, 0xFF],
+            1,
+            "decode as CBOR completely: g/d.cbor",
+        ),
+        // {"m": (_ "Unreleased ", "Ledger"), "n": 0}: an indefinite string's chunks are joined.
+        (
+            "indefinite string",
+            "g/i.cbor",
+            indefinite,
+            1,
+            "g/i.cbor at .m: name (",
+        ),
+        // An owner name as a key is no text rule's hit, but must not show in the path either.
+        (
+            "owner name as a key",
+            "g/o.cbor",
+            cbor(&M(vec![(T("OWN"), T("has 12 findings")), (T("n"), I(0))])),
+            1,
+            "g/o.cbor at .<key 0's value>: count (",
+        ),
+    ];
+    for (label, file, bytes, exit, want) in cases {
+        let f = Fixture::new();
+        f.commit(
+            &[
+                (".gitattributes", b"*.cbor binary\n*.cbor.gz binary\n"),
+                (file, &bytes),
+            ],
+            "c",
+        );
+        let (code, text) = f.scan(&[]);
+        assert_eq!(code, Some(exit), "{label}: {text}");
+        assert!(text.contains(want), "{label}: {text}");
+        for banned in ["Unreleased", "Northwind", "Acme", ".OWN"] {
+            assert!(
+                !text.contains(banned),
+                "{label}: the matched text printed: {text}"
+            );
+        }
+    }
+
+    // A name holding " and " (git's `Binary files ... and b/z and q.cbor differ` line splits
+    // it): the file itself is judged, never the clean q.cbor beside it.
+    let f = Fixture::new();
+    f.commit(
+        &[
+            (".gitattributes", b"*.cbor binary\n"),
+            ("z and q.cbor", &in_string_again),
+            ("q.cbor", &real),
+        ],
+        "c",
+    );
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(1), "a name with ' and ': {text}");
+    assert!(
+        text.contains("z and q.cbor at .findings[0].message: name ("),
+        "{text}"
+    );
+    // A .cbor git diffs as text (no attribute, no NUL byte) is decoded too: on the text path the
+    // string's length byte sits glued to the name ("qUnreleased Ledger") and no rule sees it.
+    let f = Fixture::new();
+    f.commit(
+        &[(
+            "notes/x.cbor",
+            &cbor(&M(vec![(T("m"), T("Unreleased Ledger"))])),
+        )],
+        "c",
+    );
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(1), "a .cbor git sees as text: {text}");
+    assert!(text.contains("notes/x.cbor at .m: name ("), "{text}");
+}
+
 /// A deleted binary publishes nothing new.
 #[test]
 fn a_deleted_binary_is_no_hit() {

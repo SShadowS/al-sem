@@ -85,7 +85,8 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::finding::{LooseSubject, SourceAnchor};
 use crate::engine::l5::registry::{Concern, Detector, substrate};
 use crate::program::body::features::{
-    PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee, PExpressionInfo, PathHint,
+    FlowFact, PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee, PExpressionInfo,
+    PathHint,
 };
 use crate::program::model::symbol_table::SymbolTable;
 use crate::program::model::workspace::{
@@ -300,6 +301,10 @@ pub(crate) type PathStates = u8;
 pub(crate) trait PathQuestion {
     /// An `op` / `call` / `error` leaf, after its argument leaves.
     fn leaf(&mut self, leaf: &PCFNNode, s: PathStates) -> PathStates;
+    /// An assignment statement, after the calls in its two sides (ENG-727).
+    fn assign(&mut self, _statement: &PCFNNode, s: PathStates) -> PathStates {
+        s
+    }
     /// Entry to an `if` arm that runs only when call `cs_id` returned `value`.
     fn arm(&mut self, _cs_id: &str, _value: bool, s: PathStates) -> PathStates {
         s
@@ -479,6 +484,9 @@ fn walk_path_kind(
         // block, other, case-branch, and any kind not named above.
         _ => {
             let s = walk_path_list(leaves, s, q, loops, depth);
+            if matches!(n.flow.as_deref(), Some(FlowFact::Assign { .. })) {
+                return q.assign(n, s);
+            }
             walk_path_list(kids, s, q, loops, depth)
         }
     }

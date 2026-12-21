@@ -31,6 +31,9 @@
 //! it walks ([`only_deletes`]). A `Delete`'s own triggers and subscribers count as writes, and so
 //! does a change between the retrieval and the loop ([`changed_before`]). A quiet `Delete` whose
 //! own code the engine cannot read in full is counted as `deleteCodeUnread`.
+//!
+//! ENG-727: a `Modify` through ANOTHER variable that holds the loop's current row fires too when
+//! it moves that row ahead in the key the loop walks ([`moved_by_other`]).
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -84,6 +87,12 @@ enum Risk {
     Repositions(String),
     /// The engine cannot see which fields change.
     WritesUnknown(&'static str),
+    /// ENG-727: another variable on the loop's current row changes a field of the key the loop
+    /// walks, or renames the row (`field` empty) ([`moved_by_other`]).
+    MovedByOther {
+        driver: String,
+        field: String,
+    },
 }
 
 impl Risk {
@@ -127,6 +136,18 @@ impl Risk {
                 "{routine} runs {op} on the iterating record {var} inside its own loop, and the \
                  engine cannot see which fields change ({why}): a change to a field of the key \
                  the loop walks makes Next() skip rows or visit them again ({safe})."
+            ),
+            Risk::MovedByOther { driver, field } if field.is_empty() => format!(
+                "{routine} renames {var}, and {var} holds the record the loop over {driver} \
+                 stands on: the record moves in the loop's order and Next() continues from \
+                 {driver}'s old values, so the loop can meet the same record again, and may not \
+                 end."
+            ),
+            Risk::MovedByOther { driver, field } => format!(
+                "{routine} runs {op} on {var} after changing {field}, a field of the key the loop \
+                 over {driver} walks, and {var} holds the record {driver} stands on: Next() \
+                 continues from {driver}'s old values, so the loop can meet the same record \
+                 again, and may not end ({safe})."
             ),
         }
     }
@@ -419,7 +440,11 @@ fn watched_set(
             return Err("the record copies another record's key");
         }
     }
-    if r.call_sites.iter().any(|c| call_takes(cx, c, var)) {
+    // `Ascending(false)` before a loop turns the walk round and keeps the key (T4, ENG-727).
+    if r.call_sites
+        .iter()
+        .any(|c| call_takes(cx, c, var) && !(is_ascending(c, var) && c.loop_stack.is_empty()))
+    {
         return Err("the record is passed to a call");
     }
     let key_ids =
@@ -1061,6 +1086,329 @@ fn risk_of(
         .map(|(_, name)| Risk::KeyField(name.clone()))
 }
 
+/// Whether `c` is `var.Ascending(..)`.
+fn is_ascending(c: &PCallSite, var: &str) -> bool {
+    matches!(&c.callee, PCallee::Member { receiver, method }
+        if field_key(receiver) == var && method.eq_fold_identifier("Ascending"))
+}
+
+/// Whether the loop `lp` walks `var`'s key upwards; `None` when the engine cannot tell.
+fn walks_up(r: &ModelRoutine, var: &str, lp: &PLoop) -> Option<bool> {
+    let start = |a: &PAnchor| (a.start_line, a.start_column);
+    let on_var = |o: &&ModelRecordOperation| field_key(&o.record_variable_name) == var;
+    let at = start(&lp.source_anchor);
+    // `Next(-1)` walks backwards; `Next(1)` forwards (review r2, Opus).
+    if r.record_operations.iter().filter(on_var).any(|o| {
+        o.op == "Next"
+            && within(&o.source_anchor, &lp.source_anchor)
+            && o.field_arguments.as_ref().is_some_and(|a| {
+                a.first()
+                    .is_some_and(|s| !s.trim().parse::<u32>().is_ok_and(|n| n > 0))
+            })
+    }) {
+        return None;
+    }
+    let set: Vec<&PCallSite> = r
+        .call_sites
+        .iter()
+        .filter(|c| is_ascending(c, var) && !c.argument_texts.is_empty())
+        .collect();
+    let [c] = set[..] else {
+        return set.is_empty().then_some(true);
+    };
+    let p = start(&c.source_anchor);
+    let lost = r
+        .record_operations
+        .iter()
+        .filter(on_var)
+        .any(|o| matches!(o.op.as_str(), "Reset" | "Copy") && start(&o.source_anchor) > p);
+    if p >= at || lost || may_be_skipped(r.statement_tree.as_deref()?, p, at) {
+        return None;
+    }
+    match c.argument_texts[0].trim() {
+        t if t.eq_fold_identifier("true") => Some(true),
+        t if t.eq_fold_identifier("false") => Some(false),
+        _ => None,
+    }
+}
+
+/// What an operation, a call or an assignment makes of the path states before it.
+type Event = fn(PathStates) -> PathStates;
+
+/// The question of [`states_at`].
+#[derive(Default)]
+struct Timeline<'a> {
+    at: &'a str,
+    /// By operation or call site id.
+    sites: HashMap<&'a str, Event>,
+    /// By the start of the assignment statement.
+    assigns: HashMap<(u32, u32), Event>,
+    seen: PathStates,
+}
+
+impl PathQuestion for Timeline<'_> {
+    fn leaf(&mut self, leaf: &PCFNNode, mut s: PathStates) -> PathStates {
+        let ids = [leaf.operation_id.as_deref(), leaf.callsite_id.as_deref()];
+        if ids.contains(&Some(self.at)) {
+            self.seen |= s;
+        }
+        for event in ids.iter().flatten().filter_map(|id| self.sites.get(id)) {
+            s = event(s);
+        }
+        s
+    }
+    fn assign(&mut self, statement: &PCFNNode, s: PathStates) -> PathStates {
+        statement
+            .source_range
+            .and_then(|(line, column, ..)| self.assigns.get(&(line, column)))
+            .map_or(s, |event| event(s))
+    }
+    fn exit(&mut self, _value: Option<bool>, _s: PathStates) {}
+    fn opaque(&mut self) {}
+}
+
+/// Whether `var` is filtered to one value of field `id` (`SetRange(F, Value)`) on every path to
+/// the operation `at`.
+fn filtered_to_one(r: &ModelRoutine, var: &str, table: &ModelTable, id: &str, at: &str) -> bool {
+    const OPEN: PathStates = 1;
+    const ONE: PathStates = 2;
+    let Some(tree) = r.statement_tree.as_deref() else {
+        return false;
+    };
+    let mut q = Timeline {
+        at,
+        ..Default::default()
+    };
+    for o in &r.record_operations {
+        if field_key(&o.record_variable_name) != var {
+            continue;
+        }
+        let event: Event = match o.op.as_str() {
+            "Reset" | "Copy" => |_| OPEN,
+            "SetRange" | "SetFilter" => {
+                let args = o.field_arguments.as_deref().unwrap_or_default();
+                match args.first().and_then(|a| field_id(table, a)) {
+                    Some(f) if f != id => continue,
+                    Some(_) if o.op == "SetRange" && args.len() == 2 => |_| ONE,
+                    _ => |_| OPEN,
+                }
+            }
+            _ => continue,
+        };
+        q.sites.insert(&o.id, event);
+    }
+    for a in r.var_assignments.iter().filter(|a| assigns_whole(a, var)) {
+        let a = &a.source_anchor;
+        q.assigns.insert((a.start_line, a.start_column), |_| OPEN);
+    }
+    walk_paths(tree, OPEN, &mut q);
+    q.seen == ONE
+}
+
+/// ENG-727: whether `op`, a `Modify` or `Rename` on another variable of the table the loop `lp`
+/// walks with `step`, moves the row the loop stands on in that walk. `Next()` continues from the
+/// loop record's own values (measured on BC 28.4, bc-batch-next G1, G5, G6, G13: 1501 iterations
+/// over 300 rows, stopped only by the probe's limit), so a row moved ahead is met again. Reported
+/// when the variable was given the loop's record in the loop (`R2.Get(R."No.")`, `R2 := R`) and
+/// then a field of the walked key changed, or it is renamed. Quiet when the row moves behind
+/// (`R2.F -= 1` in an ascending walk, `+=` in a descending one: G3, G12), or when the loop filters
+/// that field to one value (G11): the row leaves the filter, or keeps its place. Temporary records
+/// are left to ENG-804: two temporary variables share rows only after `Copy(.., true)`.
+fn moved_by_other(
+    cx: &Cx<'_>,
+    r: &ModelRoutine,
+    op: &ModelRecordOperation,
+    step: &ModelRecordOperation,
+    lp: &PLoop,
+) -> Option<Risk> {
+    const ELSEWHERE: PathStates = 1;
+    const ON_ROW: PathStates = 2;
+    const MOVED: PathStates = 4;
+    let renames = op.op == "Rename";
+    if !(renames || op.op == "Modify") || op.table_id.is_none() || op.table_id != step.table_id {
+        return None;
+    }
+    let table = *cx.tables.get(op.table_id.as_deref()?)?;
+    let tree = r.statement_tree.as_deref()?;
+    let other = field_key(&op.record_variable_name);
+    let driver = field_key(&step.record_variable_name);
+    // Review r1 (sol): after `ChangeCompany` the same key may name another company's row. A
+    // receiver may be in parentheses (`(R2).ChangeCompany(..)`, review r2, sol).
+    let bare = |s: &str| field_key(s.trim().trim_start_matches('(').trim_end_matches(')'));
+    let switches = |v: &str| {
+        r.record_operations
+            .iter()
+            .any(|o| o.op.eq_fold_identifier("ChangeCompany") && bare(&o.record_variable_name) == v)
+            || r.call_sites.iter().any(|c| {
+                matches!(&c.callee, PCallee::Member { receiver, method }
+                    if bare(receiver) == v && method.eq_fold_identifier("ChangeCompany"))
+            })
+    };
+    if switches(&other) || switches(&driver) {
+        return None;
+    }
+    let pk: Vec<String> = own_primary_key(table)?
+        .resolved()?
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let start = |a: &PAnchor| (a.start_line, a.start_column);
+
+    let mut q = Timeline {
+        at: &op.id,
+        ..Default::default()
+    };
+    // Fields changed on the other variable: (id, name, whether it goes up, where).
+    enum At<'a> {
+        Site(&'a str),
+        Assign((u32, u32)),
+    }
+    let mut changes: Vec<(String, &str, Option<bool>, At<'_>)> = Vec::new();
+    for o in &r.record_operations {
+        let var = field_key(&o.record_variable_name);
+        let args = o.field_arguments.as_deref().unwrap_or_default();
+        let event: Event = if var == driver {
+            // The loop moves on: the other variable stays behind.
+            match o.op.as_str() {
+                "Next" | "Get" | "GetBySystemId" | "Find" | "FindFirst" | "FindLast"
+                | "FindSet" | "Copy" | "Init" | "TransferFields" | "Rename" => |_| ELSEWHERE,
+                _ => continue,
+            }
+        } else if var == other {
+            match o.op.as_str() {
+                // Before the loop too: it then holds the loop's first row, and the walk drops it
+                // where the loop's own record moves on.
+                "Get"
+                    if args.len() == pk.len()
+                        && args.iter().zip(&pk).all(|(a, id)| {
+                            names_var(a, &driver) && field_id(table, a).as_ref() == Some(id)
+                        }) =>
+                {
+                    |_| ON_ROW
+                }
+                "Modify" => |s| {
+                    if s & MOVED == 0 {
+                        s
+                    } else {
+                        (s & !MOVED) | ON_ROW
+                    }
+                },
+                "Validate" => {
+                    if let Some(id) = args.first().and_then(|a| field_id(table, a)) {
+                        changes.push((id, args[0].as_str(), None, At::Site(&o.id)));
+                    }
+                    continue;
+                }
+                "Get" | "GetBySystemId" | "Find" | "FindFirst" | "FindLast" | "FindSet"
+                // `Init` keeps the primary key, so the variable stays on the row (review r1, sol).
+                | "Next" | "Copy" | "TransferFields" | "Rename" | "Delete" | "DeleteAll" => {
+                    |_| ELSEWHERE
+                }
+                // It resets the other fields, so a change before it is gone (review r2, sol).
+                "Init" => |s| {
+                    let on_row = if s & MOVED == 0 { s & ON_ROW } else { ON_ROW };
+                    (s & ELSEWHERE) | on_row
+                },
+                _ => continue,
+            }
+        } else {
+            continue;
+        };
+        q.sites.insert(&o.id, event);
+    }
+    for c in &r.call_sites {
+        if matches!(&c.callee, PCallee::Bare { name } if name.eq_fold_identifier("Clear"))
+            && c.argument_texts.iter().any(|a| field_key(a) == other)
+        {
+            q.sites.insert(&c.id, |_| ELSEWHERE);
+        }
+    }
+    for a in &r.var_assignments {
+        let copies = assigns_whole(a, &other)
+            && a.rhs_identifier
+                .as_deref()
+                .is_some_and(|x| field_key(x) == driver);
+        if copies {
+            q.assigns.insert(start(&a.source_anchor), |_| ON_ROW);
+        } else if assigns_whole(a, &other) || assigns_whole(a, &driver) {
+            q.assigns.insert(start(&a.source_anchor), |_| ELSEWHERE);
+        }
+    }
+    for (fa, _) in r.field_access_sites() {
+        if fa.access != FieldAccessKind::Read
+            && field_key(&fa.record_variable_name) == other
+            && let Some(id) = field_id(table, &fa.field_name)
+        {
+            let at = At::Assign(start(&fa.source_anchor));
+            changes.push((id, fa.field_name.as_str(), fa.raises, at));
+        }
+    }
+    // A `Rename` moves the row in the primary key, which every key ends with (G6: as bad as a
+    // `Modify`; behind, T8, is safe, but its new key is an expression the engine does not order).
+    // Also the guard that the loop's filters are all in view (a local, not passed to a call: a
+    // table procedure may filter it, as in an `OnRename` seen in a private workspace). A loop that
+    // filters a primary-key field to one value is quiet: the renamed record may leave the filter
+    // (G11; that `OnRename` moves owned rows to the new key). A rename that keeps the filtered fields
+    // and moves the others ahead is missed (ENG-822).
+    let watched = watched_set(cx, r, &driver, table).ok()?;
+    if renames {
+        if pk
+            .iter()
+            .any(|id| filtered_to_one(r, &driver, table, id, &op.id))
+        {
+            return None;
+        }
+        walk_paths(tree, ELSEWHERE, &mut q);
+        return (q.seen & !ELSEWHERE != 0).then(|| Risk::MovedByOther {
+            driver: step.record_variable_name.clone(),
+            field: String::new(),
+        });
+    }
+    let up = walks_up(r, &driver, lp);
+    // A change of a walked key field that goes behind leaves the `Modify` unjudged (G3, G12): the
+    // row moves behind, that change undoes another (`+= 1000; -= 2000`, review r1, sol), or an
+    // earlier key field decides the order (`key(A, B)`: `A -= 1; B := ..`, review r2). Missed
+    // rather than false.
+    if changes.iter().any(|(id, _, raises, _)| {
+        watched.contains(id) && raises.is_some_and(|raises| up == Some(!raises))
+    }) {
+        return None;
+    }
+    changes.retain(|(id, _, _, at)| {
+        if pk.contains(id) {
+            // Another row, or one that does not exist.
+            match at {
+                At::Site(s) => q.sites.insert(*s, |_| ELSEWHERE),
+                At::Assign(p) => q.assigns.insert(*p, |_| ELSEWHERE),
+            };
+            return false;
+        }
+        watched.contains(id) && !filtered_to_one(r, &driver, table, id, &op.id)
+    });
+    let moves: Event = |s| {
+        let on_row = if s & !ELSEWHERE == 0 { 0 } else { MOVED };
+        (s & ELSEWHERE) | on_row
+    };
+    // One walk per change, so the finding names a field that reaches the `Modify`.
+    changes.iter().find_map(|(_, name, _, at)| {
+        let mut q = Timeline {
+            at: q.at,
+            sites: q.sites.clone(),
+            assigns: q.assigns.clone(),
+            seen: 0,
+        };
+        match at {
+            At::Site(s) => q.sites.insert(*s, moves),
+            At::Assign(p) => q.assigns.insert(*p, moves),
+        };
+        walk_paths(tree, ELSEWHERE, &mut q);
+        (q.seen & MOVED != 0).then(|| Risk::MovedByOther {
+            driver: step.record_variable_name.clone(),
+            field: name.to_string(),
+        })
+    })
+}
+
 pub fn detect_d10(
     resolved: &Model,
     ctx: &DetectorContext,
@@ -1118,57 +1466,85 @@ pub fn detect_d10(
         // We use Next() as the signal: it is always emitted inside the repeat/until body
         // (loopStack is non-empty), whereas FindSet/FindFirst appear in the `if` guard
         // before the `repeat` keyword and therefore have loopStack === [].
-        let mut loop_driver: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
+        let mut loop_driver: HashMap<&str, &ModelRecordOperation> = HashMap::new();
+        let mut owned: HashSet<&str> = HashSet::new();
         for op in &routine.record_operations {
             if op.op != "Next" {
                 continue;
             }
-            let loop_id = op.loop_stack.last().cloned();
-            let Some(loop_id) = loop_id else { continue };
-            loop_driver
-                .entry(loop_id)
-                .or_insert_with(|| field_key(&op.record_variable_name));
+            let Some(loop_id) = op.loop_stack.last() else {
+                continue;
+            };
+            // Review r1 (sol): the loop's own advance wins over another `Next` in its body
+            // (`S.Next(); .. until R.Next() = 0` is driven by R); of two own advances the first
+            // (`until (R.Next() = 0) or (S.Next() = 0)`, review r2), as before ENG-727.
+            let own = routine
+                .loops
+                .iter()
+                .find(|l| &l.id == loop_id)
+                .is_some_and(|l| is_own_advance(l, op));
+            if own {
+                if owned.insert(loop_id) {
+                    loop_driver.insert(loop_id, op);
+                }
+            } else {
+                loop_driver.entry(loop_id).or_insert(op);
+            }
         }
+        // G-13: skip Known(true) TEMPORARY records — no SQL cursor to corrupt when the iterating
+        // record is in-memory (same gate as d33).
+        // G-19: a ParameterDependent record (keyword-less by-var param) whose `(routine, param)`
+        // is CLOSED-WORLD PROVEN temp — a `local` routine all of whose resolved callers pass a
+        // Known(true) temp — is treated exactly like Known(true). Any unproven PD keeps firing.
+        let is_temp = |o: &ModelRecordOperation| {
+            super::is_known_temp(o, routine)
+                || crate::engine::l5::closed_world_temp::pd_state_proven_temp(
+                    o.temp_state.get(routine),
+                    &routine.id,
+                    &ctx.closed_world_temp_params,
+                )
+        };
 
         for op in &routine.record_operations {
             if !MUTATING_OPS.contains(&op.op.as_str()) {
                 continue;
             }
-            let loop_id = op.loop_stack.last().cloned();
-            let Some(loop_id) = loop_id else { continue };
-            let driver = match loop_driver.get(&loop_id) {
-                Some(d) => d.clone(),
-                None => continue,
-            };
-            if field_key(&op.record_variable_name) != driver {
-                continue;
-            }
-
-            // G-13: skip Known(true) TEMPORARY records — no SQL cursor to
-            // corrupt when the iterating record is in-memory (same gate as d33).
-            if super::is_known_temp(op, routine) {
-                skipped_temp_record += 1;
-                continue;
-            }
-            // G-19: a ParameterDependent record (keyword-less by-var param)
-            // whose `(routine, param)` is CLOSED-WORLD PROVEN temp — a `local`
-            // routine all of whose resolved callers pass a Known(true) temp —
-            // is treated exactly like Known(true). Any unproven PD keeps firing.
-            if crate::engine::l5::closed_world_temp::pd_state_proven_temp(
-                op.temp_state.get(routine),
-                &routine.id,
-                &ctx.closed_world_temp_params,
-            ) {
-                skipped_temp_record += 1;
-                continue;
-            }
-
-            let loop_node = routine.loops.iter().find(|l| l.id == loop_id);
-            // ENG-720: only a write that moves the record in the loop's order (measured).
-            let risk = match loop_node {
-                Some(l) => risk_of(&cx, routine, op, &driver, &l.source_anchor, l),
-                None => Some(Risk::WritesUnknown("the loop is not known")),
+            let var = field_key(&op.record_variable_name);
+            let loop_of = |id: &str| routine.loops.iter().find(|l| l.id == id);
+            let on_own = op
+                .loop_stack
+                .last()
+                .filter(|id| {
+                    loop_driver
+                        .get(id.as_str())
+                        .is_some_and(|step| field_key(&step.record_variable_name) == var)
+                })
+                .map(|id| loop_of(id));
+            let (risk, loop_node, driver) = if let Some(loop_node) = on_own {
+                if is_temp(op) {
+                    skipped_temp_record += 1;
+                    continue;
+                }
+                // ENG-720: only a write that moves the record in the loop's order (measured).
+                let risk = match loop_node {
+                    Some(l) => risk_of(&cx, routine, op, &var, &l.source_anchor, l),
+                    None => Some(Risk::WritesUnknown("the loop is not known")),
+                };
+                (risk, loop_node, &op.record_variable_name)
+            } else {
+                // ENG-727: or a write through another variable on the row a loop stands on.
+                let moved = op.loop_stack.iter().rev().find_map(|id| {
+                    let step = *loop_driver.get(id.as_str())?;
+                    let l = loop_of(id)?;
+                    if field_key(&step.record_variable_name) == var || is_temp(op) || is_temp(step)
+                    {
+                        return None;
+                    }
+                    let risk = moved_by_other(&cx, routine, op, step, l)?;
+                    Some((Some(risk), Some(l), &step.record_variable_name))
+                });
+                let Some(moved) = moved else { continue };
+                moved
             };
             let Some(risk) = risk else {
                 let unread = op.op == "Delete"
@@ -1193,16 +1569,21 @@ pub fn detect_d10(
                     callsite_id: None,
                     loop_id: Some(l.id.clone()),
                     source_anchor: anchor_of(&l.source_anchor, routine),
-                    note: format!("{} loop iterating {}", l.loop_type, op.record_variable_name),
+                    note: format!("{} loop iterating {driver}", l.loop_type),
                 });
             }
+            let on = if matches!(risk, Risk::MovedByOther { .. }) {
+                format!("{}, on the row {driver} stands on", op.record_variable_name)
+            } else {
+                format!("iterating record {}", op.record_variable_name)
+            };
             path.push(EvidenceStep {
                 routine_id: routine.id.clone(),
                 operation_id: Some(op.id.clone()),
                 callsite_id: None,
                 loop_id: None,
                 source_anchor: anchor_of(&op.source_anchor, routine),
-                note: format!("{} on iterating record {}", op.op, op.record_variable_name),
+                note: format!("{} on {on}", op.op),
             });
 
             let id = format!("d10/{}/{}", routine.id, op.id);

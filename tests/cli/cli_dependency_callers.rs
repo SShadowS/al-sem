@@ -123,16 +123,16 @@ fn the_probe_lists_the_catalogued_case_and_the_catalog_status() {
     );
 }
 
-/// `alsem query touches <ws> --table "DC Log" --from "DC Target.Target"
+/// `alsem query touches <ws> --table "CF Log" --from "CF Target.Target"
 /// --direction up --callers --format json [extra]`, its `payload.up`.
 fn touches_up(extra: &[&str]) -> Value {
     let mut args = vec![
         "query",
         "touches",
         "--table",
-        "DC Log",
+        "CF Log",
         "--from",
-        "DC Target.Target",
+        "CF Target.Target",
         "--direction",
         "up",
         "--callers",
@@ -199,12 +199,12 @@ fn query_touches_up_lists_the_callers_through_dependency_code() {
         rows,
         vec![
             // Round-2 G41: owners quoted as AL needs them.
-            ("Codeunit \"DC Both\"::Mixed".into(), "code".into(), 5),
-            ("Codeunit \"DC Caller\"::Start".into(), "code".into(), 5),
-            ("Codeunit \"DC Outer\"::Outer".into(), "code".into(), 6),
-            ("Codeunit \"DC Toucher\"::Touch".into(), "code".into(), 6),
+            ("Codeunit \"CF Both\"::Mixed".into(), "code".into(), 5),
+            ("Codeunit \"CF Caller\"::Start".into(), "code".into(), 5),
+            ("Codeunit \"CF Outer\"::Outer".into(), "code".into(), 6),
+            ("Codeunit \"CF Toucher\"::Touch".into(), "code".into(), 6),
             (
-                "Codeunit \"DC Approver\"::Approve".into(),
+                "Codeunit \"CF Approver\"::Approve".into(),
                 "configured".into(),
                 5
             ),
@@ -216,16 +216,16 @@ fn query_touches_up_lists_the_callers_through_dependency_code() {
     for (name, ..) in &rows {
         assert!(!solve.contains(name), "{name} is not also a solve caller");
     }
-    assert!(solve.contains("Codeunit \"DC Both\"::Direct"), "{solve:?}");
+    assert!(solve.contains("Codeunit \"CF Both\"::Direct"), "{solve:?}");
     // The witness ends at the root and names the event and the configured arm.
     let start = &list[1];
     // V3 §2.1/§2.2: the one display (AL quoting; a dependency object by
     // name with its number).
-    assert_eq!(start["entersAt"], "Codeunit \"DC Sub\"::HandleAfterRun");
+    assert_eq!(start["entersAt"], "Codeunit \"CF Sub\"::HandleAfterRun");
     let w = start["witness"].as_array().unwrap();
     assert_eq!(w[2]["kind"], "event");
-    assert_eq!(w[2]["event"], "Codeunit \"DC Engine\" (52901)::OnAfterRun");
-    assert_eq!(w.last().unwrap()["to"], "Codeunit \"DC Target\"::Target");
+    assert_eq!(w[2]["event"], "Codeunit \"CF Engine\" (52901)::OnAfterRun");
+    assert_eq!(w.last().unwrap()["to"], "Codeunit \"CF Target\"::Target");
     assert_eq!(
         w[1]["at"]["file"], "dep:437dbf0e-84ff-417a-965d-ed2bb9650972:src/Engine.al",
         "a dependency hop's site names its app"
@@ -238,13 +238,13 @@ fn query_touches_up_lists_the_callers_through_dependency_code() {
     assert_eq!(list[3]["witness"][0]["kind"], "recordTrigger");
 }
 
-/// `alsem explain <ws> --routine "DC Target.Target" [extra] --format json`,
+/// `alsem explain <ws> --routine "CF Target.Target" [extra] --format json`,
 /// its one card.
 fn explain_card(extra: &[&str]) -> Value {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .arg("explain")
         .arg(fixture().join("ws"))
-        .args(["--routine", "DC Target.Target", "--format", "json"])
+        .args(["--routine", "CF Target.Target", "--format", "json"])
         .args(extra)
         .output()
         .expect("spawn alsem");
@@ -277,7 +277,7 @@ fn explain_counts_the_callers_through_dependency_code_only_when_asked() {
         .collect();
     assert_eq!(nearest.len(), 3, "{td}");
     assert!(
-        nearest.contains(&"Codeunit \"DC Caller\"::Start"),
+        nearest.contains(&"Codeunit \"CF Caller\"::Start"),
         "the nearest code callers: {nearest:?}"
     );
     assert_eq!(
@@ -286,7 +286,7 @@ fn explain_counts_the_callers_through_dependency_code_only_when_asked() {
             .unwrap()
             .last()
             .unwrap()["to"],
-        "Codeunit \"DC Target\"::Target"
+        "Codeunit \"CF Target\"::Target"
     );
 }
 
@@ -301,8 +301,8 @@ fn query_touches_up_single_app_is_not_applicable() {
 
 /// Output validation F5: a callers' context answer's human text names a
 /// dependency location by the app's name (`dep:Base Application:…`), never
-/// by its guid; the JSON keeps the guid. Hand-stated: `DC Both.Direct`'s path
-/// to `Target` passes `DC Engine.Process` in `dep/src/Engine.al`, the
+/// by its guid; the JSON keeps the guid. Hand-stated: `CF Both.Direct`'s path
+/// to `Target` passes `CF Engine.Process` in `dep/src/Engine.al`, the
 /// dependency whose app.json says id `437dbf0e-…` and name
 /// "Base Application".
 ///
@@ -317,7 +317,7 @@ fn callers_context_human_text_names_dependency_locations_by_app_name() {
         env!("CARGO_BIN_EXE_alsem"),
         &[
             "prove",
-            "DC Target.Target",
+            "CF Target.Target",
             "callers-have-pending-writes",
             "--format",
             "human",
@@ -325,7 +325,7 @@ fn callers_context_human_text_names_dependency_locations_by_app_name() {
         &ws,
     );
     assert!(
-        human.contains("Codeunit \"DC Engine\" (52901)::Process (called at dep:"),
+        human.contains("Codeunit \"CF Engine\" (52901)::Process (called at dep:"),
         "precondition: a witness path through dependency code: {human}"
     );
     assert!(
@@ -334,13 +334,13 @@ fn callers_context_human_text_names_dependency_locations_by_app_name() {
     );
     assert!(
         human.contains(
-            "Codeunit \"DC Engine\" (52901)::Process (called at dep:Base Application:src/Engine.al:23)"
+            "Codeunit \"CF Engine\" (52901)::Process (called at dep:Base Application:src/Engine.al:23)"
         ),
         "{human}"
     );
     let json = run(
         env!("CARGO_BIN_EXE_alsem"),
-        &["prove", "DC Target.Target", "callers-have-pending-writes"],
+        &["prove", "CF Target.Target", "callers-have-pending-writes"],
         &ws,
     );
     assert!(
