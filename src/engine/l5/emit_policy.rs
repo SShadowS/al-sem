@@ -296,6 +296,14 @@ pub fn emit_policy(model: &Model, index: &RulesIndex, candidates: bool) -> Strin
          version: 2",
         (MIN_SHARE * 100.0).round()
     );
+    if index.reached_unread {
+        // ENG-835: a cut cross-app model keeps no dependency code's calls.
+        let _ = writeln!(
+            out,
+            "# The walk over rules across calls reached dependency code whose calls are not\n\
+             # read in this model: a rule applied beneath it is not counted here."
+        );
+    }
     if active.is_empty() {
         let _ = writeln!(out, "rules: []");
         if !below.is_empty() {

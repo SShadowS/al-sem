@@ -82,7 +82,7 @@ impl RecordPersists {
         }
         let bare_unresolved: std::collections::HashSet<&str> = model
             .calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| e.resolution == Resolution::Unknown(UnknownReason::BareUnresolved))
             .map(|e| e.callsite_id.as_str())
@@ -118,7 +118,8 @@ impl RecordPersists {
                     PCallee::Bare { .. } => receiver_name_lc(r),
                     _ => None,
                 };
-                let edge = ctx.resolved_call_edge_by_callsite.get(&cs.id);
+                // ENG-835: `NotKept` (dependency code) has no edge: no callee, proves nothing.
+                let edge = ctx.site_edges.get(r, cs).edge();
                 let callees: Vec<&ModelRoutine> = match (edge, &cs.callee) {
                     (Some(e), _) if e.resolution == Resolution::Resolved => {
                         e.to.as_deref()
@@ -346,7 +347,9 @@ pub(super) fn routes_by_op<'m>(
     if wanted.is_empty() {
         return out;
     }
-    for e in &model.calls.edges {
+    // ENG-835: kept callers only. A dependency routine's operation (not kept in a cut model) gets
+    // no route, so no finding: its `Validate` is void, never "writes nothing" read as a fact.
+    for e in model.calls.kept_edges() {
         if matches!(
             e.dispatch_kind,
             DispatchKind::ImplicitTrigger | DispatchKind::TableEvent

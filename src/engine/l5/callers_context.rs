@@ -400,7 +400,9 @@ impl<'a> Index<'a> {
     ) -> Option<(String, u32)> {
         let calls = self.calls_from.get_or_init(|| {
             let mut m: HashMap<&str, Vec<&str>> = HashMap::new();
-            for e in &self.model.calls.edges {
+            // ENG-835: a routine whose calls the model does not keep (dependency code) has no
+            // entry, so this search stops there; the sited-graph search below covers it.
+            for e in self.model.calls.kept_edges() {
                 if let Some(to) = e.to.as_deref() {
                     m.entry(e.from.as_str()).or_default().push(to);
                 }

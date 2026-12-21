@@ -10,7 +10,7 @@
 //! Severity high. Anchor: caller's argumentAnchor.
 //!
 //! Reads the CORE `RoutineSummary.parameterRoles` via `ctx.parameter_roles_by_routine`
-//! and `ctx.resolved_call_edge_by_callsite`. The post-upgrade `bindingResolution` /
+//! and `ctx.site_edges`. The post-upgrade `bindingResolution` /
 //! `calleeParameterIsVar` live on `ctx.upgraded_bindings_by_callsite`, joined
 //! POSITIONALLY with `cs.argument_bindings` by index.
 
@@ -61,7 +61,8 @@ pub fn detect_d41(
         }
 
         for cs in &routine.call_sites {
-            let edge = match ctx.resolved_call_edge_by_callsite.get(&cs.id) {
+            // ENG-835: `NotKept` (dependency code in a cut model) is an unknown callee: skipped.
+            let edge = match ctx.site_edges.get(routine, cs).edge() {
                 Some(e) => e,
                 None => continue,
             };
@@ -74,7 +75,7 @@ pub fn detect_d41(
                 None => continue,
             };
 
-            let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+            let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
             for (i, binding) in cs.argument_bindings.iter().enumerate() {
                 let up: Option<&UpgradedBinding> = upgraded.and_then(|u| u.get(i));
                 if up.map(|u| u.binding_resolution.as_str()) != Some("resolved") {

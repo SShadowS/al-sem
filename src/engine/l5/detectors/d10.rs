@@ -544,6 +544,13 @@ fn effect_writes_seen(
     table: &ModelTable,
 ) -> (BTreeSet<String>, Option<&'static str>) {
     let mut unread = effects_unseen(cx, table);
+    // ENG-835: a routine whose calls the model does not keep is dependency code, which can name
+    // only its own app's tables and those of its dependencies, never the primary app's, so
+    // `effects_unseen` already says the effects are not read.
+    debug_assert!(
+        cx.model.calls.keeps(r) || unread.is_some(),
+        "a not-kept routine writes a table whose effects read as seen"
+    );
     let mut out = BTreeSet::new();
     let edges = cx.effects.get(&(r.id.as_str(), op.id.as_str()));
     for e in edges.into_iter().flatten() {
@@ -1426,8 +1433,9 @@ pub fn detect_d10(
         tables: table_by_id_preferring_real(&ws.tables),
         routines: ws.routines.iter().map(|r| (r.id.as_str(), r)).collect(),
         effects: {
+            // ENG-835: kept callers only; `effect_writes_seen` says when a routine is not kept.
             let mut m: HashMap<(&str, &str), Vec<&CallEdge>> = HashMap::new();
-            for e in &resolved.calls.edges {
+            for e in resolved.calls.kept_edges() {
                 if matches!(
                     e.dispatch_kind,
                     DispatchKind::ImplicitTrigger | DispatchKind::TableEvent
@@ -1440,8 +1448,10 @@ pub fn detect_d10(
             m
         },
         calls_by_site: {
+            // A site with no kept edge (a dependency routine's in a cut model too) may change its
+            // arguments (`argument_may_change`).
             let mut m: HashMap<&str, Vec<&CallEdge>> = HashMap::new();
-            for e in &resolved.calls.edges {
+            for e in resolved.calls.kept_edges() {
                 m.entry(e.callsite_id.as_str()).or_default().push(e);
             }
             m

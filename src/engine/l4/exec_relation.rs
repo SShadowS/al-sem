@@ -64,7 +64,7 @@ impl ExecRelation {
         let rel = ExecRelation::new(
             &model.workspace,
             model.primary_app.as_ref().map(|p| p.app_guid.as_str()),
-            &model.calls.edges,
+            model.calls.kept_edges(),
             &[],
             &model.events.graph,
             Arc::clone(&model.calls.platform_sites),
@@ -239,38 +239,23 @@ mod tests {
         events: &EventGraph,
         dep_ids: &BTreeSet<String>,
     ) -> (CombinedGraph, SccResult, Vec<UncertaintyEdge>) {
-        let calls = ResolvedCalls {
-            edges: all_calls
-                .edges
-                .iter()
-                .filter(|e| !dep_ids.contains(&e.from))
-                .cloned()
-                .collect(),
-            upgraded_bindings: all_calls.upgraded_bindings.clone(),
-            diagnostics: all_calls.diagnostics.clone(),
-            external_targets: all_calls.external_targets.clone(),
-            background_starts: all_calls.background_starts.clone(),
-            loaded_only_tables: all_calls.loaded_only_tables.clone(),
-            platform_sites: all_calls.platform_sites.clone(),
-            expression_called: all_calls.expression_called.clone(),
+        // Only the edges reach `build_combined_graph`.
+        let half = |dep: bool| {
+            ResolvedCalls::new(
+                all_calls
+                    .kept_edges()
+                    .iter()
+                    .filter(|e| dep_ids.contains(&e.from) == dep)
+                    .cloned()
+                    .collect(),
+                crate::program::model::calls::Coverage::Complete,
+            )
         };
+        let calls = half(false);
         let mut graph = build_combined_graph(ws, &calls, events);
         let scc = crate::engine::l4::analysis::graph_scc(&graph);
-        let dep_calls = ResolvedCalls {
-            edges: all_calls
-                .edges
-                .iter()
-                .filter(|e| dep_ids.contains(&e.from))
-                .cloned()
-                .collect(),
-            upgraded_bindings: all_calls.upgraded_bindings.clone(),
-            diagnostics: Vec::new(),
-            external_targets: all_calls.external_targets.clone(),
-            background_starts: all_calls.background_starts.clone(),
-            loaded_only_tables: all_calls.loaded_only_tables.clone(),
-            platform_sites: all_calls.platform_sites.clone(),
-            expression_called: all_calls.expression_called.clone(),
-        };
+        let dep_calls = half(true);
+        // ENG-312: the dependency half sees only the expression runs of the event graph.
         let only_runs = EventGraph {
             expression_runs: events.expression_runs.clone(),
             ..EventGraph::default()
@@ -323,7 +308,7 @@ mod tests {
     ) {
         let (lg, lscc, lunc) = legacy_relation(ws, calls, events, dep_ids);
         let (dependency, primary): (Vec<CallEdge>, Vec<CallEdge>) = calls
-            .edges
+            .kept_edges()
             .iter()
             .cloned()
             .partition(|e| dep_ids.contains(&e.from));

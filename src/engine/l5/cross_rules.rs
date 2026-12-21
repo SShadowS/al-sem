@@ -248,8 +248,9 @@ enum Kind {
     Pre,
 }
 
-/// Finished `all` / `pre` results, per (row, kind).
-type Memo = HashMap<(usize, Kind), Rc<Vec<Inh>>>;
+/// Finished `all` / `pre` results, per (row, kind), each with whether its walk reached a row
+/// whose calls the model does not keep (ENG-835: a later walk that hits the memo says so too).
+type Memo = HashMap<(usize, Kind), (Rc<Vec<Inh>>, bool)>;
 
 /// The part of [`CrossRules`] that is a function of the model alone: the
 /// steps, the site targets, the callers and who may write. Owned (rows and
@@ -270,6 +271,10 @@ pub struct CrossRulesIndex {
     site_targets: HashMap<usize, HashMap<String, Vec<usize>>>,
     /// Per row: whether it may write (itself or through its callees).
     may_write: Vec<bool>,
+    /// Per row: the model does not keep its calls (dependency code in a cut cross-app model,
+    /// ENG-835). Such a row is opaque: it may write, any call of it may be its first write, and a
+    /// walk that reaches it says so ([`CrossRules::reached_unread_calls`]).
+    opaque: Vec<bool>,
     /// Per row: the callers' edges into it: (caller row, the caller's site).
     callers: HashMap<usize, Vec<(usize, SiteIx)>>,
     /// Object id -> its rows.
@@ -288,6 +293,8 @@ pub struct CrossRules<'m> {
     stack: RefCell<Vec<(usize, Kind)>>,
     expansions: Cell<usize>,
     truncated: Cell<bool>,
+    /// ENG-835: the walk reached a row whose calls the model does not keep.
+    reached_unread: Cell<bool>,
     /// ENG-218 (Fable r2): built on first use by [`Self::table_triggers`],
     /// once per walk, not per call: each tableextension row's own base, and
     /// the declaring row of a routine.
@@ -456,7 +463,7 @@ impl CrossRulesIndex {
         }
         // Edges grouped by (row, site).
         let mut groups: BTreeMap<(usize, &str), Vec<&CallEdge>> = BTreeMap::new();
-        for e in &model.calls.edges {
+        for e in model.calls.kept_edges() {
             // A table event's subscriber (F1) is dispatched, not called, as an
             // integration event's is (the model's calls hold no publisher ->
             // subscriber edge): neither a caller of it nor a rule step.
@@ -576,10 +583,21 @@ impl CrossRulesIndex {
             let r = &routines[from];
             v.sort_by_key(|s| (pos_start(site_anchor(r, s.site)), s.to));
         }
-        // May-write: own writes, or no body (cannot see), then up the callers.
+        // May-write: own writes, or no body (cannot see), or calls the model does not keep
+        // (ENG-835: cannot see either), then up the callers.
+        // A row with no call site and no record operation (whose trigger routes are edges too)
+        // has no call to miss.
+        let opaque: Vec<bool> = routines
+            .iter()
+            .map(|r| {
+                let no_calls = r.call_sites.is_empty() && r.record_operations.is_empty();
+                !model.calls.keeps(r) && !no_calls
+            })
+            .collect();
         let mut may_write: Vec<bool> = routines
             .iter()
-            .map(|r| !r.body_available || !own_writes(r).is_empty())
+            .zip(&opaque)
+            .map(|(r, &opaque)| opaque || !r.body_available || !own_writes(r).is_empty())
             .collect();
         let mut queue: Vec<usize> = (0..routines.len()).filter(|&i| may_write[i]).collect();
         while let Some(n) = queue.pop() {
@@ -599,6 +617,7 @@ impl CrossRulesIndex {
             steps,
             site_targets,
             may_write,
+            opaque,
             callers,
             rows_of_object: owned(rows_of_object),
         }
@@ -624,6 +643,7 @@ impl<'m> CrossRules<'m> {
             stack: RefCell::new(Vec::new()),
             expansions: Cell::new(0),
             truncated: Cell::new(false),
+            reached_unread: Cell::new(false),
             extension_bases: std::cell::OnceCell::new(),
             declaring: std::cell::OnceCell::new(),
         }
@@ -675,16 +695,32 @@ impl<'m> CrossRules<'m> {
         self.truncated.get()
     }
 
-    /// The anchor of `row`'s first write, `None` when it writes nothing.
+    /// Whether this walk reached a routine whose calls the model does not keep (ENG-835): the
+    /// rules it collected beneath one may be incomplete.
+    #[must_use]
+    pub fn reached_unread_calls(&self) -> bool {
+        self.reached_unread.get()
+    }
+
+    /// Start a new question over this walk (explain's next card): [`Self::reached_unread_calls`]
+    /// then says only what the walks since reached, memoised parts included.
+    pub fn reset_reached_unread(&self) {
+        self.reached_unread.set(false);
+    }
+
+    /// The anchor of `row`'s first write, `None` when it writes nothing. ENG-835: in a row whose
+    /// calls the model does not keep, any call may write.
     #[must_use]
     pub fn first_write(&self, row: usize) -> Option<&'m PAnchor> {
         let r = self.row(row);
         let mut best: Option<&PAnchor> = own_writes(r).into_iter().min_by_key(|a| pos_start(a));
         let sites = self.ix.site_targets.get(&row);
+        let opaque = self.ix.opaque[row];
         for cs in &r.call_sites {
-            let writes = sites
-                .and_then(|s| s.get(cs.id.as_str()))
-                .is_some_and(|tos| tos.iter().any(|&t| self.ix.may_write[t]));
+            let writes = opaque
+                || sites
+                    .and_then(|s| s.get(cs.id.as_str()))
+                    .is_some_and(|tos| tos.iter().any(|&t| self.ix.may_write[t]));
             if writes && best.is_none_or(|b| pos_start(&cs.source_anchor) < pos_start(b)) {
                 best = Some(&cs.source_anchor);
             }
@@ -998,7 +1034,10 @@ impl<'m> CrossRules<'m> {
     /// `all` / `pre` of `row`, memoised; `low` gets the lowest stack position
     /// a cut reached.
     fn compute(&self, row: usize, kind: Kind, low: &mut usize) -> Rc<Vec<Inh>> {
-        if let Some(r) = self.memo.borrow().get(&(row, kind)) {
+        if let Some((r, unread)) = self.memo.borrow().get(&(row, kind)) {
+            if *unread {
+                self.reached_unread.set(true);
+            }
             return r.clone();
         }
         if let Some(p) = self.stack.borrow().iter().position(|&x| x == (row, kind)) {
@@ -1017,6 +1056,12 @@ impl<'m> CrossRules<'m> {
             return Rc::new(Vec::new());
         }
         self.expansions.set(self.expansions.get() + 1);
+        // ENG-835: this subtree's own "reached unread", apart from the walk's so far.
+        let unread_before = self.reached_unread.replace(false);
+        if self.ix.opaque[row] {
+            // Its own rules only; the calls it makes are not read.
+            self.reached_unread.set(true);
+        }
         let me = self.stack.borrow().len();
         self.stack.borrow_mut().push((row, kind));
         let mut my_low = usize::MAX;
@@ -1052,8 +1097,12 @@ impl<'m> CrossRules<'m> {
         dedup(&mut out);
         self.stack.borrow_mut().pop();
         let out = Rc::new(out);
+        let unread = self.reached_unread.get();
+        self.reached_unread.set(unread_before || unread);
         if my_low >= me {
-            self.memo.borrow_mut().insert((row, kind), out.clone());
+            self.memo
+                .borrow_mut()
+                .insert((row, kind), (out.clone(), unread));
         } else {
             *low = (*low).min(my_low);
         }
@@ -1234,6 +1283,21 @@ impl<'m> CrossRules<'m> {
             .any(|&r| self.model.may_have_unseen_caller(self.row(r)))
         {
             return Vec::new();
+        }
+        // ENG-835: nor when dependency code may run it in a cut model: its callers there are not
+        // read.
+        if self.model.calls.is_cut() {
+            let ws = &self.model.workspace;
+            let declaring = self.declaring.get_or_init(|| {
+                crate::program::model::declaring::DeclaringObjects::new(&ws.objects)
+            });
+            let may_run = crate::engine::l5::detectors::dependency_may_run_test(ws);
+            if rows.iter().any(|&r| {
+                let r = self.row(r);
+                may_run(declaring.of(r), r)
+            }) {
+                return Vec::new();
+            }
         }
         let callers = self.known_callers(rows);
         // caller -> its sites into the routine.

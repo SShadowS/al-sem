@@ -105,7 +105,8 @@ fn only_the_expression_calls(m: &Model, name: &str, marked: bool) {
     assert!(r.body_available, "{name} has a body");
     assert!(
         !m.calls
-            .edges
+            .all_edges()
+            .expect("a single-app model keeps every edge")
             .iter()
             .any(|e| e.to.as_deref() == Some(&*r.id)),
         "precondition: no call site calls {name}"

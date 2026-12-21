@@ -147,7 +147,7 @@ pub fn detect_d39(
 
                 // binding = cs.argumentBindings.find(parameterIndex == role.parameterIndex
                 //   && bindingResolution === "resolved" && calleeParameterIsVar)
-                let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+                let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
                 let binding_idx = cs.argument_bindings.iter().enumerate().find(|(i, b)| {
                     if b.parameter_index != role.parameter_index {
                         return false;

@@ -240,16 +240,50 @@ fn model_fingerprint_sees_one_field_of_one_routine() {
 
     let mut c =
         assemble_and_resolve_cross_app_program(&inputs, false, AssemblyNeeds::BASE).unwrap();
-    let calls = std::sync::Arc::make_mut(&mut c.resolved.calls);
-    let edge = calls.edges.first_mut().expect("precondition: call edges");
+    let calls = std::sync::Arc::make_mut(&mut c.resolved.calls).edges_mut();
+    let edge = calls.first_mut().expect("precondition: call edges");
     let before = format!("{edge:?}");
-    let n = calls.edges.len();
-    calls.edges.swap(0, n - 1);
+    let n = calls.len();
+    calls.swap(0, n - 1);
     assert!(
-        calls.edges.len() > 1 && format!("{:?}", calls.edges[0]) != before,
+        calls.len() > 1 && format!("{:?}", calls[0]) != before,
         "precondition: the swap changed the first edge"
     );
     assert_ne!(fp, model_fingerprint(&c), "the call edges' order");
+
+    // ENG-835: the store's coverage counts. The same edges and side tables, only the
+    // coverage cut (nothing moved out), give another fingerprint. The dependency callers'
+    // edges are dropped from the complete store first, so the cut moves none.
+    let mut d =
+        assemble_and_resolve_cross_app_program(&inputs, false, AssemblyNeeds::BASE).unwrap();
+    let primary = d
+        .resolved
+        .primary_app
+        .as_ref()
+        .expect("precondition: a primary app")
+        .app_guid
+        .clone();
+    let (_, dependency_half) = (*d.resolved.calls)
+        .clone()
+        .cut(&primary, &d.resolved.workspace.routines);
+    // The role rule's effect is not hidden by the drop below: the real cut moves the
+    // dependency callers' edges out.
+    assert!(
+        !dependency_half.is_empty(),
+        "the cut moves the dependency callers' edges"
+    );
+    let dependency: std::collections::HashSet<String> =
+        dependency_half.iter().map(|e| format!("{e:?}")).collect();
+    std::sync::Arc::make_mut(&mut d.resolved.calls)
+        .edges_mut()
+        .retain(|e| !dependency.contains(&format!("{e:?}")));
+    let complete = model_fingerprint(&d);
+    let (cut, moved) = (*d.resolved.calls)
+        .clone()
+        .cut(&primary, &d.resolved.workspace.routines);
+    assert!(moved.is_empty(), "precondition: no edge moved out");
+    d.resolved.calls = std::sync::Arc::new(cut);
+    assert_ne!(complete, model_fingerprint(&d), "the calls' coverage");
 }
 
 /// TLS-81: the fingerprint (and `write_model`'s text) covers `ResolvedCalls`'
@@ -562,7 +596,8 @@ fn a_dependency_run_of_a_page_with_expressions_is_a_gap() {
             .collect();
         let (dependency, primary): (Vec<_>, Vec<_>) = m
             .calls
-            .edges
+            .all_edges()
+            .expect("an uncut cross-app model keeps every edge")
             .iter()
             .cloned()
             .partition(|e| dep.contains(e.from.as_str()));
@@ -961,7 +996,7 @@ fn platform_event_edges_follow_a_subscriber_edit(mode: MemoryMode) {
         let model = x
             .resolved
             .calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| e.dispatch_kind == DispatchKind::PlatformEvent)
             .count();
@@ -3051,7 +3086,8 @@ fn a_page_part_added_and_removed_moves_an_unchanged_runner(mode: MemoryMode) {
         model
             .resolved
             .calls
-            .edges
+            .all_edges()
+            .expect("an uncut model keeps every edge: a count of 0 means no edge")
             .iter()
             .filter(|e| e.from_ix.get() == go && e.to.as_ref() == Some(open))
             .count()

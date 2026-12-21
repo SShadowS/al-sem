@@ -188,7 +188,8 @@ pub fn detect_d61(
             continue;
         }
         for cs in &caller.call_sites {
-            let Some(edge) = ctx.resolved_call_edge_by_callsite.get(&cs.id) else {
+            // ENG-835: `NotKept` (dependency code in a cut model) is an unknown callee: skipped.
+            let Some(edge) = ctx.site_edges.get(caller, cs).edge() else {
                 continue;
             };
             let Some(to) = edge.to.as_deref() else {

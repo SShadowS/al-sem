@@ -1262,8 +1262,10 @@ pub(crate) fn resolve_caller_dependent_writes(
     else {
         return HashMap::new();
     };
+    // ENG-835: kept callers only (a cut model keeps no dependency caller). A caller missed here
+    // leaves the write caller-dependent (an `unknown`, never a `no`).
     let mut callers_of: HashMap<&str, Vec<&str>> = HashMap::new();
-    for e in &model.calls.edges {
+    for e in model.calls.kept_edges() {
         if let Some(to) = e.to.as_deref() {
             callers_of.entry(to).or_default().push(e.from.as_str());
         }

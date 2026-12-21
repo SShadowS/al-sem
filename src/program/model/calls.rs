@@ -310,11 +310,29 @@ pub struct ExternalTargetRef {
     pub body: Option<crate::program::registry::BodyState>,
 }
 
-/// The full call-resolution result: every edge + the per-callsite upgraded
-/// bindings (keyed by internal callsite id) + diagnostics.
-#[derive(Clone, Default)]
+/// Which callers' edges a [`ResolvedCalls`] keeps (ENG-835). Set where the store is
+/// made and never changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Coverage {
+    /// Every caller's edges: a single-app model, or a cross-app model before its split.
+    Complete,
+    /// Only the primary app's callers' edges: a cross-app model after the split
+    /// (`capability_cone::cross_app_base_of`). A dependency routine's edges are not kept.
+    Cut { primary_app_guid: String },
+}
+
+/// The full call-resolution result: every KEPT edge (see [`Coverage`]) + the per-callsite
+/// upgraded bindings (keyed by internal callsite id) + diagnostics.
+///
+/// ENG-835: the edges are private. A reader asks [`Self::keeps`] whether a caller's edges
+/// are kept (the detectors through `SiteEdges`, which answers `NotKept` for one that is
+/// not); a whole-store walk goes through [`Self::kept_edges`], whose readers state what they
+/// do about callers not kept ([`Self::is_cut`]), or [`Self::all_edges`], which only a
+/// complete store answers.
+#[derive(Clone)]
 pub struct ResolvedCalls {
-    pub edges: Vec<CallEdge>,
+    edges: Vec<CallEdge>,
+    coverage: Coverage,
     /// internal callsite id → upgraded argument bindings (in argument order).
     pub upgraded_bindings: HashMap<String, Vec<UpgradedBinding>>,
     pub diagnostics: Vec<Diagnostic>,
@@ -341,6 +359,175 @@ pub struct ResolvedCalls {
     /// page field's source, a property value). It makes no edge, so "no edge reaches it"
     /// is no "nobody calls it" for them. Set at attach; empty without a program build.
     pub expression_called: std::sync::Arc<std::collections::HashSet<String>>,
+}
+
+/// Every field of a [`ResolvedCalls`], borrowed: the model compare and
+/// fingerprint destructure it without `..`, so a field added to the store does not compile
+/// until they place it (TLS-81).
+pub(crate) struct CallsParts<'a> {
+    pub edges: &'a [CallEdge],
+    pub coverage: &'a Coverage,
+    pub upgraded_bindings: &'a HashMap<String, Vec<UpgradedBinding>>,
+    pub diagnostics: &'a [Diagnostic],
+    pub external_targets: &'a [ExternalTargetRef],
+    pub background_starts: &'a HashMap<String, BackgroundStart>,
+    pub loaded_only_tables: &'a std::collections::HashSet<String>,
+    pub platform_sites: &'a PlatformSites,
+    pub expression_called: &'a std::collections::HashSet<String>,
+}
+
+impl ResolvedCalls {
+    /// A store over `edges` with the given coverage; every side table empty (fill the
+    /// public fields after).
+    #[must_use]
+    pub fn new(edges: Vec<CallEdge>, coverage: Coverage) -> Self {
+        ResolvedCalls {
+            edges,
+            coverage,
+            upgraded_bindings: HashMap::new(),
+            diagnostics: Vec::new(),
+            external_targets: Vec::new(),
+            background_starts: Default::default(),
+            loaded_only_tables: Default::default(),
+            platform_sites: Default::default(),
+            expression_called: Default::default(),
+        }
+    }
+
+    /// Which callers' edges this store keeps.
+    #[must_use]
+    pub fn coverage(&self) -> &Coverage {
+        &self.coverage
+    }
+
+    /// Whether some caller's edges are not kept (a cut cross-app model): a whole-store
+    /// reader of [`Self::kept_edges`] then misses the dependency code's calls.
+    #[must_use]
+    pub fn is_cut(&self) -> bool {
+        matches!(self.coverage, Coverage::Cut { .. })
+    }
+
+    /// Whether this store keeps the edges of callers in app `app_guid`: always when
+    /// [`Coverage::Complete`], else only for the primary app (the role rule,
+    /// [`super::role::role_of_app_guid`]).
+    #[must_use]
+    pub fn keeps_app(&self, app_guid: &str) -> bool {
+        match &self.coverage {
+            Coverage::Complete => true,
+            Coverage::Cut { primary_app_guid } => {
+                super::role::role_of_app_guid(Some(primary_app_guid), app_guid)
+                    == super::role::Role::Primary
+            }
+        }
+    }
+
+    /// Whether this store keeps `row`'s edges ([`Self::keeps_app`] of its app).
+    #[must_use]
+    pub fn keeps(&self, row: &super::workspace::ModelRoutine) -> bool {
+        self.keeps_app(&row.app_guid)
+    }
+
+    /// Every kept edge, in emission order: every edge when [`Coverage::Complete`], the
+    /// primary app's callers' only when cut.
+    #[must_use]
+    pub fn kept_edges(&self) -> &[CallEdge] {
+        &self.edges
+    }
+
+    /// Every edge of the resolution, only when the store keeps them all.
+    #[must_use]
+    pub fn all_edges(&self) -> Option<&[CallEdge]> {
+        matches!(self.coverage, Coverage::Complete).then_some(&self.edges[..])
+    }
+
+    /// The split of a complete cross-app store (#160 step 4): the cut store, with
+    /// [`Coverage::Cut`] at `primary_app_guid`, keeping the edges whose CALLER ROW (`from_ix`
+    /// into `routines`) it keeps ([`Self::keeps`], the role rule), and the other edges (the
+    /// dependency code's), each half in emission order. One rule decides both the split and
+    /// every later `keeps` answer, so a kept caller never loses its edges (a routine id shared
+    /// across apps included). Every side table stays with the cut store.
+    ///
+    /// # Panics
+    /// When the store is cut already.
+    pub(crate) fn cut(
+        self,
+        primary_app_guid: &str,
+        routines: &[super::workspace::ModelRoutine],
+    ) -> (ResolvedCalls, Vec<CallEdge>) {
+        assert_eq!(self.coverage, Coverage::Complete, "a store is cut once");
+        let ResolvedCalls {
+            edges,
+            coverage: _,
+            upgraded_bindings,
+            diagnostics,
+            external_targets,
+            background_starts,
+            loaded_only_tables,
+            platform_sites,
+            expression_called,
+        } = self;
+        // Mutable: its fields are filled after the split, which asks it `keeps`.
+        let mut cut = ResolvedCalls::new(
+            Vec::new(),
+            Coverage::Cut {
+                primary_app_guid: primary_app_guid.to_string(),
+            },
+        );
+        let (primary, dependency): (Vec<CallEdge>, Vec<CallEdge>) = edges
+            .into_iter()
+            .partition(|e| cut.keeps(&routines[e.from_ix.get()]));
+        cut.edges = primary;
+        cut.upgraded_bindings = upgraded_bindings;
+        cut.diagnostics = diagnostics;
+        cut.external_targets = external_targets;
+        cut.background_starts = background_starts;
+        cut.loaded_only_tables = loaded_only_tables;
+        cut.platform_sites = platform_sites;
+        cut.expression_called = expression_called;
+        (cut, dependency)
+    }
+
+    /// Every field, borrowed ([`CallsParts`]).
+    pub(crate) fn parts(&self) -> CallsParts<'_> {
+        let ResolvedCalls {
+            edges,
+            coverage,
+            upgraded_bindings,
+            diagnostics,
+            external_targets,
+            background_starts,
+            loaded_only_tables,
+            platform_sites,
+            expression_called,
+        } = self;
+        CallsParts {
+            edges,
+            coverage,
+            upgraded_bindings,
+            diagnostics,
+            external_targets,
+            background_starts,
+            loaded_only_tables,
+            platform_sites,
+            expression_called,
+        }
+    }
+
+    /// The edges, to mutate (tests that state a precondition by assignment; `pub` only for
+    /// an integration test, tests/gap). A complete store only: a cut store is never edited,
+    /// so its edges always match the rule that split them.
+    ///
+    /// # Panics
+    /// On a cut store.
+    #[doc(hidden)]
+    pub fn edges_mut(&mut self) -> &mut Vec<CallEdge> {
+        assert_eq!(
+            self.coverage,
+            Coverage::Complete,
+            "a cut store is never edited"
+        );
+        &mut self.edges
+    }
 }
 
 /// ENG-137: the call sites the resolver classified as platform methods: a
@@ -541,5 +728,155 @@ pub(crate) fn mark_bindings_ambiguous(state: &mut BindingState) {
             continue;
         }
         b.binding_resolution = "ambiguous".to_string();
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    //! ENG-835: a complete and a cut store, read as production reads them: `keeps`,
+    //! `kept_edges`, `all_edges` and the detectors' `SiteEdges`.
+    use super::*;
+    use crate::engine::l5::detector_context::{SiteEdge, SiteEdges};
+    use crate::engine::l5::test_support::{call_site, routine};
+    use crate::program::model::ix::RoutineIx;
+    use crate::program::model::workspace::ModelRoutine;
+    use std::sync::Arc;
+
+    const PRIMARY: &str = "aaaa0000-0000-0000-0000-00000000000a";
+    const DEP: &str = "bbbb0000-0000-0000-0000-00000000000b";
+
+    /// One row per `(id, app, call sites)`.
+    fn rows_of(spec: &[(&str, &str, &[&str])]) -> Vec<ModelRoutine> {
+        spec.iter()
+            .map(|(id, guid, sites)| {
+                let mut r = routine(id, "procedure");
+                r.app_guid = guid.to_string();
+                r.call_sites = sites
+                    .iter()
+                    .map(|s| call_site(s, "X", Vec::new()))
+                    .collect();
+                r
+            })
+            .collect()
+    }
+
+    /// Rows: 0 primary `P`, 1 dependency `D`, 2 primary `E` (no edge).
+    fn rows() -> Vec<ModelRoutine> {
+        rows_of(&[
+            ("P", PRIMARY, &["P/cs0", "P/cs1"]),
+            ("D", DEP, &["D/cs0", "D/cs9"]),
+            ("E", PRIMARY, &["E/cs0"]),
+        ])
+    }
+
+    /// What `SiteEdges` answers for site `cs` of row `ix`: the edge's target, `"none"` or
+    /// `"not kept"`.
+    fn answer(s: &ResolvedCalls, r: &[ModelRoutine], ix: usize, cs: &str) -> String {
+        let se = SiteEdges::of(Arc::new(s.clone()), r);
+        let site = r[ix]
+            .call_sites
+            .iter()
+            .find(|c| c.id == cs)
+            .expect("precondition: the row holds the site");
+        match se.get(&r[ix], site) {
+            SiteEdge::Edge(e) => e.to.clone().unwrap_or_default(),
+            SiteEdge::None => "none".into(),
+            SiteEdge::NotKept => "not kept".into(),
+        }
+    }
+
+    fn edge(ix: usize, from: &str, cs: &str, op: &str, to: &str) -> CallEdge {
+        let mut e = CallEdge::base(RoutineIx(ix as u32), from, cs, op);
+        e.to = Some(to.to_string());
+        e
+    }
+
+    fn edges() -> Vec<CallEdge> {
+        vec![
+            edge(0, "P", "P/cs0", "P/cs0", "X1"),
+            edge(1, "D", "D/cs0", "D/cs0", "X2"),
+            edge(0, "P", "P/cs0", "P/cs0", "X3"),
+            edge(0, "P", "P/cs1", "P/op1", "X4"),
+        ]
+    }
+
+    fn cut() -> (ResolvedCalls, Vec<CallEdge>) {
+        // The guid in another case: the role rule ignores case.
+        ResolvedCalls::new(edges(), Coverage::Complete).cut(&PRIMARY.to_uppercase(), &rows())
+    }
+
+    #[test]
+    fn a_complete_store_answers_every_caller() {
+        let r = rows();
+        let s = ResolvedCalls::new(edges(), Coverage::Complete);
+        assert!(!s.is_cut());
+        assert!(r.iter().all(|row| s.keeps(row)));
+        assert_eq!(s.all_edges().map(<[CallEdge]>::len), Some(4));
+        assert_eq!(s.kept_edges().len(), 4);
+        assert_eq!(answer(&s, &r, 0, "P/cs0"), "X1");
+        assert_eq!(answer(&s, &r, 1, "D/cs0"), "X2");
+        assert_eq!(answer(&s, &r, 2, "E/cs0"), "none");
+    }
+
+    /// The NotKept rule: a dependency row's site answers NotKept in a cut store, never
+    /// `None` ("calls nothing"); a primary row's answer is the complete store's.
+    #[test]
+    fn a_cut_store_answers_not_kept_for_a_dependency_caller() {
+        let r = rows();
+        let (s, dep) = cut();
+        assert!(s.is_cut());
+        assert!(
+            s.all_edges().is_none(),
+            "a cut store has no all-edges answer"
+        );
+        assert_eq!(s.kept_edges().len(), 3);
+        assert_eq!(dep.len(), 1);
+        assert_eq!(answer(&s, &r, 1, "D/cs0"), "not kept");
+        // A site of the dependency row with no edge at all: still NotKept, not None.
+        assert_eq!(answer(&s, &r, 1, "D/cs9"), "not kept");
+        assert_eq!(answer(&s, &r, 0, "P/cs0"), "X1");
+        assert_eq!(answer(&s, &r, 2, "E/cs0"), "none");
+        assert!(s.keeps(&r[0]) && !s.keeps(&r[1]));
+        // The cut was made at the uppercase spelling; PRIMARY is lowercase.
+        assert!(s.keeps_app(PRIMARY));
+    }
+
+    /// One rule for the split and `keeps`: a primary row and a dependency row share an id
+    /// (stated by assignment). The split goes by each edge's caller ROW, so the primary row
+    /// keeps its edge and the dependency row's moves out; an id-keyed split would move both.
+    #[test]
+    fn a_cross_role_id_collision_splits_by_row() {
+        let r = rows_of(&[("S", PRIMARY, &["S/cs0"]), ("S", DEP, &["S/cs1"])]);
+        let (s, dep) = ResolvedCalls::new(
+            vec![
+                edge(0, "S", "S/cs0", "S/cs0", "PRIM"),
+                edge(1, "S", "S/cs1", "S/cs1", "DEPT"),
+            ],
+            Coverage::Complete,
+        )
+        .cut(PRIMARY, &r);
+        let tos =
+            |es: &[CallEdge]| -> Vec<String> { es.iter().filter_map(|e| e.to.clone()).collect() };
+        assert_eq!(tos(s.kept_edges()), vec!["PRIM".to_string()]);
+        assert_eq!(tos(&dep), vec!["DEPT".to_string()]);
+        assert_eq!(answer(&s, &r, 0, "S/cs0"), "PRIM");
+        assert_eq!(answer(&s, &r, 1, "S/cs1"), "not kept");
+    }
+
+    /// A store's coverage takes part in its equality-relevant parts (the session compare and
+    /// fingerprint read `parts`).
+    #[test]
+    fn parts_carry_the_coverage() {
+        let (s, _) = cut();
+        let p = s.parts();
+        assert!(matches!(p.coverage, Coverage::Cut { .. }));
+        assert_eq!(p.edges.len(), 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "a cut store is never edited")]
+    fn edges_mut_refuses_a_cut_store() {
+        let (mut s, _) = cut();
+        let _ = s.edges_mut();
     }
 }

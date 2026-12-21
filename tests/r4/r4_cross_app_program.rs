@@ -354,7 +354,7 @@ fn the_cross_app_model_resolves_dependency_bodies_and_events() {
         .resolved;
     let calls = m.calls.clone();
     let mut resolved: Vec<String> = calls
-        .edges
+        .kept_edges()
         .iter()
         .filter_map(|e| {
             let to = e.to.as_ref()?;
@@ -422,7 +422,7 @@ fn a_call_into_a_symbol_only_dependency_lands_on_its_model_row() {
         .collect();
     assert!(!bodyless.is_empty(), "fixture has symbol-only rows");
     let landed = calls
-        .edges
+        .kept_edges()
         .iter()
         .filter(|e| e.to.as_deref().is_some_and(|t| bodyless.contains(&t)))
         .count();
@@ -1764,7 +1764,7 @@ fn a_run_of_a_dependency_page_without_entry_trigger_names_the_page() {
         .resolved;
     let calls = m.calls.clone();
     let mut got: Vec<String> = calls
-        .edges
+        .kept_edges()
         .iter()
         .filter(|e| routine_label(&m, &e.from) == "50201.Go")
         .map(|e| {

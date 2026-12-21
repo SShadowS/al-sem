@@ -314,9 +314,11 @@ fn enumerate_dispatch_sites(
                 // A call that may change it: the variable passed where the callee's formal is
                 // `var`, or may be (unresolved callee, no such formal, a builtin).
                 for cs in &site.caller.call_sites {
+                    // ENG-835: `NotKept` gives no callee, so the variable may be changed.
                     let callee = ctx
-                        .resolved_call_edge_by_callsite
-                        .get(&cs.id)
+                        .site_edges
+                        .get(site.caller, cs)
+                        .edge()
                         .and_then(|e| e.to.as_deref())
                         .and_then(|to| routine_by_id.get(to));
                     let passes_maybe_var =

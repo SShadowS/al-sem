@@ -106,10 +106,9 @@ pub fn detect_d5(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
 
             // No callSites inside the loop — interprocedural calls could hide DB ops.
             // `Today()` and its like are calls by spelling only ([`SESSION_VALUES`]).
-            let callsites_in_loop = routine
-                .call_sites
-                .iter()
-                .any(|cs| cs.loop_stack.contains(&loop_info.id) && !reads_session_value(&jcx, cs));
+            let callsites_in_loop = routine.call_sites.iter().any(|cs| {
+                cs.loop_stack.contains(&loop_info.id) && !reads_session_value(&jcx, routine, cs)
+            });
             if callsites_in_loop {
                 continue;
             }
@@ -329,7 +328,7 @@ impl<'m> JudgeCx<'m> {
     fn new(model: &'m Model) -> Self {
         let mut calls_by_site: std::collections::HashMap<&str, Vec<&CallEdge>> =
             std::collections::HashMap::new();
-        for e in &model.calls.edges {
+        for e in model.calls.kept_edges() {
             calls_by_site
                 .entry(e.callsite_id.as_str())
                 .or_default()
@@ -874,7 +873,7 @@ fn entry_proven(
     // call but the platform's may write the driver's table (a `FieldRef.Validate` is a record
     // operation, refused above).
     for c in r.call_sites.iter().filter(|c| between(&c.source_anchor)) {
-        if !is_platform_call(cx, c) {
+        if !is_platform_call(cx, r, c) {
             return Err("entry");
         }
         if let PCallee::Member { receiver, .. } = &c.callee
@@ -888,7 +887,7 @@ fn entry_proven(
                 t.strip_prefix(n.as_str())
                     .is_some_and(|x| x.is_empty() || x.starts_with('.'))
             });
-            if named && argument_may_change(cx, c, i) {
+            if named && argument_may_change(cx, r, c, i) {
                 return Err("entry");
             }
         }
@@ -896,8 +895,13 @@ fn entry_proven(
     Ok(())
 }
 
-/// Whether every reading of call `c` is the platform's own function.
-fn is_platform_call(cx: &JudgeCx<'_>, c: &PCallSite) -> bool {
+/// Whether every reading of call `c` of routine `r` is the platform's own function. ENG-835:
+/// where the model does not keep `r`'s calls (dependency code), the resolver's platform sites
+/// (both halves of the split) decide.
+fn is_platform_call(cx: &JudgeCx<'_>, r: &ModelRoutine, c: &PCallSite) -> bool {
+    if !cx.model.calls.keeps(r) {
+        return cx.model.calls.platform_sites.contains(&c.id);
+    }
     cx.calls_by_site.get(c.id.as_str()).is_some_and(|edges| {
         !edges.is_empty()
             && edges
@@ -908,17 +912,17 @@ fn is_platform_call(cx: &JudgeCx<'_>, c: &PCallSite) -> bool {
 
 /// `Today()`, `UserId()`, ...: a [`SESSION_VALUES`] call with no argument that is the
 /// platform's, not a procedure of that name.
-fn reads_session_value(cx: &JudgeCx<'_>, c: &PCallSite) -> bool {
+fn reads_session_value(cx: &JudgeCx<'_>, r: &ModelRoutine, c: &PCallSite) -> bool {
     matches!(&c.callee, PCallee::Bare { name }
         if SESSION_VALUES.contains(&name.fold_identifier().as_str()))
         && c.argument_texts.is_empty()
-        && is_platform_call(cx, c)
+        && is_platform_call(cx, r, c)
 }
 
 /// Whether call `c` may change its argument `i`: anything but a platform method the AL
 /// compiler's table says does not write it.
-fn argument_may_change(cx: &JudgeCx<'_>, c: &PCallSite, i: usize) -> bool {
-    if !is_platform_call(cx, c) {
+fn argument_may_change(cx: &JudgeCx<'_>, r: &ModelRoutine, c: &PCallSite, i: usize) -> bool {
+    if !is_platform_call(cx, r, c) {
         return true;
     }
     let method = match &c.callee {
@@ -1062,13 +1066,13 @@ fn pinned_value(
         .iter()
         .filter(|c| between(&c.source_anchor))
         .any(|c| {
-            !is_platform_call(cx, c)
+            !is_platform_call(cx, r, c)
                 || matches!(&c.callee, PCallee::Member { receiver, .. }
                 if named(receiver) || receiver.is_empty())
                 || c.argument_texts
                     .iter()
                     .enumerate()
-                    .any(|(i, a)| named(a) && argument_may_change(cx, c, i))
+                    .any(|(i, a)| named(a) && argument_may_change(cx, r, c, i))
         });
     (!moved).then_some(value)
 }

@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-835: a cross-app model no longer reads dependency code's unread calls as "calls nothing")
+
+- In a cross-app model the call store keeps only the workspace callers' edges, by design (the
+  dependency code's own calls live in the execution relation). Several readers took a dependency
+  routine's missing edges as "this routine calls nothing" and so gave answers that were too
+  confident. The store now says which callers it keeps (`Coverage`: complete, or cut by the role
+  rule on the caller row), and the detector context's per-site lookup answers "not kept" for a
+  caller it does not keep. Every reader treats "not kept" as unknown:
+  - **Filter tracking** (d33, d52, the one-hop helper summaries): on a not-kept call, an event that
+    sets a filter is dropped and one that may clear it counts as a clear: `Reset`, `SetView` other
+    than a literal filter, `MarkedOnly` other than a literal `true`, `Copy`/`CopyFilters`, and a
+    call on the record that is not a platform method (a table method may reset its record),
+    a bare self-call in a table method included.
+  - **Platform checks** (d39, d5) read the resolver's platform call sites, which cover both halves.
+  - **Rules across calls** (`explain --field`, `explain --emit-policy`, d65, policy pins): a
+    not-kept routine with calls or record operations is opaque. A routine that dependency code
+    may run (any trigger, event subscriber, interface member, entry trigger) gets no caller
+    rules, since its dependency callers were not read. The policy header, `explain --field`
+    (`rulesDependencyCallsNotRead` in JSON) and d65's skip counter
+    (`crossCallDependencyCallsNotRead`) say when dependency calls were not read.
+  - **Commit scope**: a table-event step reached from a not-kept routine counts as a possibly
+    repeated subscriber, so no "no commit between" proof rests on it.
+  - **explain** prints `dependency-callers-not-read` for a subject dependency code may run, and
+    `cross-call-rules-dependency-calls-not-read`, under a new heading, "gaps from code not read".
+  - **impact**: a deleted routine that dependency code may run says its dependency callers were
+    not read (`Callers.dependencyNotRead`; the human line adds "; callers in dependency code not
+    read"). The impact summary schema goes from 23 to 24, so a cached base without the field is
+    not reused.
+  - **events contract**: the summary gains `dependencyMayRaisesRead`.
+- The cut splits edges by the caller row's role, the same rule every later "kept?" answer uses,
+  so a kept caller never loses its edges. The cloned per-call-site edge map and `edge_unknown`
+  are removed.
+- Measured on a private workspace (two workspaces) and on the pinned baseline workspace, both
+  scopes, against the master commit this branch is built on: every finding is byte-identical,
+  the fingerprint files are equal, no d65 finding or policy pin is added or removed (the policy
+  gains only the header line above), the dependency-body statistics are equal, and peak memory
+  is equal within 1 %. The new answers show where dependency code may run a routine (the
+  explain gaps, impact's flag, the policy header) and in models shaped like the new tests.
+- Follow-up cards: reading the dependency half for real, so these answers become known rather
+  than unknown (ENG-835 PR2); what a called table method does to the record's filters when its
+  call IS kept (ENG-851, older than this change); the snapshot (diff, fingerprint) composed with
+  no dependency calls (ENG-846, older than this change).
+
 ### Fixed (ENG-828: a page run reaches the triggers of the pages it shows as parts)
 
 - Opening a page also opens each page it shows as a `part`, and runs the part's lifecycle

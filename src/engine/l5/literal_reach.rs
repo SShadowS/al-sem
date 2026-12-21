@@ -2304,7 +2304,7 @@ impl<'a> LiteralReach<'a> {
         // may change an argument (the guard frames, E1, E2) reads `model.calls.platform_sites`
         // instead (ENG-137): that set drops a site that also has a targeted edge.
         let mut builtin_sites: HashSet<&str> = HashSet::new();
-        for e in &model.calls.edges {
+        for e in model.calls.kept_edges() {
             // ENG-691: a builtin's platform-event subscriber is no callee of its call site (it
             // takes none of the call's arguments); the snapshot edge carries its reach.
             if let Some(to) = e.to.as_deref()

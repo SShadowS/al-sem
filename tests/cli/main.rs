@@ -241,6 +241,7 @@ mod cli_c_policy_differential;
 mod cli_caller_owned_rec;
 mod cli_commit_sites_up_chain;
 mod cli_coverage_holes;
+mod cli_cut_store_not_kept;
 mod cli_d11_load_paths;
 mod cli_d19_dependency_interface;
 mod cli_d21_record_loaded;

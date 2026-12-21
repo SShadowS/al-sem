@@ -111,7 +111,8 @@ pub fn dump_lines(ws: &Path) -> Dump {
 
     {
         let calls = &resolved.calls;
-        d.insert("calls.edges".into(), rows(&calls.edges));
+        d.insert("calls.edges".into(), rows(calls.kept_edges()));
+        d.insert("calls.coverage".into(), rows([calls.coverage()]));
         let bindings: BTreeMap<_, _> = calls.upgraded_bindings.iter().collect();
         d.insert(
             "calls.upgraded_bindings".into(),

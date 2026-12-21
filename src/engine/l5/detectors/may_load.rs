@@ -637,12 +637,12 @@ fn call_may_load_with(
     // call with no edge may be either: `call_site_loads` below says so (ENG-184 (a)).
     if let PCallee::Member { receiver, .. } = &cs.callee
         && named(receiver)
-        && ctx.resolved_call_edge_by_callsite.contains_key(&cs.id)
+        && ctx.site_edges.get(routine, cs).edge().is_some()
     {
         return true;
     }
     if cs.argument_texts.iter().any(|a| named(a)) {
-        let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+        let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
         let mut bound = false;
         for (i, b) in cs.argument_bindings.iter().enumerate() {
             if b.source_variable_name.as_deref() != Some(v) {

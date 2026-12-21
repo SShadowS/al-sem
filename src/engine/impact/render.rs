@@ -2413,7 +2413,7 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
                 })
                 .unwrap_or_default();
             out.push(format!(
-                "  {} (in the base at {}:{}): called in the base by {}{}{}{}",
+                "  {} (in the base at {}:{}): called in the base by {}{}{}{}{}",
                 named(x),
                 s(&x["anchor"], "file"),
                 x["anchor"]["line"],
@@ -2426,6 +2426,12 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
                     )
                 } else {
                     String::new()
+                },
+                // ENG-835: a cut model counts the workspace's callers only.
+                if c["dependencyNotRead"].as_bool() == Some(true) {
+                    "; callers in dependency code not read"
+                } else {
+                    ""
                 },
                 x["reason"]
                     .as_str()

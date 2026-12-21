@@ -450,7 +450,7 @@ impl<'a> RecRefFlow<'a> {
                 v.push(t);
             }
         };
-        for e in &model.calls.edges {
+        for e in model.calls.kept_edges() {
             use crate::program::model::taxonomy::DispatchKind;
             match e.dispatch_kind {
                 DispatchKind::Dynamic | DispatchKind::Unresolved => {
@@ -4149,7 +4149,7 @@ codeunit 50693 "PE Calls"
         for (site, subscriber) in [(round, "OnPrecision"), (set_filter, "OnTextFilter")] {
             let sub = row(subscriber);
             assert!(
-                model.calls.edges.iter().any(|e| {
+                model.calls.kept_edges().iter().any(|e| {
                     e.dispatch_kind == DispatchKind::PlatformEvent
                         && e.callsite_id == site
                         && e.to.as_deref() == Some(routines[sub].id.as_str())

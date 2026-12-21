@@ -783,6 +783,9 @@ struct Walk<'a, 'w> {
     /// dispatch condition (a `Manual` subscriber, a skip on a missing
     /// license or permission): reviews r6, may run once per bound instance.
     conditional_subscribers: HashSet<&'a str>,
+    /// ENG-835: routines (stable ids) whose calls the model does not keep (dependency code in a
+    /// cut model): their table-event edges, and so their subscriptions' conditions, are not read.
+    not_kept: HashSet<&'a str>,
     knobs: Knobs,
     commit_scopes: Option<crate::engine::l5::commit_scope::CbGraph<'a>>,
     group_paths: GroupPaths<'a>,
@@ -1427,6 +1430,14 @@ fn may_repeat<'a>(w: &Walk<'a, '_>, s: &Step<'a>) -> Option<(&'static str, &'sta
         .find(|(to, site, _, _)| *to == s.to && *site == s.site)
         .map(|e| e.2)?;
     match kind {
+        // ENG-835: a table event raised in dependency code: whether the subscription carries a
+        // condition is decided per raising edge, which the model does not keep there.
+        "table-event" if w.not_kept.contains(s.from) => Some((
+            "repeated-subscriber-on-route",
+            "into a subscriber of a table event raised in dependency code, whose subscription \
+             conditions are not read in this model (it may be bound manually, as several \
+             instances)",
+        )),
         "implicit-trigger" | "table-event" => match op_of(w, s.from, x) {
             Some(o) if is_bulk(o) => Some((
                 "bulk-operation-on-route",
@@ -1532,7 +1543,7 @@ fn conditional_subscribers(model: &Model) -> HashSet<&str> {
         .map(|e| e.subscriber_stable_routine_id.as_str());
     let table_events = model
         .calls
-        .edges
+        .kept_edges()
         .iter()
         .filter(|e| e.table_event.as_ref().is_some_and(|t| t.conditional))
         .filter_map(|e| e.to.as_deref())
@@ -1586,25 +1597,25 @@ fn record_table_unresolved_in_region(w: &mut Walk<'_, '_>, model: &Model) {
     use crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED;
     use crate::program::model::calls::UnknownReason;
     use crate::program::model::taxonomy::Resolution;
-    let at_site = model.calls.edges.iter().find(|e| {
+    let at_site = model.calls.kept_edges().iter().find(|e| {
         e.resolution == Resolution::Unknown(UnknownReason::RecordTableUnresolved)
             && (w.out.region_sites.contains(&e.callsite_id)
                 || w.out.region_sites.contains(&e.operation_id))
     });
-    // A route routine whose calls the model does not keep (dependency code) can't be read
-    // by site: it fails closed on its own coverage, which covers more than its region part.
-    let with_edges: HashSet<&str> = model.calls.edges.iter().map(|e| e.from.as_str()).collect();
-    let stable_with_edges: HashSet<&str> = model
+    // A route routine whose calls the model does not keep (dependency code, ENG-835: the
+    // store's `keeps`) can't be read by site: it fails closed on its own coverage, which covers
+    // more than its region part. A kept routine with no call is read by site (none there).
+    let stable_kept: HashSet<&str> = model
         .workspace
         .routines
         .iter()
-        .filter(|r| with_edges.contains(r.id.as_str()))
+        .filter(|r| model.calls.keeps(r))
         .map(|r| r.stable_routine_id.as_str())
         .collect();
     let in_cone = w.tree.coverage.iter().find(|c| {
         let s = c.subject.as_str();
         (w.region_cone.contains(s)
-            || (w.out.region_routines.contains(s) && !stable_with_edges.contains(s)))
+            || (w.out.region_routines.contains(s) && !stable_kept.contains(s)))
             && c.reasons.iter().any(|r| r == RECORD_TABLE_UNRESOLVED)
     });
     let display = match (at_site, in_cone) {
@@ -1686,6 +1697,13 @@ pub(crate) fn compute<'a>(
         self_reach: HashMap::new(),
         maybe_fire: maybe_fire_edges(tree),
         conditional_subscribers: conditional_subscribers(model),
+        not_kept: model
+            .workspace
+            .routines
+            .iter()
+            .filter(|r| !model.calls.keeps(r))
+            .map(|r| r.stable_routine_id.as_str())
+            .collect(),
         knobs: sites.knobs.clone(),
         commit_scopes: crate::engine::l5::commit_scope::CbGraph::of_tree(tree),
         group_paths: GroupPaths::new(&tree.typed_edges, model),

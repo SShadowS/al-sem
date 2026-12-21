@@ -59,7 +59,8 @@ pub fn detect_d55(
         let mut nth: HashMap<(&str, &str), usize> = HashMap::new();
 
         for cs in sites {
-            let Some(edge) = ctx.resolved_call_edge_by_callsite.get(&cs.id) else {
+            // ENG-835: `NotKept` (dependency code in a cut model) is an unknown callee: skipped.
+            let Some(edge) = ctx.site_edges.get(routine, cs).edge() else {
                 continue;
             };
             let Some(to) = edge.to.as_deref() else {
@@ -237,10 +238,16 @@ mod tests {
         let edge = |cs: &str| {
             let mut e = CallEdge::base(RoutineIx(0), "caller", cs, &format!("{cs}/op"));
             e.to = Some("pub".to_string());
-            (cs.to_string(), e)
+            e
         };
         let art = DetectorArtifacts {
-            resolved_call_edge_by_callsite: sites.iter().map(|s| edge(s.0)).collect(),
+            site_edges: crate::engine::l5::detector_context::SiteEdges::of(
+                std::sync::Arc::new(crate::program::model::calls::ResolvedCalls::new(
+                    sites.iter().map(|s| edge(s.0)).collect(),
+                    crate::program::model::calls::Coverage::Complete,
+                )),
+                &routines,
+            ),
             ..empty_artifacts(
                 PrimaryGraph {
                     nodes: vec![],
@@ -263,7 +270,10 @@ mod tests {
             infra_diagnostics: Vec::new(),
             workspace_diagnostics: Vec::new(),
             dependency_diagnostics: Vec::new(),
-            calls: Default::default(),
+            calls: std::sync::Arc::new(crate::program::model::calls::ResolvedCalls::new(
+                Vec::new(),
+                crate::program::model::calls::Coverage::Complete,
+            )),
             events: Default::default(),
             page_ui_blocked: Default::default(),
             dependency_package_not_loaded: false,

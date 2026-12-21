@@ -5969,43 +5969,47 @@ pub(crate) fn cross_app_base_of(
     // The split MOVES the model's calls out (a clone only if another owner
     // shares them), so no `CallEdge` exists twice; `partition` keeps each
     // half in emission order.
-    let crate::program::model::calls::ResolvedCalls {
-        edges: all_edges,
-        upgraded_bindings,
-        diagnostics,
-        external_targets,
-        background_starts,
-        loaded_only_tables,
-        platform_sites,
-        expression_called,
-    } = std::sync::Arc::try_unwrap(std::mem::take(&mut x.resolved.calls))
-        .unwrap_or_else(|shared| (*shared).clone());
-    let (dependency_calls, primary_calls): (
-        Vec<crate::program::model::calls::CallEdge>,
-        Vec<crate::program::model::calls::CallEdge>,
-    ) = all_edges
-        .into_iter()
-        .partition(|e| dep_routine_ids.contains(&e.from));
+    // ENG-835: the cut store says so (`Coverage::Cut`), so a query for a dependency
+    // caller answers `NotKept`, never "no edges". ENG-137: the platform sites stay whole
+    // (both halves) across the split.
+    let primary_guid = x
+        .resolved
+        .primary_app
+        .as_ref()
+        .map(|p| p.app_guid.clone())
+        .expect("checked above");
+    let placeholder = std::sync::Arc::new(crate::program::model::calls::ResolvedCalls::new(
+        Vec::new(),
+        crate::program::model::calls::Coverage::Complete,
+    ));
+    let (calls, dependency_calls) =
+        std::sync::Arc::try_unwrap(std::mem::replace(&mut x.resolved.calls, placeholder))
+            .unwrap_or_else(|shared| (*shared).clone())
+            .cut(&primary_guid, &x.resolved.workspace.routines);
     let ws: &ModelEntities = &x.resolved.workspace;
+    // ENG-835: the split and `keeps` are one rule, and it is the model's role rule.
+    debug_assert!(
+        calls.kept_edges().iter().all(|e| {
+            let r = &ws.routines[e.from_ix.get()];
+            calls.keeps(r) && x.resolved.routine_role(r) == Role::Primary
+        }),
+        "a kept edge's caller is a kept, primary row"
+    );
+    debug_assert!(
+        dependency_calls.iter().all(|e| {
+            let r = &ws.routines[e.from_ix.get()];
+            !calls.keeps(r) && x.resolved.routine_role(r) == Role::Dependency
+        }),
+        "a dependency edge's caller is a dependency row the store does not keep"
+    );
     let rel = crate::engine::l4::exec_relation::ExecRelation::new(
         ws,
-        x.resolved.primary_app.as_ref().map(|p| p.app_guid.as_str()),
-        &primary_calls,
+        Some(primary_guid.as_str()),
+        calls.kept_edges(),
         &dependency_calls,
         &x.resolved.events.graph,
-        std::sync::Arc::clone(&platform_sites),
+        std::sync::Arc::clone(&calls.platform_sites),
     );
-    // ENG-137: the platform sites stay whole (both halves) across the split.
-    let calls = crate::program::model::calls::ResolvedCalls {
-        edges: primary_calls,
-        upgraded_bindings,
-        diagnostics,
-        external_targets,
-        background_starts,
-        loaded_only_tables,
-        platform_sites,
-        expression_called,
-    };
 
     let _s_index = crate::engine::perf_trace::span("crossapp", "crossapp.field_index");
     // The solve's index (summaries-census counted here, not in `build_l4`).
@@ -8179,7 +8183,13 @@ mod step4_tests {
         }
         let base = base_of(&ws);
         let (a, b) = (id_of(&base, "DoA"), id_of(&base, "DoB"));
-        let first = |id: &str| base.resolved.calls.edges.iter().position(|e| e.from == id);
+        let first = |id: &str| {
+            base.resolved
+                .calls
+                .kept_edges()
+                .iter()
+                .position(|e| e.from == id)
+        };
         let (fa, fb) = (first(&a), first(&b));
         assert!(
             matches!((fa, fb), (Some(x), Some(y)) if x < y),

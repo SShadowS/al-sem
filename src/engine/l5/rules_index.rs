@@ -46,6 +46,10 @@ pub struct RulesIndex {
     /// The cross-call walk stopped at its budget or depth limit
     /// (`CrossRules::truncated`): some effective rules may be missing.
     pub truncated: bool,
+    /// ENG-835: the walk reached a routine whose calls the model does not keep (dependency
+    /// code in a cut model, `CrossRules::reached_unread_calls`): rules applied beneath it are
+    /// not seen.
+    pub reached_unread: bool,
 }
 
 /// The writers of one table field.
@@ -228,6 +232,7 @@ impl RulesIndex {
         RulesIndex {
             fields,
             truncated: cross.truncated(),
+            reached_unread: cross.reached_unread_calls(),
         }
     }
 
