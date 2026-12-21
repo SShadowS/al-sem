@@ -6194,3 +6194,91 @@ fn land_reads_changed_paths_nul_delimited() {
         "{text}"
     );
 }
+
+/// ⟨TLS-445⟩ The list of a branch's changed files carries git's status as its last element,
+/// so land refuses when `git diff` fails and when the list is cut before that status (the
+/// process substitution killed), and never reads either as an empty change. The old
+/// `wait $!` on the process substitution raced ("not a child", 127) and failed good
+/// branches. A good branch still lands (the TLS-349 rows above).
+///
+/// Breaks (/work/.al-sem/tools-notes/tls445/proofs.md): drop the `/rc=0` check -> the rows
+/// fail; write the sentinel whatever git did -> the failing-git row fails; a bare `rc=0`
+/// sentinel -> the `rc=0`-path row fails.
+#[test]
+fn land_refuses_a_change_whose_file_list_failed_or_was_cut() {
+    let r = repo();
+    r.branch("tools/tls-445-a", &[("scripts/cdo-slot", b"slot\n")]);
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let stub = r.root.join("bin").join("git");
+    let path = r.bin_path();
+    for (label, act) in [
+        ("git fails", "exit 128"),
+        // One name, then the process substitution's shell is gone before its sentinel. (The
+        // product-path check's `diff A...B` passes through to the real git.)
+        (
+            "stream cut",
+            "printf 'scripts/cdo-slot\\0'; kill -9 $PPID; exit 0",
+        ),
+        // A changed path that reads like a sentinel, then the cut: never success (review r1).
+        (
+            "a path named rc=0, cut",
+            "printf 'rc=0\\0'; kill -9 $PPID; exit 0",
+        ),
+    ] {
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *...*) ;; *'diff -z --no-renames --name-only'*) {act} ;; esac\nexec '{}' \"$@\"\n",
+                real.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let (code, text) = r.land(&["--dry-run", "tools/tls-445-a"], &[("PATH", &path)]);
+        assert_eq!(code, Some(1), "{label}: {text}");
+        assert!(text.contains("cannot list the files"), "{label}: {text}");
+        std::fs::remove_file(&stub).unwrap();
+    }
+}
+
+/// ⟨TLS-445⟩ No script waits on a process substitution: `wait $!` within two lines after a
+/// line with `<(` (bash may have reaped it already: "not a child", 127). Break: put land's
+/// old `wait $!` back -> this fails naming scripts/land. It sees only that literal shape: a
+/// `pid=$!` waited on later (`wait "$pid"`) is not caught (card TLS-456).
+#[test]
+fn no_script_waits_on_a_process_substitution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
+    let mut stack = vec![root.join("scripts")];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue;
+            };
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, l) in lines.iter().enumerate() {
+                let waits = l.contains("wait $!") || l.contains("wait \"$!\"");
+                if waits
+                    && lines[i.saturating_sub(2)..i]
+                        .iter()
+                        .any(|p| p.contains("<("))
+                {
+                    found.push(format!("{}:{}", p.display(), i + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "wait on a process substitution: {found:?}"
+    );
+}

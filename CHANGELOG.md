@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
+
+- land listed each branch's changed files through a process substitution and then ran
+  `wait $!` on it. Once bash had reaped that process, `wait` said "not a child" (exit 127) and
+  land died on a good branch; which way it went depended on timing (seen in a GitHub gate run).
+  git's success now travels in the list itself as a last `/rc=0` element (no git path starts
+  with `/`, so no changed file can fake it); a list without it (git failed, or the list was cut
+  off) refuses. A new tooling test refuses `wait $!` right after a process substitution in any
+  script.
+
 ### Fixed (ENG-835: a cross-app model no longer reads dependency code's unread calls as "calls nothing")
 
 - In a cross-app model the call store keeps only the workspace callers' edges, by design (the
@@ -140,6 +150,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record (as any `ALSEM_*` setting).
 - privacy-scan refuses any file added or changed under `tests/cli-output-goldens/cdo/`, in any
   letter case, and a file committed as that folder's own name.
+
+### Fixed (TLS-448: two cdo-slot pipes whose early end pipefail could misread)
+
+- cdo-slot's keeper check (`is_keeper_cmd`) piped the process's command line into `grep -q`:
+  a match before `tr` finished writing read as 141 under pipefail, and a real keeper went
+  unrecognized. It now reads the line whole, then matches. `field` piped `sed` into
+  `head -n 1`; an `|| true` inside the pipe kept that safe, but the pipe lint (TLS-447)
+  allows no such pipe, so it now keeps the first line itself, with the same output. The lint
+  has no exceptions left.
 
 ### Fixed (ENG-858, ENG-783: a `repeat` loop that ends with a bare `until Next() = 0` was not seen to visit the whole set)
 
