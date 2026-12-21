@@ -1,4 +1,4 @@
-table 52900 "DC Dep Entry"
+table 52900 "CF Dep Entry"
 {
     fields
     {
@@ -9,13 +9,13 @@ table 52900 "DC Dep Entry"
 
     trigger OnInsert()
     var
-        Engine: Codeunit "DC Engine";
+        Engine: Codeunit "CF Engine";
     begin
         Engine.Process();
     end;
 }
 
-codeunit 52901 "DC Engine"
+codeunit 52901 "CF Engine"
 {
     procedure Process()
     begin

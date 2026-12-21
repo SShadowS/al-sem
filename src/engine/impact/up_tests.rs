@@ -461,10 +461,10 @@ fn dependency_callers() -> SitedGraph {
     crate::program::impact_graph::sited_from_program(&program, &|| false).expect("not cancelled")
 }
 
-/// Round-2 r2 §2.1 step 2 on the configured-dispatch fixture: `DC
+/// Round-2 r2 §2.1 step 2 on the configured-dispatch fixture: `CF
 /// Approver.Approve` reaches the root only over `ExecuteResponse`'s
 /// configured arm: a candidate over configuration with relation `code`,
-/// counted among the candidates and not in established code. `DC
+/// counted among the candidates and not in established code. `CF
 /// Both.Mixed` also has a code path: established code.
 ///
 /// DISCRIMINATION (2026-11-07): `Population::of` ignoring `CONFIGURED` (a

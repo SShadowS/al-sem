@@ -111,7 +111,7 @@ fn world(form: Form) -> World {
         .routines
         .iter()
         .find(|r| r.name == "Target")
-        .expect("DC Target.Target");
+        .expect("CF Target.Target");
     let ws_guid = target.app_guid.clone();
     let rix = query.routine_ix(&target.id).expect("a solve row");
     let solve_workspace: BTreeSet<String> = query
