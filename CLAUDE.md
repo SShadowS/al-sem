@@ -721,6 +721,7 @@ with the IR cache off.
   lock. At most 2 runs at once, one per lane. `scripts/build-host status` says what is free.
   - Its results are evidence for you, not for a landing: no gate record, stamp or presubmit record.
   - Never a timed run there, and never `land`.
+  - Build a copy of the crate (a `git archive` of a base) only into a CARGO_TARGET_DIR of its own that starts empty, wherever the copy sits; never seed it from the other side's target. Built into the lane's target/, or into a seeded one, the copy shares the head's cargo records: `git archive` gives its files old times, and a build says "Fresh" and keeps the wrong binary (TLS-439). Before the command, build-host removes any record of a workspace crate that names a copy's sources, and warns about a copy under target/; it cannot see a seeded folder.
 - "OUT OF MEMORY" from a gate means: run it again. Never score it as a test failure.
 - Memory: our container 17 GB, the gate container 10 GB, neither with swap. `land` and the CDO
   slot start only with min(20, container limit - 4) GB free, so 13 there. **During another
