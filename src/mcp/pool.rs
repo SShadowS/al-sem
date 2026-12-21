@@ -751,9 +751,8 @@ impl Pool {
                 );
                 let mut summary = std::mem::take(&mut r.summary);
                 let inline = crate::wire::clamp_inline(call.command.max_inline_bytes);
-                let over_budget = call.command.client_budget_chars.is_some_and(|b| {
-                    client_chars(&r.text, None) + tools::MCP_ENVELOPE_ROOM_CHARS > b
-                });
+                let over_budget =
+                    over_client_budget(&r.text, None, call.command.client_budget_chars);
                 let stdout = if (r.text.len() > inline || over_budget) && shared.sink.writable() {
                     match shared.sink.write_new(
                         "tests",
@@ -979,9 +978,8 @@ impl Pool {
         let mut envelope = match rendered {
             Ok(r) => {
                 let inline = crate::wire::clamp_inline(call.command.max_inline_bytes);
-                let over_budget = call.command.client_budget_chars.is_some_and(|b| {
-                    client_chars(&r.text, None) + tools::MCP_ENVELOPE_ROOM_CHARS > b
-                });
+                let over_budget =
+                    over_client_budget(&r.text, None, call.command.client_budget_chars);
                 let stdout = if (r.text.len() > inline || over_budget) && shared.sink.writable() {
                     match shared.sink.write_new(
                         "impact",
@@ -2113,12 +2111,24 @@ fn place_index(shared: &Shared, tool: &str, answer: &SpillFile, summary: &mut Va
 /// The characters an inline stdout takes in what the client reads: the
 /// parsed JSON re-serialized as `output` when there is one, else the text
 /// escaped as `stdoutText`; in UTF-16 units, as a JavaScript client counts.
-fn client_chars(text: &str, parsed: Option<&Value>) -> usize {
+pub(super) fn client_chars(text: &str, parsed: Option<&Value>) -> usize {
     let s = match parsed {
         Some(v) => v.to_string(),
         None => serde_json::to_string(text).unwrap_or_default(),
     };
     s.encode_utf16().count()
+}
+
+/// Whether an inline stdout would pass the client's character budget
+/// (`budget`, when the call keeps it) once escaped, with
+/// [`tools::MCP_ENVELOPE_ROOM_CHARS`] for the envelope: such an answer goes
+/// to a file with its summary.
+pub(super) fn over_client_budget(
+    text: &str,
+    parsed: Option<&Value>,
+    budget: Option<usize>,
+) -> bool {
+    budget.is_some_and(|b| client_chars(text, parsed) + tools::MCP_ENVELOPE_ROOM_CHARS > b)
 }
 
 /// The extension of a file holding `argv`'s stdout.
@@ -2331,12 +2341,13 @@ fn run_command(
                     // Item T, T-W2-23: an inline answer the client would file
                     // anyway (its escaped form over the client's budget) goes
                     // to a file now, with its summary.
-                    let stdout = match (stdout, call.client_budget_chars) {
-                        (Stdout::Text(t), Some(budget))
-                            if client_chars(&t, parsed.as_ref())
-                                + tools::MCP_ENVELOPE_ROOM_CHARS
-                                > budget
-                                && shared.sink.writable() =>
+                    let stdout = match stdout {
+                        Stdout::Text(t)
+                            if over_client_budget(
+                                &t,
+                                parsed.as_ref(),
+                                call.client_budget_chars,
+                            ) && shared.sink.writable() =>
                         {
                             let stem = call.tool.trim_start_matches("alsem_");
                             match shared
@@ -2358,7 +2369,7 @@ fn run_command(
                                 }
                             }
                         }
-                        (s, _) => s,
+                        s => s,
                     };
                     // The renderer's summary (MCP output plan 1b): built from its
                     // own data before the frame is bounded, so `bound_frame`

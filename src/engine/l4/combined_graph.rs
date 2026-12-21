@@ -102,6 +102,12 @@ pub struct TypedEdge {
     /// run may finish without running the target trigger
     /// (`resolver::run_trigger_may_not_run`). `None` on every other edge.
     pub fires: Option<TriggerFires>,
+    /// ENG-762: the edge's site (its call site, else its record operation) lies in an arm of a
+    /// catalogued configured dispatch (`ResolvedCalls::configured`): it runs only when a
+    /// configuration row picks the arm. Always `false` on an `event-dispatch` or
+    /// `test-handler` edge (no site of the caller's). Never serialized ([`PTypedEdge`] has no
+    /// such field).
+    pub configured: bool,
 }
 
 /// Whether a combined/typed edge kind runs an event SUBSCRIBER: a
@@ -327,7 +333,12 @@ pub fn build_combined_graph(
     event_graph: &EventGraph,
 ) -> CombinedGraph {
     crate::engine::perf_trace::counter_delta("build.combined_graph", 1);
-    assemble(workspace, &resolved.edges, event_graph)
+    assemble(
+        workspace,
+        &resolved.edges,
+        event_graph,
+        &resolved.configured,
+    )
 }
 
 /// The combined graph over `call_edges` and `event_graph`, uncounted: the one
@@ -335,12 +346,13 @@ pub fn build_combined_graph(
 /// ordering cell's until the #161 follow-up; single-app, where it equals the
 /// cone graph, prove, fingerprint and diff) and
 /// [`crate::engine::l4::exec_relation::ExecRelation::new`] (#160 step 4). It
-/// reads only the call edges and the event graph, never the rest of a
-/// `ResolvedCalls`.
+/// reads only the call edges, the event graph and the configured sites
+/// (ENG-762: they mark the typed edges), never the rest of a `ResolvedCalls`.
 pub(crate) fn assemble(
     workspace: &ModelEntities,
     call_edges: &[CallEdge],
     event_graph: &EventGraph,
+    configured: &crate::program::model::calls::ConfiguredSites,
 ) -> CombinedGraph {
     let mut edges: Vec<CombinedEdge> = Vec::new();
     let mut uncertainty_edges: Vec<UncertaintyEdge> = Vec::new();
@@ -636,7 +648,7 @@ pub(crate) fn assemble(
     }
     uncertainty_edges.dedup_by(|a, b| a == b && rows.is_collided(&a.from));
 
-    let typed_edges = build_typed_edges(workspace, call_edges, event_graph, &rows);
+    let typed_edges = build_typed_edges(workspace, call_edges, event_graph, &rows, configured);
 
     CombinedGraph {
         primary: PrimaryGraph {
@@ -1053,7 +1065,12 @@ fn build_typed_edges(
     call_edges: &[CallEdge],
     event_graph: &EventGraph,
     rows: &crate::program::model::projection::RowsOfId<'_>,
+    configured: &crate::program::model::calls::ConfiguredSites,
 ) -> Vec<TypedEdge> {
+    // ENG-762: whether a caller's call site / record operation is in a configured arm.
+    use crate::program::impact_graph::configured_dispatch::SiteKey;
+    let at_call = |from: &str, cs: &str| configured.contains(from, || SiteKey::Call(cs.into()));
+    let at_op = |from: &str, op: &str| configured.contains(from, || SiteKey::Operation(op.into()));
     // One pass over the routines:
     // - callsite id → &PCallSite (for callee details);
     // - routine id → objectId (for resolved object-run target);
@@ -1126,6 +1143,7 @@ fn build_typed_edges(
                 // The adapter decides `fires` once, from the op (#96 D1). An
                 // edge without it reads as `Maybe`, the conservative answer.
                 fires: Some(ce.fires.unwrap_or(TriggerFires::Maybe)),
+                configured: at_op(&ce.from, &ce.operation_id),
             });
             continue;
         }
@@ -1148,6 +1166,7 @@ fn build_typed_edges(
                 target_id_source: None,
                 trigger_kind: None,
                 fires: None,
+                configured: at_op(&ce.from, &ce.operation_id),
             });
             continue;
         }
@@ -1184,6 +1203,10 @@ fn build_typed_edges(
                 target_id_source: None,
                 trigger_kind: None,
                 fires: ce.fires,
+                // A platform event raised by a call is keyed by its call site, one raised by a
+                // record operation by the operation's id; a handler edge has no site.
+                configured: platform
+                    && (at_call(&ce.from, &ce.callsite_id) || at_op(&ce.from, &ce.callsite_id)),
             });
             continue;
         }
@@ -1212,6 +1235,7 @@ fn build_typed_edges(
                     target_id_source: None,
                     trigger_kind: None,
                     fires: None,
+                    configured: at_call(&ce.from, &ce.callsite_id),
                 });
             } else if ce.dispatch_kind == DispatchKind::Method
                 && ce.resolution == Resolution::Resolved
@@ -1233,6 +1257,7 @@ fn build_typed_edges(
                     // B6 round 2: a run (`Rep.SaveAsPdf(…)`) into a trigger the
                     // run may skip (`CallEdge::fires`).
                     fires: ce.fires,
+                    configured: at_call(&ce.from, &ce.callsite_id),
                 });
             } else if ce.dispatch_kind == DispatchKind::Interface
                 && ce.resolution == Resolution::Maybe
@@ -1275,6 +1300,7 @@ fn build_typed_edges(
                         target_id_source: None,
                         trigger_kind: None,
                         fires: None,
+                        configured: at_call(&candidate.from, &candidate.callsite_id),
                     });
                 }
             } else if is_object_run_kind(ce.dispatch_kind.as_str()) {
@@ -1301,6 +1327,7 @@ fn build_typed_edges(
                     trigger_kind: None,
                     // B6 round 2: a trigger the run may skip (`CallEdge::fires`).
                     fires: ce.fires,
+                    configured: at_call(&ce.from, &ce.callsite_id),
                 });
             } else {
                 debug_assert!(false, "typed_cone_carries has no arm for {ce:?}");
@@ -1332,6 +1359,7 @@ fn build_typed_edges(
                     target_id_source: Some(target_id_source),
                     trigger_kind: None,
                     fires: None,
+                    configured: at_call(&ce.from, &ce.callsite_id),
                 });
             } else if ce.dispatch_kind == DispatchKind::Dynamic {
                 // Dynamic dispatch — objectType from the callee when it's object-run:
@@ -1360,6 +1388,7 @@ fn build_typed_edges(
                         target_id_source: Some(target_id_source),
                         trigger_kind: None,
                         fires: None,
+                        configured: at_call(&ce.from, &ce.callsite_id),
                     });
                 }
                 // dynamic member call (method dispatch) — not object-run; skip
@@ -1405,6 +1434,7 @@ fn build_typed_edges(
                     target_id_source: None,
                     trigger_kind: None,
                     fires: None,
+                    configured: false,
                 });
             }
         }

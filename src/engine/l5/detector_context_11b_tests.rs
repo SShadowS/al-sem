@@ -2004,11 +2004,15 @@ fn guard_frames_keep_the_last_rows_frame() {
         let owned = build_detector_context(&m, substrate::SUMMARIES);
         let ctx = owned.ctx();
         assert!(
-            !ctx.cone_derived.touches_table(&id_named(&m, "Probe")),
+            !ctx.cone_derived
+                .code_only()
+                .touches_table(&id_named(&m, "Probe")),
             "precondition: a constant false argument prunes a guarded insert"
         );
         assert_eq!(
-            ctx.cone_derived.touches_table(&id_named(&m, "Work")),
+            ctx.cone_derived
+                .code_only()
+                .touches_table(&id_named(&m, "Work")),
             want_touch,
             "Work's cone reads the LAST row's frame (arm A: {arm_a})"
         );

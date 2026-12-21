@@ -168,6 +168,11 @@ pub struct RowCache {
     /// nodes are looked up.
     pub(crate) dependency_ids: HashMap<(AppRef, String), DependencyIds>,
     pub(crate) abi: Option<CachedAbi>,
+    /// ENG-762: the configured-dispatch regions of the dependency units, as a build that held
+    /// their trees found them. A function of the packages alone, so it lives as long as this
+    /// cache (a package change drops both) and stands in for a build that holds no tree (a
+    /// body-only or declaration-only revision under `--low-mem`).
+    pub(crate) configured: Option<crate::program::impact_graph::configured_dispatch::Extracted>,
     pub(crate) last: RowCacheStats,
     /// Tests only: a `Weak` to every dependency tree an assembly parsed on
     /// demand (`WorkspaceSession`'s tree probe).

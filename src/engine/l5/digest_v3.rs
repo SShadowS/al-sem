@@ -51,10 +51,10 @@ pub struct DigestRender {
     /// `--schema 2`: the 2.x document (old shape over the current analysis).
     pub schema2: bool,
     /// `--schema 3`: the 3.x document, kept for one release after 4.0.0
-    /// (output validation V5, §7.3). The default is 4.0.0 (`digest_v4`).
+    /// (output validation V5, §7.3).
     pub schema3: bool,
-    /// `--schema 4`: the 4.0.0 document, kept for one release after 5.0.0
-    /// (round-2 output validation §4.6). The default is 5.0.0 (`digest_v5`).
+    /// `--schema 4`: the 4.1.0 document (`digest_v4`), kept for one release after 5.0.0
+    /// (round-2 output validation §4.6). The default is 5.1.0 (`digest_v5`).
     pub schema4: bool,
     /// `--detail`: unfolded 3.x.
     pub detail: bool,
@@ -313,12 +313,14 @@ fn shown_witnesses(
 
 /// Every stable routine id the document names, and no other (T-W2-8):
 /// roots, the hop targets of every shown path and prefix, crossing targets
-/// and the steps of every shown group witness.
+/// and the steps of every shown group witness; ENG-762: what the conditional part names
+/// (`witnesses`: the document carries `conditionalWitnesses`).
 #[must_use]
 pub fn referenced_routines(
     entries: &[DigestEntryFull],
     rollups: &[RoutineRollup],
     opts: RenderOpts,
+    witnesses: bool,
 ) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     let hops = |ids: &mut BTreeSet<String>, p: &[ProjectedHop]| {
@@ -326,6 +328,15 @@ pub fn referenced_routines(
     };
     for (entry, r) in entries.iter().zip(rollups) {
         ids.insert(entry.routine_id.clone());
+        // ENG-762 (3.0): only the routines the conditional part names.
+        ids.extend(
+            crate::engine::l5::conditional_view::routines(
+                &entry.conditional,
+                &r.configured_crossings,
+                witnesses,
+            )
+            .map(str::to_string),
+        );
         for (e, opts) in entry
             .effects
             .iter()
@@ -370,6 +381,9 @@ pub struct RoutineTable {
     pub table: Value,
     /// Stable id → the routine's default file.
     files: BTreeMap<String, String>,
+    /// ENG-762 (V3-1a): the entries carry `conditionalWitnesses` (the current schema's
+    /// `--detail` only), and the table holds their routines.
+    pub witnesses: bool,
 }
 
 impl RoutineTable {
@@ -379,8 +393,9 @@ impl RoutineTable {
         rollups: &[RoutineRollup],
         cx: &RollupCx<'_>,
         opts: RenderOpts,
+        witnesses: bool,
     ) -> RoutineTable {
-        let ids = referenced_routines(entries, rollups, opts);
+        let ids = referenced_routines(entries, rollups, opts, witnesses);
         let keys = hashed_keys("r:", &ids);
         let mut table = Map::new();
         let mut files = BTreeMap::new();
@@ -405,6 +420,7 @@ impl RoutineTable {
             keys,
             table: Value::Object(table),
             files,
+            witnesses,
         }
     }
 
@@ -473,7 +489,7 @@ fn effect_v3(
     m.insert("provenance".into(), e.provenance.into());
     m.insert("confidence".into(), "static".into());
     m.insert("conditionality".into(), e.conditionality.into());
-    m.insert("transactionContext".into(), e.transaction_context.into());
+    e.transaction_context.insert_into(&mut m);
     m.insert("guarantees".into(), json!(e.guarantees));
     // F73: the refutable labels, only when one is; a label of `guarantees`
     // not listed there is descriptive only
@@ -668,9 +684,22 @@ pub fn entry_v3(
     opts: RenderOpts,
 ) -> Value {
     let root = entry.routine_id.as_str();
-    // Crossings, keyed `c:` + hash of the boundary identity.
-    let ids: BTreeSet<String> = r.crossings.iter().map(|c| c.id.clone()).collect();
+    // Crossings, keyed `c:` + hash of the boundary identity; ENG-762 (V3-2): the configured
+    // ones from the same set (no clash).
+    let ids: BTreeSet<String> = r
+        .crossings
+        .iter()
+        .map(|c| c.id.clone())
+        .chain(r.configured_crossings.iter().map(|c| c.id.clone()))
+        .collect();
     let ckeys = hashed_keys("c:", &ids);
+    let witness_hops = |p: &[crate::engine::l5::digest::QueryWitnessHop]| -> Vec<Value> {
+        let p: Vec<ProjectedHop> = p
+            .iter()
+            .map(|h| ProjectedHop { inner: h.clone() })
+            .collect();
+        rt.hops(root, &p, opts.detail)
+    };
     let boundary_names: BTreeMap<String, String> = r
         .crossings
         .iter()
@@ -695,6 +724,18 @@ pub fn entry_v3(
                 v["prefix"] = json!({"hops": rt.hops(root, path, opts.detail)});
             }
         }
+        crossings.insert(ckeys[&c.id].clone(), v);
+    }
+    // ENG-762 (V3-2): a configured call, after the code crossings; never counted with them.
+    for c in &r.configured_crossings {
+        let v = json!({
+            "id": c.id,
+            "boundary": c.targets.iter().map(|t| cx.qualified(t)).collect::<Vec<_>>().join(", "),
+            "targets": c.targets.iter().map(|t| rt.key(t)).collect::<Vec<_>>(),
+            "sites": c.sites,
+            "through": crate::engine::l5::conditional_view::THROUGH,
+            "prefix": {"hops": witness_hops(c.prefix(&entry.conditional))},
+        });
         crossings.insert(ckeys[&c.id].clone(), v);
     }
     // MCP output step 2: past the first rows of a site-enumerated type, a
@@ -866,6 +907,33 @@ pub fn entry_v3(
                 .map(crate::engine::l5::digest_cli::suppressed_commit_value)
                 .collect(),
         );
+    }
+    // ENG-762 (additive): what runs only through a configured dispatch, in the code side's
+    // shape (`conditional_view`); every event named under `eventsByPublisher` (out of the
+    // core size, as a group row's), every witness with `--detail`.
+    if !entry.conditional.is_empty() {
+        let in_workspace = |id: &str| cx.in_workspace(id);
+        let crossing_key =
+            |id: &str| json!(ckeys.get(id).cloned().unwrap_or_else(|| id.to_string()));
+        let routine_key = |id: &str| rt.key(id);
+        let shape = crate::engine::l5::conditional_view::Shape {
+            hops: &witness_hops,
+            crossing: &crossing_key,
+            routine: &routine_key,
+            in_workspace: &in_workspace,
+            event_names: true,
+            paths: false,
+        };
+        m.insert(
+            "conditional".into(),
+            crate::engine::l5::conditional_view::rows(&entry.conditional, &shape).into(),
+        );
+        if rt.witnesses {
+            m.insert(
+                "conditionalWitnesses".into(),
+                crate::engine::l5::conditional_view::witnesses(&entry.conditional, &shape).into(),
+            );
+        }
     }
     Value::Object(m)
 }

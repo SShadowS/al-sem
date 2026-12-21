@@ -2289,13 +2289,36 @@ impl<'a> LiteralReach<'a> {
         model: &'a Model,
         kept_elsewhere: KeptElsewhere,
     ) -> Self {
+        Self::build(tree, model, kept_elsewhere, false)
+    }
+
+    /// ENG-762 stage (e): [`Self::new`] over CODE only: its walks never cross a configured
+    /// edge (`TreeConfigured::edges`), and a dispatcher's fact in an arm body
+    /// (`TreeConfigured::facts`) is no terminal. A filtered prove's slice and commit-between
+    /// read it, so a site they find is a code site; what runs only through a configured
+    /// dispatch weakens their answer instead (prove's conditional blockers, plan F3).
+    pub(crate) fn code_only(tree: &'a CapabilitySnapshot, model: &'a Model) -> Self {
+        Self::build(tree, model, KeptElsewhere::AnyExternal, true)
+    }
+
+    fn build(
+        tree: &'a CapabilitySnapshot,
+        model: &'a Model,
+        kept_elsewhere: KeptElsewhere,
+        code_only: bool,
+    ) -> Self {
         let _s = crate::engine::perf_trace::span("literal", "literal.build");
         let edges: &'a [SnapshotGraphEdge] = &tree.typed_edges;
         let facts: &'a [crate::engine::l5::snapshot::SnapshotCapabilityFact] =
             &tree.capability_facts;
         // The strings are borrowed from the rows' tables, which the rows of
         // `facts` keep alive for `'a`.
-        let terminals = TerminalFacts::new(facts);
+        let configured_facts = &tree.configured.facts;
+        let terminals = TerminalFacts::new_except(facts, |f| {
+            code_only
+                && !configured_facts.is_empty()
+                && configured_facts.contains(&crate::engine::l5::snapshot::configured_fact_key(f))
+        });
         let routines = &model.workspace.routines;
         let by_id: HashMap<&str, &ModelRoutine> =
             routines.iter().map(|r| (r.id.as_str(), r)).collect();
@@ -2483,7 +2506,10 @@ impl<'a> LiteralReach<'a> {
             .collect();
         let mut out: HashMap<&str, Vec<OutEdge>> = HashMap::new();
         let mut traps: HashMap<&str, Vec<(u32, TrapKind)>> = HashMap::new();
-        for e in edges {
+        for (i, e) in edges.iter().enumerate() {
+            if code_only && tree.configured.edges.contains(&i) {
+                continue;
+            }
             if let Some((from, to, site, binds)) = edge_parts(e) {
                 let list = out.entry(from).or_default();
                 if let Some(k) = edge_trap(
@@ -2611,7 +2637,7 @@ impl<'a> LiteralReach<'a> {
                 .any(|r| r.call_sites.iter().any(|c| c.checked_run))
         {
             reach.pending = Some(reach.build_pending_writes());
-            reach.commit_graph = CbGraph::of_tree(tree);
+            reach.commit_graph = CbGraph::of_walk(tree, code_only);
         }
         reach
     }

@@ -101,10 +101,16 @@ type Fact = crate::engine::l5::snapshot::SnapshotCapabilityFact;
 /// `prove … reaches-ui` counts it and the ordering engine no longer grades it as
 /// file I/O inside a transaction (it is not in `ORDERING_RELEVANT`).
 pub(crate) fn effect_type_of(fact: &Fact) -> Option<&'static str> {
-    if fact.op() == "open" && fact.resource_kind() == "ui" {
+    effect_type_of_op(fact.op(), fact.resource_kind())
+}
+
+/// [`effect_type_of`] by a fact's op and resource kind (ENG-762: the derived fold's
+/// `KIND_TYPES` bits read it too).
+pub(crate) fn effect_type_of_op(op: &str, resource_kind: &str) -> Option<&'static str> {
+    if op == "open" && resource_kind == "ui" {
         return Some("UI_HYPERLINK");
     }
-    map_op(fact.op())
+    map_op(op)
 }
 
 /// `resourceDisplayOf` (effect-taxonomy.ts).
@@ -112,8 +118,20 @@ fn resource_display_of(
     fact: &Fact,
     stable_id_to_display: &HashMap<String, String>,
 ) -> Option<String> {
-    let rid = fact.resource_id()?;
-    if fact.resource_kind() == "table" {
+    resource_display_by(
+        fact.resource_kind(),
+        fact.resource_id()?,
+        stable_id_to_display,
+    )
+}
+
+/// [`resource_display_of`] by resource kind and id (ENG-762: a conditional row's).
+fn resource_display_by(
+    kind: &str,
+    rid: &str,
+    stable_id_to_display: &HashMap<String, String>,
+) -> Option<String> {
+    if kind == "table" {
         let parts: Vec<&str> = rid.split('/').collect();
         if parts.len() == 3 && parts[1] == "table" {
             let stable = format!("{}:Table:{}", parts[0], parts[2]);
@@ -125,7 +143,7 @@ fn resource_display_of(
         }
         return None;
     }
-    if fact.resource_kind() == "event" {
+    if kind == "event" {
         let marker = "/event/";
         if let Some(idx) = rid.rfind(marker) {
             let name = &rid[idx + marker.len()..];
@@ -185,7 +203,7 @@ fn is_routine_stable_id(id: &str) -> bool {
     id.contains(ROUTINE_ID_SEPARATOR)
 }
 
-struct FingerprintIndexes<'a> {
+pub(crate) struct FingerprintIndexes<'a> {
     stable_id_to_display: HashMap<String, String>,
     routine_display_by_id: HashMap<String, String>,
     /// Per-from ordered edge bucket (source array order PRESERVED). ENG-117:
@@ -226,6 +244,17 @@ struct FingerprintIndexes<'a> {
     /// Rule B: every crossing by boundary identity (MCP output wave 2,
     /// W2-0a); empty off rule B.
     crossings: HashMap<String, Arc<Crossing>>,
+    /// ENG-762 stage (d): the tree's configured edges (`TreeConfigured::edges`, indices into
+    /// `typed_edges`). Every walk over `outgoing_edges` / `incoming_edges` and the crossings
+    /// is a CODE walk, so they leave these out; `None` when the tree has none.
+    configured_edges: Option<&'a std::collections::HashSet<usize>>,
+    /// ENG-762: the configured edges by `from`, read only by the conditional rows'
+    /// witnesses ([`conditional_effects`]).
+    configured_out: FxHashMap<&'a str, Vec<&'a SnapshotGraphEdge>>,
+    /// ENG-762: the dispatchers' direct facts at a configured site (`TreeConfigured::facts`),
+    /// by subject: left out of the three fact maps above (never a code row of the dispatcher,
+    /// never a carrier of a code row), read only by the conditional rows' witnesses.
+    configured_direct: HashMap<&'a str, Vec<&'a Fact>>,
 }
 
 impl FingerprintIndexes<'_> {
@@ -295,7 +324,17 @@ fn build_fingerprint_indexes_in(
     // incomingEdges[to] ← set of `from` ids — the reverse graph, built in the same pass.
     let mut outgoing_edges: FxHashMap<String, Vec<&SnapshotGraphEdge>> = FxHashMap::default();
     let mut incoming_edges: HashMap<String, Vec<String>> = HashMap::new();
-    for edge in snap.typed_edges.iter() {
+    // ENG-762: a configured edge is no step of a code walk; it is kept apart.
+    let configured_edges = &*snap.configured.edges;
+    let mut configured_out: FxHashMap<&str, Vec<&SnapshotGraphEdge>> = FxHashMap::default();
+    for (i, edge) in snap.typed_edges.iter().enumerate() {
+        if configured_edges.contains(&i) {
+            configured_out
+                .entry(edge_from(edge))
+                .or_default()
+                .push(edge);
+            continue;
+        }
         let from = edge_from(edge).to_string();
         outgoing_edges.entry(from.clone()).or_default().push(edge);
         if let Some(to) = edge_to(edge) {
@@ -314,7 +353,22 @@ fn build_fingerprint_indexes_in(
     let mut facts_by_routine: HashMap<String, Vec<&Fact>> = HashMap::new();
     let mut direct_facts_by_routine: HashMap<String, Vec<&Fact>> = HashMap::new();
     let mut direct_facts_by_op_kind: HashMap<(String, String), Vec<&Fact>> = HashMap::new();
+    let mut configured_direct: HashMap<&str, Vec<&Fact>> = HashMap::new();
     for fact in &snap.capability_facts {
+        // ENG-762: a dispatcher's fact at a configured site is no code row (F1).
+        if !snap.configured.facts.is_empty()
+            && fact.provenance() == "direct"
+            && snap
+                .configured
+                .facts
+                .contains(&crate::engine::l5::snapshot::configured_fact_key(fact))
+        {
+            configured_direct
+                .entry(fact.subject())
+                .or_default()
+                .push(fact);
+            continue;
+        }
         facts_by_routine
             .entry(fact.subject().to_string())
             .or_default()
@@ -387,6 +441,9 @@ fn build_fingerprint_indexes_in(
         boundary: boundary.rule(snap),
         boundary_displays: HashMap::new(),
         crossings: HashMap::new(),
+        configured_edges: (!configured_edges.is_empty()).then_some(configured_edges),
+        configured_out,
+        configured_direct,
     };
     if idx.boundary.is_some() {
         // MCP output wave 2 (W2-0a): the crossings, and from their targets
@@ -852,7 +909,11 @@ impl Crossing {
 /// by the identity [`boundary_terminal`] gives them.
 fn build_crossings(idx: &FingerprintIndexes) -> HashMap<String, Arc<Crossing>> {
     let mut by_id: HashMap<String, Vec<&SnapshotGraphEdge>> = HashMap::new();
-    for e in idx.typed_edges {
+    for (i, e) in idx.typed_edges.iter().enumerate() {
+        // ENG-762: a crossing is a step of a code path; a configured edge is none.
+        if idx.configured_edges.is_some_and(|c| c.contains(&i)) {
+            continue;
+        }
         if !idx.is_dependency(edge_from(e)) && edge_to(e).is_some_and(|t| idx.is_dependency(t)) {
             by_id
                 .entry(boundary_terminal(e, idx).0.id)
@@ -4491,6 +4552,458 @@ pub struct ProjectedHop {
     pub inner: QueryWitnessHop,
 }
 
+/// ENG-762 stage (d): one effect a root may have ONLY through a configured dispatch (its
+/// `TreeConfigured::rows` set, the derived store's `conditional_*_of`, already subtracted
+/// from its code row at effect identity; after the literal pass also the subtracted effects
+/// whose code rows it ruled out, [`promote_conditional`]). Never a code row (F1): it is kept apart from
+/// `effects`, and a reader may only weaken an answer with it.
+#[derive(Debug, Clone)]
+pub struct ConditionalEffect {
+    /// `DB_INSERT`, `DB_MODIFY`, `DB_DELETE`, `DB_READ`, `EVENT_PUBLISH`, `COMMIT`, `HTTP`,
+    /// `FILE`, or (stage e) a `cone_derived::KIND_TYPES` type (UI, errors, ...).
+    pub effect_type: &'static str,
+    /// The table or event id, or `checked-run` for a checked run's own commit (as its code
+    /// row's `detail.resourceId`); `None` for every resource-less type.
+    pub resource_id: Option<String>,
+    /// Stage (e): the table's or event's name, as a code row's `resourceDisplay` (prove
+    /// matches a question's name on it); `None` when not known.
+    pub resource_display: Option<String>,
+    /// F4: the root's code path to a dispatcher, the configured edge, then the target's code
+    /// path to a direct fact that is the effect (or, for a dispatcher's own fact in an arm
+    /// body, the code path to the dispatcher alone), projected. Not cut at rule B's
+    /// boundary: the configured edge, inside the dependency, is what the witness shows. Empty
+    /// when no witness was found.
+    pub via: Vec<QueryWitnessHop>,
+    /// The index in `via` of the configured edge; `None` for a dispatcher's own fact, or
+    /// when no witness was found.
+    pub configured_hop: Option<usize>,
+    /// The dispatcher the witness goes through (stable id); `None` when none was found.
+    pub dispatcher: Option<String>,
+    /// The fact's own anchor (its operation or call site); `None` when no witness was found.
+    pub evidence: Option<HopAnchor>,
+}
+
+impl ConditionalEffect {
+    /// The witness as a code row's path.
+    #[must_use]
+    pub fn hops(&self) -> Vec<ProjectedHop> {
+        self.via
+            .iter()
+            .map(|h| ProjectedHop { inner: h.clone() })
+            .collect()
+    }
+
+    /// The row every document's `conditional` list holds (stage f); `hops`: the witness in
+    /// the document's own hop shape. `configuredHop` is the index in it of the configured call.
+    /// A key with no value is left out; lines are 1-based.
+    #[must_use]
+    pub fn json(&self, hops: Vec<serde_json::Value>) -> serde_json::Value {
+        let mut v = serde_json::json!({"type": self.effect_type});
+        if let Some(id) = &self.resource_id {
+            v["resourceId"] = id.as_str().into();
+        }
+        if let Some(d) = &self.resource_display {
+            v["resourceDisplay"] = d.as_str().into();
+        }
+        if let Some(d) = &self.dispatcher {
+            v["dispatcher"] = d.as_str().into();
+            v["path"] = serde_json::json!({ "hops": hops });
+        }
+        if let Some(i) = self.configured_hop {
+            v["configuredHop"] = i.into();
+        }
+        if let Some(a) = &self.evidence {
+            v["evidence"] = serde_json::json!({"file": a.file});
+            if let Some(l) = a.line {
+                v["evidence"]["line"] = crate::engine::line_base::shown(l).into();
+            }
+        }
+        v
+    }
+}
+
+/// ENG-762 stage (e): the literal pass's last step over `entry`: each effect that the root's
+/// arms AND its code hold (`ConditionalSet::also_code`) becomes a conditional row, with its
+/// witness, when the pass ruled every code row of it out (no literal route runs it, or a trap
+/// catches it on every code route); otherwise the code row answers and it is dropped. So
+/// prove, digest and explain read one final list: subtracted before the pass alone, such an
+/// effect was in neither class, a false `no`. `escapes`: the error types caught on every code
+/// route but not through an arm; each is conditional, also when no arm holds an error of its
+/// own.
+///
+/// A code row ruled out only under the loaded-subscribers assumption (`FlowNotes::assumed`)
+/// still counts in prove's strict world (`prove::ruled_out`). Its effect is then in both
+/// lists: the code row answers there, and the conditional row can only block a `no`, never
+/// give one.
+///
+/// An effect with no code row in the entry (a commit that `[CommitBehavior]` suppresses on
+/// every code route) is promoted too: no code row answers for it. Reads are the exception:
+/// their rows exist only under `--include-reads`, so a read needs a ruled-out row.
+pub(crate) fn promote_conditional<'t>(
+    entry: &mut DigestEntryResult,
+    escapes: &[String],
+    snap: &'t CapabilitySnapshot,
+    idx: &std::sync::OnceLock<FingerprintIndexes<'t>>,
+) {
+    use crate::engine::l4::capability_cone::RUN_COMMIT;
+    use crate::engine::l4::cone_derived::{
+        KIND_TYPES, MAY_COMMIT, RUN_COMMITS, TOUCHES_FILE, TOUCHES_HTTP,
+    };
+    let none = crate::engine::l5::snapshot::ConditionalSet::default();
+    let also = snap
+        .configured
+        .conditional(&entry.routine_id)
+        .and_then(|s| s.also_code.as_deref())
+        .unwrap_or(&none);
+    // The entry's code rows of one effect: (any row, any that still answers).
+    let rows = |ty: &str, resource: Option<&str>| -> (bool, bool) {
+        let mut found = (false, false);
+        for e in entry.effects.iter().filter(|e| e.effect_type == ty) {
+            let detail = e
+                .detail
+                .iter()
+                .find(|(k, _)| k == "resourceId")
+                .map(|(_, v)| v.as_str());
+            let (same, dead) = match resource {
+                // A checked run's own commit is an effect of its own (`RUN_COMMITS`).
+                None => (ty != "COMMIT" || detail != Some(RUN_COMMIT), false),
+                // The class holds physical table effects only.
+                Some(_) if is_known_temp_state(e.temp_state.as_ref()) => (false, false),
+                Some(r) if e.boundary_group => (
+                    e.group_resources.iter().any(|(id, _)| id == r),
+                    e.dead_group_resources.iter().any(|id| id == r),
+                ),
+                Some(r) => (detail == Some(r), false),
+            };
+            if same {
+                let caught = matches!(
+                    e.flow_notes.as_ref().and_then(|n| n.trap.as_ref()),
+                    Some(crate::engine::l5::literal_reach::TrapVerdict::Caught(_))
+                );
+                found.0 = true;
+                found.1 |= !dead && !e.literal_unreachable && !caught;
+            }
+        }
+        found
+    };
+    let ruled_out = |ty: &str, resource: Option<&str>| !rows(ty, resource).1;
+    let mut promoted = crate::engine::l5::snapshot::ConditionalSet::default();
+    for (t, ops) in &also.writes {
+        let ops: Vec<&'static str> = ops
+            .iter()
+            .copied()
+            .filter(|op| ruled_out(map_op(op).unwrap_or("DB_WRITE"), Some(t)))
+            .collect();
+        if !ops.is_empty() {
+            promoted.writes.insert(t.clone(), ops);
+        }
+    }
+    promoted.reads = also
+        .reads
+        .iter()
+        .filter(|t| rows("DB_READ", Some(t)) == (true, false))
+        .cloned()
+        .collect();
+    promoted.events = also
+        .events
+        .iter()
+        .filter(|e| ruled_out("EVENT_PUBLISH", Some(e)))
+        .cloned()
+        .collect();
+    for (bit, ty) in [
+        (MAY_COMMIT, "COMMIT"),
+        (TOUCHES_HTTP, "HTTP"),
+        (TOUCHES_FILE, "FILE"),
+    ] {
+        if also.flags & bit != 0 && ruled_out(ty, None) {
+            promoted.flags |= bit;
+        }
+    }
+    if also.kinds & RUN_COMMITS != 0 && ruled_out("COMMIT", Some(RUN_COMMIT)) {
+        promoted.kinds |= RUN_COMMITS;
+    }
+    for (i, &ty) in KIND_TYPES.iter().enumerate() {
+        let held = also.kinds & (1 << i) != 0 || escapes.iter().any(|e| e == ty);
+        // Listed once: the fold's own conditional row of the type may be there already.
+        if held && ruled_out(ty, None) && !entry.conditional.iter().any(|c| c.effect_type == ty) {
+            promoted.kinds |= 1 << i;
+        }
+    }
+    if promoted == Default::default() {
+        return;
+    }
+    let idx = idx.get_or_init(|| build_fingerprint_indexes(snap));
+    let more = conditional_effects(snap, &entry.routine_id, &promoted, idx);
+    entry.conditional.extend(more);
+}
+
+/// ENG-762 stage (f): the conditional effects of each of `roots` that has any, by root, as
+/// the tree states them (no literal pass ran: `fingerprint` has none). Nothing is indexed
+/// when no root reaches a configured dispatcher.
+pub(crate) fn conditional_by_root<'r>(
+    snap: &CapabilitySnapshot,
+    roots: impl Iterator<Item = &'r str>,
+) -> HashMap<&'r str, Vec<ConditionalEffect>> {
+    let sets: Vec<_> = roots
+        .filter_map(|r| snap.configured.conditional(r).map(|s| (r, s)))
+        .collect();
+    if sets.is_empty() {
+        return HashMap::new();
+    }
+    let idx = build_fingerprint_indexes(snap);
+    sets.into_iter()
+        .map(|(r, set)| (r, conditional_effects(snap, r, set, &idx)))
+        .collect()
+}
+
+/// ENG-762 stage (d): `rid`'s conditional effects ([`ConditionalEffect`]), one per row of its
+/// conditional set (each write op, read, event, commit / HTTP / file flag), each with its
+/// witness (F4): the shortest path, by one breadth-first walk over (routine, crossed) states
+/// from `rid`, where a code edge keeps `crossed` and a configured edge sets it, to the first
+/// state that holds the effect: a crossed state's code direct fact, or any state's configured
+/// direct fact (a dispatcher's arm body). The set itself is the fold's; this only finds where.
+fn conditional_effects(
+    snap: &CapabilitySnapshot,
+    rid: &str,
+    set: &crate::engine::l5::snapshot::ConditionalSet,
+    idx: &FingerprintIndexes,
+) -> Vec<ConditionalEffect> {
+    use crate::engine::l4::capability_cone::RUN_COMMIT;
+    use crate::engine::l4::cone_derived::{
+        KIND_TYPES, MAY_COMMIT, RUN_COMMITS, TOUCHES_FILE, TOUCHES_HTTP, UNRESOLVED_READS,
+        UNRESOLVED_WRITE_KINDS,
+    };
+    type Matcher = Box<dyn Fn(&Fact) -> bool>;
+    let table = |op: &'static str, table: &str| -> Matcher {
+        let table = table.to_string();
+        Box::new(move |f: &Fact| {
+            f.op() == op
+                && f.resource_kind() == "table"
+                && f.resource_id() == Some(table.as_str())
+                && !f.is_known_temp()
+        })
+    };
+    let mut rows: Vec<(&'static str, Option<String>, Matcher)> = Vec::new();
+    for (t, ops) in &set.writes {
+        for &op in ops {
+            let ty = map_op(op).unwrap_or("DB_WRITE");
+            rows.push((ty, Some(t.clone()), table(op, t)));
+        }
+    }
+    for t in &set.reads {
+        rows.push(("DB_READ", Some(t.clone()), table("read", t)));
+    }
+    if set.kinds & UNRESOLVED_READS != 0 {
+        rows.push((
+            "DB_READ",
+            None,
+            Box::new(|f: &Fact| {
+                f.op() == "read"
+                    && f.resource_kind() == "table"
+                    && f.resource_id().is_none()
+                    && !f.is_known_temp()
+            }),
+        ));
+    }
+    for e in &set.events {
+        let e2 = e.clone();
+        rows.push((
+            "EVENT_PUBLISH",
+            Some(e.clone()),
+            Box::new(move |f: &Fact| {
+                f.op() == "publish"
+                    && f.resource_kind() == "event"
+                    && f.resource_id() == Some(e2.as_str())
+            }),
+        ));
+    }
+    // A `Commit()`, and a checked run's own commit, named as its code row is.
+    for (held, run) in [
+        (set.flags & MAY_COMMIT != 0, false),
+        (set.kinds & RUN_COMMITS != 0, true),
+    ] {
+        if held {
+            rows.push((
+                "COMMIT",
+                run.then(|| RUN_COMMIT.to_string()),
+                Box::new(move |f: &Fact| {
+                    f.op() == "commit"
+                        && f.resource_kind() == "transaction"
+                        && (f.resource_id() == Some(RUN_COMMIT)) == run
+                }),
+            ));
+        }
+    }
+    // sol r2 #1: a `[CommitBehavior(Error)]` on a route may turn the arm's `Commit()` into an
+    // error, as it splits a code row. Kept below only when the walk from `rid` (the arms'
+    // routes included) meets a routine that declares a behavior: one anywhere on them may
+    // apply, so the row may over-claim (it only ever blocks a `no`).
+    let commit_error_row =
+        (set.flags & MAY_COMMIT != 0 && !snap.commit_scopes.is_empty()).then_some(rows.len());
+    if commit_error_row.is_some() {
+        rows.push((
+            "ERROR_IMPLICIT",
+            None,
+            Box::new(|f: &Fact| {
+                f.op() == "commit"
+                    && f.resource_kind() == "transaction"
+                    && f.resource_id() != Some(RUN_COMMIT)
+            }),
+        ));
+    }
+    for (bit, kind, ty) in [
+        (TOUCHES_HTTP, "http", "HTTP"),
+        (TOUCHES_FILE, "file", "FILE"),
+    ] {
+        if set.flags & bit != 0 {
+            rows.push((
+                ty,
+                None,
+                Box::new(move |f: &Fact| f.resource_kind() == kind),
+            ));
+        }
+    }
+    // Stage (e): UI, errors, isolated storage, background tasks, telemetry, by type.
+    for (i, &ty) in KIND_TYPES.iter().enumerate() {
+        if set.kinds & (1 << i) != 0 {
+            // A write of this class names no table; the named ones are the rows above.
+            let no_table = UNRESOLVED_WRITE_KINDS.contains(&ty);
+            rows.push((
+                ty,
+                None,
+                Box::new(move |f: &Fact| {
+                    effect_type_of(f) == Some(ty) && !(no_table && f.resource_id().is_some())
+                }),
+            ));
+        }
+    }
+    if rows.is_empty() {
+        return Vec::new();
+    }
+
+    // One walk: every (routine, crossed) state reached, in breadth-first order, with its
+    // parent state and the edge from it.
+    type State<'s> = (&'s str, bool);
+    let mut parent: FxHashMap<State<'_>, Option<(State<'_>, &SnapshotGraphEdge)>> =
+        FxHashMap::default();
+    let mut order: Vec<State<'_>> = Vec::new();
+    let start: State<'_> = (rid, false);
+    parent.insert(start, None);
+    order.push(start);
+    let mut k = 0;
+    while k < order.len() {
+        let (u, crossed) = order[k];
+        k += 1;
+        let code = idx.outgoing_edges.get(u).into_iter().flatten();
+        let cfg = idx.configured_out.get(u).into_iter().flatten();
+        for (e, next_crossed) in code.map(|e| (*e, crossed)).chain(cfg.map(|e| (*e, true))) {
+            if !edge_has_hop(e) {
+                continue;
+            }
+            let Some(to) = edge_to(e) else {
+                continue;
+            };
+            let s = (to, next_crossed);
+            if let std::collections::hash_map::Entry::Vacant(v) = parent.entry(s) {
+                v.insert(Some(((u, crossed), e)));
+                order.push(s);
+            }
+        }
+    }
+    if let Some(i) = commit_error_row
+        && !order
+            .iter()
+            .any(|&(r, _)| snap.commit_scopes.get(r).is_some())
+    {
+        drop(rows.remove(i));
+    }
+
+    let root_display = idx
+        .routine_display_by_id
+        .get(rid)
+        .map_or(rid, String::as_str);
+    let none = Vec::new();
+    rows.into_iter()
+        .map(|(effect_type, resource_id, matches)| {
+            let found = order.iter().find_map(|&(u, crossed)| {
+                let own = idx.configured_direct.get(u).unwrap_or(&none);
+                let code = if crossed {
+                    idx.direct_facts_by_routine.get(u).unwrap_or(&none)
+                } else {
+                    &none
+                };
+                code.iter()
+                    .chain(own)
+                    .find(|f| matches(f))
+                    .map(|f| ((u, crossed), *f))
+            });
+            let resource_display = resource_id.as_deref().and_then(|r| {
+                let kind = if effect_type == "EVENT_PUBLISH" {
+                    "event"
+                } else {
+                    "table"
+                };
+                resource_display_by(kind, r, &idx.stable_id_to_display)
+            });
+            let mut out = ConditionalEffect {
+                effect_type,
+                resource_id,
+                resource_display,
+                via: Vec::new(),
+                configured_hop: None,
+                dispatcher: None,
+                evidence: None,
+            };
+            let Some((end, fact)) = found else {
+                return out;
+            };
+            let mut edges: Vec<&SnapshotGraphEdge> = Vec::new();
+            let mut cur = end;
+            while let Some(Some((p, e))) = parent.get(&cur) {
+                edges.push(*e);
+                cur = *p;
+            }
+            edges.reverse();
+            // The first configured edge on the path: where it leaves code.
+            out.configured_hop = edges.iter().position(|e| {
+                idx.configured_out
+                    .get(edge_from(e))
+                    .is_some_and(|l| l.iter().any(|c| std::ptr::eq(*c, *e)))
+            });
+            out.dispatcher = Some(match out.configured_hop {
+                Some(i) => edge_from(edges[i]).to_string(),
+                None => fact.subject().to_string(),
+            });
+            let mut hops: Vec<Rc<WitnessHop>> = edges
+                .iter()
+                .filter_map(|e| edge_to_hop(e, idx))
+                .map(Rc::new)
+                .collect();
+            let terminal = terminal_hop_from_fact(fact, idx);
+            if let WitnessHop::Terminal {
+                source_file,
+                line,
+                column,
+                ..
+            } = &terminal
+            {
+                out.evidence = hop_anchor(source_file, *line, *column);
+            }
+            hops.push(Rc::new(terminal));
+            out.via = project_path(
+                &WitnessPath {
+                    hops,
+                    ..WitnessPath::default()
+                },
+                rid,
+                root_display,
+                idx,
+            );
+            out
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct DigestEntryResult {
     pub routine_id: String,
@@ -4508,6 +5021,9 @@ pub struct DigestEntryResult {
     /// fix (an enum value's own implementation), sorted; empty before the
     /// pass. No open-world gap: the unresolved cone leaves them out too.
     pub literal_narrowed_sites: Vec<String>,
+    /// ENG-762: the cone's unresolved call sites that no code route from this root can run and
+    /// an arm's route can, sorted; empty when no configured dispatch is crossed.
+    pub arm_only_sites: Vec<String>,
     /// B4/L16: the commits the root reaches that run on no route as a
     /// commit, because a `[CommitBehavior]` on every route ignores them or
     /// turns them into an error ([`crate::engine::l5::commit_scope`]).
@@ -4519,6 +5035,9 @@ pub struct DigestEntryResult {
     /// calls it as a statement (`traps::try_root_assumption`). Set by the
     /// literal pass; false before it.
     pub try_root_refusal: bool,
+    /// ENG-762 stage (d): what the root may do only through a configured dispatch, with
+    /// witnesses ([`ConditionalEffect`]); never in `effects`. Not serialized.
+    pub conditional: Vec<ConditionalEffect>,
 }
 
 /// A commit that runs on no route as a commit (B4/L16): what happens to it
@@ -6478,14 +6997,24 @@ fn digest_one_root<'i>(
             }
         }
 
+        // ENG-762 stage (d): the conditional rows, apart from the code rows above. The
+        // ordering cell judges code rows only, and its snapshot composes none of them.
+        let conditional = (!ordering_witness_only)
+            .then(|| snap.configured.conditional(rid))
+            .flatten()
+            .map(|set| conditional_effects(snap, rid, set, idx))
+            .unwrap_or_default();
+
         Some(DigestEntryResult {
             routine_id: rid.to_string(),
             effects,
             partial_site_types: partial_site_types.into_iter().map(str::to_string).collect(),
             literal_dead_sites: Vec::new(),
             literal_narrowed_sites: Vec::new(),
+            arm_only_sites: Vec::new(),
             suppressed_commits: suppressed_commits.into_iter().collect(),
             try_root_refusal: false,
+            conditional,
         })
     }
 }
@@ -6765,9 +7294,11 @@ impl Serialize for ProjectionSer<'_> {
 }
 
 /// Compute the per-root digest effects for a resolved source-only workspace
-/// (S3 path — NO ordering engine; scopedGuarantees stay empty).
+/// (S3 path — NO ordering engine; scopedGuarantees stay empty). Code rows only, as its R4-F
+/// projection lists: `conditional` (ENG-762) is empty here whatever the root may do.
 pub fn compute_digest_effects(resolved: &Model) -> Vec<DigestEntryResult> {
-    let snap = compose_snapshot(resolved);
+    let mut snap = compose_snapshot(resolved);
+    snap.set_conditional(HashMap::new());
     let roots = reportable_roots(resolved);
     digest_query(&snap, &roots, None, None, false)
 }
@@ -6778,9 +7309,11 @@ pub fn compute_digest_effects(resolved: &Model) -> Vec<DigestEntryResult> {
 ///
 /// Used by R4-F tests and any caller that needs summaries. For the CLI-B digest pipeline
 /// use `compute_digest_effects_cli` instead (matches TS `runDigestPipeline` which does
-/// NOT pass routineReturnSummaries to digestQuery).
+/// NOT pass routineReturnSummaries to digestQuery). Code rows only, as
+/// [`compute_digest_effects`].
 pub fn compute_digest_effects_with_ordering(resolved: &Model) -> Vec<DigestEntryResult> {
-    let snap = compose_snapshot(resolved);
+    let mut snap = compose_snapshot(resolved);
+    snap.set_conditional(HashMap::new());
     let roots = reportable_roots(resolved);
     let summaries = crate::engine::return_summary::compute_return_summaries(
         &resolved.workspace.routines,
@@ -7590,6 +8123,11 @@ fn pub_idx_as_private<'i>(idx: &'i FingerprintIndexesPub<'_>) -> FingerprintInde
         boundary: idx.boundary,
         boundary_displays: idx.boundary_displays.clone(),
         crossings: idx.crossings.clone(),
+        // ENG-762: `idx` was built from the code walk's maps already; no conditional rows
+        // are read through it.
+        configured_edges: None,
+        configured_out: FxHashMap::default(),
+        configured_direct: HashMap::new(),
     }
 }
 
@@ -7806,6 +8344,7 @@ mod tests {
             extra: None,
             witness_first_hop_operation_id: None,
             witness_first_hop_event_id: None,
+            configured: false,
         }
         .into()
     }
@@ -7835,6 +8374,7 @@ mod tests {
             commit_scopes: Default::default(),
             extra_builtin_sites: Default::default(),
             unknown_code: Default::default(),
+            configured: Default::default(),
         }
     }
 

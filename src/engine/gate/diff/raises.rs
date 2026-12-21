@@ -1566,6 +1566,10 @@ mod tests {
             );
         }
         assert_eq!(row_state(CapabilityGainedWrite, "complete"), None);
+        // ENG-762: both sides still raise it.
+        for moved in [CapabilityMovedToConfiguredDispatch, CapabilityMovedToCode] {
+            assert_eq!(row_state(moved, "complete"), None);
+        }
     }
 
     /// The view's severity table (design §5): `--fail-on medium` fails on a

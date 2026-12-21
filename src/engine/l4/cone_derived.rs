@@ -36,6 +36,12 @@
 //!   - `event_publishes` — `op == "publish"` on `resource_kind == "event"` with a
 //!     `resource_id`. Backs `publishes_events_of`.
 //!
+//! ENG-762: the cone is the fold's graph `G'`, with the configured-dispatch edges cut, so a
+//! row is the routine's CODE cone. What it may reach only through a configured dispatch is
+//! kept beside the rows, one conditional set per dispatcher plus a reach bit per row
+//! ([`CONFIGURED_REACH`]), and subtracted from the code row on read
+//! (`conditional_*_of`). Every accessor without `conditional` in its name means code.
+//!
 //! ## Why the fold is byte-identical to the raw path
 //!
 //! `retag` (`capability_cone.rs`) rewrites ONLY `subject` / `provenance` / `via` /
@@ -95,9 +101,9 @@
 //!
 //! Four `BTreeSet`/`BTreeMap` per routine would be ~404k tree allocations. Instead
 //! the fold runs into reusable scratch `Vec`s, and each routine is frozen into
-//! sorted slices kept in four shared pools (a slice equal to an earlier routine's shares
+//! sorted slices kept in five shared pools (a slice equal to an earlier routine's shares
 //! its window, ENG-122); the per-routine [`ConeDerivedRow`]
-//! holds four `Range<u32>` + `flags` (~40 B). Resource ids are interned once
+//! holds five `Range<u32>` + `flags` + `kinds` (48 B). Resource ids are interned once
 //! workspace-wide ([`ResInterner`]) — the same CSR playbook `l4::effect_store`
 //! uses for db-effects. Interning ORDER never reaches output: every query resolves
 //! ids back to `String` and sorts by the resolved string, reproducing the
@@ -142,6 +148,68 @@ pub const MAY_PENDING_STORE_WRITE: u16 = 1 << 7;
 /// the fold never sets it; [`ConeDerivedStore::set_reach_flag`] sets it after the fold,
 /// over the cone's own edges (`capability_cone::compose_cone_over_graph_retained`).
 pub const MAY_PENDING_INCONSISTENT: u16 = 1 << 8;
+/// The fact bits: what a capability fact can set ([`Scratch::add`]), the reach bits left out.
+const FACT_FLAGS: u16 = MAY_PENDING_INCONSISTENT - 1;
+/// ENG-762: bits 9-15, one per configured dispatcher in the store's order (an eighth and
+/// later share bit 15, their sets unioned: an over-claim, sound for a conditional class).
+/// Set on every row whose routine reaches the dispatcher in the fold's graph `G'`
+/// ([`ConeDerivedStore::set_configured`]); like [`MAY_PENDING_INCONSISTENT`], no fact sets it.
+pub const CONFIGURED_REACH: u16 = !(MAY_PENDING_INCONSISTENT | (MAY_PENDING_INCONSISTENT - 1));
+
+/// ENG-762 stage (e): the effect types the row's other fields do not carry, one bit each
+/// (bit `i` = `KIND_TYPES[i]`) in a row's `kinds`, so the conditional class covers every
+/// effect type a prove or query question can ask about (UI, errors, isolated storage,
+/// background tasks, telemetry). The type is `digest::effect_type_of_op`'s, the one decider.
+///
+/// [`UNRESOLVED_WRITE_KINDS`] are the last three: a write that names no table (a `RecordRef`'s),
+/// not known to be temporary. It may be a write on any table; one that names its table is in
+/// the row's `physical_table_writes`.
+pub const KIND_TYPES: [&str; 15] = [
+    "UI_MESSAGE",
+    "UI_CONFIRM",
+    "UI_ERROR",
+    "UI_WINDOW_OPEN",
+    "UI_FILE_DIALOG",
+    "UI_HYPERLINK",
+    "UI_PROGRESS",
+    "ERROR_THROW",
+    "ERROR_IMPLICIT",
+    "ISOLATED_STORAGE",
+    "BACKGROUND_TASK",
+    "TELEMETRY",
+    "DB_INSERT",
+    "DB_MODIFY",
+    "DB_DELETE",
+];
+
+/// The [`KIND_TYPES`] that mean a write on a table not resolved.
+pub const UNRESOLVED_WRITE_KINDS: [&str; 3] = ["DB_INSERT", "DB_MODIFY", "DB_DELETE"];
+
+/// The `kinds` bit past [`KIND_TYPES`]: a checked run's own commit (`RUN_COMMIT`), which
+/// [`MAY_COMMIT`] leaves out (d34, d35). A digest and `prove … may-commit` count it, so the
+/// conditional class must know it.
+pub const RUN_COMMITS: u32 = 1 << 15;
+const _: () = assert!(KIND_TYPES.len() <= 15);
+/// The `kinds` bit of a read on a table not resolved (a `RecordRef`'s), not known to be
+/// temporary; one that names its table is in the row's `physical_table_reads`. A bit of its own:
+/// only a digest with `--include-reads` has such a code row, so it is no [`KIND_TYPES`] entry.
+pub const UNRESOLVED_READS: u32 = 1 << 16;
+
+/// The [`UNRESOLVED_WRITE_KINDS`] bits.
+fn unresolved_write_bits() -> u32 {
+    KIND_TYPES
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| UNRESOLVED_WRITE_KINDS.contains(k))
+        .fold(0, |bits, (i, _)| bits | 1 << i)
+}
+
+/// The [`KIND_TYPES`] bit of a fact, 0 for every other type.
+fn kind_bit(f: &CapabilityFact) -> u32 {
+    crate::engine::l5::digest::effect_type_of_op(f.op, f.resource_kind)
+        .and_then(|t| KIND_TYPES.iter().position(|k| *k == t))
+        .map_or(0, |i| 1 << i)
+}
 
 /// `op == "insert"`.
 pub const OP_INSERT: u8 = 1 << 0;
@@ -151,7 +219,7 @@ pub const OP_MODIFY: u8 = 1 << 1;
 pub const OP_DELETE: u8 = 1 << 2;
 /// ENG-464: an `insert` whose key the platform generates fresh
 /// (`capability_cone::fact_inserts_fresh_platform_key`). Decoded as `insert`; only d44 reads
-/// it apart ([`ConeDerivedStore::fresh_key_insert_only_tables_of`]).
+/// it apart ([`CodeCone::fresh_key_insert_only_tables_of`]).
 pub const OP_INSERT_FRESH: u8 = 1 << 3;
 
 /// The table-write op bit for `op`, or `None` when `op` is not a write
@@ -512,14 +580,16 @@ impl ResInterner {
 // The per-routine row + the pooled store.
 // ---------------------------------------------------------------------------
 
-/// One routine's derived cone: presence flags + four `Range<u32>` windows into
+/// One routine's derived cone: presence flags + five `Range<u32>` windows into
 /// the owning [`ConeDerivedStore`]'s pools. Meaningless without its store.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConeDerivedRow {
     /// OR-merged presence bits ([`TOUCHES_TABLE`] / [`MAY_COMMIT`] /
     /// [`TOUCHES_HTTP`] / [`TOUCHES_FILE`] / ...). ENG-480: a `u16`, as bits 0-7 were full;
-    /// the row stays 36 bytes (four `Range<u32>` set its alignment).
+    /// the row is 48 bytes (five `Range<u32>`, `kinds`, and this with its padding).
     pub flags: u16,
+    /// ENG-762 stage (e): OR-merged [`KIND_TYPES`] bits, [`RUN_COMMITS`] and [`UNRESOLVED_READS`].
+    pub kinds: u32,
     /// Window into `writes_all_pool` — sorted, deduped [`ResId`]s.
     pub table_writes_all: Range<u32>,
     /// Window into `phys_writes_pool` — sorted, deduped `(ResId, op-mask)`.
@@ -528,6 +598,10 @@ pub struct ConeDerivedRow {
     pub physical_table_reads: Range<u32>,
     /// Window into `events_pool` — sorted, deduped [`ResId`]s.
     pub event_publishes: Range<u32>,
+    /// ENG-762: window into `phys_renames_pool` — sorted, deduped [`ResId`]s: the physical
+    /// tables renamed. Apart from the writes (`write_op_bit` knows no rename, and no detector
+    /// reads one); only the conditional class reads it ([`ArmsCone::x_physical_renames`]).
+    pub physical_table_renames: Range<u32>,
 }
 
 /// The row every routine WITHOUT a folded row reads as: no flags, no ids. A
@@ -536,10 +610,12 @@ pub struct ConeDerivedRow {
 /// predicate falls through to the coverage arm).
 static EMPTY_ROW: ConeDerivedRow = ConeDerivedRow {
     flags: 0,
+    kinds: 0,
     table_writes_all: 0..0,
     physical_table_writes: 0..0,
     physical_table_reads: 0..0,
     event_publishes: 0..0,
+    physical_table_renames: 0..0,
 };
 
 /// The workspace-wide derived cone substrate: one row per routine plus the shared
@@ -552,7 +628,88 @@ pub struct ConeDerivedStore {
     phys_writes_pool: Vec<(ResId, u8)>,
     phys_reads_pool: Vec<ResId>,
     events_pool: Vec<ResId>,
+    phys_renames_pool: Vec<ResId>,
     rows: HashMap<String, ConeDerivedRow>,
+    /// ENG-762: each configured dispatcher's conditional set `X` (in this store's ids), by
+    /// its reach bit; set whole after every fold ([`Self::set_configured`]).
+    configured: Vec<ConfiguredSet>,
+}
+
+/// ENG-762: one configured dispatcher's conditional set `X`, frozen: the union of its
+/// configured targets' code rows (fact bits only) and its own configured direct facts.
+#[derive(Debug)]
+struct ConfiguredSet {
+    /// The dispatcher's routine id (the first, when several share `bit`).
+    dispatcher: String,
+    /// Its bit in [`CONFIGURED_REACH`].
+    bit: u16,
+    x: FoldedRow,
+}
+
+/// ENG-762: a routine's facts by CODE only ([`ConeDerivedStore::code_only`]): what a
+/// configured dispatch may add is not in any answer here.
+#[derive(Debug, Clone, Copy)]
+pub struct CodeCone<'a> {
+    store: &'a ConeDerivedStore,
+}
+
+/// ENG-762: what a routine may do ONLY through a configured dispatch. It is reached only as
+/// the second part of [`CodeAndArms`], so it never reads as the whole answer.
+#[derive(Debug, Clone, Copy)]
+pub struct ArmsCone<'a> {
+    store: &'a ConeDerivedStore,
+}
+
+/// ENG-762: both parts side by side ([`ConeDerivedStore::code_and_arms`]).
+#[derive(Debug, Clone, Copy)]
+pub struct CodeAndArms<'a> {
+    pub code: CodeCone<'a>,
+    pub arms: ArmsCone<'a>,
+}
+
+/// ENG-762: a routine's physical table effects, code and arms ([`CodeAndArms::union_of`]).
+#[derive(Debug, Default, Clone)]
+pub(crate) struct WithArms {
+    /// Each table written, with whether every write of it is a fresh-key insert
+    /// ([`CodeCone::fresh_key_insert_only_tables_of`]'s rule).
+    pub physical_writes: BTreeMap<String, bool>,
+    pub physical_reads: BTreeSet<String>,
+}
+
+/// ENG-762: which side of a routine's code row a read of its conditional set `X` takes, at
+/// effect identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum XPart {
+    /// `X \ code(r)`: what only a configured dispatch does.
+    OnlyX,
+    /// `X` and `code(r)`: what the subtraction takes out. A later pass may rule the code
+    /// half out (`digest::promote_conditional`).
+    AlsoCode,
+}
+
+impl XPart {
+    fn keeps(self, in_code: bool) -> bool {
+        in_code == (self == XPart::AlsoCode)
+    }
+
+    fn of_bits(self, x: u32, code: u32) -> u32 {
+        match self {
+            XPart::OnlyX => x & !code,
+            XPart::AlsoCode => x & code,
+        }
+    }
+}
+
+/// ENG-762: what [`ConeDerivedStore::set_configured`] folds for one dispatcher, already
+/// closed over the dispatchers its targets reach (`capability_cone::apply_configured_overlay`).
+pub(crate) struct ConfiguredInput<'a> {
+    pub(crate) dispatcher: String,
+    /// The configured targets whose code rows `X` unions.
+    pub(crate) targets: Vec<&'a str>,
+    /// The dispatchers' own configured direct facts.
+    pub(crate) own: Vec<&'a CapabilityFact>,
+    /// Every routine that reaches the dispatcher in `G'`, the dispatcher included.
+    pub(crate) reach: std::collections::HashSet<&'a str>,
 }
 
 /// ENG-122: a window's content hash -> the windows with that hash. FxHash (TLS-66): the ids
@@ -690,10 +847,13 @@ impl ConeDerivedStore {
             phys_writes_pool,
             phys_reads_pool,
             events_pool,
+            phys_renames_pool,
             rows,
+            configured,
         } = self;
         vec![
             ("det.cone_derived.rows", Box::new(rows)),
+            ("det.cone_derived.configured", Box::new(configured)),
             (
                 "det.cone_derived.writes_all_pool",
                 Box::new(writes_all_pool),
@@ -707,6 +867,10 @@ impl ConeDerivedStore {
                 Box::new(phys_reads_pool),
             ),
             ("det.cone_derived.events_pool", Box::new(events_pool)),
+            (
+                "det.cone_derived.phys_renames_pool",
+                Box::new(phys_renames_pool),
+            ),
             ("det.cone_derived.interner", Box::new(interner)),
         ]
     }
@@ -733,14 +897,17 @@ impl ConeDerivedStore {
         let physical_table_writes = append(&mut self.phys_writes_pool, &row.phys_writes);
         let physical_table_reads = append(&mut self.phys_reads_pool, &row.phys_reads);
         let event_publishes = append(&mut self.events_pool, &row.events);
+        let physical_table_renames = append(&mut self.phys_renames_pool, &row.phys_renames);
         self.rows.insert(
             routine_id,
             ConeDerivedRow {
                 flags: row.flags,
+                kinds: row.kinds,
                 table_writes_all,
                 physical_table_writes,
                 physical_table_reads,
                 event_publishes,
+                physical_table_renames,
             },
         );
     }
@@ -756,8 +923,24 @@ impl ConeDerivedStore {
         }
     }
 
-    /// This routine's row, or the empty row when it has none.
-    pub fn row(&self, routine_id: &str) -> &ConeDerivedRow {
+    /// ENG-762: the facts by code only. THE rule for choosing: what a reader needs to HAPPEN is
+    /// judged on this; what it needs NOT to happen, and any answer of "no" or "none", is judged
+    /// on [`Self::code_and_arms`], because a configured dispatch may do it. The store itself
+    /// answers no question about a routine's facts, so each reader states its choice.
+    pub fn code_only(&self) -> CodeCone<'_> {
+        CodeCone { store: self }
+    }
+
+    /// ENG-762: the facts by code and those only a configured dispatch adds, side by side.
+    pub fn code_and_arms(&self) -> CodeAndArms<'_> {
+        CodeAndArms {
+            code: self.code_only(),
+            arms: ArmsCone { store: self },
+        }
+    }
+
+    /// This routine's CODE row, or the empty row when it has none.
+    fn code_row(&self, routine_id: &str) -> &ConeDerivedRow {
         self.rows.get(routine_id).unwrap_or(&EMPTY_ROW)
     }
 
@@ -800,11 +983,6 @@ impl ConeDerivedStore {
     // 1 157 of 4 842 DO routines (23.9 %) and 16 906 of 100 941 8020 routines
     // (16.7 %). See `.superpowers/sdd/scope-routine-id-collision.md`.
 
-    /// This routine's presence flags.
-    pub fn flags_of(&self, routine_id: &str) -> u16 {
-        self.row(routine_id).flags
-    }
-
     /// ENG-480: set `bit` on every row of `reach` and clear it on every other row (a resident
     /// fold copies rows with their old bits, so the bit is recomputed whole). For a presence bit
     /// no capability fact stands for ([`MAY_PENDING_INCONSISTENT`]), set after the fold over the
@@ -819,33 +997,316 @@ impl ConeDerivedStore {
         }
     }
 
+    /// ENG-762: set the configured dispatchers' conditional sets, replacing any (a resident
+    /// fold copies rows with their old bits, so the bits are recomputed whole): each input's
+    /// `X` is folded from its targets' rows (fact bits only) and its own facts, and its bit is
+    /// set on every row of its reach and cleared on every other row. The rows themselves stay
+    /// CODE ([`Self::code_only`]).
+    pub(crate) fn set_configured(&mut self, inputs: Vec<ConfiguredInput<'_>>) {
+        self.configured.clear();
+        for row in self.rows.values_mut() {
+            row.flags &= !CONFIGURED_REACH;
+        }
+        for (i, input) in inputs.into_iter().enumerate() {
+            let bit = 1u16 << (9 + i.min(6));
+            let mut x = Scratch::default();
+            for t in &input.targets {
+                let r = self.code_row(t);
+                x.flags |= r.flags & FACT_FLAGS;
+                x.kinds |= r.kinds;
+                x.writes_all
+                    .extend_from_slice(window(&self.writes_all_pool, &r.table_writes_all));
+                x.phys_writes
+                    .extend_from_slice(window(&self.phys_writes_pool, &r.physical_table_writes));
+                x.phys_reads
+                    .extend_from_slice(window(&self.phys_reads_pool, &r.physical_table_reads));
+                x.events
+                    .extend_from_slice(window(&self.events_pool, &r.event_publishes));
+                x.phys_renames
+                    .extend_from_slice(window(&self.phys_renames_pool, &r.physical_table_renames));
+            }
+            for f in &input.own {
+                x.add(&mut self.interner, f);
+            }
+            if let Some(shared) = self.configured.iter_mut().find(|s| s.bit == bit) {
+                x.or_row(&shared.x);
+                shared.x = x.folded();
+            } else {
+                self.configured.push(ConfiguredSet {
+                    dispatcher: input.dispatcher,
+                    bit,
+                    x: x.folded(),
+                });
+            }
+            for (id, row) in &mut self.rows {
+                if input.reach.contains(id.as_str()) {
+                    row.flags |= bit;
+                }
+            }
+        }
+    }
+
+    /// ENG-762: `X` for `routine_id`: the union of the conditional sets of the dispatchers it
+    /// reaches (`cond(r) = reachD(r) ? X \ code(r) : {}`, before the subtraction). One
+    /// dispatcher's set is borrowed; two or more are folded together.
+    fn conditional_x(&self, routine_id: &str) -> Option<std::borrow::Cow<'_, FoldedRow>> {
+        use std::borrow::Cow;
+        let mut sets = self.sets_reached(routine_id);
+        let first = sets.next()?;
+        let Some(second) = sets.next() else {
+            return Some(Cow::Borrowed(first));
+        };
+        let mut x = Scratch::default();
+        for s in [first, second].into_iter().chain(sets) {
+            x.or_row(s);
+        }
+        Some(Cow::Owned(x.folded()))
+    }
+
+    /// The conditional sets of the dispatchers `routine_id` reaches.
+    fn sets_reached(&self, routine_id: &str) -> impl Iterator<Item = &FoldedRow> {
+        let bits = self.code_row(routine_id).flags & CONFIGURED_REACH;
+        self.configured
+            .iter()
+            .filter(move |s| bits & s.bit != 0)
+            .map(|s| &s.x)
+    }
+}
+
+impl<'a> ArmsCone<'a> {
+    /// ENG-762: whether `routine_id` reaches a configured dispatcher in `G'` (its conditional
+    /// class may be non-empty).
+    pub fn reaches_configured_dispatch(self, routine_id: &str) -> bool {
+        self.store.code_row(routine_id).flags & CONFIGURED_REACH != 0
+    }
+
+    /// ENG-762: the configured dispatchers `routine_id` reaches in `G'`, by routine id.
+    pub fn configured_dispatchers_of(self, routine_id: &str) -> Vec<&'a str> {
+        let bits = self.store.code_row(routine_id).flags & CONFIGURED_REACH;
+        self.store
+            .configured
+            .iter()
+            .filter(|s| bits & s.bit != 0)
+            .map(|s| s.dispatcher.as_str())
+            .collect()
+    }
+
+    /// ENG-762: the presence bits ([`MAY_COMMIT`], [`TOUCHES_HTTP`], ...) `routine_id` may
+    /// set only through a configured dispatch: `X`'s fact bits not in its code row. Never
+    /// [`MAY_PENDING_INCONSISTENT`] (that reach is code-only on purpose).
+    pub fn conditional_flags_of(self, routine_id: &str) -> u16 {
+        self.x_flags(routine_id, XPart::OnlyX)
+    }
+
+    /// `X`'s fact bits for `routine_id` on one side of its code row ([`XPart`]).
+    pub(crate) fn x_flags(self, routine_id: &str, part: XPart) -> u16 {
+        let x = self
+            .store
+            .sets_reached(routine_id)
+            .fold(0, |bits, x| bits | x.flags);
+        let code = self.store.code_row(routine_id).flags;
+        part.of_bits(u32::from(x & FACT_FLAGS), u32::from(code)) as u16
+    }
+
+    /// ENG-762 stage (e): the [`KIND_TYPES`] bits `routine_id` may set only through a
+    /// configured dispatch: `X`'s kinds not in its code row (the subtraction is by effect
+    /// type, the identity of a resource-less effect); or the other side ([`XPart`]). A write
+    /// or read on a table not resolved is never subtracted: two of them need not touch the same
+    /// table (a code one behind a field guard may be ruled out for the table asked about).
+    pub(crate) fn x_kinds(self, routine_id: &str, part: XPart) -> u32 {
+        let never = unresolved_write_bits() | UNRESOLVED_READS;
+        let code = self.store.code_row(routine_id).kinds & !never;
+        let x = self
+            .store
+            .sets_reached(routine_id)
+            .fold(0, |bits, x| bits | x.kinds);
+        part.of_bits(x, code)
+    }
+
+    /// ENG-762: the PHYSICAL tables `routine_id` may write only through a configured dispatch,
+    /// each with its conditional ops (d44's op order): the subtraction is at effect identity,
+    /// op + table + temp class, never by table alone. A table the code writes physically by
+    /// one op keeps the other ops conditional; a code write that is known temporary hides no
+    /// physical conditional write; an insert of any kind covers both insert kinds.
+    pub fn conditional_physical_writes_of(
+        self,
+        routine_id: &str,
+    ) -> BTreeMap<String, Vec<&'static str>> {
+        self.x_physical_writes(routine_id, XPart::OnlyX)
+    }
+
+    /// `X`'s physical writes for `routine_id` on one side of its code row ([`XPart`]).
+    pub(crate) fn x_physical_writes(
+        self,
+        routine_id: &str,
+        part: XPart,
+    ) -> BTreeMap<String, Vec<&'static str>> {
+        let store = self.store;
+        let Some(x) = store.conditional_x(routine_id) else {
+            return BTreeMap::new();
+        };
+        let code = window(
+            &store.phys_writes_pool,
+            &store.code_row(routine_id).physical_table_writes,
+        );
+        const INSERTS: u8 = OP_INSERT | OP_INSERT_FRESH;
+        x.phys_writes
+            .iter()
+            .filter_map(|&(id, mask)| {
+                let mut code_mask = code
+                    .binary_search_by_key(&id, |&(c, _)| c)
+                    .map_or(0, |i| code[i].1);
+                if code_mask & INSERTS != 0 {
+                    code_mask |= INSERTS;
+                }
+                let left = match part {
+                    XPart::OnlyX => mask & !code_mask,
+                    XPart::AlsoCode => mask & code_mask,
+                };
+                (left != 0).then(|| (store.interner.resolve(id).to_string(), decode_op_mask(left)))
+            })
+            .collect()
+    }
+
+    /// ENG-762: the PHYSICAL tables `routine_id` may read only through a configured dispatch
+    /// (`X`'s physical reads not in its code row), sorted.
+    pub fn conditional_physical_reads_of(self, routine_id: &str) -> Vec<String> {
+        self.x_physical_reads(routine_id, XPart::OnlyX)
+    }
+
+    /// `X`'s physical reads for `routine_id` on one side of its code row ([`XPart`]).
+    pub(crate) fn x_physical_reads(self, routine_id: &str, part: XPart) -> Vec<String> {
+        let store = self.store;
+        let Some(x) = store.conditional_x(routine_id) else {
+            return Vec::new();
+        };
+        let code = window(
+            &store.phys_reads_pool,
+            &store.code_row(routine_id).physical_table_reads,
+        );
+        let left: Vec<ResId> = x
+            .phys_reads
+            .iter()
+            .copied()
+            .filter(|id| part.keeps(code.binary_search(id).is_ok()))
+            .collect();
+        store.resolve_sorted(&left)
+    }
+
+    /// `X`'s physical renames for `routine_id` on one side of its code row ([`XPart`]),
+    /// sorted: apart from [`Self::x_physical_writes`], whose readers know no rename.
+    pub(crate) fn x_physical_renames(self, routine_id: &str, part: XPart) -> Vec<String> {
+        let store = self.store;
+        let Some(x) = store.conditional_x(routine_id) else {
+            return Vec::new();
+        };
+        let code = window(
+            &store.phys_renames_pool,
+            &store.code_row(routine_id).physical_table_renames,
+        );
+        let left: Vec<ResId> = x
+            .phys_renames
+            .iter()
+            .copied()
+            .filter(|id| part.keeps(code.binary_search(id).is_ok()))
+            .collect();
+        store.resolve_sorted(&left)
+    }
+
+    /// ENG-762: the events `routine_id` may publish only through a configured dispatch,
+    /// sorted.
+    pub fn conditional_events_of(self, routine_id: &str) -> Vec<String> {
+        self.x_events(routine_id, XPart::OnlyX)
+    }
+
+    /// `X`'s published events for `routine_id` on one side of its code row ([`XPart`]).
+    pub(crate) fn x_events(self, routine_id: &str, part: XPart) -> Vec<String> {
+        let store = self.store;
+        let Some(x) = store.conditional_x(routine_id) else {
+            return Vec::new();
+        };
+        let code = window(
+            &store.events_pool,
+            &store.code_row(routine_id).event_publishes,
+        );
+        let left: Vec<ResId> = x
+            .events
+            .iter()
+            .copied()
+            .filter(|id| part.keeps(code.binary_search(id).is_ok()))
+            .collect();
+        store.resolve_sorted(&left)
+    }
+}
+
+impl CodeAndArms<'_> {
+    /// ENG-762: what `routine_id` may do by code OR through a configured dispatch (its code
+    /// row and `X`), for a reader that needs a table NOT to be touched ("does not write", "no
+    /// other writer"; the rule: [`ConeDerivedStore::code_only`]).
+    pub(crate) fn union_of(self, routine_id: &str) -> WithArms {
+        let store = self.code.store;
+        let code = window(
+            &store.phys_writes_pool,
+            &store.code_row(routine_id).physical_table_writes,
+        );
+        let x = store.conditional_x(routine_id);
+        let mut masks: BTreeMap<String, u8> = BTreeMap::new();
+        for &(id, mask) in code
+            .iter()
+            .chain(x.iter().flat_map(|x| x.phys_writes.iter()))
+        {
+            *masks
+                .entry(store.interner.resolve(id).to_string())
+                .or_default() |= mask;
+        }
+        WithArms {
+            physical_writes: masks
+                .into_iter()
+                .map(|(t, mask)| (t, mask == OP_INSERT_FRESH))
+                .collect(),
+            physical_reads: self
+                .code
+                .physical_table_reads_of(routine_id)
+                .into_iter()
+                .chain(self.arms.conditional_physical_reads_of(routine_id))
+                .collect(),
+        }
+    }
+}
+
+impl<'a> CodeCone<'a> {
+    /// This routine's presence flags.
+    pub fn flags_of(self, routine_id: &str) -> u16 {
+        self.store.code_row(routine_id).flags
+    }
+
     /// Any reachable `resource_kind == "table"` fact (the Yes arm of
     /// `touches_db_of`).
-    pub fn touches_table(&self, routine_id: &str) -> bool {
+    pub fn touches_table(self, routine_id: &str) -> bool {
         self.flags_of(routine_id) & TOUCHES_TABLE != 0
     }
 
     /// ⟨issue 100⟩ Any reachable fact passing [`fact_sets_physical_table_bit`]
     /// (the Yes arm of `touches_physical_table_of`) — d2's pruning bit.
-    pub fn touches_physical_table(&self, routine_id: &str) -> bool {
+    pub fn touches_physical_table(self, routine_id: &str) -> bool {
         self.flags_of(routine_id) & TOUCHES_PHYSICAL_TABLE != 0
     }
 
     /// Any reachable `commit` on `transaction` (the Yes arm of `may_commit`).
-    pub fn may_commit_flag(&self, routine_id: &str) -> bool {
+    pub fn may_commit_flag(self, routine_id: &str) -> bool {
         self.flags_of(routine_id) & MAY_COMMIT != 0
     }
 
     /// Any reachable http/file fact — d48's `routine_touches_external_io`.
-    pub fn touches_io(&self, routine_id: &str) -> bool {
+    pub fn touches_io(self, routine_id: &str) -> bool {
         self.flags_of(routine_id) & (TOUCHES_HTTP | TOUCHES_FILE) != 0
     }
 
     /// Sorted + deduped written TableIds, temp-INCLUSIVE (`writes_tables_of`).
-    pub fn writes_tables_of(&self, routine_id: &str) -> Vec<String> {
-        self.resolve_sorted(window(
-            &self.writes_all_pool,
-            &self.row(routine_id).table_writes_all,
+    pub fn writes_tables_of(self, routine_id: &str) -> Vec<String> {
+        self.store.resolve_sorted(window(
+            &self.store.writes_all_pool,
+            &self.store.code_row(routine_id).table_writes_all,
         ))
     }
 
@@ -859,21 +1320,21 @@ impl ConeDerivedStore {
     /// replaced it — GATES read the PHYSICAL count (`d8.rs:41`, `d50.rs:82`),
     /// WITNESS sets read the INCLUSIVE one (`d2.rs:425`, and `transaction_spans`
     /// :160, which backs d50's `affectedTables`).
-    pub fn writes_tables_count_of(&self, routine_id: &str) -> usize {
-        let r = &self.row(routine_id).table_writes_all;
+    pub fn writes_tables_count_of(self, routine_id: &str) -> usize {
+        let r = &self.store.code_row(routine_id).table_writes_all;
         (r.end - r.start) as usize
     }
 
     /// Sorted + deduped PHYSICAL (non-known-temp) written TableIds
     /// (`writes_physical_tables_of`).
-    pub fn writes_physical_tables_of(&self, routine_id: &str) -> Vec<String> {
+    pub fn writes_physical_tables_of(self, routine_id: &str) -> Vec<String> {
         let ids = window(
-            &self.phys_writes_pool,
-            &self.row(routine_id).physical_table_writes,
+            &self.store.phys_writes_pool,
+            &self.store.code_row(routine_id).physical_table_writes,
         );
         let mut out: Vec<String> = ids
             .iter()
-            .map(|(id, _)| self.interner.resolve(*id).to_string())
+            .map(|(id, _)| self.store.interner.resolve(*id).to_string())
             .collect();
         out.sort();
         out
@@ -884,24 +1345,24 @@ impl ConeDerivedStore {
     /// (`freeze_masked` merges masks for equal ids), so its length IS the
     /// distinct-table count. ⟨C1 Task 2 fix M2⟩ For callers (d8) that only
     /// need the count.
-    pub fn writes_physical_tables_count_of(&self, routine_id: &str) -> usize {
-        let r = &self.row(routine_id).physical_table_writes;
+    pub fn writes_physical_tables_count_of(self, routine_id: &str) -> usize {
+        let r = &self.store.code_row(routine_id).physical_table_writes;
         (r.end - r.start) as usize
     }
 
     /// Sorted + deduped PHYSICAL (non-known-temp) READ TableIds — d44's read set.
-    pub fn physical_table_reads_of(&self, routine_id: &str) -> Vec<String> {
-        self.resolve_sorted(window(
-            &self.phys_reads_pool,
-            &self.row(routine_id).physical_table_reads,
+    pub fn physical_table_reads_of(self, routine_id: &str) -> Vec<String> {
+        self.store.resolve_sorted(window(
+            &self.store.phys_reads_pool,
+            &self.store.code_row(routine_id).physical_table_reads,
         ))
     }
 
     /// Sorted + deduped published EventIds (`publishes_events_of`).
-    pub fn publishes_events_of(&self, routine_id: &str) -> Vec<String> {
-        self.resolve_sorted(window(
-            &self.events_pool,
-            &self.row(routine_id).event_publishes,
+    pub fn publishes_events_of(self, routine_id: &str) -> Vec<String> {
+        self.store.resolve_sorted(window(
+            &self.store.events_pool,
+            &self.store.code_row(routine_id).event_publishes,
         ))
     }
 
@@ -916,20 +1377,20 @@ impl ConeDerivedStore {
     /// Base App run through the `String` variant, one fresh `Vec<String>` per
     /// visited routine, every element of which went straight into a
     /// `BTreeSet<String>` and was dropped.
-    pub fn writes_table_ids_of(&self, routine_id: &str) -> &[ResId] {
+    pub fn writes_table_ids_of(self, routine_id: &str) -> &'a [ResId] {
         window(
-            &self.writes_all_pool,
-            &self.row(routine_id).table_writes_all,
+            &self.store.writes_all_pool,
+            &self.store.code_row(routine_id).table_writes_all,
         )
     }
 
     /// The routine's PHYSICAL written-TableId window as interned ids (the ids of
     /// [`Self::writes_physical_tables_of`], same interner as
     /// [`Self::writes_table_ids_of`]). For span-level physical unions.
-    pub fn physical_write_ids_of(&self, routine_id: &str) -> impl Iterator<Item = ResId> + '_ {
+    pub fn physical_write_ids_of(self, routine_id: &str) -> impl Iterator<Item = ResId> + use<'a> {
         window(
-            &self.phys_writes_pool,
-            &self.row(routine_id).physical_table_writes,
+            &self.store.phys_writes_pool,
+            &self.store.code_row(routine_id).physical_table_writes,
         )
         .iter()
         .map(|(id, _)| *id)
@@ -937,36 +1398,27 @@ impl ConeDerivedStore {
 
     /// The routine's published-EventId window as interned ids, BORROWED. Same
     /// contract as [`Self::writes_table_ids_of`].
-    pub fn event_ids_of(&self, routine_id: &str) -> &[ResId] {
-        window(&self.events_pool, &self.row(routine_id).event_publishes)
-    }
-
-    /// Resolve one interned resource id — for callers that union borrowed id
-    /// windows and materialize the result themselves.
-    pub fn resolve_res(&self, id: ResId) -> &str {
-        self.interner.resolve(id)
-    }
-
-    /// Number of distinct interned resource ids — the width a [`ResBitset`] needs
-    /// in order to hold any set this store can produce.
-    pub fn res_universe_len(&self) -> usize {
-        self.interner.len()
+    pub fn event_ids_of(self, routine_id: &str) -> &'a [ResId] {
+        window(
+            &self.store.events_pool,
+            &self.store.code_row(routine_id).event_publishes,
+        )
     }
 
     /// PHYSICAL written TableId → its op set, in d44's `BTreeSet<&str>` order
     /// (`delete, insert, modify`) — d44's per-table op-union.
     pub fn physical_table_write_ops_of(
-        &self,
+        self,
         routine_id: &str,
     ) -> BTreeMap<String, Vec<&'static str>> {
         let ids = window(
-            &self.phys_writes_pool,
-            &self.row(routine_id).physical_table_writes,
+            &self.store.phys_writes_pool,
+            &self.store.code_row(routine_id).physical_table_writes,
         );
         ids.iter()
             .map(|(id, mask)| {
                 (
-                    self.interner.resolve(*id).to_string(),
+                    self.store.interner.resolve(*id).to_string(),
                     decode_op_mask(*mask),
                 )
             })
@@ -977,15 +1429,29 @@ impl ConeDerivedStore {
     /// ([`OP_INSERT_FRESH`]): each insert makes its own new row, so two of them never collide.
     /// d44 skips a write/write group made only of such writers; a reader or any other write
     /// still pairs with them.
-    pub fn fresh_key_insert_only_tables_of(&self, routine_id: &str) -> BTreeSet<String> {
+    pub fn fresh_key_insert_only_tables_of(self, routine_id: &str) -> BTreeSet<String> {
         window(
-            &self.phys_writes_pool,
-            &self.row(routine_id).physical_table_writes,
+            &self.store.phys_writes_pool,
+            &self.store.code_row(routine_id).physical_table_writes,
         )
         .iter()
         .filter(|(_, mask)| *mask == OP_INSERT_FRESH)
-        .map(|(id, _)| self.interner.resolve(*id).to_string())
+        .map(|(id, _)| self.store.interner.resolve(*id).to_string())
         .collect()
+    }
+}
+
+impl ConeDerivedStore {
+    /// Resolve one interned resource id — for callers that union borrowed id
+    /// windows and materialize the result themselves.
+    pub fn resolve_res(&self, id: ResId) -> &str {
+        self.interner.resolve(id)
+    }
+
+    /// Number of distinct interned resource ids — the width a [`ResBitset`] needs
+    /// in order to hold any set this store can produce.
+    pub fn res_universe_len(&self) -> usize {
+        self.interner.len()
     }
 
     /// Resolve a pooled id run to sorted `String`s. The run is already deduped by
@@ -1106,19 +1572,23 @@ pub(crate) trait DerivedFold {
 #[derive(Debug, Default)]
 struct Scratch {
     flags: u16,
+    kinds: u32,
     writes_all: Vec<ResId>,
     phys_writes: Vec<(ResId, u8)>,
     phys_reads: Vec<ResId>,
     events: Vec<ResId>,
+    phys_renames: Vec<ResId>,
 }
 
 impl Scratch {
     fn clear(&mut self) {
         self.flags = 0;
+        self.kinds = 0;
         self.writes_all.clear();
         self.phys_writes.clear();
         self.phys_reads.clear();
         self.events.clear();
+        self.phys_renames.clear();
     }
 
     /// What ONE fact contributes: the one classifier behind
@@ -1150,6 +1620,14 @@ impl Scratch {
                     }
                 }
                 let Some(rid) = f.resource_id.as_deref() else {
+                    // A write (a `rename` included) or a read; a lock has no bit.
+                    if !is_temp {
+                        self.kinds |= if f.op == "read" {
+                            UNRESOLVED_READS
+                        } else {
+                            kind_bit(f)
+                        };
+                    }
                     return;
                 };
                 if let Some(bit) = write_op_bit(f.op) {
@@ -1166,22 +1644,28 @@ impl Scratch {
                 } else if f.op == "read" && !is_temp {
                     let id = interner.res_id(rid);
                     self.phys_reads.push(id);
+                } else if f.op == "rename" && !is_temp {
+                    let id = interner.res_id(rid);
+                    self.phys_renames.push(id);
                 }
             }
             "transaction" => {
-                // ENG-09: a checked run's own commit is left out. Its readers
-                // (d34, d35) ask about a `Commit()` that commits the caller's
+                // ENG-09: a checked run's own commit is left out of `MAY_COMMIT`. Its
+                // readers (d34, d35) ask about a `Commit()` that commits the caller's
                 // work, which the run's commit never does (engine limits L28).
-                if f.op == "commit"
-                    && f.resource_id.as_deref() != Some(super::capability_cone::RUN_COMMIT)
-                {
-                    self.flags |= MAY_COMMIT;
+                if f.op == "commit" {
+                    if f.resource_id.as_deref() == Some(super::capability_cone::RUN_COMMIT) {
+                        self.kinds |= RUN_COMMITS;
+                    } else {
+                        self.flags |= MAY_COMMIT;
+                    }
                 }
             }
             "isolated-storage" => {
                 if store_op_may_leave_write_pending(f.op) {
                     self.flags |= MAY_PENDING_STORE_WRITE;
                 }
+                self.kinds |= kind_bit(f);
             }
             "event" => {
                 if f.op == "publish"
@@ -1199,6 +1683,8 @@ impl Scratch {
                 if let Some(bit) = io_kind_bit(kind) {
                     self.flags |= bit;
                 }
+                // ENG-762: UI, error, background, telemetry (no table, commit or event).
+                self.kinds |= kind_bit(f);
             }
         }
     }
@@ -1215,20 +1701,24 @@ impl Scratch {
         normalize_masked(&mut self.phys_writes);
         FoldedRow {
             flags: self.flags,
+            kinds: self.kinds,
             writes_all: ids(&mut self.writes_all),
             phys_writes: Box::from(self.phys_writes.as_slice()),
             phys_reads: ids(&mut self.phys_reads),
             events: ids(&mut self.events),
+            phys_renames: ids(&mut self.phys_renames),
         }
     }
 
     /// OR `row` into this scratch.
     fn or_row(&mut self, row: &FoldedRow) {
         self.flags |= row.flags;
+        self.kinds |= row.kinds;
         self.writes_all.extend_from_slice(&row.writes_all);
         self.phys_writes.extend_from_slice(&row.phys_writes);
         self.phys_reads.extend_from_slice(&row.phys_reads);
         self.events.extend_from_slice(&row.events);
+        self.phys_renames.extend_from_slice(&row.phys_renames);
     }
 }
 
@@ -1296,13 +1786,15 @@ impl DerivedFold for ConeDerivedBuilder {
 /// F of a set of facts, frozen (sorted, deduped, masks OR-merged) by
 /// [`ConeDerivedBuilder::fold_set`] (#160 step 7b §4.2). Its ids are that
 /// builder's `ResId`s; meaningless with any other builder.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct FoldedRow {
     flags: u16,
+    kinds: u32,
     writes_all: Box<[ResId]>,
     phys_writes: Box<[(ResId, u8)]>,
     phys_reads: Box<[ResId]>,
     events: Box<[ResId]>,
+    phys_renames: Box<[ResId]>,
 }
 
 impl ConeDerivedBuilder {
@@ -1350,14 +1842,20 @@ impl ConeDerivedBuilder {
             &mut s.phys_writes_pool,
             window(&old.phys_writes_pool, &r.physical_table_writes),
         );
+        let physical_table_renames = append(
+            &mut s.phys_renames_pool,
+            window(&old.phys_renames_pool, &r.physical_table_renames),
+        );
         s.rows.insert(
             routine_id.to_string(),
             ConeDerivedRow {
                 flags: r.flags,
+                kinds: r.kinds,
                 table_writes_all,
                 physical_table_writes,
                 physical_table_reads,
                 event_publishes,
+                physical_table_renames,
             },
         );
         true
@@ -1403,18 +1901,22 @@ impl ConeDerivedBuilder {
         normalize_masked(&mut c.phys_writes);
         normalize_ids(&mut c.phys_reads);
         normalize_ids(&mut c.events);
+        normalize_ids(&mut c.phys_renames);
         let table_writes_all = append(&mut s.writes_all_pool, &c.writes_all);
         let physical_table_writes = append(&mut s.phys_writes_pool, &c.phys_writes);
         let physical_table_reads = append(&mut s.phys_reads_pool, &c.phys_reads);
         let event_publishes = append(&mut s.events_pool, &c.events);
+        let physical_table_renames = append(&mut s.phys_renames_pool, &c.phys_renames);
         self.store.rows.insert(
             routine_id.to_string(),
             ConeDerivedRow {
                 flags: c.flags,
+                kinds: c.kinds,
                 table_writes_all,
                 physical_table_writes,
                 physical_table_reads,
                 event_publishes,
+                physical_table_renames,
             },
         );
     }
@@ -1477,6 +1979,12 @@ impl ConeDerivedBuilder {
         compact_pool(
             &mut s.events_pool,
             rows.values_mut().map(|r| &mut r.event_publishes).collect(),
+        );
+        compact_pool(
+            &mut s.phys_renames_pool,
+            rows.values_mut()
+                .map(|r| &mut r.physical_table_renames)
+                .collect(),
         );
         s.rows.shrink_to_fit();
         s
@@ -1579,6 +2087,7 @@ pub(crate) mod test_facts {
             target_id_source: None,
             trigger_kind: None,
             fires: None,
+            configured: false,
         }
     }
 }
@@ -1660,16 +2169,17 @@ mod tests {
         b.finish_routine("fresh");
         let s = b.finish();
         let mask = |r: &str| {
-            window(&s.phys_writes_pool, &s.row(r).physical_table_writes)
+            window(&s.phys_writes_pool, &s.code_row(r).physical_table_writes)
                 .iter()
                 .map(|(_, m)| *m)
                 .collect::<Vec<u8>>()
         };
         assert_eq!(mask("mixed"), vec![OP_INSERT]);
         assert_eq!(mask("fresh"), vec![OP_INSERT_FRESH]);
-        assert!(s.fresh_key_insert_only_tables_of("mixed").is_empty());
+        let code = s.code_only();
+        assert!(code.fresh_key_insert_only_tables_of("mixed").is_empty());
         assert_eq!(
-            s.fresh_key_insert_only_tables_of("fresh"),
+            code.fresh_key_insert_only_tables_of("fresh"),
             BTreeSet::from(["t/M".to_string()])
         );
     }
@@ -1764,7 +2274,7 @@ mod tests {
             }
             let naive: Vec<String> = naive.into_iter().collect();
             assert_eq!(
-                derived.writes_physical_tables_of(n),
+                derived.code_only().writes_physical_tables_of(n),
                 naive,
                 "[{label}] writes_physical_tables_of({n}) != the naive union over {n}'s \
                  reachable direct facts — a physical obligation is being hidden by the \
@@ -1830,6 +2340,7 @@ mod tests {
 
         let root_inherited = out
             .raw
+            .code_only()
             .get("r/root")
             .map(|s| s.materialize())
             .expect("root cone");
@@ -1877,9 +2388,15 @@ mod tests {
         );
 
         // The physical obligation is no longer hidden.
-        assert_eq!(out.derived.writes_physical_tables_of("r/root"), vec!["t/T"]);
+        assert_eq!(
+            out.derived.code_only().writes_physical_tables_of("r/root"),
+            vec!["t/T"]
+        );
         // ...and temp-INCLUSIVE writes are untouched.
-        assert_eq!(out.derived.writes_tables_of("r/root"), vec!["t/T"]);
+        assert_eq!(
+            out.derived.code_only().writes_tables_of("r/root"),
+            vec!["t/T"]
+        );
 
         assert_physical_writes_equal_naive_union(
             "mixed-key",
@@ -1946,6 +2463,7 @@ mod tests {
 
         let root_inherited = out
             .raw
+            .code_only()
             .get("r/root")
             .map(|s| s.materialize())
             .expect("root cone");
@@ -1956,7 +2474,7 @@ mod tests {
              got {root_inherited:#?}"
         );
         assert_eq!(
-            out.derived.writes_physical_tables_of("r/root"),
+            out.derived.code_only().writes_physical_tables_of("r/root"),
             vec!["t/T"],
             "the physical write at distance 2 must reach the root's physical-write set"
         );
@@ -2010,7 +2528,7 @@ mod tests {
             scope_of::both(),
         );
 
-        let a_inherited = out.raw.get("r/a").map(|s| s.materialize()).expect("a cone");
+        let a_inherited = out.raw.code_only().materialized("r/a");
         assert_eq!(
             a_inherited.len(),
             2,
@@ -2022,13 +2540,13 @@ mod tests {
             1
         );
         assert_eq!(
-            out.derived.writes_physical_tables_of("r/a"),
+            out.derived.code_only().writes_physical_tables_of("r/a"),
             vec!["t/Own", "t/Sib"],
             "the sibling's non-known-temp write must no longer be hidden by its \
              known-temp twin"
         );
         assert_eq!(
-            out.derived.writes_tables_of("r/a"),
+            out.derived.code_only().writes_tables_of("r/a"),
             vec!["t/Own", "t/Sib"],
             "temp-INCLUSIVE writes are unaffected by the key widening"
         );
@@ -2075,7 +2593,7 @@ mod tests {
             &[],
             scope_of::both(),
         );
-        let ops = out.derived.physical_table_write_ops_of("r/w");
+        let ops = out.derived.code_only().physical_table_write_ops_of("r/w");
         assert_eq!(ops.len(), 1);
         assert_eq!(ops["t/A"], vec!["delete", "insert", "modify"]);
     }
@@ -2119,8 +2637,8 @@ mod tests {
         );
 
         // No facts ⇒ no flags; the tri-state then reads coverage.
-        assert!(!out.derived.touches_table("r/complete"));
-        assert!(!out.derived.may_commit_flag("r/complete"));
+        assert!(!out.derived.code_only().touches_table("r/complete"));
+        assert!(!out.derived.code_only().may_commit_flag("r/complete"));
         assert_eq!(
             out.coverage["r/complete"].inherited_status, "complete",
             "absent fact + complete ⇒ the No arm"
@@ -2182,12 +2700,12 @@ mod tests {
             );
         }
 
-        assert!(out.derived.touches_io("r/io"));
+        assert!(out.derived.code_only().touches_io("r/io"));
         assert_eq!(
-            out.derived.flags_of("r/io"),
+            out.derived.code_only().flags_of("r/io"),
             TOUCHES_HTTP | TOUCHES_FILE | MAY_COMMIT
         );
-        assert!(!out.derived.touches_table("r/io"));
+        assert!(!out.derived.code_only().touches_table("r/io"));
     }
 
     // -- the mode is a real skip ----------------------------------------------
@@ -2250,35 +2768,47 @@ mod tests {
             "DerivedOnly must not materialize the raw inherited Vec"
         );
         // ...but the row is fully populated, and identical to `Both`'s.
-        assert_eq!(derived_only.derived.writes_tables_of("r/root"), vec!["t/A"]);
         assert_eq!(
-            derived_only.derived.physical_table_reads_of("r/root"),
+            derived_only.derived.code_only().writes_tables_of("r/root"),
+            vec!["t/A"]
+        );
+        assert_eq!(
+            derived_only
+                .derived
+                .code_only()
+                .physical_table_reads_of("r/root"),
             vec!["t/B"]
         );
         assert_eq!(
-            derived_only.derived.publishes_events_of("r/root"),
+            derived_only
+                .derived
+                .code_only()
+                .publishes_events_of("r/root"),
             vec!["e/E"]
         );
         for id in &nodes {
             assert_eq!(
-                derived_only.derived.writes_tables_of(id),
-                both.derived.writes_tables_of(id),
+                derived_only.derived.code_only().writes_tables_of(id),
+                both.derived.code_only().writes_tables_of(id),
                 "{id}: DerivedOnly and Both must fold identically"
             );
             assert_eq!(
-                derived_only.derived.flags_of(id),
-                both.derived.flags_of(id),
+                derived_only.derived.code_only().flags_of(id),
+                both.derived.code_only().flags_of(id),
                 "{id}: flags diverged between modes"
             );
             assert_eq!(
-                derived_only.derived.physical_table_write_ops_of(id),
-                both.derived.physical_table_write_ops_of(id),
+                derived_only
+                    .derived
+                    .code_only()
+                    .physical_table_write_ops_of(id),
+                both.derived.code_only().physical_table_write_ops_of(id),
                 "{id}: op masks diverged between modes"
             );
         }
         // `Both` still returns the raw Vec unchanged.
         let raw_of = |o: &crate::engine::l4::capability_cone::ConeOutcome| {
-            o.raw.get("r/root").map(|s| s.materialize())
+            o.raw.code_only().get("r/root").map(|s| s.materialize())
         };
         assert_eq!(raw_of(&both).map(|v| v.len()), Some(2));
 
@@ -2340,29 +2870,42 @@ mod tests {
         // Fixture preconditions: multiple distinct tables, and the two windows
         // are of different (non-0/1) lengths.
         assert_eq!(
-            out.derived.writes_tables_of("r/multi"),
+            out.derived.code_only().writes_tables_of("r/multi"),
             vec!["t/A", "t/B", "t/C"]
         );
         assert_eq!(
-            out.derived.writes_physical_tables_of("r/multi"),
+            out.derived.code_only().writes_physical_tables_of("r/multi"),
             vec!["t/A", "t/B"]
         );
 
         // The discriminating assertions.
         assert_eq!(
-            out.derived.writes_tables_count_of("r/multi"),
-            out.derived.writes_tables_of("r/multi").len(),
+            out.derived.code_only().writes_tables_count_of("r/multi"),
+            out.derived.code_only().writes_tables_of("r/multi").len(),
             "writes_tables_count_of must equal writes_tables_of(...).len()"
         );
         assert_eq!(
-            out.derived.writes_physical_tables_count_of("r/multi"),
-            out.derived.writes_physical_tables_of("r/multi").len(),
+            out.derived
+                .code_only()
+                .writes_physical_tables_count_of("r/multi"),
+            out.derived
+                .code_only()
+                .writes_physical_tables_of("r/multi")
+                .len(),
             "writes_physical_tables_count_of must equal writes_physical_tables_of(...).len()"
         );
 
         // Also hold for the absent-row case (an id the store never folded).
-        assert_eq!(out.derived.writes_tables_count_of("r/absent"), 0);
-        assert_eq!(out.derived.writes_physical_tables_count_of("r/absent"), 0);
+        assert_eq!(
+            out.derived.code_only().writes_tables_count_of("r/absent"),
+            0
+        );
+        assert_eq!(
+            out.derived
+                .code_only()
+                .writes_physical_tables_count_of("r/absent"),
+            0
+        );
     }
 
     // -- the drop rules -------------------------------------------------------
@@ -2420,18 +2963,24 @@ mod tests {
         // `t/C` is a read, `t/Q`'s op is `publish` (not a write op) — neither is a
         // write. `e/X`'s kind is `event`, so it never reaches the table sets.
         assert_eq!(
-            out.derived.writes_tables_of("r/x"),
+            out.derived.code_only().writes_tables_of("r/x"),
             vec!["t/A", "t/B", "t/Phys", "t/Temp", "t/Unk"]
         );
         // The known-temp write is the ONLY one dropped from the physical set.
         assert_eq!(
-            out.derived.writes_physical_tables_of("r/x"),
+            out.derived.code_only().writes_physical_tables_of("r/x"),
             vec!["t/A", "t/B", "t/Phys", "t/Unk"]
         );
         // Reads: only the genuine `read` on a non-temp table.
-        assert_eq!(out.derived.physical_table_reads_of("r/x"), vec!["t/C"]);
+        assert_eq!(
+            out.derived.code_only().physical_table_reads_of("r/x"),
+            vec!["t/C"]
+        );
         // Events: `publish` + `event` + a resource_id, deduped and sorted.
-        assert_eq!(out.derived.publishes_events_of("r/x"), vec!["e/A", "e/B"]);
+        assert_eq!(
+            out.derived.code_only().publishes_events_of("r/x"),
+            vec!["e/A", "e/B"]
+        );
     }
 
     // -- ENG-122 shared windows -------------------------------------------------
@@ -2455,10 +3004,11 @@ mod tests {
             b.finish_routine(rid);
         }
         let s = b.finish();
-        assert_eq!(s.publishes_events_of("r/a"), vec!["e/A", "e/B"]);
-        assert_eq!(s.publishes_events_of("r/b"), vec!["e/A", "e/B"]);
-        assert_eq!(s.publishes_events_of("r/c"), vec!["e/C"]);
-        assert!(s.publishes_events_of("r/none").is_empty());
+        let code = s.code_only();
+        assert_eq!(code.publishes_events_of("r/a"), vec!["e/A", "e/B"]);
+        assert_eq!(code.publishes_events_of("r/b"), vec!["e/A", "e/B"]);
+        assert_eq!(code.publishes_events_of("r/c"), vec!["e/C"]);
+        assert!(code.publishes_events_of("r/none").is_empty());
         assert_eq!(s.events_pool.len(), 3, "the shared window once, then e/C");
     }
 
@@ -2535,7 +3085,10 @@ mod tests {
             2,
             "insert and modify on t/A: two windows"
         );
-        assert_eq!(store.publishes_events_of("r/2"), vec!["e/A", "e/B"]);
+        assert_eq!(
+            store.code_only().publishes_events_of("r/2"),
+            vec!["e/A", "e/B"]
+        );
         let old = store;
         let mut c = ConeDerivedBuilder::continuing(&old);
         for rid in ["r/1", "r/2", "r/ins", "r/mod"] {
@@ -2549,6 +3102,7 @@ mod tests {
         );
         assert_eq!(new.phys_writes_pool.len(), 2);
         for rid in ["r/1", "r/2", "r/ins", "r/mod"] {
+            let (new, old) = (new.code_only(), old.code_only());
             assert_eq!(new.publishes_events_of(rid), old.publishes_events_of(rid));
             assert_eq!(
                 new.writes_physical_tables_of(rid),
@@ -2596,9 +3150,10 @@ mod tests {
             [fact("r/two", "insert", "table", Some("t/A"))].iter(),
         );
         let store = b.finish();
+        let code = store.code_only();
 
         for rid in ["r/one", "r/two"] {
-            let mut via_ids: Vec<String> = store
+            let mut via_ids: Vec<String> = code
                 .writes_table_ids_of(rid)
                 .iter()
                 .map(|id| store.resolve_res(*id).to_string())
@@ -2606,11 +3161,11 @@ mod tests {
             via_ids.sort();
             assert_eq!(
                 via_ids,
-                store.writes_tables_of(rid),
+                code.writes_tables_of(rid),
                 "writes mismatch for {rid}"
             );
 
-            let mut ev: Vec<String> = store
+            let mut ev: Vec<String> = code
                 .event_ids_of(rid)
                 .iter()
                 .map(|id| store.resolve_res(*id).to_string())
@@ -2618,15 +3173,15 @@ mod tests {
             ev.sort();
             assert_eq!(
                 ev,
-                store.publishes_events_of(rid),
+                code.publishes_events_of(rid),
                 "events mismatch for {rid}"
             );
         }
         // The two rows are genuinely different — otherwise the loop above proves
         // nothing about windowing.
         assert_ne!(
-            store.writes_table_ids_of("r/one").len(),
-            store.writes_table_ids_of("r/two").len()
+            code.writes_table_ids_of("r/one").len(),
+            code.writes_table_ids_of("r/two").len()
         );
     }
 

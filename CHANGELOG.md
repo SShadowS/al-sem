@@ -186,6 +186,141 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ALSEM_TXSPAN_ONCE=<file>` writes one JSON line per span: the clauses that failed, its roots'
   kinds, and coverage and pending tables as read narrowly and as reported.
 
+### Changed (ENG-762: what only a configured workflow does is a conditional class of its own)
+
+What counts as a configured workflow: only the arms of one `case`, in Base App's `Workflow
+Response Handling.ExecuteResponse` (matched by Base App's app id; ENG-782's catalog, version 2:
+the case labels are code, only the arm bodies and the `else` body are configured). A `case` in
+any other app is ordinary code, and nothing about it changes.
+
+- **The engine.** The capability cone folds CODE facts over the call graph with those arms cut,
+  so the dispatcher no longer closes one large cycle and its own facts inside an arm (a
+  `Commit`, an `Error`, a write) are not its code facts. What a routine may do only through the
+  arms is a separate conditional class, subtracted from the code facts at effect identity, with
+  a witness: the code path to the dispatcher, the configured call, then the target's code path.
+  A hole behind an arm (an unresolved call, an incomplete target) keeps coverage `partial` with
+  the reason `configuredDispatch`. Plain `analyze` builds nothing extra.
+- **Answers never say "no" to what an arm may do.** `prove` answers `unknown` with the new
+  blocker kind `configured-dispatch` when the only match, or a call it could not resolve, is
+  behind a configured workflow; the call's own blocker stays beside it. A "yes" resting only on
+  arm facts is never a certain yes. What must happen is judged on code; what must not happen on
+  code plus arms. `query touches` gives `configured-dispatch` as an absence reason, and
+  `--field` has the new scope `conditional`.
+- **Effects that only a configured workflow runs move to a list of their own, `conditional`.**
+  They leave `effects` of a digest entry, `effects` of `query effects`, the effect groups of an
+  explain card, and the families and permissions of a `fingerprint --routine` block. **To get
+  the old full set, read both lists.** In explain and digest the list takes the code side's
+  shape for dependency rows: table writes and reads are grouped by type and witness, with
+  every table listed (`resources`, `resourceCount`); events are grouped by witness and counted
+  per publisher (`publishers`, a map `{publisher: count}`), with their names under
+  `eventsByPublisher` (digest; explain with `--detail`);
+  every other kind is one row per type and resource. Each row says its witness case: `crossing`
+  (the first configured call on its shortest witness: a representative, not the only arm that
+  may produce it), `dispatcher` (an arm body's own fact) or `witness: "unavailable"`. No row
+  carries an inline path except one whose fact is in workspace code: explain gives its whole
+  `path`; the digest only its place (`evidence`) and witness case, its witness being in
+  `--detail`'s `conditionalWitnesses` (so the routine table names its routines only there).
+  The human text of explain, digest and `query
+  effects` (one shared renderer) names those rows on one line per type, by table or event and
+  place (`in workspace code: DB_MODIFY <table> (<file>:<line>), …; EVENT_PUBLISH 6 events`);
+  `--detail` (`query effects`: `--all`) names each with its path. Each configured call is an
+  entry of the crossings
+  (`effects.crossings`; digest `crossings`, keyed from the same set as code crossings) with the
+  new field `through: "configured-dispatch"` and the root's `prefix` to it; it counts in no code
+  total, verdict or entry-point line. Its key is `cf:<call site>`, its own id space beside the
+  code crossings' `cs:`, so a call site that is both a dependency call and a configured call is
+  two entries, never one. **The exact witness of every row** is in `--format json
+  --detail` of the current schema only (explain `/5`, digest 5.1.0): `conditionalWitnesses`, one
+  entry per row, keyed by `type`, `resourceId` and `occurrence`: crossed `{crossing, hop, tail}`
+  (the crossing's prefix, the configured call, the rest), dispatcher-local `{dispatcher, via}`,
+  or `{witness: "unavailable"}`; `--max-paths` does not cap it. The digest's witness is exact in
+  the digest's own hop shape, as every digest path is. Digest `--schema 3` and `4` have
+  the same rows and crossings but no witness list, so they no longer carry inline paths (`to_v4`
+  of a `--detail` 5.1.0 document drops the list with the path tails and routines only it used);
+  `--schema 2` keeps its self-contained rows with `type`, the
+  table or event, `dispatcher`, the whole `path` and `configuredHop`, and so does `fingerprint
+  --routine`. `query effects` rows keep their usual shape. The totals get `conditional` "up to" counts,
+  never part of the code counts beside them; in `query effects`, `summary.conditional` has
+  `operations` (the rows listed) and `wholeCone`. A read or write on a table that is not
+  resolved (a `RecordRef`'s) is a conditional row with no table, counted in the new totals keys
+  `unresolvedTableReads` / `unresolvedTableWrites`. A total says `no observed`, not `none`, for
+  commits when a configured workflow may commit, and a `fingerprint` block's `mayCommit` is then
+  `unknown`. A `query effects` family's `inventory` is `notExhaustive`, with the reason, when a
+  configured workflow does something of that family that the list leaves out. A COMMIT row in
+  `digest` and `prove` may carry the new optional field `transactionContextReason:
+  "configured-dispatch"` beside `transactionContext: unknown` (no write before the Commit is
+  known in code, but one may run through a configured workflow).
+- **Snapshot schema version 6** (`alsem fingerprint`, all file forms). A row of
+  `capabilityFacts` or `permissionFacts` that only a configured workflow reaches has the new last
+  key `condition: "configuredDispatch"`. No row goes away. This build reads versions 5 and 6. A
+  version 5 file holds the same rows without the mark, so a diff against it says nothing about
+  the mark. Any other version is refused, naming the file's version and the ones this build reads.
+- **`alsem diff`: two new kinds**, `capability-moved-to-configured-dispatch` and
+  `capability-moved-to-code` (severity low): both sides have the effect, and only whether code
+  reaches it changed. It is never reported as lost or gained. **A reader with a fixed list of
+  kinds must accept these two.** A finding about an effect or permission that only a configured
+  workflow needs carries `condition: "configuredDispatch"`, and its human and SARIF text end with
+  "[only through a configured workflow (Workflow Response Handling)]".
+- **`alsem policy check`** judges a rule on code and arms, as before; when only a configured
+  workflow reaches every matched fact, the root cause ends with "[reached only through a
+  configured workflow (Workflow Response Handling)]". Ids and fingerprints do not change.
+- **Detectors.** d1, d2, d34, d35, d43, d44, d45 and d48 judge code facts; a finding that only an
+  arm makes is dropped and counted in the detector's `configuredOnly` skip counter (once per
+  dispatch site), never silently. Cause and effect in the same arm stay as before. A kept finding
+  keeps its fingerprint and location (checked on the pinned baseline workspace and a private
+  workspace, both scopes: no fingerprint added, none moved). There, at `--scope primary` the
+  findings are all but unchanged; at `--scope all` d43 falls to about a third and d44 to about
+  half. An arm's own Commit still covers a code call that commits in the same loop for d34
+  (counted under `configuredCover`). d2 and d50 end their root cause with one more sentence when
+  a configured workflow may write tables that `affectedTables` (the tables code writes) leaves out.
+- **New limit `configured-dispatch-mismatch`** when the loaded dispatcher does not have the shape
+  alsem knows (also when its `ExecuteResponse` is gone or renamed): its arms then count as code,
+  as before. An app without the codeunit gets no limit.
+- **Versions, all additive, and why.** `query` 5.0.0 to 5.1.0 (`--schema 4`: 4.1.0, `--schema 3`:
+  3.14.0) and `digest` 5.0.0 to 5.1.0 (`--schema 4`: 4.1.0, `--schema 3`: 3.4.0, `--schema 2`:
+  2.4.0): the `conditional` lists and totals, the absence reason and field scope, the inventory
+  reason, `transactionContextReason`. `prove` 2.11.0 to 2.13.0 and, filtered, 2.12.0 to 2.14.0
+  (plain `prove` skips 2.12.0, which already means filtered `prove`): the blocker kind and
+  `transactionContextReason`. `fingerprint --routine` 2.0.0 to 2.1.0: the conditional families and
+  permissions, `mayCommit: unknown`. Snapshot 5 to 6: the `condition` key. `diff-report` 1.0.0 to
+  1.1.0: the two kinds and `condition`. **Explain JSON `al-sem.explain/4` to `al-sem.explain/5`**
+  (not additive: `effects.conditional` changes shape, `effects.crossings` may hold a configured
+  call with `through`, `--detail` adds `effects.conditionalWitnesses`), so a reader that checks
+  the number fails loudly instead of misreading.
+- **Outside readers: bc-dev-mcp.** Its four readers of `query`, `digest` and `prove`
+  (`src/core/alsem-writes.ts`, `break-effects.ts`, `risk.ts`, `test-order-static.ts`) accept schema
+  major 1 only and pass no `--schema`; it pins al-sem v1.7.1, so today they already refuse any
+  5.x output, before this change. Once they read 5.x: `risk.ts` must also read `conditional`, or a
+  routine whose only writes or commits go through a configured workflow reads "no db writes,
+  commit, error or UI found"; `alsem-writes.ts`, `break-effects.ts` and `test-order-static.ts`
+  should read it too (they miss writers that only a configured workflow has), and
+  `break-effects.ts` should say that an `unknown` with blocker `configured-dispatch` is not a
+  "no". `hotspot-explain.ts` (`analyze`) is not affected.
+- **The callers assumption is said once.** In the human text of explain and digest, the line
+  `errors caught on every route by a trap (…)` no longer repeats the assumption about the
+  routine's callers that the header's assumptions state; it says "they do not leave the routine
+  under the callers assumption above". The assumption itself is shorter, in prove too, with the
+  same facts: "assumes callers have no write pending: an error left out as caught may rest on a
+  checked Codeunit.Run, which fails inside a write transaction" (with a `Commit()` before the run,
+  it also names the two `CommitBehavior` attributes and that Commit).
+- **The MCP default inline cap is 43 KiB (44,032 bytes), was 40 KiB** (owner question
+  q-20261221T072653-44376bc2). The configured-workflow block and the callers assumption grew the
+  largest explain card of the pinned baseline workspace past 40 KiB, so it went to a file. The cap
+  is the smallest multiple of 1 KiB at least 1 KiB above that card (42,299 bytes over MCP). The
+  measure is the structuredContent Claude Code checks; the result also carries the card as a text
+  block. At that card structuredContent is 43,178 characters, under the client's 50,000. The tool
+  schema's `maxInlineBytes` description prints the constant, and the server instructions no longer
+  name a number. A fixture test pins the boundary: a card of exactly the cap, with characters that
+  escape, is inline, one byte more is a file, and structuredContent is the envelope's head plus
+  the card escaped.
+
+### Fixed (ENG-798: `alsem diff` compares every right a routine needs on a table)
+
+- A snapshot has one row per right, and diff kept only the last one per table, so a right gained
+  or lost beside another was not reported, or was reported with an incomplete `oldRights` /
+  `newRights`. Both lists now hold every right, sorted. `condition: "configuredDispatch"` is
+  there when only a configured workflow needs every right that was gained or lost.
+
 ### Changed (ENG-312 step 1: a routine a page field or property may call is never "not called")
 
 - An expression outside a routine (a page field's or report column's source, a property value

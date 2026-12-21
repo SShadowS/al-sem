@@ -107,7 +107,14 @@ use al_syntax::IdentifierFoldExt;
 /// `/4` (agent-tasks §6.6, additive): with `--callers-context` a card carries
 /// `callersContext`, one object per callers' context question (`answer`,
 /// `evidenceCount`, `entries`, `blockedByCounts`).
-pub const SCHEMA: &str = "al-sem.explain/4";
+/// `/5` (ENG-762): `effects.conditional` lists what runs only through a configured dispatch in
+/// the code side's shape (`conditional_view`): dependency table rows grouped by (type,
+/// witness case) with every table, events counted per publisher, each row's witness case
+/// (`crossing`, `dispatcher` or `witness: "unavailable"`), no inline path except for a row
+/// whose fact is in workspace code; each configured call is an `effects.crossings` entry with
+/// `through: "configured-dispatch"`; `--detail` adds `effects.conditionalWitnesses` (one
+/// entry per row, keyed by type, resource and occurrence) and the event names.
+pub const SCHEMA: &str = "al-sem.explain/5";
 
 /// How the command names its routines.
 #[derive(Debug, Clone)]
@@ -3028,7 +3035,7 @@ fn field_json(ix: &Indexes<'_>, f: &FieldAnswer, entry: Option<&FieldWriters>) -
         "fieldNumber": f.number,
         "searched": {"searched": f.search.0, "notSearched": f.search.1},
         "referenceCandidates": f.candidates,
-        // ENG-163 (additive within al-sem.explain/4): the query's object.
+        // ENG-163 (additive within al-sem.explain/4, kept in /5): the query's object.
         "declaredReferences": f.declared.json,
     })
 }
@@ -3223,6 +3230,13 @@ struct Card {
     /// Per kind family ([`FAMILIES`]): own rows and group rows.
     families: BTreeMap<&'static str, Vec<Value>>,
     crossings: Vec<Value>,
+    /// ENG-762: what runs only through a configured dispatch (`effects.conditional`,
+    /// `conditional_view::rows`).
+    conditional: Vec<Value>,
+    /// ENG-762 (V3-2): the configured crossings, written after `crossings` (never in it).
+    configured_crossings: Vec<Value>,
+    /// ENG-762 (V3-1): `--detail`'s `effects.conditionalWitnesses`; empty without it.
+    conditional_witnesses: Vec<Value>,
     reached_from: Vec<(Value, String)>,
     extension_points: Vec<(Value, String)>,
     tests: Vec<(Value, String)>,
@@ -3311,6 +3325,7 @@ fn empty_entry(rid: &str) -> DigestEntryFull {
         declaration_only: false,
         suppressed_commits: Vec::new(),
         try_root_refusal: false,
+        conditional: Vec::new(),
     }
 }
 
@@ -5285,7 +5300,13 @@ impl Card {
             commits: commit_lines(&rollup, full, rcx, opts),
             workspace: workspace_write_lines(&rollup, full, rcx, opts, &fields_of),
             caller_dependent: caller_dependent_lines(&rollup, full, rcx),
-            beyond: beyond_lines(&rollup, full, rcx, opts),
+            beyond: {
+                let mut lines = beyond_lines(&rollup, full, rcx, opts);
+                lines.extend(crate::engine::l5::routine_rollup::configured_lines(
+                    &rollup, full, rcx, opts,
+                ));
+                lines
+            },
             no_path: no_path_lines(&rollup, full, rcx, opts),
             dead: literal_dead_lines(&rollup, opts),
             temporary: temporary_lines(&rollup, opts),
@@ -5323,6 +5344,48 @@ impl Card {
                 })
             })
             .collect();
+        // ENG-762 presentation (V3-2): the configured calls, keyed `cf:<callsiteId>`, in their
+        // own list; the prefix names as a code crossing's, its hops with `--detail` (so a
+        // witness's `hop` and `tail` rebuild the whole path).
+        use crate::engine::l5::conditional_view;
+        let hop_values = |p: &[crate::engine::l5::digest::QueryWitnessHop]| -> Vec<Value> {
+            p.iter()
+                .map(crate::engine::l5::digest::hop_to_json_value)
+                .collect()
+        };
+        let configured_crossings: Vec<Value> = rollup
+            .configured_crossings
+            .iter()
+            .map(|c| {
+                let prefix = c.prefix(&full.conditional);
+                let mut v = json!({
+                    "key": c.id,
+                    "boundary": c.targets.iter().map(|t| rcx.qualified(t)).collect::<Vec<_>>().join(", "),
+                    "targets": c.targets.iter().map(|t| rcx.qualified(t)).collect::<Vec<_>>(),
+                    "targetIds": c.targets,
+                    "sites": c.sites,
+                    "prefix": prefix.iter()
+                        .filter_map(|h| h.to_display.clone().or_else(|| h.callee_display.clone()))
+                        .collect::<Vec<_>>(),
+                    "through": conditional_view::THROUGH,
+                });
+                if opts.detail {
+                    v["prefixHops"] = json!(hop_values(prefix));
+                }
+                v
+            })
+            .collect();
+        let in_workspace = |id: &str| rcx.in_workspace(id);
+        let crossing_key = |id: &str| json!(id);
+        let routine_key = |id: &str| json!(id);
+        let cshape = conditional_view::Shape {
+            hops: &hop_values,
+            crossing: &crossing_key,
+            routine: &routine_key,
+            in_workspace: &in_workspace,
+            event_names: opts.detail,
+            paths: true,
+        };
         let g = &rollup.gaps;
         let gaps_in_dependencies = json!({
             "total": g.dependency,
@@ -5363,6 +5426,13 @@ impl Card {
             events,
             families,
             crossings,
+            conditional: conditional_view::rows(&full.conditional, &cshape),
+            configured_crossings,
+            conditional_witnesses: if opts.detail {
+                conditional_view::witnesses(&full.conditional, &cshape)
+            } else {
+                Vec::new()
+            },
             reached_from,
             extension_points,
             tests,
@@ -5385,8 +5455,14 @@ impl Card {
             "commits": self.commits,
             "commitSites": self.commit_sites,
             "events": self.events,
-            "crossings": self.crossings,
+            "crossings": self.crossings.iter().chain(&self.configured_crossings).collect::<Vec<_>>(),
         });
+        if !self.conditional.is_empty() {
+            effects["conditional"] = json!(self.conditional);
+        }
+        if !self.conditional_witnesses.is_empty() {
+            effects["conditionalWitnesses"] = json!(self.conditional_witnesses);
+        }
         for (key, _) in FAMILIES {
             let rows = self.families.get(key).cloned().unwrap_or_default();
             // The explicit other-kinds bucket (W2-5) is present only when used.

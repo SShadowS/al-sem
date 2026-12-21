@@ -44,6 +44,9 @@ pub struct UnresolvedConeItem {
     /// implementations (`SnapshotCallsiteResolution::publisher_scoped`). Not
     /// serialized.
     pub publisher_scoped: bool,
+    /// ENG-762: the root reaches this site only through a configured dispatch. Not serialized;
+    /// prove names the dispatch as a blocker.
+    pub arm_only: bool,
     pub owning_routine: String,
     pub owning_routine_display: String,
 }
@@ -120,7 +123,7 @@ thread_local! {
     pub(crate) static INDEX_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The four indexes [`unresolved_cone_in`] reads, over the whole snapshot
+/// The five indexes [`unresolved_cone_in`] reads, over the whole snapshot
 /// (TLS-17). They depend only on `snap`, so one read builds them once and
 /// looks them up for every root (`digest_cli`'s `FinishCx`); the search
 /// only looks them up by key, and `&ConeIndexes` lets nothing change them.
@@ -128,6 +131,8 @@ pub(crate) struct ConeIndexes<'s> {
     display_by_id: HashMap<&'s str, &'s str>,
     callsite_by_id: HashMap<&'s str, &'s crate::engine::l5::snapshot::SnapshotCallsiteEvidence>,
     outgoing: HashMap<&'s str, Vec<&'s str>>,
+    /// ENG-762: the targets by code of each routine with a configured edge (a dispatcher).
+    code_outgoing: HashMap<&'s str, Vec<&'s str>>,
     ledger_by_routine:
         HashMap<&'s str, Vec<&'s crate::engine::l5::snapshot::SnapshotCallsiteResolution>>,
 }
@@ -192,6 +197,22 @@ impl<'s> ConeIndexes<'s> {
         for bucket in outgoing.values_mut() {
             bucket.sort_unstable();
         }
+        let mut code_outgoing: HashMap<&str, Vec<&str>> = snap
+            .configured
+            .edges
+            .iter()
+            .map(|&i| (edge_from(&snap.typed_edges[i]), Vec::new()))
+            .collect();
+        if !code_outgoing.is_empty() {
+            for (i, edge) in snap.typed_edges.iter().enumerate() {
+                if let Some(to) = edge_to(edge)
+                    && !snap.configured.edges.contains(&i)
+                    && let Some(out) = code_outgoing.get_mut(edge_from(edge))
+                {
+                    out.push(to);
+                }
+            }
+        }
 
         // --- ledger by routine ---
         let mut ledger_by_routine: HashMap<
@@ -209,8 +230,28 @@ impl<'s> ConeIndexes<'s> {
             display_by_id,
             callsite_by_id,
             outgoing,
+            code_outgoing,
             ledger_by_routine,
         }
+    }
+
+    /// ENG-762: what `root` reaches by code, of `reached` (its whole cone); `None` when no
+    /// configured dispatch is in it, so all of it is code.
+    fn by_code<'i>(&'i self, root: &'i str, reached: &HashSet<String>) -> Option<HashSet<&'i str>> {
+        if !self.code_outgoing.keys().any(|d| reached.contains(*d)) {
+            return None;
+        }
+        let mut seen: HashSet<&str> = HashSet::from([root]);
+        let mut stack = vec![root];
+        while let Some(r) = stack.pop() {
+            let out = self.code_outgoing.get(r).or_else(|| self.outgoing.get(r));
+            for &to in out.into_iter().flatten() {
+                if reached.contains(to) && seen.insert(to) {
+                    stack.push(to);
+                }
+            }
+        }
+        Some(seen)
     }
 }
 
@@ -229,6 +270,7 @@ pub(crate) fn unresolved_cone_in(
         display_by_id,
         callsite_by_id,
         outgoing,
+        code_outgoing: _,
         ledger_by_routine,
     } = idx;
 
@@ -307,6 +349,8 @@ pub(crate) fn unresolved_cone_in(
                             .is_some_and(|c| !c.is_empty() && c.len() == row.resolved_edges.len())
                             && row.unresolved_candidates.as_ref().is_none_or(Vec::is_empty),
                         publisher_scoped: row.publisher_scoped,
+                        // A site in an arm itself; what an arm calls is marked below.
+                        arm_only: snap.configured.call_sites.contains(&row.callsite_id),
                         owning_routine: routine.clone(),
                         owning_routine_display: display_by_id
                             .get(routine.as_str())
@@ -349,6 +393,13 @@ pub(crate) fn unresolved_cone_in(
 
     let mut all_items: Vec<UnresolvedConeItem> = items_by_csid.into_values().collect();
     all_items.sort_by(item_order);
+    if !all_items.is_empty()
+        && let Some(code) = idx.by_code(root, &visited)
+    {
+        for item in &mut all_items {
+            item.arm_only |= !code.contains(item.owning_routine.as_str());
+        }
+    }
     let dependency_routines = snap.boundary.as_ref().map_or(0, |b| {
         visited
             .iter()
@@ -463,6 +514,7 @@ mod tests {
             commit_scopes: Default::default(),
             extra_builtin_sites: Default::default(),
             unknown_code: Default::default(),
+            configured: Default::default(),
         }
     }
 

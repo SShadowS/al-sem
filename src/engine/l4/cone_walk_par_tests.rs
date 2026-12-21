@@ -155,6 +155,7 @@ struct Row {
 }
 
 fn rows_of(store: &ConeDerivedStore) -> BTreeMap<String, Row> {
+    let code = store.code_only();
     store
         .row_ids()
         .into_iter()
@@ -162,11 +163,11 @@ fn rows_of(store: &ConeDerivedStore) -> BTreeMap<String, Row> {
             (
                 id.to_string(),
                 Row {
-                    flags: store.flags_of(id),
-                    writes: store.writes_tables_of(id),
-                    physical_writes: store.physical_table_write_ops_of(id),
-                    physical_reads: store.physical_table_reads_of(id),
-                    events: store.publishes_events_of(id),
+                    flags: code.flags_of(id),
+                    writes: code.writes_tables_of(id),
+                    physical_writes: code.physical_table_write_ops_of(id),
+                    physical_reads: code.physical_table_reads_of(id),
+                    events: code.publishes_events_of(id),
                 },
             )
         })
@@ -204,6 +205,7 @@ fn compose_retained(
     TEST_SCHED.with(|c| c.set(sched));
     let out = compose_cone_over_graph_retained(
         &ws.typed,
+        &Default::default(),
         &Default::default(),
         &ws.nodes,
         &ws.direct,
@@ -351,6 +353,7 @@ codeunit 50100 C
         let out = compose_cone_over_graph_retained(
             rel.cone(),
             &rel.unknown_facts().platform,
+            &m.calls.configured,
             &i.nodes,
             &i.direct_full,
             &i.coverage_in,

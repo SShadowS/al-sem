@@ -135,7 +135,11 @@ use crate::program::resolve::full::LoadedDependencies;
 /// group in the order the callers are walked. `down` gains the reason `unmodelled-write` (a builtin
 /// in the cone that may write a table the index does not see), and its
 /// `search-cut-short` is a reason only while the cone's coverage is not complete.
-const QUERY_SCHEMA_VERSION: &str = "3.13.0";
+/// 3.14.0 (ENG-762, additive): what runs only through a configured dispatch, apart from the
+/// code answer: `payload.conditional` rows and `summary.conditional` in an effects answer (the
+/// `operations` listed there, and `wholeCone`, the cone's totals as explain has them), the
+/// reason `configured-dispatch` in a touches answer, the field-mode scope `conditional`.
+const QUERY_SCHEMA_VERSION: &str = "3.14.0";
 
 /// Which direction(s) a `query touches` run reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,7 +263,12 @@ impl<'a> QuerySubstrate<'a> {
 
     /// The query surface over this substrate.
     pub fn query(&self) -> DbEffectQuery<'_> {
-        DbEffectQuery::build(&self.l4.bundle, &self.l4.scc, &self.graph)
+        // ENG-762 stage (e): a touch through a configured dispatch is conditional.
+        DbEffectQuery::build(&self.l4.bundle, &self.l4.scc, &self.graph).with_configured(
+            &self.model.calls.configured,
+            &self.model.workspace.routines,
+            &self.graph,
+        )
     }
 
     /// How many owners the graph and the SCC have (#160 Task 27 review I1).
@@ -345,7 +354,7 @@ pub struct QueryJob<'a> {
     show_source: bool,
     /// `--surface` (output validation §6.1): the words of every follow-up.
     surface: Surface,
-    /// `--schema`: 5 (the default, [`super::query_v5`]), 4 (the 4.0.0
+    /// `--schema`: 5 (the default, [`super::query_v5`]), 4 (the 4.1.0
     /// document) or 3 (the 3.x document), each previous one kept for one
     /// release.
     schema: u32,
@@ -461,8 +470,8 @@ impl<'a> QueryJob<'a> {
     }
 
     /// `--schema 3` (output validation §7.2): the 3.x document; `--schema 4`
-    /// (round-2 §4.6): the 4.0.0 document; each kept for one release; any
-    /// other value is 5.0.0.
+    /// (round-2 §4.6): the 4.1.0 document; each kept for one release; any
+    /// other value is 5.1.0.
     #[must_use]
     pub fn schema(mut self, schema: u32) -> QueryJob<'a> {
         self.schema = schema;
@@ -818,14 +827,14 @@ impl<'c> Beyond<'c> {
         crate::engine::l5::routine_rollup::beyond_writes(&self.rollup)
     }
 
-    /// Explain's `writes beyond dependency entry points` section, verbatim.
+    /// Explain's `writes beyond dependency entry points` section, verbatim, then (ENG-762) its
+    /// section of what runs only through a configured dispatch.
     fn lines(&self, all: bool, surface: Surface) -> Vec<String> {
-        crate::engine::l5::routine_rollup::beyond_lines(
-            &self.rollup,
-            self.entry,
-            &self.rcx,
-            crate::engine::l5::routine_rollup::RenderOpts::new(all, None).with_surface(surface),
-        )
+        use crate::engine::l5::routine_rollup::{RenderOpts, beyond_lines, configured_lines};
+        let o = RenderOpts::new(all, None).with_surface(surface);
+        let mut out = beyond_lines(&self.rollup, self.entry, &self.rcx, o);
+        out.extend(configured_lines(&self.rollup, self.entry, &self.rcx, o));
+        out
     }
 }
 
@@ -3719,7 +3728,7 @@ const GLOBAL_LIST_CAP: usize = 12;
 const TEMP_OWNERS_SHOWN: usize = 4;
 
 /// The shared fold rule (design §3.8 rule 4): one helper for every output.
-use crate::engine::l5::routine_rollup::{fold_len, thousands};
+use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, fold_len, thousands};
 
 /// The record-operation family of an op kind (spec §4.5's buckets): lock,
 /// write, validate (it runs the field's trigger and may write: never a read),
@@ -3857,6 +3866,10 @@ impl TouchCx<'_, '_> {
         // The same fact down's `unmodelled-write` reads.
         if f.unmodelled_write {
             out.push("unmodelled-write");
+        }
+        // ENG-762 stage (e): a touch only through a configured-dispatch site.
+        if self.query.conditional_may_touch(r, table_id) > 0 {
+            out.push("configured-dispatch");
         }
         out
     }
@@ -4364,7 +4377,10 @@ fn render_touches_down(
         query
             .bundle()
             .db_effects(rix)
-            .filter(|e| is_unknown_table(e.table_id))
+            // ENG-762: code operations only; a conditional one is the configured-dispatch reason.
+            .filter(|e| {
+                is_unknown_table(e.table_id) && !query.is_conditional_op(rix, e.operation_id)
+            })
             .fold((0, 0), |(n, r), e| {
                 (
                     n + 1,
@@ -4383,13 +4399,16 @@ fn render_touches_down(
     // Step 1b (astra Task 4, top 1): an index miss is a whole-cone "no" only
     // when nothing leaves room for a touch the index cannot see. The table
     // bucket itself has no "may be this table" reason (its rows ARE them).
-    let reasons = if touches_down {
+    let mut reasons = if touches_down {
         Vec::new()
     } else {
         let dependency_ops = query
             .bundle()
             .db_effects(rix)
-            .filter(|e| cx.ops.in_dependency(e.operation_id, cx.resolved))
+            .filter(|e| {
+                cx.ops.in_dependency(e.operation_id, cx.resolved)
+                    && !query.is_conditional_op(rix, e.operation_id)
+            })
             .count();
         let (nr, nr_ref) = if is_unknown_table(table_id) {
             (0, 0)
@@ -4405,6 +4424,29 @@ fn render_touches_down(
             cx.surface,
         )
     };
+    // ENG-762 stage (e): a touch only through a configured dispatch (an operation at a
+    // configured site, or the cone's conditional class) is no code touch and no absence.
+    if !touches_down {
+        let at_sites = query.conditional_may_touch(rix, table_id);
+        // A write with no table may be on any.
+        let in_cone = cone.is_some_and(|b| {
+            b.entry
+                .conditional
+                .iter()
+                .any(|c| match c.resource_id.as_deref() {
+                    Some(id) => id == table_id,
+                    None => c.effect_type.starts_with("DB_"),
+                })
+        });
+        if at_sites > 0 || in_cone {
+            reasons.push((
+                json!({"kind": "configured-dispatch", "operations": at_sites}),
+                "the cone may touch it only through a configured dispatch (a workflow response \
+                 a configuration row picks)"
+                    .to_string(),
+            ));
+        }
+    }
     let mut down = json!({
         "answerable": true,
         "touches": touches_down,
@@ -4788,6 +4830,7 @@ fn render_through_dependency(
         matches!(
             s,
             crate::program::impact_graph::configured_dispatch::Status::Mismatch { .. }
+                | crate::program::impact_graph::configured_dispatch::Status::Absent { .. }
         )
     });
     if listed.is_empty() {
@@ -5298,8 +5341,8 @@ impl<'q, 'a> FirstHops<'q, 'a> {
         for &c in callees {
             let set = sets.entry(c).or_insert_with(|| {
                 self.query
-                    .bundle()
-                    .db_effects(c)
+                    .all_effects(c)
+                    .into_iter()
                     .map(|e| {
                         (
                             e.operation_id,
@@ -5723,7 +5766,12 @@ fn render_query_effects_body(
     summary["scope"] = scope_value(beyond.is_some(), enters_dependency).into();
     // TLS-49 review sol r1: a search cut short is its own fact (not "entered").
     let cut_short = cone_cut_short(beyond.as_ref());
-    let family_scope = |what: &str| {
+    // ENG-762: the touches through a configured-dispatch site, apart from the code rows. No
+    // family lists one, so none that has one is exhaustive; `summary.conditional` counts them.
+    let configured = query.conditional_effects(rix);
+    const ARM_REASON: &str = "what runs only through a configured dispatch is not in this list \
+                              (`summary.conditional` counts it)";
+    let family_scope = |what: &str, held: &[&str]| {
         if enters_dependency {
             json!({
                 "depth": "oneDependencyRoutine",
@@ -5739,6 +5787,14 @@ fn render_query_effects_body(
             if cut_short {
                 reasons.push(format!("the cone search was cut short at its limit, so whether code past it enters dependency code (where {what} are indexed one routine deep) is not known"));
             }
+            if configured.iter().any(|t| {
+                ["tableNotResolved", "unclassified"]
+                    .iter()
+                    .chain(held)
+                    .any(|b| *b == bucket(t))
+            }) {
+                reasons.push(ARM_REASON.to_string());
+            }
             let mut blockers = json!({"callNotResolved": call_not_resolved, "interfaceDispatchOpenWorld": open_world});
             // Only when it happened, so no existing answer gains a key.
             if cut_short {
@@ -5753,11 +5809,18 @@ fn render_query_effects_body(
         }
     };
     let mut families = serde_json::Map::new();
-    families.insert("reads".into(), family_scope("reads"));
-    families.insert("locks".into(), family_scope("locks"));
-    families.insert("validate".into(), family_scope("validations"));
-    families.insert("writes".into(), family_scope("writes"));
-    if beyond.is_some() {
+    families.insert("reads".into(), family_scope("reads", &["reads"]));
+    families.insert("locks".into(), family_scope("locks", &["locks"]));
+    families.insert(
+        "validate".into(),
+        family_scope("validations", &["validate"]),
+    );
+    families.insert(
+        "writes".into(),
+        family_scope("writes", &["writes", "callerDependent"]),
+    );
+    if let Some(b) = &beyond {
+        let arms = &b.rollup.totals.configured;
         families.insert(
             "beyondDependencyCalls".into(),
             {
@@ -5770,6 +5833,9 @@ fn render_query_effects_body(
                 // enters dependency code.
                 if cut_short {
                     reasons.push("the cone search was cut short at its limit; writes past it are not listed");
+                }
+                if arms.tables + arms.code_tables > 0 || arms.unresolved_writes {
+                    reasons.push(ARM_REASON);
                 }
                 let mut blockers = json!({"callNotResolved": call_not_resolved, "interfaceDispatchOpenWorld": open_world});
                 if cut_short {
@@ -5810,6 +5876,36 @@ fn render_query_effects_body(
     });
     if lost && let Some(files) = substrate.resolved().events.graph.lost_code.named() {
         payload["parseErrors"] = files.into();
+    }
+    // ENG-762 stage (e): the configured touches, apart from the code rows above (only when
+    // there is one, so no other answer moves).
+    if !configured.is_empty() {
+        payload["conditional"] = configured
+            .iter()
+            .map(|t| {
+                touch_json(
+                    t,
+                    ops.get(t.operation_id, &join).as_ref(),
+                    Some(tables.get(t.table_id)),
+                )
+            })
+            .collect::<Vec<_>>()
+            .into();
+    }
+    // Counted in the summary: the rows above, and the whole cone's, which an arm deeper than
+    // one dependency routine (the index's reach) is seen by alone. Without it a JSON answer
+    // over a dispatcher in a dependency had nothing beside its zeros.
+    let mut only_configured = Map::new();
+    if !configured.is_empty() {
+        only_configured.insert("operations".into(), configured.len().into());
+    }
+    if let Some(b) = &beyond
+        && !b.rollup.totals.configured.is_empty()
+    {
+        only_configured.insert("wholeCone".into(), b.rollup.totals.configured.json());
+    }
+    if !only_configured.is_empty() {
+        payload["summary"]["conditional"] = only_configured.clone().into();
     }
 
     // Human (design §4.5): summary first, then the buckets; every row with
@@ -5919,6 +6015,30 @@ fn render_query_effects_body(
     // Round-2 G29: the answer is the operation count; writes, reads and
     // locks each print on their own line (`parts` is the writes line).
     let mut parts = Vec::new();
+    // ENG-762: what only a configured dispatch writes: the whole cone's class when it was
+    // read, else the index's own rows (one dependency routine deep).
+    let only_writes: Option<String> = match &beyond {
+        Some(b) => {
+            let code = count("writes") > 0 || !conditional.is_empty() || !beyond_writes.is_empty();
+            b.rollup.totals.configured.writes_words(code)
+        }
+        None => {
+            let tables: BTreeSet<&str> = configured
+                .iter()
+                .filter(|t| {
+                    op_family(t.op) == "write"
+                        && !matches!(t.temp_state, TempStateKind::Known(true))
+                })
+                .map(|t| t.table_id)
+                .collect();
+            (!tables.is_empty()).then(|| {
+                format!(
+                    "{ONLY_CONFIGURED}, up to {}",
+                    plural(tables.len(), "table", "tables")
+                )
+            })
+        }
+    };
     if count("writes") > 0 {
         parts.push(format!(
             "may persist {} on {} ({known} not temporary, {unknown_temp} temp state not resolved)",
@@ -5929,7 +6049,7 @@ fn render_query_effects_body(
     } else if !conditional.is_empty() {
         // The absence of any other write holds only when nothing is written
         // beyond a dependency call either (that part follows when it is).
-        parts.push(if beyond_tables.is_empty() {
+        parts.push(if beyond_tables.is_empty() && only_writes.is_none() {
             format!(
                 "{}; otherwise it changes a temporary record; no other write that may persist: {}",
                 conditional.join("; "),
@@ -5941,7 +6061,7 @@ fn render_query_effects_body(
                 conditional.join("; ")
             )
         });
-    } else if beyond_tables.is_empty() {
+    } else if beyond_tables.is_empty() && only_writes.is_none() {
         parts.push(format!("may persist: {write_search}"));
     }
     if !beyond_writes.is_empty() {
@@ -5963,21 +6083,45 @@ fn render_query_effects_body(
             plural(ntables("callerDependent"), "table", "tables")
         ));
     }
+    parts.extend(only_writes.clone());
     // §9.2 (F57): `locks:` and `reads:` always print, with their scope, so
     // a lock question never depends on a missing line meaning zero. The
     // counts include every temp class and unresolved-table operations (F15).
     // A family with operations prints its own line, with its operation
     // counts, below (as do validate, temporary records and unresolved
     // tables); an empty one says so here.
+    let operations = match (effects.len(), configured.len()) {
+        (m, 0) => plural(m, "operation", "operations"),
+        // ENG-762: no "0 operations" while a configured dispatch may run some.
+        (0, n) => format!(
+            "up to {} {ONLY_CONFIGURED}",
+            plural(n, "operation", "operations")
+        ),
+        (m, n) => format!(
+            "{}; up to {} more {ONLY_CONFIGURED}",
+            plural(m, "operation", "operations"),
+            thousands(n)
+        ),
+    };
     human.push_str(&format!(
-        "  summary: {} (writes, reads and locks below)\n",
-        plural(effects.len(), "operation", "operations"),
+        "  summary: {operations} (writes, reads and locks below)\n"
     ));
     if !parts.is_empty() {
         human.push_str(&format!("  writes: {}\n", parts.join("; ")));
     }
-    for label in ["reads", "locks"] {
-        if count(label) == 0 {
+    for (label, family) in [("reads", "read"), ("locks", "lock")] {
+        // ENG-762: an arm's reads and locks are no absence either.
+        let only = configured
+            .iter()
+            .filter(|t| op_family(t.op) == family)
+            .count();
+        if only > 0 {
+            human.push_str(&format!(
+                "  {label}: up to {}{} {ONLY_CONFIGURED}\n",
+                plural(only, "operation", "operations"),
+                if count(label) > 0 { " more" } else { "" }
+            ));
+        } else if count(label) == 0 {
             // Engine limits B8: the depth clause only when the cone enters
             // dependency code.
             if enters_dependency {
@@ -6372,6 +6516,10 @@ fn render_query_effects_body(
     }
 
     let mut summary = effects_summary(&rr.qualified(), &effects, &tables);
+    // ENG-762 (additive): what only a configured dispatch runs, as the payload's summary has it.
+    if !only_configured.is_empty() {
+        summary["conditional"] = only_configured.into();
+    }
     // r3 §5.1 (A P1): the envelope's summary and its index row carry the
     // analysis status, its reasons and the two scopes apart: the operations
     // (one dependency routine deep) and the deep writes (the whole cone).
@@ -6400,7 +6548,7 @@ fn render_query_effects_body(
         // Output validation §8.2 (F53): the two populations with their
         // units, so the operation tables and the whole-cone write tables
         // are never compared as one count.
-        let line = format!(
+        let mut line = format!(
             "{} on {} one routine deep; whole cone beyond {}: {} (writes only)",
             plural(effects.len(), "operation", "operations"),
             plural(
@@ -6415,6 +6563,9 @@ fn render_query_effects_body(
             ),
             plural(beyond_tables.len(), "table", "tables"),
         );
+        if let Some(words) = &only_writes {
+            line.push_str(&format!("; writes {words}"));
+        }
         m.insert("counts".into(), line.into());
         // Step 1b: and how many rows the root's literal arguments mark.
         m.insert(
@@ -6528,6 +6679,7 @@ fn typed_down(
     rel: Option<&crate::engine::l4::exec_relation::ExecRelation>,
     root: &str,
     ix_of: &HashMap<&str, usize>,
+    code_only: bool,
 ) -> HashSet<usize> {
     let Some(rel) = rel else {
         return HashSet::new();
@@ -6538,7 +6690,11 @@ fn typed_down(
         if !seen.insert(id) {
             continue;
         }
-        stack.extend(rel.cone_callees(id));
+        if code_only {
+            stack.extend(rel.cone_code_callees(id));
+        } else {
+            stack.extend(rel.cone_callees(id));
+        }
     }
     seen.iter()
         .filter_map(|id| ix_of.get(id).copied())
@@ -6695,11 +6851,16 @@ fn field_scope(
             .filter(|(_, s)| **s == "down")
             .map(|(&i, _)| i)
             .collect();
-        let typed = typed_down(cone, &r.id, &ix_of);
+        let typed = typed_down(cone, &r.id, &ix_of, true);
         for &i in &typed {
             sides.insert(i, "down");
         }
         down = seen.len() + typed.difference(&solve_down).count();
+        // ENG-762: a routine the cone reaches only through a configured dispatch's arm is
+        // searched too, as `conditional` (no code consumer of the root's).
+        for i in typed_down(cone, &r.id, &ix_of, false) {
+            sides.entry(i).or_insert("conditional");
+        }
     }
     FieldScope {
         sides,
@@ -6904,6 +7065,17 @@ fn render_field_touches(
             let side = scope
                 .as_ref()
                 .and_then(|sc| sc.sides.get(&s.routine_ix).copied());
+            // ENG-762: the dispatcher's own use in an arm body is no code use either.
+            let in_arm = || {
+                model
+                    .calls
+                    .configured
+                    .in_arm(&routines[s.routine_ix].id, s.anchor.start())
+            };
+            let side = match side {
+                Some("down") if in_arm() => Some("conditional"),
+                side => side,
+            };
             (s, join.of(&routines[s.routine_ix]), side)
         })
         .collect();

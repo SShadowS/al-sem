@@ -54,13 +54,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::l4::capability_cone::{DeadSites, site_of};
+use crate::engine::l4::cone_derived::MAY_COMMIT;
 use crate::engine::l5::capability_query::{EffectPresence, may_commit_derived};
 use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FindingConfidence, FixOption};
 use crate::engine::l5::full_summary::FullRoutineSummary;
-use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::registry::{CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats};
 use crate::engine::l5::snapshot::display_of_callee;
 use crate::program::model::workspace::{Model, ModelRoutine};
 
@@ -75,6 +76,7 @@ pub fn detect_d35(
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates_considered = 0usize;
     let mut skipped_commit_free_subscriber = 0u64;
+    let mut skipped_configured_only = 0u64;
     // Routine ids with an opaque or parse-incomplete row: that row's gap is not
     // a call site, so a subscriber sharing the id keeps itself listed. In
     // cross-app mode `ws.routines` already holds the dependency rows.
@@ -112,7 +114,13 @@ pub fn detect_d35(
         };
 
         if summary_commits == "no" {
-            skipped_commit_free_subscriber += 1;
+            let arms = ctx.cone_derived.code_and_arms().arms;
+            let arm = arms.conditional_flags_of(&routine.id);
+            if arm & MAY_COMMIT != 0 {
+                skipped_configured_only += 1;
+            } else {
+                skipped_commit_free_subscriber += 1;
+            }
             continue;
         }
 
@@ -271,6 +279,7 @@ pub fn detect_d35(
     let emitted = findings.len();
     let mut stats = DetectorStats::new(DETECTOR, candidates_considered, emitted);
     stats.add_skip("commitFreeSubscriber", skipped_commit_free_subscriber);
+    stats.add_skip(CONFIGURED_ONLY, skipped_configured_only);
     Ok(DetectorOutput::no_diag(findings, stats))
 }
 

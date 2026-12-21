@@ -602,17 +602,20 @@ fn a2_cone_and_prove_see_the_trigger_write() {
     let owned = build_detector_context(m, substrate::ALL);
     let ctx = owned.ctx();
     let mut f = Vec::new();
-    let on_validate = ctx
-        .cone_derived
-        .writes_physical_tables_of(&rid(m, "Trig Row", "OnValidate"));
+    let on_validate =
+        ctx.cone_derived
+            .code_only()
+            .writes_physical_tables_of(&rid(m, "Trig Row", "OnValidate"));
     if !on_validate.iter().any(|t| t == LOG_ROW_ID) {
         f.push(format!(
             "precondition: OnValidate's physical writes {on_validate:?} lack {LOG_ROW_ID}"
         ));
     }
-    let got = ctx
-        .cone_derived
-        .writes_physical_tables_of(&rid(m, "Trig Caller", "ValidateIt"));
+    let got = ctx.cone_derived.code_only().writes_physical_tables_of(&rid(
+        m,
+        "Trig Caller",
+        "ValidateIt",
+    ));
     if !got.iter().any(|t| t == LOG_ROW_ID) {
         f.push(format!(
             "ValidateIt: cone physical writes {got:?} lack {LOG_ROW_ID}"
@@ -673,8 +676,8 @@ fn a3_temporary_receiver_stays_non_physical() {
         ("InsertTrue", true),
     ] {
         let id = rid(m, "Trig Caller", routine);
-        let all = ctx.cone_derived.writes_tables_of(&id);
-        let phys = ctx.cone_derived.writes_physical_tables_of(&id);
+        let all = ctx.cone_derived.code_only().writes_tables_of(&id);
+        let phys = ctx.cone_derived.code_only().writes_physical_tables_of(&id);
         if !all.iter().any(|t| t == TRIG_ROW_ID) {
             f.push(format!(
                 "cone {routine}: the trigger's Rec.Modify never reached the cone ({all:?})"
@@ -826,7 +829,10 @@ fn a4_bindings_and_keys_are_per_operation() {
 
     let owned = build_detector_context(m, substrate::ALL);
     let ctx = owned.ctx();
-    let phys = ctx.cone_derived.writes_physical_tables_of(&mixed);
+    let phys = ctx
+        .cone_derived
+        .code_only()
+        .writes_physical_tables_of(&mixed);
     if !phys.iter().any(|t| t == TRIG_ROW_ID) {
         f.push(format!(
             "cone MixedValidate: physical writes {phys:?} lack {TRIG_ROW_ID}"
@@ -903,8 +909,8 @@ fn a5_forwarded_receiver_binds_through_the_parameter() {
 
     for (routine, physical) in [("ForwardTemp", false), ("ForwardReal", true)] {
         let id = rid(m, "Trig Caller", routine);
-        let all = ctx.cone_derived.writes_tables_of(&id);
-        let phys = ctx.cone_derived.writes_physical_tables_of(&id);
+        let all = ctx.cone_derived.code_only().writes_tables_of(&id);
+        let phys = ctx.cone_derived.code_only().writes_physical_tables_of(&id);
         if !all.iter().any(|t| t == TRIG_ROW_ID) {
             f.push(format!(
                 "cone {routine}: the trigger's Rec.Modify never reached the cone ({all:?})"
@@ -1307,6 +1313,7 @@ fn caller_guard_on_the_firing_op_reaches_the_trigger_facts() {
     let writes = |name: &str| {
         let mut w = ctx
             .cone_derived
+            .code_only()
             .writes_physical_tables_of(&rid(&m, "G Caller", name));
         w.sort();
         w

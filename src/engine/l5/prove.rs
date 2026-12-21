@@ -650,6 +650,34 @@ fn build_obligation_blockers(
         });
     }
 
+    // ENG-762 rule A: those of them that only a configured dispatch reaches, named as such
+    // once, at the first.
+    let behind: Vec<&UnresolvedConeItem> = entry
+        .unresolved
+        .iter()
+        .filter(|i| i.arm_only && !world_waives(i, oblg.world))
+        .collect();
+    if let Some(first) = behind.first() {
+        let what = format!(
+            "{} in {}",
+            first.callee_display, first.owning_routine_display
+        );
+        blockers.push(ProveBlocker {
+            kind: CONFIGURED_DISPATCH,
+            detail: configured_detail(&match behind.len() {
+                1 => format!("a call not resolved ({what})"),
+                n => format!("{n} calls not resolved (the first: {what})"),
+            }),
+            anchor: first.callsite_file.as_ref().map(|f| BlockerAnchor {
+                source_kind: "source".to_string(),
+                file: Some(f.clone()),
+                line: first.callsite_line,
+                column: first.callsite_column,
+                excerpt: None,
+            }),
+        });
+    }
+
     if oblg.analysis_gaps > 0 {
         blockers.push(ProveBlocker {
             kind: "analysis-gap",
@@ -987,6 +1015,77 @@ fn effect_matches(eff: &DigestEffectFull, question: &ProveQuestion) -> bool {
     }
 }
 
+/// ENG-762 stage (e): the blocker kind of a conditional row that matches the question.
+pub(crate) const CONFIGURED_DISPATCH: &str = "configured-dispatch";
+
+/// The `configured-dispatch` blocker's text for `what`.
+fn configured_detail(what: &str) -> String {
+    format!(
+        "{what} only through a configured dispatch ({})",
+        crate::program::impact_graph::configured_dispatch::CATALOG
+            .iter()
+            .map(|d| d.name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+/// ENG-762 stage (e): whether a conditional row (what the root may do only through a
+/// configured dispatch, `DigestEntryFull::conditional`) is of the question's kind and
+/// resource, by [`effect_matches`]' rules on type and name.
+fn conditional_matches(
+    c: &crate::engine::l5::digest::ConditionalEffect,
+    question: &ProveQuestion,
+) -> bool {
+    let named =
+        |q: &str| name_or_id_matches(c.resource_display.as_deref(), c.resource_id.as_deref(), q);
+    match question {
+        ProveQuestion::MayCommit | ProveQuestion::CommitsOnSuccessPath => c.effect_type == "COMMIT",
+        ProveQuestion::WritesTable { table } => {
+            // One with no table may write any (a code row's `unknown-table-write`).
+            DB_WRITE_TYPES.contains(&c.effect_type) && (c.resource_id.is_none() || named(table))
+        }
+        ProveQuestion::PublishesEvent { event } => c.effect_type == "EVENT_PUBLISH" && named(event),
+        ProveQuestion::ReachesUi => UI_TYPES.contains(&c.effect_type),
+        ProveQuestion::ThrowsError => {
+            matches!(c.effect_type, "ERROR_THROW" | "ERROR_IMPLICIT")
+        }
+    }
+}
+
+/// ENG-762 stage (e), plan F1 and rule A: one blocker per conditional row matching
+/// `question`. A conditional row never matches as a code effect (it is never a `yes`, so
+/// never a MUST `yes` either: rule B); it only blocks a `no`. A slice answer, judged site by
+/// site, has the same rule in [`over_arms`].
+fn configured_blockers(entry: &DigestEntryFull, question: &ProveQuestion) -> Vec<ProveBlocker> {
+    entry
+        .conditional
+        .iter()
+        .filter(|c| conditional_matches(c, question))
+        .map(|c| ProveBlocker {
+            kind: CONFIGURED_DISPATCH,
+            detail: configured_detail(&format!(
+                "{}{}",
+                c.effect_type,
+                c.resource_display
+                    .as_deref()
+                    .or(c.resource_id.as_deref())
+                    .or(DB_WRITE_TYPES
+                        .contains(&c.effect_type)
+                        .then_some("on a table that is not known"))
+                    .map_or_else(String::new, |r| format!(" {r}")),
+            )),
+            anchor: c.evidence.as_ref().map(|a| BlockerAnchor {
+                source_kind: "source".to_string(),
+                file: Some(a.file.clone()),
+                line: a.line,
+                column: a.column,
+                excerpt: None,
+            }),
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // MAY-question evaluation
 // ---------------------------------------------------------------------------
@@ -1091,8 +1190,12 @@ fn evaluate_may_question(
         _ => Vec::new(),
     };
 
+    // ENG-762 rule A: what the root may do only through a configured dispatch rules out `no`.
+    let configured = configured_blockers(entry, question);
+
     if caller_dependent.is_empty()
         && unknown_table.is_empty()
+        && configured.is_empty()
         && obligations_clear(&oblg, witness_truncated)
     {
         return ProveResult {
@@ -1106,6 +1209,7 @@ fn evaluate_may_question(
     let mut blockers = build_obligation_blockers(entry, &oblg, witness_truncated);
     blockers.extend(caller_dependent);
     blockers.extend(unknown_table);
+    blockers.extend(configured);
     ProveResult {
         answer: ProveAnswer::Unknown,
         evidence: None,
@@ -1155,8 +1259,15 @@ fn evaluate_must_question(
         };
     }
 
+    // ENG-762: a commit only through a configured dispatch is never a MUST `yes` (it is no
+    // effect above; rule B) and rules out `no` (rule A).
+    let configured = configured_blockers(entry, &ProveQuestion::CommitsOnSuccessPath);
+
     // NO: zero COMMIT effects of ANY conditionality AND obligations clear
-    if commit_indices.is_empty() && obligations_clear(&oblg, witness_truncated) {
+    if commit_indices.is_empty()
+        && configured.is_empty()
+        && obligations_clear(&oblg, witness_truncated)
+    {
         return ProveResult {
             answer: ProveAnswer::No,
             evidence: None,
@@ -1171,6 +1282,7 @@ fn evaluate_must_question(
     // Obligation blockers first
     let ob = build_obligation_blockers(entry, &oblg, witness_truncated);
     blockers.extend(ob);
+    blockers.extend(configured);
 
     // non-unconditional-effect-exists blockers for each non-unconditional COMMIT
     for idx in &non_unconditional_indices {
@@ -2442,15 +2554,17 @@ fn resolved_target(
 /// prove's document `schemaVersion`. 2.10.0 (output validation V4,
 /// additive): `payload.result.scope` (F76) and `payload.result.followUps`
 /// (§6.1). 2.11.0 (round-2 output validation W4, additive): `volatile`
-/// (G44).
-pub const PROVE_SCHEMA_VERSION: &str = "2.11.0";
+/// (G44). 2.13.0 (ENG-762, additive): the blocker kind `configured-dispatch` and
+/// `transactionContextReason`; 2.12.0 was taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.13.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
 /// unfiltered document keeps [`PROVE_SCHEMA_VERSION`], byte for byte (E-5).
 /// 2.11.0: V4's `result.scope` and `result.followUps`, as unfiltered.
 /// 2.12.0: `volatile` (round-2 G44), as unfiltered.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.12.0";
+/// 2.14.0: ENG-762's additions, as unfiltered 2.13.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.14.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -4177,7 +4291,7 @@ pub(crate) fn evidence_value(eff: &DigestEffectFull) -> serde_json::Value {
     {
         m.insert("collectedBy".into(), n.collected_by.clone().into());
     }
-    m.insert("transactionContext".into(), eff.transaction_context.into());
+    eff.transaction_context.insert_into(&mut m);
     let guarantees: Vec<serde_json::Value> =
         eff.guarantees.iter().map(|g| g.clone().into()).collect();
     m.insert("guarantees".into(), serde_json::Value::Array(guarantees));
@@ -4751,16 +4865,17 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             if b.knob_analysis_gaps {
                 r.obligations.analysis_gaps = r.obligations.analysis_gaps.max(1);
             }
-            between_result(entry, &r, b)
+            slice_result(entry, &r, s)
         }
-        Some(b) => between_result(entry, &prove_result, b),
-        None => filtered_result(entry, &prove_result, s),
+        _ => slice_result(entry, &prove_result, s),
     });
     let prove_result = filtered.unwrap_or(prove_result);
     // ENG-382 (design §4.2): an endpoint the root does not reach is a usage error only when
     // nothing in the root's cone may reach it (the answer would be `no`).
     if let Some(msg) = slice
         .as_ref()
+        // ENG-762: reached only through an arm is reached.
+        .map(|s| s.uncut.as_deref().unwrap_or(s))
         .and_then(|s| s.between.as_ref())
         .and_then(|b| b.unreached.clone())
         && prove_result.answer == ProveAnswer::No
@@ -4923,6 +5038,82 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     })
 }
 
+/// ENG-762 (F3), the one rule of every slice answer, whatever its filter: `code` is the answer
+/// over code routes, `uncut` the same question over every edge (`SliceOut::uncut`). A code
+/// `yes` stands. Any other answer is the uncut one, so a `no` needs both; and what the uncut
+/// walk alone finds is no `yes`: `unknown`, blocked by the configured dispatch at `found`.
+fn over_arms(
+    code: ProveResult,
+    uncut: Option<ProveResult>,
+    found: impl FnOnce() -> (String, Option<BlockerAnchor>),
+) -> ProveResult {
+    let Some(mut uncut) = uncut.filter(|_| code.answer != ProveAnswer::Yes) else {
+        return code;
+    };
+    if uncut.answer == ProveAnswer::Yes {
+        let (what, anchor) = found();
+        let mut blockers = code.blocked_by.unwrap_or_default();
+        blockers.push(ProveBlocker {
+            kind: CONFIGURED_DISPATCH,
+            detail: configured_detail(&what),
+            anchor,
+        });
+        uncut.answer = ProveAnswer::Unknown;
+        uncut.evidence = None;
+        uncut.blocked_by = Some(sort_blockers(blockers));
+    } else if code.answer == ProveAnswer::No && uncut.answer == ProveAnswer::Unknown {
+        // Rule A: only the arms brought the doubt. The uncut walk's own blockers stay.
+        let mut blockers = uncut.blocked_by.take().unwrap_or_default();
+        if blockers.iter().all(|b| b.kind != CONFIGURED_DISPATCH) {
+            blockers.push(ProveBlocker {
+                kind: CONFIGURED_DISPATCH,
+                detail: configured_detail("a site that is not decided is reached"),
+                anchor: blockers.iter().find_map(|b| b.anchor.clone()),
+            });
+        }
+        uncut.blocked_by = Some(sort_blockers(blockers));
+    }
+    uncut
+}
+
+/// A slice's answer ([`filtered_result`] or [`between_result`]) under [`over_arms`].
+pub(crate) fn slice_result(
+    entry: &DigestEntryFull,
+    unfiltered: &ProveResult,
+    slice: &crate::engine::l5::prove_slice::SliceOut,
+) -> ProveResult {
+    let one = |s: &crate::engine::l5::prove_slice::SliceOut| match &s.between {
+        Some(b) => between_result(entry, unfiltered, b),
+        None => filtered_result(entry, unfiltered, s),
+    };
+    let at = |file: &Option<String>, line: Option<u32>, column: Option<u32>| {
+        file.as_ref().map(|f| BlockerAnchor {
+            source_kind: "source".to_string(),
+            file: Some(f.clone()),
+            line,
+            column,
+            excerpt: None,
+        })
+    };
+    over_arms(
+        one(slice),
+        slice.uncut.as_deref().map(one),
+        || match slice.uncut.as_deref() {
+            Some(u) if u.between.is_some() => ("COMMIT between A and B".to_string(), None),
+            Some(u) => u.matching().next().map_or((String::new(), None), |s| {
+                (
+                    match &s.table {
+                        Some(t) => format!("{} {t}", s.effect_type),
+                        None => s.effect_type.to_string(),
+                    },
+                    at(&s.file, s.line, s.column),
+                )
+            }),
+            None => (String::new(), None),
+        },
+    )
+}
+
 /// Agent-tasks E1 (design §9.3): the answer of a filtered question, from its
 /// slice and the unfiltered answer `unfiltered` (whose obligations it keeps).
 ///
@@ -4936,6 +5127,9 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
 ///
 /// An unfiltered `yes` whose slice finds no site at all is `unknown`
 /// (`slice-found-no-site`): the two reads disagree, so nothing is concluded.
+///
+/// ENG-762 (F3): the slice's sites are code ([`crate::engine::l5::literal_reach::LiteralReach::code_only`]),
+/// so its `yes` is a code `yes`; [`over_arms`] weakens any other answer.
 pub(crate) fn filtered_result(
     entry: &DigestEntryFull,
     unfiltered: &ProveResult,
@@ -5013,6 +5207,9 @@ pub(crate) fn filtered_result(
 ///   region is unresolved (a region call site no edge leaves, an open-world
 ///   interface call in the region's cones, in the answer's world);
 /// - `unknown` otherwise, blocked by what could not be followed.
+///
+/// ENG-762 (F3): the walk's commits are code ([`crate::engine::l5::literal_reach::LiteralReach::code_only`]);
+/// [`over_arms`] weakens any answer but `yes`.
 pub(crate) fn between_result(
     entry: &DigestEntryFull,
     unfiltered: &ProveResult,
@@ -5795,6 +5992,7 @@ mod tests {
             declaration_only: false,
             suppressed_commits: Vec::new(),
             try_root_refusal: false,
+            conditional: Vec::new(),
         }
     }
 
@@ -5814,6 +6012,7 @@ mod tests {
             open_world,
             closed_world_followable: false,
             publisher_scoped: false,
+            arm_only: false,
             owning_routine: "test-routine".to_string(),
             owning_routine_display: "TestRoutine".to_string(),
         }
@@ -5862,7 +6061,7 @@ mod tests {
             via_paths: vec![],
             via_paths_truncated: false,
             conditionality: cond,
-            transaction_context: "unknown",
+            transaction_context: crate::engine::l5::digest_cli::TX_UNKNOWN,
             guarantees: vec![],
             fact_id: format!("f{line}"),
             scoped_guarantees: vec![],
@@ -5938,7 +6137,7 @@ mod tests {
             via_paths: vec![],
             via_paths_truncated: false,
             conditionality: cond,
-            transaction_context: "unknown",
+            transaction_context: crate::engine::l5::digest_cli::TX_UNKNOWN,
             guarantees: vec![],
             fact_id: format!("f{line}"),
             scoped_guarantees: vec![],
@@ -6126,7 +6325,7 @@ mod tests {
             via_paths: vec![],
             via_paths_truncated: true, // ← the key flag
             conditionality: UNKNOWN,
-            transaction_context: "unknown",
+            transaction_context: crate::engine::l5::digest_cli::TX_UNKNOWN,
             guarantees: vec![],
             fact_id: "abcdef1234567890".to_string(),
             scoped_guarantees: vec![],
@@ -6192,7 +6391,7 @@ mod tests {
             via_paths: vec![],
             via_paths_truncated: true,
             conditionality: crate::engine::l5::conditionality::UNCONDITIONAL,
-            transaction_context: "unknown",
+            transaction_context: crate::engine::l5::digest_cli::TX_UNKNOWN,
             guarantees: vec![],
             fact_id: "abcdef1234567890".to_string(),
             scoped_guarantees: vec![],
@@ -6330,7 +6529,7 @@ mod tests {
             via_paths: vec![],
             via_paths_truncated: false,
             conditionality: LOOP_BODY, // non-unconditional
-            transaction_context: "unknown",
+            transaction_context: crate::engine::l5::digest_cli::TX_UNKNOWN,
             guarantees: vec![],
             fact_id: "1234567890abcdef".to_string(),
             scoped_guarantees: vec![],
@@ -6385,7 +6584,7 @@ mod tests {
             via_paths: vec![],
             via_paths_truncated: false,
             conditionality: LOOP_BODY,
-            transaction_context: "unknown",
+            transaction_context: crate::engine::l5::digest_cli::TX_UNKNOWN,
             guarantees: vec![],
             fact_id: "fedcba0987654321".to_string(),
             scoped_guarantees: vec![],

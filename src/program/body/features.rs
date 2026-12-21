@@ -169,6 +169,16 @@ fn shared_in(set: &SharedSet, cap: usize, text: &str) -> crate::program::str_poo
 }
 
 impl PAnchor {
+    /// Where the anchor starts, in the parser's unit (byte columns), as the impact graph's
+    /// `Anchor::start` gives it.
+    #[must_use]
+    pub fn start(&self) -> crate::program::resolve::edge::SourcePos {
+        crate::program::resolve::edge::SourcePos {
+            line: self.start_line,
+            col: self.start_column,
+        }
+    }
+
     /// 0-based containment: is `(line, column)` within `[start, end]` (inclusive)?
     /// The file is not compared; callers check `source_unit_id` themselves.
     pub fn contains(&self, line: u32, column: u32) -> bool {

@@ -237,8 +237,10 @@ pub(crate) fn tree_over(ws: &Path, scope: WitnessScope) -> (R3a5CrossAppBase, Ca
         model,
         rel,
         det_cone_inputs(model, rel),
+        // ENG-762: a tree of a program with configured sites needs the derived rows (its
+        // conditional rows come from them), as `Plan::composes_derived` makes the product do.
         ConeScope {
-            derived: false,
+            derived: !model.calls.configured.sites.is_empty(),
             raw: scope,
         },
         1,
@@ -1386,8 +1388,10 @@ fn w2_0c_prove_pass_drops_a_disproved_resource_from_the_refined_list() {
         partial_site_types: Vec::new(),
         literal_dead_sites: Vec::new(),
         literal_narrowed_sites: Vec::new(),
+        arm_only_sites: Vec::new(),
         suppressed_commits: Vec::new(),
         try_root_refusal: false,
+        conditional: Vec::new(),
     }];
     crate::engine::l5::digest_cli::literal_reach_pass(
         &tree,
@@ -1525,8 +1529,10 @@ fn an_own_row_whose_listed_paths_cannot_run_gets_a_searched_witness() {
         partial_site_types: Vec::new(),
         literal_dead_sites: Vec::new(),
         literal_narrowed_sites: Vec::new(),
+        arm_only_sites: Vec::new(),
         suppressed_commits: Vec::new(),
         try_root_refusal: false,
+        conditional: Vec::new(),
     }];
     crate::engine::l5::digest_cli::literal_reach_pass(
         &tree,
@@ -1662,8 +1668,10 @@ fn cdo_crossing_census() {
             partial_site_types: Vec::new(),
             literal_dead_sites: Vec::new(),
             literal_narrowed_sites: Vec::new(),
+            arm_only_sites: Vec::new(),
             suppressed_commits: Vec::new(),
             try_root_refusal: false,
+            conditional: Vec::new(),
         }];
         let started = std::time::Instant::now();
         crate::engine::l5::digest_cli::literal_reach_pass(

@@ -232,15 +232,14 @@ pub(crate) fn entry_assumption(clean_entry: bool, normal_commit: bool) -> Option
         return None;
     }
     Some(if normal_commit {
-        "assumes the routine's callers have no write pending when they call it and do not call \
-         it under [CommitBehavior(Ignore)] or [CommitBehavior(Error)]: an error left out as \
-         caught may rest on a checked Codeunit.Run, which is itself a run-time error inside a \
-         write transaction, and on a Commit() before it that ends the write"
+        "assumes callers have no write pending and do not call it under \
+         [CommitBehavior(Ignore)] or [CommitBehavior(Error)]: an error left out as caught may \
+         rest on a checked Codeunit.Run, which fails inside a write transaction, and on the \
+         Commit() before it"
             .to_string()
     } else {
-        "assumes the routine's callers have no write pending when they call it: an error left \
-         out as caught may rest on a checked Codeunit.Run, and a checked run inside a write \
-         transaction is itself a run-time error"
+        "assumes callers have no write pending: an error left out as caught may rest on a \
+         checked Codeunit.Run, which fails inside a write transaction"
             .to_string()
     })
 }

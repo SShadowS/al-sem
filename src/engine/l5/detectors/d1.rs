@@ -10,7 +10,7 @@
 //!   1. [`enumerate_direct_ops`] — the production direct-op (old branch (a))
 //!      enumeration + the `candidatesConsidered`/`skipped_*`/`downgradedToInfo`
 //!      stat counting (the branch-(b) callsite skips are counted alongside).
-//!   2. [`build_d1_graph`] (`d1_graph`) — the compact filtered call graph + the
+//!   2. [`build_d1_graph_by_code`] (`d1_graph`) — the compact filtered call graph + the
 //!      in-loop-call seed set.
 //!   3. [`search_loops`] (`d1_reach`) — one unbounded multi-source label search
 //!      per loop group over Task 2's forward param-temp vector, aggregated per
@@ -48,6 +48,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::engine::l4::combined_graph::CombinedEdge;
+use crate::program::model::calls::ConfiguredSites;
 use crate::program::model::workspace::ModelTable;
 use crate::program::model::workspace::{Model, ModelEntities, ModelRecordOperation, ModelRoutine};
 // Only the `search_loops`/`WalkResult` shadow oracle still handles OWNED
@@ -56,11 +57,13 @@ use crate::program::model::workspace::{Model, ModelEntities, ModelRecordOperatio
 #[cfg(test)]
 use crate::engine::l4::summary::Uncertainty;
 use crate::engine::l5::actionable_anchor::pick_actionable_anchor;
+#[cfg(test)]
+use crate::engine::l5::capability_query::{EffectPresence, touches_db_derived};
 use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
 use crate::engine::l5::d1_cohort::{
     GroupBitmap, LoopSetId, LoopSetRegistry, UncertaintyId, reachable_verdicts_of,
 };
-use crate::engine::l5::d1_graph::build_d1_graph;
+use crate::engine::l5::d1_graph::{arms_add_a_terminal, build_d1_graph_by_code};
 use crate::engine::l5::d1_reach::{D1CohortRun, DirectOp, search_loops_cohorts};
 #[cfg(test)]
 use crate::engine::l5::d1_reach::{LoopTerminalAgg, search_loops};
@@ -80,7 +83,7 @@ use crate::engine::l5::finding::{
 use crate::engine::l5::finding::{LoopContext, id_list};
 use crate::engine::l5::op_classification::{classify_op, is_db_touching_class};
 use crate::engine::l5::path_merge::{annotate_root_cause, sev_rank};
-use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::registry::{CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats};
 use crate::engine::l5::table_display::{DescribeOp, describe_table};
 use crate::engine::perf_trace as pt;
 
@@ -92,8 +95,6 @@ use crate::engine::perf_trace as pt;
 // `#[cfg(test)]`-gated: it never enters a release build.
 #[cfg(test)]
 use crate::engine::l4::effect_lattice::TempStateKind;
-#[cfg(test)]
-use crate::engine::l5::capability_query::{EffectPresence, touches_db_derived};
 #[cfg(test)]
 use crate::engine::l5::closed_world_temp::ClosedWorldTempParams;
 #[cfg(test)]
@@ -1261,6 +1262,7 @@ struct DirectOpStats {
     skipped_dynamic_dispatch: u64,
     skipped_virtual_table: u64,
     downgraded_to_info: u64,
+    skipped_configured_only: u64,
 }
 
 /// The PRODUCTION direct-op (old branch (a)) enumeration + the d1 stat counting.
@@ -1275,9 +1277,17 @@ struct DirectOpStats {
 fn enumerate_direct_ops<'a>(
     ws: &'a ModelEntities,
     ctx: &DetectorContext,
+    configured: &ConfiguredSites,
 ) -> (Vec<DirectOp<'a>>, DirectOpStats) {
     let mut out: Vec<DirectOp<'a>> = Vec::new();
     let mut s = DirectOpStats::default();
+    // ENG-762: the operations and calls left out of the search for a configured dispatch
+    // (`CONFIGURED_ONLY`). A set: two `#if` rows of one routine share a site.
+    let mut configured_only_sites: HashSet<&str> = HashSet::new();
+    // The in-loop calls such a dispatch may add something to, with the callee and whether only
+    // an arm joins the call to its loop ([`arms_add_a_terminal`]).
+    let mut arm_call_sites: Vec<&str> = Vec::new();
+    let mut arm_calls: Vec<(&str, bool)> = Vec::new();
 
     for routine in &ws.routines {
         // detect_d1's routine gate (candidatesConsidered / parseIncomplete).
@@ -1332,6 +1342,14 @@ fn enumerate_direct_ops<'a>(
             let Some(loop_info) = loop_by_id.get(representative_loop).copied() else {
                 continue;
             };
+            if configured.only_an_arm_joins(
+                &routine.id,
+                op.source_anchor.start(),
+                loop_info.source_anchor.start(),
+            ) {
+                configured_only_sites.insert(op.id.as_str());
+                continue;
+            }
             // downgradedToInfo: PER DIRECT IN-LOOP OP (mirrors d1.ts:320-322). A
             // known-temp FlowField-gated CalcFields/SetAutoCalcFields still FIRES
             // (RV-1), so it is excluded here so the stat tracks the ops that
@@ -1355,7 +1373,8 @@ fn enumerate_direct_ops<'a>(
         // those two stat counters. Mirrors `detect_d1_premerge`'s branch (b)
         // exactly: the loop guard, then G-18 edge resolution, then the two skips
         // (missing-summary / touches_db == No were never counted — not counted
-        // here either).
+        // here either). ENG-762 adds one: a call to which a configured dispatch
+        // adds a database operation (`CONFIGURED_ONLY`).
         for cs in &routine.call_sites {
             if cs.loop_stack.is_empty() {
                 continue;
@@ -1363,9 +1382,9 @@ fn enumerate_direct_ops<'a>(
             let Some(representative_loop) = representative_loop_id(&cs.loop_stack) else {
                 continue;
             };
-            if !loop_by_id.contains_key(representative_loop) {
+            let Some(loop_info) = loop_by_id.get(representative_loop).copied() else {
                 continue;
-            }
+            };
             let edge = ctx.graph.edges_by_from.get(&routine.id).and_then(|edges| {
                 edges.iter().find(|e| {
                     e.callsite_id.as_deref() == Some(cs.id.as_str())
@@ -1378,9 +1397,31 @@ fn enumerate_direct_ops<'a>(
             };
             if edge.kind == "interface" || edge.kind == "dynamic" {
                 s.skipped_dynamic_dispatch += 1;
+            } else {
+                let arm_call = configured.only_an_arm_joins(
+                    &routine.id,
+                    cs.source_anchor.start(),
+                    loop_info.source_anchor.start(),
+                );
+                let arms = ctx.cone_derived.code_and_arms().arms;
+                if arm_call || arms.reaches_configured_dispatch(&edge.to) {
+                    arm_call_sites.push(cs.id.as_str());
+                    arm_calls.push((edge.to.as_str(), arm_call));
+                }
             }
         }
     }
+
+    if !arm_calls.is_empty() {
+        let added = arms_add_a_terminal(ctx, configured, &arm_calls);
+        configured_only_sites.extend(
+            arm_call_sites
+                .into_iter()
+                .zip(added)
+                .filter_map(|(site, added)| added.then_some(site)),
+        );
+    }
+    s.skipped_configured_only = configured_only_sites.len() as u64;
 
     (out, s)
 }
@@ -2059,13 +2100,14 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     // (1) Direct-op enumeration + stat counting (old branch-(a) ladder + the
     // branch-(b) opaque/dynamic skip counts).
     let g_dir = pt::span("d1", "enumerate_direct");
-    let (direct_ops, dstats) = enumerate_direct_ops(ws, ctx);
+    let configured = &resolved.calls.configured;
+    let (direct_ops, dstats) = enumerate_direct_ops(ws, ctx, configured);
     drop(g_dir);
 
     // (2) Compact filtered graph + in-loop-call seeds (`d1_graph`).
     let g_bg = pt::span("d1", "build_graph");
     let mut touches_db_memo = HashMap::new();
-    let (graph, seeds) = build_d1_graph(ctx, ws, &mut touches_db_memo);
+    let (graph, seeds) = build_d1_graph_by_code(ctx, ws, configured, &mut touches_db_memo);
     drop(g_bg);
 
     // (3) The reachability search, emitting per-terminal bitmap COHORTS (the C6
@@ -2166,6 +2208,7 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     stats.add_skip("dynamicDispatch", dstats.skipped_dynamic_dispatch);
     stats.add_skip("parseIncomplete", dstats.skipped_parse_incomplete);
     stats.add_skip("virtualTable", dstats.skipped_virtual_table);
+    stats.add_skip(CONFIGURED_ONLY, dstats.skipped_configured_only);
     stats.add_skip("downgradedToInfo", dstats.downgraded_to_info);
     stats.add_skip("downgradedSetupSingleton", downgraded_setup_singleton);
     stats.add_skip("downConfidencedDeadRoutine", down_confidenced_dead_routine);
@@ -3288,7 +3331,7 @@ mod shadow_tests {
         };
         let mut memo = HashMap::new();
         let (graph, seeds) = build_d1_graph(&ctx, &ws, &mut memo);
-        let (direct_ops, _stats) = enumerate_direct_ops(&ws, &ctx);
+        let (direct_ops, _stats) = enumerate_direct_ops(&ws, &ctx, &Default::default());
         let aggs = search_loops(
             &graph,
             &seeds,
@@ -3505,7 +3548,7 @@ mod shadow_tests {
 
         let mut memo = HashMap::new();
         let (graph, seeds) = build_d1_graph(&ctx, ws, &mut memo);
-        let (direct_ops, _stats) = enumerate_direct_ops(ws, &ctx);
+        let (direct_ops, _stats) = enumerate_direct_ops(ws, &ctx, &Default::default());
         let aggs = search_loops(
             &graph,
             &seeds,
@@ -3711,7 +3754,7 @@ mod assembly_tests {
         let workspace = ws(routines);
         let mut memo = HashMap::new();
         let (graph, seeds) = build_d1_graph(&ctx, &workspace, &mut memo);
-        let (direct_ops, _stats) = enumerate_direct_ops(&workspace, &ctx);
+        let (direct_ops, _stats) = enumerate_direct_ops(&workspace, &ctx, &Default::default());
         let aggs = search_loops(
             &graph,
             &seeds,
@@ -3870,7 +3913,7 @@ mod assembly_tests {
         let workspace = ws(routines);
         let mut memo = HashMap::new();
         let (graph, seeds) = build_d1_graph(ctx, &workspace, &mut memo);
-        let (direct_ops, _stats) = enumerate_direct_ops(&workspace, ctx);
+        let (direct_ops, _stats) = enumerate_direct_ops(&workspace, ctx, &Default::default());
         let run = search_loops_cohorts(
             &graph,
             &seeds,
@@ -4381,7 +4424,7 @@ mod assembly_tests {
         let workspace = ws(&routines);
         let mut memo = HashMap::new();
         let (graph, seeds) = build_d1_graph(&ctx, &workspace, &mut memo);
-        let (direct_ops, _stats) = enumerate_direct_ops(&workspace, &ctx);
+        let (direct_ops, _stats) = enumerate_direct_ops(&workspace, &ctx, &Default::default());
         let aggs = search_loops(
             &graph,
             &seeds,

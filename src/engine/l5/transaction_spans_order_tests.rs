@@ -1235,3 +1235,101 @@ fn a_walk_cut_at_the_depth_cap_is_not_trusted_to_fire_once() {
         "the walk is cut short: C1's gap counts"
     );
 }
+
+/// ENG-762 with ENG-830: a wide read counts a member's arm-only tables, as the narrow read does.
+/// The member is the catalogued dispatcher (`Workflow Response Handling::ExecuteResponse`, in an
+/// app with the Base Application's id). Before its target (`Root`) it writes B by code and C in
+/// the target's own arm (so C is certain where the target runs: no arm-only table); after it, D
+/// in that arm, which the wide read keeps as arm-only. `Entry` calls it twice, so the target may
+/// fire again and the span reads wide: the member's own count is B, C and D, 3, which d8's rule
+/// (>= 3 physical tables) needs.
+///
+/// Discrimination (2026-12-21): the wide count back to `tables.len()` in `wide_others` fails it
+/// (the member's count is 2); restored, it passes.
+#[test]
+fn a_wide_read_counts_a_members_arm_only_tables() {
+    let src = format!(
+        r#"{COMMON}
+table 52902 "Workflow Step Instance"
+{{
+    fields {{ field(1; ID; Guid) {{ }} field(2; "Function Name"; Code[128]) {{ }} }}
+}}
+table 52903 "Workflow Response"
+{{
+    fields {{ field(1; "Function Name"; Code[128]) {{ }} }}
+}}
+codeunit 50101 "TO Work"
+{{
+    procedure Root()
+    var
+        R: Record "TO A";
+    begin
+        R.Modify();
+        Commit();
+    end;
+
+    procedure Entry()
+    var
+        Handling: Codeunit "Workflow Response Handling";
+        StepInstance: Record "Workflow Step Instance";
+        V: Variant;
+    begin
+        Handling.ExecuteResponse(V, StepInstance, V);
+        Handling.ExecuteResponse(V, StepInstance, V);
+    end;
+}}
+codeunit 52904 "Workflow Response Handling"
+{{
+    procedure ExecuteResponse(var Variant: Variant; ResponseWorkflowStepInstance: Record "Workflow Step Instance"; xVariant: Variant)
+    var
+        WorkflowResponse: Record "Workflow Response";
+        B: Record "TO B";
+        C: Record "TO C";
+        D: Record "TO D";
+        W: Codeunit "TO Work";
+    begin
+        B.Modify();
+        case WorkflowResponse."Function Name" of
+            PostCode():
+                begin
+                    C.Modify();
+                    W.Root();
+                    D.Modify();
+                end;
+        end;
+    end;
+
+    procedure PostCode(): Code[128]
+    begin
+        exit('POST');
+    end;
+}}
+"#
+    );
+    let m = assemble_and_resolve_inline_program_default(
+        &[("src/TO.al".to_string(), src)],
+        "437dbf0e-84ff-417a-965d-ed2bb9650972",
+    );
+    let [root, member] = ["Root", "ExecuteResponse"].map(|n| id_in(&m.workspace.routines, n));
+    let owned = build_detector_context(&m, substrate::ALL);
+    let ctx = owned.ctx();
+    let spans = spans_of(&ctx.transaction_spans, &m, &root);
+    assert_eq!(spans.len(), 1, "precondition: one Commit in Root");
+    let s = spans[0];
+    assert!(s.routines_in_span.contains(&member), "precondition: {s:#?}");
+    assert!(
+        table_names(&s.pending_arm_tables) == ["TO D"],
+        "precondition: only D is arm-only: {s:#?}"
+    );
+    assert_eq!(
+        s.pending_physical_by_routine.get(&member).copied(),
+        Some(3),
+        "{:?}",
+        s.pending_physical_by_routine
+    );
+    let d8 = crate::engine::l5::detectors::d8::detect_d8(&m, &ctx)
+        .expect("d8 runs")
+        .findings
+        .len();
+    assert_eq!(d8, 1, "d8 reads the member's count of 3");
+}

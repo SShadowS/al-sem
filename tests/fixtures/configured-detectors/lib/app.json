@@ -1,0 +1,8 @@
+{
+  "id": "dc0dc0dc-0000-4000-8000-0000000000dd",
+  "name": "WF Library",
+  "publisher": "probe",
+  "version": "1.0.0.0",
+  "runtime": "13.0",
+  "idRanges": [{ "from": 52700, "to": 52799 }]
+}

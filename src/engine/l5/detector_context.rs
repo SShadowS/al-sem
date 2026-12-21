@@ -1751,6 +1751,8 @@ pub(crate) fn compose_capabilities_retained(
     let outcome = crate::engine::l4::capability_cone::compose_cone_over_graph_retained(
         rel.cone(),
         &rel.unknown_facts().platform,
+        // ENG-762: the sites that marked `rel.cone()`'s configured edges, both halves.
+        &model.calls.configured,
         &nodes,
         &direct_full,
         &coverage_in,
@@ -2734,6 +2736,7 @@ mod tests {
                 background_starts: Default::default(),
                 loaded_only_tables: Default::default(),
                 platform_sites: Default::default(),
+                configured: Default::default(),
                 expression_called: Default::default(),
             }),
             events: Default::default(),
@@ -2873,7 +2876,7 @@ page 50811 "CP Wizard"
                 r.enclosing_member
             );
             assert!(
-                ctx.cone_derived.touches_table(&r.id),
+                ctx.cone_derived.code_only().touches_table(&r.id),
                 "{}: the OnAction cone must still reach Touch()'s Setup.Insert() \
                  (member {:?})",
                 r.id,
@@ -2989,7 +2992,7 @@ page 50812 "CP2 Wizard"
             "the surviving summary must not be degenerate — coverage was dropped"
         );
         assert!(
-            ctx.cone_derived.touches_table(SHARED_ID),
+            ctx.cone_derived.code_only().touches_table(SHARED_ID),
             "the surviving derived row must still reach Touch()'s Setup.Insert()"
         );
     }

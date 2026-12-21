@@ -29,7 +29,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::engine::l4::cone_derived::ConeDerivedStore;
+use crate::engine::l4::combined_graph::CombinedEdge;
+use crate::engine::l4::cone_derived::{ConeDerivedStore, TOUCHES_TABLE};
 use crate::engine::l5::capability_query::{EffectPresence, touches_db_derived};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::d1::edge_target_matches_callsite_callee;
@@ -37,6 +38,7 @@ use crate::engine::l5::detectors::{is_terminator_next, op_targets_virtual_system
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::op_classification::{classify_op, is_db_touching_class};
 use crate::program::body::features::{PCallSite, PLoop};
+use crate::program::model::calls::ConfiguredSites;
 use crate::program::model::workspace::{
     ModelEntities, ModelRecordOperation, ModelRoutine, ModelTable,
 };
@@ -112,7 +114,7 @@ pub(crate) fn edge_kind_binding_ok(kind: &str) -> bool {
 /// facts; the absence half is unchanged (`coverage.inherited_status`, read off
 /// the same `summary`). ⟨fix N-C⟩ The memo is retained, but not because it
 /// pays for itself: a memo HIT is one `HashMap<&str, _>` lookup, while the
-/// direct alternative (`touches_db_derived` → [`ConeDerivedStore::row`],
+/// direct alternative (`touches_db_derived` → `ConeDerivedStore::code_row`,
 /// `cone_derived.rs:285-287`) is one `HashMap<String, _>` lookup of the same
 /// key bytes plus a `u8` mask test and a field read — the same asymptotics,
 /// and a memo MISS additionally pays for the entry insert. At best a wash,
@@ -159,6 +161,129 @@ fn terminals_of<'a>(
         .collect()
 }
 
+/// ENG-762: `routine_id` touches a table only through a configured dispatch.
+pub(crate) fn arm_touches_table(store: &ConeDerivedStore, routine_id: &str) -> bool {
+    let arms = store.code_and_arms().arms;
+    arms.conditional_flags_of(routine_id) & TOUCHES_TABLE != 0
+}
+
+/// ENG-762: for each in-loop call of `calls` (its callee, and whether only an arm joins the
+/// call to its loop), whether the configured dispatches add a terminal that the call does not
+/// reach by code: what the graph [`build_d1_graph_by_code`] builds left out there
+/// (`registry::CONFIGURED_ONLY`). The same edges, gate, subscriber skip and terminal rule.
+///
+/// How: 64 calls at a time, one bit each, are spread over the graph twice, by code and with the
+/// arms; a routine with a terminal that only the second one reaches is an added one.
+pub(crate) fn arms_add_a_terminal(
+    ctx: &DetectorContext,
+    configured: &ConfiguredSites,
+    calls: &[(&str, bool)],
+) -> Vec<bool> {
+    #[derive(Default)]
+    struct Node {
+        by_code: bool,
+        in_arm: bool,
+        /// Target, and whether code alone leads there.
+        edges: Vec<(usize, bool)>,
+    }
+    // `None`: not followed. Else whether the callee touches the database by code.
+    let gate = |id: &str| -> Option<bool> {
+        let s = ctx.summaries.get(id)?;
+        let by_code = touches_db_derived(&ctx.cone_derived, s) != EffectPresence::No;
+        (by_code || arm_touches_table(&ctx.cone_derived, &s.routine_id)).then_some(by_code)
+    };
+    let mut ids: Vec<&str> = Vec::new();
+    let mut ix: HashMap<&str, usize> = HashMap::new();
+    for (entry, _) in calls {
+        if gate(entry).is_some() && !ix.contains_key(entry) {
+            ix.insert(entry, ids.len());
+            ids.push(entry);
+        }
+    }
+    let mut nodes: Vec<Node> = Vec::new();
+    while let Some(&id) = ids.get(nodes.len()) {
+        let mut node = Node::default();
+        if let Some(routine) = ctx.routine_by_id.get(id).copied() {
+            for r in ctx.arm_rows.rows_or(id, routine) {
+                for t in terminals_of(r, &ctx.table_by_id) {
+                    let in_arm = configured.at_arm_site(id, [Some(t.op.id.as_str())]);
+                    node.in_arm |= in_arm;
+                    node.by_code |= !in_arm;
+                }
+            }
+        }
+        for e in ctx.graph.edges_by_from.get(id).into_iter().flatten() {
+            if crate::engine::l4::combined_graph::is_subscriber_edge(&e.kind) {
+                continue;
+            }
+            let Some(by_code) = gate(&e.to) else {
+                continue;
+            };
+            let to = *ix.entry(e.to.as_str()).or_insert_with(|| {
+                ids.push(e.to.as_str());
+                ids.len() - 1
+            });
+            node.edges
+                .push((to, by_code && !edge_at_arm_site(configured, id, e)));
+        }
+        nodes.push(node);
+    }
+
+    let spread = |reached: &mut Vec<u64>, with_arms: bool| {
+        let mut queue: Vec<usize> = (0..nodes.len()).filter(|&n| reached[n] != 0).collect();
+        while let Some(n) = queue.pop() {
+            for &(to, by_code) in &nodes[n].edges {
+                let now = reached[to] | reached[n];
+                if (by_code || with_arms) && now != reached[to] {
+                    reached[to] = now;
+                    queue.push(to);
+                }
+            }
+        }
+    };
+    let mut out = Vec::with_capacity(calls.len());
+    for batch in calls.chunks(64) {
+        let mut code = vec![0u64; nodes.len()];
+        let mut all = vec![0u64; nodes.len()];
+        for (bit, (entry, arm_call)) in batch.iter().enumerate() {
+            if let Some(by_code) = gate(entry) {
+                all[ix[entry]] |= 1 << bit;
+                if by_code && !arm_call {
+                    code[ix[entry]] |= 1 << bit;
+                }
+            }
+        }
+        spread(&mut code, false);
+        spread(&mut all, true);
+        let added = (0..nodes.len()).fold(0u64, |added, n| {
+            if nodes[n].in_arm {
+                added | all[n]
+            } else if nodes[n].by_code {
+                added | (all[n] & !code[n])
+            } else {
+                added
+            }
+        });
+        out.extend((0..batch.len()).map(|bit| added & (1 << bit) != 0));
+    }
+    out
+}
+
+/// ENG-762: `e`, an edge of routine `from`, is at a site in an arm.
+fn edge_at_arm_site(configured: &ConfiguredSites, from: &str, e: &CombinedEdge) -> bool {
+    configured.at_arm_site(from, [e.callsite_id.as_deref(), e.operation_id.as_deref()])
+}
+
+/// [`build_d1_graph_by_code`] over a program with no configured dispatch.
+#[cfg(test)]
+pub(crate) fn build_d1_graph<'a>(
+    ctx: &'a DetectorContext,
+    ws: &'a ModelEntities,
+    touches_db_memo: &mut HashMap<&'a str, EffectPresence>,
+) -> (D1Graph<'a>, Vec<D1Seed<'a>>) {
+    build_d1_graph_by_code(ctx, ws, &ConfiguredSites::default(), touches_db_memo)
+}
+
 /// Build the compact filtered d1 graph + the branch-(b) seed list.
 ///
 /// Two passes:
@@ -182,9 +307,13 @@ fn terminals_of<'a>(
 /// so `node_ids[i]`'s edges/terminals are always computed at loop index `i` —
 /// no separate queue is needed, and the node/edge/terminal vectors stay
 /// trivially index-aligned.
-pub(crate) fn build_d1_graph<'a>(
+///
+/// ENG-762: what a configured dispatch alone runs is left out (the `configured` sites): a seed
+/// whose call only an arm joins to its loop, and every edge and terminal at a site in an arm.
+pub(crate) fn build_d1_graph_by_code<'a>(
     ctx: &'a DetectorContext,
     ws: &'a ModelEntities,
+    configured: &ConfiguredSites,
     touches_db_memo: &mut HashMap<&'a str, EffectPresence>,
 ) -> (D1Graph<'a>, Vec<D1Seed<'a>>) {
     let mut seeds: Vec<D1Seed<'a>> = Vec::new();
@@ -241,6 +370,13 @@ pub(crate) fn build_d1_graph<'a>(
                 continue;
             };
             if memoized_touches_db(&ctx.cone_derived, touches_db_memo, sum) == EffectPresence::No {
+                continue;
+            }
+            if configured.only_an_arm_joins(
+                &routine.id,
+                cs.source_anchor.start(),
+                loop_info.source_anchor.start(),
+            ) {
                 continue;
             }
             let entry_id: &'a str = edge.to.as_str();
@@ -313,6 +449,9 @@ pub(crate) fn build_d1_graph<'a>(
                 {
                     continue;
                 }
+                if edge_at_arm_site(configured, id, e) {
+                    continue;
+                }
                 let to_id: &'a str = e.to.as_str();
                 let to_ix = *node_ix.entry(to_id).or_insert_with(|| {
                     let ix = node_ids.len() as NodeIx;
@@ -344,6 +483,7 @@ pub(crate) fn build_d1_graph<'a>(
                 .rows_or(id, routine)
                 .into_iter()
                 .flat_map(|r| terminals_of(r, &ctx.table_by_id))
+                .filter(|t| !configured.at_arm_site(id, [Some(t.op.id.as_str())]))
                 .collect(),
             None => Vec::new(),
         };

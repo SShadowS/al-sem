@@ -166,6 +166,13 @@ const LOG_ATTACHMENT_MODIFIES: &[&str] = &[
     "98e44272062b13c6/fe793a463cda533b7d5b791521249214b63f6696b25b1b5dd00cdf0b4519c6f3/op1",
 ];
 
+/// ENG-762 (presentation note §7 (c)): the operations query's per-operation rows list (no
+/// literal pass there) on a table the cone names for the root only as a conditional row
+/// (`effects.conditional`): the one stated difference beside [`LOG_ATTACHMENT_MODIFIES`],
+/// pinned by operation id.
+// TODO(ENG-762): fill from a CDO run; while empty, the leg allows no such table.
+const CONDITIONAL_LITERAL_DEAD_OPS: &[&str] = &[];
+
 /// MCP output wave 3a, the cross-tool agreement's query leg on CDO (design
 /// §7 as decided in §12): for each routine, every table the cone's physical
 /// class names (explain's own rows and its rows beyond an entry point) is in
@@ -191,6 +198,7 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
             serde_json::from_str(&a.answers[&format!("{label} {call}")].stdout).expect("JSON"),
         )
     };
+    let mut stated_ops: Vec<String> = Vec::new();
     for (label, ..) in ROUTINES {
         let explain = doc(label, "explain json");
         let query = doc(label, "query effects json");
@@ -218,9 +226,39 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
             missing.is_empty(),
             "{label}: cone tables query does not name: {missing:?}"
         );
+        // ENG-762: the stated difference, by operation id: its table is one explain names
+        // only as a conditional row.
+        let mut stated: std::collections::BTreeSet<String> = Default::default();
+        for e in query["payload"]["effects"].as_array().unwrap() {
+            if let Some(op) = e["operationId"].as_str()
+                && CONDITIONAL_LITERAL_DEAD_OPS.contains(&op)
+            {
+                stated_ops.push(op.to_string());
+                stated.extend(e["tableId"].as_str().map(String::from));
+            }
+        }
+        let conditional: std::collections::BTreeSet<&str> =
+            explain["cards"][0]["effects"]["conditional"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|r| {
+                    let listed = r["resources"].as_array().into_iter().flatten();
+                    listed
+                        .filter_map(|t| t["id"].as_str())
+                        .chain(r["resourceId"].as_str())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+        for t in &stated {
+            assert!(
+                conditional.contains(t.as_str()),
+                "{label}: {t} is a conditional row of explain"
+            );
+        }
         let extra: Vec<&String> = q_own
             .iter()
-            .filter(|t| !e_own.contains(*t) && !e_beyond.contains(*t))
+            .filter(|t| !e_own.contains(*t) && !e_beyond.contains(*t) && !stated.contains(*t))
             .collect();
         assert!(
             extra.is_empty(),
@@ -235,6 +273,12 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
         );
         assert_eq!(block, e_block, "{label}: the beyond section");
     }
+    stated_ops.sort_unstable();
+    stated_ops.dedup();
+    assert_eq!(
+        stated_ops, CONDITIONAL_LITERAL_DEAD_OPS,
+        "the stated conditional operations, each found"
+    );
     // The CDO Log Attachment case (IssueReminder).
     let query = doc("IssueReminder", "query effects json");
     let explain = doc("IssueReminder", "explain json");
@@ -653,7 +697,7 @@ fn cdo_digest_json_fits_its_size_budgets() {
     for label in ["IssueReminder", "RunReportID"] {
         let doc = &a.answers[&format!("{label} digest json")].stdout;
         let mut v: Value = serde_json::from_str(doc).expect("digest JSON");
-        assert_eq!(v["schemaVersion"], "5.0.0", "{label}");
+        assert_eq!(v["schemaVersion"], "5.1.0", "{label}");
         strip(&mut v);
         let core = serde_json::to_string_pretty(&v).unwrap().len() + 1;
         eprintln!(
@@ -845,8 +889,14 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // precision drop) — IssueReminder may write 422 tables, not 201, and literal arguments
         // rule none out, so more reach is listed: 144 lines, 37,933 B. ENG-161's escape facts
         // should win the tables back; bring this down then.
-        ("IssueReminder", "explain human") => (145, 38_200),
-        ("RunReportID", "explain human") => (160, 40_200),
+        // ENG-762 (2026-12-21): the configured-workflow block +1,860 B; the
+        // callers assumption in the analysis line +286 B; the code witnesses
+        // re-selected after the arm cut -1,036 B. 39,101 B.
+        ("IssueReminder", "explain human") => (145, 39_200),
+        // ENG-762 (2026-12-21): the configured-workflow block +1,559 B; the
+        // callers assumption in the analysis line +286 B; the code witnesses
+        // re-selected after the arm cut +669 B. 42,228 B.
+        ("RunReportID", "explain human") => (160, 42_300),
         (_, "explain human") => (30, 2_500),
         ("IssueReminder", "query effects human") => (70, 23_000),
         ("RunReportID", "query effects human") => (80, 27_000),
@@ -1024,18 +1074,18 @@ fn cdo_selectors_round_trip() {
 }
 
 /// The inline cap's margin (MCP output plan item T): IssueReminder's and
-/// RunReportID's default explain card must arrive inline, under the 40 KiB
-/// cap with at least 1 KiB to spare, and under the client's character
-/// budget once escaped. RunReportID's is the largest (37,671 bytes on
-/// 2026-11-05, a 3,289-byte margin; IssueReminder 32,433, 8,527). A card
-/// that grows into the margin fails here: shorten the card, do not raise
-/// the cap without the owner.
+/// RunReportID's default explain card must arrive inline, under
+/// `MCP_DEFAULT_INLINE_BYTES` with at least 1 KiB to spare, and the
+/// structuredContent Claude Code checks (the result also carries the card as
+/// a text block) under its 50,000 characters. RunReportID's is the largest
+/// (42,299 bytes over MCP on 2026-12-21, structuredContent 43,178
+/// characters; IssueReminder 39,172 and 39,995). A card that grows into the
+/// margin fails here: shorten the card, do not raise the cap without the
+/// owner. The cap's history is on the constant.
 ///
-/// The cap was 48 KiB from output validation V3 until V5 (owner decision
-/// 2026-11-06: V3's one routine display grew RunReportID's card to 45,374
-/// bytes). V5's path segments (spec 2026-11-06 §7.5/§7.7: a run of hops
-/// several paths share prints once, under a segment id) brought the cards
-/// back under 40 KiB, and the cap is 40 KiB again.
+/// Discrimination (ENG-762): with the cap set back to 40 KiB the 42,299-byte
+/// card goes to a file, so this fails at "RunReportID: the card went to a
+/// file" (break patch kept; it needs a CDO run).
 #[test]
 fn cdo_explain_cards_stay_inline_with_a_margin() {
     let Some(a) = cdo_answers() else { return };
@@ -1051,6 +1101,17 @@ fn cdo_explain_cards_stay_inline_with_a_margin() {
         );
         if !ans.envelope["stdoutText"].is_string() {
             failures.push(format!("{label}: the card went to a file ({bytes} bytes)"));
+        }
+        // The structuredContent Claude Code checks; the result also carries
+        // the card as a text block.
+        let result: Value = serde_json::from_str(&ans.result_text).unwrap();
+        let chars = result["structuredContent"]
+            .to_string()
+            .encode_utf16()
+            .count();
+        eprintln!("{label}: structuredContent {chars} characters");
+        if chars >= al_sem::mcp::tools::MCP_CLIENT_BUDGET_CHARS {
+            failures.push(format!("{label}: structuredContent of {chars} characters"));
         }
         if bytes + MARGIN > cap {
             failures.push(format!(

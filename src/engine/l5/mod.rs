@@ -144,6 +144,8 @@ pub mod ordering_facts;
 
 // cli-b/b1 — DIGEST CLI support modules (unresolved-cone BFS, conditionality
 // lattice, unified-diff parser, digest CLI pipeline).
+/// ENG-762: how explain and digest show the conditional class.
+pub mod conditional_view;
 pub mod conditionality;
 pub mod diff_parser;
 pub mod digest_cli;

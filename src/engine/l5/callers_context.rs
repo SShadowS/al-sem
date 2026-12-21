@@ -98,7 +98,9 @@ use crate::engine::l5::pending_writes::{
     Before, ForwardSites, PendingCtx, UnknownCode, pending_of, sites_before_may, unknown_at,
 };
 use crate::engine::l5::prove::{BlockerAnchor, ProveAnswer, ProveBlocker};
-use crate::engine::l5::traps::{TrapCallee, TrapKind, call_trap, checked_run, is_try_function};
+use crate::engine::l5::traps::{
+    TrapCallee, TrapKind, call_trap, checked_run, is_checked_run, is_try_function,
+};
 use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::impact_graph::SitedGraph;
 use crate::program::impact_graph::reverse::{
@@ -341,7 +343,7 @@ struct Index<'a> {
     /// (r3 H4: a pending write's own site deeper in a callee's cone).
     calls_from: std::cell::OnceCell<HashMap<&'a str, Vec<&'a str>>>,
     /// Per routine id, its cone's physical write ops by table
-    /// ([`ConeDerivedStore::physical_table_write_ops_of`]), built on first read for this
+    /// (`CodeCone::physical_table_write_ops_of`), built on first read for this
     /// answer: every witness asks it again for the same callees.
     write_ops: std::cell::RefCell<HashMap<String, std::rc::Rc<WriteOps>>>,
 }
@@ -374,7 +376,7 @@ impl<'a> Index<'a> {
         if let Some(m) = self.write_ops.borrow().get(id) {
             return m.clone();
         }
-        let m = std::rc::Rc::new(cone_derived.physical_table_write_ops_of(id));
+        let m = std::rc::Rc::new(cone_derived.code_only().physical_table_write_ops_of(id));
         self.write_ops
             .borrow_mut()
             .insert(id.to_string(), m.clone());
@@ -1306,6 +1308,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
         }
     }
 
+    /// ENG-762: `id` writes no physical table by code, and one through a configured dispatch.
+    fn writes_only_through_arms(&self, id: &str) -> bool {
+        let cone = self.cx.cone_derived.code_and_arms();
+        cone.code.physical_write_ids_of(id).next().is_none()
+            && !cone.arms.conditional_physical_writes_of(id).is_empty()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn eval_pending(
         &mut self,
@@ -1336,6 +1345,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 let tables: BTreeSet<String> = self
                     .cx
                     .cone_derived
+                    .code_only()
                     .physical_write_ids_of(&sub.id)
                     .map(|id| self.cx.cone_derived.resolve_res(id).to_string())
                     .collect();
@@ -1381,6 +1391,16 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     // The target may run first, so the publisher's frames stay firm on some
                     // path unless unknown code is below (sol r2 P2, Fable r2fix).
                     bits |= if u_in { UNCERTAIN } else { CANDIDATE };
+                } else if self.writes_only_through_arms(&sub.id) {
+                    self.block(
+                        crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                        format!("{display}~{sd}"),
+                        format!(
+                            "sibling subscriber {sd} of the same event writes only through a \
+                             configured dispatch (subscribers run in an unknown order)"
+                        ),
+                        place,
+                    );
                 }
             }
             // A firm write is pending whatever else: the path counts its entries as firm.
@@ -1559,15 +1579,20 @@ impl<'a, 'c> Visitor<'a, 'c> {
             Some(&firm_rep)
         };
         let target_ref = [target.as_str()];
-        let firm_pending = firm_part.map(|b| pending_of(r, b, &target_ref, &pcx));
-        let (src, uncertain) = match firm_pending {
-            Some(p) if !p.tables.is_empty() => (Some((firm_part.unwrap(), p)), false),
-            _ if u_in || !rep.open.is_empty() => {
-                let p = pending_of(r, &rep, &target_ref, &pcx);
-                ((!p.tables.is_empty()).then_some((&rep, p)), true)
-            }
-            _ => (None, false),
+        let pending_at = |b: &Before| pending_of(r, b, &target_ref, &pcx);
+        let firm_pending = firm_part.map(pending_at);
+        let (wrep, pending, uncertain) = match firm_pending {
+            Some(p) if !p.tables.is_empty() => (firm_part.unwrap(), p, false),
+            // Nothing is open: the firm part is all of it.
+            Some(p) if rep.open.is_empty() => (&rep, p, false),
+            _ => (&rep, pending_at(&rep), true),
         };
+        // ENG-762: a write in a configured arm of this routine, other than the site's own arm,
+        // is no witness (`arm_tables`, not `tables`).
+        let arm_writes = !pending.arm_tables.is_empty();
+        let src = (!pending.tables.is_empty()).then_some((wrep, pending));
+        let site_arm = pcx.arm(&r.id, &target);
+        let certain = |id: &str| pcx.arm(&r.id, id).is_none_or(|a| Some(a) == site_arm);
         if let Some((wrep, pending)) = &src
             && let Some(t) = pending.tables.iter().next()
         {
@@ -1583,6 +1608,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         || crate::program::model::workspace::field_ref_op_call_site(&o.id)
                             .is_some_and(|s| wrep.sites.contains(s))
                 })
+                .filter(|o| certain(&o.id))
                 .filter(|o| {
                     crate::engine::l5::op_classification::is_db_write(&o.op)
                         && !crate::program::body::features::temp_state_suppresses(
@@ -1609,13 +1635,14 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     let via = r
                         .call_sites
                         .iter()
-                        .filter(|cs| wrep.sites.contains(&cs.id))
+                        .filter(|cs| wrep.sites.contains(&cs.id) && certain(&cs.id))
                         .find_map(|cs| {
                             fwd_own.iter().find_map(|(s, callee)| {
                                 (s.as_deref() == Some(cs.id.as_str())
                                     && self
                                         .cx
                                         .cone_derived
+                                        .code_only()
                                         .physical_write_ids_of(callee)
                                         .next()
                                         .is_some())
@@ -1666,6 +1693,39 @@ impl<'a, 'c> Visitor<'a, 'c> {
             };
         } else if bits & PENDING != 0 && u_in {
             bits |= UNCERTAIN;
+        }
+        // ENG-762 (rule A): a write before the site only through a configured dispatch, in an arm
+        // of this routine or behind a call, is no witness, but it rules out `no`.
+        if src.is_none() && arm_writes {
+            self.block(
+                crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                format!("{display}#{target}"),
+                format!(
+                    "{display}: a write before the site runs only through a configured dispatch"
+                ),
+                at.clone(),
+            );
+        } else if src.is_none()
+            && let Some((id, to)) = fwd_own.iter().find_map(|(s, to)| {
+                let id = s.as_deref().filter(|s| rep.sites.contains(*s))?;
+                let row = self.ix.by_id.get(to.as_str()).copied();
+                let run = r
+                    .call_sites
+                    .iter()
+                    .any(|cs| cs.id == id && is_checked_run(cs, row));
+                (!run && self.writes_only_through_arms(to)).then_some((id, row))
+            })
+        {
+            self.block(
+                crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                format!("{display}#{id}"),
+                format!(
+                    "{display}: {} runs before the site and writes only through a configured \
+                     dispatch",
+                    to.map_or("a call", |t| t.name.as_str())
+                ),
+                at.clone(),
+            );
         }
         // ENG-382: unknown code on the way to the site may have ended what the frames above
         // opened.

@@ -1756,7 +1756,7 @@ fn raw_text(raw: &InheritedFacts) -> String {
     let mut keys: Vec<&str> = raw.keys().collect();
     keys.sort_unstable();
     keys.into_iter()
-        .map(|k| format!("{k} {:?}\n", raw.get(k).expect("listed").materialize()))
+        .map(|k| format!("{k} {:?}\n", raw.code_only().materialized(k)))
         .collect()
 }
 
@@ -1857,7 +1857,7 @@ fn retained_emission_equals_a_composition_for_every_routine() {
         checked += 1;
         inherited += warm
             .keys()
-            .filter(|k| !warm.materialized(k).is_empty())
+            .filter(|k| !warm.code_only().materialized(k).is_empty())
             .count();
     }
     assert!(
@@ -1980,7 +1980,7 @@ fn retained_emission_equals_a_composition_on_cdo() {
         let render = |raw: &InheritedFacts| -> String {
             differing
                 .iter()
-                .map(|k| match raw.get(k) {
+                .map(|k| match raw.code_only().get(k) {
                     Some(e) => format!("{k} {:?}\n", e.materialize()),
                     None => format!("{k} (absent)\n"),
                 })
@@ -2014,7 +2014,7 @@ fn retained_emission_equals_a_composition_on_cdo() {
 fn raw_digests(raw: &InheritedFacts) -> BTreeMap<String, blake3::Hash> {
     raw.keys()
         .map(|k| {
-            let text = format!("{:?}", raw.get(k).expect("listed").materialize());
+            let text = format!("{:?}", raw.code_only().materialized(k));
             (k.to_string(), blake3::hash(text.as_bytes()))
         })
         .collect()

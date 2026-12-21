@@ -580,4 +580,80 @@ mod tests {
         assert!(!has_structured("2025-03-26"));
         assert!(!has_structured("2024-11-05"));
     }
+
+    /// The default inline cap against the client's limit (ENG-762, owner
+    /// question q-20261221T072653-44376bc2). A card of exactly
+    /// `MCP_DEFAULT_INLINE_BYTES` bytes, with characters that escape (quotes,
+    /// backslashes, newlines), comes back inline: the engine's byte cap keeps
+    /// it and the pool's budget check passes it. One byte more goes to a
+    /// file. The structuredContent Claude Code checks (the result also
+    /// carries the card as a text block) is the envelope's head plus the card
+    /// escaped, and stays under the client's 50,000 characters.
+    #[test]
+    fn a_card_at_the_default_cap_is_inline_and_fits_the_client() {
+        use crate::engine::batch::output::{JobOutput, WriteAction};
+        use crate::mcp::pool::{client_chars, over_client_budget};
+        use crate::mcp::tools::{
+            MCP_CLIENT_BUDGET_CHARS, MCP_DEFAULT_INLINE_BYTES, MCP_ENVELOPE_ROOM_CHARS,
+        };
+        use crate::wire::{SpillFile, SpillKind, Stdout, clamp_inline, cli_outcome};
+        let cap = MCP_DEFAULT_INLINE_BYTES as usize;
+        // Escapes fill half the room the client budget leaves above the cap.
+        let room = (MCP_CLIENT_BUDGET_CHARS - MCP_ENVELOPE_ROOM_CHARS - 2)
+            .checked_sub(cap)
+            .expect("the cap leaves room under the client budget");
+        let escaping = format!("{}\"\\\n", "x".repeat(37));
+        let mut card = escaping.repeat(room / 2 / 3);
+        assert!(card.len() < cap, "precondition: {} bytes", card.len());
+        card.push_str(&"x".repeat(cap - card.len()));
+        let escaped = client_chars(&card, None);
+        assert!(
+            card.len() == cap && escaped > cap + room / 3,
+            "precondition: {} bytes, {escaped} characters escaped",
+            card.len()
+        );
+        let inline = |text: &str| {
+            let out = JobOutput {
+                actions: vec![WriteAction::Stdout(text.as_bytes().to_vec())],
+                exit: 0,
+            };
+            let spill = |_: SpillKind, b: &[u8]| -> std::io::Result<SpillFile> {
+                Ok(SpillFile::of("spilled".into(), b))
+            };
+            let placed = cli_outcome(&out, clamp_inline(Some(MCP_DEFAULT_INLINE_BYTES)), &spill);
+            let crate::wire::Outcome::Cli { stdout, .. } = placed.unwrap() else {
+                panic!("a cli outcome")
+            };
+            matches!(stdout, Stdout::Text(_))
+                && !over_client_budget(text, None, Some(MCP_CLIENT_BUDGET_CHARS))
+        };
+        assert!(inline(&card), "a card at the cap is inline");
+        assert!(
+            !inline(&format!("{card}x")),
+            "one byte over the cap is a file"
+        );
+
+        let envelope = json!({
+            "kind": "cli", "exitCode": 0, "outcome": "answered", "stderr": [],
+            "stdoutText": card,
+            "meta": {"revision": "r1", "timing": {"queuedMs": 0, "computeMs": 1234}},
+        });
+        let result = tool_result("2025-06-18", &envelope, false, None);
+        assert_eq!(
+            result["content"][1]["text"], card,
+            "the card as a text block"
+        );
+        let mut head = envelope.clone();
+        head["stdoutText"] = json!("");
+        let computed = head.to_string().encode_utf16().count() - 2 + escaped;
+        let serialized = result["structuredContent"]
+            .to_string()
+            .encode_utf16()
+            .count();
+        assert_eq!(computed, serialized);
+        assert!(
+            serialized < MCP_CLIENT_BUDGET_CHARS,
+            "structuredContent of {serialized} characters"
+        );
+    }
 }

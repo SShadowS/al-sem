@@ -37,8 +37,8 @@
 use crate::engine::l4::query_v5::{RENAMES, inverse, rename_keys};
 use serde_json::{Value, json};
 
-/// The schema version of the default document.
-pub const VERSION: &str = "5.0.0";
+/// The schema version of the default document. 5.1.0: 3.4.0's `conditional` (ENG-762).
+pub const VERSION: &str = "5.1.0";
 
 /// The 4.x key of a structured candidate list (additive in 4.x).
 const ROWS: &str = "candidateRows";
@@ -113,7 +113,8 @@ fn hop_from_array(h: &Value) -> Value {
     }
 }
 
-/// Every hop list (`hops` anywhere, each `pathTails` entry) mapped by `f`.
+/// Every hop list (`hops` anywhere, each `pathTails` entry) and every single `hop` mapped by
+/// `f`.
 fn map_hops(v: &mut Value, f: fn(&Value) -> Value) {
     match v {
         Value::Object(m) => {
@@ -124,6 +125,8 @@ fn map_hops(v: &mut Value, f: fn(&Value) -> Value) {
                             *h = f(h);
                         }
                     }
+                    // ENG-762: a `--detail` witness's one configured call.
+                    ("hop", h) => *h = f(h),
                     ("pathTails", Value::Object(ts)) => {
                         for hs in ts.values_mut() {
                             if let Value::Array(hs) = hs {
@@ -271,11 +274,74 @@ pub fn strip_assumption_records(v: &mut Value) {
     }
 }
 
+/// ENG-762 (V3-1a): `payload` without its entries' `conditionalWitnesses` (`--detail`'s exact
+/// witness list is the current schema's only; 3.x and 4.x keep the compact rows).
+pub fn strip_conditional_witnesses(payload: &mut Value) {
+    if let Some(Value::Array(entries)) = payload.get_mut("entries") {
+        for e in entries {
+            if let Value::Object(m) = e {
+                m.remove("conditionalWitnesses");
+            }
+        }
+    }
+}
+
+fn has_conditional_witnesses(payload: &Value) -> bool {
+    payload
+        .get("entries")
+        .and_then(Value::as_array)
+        .is_some_and(|es| es.iter().any(|e| e.get("conditionalWitnesses").is_some()))
+}
+
+/// Every string value of `v` (object keys not included).
+fn strings(v: &Value, out: &mut std::collections::HashSet<String>) {
+    match v {
+        Value::String(s) => {
+            out.insert(s.clone());
+        }
+        Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+        Value::Object(m) => m.values().for_each(|x| strings(x, out)),
+        _ => {}
+    }
+}
+
+/// Every string value of a payload but its routine table's.
+fn named(p: &Value) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    if let Value::Object(m) = p {
+        m.iter()
+            .filter(|(k, _)| *k != "routines")
+            .for_each(|(_, x)| strings(x, &mut out));
+    }
+    out
+}
+
+/// ENG-762 (V3-1a): a 4.x payload without its `conditionalWitnesses`, the path tails shared
+/// again without them, and without the routines only they named: the document `--schema 4
+/// --detail` writes.
+fn drop_conditional_witnesses(payload: Value) -> Value {
+    let mut p = super::digest_v4::to_v3(payload);
+    let before = named(&p);
+    strip_conditional_witnesses(&mut p);
+    let after = named(&p);
+    if let Some(Value::Object(table)) = p.get_mut("routines") {
+        // A root is named by its `stableId`, not its key: `--schema 4` always keeps it.
+        table.retain(|k, v| {
+            after.contains(k)
+                || !before.contains(k)
+                || v["stableId"].as_str().is_some_and(|s| after.contains(s))
+        });
+    }
+    super::digest_v4::from_v3(p)
+}
+
 /// The 4.0.0 payload of a 5.0.0 one: [`from_v4`]'s inverse, but for r3 §7
-/// R1's `assumptionRecords`, which 4.0.0 does not carry.
+/// R1's `assumptionRecords` and ENG-762's `conditionalWitnesses`, which 4.x does not carry
+/// (with the path tails and routines only the witnesses used: [`drop_conditional_witnesses`]).
 #[must_use]
 pub fn to_v4(mut payload: Value) -> Value {
     strip_assumption_records(&mut payload);
+    let witnesses = has_conditional_witnesses(&payload);
     for d in diagnostics(&mut payload) {
         let rows = match d.get("candidates") {
             Some(Value::Array(rows)) if rows.iter().all(Value::is_object) && !rows.is_empty() => {
@@ -318,6 +384,9 @@ pub fn to_v4(mut payload: Value) -> Value {
     map_hops(&mut payload, hop_from_array);
     temp_states(&mut payload, false);
     rename_keys(&mut payload, &inverse(RENAMES));
+    if witnesses {
+        payload = drop_conditional_witnesses(payload);
+    }
     payload
 }
 

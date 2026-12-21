@@ -110,6 +110,8 @@ pub(crate) struct UnknownCode<'a> {
     /// ([`UnknownFacts::open_ops`]), may-clears of their own; `None` where the reader does not
     /// take them ([`UnknownCode::build`], the transaction spans).
     pub open_ops: Option<&'a HashSet<String>>,
+    /// ENG-762: [`UnknownFacts::configured`].
+    pub configured: &'a crate::program::model::calls::ConfiguredSites,
 }
 
 /// The routines that may reach unknown code: built for one walk ([`UnknownCode::build`]), or
@@ -231,6 +233,7 @@ impl<'a> UnknownCode<'a> {
                 sites: &facts.sites,
                 reach: Reach::Built(reach),
                 open_ops: open_ops.then_some(&facts.open_ops),
+                configured: &facts.configured,
             },
             work,
         )
@@ -271,6 +274,7 @@ impl<'a> UnknownCode<'a> {
             sites: &facts.sites,
             reach: Reach::Kept(reach),
             open_ops: Some(&facts.open_ops),
+            configured: &facts.configured,
         }
     }
 }
@@ -358,6 +362,9 @@ pub(crate) struct UnknownFacts {
     /// [`crate::engine::l4::param_guard::SiteCallees::Platform`] for the cone and the
     /// transaction spans. Set by `ExecRelation::new`; empty from [`Self::of`] alone.
     pub platform: std::sync::Arc<crate::engine::l4::param_guard::PlatformSites>,
+    /// ENG-762: the sites in a configured dispatch's arms (`ResolvedCalls::configured`, shared):
+    /// what they write is kept apart ([`Pending::arm_tables`]). Set as `platform` is.
+    pub configured: std::sync::Arc<crate::program::model::calls::ConfiguredSites>,
 }
 
 impl UnknownFacts {
@@ -554,7 +561,7 @@ pub(crate) fn pending_runs_first(what: &str, name: &str, event: &str) -> String 
 /// its cone without its checked runs ([`RunCleanCones`], astra round 1), and
 /// whether it may at all (that, or unknown code it may reach).
 pub(crate) fn sibling_pending<'a>(id: &'a str, cx: &PendingCtx<'a>) -> (Pending, bool) {
-    let p = match cx.clean.and_then(|c| c.of(id, cx)) {
+    let mut p = match cx.clean.and_then(|c| c.of(id, cx)) {
         Some(p) => (*p).clone(),
         None => {
             let mut e = Effects::default();
@@ -563,13 +570,25 @@ pub(crate) fn sibling_pending<'a>(id: &'a str, cx: &PendingCtx<'a>) -> (Pending,
                 tables: e.tables.into_iter().map(str::to_string).collect(),
                 events: e.events.into_iter().map(str::to_string).collect(),
                 other: e.other.into_iter().map(str::to_string).collect(),
+                ..Default::default()
             }
         }
     };
+    p.by_arm = writes_through_arm(id, cx).collect();
+    p.by_arm.extend(p.arm_tables.iter().cloned());
+    p = p.with_arms();
     let may = !p.tables.is_empty()
         || !p.other.is_empty()
         || cx.unknown.is_some_and(|u| u.reach.contains(id));
     (p, may)
+}
+
+/// ENG-762: the physical tables `id` may write through a configured dispatch with an operation
+/// its code does not do. Its checked runs are not left out: that may say "may" too often, never
+/// too seldom.
+fn writes_through_arm(id: &str, cx: &PendingCtx<'_>) -> impl Iterator<Item = String> + use<> {
+    let arms = cx.cone_derived.code_and_arms().arms;
+    arms.conditional_physical_writes_of(id).into_keys()
 }
 
 pub(crate) fn forward_sites(reverse: &ReverseCallGraph) -> ForwardSites<'_> {
@@ -594,6 +613,21 @@ pub(crate) struct Pending {
     /// name, as labels a finding can show: [`PENDING_LOCK`],
     /// [`PENDING_UNRESOLVED_WRITE`], [`PENDING_STORE_WRITE`].
     pub other: BTreeSet<String>,
+    /// ENG-762: physical tables written at a site in a configured dispatch's arm, which need not
+    /// have run. `tables` may hold one too: then code writes it as well.
+    pub arm_tables: BTreeSet<String>,
+    /// ENG-762: what a called routine may have written too, only through a configured dispatch.
+    /// A table of these is in a set above only when another write put it there.
+    pub by_arm: BTreeSet<String>,
+}
+
+impl Pending {
+    /// `arm_tables` joined into `tables`, for the readers that do not tell them apart (d8, d9
+    /// and d50: ENG-778).
+    pub(crate) fn with_arms(mut self) -> Self {
+        self.tables.append(&mut self.arm_tables);
+        self
+    }
 }
 
 /// ENG-24: a `LockTable` (it opens a write transaction once a read follows).
@@ -643,6 +677,14 @@ pub(crate) struct PendingCtx<'a> {
     pub clean: Option<&'a RunCleanCones<'a>>,
     /// ENG-24: the model's unknown code ([`UnknownCode`]); `None` counts none.
     pub unknown: Option<&'a UnknownCode<'a>>,
+}
+
+impl<'a> PendingCtx<'a> {
+    /// ENG-762: the configured arm that holds site `id` of `routine`; `None` for code (and when
+    /// the reader has no unknown-code facts, which carry the sites).
+    pub(crate) fn arm(&self, routine: &str, id: &str) -> Option<&'a (u16, Box<str>)> {
+        self.unknown.and_then(|u| u.configured.arm(routine, id))
+    }
 }
 
 /// ENG-22: the writes and events a called routine leaves pending, with every
@@ -727,15 +769,22 @@ impl<'a> Effects<'a> {
     fn add_cone(&mut self, x: &'a str, cx: &PendingCtx<'a>) {
         let id = cx.summaries.get(x).map_or(x, |s| s.routine_id.as_str());
         let cd = cx.cone_derived;
+        let code = cd.code_only();
         self.tables
-            .extend(cd.physical_write_ids_of(id).map(|i| cd.resolve_res(i)));
+            .extend(code.physical_write_ids_of(id).map(|i| cd.resolve_res(i)));
         self.events
-            .extend(cd.event_ids_of(id).iter().map(|i| cd.resolve_res(*i)));
-        self.other.extend(cone_other(cd.flags_of(id)));
+            .extend(code.event_ids_of(id).iter().map(|i| cd.resolve_res(*i)));
+        self.other.extend(cone_other(code.flags_of(id)));
     }
 
-    /// A routine's own physical writes and publishes.
-    fn add_direct(&mut self, x: &'a str, cx: &PendingCtx<'a>) {
+    /// A routine's own physical writes and publishes; with `arm_tables`, the tables it writes
+    /// in a configured arm (ENG-762) go there.
+    fn add_direct(
+        &mut self,
+        x: &'a str,
+        cx: &PendingCtx<'a>,
+        mut arm_tables: Option<&mut HashSet<&'a str>>,
+    ) {
         // ENG-480: a consistency mark it leaves open when it returns.
         if cx
             .routines
@@ -754,7 +803,16 @@ impl<'a> Effects<'a> {
             };
             match f.resource_kind {
                 "table" if write_op_bit(f.op).is_some() && !fact_is_known_temp(f) => {
-                    self.tables.insert(rid);
+                    let at = f
+                        .witness_operation_id
+                        .as_deref()
+                        .or(f.witness_callsite_id.as_deref());
+                    match arm_tables.as_deref_mut() {
+                        Some(arms) if at.is_some_and(|w| cx.arm(x, w).is_some()) => {
+                            arms.insert(rid)
+                        }
+                        _ => self.tables.insert(rid),
+                    };
                 }
                 "event" if f.op == "publish" => {
                     self.events.insert(rid);
@@ -887,7 +945,7 @@ impl<'a> RunCleanCones<'a> {
         let mut known = Effects::default();
         for &x in members {
             cone.add_cone(x, cx);
-            known.add_direct(x, cx);
+            known.add_direct(x, cx, None);
             for &(_, to) in cx.fwd.get(x).map_or(&[][..], Vec::as_slice) {
                 if self.group_of.get(to) != Some(&g) {
                     known.add_cone(to, cx);
@@ -914,14 +972,30 @@ impl<'a> RunCleanCones<'a> {
         }
         let mut out = Effects::default();
         let mut groups_added: HashSet<usize> = HashSet::new();
-        let mut seen: HashSet<&'a str> = HashSet::from([callee]);
+        let mut seen: HashSet<&'a str> = HashSet::new();
+        // ENG-762: what only a configured arm leads to is walked after all the code, so `out`
+        // holds the code's tables when the first arm is taken up.
+        let mut code_tables = None;
+        let mut arm_tables: HashSet<&'a str> = HashSet::new();
         let mut stack = vec![callee];
-        while let Some(x) = stack.pop() {
+        let mut in_arms = Vec::new();
+        loop {
+            let x = match stack.pop() {
+                Some(x) => x,
+                None => {
+                    let Some(x) = in_arms.pop() else { break };
+                    code_tables.get_or_insert_with(|| out.tables.clone());
+                    x
+                }
+            };
+            if !seen.insert(x) {
+                continue;
+            }
             if !self.walk.contains(x) {
                 out.add_cone(x, cx);
                 continue;
             }
-            out.add_direct(x, cx);
+            out.add_direct(x, cx, Some(&mut arm_tables));
             let g = self.group_of[x];
             if groups_added.insert(g) {
                 let r = self.residue(g, cx);
@@ -930,10 +1004,19 @@ impl<'a> RunCleanCones<'a> {
                 out.other.extend(r.other.iter().copied());
             }
             for &(site, to) in cx.fwd.get(x).map_or(&[][..], Vec::as_slice) {
-                if !is_run_edge(x, site, to, cx.routines) && seen.insert(to) {
+                if is_run_edge(x, site, to, cx.routines) || seen.contains(to) {
+                    continue;
+                }
+                if code_tables.is_some() || site.is_some_and(|s| cx.arm(x, s).is_some()) {
+                    in_arms.push(to);
+                } else {
                     stack.push(to);
                 }
             }
+        }
+        if let Some(code) = code_tables {
+            arm_tables.extend(out.tables.difference(&code).copied());
+            out.tables = code;
         }
         // The walk follows forward sites the cone does not (on CDO 140
         // routines' sites reach writes their cone leaves out): keep only the
@@ -941,6 +1024,11 @@ impl<'a> RunCleanCones<'a> {
         let mut cone = Effects::default();
         cone.add_cone(callee, cx);
         let out = std::sync::Arc::new(Pending {
+            arm_tables: arm_tables
+                .into_iter()
+                .filter(|t| cone.tables.contains(t) && !out.tables.contains(t))
+                .map(str::to_string)
+                .collect(),
             tables: out
                 .tables
                 .into_iter()
@@ -961,6 +1049,8 @@ impl<'a> RunCleanCones<'a> {
                 .filter(|o| cone.other.contains(o))
                 .map(str::to_string)
                 .collect(),
+            // Asked of the callee itself, by the two readers of this walk.
+            by_arm: BTreeSet::new(),
         });
         lock().insert(callee, out.clone());
         Some(out)
@@ -1358,7 +1448,14 @@ pub(crate) fn pending_of_written(
     };
     let target_list = targets;
     let targets: BTreeSet<&str> = targets.iter().copied().collect();
-    let mut out = effects(r, &before.sites, &targets, written, cx);
+    // ENG-762: the arm that holds every target: whoever gets to one ran this arm, so what the
+    // arm wrote before it is certain. `None` when the order is not known.
+    let mut arms = targets.iter().map(|t| cx.arm(&r.id, t));
+    let own_arm = match arms.next() {
+        Some(first) if !before.all && arms.all(|a| a == first) => first,
+        _ => None,
+    };
+    let mut out = effects(r, &before.sites, &targets, written, own_arm, cx);
     if marked {
         out.other.insert(PENDING_INCONSISTENT.to_string());
     }
@@ -1369,7 +1466,7 @@ pub(crate) fn pending_of_written(
         && r.call_sites.iter().any(|c| c.write_txn_query)
     {
         let sites = mark_sites_before(r, target_list, commits_end);
-        if effects(r, &sites, &targets, written, cx)
+        if effects(r, &sites, &targets, written, own_arm, cx)
             .other
             .contains(PENDING_INCONSISTENT)
         {
@@ -1430,14 +1527,17 @@ pub(crate) fn pending_unknown_code_behind(callee_text: &str) -> String {
 /// `Codeunit.Run` (its own transaction). A `target` (a call toward the Commit)
 /// adds only the event it raises itself: the raise happens before the
 /// subscriber that commits runs, while the callee's own writes are that span
-/// member's to count.
+/// member's to count. What a site in a configured arm writes goes to
+/// [`Pending::arm_tables`], except in `own_arm`, the arm the targets lie in (ENG-762).
 fn effects(
     r: &ModelRoutine,
     sites: &BTreeSet<String>,
     targets: &BTreeSet<&str>,
     written: &BTreeSet<&str>,
+    own_arm: Option<&(u16, Box<str>)>,
     cx: &PendingCtx<'_>,
 ) -> Pending {
+    let by_arm_only = |w: &str| cx.arm(&r.id, w).is_some_and(|a| Some(a) != own_arm);
     let PendingCtx {
         fwd,
         routines,
@@ -1532,7 +1632,11 @@ fn effects(
             };
             match f.resource_kind {
                 "table" if !at_target && write_op_bit(f.op).is_some() && !fact_is_known_temp(f) => {
-                    out.tables.insert(rid.to_string());
+                    if at.is_some_and(by_arm_only) {
+                        out.arm_tables.insert(rid.to_string());
+                    } else {
+                        out.tables.insert(rid.to_string());
+                    }
                 }
                 "event" if f.op == "publish" => {
                     out.events.insert(rid.to_string());
@@ -1556,20 +1660,29 @@ fn effects(
         let Some(callee) = summaries.get(*to) else {
             continue;
         };
+        out.by_arm
+            .extend(writes_through_arm(&callee.routine_id, cx));
+        let tables = if by_arm_only(site) {
+            &mut out.arm_tables
+        } else {
+            &mut out.tables
+        };
         if let Some(p) = clean.and_then(|c| c.of(to, cx)) {
-            out.tables.extend(p.tables.iter().cloned());
+            tables.extend(p.tables.iter().cloned());
+            out.arm_tables.extend(p.arm_tables.iter().cloned());
             out.events.extend(p.events.iter().cloned());
             out.other.extend(p.other.iter().cloned());
             continue;
         }
-        for id in cone_derived.physical_write_ids_of(&callee.routine_id) {
-            out.tables.insert(cone_derived.resolve_res(id).to_string());
+        let code = cone_derived.code_only();
+        for id in code.physical_write_ids_of(&callee.routine_id) {
+            tables.insert(cone_derived.resolve_res(id).to_string());
         }
-        for id in cone_derived.event_ids_of(&callee.routine_id) {
+        for id in code.event_ids_of(&callee.routine_id) {
             out.events.insert(cone_derived.resolve_res(*id).to_string());
         }
         out.other
-            .extend(cone_other(cone_derived.flags_of(&callee.routine_id)).map(str::to_string));
+            .extend(cone_other(code.flags_of(&callee.routine_id)).map(str::to_string));
     }
     out
 }

@@ -47,7 +47,7 @@ use crate::engine::l4::capability_cone::{
 };
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{
-    FactRef, InheritedFacts, InheritedSlice, InheritedTables, NO_HOP,
+    CodeInherited, FactRef, InheritedFacts, InheritedSlice, InheritedTables, NO_HOP,
 };
 use crate::program::body::features::{PAnchor, PCallSite, PCallee, POperationSite, shared_vocab};
 use crate::program::body::operation_order::{OperationOrder, ScopeFrame, apply_operation_order};
@@ -412,6 +412,8 @@ pub struct SnapRep {
     witness_first_hop_operation_id: Option<String>,
     witness_first_hop_event_id: Option<String>,
     extra: Option<SnapCapabilityExtra>,
+    /// [`SnapshotCapabilityFact::is_configured`] of a direct row.
+    configured: bool,
 }
 
 /// One first-hop row: what `retag` reads from the edge, and the subject of the
@@ -424,6 +426,8 @@ pub struct SnapHop {
     callsite: Option<String>,
     operation_id: Option<String>,
     event_id: Option<String>,
+    /// [`SnapshotCapabilityFact::is_configured`] of an inherited row.
+    configured: bool,
 }
 
 impl SnapRep {
@@ -432,6 +436,7 @@ impl SnapRep {
     fn of(f: FactRef<'_>, subject: u32) -> SnapRep {
         SnapRep {
             subject,
+            configured: false,
             op: f.op().to_string(),
             resource_kind: f.resource_kind().to_string(),
             resource_id: f.resource_id().map(str::to_string),
@@ -510,9 +515,22 @@ pub struct SnapshotFactFields {
     /// an `event-dispatch` edge (`CapabilityFact::witness_first_hop_event_id`),
     /// `None` otherwise. Serialized last, only when present.
     pub witness_first_hop_event_id: Option<String>,
+    /// [`SnapshotCapabilityFact::is_configured`].
+    pub configured: bool,
 }
 
 impl SnapshotCapabilityFact {
+    /// ENG-762: whether only a configured dispatch (an arm of `Workflow Response Handling`)
+    /// reaches the fact. Only the written snapshot's rows can say so
+    /// ([`compose_snapshot_from_base`] over a base with its arm part). Serialized last, as
+    /// `condition: "configuredDispatch"`, only when true.
+    pub fn is_configured(&self) -> bool {
+        match self.hop_row() {
+            Some(h) => h.configured,
+            None => self.rep_row().configured,
+        }
+    }
+
     fn rep_row(&self) -> &SnapRep {
         &self.tables.reps[self.rep as usize]
     }
@@ -621,6 +639,7 @@ impl SnapshotCapabilityFact {
                 .witness_first_hop_operation_id()
                 .map(str::to_string),
             witness_first_hop_event_id: self.witness_first_hop_event_id().map(str::to_string),
+            configured: self.is_configured(),
         }
     }
 
@@ -669,6 +688,7 @@ impl From<SnapshotFactFields> for SnapshotCapabilityFact {
             witness_first_hop_operation_id: f.witness_first_hop_operation_id,
             witness_first_hop_event_id: f.witness_first_hop_event_id,
             extra: f.extra,
+            configured: f.configured,
         };
         SnapshotCapabilityFact {
             tables: std::sync::Arc::new(SnapTables {
@@ -735,6 +755,12 @@ impl Serialize for SnapshotCapabilityFact {
         }
         if let Some(ev) = self.witness_first_hop_event_id() {
             map.serialize_entry("witnessFirstHopEventId", ev)?;
+        }
+        if self.is_configured() {
+            map.serialize_entry(
+                "condition",
+                crate::program::impact_graph::configured_dispatch::CONDITION,
+            )?;
         }
         map.end()
     }
@@ -1359,6 +1385,105 @@ pub struct CapabilitySnapshot {
     /// ENG-464: what the trap search reads as unknown code ([`TreeUnknownCode`]). Shared;
     /// never serialized.
     pub unknown_code: std::sync::Arc<TreeUnknownCode>,
+    /// ENG-762 stage (d): the configured dispatch in this tree ([`TreeConfigured`]). Shared;
+    /// never serialized.
+    pub configured: TreeConfigured,
+}
+
+/// ENG-762 stage (d): what a tree knows of the configured dispatch (the arms of a catalogued
+/// dispatcher, `ResolvedCalls::configured`), so each reader of the tree chooses: a reader of
+/// CODE rows (digest's effects and their witnesses) leaves out `edges` and `facts`; a reader
+/// of reach or absence (holes, gaps, tests) keeps them (F5). Never serialized: the serialized
+/// tree does not move.
+#[derive(Debug, Default, Clone)]
+pub struct TreeConfigured {
+    /// Indices into the tree's `typed_edges` of its configured edges (`TypedEdge::configured`).
+    pub edges: std::sync::Arc<std::collections::HashSet<usize>>,
+    /// The dispatchers' direct facts at a configured site (an arm body's `Commit`, write,
+    /// event publish), by [`ConfiguredFactKey`]: the fold leaves them out of the dispatcher's
+    /// code facts (`capability_cone::configured_fact_test`), and so does the digest.
+    pub facts: std::sync::Arc<std::collections::HashSet<ConfiguredFactKey>>,
+    /// Every call site in an arm, by id: one that resolves to nothing has no edge and no fact
+    /// (`unresolved_cone`).
+    pub call_sites: std::sync::Arc<std::collections::HashSet<String>>,
+    /// Each subject's conditional set, by stable id (a subject reaching no dispatcher has
+    /// none), read from the composition's derived store; `None` when the composition has no
+    /// derived rows, which is never "no conditional row" ([`Self::conditional`]).
+    rows: Option<std::sync::Arc<HashMap<String, ConditionalSet>>>,
+}
+
+impl TreeConfigured {
+    /// Whether root `stable` may reach a dispatcher by code: any root where the rows were not
+    /// composed, none in a program with no configured site.
+    pub(crate) fn may_cross(&self, stable: &str) -> bool {
+        !(self.edges.is_empty() && self.facts.is_empty())
+            && self
+                .rows
+                .as_ref()
+                .is_none_or(|rows| rows.contains_key(stable))
+    }
+
+    /// Root `stable`'s conditional set. Panics on a tree of a program with a configured site
+    /// whose composition had no derived rows: that must not read as "no conditional row".
+    pub(crate) fn conditional(&self, stable: &str) -> Option<&ConditionalSet> {
+        match &self.rows {
+            Some(rows) => rows.get(stable),
+            None => {
+                assert!(
+                    self.edges.is_empty() && self.facts.is_empty(),
+                    "the tree's conditional rows were not composed (ConeScope::derived)"
+                );
+                None
+            }
+        }
+    }
+}
+
+/// ENG-762: a direct fact's identity in [`TreeConfigured::facts`]: subject (stable id), op,
+/// resource id, witness operation id, witness call site id.
+pub type ConfiguredFactKey = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// The [`ConfiguredFactKey`] of a direct row of the tree.
+pub(crate) fn configured_fact_key(f: &SnapshotCapabilityFact) -> ConfiguredFactKey {
+    (
+        f.subject().to_string(),
+        f.op().to_string(),
+        f.resource_id().map(str::to_string),
+        f.witness_operation_id().map(str::to_string),
+        f.witness_callsite_id().map(str::to_string),
+    )
+}
+
+/// ENG-762 stage (d): one subject's conditional class, as the derived store states it
+/// (`ArmsCone::conditional_*_of`): what it may do ONLY through a configured dispatch,
+/// already subtracted from its code row at effect identity (op + table + temp class). Never a
+/// code row (F1): a reader may only weaken an answer with it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ConditionalSet {
+    /// The dispatchers the subject reaches by code, by stable id.
+    pub dispatchers: Vec<String>,
+    /// Physical tables -> the conditional ops (`delete`, `insert`, `modify`, `rename`).
+    pub writes: std::collections::BTreeMap<String, Vec<&'static str>>,
+    /// Physical tables read.
+    pub reads: Vec<String>,
+    /// Events published.
+    pub events: Vec<String>,
+    /// The store's fact bits (`MAY_COMMIT`, `TOUCHES_HTTP`, `TOUCHES_FILE`, ...).
+    pub flags: u16,
+    /// ENG-762 stage (e): the other effect types (UI, errors, isolated storage, background
+    /// tasks, telemetry), as `cone_derived::KIND_TYPES` bits, `RUN_COMMITS` and
+    /// `UNRESOLVED_READS`.
+    pub kinds: u32,
+    /// ENG-762 stage (e): what the subtraction took out: the effects the arms AND the code row
+    /// hold (its `dispatchers` are empty). The literal pass may rule the code rows of one out;
+    /// it is conditional then (`digest::promote_conditional`). `None`: none.
+    pub also_code: Option<Box<ConditionalSet>>,
 }
 
 /// ENG-464: the trap search's unknown-code input, derived from the tree's ledger (both halves
@@ -1374,6 +1499,12 @@ pub struct TreeUnknownCode {
 }
 
 impl CapabilitySnapshot {
+    /// ENG-762: state the conditional rows ([`conditional_rows`]) of a snapshot composed
+    /// without derived rows.
+    pub(crate) fn set_conditional(&mut self, rows: HashMap<String, ConditionalSet>) {
+        self.configured.rows = Some(rows.into());
+    }
+
     /// ENG-464: every call site with a builtin edge, every caller's (the dependency half
     /// included): the set `pending_writes::unknown_code_sites` builds from the same edges.
     pub(crate) fn builtin_callsites(&self) -> impl Iterator<Item = &str> {
@@ -1889,6 +2020,11 @@ pub fn compose_callsite_resolutions(resolved: &Model) -> Vec<SnapshotCallsiteRes
 /// runs the whole cone and the producer solve, so it is built once.
 /// `source_less_apps`: D9's set when the caller holds a cross-app base, else
 /// `None` (the old gap rule).
+///
+/// ENG-762: over a base with its arm part (`capability_cone::build_r3a3_source_base_with_arms`,
+/// the written snapshot's) the facts only a configured dispatch reaches are rows too, marked
+/// ([`SnapshotCapabilityFact::is_configured`]), and their witnesses are in the evidence
+/// indexes. Over any other base nothing is marked and no such inherited row is there.
 pub fn compose_snapshot_from_base(
     resolved: &Model,
     base: &R3a3SourceBase,
@@ -1911,11 +2047,23 @@ pub fn compose_snapshot_from_base(
     };
     let collided = CollidedRows::build(&base.ws_routines);
     let identities = derive_identity_table(resolved);
-    let raw = |id: &str| base.raw.get(id);
-    let capability_facts = derive_capability_facts(&inp, raw);
-    let (typed_edges, skipped) = derive_typed_edges(&inp.ledger());
-    let operation_index = derive_operation_evidence(&inp, raw, &collided);
-    let callsite_index = derive_callsite_evidence(&inp, raw, &collided);
+    let raw = |id: &str| base.raw.code_only().get(id);
+    let arms = base.raw.composed_arms().map(|r| ArmRows {
+        raw: r.arms,
+        configured: &base.calls.configured,
+    });
+    let capability_facts = derive_capability_facts_with(&inp, raw, arms);
+    let (typed_edges, skipped, configured_edges) = derive_typed_edges_marked(&inp.ledger());
+    let configured = TreeConfigured {
+        edges: configured_edges.into(),
+        facts: derive_configured_facts(resolved, inp.direct_full, inp.routine_to_stable).into(),
+        call_sites: configured_call_sites(resolved).into(),
+        // No derived store on the cut.
+        rows: None,
+    };
+    let rows = |id: &str| [raw(id), arms.and_then(|a| a.raw.get(id))];
+    let operation_index = derive_operation_evidence(&inp, rows, &collided);
+    let callsite_index = derive_callsite_evidence(&inp, rows, &collided);
     let callsite_resolutions = derive_callsite_resolutions(&inp.ledger(), &typed_edges, &collided);
     let extra_builtin_sites = derive_extra_builtin_sites(&inp.ledger(), &callsite_resolutions);
     let unknown_code = derive_unknown_code(&inp.ledger());
@@ -1954,6 +2102,7 @@ pub fn compose_snapshot_from_base(
             .into(),
         extra_builtin_sites: extra_builtin_sites.into(),
         unknown_code: unknown_code.into(),
+        configured,
     })
 }
 
@@ -2038,7 +2187,7 @@ pub(crate) struct TreeApps {
 
 /// A borrow-mode tree's one view of the view's shared raw map (#277 D5.3,
 /// O20): every raw reader of [`compose_tree`] walks every workspace routine,
-/// so each goes through [`SubjectRaw::get`], which hides any id outside the
+/// so each goes through [`SubjectRaw::code_only`], which hides any id outside the
 /// tree's own subjects.
 pub(crate) struct SubjectRaw<'a> {
     map: &'a InheritedFacts,
@@ -2058,10 +2207,11 @@ impl<'a> SubjectRaw<'a> {
         SubjectRaw { map, subjects }
     }
 
-    /// `id`'s raw facts; `None` outside the subjects.
-    pub(crate) fn get(&self, id: &str) -> Option<InheritedSlice<'a>> {
+    /// `id`'s raw facts by code only ([`InheritedFacts::code_only`]; a tree holds its arms
+    /// apart, [`TreeConfigured`]); `None` outside the subjects.
+    pub(crate) fn code_only(&self, id: &str) -> Option<InheritedSlice<'a>> {
         if self.subjects.contains(id) {
-            self.map.get(id)
+            self.map.code_only().get(id)
         } else {
             None
         }
@@ -2141,6 +2291,8 @@ pub struct TreeBase {
     routine_order_frames: Option<std::sync::Arc<RoutineOrderFrames>>,
     boundary: BoundaryRule,
     view: view::ViewBase,
+    /// ENG-762: the configured edges and facts (no rows: a view adds its subjects').
+    configured: TreeConfigured,
 }
 
 impl TreeBase {
@@ -2168,6 +2320,7 @@ impl TreeBase {
             routine_order_frames,
             boundary,
             view,
+            configured,
         } = self;
         let parts: Vec<(&'static str, Box<dyn std::any::Any>)> = vec![
             ("tree_base.identities", Box::new(identities)),
@@ -2193,6 +2346,7 @@ impl TreeBase {
                 Box::new(routine_order_frames),
             ),
             ("tree_base.boundary", Box::new(boundary)),
+            ("tree_base.configured", Box::new(configured)),
         ];
         // ENG-111: the view split by part.
         parts.into_iter().chain(view.into_census_parts()).collect()
@@ -2273,7 +2427,13 @@ pub(crate) fn derive_tree_base(
     let identities = derive_identity_table(model);
     drop(s);
     let s = sec("tree.typed_edges");
-    let (typed_edges, skipped) = derive_typed_edges(&inp.ledger());
+    let (typed_edges, skipped, configured_edges) = derive_typed_edges_marked(&inp.ledger());
+    let configured = TreeConfigured {
+        edges: configured_edges.into(),
+        facts: derive_configured_facts(model, inp.direct_full, inp.routine_to_stable).into(),
+        call_sites: configured_call_sites(model).into(),
+        rows: None,
+    };
     drop(s);
     let s = sec("tree.callsite_resolutions");
     let callsite_resolutions = derive_callsite_resolutions(&inp.ledger(), &typed_edges, &collided);
@@ -2322,6 +2482,7 @@ pub(crate) fn derive_tree_base(
             evidence,
             pd,
         },
+        configured,
     }
 }
 
@@ -2368,14 +2529,14 @@ pub(crate) fn compose_tree_over(
             let subjects: std::collections::BTreeSet<String> =
                 map.keys().map(str::to_string).collect();
             let out = view_sections(vb, routines, inp.as_ref(), &subjects, &|id: &str| {
-                map.get(id)
+                map.code_only().get(id)
             });
             drop(map);
             (subjects, out)
         }
         TreeRaw::Borrow(acc) => {
             let out = view_sections(vb, routines, inp.as_ref(), acc.subjects(), &|id: &str| {
-                acc.get(id)
+                acc.code_only(id)
             });
             (acc.subjects, out)
         }
@@ -2396,6 +2557,15 @@ pub(crate) fn compose_tree_over(
     };
     drop(pd);
     drop(s);
+    // ENG-762: the base's configured edges and facts, and the subjects' conditional rows.
+    let configured = TreeConfigured {
+        edges: std::sync::Arc::clone(&base.configured.edges),
+        facts: std::sync::Arc::clone(&base.configured.facts),
+        call_sites: std::sync::Arc::clone(&base.configured.call_sites),
+        rows: (!caps.derived.is_empty()).then(|| {
+            derive_conditional_rows(subjects.iter(), &caps.derived, &vb.routine_to_stable).into()
+        }),
+    };
     let s = sec("tree.base_sections");
     // The whole sections (plan item L3: `Arc`s, moved from an owned base,
     // shared with a shared one; never the view half, which a view's tree
@@ -2465,6 +2635,7 @@ pub(crate) fn compose_tree_over(
         .into(),
         extra_builtin_sites,
         unknown_code,
+        configured,
     })
 }
 
@@ -2693,6 +2864,7 @@ fn snapshot_fact(f: FactRef<'_>, subject: &str) -> SnapshotFactFields {
         extra: f.extra().map(snap_capability_extra),
         witness_first_hop_operation_id: f.witness_first_hop_operation_id().map(str::to_string),
         witness_first_hop_event_id: f.witness_first_hop_event_id().map(str::to_string),
+        configured: f.is_arm(),
     }
 }
 
@@ -2713,18 +2885,35 @@ fn capability_fact_sort_fields(f: &SnapshotCapabilityFact) -> [&str; 8] {
 }
 
 /// One emitted routine's rows before projection: its direct facts, then its
-/// raw inherited facts, under its snapshot subject.
+/// raw inherited facts, then its arm rows, under its snapshot subject.
 struct RowGroup<'a> {
+    /// The routine's internal id.
+    id: &'a str,
     /// The routine map's own stable text (ENG-129).
     subject: SharedStr,
     direct: &'a [CapabilityFact],
-    raw: Option<InheritedSlice<'a>>,
+    /// The inherited facts by code, then those of the arm part ([`ArmRows`]; a marked hop).
+    raw: [Option<InheritedSlice<'a>>; 2],
 }
 
 impl RowGroup<'_> {
     fn len(&self) -> usize {
-        self.direct.len() + self.raw.as_ref().map_or(0, InheritedSlice::len)
+        self.direct.len()
+            + self
+                .raw
+                .iter()
+                .flatten()
+                .map(InheritedSlice::len)
+                .sum::<usize>()
     }
+}
+
+/// ENG-762: what marks the rows only a configured dispatch reaches: the arm part of the
+/// inherited facts, and the sites a dispatcher's own direct facts are tested against.
+#[derive(Clone, Copy)]
+struct ArmRows<'r> {
+    raw: CodeInherited<'r>,
+    configured: &'r crate::program::model::calls::ConfiguredSites,
 }
 
 /// Raw index → snapshot row, for one raw table set: a rep's `SnapRep` index,
@@ -2783,7 +2972,7 @@ impl<'r> SnapTablesBuilder<'r> {
 
     /// Project group `group`'s rows (subject index `subject`, stable subject
     /// `stable`) into the tables. Returns the index of its first direct rep
-    /// and, when it has raw facts, its memo.
+    /// and, per raw part it has, its memo. `configured` marks its direct facts.
     ///
     /// The subject contract: every inherited row's subject is its GROUP's.
     /// A raw hop is projected once, by the first group that emits it, with
@@ -2796,17 +2985,20 @@ impl<'r> SnapTablesBuilder<'r> {
         subject: u32,
         g: &RowGroup<'r>,
         routine_to_stable: &RoutineIdMap,
-    ) -> (u32, Option<usize>) {
+        configured: impl Fn(&CapabilityFact) -> bool,
+    ) -> (u32, [Option<usize>; 2]) {
         let direct_base =
             crate::engine::l4::inherited_facts::table_ix(self.tables.reps.len(), "snapshot rep");
         for f in g.direct {
-            self.push_rep(SnapRep::of(FactRef::Direct(f), subject));
+            self.push_rep(SnapRep {
+                configured: configured(f),
+                ..SnapRep::of(FactRef::Direct(f), subject)
+            });
         }
-        let Some(raw) = &g.raw else {
-            return (direct_base, None);
-        };
-        let mi = self.project_raw(group, subject, &g.subject, raw, routine_to_stable);
-        (direct_base, Some(mi))
+        let memos = g.raw.map(|raw| {
+            raw.map(|raw| self.project_raw(group, subject, &g.subject, &raw, routine_to_stable))
+        });
+        (direct_base, memos)
     }
 
     /// Project the raw facts `raw` of group `group` (subject index `subject`,
@@ -2845,6 +3037,7 @@ impl<'r> SnapTablesBuilder<'r> {
                     callsite: h.callsite.clone(),
                     operation_id: h.operation_id.clone(),
                     event_id: h.event_id.clone(),
+                    configured: h.arm,
                 };
                 let ix = crate::engine::l4::inherited_facts::table_ix(
                     self.tables.hops.len(),
@@ -2893,6 +3086,17 @@ fn derive_capability_facts<'r>(
     inp: &TreeInputs<'r>,
     take_raw: impl Fn(&str) -> Option<InheritedSlice<'r>>,
 ) -> Vec<SnapshotCapabilityFact> {
+    derive_capability_facts_with(inp, take_raw, None)
+}
+
+/// [`derive_capability_facts`], with the rows only a configured dispatch reaches: each
+/// subject's arm rows after its code rows, marked, and a dispatcher's own facts in its arms
+/// marked (`arms`; `None` marks nothing).
+fn derive_capability_facts_with<'r>(
+    inp: &TreeInputs<'r>,
+    take_raw: impl Fn(&str) -> Option<InheritedSlice<'r>>,
+    arms: Option<ArmRows<'r>>,
+) -> Vec<SnapshotCapabilityFact> {
     use crate::engine::joined_key::cmp_joined;
     use rayon::prelude::*;
     // The facts are per id (`direct_full`, coverage, raw), so the rows of a
@@ -2906,9 +3110,10 @@ fn derive_capability_facts<'r>(
         .iter()
         .filter(|r| seen.insert(r.id.as_str()) && inp.coverage.contains_key(&r.id))
         .map(|r| RowGroup {
+            id: &r.id,
             subject: stable_routine_shared(&r.id, inp.routine_to_stable),
             direct: inp.direct_full.facts(&r.id).unwrap_or(&[]),
-            raw: take_raw(&r.id),
+            raw: [take_raw(&r.id), arms.and_then(|a| a.raw.get(&r.id))],
         })
         .collect();
     // The delimiter check reads the EMITTED subject strings, not the map.
@@ -2937,13 +3142,18 @@ fn derive_capability_facts<'r>(
     // each group's subject interned, its direct facts one rep each, its raw
     // reps and hops projected once (memoised by raw index).
     let mut b = SnapTablesBuilder::default();
-    let placed: Vec<(u32, Option<usize>)> = order
+    let placed: Vec<(u32, [Option<usize>; 2])> = order
         .iter()
         .map(|&gi| {
             let g = &groups[gi];
             let subject = b.subject_shared(g.subject.clone());
             let group = u32::try_from(gi).expect("emission groups fit u32");
-            b.project_group(group, subject, g, inp.routine_to_stable)
+            let test = arms.map(|a| {
+                crate::engine::l4::capability_cone::configured_fact_test(g.id, a.configured)
+            });
+            b.project_group(group, subject, g, inp.routine_to_stable, |f| {
+                test.as_ref().is_some_and(|t| t(f))
+            })
         })
         .collect();
     let SnapTablesBuilder { tables, memos, .. } = b;
@@ -2953,7 +3163,7 @@ fn derive_capability_facts<'r>(
     // then its raw rows. Filled sequentially: every row clones the one table
     // `Arc`, and parallel clones would contend on its count.
     let mut rows: Vec<SnapshotCapabilityFact> = Vec::with_capacity(total);
-    for (&gi, &(direct_base, memo)) in order.iter().zip(&placed) {
+    for (&gi, &(direct_base, memo_ix)) in order.iter().zip(&placed) {
         let g = &groups[gi];
         let n = u32::try_from(g.direct.len()).expect("direct facts fit u32");
         rows.extend((0..n).map(|k| SnapshotCapabilityFact {
@@ -2961,7 +3171,10 @@ fn derive_capability_facts<'r>(
             rep: direct_base + k,
             hop: NO_HOP,
         }));
-        if let (Some(raw), Some(mi)) = (&g.raw, memo) {
+        for (raw, mi) in g.raw.iter().zip(memo_ix) {
+            let (Some(raw), Some(mi)) = (raw, mi) else {
+                continue;
+            };
             let m = &memos[mi];
             rows.extend(raw.refs().iter().map(|r| SnapshotCapabilityFact {
                 tables: std::sync::Arc::clone(&tables),
@@ -3015,6 +3228,19 @@ fn derive_capability_facts<'r>(
 // ---------------------------------------------------------------------------
 
 fn derive_typed_edges(inp: &Ledger<'_>) -> (Vec<SnapshotGraphEdge>, SkippedEdgeKeys) {
+    let (out, skipped, _) = derive_typed_edges_marked(inp);
+    (out, skipped)
+}
+
+/// [`derive_typed_edges`], with the indices (in the sorted output) of the edges whose
+/// `TypedEdge::configured` is set ([`TreeConfigured::edges`], ENG-762).
+fn derive_typed_edges_marked(
+    inp: &Ledger<'_>,
+) -> (
+    Vec<SnapshotGraphEdge>,
+    SkippedEdgeKeys,
+    std::collections::HashSet<usize>,
+) {
     // callsite id -> (anchor, owning-routine internal id) for call-family anchors.
     let mut callsite_anchor: HashMap<&str, (&PAnchor, &str)> = HashMap::new();
     for r in inp.ws_routines {
@@ -3040,6 +3266,9 @@ fn derive_typed_edges(inp: &Ledger<'_>) -> (Vec<SnapshotGraphEdge>, SkippedEdgeK
 
     let mut out: Vec<SnapshotGraphEdge> = Vec::new();
     let mut skipped = SkippedEdgeKeys::new();
+    // ENG-762: the edge ids of the configured edges (an id names the edge's site, so it is
+    // configured or not as a whole).
+    let mut configured_ids: std::collections::HashSet<String> = Default::default();
 
     for e in inp.typed_edges {
         let from_stable = stable_routine_id(&e.from, map);
@@ -3240,7 +3469,12 @@ fn derive_typed_edges(inp: &Ledger<'_>) -> (Vec<SnapshotGraphEdge>, SkippedEdgeK
             })
         };
         match edge {
-            Some(edge) => out.push(edge),
+            Some(edge) => {
+                if e.configured {
+                    configured_ids.insert(edge.edge_id().to_string());
+                }
+                out.push(edge)
+            }
             // R6-4: the skipped row's pd key, for `derive_pd_arena`'s check.
             None => {
                 let event = match e.kind.as_str() {
@@ -3262,7 +3496,116 @@ fn derive_typed_edges(inp: &Ledger<'_>) -> (Vec<SnapshotGraphEdge>, SkippedEdgeK
     }
 
     out.sort_by_key(|e| e.sort_key());
-    (out, skipped)
+    let configured = if configured_ids.is_empty() {
+        Default::default()
+    } else {
+        out.iter()
+            .enumerate()
+            .filter(|(_, e)| configured_ids.contains(e.edge_id()))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    (out, skipped, configured)
+}
+
+/// ENG-762 stage (d): the [`TreeConfigured::facts`] of a tree: every direct fact of a
+/// routine with configured sites that sits at one ([`configured_fact_test`], the fold's own
+/// test), under its stable subject.
+fn derive_configured_facts(
+    model: &Model,
+    direct: &dyn crate::engine::l4::capability_cone::DirectFacts,
+    routine_to_stable: &RoutineIdMap,
+) -> std::collections::HashSet<ConfiguredFactKey> {
+    let configured = &model.calls.configured;
+    let mut out = std::collections::HashSet::new();
+    for id in configured.sites.keys() {
+        let Some(facts) = direct.facts(id) else {
+            continue;
+        };
+        let test = crate::engine::l4::capability_cone::configured_fact_test(id, configured);
+        let subject = stable_routine_id(id, routine_to_stable);
+        for f in facts.iter().filter(|f| test(f)) {
+            out.insert((
+                subject.clone(),
+                f.op.to_string(),
+                f.resource_id.clone(),
+                f.witness_operation_id.clone(),
+                f.witness_callsite_id.clone(),
+            ));
+        }
+    }
+    out
+}
+
+/// [`TreeConfigured::call_sites`].
+fn configured_call_sites(model: &Model) -> std::collections::HashSet<String> {
+    use crate::program::impact_graph::configured_dispatch::SiteKey;
+    model
+        .calls
+        .configured
+        .sites
+        .values()
+        .flat_map(|sites| sites.keys())
+        .filter_map(|k| match k {
+            SiteKey::Call(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every routine's conditional rows by stable id, for a snapshot that [`compose_snapshot`]
+/// builds without them ([`CapabilitySnapshot::set_conditional`]).
+pub(crate) fn conditional_rows(
+    model: &Model,
+    derived: &crate::engine::l4::cone_derived::ConeDerivedStore,
+) -> HashMap<String, ConditionalSet> {
+    derive_conditional_rows(
+        model.workspace.routines.iter().map(|r| &r.id),
+        derived,
+        &crate::engine::l4::capability_cone::routine_to_stable_of(&model.workspace),
+    )
+}
+
+/// ENG-762 stage (d): [`TreeConfigured::rows`] for `subjects` (internal ids), from the
+/// composition's derived store.
+fn derive_conditional_rows<'s>(
+    subjects: impl Iterator<Item = &'s String>,
+    derived: &crate::engine::l4::cone_derived::ConeDerivedStore,
+    routine_to_stable: &RoutineIdMap,
+) -> HashMap<String, ConditionalSet> {
+    use crate::engine::l4::cone_derived::XPart;
+    let arms = derived.code_and_arms().arms;
+    let part = |id: &str, part: XPart| {
+        let mut writes = arms.x_physical_writes(id, part);
+        for t in arms.x_physical_renames(id, part) {
+            writes.entry(t).or_default().push("rename");
+        }
+        ConditionalSet {
+            dispatchers: Vec::new(),
+            writes,
+            reads: arms.x_physical_reads(id, part),
+            events: arms.x_events(id, part),
+            flags: arms.x_flags(id, part),
+            kinds: arms.x_kinds(id, part),
+            also_code: None,
+        }
+    };
+    subjects
+        .filter(|id| arms.reaches_configured_dispatch(id))
+        .map(|id| {
+            let also = part(id, XPart::AlsoCode);
+            let set = ConditionalSet {
+                dispatchers: arms
+                    .configured_dispatchers_of(id)
+                    .into_iter()
+                    .map(|d| stable_routine_id(d, routine_to_stable))
+                    .collect(),
+                also_code: (also != ConditionalSet::default()).then(|| Box::new(also)),
+                ..part(id, XPart::OnlyX)
+            };
+            (stable_routine_id(id, routine_to_stable), set)
+        })
+        .collect()
 }
 
 /// The pd keys ([`PdEdgeKey`], owned) of the typed edges `derive_typed_edges`
@@ -3503,7 +3846,8 @@ fn snap_combined_value_source(
 
 fn derive_operation_evidence<'r>(
     base: &TreeInputs<'_>,
-    raw: impl Fn(&str) -> Option<InheritedSlice<'r>>,
+    // Per routine: its inherited facts by code, and its arm part's.
+    rows: impl Fn(&str) -> [Option<InheritedSlice<'r>>; 2],
     collided: &CollidedRows<'_>,
 ) -> Vec<SnapshotOperationEvidence> {
     use std::collections::BTreeSet;
@@ -3521,7 +3865,7 @@ fn derive_operation_evidence<'r>(
                 }
             }
         }
-        if let Some(inherited) = raw(&r.id) {
+        for inherited in rows(&r.id).iter().flatten() {
             for f in inherited.iter() {
                 if let Some(w) = f.witness_operation_id() {
                     referenced.insert(w.to_string());
@@ -3616,7 +3960,8 @@ fn derive_operation_evidence<'r>(
 
 fn derive_callsite_evidence<'r>(
     base: &TreeInputs<'_>,
-    raw: impl Fn(&str) -> Option<InheritedSlice<'r>>,
+    // As `derive_operation_evidence`'s.
+    rows: impl Fn(&str) -> [Option<InheritedSlice<'r>>; 2],
     collided: &CollidedRows<'_>,
 ) -> Vec<SnapshotCallsiteEvidence> {
     use std::collections::BTreeSet;
@@ -3633,7 +3978,7 @@ fn derive_callsite_evidence<'r>(
                 }
             }
         }
-        if let Some(inherited) = raw(&r.id) {
+        for inherited in rows(&r.id).iter().flatten() {
             for f in inherited.iter() {
                 if let Some(w) = f.witness_callsite_id() {
                     referenced.insert(w.to_string());
@@ -4736,6 +5081,7 @@ mod capability_fact_serialize_tests {
             }),
             witness_first_hop_operation_id: None,
             witness_first_hop_event_id: None,
+            configured: false,
         }
         .into()
     }
@@ -5128,6 +5474,7 @@ mod step6_tree_tests {
             target_id_source: None,
             trigger_kind: None,
             fires: None,
+            configured: false,
         }];
         let routine_to_stable: RoutineIdMap = [("R", "R#"), ("A", "A#")]
             .into_iter()
@@ -5313,8 +5660,8 @@ mod step6_tree_tests {
 
         // (a)
         let acc = SubjectRaw::new(&map, &ids(&["X"]));
-        assert!(acc.get("Y").is_none(), "Y is outside the subjects");
-        assert!(acc.get("X").is_some());
+        assert!(acc.code_only("Y").is_none(), "Y is outside the subjects");
+        assert!(acc.code_only("X").is_some());
         assert_eq!(acc.subjects(), &ids(&["X"]));
         let a = tree(TreeRaw::Borrow(acc));
         assert!(!has_y(&a), "nothing of Y's entry reaches the tree");
@@ -5398,14 +5745,19 @@ mod step6_tree_tests {
             "borrow: Writer's states are in the tree's arena"
         );
         assert!(
-            raw.get(&writer).is_some_and(|s| s.is_empty()),
+            raw.code_only().get(&writer).is_some_and(|s| s.is_empty()),
             "after the borrow Writer's entry is still Some(empty)"
         );
 
         let drained = raw.take_subjects([writer.as_str()]);
         assert_eq!(std::sync::Arc::strong_count(drained.tables()), 2);
         assert!(std::sync::Arc::ptr_eq(drained.tables(), raw.tables()));
-        assert!(drained.get(&writer).is_some_and(|s| s.is_empty()));
+        assert!(
+            drained
+                .code_only()
+                .get(&writer)
+                .is_some_and(|s| s.is_empty())
+        );
         let drain_tree = tree(TreeRaw::Drain(drained));
         assert!(
             drain_tree
@@ -5419,9 +5771,9 @@ mod step6_tree_tests {
             1,
             "the drained map dropped"
         );
-        assert!(raw.get(&writer).is_none(), "the drain moved Writer's entry");
+        assert!(!raw.contains_key(&writer), "the drain moved Writer's entry");
         assert!(
-            raw.get(&caller).is_some_and(|s| !s.is_empty()),
+            raw.code_only().get(&caller).is_some_and(|s| !s.is_empty()),
             "Caller's entry stays readable in the rest"
         );
     }
@@ -5548,10 +5900,10 @@ mod step0_sort_tests {
             let mut shared = InheritedFacts::from_owned(&self.raw);
             let keys: Vec<String> = shared.keys().map(str::to_string).collect();
             let drain = shared.take_subjects(keys.iter().map(String::as_str));
-            let new = derive_capability_facts(&inp, |id| drain.get(id));
+            let new = derive_capability_facts(&inp, |id| drain.code_only().get(id));
             // The borrow form must give the same table.
             let lent = InheritedFacts::from_owned(&self.raw);
-            let borrowed = derive_capability_facts(&inp, |id| lent.get(id));
+            let borrowed = derive_capability_facts(&inp, |id| lent.code_only().get(id));
             assert_eq!(
                 format!("{borrowed:?}"),
                 format!("{new:?}"),
@@ -5801,6 +6153,7 @@ mod step0_sort_tests {
                 let new = &snap.capability_facts;
                 let owned: HashMap<String, Vec<CapabilityFact>> = base
                     .raw
+                    .code_only()
                     .iter()
                     .map(|(k, s)| (k.to_string(), s.materialize()))
                     .collect();
@@ -5959,6 +6312,7 @@ mod cone_memory_step2_tests {
             raw: &InheritedFacts,
         ) -> (Vec<SnapshotCapabilityFact>, Vec<SnapshotFactFields>) {
             let inp = self.tree();
+            let raw = raw.code_only();
             let new = derive_capability_facts(&inp, |id| raw.get(id));
             let owned: HashMap<String, Vec<CapabilityFact>> = raw
                 .iter()

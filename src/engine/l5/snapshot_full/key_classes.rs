@@ -241,6 +241,7 @@ pub const NON_REFERENCE_FIELDS: &[(&str, &[&str])] = &[
             "rights",
             "coverage",
             "derivedFromCapability.op",
+            "condition",
         ],
     ),
     (
@@ -291,6 +292,7 @@ pub const NON_REFERENCE_FIELDS: &[(&str, &[&str])] = &[
             "index",
             "varName",
             "fieldName",
+            "condition",
         ],
     ),
     (

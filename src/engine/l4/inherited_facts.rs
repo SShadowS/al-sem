@@ -73,6 +73,9 @@ pub struct FirstHop {
     pub callsite: Option<String>,
     pub operation_id: Option<String>,
     pub event_id: Option<String>,
+    /// ENG-762: the mark of a fact only a configured dispatch reaches. It is the fact's, not
+    /// the edge's: every hop of an arm part ([`InheritedFacts::into_arms`]) has it, no other.
+    pub arm: bool,
 }
 
 /// The shared tables every [`InheritedRef`] indexes.
@@ -148,11 +151,36 @@ impl InheritedTables {
 /// the adopted sets (segment `n` = `adopted[n - 1]`). A one-shot composition
 /// has segment 0 only. Readers go through [`InheritedSlice::tables`], never
 /// assume one table set for the map.
+///
+/// **No fact is readable here** (ENG-762). The map itself only stores, moves and counts
+/// entries ([`Self::take_subjects`], [`Self::keys`], [`Self::total_facts`], the builder's
+/// `adopt`); a reader states its choice with [`Self::code_only`] or [`Self::code_and_arms`].
+/// The fold is cut at every configured dispatch, so its map holds code rows only. The rows
+/// only a configured dispatch reaches (the arm part) are composed apart, and only for a
+/// command that declares the need (`session::WitnessRequest::with_arms`, the snapshot
+/// writer): `arms` is `None` when nobody composed them, which is never "no arms".
 #[derive(Debug, Clone, Default)]
 pub struct InheritedFacts {
     tables: Arc<InheritedTables>,
     adopted: Vec<Arc<InheritedTables>>,
     by_subject: HashMap<String, SubjectRefs>,
+    arms: Option<Arc<InheritedFacts>>,
+}
+
+/// The inherited facts by code and, apart, those only a configured dispatch reaches
+/// ([`InheritedFacts::code_and_arms`]). A subject with no arm row has none in `arms`.
+#[derive(Debug, Clone, Copy)]
+pub struct CodeAndArmsInherited<'a> {
+    pub code: CodeInherited<'a>,
+    /// Each row here is marked ([`InheritedFactRef::is_arm`]) and is missing from `code`.
+    pub arms: CodeInherited<'a>,
+}
+
+/// The inherited facts by CODE only ([`InheritedFacts::code_only`]): a fact that only a
+/// configured dispatch reaches is missing here, so "not listed" never means "cannot happen".
+#[derive(Debug, Clone, Copy)]
+pub struct CodeInherited<'a> {
+    facts: &'a InheritedFacts,
 }
 
 /// One subject's refs and the segment they index.
@@ -171,10 +199,101 @@ impl InheritedFacts {
         }
     }
 
+    /// The facts by code only: what a reader that needs a fact to HAPPEN reads. A reader that
+    /// answers "no" or "none" from it must ask the configured dispatches elsewhere.
+    pub fn code_only(&self) -> CodeInherited<'_> {
+        CodeInherited { facts: self }
+    }
+
+    /// The facts by code and those only a configured dispatch reaches: what a reader that
+    /// answers "no", "none" or "not needed" reads. Panics when no arm part was composed: an
+    /// absent part must not read as "no arms".
+    pub fn code_and_arms(&self) -> CodeAndArmsInherited<'_> {
+        self.composed_arms().expect(
+            "inherited facts: the arm part was not composed (declare WitnessRequest::with_arms)",
+        )
+    }
+
+    /// [`Self::code_and_arms`], or `None` when no arm part was composed.
+    pub(crate) fn composed_arms(&self) -> Option<CodeAndArmsInherited<'_>> {
+        self.arms.as_deref().map(|arms| CodeAndArmsInherited {
+            code: self.code_only(),
+            arms: arms.code_only(),
+        })
+    }
+
+    /// Attach the arm part ([`Self::into_arms`]'s, or an empty one).
+    pub(crate) fn set_arms(&mut self, arms: InheritedFacts) {
+        self.arms = Some(Arc::new(arms));
+    }
+
+    /// The arm part of `code` out of `self`, a fresh composition over the UNCUT graph: each
+    /// subject's rows whose `key` (the cone's identity of an inherited fact) is not among its
+    /// code rows, marked. Subjects left with none are dropped.
+    pub(crate) fn into_arms(
+        mut self,
+        code: &InheritedFacts,
+        key: impl Fn(&CapabilityFact) -> String,
+    ) -> InheritedFacts {
+        assert!(
+            self.adopted.is_empty(),
+            "a fresh composition adopts nothing"
+        );
+        for hop in &mut Arc::get_mut(&mut self.tables)
+            .expect("a fresh composition owns its tables")
+            .hops
+        {
+            hop.arm = true;
+        }
+        // The keys as indexes, one per rep: a subject has thousands of rows over few reps.
+        let mut ids: HashMap<String, u32> = HashMap::new();
+        let mut memo: HashMap<*const CapabilityFact, u32> = HashMap::new();
+        let mut id_of = |f: &CapabilityFact| {
+            *memo.entry(std::ptr::from_ref(f)).or_insert_with(|| {
+                let next = table_ix(ids.len(), "fact key");
+                *ids.entry(key(f)).or_insert(next)
+            })
+        };
+        let tables = &self.tables;
+        self.by_subject.retain(|subject, s| {
+            let have: std::collections::HashSet<u32> = code
+                .code_only()
+                .get(subject)
+                .into_iter()
+                .flat_map(|c| c.iter())
+                .map(|f| id_of(f.rep()))
+                .collect();
+            s.refs
+                .retain(|r| !have.contains(&id_of(&tables.reps[r.rep as usize])));
+            s.refs.shrink_to_fit();
+            !s.refs.is_empty()
+        });
+        self
+    }
+
+    /// `edit` applied to every fact of this fresh composition, each subject's rows put back in
+    /// the output order.
+    pub(crate) fn edit_reps(&mut self, edit: impl Fn(&mut CapabilityFact)) {
+        let tables = Arc::get_mut(&mut self.tables).expect("a fresh composition owns its tables");
+        for rep in &mut tables.reps {
+            edit(Arc::make_mut(rep));
+        }
+        for s in self.by_subject.values_mut() {
+            s.refs.sort_by(|a, b| {
+                crate::engine::joined_key::cmp_joined(
+                    &tables.sort_fields(*a),
+                    &tables.sort_fields(*b),
+                )
+            });
+        }
+    }
+}
+
+impl<'a> CodeInherited<'a> {
     /// `id`'s facts: `None` when the composition never walked `id`.
-    pub fn get(&self, id: &str) -> Option<InheritedSlice<'_>> {
-        let (key, s) = self.by_subject.get_key_value(id)?;
-        let tables = self.seg(s.seg);
+    pub fn get(self, id: &str) -> Option<InheritedSlice<'a>> {
+        let (key, s) = self.facts.by_subject.get_key_value(id)?;
+        let tables = self.facts.seg(s.seg);
         // The subject contract (design §4.1): every ref stored under `key` was
         // emitted for `key`, so its hop's subject is `key`.
         debug_assert!(
@@ -189,6 +308,31 @@ impl InheritedFacts {
         })
     }
 
+    /// Every subject with its facts, in map order.
+    pub fn iter(self) -> impl Iterator<Item = (&'a str, InheritedSlice<'a>)> {
+        let facts = self.facts;
+        facts.by_subject.iter().map(move |(k, s)| {
+            (
+                k.as_str(),
+                InheritedSlice {
+                    refs: &s.refs,
+                    tables: facts.seg(s.seg),
+                },
+            )
+        })
+    }
+
+    /// `id`'s facts, materialized; panics when `id` has no entry (tests read
+    /// it as they indexed the old map).
+    #[cfg(test)]
+    pub(crate) fn materialized(self, id: &str) -> Vec<CapabilityFact> {
+        self.get(id)
+            .unwrap_or_else(|| panic!("no inherited entry for {id:?}"))
+            .materialize()
+    }
+}
+
+impl InheritedFacts {
     /// How many table sets the refs index (1 for a one-shot composition).
     pub fn segments(&self) -> usize {
         1 + self.adopted.len()
@@ -211,27 +355,15 @@ impl InheritedFacts {
         self.by_subject.keys().map(String::as_str)
     }
 
-    /// Every subject with its facts, in map order.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, InheritedSlice<'_>)> {
-        self.by_subject.iter().map(|(k, s)| {
-            (
-                k.as_str(),
-                InheritedSlice {
-                    refs: &s.refs,
-                    tables: self.seg(s.seg),
-                },
-            )
-        })
-    }
-
-    /// The facts of all subjects together.
+    /// How many facts all subjects store together (a size, not an answer).
     pub fn total_facts(&self) -> usize {
         self.by_subject.values().map(|s| s.refs.len()).sum()
     }
 
     /// Move the entries of `ids` (those present) into a new `InheritedFacts`
     /// that shares these tables: each drained vector stays paired with its
-    /// owned subject and a table owner.
+    /// owned subject and a table owner. The arm part stays here: the drained map
+    /// is a tree's, which holds its arms apart (`snapshot::TreeConfigured`).
     pub fn take_subjects<'i>(&mut self, ids: impl IntoIterator<Item = &'i str>) -> InheritedFacts {
         let by_subject = ids
             .into_iter()
@@ -241,13 +373,22 @@ impl InheritedFacts {
             tables: Arc::clone(&self.tables),
             adopted: self.adopted.clone(),
             by_subject,
+            arms: None,
         }
+    }
+
+    /// The row counts of segment 0's tables: `(subjects, reps, hops)`.
+    pub fn table_lens(&self) -> (usize, usize, usize) {
+        let t = &self.tables;
+        (t.subjects.len(), t.reps.len(), t.hops.len())
     }
 
     /// Segment 0's tables: every subject's for a one-shot composition (a
     /// resident fold's adopted subjects index their own segment; read a
-    /// subject's tables through [`InheritedSlice::tables`]).
-    pub fn tables(&self) -> &Arc<InheritedTables> {
+    /// subject's tables through [`InheritedSlice::tables`]). Tests check with it who owns
+    /// them.
+    #[cfg(test)]
+    pub(crate) fn tables(&self) -> &Arc<InheritedTables> {
         &self.tables
     }
 
@@ -364,6 +505,10 @@ impl<'a> InheritedFactRef<'a> {
     pub fn rep(&self) -> &'a CapabilityFact {
         self.rep
     }
+    /// ENG-762: whether only a configured dispatch reaches the fact ([`FirstHop::arm`]).
+    pub fn is_arm(&self) -> bool {
+        self.hop.arm
+    }
 
     /// The owned fact, exactly `retag(rep, subject, edge)`: the ONE builder of
     /// an inherited `CapabilityFact`.
@@ -477,6 +622,14 @@ impl<'a> FactRef<'a> {
             FactRef::Inherited(v) => super::cone_derived::fact_is_known_temp(v.rep()),
         }
     }
+    /// [`InheritedFactRef::is_arm`]; false on a direct fact, whose site decides
+    /// (`capability_cone::configured_fact_test`).
+    pub fn is_arm(&self) -> bool {
+        match self {
+            FactRef::Direct(_) => false,
+            FactRef::Inherited(v) => v.is_arm(),
+        }
+    }
 }
 
 /// The interner a composition emits through: reps by `Arc` identity, hops by
@@ -560,6 +713,7 @@ impl InheritedBuilder {
             callsite: edge.callsite.clone(),
             operation_id: edge.operation_id.clone(),
             event_id: edge.event_id.clone(),
+            arm: false,
         };
         let ix = match self.hop_ix.get(&key) {
             Some(&ix) => ix,
@@ -618,6 +772,7 @@ impl InheritedBuilder {
             tables: Arc::new(tables),
             adopted: self.adopted,
             by_subject: self.by_subject,
+            arms: None,
         }
     }
 }
@@ -645,6 +800,7 @@ impl InheritedFacts {
                         callsite: f.witness_callsite_id.clone(),
                         operation_id: f.witness_first_hop_operation_id.clone(),
                         event_id: f.witness_first_hop_event_id.clone(),
+                        arm: false,
                     };
                     let hop = match b.hop_ix.get(&hop) {
                         Some(&ix) => ix,
@@ -664,14 +820,6 @@ impl InheritedFacts {
             b.insert(id.clone(), refs);
         }
         b.finish()
-    }
-
-    /// `id`'s facts, materialized; panics when `id` has no entry (tests read
-    /// it as they indexed the old map).
-    pub(crate) fn materialized(&self, id: &str) -> Vec<CapabilityFact> {
-        self.get(id)
-            .unwrap_or_else(|| panic!("no inherited entry for {id:?}"))
-            .materialize()
     }
 }
 
@@ -709,16 +857,21 @@ mod tests {
         ]
         .into();
         let mut all = InheritedFacts::from_owned(&owned);
-        assert!(all.get("E").is_some_and(|s| s.is_empty()), "E: Some(empty)");
-        assert!(all.get("Z").is_none(), "Z: never composed");
+        let code = all.code_only();
+        assert!(
+            code.get("E").is_some_and(|s| s.is_empty()),
+            "E: Some(empty)"
+        );
+        assert!(code.get("Z").is_none(), "Z: never composed");
 
         let drained = all.take_subjects(["X", "E", "Z"]);
         let mut keys: Vec<&str> = drained.keys().collect();
         keys.sort();
         assert_eq!(keys, ["E", "X"], "the present entries, empty included");
-        assert!(drained.get("E").is_some_and(|s| s.is_empty()));
-        assert!(all.get("X").is_none() && all.get("E").is_none());
-        assert!(all.get("Y").is_some_and(|s| s.len() == 1));
+        assert!(drained.code_only().get("E").is_some_and(|s| s.is_empty()));
+        let code = all.code_only();
+        assert!(code.get("X").is_none() && code.get("E").is_none());
+        assert!(code.get("Y").is_some_and(|s| s.len() == 1));
         assert!(Arc::ptr_eq(drained.tables(), all.tables()));
         assert_eq!(Arc::strong_count(all.tables()), 2);
         drop(all);
@@ -730,7 +883,8 @@ mod tests {
 
         // The subject comes from the tables, not from the lookup key.
         let lookup = String::from("X");
-        let v = drained.get(&lookup).unwrap().iter().next().unwrap();
+        let code = drained.code_only();
+        let v = code.get(&lookup).unwrap().iter().next().unwrap();
         drop(lookup);
         let subject = v.subject();
         assert_eq!(subject, "X");

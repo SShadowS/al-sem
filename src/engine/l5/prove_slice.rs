@@ -569,6 +569,10 @@ pub struct SliceOut {
     /// ENG-165: the `commit-between` answer, when the request asked it
     /// (`sites` is then empty).
     pub between: Option<Box<crate::engine::l5::commit_between::BetweenOut>>,
+    /// ENG-762 (F3): the same slice over every edge, configured ones included, when this
+    /// one's sites are code and found no match: prove's `no` stands only if that slice's
+    /// answer is `no` too (`prove::over_arms`). Not serialized.
+    pub uncut: Option<Box<SliceOut>>,
 }
 
 impl SliceOut {
@@ -923,12 +927,35 @@ pub(crate) fn route_sites<'a>(
 /// The slice of `root` over `tree` for `req` (module doc). `cancel` stops a
 /// route enumeration (`--routes` above 1) and the state graph it reads; E1's
 /// one route is read off the search tree, which is not cancelled.
+///
+/// ENG-762 (F3): its sites and routes are code. Where that leaves room for a `no` and `root`
+/// may cross a configured dispatch, [`SliceOut::uncut`] is the same slice over every edge.
 pub(crate) fn compute_slice(
     tree: &CapabilitySnapshot,
     model: &Model,
     root: &str,
     req: &SliceRequest,
     cancel: &dyn Fn() -> bool,
+) -> SliceOut {
+    let mut out = slice_over(tree, model, root, req, cancel, true);
+    let found = match &out.between {
+        Some(b) => b.refused.is_some() || !b.between.is_empty(),
+        None => out.matching().next().is_some(),
+    };
+    if !found && crate::engine::l5::digest_cli::crosses_configured(tree, root) {
+        out.uncut = Some(Box::new(slice_over(tree, model, root, req, cancel, false)));
+    }
+    out
+}
+
+/// [`compute_slice`] over one walk: code only, or every edge.
+fn slice_over(
+    tree: &CapabilitySnapshot,
+    model: &Model,
+    root: &str,
+    req: &SliceRequest,
+    cancel: &dyn Fn() -> bool,
+    code_only: bool,
 ) -> SliceOut {
     let _s = crate::engine::perf_trace::span("prove", "prove.slice");
     // The guard arms' cost (agent-tasks E1's measurement): every row's arms,
@@ -946,7 +973,11 @@ pub(crate) fn compute_slice(
         crate::engine::perf_trace::counter_delta("prove.site_guard_arms", arms);
         crate::engine::perf_trace::counter_delta("prove.site_guard_bytes", bytes);
     }
-    let reach = LiteralReach::new(tree, model);
+    let reach = if code_only {
+        LiteralReach::code_only(tree, model)
+    } else {
+        LiteralReach::new(tree, model)
+    };
     let mut out = SliceOut {
         request: req.clone(),
         complete: false,
@@ -958,11 +989,12 @@ pub(crate) fn compute_slice(
         caught_assumes_normal_commit: false,
         not_raised: 0,
         between: None,
+        uncut: None,
     };
     if let Some(b) = &req.between {
         out.complete = true;
         out.between = Some(Box::new(crate::engine::l5::commit_between::compute(
-            tree, model, root, b, cancel,
+            &reach, code_only, tree, model, root, b, cancel,
         )));
         return out;
     }
@@ -1019,7 +1051,7 @@ pub(crate) fn compute_slice(
     // B4/L16: a commit no route from the root runs normally is no commit
     // site, and one some route runs under `CommitBehavior::Error` is an
     // error site (the digest's rule, `commit_scope`).
-    let commit_scopes = crate::engine::l5::commit_scope::CbGraph::of_tree(tree);
+    let commit_scopes = crate::engine::l5::commit_scope::CbGraph::of_walk(tree, code_only);
     let commit_states = |owner: &str| -> u8 {
         commit_scopes
             .as_ref()

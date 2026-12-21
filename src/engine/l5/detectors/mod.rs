@@ -2445,40 +2445,6 @@ pub(crate) fn dedupe_alternate_declarations(
         .collect()
 }
 
-/// `groupAndCap` — group findings by `key_of(finding)`, sort each group by
-/// `compareStrings(id)`, then keep the first `max_per_key` of each group (group
-/// iteration in sorted-key order). Returns `(kept, truncated_count)`. Port of
-/// al-sem `finding-grouping.ts:groupAndCap`. Used by d44 (per-event cap) and d45
-/// (per-publisher cap) to bound output explosion.
-pub(crate) fn group_and_cap<F>(
-    findings: Vec<crate::engine::l5::finding::Finding>,
-    key_of: F,
-    max_per_key: usize,
-) -> (Vec<crate::engine::l5::finding::Finding>, usize)
-where
-    F: Fn(&crate::engine::l5::finding::Finding) -> String,
-{
-    use std::collections::BTreeMap;
-    let mut groups: BTreeMap<String, Vec<crate::engine::l5::finding::Finding>> = BTreeMap::new();
-    for f in findings {
-        groups.entry(key_of(&f)).or_default().push(f);
-    }
-    let mut kept: Vec<crate::engine::l5::finding::Finding> = Vec::new();
-    let mut truncated_count = 0usize;
-    // BTreeMap keys iterate in byte order (matching compareStrings).
-    for (_k, mut bag) in groups {
-        bag.sort_by(|a, b| a.id.cmp(&b.id));
-        if bag.len() <= max_per_key {
-            kept.extend(bag);
-        } else {
-            truncated_count += bag.len() - max_per_key;
-            bag.truncate(max_per_key);
-            kept.extend(bag);
-        }
-    }
-    (kept, truncated_count)
-}
-
 /// The registered detector list, in the EXACT order of al-sem's ALL_DETECTORS
 /// (DEFAULT_DETECTORS first, then OPT_IN_DETECTORS). This order governs the
 /// `detectorStats` array for the `all` slot; the `default` slot is a subset in this

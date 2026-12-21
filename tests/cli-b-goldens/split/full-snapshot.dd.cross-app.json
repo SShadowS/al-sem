@@ -620,7 +620,7 @@
       "stableId": "aaaa7070-0000-0000-0000-000000000070:Table:50170#1"
     }
   ],
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "typedEdges": [
     {
       "callsiteId": "1e2b5317f65ee29d/c6f7d0c5400137d57d473231aa7885a6b9eb1e82535e753f8b828d5d0e9082ae/cs0",

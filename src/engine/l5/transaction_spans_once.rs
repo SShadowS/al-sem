@@ -333,6 +333,8 @@ fn wide_others<'t>(
                 continue;
             };
             let mut tables: BTreeSet<String> = BTreeSet::new();
+            // ENG-762: arm-only writes, listed apart and counted with `tables` (as the narrow read).
+            let mut arms: BTreeSet<String> = BTreeSet::new();
             // The targets' callees stay out, as in the narrow read: what a call toward the
             // Commit runs is read at the span member it calls.
             let (targets, _) = toward_sites(rid, |to| visited_set.contains(to), inputs.fwd);
@@ -364,6 +366,8 @@ fn wide_others<'t>(
                 tables.extend(p.tables);
                 w.pending.events.extend(p.events);
                 w.pending.other.extend(p.other);
+                arms.extend(p.arm_tables);
+                w.pending.by_arm.extend(p.by_arm);
             }
             // ... and so is every other callee of its dispatch, the ones after the span member
             // included.
@@ -378,8 +382,11 @@ fn wide_others<'t>(
                 &mut w.siblings,
             );
             w.pending.other.extend(siblings.other);
-            w.by_routine.insert(rid.clone(), tables.len());
+            w.pending.by_arm.extend(siblings.by_arm);
+            w.by_routine
+                .insert(rid.clone(), tables.union(&arms).count());
             w.pending.tables.extend(tables);
+            w.pending.arm_tables.extend(arms);
         }
         w
     })
@@ -505,6 +512,8 @@ pub(super) fn judge(
         wide.tables.extend(own.tables);
         wide.events.extend(own.events);
         wide.other.extend(own.other);
+        wide.arm_tables.extend(own.arm_tables);
+        wide.by_arm.extend(own.by_arm);
         return Judged {
             clauses,
             wide_complete,
@@ -522,8 +531,9 @@ pub(super) fn judge(
     }
 }
 
-/// The census line of one judged span: `coverage` and `tables` as the span reports them,
-/// `narrow_*` as it would read each member only up to its target.
+/// The census line of one judged span: `coverage` and `tables` as the span reports them (its
+/// code-written tables; ENG-762's arm-only ones are apart), `narrow_*` as it would read each
+/// member only up to its target.
 pub(super) fn line(
     t: &OnceTemplate,
     j: &Judged,

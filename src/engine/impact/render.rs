@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::compare::Comparison;
 use super::run::TestsOutcome;
-use crate::engine::l5::routine_rollup::{plural, thousands};
+use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, plural, thousands};
 
 /// The schema name and version.
 pub const SCHEMA: &str = "al-sem.impact";
@@ -468,7 +468,21 @@ fn effects_clause(e: &Value) -> String {
     let mut parts = Vec::new();
     let writes = u(w, "count");
     let unresolved = u(e, "unresolvedTableWrites");
-    if writes == 0 && unresolved == 0 {
+    // ENG-762: what only a configured dispatch runs; no absence of a kind it holds.
+    let only = &e["conditional"];
+    let only_tables = u(only, "writeTables") + u(only, "writeTablesAlsoByCode");
+    let only_writes = if only_tables > 0 {
+        Some(format!(
+            "up to {} written {ONLY_CONFIGURED}",
+            plural(only_tables, "table", "tables")
+        ))
+    } else {
+        (only["unresolvedTableWrites"] == json!(true))
+            .then(|| format!("a table not resolved written {ONLY_CONFIGURED}"))
+    };
+    if writes == 0 && unresolved == 0 && only_writes.is_some() {
+        // The clause below says it.
+    } else if writes == 0 && unresolved == 0 {
         // §8.1 negative certainty: the routine's summary does not carry its
         // cone's completeness here, so the absence states its search.
         parts.push(format!(
@@ -498,6 +512,7 @@ fn effects_clause(e: &Value) -> String {
         }
         parts.push(x);
     }
+    parts.extend(only_writes);
     let cd = u(e, "callerDependentTables");
     if cd > 0 {
         parts.push(format!(
@@ -513,6 +528,7 @@ fn effects_clause(e: &Value) -> String {
     };
     // §8.1 negative certainty for an absence (the JSON keeps its answer).
     let answer = match s(c, "answer") {
+        "none" | "no observed" if only["commits"] == json!(true) => ONLY_CONFIGURED.to_string(),
         "none" => crate::engine::vocab::NO_EVERY_CANDIDATE_DECIDED.to_string(),
         "no observed" => crate::engine::vocab::none_observed(
             "the cone through every resolved call",
@@ -539,6 +555,25 @@ fn effects_clause(e: &Value) -> String {
     let ev = u(&e["events"], "distinct");
     if ev > 0 {
         parts.push(plural(ev, "event", "events"));
+    }
+    let only_events = u(only, "events");
+    if only_events > 0 {
+        parts.push(format!(
+            "up to {} {ONLY_CONFIGURED}",
+            plural(only_events, "event", "events")
+        ));
+    }
+    let only_kinds: Vec<&str> = crate::engine::l5::routine_rollup::FAMILIES
+        .iter()
+        .filter(|(k, _)| {
+            only["kinds"]
+                .as_array()
+                .is_some_and(|a| a.contains(&json!(k)))
+        })
+        .map(|(_, label)| *label)
+        .collect();
+    if !only_kinds.is_empty() {
+        parts.push(format!("{} {ONLY_CONFIGURED}", only_kinds.join(", ")));
     }
     // Round-2 n09: the effects' completeness, as explain states it.
     if let Some(a) = effects_analysis(e) {

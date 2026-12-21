@@ -117,14 +117,25 @@ fn temp_of(f: &SnapshotCapabilityFact) -> (Option<&str>, TerminalTemp) {
 impl<'a> TerminalFacts<'a> {
     /// One record per direct fact of `facts` with an effect type
     /// ([`crate::engine::l5::digest::effect_type_of`]), in fact order.
+    #[cfg(test)]
     pub(crate) fn new(facts: &'a [SnapshotCapabilityFact]) -> Self {
+        Self::new_except(facts, |_| false)
+    }
+
+    /// One record per direct fact of `facts` with an effect type, in fact order, without the
+    /// direct facts `skip` names (ENG-762: a code-only reach leaves out a dispatcher's facts
+    /// in an arm body).
+    pub(crate) fn new_except(
+        facts: &'a [SnapshotCapabilityFact],
+        skip: impl Fn(&SnapshotCapabilityFact) -> bool,
+    ) -> Self {
         let mut out = TerminalFacts {
             records: Vec::new(),
             by_kind: HashMap::new(),
             by_terminal: HashMap::new(),
         };
         for (i, f) in facts.iter().enumerate() {
-            if f.provenance() != "direct" {
+            if f.provenance() != "direct" || skip(f) {
                 continue;
             }
             let Some(effect_type) = crate::engine::l5::digest::effect_type_of(f) else {

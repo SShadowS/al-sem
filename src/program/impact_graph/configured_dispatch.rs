@@ -26,8 +26,8 @@
 //! **No fallback.** A matched routine with no such case, with more than one,
 //! or with a scrutinee that depends on `#if`, is a [`Status::Mismatch`]: nothing is labelled (never the whole body), and every
 //! output that applies the catalog states it ([`CatalogReport`]). So does a
-//! loaded app whose object or routine is missing or whose signature differs.
-//! An app not loaded with source is [`Status::NotLoaded`].
+//! loaded app whose signature differs or whose routine is missing, and one whose object is
+//! missing ([`Status::Absent`], reported by the same word). An app not loaded with source is [`Status::NotLoaded`].
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -51,6 +51,10 @@ pub const CATALOG_VERSION: &str = "2";
 
 /// The site condition's name (in `sited::CONDITIONS`).
 pub const CONDITION: &str = "configuredDispatch";
+
+/// How a text says that only an arm of a catalogued dispatcher reaches a fact (the policy and
+/// diff texts). It names [`CATALOG`]'s one entry: a second entry needs the dispatcher per fact.
+pub const ONLY_CONFIGURED: &str = "only through a configured workflow (Workflow Response Handling)";
 
 /// One catalogued configured-dispatch site.
 #[derive(Debug)]
@@ -137,6 +141,31 @@ pub fn configured_arm<'r>(
     Some((region.entry, arm))
 }
 
+/// A site of a routine as the capability cone names it: always by an id, never by a position,
+/// so only [`configured_arm`] compares positions.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SiteKey {
+    /// A call site, by its call site id.
+    Call(String),
+    /// An operation, by its operation id: a record or `FieldRef` operation (with the triggers
+    /// and table events it runs), a `Commit`, an `Error`, a call's own operation.
+    Operation(String),
+}
+
+/// [`configured_arm`] over `sites` (`(routine, key, the anchor's start)`): the configured
+/// ones, keyed `(routine, key)`, uncollapsed (no dead-site or collided-id reduction has run).
+/// The cone's site set, and the set the graph/cone agreement test compares.
+#[must_use]
+pub fn configured_sites(
+    regions: &HashMap<RoutineNodeId, Region>,
+    sites: impl IntoIterator<Item = (RoutineNodeId, SiteKey, SourcePos)>,
+) -> std::collections::BTreeMap<(RoutineNodeId, SiteKey), (u16, &Arm)> {
+    sites
+        .into_iter()
+        .filter_map(|(r, k, at)| configured_arm(regions, &r, at).map(|a| ((r, k), a)))
+        .collect()
+}
+
 /// One entry's outcome in a program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -147,8 +176,12 @@ pub enum Status {
         app_name: String,
         app_version: String,
     },
-    /// The app is loaded, the shape is not the entry's: nothing labelled.
+    /// The entry's object is there, its routine or its shape is not the entry's: nothing
+    /// labelled.
     Mismatch { reason: String },
+    /// The app is loaded without the entry's object. The catalog's report calls it a
+    /// mismatch too, but there is no dispatcher whose arms could count as code.
+    Absent { reason: String },
 }
 
 impl Status {
@@ -156,7 +189,7 @@ impl Status {
         match self {
             Status::NotLoaded => "notLoaded",
             Status::Matched { .. } => "matched",
-            Status::Mismatch { .. } => "mismatch",
+            Status::Mismatch { .. } | Status::Absent { .. } => "mismatch",
         }
     }
 }
@@ -186,7 +219,7 @@ impl CatalogReport {
                         m.insert("app".into(), app_name.as_str().into());
                         m.insert("appVersion".into(), app_version.as_str().into());
                     }
-                    Status::Mismatch { reason } => {
+                    Status::Mismatch { reason } | Status::Absent { reason } => {
                         m.insert("app".into(), e.app_name.into());
                         m.insert("reason".into(), reason.as_str().into());
                     }
@@ -214,7 +247,7 @@ impl CatalogReport {
                 Status::NotLoaded => {
                     format!("{} not loaded ({} has no source here)", e.name, e.app_name)
                 }
-                Status::Mismatch { reason } => {
+                Status::Mismatch { reason } | Status::Absent { reason } => {
                     format!("{} MISMATCH: {reason}; nothing labelled", e.name)
                 }
             })
@@ -455,6 +488,9 @@ struct Found {
     routines: Vec<(RoutineNodeId, Result<Region, String>)>,
 }
 
+/// What [`extract`] finds: every matched routine's region, and the catalog's report.
+pub type Extracted = (HashMap<RoutineNodeId, Region>, CatalogReport);
+
 /// The configured regions of every matched routine, and the catalog's report,
 /// from every source unit (`catalog` is [`CATALOG`] outside tests).
 #[must_use]
@@ -462,7 +498,7 @@ pub fn extract(
     catalog: &[ConfiguredDispatch],
     graph: &ProgramGraph,
     units: &[&ParsedUnit],
-) -> (HashMap<RoutineNodeId, Region>, CatalogReport) {
+) -> Extracted {
     let mut found: Vec<Found> = catalog.iter().map(|_| Found::default()).collect();
     for unit in units {
         let entries: Vec<usize> = catalog
@@ -528,9 +564,10 @@ pub fn extract(
     for (e, f) in catalog.iter().zip(found) {
         let status = match (&f.app, f.object, f.routines.len()) {
             (None, _, _) => Status::NotLoaded,
-            (Some(_), false, _) => Status::Mismatch {
+            (Some(_), false, _) => Status::Absent {
                 reason: format!("no {:?} named {:?} in the app", e.object_kind, e.object),
             },
+            // The object is there: its arms may sit under another routine name.
             (Some(_), true, 0) if f.other_signatures.is_empty() => Status::Mismatch {
                 reason: format!("no routine {:?} in the object", e.routine),
             },

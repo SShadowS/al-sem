@@ -1297,13 +1297,44 @@ pub fn resolve_changed_roots(
 // Transaction context computation
 // ---------------------------------------------------------------------------
 
-pub type TransactionContext = &'static str;
-const TX_SPAN_KNOWN_WRITES: TransactionContext = "span-has-known-writes";
-const TX_SPAN_NO_WRITES: TransactionContext = "span-has-no-known-writes";
+/// What an effect row says about the transaction its Commit ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransactionContext {
+    value: &'static str,
+    /// ENG-762: why the value is `unknown`, when a configured dispatch is the reason.
+    reason: Option<&'static str>,
+}
+
+impl TransactionContext {
+    const fn plain(value: &'static str) -> Self {
+        Self {
+            value,
+            reason: None,
+        }
+    }
+
+    /// Write `transactionContext` and, only when there is one, `transactionContextReason`:
+    /// the one writer of both for every digest and prove document.
+    pub(crate) fn insert_into(self, m: &mut serde_json::Map<String, serde_json::Value>) {
+        m.insert("transactionContext".into(), self.value.into());
+        if let Some(reason) = self.reason {
+            m.insert("transactionContextReason".into(), reason.into());
+        }
+    }
+}
+
+const TX_SPAN_KNOWN_WRITES: TransactionContext = TransactionContext::plain("span-has-known-writes");
+const TX_SPAN_NO_WRITES: TransactionContext = TransactionContext::plain("span-has-no-known-writes");
 /// ENG-24: the only pending tables are another event subscriber's, whose order
 /// against the Commit is not known (`pending_order_unknown_tables`).
-const TX_SPAN_MAY_WRITES: TransactionContext = "span-may-have-writes-order-unknown";
-const TX_UNKNOWN: TransactionContext = "unknown";
+const TX_SPAN_MAY_WRITES: TransactionContext =
+    TransactionContext::plain("span-may-have-writes-order-unknown");
+pub(crate) const TX_UNKNOWN: TransactionContext = TransactionContext::plain("unknown");
+/// ENG-762: no known write is pending, but a configured dispatch may have left one.
+const TX_UNKNOWN_BY_ARM: TransactionContext = TransactionContext {
+    value: "unknown",
+    reason: Some(crate::engine::l5::prove::CONFIGURED_DISPATCH),
+};
 
 /// The transaction-context map: `commit_operation_id → TransactionContext`, over
 /// the spans of a `det` cell whose run demanded `TRANSACTION_SPANS` (digest and
@@ -1312,7 +1343,8 @@ const TX_UNKNOWN: TransactionContext = "unknown";
 /// "Known writes" are the physical writes PENDING at the Commit
 /// (`pending_physical_tables`): a write after the Commit, or in a branch that
 /// does not reach it, is not in the transaction it ends, and a temporary
-/// record is in no transaction.
+/// record is in no transaction. ENG-762: a table pending only through an arm
+/// (`pending_arm_tables`) is neither known nor none: alone it gives `unknown` with a reason.
 fn tx_context_map(spans: &[TransactionSpan]) -> HashMap<String, TransactionContext> {
     let mut map: HashMap<String, TransactionContext> = HashMap::new();
     for span in spans {
@@ -1321,12 +1353,18 @@ fn tx_context_map(spans: &[TransactionSpan]) -> HashMap<String, TransactionConte
         }
         let tc: TransactionContext = if !span.coverage_complete {
             TX_UNKNOWN
-        } else if !span.known_order_pending_tables().is_empty() {
+        } else if span
+            .known_order_pending_tables()
+            .iter()
+            .any(|t| !span.pending_arm_tables.contains(t))
+        {
             TX_SPAN_KNOWN_WRITES
-        } else if !span.pending_physical_tables.is_empty() {
+        } else if !span.pending_order_unknown_tables.is_empty() {
             // ENG-24: only another event subscriber's tables, which may run
             // before the Commit or after it: neither known nor none.
             TX_SPAN_MAY_WRITES
+        } else if span.pending_by_arm {
+            TX_UNKNOWN_BY_ARM
         } else {
             TX_SPAN_NO_WRITES
         };
@@ -1368,6 +1406,10 @@ pub struct DigestEntryFull {
     pub suppressed_commits: Vec<crate::engine::l5::digest::SuppressedCommit>,
     /// ENG-10 ([`crate::engine::l5::digest::DigestEntryResult::try_root_refusal`]).
     pub try_root_refusal: bool,
+    /// ENG-762 stage (d): the conditional rows, each with its witness
+    /// ([`crate::engine::l5::digest::DigestEntryResult::conditional`]). Never in `effects`;
+    /// not serialized yet (stage f renders them).
+    pub conditional: Vec<crate::engine::l5::digest::ConditionalEffect>,
 }
 
 /// ENG-09: how a human output names a checked run's own commit, whose anchor
@@ -2345,6 +2387,11 @@ impl<'t> FinishCx<'t> {
                         c.items
                             .retain(|i| dead.binary_search(&i.callsite_id).is_err());
                         let literal_dead = before - c.items.len();
+                        // ENG-762: and a site only an arm's route can run.
+                        let arm_only = own.map_or(&[][..], |e| e.arm_only_sites.as_slice());
+                        for i in &mut c.items {
+                            i.arm_only |= arm_only.binary_search(&i.callsite_id).is_ok();
+                        }
                         // r4 final: and the interface calls whose
                         // implementation the literal arguments fix on
                         // every route: not open world.
@@ -2525,6 +2572,31 @@ pub(crate) struct LiteralPass<'t> {
     unresolved_sites: Vec<&'t str>,
     /// TLS-22: how many roots run at once.
     workers: ReachWorkers,
+    tree: &'t CapabilitySnapshot,
+    model: &'t Model,
+    /// ENG-762: the code-only walk, built for the first root that may cross a configured
+    /// edge ([`crosses_configured`]).
+    code: Option<CodeWalk<'t>>,
+    /// ENG-762: the witness indexes of promoted conditional rows, built for the first one.
+    promote_idx: std::sync::OnceLock<crate::engine::l5::digest::FingerprintIndexes<'t>>,
+}
+
+/// ENG-762 stage (e): the literal walk over code only
+/// ([`LiteralReach::code_only`](crate::engine::l5::literal_reach::LiteralReach::code_only))
+/// with its own suffix trees (a tree is a function of its walk's edges). An entry's CODE ROWS
+/// are ruled on it: through an arm, a row no code route can run stayed a code row, a false
+/// `yes`. HOLES stay on the uncut walk: a hole no code route can run may run through an arm, so
+/// ruling it on this walk would drop its blocker, a false `no`. TRAPS are ruled on both: a row
+/// caught on every code route is no code answer, and an error an arm lets out is conditional.
+struct CodeWalk<'t> {
+    reach: crate::engine::l5::literal_reach::LiteralReach<'t>,
+    suffixes: crate::engine::l5::literal_reach::SuffixCache<'t>,
+}
+
+/// Whether `root`'s uncut walk may differ from its code walk: the tree has configured
+/// dispatch, and the root reaches a dispatcher by code (a tree that states no rows: any root).
+pub(crate) fn crosses_configured(tree: &CapabilitySnapshot, root: &str) -> bool {
+    tree.configured.may_cross(root)
 }
 
 impl<'t> LiteralPass<'t> {
@@ -2558,26 +2630,29 @@ impl<'t> LiteralPass<'t> {
             suffixes: crate::engine::l5::literal_reach::SuffixCache::default(),
             unresolved_sites,
             workers,
+            tree,
+            model,
+            code: None,
+            promote_idx: std::sync::OnceLock::new(),
         }
     }
 
     /// The pass over `entries` (see [`literal_reach_pass`]).
     pub(crate) fn pass(&mut self, entries: &mut [DigestEntryResult]) {
-        let LiteralPass {
-            reach,
-            group_paths,
-            suffixes,
-            unresolved_sites,
-            workers,
-        } = self;
-        literal_reach_entries(
-            reach,
-            group_paths,
-            suffixes,
-            unresolved_sites,
-            entries,
-            workers,
-        );
+        if self.code.is_none()
+            && entries
+                .iter()
+                .any(|e| crosses_configured(self.tree, &e.routine_id))
+        {
+            let _s = crate::engine::perf_trace::span("digest", "prove.literal_reach_code");
+            self.code = Some(CodeWalk {
+                reach: crate::engine::l5::literal_reach::LiteralReach::code_only(
+                    self.tree, self.model,
+                ),
+                suffixes: Default::default(),
+            });
+        }
+        literal_reach_entries(self, entries);
     }
 }
 
@@ -2585,14 +2660,17 @@ impl<'t> LiteralPass<'t> {
 /// tree two workers built at once).
 impl Drop for LiteralPass<'_> {
     fn drop(&mut self) {
-        let s = self.suffixes.stats();
-        crate::engine::perf_trace::counter_delta("digest.suffix_built", s.built as u64);
-        crate::engine::perf_trace::counter_delta("digest.suffix_duplicate", s.duplicate as u64);
-        crate::engine::perf_trace::counter_delta("digest.suffix_evicted", s.evicted as u64);
-        #[cfg(test)]
-        if let Some(p) = &self.workers.probe {
-            p.suffix_hits
-                .fetch_add(s.hits, std::sync::atomic::Ordering::SeqCst);
+        for cache in std::iter::once(&self.suffixes).chain(self.code.as_ref().map(|c| &c.suffixes))
+        {
+            let s = cache.stats();
+            crate::engine::perf_trace::counter_delta("digest.suffix_built", s.built as u64);
+            crate::engine::perf_trace::counter_delta("digest.suffix_duplicate", s.duplicate as u64);
+            crate::engine::perf_trace::counter_delta("digest.suffix_evicted", s.evicted as u64);
+            #[cfg(test)]
+            if let Some(p) = &self.workers.probe {
+                p.suffix_hits
+                    .fetch_add(s.hits, std::sync::atomic::Ordering::SeqCst);
+            }
         }
     }
 }
@@ -2794,14 +2872,18 @@ fn judge_traps<'t>(
     }
 }
 
-fn literal_reach_entries<'t>(
-    reach: &crate::engine::l5::literal_reach::LiteralReach<'t>,
-    group_paths: &crate::engine::l5::group_path::GroupPaths<'t>,
-    suffixes: &crate::engine::l5::literal_reach::SuffixCache<'t>,
-    unresolved_sites: &[&str],
-    entries: &mut [DigestEntryResult],
-    workers: &ReachWorkers,
-) {
+fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResult]) {
+    let LiteralPass {
+        reach: uncut,
+        group_paths,
+        suffixes: uncut_suffixes,
+        unresolved_sites,
+        workers,
+        tree,
+        code,
+        promote_idx,
+        ..
+    } = pass;
     // On the calling thread around the whole pass, whatever runs the roots.
     let _s = crate::engine::perf_trace::span("digest", "prove.reach_effects");
     // A shared fill is never cancelled by a request (context-server design
@@ -2814,6 +2896,12 @@ fn literal_reach_entries<'t>(
     let one = |entry: &mut DigestEntryResult| {
         #[cfg(test)]
         let _in_flight = workers.probe.as_deref().map(PassProbe::enter);
+        // ENG-762: this root's code rows on the code-only walk (`CodeWalk`), where the two
+        // walks may differ.
+        let code = code
+            .as_ref()
+            .filter(|_| crosses_configured(tree, &entry.routine_id));
+        let (reach, suffixes) = code.map_or((uncut, uncut_suffixes), |c| (&c.reach, &c.suffixes));
         // The root's guarded search, built once per root on first need
         // (`None` inside: it hit its cap).
         let mut root_tree = None;
@@ -2945,13 +3033,24 @@ fn literal_reach_entries<'t>(
             .copied()
             .filter(|t| !entry.partial_site_types.iter().any(|p| p == t))
             .collect();
-        let (dead, dead_resources, assumed, dead_sites, narrowed) = reach
+        let (dead, dead_resources, assumed, mut dead_sites, mut narrowed) = reach
             .unreachable_effects_noted(
                 &entry.routine_id,
                 &entry.effects,
                 &per_site,
                 unresolved_sites,
             );
+        if code.is_some() {
+            // ENG-762: holes on the uncut walk (`CodeWalk`). One no code route can run that is
+            // live there runs only through an arm (prove names the dispatch).
+            let code_dead = std::mem::take(&mut dead_sites);
+            (_, _, _, dead_sites, narrowed) =
+                uncut.unreachable_effects_noted(&entry.routine_id, &[], &[], unresolved_sites);
+            entry.arm_only_sites = code_dead
+                .into_iter()
+                .filter(|s| dead_sites.binary_search(s).is_err())
+                .collect();
+        }
         // Round-4 literal routes: an unresolved site no route from the root
         // can reach is no gap and no blocker of this root.
         entry.literal_dead_sites = dead_sites;
@@ -2970,9 +3069,42 @@ fn literal_reach_entries<'t>(
                 .assumed = keeps;
         }
         // B7/L23 + L30: error rows behind traps, and under error collection.
-        judge_traps(reach, &mut root_tree, entry);
-        // ENG-10: a root that is itself a try function may be refused.
-        entry.try_root_refusal = reach.try_root_may_refuse(&entry.routine_id);
+        // ENG-762: where the walks differ, on both. The row's verdict is the code walk's; a row
+        // caught there and not on the uncut walk escapes only through an arm (its own route, or
+        // a write the arm leaves pending at a checked run).
+        let mut escapes: Vec<String> = Vec::new();
+        if code.is_some() {
+            let caught = |e: &crate::engine::l5::digest::DigestEffectResult| {
+                matches!(
+                    e.flow_notes.as_ref().and_then(|n| n.trap.as_ref()),
+                    Some(crate::engine::l5::literal_reach::TrapVerdict::Caught(_))
+                )
+            };
+            judge_traps(uncut, &mut None, entry);
+            let held: Vec<bool> = entry.effects.iter().map(caught).collect();
+            for n in entry
+                .effects
+                .iter_mut()
+                .filter_map(|e| e.flow_notes.as_mut())
+            {
+                n.trap = None;
+                n.trap_assumes_clean_entry = false;
+                n.trap_assumes_normal_commit = false;
+                n.collected_by.clear();
+            }
+            judge_traps(reach, &mut root_tree, entry);
+            escapes = entry
+                .effects
+                .iter()
+                .zip(held)
+                .filter(|(e, held)| !held && caught(e))
+                .map(|(e, _)| e.effect_type.to_string())
+                .collect();
+        } else {
+            judge_traps(reach, &mut root_tree, entry);
+        }
+        // ENG-10: a root that is itself a try function may be refused (also through an arm).
+        entry.try_root_refusal = uncut.try_root_may_refuse(&entry.routine_id);
         // G33: a group's resources reached only through code that cannot run.
         for (i, resources) in dead_resources {
             entry.effects[i].dead_group_resources = resources;
@@ -2987,6 +3119,8 @@ fn literal_reach_entries<'t>(
                 }
             }
         }
+        // ENG-762: every code row is ruled now, so the conditional list becomes final.
+        crate::engine::l5::digest::promote_conditional(entry, &escapes, tree, promote_idx);
         // A listed witness path that cannot run is not evidence: drop it.
         // When none is left for a still-reachable effect, a live path exists
         // that was not listed.
@@ -3241,6 +3375,7 @@ pub fn run_digest_query_full_from_entries(
                 declaration_only: true,
                 suppressed_commits: Vec::new(),
                 try_root_refusal: false,
+                conditional: Vec::new(),
             });
             continue;
         }
@@ -3285,10 +3420,12 @@ pub fn run_digest_query_full_from_entries(
         let mut entry_diagnostics: Vec<EntryDiagnostic> = Vec::new();
         let mut suppressed_commits = Vec::new();
         let mut try_root_refusal = false;
+        let mut conditional = Vec::new();
 
         if let Some(entry) = base_entry {
             suppressed_commits = std::mem::take(&mut entry.suppressed_commits);
             try_root_refusal = entry.try_root_refusal;
+            conditional = std::mem::take(&mut entry.conditional);
             // A site list the search could not finish (the depth bound): its
             // count is a lower bound, and the renderers say "at least".
             for ty in &entry.partial_site_types {
@@ -3514,6 +3651,7 @@ pub fn run_digest_query_full_from_entries(
             declaration_only: false,
             suppressed_commits,
             try_root_refusal,
+            conditional,
         });
     }
 
@@ -3709,7 +3847,7 @@ pub fn effect_to_value(eff: &DigestEffectFull) -> serde_json::Value {
     }
     m.insert("confidence".into(), "static".into());
     m.insert("conditionality".into(), eff.conditionality.into());
-    m.insert("transactionContext".into(), eff.transaction_context.into());
+    eff.transaction_context.insert_into(&mut m);
     let guarantees: Vec<serde_json::Value> =
         eff.guarantees.iter().map(|g| g.clone().into()).collect();
     m.insert("guarantees".into(), serde_json::Value::Array(guarantees));
@@ -3832,6 +3970,17 @@ fn entry_to_value(entry: &DigestEntryFull) -> serde_json::Value {
                 .suppressed_commits
                 .iter()
                 .map(suppressed_commit_value)
+                .collect(),
+        );
+    }
+    // ENG-762 (additive): what runs only through a configured dispatch.
+    if !entry.conditional.is_empty() {
+        m.insert(
+            "conditional".into(),
+            entry
+                .conditional
+                .iter()
+                .map(|c| c.json(c.hops().iter().map(hop_to_value).collect()))
                 .collect(),
         );
     }
@@ -4176,8 +4325,14 @@ pub fn project_digest_document(
     let mut routines_table = None;
     let entries_val: Vec<serde_json::Value> = match &v3 {
         Some(v) => {
-            let rt =
-                crate::engine::l5::digest_v3::RoutineTable::build(entries, v.rollups, v.cx, v.opts);
+            let rt = crate::engine::l5::digest_v3::RoutineTable::build(
+                entries,
+                v.rollups,
+                v.cx,
+                v.opts,
+                // ENG-762: the witness list is the current schema's only.
+                v.opts.detail && v.v4 && v.v5,
+            );
             let out = entries
                 .iter()
                 .zip(v.rollups)
@@ -4314,11 +4469,13 @@ pub fn project_digest_document(
     // `refutableGuarantees` (the labels valid for refutation, written only
     // when one is; a label not listed is descriptive only), and the summary
     // row's `guaranteeLabels`.
+    // 3.4.0 / 2.4.0 (ENG-762, additive): an entry's `conditional` (what runs only through a
+    // configured dispatch), its totals' `conditional`, and `transactionContextReason`.
     let compact = v3.as_ref().is_some_and(|v| v.compact);
     let table_answers = v3.as_ref().map(|v| v.table_answers);
     env.insert(
         "schemaVersion".into(),
-        if v3.is_some() { "3.3.0" } else { "2.3.0" }.into(),
+        if v3.is_some() { "3.4.0" } else { "2.4.0" }.into(),
     );
 
     // The block goes in after the null drop, so its `ratio: null` survives; the
@@ -4449,7 +4606,7 @@ pub fn format_digest_human_v3(
                     body.push(format!("limits: {}", facts.limits.join("; ")));
                 }
             }
-            if entry.effects.is_empty() {
+            if entry.effects.is_empty() && entry.conditional.is_empty() {
                 body.push("effects: none".to_string());
             }
             // The effect sections; a run of hops several of their paths
@@ -4458,6 +4615,7 @@ pub fn format_digest_human_v3(
             effects.extend(rr::workspace_write_lines(r, entry, cx, opts, &|_| None));
             effects.extend(rr::caller_dependent_lines(r, entry, cx));
             effects.extend(rr::beyond_lines(r, entry, cx, opts));
+            effects.extend(rr::configured_lines(r, entry, cx, opts));
             effects.extend(rr::no_path_lines(r, entry, cx, opts));
             effects.extend(rr::literal_dead_lines(r, opts));
             effects.extend(rr::temporary_lines(r, opts));
@@ -5126,7 +5284,7 @@ fn short_answer(
     t: &crate::engine::l5::routine_rollup::RollupTotals,
     analysis: &crate::engine::result_header::Analysis,
 ) -> String {
-    use crate::engine::l5::routine_rollup::{FAMILIES, plural, thousands};
+    use crate::engine::l5::routine_rollup::{FAMILIES, ONLY_CONFIGURED, plural, thousands};
     let mut parts: Vec<String> = Vec::new();
     let mut writes: Vec<String> = Vec::new();
     if t.may_write_tables > 0 {
@@ -5156,6 +5314,18 @@ fn short_answer(
         ));
     }
     let complete = matches!(analysis, crate::engine::result_header::Analysis::Complete);
+    // ENG-762: what only a configured dispatch runs, as its own clause below; no absence of a
+    // kind it holds.
+    let only = &t.configured;
+    let only_writes = only.tables + only.code_tables;
+    if only_writes > 0 {
+        writes.push(format!(
+            "up to {} {ONLY_CONFIGURED}",
+            plural(only_writes, "table", "tables")
+        ));
+    } else if only.unresolved_writes {
+        writes.push(format!("a table not resolved {ONLY_CONFIGURED}"));
+    }
     parts.push(if writes.is_empty() && complete {
         "writes: no".to_string()
     } else if writes.is_empty() {
@@ -5168,11 +5338,20 @@ fn short_answer(
     parts.push(format!(
         "commits: {}",
         match t.commits {
+            "no observed" | "none" if only.commits => ONLY_CONFIGURED,
             "no observed" => "none observed",
             "none" => "no (every candidate decided)",
             c => c,
         }
     ));
+    let kinds: Vec<&str> = FAMILIES
+        .iter()
+        .filter(|(k, _)| only.families.contains(k))
+        .map(|(_, l)| *l)
+        .collect();
+    if !kinds.is_empty() {
+        parts.push(format!("{} {ONLY_CONFIGURED}", kinds.join(", ")));
+    }
     for (key, label) in FAMILIES {
         if let Some(n) = t.kinds.get(*key).filter(|n| **n > 0) {
             let least = if t.kinds_partial.contains(*key) {
@@ -6621,6 +6800,7 @@ mod tests {
             declaration_only: false,
             suppressed_commits: Vec::new(),
             try_root_refusal: false,
+            conditional: Vec::new(),
         }
     }
 
@@ -6644,7 +6824,7 @@ mod tests {
             via_paths: vec![],
             via_paths_truncated: false,
             conditionality: crate::engine::l5::conditionality::UNKNOWN,
-            transaction_context: "unknown",
+            transaction_context: TX_UNKNOWN,
             guarantees: vec![],
             fact_id: "f".to_string(),
             scoped_guarantees: vec![],
@@ -6927,6 +7107,7 @@ mod tests {
             open_world: None,
             closed_world_followable: false,
             publisher_scoped: false,
+            arm_only: false,
             owning_routine: "r".to_string(),
             owning_routine_display: "R".to_string(),
         }
@@ -7777,6 +7958,9 @@ mod tests {
             pending_physical_tables: pending.iter().map(|s| s.to_string()).collect(),
             pending_order_unknown_tables: unordered.iter().map(|s| s.to_string()).collect(),
             pending_other: vec![],
+            pending_by_arm: false,
+            pending_arm_unlisted: 0,
+            pending_arm_tables: vec![],
             pending_events: vec![],
             pending_physical_by_routine: Default::default(),
         };

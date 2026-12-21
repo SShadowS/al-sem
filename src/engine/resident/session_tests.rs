@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use super::*;
-use crate::engine::batch::output::JobOutput;
+use crate::engine::batch::output::{JobOutput, WriteAction};
 use crate::engine::resident::manifest::tests::copy_fixture;
 use crate::engine::resident::store::Control;
 
@@ -450,6 +450,70 @@ fn low_mem_answers_equal_cold_after_b_and_s() {
         assert!(r.dependency_rule);
         assert_eq!(r.dependency_files_resolved, 0);
         assert_eq!(r.dependency_files_parsed, 0);
+    }
+}
+
+/// ENG-762 stage 7: query, explain, prove and digest on routines that reach a write (and,
+/// after the body edit, a commit) through a configured dispatch equal a cold run after each
+/// edit, in both modes. `--low-mem` holds no dependency tree then, and the dispatcher is in
+/// the dependency, shipped as a package (a source folder is parsed again every time, so its
+/// trees are always held). The control: every answer on the arm-only root says so.
+#[test]
+fn configured_dispatch_answers_equal_cold_after_b_and_s() {
+    use super::incr_tests::{Cmd, assert_answers_equal_cold, edit, job, pin};
+    for low_mem in [false, true] {
+        let dir = copy_fixture("tests/fixtures/dependency-callers");
+        crate::program::model::program_calls::configured_sites_tests::package_dependency(
+            dir.path(),
+        );
+        let ws = dir.path().join("ws");
+        let s =
+            Arc::new(ResidentSession::new(ws.clone(), false, "test".into()).with_low_mem(low_mem));
+        let check = |step: &str, class: Option<ChangeClass>, commits: bool| {
+            let rev = pin(&s);
+            if let Some(class) = class {
+                assert_eq!(s.last_refresh().expect("a report").class, class, "{step}");
+            }
+            assert_answers_equal_cold(step, &rev, &ws, &["Approve", "Mixed"]);
+            let mut says = vec![
+                // The arm is deeper than the index reads, so the cone's totals alone say it.
+                (Cmd::Query, "\"conditional\":{\"wholeCone\":{"),
+                (Cmd::Explain, "\"conditional\":[{"),
+                (Cmd::Digest, "\"conditional\":[{"),
+            ];
+            if commits {
+                says.push((Cmd::Prove, "\"configured-dispatch\""));
+            }
+            for (cmd, words) in says {
+                let out = rev
+                    .answer(&*job(cmd, &rev.inputs, "Approve"), &Control::unreserved())
+                    .unwrap();
+                let [WriteAction::Stdout(bytes), ..] = &out.actions[..] else {
+                    panic!("{step}: {cmd:?} writes stdout first: {out:?}");
+                };
+                let mut text = String::from_utf8_lossy(bytes).into_owned();
+                text.retain(|c| !c.is_whitespace());
+                assert!(
+                    text.contains(words),
+                    "low_mem={low_mem} {step}: {cmd:?} has the configured facts: {text}"
+                );
+            }
+        };
+        check("cold", None, false);
+        edit(
+            &ws,
+            "src/Callers.al",
+            "        Log.Insert();\n",
+            "        Log.Insert();\n        Commit();\n",
+        );
+        check("body edit", Some(ChangeClass::BodyOnly), true);
+        edit(
+            &ws,
+            "src/Callers.al",
+            "procedure CallTarget()",
+            "procedure CallTarget(X: Integer)",
+        );
+        check("signature edit", Some(ChangeClass::Declaration), true);
     }
 }
 
