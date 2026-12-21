@@ -71,6 +71,7 @@
 6 src/engine/l5/snapshot.rs
 8 src/engine/l5/snapshot_full.rs
 6 src/engine/l5/snapshot_full/key_classes.rs
+2 src/engine/l5/transaction_spans_once.rs
 2 src/engine/perf_trace.rs
 1 src/engine/resident/budget.rs
 1 src/engine/result_header.rs

@@ -42,7 +42,9 @@ use crate::engine::l5::event_flow::{EventFlowIndexes, build_event_flow_indexes};
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::reverse_call_graph::{ReverseCallGraph, build_reverse_call_graph};
 use crate::engine::l5::rules_index::RulesIndex;
-use crate::engine::l5::transaction_spans::{TransactionSpan, compute_transaction_spans};
+use crate::engine::l5::transaction_spans::{
+    TransactionSpan, compute_transaction_spans_with_gaps, site_gaps_of,
+};
 use crate::engine::perf_trace as pt;
 use crate::program::body::features::PCallSite;
 use crate::program::model::calls::{CallEdge, UpgradedBinding};
@@ -2073,7 +2075,9 @@ pub(crate) fn harvest_detector_artifacts(
             // ENG-24: unknown code may write (the trap search's rule). ENG-464: the
             // relation's facts, over every caller's calls: cross-app, `resolved.calls` holds
             // the workspace callers' only.
-            compute_transaction_spans(
+            // ENG-827: the same gaps the coverage fold reads, per site.
+            let site_gaps = site_gaps_of(rel.uncertainty_all(), &DeadSites::of(&ws.routines));
+            compute_transaction_spans_with_gaps(
                 &ws.routines,
                 dep_routine_ids,
                 &reverse_call_graph,
@@ -2081,6 +2085,7 @@ pub(crate) fn harvest_detector_artifacts(
                 &cone_derived,
                 &cone,
                 Some(rel.unknown_facts()),
+                Some(&site_gaps),
             )
         } else {
             Vec::new()

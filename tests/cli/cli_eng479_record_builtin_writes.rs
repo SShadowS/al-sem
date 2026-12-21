@@ -666,7 +666,9 @@ codeunit 54806 "E479T Ops"
 /// Breaks (2026-12-07): the delta's mapping (targets asked with the call
 /// site's id) -> `OnInsert` names E479T Row; the forward loops without
 /// `before` -> `ValidateWritesThenRun` has no finding. Each fails; restored,
-/// it passes.
+/// it passes. ENG-830 (2026-12-21): `transaction_spans_once::loop_of` without
+/// the call-site mapping (`target-not-in-tree`, the span read over each whole
+/// body) -> `OnInsert` names E479T Row; restored, it passes.
 #[test]
 fn a_call_results_operation_is_a_target_and_its_trigger_counts() {
     let t = workspace(TRIGGERS);
