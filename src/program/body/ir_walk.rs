@@ -1222,7 +1222,11 @@ impl<'a> SpineCtx<'a> {
     }
 
     /// `R.Next(args) = 0` or `0 = R.Next(args)` (parentheses anywhere) ->
-    /// `(R lowercased, the Next call's expr)`. Any other shape -> `None`.
+    /// `(R folded, the Next call's expr)`. ENG-858: R is the record of the `Next` operation the
+    /// walk recorded for that expression, so every spelling the walk binds (`R.Next()`, a bare
+    /// `Next()` on a table's own `Rec` or a `with` frame, `Next` without parentheses, a quoted
+    /// name) gives the name the readers compare with the op's own `record_variable_name`. A
+    /// record that is not a plain variable (`Recs[i]`) is no advance. Any other shape -> `None`.
     fn next_eq_zero(&self, e: ExprId) -> Option<(String, ExprId)> {
         let ExprKind::Binary {
             op: al_syntax::ir::BinaryOp::Eq,
@@ -1243,21 +1247,11 @@ impl<'a> SpineCtx<'a> {
         } else {
             return None;
         };
-        let ExprKind::Call { function, .. } = &self.file.ir.expr(call).kind else {
-            return None;
-        };
-        let ExprKind::Member { object, member, .. } = &self.file.ir.expr(*function).kind else {
-            return None;
-        };
-        if !member.eq_fold_identifier("next") {
-            return None;
-        }
-        match &self.file.ir.expr(*object).kind {
-            ExprKind::Identifier(v) | ExprKind::QuotedIdentifier(v) => {
-                Some((v.fold_identifier(), call))
-            }
-            _ => None,
-        }
+        let id = self.op_id_by_expr.get(&call)?;
+        // Op ids are unique per routine; the op was recorded when `call` was walked, just now.
+        let op = self.record_operations.iter().rev().find(|o| &o.id == id)?;
+        let record = &op.record_variable_name;
+        (op.op == "Next" && !record.contains(['[', '.'])).then(|| (record.fold_identifier(), call))
     }
 
     /// The `PLoop::exhausting_advance` of a `repeat` loop (#49 / #50), computed

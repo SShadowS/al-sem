@@ -117,6 +117,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allows no such pipe, so it now keeps the first line itself, with the same output. The lint
   has no exceptions left.
 
+### Fixed (ENG-858, ENG-783: a `repeat` loop that ends with a bare `until Next() = 0` was not seen to visit the whole set)
+
+- A loop on a table's own record written without `Rec.` (`if FindFirst() then repeat ... until
+  Next() = 0;`), or inside `with R do`, was not recognised as walking the whole set: only
+  `R.Next()` counted. So d69 missed its `FindFirst`, and d5 and d60, which ask whether a loop
+  visits every row, read it as partial. Now the loop's record comes from the `Next` operation the
+  code walk recorded, for every spelling: `R.Next()`, a bare `Next()`, `Next` without
+  parentheses. A procedure named `Next`, another record method such as `Count()`, or an array
+  element (`Recs[1].Next()`) still is not an advance.
+- A quoted record variable (`"My Rec".Next() = 0`) gave the advance its name without quotes, so
+  d5 and d60, which compare it with the operation's record name, never saw such a loop walk the
+  whole set. It now gives the operation's name.
+- d69 now ends a finding when a bare call in the loop may move, filter or re-key the record
+  (`SetRecFilter();`, or the table's own procedure that calls `SetRange`), as it already did for
+  the `R.` spelling. Bare loops reach d69 only since this change.
+
 ### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
 
 - `branch_termination` answers "is the next statement reached". Its readers also used it for a
