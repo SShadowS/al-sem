@@ -203,6 +203,10 @@
 # are not a security boundary; whoever can write this folder can also write a token
 # or remove a lock.
 set -euo pipefail
+# ⟨TLS-448 review r1, sol⟩ Case-sensitive [[ == ]] and =~ whatever BASHOPTS brings: the
+# keeper check's `*" _keep "*` must never match an `acquire ... _KEEP` argument, as the
+# old case-sensitive grep never did.
+shopt -u nocasematch
 # ⟨TLS-366 review r1, sol⟩ No job control, even from an inherited SHELLOPTS: with
 # it a background subshell leads its own group, and spawn_keeper's `exec setsid`
 # would fork, so `$child` would not be the keeper (nor its session).
@@ -462,7 +466,11 @@ keepers_of() {
 # is_keeper_cmd <pid>: that process runs `cdo-slot _keep`.
 is_keeper_cmd() {
     [[ "${1:-}" =~ ^[1-9][0-9]*$ ]] || return 1
-    tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q " _keep "
+    # ⟨TLS-448⟩ Read whole, then match: `tr | grep -q` under pipefail read 141 when grep
+    # matched before tr finished, and a keeper went unrecognized.
+    local cmd
+    cmd=$(tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null) || return 1
+    [[ "$cmd" == *" _keep "* ]]
 }
 
 # write_atomic <file> <content>: the whole file at once (write, then rename): a
@@ -501,7 +509,14 @@ write_atomic() {
 # load <file>: read it ONCE into snap; `field` reads from that copy.
 snap=""
 load() { snap=$(cat "$1" 2>/dev/null || true); }
-field() { { sed -n "s/^$1=//p" <<<"$snap" || true; } | head -n 1; }
+# ⟨TLS-448⟩ The first match, kept without a pipe into head (the pipe lint allows none; the
+# old `|| true` inside it made it safe, so behaviour is unchanged). Use it only as
+# `$(field k)`: an empty value prints nothing, not an empty line.
+field() {
+    local v
+    v=$(sed -n "s/^$1=//p" <<<"$snap") || true
+    [[ -z "$v" ]] || printf '%s\n' "${v%%$'\n'*}"
+}
 
 # The locks this process holds, so the sleeps of a keeper do not inherit them
 # (a keeper killed outright must not leave a `sleep` child holding its hold).
