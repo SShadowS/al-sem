@@ -1064,11 +1064,13 @@ keeper() {
         alive "$CS_WRITER" "$CS_WRITER_START" || exit 0
         knap 0.2
     done
-    # ⟨TLS-352⟩ Test hook: a keeper that ends as it takes its go (its locks
-    # dropped first, so its acquire's probe after the go finds them gone).
+    # ⟨TLS-352⟩ Test hook: a keeper that ends as it takes its go. ⟨TLS-440⟩ The
+    # go taken first, as the real keeper does: with its locks dropped first, its
+    # acquire's go() could find them gone while the go file stood, and read "did
+    # not take its go". The acquire waits for the locks to go (its own hook).
     if [[ -n "${CDO_SLOT_TEST_KEEPER_EXIT_AFTER_GO:-}" ]]; then
-        for fd in "${held_fds[@]}"; do eval "exec $fd>&-"; done
         rm -f "$dir/go.$id"
+        for fd in "${held_fds[@]}"; do eval "exec $fd>&-"; done
         exit 0
     fi
     rm -f "$dir/go.$id"
@@ -3056,6 +3058,14 @@ case "$cmd" in
             # still holds it (review r2, sol: a keeper can take its go and end).
             # Only then does the mark go; a hold whose keeper is gone is no hold.
             if [[ "$rc" == 0 && "$final_at" == go ]] && ((drain_pending)); then
+                # ⟨TLS-440⟩ Test hook (the keeper's, above): its keeper took the go
+                # and ends; up to 30 s for its locks to go before the probe.
+                if [[ -n "${CDO_SLOT_TEST_KEEPER_EXIT_AFTER_GO:-}" ]]; then
+                    for ((kgone = 0; kgone < 600; kgone++)); do
+                        probe s "$ids/hold.$taken_hid" || break
+                        sleep 0.05
+                    done
+                fi
                 if ! probe s "$ids/hold.$taken_hid"; then
                     end_keeper "$ids/hold.$taken_hid" || kept_warn "$ids/hold.$taken_hid"
                     drain_done "$taken_hid"
