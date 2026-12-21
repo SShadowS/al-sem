@@ -48,6 +48,7 @@
 //!   - `PRecordVariable.is_implicit`
 //!   - `PVariableSymbol.fixed_local`
 //!   - `PFieldAccess.access`
+//!   - `PFieldAccess.raises`
 //!   - `PVarAssignment.rhs_identifier`
 //!   - `PVarAssignment.rhs_member`
 //!   - `PVarAssignment.lhs_is_member`
@@ -991,9 +992,14 @@ pub struct PFieldAccess {
     /// moves; deserialized goldens default it to `Read`.
     #[serde(skip)]
     pub access: FieldAccessKind,
+    /// ENG-727: whether the write raises (`Some(true)`, `R.F += 1`) or lowers (`Some(false)`,
+    /// `R.F -= 1`) the field: a compound assignment of a positive number literal. `None` for
+    /// everything else. INTERNAL-ONLY like `access`.
+    #[serde(skip)]
+    pub raises: Option<bool>,
 }
 
-/// Excludes the serde-skipped `access`, like the other INTERNAL-ONLY fields.
+/// Excludes the serde-skipped `access` and `raises`, like the other INTERNAL-ONLY fields.
 impl PartialEq for PFieldAccess {
     fn eq(&self, other: &Self) -> bool {
         self.record_variable_name == other.record_variable_name
@@ -1847,7 +1853,7 @@ mod tests {
                 pending = false;
             }
         }
-        assert_eq!(actual.len(), 32, "scanner found {actual:?}");
+        assert_eq!(actual.len(), 33, "scanner found {actual:?}");
         assert_eq!(documented, actual);
     }
 
