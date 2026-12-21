@@ -112,3 +112,66 @@ fn temp_rule_spelling_matcher() {
         assert!(rule_spelling(fine).is_none(), "false alarm: {fine}");
     }
 }
+
+/// ENG-541: every detector that asks whether a record is temporary says here whether it lowers a
+/// finding on a table that expects temporary records (`lower_if_expected_temporary`), and if not,
+/// why. A new detector fails this test until it is listed.
+#[test]
+fn every_detector_that_asks_about_temporary_decides_on_expected_temporary() {
+    const LOWERS: &[&str] = &["d3", "d4", "d69"];
+    const DOES_NOT: &[(&str, &str)] = &[
+        ("d1", "decides per loop context, in its own code"),
+        (
+            "d10",
+            "a temporary loop breaks as a real one does (measured, ENG-804)",
+        ),
+        ("d18", "repeated filter setup is no database call"),
+        (
+            "d2",
+            "one finding covers several subscribers, merged by severity",
+        ),
+        ("d29", "its harm is not the cost of a database call"),
+        ("d33", "skips a record the caller passes"),
+        ("d36", "skips a record the caller passes"),
+        ("d37", "skips a record the caller passes"),
+        ("d39", "its harm is not the cost of a database call"),
+        ("d40", "its harm is not the cost of a database call"),
+        ("d43", "its harm is a missing write"),
+        ("d5", "already reports at info: nothing to lower to"),
+        ("d52", "its harm is not the cost of a database call"),
+        ("d56", "its harm is not the cost of a database call"),
+        ("d57", "reports records that ARE temporary"),
+        ("d66", "its harm is not the cost of a database call"),
+        ("d68", "never reports an undecided record"),
+    ];
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/l5/detectors");
+    let (mut asks, mut lowers) = (Vec::new(), Vec::new());
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap().to_string();
+        if name == "mod" || path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let code = |word: &str| {
+            text.lines()
+                .any(|l| l.split("//").next().unwrap_or("").contains(word))
+        };
+        if code("temp_state") || code("known_temp") {
+            asks.push(name.clone());
+        }
+        if code("lower_if_expected_temporary(") {
+            lowers.push(name);
+        }
+    }
+    asks.sort();
+    lowers.sort();
+    let mut listed: Vec<&str> = DOES_NOT
+        .iter()
+        .map(|(d, _)| *d)
+        .chain(LOWERS.to_vec())
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(asks, listed, "asks about temporary / listed here");
+    assert_eq!(lowers, LOWERS, "calls the helper / listed as lowering");
+}

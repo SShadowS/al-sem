@@ -4623,14 +4623,19 @@ fn ir_unwrap_parens(file: &AlFile, eid: ExprId) -> ExprId {
 
 /// `<X>.IsTemporary` / `<X>.IsTemporary()` with `<X>` a BARE identifier / quoted id →
 /// the receiver name (unquoted, lowercased). Mirrors `istemporary_receiver`.
-fn ir_istemporary_receiver(file: &AlFile, eid: ExprId) -> Option<String> {
+/// `bare_is_rec` (ENG-541): a bare `IsTemporary[()]` is `Rec`'s, as in a table's own trigger;
+/// the caller has checked that no declaration takes the name.
+fn ir_istemporary_receiver(file: &AlFile, eid: ExprId, bare_is_rec: bool) -> Option<String> {
     let eid = ir_unwrap_parens(file, eid);
     let member_eid = match &file.ir.expr(eid).kind {
         // `IsTemporary()` takes no arguments.
         ExprKind::Call { function, args } if args.is_empty() => *function,
-        ExprKind::Member { .. } => eid,
+        ExprKind::Member { .. } | ExprKind::Identifier(_) => eid,
         _ => return None,
     };
+    if let ExprKind::Identifier(n) = &file.ir.expr(member_eid).kind {
+        return (bare_is_rec && n.eq_fold_identifier("istemporary")).then(|| "rec".to_string());
+    }
     let ExprKind::Member { object, member, .. } = &file.ir.expr(member_eid).kind else {
         return None;
     };
@@ -4650,7 +4655,12 @@ fn ir_istemporary_receiver(file: &AlFile, eid: ExprId) -> Option<String> {
 /// The receiver of an `if not <X>.IsTemporary[()] then Error(...)` (or
 /// `<X>.IsTemporary = false`) guard STATEMENT — `<X>` a bare identifier, the
 /// then-branch a single PARENFUL `Error(...)` call. Mirrors `is_temporary_error_guard`.
-fn ir_is_temporary_error_guard(file: &AlFile, sid: al_syntax::ir::StmtId) -> Option<String> {
+/// `bare_is_rec`: see [`ir_istemporary_receiver`].
+fn ir_is_temporary_error_guard(
+    file: &AlFile,
+    sid: al_syntax::ir::StmtId,
+    bare_is_rec: bool,
+) -> Option<String> {
     use al_syntax::ir::{BinaryOp, BlockItem, Literal, UnaryOp};
     let StmtKind::If {
         cond,
@@ -4668,7 +4678,7 @@ fn ir_is_temporary_error_guard(file: &AlFile, sid: al_syntax::ir::StmtId) -> Opt
         ExprKind::Unary {
             op: UnaryOp::Not,
             operand,
-        } => ir_istemporary_receiver(file, *operand)?,
+        } => ir_istemporary_receiver(file, *operand, bare_is_rec)?,
         ExprKind::Binary {
             op: BinaryOp::Eq,
             lhs,
@@ -4681,9 +4691,9 @@ fn ir_is_temporary_error_guard(file: &AlFile, sid: al_syntax::ir::StmtId) -> Opt
                 )
             };
             if is_false(*rhs) {
-                ir_istemporary_receiver(file, *lhs)?
+                ir_istemporary_receiver(file, *lhs, bare_is_rec)?
             } else if is_false(*lhs) {
-                ir_istemporary_receiver(file, *rhs)?
+                ir_istemporary_receiver(file, *rhs, bare_is_rec)?
             } else {
                 return None;
             }
@@ -4692,20 +4702,11 @@ fn ir_is_temporary_error_guard(file: &AlFile, sid: al_syntax::ir::StmtId) -> Opt
     };
     // then-branch: a single PARENFUL `Error(...)` call (call_expression, not a parenless
     // call statement — matching legacy `is_error_call`'s `kind == "call_expression"`).
-    let stmts: Vec<_> = file
-        .ir
-        .block(*then_block)
-        .items
-        .iter()
-        .filter_map(|it| match it {
-            BlockItem::Stmt(s) => Some(*s),
-            _ => None,
-        })
-        .collect();
-    if stmts.len() != 1 {
+    // An `#if` group in the branch is no guard: some build may not raise the error.
+    let [BlockItem::Stmt(only)] = file.ir.block(*then_block).items.as_slice() else {
         return None;
-    }
-    let StmtKind::Call(call_eid) = &file.ir.stmt(stmts[0]).kind else {
+    };
+    let StmtKind::Call(call_eid) = &file.ir.stmt(*only).kind else {
         return None;
     };
     let call = file.ir.expr(*call_eid);
@@ -4730,39 +4731,47 @@ pub fn ir_entry_temp_guard_receiver(file: &AlFile, routine: &RoutineDecl) -> Opt
         al_syntax::ir::BlockItem::Stmt(s) => *s,
         al_syntax::ir::BlockItem::Preproc(_) => return None,
     };
-    ir_is_temporary_error_guard(file, first)
+    ir_is_temporary_error_guard(file, first, false)
 }
 
-/// IR port of `table_has_temp_contract_guard` (G-2 Part 1): a table whose
-/// OnInsert/OnModify/OnDelete/OnRename trigger has a top-level
-/// `if not Rec.IsTemporary then Error(...)` guard is temporary by runtime contract.
-pub fn ir_table_has_temp_contract_guard(file: &AlFile, o: &al_syntax::ir::ObjectDecl) -> bool {
+/// ENG-541: does the table's `OnInsert` refuse a real record, in every build? Its FIRST statement is
+/// `if not [Rec.]IsTemporary[()] then Error(...)`. That says what the table EXPECTS, never that a record is
+/// temporary: an insert without the trigger skips it. Strict: a later guard may be skipped by an `exit`, and a
+/// declaration named `IsTemporary`, `Error` or `Rec` may take the platform's name.
+pub fn ir_table_expects_temporary(file: &AlFile, o: &al_syntax::ir::ObjectDecl) -> bool {
     use al_syntax::ir::{BlockItem, RoutineKind};
-    for r in &o.routines {
-        if r.kind != RoutineKind::Trigger {
-            continue;
-        }
-        if !matches!(
-            r.name.fold_identifier().as_str(),
-            "oninsert" | "onmodify" | "ondelete" | "onrename"
-        ) {
-            continue;
-        }
-        // ENG-246 (Fable r1 F5): `Rec` must be the table's own record, not a parameter, local or return value of
-        // that name (alc compiles one; its guard says nothing of the table).
-        if shadows_implicit_rec(o, r, true, "Rec") {
-            continue;
-        }
-        let Some(body) = r.body else { continue };
-        for it in &file.ir.block(body).items {
-            if let BlockItem::Stmt(s) = it
-                && ir_is_temporary_error_guard(file, *s).as_deref() == Some("rec")
-            {
-                return true;
-            }
-        }
+    const NAMES: [&str; 3] = ["IsTemporary", "Error", "Rec"];
+    if o.kind != ObjectKind::Table {
+        return false;
     }
-    false
+    let takes_a_name = |n: &str| {
+        NAMES
+            .iter()
+            .any(|p| n.trim().trim_matches('"').eq_fold_identifier(p))
+    };
+    if o.fields.iter().any(|f| takes_a_name(&f.name))
+        || o.routines.iter().any(|r| takes_a_name(&r.name))
+    {
+        return false;
+    }
+    let mut on_insert = o.routines.iter().filter(|r| {
+        r.kind == RoutineKind::Trigger
+            && r.enclosing_member.is_none()
+            && r.name.eq_fold_identifier("OnInsert")
+    });
+    let (Some(r), None) = (on_insert.next(), on_insert.next()) else {
+        return false;
+    };
+    // A trigger carries its object's `#if` conditions too; only one of its own may leave it out.
+    if r.preproc_context() != o.preproc_context.as_slice()
+        || r.parse_incomplete
+        || NAMES.iter().any(|n| shadows_implicit_rec(o, r, true, n))
+    {
+        return false;
+    }
+    let first = r.body.and_then(|b| file.ir.block(b).items.first());
+    matches!(first, Some(BlockItem::Stmt(s))
+        if ir_is_temporary_error_guard(file, *s, true).as_deref() == Some("rec"))
 }
 
 // ---- variables (PVariableSymbol: params + locals + object globals) ----

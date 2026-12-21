@@ -839,14 +839,12 @@ pub fn resolve_routine_record_types(
     // property, so the upgrade is sound.
     for op in routine.record_operations.iter_mut() {
         let Some(tid) = &op.table_id else { continue };
-        let table = symbols.table_by_id(tid);
-        if table.is_some_and(|t| t.is_temporary) {
+        if symbols.table_by_id(tid).is_some_and(|t| t.is_temporary) {
             op.temp_state
                 .set(Some(crate::program::body::scope::ts_known(true)));
-        }
-        // ENG-482 (sol r1): an error claim takes the declaration only, not the guard.
-        if op.op == "Truncate" && table.is_some_and(|t| t.table_type_temporary) {
-            op.declared_temporary = Some(true);
+            if op.op == "Truncate" {
+                op.declared_temporary = Some(true);
+            }
         }
     }
     for variable in routine.record_variables.iter_mut() {
@@ -1041,6 +1039,7 @@ mod tests {
             inherent_commit_behavior: None,
             inherent_commit_behavior_conditional: false,
             source_table_temporary: Some(true),
+            real_record_tables: Vec::new(),
             page_controls: Vec::new(),
             single_instance: None,
             editable: None,

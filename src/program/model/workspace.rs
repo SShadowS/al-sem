@@ -129,6 +129,10 @@ pub struct ModelObject {
     /// `symbol_reference::abi_bool`). Additive — ModelObject is NOT
     /// Serialize-derived into any gate surface, so this never touches a golden.
     pub source_table_temporary: Option<bool>,
+    /// The tables, as written but unquoted (a name or a number), of which a page, report or
+    /// XmlPort holds a real record in some build ([`real_record_tables`]). Empty for other
+    /// objects and for a symbol-only one.
+    pub real_record_tables: Vec<String>,
     /// Page / PageExtension layout controls (`part`/`systempart`/`usercontrol`) — used
     /// to resolve `CurrPage.<control>…` member calls. Empty for non-page objects.
     pub page_controls: Vec<ModelPageControl>,
@@ -533,13 +537,13 @@ pub struct ModelTable {
     /// True when the table is declared with `TableType = Temporary`. Additive —
     /// ModelTable is NOT Serialize-derived into any gate surface, so this never
     /// touches a golden. Populated by later tasks (Task 4).
-    /// A source table's trigger contract guard (`if not Rec.IsTemporary() then
-    /// Error(..)`) sets it too; [`Self::table_type_temporary`] is the declaration alone.
+    /// The declaration alone, in every build: a proof that every record is temporary.
     pub is_temporary: bool,
-    /// ENG-482 (sol r1): `TableType = Temporary` in every build, without the trigger
-    /// guard `is_temporary` also counts: a proof that every record of the table is
-    /// temporary, which an error claim may rest on. Never serialized.
-    pub table_type_temporary: bool,
+    /// ENG-541: the table's `OnInsert` refuses a real record
+    /// ([`crate::program::body::ir_walk::ir_table_expects_temporary`]). NOT a proof: an
+    /// insert without the trigger skips it. It only lowers findings on a record nobody
+    /// is known to pass a real one to. Never serialized.
+    pub expects_temporary: bool,
     /// G-5 (docs/engine-gaps.md): true when this entry was indexed from a
     /// `tableextension` declaration (a pseudo-table stub kept so
     /// `merge_extension_fields` can find the extension's own fields). Its `id`
@@ -878,12 +882,12 @@ pub struct ModelRecordOperation {
     /// ENG-482 (sol r1): a `Truncate` receiver's temporariness by declaration alone,
     /// the proof its `truncate-temporary` error rests on: `Some(true)` for a
     /// `temporary` modifier token on the variable, parameter or return value, a
-    /// `TableType = Temporary` table ([`ModelTable::table_type_temporary`]) or a
+    /// `TableType = Temporary` table ([`ModelTable::is_temporary`]) or a
     /// `SourceTableTemporary` page's implicit `Rec`/`xRec`; `Some(false)` for a local,
     /// global, by-value parameter or return value declared without the token;
     /// `None` otherwise (a `var` parameter, an implicit `Rec`, a call result, a
     /// `RecordRef`) and for every other operation. Unlike `temp_state` it never
-    /// takes a trigger guard, an entry guard or a substring of a table name.
+    /// takes an entry guard or a substring of a table name.
     /// Written by `workspace::truncate_declared_temporary` and `record_types`.
     /// Never serialized.
     pub declared_temporary: Option<bool>,
@@ -1584,10 +1588,7 @@ pub struct ModelEntities {
 // Table / field extraction (object-indexer.ts `indexTable` / `classifyField`).
 // ---------------------------------------------------------------------------
 
-/// `index_table` over the owned IR (fields/keys/TableType from `ObjectDecl`). The
-/// rare `TableType = Temporary` runtime-contract guard (`if not Rec.IsTemporary then
-/// Error` in a table trigger) is matched over the owned IR via
-/// [`ir_table_has_temp_contract_guard`]. Fields/keys come from `ObjectDecl`.
+/// `index_table` over the owned IR (fields/keys/TableType from `ObjectDecl`).
 #[allow(clippy::too_many_arguments)]
 fn index_table_ir(
     o: &al_syntax::ir::ObjectDecl,
@@ -1643,14 +1644,12 @@ fn index_table_ir(
     );
     // Engine limits B2: only a `TableType = Temporary` every build has makes
     // the table temporary; an `#if`-only one leaves `Normal` possible.
-    let table_type_temporary = o
+    let is_temporary = o
         .properties
         .iter()
         .find(|p| p.name == "tabletype")
         .map(|p| !p.conditional && p.value.trim().fold_identifier() == "temporary")
         .unwrap_or(false);
-    let is_temporary = table_type_temporary
-        || crate::program::body::ir_walk::ir_table_has_temp_contract_guard(ir_file, o);
     ModelTable {
         id: table_id,
         app_guid: app_guid.to_string(),
@@ -1659,7 +1658,7 @@ fn index_table_ir(
         fields,
         keys,
         is_temporary,
-        table_type_temporary,
+        expects_temporary: crate::program::body::ir_walk::ir_table_expects_temporary(ir_file, o),
         is_extension_stub,
         extends_table_id: None,
     }
@@ -2541,6 +2540,7 @@ fn project_ir(
             inherent_commit_behavior,
             inherent_commit_behavior_conditional,
             source_table_temporary,
+            real_record_tables: real_record_tables(o, source_table_temporary == Some(true)),
             page_controls,
             single_instance,
             editable,
@@ -3578,28 +3578,77 @@ fn adopt_declaration_ids(r: &mut ModelRoutine, suffix: &str) {
     r.stable_routine_id = format!("{}~{suffix}", r.stable_routine_id);
 }
 
+/// ENG-541: every table of which a page, report or XmlPort holds a real record in some `#if` arm:
+/// its source table (a request page's too), its dataitems and its global record variables. The
+/// platform, or an expression in a control or column, may hand such a record to AL code with no
+/// call the model sees.
+fn real_record_tables(o: &al_syntax::ir::ObjectDecl, source_is_temporary: bool) -> Vec<String> {
+    use al_syntax::ir::ObjectKind::*;
+    if !matches!(
+        o.kind,
+        Page | PageExtension | Report | ReportExtension | XmlPort
+    ) {
+        return Vec::new();
+    }
+    let sources = o
+        .properties
+        .iter()
+        .filter(|p| p.name == "sourcetable" && !source_is_temporary)
+        .map(|p| p.value.as_str());
+    // A name the two arms of an `#if` declare differently is real in one of them.
+    let count = |names: &mut dyn Iterator<Item = &String>, name: &str| {
+        names.filter(|n| n.eq_fold_identifier(name)).count()
+    };
+    let dataitems = o.dataitems.iter().filter(|(name, _)| {
+        count(&mut o.temporary_dataitems.iter(), name)
+            < count(&mut o.dataitems.iter().map(|(n, _)| n), name)
+    });
+    let globals = o.globals.iter().filter(|v| !v.temporary).filter_map(|v| {
+        let ty = v.ty.as_deref()?.trim();
+        let element = match ty.get(..5) {
+            Some(a) if a.eq_ignore_ascii_case("array") => ty.split_once(']')?.1.trim_start(),
+            _ => ty,
+        };
+        let element = match element.get(..3) {
+            Some(of) if of.eq_ignore_ascii_case("of ") => element[3..].trim_start(),
+            _ => element,
+        };
+        crate::program::body::ir_walk::is_record_type_str(element).then(|| &element[6..])
+    });
+    sources
+        .chain(o.request_page_tables.iter().map(String::as_str))
+        .chain(globals)
+        .map(|written| {
+            let name = crate::program::resolve::receiver::strip_namespace(written);
+            let unquoted = name.strip_prefix('"').and_then(|n| n.strip_suffix('"'));
+            crate::program::body::scope::unescape_al_identifier(unquoted.unwrap_or(name))
+        })
+        .chain(dataitems.map(|(_, t)| crate::program::body::scope::unescape_al_identifier(t)))
+        .collect()
+}
+
 /// The table half of [`join_alternative_declarations`]: a table declared more
 /// than once (not a `tableextension` stub sharing its id) is temporary only when
 /// every declaration is (`TableType = Temporary` in one file alone left the
-/// table's database writes out in every build).
+/// table's database writes out in every build). The same for `expects_temporary`.
 fn join_table_declarations(tables: &mut [ModelTable]) {
-    // (declarations, every one temporary, every one `TableType = Temporary`)
+    // (declarations, every one temporary, every one expecting temporary records)
     let mut by_id: HashMap<&str, (usize, bool, bool)> = HashMap::new();
     for t in tables.iter().filter(|t| !t.is_extension_stub) {
         let e = by_id.entry(t.id.as_str()).or_insert((0, true, true));
         e.0 += 1;
         e.1 &= t.is_temporary;
-        e.2 &= t.table_type_temporary;
+        e.2 &= t.expects_temporary;
     }
     let joined: HashMap<String, (bool, bool)> = by_id
         .into_iter()
         .filter(|(_, (n, _, _))| *n >= 2)
-        .map(|(id, (_, temp, table_type))| (id.to_string(), (temp, table_type)))
+        .map(|(id, (_, temp, expects))| (id.to_string(), (temp, expects)))
         .collect();
     for t in tables.iter_mut().filter(|t| !t.is_extension_stub) {
-        if let Some(&(temp, table_type)) = joined.get(&t.id) {
+        if let Some(&(temp, expects)) = joined.get(&t.id) {
             t.is_temporary &= temp;
-            t.table_type_temporary &= table_type;
+            t.expects_temporary &= expects;
         }
     }
 }

@@ -2205,6 +2205,72 @@ pub(crate) fn is_known_temp(op: &ModelRecordOperation, routine: &ModelRoutine) -
     crate::program::body::features::temp_state_suppresses(op.temp_state.get(routine))
 }
 
+/// ENG-541: lower `finding` to `info`, and say why, when every one of `ops` works on a record that
+/// may be real but is expected temporary: its table's `OnInsert` refuses a real record and no known
+/// caller passes one (`ctx.expected_temp_params`). `if_real` says what the finding means if the
+/// record is real after all. Only for a finding whose harm needs a real record. The table is the
+/// operation's own. Returns whether it lowered.
+pub(crate) fn lower_if_expected_temporary<'a>(
+    finding: &mut crate::engine::l5::finding::Finding,
+    ops: impl IntoIterator<Item = &'a ModelRecordOperation>,
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
+    if_real: &str,
+) -> bool {
+    let mut table = None;
+    for op in ops {
+        table = op
+            .table_id
+            .as_deref()
+            .and_then(|t| ctx.table_by_id.get(t))
+            .filter(|t| {
+                t.expects_temporary
+                    && crate::engine::l5::closed_world_temp::pd_state_proven_temp(
+                        op.temp_state.get(routine),
+                        &routine.id,
+                        &ctx.expected_temp_params,
+                    )
+            });
+        if table.is_none() {
+            return false;
+        }
+    }
+    let Some(table) = table else { return false };
+    finding.severity = "info".to_string();
+    finding.root_cause.push_str(&format!(
+        " al-sem can't tell whether this record is temporary. {}{EXPECTS_TEMPORARY}{if_real}",
+        table.name
+    ));
+    true
+}
+
+/// Longer than a table's name can be, so a name never counts as the reason.
+const EXPECTS_TEMPORARY: &str =
+    " is meant for temporary records: its OnInsert refuses a real one. ";
+
+/// The run's line on the findings [`lower_if_expected_temporary`] lowered: what al-sem can't see.
+/// `None` when there are none.
+pub(crate) fn expected_temporary_note(
+    findings: &[crate::engine::l5::finding::Finding],
+) -> Option<String> {
+    let n = findings
+        .iter()
+        .filter(|f| f.root_cause.contains(EXPECTS_TEMPORARY))
+        .count();
+    let (are, their) = if n == 1 {
+        (" is", "its")
+    } else {
+        ("s are", "their")
+    };
+    (n > 0).then(|| {
+        format!(
+            "{n} finding{are} at info because {their} table's OnInsert refuses real records. al-sem \
+             can't see rows added without running that trigger, rows from before it was written, \
+             or callers it can't resolve or that are in apps that are not loaded."
+        )
+    })
+}
+
 /// Anchor containment: `inner` sits fully inside `outer` (inclusive bounds).
 /// Shared by the loop-body detectors (d56 clone-in-loop, d60 upgrade-loop) to
 /// ask "is this statement/anchor within that loop?".
@@ -2482,7 +2548,7 @@ pub fn default_detectors() -> Vec<Detector> {
             rule_name: "RepeatedLookupInLoop",
             short_description: "Repeated identical lookup inside a loop",
             concern: Concern::Performance,
-            requires: 0,
+            requires: substrate::CLOSED_WORLD_TEMP,
         },
         Detector {
             name: d5::DETECTOR.to_string(),
@@ -2973,7 +3039,7 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             rule_name: "FindFirstBeforeNextLoop",
             short_description: "Next() loop started with FindFirst; use FindSet",
             concern: Concern::Performance,
-            requires: 0,
+            requires: substrate::CLOSED_WORLD_TEMP,
         },
         // d70: OPT-IN (ENG-718, hard-coded-object-id) until its CDO/DO triage: default
         // only under 30 % false positives (CLAUDE.md, Testing Philosophy).

@@ -54,6 +54,7 @@ pub(crate) fn dep_object_to_l3(o: &ProjectedObject) -> ModelObject {
         // A symbol carries the compiled value: one build, never conditional.
         inherent_commit_behavior_conditional: false,
         source_table_temporary: o.page_props.source_table_temporary,
+        real_record_tables: Vec::new(),
         page_controls: o
             .page_controls
             .iter()
@@ -143,8 +144,8 @@ pub(crate) fn dep_table_to_l3(t: &ProjectedTable) -> ModelTable {
         // merged-whole `resolve()` table-level override (Task 4) upgrades a record var
         // typed on this dep table to Known(true) — native+ABI shape parity.
         is_temporary: t.is_temporary,
-        // The ABI marker is the declaration itself (no trigger guard is read).
-        table_type_temporary: t.is_temporary,
+        // Symbols hold no trigger body.
+        expects_temporary: false,
         // G-5: the ABI projection carries no extension-stub marker; dep tables are
         // treated as real (preserves the pre-G-5 LAST-wins semantics for dep sets).
         is_extension_stub: false,

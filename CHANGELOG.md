@@ -268,6 +268,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grammar clone, for one) now says "trying the laptop", whose own check then decides; an exit 255
   from the GitHub gate is a failure, never a local run.
 
+### Changed (ENG-541: a table whose OnInsert refuses real records expects temporary ones, it does not prove them)
+
+- A table whose `OnInsert` starts with `if not IsTemporary then Error(..)` (or `Rec.IsTemporary`,
+  or `= false`) is meant for temporary records, but the guard is no proof: measured on BC 28.4,
+  `Insert(false)` and `RecordRef.Insert()` skip it and leave a real row. Until now the
+  `Rec.IsTemporary` spelling, in any of the four table triggers, made every record of the table
+  temporary, and the plain `IsTemporary` spelling did nothing.
+- Now both spellings count, in `OnInsert` only, and make no record temporary. d3, d4 and d69
+  lower a finding to `info`, with the reason in its text, when al-sem can't tell whether the record
+  is temporary and can name every way the routine is called: a procedure with at least one caller,
+  each passing a temporary record or its own parameter that meets the same test. A plain local or
+  global record is a real one and keeps its severity. So does a record that may come from a caller
+  al-sem can't name: a trigger's, an event subscriber's, an interface member's, the table's own
+  `Rec` when a page or report shows the table's real records, one that a page or report expression
+  may pass, and one passed by a call that did not resolve or could not be classified. Fingerprints
+  do not change.
+- `analyze` says in one line how many findings were lowered and what it can't see. JSON and the
+  plain terminal output list it under diagnostics; the other formats print it to stderr.
+- What you may notice: `--fail-on low` and above can newly pass, `--min-severity low` and above
+  hides the lowered findings, and SARIF reports them as `note`. On a table with the
+  `Rec.IsTemporary` spelling new findings can appear, `policy check`, `diff` and `prove` can newly
+  fail, and d43 and d57 can go quiet, because its records no longer count as temporary.
+
 ### Fixed (TLS-415: a cdo-slot test failed on a host reached over ssh)
 
 - `cdo_slot_gate_entry_refuses_what_it_cannot_check` faked a timing record without the taker's

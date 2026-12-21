@@ -21,7 +21,8 @@ use al_syntax::IdentifierFoldExt;
 use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{
-    anchor_of, is_platform_loaded_trigger_rec, normalize_load_field_arg, primary_key_field_names_lc,
+    anchor_of, is_platform_loaded_trigger_rec, lower_if_expected_temporary,
+    normalize_load_field_arg, primary_key_field_names_lc,
 };
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
@@ -160,6 +161,7 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     let mut skipped_parse_incomplete = 0u64;
     let mut skipped_temporary_record = 0u64;
     let mut skipped_unknown_reads = 0u64;
+    let mut lowered = 0u64;
 
     for routine in &ws.routines {
         // roleOf(routine) !== "primary" → skip. Source-only ⇒ all primary.
@@ -625,6 +627,13 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 cohort_contexts: None,
                 loose_subject: None,
             };
+            lowered += u64::from(lower_if_expected_temporary(
+                &mut finding,
+                [state.retrieval_op],
+                routine,
+                ctx,
+                "If a caller passes a real one, the advice applies.",
+            ));
             finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
             findings.push(finding);
         }
@@ -647,6 +656,8 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     stats.add_skip("temporaryRecord", skipped_temporary_record);
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("unknownReads", skipped_unknown_reads);
+    // Not skips: emitted, at `info` (d1's `downgradedToInfo` precedent).
+    stats.add_skip("expectedTemporaryToInfo", lowered);
     Ok(DetectorOutput {
         findings: deduped,
         stats,

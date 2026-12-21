@@ -61,9 +61,10 @@ Both sub-features land as exact structural matches of the
 `src/engine/l3/l3_workspace.rs`: if with NO else, condition `not <recv>.IsTemporary[()]`
 or `<recv>.IsTemporary[()] = false`, bare-identifier receiver, zero-arg IsTemporary,
 then-branch an `Error(...)` call or a `begin Error(...); end` block with exactly that
-statement). (1) Table contract: `index_table` marks `L3Table.is_temporary` when any
-OnInsert/OnModify/OnDelete/OnRename trigger contains the guard at TOP level (receiver
-`Rec`) — the existing table-level override then upgrades all ops to `Known(true)`.
+statement). (1) Table contract: **replaced by ENG-541.** The guard is no proof (`Insert(false)`
+and `RecordRef.Insert()` skip it, measured), so it makes no record temporary. A guard that is
+`OnInsert`'s first statement, in either spelling, sets `expects_temporary`: d3, d4 and d69
+then report an undecided record at `info`, unless a known caller passes a real one.
 (2) Routine entry guard: when the guard is the routine's FIRST executable statement and
 the receiver is a record var/param (incl. promoted globals) or implicit `Rec`/`xRec`,
 `L3Routine.entry_temp_guard_receiver` is set at L3 assembly and a new override pass in
@@ -76,7 +77,7 @@ with the consolidated rebaseline task.
 **Symptom:** records that are temporary *by contract at runtime* but not by structural
 declaration stay `Unknown` → detectors fire. Two shapes:
 - a **table** with `OnInsert` (or other trigger) doing `if not Rec.IsTemporary then Error(...)`
-  — every instance is provably temp (`CDO File`, Table 6175301).
+  — its records are meant to be temporary.
 - a **routine** opening with `if not Rec.IsTemporary then Error(...)` — its body operates on a
   temp record (`CDO Printer::UpdateFromXml`, `CDO Continia Online PDF Mgt::EmbedFiles`,
   `CDO E-Mail Template Line::FindAndInsertSignaturesInTemplate`).
@@ -85,9 +86,7 @@ declaration stay `Unknown` → detectors fire. Two shapes:
 (CDO File SetAttachmentsCopy, CDO Printer UpdateFromXml, 2). ~15 FPs.
 
 **Approach:** two sub-features, both structural reads (no dataflow):
-1. **Self-guarding temp table:** at table indexing, if a trigger body contains
-   `if not <Rec>.IsTemporary then Error` (or `IsTemporary()` guard → Error), mark the table
-   `is_temporary`-by-contract → ops on it resolve `Known(true)` like `TableType=Temporary`.
+1. **Self-guarding temp table:** replaced by ENG-541, see the status above.
 2. **Entry-guard temp routine:** if a routine's first statement(s) include
    `if not <param/Rec>.IsTemporary then Error`, treat that record as `Known(true)` within the
    routine. This is the runtime-guard analog of the structural capture the epoch added.

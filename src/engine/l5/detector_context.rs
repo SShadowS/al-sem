@@ -1118,6 +1118,9 @@ pub struct DetectorArtifacts {
     /// Built by `closed_world_temp::prove_closed_world_temp_params`; EVERY
     /// uncertainty fails the proof (the firing direction) — see module docs.
     pub closed_world_temp_params: crate::engine::l5::closed_world_temp::ClosedWorldTempParams,
+    /// ENG-541: `closed_world_temp::expected_temp_params`, read through
+    /// `detectors::lower_if_expected_temporary`. Same substrate bit.
+    pub expected_temp_params: HashSet<(String, u32)>,
     /// L4 summarize-stage diagnostics — presently just the roles-fixpoint
     /// cap-hit raised by `summary_runner::run_one_scc_roles` (the roles-only
     /// fixpoint that replaced the retired Jacobi `run_one_scc` at `b4181d8`).
@@ -2064,6 +2067,24 @@ pub(crate) fn harvest_detector_artifacts(
     } else {
         Default::default()
     };
+    let expected_temp_params = if demanded & substrate::CLOSED_WORLD_TEMP != 0 {
+        let expecting = crate::program::model::workspace::table_by_id_preferring_real(&ws.tables)
+            .into_iter()
+            .filter(|(_, t)| t.expects_temporary)
+            .collect();
+        crate::engine::l5::closed_world_temp::expected_temp_params(
+            &ws.routines,
+            &ws.objects,
+            &expecting,
+            dep_routine_ids,
+            &graph,
+            &reverse_call_graph,
+            &resolved.calls.platform_sites,
+            &|r| resolved.may_have_unseen_caller(r),
+        )
+    } else {
+        Default::default()
+    };
 
     // Transaction spans — SUBSTRATE-GATED on TRANSACTION_SPANS (which also forced
     // `need_summaries`, so the `summaries` map above is populated here).
@@ -2329,6 +2350,7 @@ pub(crate) fn harvest_detector_artifacts(
             .unwrap_or_default(),
         root_classifications_by_routine,
         closed_world_temp_params,
+        expected_temp_params,
         summarize_diagnostics,
         reverse_effect_index,
         cross_extension_subscribers,
