@@ -25,6 +25,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the gate as it starts (a slot lock among them), and ends with the gate on any exit, a
   SIGKILL of the gate included.
 
+### Fixed (TLS-440: a cdo-slot test no longer passes or fails on timing)
+
+- `cdo_slot_a_marked_hold_is_shared_only_once_final_and_held` failed a gate on 2026-12-20 on a
+  change that touched neither it nor `scripts/cdo-slot`. Its test hook
+  `CDO_SLOT_TEST_KEEPER_EXIT_AFTER_GO` made the keeper drop its locks before it removed its go
+  file, the reverse of the real keeper. The acquire's `go()` could poll in between, find the
+  locks gone with the go file still there, and report "did not take its go" instead of "ended
+  just after its go".
+- The hook now takes the go first, as the real keeper does, then drops its locks. Under the
+  same hook the acquire waits (up to 30 s) for those locks to go before its after-go check, so
+  the test sees the same order every time. Nothing changes outside the test hook.
+
 ### Fixed (TLS-439: a build-host run removes cargo records that make it keep an old binary)
 
 - A lane's run on server1 built a base copy of the crate (a `git archive`) under `target/` into
