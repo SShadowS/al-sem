@@ -54,8 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   memory is flat. Each new finding was read against Microsoft's source: every part link behind
   them is real. The false ones are existing detector weaknesses that the newly reached code
   shows, not wrong links: d43's saturated guarded-write set (ENG-746), d22 not seeing
-  `SetAutoCalcFields` (ENG-346) or a FlowField bound to a page control (ENG-847), and
-  temporary records d1 and d33 take as physical (ENG-848).
+  `SetAutoCalcFields` (ENG-346) or a FlowField bound to a page control (ENG-847),
+  temporary records d1 and d33 take as physical (ENG-848), and d3 counting only the fields
+  a routine reads of a `var` record it hands back to its callers (ENG-849).
 - The resolver's read facade has a new query, `object_ref_candidates` (the candidates
   `resolve_object_ref` chose among); `FACADE_VERSION` is 7.
 
