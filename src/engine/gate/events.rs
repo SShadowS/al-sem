@@ -869,6 +869,7 @@ mod tests {
     fn cycle_oracle_human_and_json() {
         let event_graph = EventGraph {
             lost_code: Default::default(),
+            expression_runs: Default::default(),
             events: vec![
                 ev_sym("E1", Some("P"), "Ev1"),
                 ev_sym("E2", Some("S1"), "Ev2"),
@@ -920,6 +921,7 @@ mod tests {
     fn depth_truncation_rendering() {
         let event_graph = EventGraph {
             lost_code: Default::default(),
+            expression_runs: Default::default(),
             events: vec![ev_sym("E1", Some("P"), "OnP")],
             edges: vec![ev_edge("E1", "S1")],
         };
@@ -959,6 +961,7 @@ mod tests {
     fn root_and_subscriber_cut_marks_render() {
         let event_graph = EventGraph {
             lost_code: Default::default(),
+            expression_runs: Default::default(),
             events: vec![
                 ev_sym("E1", Some("P"), "OnP"),
                 ev_sym("E2", Some("S1"), "OnS"),
@@ -1010,6 +1013,7 @@ mod tests {
     fn fanout_json_key_order() {
         let event_graph = EventGraph {
             lost_code: Default::default(),
+            expression_runs: Default::default(),
             events: vec![ev_sym("E1", Some("P"), "OnP")],
             edges: vec![],
         };
@@ -1040,6 +1044,7 @@ mod tests {
     fn chains_json_key_order() {
         let event_graph = EventGraph {
             lost_code: Default::default(),
+            expression_runs: Default::default(),
             events: vec![ev_sym("E1", Some("P"), "OnP")],
             edges: vec![],
         };

@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   picked. Query columns and XmlPort elements can't call (alc), so they mark nothing. An
   expression that runs an object or a record trigger (`Codeunit.Run(...)`, `Rec.Modify(true)`)
   marks nothing yet (ENG-813).
+- Looking down, the same expressions were a false `no`: `prove X may-commit` answered `no` when X
+  opens a page whose field source commits. A static run of an object whose expressions may call
+  code (they mark a routine, or call on a receiver al-sem can't type) is now a coverage gap,
+  `expression-not-followed`, so `prove`, `query` and `digest` answer `unknown` there, and `prove`
+  says why. The run counts when its target is named, extended (by name or number), or holds the
+  page's source table, and in dependency code too. On the live workspace it turns at least 0.3 %
+  of routines' definite answers into `unknown` (a lower bound: the count matched runs by name only,
+  not by number or source table). Not reached yet: a dependency page's run in a single-app build,
+  `Page.Run(0, Rec)` lookup-page runs and page parts (ENG-805).
 - What reads the mark: the call graph's `hiddenCallers` gets `expressionCaller` (so `tests` and
   bc-dev-mcp see that static selection is incomplete there); `impact` prints its hidden reasons
   (`may also run with no call site shown: ...`), which it never printed; `explain`'s callers line

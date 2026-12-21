@@ -689,6 +689,11 @@ fn build_obligation_blockers(
                          whose code is loaded from symbols only) may run triggers and table \
                          events the engine cannot see",
                     ),
+                    (
+                        crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED,
+                        "an object run here has expressions outside its routines (a field's \
+                         source, a property value) that may call code the engine does not follow",
+                    ),
                 ]
                 .into_iter()
                 .filter(|(k, _)| has(k))

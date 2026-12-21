@@ -107,6 +107,10 @@ pub struct EventGraph {
     pub edges: Vec<EventEdge>,
     /// Code the parser lost, subscribers included (ENG-593).
     pub lost_code: LostCode,
+    /// ENG-312 4b: the objects whose run may evaluate an expression outside a routine
+    /// (folded kind, folded name; an extension's under the object it extends). al-sem
+    /// does not follow those expressions, so such a run is a coverage gap.
+    pub expression_runs: std::collections::BTreeSet<(String, String)>,
 }
 
 /// ENG-593: the source files whose parse has errors. Recovery drops whole
@@ -943,6 +947,7 @@ pub fn program_event_graph(
             events,
             edges,
             lost_code: LostCode::of(ctx),
+            expression_runs: Default::default(),
         },
         census: c,
         table_events,

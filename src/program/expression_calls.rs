@@ -43,6 +43,9 @@ pub struct ExpressionCalls {
     /// Folded names called on a receiver al-sem cannot type: any routine of that name
     /// that is not `local`. `true`: written with parentheses, so it may take arguments.
     anywhere: HashMap<String, bool>,
+    /// The objects a run of which may evaluate an expression: (folded kind, folded name), an
+    /// extension's under the object it extends. By name, as `LostCode` is.
+    runs: HashSet<(String, String)>,
 }
 
 impl ExpressionCalls {
@@ -72,6 +75,14 @@ impl ExpressionCallers {
     pub fn may_call(&self, r: &RoutineNode) -> bool {
         self.workspace.may_call(r) || self.dependencies.may_call(r)
     }
+
+    /// The objects whose run may evaluate an expression (ENG-312 4b), as
+    /// [`ExpressionCalls::runs`] keys them.
+    #[must_use]
+    pub fn runs(&self) -> std::collections::BTreeSet<(String, String)> {
+        let deps = self.dependencies.runs.iter();
+        self.workspace.runs.iter().chain(deps).cloned().collect()
+    }
 }
 
 /// Every object of `units` that has an entry, with its app.
@@ -95,6 +106,8 @@ pub(crate) fn expression_calls(graph: &ProgramGraph, units: &[ParsedUnit]) -> Ex
     let mut out = ExpressionCalls::default();
     let names = Names::of(graph);
     let mut closures: HashMap<AppRef, HashSet<AppRef>> = HashMap::new();
+    // Names of routines a bare name on a receiver al-sem cannot type may call; built once.
+    let mut bare_routines: Option<HashSet<String>> = None;
     for (app, o) in objects(graph, units) {
         let own = ObjectNodeId {
             app,
@@ -104,6 +117,14 @@ pub(crate) fn expression_calls(graph: &ProgramGraph, units: &[ParsedUnit]) -> Ex
         let visible = closures
             .entry(app)
             .or_insert_with(|| graph.topology.closure(app).into_iter().collect());
+        let base = match o.kind {
+            ObjectKind::PageExtension => Some((ObjectKind::Page, o.extends_target.as_deref())),
+            ObjectKind::ReportExtension => Some((ObjectKind::Report, o.extends_target.as_deref())),
+            _ => None,
+        };
+        let (kind, name) = base.unwrap_or((o.kind, Some(o.name.as_str())));
+        // A run evaluates the object's expressions; it is a gap only when one may call code.
+        let mut calls_code = false;
         let mut scopes = Scopes::new(o, &own, &names, visible);
         for c in &o.declared_calls {
             let name = c.name.fold_identifier();
@@ -114,6 +135,7 @@ pub(crate) fn expression_calls(graph: &ProgramGraph, units: &[ParsedUnit]) -> Ex
                         && (c.args.is_some() || r.id.params_count == 0)
                         && (r.access != Access::Local || *object == own)
                     {
+                        calls_code = true;
                         out.called.insert(r.id.clone());
                         // The lookup shows one declaration of an `#if`-split
                         // routine; any of them may be the one built.
@@ -126,9 +148,27 @@ pub(crate) fn expression_calls(graph: &ProgramGraph, units: &[ParsedUnit]) -> Ex
                 Some(scope) => scope.iter().for_each(mark),
                 None => {
                     mark(&own);
+                    let bare_routines = bare_routines.get_or_insert_with(|| {
+                        graph
+                            .routines
+                            .iter()
+                            .filter(|r| {
+                                !r.is_trigger && r.access != Access::Local && r.id.params_count == 0
+                            })
+                            .map(|r| r.id.name_lc.to_string())
+                            .collect::<HashSet<String>>()
+                    });
+                    calls_code |= c.args.is_some() || bare_routines.contains(&name);
                     *out.anywhere.entry(name).or_default() |= c.args.is_some();
                 }
             }
+        }
+        if let Some(name) = name.filter(|_| calls_code) {
+            // The model unescapes a quoted name's `""`; so must the key.
+            out.runs.insert((
+                format!("{kind:?}").fold_identifier(),
+                name.replace("\"\"", "\"").fold_identifier(),
+            ));
         }
     }
     out

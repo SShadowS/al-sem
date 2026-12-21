@@ -289,6 +289,185 @@ fn explain_says_lost_code_may_call_it() {
     );
 }
 
+const COMMITTER: &str =
+    "    procedure DoCommit(): Text\n    begin\n        Commit();\n        exit('');\n    end;\n";
+const GAP_NOTE: &str = "expressions outside its routines";
+
+/// `replacen` that must match once (an edit that matched nothing would prove nothing).
+fn swap(text: &str, old: &str, new: &str) -> String {
+    assert_eq!(text.matches(old).count(), 1, "{old:?} in {text}");
+    text.replacen(old, new, 1)
+}
+
+/// `prove <routine> <question> [extra]` on `files`: the answer and the whole output.
+fn prove_on(
+    files: &[(&str, String)],
+    routine: &str,
+    question: &str,
+    extra: &[&str],
+) -> (String, String) {
+    let dir = workspace(files);
+    let out = alsem(
+        dir.path(),
+        &[&["prove", ".", routine, question][..], extra].concat(),
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
+    let answer = v["payload"]["result"]["answer"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    (answer, out)
+}
+
+/// A runner codeunit whose `Open` runs `page` with `how` (`{}` stands for the page).
+fn runner(how: &str, page: &str) -> (&'static str, String) {
+    let var = if how.starts_with('P') {
+        format!("    var P: Page {page};\n")
+    } else {
+        String::new()
+    };
+    let call = how.replace("{}", page);
+    (
+        "src/Run.al",
+        format!(
+            "codeunit 50313 \"E312 Run\"\n{{\n    procedure Open()\n{var}    begin\n        {call}\n    end;\n}}\n"
+        ),
+    )
+}
+
+/// Control `no`, gap `unknown` with prove's note.
+fn assert_gap(case: &str, control: (String, String), gap: (String, String)) {
+    assert_eq!(control.0, "no", "{case} control: {}", control.1);
+    assert!(
+        !control.1.contains(GAP_NOTE),
+        "{case} control: {}",
+        control.1
+    );
+    assert_eq!(gap.0, "unknown", "{case}: {}", gap.1);
+    assert!(gap.1.contains(GAP_NOTE), "{case}: {}", gap.1);
+}
+
+/// ENG-312 4b: a run of a page whose field source calls code is a coverage gap, so `prove`
+/// answers `unknown`, never a definite `no`, through it. Keyword and variable runs (review
+/// F1), with no trigger (a run that resolves to nothing) and with one (a resolved run).
+#[test]
+fn prove_does_not_say_no_through_a_page_with_expressions() {
+    let page = "\"E312 Card\"";
+    for how in ["Page.RunModal(Page::{});", "P.RunModal();"] {
+        for trigger in ["", "trigger OnOpenPage() begin end;\n    "] {
+            let prove = |source: &str| {
+                let [(path, text), help] = sources(source, COMMITTER);
+                let text = swap(&text, "var Help", &format!("{trigger}var Help"));
+                prove_on(
+                    &[(path, text), help, runner(how, page)],
+                    "Open",
+                    "may-commit",
+                    &[],
+                )
+            };
+            assert_gap(
+                &format!("{how} {trigger:?}"),
+                prove("Name"),
+                prove("Help.DoCommit()"),
+            );
+        }
+    }
+}
+
+/// Review F4: the page's source table has the expression (a field's `CaptionClass`).
+#[test]
+fn prove_counts_the_source_tables_expressions() {
+    let prove = |caption: &str| {
+        let [(path, text), help] = sources("Name", COMMITTER);
+        let text = swap(
+            &text,
+            "field(2; Name; Text[100]) { }",
+            &format!("field(2; Name; Text[100]) {{ {caption} }}"),
+        );
+        let text = swap(
+            &text,
+            "    keys { key(PK; \"No.\") { } }\n}",
+            "    keys { key(PK; \"No.\") { } }\n    var Help: Codeunit \"E312 Help\";\n}",
+        );
+        let files = [
+            (path, text),
+            help,
+            runner("Page.RunModal(Page::{});", "\"E312 Card\""),
+        ];
+        prove_on(&files, "Open", "may-commit", &[])
+    };
+    assert_gap(
+        "source table",
+        prove(""),
+        prove("CaptionClass = Help.DoCommit();"),
+    );
+}
+
+/// Review F5: an extension that names its page by number has the expression.
+#[test]
+fn prove_counts_an_extension_by_number() {
+    let prove = |source: &str| {
+        let [page, help] = sources("Name", COMMITTER);
+        let ext = format!(
+            "pageextension 50315 \"E312 Ext\" extends 50311\n{{\n    layout {{ addlast(Content) {{ field(X; {source}) {{ }} }} }}\n    var Help2: Codeunit \"E312 Help\";\n}}\n"
+        );
+        let files = [
+            page,
+            help,
+            ("src/Ext.al", ext),
+            runner("Page.RunModal(Page::{});", "\"E312 Card\""),
+        ];
+        prove_on(&files, "Open", "may-commit", &[])
+    };
+    assert_gap("extends 50311", prove("Name"), prove("Help2.DoCommit()"));
+}
+
+/// Review F6: a page name with an escaped quote.
+#[test]
+fn prove_matches_a_name_with_an_escaped_quote() {
+    let page = "\"E312 \"\"Q\"\" Card\"";
+    // With a trigger the run resolves, and the key comes from the model object's name.
+    for trigger in ["", "trigger OnOpenPage() begin end;\n    "] {
+        let prove = |source: &str| {
+            let [(path, text), help] = sources(source, COMMITTER);
+            let text = swap(
+                &text,
+                "page 50311 \"E312 Card\"",
+                &format!("page 50311 {page}"),
+            );
+            let text = swap(&text, "var Help", &format!("{trigger}var Help"));
+            prove_on(
+                &[(path, text), help, runner("Page.RunModal(Page::{});", page)],
+                "Open",
+                "may-commit",
+                &[],
+            )
+        };
+        let case = format!("escaped quote {trigger:?}");
+        assert_gap(&case, prove("Name"), prove("Help.DoCommit()"));
+    }
+}
+
+/// Review F2: `commit-between` named only the gaps it knew, so it answered `no`.
+#[test]
+fn commit_between_does_not_say_no_through_a_page_with_expressions() {
+    let go = "codeunit 50313 \"E312 Run\"\n{\n    procedure Go()\n    var C: Record \"E312 Cust\";\n    begin\n        C.Insert();\n        Page.RunModal(Page::\"E312 Card\");\n        C.Modify();\n    end;\n}\n";
+    assert!(
+        go.lines().nth(5).unwrap().contains("Insert")
+            && go.lines().nth(7).unwrap().contains("Modify")
+    );
+    let prove = |source: &str| {
+        let [page, help] = sources(source, COMMITTER);
+        let files = [page, help, ("src/Run.al", go.to_string())];
+        let sites = ["--after", "src/Run.al:6", "--before", "src/Run.al:8"];
+        prove_on(&files, "E312 Run::Go", "commit-between", &sites)
+    };
+    let (control, gap) = (prove("Name"), prove("Help.DoCommit()"));
+    assert_eq!(control.0, "no", "control: {}", control.1);
+    assert_eq!(gap.0, "unknown", "{}", gap.1);
+    assert!(gap.1.contains("expression-not-followed"), "{}", gap.1);
+}
+
 /// `impact` printed no hidden reason at all; `tests` named the reason "other".
 #[test]
 fn impact_and_tests_name_the_expression() {

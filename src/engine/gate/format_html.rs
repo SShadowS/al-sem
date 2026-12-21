@@ -1047,6 +1047,7 @@ mod tests {
             .collect();
         let graph = EventGraph {
             lost_code: Default::default(),
+            expression_runs: Default::default(),
             events,
             edges: vec![],
         };
@@ -1075,6 +1076,7 @@ mod tests {
             .collect();
         let graph = EventGraph {
             lost_code: Default::default(),
+            expression_runs: Default::default(),
             events,
             edges,
         };
@@ -1101,6 +1103,7 @@ mod tests {
         // MAX_SUBSCRIBERS + 1 distinct subscribers > MAX_SUBSCRIBERS
         let graph = EventGraph {
             lost_code: Default::default(),
+            expression_runs: Default::default(),
             events,
             edges,
         };
@@ -1119,6 +1122,7 @@ mod tests {
         let m = empty_maps();
         let graph = EventGraph {
             lost_code: Default::default(),
+            expression_runs: Default::default(),
             events: vec![],
             edges: vec![],
         };

@@ -105,7 +105,13 @@ impl ExecRelation {
         let (primary, mut typed) = (graph.primary, graph.typed_edges);
         let mut dependency_uncertainty = Vec::new();
         if !dependency.is_empty() {
-            let d = assemble(ws, dependency, &EventGraph::default());
+            // ENG-312 4b: a run inside dependency code is a gap too; nothing else of the
+            // event graph joins the dependency edges.
+            let only_runs = EventGraph {
+                expression_runs: events.expression_runs.clone(),
+                ..EventGraph::default()
+            };
+            let d = assemble(ws, dependency, &only_runs);
             typed.extend(d.typed_edges);
             dependency_uncertainty = d.primary.uncertainty_edges;
         }
@@ -265,8 +271,11 @@ mod tests {
             platform_sites: all_calls.platform_sites.clone(),
             expression_called: all_calls.expression_called.clone(),
         };
-        let no_events = EventGraph::default();
-        let half = build_combined_graph(ws, &dep_calls, &no_events);
+        let only_runs = EventGraph {
+            expression_runs: events.expression_runs.clone(),
+            ..EventGraph::default()
+        };
+        let half = build_combined_graph(ws, &dep_calls, &only_runs);
         graph.typed_edges.extend(half.typed_edges);
         (graph, scc, half.primary.uncertainty_edges)
     }

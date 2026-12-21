@@ -966,6 +966,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         events: event_symbols,
         edges: event_edges,
         lost_code,
+        expression_runs,
     } = graph;
     let mut bindings: Vec<_> = upgraded_bindings.iter().collect();
     bindings.sort_by(|a, b| a.0.cmp(b.0));
@@ -999,6 +1000,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Seq("events.graph.events", Box::new(&event_symbols[..])),
         Part::Seq("events.graph.edges", Box::new(&event_edges[..])),
         Part::Text(Box::new(move |w| writeln!(w, "{lost_code:?}"))),
+        Part::Text(Box::new(move |w| writeln!(w, "{expression_runs:?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{census:#?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{table_events:#?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{page_ui_blocked:?}"))),

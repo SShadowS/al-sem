@@ -698,6 +698,7 @@ fn cycle_native_oracle() {
     // Graph: P publishes E1 → S1 subscribes. S1 publishes E2 → P subscribes.
     let event_graph = EventGraph {
         lost_code: Default::default(),
+        expression_runs: Default::default(),
         events: vec![
             EventSymbol {
                 id: "E1".to_string(),

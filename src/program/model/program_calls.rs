@@ -675,9 +675,9 @@ fn attach_program_calls_with(
         adapter(body.edge_view(), &body.ctx, &rows, true, abi_rows, demand)
     };
     // ENG-312: while the rows still know their nodes.
+    let callers = program.body().ctx.expression_callers();
     calls.expression_called = {
         let ctx = &program.body().ctx;
-        let callers = ctx.expression_callers();
         let nodes = &rows.row_nodes.node_of;
         let called = rows.workspace.routines.iter().zip(nodes).filter(|(_, n)| {
             n.as_ref()
@@ -688,7 +688,7 @@ fn attach_program_calls_with(
     };
     // Engine-switch S4.2: the detector event graph, from the same program build;
     // each row's node is `row_nodes.node_of` (#160 step 11b §4.2).
-    let events = {
+    let mut events = {
         let _s = pt::span("b3", "b3.events");
         crate::program::model::events::program_event_graph(
             &program.body().ctx,
@@ -697,6 +697,7 @@ fn attach_program_calls_with(
             rows.table_events,
         )
     };
+    events.graph.expression_runs = callers.runs();
     if crate::engine::census::enabled() {
         crate::census_hook::mark("census.program");
         program.census();

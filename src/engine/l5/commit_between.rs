@@ -1735,6 +1735,14 @@ pub(crate) fn compute<'a>(
             ),
         ));
     }
+    if root_has(crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED) {
+        w.out.blockers.push((
+            "expression-not-followed",
+            "an object run in the root's cone has expressions outside its routines (a field's \
+             source, a property value) that may call code; it may commit between A and B"
+                .to_string(),
+        ));
+    }
     if w.live.is_none() {
         w.out.blockers.push((
             "route-graph-stopped",

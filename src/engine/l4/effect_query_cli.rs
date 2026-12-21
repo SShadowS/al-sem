@@ -5706,7 +5706,8 @@ fn render_query_effects_body(
         let has = |k: &str| usize::from(b.entry.coverage_reasons.iter().any(|r| r.starts_with(k)));
         let unreadable = has(crate::engine::l4::combined_graph::UNREADABLE_SUBSCRIBER)
             + has(crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED)
-            + has(crate::engine::l4::combined_graph::SOURCE_LOST);
+            + has(crate::engine::l4::combined_graph::SOURCE_LOST)
+            + has(crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED);
         (b.entry.unresolved.len() - open + unreadable, open)
     });
     // Engine limits B8: the operations are inventoried one dependency
