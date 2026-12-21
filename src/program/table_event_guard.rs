@@ -691,7 +691,7 @@ page 50741 "TG Page"
             let (f, t) = (id(from), id(to));
             let es: Vec<bool> = m
                 .calls
-                .edges
+                .kept_edges()
                 .iter()
                 .filter(|e| {
                     e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::TableEvent

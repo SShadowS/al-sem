@@ -810,7 +810,7 @@ codeunit 50292 "E287 Install"
         let find = eng287_routine(&model, "Find");
         let edges: Vec<_> = model
             .calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| e.from == trigger.id && e.to.as_deref() == Some(find.id.as_str()))
             .collect();
@@ -929,7 +929,7 @@ codeunit 50295 "E287 Install Two"
         let trigger = eng287_routine(&model, "OnInstallAppPerCompany");
         let ping = eng287_routine(&model, "Ping");
         assert!(
-            model.calls.edges.iter().any(|e| e.from == trigger.id
+            model.calls.kept_edges().iter().any(|e| e.from == trigger.id
                 && e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::Interface
                 && e.to.as_deref() == Some(ping.id.as_str())),
             "precondition: the interface call resolves to Ping"

@@ -11741,7 +11741,7 @@ fn cdo_i264_closed_interface_site_census() {
     .resolved;
     // Production's rule (#264 N2-4): a site is closed only when every row is.
     let mut closed: Vec<&str> =
-        al_sem::program::model::calls::closed_interface_sites(&model.calls.edges)
+        al_sem::program::model::calls::closed_interface_sites(model.calls.kept_edges())
             .into_iter()
             .collect();
     closed.sort_unstable();
@@ -11761,7 +11761,7 @@ fn cdo_i264_closed_interface_site_census() {
     );
     let interface_sites: std::collections::BTreeSet<&str> = model
         .calls
-        .edges
+        .kept_edges()
         .iter()
         .filter(|e| e.dispatch_kind == al_sem::program::model::taxonomy::DispatchKind::Interface)
         .map(|e| e.callsite_id.as_str())

@@ -160,7 +160,7 @@ fn force_id_collision(resolved: &mut Model, routine_name: &str, shared_id: &str)
             *id = new;
         }
     };
-    for e in &mut std::sync::Arc::make_mut(&mut resolved.calls).edges {
+    for e in std::sync::Arc::make_mut(&mut resolved.calls).edges_mut() {
         rekey(&mut e.from);
         e.to.as_mut().map(rekey);
         e.candidates.iter_mut().flatten().for_each(rekey);

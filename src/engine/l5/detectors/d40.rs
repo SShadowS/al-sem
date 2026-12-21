@@ -23,7 +23,7 @@
 //! filters by name, so it only contributes when explicitly requested.
 //!
 //! Reads the CORE `RoutineSummary.parameterRoles` via `ctx.parameter_roles_by_routine`
-//! and the resolved per-callsite edge via `ctx.resolved_call_edge_by_callsite`. Joins
+//! and the resolved per-callsite edge via `ctx.site_edges`. Joins
 //! to the L3 source-side bindings (`cs.argument_bindings`) — the source-side fields
 //! (sourceKind / sourceTempState / sourceVariableName / sourceRecordVariableId) live
 //! on the L3 binding directly; the post-upgrade `bindingResolution` lives on
@@ -72,7 +72,8 @@ pub fn detect_d40(
         let loads_by_source_lc = record_load_points(routine, ctx);
 
         for cs in &routine.call_sites {
-            let edge = match ctx.resolved_call_edge_by_callsite.get(&cs.id) {
+            // ENG-835: `NotKept` (dependency code in a cut model) is an unknown callee too.
+            let edge = match ctx.site_edges.get(routine, cs).edge() {
                 Some(e) => e,
                 None => {
                     skipped_unresolved += 1;
@@ -88,7 +89,7 @@ pub fn detect_d40(
                 None => continue,
             };
 
-            let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+            let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
             for (i, binding) in cs.argument_bindings.iter().enumerate() {
                 // C2(a): implicit-rec narrowing — checked BEFORE bindingResolution.
                 if binding.source_kind == "implicit-rec" {

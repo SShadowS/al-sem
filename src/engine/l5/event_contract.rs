@@ -201,6 +201,9 @@ pub struct Contract {
     /// Calls that may raise an event (ambiguous overload, interface dispatch) whose caller row or
     /// call site this model does not hold (r3 P3-3): counted in the summary, not dropped silently.
     pub inexact_unplaced: usize,
+    /// ENG-835: the model keeps no dependency caller's calls (a cut cross-app model), so the
+    /// ambiguous-overload calls dependency code makes are not read (`raise_sites`).
+    pub dependency_raisers_unread: bool,
     /// ENG-593: a parse error lost code, which may raise any of the events.
     pub code_lost: bool,
 }
@@ -258,7 +261,7 @@ pub fn contract(
     // The calls that may raise an event without being bound to its publisher alone: the second
     // half of `raise_sites`' fact (ENG-255 reads it there too).
     let (inexact, inexact_unplaced) =
-        inexact_raise_sites(cone, &model.calls.edges, graph, &arm_rows, &routine_by_id);
+        inexact_raise_sites(cone, &model.calls, graph, &arm_rows, &routine_by_id);
     let mut inexact_by_event: HashMap<&str, Vec<&InexactRaise>> = HashMap::new();
     for x in &inexact {
         inexact_by_event.entry(x.event_id).or_default().push(x);
@@ -266,6 +269,7 @@ pub fn contract(
     let no_ids = std::collections::BTreeSet::new();
     let mut out = Contract {
         inexact_unplaced,
+        dependency_raisers_unread: model.calls.is_cut(),
         code_lost: !graph.lost_code.files.is_empty(),
         ..Contract::default()
     };
@@ -824,6 +828,7 @@ pub fn to_json(c: &Contract) -> Value {
             "raiseSites": sites,
             "mayRaiseSites": may,
             "mayRaisesWithoutCallerRow": c.inexact_unplaced,
+            "dependencyMayRaisesRead": !c.dependency_raisers_unread,
             // Unknown beside lost code.
             "neverRaised": (!c.code_lost).then_some(never),
             "dependencyEventsRaised": c.dependency_events_raised.iter().map(|(e, p, n)| json!({
@@ -988,6 +993,11 @@ pub fn to_human(c: &Contract) -> String {
             "{} call(s) that may raise an event have no caller row in this model and are not listed\n",
             c.inexact_unplaced
         ));
+    }
+    if c.dependency_raisers_unread {
+        out.push_str(
+            "calls in dependency code that may raise an event (ambiguous overloads) are not read in this model\n",
+        );
     }
     out
 }

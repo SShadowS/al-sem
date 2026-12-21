@@ -883,7 +883,7 @@ fn interface_site(m: &Model, object: &str, routine: &str) -> Site {
     let (rid, stable) = routine_ids(m, object, routine);
     let edges: Vec<_> = m
         .calls
-        .edges
+        .kept_edges()
         .iter()
         .filter(|e| e.from == rid && e.dispatch_kind == DispatchKind::Interface)
         .collect();

@@ -231,10 +231,11 @@ impl<'c> Proofs<'c> {
     }
 
     /// The routine a call site certainly runs: a resolved direct or method call
-    /// (not an interface dispatch, whose other implementers are not read).
-    fn certain_callee(&self, cs: &PCallSite) -> Option<&'c ModelRoutine> {
+    /// (not an interface dispatch, whose other implementers are not read). `None` where the
+    /// model does not keep `routine`'s calls (ENG-835).
+    fn certain_callee(&self, routine: &ModelRoutine, cs: &PCallSite) -> Option<&'c ModelRoutine> {
         use crate::program::model::taxonomy::{DispatchKind, Resolution};
-        let e = self.ctx.resolved_call_edge_by_callsite.get(&cs.id)?;
+        let e = self.ctx.site_edges.get(routine, cs).edge()?;
         if e.resolution != Resolution::Resolved
             || !matches!(e.dispatch_kind, DispatchKind::Direct | DispatchKind::Method)
         {
@@ -244,13 +245,19 @@ impl<'c> Proofs<'c> {
     }
 
     /// A call with no target that the resolver did not flag as unresolved: a
-    /// platform builtin.
+    /// platform builtin. ENG-835: where the model does not keep `routine`'s calls (dependency
+    /// code), "no edge" is no fact; the resolver's platform sites (both halves of the split)
+    /// decide.
     fn is_builtin_site(&self, routine: &ModelRoutine, cs: &PCallSite) -> bool {
-        !self.ctx.resolved_call_edge_by_callsite.contains_key(&cs.id)
-            && !self
+        use crate::engine::l5::detector_context::SiteEdge;
+        match self.ctx.site_edges.get(routine, cs) {
+            SiteEdge::NotKept => self.ctx.site_edges.calls().platform_sites.contains(&cs.id),
+            SiteEdge::Edge(_) => false,
+            SiteEdge::None => !self
                 .ctx
                 .own_uncertainty_edges(&routine.id)
-                .any(|u| u.callsite_id.as_deref() == Some(cs.id.as_str()))
+                .any(|u| u.callsite_id.as_deref() == Some(cs.id.as_str())),
+        }
     }
 
     /// What leaf `leaf` of `routine` does to record `var_lc`.
@@ -298,7 +305,7 @@ impl<'c> Proofs<'c> {
         if !on_receiver && args.is_empty() && !bare_rec && !global {
             return VarEffect::None;
         }
-        let Some(callee) = self.certain_callee(cs) else {
+        let Some(callee) = self.certain_callee(routine, cs) else {
             // A builtin record method (`Job.TableCaption()`) or a builtin not
             // taking the record leaves it be; a builtin taking it (`Clear(Job)`)
             // or an unresolved call may not.
@@ -329,7 +336,7 @@ impl<'c> Proofs<'c> {
                 VarEffect::Unknown
             };
         }
-        let upgraded = self.ctx.upgraded_bindings_by_callsite.get(&cs.id);
+        let upgraded = self.ctx.upgraded_bindings_by_callsite().get(&cs.id);
         let mut out = VarEffect::None;
         for i in args {
             let b = &cs.argument_bindings[i];
@@ -430,7 +437,7 @@ impl<'c> Proofs<'c> {
         if !on_receiver && args.is_empty() && !bare_rec {
             return true;
         }
-        let Some(callee) = self.certain_callee(cs) else {
+        let Some(callee) = self.certain_callee(routine, cs) else {
             return args.is_empty() && self.is_builtin_site(routine, cs);
         };
         if bare_rec && is_table_procedure(callee) {
@@ -439,7 +446,7 @@ impl<'c> Proofs<'c> {
         if on_receiver || depth >= MAX_HELPER_DEPTH {
             return false;
         }
-        let upgraded = self.ctx.upgraded_bindings_by_callsite.get(&cs.id);
+        let upgraded = self.ctx.upgraded_bindings_by_callsite().get(&cs.id);
         args.into_iter().all(|i| {
             let b = &cs.argument_bindings[i];
             match upgraded.and_then(|u| u.get(i)) {

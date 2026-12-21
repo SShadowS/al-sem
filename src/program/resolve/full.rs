@@ -8272,7 +8272,7 @@ report 50805 RX
                 .unwrap_or_else(|| panic!("{caller}: a routine"));
             let undecided: Vec<_> = m
                 .calls
-                .edges
+                .kept_edges()
                 .iter()
                 .filter(|e| {
                     e.from == r.id && e.resolution == Resolution::Unknown(M::BindingUndecided)
@@ -8288,7 +8288,7 @@ report 50805 RX
             );
             let site: Vec<_> = m
                 .calls
-                .edges
+                .kept_edges()
                 .iter()
                 .filter(|x| x.callsite_id == e.callsite_id)
                 .collect();
@@ -11558,7 +11558,7 @@ codeunit 50130 "H Test"
                     .join(",");
                 let mut to: Vec<String> = model
                     .calls
-                    .edges
+                    .kept_edges()
                     .iter()
                     .filter(|e| e.dispatch_kind == kind && e.from_ix.get() == ri)
                     .filter_map(|e| e.to.as_deref())
@@ -11688,7 +11688,7 @@ codeunit 50130 "H Test"
         let routines = &model.workspace.routines;
         let handler_edges: Vec<&crate::program::model::calls::CallEdge> = model
             .calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| {
                 e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::TestHandler
@@ -11834,7 +11834,7 @@ codeunit 50141 "TP Calls"
         );
         let raised: Vec<&crate::program::model::calls::CallEdge> = model
             .calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| {
                 e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::PlatformEvent
@@ -11967,7 +11967,8 @@ codeunit 50155 "PT Calls"
                 .unwrap_or_else(|| panic!("{caller}"));
             model
                 .calls
-                .edges
+                .all_edges()
+                .expect("a single-app model keeps every edge")
                 .iter()
                 .filter(|e| e.from_ix.get() == ix)
                 .collect::<Vec<_>>()

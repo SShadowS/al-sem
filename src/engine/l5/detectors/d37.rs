@@ -612,7 +612,7 @@ fn post_validate_helper_verdict(
             &ctx.graph,
             &routine.id,
             &cs.id,
-            &ctx.upgraded_bindings_by_callsite,
+            ctx.upgraded_bindings_by_callsite(),
         );
         let upgraded = pick.bindings;
         for (i, binding) in cs.argument_bindings.iter().enumerate() {
