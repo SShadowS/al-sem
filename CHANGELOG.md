@@ -16,7 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commit's old times), said "Fresh" and kept an old binary: a run could test old code and look green.
 - A copy built into the head's target folder from anywhere shares those records too (checked on
   server1 with a copy outside `target/`: it said "Fresh" and got the head's output). The rule, in
-  `scripts/build-host`'s notes: build a copy only into a `CARGO_TARGET_DIR` of its own, wherever it sits.
+  `scripts/build-host`'s notes: build a copy only into a `CARGO_TARGET_DIR` of its own that starts
+  empty, wherever it sits. A folder seeded from the other side's target (a reflink copy) falls into
+  the same trap: `git archive` gives the files the commit's old times, cargo trusts the copied
+  records, says "Finished" and keeps the other binary (found by a lane's before/after build, whose
+  equal-binary check caught it). The removal below cannot see that case, since the copied records
+  name ordinary package-relative paths; only the rule (or touching every unpacked file) prevents it.
 - Before the command, a `build-host` run now removes the cargo record folder
   (`.fingerprint/<crate>-<16 hex>`, in any profile or target triple) of any workspace crate whose
   dep-info names a copy's sources, with one line each; cargo then rebuilds those crates. It warns

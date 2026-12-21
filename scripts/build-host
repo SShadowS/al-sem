@@ -23,8 +23,11 @@
 # /work/.al-sem/build-host/runs/<run>/. Exit: the command's own; 75 when server1
 # cannot be reached or could not start the run (nothing ran).
 # ⟨TLS-439⟩ Build a copy of the crate (a `git archive` of a base) only into a CARGO_TARGET_DIR of its
-# own, wherever the copy sits: built into the lane's target/, it shares the head's cargo records, and
-# a build of one then says "Fresh" and keeps the other's binary. Before the command, a run removes
+# own that starts empty, wherever the copy sits: built into the lane's target/, it shares the head's
+# cargo records, and a build of one then says "Fresh" and keeps the other's binary. Never seed that
+# folder from the other side's target (a reflink copy, seed-target): `git archive` gives the files
+# the commit's old times, so cargo trusts the copied records the same way (or touch every unpacked
+# file first). Before the command, a run removes
 # any record of a workspace crate that names a copy's sources (one line each), and warns about an
 # al-sem Cargo.toml under target/.
 #
