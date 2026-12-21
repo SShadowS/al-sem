@@ -626,7 +626,7 @@ impl CommitScopes {
 /// cross-app base moved them out of `model.calls` (the execution relation's
 /// split, `capability_cone`): the graph walks them too, so a run inside
 /// dependency code needs its step as much as a workspace one (B4 round 3).
-fn object_runs(
+pub(crate) fn object_runs(
     model: &Model,
     dependency_calls: &[crate::program::model::calls::CallEdge],
 ) -> HashMap<String, Step> {

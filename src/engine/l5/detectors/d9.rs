@@ -33,6 +33,7 @@ pub fn detect_d9(
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates_considered = 0usize;
     let mut skipped_other = 0u64;
+    let mut skipped_never_commits = 0u64;
 
     for span in &ctx.transaction_spans {
         // §B: checked-run-implicit seeds are for D50 only — D9 ignores them.
@@ -48,6 +49,12 @@ pub fn detect_d9(
         };
         // roleOf(routine) === "primary": source-only ⇒ every routine is primary.
         candidates_considered += 1;
+
+        // ENG-854: ignored or raising on every route, no transaction ends at it.
+        if span.never_commits() {
+            skipped_never_commits += 1;
+            continue;
+        }
 
         if span.routines_in_span.len() < MIN_INTERESTING_ROUTINES {
             skipped_other += 1;
@@ -100,18 +107,27 @@ pub fn detect_d9(
         let id = format!("d9/{}", span.commit_operation_id);
         let root_cause_key = id.clone();
 
+        // ENG-854: a Commit that may be ignored or raise ends the transaction only where it
+        // commits.
+        let doubt = span.commit_doubt();
+        let lead = match doubt {
+            None => "Transaction",
+            Some(_) => "Where this Commit commits, the transaction",
+        };
+
         let mut finding = Finding {
             id,
             root_cause_key,
             detector: DETECTOR.to_string(),
             title: "Transaction span summary".into(),
             root_cause: format!(
-                "Transaction ending at {}'s Commit spans {} routines, {}, publishes {} event(s) \
-                 before it. Consider whether all of this needs to be atomic.",
+                "{lead} ending at {}'s Commit spans {} routines, {}, publishes {} event(s) \
+                 before it. Consider whether all of this needs to be atomic.{}",
                 commit_routine.name,
                 span.routines_in_span.len(),
                 table_desc,
-                span.pending_events.len()
+                span.pending_events.len(),
+                doubt.unwrap_or_default()
             ),
             severity: "info".to_string(),
             confidence,
@@ -153,6 +169,7 @@ pub fn detect_d9(
     let emitted = findings.len();
     let mut stats = DetectorStats::new(DETECTOR, candidates_considered, emitted);
     stats.add_skip("other", skipped_other);
+    stats.add_skip("seed-never-commits", skipped_never_commits);
     Ok(DetectorOutput {
         findings,
         stats,
