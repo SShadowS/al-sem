@@ -45,6 +45,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the patch's `Binary files a/x and b/y differ` line: a name holding " and " split that
   line wrongly. Every added or changed `.cbor`/`.cbor.gz` is decoded, also one git diffs as text.
 
+### Fixed (ENG-821: d5 and a guard the filter already makes true)
+
+- d5 stayed silent when the loop's guard tested a field the filter already fixes
+  (`SetRange(F, X)` and `if R.F = X`, or `if R.F` after `SetRange(F, true)`), although every row
+  passes the guard and ModifyAll does the same work. Such a guard is no guard now, and the fix
+  text asks for no extra filter. Only when the last filter on the field before the loop is
+  `SetRange` with one value, nothing before the loop may replace or widen the filters (`Reset`,
+  `Copy`, `SetView`, `CopyFilters`, `SetRecFilter`, `FilterGroup`, `CopyFilter` into it, `Clear`,
+  an assignment of the record), and the two literals have the same text (`true`/`false` in any
+  case). Any other overlap stays "filter-overlap". The text match only refuses: it misses equal
+  values written differently (`5` and `5.0`, `'a'` and `'A'` on a Code field).
+- On the pinned baseline workspace and the live workspace: one d5 finding added at each scope, the
+  real opportunity the ENG-758 triage named; no finding removed, no other detector moved.
+- Not covered: a guard on an enum value (`SetRange(Status, Status::Open)` and
+  `if R.Status = R.Status::Open`): ENG-824.
+
 ### Added (TLS-427: `mc` in the kraken image)
 
 - `.kraken/Dockerfile` installs Midnight Commander (`mc`) in a layer of its own.
@@ -318,9 +334,6 @@ What it reports no more:
   a RecordRef, and the four header-table loops (sales, service, service contract, purchase) were
   not set-based wins: the Base Application subscribes to those tables' modify, so ModifyAll runs
   row by row there too. One of the fifteen was a real opportunity.
-- Open: d5 stays silent when the loop's guard tests a field the filter already fixes
-  (`SetRange(F, X)` and `if R.F = X`), although every row passes it and ModifyAll does the
-  same work: ENG-821.
 
 ### Changed (ENG-758)
 
