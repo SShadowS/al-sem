@@ -929,8 +929,15 @@ slot_hit="" caller_hit=""
 for t in "${tips[@]}"; do
     mb=$(G merge-base "${origin:-$master}" "$t") || die "no merge base of ${t:0:8} and ${origin:+origin/}master"
     files=()
-    mapfile -d '' -t files < <(G diff -z --no-renames --name-only "$mb" "$t")
-    wait $! || die "cannot list the files ${t:0:8} changes since ${origin:+origin/}master"
+    # ⟨TLS-445⟩ git's success rides in the stream as a last `/rc=0` element (no git path
+    # starts with `/`, so a changed file cannot fake it). `wait $!` on the process
+    # substitution raced: once bash had reaped it, wait said "not a child" (127) and land
+    # died here on a good branch. Anything but a last `/rc=0` (git failed, the stream was cut
+    # before the sentinel) refuses. It needs G's status to be git's own (G runs one git).
+    mapfile -d '' -t files < <(G diff -z --no-renames --name-only "$mb" "$t" && printf '/rc=0\0')
+    [[ ${#files[@]} -gt 0 && ${files[-1]} == /rc=0 ]] \
+        || die "cannot list the files ${t:0:8} changes since ${origin:+origin/}master"
+    unset 'files[-1]'
     for f in "${files[@]}"; do
         if [[ $'\n'"$slot_set"$'\n' == *$'\n'"$f"$'\n'* ]]; then
             slot_hit+="$f"$'\n'
