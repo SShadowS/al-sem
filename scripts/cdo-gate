@@ -679,7 +679,9 @@ pass_harmless_re='^(CARGO_BUILD_JOBS|ALSEM_REMOTE_GATE|NEXTEST_TEST_THREADS)$'
 # RUST_TEST_* (libtest's NOCAPTURE, SHUFFLE, TIME_*, and any later one) and
 # NEXTEST_* changes which tests run or how, so it refuses. (Nothing new is keyed:
 # a keyed name is in the context, so it would move every inputs-report key too.)
-pass_keyed_env=(RAYON_NUM_THREADS RUST_TEST_THREADS RUST_MIN_STACK TZ LANG TERM NO_COLOR FORCE_COLOR COLUMNS TMPDIR GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM)
+# CDO_GATE_TEST_GOLDENS (TLS-449): keyed, so a record made with the stand-in store never
+# lets a run without it skip a phase.
+pass_keyed_env=(RAYON_NUM_THREADS RUST_TEST_THREADS RUST_MIN_STACK TZ LANG TERM NO_COLOR FORCE_COLOR COLUMNS TMPDIR GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM CDO_GATE_TEST_GOLDENS)
 pass_is_keyed_env() { # exact names only
     local k
     for k in "${pass_keyed_env[@]}"; do [[ "$1" != "$k" ]] || return 0; done
@@ -2302,6 +2304,54 @@ source "$(dirname "$0")/build-entry" || exit 1
 clear_rewrite_switches cdo-gate || exit 1
 
 echo "cdo-gate: CDO_WS=$CDO_WS ENFORCE_CDO_WS=1"
+
+# ⟨TLS-449⟩ The CDO rendering goldens live in a private store outside any git
+# tree (owner, 2026-12-21: never in the public repo), as blobs named by their
+# sha256; the committed tests/cli-output-goldens/cdo.manifest names this tree's.
+# The store: ALSEM_CDO_GOLDENS, else beside the CDO workspace's checkout
+# (tests/common/cdo_goldens.rs, the same rule). A run with the output phase
+# FAILS here, before anything is built, when the store or any blob the
+# manifest names is missing or does not hash to its name: never a skip.
+cdo_goldens_dir() {
+    if [[ -n "${ALSEM_CDO_GOLDENS:-}" ]]; then
+        printf '%s\n' "$ALSEM_CDO_GOLDENS"
+        return 0
+    fi
+    local top
+    top=$(git -C "$CDO_WS" rev-parse --show-toplevel 2>/dev/null) || return 1
+    printf '%s\n' "$(dirname -- "$top")/$(basename -- "$top").private-goldens/cli-output/cdo"
+}
+# test-hooks: CDO_GATE_TEST_GOLDENS
+# CDO_GATE_TEST_GOLDENS=<dir> (tests with a stub cargo only): check <dir>/manifest
+# against <dir>/blobs instead of this tree's manifest and store. It cannot let a
+# real run pass without the store: the output_cdo tests read the real manifest
+# and store and fail under ENFORCE_CDO_WS=1; and land refuses any test hook.
+cdo_goldens_check() { # prints why the store fails, returns 1
+    local dir m h name got n=0
+    if [[ -n "${CDO_GATE_TEST_GOLDENS:-}" ]]; then
+        dir=$CDO_GATE_TEST_GOLDENS m=$CDO_GATE_TEST_GOLDENS/manifest
+    else
+        dir=$(cdo_goldens_dir) || { echo "the CDO workspace is not in a git checkout (set ALSEM_CDO_GOLDENS)"; return 1; }
+        m="$repo/tests/cli-output-goldens/cdo.manifest"
+    fi
+    [[ -s "$m" ]] || { echo "no manifest $m"; return 1; }
+    [[ -d "$dir/blobs" ]] || { echo "no private CDO goldens at $dir"; return 1; }
+    # `|| [[ -n $h ]]`: a last line with no newline is checked too.
+    while read -r h name || [[ -n "$h" ]]; do
+        [[ "$h" =~ ^[0-9a-f]{64}$ && -n "$name" ]] || { echo "a bad manifest line: $h $name"; return 1; }
+        got=$(sha256sum <"$dir/blobs/$h" 2>/dev/null) || { echo "$name: no blob $h in $dir"; return 1; }
+        [[ "${got:0:64}" == "$h" ]] || { echo "$name: the blob $h in $dir does not hash to its name"; return 1; }
+        n=$((n + 1))
+    done <"$m"
+    ((n > 0)) || { echo "the manifest names no golden"; return 1; }
+}
+if [[ "$only_given" != 1 || " ${only_phases[*]} " == *" output_cdo "* ]]; then
+    if ! why=$(cdo_goldens_check); then
+        echo "cdo-gate: FAILED: the private CDO goldens: $why" >&2
+        exit 1
+    fi
+    echo "cdo-gate: private CDO goldens: ${CDO_GATE_TEST_GOLDENS:-$(cdo_goldens_dir)}"
+fi
 
 # ⟨2026-10-04, test tiers⟩ The `cdo` profile (no LTO, incremental): this gate
 # checks BEHAVIOUR — counts, digests, zero ratchets — and every optimized

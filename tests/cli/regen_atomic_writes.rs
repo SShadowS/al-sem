@@ -200,6 +200,10 @@ const NOT_SWITCHES: &[(&[&str], &str)] = &[
         "build-time facts from cargo or a build script (env!, option_env!)",
     ),
     (
+        &["ALSEM_CDO_GOLDENS"],
+        "TLS-449: where the private CDO goldens store is, not a rewrite switch",
+    ),
+    (
         &[
             "PATH",
             "HOME",

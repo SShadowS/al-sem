@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (TLS-449: the CDO rendering goldens leave the public repo)
+
+- The CDO rendering goldens (analyzer output on the pinned baseline workspace) were in the
+  public repo under `tests/cli-output-goldens/cdo/`. They are removed from it. Going forward
+  they live in a private store outside any git tree, as blobs named by their sha256; the repo
+  keeps only `tests/cli-output-goldens/cdo.manifest`, one hash per golden, so each branch
+  still names its own goldens and a re-mint is a reviewable manifest diff. Earlier history is
+  left as it is (the owner's decision).
+- The store is `ALSEM_CDO_GOLDENS`, else beside the CDO workspace's checkout
+  (`<checkout>.private-goldens/cli-output/cdo`; an absolute path whose blobs folder, links
+  followed, is outside any git tree). `output_cdo`'s rendering goldens read every manifest line
+  through it and fail under `ENFORCE_CDO_WS=1` when the store or a blob is missing or altered,
+  or when the manifest names a golden no longer rendered; a re-mint writes new blobs, drops
+  those lines (never a blob) and serializes its manifest rewrites across test processes. When
+  the output phase is to run, cdo-gate checks every manifest blob before it builds anything
+  and fails, never skips. Setting `ALSEM_CDO_GOLDENS` makes a cdo-gate run write no pass
+  record (as any `ALSEM_*` setting).
+- privacy-scan refuses any file added or changed under `tests/cli-output-goldens/cdo/`, in any
+  letter case, and a file committed as that folder's own name.
+
 ### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
 
 - `branch_termination` answers "is the next statement reached". Its readers also used it for a

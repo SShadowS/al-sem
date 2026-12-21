@@ -943,23 +943,27 @@ fn cdo_stamp(ws: &std::path::Path) -> Value {
     })
 }
 
-fn goldens_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/cli-output-goldens/cdo")
-}
-
 /// Whether the CDO workspace is the one the goldens and ratchets were
 /// minted from. Under `REGEN_TEMP_GOLDENS=1` the stamp is (re)written; on
 /// drift `ENFORCE_CDO_WS=1` fails and an ungated run warns and skips.
+/// ⟨TLS-449⟩ The stamp and the goldens live in the private store
+/// ([`crate::cdo_goldens`]), named by the committed manifest; a missing
+/// store skips an ungated run and fails a gated one.
 fn stamp_matches(ws: &std::path::Path) -> bool {
-    let path = goldens_dir().join("STAMP.json");
+    let regen = crate::regen::regen_mode();
+    let Some(mut store) = crate::cdo_goldens::Store::open(ws, regen) else {
+        return false;
+    };
     let now = cdo_stamp(ws);
-    if crate::regen::regen_mode() {
-        std::fs::create_dir_all(goldens_dir()).unwrap();
-        crate::regen::write_golden(&path, serde_json::to_string_pretty(&now).unwrap() + "\n")
-            .unwrap();
+    if regen {
+        store.write(
+            "STAMP.json",
+            &(serde_json::to_string_pretty(&now).unwrap() + "\n"),
+        );
         return true;
     }
-    let minted: Value = std::fs::read_to_string(&path)
+    let minted: Value = store
+        .read("STAMP.json")
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
@@ -1220,10 +1224,11 @@ fn cdo_page_actions_take_three_lines() {
 /// Item T, the CDO rendering goldens (plan item T; spec §8.2): for each
 /// routine, the explain card, query effects, query touches, prove may-commit
 /// and writes-table (human) and the digest's summary are byte-compared with
-/// `tests/cli-output-goldens/cdo/<routine>.<call>`, pinned to the CDO input
-/// stamps (`STAMP.json`). `REGEN_TEMP_GOLDENS=1` (with `CDO_WS`) rewrites
-/// them: the next blank name, duplicate line or lost section shows up as a
-/// golden diff someone must read.
+/// the goldens `<routine>.<call>` of the private store (⟨TLS-449⟩, never in
+/// the repo: [`crate::cdo_goldens`]), pinned to the CDO input stamps
+/// (`STAMP.json`). `REGEN_TEMP_GOLDENS=1` (with `CDO_WS`) writes new blobs
+/// and their manifest lines: the next blank name, duplicate line or lost
+/// section shows up as a manifest diff whose blobs someone must read.
 #[test]
 fn cdo_rendering_goldens() {
     let Some(a) = cdo_answers() else { return };
@@ -1231,7 +1236,12 @@ fn cdo_rendering_goldens() {
         return;
     }
     let regen = crate::regen::regen_mode();
+    let mut store = crate::cdo_goldens::Store::open(&a.ws, regen)
+        .expect("stamp_matches opened this store a moment ago");
     let mut failures = Vec::new();
+    // Every golden this test renders, plus the stamp: a manifest line for any other name is
+    // stale (a renamed or removed golden).
+    let mut rendered = std::collections::BTreeSet::from(["STAMP.json".to_string()]);
     for (label, ..) in ROUTINES {
         let mut files: Vec<(String, String)> = RENDERED
             .iter()
@@ -1256,19 +1266,28 @@ fn cdo_rendering_goldens() {
             serde_json::to_string_pretty(&summary).unwrap() + "\n",
         ));
         for (name, text) in files {
-            let path = goldens_dir().join(&name);
+            rendered.insert(name.clone());
             if regen {
-                crate::regen::write_golden(&path, &text).unwrap();
+                store.write(&name, &text);
                 continue;
             }
-            match std::fs::read_to_string(&path) {
+            match store.read(&name) {
                 Ok(g) if g == text => {}
                 Ok(_) => failures.push(format!(
-                    "{name}: differs (REGEN_TEMP_GOLDENS=1 with CDO_WS rewrites it; read the diff)"
+                    "{name}: differs (REGEN_TEMP_GOLDENS=1 with CDO_WS writes a new blob and its manifest line; diff the two blobs)"
                 )),
-                Err(e) => failures.push(format!("{name}: {e}")),
+                Err(e) => failures.push(e),
             }
         }
+    }
+    if regen {
+        store.retain(|n| rendered.contains(n));
+    } else {
+        failures.extend(store.names().filter(|n| !rendered.contains(*n)).map(|n| {
+            format!(
+                "{n}: in the manifest but no longer rendered (REGEN_TEMP_GOLDENS=1 drops its line)"
+            )
+        }));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

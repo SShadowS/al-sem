@@ -221,6 +221,8 @@ impl Repo {
             // ⟨TLS-322⟩ And its cgroup hook; the mem-floor beside land states the
             // container instead (TLS-325, `Repo::scripts`).
             .env_remove("CDO_GATE_CGROUP")
+            // ⟨TLS-449⟩ And its stand-in goldens store (a test hook land refuses).
+            .env_remove("CDO_GATE_TEST_GOLDENS")
             // ⟨TLS-308⟩ And clean_env's throwaway CARGO_TARGET_DIR, a build
             // override land refuses; its gates here are stubs that build nothing.
             .env_remove("CARGO_TARGET_DIR")
