@@ -280,7 +280,7 @@ fn assert_preconditions(m: &Model) {
         let site = site_of(routine, method);
         assert!(
             m.calls
-                .edges
+                .kept_edges()
                 .iter()
                 .filter(|e| e.callsite_id == site)
                 .all(|e| e.to.is_none() && e.resolution != Resolution::Builtin),
@@ -290,7 +290,7 @@ fn assert_preconditions(m: &Model) {
     let site = site_of("MidB", "Message");
     assert!(
         m.calls
-            .edges
+            .kept_edges()
             .iter()
             .any(|e| e.callsite_id == site && e.resolution == Resolution::Builtin),
         "precondition: MidB's Message has a builtin edge"
@@ -434,7 +434,7 @@ fn cross_rules_variant_reads_a_targetless_gettable_as_unknown() {
             .unwrap_or_else(|| panic!("{routine}'s GetTable call"))
             .id;
         m.calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| &e.callsite_id == site)
             .collect::<Vec<_>>()
@@ -598,7 +598,7 @@ fn literal_reach_reads_a_mixed_site_from_the_shared_platform_set() {
     let builtin = base
         .resolved
         .calls
-        .edges
+        .kept_edges()
         .iter()
         .find(|e| e.callsite_id == site && e.resolution == Resolution::Builtin)
         .expect("precondition: MidB's Message has a builtin edge")
@@ -608,13 +608,13 @@ fn literal_reach_reads_a_mixed_site_from_the_shared_platform_set() {
     targeted.resolution = Resolution::Maybe;
     let calls = std::sync::Arc::make_mut(&mut base.resolved.calls);
     calls.platform_sites = std::sync::Arc::new(PlatformSites::of(
-        calls.edges.iter().chain(std::iter::once(&targeted)),
+        calls.kept_edges().iter().chain(std::iter::once(&targeted)),
     ));
     let m = &base.resolved;
     assert!(
         !m.calls.platform_sites.contains(&site)
             && m.calls
-                .edges
+                .kept_edges()
                 .iter()
                 .all(|e| e.callsite_id != site || e.to.is_none()),
         "precondition: the shared set drops the site; the model's edges give it no target"
@@ -660,7 +660,7 @@ fn platform_sites_drop_a_site_that_also_has_a_target() {
     assert_preconditions(&m);
     let builtin = m
         .calls
-        .edges
+        .kept_edges()
         .iter()
         .find(|e| e.resolution == Resolution::Builtin)
         .expect("precondition: a builtin edge")
@@ -743,7 +743,10 @@ fn cross_app_dependency_frame_keeps_its_builtin_guard() {
         .expect("precondition: Check's Message call")
         .id;
     assert!(
-        !m.calls.edges.iter().any(|e| &e.callsite_id == message),
+        !m.calls
+            .kept_edges()
+            .iter()
+            .any(|e| &e.callsite_id == message),
         "precondition: the cut model's edges hold none of Check's sites"
     );
     assert!(

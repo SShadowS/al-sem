@@ -81,7 +81,7 @@ use std::collections::{HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
 
-use crate::engine::l5::detector_context::DetectorContext;
+use crate::engine::l5::detector_context::{DetectorContext, SiteEdge};
 use crate::engine::l5::finding::{LooseSubject, SourceAnchor};
 use crate::engine::l5::registry::{Concern, Detector, substrate};
 use crate::program::body::features::{
@@ -216,14 +216,15 @@ pub(crate) fn record_load_points<'a>(
     }
     for cs in &routine.call_sites {
         let Some(roles) = ctx
-            .resolved_call_edge_by_callsite
-            .get(&cs.id)
+            .site_edges
+            .get(routine, cs)
+            .edge()
             .and_then(|e| e.to.as_deref())
             .and_then(|to| ctx.parameter_roles_by_routine.get(to))
         else {
             continue;
         };
-        let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+        let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
         for (i, b) in cs.argument_bindings.iter().enumerate() {
             let by_var = upgraded
                 .and_then(|u| u.get(i))
@@ -635,6 +636,28 @@ pub(crate) fn interface_member_test(
     }
 }
 
+/// ENG-835: whether code in another app may run routine `r` (of declaring `object`), so a cut
+/// model's missing dependency callers matter for it: any trigger (of an object or an extension,
+/// field triggers, actions, `OnRun`, install and upgrade triggers), an event subscriber, a member
+/// of an interface its object implements (an enum extension's value names such an object), or a
+/// routine the engine cannot place (no declaring object, an interface not in the model). A
+/// procedure only the workspace can name is not: no dependency names workspace code. Explain's
+/// `dependency-callers-not-read` gap and impact's callers read it.
+pub(crate) fn dependency_may_run_test(
+    ws: &ModelEntities,
+) -> impl Fn(Option<&ModelObject>, &ModelRoutine) -> bool + '_ {
+    let member = interface_member_test(ws);
+    move |object: Option<&ModelObject>, r: &ModelRoutine| {
+        r.kind == "trigger"
+            || r.kind == "event-subscriber"
+            || crate::program::attributes::find_attribute(&r.attributes_parsed, "EventSubscriber")
+                .is_some()
+            || object.is_none()
+            || (r.access_modifier.as_deref() != Some("local")
+                && member(object, r) != IfaceMember::No)
+    }
+}
+
 /// G-12/G-15: the table's PRIMARY KEY (first key) field NAMES, lowercased.
 /// The PK is always loaded regardless of `SetLoadFields`, so PK accesses never
 /// need load coverage (d3) and PK entry-requirements never force a wider
@@ -1015,25 +1038,27 @@ pub(crate) fn call_site_loads_with(
     var_lc: &str,
     bare_own: bool,
 ) -> bool {
-    // ENG-184 (a): inside dependency code "no edge" says nothing; the call may load what it is
-    // handed or called on. Not a bare call's own `Rec` (ENG-508, Fable r1): with no edge, a bare
-    // `Message(..)` or `Format(..)` looks the same as a table procedure. ENG-184 (b) gives
-    // dependency calls their edges; the resolved arm below then reads them.
-    if edge_unknown(ctx, cs) {
+    // ENG-184 (a), ENG-835: where the model does not keep the caller's calls (dependency code)
+    // "no edge" says nothing; the call may load what it is handed or called on. Not a bare
+    // call's own `Rec` (ENG-508, Fable r1): with no edge, a bare `Message(..)` or `Format(..)`
+    // looks the same as a table procedure. ENG-184 (b) gives dependency calls their edges; the
+    // resolved arm below then reads them.
+    let edge = ctx.site_edges.get(routine, cs);
+    if edge.not_kept() {
         return call_names(cs).any(|n| n == var_lc);
     }
     // ENG-508: a bare call to a table procedure that loads its `Rec`, and still holds it loaded at its end (sol
     // r2), loads the caller's.
     if bare_own
         && bare_call_record(routine, cs).as_deref() == Some(var_lc)
-        && let Some(callee) = receiver_procedure(ctx, cs)
+        && let Some(callee) = receiver_procedure(ctx, routine, cs)
         && receiver_name_lc(callee).is_some_and(|n| callee_loads_param_at_exit(ctx, callee, &n))
     {
         return true;
     }
     // A platform method only when no user routine of that name took the call (Fable r1 on
     // ENG-179: a user `SetTable(R)` or table `GetTable()` loads nothing).
-    let platform = !ctx.resolved_call_edge_by_callsite.contains_key(&cs.id);
+    let platform = matches!(edge, SiteEdge::None);
     if platform && set_table_target(cs).as_deref() == Some(var_lc) {
         return true;
     }
@@ -1043,26 +1068,13 @@ pub(crate) fn call_site_loads_with(
         if platform && crate::engine::record_state::call_loads_receiver(method) {
             return true;
         }
-        if let Some(callee) = receiver_procedure(ctx, cs)
+        if let Some(callee) = receiver_procedure(ctx, routine, cs)
             && receiver_name_lc(callee).is_some_and(|n| callee_loads_param(ctx, callee, &n))
         {
             return true;
         }
     }
     callee_loads_shared_arg(ctx, routine, cs, var_lc)
-}
-
-/// ENG-184 (a), in ENG-179: a call site with no resolved edge inside a dependency routine. The
-/// detectors' model keeps no call a dependency routine makes (`capability_cone`'s partition by
-/// `dep_routine_ids`), so there "no edge" is no fact: the callee may be a platform method or a
-/// user routine, and may load whatever it is handed or called on. A call site's id is
-/// `{routine_id}/cs{N}` (`ir_walk`).
-pub(crate) fn edge_unknown(ctx: &DetectorContext, cs: &PCallSite) -> bool {
-    !ctx.resolved_call_edge_by_callsite.contains_key(&cs.id)
-        && cs
-            .id
-            .rsplit_once('/')
-            .is_some_and(|(routine, _)| ctx.dep_routine_ids.contains(routine))
 }
 
 /// The variable names (lowercased) a call touches: its receiver and each argument that spells one.
@@ -1083,10 +1095,15 @@ fn call_names(cs: &PCallSite) -> impl Iterator<Item = String> + '_ {
 
 /// The resolved table procedure a member call runs ON its receiver: a routine with the seeded
 /// receiver `Rec` row, so its `rec` is the caller's record (Fable r1 on ENG-179: a callee's LOCAL
-/// named `Rec` is not).
-fn receiver_procedure<'a>(ctx: &DetectorContext<'a>, cs: &PCallSite) -> Option<&'a ModelRoutine> {
-    ctx.resolved_call_edge_by_callsite
-        .get(&cs.id)
+/// named `Rec` is not). `None` where the model does not keep `routine`'s calls (ENG-835).
+fn receiver_procedure<'a>(
+    ctx: &DetectorContext<'a>,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+) -> Option<&'a ModelRoutine> {
+    ctx.site_edges
+        .get(routine, cs)
+        .edge()
         .and_then(|e| e.to.as_deref())
         .and_then(|to| ctx.routine_by_id.get(to).copied())
         .filter(|c| receiver_name_lc(c).is_some())
@@ -1114,8 +1131,9 @@ fn callee_loads_shared_arg(
     var_lc: &str,
 ) -> bool {
     let Some(callee) = ctx
-        .resolved_call_edge_by_callsite
-        .get(&cs.id)
+        .site_edges
+        .get(routine, cs)
+        .edge()
         .and_then(|e| e.to.as_deref())
         .and_then(|to| ctx.routine_by_id.get(to))
     else {
@@ -1259,12 +1277,16 @@ fn rebinds_record_ref(ctx: &DetectorContext, routine: &ModelRoutine, v: &str) ->
         let Some(b) = c.argument_bindings.get(i) else {
             return false;
         };
-        ctx.resolved_call_edge_by_callsite
-            .get(&c.id)
-            .and_then(|e| e.to.as_deref())
-            .and_then(|to| ctx.routine_by_id.get(to))
-            .and_then(|callee| callee.parameters.get(b.parameter_index as usize))
-            .is_some_and(|p| p.is_var)
+        match ctx.site_edges.get(routine, c) {
+            // ENG-835: the callee is unknown, so it may rebind: no sharing proof.
+            SiteEdge::NotKept => true,
+            edge => edge
+                .edge()
+                .and_then(|e| e.to.as_deref())
+                .and_then(|to| ctx.routine_by_id.get(to))
+                .and_then(|callee| callee.parameters.get(b.parameter_index as usize))
+                .is_some_and(|p| p.is_var),
+        }
     };
     routine
         .var_assignments
@@ -1337,9 +1359,11 @@ fn load_summary(
                 .iter()
                 .filter(|cs| !dead.contains(cs.id.as_str()))
             {
-                // ENG-184 (a): a call in dependency code with no edge may load what it touches
-                // (not a bare call's own `Rec`: see `call_site_loads`).
-                if edge_unknown(ctx, cs) {
+                // ENG-184 (a), ENG-835: a call whose caller's calls the model does not keep
+                // (dependency code) may load what it touches (not a bare call's own `Rec`: see
+                // `call_site_loads`).
+                let edge = ctx.site_edges.get(r, cs);
+                if edge.not_kept() {
                     queue.extend(
                         call_names(cs)
                             .filter(|n| holds(r, &cs.source_anchor, n))
@@ -1348,15 +1372,14 @@ fn load_summary(
                     continue;
                 }
                 let held = |v: &str| holds(r, &cs.source_anchor, v);
-                let callee = ctx
-                    .resolved_call_edge_by_callsite
-                    .get(&cs.id)
+                let callee = edge
+                    .edge()
                     .and_then(|e| e.to.as_deref())
                     .and_then(|to| ctx.routine_by_id.get(to))
                     .filter(|c| usable(c));
                 // Platform methods only when no user routine took the call (as
                 // `call_site_loads`).
-                let platform = !ctx.resolved_call_edge_by_callsite.contains_key(&cs.id);
+                let platform = matches!(edge, SiteEdge::None);
                 if platform
                     && let Some(target) = set_table_target(cs)
                     && held(&target)
@@ -1369,7 +1392,7 @@ fn load_summary(
                 {
                     if platform && crate::engine::record_state::call_loads_receiver(method) {
                         queue.push((r.id.clone(), recv));
-                    } else if let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
+                    } else if let Some(c) = receiver_procedure(ctx, r, cs).filter(|c| usable(c))
                         && let Some(n) = receiver_name_lc(c)
                     {
                         callers
@@ -1383,7 +1406,7 @@ fn load_summary(
                 // restores the unloaded record), and only from a callee that still holds its `Rec` loaded at its
                 // end (sol r2: `Saved := Rec; Rec.Get(1); Rec := Saved;` loads nothing for its caller).
                 if let Some(own) = bare_call_record(r, cs)
-                    && let Some(c) = receiver_procedure(ctx, cs).filter(|c| usable(c))
+                    && let Some(c) = receiver_procedure(ctx, r, cs).filter(|c| usable(c))
                     && let Some(n) = receiver_name_lc(c)
                     && !reassigned_after(r, &cs.source_anchor, &own)
                 {
@@ -1442,14 +1465,16 @@ fn load_summary(
 /// only — the callee's own body is inspected directly, never its transitive
 /// callees. Every uncertainty (unresolved callee, missing body, by-value
 /// binding, unresolved binding, unknown parameter) returns `false` — the
-/// detectors keep firing.
+/// detectors keep firing; so does a call whose caller's calls the model does not keep
+/// (ENG-835: `NotKept` is an unknown callee).
 fn callee_applies_op_to_by_var_arg(
     ctx: &DetectorContext,
+    routine: &ModelRoutine,
     cs: &PCallSite,
     var_lc: &str,
     param_check: impl Fn(&ModelRoutine, &str) -> bool,
 ) -> bool {
-    let Some(edge) = ctx.resolved_call_edge_by_callsite.get(&cs.id) else {
+    let Some(edge) = ctx.site_edges.get(routine, cs).edge() else {
         return false;
     };
     let Some(to) = edge.to.as_deref() else {
@@ -1461,7 +1486,7 @@ fn callee_applies_op_to_by_var_arg(
     if !callee.body_available || callee.parse_incomplete {
         return false;
     }
-    let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+    let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
     for (i, binding) in cs.argument_bindings.iter().enumerate() {
         // The L3 binding's sourceVariableName is stored lowercased.
         if binding.source_variable_name.as_deref() != Some(var_lc) {
@@ -1667,11 +1692,120 @@ fn call_filter_event<'a>(
 /// ENG-347: the call resolved to a routine of the model (a user procedure that
 /// shares a builtin's name, as a table's `SetRecFilter(Enable: Boolean)`), so it
 /// is not the builtin.
-fn calls_a_model_routine(ctx: &DetectorContext, cs: &PCallSite) -> bool {
-    ctx.resolved_call_edge_by_callsite
-        .get(&cs.id)
+fn calls_a_model_routine(edge: SiteEdge<'_>, ctx: &DetectorContext) -> bool {
+    edge.edge()
         .and_then(|e| e.to.as_deref())
         .is_some_and(|to| ctx.routine_by_id.contains_key(to))
+}
+
+/// ENG-835: a filter event of a call whose callee is unknown (the model does not keep the
+/// caller's calls: dependency code in a cut model). Every reader of [`narrowed_at`] suppresses a
+/// finding on "narrowed" (d33, d52, the G-3 helper summaries), so only an event that may clear a
+/// filter is kept: `Reset` and `SetView('')` as written, a `Copy` or `CopyFilters` as a clear (its
+/// source may be unfiltered), `SetView(V)` with an argument other than a literal holding `WHERE` (a
+/// variable, or a literal such as `'SORTING(..)'` that replaces the filters with none) as a clear,
+/// and a call on the record that names no filter event and is not the platform's (a table method,
+/// which may `Reset`) as a reset. An event that sets one (`SetRange`, `SetFilter`, `SetRecFilter`,
+/// `SetView('WHERE(..)')`) is dropped, as is every `MarkedOnly` (marks are never on in such a
+/// routine, so none can change an answer) and a platform method that [`call_filter_event`] names
+/// no filter event for (a bare self-call is named with the full name list on this path, so a bare
+/// `SetView`, `Copy` or `CopyFilters` reaches its arm above).
+fn unknown_callee_filter_event<'a>(
+    ev: Option<FilterEvent<'a>>,
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    ctx: &DetectorContext,
+    depth: u32,
+) -> Option<FilterEvent<'a>> {
+    let arg = cs.argument_texts.first().map(|a| bare_argument(a));
+    let method = match &cs.callee {
+        PCallee::Member { method, .. } => method.as_str(),
+        PCallee::Bare { name } => name.as_str(),
+        _ => "",
+    };
+    match ev {
+        None => (!ctx.site_edges.calls().platform_sites.contains(&cs.id)
+            && table_method_may_clear(routine, cs, ctx, depth))
+        .then_some(FilterEvent::Reset),
+        Some(FilterEvent::Field(true))
+            if method.eq_fold_identifier("setview")
+                && !arg.is_some_and(|a| {
+                    a.len() > 2
+                        && a.starts_with('\'')
+                        && a.ends_with('\'')
+                        && a.fold_identifier().contains("where")
+                }) =>
+        {
+            Some(FilterEvent::Field(false))
+        }
+        // Unreachable as a result: marks are never on where calls are not kept (every
+        // `MarkedOnly(true)` there is dropped, and no record operation sets them).
+        Some(FilterEvent::Field(true) | FilterEvent::Marked(_)) => None,
+        Some(FilterEvent::CopyFrom(_)) => Some(FilterEvent::Field(false)),
+        ev => ev,
+    }
+}
+
+/// ENG-835: may the not-kept, non-platform call `cs` (on a record of `routine`, or bare on a
+/// table method's implicit self) clear that record's filters? It is a table method of the
+/// record's table when one of that name is in the model; G-17(a) finds it the same way, by
+/// name, never through the store's edges. Each such procedure's own body decides (its implicit
+/// self's last field-filter event; its own not-kept calls by this rule): one that ends clearing
+/// may clear, one that sets a filter or touches none does not. An event publisher's body is empty,
+/// as on the kept path, where a call to a model routine moves nothing. No candidate, a body not
+/// read whole, or the depth spent: it may clear.
+fn table_method_may_clear(
+    routine: &ModelRoutine,
+    cs: &PCallSite,
+    ctx: &DetectorContext,
+    depth: u32,
+) -> bool {
+    let (table_id, method) = match &cs.callee {
+        PCallee::Member { receiver, method } => {
+            let receiver = bare_argument(receiver).trim_matches('"');
+            let Some(t) = routine
+                .record_variables
+                .iter()
+                .find(|rv| rv.name.eq_fold_identifier(receiver))
+                .and_then(|rv| rv.table_id.as_deref())
+            else {
+                return true;
+            };
+            (t, method.as_str())
+        }
+        PCallee::Bare { name } if routine.object_type == "Table" => {
+            (routine.object_id.as_str(), name.as_str())
+        }
+        _ => return true,
+    };
+    if depth == 0 {
+        return true;
+    }
+    let mut found = false;
+    for callee in ctx.routine_by_id.values() {
+        if !callee.object_id.eq_fold_identifier(table_id)
+            || !matches!(callee.kind.as_str(), "procedure" | "event-publisher")
+            || !callee.name.eq_fold_identifier(method)
+        {
+            continue;
+        }
+        if !callee.body_available || callee.parse_incomplete {
+            return true;
+        }
+        let (field, _) = filter_state(
+            callee,
+            ctx,
+            &|name| names_implicit_rec(callee, name),
+            true,
+            None,
+            depth - 1,
+        );
+        if field == Some(false) {
+            return true;
+        }
+        found = true;
+    }
+    !found
 }
 
 /// How deep [`copy_source_may_filter`] follows `Copy`/`CopyFilters` sources.
@@ -1714,6 +1848,20 @@ fn narrowed_at(
     depth: u32,
     marks: bool,
 ) -> bool {
+    let (field_on, marked_on) = filter_state(routine, ctx, is_var, implicit_self, cutoff, depth);
+    field_on.unwrap_or(false) || (marks && marked_on)
+}
+
+/// [`narrowed_at`]'s two answers: whether the last field-filter event leaves the record
+/// filtered (`None`: no field-filter event at all), and whether marks are on.
+fn filter_state(
+    routine: &ModelRoutine,
+    ctx: &DetectorContext,
+    is_var: &dyn Fn(&str) -> bool,
+    implicit_self: bool,
+    cutoff: Option<&PAnchor>,
+    depth: u32,
+) -> (Option<bool>, bool) {
     let ops = routine.record_operations.iter().filter_map(|op| {
         is_var(&op.record_variable_name)
             .then(|| record_op_filter_event(op))
@@ -1721,15 +1869,25 @@ fn narrowed_at(
             .map(|ev| (&op.source_anchor, ev))
     });
     let calls = routine.call_sites.iter().filter_map(|cs| {
+        let edge = ctx.site_edges.get(routine, cs);
         let ev = match &cs.callee {
             // Parentheses only: `this.G` stays apart from a local `G` that shadows it.
             PCallee::Member { receiver, method } if is_var(bare_argument(receiver)) => {
                 call_filter_event(method, cs, implicit_self, true)
             }
-            PCallee::Bare { name } if implicit_self => call_filter_event(name, cs, true, false),
-            _ => None,
-        }?;
-        (!calls_a_model_routine(ctx, cs)).then_some((&cs.source_anchor, ev))
+            // ENG-835: with an unknown callee every name counts (an event there only ever
+            // moves toward "may clear", so ENG-347's `with X do` caveat does not apply).
+            PCallee::Bare { name } if implicit_self => {
+                call_filter_event(name, cs, true, edge.not_kept())
+            }
+            _ => return None,
+        };
+        let ev = match edge {
+            SiteEdge::NotKept => unknown_callee_filter_event(ev, routine, cs, ctx, depth)?,
+            edge if calls_a_model_routine(edge, ctx) => return None,
+            _ => ev?,
+        };
+        Some((&cs.source_anchor, ev))
     });
     let mut field: Option<(&PAnchor, FilterEvent)> = None;
     let mut marked: Option<(&PAnchor, bool)> = None;
@@ -1747,14 +1905,12 @@ fn narrowed_at(
             _ => {}
         }
     }
-    let field_on = match field {
-        Some((_, FilterEvent::Field(on))) => on,
-        Some((anchor, FilterEvent::CopyFrom(src))) => {
-            copy_source_may_filter(routine, ctx, src, anchor, depth)
-        }
+    let field_on = field.map(|(anchor, ev)| match ev {
+        FilterEvent::Field(on) => on,
+        FilterEvent::CopyFrom(src) => copy_source_may_filter(routine, ctx, src, anchor, depth),
         _ => false,
-    };
-    field_on || (marks && marked.is_some_and(|m| m.1))
+    });
+    (field_on, marked.is_some_and(|m| m.1))
 }
 
 /// ENG-347: may the source of a `Copy`/`CopyFilters` at `anchor` carry a
@@ -1863,7 +2019,7 @@ pub(crate) fn record_filtered_by_call_before(
             return true;
         }
         // G-3: by-`var` argument into a resolved callee that filters it.
-        if callee_applies_op_to_by_var_arg(ctx, cs, &var_lc, |c, p| {
+        if callee_applies_op_to_by_var_arg(ctx, routine, cs, &var_lc, |c, p| {
             callee_net_filters_param(ctx, c, p)
         }) {
             return true;
@@ -3623,7 +3779,8 @@ mod edge_unknown_tests {
     /// fails "call_site_loads in a dependency" (`call_may_load` reaches the same answer through
     /// `call_site_loads`); `param_loads` without its `edge_unknown` seed fails "param_loads in a
     /// dependency"; `call_names` without its argument arm (receiver only) fails "call_site_loads,
-    /// an argument in a dependency".
+    /// an argument in a dependency". ENG-835: `edge_unknown` is gone; the same readers take the
+    /// store's `SiteEdge::NotKept` (a cut store, `cut_calls`), proofs in the ENG-835 notes.
     #[test]
     fn a_dependency_call_with_no_edge_may_load_what_it_is_called_on() {
         let mut r = routine("dep/r", "procedure");
@@ -3638,8 +3795,9 @@ mod edge_unknown_tests {
         let routines = [r];
         for in_dependency in [false, true] {
             let mut owned = minimal_ctx(&routines, HashMap::new(), HashMap::new());
+            // ENG-835: the routine's app ("app") is a dependency of a cut store's primary app.
             if in_dependency {
-                owned.art_mut().dep_routine_ids.insert("dep/r".to_string());
+                owned.cut_calls("primary-app", Vec::new());
             }
             let ctx = owned.ctx();
             let at = if in_dependency {
@@ -3679,6 +3837,45 @@ mod edge_unknown_tests {
         }
     }
 
+    /// ENG-835: a dependency routine that hands its RecordRef `RR` to a call the store does not
+    /// keep may rebind it (the unknown callee may take it `var` and `Close` it), so the handle is
+    /// not proven shared. In the workspace (a complete store) the same call with no edge is a
+    /// platform call, which takes nothing `var`: no rebind.
+    #[test]
+    fn a_not_kept_call_given_the_record_ref_may_rebind_it() {
+        let mut r = routine("dep/rr", "procedure");
+        let mut cs = call_site("dep/rr/cs0", "Replace", vec![]);
+        cs.callee = PCallee::Member {
+            receiver: "Other".to_string(),
+            method: "Replace".to_string(),
+        };
+        cs.argument_texts = vec!["RR".to_string()];
+        cs.argument_bindings = vec![PCallArgumentBinding {
+            parameter_index: 0,
+            source_kind: "variable".into(),
+            source_variable_name: Some("RR".to_string()),
+            source_record_variable_id: None,
+            source_parameter_index: None,
+            caller_source_parameter_is_var: None,
+            source_temp_state: None,
+            argument_anchor: cs.source_anchor.clone(),
+        }];
+        r.call_sites.push(cs);
+        let routines = [r];
+        for in_dependency in [false, true] {
+            let mut owned = minimal_ctx(&routines, HashMap::new(), HashMap::new());
+            if in_dependency {
+                owned.cut_calls("primary-app", Vec::new());
+            }
+            let ctx = owned.ctx();
+            assert_eq!(
+                rebinds_record_ref(&ctx, &routines[0], "rr"),
+                in_dependency,
+                "in_dependency = {in_dependency}"
+            );
+        }
+    }
+
     /// ENG-508 (Fable r1 F1): a BARE call with no edge in a dependency table routine does not load the routine's
     /// own `Rec`: with no edge, `Message('x')` cannot be told from a table procedure, so counting it silenced real
     /// findings (`X.Describe(); X.Modify();` where the dependency's `Describe` only calls `Format`). Following
@@ -3705,7 +3902,7 @@ mod edge_unknown_tests {
         r.call_sites.push(bare.clone());
         let routines = [r];
         let mut owned = minimal_ctx(&routines, HashMap::new(), HashMap::new());
-        owned.art_mut().dep_routine_ids.insert("dep/t".to_string());
+        owned.cut_calls("primary-app", Vec::new());
         let ctx = owned.ctx();
         assert_eq!(
             bare_call_record(&routines[0], &bare).as_deref(),

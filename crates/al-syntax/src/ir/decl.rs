@@ -570,9 +570,13 @@ pub struct EnumValueDecl {
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PageControl {
     pub name: String,
-    /// Raw kind: `"part"` / `"systempart"` / `"usercontrol"`.
+    /// Raw kind: `"part"` / `"systempart"` / `"usercontrol"`, or `"visibleoverride"`: a
+    /// page extension's layout `modify(<name>)` that writes `Visible` (no `target`).
     pub kind: String,
     pub target: String,
+    /// `Visible = false` in every build (ENG-828: BC runs no trigger of such a part;
+    /// a `Visible` expression, even one that is false, runs them).
+    pub hidden: bool,
 }
 
 /// A table `field(<no>; <Name>; <Type>) { ... }` declaration. `data_type` is the raw

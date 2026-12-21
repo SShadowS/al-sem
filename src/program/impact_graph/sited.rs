@@ -52,6 +52,8 @@ pub(crate) const VIAS: &[&str] = &[
     "codeLost",
     // ENG-691: a builtin raising a platform codeunit's event.
     "platformEvent",
+    // ENG-828: a page shows another page as a `part`, which runs with it.
+    "part",
 ];
 
 /// Every route condition, in name order: a condition mask's bits, read low

@@ -79,8 +79,12 @@ pub fn prove_event_param_temps(resolved: &mut Model) {
         // FxHash (TLS-66): `complete` asks this for every call site of an object.
         // Sized up front: at most one entry per edge (a filtered `collect`
         // cannot know, so it grew and rehashed).
+        // ENG-835: at assembly, before any cut: every raise is read.
+        let all = calls
+            .all_edges()
+            .expect("event parameter temps are proved before the cross-app cut");
         let mut resolved_sites: FxHashSet<(usize, &str)> =
-            FxHashSet::with_capacity_and_hasher(calls.edges.len(), Default::default());
+            FxHashSet::with_capacity_and_hasher(all.len(), Default::default());
         // ENG-691: a builtin's platform-event edge (keyed by the builtin's call site) and a
         // test's handler edge resolve no call site to its callee and raise nothing by name.
         let by_call = |e: &&crate::program::model::calls::CallEdge| {
@@ -91,15 +95,13 @@ pub fn prove_event_param_temps(resolved: &mut Model) {
             )
         };
         resolved_sites.extend(
-            calls
-                .edges
-                .iter()
+            all.iter()
                 .filter(by_call)
                 .filter(|e| e.to.is_some())
                 .map(|e| (e.from_ix.get(), e.callsite_id.as_str())),
         );
         let mut raises: FxHashMap<&str, Vec<(usize, &str)>> = FxHashMap::default();
-        for e in calls.edges.iter().filter(by_call) {
+        for e in all.iter().filter(by_call) {
             if let Some(to) = &e.to {
                 raises
                     .entry(to.as_str())
@@ -283,7 +285,7 @@ codeunit 50892 "EI Sub"
         let other = routine("Unrelated");
         assert!(
             !m.calls
-                .edges
+                .kept_edges()
                 .iter()
                 .any(|e| e.from == other.id && e.to.is_some()),
             "precondition: the other object's OnX call is unresolved"

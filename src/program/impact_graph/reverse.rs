@@ -756,7 +756,8 @@ pub fn config_entries_of(g: &SitedGraph, kinds: &[(String, u16)]) -> HashMap<Nod
 /// XMLport's lifecycle triggers, and the same triggers of a page or report
 /// EXTENSION (a run of the base object runs them too). Not: an action's
 /// `OnAction`, a field's `OnValidate`/`OnLookup`/`OnDrillDown`, a page's
-/// record triggers (`OnInsertRecord`, …), anything a page part runs.
+/// record triggers (`OnInsertRecord`, …). A page's parts are a site of their own
+/// (`part`, ENG-828), whose page's lifecycle this rule then judges.
 #[must_use]
 pub fn object_run_reaches(g: &SitedGraph, r: NodeIx) -> bool {
     let Some(super::project::Key::Routine(id)) = g.nodes.get(r as usize) else {
@@ -800,12 +801,14 @@ pub fn run_reaches_trigger(
 ///
 /// - kept: a direct or interface call, an object run (`Codeunit.Run`,
 ///   `Page.RunModal`, a typed-variable run) and the trigger the run runs
-///   ([`object_run_reaches`]), a record operation firing a table trigger or
-///   raising its table's platform event (F1, `tableEvent`), an event
-///   publisher dispatching to its subscribers, a test running the handlers its
-///   `HandlerFunctions` binds (ENG-714, `testHandler`);
+///   ([`object_run_reaches`]), a page into the pages it shows as parts (ENG-828,
+///   `part`: they run with it, `resolver::page_part_triggers`), a record
+///   operation firing a table trigger or raising its table's platform event
+///   (F1, `tableEvent`), an event publisher dispatching to its subscribers, a
+///   test running the handlers its `HandlerFunctions` binds (ENG-714,
+///   `testHandler`);
 /// - dropped: a page's lifecycle into a trigger a user starts (an action, a
-///   field trigger, a part, a page it opens, its tables' triggers and platform
+///   field trigger, a page it opens, its tables' triggers and platform
 ///   events), a rule's edge (`declaredRunnable`, a test's runner), a background
 ///   start (F3: a new session the model's calls do not follow), every open site
 ///   and hub.
@@ -833,8 +836,10 @@ pub fn is_code_call_site(g: &SitedGraph, s: SiteIx) -> bool {
             )
         }
         Boundary::EventDispatch => site.via() == "eventFlow",
+        // ENG-828: a page's part runs with the page.
         Boundary::Lifecycle => {
-            g.routine_object(site.from).is_none() && object_run_reaches(g, site.to)
+            site.via() == "part"
+                || (g.routine_object(site.from).is_none() && object_run_reaches(g, site.to))
         }
         // A background start (F3): the started codeunit runs in its own
         // session, and the model's calls do not carry the start's edge.

@@ -297,7 +297,12 @@ pub struct DependencyArtifactL4 {
 pub fn dep_artifacts_from_model(
     x: &crate::program::model::program_calls::CrossAppProgram,
 ) -> Vec<DependencyArtifactL4> {
-    let calls = x.resolved.calls.edges.as_slice();
+    // ENG-835: the uncut model, before `cross_app_base_of` splits it: every caller's calls.
+    let calls = x
+        .resolved
+        .calls
+        .all_edges()
+        .expect("the cross-app program's calls are not cut yet");
     let events = &x.resolved.events.graph;
     x.dependency_apps
         .iter()

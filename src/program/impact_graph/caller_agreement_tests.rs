@@ -5,7 +5,8 @@
 //! detectors' caller walks) holds the code-call relation; R0's reverse walk
 //! holds the may-execute relation. On local code the first is R0 restricted to
 //! code-call sites ([`super::CodeCalls`]); the second adds the routines that
-//! open a page whose user-started triggers (an action, a part) reach the root.
+//! open a page whose user-started triggers (an action) reach the root; a part
+//! runs with its page, in both (ENG-828).
 //! Measured on CDO 2026-11-05 (`WaitForMailLimit`): solve 964 local callers,
 //! R0 1,030, R0 over code-call sites 964, the same set.
 
@@ -139,6 +140,9 @@ fn solve_callers_equal_the_reverse_walk_over_code_call_sites() {
         "CR Openers::OpenExtended",
         "CR Action Page::OnAction",
         "CR Part Page::OnOpenPage",
+        // ENG-828: a part runs with its page, a lookup page's too.
+        "CR Openers::OpenWithPart",
+        "CR Openers::OpenLookup",
     ]
     .into_iter()
     .map(String::from)
@@ -154,7 +158,7 @@ fn solve_callers_equal_the_reverse_walk_over_code_call_sites() {
     let extra: BTreeSet<&str> = all.difference(&solve).map(String::as_str).collect();
     assert_eq!(
         extra,
-        BTreeSet::from(["CR Openers::OpenAction", "CR Openers::OpenWithPart"]),
+        BTreeSet::from(["CR Openers::OpenAction"]),
         "R0's may-execute callers beyond the code-call relation"
     );
     assert!(solve.is_subset(&all));

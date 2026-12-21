@@ -58,7 +58,8 @@ use crate::program::resolve::index::{ObjectRefResolution, ResolveIndex};
 /// `implementers_for`, `interface_is_or_derives`; `unmapped_enum_implementers` by binding.
 /// 5 (ENG-651): `sets_own_symbols` ([`Query::OwnSymbols`]).
 /// 6 (ENG-691): `subscribed_platform_publishers` ([`Query::SubscribedPlatformPublishers`]).
-pub const FACADE_VERSION: u32 = 6;
+/// 7 (ENG-828): `object_ref_candidates` ([`Query::ObjectRefCandidates`]).
+pub const FACADE_VERSION: u32 = 7;
 
 /// A run of routines as resolution reads it: one candidate per routine. The
 /// declarations of a split subscriber (`program::split_decls`) are one routine
@@ -202,6 +203,13 @@ pub trait IndexReads {
         kind: ObjectKind,
         r: &ObjectRef,
     ) -> ObjectRefResolution;
+    fn object_ref_candidates(
+        &self,
+        graph: &dyn GraphReads,
+        from: ObjectNodeId,
+        kind: ObjectKind,
+        r: &ObjectRef,
+    ) -> Vec<ObjectNodeId>;
     fn resolve_object_ref_strict(
         &self,
         graph: &dyn GraphReads,
@@ -424,6 +432,15 @@ impl IndexReads for ResolveIndex {
         r: &ObjectRef,
     ) -> ObjectRefResolution {
         ResolveIndex::resolve_object_ref(self, graph.raw(Token(())), from, kind, r)
+    }
+    fn object_ref_candidates(
+        &self,
+        graph: &dyn GraphReads,
+        from: ObjectNodeId,
+        kind: ObjectKind,
+        r: &ObjectRef,
+    ) -> Vec<ObjectNodeId> {
+        ResolveIndex::object_ref_candidates(self, graph.raw(Token(())), from, kind, r)
     }
     fn resolve_object_ref_strict(
         &self,
@@ -655,6 +672,8 @@ pub enum Query {
     ObjectByNumber(AppRef, ObjectKind, i64),
     ResolveObjectRef(ObjectNodeId, ObjectKind, RefKey),
     ResolveObjectRefStrict(ObjectNodeId, ObjectKind, RefKey),
+    // ENG-828: an ambiguous part's candidate pages.
+    ObjectRefCandidates(ObjectNodeId, ObjectKind, RefKey),
     NameIsUnique(ObjectKind, String),
     UniqueObject(ObjectKind, String),
     TableExtensionsOf(String),
@@ -845,6 +864,20 @@ impl IndexReads for Recorder<'_> {
     ) -> ObjectRefResolution {
         let _g = self.note(Query::ResolveObjectRef(from.clone(), kind, RefKey::of(r)));
         IndexReads::resolve_object_ref(self.index, self.graph, from, kind, r)
+    }
+    fn object_ref_candidates(
+        &self,
+        _graph: &dyn GraphReads,
+        from: ObjectNodeId,
+        kind: ObjectKind,
+        r: &ObjectRef,
+    ) -> Vec<ObjectNodeId> {
+        let _g = self.note(Query::ObjectRefCandidates(
+            from.clone(),
+            kind,
+            RefKey::of(r),
+        ));
+        IndexReads::object_ref_candidates(self.index, self.graph, from, kind, r)
     }
     fn resolve_object_ref_strict(
         &self,

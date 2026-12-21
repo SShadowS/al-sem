@@ -283,8 +283,7 @@ are exact derivations from parsed declarations, not new dispatch resolution.
    object's node (`kind: "Object"`), or its start node for a partial start (below),
    never the entry trigger directly. The object node
    has `Trigger` edges (`via: "lifecycle"`) to: every trigger of the object and of each
-   extension of it in the program; for a page, the object nodes of its parts
-   (`ObjectNode::page_controls`), every trigger of its `SourceTable` and of that
+   extension of it in the program; for a page, every trigger of its `SourceTable` and of that
    table's extensions, that table's synthetic platform events, and its own synthetic
    platform page events; the object nodes the object's actions run through
    `RunObject`, and the `LookupPageId`/`DrillDownPageId` pages of its source table
@@ -295,6 +294,17 @@ are exact derivations from parsed declarations, not new dispatch resolution.
    and action triggers and its record's triggers; a report run fires its dataitem and
    request-page triggers. Targeting only the entry trigger would report changes to
    those triggers as uncoverable.
+
+   **Parts (ENG-828).** A page's object node also has a `Trigger` edge with `via:
+   "part"` to the object node of each page it shows as a `part` (its own layout's and
+   each extension's, `ObjectNode::page_controls`; not a `systempart` or `usercontrol`,
+   nor a part with `Visible = false`, which BC runs no trigger of, unless a page
+   extension's `modify()` of it writes `Visible`):
+   `Resolved`, or `OverApprox` with the condition `ambiguousDispatch` for each candidate
+   of a part whose page name several visible pages carry. The part's page runs with the
+   page (measured on BC 28: its run triggers run as the host's do), so the code-call
+   relation follows this edge, unlike `lifecycle` edges to pages a user opens. It was
+   a `lifecycle` edge before.
 
    **Partial starts (2026-11-14, TLS-52; owner-approved, coord
    `q-20261114T103029-2c027eca`).** A start method that runs only part of the object
@@ -549,7 +559,7 @@ arrives with Stage C.
 | `caller`, `callee` | string | node ids |
 | `kind` | `Direct` \| `Event` \| `Interface` \| `Run` \| `Trigger` | 4.3 |
 | `confidence` | `Resolved` \| `OverApprox` \| `Open` | 4.3 |
-| `via` | string | provenance: `call`, `run`, `implicitTrigger`, `eventFlow`, `interface`, `lifecycle`, `declaredRunnable`, `testHandler`, `testRunner`, `opaqueBody`, `unresolved`, `dynamic`, `dispatchingBuiltin`, `parseRecovered`, `codeLost` (additive, ENG-593: the same edge for every other routine of a program in which a file lost code to a parse error), `hubExpansion`, `backgroundStart` (additive, F3: a `Run` edge from a static background start to the started codeunit's object; the target runs in a new session or task), `clientEvent` (additive, 2026-11-06: a `Trigger` edge from a page's object node to an event trigger of one of its `usercontrol` add-ins; only a client's JavaScript raises it, so test selection must not walk it — see rule 1), `tableEvent` (additive, F1: an `Event` edge from a record operation's routine to its table's synthetic platform publisher of an event the operation raises; the publisher's `eventFlow` edges go on to the subscribers), `platformEvent` (additive, ENG-691: an `Event` edge from a builtin call's routine (`Round(x)`, `CaptionClassTranslate`, a `SetFilter` with a `%` token) to the platform codeunit's publisher of the event it raises, only when a loaded app subscribes; its `eventFlow` edges go on to the subscribers) |
+| `via` | string | provenance: `call`, `run`, `implicitTrigger`, `eventFlow`, `interface`, `lifecycle`, `declaredRunnable`, `testHandler`, `testRunner`, `opaqueBody`, `unresolved`, `dynamic`, `dispatchingBuiltin`, `parseRecovered`, `codeLost` (additive, ENG-593: the same edge for every other routine of a program in which a file lost code to a parse error), `hubExpansion`, `backgroundStart` (additive, F3: a `Run` edge from a static background start to the started codeunit's object; the target runs in a new session or task), `clientEvent` (additive, 2026-11-06: a `Trigger` edge from a page's object node to an event trigger of one of its `usercontrol` add-ins; only a client's JavaScript raises it, so test selection must not walk it — see rule 1), `tableEvent` (additive, F1: an `Event` edge from a record operation's routine to its table's synthetic platform publisher of an event the operation raises; the publisher's `eventFlow` edges go on to the subscribers), `platformEvent` (additive, ENG-691: an `Event` edge from a builtin call's routine (`Round(x)`, `CaptionClassTranslate`, a `SetFilter` with a `%` token) to the platform codeunit's publisher of the event it raises, only when a loaded app subscribes; its `eventFlow` edges go on to the subscribers), `part` (additive, ENG-828: a `Trigger` edge from a page's object node to a page it shows as a `part`, which runs with it; rule 1's "Parts") |
 | `line` | number | first call-site line in the caller's file, for engine edges |
 | `conditions` | string[] | `manualBinding`, `ambiguousDispatch`, `runTriggerGuarded`, `onTaskFailure` (additive, F3: `TaskScheduler.CreateTask`'s failure codeunit, which runs only when the task fails; the edge is `OverApprox`), `configuredDispatch` (additive, 2026-11-06: see below), `someBuilds` (additive, ENG-618: a route only some builds of its declaration have; ENG-707: also both routes of a two-reading call, a procedure missing from some builds and the platform method of its name; the edge is `OverApprox`), `ambiguousDispatch` also marks both routes of a two-reading call the argument types decide (ENG-707), `mayRaise` (additive, ENG-691: a platform event's subscriber a builtin call may run depending on runtime text, e.g. `SetFilter` with a filter that may hold a `%` token; the edge is `OverApprox`; bc-dev-mcp 0.5.0 stores `conditions` as plain strings), ...; omitted when empty |
 

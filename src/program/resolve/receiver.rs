@@ -3848,7 +3848,7 @@ fn find_page_control(
     if let Some(c) = from_object
         .page_controls
         .iter()
-        .find(|c| c.name_lc == name_lc)
+        .find(|c| c.name_lc == name_lc && c.kind != PageControlKind::VisibleOverride)
     {
         return Some(c.clone());
     }
@@ -3860,7 +3860,7 @@ fn find_page_control(
     base_page
         .page_controls
         .iter()
-        .find(|c| c.name_lc == name_lc)
+        .find(|c| c.name_lc == name_lc && c.kind != PageControlKind::VisibleOverride)
         .cloned()
 }
 
@@ -7272,16 +7272,19 @@ mod tests {
         };
         host.page_controls = vec![
             PageControlNode {
+                hidden: false,
                 name_lc: "lines".into(),
                 kind: PageControlKind::Part,
                 target: subpage_target.clone(),
             },
             PageControlNode {
+                hidden: false,
                 name_lc: "sub lines".into(),
                 kind: PageControlKind::Part,
                 target: subpage_target,
             },
             PageControlNode {
+                hidden: false,
                 name_lc: "notes".into(),
                 kind: PageControlKind::SystemPart,
                 target: ObjectRef::Name {
@@ -7290,6 +7293,7 @@ mod tests {
                 },
             },
             PageControlNode {
+                hidden: false,
                 name_lc: "myaddin".into(),
                 kind: PageControlKind::UserControl,
                 target: ObjectRef::Name {
@@ -7345,6 +7349,56 @@ mod tests {
             &routine,
             &[],
             &host,
+            &graph,
+            &index,
+            None,
+            None,
+        );
+        assert_eq!(
+            result,
+            ReceiverType::Object {
+                kind: ObjectKind::Page,
+                name_lc: "subpage".into(),
+                id: Some(subpage_id),
+            }
+        );
+    }
+
+    /// ENG-828: a page extension's `modify(Lines) { Visible = ...; }` (a
+    /// `VisibleOverride` entry named `lines`) is not the control: from the
+    /// extension, `CurrPage.Lines.Page` still resolves to the base page's part.
+    #[test]
+    fn infer_currpage_part_page_skips_a_visible_override() {
+        let (mut graph, w) = build_currpage_fixture();
+        let mut objects: Vec<ObjectNode> = graph.objects.iter().cloned().collect();
+        let ext = objects
+            .iter_mut()
+            .find(|o| o.name == "HostPageExt")
+            .unwrap();
+        ext.page_controls = vec![PageControlNode {
+            hidden: false,
+            name_lc: "lines".into(),
+            kind: PageControlKind::VisibleOverride,
+            target: ObjectRef::Name {
+                raw: String::new(),
+                normalized_lc: String::new(),
+            },
+        }];
+        let ext = ext.clone();
+        graph.obj_index = ObjectIndex::build(&objects);
+        graph.objects = objects.into();
+        let index = ResolveIndex::build(&graph);
+        let routine = build_test_routine();
+        let subpage_id = graph
+            .resolve_object(w, ObjectKind::Page, "SubPage")
+            .unwrap()
+            .id
+            .clone();
+        let result = infer_receiver_type(
+            "currpage.lines.page",
+            &routine,
+            &[],
+            &ext,
             &graph,
             &index,
             None,
@@ -7700,31 +7754,37 @@ mod tests {
         let mut host = make_object_node(w, ObjectKind::Page, "AddinHost", Some(50320), None);
         host.page_controls = vec![
             PageControlNode {
+                hidden: false,
                 name_lc: "editor".into(),
                 kind: PageControlKind::UserControl,
                 target: mk_target("CDO.Editor"),
             },
             PageControlNode {
+                hidden: false,
                 name_lc: "broken".into(),
                 kind: PageControlKind::UserControl,
                 target: mk_target("Broken.Addin"),
             },
             PageControlNode {
+                hidden: false,
                 name_lc: "shared".into(),
                 kind: PageControlKind::UserControl,
                 target: mk_target("Shared.Addin"),
             },
             PageControlNode {
+                hidden: false,
                 name_lc: "viewer".into(),
                 kind: PageControlKind::UserControl,
                 target: mk_target("WebPageViewer"),
             },
             PageControlNode {
+                hidden: false,
                 name_lc: "nope".into(),
                 kind: PageControlKind::UserControl,
                 target: mk_target("Totally.Unknown"),
             },
             PageControlNode {
+                hidden: false,
                 name_lc: "syspart".into(),
                 kind: PageControlKind::SystemPart,
                 target: mk_target("Whatever"),

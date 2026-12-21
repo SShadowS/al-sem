@@ -1481,7 +1481,10 @@ pub(crate) fn empty_output_result(
                 declared: Default::default(),
                 no_implicit_with_apps: Default::default(),
                 table_scope: None,
-                calls: Default::default(),
+                calls: std::sync::Arc::new(crate::program::model::calls::ResolvedCalls::new(
+                    Vec::new(),
+                    crate::program::model::calls::Coverage::Complete,
+                )),
                 events: Default::default(),
                 page_ui_blocked: Default::default(),
             };
@@ -1792,7 +1795,10 @@ mod tests {
             declared: Default::default(),
             no_implicit_with_apps: Default::default(),
             table_scope: None,
-            calls: Default::default(),
+            calls: std::sync::Arc::new(crate::program::model::calls::ResolvedCalls::new(
+                Vec::new(),
+                crate::program::model::calls::Coverage::Complete,
+            )),
             events: Default::default(),
             page_ui_blocked: Default::default(),
         };

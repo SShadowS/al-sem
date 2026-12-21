@@ -2455,6 +2455,7 @@ fn project_ir(
         let page_controls = if object_type == "Page" || object_type == "PageExtension" {
             o.page_controls
                 .iter()
+                .filter(|pc| pc.kind != "visibleoverride")
                 .map(|pc| ModelPageControl {
                     name: pc.name.clone(),
                     kind: match pc.kind.as_str() {
