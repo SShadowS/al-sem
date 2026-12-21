@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-444: a lane gate could delete the ref of its own live GitHub run)
+
+- `scripts/gh-gate` looked for its run by name and by master's commit just before or just after
+  the dispatch. When master moved around the dispatch, the run was on neither commit: after
+  5 minutes the gate said there was no run, deleted the run's ref (the run then failed at
+  checkout) and fell back to the gate container. The run is now found by its name alone, which
+  carries the gate's random id. Its commit is checked before a green result counts: it must be
+  origin master's at the dispatch or a later one.
+- A run list that cannot be read no longer counts as "no run": the gate keeps looking, and ends
+  red at its time cap. After a failed dispatch call it first looks for 30 s, because GitHub can
+  start the run and its answer be lost. When it ends without its run it looks once more, and
+  cancels the run if it is there by then.
+
 ### Fixed (TLS-457: every `scripts/land --gh-ci` landing failed on a skipped CI job)
 
 - TLS-442 put the job that saves the lane gates' build cache (`gate-cache`) in `ci.yml`, run

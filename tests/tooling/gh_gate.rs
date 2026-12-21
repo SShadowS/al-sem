@@ -20,6 +20,13 @@ echo "GH $*" >> "$GH_LOG"
 S=$GH_STATE
 inp() { sed -n "s/^$1=//p" "$S/inputs" 2>/dev/null; }
 master() { git -C "$BARE" rev-parse refs/heads/master; }
+# The run's commit: master's as the dispatch was taken, or GH_RUN_HEAD.
+run_head() { echo "${GH_RUN_HEAD:-$(cat "$S/run-head")}"; }
+push_master() {
+    local m; m=$(master)
+    git -C "$BARE" update-ref refs/heads/master \
+        "$(git -C "$BARE" -c user.name=x -c user.email=x@x commit-tree -p "$m" -m more "$m^{tree}")"
+}
 title() { echo "gate $(inp sha) $(inp request) $(inp nonce)"; }
 case "$1 $2" in
 "auth status") exit "${GH_AUTH_RC:-0}" ;;
@@ -29,6 +36,12 @@ case "$1 $2" in
     while [ $# -gt 0 ]; do if [ "$1" = -f ]; then echo "$2" >> "$S/inputs"; shift; fi; shift; done
     # What GitHub holds when the run starts: the pushed refs.
     git -C "$BARE" for-each-ref --format='%(refname)' refs/gate > "$S/refs-at-dispatch"
+    # GH_PUSH_MASTER: a push to master just before the run is made, and one just after.
+    [ -z "${GH_PUSH_MASTER:-}" ] || push_master
+    master > "$S/run-head"
+    [ -z "${GH_PUSH_MASTER:-}" ] || push_master
+    # GH_DISPATCH_LOST: the run is made, but the caller hears of a failure.
+    [ -z "${GH_DISPATCH_LOST:-}" ] || { echo "HTTP 502" >&2; exit 1; }
     exit 0 ;;
 "run list")
     # GH_LIST_FAILS: that many status lists fail first.
@@ -37,14 +50,21 @@ case "$1 $2" in
         [ "$n" -ge "${GH_LIST_FAILS:-0}" ] || { echo "HTTP 502" >&2; exit 1; }
         jq -n --argjson n "${GH_BUSY:-0}" '[range($n) | {status: "in_progress"}]'; exit 0 ;; esac
     if [ ! -s "$S/inputs" ] || [ -n "${GH_NORUN:-}" ]; then echo '[]'; exit 0; fi
-    jq -n --arg m "$(master)" --arg t "$(title)" '[{databaseId: 77, headSha: $m, displayTitle: $t},
+    # GH_FIND_FAILS: that many looks for the run fail first. GH_LATE: the run shows up only
+    # once its ref is gone.
+    n=$(cat "$S/looked" 2>/dev/null || echo 0); echo $((n + 1)) > "$S/looked"
+    [ "$n" -ge "${GH_FIND_FAILS:-0}" ] || { echo "HTTP 502" >&2; exit 1; }
+    # GH_EMPTY_LOOKS: that many looks show no run yet.
+    [ "$n" -ge "${GH_EMPTY_LOOKS:-0}" ] || { echo '[]'; exit 0; }
+    if [ -n "${GH_LATE:-}" ] &&[ -n "$(git -C "$BARE" for-each-ref refs/gate)" ]; then echo '[]'; exit 0; fi
+    jq -n --arg m "$(run_head)" --arg t "$(title)" '[{databaseId: 77, headSha: $m, displayTitle: $t},
         {databaseId: 78, headSha: $m, displayTitle: "gate someone else"}]' ;;
 "run view")
     case " $* " in *" --log-failed "*)
         [ -z "${GH_LOG_RC:-}" ] || exit "$GH_LOG_RC"
         printf '%s\n' "${GH_FAILED_LOG:-}"; exit 0 ;; esac
     tl=skipped; [ "$(inp request)" = task ] && tl=success
-    jq -n --arg m "$(master)" --arg t "$(title)" --arg c "${GH_CONCL-success}" --arg tl "${GH_TASKLINT:-$tl}" \
+    jq -n --arg m "$(run_head)" --arg t "$(title)" --arg c "${GH_CONCL-success}" --arg tl "${GH_TASKLINT:-$tl}" \
         --arg j "${GH_JOIN:-suite / suite-join}" \
         --argjson a "${GH_ATTEMPT:-1}" \
         '{headSha: $m, displayTitle: $t, status: "completed", conclusion: $c, url: "https://x/77", attempt: $a,
@@ -70,7 +90,7 @@ case "$1 $2" in
 "api "*)
     case "$2" in
     */actions/runs/77)
-        jq -n --arg m "$(master)" --arg t "$(title)" '{path: ".github/workflows/gate.yml", event: "workflow_dispatch",
+        jq -n --arg m "$(run_head)" --arg t "$(title)" '{path: ".github/workflows/gate.yml", event: "workflow_dispatch",
             head_branch: "master", head_sha: $m, display_title: $t, run_attempt: '"${GH_ATTEMPT:-1}"', conclusion: "success"}' \
             | jq "${GH_RUN_PATCH:-.}" ;;
     *"/actions/caches?key="*)
@@ -154,7 +174,10 @@ impl Fixture {
             &bin.join("git"),
             &format!(
                 r#"a=(); for x in "$@"; do [ "$x" = {URL:?} ] && x=$BARE; a+=("$x"); done
-case " $* " in *" push "*) echo "$*" >> "$GIT_PUSH_LOG" ;; esac
+case " $* " in *" push "*) echo "$*" >> "$GIT_PUSH_LOG" ;;
+*" fetch "*) # GIT_FETCH_FAILS: that many fetches fail first.
+    n=$(cat "$GH_STATE/fetched" 2>/dev/null || echo 0); echo $((n + 1)) > "$GH_STATE/fetched"
+    [ "$n" -ge "${{GIT_FETCH_FAILS:-0}}" ] || exit 128 ;; esac
 exec {:?} "${{a[@]}}""#,
                 real("git")
             ),
@@ -391,6 +414,145 @@ fn no_run_means_75_and_no_ref_left() {
         assert_eq!(f.gate_refs(), "", "{env:?}");
         assert_eq!(f.journals(), 0, "{env:?}");
         assert_eq!(r.receipt, None, "{env:?}");
+    }
+}
+
+/// ⟨TLS-444⟩ A run that exists is found by its name, whatever master did meanwhile, and no
+/// failed look or read makes it "no run" (75, its ref deleted under it).
+///
+/// Breaks (/work/.al-sem/tools-notes/tls444/proofs.md): find it by master's commit before
+/// the dispatch -> the push rows fail; count a failed look as "none" -> the failing-looks
+/// row fails; one try at master -> the failed-fetch row fails.
+#[test]
+fn a_run_is_found_when_master_moves_or_a_look_fails() {
+    for env in [
+        // Pushes to master just before and just after GitHub made the run (engine3's gate).
+        &[("GH_PUSH_MASTER", "1")][..],
+        &[("GH_PUSH_MASTER", "1"), ("GIT_FETCH_FAILS", "1")],
+        // The looks fail until after the 2 s in which a run must show up.
+        &[("GH_FIND_FAILS", "4")],
+        // GitHub took the dispatch, but its answer was lost and the run is not listed at once.
+        &[("GH_DISPATCH_LOST", "1"), ("GH_EMPTY_LOOKS", "1")],
+    ] {
+        let f = Fixture::new();
+        let r = f.run("run-test", env);
+        assert_eq!(r.code, Some(0), "{env:?}: {}", r.out);
+        assert!(r.receipt.is_some(), "{env:?}");
+        assert_eq!(f.state("cancelled"), "", "{env:?}");
+        assert_eq!(f.gate_refs(), "", "{env:?}");
+    }
+}
+
+/// ⟨TLS-444⟩ A green run counts only on a commit of origin's master no older than master at
+/// the dispatch; one that cannot be shown to be is red, never 75 (a run exists).
+/// Breaks: drop either `merge-base --is-ancestor` -> its row is green.
+#[test]
+fn a_run_off_master_is_red() {
+    let f = Fixture::new();
+    let old = f.master();
+    let (lane, _) = f.head();
+    // Master moves on, so `old` is a commit of master's older than the dispatch.
+    let to_master = format!("{lane}:refs/heads/master");
+    f.git(&["push", "-q", f.bare.to_str().unwrap(), &to_master]);
+    std::fs::write(f.repo.join("file.txt"), "three\n").unwrap();
+    f.git(&["commit", "-q", "-am", "never on master"]);
+    let (off, _) = f.head();
+    for env in [
+        &[("GH_RUN_HEAD", old.as_str())][..],
+        &[("GH_RUN_HEAD", off.as_str())],
+        &[("GH_PUSH_MASTER", "1"), ("GIT_FETCH_FAILS", "99")],
+    ] {
+        let r = f.run("run-test", env);
+        assert_eq!(r.code, Some(1), "{env:?}: {}", r.out);
+        assert!(
+            r.out.contains("cannot be shown to be"),
+            "{env:?}: {}",
+            r.out
+        );
+        assert_eq!(r.receipt, None, "{env:?}");
+    }
+}
+
+/// ⟨TLS-444⟩ Looks that fail for good end at the cap, red (after a dispatch that went
+/// through) or 75 (after one that failed). Break: drop the cap's line -> the first never
+/// ends (`timeout` gives 124).
+#[test]
+fn looks_that_always_fail_end() {
+    for (dispatch, code, why) in [
+        (("GH_DISPATCH_RC", "0"), 1, "could not list the runs within"),
+        (("GH_DISPATCH_RC", "1"), 75, "the dispatch failed"),
+    ] {
+        let f = Fixture::new();
+        // The stub answers a refused dispatch with no inputs; give it some, so looks fail.
+        std::fs::write(f.root.join("gh-state/inputs"), "sha=x\n").unwrap();
+        let env = [
+            dispatch,
+            ("GH_FIND_FAILS", "999"),
+            ("ALSEM_GH_GATE_TIMEOUT_S", "4"),
+        ];
+        let (sha, tree) = f.head();
+        let (receipt, count) = (f.root.join("receipt"), f.root.join("count"));
+        let gate = f.command("run-test", &sha, &tree, &receipt, &count, &env);
+        let mut cmd = crate::clean_env::command("timeout");
+        cmd.arg("40").arg(gate.get_program()).args(gate.get_args());
+        cmd.current_dir(&f.repo);
+        for (k, v) in gate.get_envs() {
+            if let Some(v) = v {
+                cmd.env(k, v);
+            }
+        }
+        let out = cmd.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(code), "{dispatch:?}: {text}");
+        assert!(text.contains(why), "{dispatch:?}: {text}");
+        assert_eq!(f.gate_refs(), "", "{dispatch:?}");
+    }
+}
+
+/// ⟨TLS-444⟩ A TERM after the dispatch and before the run is found: the ref goes, and the
+/// run that is there by then is cancelled.
+#[test]
+fn a_term_before_the_run_is_found_cancels_it() {
+    let f = Fixture::new();
+    let (sha, tree) = f.head();
+    let (receipt, count) = (f.root.join("receipt"), f.root.join("count"));
+    let mut cmd = f.command(
+        "run-test",
+        &sha,
+        &tree,
+        &receipt,
+        &count,
+        &[("GH_LATE", "1"), ("ALSEM_GH_GATE_FIND_S", "60")],
+    );
+    let mut child = cmd.spawn().unwrap();
+    let start = std::time::Instant::now();
+    while f.state("looked").is_empty() {
+        assert!(start.elapsed().as_secs() < 30, "{}", f.log("gh.log"));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+    assert_eq!(f.state("cancelled").trim(), "77");
+    assert_eq!(f.gate_refs(), "");
+}
+
+/// ⟨TLS-444⟩ A run that shows up only after the wait ended (its ref is gone) is cancelled;
+/// with none there is nothing to cancel. Break: drop cleanup's look -> nothing cancelled.
+#[test]
+fn a_run_that_shows_up_too_late_is_cancelled() {
+    for (switch, cancelled) in [("GH_LATE", "77"), ("GH_NORUN", "")] {
+        let f = Fixture::new();
+        let r = f.run("run-test", &[(switch, "1")]);
+        assert_eq!(r.code, Some(75), "{switch}: {}", r.out);
+        assert_eq!(
+            f.state("cancelled").trim(),
+            cancelled,
+            "{switch}: {}",
+            r.out
+        );
+        assert_eq!(f.gate_refs(), "", "{switch}");
     }
 }
 
