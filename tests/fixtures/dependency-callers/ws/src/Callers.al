@@ -1,4 +1,4 @@
-table 52800 "DC Log"
+table 52800 "CF Log"
 {
     fields
     {
@@ -8,32 +8,32 @@ table 52800 "DC Log"
     }
 }
 
-codeunit 52801 "DC Target"
+codeunit 52801 "CF Target"
 {
     procedure Target()
     var
-        Log: Record "DC Log";
+        Log: Record "CF Log";
     begin
         Log.Insert();
     end;
 }
 
-codeunit 52802 "DC Mid"
+codeunit 52802 "CF Mid"
 {
     procedure Step()
     var
-        T: Codeunit "DC Target";
+        T: Codeunit "CF Target";
     begin
         T.Target();
     end;
 }
 
-codeunit 52803 "DC Sub"
+codeunit 52803 "CF Sub"
 {
-    [EventSubscriber(ObjectType::Codeunit, Codeunit::"DC Engine", 'OnAfterRun', '', false, false)]
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"CF Engine", 'OnAfterRun', '', false, false)]
     local procedure HandleAfterRun()
     var
-        M: Codeunit "DC Mid";
+        M: Codeunit "CF Mid";
     begin
         M.Step();
     end;
@@ -41,43 +41,43 @@ codeunit 52803 "DC Sub"
     [EventSubscriber(ObjectType::Codeunit, Codeunit::"Workflow Response Handling", 'OnAfterPostIt', '', false, false)]
     local procedure HandleAfterPostIt()
     var
-        T: Codeunit "DC Target";
+        T: Codeunit "CF Target";
     begin
         T.Target();
     end;
 }
 
-codeunit 52804 "DC Caller"
+codeunit 52804 "CF Caller"
 {
     procedure Start()
     var
-        Engine: Codeunit "DC Engine";
+        Engine: Codeunit "CF Engine";
     begin
         Engine.Process();
     end;
 }
 
-codeunit 52805 "DC Direct"
+codeunit 52805 "CF Direct"
 {
     procedure CallTarget()
     var
-        T: Codeunit "DC Target";
+        T: Codeunit "CF Target";
     begin
         T.Target();
     end;
 }
 
-codeunit 52806 "DC Toucher"
+codeunit 52806 "CF Toucher"
 {
     procedure Touch()
     var
-        E: Record "DC Dep Entry";
+        E: Record "CF Dep Entry";
     begin
         E.Insert(true);
     end;
 }
 
-codeunit 52807 "DC Approver"
+codeunit 52807 "CF Approver"
 {
     procedure Approve()
     var
@@ -89,12 +89,12 @@ codeunit 52807 "DC Approver"
     end;
 }
 
-codeunit 52809 "DC Both"
+codeunit 52809 "CF Both"
 {
     procedure Direct()
     var
-        T: Codeunit "DC Target";
-        Engine: Codeunit "DC Engine";
+        T: Codeunit "CF Target";
+        Engine: Codeunit "CF Engine";
     begin
         T.Target();
         Engine.Process();
@@ -102,7 +102,7 @@ codeunit 52809 "DC Both"
 
     procedure Mixed()
     var
-        Engine: Codeunit "DC Engine";
+        Engine: Codeunit "CF Engine";
         Handling: Codeunit "Workflow Response Handling";
         StepInstance: Record "Workflow Step Instance";
         V: Variant;
@@ -112,11 +112,11 @@ codeunit 52809 "DC Both"
     end;
 }
 
-codeunit 52808 "DC Outer"
+codeunit 52808 "CF Outer"
 {
     procedure Outer()
     var
-        C: Codeunit "DC Caller";
+        C: Codeunit "CF Caller";
     begin
         C.Start();
     end;

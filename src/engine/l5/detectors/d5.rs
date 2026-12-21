@@ -23,9 +23,9 @@ use crate::engine::l5::finding::{
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::PLoop;
-use crate::program::body::features::{PAnchor, PCallSite, PCallee};
+use crate::program::body::features::{PAnchor, PCFNNode, PCallSite, PCallee};
 use crate::program::body::loop_row_work::{
-    Entry, GuardLeaf, RowWork, SESSION_VALUES, Step, Target, Value,
+    CmpOp, Entry, GuardLeaf, RowWork, SESSION_VALUES, Step, Target, Value,
 };
 use crate::program::model::calls::CallEdge;
 use crate::program::model::taxonomy::Resolution;
@@ -610,6 +610,13 @@ fn judge(
         if is_written(&f.name) {
             return Err("row-dependent");
         }
+        // Every row of the open set passes a leaf the filter already implies (ENG-821):
+        // `SetRange(F, X)` and `if R.F = X` adds no filter, so it is no guard.
+        if leaf_value(leaf).is_some_and(|v| {
+            pinned_value(cx, r, lp, driver, rv, &f.name).is_some_and(|p| same_literal(&p, &v))
+        }) {
+            continue;
+        }
         if filtered_before(r, lp, driver, &f.name) {
             return Err("filter-overlap");
         }
@@ -680,7 +687,7 @@ impl ValueCx<'_, '_> {
     fn invariant(&self, v: &Value, bare_field: &dyn Fn(&str) -> bool) -> bool {
         let r = self.r;
         match v {
-            Value::Const | Value::Bool(_) => true,
+            Value::Const(_) | Value::Bool(_) => true,
             Value::Var(n) => {
                 if n == self.driver_lc
                     || self.flag == Some(n.as_str())
@@ -920,6 +927,170 @@ fn argument_may_change(cx: &JudgeCx<'_>, c: &PCallSite, i: usize) -> bool {
         _ => return true,
     };
     crate::program::resolve::platform_writes::may_write_arg(method, i as u32)
+}
+
+/// The literal a guard leaf requires of its driver field: `F = X` (either side), `F` (true),
+/// `not F` (false). `None` for any other leaf, or a constant with no text (an enum value).
+fn leaf_value(leaf: &GuardLeaf) -> Option<String> {
+    let lit = |v: &Value| match v {
+        Value::Const(Some(t)) => Some(t.clone()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    };
+    match leaf {
+        GuardLeaf::Cmp {
+            lhs,
+            op: CmpOp::Eq,
+            rhs,
+        } => lit(rhs).or_else(|| lit(lhs)),
+        GuardLeaf::Truth { negated, .. } => Some((!negated).to_string()),
+        GuardLeaf::Cmp { .. } => None,
+    }
+}
+
+/// Two literals' source texts name the same value: equal text, `true`/`false` in any case.
+/// Strict on purpose: a mismatch only refuses (keeps the guard). It misses equal values written
+/// differently (`5` and `5.0`; on a Code field BC compares `'a'` and `'A'` as equal).
+fn same_literal(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    a == b
+        || ["true", "false"]
+            .iter()
+            .any(|k| a.eq_fold_identifier(k) && b.eq_fold_identifier(k))
+}
+
+/// The one value the filters before the loop pin `field` of the driver to: the last
+/// `SetRange`/`SetFilter` on it is `SetRange(F, X)` with one value, and nothing before the loop
+/// may replace, widen or move filters wholesale (`Reset`, `Copy`, `SetView`, `CopyFilters`,
+/// `SetRecFilter`, `FilterGroup`, `CopyFilter` into it, `Clear` or an assignment of the record).
+/// A `SetRange`/`SetFilter` whose field the model does not name counts as one on `field`.
+/// The pin must run on every way to the loop (no branch or loop around it that is not also
+/// around the loop), the loop must sit in no other loop (a later filter would run before its
+/// next pass), and every call between the pin and the loop must be the platform's and leave
+/// the record alone (a procedure of its table may `Reset` it).
+fn pinned_value(
+    cx: &JudgeCx<'_>,
+    r: &ModelRoutine,
+    lp: &PLoop,
+    driver: &str,
+    rv: &ModelRecordVariable,
+    field: &str,
+) -> Option<String> {
+    const WHOLESALE: [&str; 7] = [
+        "reset",
+        "copy",
+        "setview",
+        "copyfilters",
+        "setrecfilter",
+        "filtergroup",
+        "clear",
+    ];
+    let to = (lp.source_anchor.start_line, lp.source_anchor.start_column);
+    let before = |a: &PAnchor| (a.start_line, a.start_column) < to;
+    let on_driver = |n: &str| n.fold_identifier() == driver;
+    let arg_is_driver = |a: &String| a.trim().fold_identifier() == driver;
+    let wholesale = r.record_operations.iter().any(|o| {
+        before(&o.source_anchor)
+            && on_driver(&o.record_variable_name)
+            && WHOLESALE.contains(&o.op.fold_identifier().as_str())
+    }) || r.call_sites.iter().any(|c| {
+        before(&c.source_anchor)
+            && match &c.callee {
+                PCallee::Member { receiver, method } => {
+                    let m = method.fold_identifier();
+                    (on_driver(receiver) && WHOLESALE.contains(&m.as_str()))
+                        || (m == "copyfilter"
+                            && c.argument_texts.get(1).is_some_and(|a| {
+                                a.trim()
+                                    .fold_identifier()
+                                    .strip_prefix(driver)
+                                    .is_some_and(|x| x.starts_with('.'))
+                            }))
+                }
+                _ => c.argument_texts.first().is_some_and(arg_is_driver),
+            }
+    }) || r
+        .var_assignments
+        .iter()
+        .any(|a| before(&a.source_anchor) && on_driver(&a.lhs_name));
+    if wholesale {
+        return None;
+    }
+    let last = r
+        .record_operations
+        .iter()
+        .filter(|o| {
+            before(&o.source_anchor)
+                && on_driver(&o.record_variable_name)
+                && matches!(o.op.as_str(), "SetRange" | "SetFilter")
+                && o.field_arguments.as_ref().is_none_or(|fs| {
+                    fs.first()
+                        .is_none_or(|f| f.trim().trim_matches('"').eq_fold_identifier(field))
+                })
+        })
+        .max_by_key(|o| (o.source_anchor.start_line, o.source_anchor.start_column))?;
+    let value = match (last.op.as_str(), last.field_arguments.as_deref()) {
+        ("SetRange", Some([f, v])) if f.trim().trim_matches('"').eq_fold_identifier(field) => {
+            v.trim().to_string()
+        }
+        _ => return None,
+    };
+    let pin = (
+        last.source_anchor.start_line,
+        last.source_anchor.start_column,
+    );
+    if !runs_on_every_way(r.statement_tree.as_deref()?, pin, to) {
+        return None;
+    }
+    let names: Vec<String> = r
+        .record_variables
+        .iter()
+        .filter(|v| may_be_same(r, v, rv))
+        .map(|v| v.name.fold_identifier())
+        .chain([driver.to_string()])
+        .collect();
+    let named = |t: &str| {
+        let t = t.trim().fold_identifier();
+        names.iter().any(|n| {
+            t.strip_prefix(n.as_str())
+                .is_some_and(|x| x.is_empty() || x.starts_with('.'))
+        })
+    };
+    let between = |a: &PAnchor| (pin..to).contains(&(a.start_line, a.start_column));
+    let moved = r
+        .call_sites
+        .iter()
+        .filter(|c| between(&c.source_anchor))
+        .any(|c| {
+            !is_platform_call(cx, c)
+                || matches!(&c.callee, PCallee::Member { receiver, .. }
+                if named(receiver) || receiver.is_empty())
+                || c.argument_texts
+                    .iter()
+                    .enumerate()
+                    .any(|(i, a)| named(a) && argument_may_change(cx, c, i))
+        });
+    (!moved).then_some(value)
+}
+
+/// Whether a statement at `pin` runs on every way to the loop at `lp`: every node of the
+/// control tree around it (starting before it, ending after it) is around the loop too, and no
+/// loop but `lp` itself is around `lp`.
+fn runs_on_every_way(node: &PCFNNode, pin: (u32, u32), lp: (u32, u32)) -> bool {
+    if let Some((sl, sc, el, ec)) = node.source_range {
+        let around = |p: (u32, u32)| (sl, sc) < p && p < (el, ec);
+        if around(pin) && !around(lp) {
+            return false;
+        }
+        if matches!(node.kind.as_str(), "repeat" | "while" | "for" | "foreach") && around(lp) {
+            return false;
+        }
+    }
+    [&node.children, &node.else_children]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .all(|k| runs_on_every_way(k, pin, lp))
 }
 
 /// Whether the routine may have put a filter on `field` of the driver before the loop: a filter on
@@ -1332,11 +1503,12 @@ mod eng758_tests {
             ),
             "row-dependent",
         );
+        // A guard the filter contradicts (one it implies is no guard: ENG-821).
         silent(
             one(
                 "",
                 &format!(
-                    "R.SetRange(Flag, true);\n{LOOP_HEAD}if R.Flag then begin\nR.Val := 7;\nR.Modify();\nend;\n{LOOP_TAIL}"
+                    "R.SetRange(Flag, false);\n{LOOP_HEAD}if R.Flag then begin\nR.Val := 7;\nR.Modify();\nend;\n{LOOP_TAIL}"
                 ),
             ),
             "filter-overlap",
@@ -1575,6 +1747,91 @@ mod eng758_tests {
             assert_eq!((n, skips.get("filter-overlap")), (0, Some(&1)), "{before}");
         }
         silent(guarded("", "R.Sum = 1"), "field-kind");
+    }
+
+    /// ENG-821: a guard every row of the open set passes is no guard. `SetRange(F, X)` pins F to
+    /// X, so `if R.F = X` (or the flag itself for `true`) filters nothing. Every other overlap,
+    /// and a pin that something before the loop may replace or widen, stays refused.
+    #[test]
+    fn a_guard_the_filter_already_implies_is_no_guard() {
+        let guarded = |before: &str, guard: &str| {
+            one(
+                "    S: Record \"T Row\";",
+                &format!(
+                    "{before}\nif R.FindSet() then\nrepeat\nif {guard} then begin\nR.Val := 7;\nR.Modify();\nend;\nuntil R.Next() = 0;"
+                ),
+            )
+        };
+        for (before, guard) in [
+            ("R.SetRange(Flag, true);", "R.Flag"),
+            ("R.SetRange(Flag, false);", "not R.Flag"),
+            ("R.SetRange(Flag, TRUE);", "R.Flag = true"),
+            ("R.SetRange(Other, 5);", "R.Other = 5"),
+            ("R.SetRange(Other, 5);", "5 = R.Other"),
+            ("R.SetRange(Txt, 'a');", "R.Txt = 'a'"),
+            (
+                "R.SetRange(Other, 6);\nR.SetRange(Other, 5);",
+                "R.Other = 5",
+            ),
+            ("R.SetRange(Other, 5);\nR.SetRange(Val, 1);", "R.Other = 5"),
+            ("R.SetRange(Flag, true);", "R.Flag = TRUE"),
+            // Between the pin and the loop: a branch of its own, the platform's calls.
+            (
+                "R.SetRange(Other, 5);\nif S.IsEmpty() then\nexit;",
+                "R.Other = 5",
+            ),
+        ] {
+            let (n, _) = guarded(before, guard);
+            assert_eq!(n, 1, "{before} / {guard}");
+        }
+        for (before, guard) in [
+            ("R.SetRange(Flag, true);", "not R.Flag"),
+            ("R.SetRange(Other, 5);", "R.Other = 6"),
+            ("R.SetRange(Other, 5);", "R.Other <> 5"),
+            ("R.SetRange(Other, 5);", "R.Other >= 5"),
+            // A range starting at the guard's value: only one-value pins count.
+            ("R.SetRange(Other, 5, 9);", "R.Other = 5"),
+            ("R.SetFilter(Other, '5');", "R.Other = 5"),
+            (
+                "R.SetRange(Other, 5);\nR.SetRange(Other, 6);",
+                "R.Other = 5",
+            ),
+            (
+                "R.SetRange(Other, 5);\nR.SetFilter(Other, '<>0');",
+                "R.Other = 5",
+            ),
+            ("R.SetRange(Other, 5);\nR.Reset();", "R.Other = 5"),
+            ("R.SetRange(Other, 5);\nR.CopyFilters(S);", "R.Other = 5"),
+            ("R.SetRange(Other, 5);\nR.FilterGroup(2);", "R.Other = 5"),
+            ("R.SetRange(Other, 5);\nR := S;", "R.Other = 5"),
+            ("R.SetRange(Other, 5);\nClear(R);", "R.Other = 5"),
+            (
+                "R.SetRange(Status, R.Status::Open);",
+                "R.Status = R.Status::Open",
+            ),
+            // A pin that does not run on every way to the loop.
+            ("if S.IsEmpty() then\nR.SetRange(Other, 5);", "R.Other = 5"),
+            (
+                "if S.IsEmpty() then\nR.SetRange(Other, 6)\nelse\nR.SetRange(Other, 5);",
+                "R.Other = 5",
+            ),
+            (
+                "if S.FindSet() then\nrepeat\nR.SetRange(Other, 5);\nuntil S.Next() = 0;",
+                "R.Other = 5",
+            ),
+            // A call between the pin and the loop that may filter the record again.
+            ("R.SetRange(Other, 5);\nR.ApplyMine();", "R.Other = 5"),
+            ("R.SetRange(Other, 5);\nApply(R);", "R.Other = 5"),
+        ] {
+            let (n, _) = guarded(before, guard);
+            assert_eq!(n, 0, "{before} / {guard}");
+        }
+        // A loop in another loop: a filter after it runs before its next pass.
+        let (n, _) = one(
+            "    I: Integer;",
+            "R.SetRange(Other, 5);\nfor I := 1 to 2 do begin\nif R.FindSet() then\nrepeat\nif R.Other = 5 then begin\nR.Val := 7;\nR.Modify();\nend;\nuntil R.Next() = 0;\nR.SetRange(Other, 6);\nend;",
+        );
+        assert_eq!(n, 0, "outer loop");
     }
 
     #[test]

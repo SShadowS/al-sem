@@ -45,6 +45,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the patch's `Binary files a/x and b/y differ` line: a name holding " and " split that
   line wrongly. Every added or changed `.cbor`/`.cbor.gz` is decoded, also one git diffs as text.
 
+### Fixed (ENG-821: d5 and a guard the filter already makes true)
+
+- d5 stayed silent when the loop's guard tested a field the filter already fixes
+  (`SetRange(F, X)` and `if R.F = X`, or `if R.F` after `SetRange(F, true)`), although every row
+  passes the guard and ModifyAll does the same work. Such a guard is no guard now, and the fix
+  text asks for no extra filter. Only when the last filter on the field before the loop is
+  `SetRange` with one value, nothing before the loop may replace or widen the filters (`Reset`,
+  `Copy`, `SetView`, `CopyFilters`, `SetRecFilter`, `FilterGroup`, `CopyFilter` into it, `Clear`,
+  an assignment of the record), and the two literals have the same text (`true`/`false` in any
+  case). Any other overlap stays "filter-overlap". The text match only refuses: it misses equal
+  values written differently (`5` and `5.0`, `'a'` and `'A'` on a Code field).
+- On the pinned baseline workspace and the live workspace: one d5 finding added at each scope, the
+  real opportunity the ENG-758 triage named; no finding removed, no other detector moved.
+- Not covered: a guard on an enum value (`SetRange(Status, Status::Open)` and
+  `if R.Status = R.Status::Open`): ENG-824.
+
+### Changed (ENG-825: the dependency-callers test objects are named "CF ...")
+
+- The synthetic objects of `tests/fixtures/dependency-callers` and the tests that name them
+  (`cli_dependency_callers`, `dep_callers_tests`, two doc comments in `up_tests`), plus one test
+  codeunit in `cli_overload_last_ambiguities`, use the prefix `CF` instead of `DC`. The privacy
+  scan refuses an object number beside `DC`, which is on its owner list. A rename only, of the
+  same length: no column, fingerprint input of real code or golden moves.
+
 ### Added (TLS-427: `mc` in the kraken image)
 
 - `.kraken/Dockerfile` installs Midnight Commander (`mc`) in a layer of its own.
@@ -146,6 +170,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it), it waits for a turn on GitHub. It never starts a local run, and says so when neither could
   take it.
 - CLAUDE.md says so, and says what TLS-411 changed at `remote-gate`'s time cap.
+
+### Added (ENG-727: d10 sees the loop's row moved through another variable)
+
+- `d10-self-modifying-loop` reports a `Modify` through a second record variable that was given the
+  loop's current record (`R2.Get(R."No.")`, `R2 := R`, in the loop or before it) and then changed a field of the
+  key the loop walks, and a `Rename` through such a variable. `Next()` continues from the loop
+  record's own values, so the loop can meet the same record again and may not end (measured on
+  BC 28.4: a loop over 300 rows was still running after 1,500 rounds). The text names both records
+  and the field. Temporary records are not judged yet (ENG-804).
+- It stays quiet when any change of a walked key field goes behind the loop (`R2.F -= 1`, or
+  `+= 1` after `R.Ascending(false)`; `Next(1)` walks forwards), when `Init` resets the changed
+  field before the `Modify`, when the loop filters that field to one value (`SetRange(F, Value)`),
+  and after `ChangeCompany` on either record. A `Rename` stays quiet when the loop filters a primary-key field to one value,
+  or when the loop's filters are not all in view (a parameter, or a record passed to a call): the
+  renamed record may leave the filter. A rename that keeps the filtered fields and moves the others
+  ahead is not reported yet (ENG-822).
+- A loop's driver is the record of its own `Next` in the `until` (or `while`) condition, not the
+  first `Next` in its body (of two such, the first).
+- Not fixed yet: d10, on the loop's own record and through another variable alike, also reports a
+  loop whose only writing path then leaves it, so the moved row is never met again (ENG-823).
+- `R.Ascending(..)` before a loop no longer makes d10 read the loop's key as not known, so it stops
+  reporting such a loop when no field of the key changes.
 
 ### Fixed (ENG-736: d10 reads what a delete loop changes)
 
@@ -318,9 +364,6 @@ What it reports no more:
   a RecordRef, and the four header-table loops (sales, service, service contract, purchase) were
   not set-based wins: the Base Application subscribes to those tables' modify, so ModifyAll runs
   row by row there too. One of the fifteen was a real opportunity.
-- Open: d5 stays silent when the loop's guard tests a field the filter already fixes
-  (`SetRange(F, X)` and `if R.F = X`), although every row passes it and ModifyAll does the
-  same work: ENG-821.
 
 ### Changed (ENG-758)
 

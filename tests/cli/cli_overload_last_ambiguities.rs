@@ -160,7 +160,7 @@ fn a_dotnet_value_never_binds_an_al_object_or_wrapper_type() {
     assert_resolved(
         "dotnet",
         r#"codeunit 50140 TB { }
-codeunit 50141 DC
+codeunit 50141 CF
 {
     procedure Save(O: OutStream) begin end;
     procedure Save(var B: Codeunit TB) begin end;

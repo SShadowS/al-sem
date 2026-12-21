@@ -35,8 +35,10 @@ use super::features::PAnchor;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     /// A literal (text, number, date, ...) or a qualified enum/option value `X::Y`, whatever
-    /// `X` is (`R.Status::Open` is a constant, not a read of `R`).
-    Const,
+    /// `X` is (`R.Status::Open` is a constant, not a read of `R`). A literal keeps its source
+    /// text (quotes included), for matching against a filter's value (ENG-821); an enum value
+    /// or a constant built from others has none.
+    Const(Option<String>),
     /// `true` / `false`.
     Bool(bool),
     /// A bare name: a variable, a parameter, a field of the implicit `Rec`, or a call written
@@ -693,7 +695,16 @@ impl Walker<'_> {
         let e = self.unparen(v);
         match &self.file.ir.expr(e).kind {
             ExprKind::Literal(Literal::Bool(b)) => Value::Bool(*b),
-            ExprKind::Literal(_) | ExprKind::QualifiedEnum { .. } => Value::Const,
+            ExprKind::Literal(
+                Literal::Int(t)
+                | Literal::Decimal(t)
+                | Literal::Text(t)
+                | Literal::Date(t)
+                | Literal::DateTime(t)
+                | Literal::Time(t)
+                | Literal::Other(t),
+            ) => Value::Const(Some(t.clone())),
+            ExprKind::QualifiedEnum { .. } => Value::Const(None),
             ExprKind::Identifier(_) | ExprKind::QuotedIdentifier(_) => {
                 self.bare_name(e).map_or(Value::Opaque, Value::Var)
             }
@@ -709,7 +720,7 @@ impl Walker<'_> {
                 _ => Value::Opaque,
             },
             ExprKind::Unary { operand, .. } => match self.value(*operand) {
-                Value::Const | Value::Bool(_) => Value::Const,
+                Value::Const(_) | Value::Bool(_) => Value::Const(None),
                 inner => Value::Mixed(vec![inner]),
             },
             ExprKind::Binary { op, lhs, rhs } => {

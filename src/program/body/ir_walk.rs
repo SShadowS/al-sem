@@ -793,6 +793,8 @@ struct SpineCtx<'a> {
     /// is used (#14). Only a field access ON that exact expression is a write;
     /// one nested inside it (an index) is still a read.
     assign_target: Option<(ExprId, crate::program::body::features::FieldAccessKind)>,
+    /// Beside `assign_target`: [`PFieldAccess::raises`] of that write.
+    assign_raises: Option<bool>,
     /// [`IrSpine::value_labels`].
     value_labels: HashMap<ExprId, ValueLabel>,
 }
@@ -858,10 +860,7 @@ impl<'a> SpineCtx<'a> {
         {
             return;
         }
-        let access = match self.assign_target {
-            Some((t, kind)) if t == eid => kind,
-            _ => crate::program::body::features::FieldAccessKind::Read,
-        };
+        let (access, raises) = self.access_of(eid);
         let record_variable_name = frame.text.clone();
         let source_anchor = self.anchor(&self.file.ir.expr(eid).origin);
         self.implicit_field_accesses.push(PFieldAccess {
@@ -869,7 +868,41 @@ impl<'a> SpineCtx<'a> {
             field_name: name.to_string(),
             source_anchor,
             access,
+            raises,
         });
+    }
+
+    /// How the field access `eid` uses the field, and [`PFieldAccess::raises`].
+    fn access_of(
+        &self,
+        eid: ExprId,
+    ) -> (
+        crate::program::body::features::FieldAccessKind,
+        Option<bool>,
+    ) {
+        match self.assign_target {
+            Some((t, kind)) if t == eid => (kind, self.assign_raises),
+            _ => (crate::program::body::features::FieldAccessKind::Read, None),
+        }
+    }
+
+    /// [`PFieldAccess::raises`] of the compound assignment `target <op> value`. The IR keeps no
+    /// operator, so it is read from the source between the two sides.
+    fn raises(&self, target: ExprId, value: ExprId) -> Option<bool> {
+        use al_syntax::ir::Literal::{Decimal, Int};
+        let v = self.file.ir.expr(value);
+        let (ExprKind::Literal(Int(n)) | ExprKind::Literal(Decimal(n))) = &v.kind else {
+            return None;
+        };
+        if !n.parse::<f64>().is_ok_and(|n| n > 0.0) {
+            return None;
+        }
+        let from = self.file.ir.expr(target).origin.byte().end;
+        match self.source.get(from..v.origin.byte().start)?.trim() {
+            "+=" => Some(true),
+            "-=" => Some(false),
+            _ => None,
+        }
     }
 
     /// Literal text of an rhs value (legacy `literal_text_of`): boolean → lc,
@@ -1469,6 +1502,7 @@ impl<'a> SpineCtx<'a> {
                 } else {
                     FieldAccessKind::Write
                 };
+                self.assign_raises = compound.then(|| self.raises(*target, *value)).flatten();
                 self.assign_target = Some((*target, kind));
                 self.walk_expr(*target);
                 self.assign_target = None;
@@ -2034,15 +2068,13 @@ impl<'a> SpineCtx<'a> {
                         member.clone()
                     };
                     let source_anchor = self.anchor(&e.origin);
-                    let access = match self.assign_target {
-                        Some((t, kind)) if t == eid => kind,
-                        _ => crate::program::body::features::FieldAccessKind::Read,
-                    };
+                    let (access, raises) = self.access_of(eid);
                     self.field_accesses.push(PFieldAccess {
                         record_variable_name,
                         field_name,
                         source_anchor,
                         access,
+                        raises,
                     });
                 }
                 let object = *object;
@@ -2197,6 +2229,7 @@ pub fn walk_spine(
         cs_under_with: Vec::new(),
         bare_assigns: Vec::new(),
         assign_target: None,
+        assign_raises: None,
         value_labels: HashMap::new(),
     };
     if let Some(b) = routine.body {
