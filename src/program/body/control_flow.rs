@@ -13,6 +13,13 @@
 //! `Exit`/`Error` whenever we can prove the branch always leaves; `Fallthrough`
 //! is reserved for branches that genuinely MAY continue. Loops / `case` / call /
 //! op stay `Fallthrough` (the conservative default).
+//!
+//! TWO QUESTIONS (ENG-831): [`branch_termination`] answers "is the statement
+//! after this one reached?"; a body that may `break` or `continue` and else
+//! raises answers `Error` there. "Does every run into it leave the routine?" is
+//! [`leaves_routine`]'s question, and "which of its statements run on the runs
+//! that reach a given point?" is [`reaching_stmts`]'s ([`Via`]). Ask the one you
+//! mean.
 
 use super::features::PCFNNode;
 
@@ -57,6 +64,11 @@ fn else_children_of(node: &PCFNNode) -> &[PCFNNode] {
 /// terminates (recursively) makes the whole block terminate that way. If we run
 /// off the end without hitting an always-terminating statement, the body falls
 /// through.
+///
+/// "Terminates" means the next statement is never reached. A body that may
+/// `break` or `continue` first (`if C then break; Error(..)` in a loop) does
+/// not reach it either, so it terminates here; whether every run into it
+/// leaves the ROUTINE is [`leaves_routine`] (ENG-831).
 pub fn branch_termination(node: &PCFNNode) -> Termination {
     if node.kind == "block" {
         for s in children_of(node) {
@@ -132,6 +144,252 @@ pub fn may_exit(node: &PCFNNode) -> bool {
         || else_children_of(node).iter().any(may_exit)
 }
 
+/// ENG-831: which runs out of an arm reach what a reader asks about, in the loop
+/// around the arm (the innermost one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// Only one that falls through: later in the same pass of that loop (or no
+    /// loop at all).
+    Falls,
+    /// One that falls through or `continue`s: a later pass of that loop.
+    Continue,
+    /// One that falls through, `continue`s or `break`s: after that loop.
+    Any,
+}
+
+/// `stmts` with every bare `begin ... end` opened in place: a block runs as one
+/// sequence with the statements around it.
+fn flat(stmts: &[PCFNNode]) -> Vec<&PCFNNode> {
+    let mut out = Vec::with_capacity(stmts.len());
+    for s in stmts {
+        if s.kind == "block" && s.condition_leaves.is_none() {
+            out.extend(flat(children_of(s)));
+        } else {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// ENG-831: the statements of branch body `node` (a block's, nested blocks
+/// opened, or `node` itself) that may run on a run out of it that `via`
+/// admits: all of them when it may fall through ([`branch_termination`]); else
+/// those up to the last one that may `continue` (`Via::Continue`) or `break`
+/// or `continue` (`Via::Any`) the loop around it, in order ([`outcomes`]);
+/// `None` when no such run exists.
+pub fn reaching_stmts(node: &PCFNNode, via: Via) -> Option<Vec<&PCFNNode>> {
+    reaching_in(std::slice::from_ref(node), via)
+}
+
+/// [`reaching_stmts`] of the statement list `stmts` (blocks in it opened).
+pub fn reaching_in(stmts: &[PCFNNode], via: Via) -> Option<Vec<&PCFNNode>> {
+    let mut stmts = flat(stmts);
+    let Some(end) = stmts
+        .iter()
+        .position(|s| terminates(statement_termination(s)))
+    else {
+        return Some(stmts);
+    };
+    let mut last = None;
+    for (j, s) in stmts[..=end].iter().enumerate() {
+        let o = outcomes(s);
+        let leaves = match via {
+            Via::Falls => false,
+            Via::Continue => o.continues,
+            Via::Any => o.leaves_loop,
+        };
+        if leaves {
+            last = Some(j);
+        }
+        if !o.falls {
+            break;
+        }
+    }
+    let k = last?;
+    stmts.truncate(k + 1);
+    Some(stmts)
+}
+
+/// ENG-831: how every run into branch body `node` ends: [`branch_termination`],
+/// but `Fallthrough` when some run may `break` or `continue` out of it first
+/// ([`reaching_stmts`]): that run leaves the loop, or goes on to its next pass,
+/// without leaving the routine. For "is the next statement reached", ask
+/// [`branch_termination`].
+pub fn leaves_routine(node: &PCFNNode) -> Termination {
+    match reaching_stmts(node, Via::Any) {
+        Some(_) => Termination::Fallthrough,
+        None => branch_termination(node),
+    }
+}
+
+/// [`leaves_routine`] of an `if`'s else-arm; an absent else falls through.
+pub fn else_leaves_routine(node: &PCFNNode) -> Termination {
+    else_children_of(node)
+        .first()
+        .map_or(Termination::Fallthrough, leaves_routine)
+}
+
+/// ENG-831: the split of a block whose every run raises but one that may
+/// `break` or `continue` first ([`raise_split`]).
+pub struct RaiseSplit {
+    /// The statements that may run on that way out ([`reaching_stmts`]).
+    pub pre: PCFNNode,
+    /// The rest: they run only on the way to the raise, or never (`reached`).
+    pub rest: PCFNNode,
+    /// Some run reaches `rest`: the last statement of `pre` may fall through.
+    pub reached: bool,
+}
+
+/// ENG-831: block `node` split as [`RaiseSplit`] says (nested blocks opened).
+/// `None` for any other body, or when the rest is empty.
+pub fn raise_split(node: &PCFNNode) -> Option<RaiseSplit> {
+    if node.kind != "block" || branch_termination(node) != Termination::Error {
+        return None;
+    }
+    let stmts = flat(children_of(node));
+    let k = reaching_stmts(node, Via::Any)?.len();
+    if k == stmts.len() {
+        return None;
+    }
+    let part = |s: &[&PCFNNode]| PCFNNode {
+        kind: node.kind.clone(),
+        operation_id: None,
+        callsite_id: None,
+        condition_guard: None,
+        condition_leaves: None,
+        children: Some(s.iter().map(|&x| x.clone()).collect()),
+        else_children: None,
+        rare: None,
+        source_range: node.source_range,
+        flow: None,
+    };
+    Some(RaiseSplit {
+        pre: part(&stmts[..k]),
+        rest: part(&stmts[k..]),
+        reached: outcomes(stmts[k - 1]).falls,
+    })
+}
+
+/// How control can leave a CFN subtree (ENG-80, spec §4.3). A sequence goes on only
+/// through `falls`; `returns` (an `exit`), `raises` and `leaves_loop` (`break`,
+/// `continue`, consumed by the innermost loop) end it. Before, a statement that may
+/// return early was read as plain fall-through, so `if C then exit; Error('x')` read
+/// as "every path raises". ENG-831: `continues` says which of the `leaves_loop`
+/// runs `continue` (the rest `break`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Outcomes {
+    pub(crate) falls: bool,
+    pub(crate) returns: bool,
+    pub(crate) raises: bool,
+    pub(crate) leaves_loop: bool,
+    pub(crate) continues: bool,
+}
+
+impl Outcomes {
+    const FALLS: Self = Self {
+        falls: true,
+        returns: false,
+        raises: false,
+        leaves_loop: false,
+        continues: false,
+    };
+    fn or(self, o: Self) -> Self {
+        Self {
+            falls: self.falls || o.falls,
+            returns: self.returns || o.returns,
+            raises: self.raises || o.raises,
+            leaves_loop: self.leaves_loop || o.leaves_loop,
+            continues: self.continues || o.continues,
+        }
+    }
+}
+
+fn outcomes_of_list(nodes: &[PCFNNode]) -> Outcomes {
+    let mut acc = Outcomes::FALLS;
+    for n in nodes {
+        if !acc.falls {
+            break;
+        }
+        let o = outcomes(n);
+        acc = Outcomes {
+            falls: o.falls,
+            ..acc.or(Outcomes { falls: false, ..o })
+        };
+    }
+    acc
+}
+
+pub(crate) fn outcomes(node: &PCFNNode) -> Outcomes {
+    use crate::program::body::features::{FlowFact, PathHint};
+    let kids = node.children.as_deref().unwrap_or(&[]);
+    let only = |f: fn(&mut Outcomes)| {
+        let mut o = Outcomes::default();
+        f(&mut o);
+        o
+    };
+    match node.kind.as_str() {
+        "error" => only(|o| o.raises = true),
+        "exit" => only(|o| o.returns = true),
+        "break" => only(|o| o.leaves_loop = true),
+        "continue" => only(|o| {
+            o.leaves_loop = true;
+            o.continues = true;
+        }),
+        "block" | "case-branch" => outcomes_of_list(kids),
+        "if" => {
+            let branch = |b: &[_]| {
+                if b.is_empty() {
+                    Outcomes::FALLS
+                } else {
+                    outcomes_of_list(b)
+                }
+            };
+            branch(kids).or(branch(node.else_children.as_deref().unwrap_or(&[])))
+        }
+        "case" => {
+            // A `case` with no `else` branch may match nothing and fall through.
+            let all = kids
+                .iter()
+                .map(outcomes)
+                .fold(Outcomes::default(), Outcomes::or);
+            if kids.iter().any(|b| b.is_case_else()) {
+                all
+            } else {
+                all.or(Outcomes::FALLS)
+            }
+        }
+        // A `while`/`for`/`foreach` body may not run; the loop takes its body's
+        // `break`/`continue`.
+        "while" | "for" | "foreach" => Outcomes {
+            leaves_loop: false,
+            continues: false,
+            ..outcomes_of_list(kids).or(Outcomes::FALLS)
+        },
+        // A `repeat` body runs at least once; a `break`/`continue` ends the loop.
+        "repeat" => {
+            let o = outcomes_of_list(kids);
+            Outcomes {
+                falls: o.falls || o.leaves_loop,
+                leaves_loop: false,
+                continues: false,
+                ..o
+            }
+        }
+        "other" if matches!(node.path_hint(), Some(PathHint::AssertError)) => {
+            // `asserterror` traps the body's error: control goes on after it.
+            let o = outcomes_of_list(kids);
+            Outcomes {
+                falls: o.falls || o.raises,
+                raises: false,
+                ..o
+            }
+        }
+        "other" if matches!(node.flow.as_deref(), Some(FlowFact::With)) => outcomes_of_list(kids),
+        // A call, an operation, `try`, anything else: control goes on (conservative).
+        _ => Outcomes::FALLS,
+    }
+}
+
 /// The else-arm termination of an `if` node, accounting for an IMPLICIT (absent)
 /// else — which always falls through into the continuation.
 pub fn else_termination(node: &PCFNNode) -> Termination {
@@ -145,4 +403,123 @@ pub fn else_termination(node: &PCFNNode) -> Termination {
 /// (`elseChildren.length > 0`).
 pub fn has_explicit_else(node: &PCFNNode) -> bool {
     !else_children_of(node).is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(kind: &str, children: Vec<PCFNNode>) -> PCFNNode {
+        PCFNNode {
+            kind: kind.to_string(),
+            operation_id: None,
+            callsite_id: None,
+            condition_guard: None,
+            condition_leaves: None,
+            children: (!children.is_empty()).then_some(children),
+            else_children: None,
+            rare: None,
+            source_range: None,
+            flow: None,
+        }
+    }
+
+    /// ENG-831: `op; <leave>; op2; Error` where `<leave>` may `break` or `continue` (through an
+    /// `if`, a `case` arm, a nested block): the next statement is never reached
+    /// (`branch_termination` stays Error), but not every run leaves the routine
+    /// (`leaves_routine` Fallthrough), and what runs on that way out is `op; <leave>`, not
+    /// `op2`. A leave inside an inner loop, after the raise, or after an inner raise (dead) is
+    /// none. Only a `continue` reaches a later pass (`Via::Continue`), and neither reaches the
+    /// rest of the pass (`Via::Falls`). Breaks: `reaching_stmts` ignores `leaves_loop` -> the
+    /// leave cases fail; keeps scanning past a statement that does not fall through -> the `if
+    /// c then break else Error` case fails; `Via::Continue` takes `leaves_loop` -> the break
+    /// cases fail; `flat` keeps blocks -> the nested-block case fails; `reached` always true
+    /// -> the unreached case fails.
+    #[test]
+    fn a_raise_after_a_break_or_continue_leaves_the_loop_not_the_routine() {
+        let block = |v: Vec<PCFNNode>| n("block", v);
+        let err = || n("error", vec![]);
+        let op = |id: &str| {
+            let mut o = n("op", vec![]);
+            o.operation_id = Some(id.to_string());
+            o
+        };
+        let ids = |s: Option<Vec<&PCFNNode>>| {
+            s.map(|s| s.iter().map(|x| x.operation_id.clone()).collect::<Vec<_>>())
+        };
+        fn any(a: &PCFNNode) -> Option<Vec<&PCFNNode>> {
+            reaching_stmts(a, Via::Any)
+        }
+        for leave in ["break", "continue"] {
+            let in_if = n("if", vec![block(vec![n(leave, vec![])])]);
+            let in_case = n(
+                "case",
+                vec![n("case-branch", vec![block(vec![n(leave, vec![])])])],
+            );
+            let nested = block(vec![in_if.clone()]);
+            for (what, l) in [("if", in_if.clone()), ("case", in_case), ("block", nested)] {
+                let arm = block(vec![op("a"), l, op("b"), err()]);
+                assert_eq!(
+                    branch_termination(&arm),
+                    Termination::Error,
+                    "{leave} {what}"
+                );
+                assert_eq!(
+                    leaves_routine(&arm),
+                    Termination::Fallthrough,
+                    "{leave} {what}"
+                );
+                let got = ids(any(&arm));
+                assert_eq!(got, Some(vec![Some("a".into()), None]), "{leave} {what}");
+                // Only a `continue` reaches a later pass; neither the rest of this one.
+                let cont = reaching_stmts(&arm, Via::Continue).is_some();
+                assert_eq!(cont, leave == "continue", "{leave} {what}");
+                assert_eq!(reaching_stmts(&arm, Via::Falls), None, "{leave} {what}");
+            }
+            let inner = n("while", vec![block(vec![in_if.clone()])]);
+            let dead = n(
+                "if",
+                vec![block(vec![n("error", vec![]), n(leave, vec![])])],
+            );
+            for (what, arm) in [
+                ("an inner loop", block(vec![inner, err()])),
+                ("after the raise", block(vec![err(), in_if.clone()])),
+                ("after an inner raise", block(vec![dead, err()])),
+            ] {
+                assert_eq!(any(&arm), None, "{leave} in {what}");
+                assert_eq!(
+                    leaves_routine(&arm),
+                    Termination::Error,
+                    "{leave} in {what}"
+                );
+            }
+        }
+        // `if c then break else Error; b; if d then continue; Error`: nothing after the first
+        // statement runs on a non-raising run (it leaves the loop or raises), so only it reaches.
+        let mut first = n("if", vec![block(vec![n("break", vec![])])]);
+        first.else_children = Some(vec![block(vec![err()])]);
+        let cont = n("if", vec![block(vec![n("continue", vec![])])]);
+        let arm = block(vec![first, op("b"), cont, err()]);
+        assert_eq!(any(&arm).map(|s| s.len()), Some(1));
+        // ... and the rest is reached by no run (sol r2 P2).
+        assert!(!raise_split(&arm).expect("split").reached);
+        // sol r2 P1: `a; begin if c then break; u; Error end`: the inner block is opened, so
+        // `u` runs only on the way to the raise.
+        let leave = n("if", vec![block(vec![n("break", vec![])])]);
+        let arm = block(vec![op("a"), block(vec![leave, op("u"), err()])]);
+        assert_eq!(ids(any(&arm)), Some(vec![Some("a".into()), None]));
+        let s = raise_split(&arm).expect("split");
+        assert!(s.reached);
+        let rest: Vec<_> = children_of(&s.rest)
+            .iter()
+            .map(|x| x.kind.as_str())
+            .collect();
+        assert_eq!(rest, ["op", "error"]);
+        // An arm with no raise reaches whole, an empty one too, on every run.
+        for via in [Via::Falls, Via::Continue, Via::Any] {
+            let one = block(vec![op("a")]);
+            assert_eq!(ids(reaching_stmts(&one, via)), Some(vec![Some("a".into())]));
+            assert_eq!(ids(reaching_stmts(&block(vec![]), via)), Some(vec![]));
+        }
+    }
 }
