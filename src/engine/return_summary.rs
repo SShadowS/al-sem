@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use crate::program::attributes::{
     find_attribute, find_definite_attribute, has_attribute, has_definite_attribute, qualified_arg,
 };
+use crate::program::body::control_flow::outcomes;
 use crate::program::model::workspace::{ModelObject, ModelRoutine};
 
 // ---------------------------------------------------------------------------
@@ -98,117 +99,8 @@ pub(crate) struct SubtreeReach {
     pub(crate) all_error: bool,
 }
 
-/// How control can leave a CFN subtree (ENG-80, spec §4.3). A sequence goes on only
-/// through `falls`; `returns` (an `exit`), `raises` and `leaves_loop` (`break`,
-/// `continue`, consumed by the innermost loop) end it. Before, a statement that may
-/// return early was read as plain fall-through, so `if C then exit; Error('x')` read
-/// as "every path raises".
-#[derive(Debug, Clone, Copy, Default)]
-struct Outcomes {
-    falls: bool,
-    returns: bool,
-    raises: bool,
-    leaves_loop: bool,
-}
-
-impl Outcomes {
-    const FALLS: Self = Self {
-        falls: true,
-        returns: false,
-        raises: false,
-        leaves_loop: false,
-    };
-    fn or(self, o: Self) -> Self {
-        Self {
-            falls: self.falls || o.falls,
-            returns: self.returns || o.returns,
-            raises: self.raises || o.raises,
-            leaves_loop: self.leaves_loop || o.leaves_loop,
-        }
-    }
-}
-
-fn outcomes_of_list(nodes: &[crate::program::body::features::PCFNNode]) -> Outcomes {
-    let mut acc = Outcomes::FALLS;
-    for n in nodes {
-        if !acc.falls {
-            break;
-        }
-        let o = outcomes(n);
-        acc = Outcomes {
-            falls: o.falls,
-            ..acc.or(Outcomes { falls: false, ..o })
-        };
-    }
-    acc
-}
-
-fn outcomes(node: &crate::program::body::features::PCFNNode) -> Outcomes {
-    use crate::program::body::features::{FlowFact, PathHint};
-    let kids = node.children.as_deref().unwrap_or(&[]);
-    let only = |f: fn(&mut Outcomes)| {
-        let mut o = Outcomes::default();
-        f(&mut o);
-        o
-    };
-    match node.kind.as_str() {
-        "error" => only(|o| o.raises = true),
-        "exit" => only(|o| o.returns = true),
-        "break" | "continue" => only(|o| o.leaves_loop = true),
-        "block" | "case-branch" => outcomes_of_list(kids),
-        "if" => {
-            let branch = |b: &[_]| {
-                if b.is_empty() {
-                    Outcomes::FALLS
-                } else {
-                    outcomes_of_list(b)
-                }
-            };
-            branch(kids).or(branch(node.else_children.as_deref().unwrap_or(&[])))
-        }
-        "case" => {
-            // A `case` with no `else` branch may match nothing and fall through.
-            let all = kids
-                .iter()
-                .map(outcomes)
-                .fold(Outcomes::default(), Outcomes::or);
-            if kids.iter().any(|b| b.is_case_else()) {
-                all
-            } else {
-                all.or(Outcomes::FALLS)
-            }
-        }
-        // A `while`/`for`/`foreach` body may not run; the loop takes its body's
-        // `break`/`continue`.
-        "while" | "for" | "foreach" => Outcomes {
-            leaves_loop: false,
-            ..outcomes_of_list(kids).or(Outcomes::FALLS)
-        },
-        // A `repeat` body runs at least once; a `break`/`continue` ends the loop.
-        "repeat" => {
-            let o = outcomes_of_list(kids);
-            Outcomes {
-                falls: o.falls || o.leaves_loop,
-                leaves_loop: false,
-                ..o
-            }
-        }
-        "other" if matches!(node.path_hint(), Some(PathHint::AssertError)) => {
-            // `asserterror` traps the body's error: control goes on after it.
-            let o = outcomes_of_list(kids);
-            Outcomes {
-                falls: o.falls || o.raises,
-                raises: false,
-                ..o
-            }
-        }
-        "other" if matches!(node.flow.as_deref(), Some(FlowFact::With)) => outcomes_of_list(kids),
-        // A call, an operation, `try`, anything else: control goes on (conservative).
-        _ => Outcomes::FALLS,
-    }
-}
-
-/// Walk a `PCFNNode` subtree and return its reachability (ENG-80: from [`outcomes`]).
+/// Walk a `PCFNNode` subtree and return its reachability (ENG-80: from [`outcomes`],
+/// shared with ENG-831's [`crate::program::body::control_flow::reaching_stmts`]).
 /// One walker for this module and `dep_artifact_l4` (they were two al-sem ports).
 pub(crate) fn walk_subtree(node: &crate::program::body::features::PCFNNode) -> SubtreeReach {
     let o = outcomes(node);

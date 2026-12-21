@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
+
+- `branch_termination` answers "is the next statement reached". Its readers also used it for a
+  second question, "does every run into this arm leave the routine". In a loop body,
+  `if B then begin Gap(); if C then break; Error('stop'); end` never reaches the next
+  statement, but the `break` run leaves the loop without leaving the routine. So the arm read as
+  "always raises", and `Gap()` as error-only. The same held with `continue`, and with a `break`
+  inside a `case` arm or a nested block.
+- The two questions now have their own answers in `control_flow`:
+  - `branch_termination` is unchanged, and it still decides whether the code after an `if`, a
+    `case` or a bare block is reached.
+  - `reaching_stmts` gives an arm's statements that may run on the runs that reach a given
+    point (`Via`). Later in the same pass only a run that falls through gets there; a later
+    pass also takes a `continue` run; the code after the loop also takes a `break` run. So it
+    gives the statements up to the last `continue` (or `break` too, as the point needs).
+    Nested `begin ... end` blocks are opened. A `break` in an inner loop, or one after a raise,
+    does not count. It reads the same sequenced rule (`Outcomes`, moved from `return_summary`,
+    now telling `continue` from `break`) that the routine's return summary uses.
+  - `leaves_routine` and `raise_split` are built on it.
+- What moves, only for an arm that may `break` or `continue` before it raises:
+  - **Pending writes** (`collect_reaching`, `May::paths`): the arm's statements up to the last
+    `break`/`continue` count before the code after the loop (a `Commit` there, say), and those
+    up to the last `continue` count from an earlier pass: a target there runs before itself
+    (`Before::repeats`) after a `continue`, in every loop kind, and not after a `break`. Later
+    in the same pass nothing changes. The statements after the last `break`/`continue`, which
+    run only on the way to the raise, still do not count, and a may-clear among them clears
+    nothing.
+  - **Control context**: the statements up to the last `break`/`continue` get the arm's
+    context, not error-path. The rest stay error-path, or unreachable when no run gets there
+    (`if C then break else Error; Modify`). A positive IsHandled guard whose arm may `break`
+    or `continue` and else raises now guards what follows it, as `if IsHandled then exit`
+    does.
+  - **Operation order**: likewise on and off the success path. The arm's frame no longer says
+    "always terminates by error" (or by exit). The rest sits in a child frame that does, so
+    the ordering checks never pair it with what runs after the arm. They no longer pair it
+    with the arm's statements before it either, which run with it only on the raising run,
+    whose writes roll back.
+- Pending writes, for any loop that does not hold the target: a may-clear in its body opens
+  the loop's writes only when some run may reach it. Before, any may-clear written in the body
+  did, even one only inside an arm that always raises or exits.
+- On the live private workspace no finding moved, in either scope. No golden moved.
+
 ### Changed (ENG-312 step 1: a routine a page field or property may call is never "not called")
 
 - An expression outside a routine (a page field's or report column's source, a property value
