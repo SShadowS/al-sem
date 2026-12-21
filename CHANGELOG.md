@@ -61,6 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Not covered: a guard on an enum value (`SetRange(Status, Status::Open)` and
   `if R.Status = R.Status::Open`): ENG-824.
 
+### Changed (ENG-825: the dependency-callers test objects are named "CF ...")
+
+- The synthetic objects of `tests/fixtures/dependency-callers` and the tests that name them
+  (`cli_dependency_callers`, `dep_callers_tests`, two doc comments in `up_tests`), plus one test
+  codeunit in `cli_overload_last_ambiguities`, use the prefix `CF` instead of `DC`. The privacy
+  scan refuses an object number beside `DC`, which is on its owner list. A rename only, of the
+  same length: no column, fingerprint input of real code or golden moves.
+
 ### Added (TLS-427: `mc` in the kraken image)
 
 - `.kraken/Dockerfile` installs Midnight Commander (`mc`) in a layer of its own.
