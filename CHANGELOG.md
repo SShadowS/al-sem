@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
+
+- land listed each branch's changed files through a process substitution and then ran
+  `wait $!` on it. Once bash had reaped that process, `wait` said "not a child" (exit 127) and
+  land died on a good branch; which way it went depended on timing (seen in a GitHub gate run).
+  git's success now travels in the list itself as a last `/rc=0` element (no git path starts
+  with `/`, so no changed file can fake it); a list without it (git failed, or the list was cut
+  off) refuses. A new tooling test refuses `wait $!` right after a process substitution in any
+  script.
+
 ### Fixed (TLS-457: every `scripts/land --gh-ci` landing failed on a skipped CI job)
 
 - TLS-442 put the job that saves the lane gates' build cache (`gate-cache`) in `ci.yml`, run
