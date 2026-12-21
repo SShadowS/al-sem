@@ -44,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `query touches --direction up` no longer says it has no callers. The LSP's "never called"
   hint and `--analyze`'s `unused_procedure` skip it, and its lens says `references not known`
   (or `N+ references`). Code the parser lost counts the same way in `explain` and d40.
+- Finding confidence: `expression-not-followed` caps like an opaque callee, so a d1 or d3 finding
+  whose routine runs such an object drops from `likely` to `possible` (`cappedBy: ["opaque-callee"]`);
+  fingerprints, severity and titles are unchanged. The cap reads every uncertainty of the loop's
+  routine, also a run outside the loop; capping only by the loop's path is ENG-842.
 - Step 2 makes these expressions call sites.
 
 ### Fixed (ENG-312: the call graph export dropped the path from a flagged routine to the workspace)
