@@ -588,6 +588,64 @@ fn a_deleted_binary_is_no_hit() {
     assert_eq!(code, Some(0), "{text}");
 }
 
+/// ⟨TLS-449⟩ A file added or changed under tests/cli-output-goldens/cdo/ is a hit (the CDO
+/// rendering goldens live in the private store only); its manifest beside the folder, a
+/// sibling family and deleting the folder are not. Break: drop the rule -> the first
+/// assertion fails.
+#[test]
+fn a_private_cdo_golden_in_the_repo_is_a_hit() {
+    // Another case checks out into the same folder on Windows and macOS: its own fixture,
+    // since a case-insensitive disk cannot hold both spellings.
+    let upper = Fixture::new();
+    upper.commit(
+        &[("tests/cli-output-goldens/CDO/b.human.txt", b"plain text\n")],
+        "add",
+    );
+    let (code, text) = upper.scan(&[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(
+            "goldens (a private CDO golden in the repo: tests/cli-output-goldens/CDO/b.human.txt)"
+        ),
+        "{text}"
+    );
+    let f = Fixture::new();
+    f.commit(
+        &[("tests/cli-output-goldens/cdo/a.human.txt", b"plain text\n")],
+        "add",
+    );
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains(
+            "goldens (a private CDO golden in the repo: tests/cli-output-goldens/cdo/a.human.txt)"
+        ),
+        "{text}"
+    );
+    // A file committed as the folder's own name.
+    let g = Fixture::new();
+    g.commit(&[("tests/cli-output-goldens/cdo", b"x\n")], "bare");
+    let (code, text) = g.scan(&[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("goldens (a private CDO golden in the repo: tests/cli-output-goldens/cdo)"),
+        "{text}"
+    );
+    let head = crate::git::run(&f.repo, &["rev-parse", "HEAD"]);
+    let base = String::from_utf8_lossy(&head.stdout).trim().to_string();
+    let f = Fixture { base, ..f };
+    crate::git::run(&f.repo, &["rm", "-rq", "tests/cli-output-goldens/cdo"]);
+    f.commit(
+        &[
+            ("tests/cli-output-goldens/cdo.manifest", b"x\n"),
+            ("tests/cli-output-goldens/impact/b.txt", b"x\n"),
+        ],
+        "move",
+    );
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(0), "{text}");
+}
+
 /// ⟨TLS-424⟩ An empty partner list checks no partner names: the verdict line itself says so,
 /// clean or refused, and stops saying it once the list has an entry.
 #[test]

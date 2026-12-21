@@ -22,6 +22,9 @@ mod regen;
 #[path = "../common/cdo.rs"]
 mod cdo;
 
+#[path = "../common/cdo_goldens.rs"]
+mod cdo_goldens;
+
 #[path = "../common/temp_state_probe.rs"]
 mod temp_state_probe;
 

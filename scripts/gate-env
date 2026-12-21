@@ -177,7 +177,7 @@ GATE_ENV_PREFIXES = ("ALSEM_BUILD_HOST_", "ALSEM_GH_GATE_", "ALSEM_IR_CACHE", "A
 # (its prefix classifies it too). A test hook (cdo-slot's `# test-hooks:` line), so land refuses it.
 # ALSEM_DO_WS_ROOT (TLS-413): where scripts/do-ws looks for the live DO checkout; a test hook (its
 # `# test-hooks:` line), so land refuses it. No gate runs do-ws.
-GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "ALSEM_DO_WS_ROOT", "CARGO_TARGET_DIR", "CDO_SLOT_TEST_GIT_TIMEOUT_S",
+GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "ALSEM_CDO_GOLDENS", "ALSEM_DO_WS_ROOT", "CARGO_TARGET_DIR", "CDO_SLOT_TEST_GIT_TIMEOUT_S",
                   "CDO_SPEED_BUILD_LOCK_WAIT_S",
                   "CDO_SPEED_COOL_C", "CDO_SPEED_COOL_WAIT_S", "CI_STEPS_BUILD_LOCK_WAIT_S",
                   "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR",
@@ -213,6 +213,9 @@ COMPUTED_READS = {
                 "(engine switches and seams, build overrides), only to write no record and skip "
                 "nothing; with `${!v}` the values of pass_keyed_env, LC_* and CLICOLOR*, only "
                 "into the record's key. Neither changes what a phase runs",
+    "gh-gate": "TLS-447: with `compgen -e` whether any ALSEM_PRIVACY_* name is set, only to "
+               "refuse the push (the privacy scan's private-list overrides must not come from the "
+               "lane's shell); it reads no value",
     "claude-hooks/cdo-slot-guard": "TLS-256 review r3: the inherited value of a variable a script "
                                    "path names (`bash $D/run.sh`), only to read the script it may run; "
                                    "it changes what the guard reads, never a gate's result",

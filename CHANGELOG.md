@@ -60,6 +60,96 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The resolver's read facade has a new query, `object_ref_candidates` (the candidates
   `resolve_object_ref` chose among); `FACADE_VERSION` is 7.
 
+### Fixed (TLS-457: every `scripts/land --gh-ci` landing failed on a skipped CI job)
+
+- TLS-442 put the job that saves the lane gates' build cache (`gate-cache`) in `ci.yml`, run
+  only on a push to master. `land --gh-ci` dispatches `ci.yml` and requires every job of its
+  run to succeed, so the skipped job failed every landing (first: TLS-449's). The job moves to
+  its own workflow, `gate-cache.yml`, on a push to master, with the same steps and cache key;
+  land's every-job rule stays. `ci.yml` now says that none of its jobs may be skipped on an
+  event.
+
+### Security (TLS-449: the CDO rendering goldens leave the public repo)
+
+- The CDO rendering goldens (analyzer output on the pinned baseline workspace) were in the
+  public repo under `tests/cli-output-goldens/cdo/`. They are removed from it. Going forward
+  they live in a private store outside any git tree, as blobs named by their sha256; the repo
+  keeps only `tests/cli-output-goldens/cdo.manifest`, one hash per golden, so each branch
+  still names its own goldens and a re-mint is a reviewable manifest diff. Earlier history is
+  left as it is (the owner's decision).
+- The store is `ALSEM_CDO_GOLDENS`, else beside the CDO workspace's checkout
+  (`<checkout>.private-goldens/cli-output/cdo`; an absolute path whose blobs folder, links
+  followed, is outside any git tree). `output_cdo`'s rendering goldens read every manifest line
+  through it and fail under `ENFORCE_CDO_WS=1` when the store or a blob is missing or altered,
+  or when the manifest names a golden no longer rendered; a re-mint writes new blobs, drops
+  those lines (never a blob) and serializes its manifest rewrites across test processes. When
+  the output phase is to run, cdo-gate checks every manifest blob before it builds anything
+  and fails, never skips. Setting `ALSEM_CDO_GOLDENS` makes a cdo-gate run write no pass
+  record (as any `ALSEM_*` setting).
+- privacy-scan refuses any file added or changed under `tests/cli-output-goldens/cdo/`, in any
+  letter case, and a file committed as that folder's own name.
+
+### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
+
+- `branch_termination` answers "is the next statement reached". Its readers also used it for a
+  second question, "does every run into this arm leave the routine". In a loop body,
+  `if B then begin Gap(); if C then break; Error('stop'); end` never reaches the next
+  statement, but the `break` run leaves the loop without leaving the routine. So the arm read as
+  "always raises", and `Gap()` as error-only. The same held with `continue`, and with a `break`
+  inside a `case` arm or a nested block.
+- The two questions now have their own answers in `control_flow`:
+  - `branch_termination` is unchanged, and it still decides whether the code after an `if`, a
+    `case` or a bare block is reached.
+  - `reaching_stmts` gives an arm's statements that may run on the runs that reach a given
+    point (`Via`). Later in the same pass only a run that falls through gets there; a later
+    pass also takes a `continue` run; the code after the loop also takes a `break` run. So it
+    gives the statements up to the last `continue` (or `break` too, as the point needs).
+    Nested `begin ... end` blocks are opened. A `break` in an inner loop, or one after a raise,
+    does not count. It reads the same sequenced rule (`Outcomes`, moved from `return_summary`,
+    now telling `continue` from `break`) that the routine's return summary uses.
+  - `leaves_routine` and `raise_split` are built on it.
+- What moves, only for an arm that may `break` or `continue` before it raises:
+  - **Pending writes** (`collect_reaching`, `May::paths`): the arm's statements up to the last
+    `break`/`continue` count before the code after the loop (a `Commit` there, say), and those
+    up to the last `continue` count from an earlier pass: a target there runs before itself
+    (`Before::repeats`) after a `continue`, in every loop kind, and not after a `break`. Later
+    in the same pass nothing changes. The statements after the last `break`/`continue`, which
+    run only on the way to the raise, still do not count, and a may-clear among them clears
+    nothing.
+  - **Control context**: the statements up to the last `break`/`continue` get the arm's
+    context, not error-path. The rest stay error-path, or unreachable when no run gets there
+    (`if C then break else Error; Modify`). A positive IsHandled guard whose arm may `break`
+    or `continue` and else raises now guards what follows it, as `if IsHandled then exit`
+    does.
+  - **Operation order**: likewise on and off the success path. The arm's frame no longer says
+    "always terminates by error" (or by exit). The rest sits in a child frame that does, so
+    the ordering checks never pair it with what runs after the arm. They no longer pair it
+    with the arm's statements before it either, which run with it only on the raising run,
+    whose writes roll back.
+- Pending writes, for any loop that does not hold the target: a may-clear in its body opens
+  the loop's writes only when some run may reach it. Before, any may-clear written in the body
+  did, even one only inside an arm that always raises or exits.
+- On the live private workspace no finding moved, in either scope. No golden moved.
+
+### Security (TLS-447: gh-gate's privacy-override guard could let a push through with the override set)
+
+- Before a lane's push to the public repo, gh-gate refuses when an `ALSEM_PRIVACY_*` variable
+  is set, so the privacy scan reads only the real lists. The check was `env | grep -q
+  '^ALSEM_PRIVACY_'` in a script with `set -o pipefail`. `grep -q` stops reading at its first
+  match; when `env` was still writing (a large environment, as on a CI runner), `env` died of
+  SIGPIPE, the pipeline read 141, and the refusal was skipped. So the guard failed open exactly
+  when the variable WAS set: 15 of 300 tries (about 5 %) with a 64 KB environment, and once in
+  a gate run on GitHub. It now asks the shell itself (`compgen -e`), with no pipe, and refuses
+  too when that check cannot run.
+- The same shape fixed elsewhere: build-host's refusal of an assume-unchanged or skip-worktree
+  entry (`git ls-files -v | grep -q`, which a long index listing could cut the same way, and
+  which had no test), ci-steps' check for the Windows target, kraken-setup's plugin check, and
+  do-ws's version read. Each now reads the value whole first. build-host matches in bash and
+  refuses when git cannot list the index; ci-steps refuses when rustup fails.
+- A new lint (`tests/tooling/pipe_lint.rs`) refuses, in any script that sets pipefail, a pipe
+  into `grep -q` and a pipe into `head` whose status is read. Its only exceptions are two
+  cdo-slot sites, which TLS-448 fixes in a landing of its own (cdo-slot's two-step rule).
+
 ### Changed (ENG-312 step 1: a routine a page field or property may call is never "not called")
 
 - An expression outside a routine (a page field's or report column's source, a property value

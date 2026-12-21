@@ -108,6 +108,11 @@ jobs:
       - name: No gate reads CHANGELOG.md or docs/ prose
         run: scripts/ci-steps gate-inert
 
+  # TLS-457: no job here may be skipped on some event: `scripts/land --gh-ci` dispatches this
+  # workflow and requires every job of the run to succeed (TLS-442's push-only `gate-cache`
+  # job was skipped there and failed every landing). The cache for gate.yml's task-lint is
+  # saved by gate-cache.yml.
+
   # TLS-240: Windows-gated code (build-and-deploy.yml ships it) never compiles in
   # the Linux lint; the shipped passes are cross-checked for Windows here, with
   # MinGW for the grammar's C. macOS-only code: the `lint-macos` job.

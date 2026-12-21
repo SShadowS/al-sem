@@ -29,7 +29,8 @@
 //!    + all conditionLeaves + error/exit leaves reset it to false.
 
 use super::control_flow::{
-    Termination, branch_termination, else_termination, has_explicit_else, may_exit, terminates,
+    Termination, branch_termination, else_leaves_routine, else_termination, has_explicit_else,
+    leaves_routine, may_exit, raise_split, terminates,
 };
 use super::features::{PCFNNode, PCallSite, PFeatures, POperationSite};
 use serde::{Deserialize, Serialize};
@@ -333,10 +334,17 @@ fn walk_if_node(
         .map(branch_termination)
         .unwrap_or(Termination::Fallthrough);
     let else_term = else_termination(node);
+    // ENG-831: the arms' frames and success path ask whether every run into them
+    // leaves the routine; the continuation asks only whether it is reached.
+    let then_leaves = then_body
+        .as_ref()
+        .map(leaves_routine)
+        .unwrap_or(Termination::Fallthrough);
+    let else_leaves = else_leaves_routine(node);
 
     // Single-arm error-only guard (no explicit else, then=error): body is
     // error-path (onSuccessPath=false), continuation unchanged.
-    if !has_explicit_else(node) && then_term == Termination::Error {
+    if !has_explicit_else(node) && then_leaves == Termination::Error {
         if let Some(then_body) = then_body {
             let then_frame_id = push_frame(
                 result,
@@ -354,9 +362,9 @@ fn walk_if_node(
 
     // then-arm.
     if let Some(then_body) = then_body {
-        let then_always = terminates(then_term);
+        let then_always = terminates(then_leaves);
         let then_by = if then_always {
-            termination_kind(then_term)
+            termination_kind(then_leaves)
         } else {
             None
         };
@@ -369,19 +377,25 @@ fn walk_if_node(
                 by: then_by,
             }),
         );
-        let then_on_success = if then_term != Termination::Error {
+        let then_on_success = if then_leaves != Termination::Error {
             on_success_path
         } else {
             false
         };
-        collect_node(&then_body, then_frame_id, then_on_success, false, result);
+        collect_arm(
+            &then_body,
+            then_frame_id,
+            "if-then",
+            then_on_success,
+            result,
+        );
     }
 
     // else-arm (explicit only).
     if let Some(else_body) = else_body {
-        let else_always = terminates(else_term);
+        let else_always = terminates(else_leaves);
         let else_by = if else_always {
-            termination_kind(else_term)
+            termination_kind(else_leaves)
         } else {
             None
         };
@@ -394,12 +408,18 @@ fn walk_if_node(
                 by: else_by,
             }),
         );
-        let else_on_success = if else_term != Termination::Error {
+        let else_on_success = if else_leaves != Termination::Error {
             on_success_path
         } else {
             false
         };
-        collect_node(&else_body, else_frame_id, else_on_success, false, result);
+        collect_arm(
+            &else_body,
+            else_frame_id,
+            "if-else",
+            else_on_success,
+            result,
+        );
     }
 
     // Continuation reachable iff at least one arm falls through.
@@ -424,9 +444,8 @@ fn walk_case_node(
 
     for branch in children_of(node) {
         let body = children_of(branch).first();
-        let term = body
-            .map(branch_termination)
-            .unwrap_or(Termination::Fallthrough);
+        // ENG-831: whether every run into the arm leaves the routine.
+        let term = body.map(leaves_routine).unwrap_or(Termination::Fallthrough);
         let always = terminates(term);
         let by = if always { termination_kind(term) } else { None };
 
@@ -445,7 +464,13 @@ fn walk_case_node(
             false
         };
         for child in children_of(branch) {
-            collect_node(child, branch_frame_id, branch_on_success, false, result);
+            collect_arm(
+                child,
+                branch_frame_id,
+                "case-branch",
+                branch_on_success,
+                result,
+            );
         }
     }
 }
@@ -504,6 +529,36 @@ fn walk_loop_node(
 // ============================================================================
 // Node collector
 // ============================================================================
+
+/// Collect branch body `body` in frame `frame_id` (of kind `kind`); ENG-831: what
+/// runs only on the way to its raise, after the last `break`/`continue`
+/// ([`raise_split`]), is off the success path, in a child frame of the same kind
+/// that always terminates by error, so no reader pairs it with what runs after
+/// the arm (`ordering::may_co_execute`).
+fn collect_arm(
+    body: &PCFNNode,
+    frame_id: i64,
+    kind: &str,
+    on_success_path: bool,
+    result: &mut OrderWalkResult,
+) {
+    match raise_split(body) {
+        Some(s) => {
+            collect_node(&s.pre, frame_id, on_success_path, false, result);
+            let rest_frame_id = push_frame(
+                result,
+                frame_id,
+                kind,
+                Some(BranchInfo {
+                    always_terminates: true,
+                    by: Some("error".to_string()),
+                }),
+            );
+            collect_node(&s.rest, rest_frame_id, false, false, result);
+        }
+        None => collect_node(body, frame_id, on_success_path, false, result),
+    }
+}
 
 /// Collect all ids in a node tree at the given frame + success state.
 ///

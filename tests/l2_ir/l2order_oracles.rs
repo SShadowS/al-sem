@@ -436,6 +436,69 @@ fn root_op_after_case_exit_arm_does_not_dominate() {
 // onSuccessPath — exit-arm = true, error-arm = false, unreachable = false
 // ===========================================================================
 
+/// ENG-831: a loop arm whose `Error` comes after `if c then break` (or
+/// `continue`) does not always raise, so its Modify (line 8) is on the success
+/// path and its frame is not "always terminates by error"; its Delete (line 11)
+/// runs only on the way to the raise: off the success path. The same as a
+/// `case` branch (lines 23 and 26). The Delete sits in a child frame of the
+/// arm's that always terminates by error. Breaks: the arms' frames from
+/// `branch_termination` -> lines 8 and 23 fail; no `raise_split` -> lines 11
+/// and 26 fail; the rest in the arm's frame -> its frame check fails.
+#[test]
+fn a_break_or_continue_before_an_error_in_a_loop_arm_is_on_the_success_path() {
+    for leave in ["break", "continue"] {
+        let src = format!(
+            "codeunit 50100 A\n{{\n    procedure P(var Cust: Record Customer; b: Boolean; c: Boolean; i: Integer)\n    begin\n        for i := 1 to 3 do begin\n            if b then begin\n                Cust.Find();\n                Cust.Modify();\n                if c then\n                    {leave};\n                Cust.Delete();\n                Error('stop');\n            end;\n        end;\n    end;\n\n    procedure Q(var Cust: Record Customer; c: Boolean; i: Integer)\n    begin\n        for i := 1 to 3 do\n            case i of\n                1:\n                    begin\n                        Cust.Modify();\n                        if c then\n                            {leave};\n                        Cust.Delete();\n                        Error('x');\n                    end;\n            end;\n    end;\n}}"
+        );
+        for (routine, on, off) in [("P", 8, 11), ("Q", 23, 26)] {
+            let a = analyze(&src, routine);
+            let ord = op_order_at_line(&a, on, None).expect("the Modify has an order");
+            assert!(ord.on_success_path, "{leave} {routine}: {ord:?}");
+            let f = frame_map(&a)[&ord.frame_id];
+            assert_ne!(
+                f.branch_terminates_by.as_deref(),
+                Some("error"),
+                "{leave} {routine}: {f:?}"
+            );
+            let rest = op_order_at_line(&a, off, None).expect("the Delete has an order");
+            assert!(!rest.on_success_path, "{leave} {routine}: {rest:?}");
+            // sol r2 P2: its own frame says it always ends in the raise, so no reader
+            // (`ordering::may_co_execute`) pairs it with what runs after the arm.
+            assert_frame_table_wellformed(&a);
+            let rf = frame_map(&a)[&rest.frame_id];
+            assert_eq!(rf.kind, f.kind, "{leave} {routine}: {rf:?}");
+            assert_eq!(rf.parent_frame_id, f.frame_id, "{leave} {routine}: {rf:?}");
+            assert_eq!(
+                (
+                    rf.branch_may_fall_through,
+                    rf.branch_terminates_by.as_deref()
+                ),
+                (Some(false), Some("error")),
+                "{leave} {routine}: {rf:?}"
+            );
+        }
+    }
+}
+
+/// ENG-831: `if b then begin if c then break; Error('x'); end else Error('y');
+/// Modify` in a loop: no run reaches the Modify (line 12), so it is off the
+/// success path. Break: the continuation counted from `leaves_routine` -> it is
+/// on it.
+#[test]
+fn a_two_arm_if_that_breaks_or_raises_keeps_the_rest_of_the_loop_off_the_success_path() {
+    for leave in ["break", "continue"] {
+        let src = format!(
+            "codeunit 50100 A\n{{\n    procedure P(var Cust: Record Customer; b: Boolean; c: Boolean; i: Integer)\n    begin\n        for i := 1 to 3 do begin\n            if b then begin\n                if c then\n                    {leave};\n                Error('x');\n            end else\n                Error('y');\n            Cust.Modify();\n        end;\n    end;\n}}"
+        );
+        let a = analyze(&src, "P");
+        let after = op_order_at_line(&a, 12, None);
+        assert!(
+            after.is_none_or(|o| !o.on_success_path),
+            "{leave}: {after:?}"
+        );
+    }
+}
+
 /// Any order inside a frame with `branchAlwaysTerminates && terminatesBy=="error"`
 /// is NOT on the success path. An exit-arm site IS on the success path (exit is a
 /// normal return). This is the `term != error` (NOT `!terminates`) rule.

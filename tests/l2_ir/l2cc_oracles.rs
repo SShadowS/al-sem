@@ -314,6 +314,88 @@ fn single_arm_error_branch_is_error_path_continuation_unchanged() {
     );
 }
 
+/// ENG-831: a loop arm `if b then begin Find; Modify; if c then break; Delete;
+/// Error; end` does not always raise (the `break` leaves the loop first), so its
+/// Modify (line 8) runs on successful runs: loop-body, as the `if c then Insert`
+/// at line 15, never error-path. Its Delete (line 11) runs only on the way to
+/// the raise: error-path. The same with `continue`. Breaks: the arm's context
+/// from `branch_termination` -> line 8 error-path; no `raise_split` -> line 11
+/// loop-body.
+#[test]
+fn a_break_or_continue_before_an_error_in_a_loop_arm_is_not_error_path() {
+    for leave in ["break", "continue"] {
+        let src = format!(
+            "codeunit 50100 A\n{{\n    procedure P(var Cust: Record Customer; b: Boolean; c: Boolean; i: Integer)\n    begin\n        for i := 1 to 3 do begin\n            if b then begin\n                Cust.Find();\n                Cust.Modify();\n                if c then\n                    {leave};\n                Cust.Delete();\n                Error('stop');\n            end;\n            if c then\n                Cust.Insert();\n        end;\n    end;\n}}"
+        );
+        let a = analyze(&src, "P");
+        let arm = op_ctx_at_line(&a, 8, None);
+        assert!(arm.is(ControlContext::LoopBody), "{leave}: {arm:?}");
+        assert_eq!(arm, op_ctx_at_line(&a, 15, None), "{leave}");
+        let rest = op_ctx_at_line(&a, 11, None);
+        assert!(rest.is(ControlContext::ErrorPath), "{leave}: {rest:?}");
+    }
+}
+
+/// ENG-831: `if b then begin if c then break; Error('x'); end else Error('y');
+/// Modify` in a loop: no run reaches the Modify (line 12): the arm leaves the
+/// loop or raises. Break: the continuation counted from `leaves_routine` -> it
+/// reads reachable.
+#[test]
+fn a_two_arm_if_that_breaks_or_raises_leaves_the_rest_of_the_loop_unreachable() {
+    for leave in ["break", "continue"] {
+        let src = format!(
+            "codeunit 50100 A\n{{\n    procedure P(var Cust: Record Customer; b: Boolean; c: Boolean; i: Integer)\n    begin\n        for i := 1 to 3 do begin\n            if b then begin\n                if c then\n                    {leave};\n                Error('x');\n            end else\n                Error('y');\n            Cust.Modify();\n        end;\n    end;\n}}"
+        );
+        let a = analyze(&src, "P");
+        let after = op_ctx_at_line(&a, 12, None);
+        assert!(after.is(ControlContext::Unreachable), "{leave}: {after:?}");
+    }
+}
+
+/// ENG-831 (sol r2 P2): `if B then begin if C then begin if D then break;
+/// Error('x'); end else Error('y'); Modify; end`: the arm's first statement
+/// leaves the loop or raises, so no run reaches the Modify (line 12):
+/// unreachable, as master read it, not error-path. Break: the rest always
+/// error-path -> it is.
+#[test]
+fn what_follows_a_statement_that_breaks_or_raises_in_an_arm_is_unreachable() {
+    let src = "codeunit 50100 A\n{\n    procedure P(var Cust: Record Customer; b: Boolean; c: Boolean; d: Boolean; i: Integer)\n    begin\n        for i := 1 to 3 do\n            if b then begin\n                if c then begin\n                    if d then\n                        break;\n                    Error('x');\n                end else Error('y');\n                Cust.Modify();\n            end;\n    end;\n}";
+    let a = analyze(src, "P");
+    let after = op_ctx_at_line(&a, 12, None);
+    assert!(after.is(ControlContext::Unreachable), "{after:?}");
+}
+
+/// ENG-831 (Opus r2 P3-2): `if IsHandled then begin if c then continue;
+/// Error('x'); end; Modify` in a loop: the Modify (line 11) runs only when
+/// IsHandled is false (else the arm continues or raises), so it is
+/// IsHandled-guarded, as after `if IsHandled then exit`. Before ENG-831 the arm
+/// read as a single-arm error guard and left the Modify at loop-body. Break:
+/// the single-arm guard read from `branch_termination` -> loop-body.
+#[test]
+fn a_positive_is_handled_arm_that_continues_or_raises_guards_what_follows() {
+    let src = "codeunit 50100 A\n{\n    procedure P(var IsHandled: Boolean; var Cust: Record Customer; c: Boolean; i: Integer)\n    begin\n        for i := 1 to 3 do begin\n            if IsHandled then begin\n                if c then\n                    continue;\n                Error('x');\n            end;\n            Cust.Modify();\n        end;\n    end;\n}";
+    let a = analyze(src, "P");
+    let after = op_ctx_at_line(&a, 11, None);
+    assert!(after.is(ControlContext::IsHandledGuarded), "{after:?}");
+}
+
+/// ENG-831: the same arm as a `case` branch: its Modify (line 9) is not
+/// error-path, its Delete (line 12) is. Breaks: the branch context from
+/// `branch_termination` -> line 9 error-path; no `raise_split` -> line 12 not.
+#[test]
+fn a_case_arm_that_breaks_or_continues_before_it_raises_is_not_error_path() {
+    for leave in ["break", "continue"] {
+        let src = format!(
+            "codeunit 50100 A\n{{\n    procedure P(var Cust: Record Customer; c: Boolean; i: Integer)\n    begin\n        for i := 1 to 3 do\n            case i of\n                1:\n                    begin\n                        Cust.Modify();\n                        if c then\n                            {leave};\n                        Cust.Delete();\n                        Error('x');\n                    end;\n            end;\n    end;\n}}"
+        );
+        let a = analyze(&src, "P");
+        let arm = op_ctx_at_line(&a, 9, None);
+        assert!(!arm.is(ControlContext::ErrorPath), "{leave}: {arm:?}");
+        let rest = op_ctx_at_line(&a, 12, None);
+        assert!(rest.is(ControlContext::ErrorPath), "{leave}: {rest:?}");
+    }
+}
+
 // ===========================================================================
 // unreachable: bare Error() / exit
 // ===========================================================================

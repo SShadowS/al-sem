@@ -441,7 +441,11 @@ tmp=$(mktemp -d) || exit 2
 trap 'rm -rf "$tmp"' EXIT
 # git cannot see the edits of an assume-unchanged or skip-worktree file: refuse rather than
 # send a tree that is not the one on disk.
-if git -C "$top" ls-files -v | grep -q '^[a-zS]'; then
+# ⟨TLS-447⟩ Read whole, match in bash: a pipe into `grep -q` reads 141 under pipefail when git
+# is cut off after the match, and a grep that fails reads as "none"; both passed the tree.
+flags=$(git -C "$top" ls-files -v) || { say "cannot list the index (git ls-files -v)"; exit 2; }
+shopt -u nocasematch # the tag's case is the point: `H` is a plain entry, `h` assume-unchanged
+if [[ $'\n'"$flags" =~ $'\n'[a-zS] ]]; then
     say "an assume-unchanged or skip-worktree entry hides edits from git (git ls-files -v); clear it first"
     exit 2
 fi
