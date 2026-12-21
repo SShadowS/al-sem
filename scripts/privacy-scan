@@ -24,7 +24,10 @@ The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bd
   count   a count of the private workspace's own objects, findings or files within
           two added lines of one of the names in <privacy dir>/owners.txt (the owner allowed
           ratios, seconds, sizes and edge counts or rates)
-  binary  an added binary file (its text cannot be read)
+  binary  an added binary file (its text cannot be read). A `.cbor` or `.cbor.gz` golden
+          that decodes as CBOR completely is scanned instead (TLS-441): every text
+          string and map key by the rules above, all of them one block for `count`; a hit
+          names the file and the decoded path. A number in an integer field is no text.
 
 Every private name and path lives in the privacy folder, never in this public script:
   partners.txt  partner names
@@ -44,6 +47,7 @@ import os
 import re
 import subprocess
 import sys
+import zlib
 
 MIN_LINE = 40
 OBJECT_RE = re.compile(
@@ -76,6 +80,110 @@ ALLOWED_NUM_RES = [
     re.compile(r'\b0\.\d+\b'),  # rates
 ]
 NUM_RE = re.compile(r'\d')
+
+
+CBOR_MAX = 64 << 20  # a decoded golden larger than this stays refused
+# Text no golden holds, which could hide other text from the rules (UTF-16's NULs, say).
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def cbor_strings(data):
+    """⟨TLS-441⟩ Every text string and map key of one complete CBOR item, in order, as
+    (path, text, key): path a tuple of ("i", index) and ("k", key number, key text or None)
+    parts. Raises ValueError unless `data` is exactly one well-formed item (truncated,
+    trailing bytes, a reserved value, invalid UTF-8, a control character): such a file stays
+    refused as binary. A byte string is refused too: no golden has one, and it could hide
+    text (CBOR inside it, UTF-16) the rules would not see."""
+    out = []
+
+    def item(i, path, depth):
+        if depth > 200:
+            raise ValueError("nested too deep")
+        if i >= len(data):
+            raise ValueError("truncated")
+        mt, ai = data[i] >> 5, data[i] & 31
+        i += 1
+        if mt == 2:
+            raise ValueError("a byte string")
+        if ai == 31:  # indefinite length
+            if mt in (0, 1, 6):
+                raise ValueError("reserved")
+            if mt == 7:
+                raise ValueError("a break outside an item")
+            parts, k = [], 0
+            while True:
+                if i >= len(data):
+                    raise ValueError("truncated")
+                if data[i] == 0xFF:
+                    i += 1
+                    break
+                if mt == 3:  # chunks: each a definite text string
+                    if data[i] >> 5 != mt or data[i] & 31 == 31:
+                        raise ValueError("a bad string chunk")
+                    n, j = arg(i + 1, data[i] & 31)
+                    if j + n > len(data):
+                        raise ValueError("truncated")
+                    parts.append(data[j:j + n])
+                    i = j + n
+                elif mt == 4:
+                    i = item(i, path + (("i", k),), depth + 1)
+                    k += 1
+                else:
+                    i = pair(i, path, k, depth)
+                    k += 1
+            if mt == 3:
+                out.append((path, text(b"".join(parts)), False))
+            return i
+        n, i = arg(i, ai)
+        if mt in (0, 1, 7):
+            return i
+        if mt == 3:
+            if i + n > len(data):
+                raise ValueError("truncated")
+            out.append((path, text(data[i:i + n]), False))
+            return i + n
+        if mt == 4:
+            for k in range(n):
+                i = item(i, path + (("i", k),), depth + 1)
+            return i
+        if mt == 5:
+            for k in range(n):
+                i = pair(i, path, k, depth)
+            return i
+        return item(i, path, depth + 1)  # a tag: its content
+
+    def arg(i, ai):
+        if ai < 24:
+            return ai, i
+        size = {24: 1, 25: 2, 26: 4, 27: 8}.get(ai)
+        if size is None:
+            raise ValueError("reserved")
+        if i + size > len(data):
+            raise ValueError("truncated")
+        return int.from_bytes(data[i:i + size], "big"), i + size
+
+    def text(b):
+        s = b.decode("utf-8")  # UnicodeDecodeError is a ValueError
+        if CONTROL_RE.search(s):
+            raise ValueError("a control character")
+        return s
+
+    def pair(i, path, k, depth):
+        before, start = len(out), i
+        i = item(i, path + (("key", k),), depth + 1)
+        key, mt = None, data[start] >> 5
+        if mt == 3 and len(out) == before + 1:  # a string key: scanned as a key
+            key = out[before][1]
+            out[before] = (out[before][0], key, True)
+        elif mt in (0, 1):  # a number key shows as its value
+            v = arg(start + 1, data[start] & 31)[0]
+            key = str(v if mt == 0 else -1 - v)
+        return item(i, path + (("k", k, key),), depth + 1)
+
+    end = item(0, (), 0)
+    if end != len(data):
+        raise ValueError("trailing bytes")
+    return out
 
 
 def die(msg):
@@ -209,18 +317,23 @@ def main(argv):
                     return True
         return False
 
-    def text_hits(where, text):
+    def text_rules(text):
+        found = []
         n = norm(text)
         if len(n) >= MIN_LINE and copied(n):
-            hits.append(f"{where}: source (a copied line of the private source)")
+            found.append("source (a copied line of the private source)")
         for i, r in enumerate(name_res):
             if r.search(text):
-                hits.append(f"{where}: name (unreleased private object name #{i + 1} of {len(name_res)})")
+                found.append(f"name (unreleased private object name #{i + 1} of {len(name_res)})")
                 break
         for i, r in enumerate(partner_res):
             if r.search(text):
-                hits.append(f"{where}: partner (partners.txt entry {i + 1})")
+                found.append(f"partner (partners.txt entry {i + 1})")
                 break
+        return found
+
+    def text_hits(where, text):
+        hits.extend(f"{where}: {f}" for f in text_rules(text))
 
     def owner_named(text):
         return any(r.search(text) for r in owner_res)
@@ -245,6 +358,48 @@ def main(argv):
             hits.append(f"{where}: path (a private source path or file name)")
         text_hits(where + " (its path)", path)
 
+    # ⟨TLS-441⟩ A CBOR golden: every text string and map key gets a text line's rules, and
+    # all of them, in order, are one block for the count rule. A hit names the file and the
+    # decoded path; a key's text shows in a path only when that key itself is clean, so no
+    # matched text is printed. A file that does not decode completely stays refused.
+    def cbor_hits(commit, short, name):
+        try:
+            data = git(repo, "cat-file", "blob", f"{commit}:{name}")  # unreadable: the scan cannot run (2)
+            if name.endswith(".gz"):
+                # Exactly one gzip member and nothing after it; no header text (a stored file
+                # name or comment would go public unscanned), only the FTEXT and FHCRC flags.
+                if len(data) < 10 or data[:3] != b"\x1f\x8b\x08" or data[3] & 0xFC:
+                    raise ValueError("a gzip header with text fields")
+                d = zlib.decompressobj(31)
+                data = d.decompress(data, CBOR_MAX + 1)
+                if not d.eof or d.unused_data or d.unconsumed_tail:
+                    raise ValueError("not exactly one gzip member")
+            if len(data) > CBOR_MAX:
+                raise ValueError("too large")
+            strings = cbor_strings(data)
+        except (ValueError, RecursionError, zlib.error):
+            hits.append(f"commit {short}: binary (an added binary file that does not decode as CBOR completely: {name})")
+            return
+
+        def shown(path):
+            s = ""
+            for part in path:
+                if part[0] == "i":
+                    s += f"[{part[1]}]"
+                elif part[0] == "key":
+                    s += f".<key {part[1]}>"
+                else:
+                    key = part[2]
+                    s += f".{key}" if key is not None and re.fullmatch(r"[\w-]+", key) and not text_rules(key) and not owner_named(key) else f".<key {part[1]}'s value>"
+            return s or "(the top item)"
+
+        block = []
+        for path, text, _key in strings:
+            where = f"commit {short} {name} at {shown(path)}"
+            text_hits(where, text)
+            block.append((where, text))
+        count_hits(block)
+
     commits = git(repo, "rev-list", f"{base}..{sha}").decode().split()
     for c in commits:
         short = c[:12]
@@ -264,9 +419,22 @@ def main(argv):
         # empty new file), and each of those would skip a file.
         names = git(repo, "diff-tree", "-r", "-z", "-m", "--root", "--no-renames", "--name-status",
                     "--no-commit-id", c).decode(errors="replace").split("\0")
+        added = set()
         for status, name in zip(names[0::2], names[1::2]):
             if status and status[0] != "D":
                 path_hits(f"commit {short} {name}", name)
+                added.add(name)
+        # ⟨TLS-441⟩ Binary files by their exact names (numstat's `-\t-`), never parsed from the
+        # patch's `Binary files a/x and b/y differ` line, which a name holding " and " splits
+        # wrongly. Every added or changed CBOR golden is decoded, binary to git or not.
+        nums = git(repo, "diff-tree", "-r", "-z", "-m", "--root", "--no-renames", "--numstat",
+                   "--no-commit-id", c).decode(errors="replace").split("\0")
+        binary = {r.split("\t", 2)[2] for r in nums if r.startswith("-\t-\t")}
+        for name in sorted(added):
+            if name.endswith((".cbor", ".cbor.gz")):
+                cbor_hits(c, short, name)
+            elif name in binary:
+                hits.append(f"commit {short}: binary (an added binary file: {name})")
         out = git(repo, "-c", "core.quotepath=false", "diff-tree", "-r", "-p", "-m", "--root",
                   "--no-renames", "--no-color", "--no-ext-diff", "--no-commit-id", c).decode(errors="replace")
         # A file's header runs from its `diff ` line to its first `@@`; inside a hunk a line
@@ -283,9 +451,7 @@ def main(argv):
                 p = line[4:].rstrip("\t").strip('"')
                 path = None if p == "/dev/null" else (p[2:] if p.startswith("b/") else p)
             elif not in_hunk and line.startswith("Binary files ") and line.endswith(" differ"):
-                added = line[len("Binary files "):-len(" differ")].split(" and ")[-1]
-                if added != "/dev/null":  # a deleted binary publishes nothing new
-                    hits.append(f"commit {short}: binary (an added binary file: {added[2:] if added.startswith('b/') else added})")
+                pass  # judged above, by the file's exact name
             elif line.startswith("@@"):
                 m = re.search(r'\+(\d+)', line)
                 ln = int(m.group(1)) if m else 0
