@@ -139,8 +139,16 @@ git cat-file -e "$master_before^{commit}" 2>/dev/null \
 # ⟨Opus r1⟩ The scan that decides what goes public is master's (as land runs its own
 # copy), never the lane's: a lane editing privacy-scan, or a stale copy, would judge its
 # own push. Nor do private-list overrides come from a lane's shell (land refuses them too).
-env | grep -q '^ALSEM_PRIVACY_' \
-    && red "ALSEM_PRIVACY_* is set in this shell; the scan before a push reads only the real lists (unset it)"
+# ⟨TLS-447⟩ No pipe: under pipefail `env | grep -q` read 141 when grep stopped at the match
+# before env had written all (a large CI environment), and the guard let the push go. Only
+# compgen's 1 (no such name) passes; a compgen that cannot run (127) refuses too.
+rc=0
+compgen -e -- ALSEM_PRIVACY_ >/dev/null || rc=$?
+case $rc in
+    1) ;;
+    0) red "ALSEM_PRIVACY_* is set in this shell; the scan before a push reads only the real lists (unset it)" ;;
+    *) red "cannot list the environment (compgen -e); refusing the push" ;;
+esac
 git show "$master_before:scripts/privacy-scan" >"$tmp/privacy-scan" 2>/dev/null && chmod +x "$tmp/privacy-scan" \
     || unavailable "origin's master has no scripts/privacy-scan to scan with"
 rc=0

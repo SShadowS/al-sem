@@ -47,7 +47,7 @@ if command -v claude >/dev/null; then
     claude plugin marketplace add "$m" >/dev/null 2>&1 || true
   done
   for p in superpowers@claude-plugins-official rust-analyzer-lsp@claude-plugins-official ponytail@ponytail; do
-    echo "$have" | grep -q "${p%@*}" || claude plugin install "$p" ||
+    grep -q "${p%@*}" <<<"$have" || claude plugin install "$p" ||
       echo "kraken-setup: plugin $p did not install" >&2
   done
 fi

@@ -1037,3 +1037,41 @@ fn a_record_naming_a_crate_copy_is_removed() {
         "{text}"
     );
 }
+
+/// An assume-unchanged entry hides edits from git, so nothing is sent and nothing runs (exit
+/// 2). ⟨TLS-447⟩ Also when the index listing is long: piped into `grep -q` under pipefail, git
+/// cut off after the match read 141 and the tree went out. A `git` on PATH that lists the
+/// flagged entry first, then 1 MB more, makes that cut certain.
+#[test]
+fn an_assume_unchanged_entry_sends_nothing() {
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .expect("git on PATH");
+    for long in [false, true] {
+        let h = Host::new();
+        std::fs::write(h.repo.join("kept.txt"), "one\n").unwrap();
+        crate::git::run(&h.repo, &["add", "kept.txt"]);
+        crate::git::run(&h.repo, &["commit", "-qm", "kept"]);
+        crate::git::run(&h.repo, &["update-index", "--assume-unchanged", "kept.txt"]);
+        std::fs::write(h.repo.join("kept.txt"), "edited\n").unwrap();
+        if long {
+            std::fs::write(
+                h.path("bin/git"),
+                format!(
+                    "#!/usr/bin/env bash\ncase \" $* \" in *\" ls-files -v \"*) echo 'h kept.txt'; yes 'H x' | head -c 1048576; exit ;; esac\nexec '{}' \"$@\"\n",
+                    git.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(h.path("bin/git"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        let (code, text) = h.run(&["run", "--", "touch", "ran"], &[]);
+        assert_eq!(code, Some(2), "long={long}: {text}");
+        assert!(text.contains("assume-unchanged"), "long={long}: {text}");
+        assert!(!h.path("home/work/wt/repo/ran").exists(), "long={long}");
+        // Nothing was pushed: server1's repo was never even made.
+        assert!(!h.path("home/work/alsem.git").exists(), "long={long}");
+    }
+}
