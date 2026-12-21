@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-438: cdo-gate names what changed in the checkout's top folder)
+
+- On 2026-12-20 a landing lost its pre-submit record and its speed proof with only
+  `. changed during the run (ctime)`. Something had made and removed an entry in the land
+  worktree's top folder, and nothing said what. The writer was not found: none of land's or
+  the lane gates' commands touch a worktree's top folder, and the land worktree's own CDO
+  phases ran there without it in the landings before and after.
+- From the clean-tree check's start (before the speed phase and the tree read), `scripts/cdo-gate`
+  now watches the checkout's top folder with inotify (a stdlib Python process in the
+  background; the gate waits up to a second for the watch to be set before it goes on). When the walk refuses `.`, the message adds the first five entries made,
+  removed or moved there (or the folder's own attributes changed), each with its UTC time:
+  `. changed during the run (ctime): entries changed there: 20:25:21.455Z create x; ...`.
+  The next such landing names its writer.
+- It only reports: no verdict or record depends on it, and a watcher that cannot start writes
+  nothing. It uses no CPU while the folder is quiet, closes every descriptor it inherits from
+  the gate as it starts (a slot lock among them), and ends with the gate on any exit, a
+  SIGKILL of the gate included.
+
 ### Fixed (TLS-439: a build-host run removes cargo records that make it keep an old binary)
 
 - A lane's run on server1 built a base copy of the crate (a `git archive`) under `target/` into
