@@ -3,12 +3,10 @@
 //! Records that are temporary *by runtime contract* but not by structural
 //! declaration stayed `Unknown` → detectors fired (false positives). Two shapes:
 //!
-//! 1. **Self-guarding temp table** (Part 1): a table whose OnInsert/OnModify/
-//!    OnDelete/OnRename trigger contains a top-level
-//!    `if not Rec.IsTemporary[()] then Error(...)` guard — every instance is
-//!    provably temporary (the trigger errors at runtime otherwise). The table is
-//!    marked `is_temporary` by contract; the existing table-level override pass
-//!    then forces `Known(true)` on every op on that table.
+//! 1. **Self-guarding temp table** (Part 1): a table whose OnInsert refuses a
+//!    real record. ENG-541: NO proof (an insert without the trigger skips it), so
+//!    nothing on the table becomes temporary. What the guard does do is in
+//!    `gap_eng541_expected_temporary`.
 //!
 //! 2. **Entry-guard temp routine** (Part 2): a routine whose FIRST executable
 //!    statement is `if not <X>.IsTemporary[()] then Error(...)` where `<X>` is a
@@ -53,8 +51,7 @@ fn al(name: &str, body: &str) -> (String, String) {
 // Part 1 — self-guarding temp table (table contract)
 // =============================================================================
 
-/// A table whose OnInsert errors unless the instance is temporary — the
-/// `CDO File` shape. Every instance is temp by contract.
+/// A table whose OnInsert errors unless the instance is temporary.
 const GUARDED_TABLE_SRC: &str = r#"
 table 50990 "G2 Guarded Buffer"
 {
@@ -131,7 +128,7 @@ codeunit {number} "G2 Probe {number}"
 }
 
 #[test]
-fn guarded_table_is_temporary_by_contract_and_ops_resolve_known_true() {
+fn a_trigger_guard_makes_no_record_of_the_table_temporary() {
     let files = [
         al("G2GuardedBuffer", GUARDED_TABLE_SRC),
         al("G2GuardedNoParens", GUARDED_TABLE_NO_PARENS_SRC),
@@ -139,59 +136,28 @@ fn guarded_table_is_temporary_by_contract_and_ops_resolve_known_true() {
     ];
     let resolved = assemble_and_resolve_inline_program_default(&files, APP_GUID);
 
-    // The guard marks the table temporary by contract (both call shapes).
-    let table = resolved
-        .table_by_name("G2 Guarded Buffer")
-        .expect("guarded table must be indexed");
-    assert!(
-        table.is_temporary(),
-        "an OnInsert `if not Rec.IsTemporary() then Error(...)` guard must mark \
-         the table is_temporary (runtime contract — every instance is temp)",
-    );
-    let no_parens = resolved
-        .table_by_name("G2 Guarded NoParens")
-        .expect("no-parens guarded table must be indexed");
-    assert!(
-        no_parens.is_temporary(),
-        "the paren-less `if not Rec.IsTemporary then Error(...)` guard (OnDelete) \
-         must also mark the table is_temporary",
-    );
+    for name in ["G2 Guarded Buffer", "G2 Guarded NoParens"] {
+        let table = resolved.table_by_name(name).expect("indexed");
+        assert!(!table.is_temporary(), "{name}");
+    }
 
-    // The existing table-level override then upgrades ops on plain vars.
+    // A plain local of the table is the real record it is declared to be.
     let routine = resolved
         .routine_by_name("LoopInsert")
         .expect("LoopInsert must be resolved");
-    assert_eq!(
-        routine.first_record_op_temp_known("Buf"),
-        Some(true),
-        "`Buf.Insert()` on a self-guarding temp table must resolve Known(true)",
-    );
-    assert_eq!(
-        routine.record_var_temp_known("Buf"),
-        Some(true),
-        "the record var of a self-guarding temp table must report Known(true)",
-    );
+    assert_eq!(routine.first_record_op_temp_known("Buf"), Some(false));
+    assert_eq!(routine.record_var_temp_known("Buf"), Some(false));
 }
 
 #[test]
-fn d1_suppressed_on_guarded_table_loop_insert() {
+fn d1_keeps_its_severity_on_a_plain_local_of_a_guarded_table() {
     let files = [
         al("G2GuardedBuffer", GUARDED_TABLE_SRC),
         al("G2Probe", &loop_insert_codeunit(50992, "G2 Guarded Buffer")),
     ];
-    // d1 downgrades temp ops (TempVerdict::Temporary) to "info" — the guarded
-    // table's in-loop Insert must NOT fire at the physical-table severity.
     let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
-    let non_info: Vec<_> = findings.iter().filter(|f| f.severity != "info").collect();
-    assert!(
-        non_info.is_empty(),
-        "d1 must downgrade an in-loop Insert into a self-guarding temp table to \
-         info (runtime contract proves tempness); got: {:?}",
-        non_info
-            .iter()
-            .map(|f| (&f.severity, &f.title))
-            .collect::<Vec<_>>()
-    );
+    let severities: Vec<_> = findings.iter().map(|f| f.severity.as_str()).collect();
+    assert_eq!(severities, ["high"]);
 }
 
 #[test]

@@ -45,9 +45,12 @@ use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l4::combined_graph::PrimaryGraph;
 use crate::engine::l4::effect_lattice::TempStateKind;
+use crate::engine::l5::d1_graph::edge_kind_binding_ok;
+use crate::engine::l5::path_temp_resolve::step_one_frame;
 use crate::engine::l5::reverse_call_graph::{ReverseCallGraph, callers_of};
-use crate::program::body::features::{PCallee, PTempState};
-use crate::program::model::workspace::ModelRoutine;
+use crate::program::body::features::{PCallee, PTempState, RECEIVER_PARAM_INDEX};
+use crate::program::model::calls::PlatformSites;
+use crate::program::model::workspace::{ModelObject, ModelRoutine, ModelTable};
 
 /// The proven set: `(internal RoutineId, parameter index)` pairs whose
 /// keyword-less by-var record param is closed-world proven `Known(true)`.
@@ -71,6 +74,192 @@ pub fn pd_state_proven_temp(
         return false;
     };
     proven.contains(&(routine_id.to_string(), i))
+}
+
+/// The call sites that appear on any edge of the combined graph.
+fn resolved_callsites(graph: &PrimaryGraph) -> HashSet<&str> {
+    graph
+        .edges_by_from
+        .values()
+        .flatten()
+        .filter_map(|e| e.callsite_id.as_deref())
+        .collect()
+}
+
+/// ENG-541: the `(routine, parameter)` pairs (a table method's `Rec` is [`RECEIVER_PARAM_INDEX`]) that hold a
+/// record of a table in `expecting` and to which no known caller passes a real record. NOT a
+/// proof of temporary: a caller that is not loaded may pass anything, so a finding may only be
+/// lowered on it. A pair is cleared only when al-sem can name every way the routine is called:
+/// a procedure with at least one caller, none it cannot see (`unseen`: an expression outside a
+/// routine, lost code; a subscriber, an interface, a call that did not resolve or could not be
+/// classified), and each caller passes a proven temporary record or its own cleared parameter.
+/// Only workspace routines: a dependency's own callers are not in the graph.
+#[allow(clippy::too_many_arguments)]
+pub fn expected_temp_params(
+    routines: &[ModelRoutine],
+    objects: &[ModelObject],
+    expecting: &HashMap<&str, &ModelTable>,
+    dep_routine_ids: &BTreeSet<String>,
+    graph: &PrimaryGraph,
+    reverse: &ReverseCallGraph,
+    platform_sites: &PlatformSites,
+    unseen: &dyn Fn(&ModelRoutine) -> bool,
+) -> HashSet<(String, u32)> {
+    if expecting.is_empty() {
+        return HashSet::new();
+    }
+    let mut by_id: HashMap<&str, &ModelRoutine> = HashMap::new();
+    let mut dup_ids: HashSet<&str> = HashSet::new();
+    for r in routines {
+        if by_id.insert(r.id.as_str(), r).is_some() {
+            dup_ids.insert(r.id.as_str());
+        }
+    }
+    type Pair<'a> = (&'a str, u32);
+    let mut asked: HashSet<Pair> = HashSet::new();
+    for r in routines {
+        for op in &r.record_operations {
+            if op
+                .table_id
+                .as_deref()
+                .is_some_and(|t| expecting.contains_key(t))
+                && let Some(ts) = op.temp_state.get(r)
+                && let TempStateKind::ParameterDependent(i) = TempStateKind::from_p_temp_state(ts)
+            {
+                asked.insert((r.id.as_str(), i));
+            }
+        }
+    }
+
+    // Tables of which a page, report or XmlPort holds a real record, by name or number.
+    let on_screen: HashSet<String> = objects
+        .iter()
+        .flat_map(|o| &o.real_record_tables)
+        .map(|t| al_syntax::fold_identifier(t))
+        .collect();
+    let object_by_id: HashMap<&str, &ModelObject> =
+        objects.iter().map(|o| (o.id.as_str(), o)).collect();
+    let resolved = resolved_callsites(graph);
+    // The name in each call that did not resolve -> the objects that make one.
+    let mut unresolved: HashMap<String, HashSet<&str>> = HashMap::new();
+    // The objects with a call that could not be classified: it may mean any routine.
+    let mut unknown_from: HashSet<&str> = HashSet::new();
+    for r in routines.iter().filter(|r| !dep_routine_ids.contains(&r.id)) {
+        for cs in &r.call_sites {
+            let name = match &cs.callee {
+                PCallee::Bare { name } => name,
+                PCallee::Member { method, .. } => method,
+                PCallee::Unknown if !resolved.contains(cs.id.as_str()) => {
+                    unknown_from.insert(&r.object_id);
+                    continue;
+                }
+                _ => continue,
+            };
+            if !resolved.contains(cs.id.as_str()) && !platform_sites.contains(&cs.id) {
+                let name = al_syntax::fold_identifier(strip_quotes(name));
+                unresolved.entry(name).or_default().insert(&r.object_id);
+            }
+        }
+    }
+    // A loaded caller the graph has no edge for, which may pass a real record: the platform (an
+    // event it raises, an edit on a page, an expression in a page or report), dependency code (an
+    // operation that fires a table extension's trigger, an interface), and a call that did not
+    // resolve. Only code of its own object calls a `local` procedure.
+    let unseen_caller = |r: &ModelRoutine, i: u32| {
+        let Some(&o) = object_by_id.get(r.object_id.as_str()) else {
+            return true;
+        };
+        let record = r.record_variables.iter().find(|v| match i {
+            RECEIVER_PARAM_INDEX => v.is_receiver,
+            _ => v.parameter_index == Some(i),
+        });
+        let Some(&t) = record
+            .and_then(|v| v.table_id.as_deref())
+            .and_then(|t| expecting.get(t))
+        else {
+            return true;
+        };
+        let local = r.access_modifier.as_deref() == Some("local");
+        let has_expressions = matches!(
+            o.object_type.as_str(),
+            "Page" | "PageExtension" | "Report" | "ReportExtension" | "XmlPort"
+        );
+        let name = al_syntax::fold_identifier(strip_quotes(&r.name));
+        r.kind != "procedure"
+            || unseen(r)
+            || (if local {
+                unknown_from.contains(r.object_id.as_str())
+            } else {
+                !unknown_from.is_empty()
+            })
+            || unresolved
+                .get(&name)
+                .is_some_and(|from| !local || from.contains(r.object_id.as_str()))
+            || (!local
+                && o.implements_interfaces
+                    .as_ref()
+                    .is_some_and(|l| !l.is_empty()))
+            || (i == RECEIVER_PARAM_INDEX && t.app_guid != r.app_guid)
+            || ((!local || has_expressions)
+                && (on_screen.contains(&al_syntax::fold_identifier(&t.name))
+                    || on_screen.contains(&t.table_number.to_string())))
+    };
+
+    // The caller parameters a pair takes its record from; `None`: a real record, or not followed.
+    let sources = |(rid, i): Pair<'_>| -> Option<Vec<Pair<'_>>> {
+        let r = by_id.get(rid)?;
+        if dup_ids.contains(rid) || dep_routine_ids.contains(rid) || unseen_caller(r, i) {
+            return None;
+        }
+        let callers = callers_of(reverse, rid);
+        if callers.is_empty() {
+            return None; // no caller named: nothing shows what it is handed
+        }
+        let mut forwarded = Vec::new();
+        for e in callers {
+            let caller = by_id.get(e.from.as_str()).copied();
+            if !edge_kind_binding_ok(&e.kind)
+                || dup_ids.contains(e.from.as_str())
+                || caller.is_none_or(|c| c.parse_incomplete)
+            {
+                return None;
+            }
+            match step_one_frame(caller, e.callsite_id.as_deref(), i, Some(&e.kind)) {
+                TempStateKind::Known(true) => {}
+                TempStateKind::ParameterDependent(j) => forwarded.push((e.from.as_str(), j)),
+                _ => return None,
+            }
+        }
+        Some(forwarded)
+    };
+
+    // Walk up every chain, then spread "not cleared" back down to whoever gets the record.
+    let mut passes_to: HashMap<Pair, Vec<Pair>> = HashMap::new();
+    let mut not_cleared: Vec<Pair> = Vec::new();
+    let mut seen: HashSet<Pair> = asked.clone();
+    let mut todo: Vec<Pair> = asked.iter().copied().collect();
+    while let Some(pair) = todo.pop() {
+        let Some(from) = sources(pair) else {
+            not_cleared.push(pair);
+            continue;
+        };
+        for f in from {
+            passes_to.entry(f).or_default().push(pair);
+            if seen.insert(f) {
+                todo.push(f);
+            }
+        }
+    }
+    let mut real: HashSet<Pair> = HashSet::new();
+    while let Some(pair) = not_cleared.pop() {
+        if real.insert(pair) {
+            not_cleared.extend(passes_to.get(&pair).into_iter().flatten().copied());
+        }
+    }
+    asked
+        .difference(&real)
+        .map(|&(rid, i)| (rid.to_string(), i))
+        .collect()
 }
 
 fn strip_quotes(s: &str) -> &str {
@@ -114,14 +303,7 @@ pub fn prove_closed_world_temp_params(
         }
     }
 
-    let mut resolved_callsites: HashSet<&str> = HashSet::new();
-    for edges in graph.edges_by_from.values() {
-        for e in edges {
-            if let Some(cs) = e.callsite_id.as_deref() {
-                resolved_callsites.insert(cs);
-            }
-        }
-    }
+    let resolved_callsites = resolved_callsites(graph);
 
     let mut routines_by_object: HashMap<&str, Vec<&ModelRoutine>> = HashMap::new();
     for r in routines {
@@ -294,4 +476,111 @@ fn prove_inner(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::l5::detector_context::build_detector_context;
+    use crate::engine::l5::registry::substrate;
+    use crate::program::model::program_calls::assemble_and_resolve_inline_program_default;
+
+    /// ENG-541: one temporary caller clears `Walk`'s parameter; each doubt about the caller, the
+    /// edge or the ids, stated by hand, takes the clearance back.
+    #[test]
+    fn a_caller_that_cannot_be_trusted_clears_nothing() {
+        let source = r#"
+table 50900 "E541 T"
+{
+    fields { field(1; "No."; Code[20]) { } }
+    trigger OnInsert()
+    begin
+        if not Rec.IsTemporary() then
+            Error('refused');
+    end;
+}
+codeunit 50901 "E541 C"
+{
+    procedure Walk(var R: Record "E541 T")
+    begin
+        R.FindFirst();
+    end;
+
+    procedure Go()
+    var
+        X: Record "E541 T" temporary;
+    begin
+        Walk(X);
+    end;
+}
+"#;
+        let m = assemble_and_resolve_inline_program_default(
+            &[("src/T.al".to_string(), source.to_string())],
+            "11111111-0000-0000-0000-000000000541",
+        );
+        let owned = build_detector_context(&m, substrate::ALL);
+        let ctx = owned.ctx();
+        let routines = &m.workspace.routines;
+        let row = |name: &str| {
+            routines
+                .iter()
+                .position(|r| r.name == name)
+                .expect("declared")
+        };
+        let (walk, go) = (row("Walk"), row("Go"));
+        let walk_id = routines[walk].id.clone();
+        let table = m.workspace.tables.iter().find(|t| t.expects_temporary);
+        let table = table.expect("guarded");
+        let expecting = HashMap::from([(table.id.as_str(), table)]);
+        let cleared_if = |routines: &[ModelRoutine],
+                          deps: &BTreeSet<String>,
+                          reverse: &ReverseCallGraph,
+                          unseen: &dyn Fn(&ModelRoutine) -> bool| {
+            let objects = &m.workspace.objects;
+            let sites = &m.calls.platform_sites;
+            expected_temp_params(
+                routines, objects, &expecting, deps, &ctx.graph, reverse, sites, unseen,
+            )
+            .contains(&(walk_id.clone(), 0))
+        };
+        let cleared =
+            |routines: &[ModelRoutine], deps: &BTreeSet<String>, reverse: &ReverseCallGraph| {
+                cleared_if(routines, deps, reverse, &|r| m.may_have_unseen_caller(r))
+            };
+        let none = BTreeSet::new();
+        let reverse = &ctx.reverse_call_graph;
+        assert!(cleared(routines, &none, reverse), "the precondition");
+        assert!(
+            !cleared_if(routines, &none, reverse, &|r| r.id == walk_id),
+            "a caller al-sem cannot see"
+        );
+
+        let mut incomplete = routines.clone();
+        incomplete[go].parse_incomplete = true;
+        assert!(!cleared(&incomplete, &none, reverse), "incomplete caller");
+
+        for (name, twice) in [("routine", walk), ("caller", go)] {
+            let mut rows = routines.clone();
+            rows.push(routines[twice].clone());
+            assert!(!cleared(&rows, &none, reverse), "the {name}'s id twice");
+        }
+
+        let dependency = BTreeSet::from([walk_id.clone()]);
+        assert!(!cleared(routines, &dependency, reverse), "dependency");
+
+        let mut unclassified = routines.clone();
+        let mut site = unclassified[go].call_sites[0].clone();
+        site.id = "an unclassified call".to_string();
+        site.callee = PCallee::Unknown;
+        unclassified[go].call_sites.push(site);
+        assert!(!cleared(&unclassified, &none, reverse), "unclassified call");
+
+        let mut other_kind = reverse.clone();
+        other_kind.get_mut(&walk_id).expect("called")[0].kind = "interface".to_string();
+        assert!(!cleared(routines, &none, &other_kind), "edge kind");
+
+        let mut unknown_caller = reverse.clone();
+        unknown_caller.get_mut(&walk_id).expect("called")[0].from = "not loaded".to_string();
+        assert!(!cleared(routines, &none, &unknown_caller), "unknown caller");
+    }
 }

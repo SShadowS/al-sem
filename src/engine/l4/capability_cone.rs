@@ -231,8 +231,8 @@ pub(crate) fn truncate_error(
         .temp_state
         .get(routine)
         .and_then(crate::program::body::features::PTempState::known_value);
-    // sol r1: "temporary" by declaration only. The temp state also takes a table's
-    // trigger guard and a routine's entry guard, which prove no record temporary;
+    // sol r1: "temporary" by declaration only. The temp state also takes a routine's
+    // entry guard, which proves no record temporary;
     // a declared physical record is one. In a routine opaque to names a name may
     // be a `with` record's, so a temporary declaration is not known; a physical
     // one holds (sol r2 W1: a `with` record cannot shadow a Record variable).
