@@ -935,3 +935,105 @@ fn a_push_sends_only_what_server1_lacks() {
     );
     assert_eq!(h.build_refs(), "", "refs/build/* left on server1");
 }
+
+/// ⟨TLS-439⟩ Before the command, a run removes the cargo record folder of any workspace crate
+/// (every package a tracked Cargo.toml names, al-syntax too, in any profile or target triple)
+/// whose dep-info names the sources of a copy, one line each, and the command still runs. A
+/// normal record, another crate's record and a folder not shaped `<crate>-<16 hex>` stay. An
+/// al-sem Cargo.toml under target/ only warns.
+#[test]
+fn a_record_naming_a_crate_copy_is_removed() {
+    let h = Host::new();
+    // target/ is ignored, as in the real repo, so the run's `git clean` keeps it.
+    std::fs::write(h.repo.join(".gitignore"), "target/\n").unwrap();
+    std::fs::write(h.repo.join("Cargo.toml"), "[package]\nname = \"al-sem\"\n").unwrap();
+    std::fs::create_dir_all(h.repo.join("crates/al-syntax")).unwrap();
+    std::fs::write(
+        h.repo.join("crates/al-syntax/Cargo.toml"),
+        "[package]\nname = \"al-syntax\"\n",
+    )
+    .unwrap();
+    crate::git::run(
+        &h.repo,
+        &[
+            "add",
+            ".gitignore",
+            "Cargo.toml",
+            "crates/al-syntax/Cargo.toml",
+        ],
+    );
+    crate::git::run(&h.repo, &["commit", "-qm", "two crates"]);
+    let wt = h.path("home/work/wt/repo");
+    let ran = wt.join("ran");
+    let run = || {
+        let _ = std::fs::remove_file(&ran);
+        let (code, text) = h.run(&["run", "--", "touch", "ran"], &[]);
+        assert!(
+            code == Some(0) && ran.exists(),
+            "the command did not run: {text}"
+        );
+        text
+    };
+    run();
+
+    let rec = |dir: &str, file: &str, body: &[u8]| {
+        let d = wt.join("target").join(dir);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(file), body).unwrap();
+        d
+    };
+    // Paths as cargo writes them: a length byte before each; the head's are package-relative.
+    let normal = rec(
+        "release-fast/.fingerprint/al-sem-0123456789abcdef",
+        "dep-lib-al_sem",
+        b"\x01\x00\x0asrc/lib.rs\x00\x10src/bin/alsem.rs",
+    );
+    let sem = rec(
+        "debug/.fingerprint/al-sem-fedcba9876543210",
+        "dep-lib-al_sem",
+        b"\x01\x00\x13base-src/src/lib.rs",
+    );
+    let syn = rec(
+        "x86_64-pc-windows-gnu/release/.fingerprint/al-syntax-00112233445566aa",
+        "dep-lib-al_syntax",
+        b"\x01\x00\x24base-src/crates/al-syntax/src/lib.rs",
+    );
+    let other = rec(
+        "debug/.fingerprint/serde-0123456789abcdef",
+        "dep-lib-serde",
+        b"\x01\x00\x30/home/x/.cargo/registry/src/serde/src/lib.rs",
+    );
+    let odd = rec(
+        "debug/.fingerprint/al-sem-nothex",
+        "dep-lib-al_sem",
+        b"\x01\x00\x13base-src/src/lib.rs",
+    );
+    let copy = wt.join("target/base-src/Cargo.toml");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, "[package]\nname = \"al-sem\"\nversion = \"3.1.0\"\n").unwrap();
+
+    let text = run();
+    for (d, gone) in [
+        (&sem, true),
+        (&syn, true),
+        (&normal, false),
+        (&other, false),
+        (&odd, false),
+    ] {
+        assert_eq!(!d.exists(), gone, "{}: {text}", d.display());
+        let name = d.file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            text.contains(&format!("removed {}", d.display())),
+            gone,
+            "{name}: {text}"
+        );
+    }
+    assert!(text.contains("warning: a copy of the crate in"), "{text}");
+
+    std::fs::remove_file(&copy).unwrap();
+    let text = run();
+    assert!(
+        !text.contains("removed ") && !text.contains("warning:"),
+        "{text}"
+    );
+}

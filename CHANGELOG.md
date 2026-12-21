@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-439: a build-host run removes cargo records that make it keep an old binary)
+
+- A lane's run on server1 built a base copy of the crate (a `git archive`) under `target/` into
+  `target/`. Same package names and versions, so cargo filed it under the head's own records (of
+  al-sem and al-syntax); and since the copy sat inside the target folder, cargo stored its paths
+  relative to that folder. Every later head build then checked the copy's files (tar keeps the
+  commit's old times), said "Fresh" and kept an old binary: a run could test old code and look green.
+- A copy built into the head's target folder from anywhere shares those records too (checked on
+  server1 with a copy outside `target/`: it said "Fresh" and got the head's output). The rule, in
+  `scripts/build-host`'s notes: build a copy only into a `CARGO_TARGET_DIR` of its own, wherever it sits.
+- Before the command, a `build-host` run now removes the cargo record folder
+  (`.fingerprint/<crate>-<16 hex>`, in any profile or target triple) of any workspace crate whose
+  dep-info names a copy's sources, with one line each; cargo then rebuilds those crates. It warns
+  about an al-sem `Cargo.toml` under `target/`. Ordinary edits were checked on server1: cargo
+  rebuilds after them, and re-places the right binary after a base build in its own folder.
+
 ### Added (TLS-427: `mc` in the kraken image)
 
 - `.kraken/Dockerfile` installs Midnight Commander (`mc`) in a layer of its own.
