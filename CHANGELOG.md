@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-457: every `scripts/land --gh-ci` landing failed on a skipped CI job)
+
+- TLS-442 put the job that saves the lane gates' build cache (`gate-cache`) in `ci.yml`, run
+  only on a push to master. `land --gh-ci` dispatches `ci.yml` and requires every job of its
+  run to succeed, so the skipped job failed every landing (first: TLS-449's). The job moves to
+  its own workflow, `gate-cache.yml`, on a push to master, with the same steps and cache key;
+  land's every-job rule stays. `ci.yml` now says that none of its jobs may be skipped on an
+  event.
+
 ### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
 
 - `branch_termination` answers "is the next statement reached". Its readers also used it for a
