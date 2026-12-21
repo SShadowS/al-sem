@@ -28,6 +28,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about an al-sem `Cargo.toml` under `target/`. Ordinary edits were checked on server1: cargo
   rebuilds after them, and re-places the right binary after a base build in its own folder.
 
+### Fixed (TLS-441: the privacy scan reads CBOR goldens instead of refusing them)
+
+- `scripts/privacy-scan` refused every changed binary file, so no change to a `.cbor` or
+  `.cbor.gz` golden could pass a GitHub gate or land. It now decodes such a file completely (a
+  `.gz` gunzipped first) and runs every text string and map key through a text line's rules
+  (copied source, unreleased names, partners); all of a file's strings, in order, are one block
+  for the count rule. A hit names the file and the decoded path (`findings[0].message`, or
+  `<key N>` for a key), never the matched text; a key's text shows in a path only when that key
+  itself is clean. A number in an integer field is not text and is not counted.
+- A file that does not decode as exactly one CBOR item (truncated, trailing bytes, a reserved
+  value, invalid UTF-8, a control character, a byte string, a gzip with header text such as a
+  stored file name, more than one gzip member) stays refused as binary, as does every other
+  binary file. Every CBOR golden on master passes the new scan.
+- Binary files are now found by their exact names (git's NUL-separated list), no longer parsed
+  from the patch's `Binary files a/x and b/y differ` line: a name holding " and " split that
+  line wrongly. Every added or changed `.cbor`/`.cbor.gz` is decoded, also one git diffs as text.
+
 ### Added (TLS-427: `mc` in the kraken image)
 
 - `.kraken/Dockerfile` installs Midnight Commander (`mc`) in a layer of its own.
