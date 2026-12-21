@@ -67,11 +67,11 @@ use crate::engine::l5::capability_query::reachable_coverage;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::pending_writes::{
     Before, ForwardSites, Pending, PendingCtx, RunCleanCones, UnknownCode, forward_sites,
-    is_checked_run, kids, pending_of, pending_of_written, pending_runs_first, pending_sibling,
+    is_checked_run, pending_of, pending_of_written, pending_runs_first, pending_sibling,
     rows_before, sibling_pending, sites_before, toward_sites,
 };
 use crate::engine::l5::reverse_call_graph::ReverseCallGraph;
-use crate::program::body::features::{PCFNNode, PCallSite, PCallee};
+use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::model::projection::ArmRows;
 use crate::program::model::workspace::ModelRoutine;
 use crate::program::str_pool::SharedStr;
@@ -472,87 +472,8 @@ fn own_part_complete(
         .all(|site| site.is_some_and(|s| after.contains(s)))
 }
 
-/// The sites of `tree` that run after each of `targets` has run, read from the statement
-/// tree alone: for a target, the subtrees of the statements that follow one holding it in a
-/// `block`, at every block on the path from the root to it. A `case` branch or an `if` arm
-/// is no sequence: only a block's later statements count. A target in a loop runs again
-/// after them; the caller reads this set only for a span proven to fire once. The
-/// intersection over `targets`; `None` when a target is not in the tree or there is none.
-fn sites_after_all(tree: &PCFNNode, targets: &[&str]) -> Option<BTreeSet<String>> {
-    fn own_ids(n: &PCFNNode) -> impl Iterator<Item = &String> {
-        [&n.operation_id, &n.callsite_id].into_iter().flatten()
-    }
-    fn lists(n: &PCFNNode) -> [&[PCFNNode]; 3] {
-        [
-            kids(&n.condition_leaves),
-            kids(&n.children),
-            kids(&n.else_children),
-        ]
-    }
-    fn holds(n: &PCFNNode, t: &str) -> bool {
-        own_ids(n).any(|id| id == t) || lists(n).iter().flat_map(|l| l.iter()).any(|c| holds(c, t))
-    }
-    fn collect_all(n: &PCFNNode, out: &mut BTreeSet<String>) {
-        out.extend(own_ids(n).cloned());
-        for c in lists(n).iter().flat_map(|l| l.iter()) {
-            collect_all(c, out);
-        }
-    }
-    // Down the path to `t`, gathering what follows it in each block.
-    fn after(n: &PCFNNode, t: &str, out: &mut BTreeSet<String>) -> bool {
-        if own_ids(n).any(|id| id == t) {
-            return true;
-        }
-        for list in lists(n) {
-            if let Some(i) = list.iter().position(|c| holds(c, t)) {
-                after(&list[i], t, out);
-                if n.kind == "block" {
-                    for later in &list[i + 1..] {
-                        collect_all(later, out);
-                    }
-                }
-                return true;
-            }
-        }
-        false
-    }
-    let mut all: Option<BTreeSet<String>> = None;
-    for t in targets {
-        // ENG-479: an operation on a call's result runs at its call site (as `sites_before`).
-        let t = crate::program::model::workspace::field_ref_op_call_site(t).unwrap_or(t);
-        let mut out = BTreeSet::new();
-        if !after(tree, t, &mut out) {
-            return None;
-        }
-        all = Some(match all {
-            None => out,
-            Some(a) => a.intersection(&out).cloned().collect(),
-        });
-    }
-    all
-}
-
-/// ENG-827: each routine's coverage gaps by site (`None`: a gap with no site), with the
-/// coverage fold's dead-site rule: the gaps `direct_status` folds, kept per site.
-pub(crate) type SiteGaps<'a> = HashMap<&'a str, Vec<Option<&'a str>>>;
-
-/// [`SiteGaps`] over `edges`.
-pub(crate) fn site_gaps_of<'e>(
-    edges: impl IntoIterator<Item = &'e crate::engine::l4::combined_graph::UncertaintyEdge>,
-    dead: &crate::engine::l4::capability_cone::DeadSites<'_>,
-) -> SiteGaps<'e> {
-    let mut out: SiteGaps<'e> = HashMap::new();
-    for ue in edges {
-        let site = crate::engine::l4::capability_cone::site_of(
-            &ue.uncertainty.callsite_id,
-            &ue.uncertainty.operation_id,
-        );
-        if !dead.contains(&ue.from, site) {
-            out.entry(ue.from.as_str()).or_default().push(site);
-        }
-    }
-    out
-}
+use crate::engine::l5::site_order::sites_after_all;
+pub(crate) use crate::engine::l5::site_order::{SiteGaps, site_gaps_of};
 
 /// Resolve a `ResId` set into the sorted-unique `Vec<String>` the old
 /// `BTreeSet<String>` produced. The set is already unique (a bitset cannot hold a
@@ -1455,6 +1376,7 @@ mod tests {
         cone_store_of, coverage, edge, fact, graph_from_edges, object_run_call_site,
         op_commit_routine, routine, summary,
     };
+    use crate::program::body::features::PCFNNode;
 
     #[test]
     fn explicit_commit_span_is_backward_cone_with_union_and_roots() {

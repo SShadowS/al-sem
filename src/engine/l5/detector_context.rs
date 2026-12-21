@@ -1462,6 +1462,13 @@ pub struct OwnedContext<'m> {
 }
 
 impl OwnedContext<'_> {
+    /// Test-only: the owned artifacts, for a test that hand-states a fact the build cannot make
+    /// (ENG-842: an uncertainty edge with no site).
+    #[cfg(test)]
+    pub(crate) fn art_mut(&mut self) -> &mut DetectorArtifacts {
+        &mut self.art
+    }
+
     pub fn ctx(&self) -> DetectorContext<'_> {
         detector_context(
             self.model,

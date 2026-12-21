@@ -21,7 +21,8 @@ use crate::engine::l5::finding::{ConfidenceEvidence, FindingConfidence};
 /// with no record as `coverage-unknown`: both cap with no label, as any kind
 /// [`to_capped_by_kind`] does not know. Deduped by note, in root order.
 ///
-/// d1, d2, d3, d35, d46 and d48 read it. Until ENG-287 they read only the
+/// d2, d3, d35, d46 and d48 read it, and d1 through [`loop_coverage_lites`]'s fallback (ENG-842:
+/// d1 otherwise reads only the gaps inside its loop). Until ENG-287 they read only the
 /// solver's uncertainty set along the walked path, which by design never lifts
 /// a callee's call-site-local kinds to its callers. The walkers (d1, d2, d35,
 /// d46, d48) still read that set too, through [`with_walked`]: the walker
@@ -63,6 +64,125 @@ pub(crate) fn coverage_lites<'r>(
             }
         }
     }
+    out
+}
+
+/// ENG-842: [`coverage_lites`] of a loop's routine, built only from the gaps that may run INSIDE
+/// the loop (its condition and body, [`sites_in_loop`](crate::engine::l5::site_order::sites_in_loop)),
+/// or at a site the tree does not hold. A d1 finding claims that a database operation runs per
+/// iteration; code after the loop cannot change that, nor can code before it (a record's
+/// temporariness comes from its declaration or its callers, a RecordRef's table only when
+/// nothing may rebind it; d1 claims nothing of row counts or filters). Review r1 (Opus).
+///
+/// Every source of the coverage fold (`capability_cone::coverage_cone_for_scc`) is attributed
+/// by structure: the routine's own gaps (its uncertainty edges, live sites only), each
+/// `object-run-unresolved` typed edge at its site, and the cone of each callee it calls (its
+/// typed edges, `cone_by_from`; a callee with no record caps as `coverage-unknown`, a partial
+/// cone with no reason as `coverage-partial`: safe over-caps the fold itself does not add). An
+/// in-loop call into the routine's own recursion caps with that callee's whole cone, which holds
+/// the routine's: also a safe over-cap, kept on purpose. Today's read ([`coverage_lites`]) whenever that
+/// cannot hold: no coverage reasons to attribute, a body hole of its own
+/// (`direct_coverage_gap`: no body, an unfinished parse), two or more rows under its id, no
+/// tree or no single loop node at `loop_range`, a gap or a typed edge with no site, or a reason
+/// of the routine's record that no site gave (a cross-check).
+pub(crate) fn loop_coverage_lites(
+    ctx: &crate::engine::l5::detector_context::DetectorContext,
+    routine: &crate::program::model::workspace::ModelRoutine,
+    loop_range: (u32, u32, u32, u32),
+    cone_by_from: &std::collections::HashMap<
+        &str,
+        Vec<&crate::engine::l4::combined_graph::TypedEdge>,
+    >,
+) -> Vec<UncertaintyLite> {
+    use crate::engine::l4::capability_cone::site_of;
+    use std::collections::BTreeSet;
+    let rid = routine.id.as_str();
+    let whole = coverage_lites(ctx, [rid]);
+    let Some(cov) = ctx.summaries.get(rid).and_then(|s| s.coverage.as_ref()) else {
+        return whole;
+    };
+    if whole.is_empty()
+        || cov.reasons.is_empty()
+        || crate::engine::l4::capability_cone::direct_coverage_gap(routine).is_some()
+        || ctx.arm_rows.rows_or(rid, routine).len() > 1
+    {
+        return whole;
+    }
+    let Some((inside, in_tree)) = routine
+        .statement_tree
+        .as_deref()
+        .and_then(|t| crate::engine::l5::site_order::sites_in_loop(t, loop_range))
+    else {
+        return whole;
+    };
+    // The coverage fold's dead-site rule (`DeadSites`) on this one row: a call site counts
+    // under its own id and its operation id.
+    let cs_of_op: std::collections::HashMap<&str, &str> = routine
+        .call_sites
+        .iter()
+        .map(|c| (c.operation_id.as_str(), c.id.as_str()))
+        .collect();
+    // The fold's own dead-site rule, on this one row (a collided id fell back above).
+    let dead = crate::engine::l4::capability_cone::DeadSites::of(std::slice::from_ref(routine));
+    let mut all: BTreeSet<String> = BTreeSet::new();
+    let mut kept: BTreeSet<String> = BTreeSet::new();
+    let mut add = |site: &str, kinds: &mut dyn Iterator<Item = &str>| {
+        // A call's own gap (a dynamic dispatch) is keyed by its operation id; the tree's call
+        // node holds the call-site id.
+        let site = match cs_of_op.get(site) {
+            Some(cs) if !in_tree.contains(site) => cs,
+            _ => site,
+        };
+        let caps = inside.contains(site) || !in_tree.contains(site);
+        for k in kinds {
+            all.insert(k.to_string());
+            if caps {
+                kept.insert(k.to_string());
+            }
+        }
+    };
+    for u in ctx.own_uncertainty_edges(rid) {
+        let Some(site) = site_of(&u.callsite_id, &u.operation_id) else {
+            return whole;
+        };
+        if !dead.contains(rid, Some(site)) {
+            add(site, &mut std::iter::once(u.kind.as_str()));
+        }
+    }
+    for e in cone_by_from.get(rid).map_or(&[][..], Vec::as_slice) {
+        let Some(site) = site_of(&e.callsite_id, &e.operation_id) else {
+            return whole;
+        };
+        if dead.contains(rid, Some(site)) {
+            continue;
+        }
+        if e.kind == "object-run-unresolved" {
+            add(site, &mut std::iter::once("object-run-unresolved"));
+            continue;
+        }
+        // The fold skips a typed edge with no target too.
+        let Some(to) = &e.to else {
+            continue;
+        };
+        match ctx
+            .summaries
+            .get(to.as_str())
+            .and_then(|s| s.coverage.as_ref())
+        {
+            None => add(site, &mut std::iter::once("coverage-unknown")),
+            Some(c) if c.inherited_status.as_str() == "complete" => {}
+            Some(c) if c.reasons.is_empty() => add(site, &mut std::iter::once("coverage-partial")),
+            Some(c) => add(site, &mut c.reasons.iter().map(|r| r.as_str())),
+        }
+    }
+    if !cov.reasons.iter().all(|r| all.contains(r.as_str())) {
+        return whole;
+    }
+    let mut out: Vec<UncertaintyLite> = kept
+        .into_iter()
+        .map(|k| UncertaintyLite::new(&k, rid))
+        .collect();
+    out.extend(whole.into_iter().filter(|l| l.kind() == "fixpoint-capped"));
     out
 }
 
@@ -462,8 +582,9 @@ interface "E287 IOpen"
     end;
 "#;
 
-    /// ENG-287 through d1: `Run`'s loop reaches `Touch`'s `FindFirst`; `Run`
-    /// also calls `Side`, which is NOT on the reported path and holds an
+    /// ENG-287 through d1: `Run`'s loop reaches `Touch`'s `FindFirst`; the loop
+    /// also calls `Side` (ENG-842: inside it, where a gap still caps), which is
+    /// NOT on the reported path and holds an
     /// open-world call. The finding reads `possible`, capped by the dispatch
     /// labels, from `Run`'s cone. Precondition: the path does not visit `Side`,
     /// and with no `Side()` call the same finding reads `likely` (the solver
@@ -479,9 +600,10 @@ interface "E287 IOpen"
     var
         i: Integer;
     begin
-        {call_side}
-        for i := 1 to 5 do
+        for i := 1 to 5 do begin
             Touch();
+            {call_side}
+        end;
     end;
 
     procedure Touch()
@@ -527,7 +649,7 @@ interface "E287 IOpen"
     }
 
     /// ENG-287: d1 builds each loop routine's lites once and shares them. Two
-    /// findings from two loop routines must keep their own: `RunA` calls
+    /// findings from two loop routines must keep their own: `RunA`'s loop calls
     /// `Side` (a hole), `RunB` does not. Break: share one loop's lites across
     /// findings (a wrong cache key) -> both read the same level.
     #[test]
@@ -539,9 +661,10 @@ interface "E287 IOpen"
     var
         i: Integer;
     begin
-        Side();
-        for i := 1 to 5 do
+        for i := 1 to 5 do begin
             TouchA();
+            Side();
+        end;
     end;
 
     procedure RunB()

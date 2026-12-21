@@ -33,6 +33,7 @@ pub mod closed_world_temp;
 pub mod entry_points;
 pub mod full_summary;
 pub mod reverse_call_graph;
+pub(crate) mod site_order;
 pub mod transaction_spans;
 
 // R4 PATH-WALKER SUPPORT SUBSTRATE — the shared pure-function modules the

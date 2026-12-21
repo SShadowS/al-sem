@@ -1564,7 +1564,7 @@ fn is_site(n: &PCFNNode, t: &str) -> bool {
     n.operation_id.as_deref() == Some(t) || n.callsite_id.as_deref() == Some(t)
 }
 
-pub(crate) fn kids(v: &Option<Vec<PCFNNode>>) -> &[PCFNNode] {
+fn kids(v: &Option<Vec<PCFNNode>>) -> &[PCFNNode] {
     v.as_deref().unwrap_or(&[])
 }
 

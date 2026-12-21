@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-842: a d1 finding's confidence is capped only by gaps that may run inside its loop)
+
+- d1 (database operation in a loop) used to read `possible` whenever the loop's routine had any
+  gap in its whole call cone (an unresolved call, a dynamic dispatch, an opaque callee), even one
+  before or after the loop. Such a gap cannot change what d1 claims, that a database operation
+  runs on each pass of the loop. It now caps the finding only when its site is inside the loop
+  (the condition or the body), or at a site the statement tree does not hold
+  (`confidence::loop_coverage_lites`).
+- Each source of the coverage fold is matched to its site by structure: the routine's own gaps,
+  its unresolved object runs, and each callee's cone. A call's dispatch gap, keyed by its
+  operation id, is matched to the call-site id the tree holds. Today's read is kept when that
+  cannot be done: the routine has a body hole of its own (no body, an unfinished parse), it has
+  two or more rows under its id, its loop node is not found, an edge has no site, or a reason
+  of the routine's record comes from no site.
+- On the live workspace about 7 % of d1's `possible` findings move to `likely` at
+  `--scope primary` and about 17 % at `--scope all`, and the pinned baseline moves about the
+  same. None moves the other way, and nothing else in any finding changed on either workspace.
+  A sample of the moved findings was checked against the source. d3 keeps the whole-routine
+  read: its access window runs past the retrieval, and a callee there may read the record.
+  d2, d35, d46 and d48 are unchanged.
+- The statement-order helpers now live in `l5::site_order`: ENG-830's `sites_after_all` and
+  `site_gaps_of`, and the new `sites_in_loop`.
+
 ### Fixed (ENG-830: a transaction span reads past a call only when that call cannot run again first)
 
 - A transaction span (what d9 reports, and what the pending-write checks read) used to read
