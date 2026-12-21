@@ -108,6 +108,43 @@ jobs:
       - name: No gate reads CHANGELOG.md or docs/ prose
         run: scripts/ci-steps gate-inert
 
+  # TLS-442: lane gates (gate.yml's `task-lint`, cache-mode read) restore the rust-cache entry
+  # `gate-task-lint`, which only this job saves: on a push to master it runs the same
+  # `ci-steps task-lint` with the same toolchain step and environment, so the entry holds the
+  # dependency builds of exactly the profiles and flags task-lint uses. Before it, no master
+  # workflow saved that key and every lane gate built its dependencies cold (~4.8 of
+  # task-lint's 5.5 min on run 50697309146). The grammar is main's: it is a workspace crate's
+  # input, and workspace crates are never cached.
+  gate-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout al-call-hierarchy
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout tree-sitter-al
+        uses: actions/checkout@v4
+        with:
+          repository: SShadowS/tree-sitter-al
+          path: tree-sitter-al
+          ref: main
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo builds (saved for gate.yml's task-lint)
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gate-task-lint
+
+      - name: ci-steps task-lint
+        env:
+          TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
+        run: scripts/ci-steps task-lint
+
   # TLS-240: Windows-gated code (build-and-deploy.yml ships it) never compiles in
   # the Linux lint; the shipped passes are cross-checked for Windows here, with
   # MinGW for the grammar's C. macOS-only code: the `lint-macos` job.
