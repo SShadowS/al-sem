@@ -22,6 +22,14 @@
 # each `--fetch` path (relative to the worktree: a BA report, a gate's logs), in
 # /work/.al-sem/build-host/runs/<run>/. Exit: the command's own; 75 when server1
 # cannot be reached or could not start the run (nothing ran).
+# ⟨TLS-439⟩ Build a copy of the crate (a `git archive` of a base) only into a CARGO_TARGET_DIR of its
+# own that starts empty, wherever the copy sits: built into the lane's target/, it shares the head's
+# cargo records, and a build of one then says "Fresh" and keeps the other's binary. Never seed that
+# folder from the other side's target (a reflink copy, seed-target): `git archive` gives the files
+# the commit's old times, so cargo trusts the copied records the same way (or touch every unpacked
+# file first). Before the command, a run removes
+# any record of a workspace crate that names a copy's sources (one line each), and warns about an
+# al-sem Cargo.toml under target/.
 #
 # server1's own slot, apart from the Snapdragon's CDO slot (which this never takes):
 # at most 2 runs at a time (~/work/locks/build{0,1}.lock), one per lane (its worktree
@@ -338,6 +346,20 @@ export CDO_SLOT_DIR=$w/cdo-slot
 export ALSEM_BUILD_HOST_RUN=$run # cdo-before-after then times nothing
 [ "$cdo" = 1 ] && export CDO_WS=$cdo_ws
 cd "$t" || fail "no $t"
+# ⟨TLS-439⟩ A copy of the crate (same names and versions) built into this target/ shares the cargo
+# records of the head, wherever the copy sits; one inside target/ leaves records whose paths point
+# at the copy, and later head builds check its files (tar keeps old times), say "Fresh" and keep an
+# old binary. Such a record of a workspace crate (a path with a "/" before src/lib.rs, src/main.rs or
+# src/bin/; the head writes them as src/...) is removed: it is build output, and cargo rebuilds it.
+for c in $(git ls-files -- "*Cargo.toml" | xargs -r sed -n "s/^name = \"\([A-Za-z0-9_-]*\)\"$/\1/p" | sort -u); do
+    for d in target/*/.fingerprint/"$c"-* target/*/*/.fingerprint/"$c"-*; do
+        [[ "$d" =~ ^target/[^/]+(/[^/]+)?/\.fingerprint/[A-Za-z0-9_-]+-[0-9a-f]{16}$ && "${d##*/}" == "$c-${d##*-}" ]] || continue
+        grep -qaE "/src/(lib|main)[.]rs|/src/bin/" "$d"/dep-* 2>/dev/null || continue
+        rm -rf -- "$d" && echo "build-host: removed $t/$d: its cargo record named the sources of a copy of the crate, so builds would keep an old binary (TLS-439)"
+    done
+done
+copy=$(find target -maxdepth 3 -name Cargo.toml -exec grep -l "^name = \"al-sem\"" {} + 2>/dev/null | head -n 1)
+[ -z "$copy" ] || echo "build-host: warning: a copy of the crate in $t/$copy; build it only into a CARGO_TARGET_DIR of its own, or later builds here keep an old binary (TLS-439)"
 echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $waited s"
 rc=0
 # A process the command leaves behind holds no run or CDO slot, but keeps its lane (fd 5):
