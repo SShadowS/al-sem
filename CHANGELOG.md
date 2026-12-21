@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (TLS-447: gh-gate's privacy-override guard could let a push through with the override set)
+
+- Before a lane's push to the public repo, gh-gate refuses when an `ALSEM_PRIVACY_*` variable
+  is set, so the privacy scan reads only the real lists. The check was `env | grep -q
+  '^ALSEM_PRIVACY_'` in a script with `set -o pipefail`. `grep -q` stops reading at its first
+  match; when `env` was still writing (a large environment, as on a CI runner), `env` died of
+  SIGPIPE, the pipeline read 141, and the refusal was skipped. So the guard failed open exactly
+  when the variable WAS set: 15 of 300 tries (about 5 %) with a 64 KB environment, and once in
+  a gate run on GitHub. It now asks the shell itself (`compgen -e`), with no pipe, and refuses
+  too when that check cannot run.
+- The same shape fixed elsewhere: build-host's refusal of an assume-unchanged or skip-worktree
+  entry (`git ls-files -v | grep -q`, which a long index listing could cut the same way, and
+  which had no test), ci-steps' check for the Windows target, kraken-setup's plugin check, and
+  do-ws's version read. Each now reads the value whole first. build-host matches in bash and
+  refuses when git cannot list the index; ci-steps refuses when rustup fails.
+- A new lint (`tests/tooling/pipe_lint.rs`) refuses, in any script that sets pipefail, a pipe
+  into `grep -q` and a pipe into `head` whose status is read. Its only exceptions are two
+  cdo-slot sites, which TLS-448 fixes in a landing of its own (cdo-slot's two-step rule).
+
 ### Changed (ENG-312 step 1: a routine a page field or property may call is never "not called")
 
 - An expression outside a routine (a page field's or report column's source, a property value

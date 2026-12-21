@@ -420,6 +420,24 @@ fn a_privacy_hit_pushes_nothing() {
     assert!(r.out.contains("ALSEM_PRIVACY_* is set"), "{}", r.out);
     assert_eq!(f.log("push.log"), "");
     assert_eq!(f.state("inputs"), "");
+
+    // ⟨TLS-447⟩ Not even when the environment is large. In CI, `env | grep -q` under pipefail
+    // read 141 when grep stopped at the match before env had written all, and the push went
+    // ahead (5 % of runs with a 64 KB environment). A bare `env` on PATH that prints the match,
+    // then 1 MB more, makes that cut certain; any other `env` call goes to the real one.
+    let f = Fixture::new();
+    exe(
+        &f.root.join("bin/env"),
+        &format!(
+            "[ $# -gt 0 ] && exec '{}' \"$@\"\necho ALSEM_PRIVACY_DIR=/nonexistent\nhead -c 1048576 /dev/zero | tr '\\0' x",
+            real("env").display()
+        ),
+    );
+    let r = f.run("run-test", &[("ALSEM_PRIVACY_DIR", "/nonexistent")]);
+    assert_eq!(r.code, Some(1), "{}", r.out);
+    assert!(r.out.contains("ALSEM_PRIVACY_* is set"), "{}", r.out);
+    assert_eq!(f.log("push.log"), "");
+    assert_eq!(f.state("inputs"), "");
 }
 
 /// Once a run exists, every red is 1 (no fallback), the receipt unwritten, the ref gone.
