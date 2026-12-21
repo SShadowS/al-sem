@@ -637,7 +637,7 @@ fn object_runs(
     let edges = || {
         model
             .calls
-            .edges
+            .kept_edges()
             .iter()
             .chain(dependency_calls)
             .filter(|e| e.starts_object != ObjectStart::No)
@@ -1484,7 +1484,7 @@ codeunit 50381 "BC"
         let flags = |cs: &str| -> Vec<ObjectStart> {
             model
                 .calls
-                .edges
+                .kept_edges()
                 .iter()
                 .filter(|e| e.callsite_id == cs)
                 .map(|e| e.starts_object)

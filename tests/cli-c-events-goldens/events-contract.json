@@ -1487,6 +1487,7 @@
   "schema": "al-sem.events-contract/1",
   "summary": {
     "dependencyEventsRaised": [],
+    "dependencyMayRaisesRead": true,
     "mayRaiseSites": 2,
     "mayRaisesWithoutCallerRow": 0,
     "neverRaised": 1,

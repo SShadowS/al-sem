@@ -1504,7 +1504,8 @@ impl IndexData {
         let op_row = op_rows(model);
         let mut callees: HashMap<usize, Vec<usize>> = HashMap::new();
         let mut callers: HashMap<usize, Vec<usize>> = HashMap::new();
-        for e in &model.calls.edges {
+        // ENG-835: kept callers only; a cut model's card says so (`dependency-callers-not-read`).
+        for e in model.calls.kept_edges() {
             let Some(to) = e.to.as_deref().and_then(|t| ix_of.get(t)) else {
                 continue;
             };
@@ -1917,28 +1918,35 @@ fn direct_callees(
     // of the object it runs (OnOpenPage, OnClosePage, …); the call is the
     // run, not whichever trigger edge came last.
     use crate::program::model::taxonomy::DispatchKind;
-    let to_of: HashMap<&str, (&str, bool)> = model
+    // ENG-828: a run site's first edge is the run's own (an empty run's names no
+    // routine); the part triggers its page runs come after it, so a run keeps it.
+    let mut to_of: HashMap<&str, (Option<&str>, bool)> = HashMap::new();
+    for e in model
         .calls
-        .edges
+        .kept_edges()
         .iter()
         .filter(|e| e.from == r.id)
         // ENG-691: a platform event's subscriber is no callee of the builtin's site.
         .filter(|e| e.dispatch_kind != DispatchKind::PlatformEvent)
-        .filter_map(|e| {
-            let run = matches!(
-                e.dispatch_kind,
-                DispatchKind::PageRun | DispatchKind::ReportRun | DispatchKind::CodeunitRun
-            );
-            Some((e.callsite_id.as_str(), (e.to.as_deref()?, run)))
-        })
-        .collect();
+    {
+        let run = matches!(
+            e.dispatch_kind,
+            DispatchKind::PageRun | DispatchKind::ReportRun | DispatchKind::CodeunitRun
+        );
+        let slot = to_of.entry(e.callsite_id.as_str());
+        if run {
+            slot.or_insert((e.to.as_deref(), run));
+        } else if let Some(to) = e.to.as_deref() {
+            slot.insert_entry((Some(to), run));
+        }
+    }
     let mut sites: Vec<&crate::program::body::features::PCallSite> = r.call_sites.iter().collect();
     sites.sort_by_key(|c| (c.source_anchor.start_line, c.source_anchor.start_column));
     let mut seen = HashSet::new();
     let mut items: Vec<(String, u32)> = Vec::new();
     let mut runs: Vec<(String, String, u32)> = Vec::new();
     for c in sites {
-        let Some(&(to, run)) = to_of.get(c.id.as_str()) else {
+        let Some(&(Some(to), run)) = to_of.get(c.id.as_str()) else {
             continue;
         };
         let Some(stable) = stable_of.get(to) else {
@@ -2025,7 +2033,8 @@ impl<'m> EffectEvidenceIndex<'m> {
         }
         arms.retain(|_, v| v.len() > 1);
         let mut out_edges: HashMap<&str, Vec<&str>> = HashMap::new();
-        for e in &model.calls.edges {
+        // The workspace cone (see `change_company_sites`): kept callers' calls.
+        for e in model.calls.kept_edges() {
             if let Some(to) = &e.to {
                 out_edges
                     .entry(e.from.as_str())
@@ -2617,8 +2626,10 @@ fn render(
         .as_ref()
         .zip(rules_index.as_ref())
         .and_then(|(f, idx)| idx.field(&f.table_id, &f.field));
+    // ENG-835: the rules walk reached dependency code whose calls are not read.
+    let unread = rules_index.as_ref().is_some_and(|i| i.reached_unread);
     if let Some(f) = &resolved.field {
-        doc.insert("field".into(), field_json(&ix, f, entry));
+        doc.insert("field".into(), field_json(&ix, f, entry, unread));
     }
     doc.insert(
         "cards".into(),
@@ -2687,7 +2698,7 @@ fn render(
         header.human()
     };
     if let Some(f) = &resolved.field {
-        human.push_str(&field_human(&ix, f, entry, fcx, opts.detail));
+        human.push_str(&field_human(&ix, f, entry, unread, fcx, opts.detail));
     }
     // Round 2 G23: a field answer is the field card only; its writers'
     // cards are follow-up calls (the JSON keeps them).
@@ -2987,7 +2998,12 @@ fn index_site<'e>(
 /// The `field` block of `--table/--field`. Each site lists its effective
 /// rules (`rules`: own, inherited, table-trigger) and each writer the rules
 /// every known caller applies (`callerRules`), from the rules index.
-fn field_json(ix: &Indexes<'_>, f: &FieldAnswer, entry: Option<&FieldWriters>) -> Value {
+fn field_json(
+    ix: &Indexes<'_>,
+    f: &FieldAnswer,
+    entry: Option<&FieldWriters>,
+    unread: bool,
+) -> Value {
     let writers: Vec<Value> = writers_by_anchor(f)
         .into_iter()
         .map(|(id, sites)| {
@@ -3023,7 +3039,7 @@ fn field_json(ix: &Indexes<'_>, f: &FieldAnswer, entry: Option<&FieldWriters>) -
         })
         .collect();
     let caption = one_text(&f.captions);
-    json!({
+    let mut out = json!({
         "table": f.table,
         "tableId": f.table_id,
         "field": f.field,
@@ -3037,13 +3053,19 @@ fn field_json(ix: &Indexes<'_>, f: &FieldAnswer, entry: Option<&FieldWriters>) -
         "referenceCandidates": f.candidates,
         // ENG-163 (additive within al-sem.explain/4, kept in /5): the query's object.
         "declaredReferences": f.declared.json,
-    })
+    });
+    // ENG-835 (additive): only when the rules walk reached calls the model does not keep.
+    if unread {
+        out["rulesDependencyCallsNotRead"] = json!(true);
+    }
+    out
 }
 
 fn field_human(
     ix: &Indexes<'_>,
     f: &FieldAnswer,
     entry: Option<&FieldWriters>,
+    unread: bool,
     fcx: crate::engine::follow_up::Cx,
     detail: bool,
 ) -> String {
@@ -3120,6 +3142,12 @@ fn field_human(
                 ));
             }
         }
+    }
+    if unread {
+        out.push_str(
+            "  rules across calls: the walk reached dependency code whose calls are not read in \
+             this model; a rule applied beneath it is not listed\n",
+        );
     }
     // Round 2 G23: the reference candidates counted per kind.
     out.push_str(&format!(
@@ -3274,6 +3302,28 @@ struct Sections {
     events: Vec<String>,
     kinds: Vec<String>,
     dependency_gaps: Vec<String>,
+}
+
+/// ENG-835: whether code in another app may run the card's routine (`rows`, its `#if` arms; none:
+/// the engine cannot tell), by [`crate::engine::l5::detectors::dependency_may_run_test`].
+fn may_be_run_by_dependency_code(ix: &Indexes<'_>, rows: &[usize]) -> bool {
+    let ws = &ix.model.workspace;
+    let may_run = crate::engine::l5::detectors::dependency_may_run_test(ws);
+    rows.is_empty()
+        || rows.iter().any(|&i| {
+            let r = ix.row(i);
+            may_run(ix.data.declaring.of(&ws.objects, r), r)
+        })
+}
+
+/// ENG-835: a gap about calls in code the model does not read (dependency code in a cut model:
+/// its callers of this routine, or its calls beneath the rules walk); the human card lists it
+/// apart from the workspace gaps.
+fn is_unread_code_gap(g: &Gap) -> bool {
+    matches!(
+        g.json["kind"].as_str(),
+        Some("dependency-callers-not-read" | "cross-call-rules-dependency-calls-not-read")
+    )
 }
 
 /// A gap whose call site is in dependency code (folded by default, §4.2).
@@ -4000,7 +4050,8 @@ impl RunBy {
         let table = Self::trigger_table(ix, rows, r)?;
         let ids: HashSet<&str> = rows.iter().map(|&i| ix.row(i).id.as_str()).collect();
         let mut sites: Vec<(String, u32, String, String)> = Vec::new();
-        for e in model.calls.edges.iter().filter(|e| {
+        // ENG-835: kept callers only; a cut model's card says so (`dependency-callers-not-read`).
+        for e in model.calls.kept_edges().iter().filter(|e| {
             e.dispatch_kind == DispatchKind::ImplicitTrigger
                 && e.to.as_deref().is_some_and(|t| ids.contains(t))
         }) {
@@ -4103,9 +4154,10 @@ impl RunBy {
         use crate::program::model::taxonomy::DispatchKind;
         let model = ix.model;
         let ids: HashSet<&str> = rows.iter().map(|&i| ix.row(i).id.as_str()).collect();
+        // ENG-835: kept callers only; a cut model's card says so (`dependency-callers-not-read`).
         let runs: BTreeSet<String> = model
             .calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| {
                 e.dispatch_kind == DispatchKind::PageRun
@@ -4396,6 +4448,8 @@ impl Card {
         let model = ix.model;
         let rows: Vec<usize> = ix.rows_of(rid).to_vec();
         let mut gaps: Vec<Gap> = Vec::new();
+        // ENG-835: the walk is shared by the run's cards; this card's own walk decides its gap.
+        cross.reset_reached_unread();
 
         // The routine: the first row (two `#if` arms share one stable id).
         let first = rows.first().copied();
@@ -5192,6 +5246,37 @@ impl Card {
                 )]),
             ));
         }
+        // ENG-835: a cut cross-app model keeps the workspace callers' calls only. The calls
+        // dependency code makes are not read: neither its calls into this routine (a dependency
+        // `Modify` running a workspace table-extension trigger, an interface call reaching a
+        // workspace implementer) nor the rules beneath a dependency routine this one calls.
+        if model.calls.is_cut() && may_be_run_by_dependency_code(ix, &rows) {
+            gaps.push(Gap::new(
+                "dependency-callers-not-read",
+                None,
+                Map::from_iter([(
+                    "detail".to_string(),
+                    Value::from(
+                        "the calls dependency code makes are not read in this model: callers, \
+                         rules.callers and run-by name workspace callers only",
+                    ),
+                )]),
+            ));
+        }
+        if cross.reached_unread_calls() {
+            gaps.push(Gap::new(
+                "cross-call-rules-dependency-calls-not-read",
+                None,
+                Map::from_iter([(
+                    "detail".to_string(),
+                    Value::from(
+                        "the walk over rules across calls reached dependency code, whose calls \
+                         are not read in this model: rules.inherited and the subscriber and \
+                         skipped-trigger rules may be incomplete",
+                    ),
+                )]),
+            ));
+        }
         gaps.sort_by(|a, b| a.key.cmp(&b.key));
 
         // W2-2: the rollup's totals, with explain's callers and tests (F16k).
@@ -5785,6 +5870,7 @@ impl Card {
             .gaps
             .iter()
             .filter(|g| detail || !is_dependency_gap(g))
+            .filter(|g| !is_unread_code_gap(g))
             .collect();
         if !shown.is_empty() {
             line(&format!(
@@ -5864,6 +5950,18 @@ impl Card {
             }
         }
         flush(&mut pending, &mut line);
+        // 20b (ENG-835): gaps from code the model does not read, under their own heading: they
+        // are no gap in workspace code.
+        let unread: Vec<&Gap> = self.gaps.iter().filter(|g| is_unread_code_gap(g)).collect();
+        if !unread.is_empty() {
+            line(&format!(
+                "gaps from code not read ({}):",
+                rf_plural(unread.len(), "gap", "gaps")
+            ));
+            for g in unread {
+                line(&format!("  gap: {}", g.json["kind"].as_str().unwrap_or("")));
+            }
+        }
         // 21: gaps in dependency code, as counts.
         for l in &s.dependency_gaps {
             line(l);
@@ -6201,7 +6299,7 @@ codeunit 50100 Handler
             .expect("root");
         let run_edges = model
             .calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| {
                 e.from == r.id
@@ -6217,6 +6315,77 @@ codeunit 50100 Handler
         assert_eq!(
             runs_line(&model, &names, root).as_deref(),
             Some("runs: Page Recipients (RunModal at :19)")
+        );
+    }
+
+    /// ENG-828: a run's part triggers are edges at its site too; `runs:` still
+    /// names the page run (a host with a trigger), and nothing for a host with
+    /// none (an empty run, as before parts), never the part.
+    #[test]
+    fn a_page_run_names_its_page_not_its_part() {
+        let src = "page 50100 \"Host\"
+{
+    layout { area(Content) { part(P; \"Part\") { } } }
+
+    trigger OnOpenPage()
+    begin
+        Message('open');
+    end;
+}
+
+page 50101 \"Bare\"
+{
+    layout { area(Content) { part(P; \"Part\") { } } }
+}
+
+page 50102 \"Part\"
+{
+    trigger OnOpenPage()
+    begin
+        Message('part');
+    end;
+}
+
+codeunit 50100 Handler
+{
+    procedure Go()
+    begin
+        Page.Run(Page::\"Host\");
+        Page.Run(Page::\"Bare\");
+    end;
+}
+";
+        let model = assemble_and_resolve_inline_program_default(
+            &[("src/Code.al".to_string(), src.to_string())],
+            "11111111-0000-0000-0000-0000000a0011",
+        );
+        let r = model
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "Go")
+            .expect("root");
+        let part_open = model
+            .workspace
+            .routines
+            .iter()
+            .find(|x| x.object_number == 50102 && x.name == "OnOpenPage")
+            .expect("part trigger");
+        assert_eq!(
+            model
+                .calls
+                .all_edges()
+                .expect("a single-app model keeps every edge")
+                .iter()
+                .filter(|e| e.from == r.id && e.to.as_ref() == Some(&part_open.id))
+                .count(),
+            2,
+            "precondition: both runs reach the part's trigger"
+        );
+        let names = crate::engine::l5::routine_rollup::RoutineNames::new(&model, &[]);
+        assert_eq!(
+            runs_line(&model, &names, &r.stable_routine_id).as_deref(),
+            Some("runs: Page Host (Run at :28)")
         );
     }
 

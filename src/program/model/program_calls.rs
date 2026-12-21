@@ -1023,7 +1023,7 @@ pub(crate) fn census_model_rows(
 pub(crate) fn census_calls(c: &ResolvedCalls) -> crate::engine::census::Tally {
     let mut t = crate::engine::census::Tally::default();
     t.arc::<ResolvedCalls>()
-        .buf::<crate::program::model::calls::CallEdge>(c.edges.len())
+        .buf::<crate::program::model::calls::CallEdge>(c.kept_edges().len())
         .buf::<(String, Vec<crate::program::model::calls::UpgradedBinding>)>(
             c.upgraded_bindings.len(),
         )
@@ -2440,22 +2440,17 @@ fn convert<'a>(
     let upgraded_bindings = super::projection::last_per_key_pairs(bindings_per_site);
     // ENG-137: over every edge, before any cross-app split.
     let platform_sites = std::sync::Arc::new(super::calls::PlatformSites::of(&edges));
-    (
-        ResolvedCalls {
-            edges,
-            upgraded_bindings,
-            diagnostics,
-            external_targets: conv.targets.into_inner(),
-            background_starts: std::sync::Arc::new(background_starts),
-            loaded_only_tables: std::sync::Arc::new(loaded_only_tables),
-            platform_sites,
-            // ENG-762: filled by `attach_program_calls_with`, where the regions are read.
-            configured: Default::default(),
-            expression_called: Default::default(),
-        },
-        c,
-        dataset_ops,
-    )
+    // ENG-835: every caller's edges; a cross-app model is cut later (`cross_app_base_of`).
+    let mut calls = ResolvedCalls::new(edges, super::calls::Coverage::Complete);
+    calls.upgraded_bindings = upgraded_bindings;
+    calls.diagnostics = diagnostics;
+    calls.external_targets = conv.targets.into_inner();
+    calls.background_starts = std::sync::Arc::new(background_starts);
+    calls.loaded_only_tables = std::sync::Arc::new(loaded_only_tables);
+    calls.platform_sites = platform_sites;
+    // ENG-312, ENG-762: `expression_called` and `configured` stay empty here; they are set
+    // at attach.
+    (calls, c, dataset_ops)
 }
 
 /// What the resolution adds to the rows, for [`attach_program_calls`].
@@ -2902,6 +2897,18 @@ impl<'a> Converter<'a> {
         // edge. An empty one is a run of an object whose source declares no
         // entry trigger: L3's run shape, `Opaque`, with no callee to name.
         if edge.shape == DispatchShape::Multicast {
+            // ENG-828: a page run also runs its parts' triggers (a site fact,
+            // `RareSiteFacts::part_triggers`), each an edge of this site too.
+            let parts: &[crate::program::resolve::edge::Route] = self
+                .site_facts
+                .get(&ce.obligation_id())
+                .map_or(&[], |f| f.rare().part_triggers.as_slice());
+            let mut part_edges = Vec::with_capacity(parts.len());
+            for route in parts {
+                let mut one = e.clone();
+                self.route_into(&mut one, route, cs, ce, external, is_run, &mut state, c)?;
+                part_edges.push(one);
+            }
             if edge.routes.is_empty() {
                 // The L3 shape of a run that reaches no entry trigger, as it
                 // was when the resolver still invented an Opaque trigger route
@@ -2948,14 +2955,17 @@ impl<'a> Converter<'a> {
                         e.resolution = Resolution::Opaque;
                     }
                 }
-                return Some((vec![e], state.bindings));
+                let mut edges = vec![e];
+                edges.extend(part_edges);
+                return Some((edges, state.bindings));
             }
-            let mut edges = Vec::with_capacity(edge.routes.len());
+            let mut edges = Vec::with_capacity(edge.routes.len() + part_edges.len());
             for route in &edge.routes {
                 let mut one = e.clone();
                 self.route_into(&mut one, route, cs, ce, external, is_run, &mut state, c)?;
                 edges.push(one);
             }
+            edges.extend(part_edges);
             return Some((edges, state.bindings));
         }
         // A direct call to a split subscriber: one edge per declaration
@@ -3127,7 +3137,11 @@ impl<'a> Converter<'a> {
                         id.object.kind,
                         id.name_lc.as_str(),
                         crate::program::resolve::resolver::TriggerLevel::of_routine(&id),
-                    ) || self.request_page_cancel_skips(ce, &id))
+                    ) || self.request_page_cancel_skips(ce, &id)
+                        // ENG-828: a page reached through an ambiguous part may be another.
+                        || route
+                            .conditions
+                            .contains(&crate::program::resolve::edge::Condition::AmbiguousDispatch))
                 {
                     e.fires = Some(crate::engine::l4::combined_graph::TriggerFires::Maybe);
                 }
@@ -4539,7 +4553,10 @@ mod tests {
             declared: Default::default(),
             no_implicit_with_apps: Default::default(),
             table_scope: None,
-            calls: Default::default(),
+            calls: std::sync::Arc::new(ResolvedCalls::new(
+                Vec::new(),
+                crate::program::model::calls::Coverage::Complete,
+            )),
             events: Default::default(),
             page_ui_blocked: Default::default(),
         };
@@ -4596,7 +4613,7 @@ mod tests {
         out.extend(m.workspace.objects.iter().map(|o| format!("{o:?}")));
         out.extend(m.workspace.tables.iter().map(|t| format!("{t:?}")));
         out.extend(m.workspace.routines.iter().map(|r| format!("{r:?}")));
-        out.extend(m.calls.edges.iter().map(|e| format!("{e:?}")));
+        out.extend(m.calls.kept_edges().iter().map(|e| format!("{e:?}")));
         out
     }
 
@@ -4722,7 +4739,7 @@ mod tests {
                 .iter()
                 .all(|r| r.app_guid == "11111111-0000-0000-0000-0000000g1abc")
         );
-        let calls = &m.calls.edges;
+        let calls = m.calls.kept_edges();
         assert!(calls.iter().any(|e| e.to.is_some()), "{calls:?}");
     }
 
@@ -5509,7 +5526,7 @@ mod no_fallback_tests {
             .unwrap();
         let cs = &caller.call_sites[0];
         let got: Vec<_> = calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| e.callsite_id == cs.id)
             .collect();
@@ -5562,7 +5579,7 @@ mod no_fallback_tests {
         let cs_id = l3.workspace.routines[ri].call_sites[ci].id.clone();
         let before = resolved_calls_from_rows(report.edge_view(), &ctx, &l3, true, None).0;
         let resolved_before: Vec<_> = before
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| e.callsite_id == cs_id)
             .collect();
@@ -5579,7 +5596,7 @@ mod no_fallback_tests {
         unkey(std::slice::from_mut(e));
         let (calls, census) = resolved_calls_from_rows(report.edge_view(), &ctx, &l3, true, None);
         let site: Vec<_> = calls
-            .edges
+            .kept_edges()
             .iter()
             .filter(|e| e.callsite_id == cs_id)
             .collect();

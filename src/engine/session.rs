@@ -2825,7 +2825,7 @@ mod tests {
     /// case (its fixed roles reach the core summaries). Stated limit: an
     /// `l4` built over `ExecRelation::single_app` on a cross-app target stays
     /// GREEN, redundant: the cross-app base keeps only workspace callers'
-    /// calls in `model.calls.edges`, so the Primary payload and SCC, all
+    /// calls in `model.calls.kept_edges()`, so the Primary payload and SCC, all
     /// `build_l4` reads, are the same.
     #[test]
     fn prepare_l4_seeded_without_reuse_equals_query_plan() {

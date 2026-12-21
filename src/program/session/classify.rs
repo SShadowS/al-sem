@@ -37,8 +37,8 @@ use crate::snapshot::TrustTier;
 /// their app and `inferred`. 3 (ENG-167): a subscriber attribute encodes its
 /// `element_text`. 4 (ENG-625): a field encodes `conditional`. 5 (ENG-651): a file encodes
 /// whether it sets symbols itself (`#define`/`#undef`). 6 (ENG-652): an object encodes
-/// its `presence`.
-pub const DECL_PROJECTION_VERSION: u32 = 6;
+/// its `presence`. 7 (ENG-828): a page control encodes `hidden`.
+pub const DECL_PROJECTION_VERSION: u32 = 7;
 
 /// The fields the projection leaves out, and only these: the positions of a
 /// declaration (they move with every edit above it; the location domains of
@@ -353,6 +353,7 @@ impl Classify for PageControlKind {
             PageControlKind::Part => 0,
             PageControlKind::SystemPart => 1,
             PageControlKind::UserControl => 2,
+            PageControlKind::VisibleOverride => 3,
         });
     }
 }
@@ -363,10 +364,12 @@ impl Classify for PageControlNode {
             name_lc,
             kind,
             target,
+            hidden,
         } = self;
         name_lc.classify(h);
         kind.classify(h);
         target.classify(h);
+        h.tag(u8::from(*hidden));
     }
 }
 

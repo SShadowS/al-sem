@@ -333,9 +333,11 @@ pub fn build_combined_graph(
     event_graph: &EventGraph,
 ) -> CombinedGraph {
     crate::engine::perf_trace::counter_delta("build.combined_graph", 1);
+    // ENG-835: the kept edges; over a cut model that is the cut graph, by design (the
+    // dependency half reaches the cone through `ExecRelation`, never through here).
     assemble(
         workspace,
-        &resolved.edges,
+        resolved.kept_edges(),
         event_graph,
         &resolved.configured,
     )

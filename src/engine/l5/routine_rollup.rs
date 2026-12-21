@@ -1108,7 +1108,7 @@ impl<'m> RollupCx<'m> {
                 .map(|r| (r.id.as_str(), r.name.as_str()))
                 .collect();
             let mut m = TableEventIndex::new();
-            for e in &self.model.calls.edges {
+            for e in self.model.calls.kept_edges() {
                 let Some(to) = e.to.as_deref() else { continue };
                 match e.dispatch_kind {
                     DispatchKind::ImplicitTrigger => {
@@ -1131,12 +1131,37 @@ impl<'m> RollupCx<'m> {
         });
         let mut triggers: BTreeSet<&str> = BTreeSet::new();
         let mut subscribers: BTreeSet<&str> = BTreeSet::new();
+        // ENG-835: an operation of a routine whose calls the model does not keep (dependency
+        // code in a cut model) has no route edge to read: its runs are unknown, never "none".
+        // No input reaches this today: the sections that print a runs line hold workspace
+        // writes only (a dependency routine's write is "beyond dependency calls", which prints
+        // none). Kept, not deleted: without it such an operation would read as "no trigger run".
+        let (mut kept, mut not_kept) = (0usize, 0usize);
         for op in ops {
+            if !self.op_kept(op) {
+                not_kept += 1;
+                continue;
+            }
+            kept += 1;
             if let Some((t, s)) = index.get(op) {
                 triggers.extend(t.iter().map(String::as_str));
                 subscribers.extend(s.iter().map(String::as_str));
             }
         }
+        debug_assert_eq!(
+            not_kept, 0,
+            "a runs line over an operation in dependency code"
+        );
+        if not_kept > 0 && kept == 0 {
+            return "runs: not read (its operations are in dependency code, whose trigger and \
+                    table-event routes the engine does not keep here)"
+                .to_string();
+        }
+        let unread = if not_kept > 0 {
+            "; not read for its operations in dependency code"
+        } else {
+            ""
+        };
         let trigger = if triggers.is_empty() {
             match kinds.iter().next() {
                 Some(k) if kinds.len() == 1 && !k.starts_with("Write") => {
@@ -1165,7 +1190,19 @@ impl<'m> RollupCx<'m> {
                 thousands(subscribers.len())
             )
         };
-        format!("runs: {trigger}; {subs}")
+        format!("runs: {trigger}; {subs}{unread}")
+    }
+
+    /// Whether the model's calls keep the routes of operation `op`: its owning row is kept
+    /// (every row, for a collided id). An id no loaded body holds counts as kept (as before).
+    fn op_kept(&self, op: &str) -> bool {
+        match self.ops.lookup(op) {
+            OwnerLookup::Found(c) => self.model.calls.keeps(self.ops.routine(&c)),
+            OwnerLookup::Ambiguous(cs) => cs
+                .iter()
+                .all(|c| self.model.calls.keeps(self.ops.routine(c))),
+            OwnerLookup::Missing => true,
+        }
     }
 
     /// Who owns `op` (design §3.5).

@@ -66,7 +66,7 @@ impl Adapted {
 
 fn at(calls: &ResolvedCalls, callsite_id: &str) -> Vec<CallEdge> {
     calls
-        .edges
+        .kept_edges()
         .iter()
         .filter(|e| e.callsite_id == callsite_id)
         .cloned()
@@ -1705,7 +1705,7 @@ fn edge_order_is_call_sites_then_triggers() {
     };
     let got: Vec<(&str, Option<&str>)> = a
         .calls
-        .edges
+        .kept_edges()
         .iter()
         .map(|e| (name(&e.from), e.to.as_deref().map(name)))
         .collect();
@@ -1725,7 +1725,7 @@ fn edge_order_is_call_sites_then_triggers() {
         .iter()
         .map(|cs| cs.id.as_str())
         .collect();
-    let edge_sites: Vec<&str> = a.calls.edges[..3]
+    let edge_sites: Vec<&str> = a.calls.kept_edges()[..3]
         .iter()
         .map(|e| e.callsite_id.as_str())
         .collect();

@@ -22,7 +22,7 @@ fn rows(m: &Model) -> Vec<String> {
         format!("{:?}", m.infra_diagnostics),
         format!("{:?}", m.workspace_diagnostics),
         format!("{:?}", m.dependency_diagnostics),
-        format!("{:?}", m.calls.edges),
+        format!("{:?} {:?}", m.calls.kept_edges(), m.calls.coverage()),
         format!("{bindings:?}"),
         format!("{:?}", m.calls.diagnostics),
         format!("{:?}", m.calls.external_targets),

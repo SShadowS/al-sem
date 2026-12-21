@@ -1068,7 +1068,7 @@ fn snapshot_memory_cmd(args: &[String]) -> ExitCode {
     let pd = &snap.pd_solution;
     let counts = json!({
         "modelRoutines": model.workspace.routines.len(),
-        "modelCalls": model.calls.edges.len(),
+        "modelCalls": model.calls.kept_edges().len(),
         "coneTypedEdges": base.graph.typed_edges.len(),
         "routinesWithInherited": base.raw.len(),
         "inheritedFacts": base.raw.total_facts(),
@@ -1293,7 +1293,8 @@ fn caller_diff_cmd(args: &[String]) -> ExitCode {
             }
         }
         let mut dep_called: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        for e in &model.calls.edges {
+        // ENG-835: a cut model keeps no dependency caller's edges; the JSON says so.
+        for e in model.calls.kept_edges() {
             let (Some(to), Some(from)) = (e.to.as_deref(), by_id.get(e.from.as_str())) else {
                 continue;
             };
@@ -1319,6 +1320,7 @@ fn caller_diff_cmd(args: &[String]) -> ExitCode {
         println!(
             "{}",
             json!({"depCalledWs": dep_called.len(), "depOnlyCalledWs": only.len(), "kinds": kinds,
+                   "dependencyCallersRead": !model.calls.is_cut(),
                    "examples": only.iter().take(8).map(|(t, k)| format!("{} {:?}", disp(by_id[t]), k)).collect::<Vec<_>>()})
         );
     }

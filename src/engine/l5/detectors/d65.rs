@@ -401,6 +401,11 @@ pub fn detect_d65(
     stats.add_skip("tooFewWriters", too_few);
     stats.add_skip("noMajorityRule", no_majority);
     stats.add_skip("crossCallTruncated", u64::from(index.truncated));
+    // ENG-835: the walk reached dependency code whose calls are not read (a cut model).
+    stats.add_skip(
+        "crossCallDependencyCallsNotRead",
+        u64::from(index.reached_unread),
+    );
     Ok(DetectorOutput::no_diag(findings, stats))
 }
 

@@ -591,9 +591,8 @@ fn collided_edge_list_is_order_free_in_production() {
     let prepare = |mut m: Model, arm_a_first: bool| -> (Model, String) {
         let (id, _) = collided(&m, "Work");
         let helper = id_named(&m, "Helper1");
-        let calls = std::sync::Arc::make_mut(&mut m.calls);
+        let calls = std::sync::Arc::make_mut(&mut m.calls).edges_mut();
         let at: Vec<usize> = calls
-            .edges
             .iter()
             .enumerate()
             .filter(|(_, e)| e.from == id && e.to.as_deref() == Some(helper.as_str()))
@@ -601,14 +600,14 @@ fn collided_edge_list_is_order_free_in_production() {
             .collect();
         assert_eq!(at.len(), 2, "precondition: one Helper1 edge per arm");
         assert_eq!(
-            calls.edges[at[0]].callsite_id, calls.edges[at[1]].callsite_id,
+            calls[at[0]].callsite_id, calls[at[1]].callsite_id,
             "precondition: one call-site id"
         );
         // The adapter emits edges in row order: arm A's edge is the first in
         // the normal order and the second in the reversed one.
         let a = if arm_a_first { at[0] } else { at[1] };
-        assert_eq!(calls.edges[a].resolution, Resolution::Resolved);
-        calls.edges[a].resolution = Resolution::Maybe;
+        assert_eq!(calls[a].resolution, Resolution::Resolved);
+        calls[a].resolution = Resolution::Maybe;
         (m, id)
     };
     let (m, id) = prepare(build(SWAP_SRC, guid), true);
@@ -1504,12 +1503,16 @@ fn collided_call_site_takes_the_last_owning_row() {
     let owned = build_detector_context(&m, substrate::ALL);
     let ctx = owned.ctx();
     let edge_to = |cs: &str| {
-        ctx.resolved_call_edge_by_callsite
-            .get(&format!("{id}/{cs}"))
+        let site = format!("{id}/{cs}");
+        let row = ctx.routine_for_site(&id, &site)?;
+        let pcs = row.call_sites.iter().find(|c| c.id == site)?;
+        ctx.site_edges
+            .get(row, pcs)
+            .edge()
             .and_then(|e| e.to.clone())
     };
     let bindings = |cs: &str| {
-        ctx.upgraded_bindings_by_callsite
+        ctx.upgraded_bindings_by_callsite()
             .get(&format!("{id}/{cs}"))
             .map(Vec::len)
     };
@@ -1678,7 +1681,7 @@ fn per_site_consumers_read_one_pick() {
             Some(&read_it),
             "precondition: the unioned list's first {cs} edge is arm A's ReadIt"
         );
-        let b = &ctx.upgraded_bindings_by_callsite[&key];
+        let b = &ctx.upgraded_bindings_by_callsite()[&key];
         assert!(
             b.len() == 1 && b[0].binding_resolution == "resolved" && b[0].callee_parameter_is_var,
             "precondition: {cs}'s bindings are arm B's (WriteIt: one), resolved and var: {b:?}"
@@ -2266,7 +2269,7 @@ codeunit 50892 "EU Sub"
     let cs0 = format!("{raise}/cs0");
     let resolved_at = |ri: usize| {
         m.calls
-            .edges
+            .kept_edges()
             .iter()
             .any(|e| e.from_ix.get() == ri && e.callsite_id == cs0 && e.to.is_some())
     };
@@ -3073,7 +3076,7 @@ codeunit 50903 "VB Work"
         &ctx.graph,
         &id,
         &cs0,
-        &ctx.upgraded_bindings_by_callsite,
+        ctx.upgraded_bindings_by_callsite(),
     );
     assert_eq!(
         pick.callee,

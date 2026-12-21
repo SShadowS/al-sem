@@ -7,8 +7,8 @@
 //! (deliberate negative-path assertions); a callee that is ALSO consumed
 //! (result read) elsewhere in the same routine — a deliberate best-effort
 //! fallback (`if not TryX(a) then TryX(b);`), not an accidental swallow.
-//! Unresolved callees skip (fail-quiet, advisory precision-first). Inert on the
-//! cross-app context (`resolved_call_edge_by_callsite` is empty there).
+//! Unresolved callees skip (fail-quiet, advisory precision-first), and so does a
+//! dependency routine's call in a cut cross-app model (`SiteEdge::NotKept`).
 //!
 //! Severity: high. Confidence: likely.
 
@@ -47,12 +47,13 @@ pub fn detect_d53(
             .call_sites
             .iter()
             .filter(|cs| !cs.in_statement_position)
-            .filter_map(|cs| ctx.resolved_call_edge_by_callsite.get(&cs.id))
+            .filter_map(|cs| ctx.site_edges.get(routine, cs).edge())
             .filter_map(|edge| edge.to.as_deref())
             .collect();
 
         for cs in &routine.call_sites {
-            let Some(edge) = ctx.resolved_call_edge_by_callsite.get(&cs.id) else {
+            // ENG-835: `NotKept` (dependency code in a cut model) is an unresolved callee: skipped.
+            let Some(edge) = ctx.site_edges.get(routine, cs).edge() else {
                 continue;
             };
             let Some(to) = edge.to.as_deref() else {

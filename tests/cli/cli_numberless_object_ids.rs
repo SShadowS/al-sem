@@ -435,7 +435,7 @@ fn codeunits_without_a_parsed_number_get_distinct_ids() {
         .expect("Caller.Go");
     let edges: Vec<_> = model
         .calls
-        .edges
+        .kept_edges()
         .iter()
         .filter(|e| e.from == go.id)
         .collect();

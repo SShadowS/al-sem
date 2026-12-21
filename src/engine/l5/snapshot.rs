@@ -2005,7 +2005,7 @@ pub fn compose_callsite_resolutions(resolved: &Model) -> Vec<SnapshotCallsiteRes
     let ledger = Ledger {
         ws_routines: &ws.routines,
         typed_edges: &graph.typed_edges,
-        calls: &resolved.calls.edges,
+        calls: resolved.calls.kept_edges(),
         dependency_calls: &[],
         routine_to_stable: &routine_to_stable,
         bodyless_dependency: None,
@@ -2036,7 +2036,7 @@ pub fn compose_snapshot_from_base(
     let inp = TreeInputs {
         ws_routines: &base.ws_routines,
         typed_edges: &base.graph.typed_edges,
-        calls: &base.calls.edges,
+        calls: base.calls.kept_edges(),
         dependency_calls: &[],
         event_graph: &base.event_graph,
         direct_full: &base.direct_full,
@@ -2392,7 +2392,7 @@ impl<'m> TreeInputParts<'m> {
         TreeInputs {
             ws_routines: &model.workspace.routines,
             typed_edges: typed,
-            calls: &model.calls.edges,
+            calls: model.calls.kept_edges(),
             dependency_calls,
             event_graph: &model.events.graph,
             direct_full: &caps.direct_full,
@@ -6139,7 +6139,7 @@ mod step0_sort_tests {
                 let inp = TreeInputs {
                     ws_routines: &base.ws_routines,
                     typed_edges: &base.graph.typed_edges,
-                    calls: &base.calls.edges,
+                    calls: base.calls.kept_edges(),
                     dependency_calls: &[],
                     event_graph: &base.event_graph,
                     direct_full: &base.direct_full,

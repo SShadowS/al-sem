@@ -3,7 +3,7 @@
 //! The shared, eager indexes + derived graphs detectors read from, built once at
 //! the top of `run_detectors`. This R4-A wave builds the EAGER indexes the task
 //! enumerates: routine_by_id / declaring (a routine's object, #279) / table_by_id / reverse_call_graph /
-//! entry_points / transaction_spans / resolved_call_edge_by_callsite /
+//! entry_points / transaction_spans / site_edges /
 //! uncertainty_edges_by_from / dependency_uncertainty_edges_by_from (#287) /
 //! call_site_by_id, plus the combined graph + the
 //! per-routine `FullRoutineSummary` map (transaction_spans needs it).
@@ -999,8 +999,9 @@ pub struct DetectorArtifacts {
     /// Trigger + event-subscriber roots — transaction-span boundaries.
     pub entry_points: BTreeSet<String>,
     pub transaction_spans: Vec<TransactionSpan>,
-    /// Resolved CallEdges keyed by callsiteId (first edge per callsite wins).
-    pub resolved_call_edge_by_callsite: HashMap<String, CallEdge>,
+    /// Each call site's first targeted edge, or `NotKept` for a caller the model's
+    /// calls do not keep ([`SiteEdges::get`], ENG-835).
+    pub site_edges: SiteEdges,
     /// The Primary half's uncertainty edges (`rel.primary().uncertainty_edges`)
     /// grouped by source routine, in edge order. The dependency half is in
     /// [`Self::dependency_uncertainty_edges_by_from`].
@@ -1070,14 +1071,6 @@ pub struct DetectorArtifacts {
     /// Harvested from the SAME recomputed core summaries the `uncertainties_by_node`
     /// harvest uses — NOT recomputed. Absent ⇒ no record-parameter roles.
     pub parameter_roles_by_routine: HashMap<String, Vec<RecordRoleSummary>>,
-    /// The post-upgrade argument bindings per callsite (the resolver's
-    /// `upgradeBindings` side table). The L3 `PCallArgumentBinding` carries the
-    /// SOURCE-side fields (sourceKind / sourceVariableName / sourceRecordVariableId
-    /// / callerSourceParameterIsVar / argumentAnchor / parameterIndex), but NOT the
-    /// upgraded `bindingResolution` / `calleeParameterIsVar` — those live here,
-    /// index-aligned with `call_site.argument_bindings`. d37/d39 join the two by
-    /// position to read `binding.bindingResolution` / `binding.calleeParameterIsVar`.
-    pub upgraded_bindings_by_callsite: HashMap<String, Vec<UpgradedBinding>>,
     /// The D14 forward-reachability root set — entry points (trigger /
     /// event-subscriber) PLUS the procedures al-sem cannot prove app-scoped
     /// (non-`local`; `internal` only when `internal_reachable_externally`). Built
@@ -1181,6 +1174,17 @@ impl GraphSccs {
 }
 
 impl DetectorArtifacts {
+    /// The post-upgrade argument bindings per callsite (the resolver's `upgradeBindings` side
+    /// table), borrowed from the model's call store. The L3 `PCallArgumentBinding` carries the
+    /// SOURCE-side fields (sourceKind / sourceVariableName / sourceRecordVariableId /
+    /// callerSourceParameterIsVar / argumentAnchor / parameterIndex), but NOT the upgraded
+    /// `bindingResolution` / `calleeParameterIsVar`: those live here, index-aligned with
+    /// `call_site.argument_bindings`. d37/d39 join the two by position.
+    #[must_use]
+    pub fn upgraded_bindings_by_callsite(&self) -> &HashMap<String, Vec<UpgradedBinding>> {
+        &self.site_edges.calls().upgraded_bindings
+    }
+
     /// ENG-753: whether another app may call `r`'s `internal` members: its app
     /// names an `internalsVisibleTo` friend ([`Self::friended_apps`]).
     pub fn internal_reachable_externally(&self, r: &ModelRoutine) -> bool {
@@ -1934,8 +1938,6 @@ pub(crate) fn harvest_detector_artifacts(
 
     // --- L3→L4 substrate: the model's calls and events (the program engine's) ---
     let _symbols_span = pt::span("context", "context.symbols_resolve_calls");
-    // Owned: the body below drains `calls.edges`/`upgraded_bindings` by move.
-    let mut calls = (*resolved.calls).clone();
     drop(_symbols_span);
     let event_graph = resolved.events.graph.clone();
 
@@ -2136,10 +2138,8 @@ pub(crate) fn harvest_detector_artifacts(
     let cross_extension_subscribers =
         crate::engine::l5::event_flow::build_cross_extension_subscribers(&event_graph, &ws.objects);
 
-    // `calls.edges` is not read after this point (`calls.upgraded_bindings` still
-    // is), so take the edges by value instead of cloning each retained one.
-    let resolved_call_edge_by_callsite =
-        first_resolved_edge_per_callsite(std::mem::take(&mut calls.edges), &ws.routines);
+    // ENG-835: positions into the model's own call store (shared), no edge cloned.
+    let site_edges = SiteEdges::of(Arc::clone(&resolved.calls), &ws.routines);
 
     let uncertainty_edges_by_from = index_uncertainty_by_from(&graph.uncertainty_edges);
     let dependency_uncertainty_edges_by_from =
@@ -2299,14 +2299,6 @@ pub(crate) fn harvest_detector_artifacts(
         None
     };
 
-    // Expose the resolver's post-upgrade bindings (the `upgradeBindings` side
-    // table) keyed by callsite id — the join target for d37/d39 which read
-    // `binding.bindingResolution` / `binding.calleeParameterIsVar`. `build_l4` reads
-    // `resolved.calls.upgraded_bindings`, not this local clone, and nothing else reads
-    // the clone's bindings, so move them out here.
-    let upgraded_bindings_by_callsite: HashMap<String, Vec<UpgradedBinding>> =
-        std::mem::take(&mut calls.upgraded_bindings);
-
     // R4-F root classifications — keyed by internal RoutineId for d50/d51 lookup.
     let root_classifications_by_routine: HashMap<
         String,
@@ -2332,7 +2324,7 @@ pub(crate) fn harvest_detector_artifacts(
         reverse_call_graph,
         entry_points,
         transaction_spans,
-        resolved_call_edge_by_callsite,
+        site_edges,
         uncertainty_edges_by_from,
         dependency_uncertainty_edges_by_from,
         uncertainties_by_node,
@@ -2341,7 +2333,6 @@ pub(crate) fn harvest_detector_artifacts(
         cone_derived,
         event_flow_indexes,
         parameter_roles_by_routine,
-        upgraded_bindings_by_callsite,
         reachable_roots,
         friended_apps,
         dep_routine_ids: dep_routine_ids.clone(),
@@ -2410,10 +2401,10 @@ fn census_context(c: &DetectorArtifacts) {
         Tally::default().buf::<TransactionSpan>(c.transaction_spans.len()),
     );
     emit(
-        "context.resolved_call_edge_by_callsite",
+        "context.site_edges",
         Tally::default()
-            .buf::<(String, CallEdge)>(c.resolved_call_edge_by_callsite.len())
-            .strs(c.resolved_call_edge_by_callsite.keys()),
+            .buf::<(Box<str>, u32)>(c.site_edges.len())
+            .strs(c.site_edges.sites()),
     );
     emit(
         "context.uncertainty_edges_by_from",
@@ -2471,13 +2462,6 @@ fn census_context(c: &DetectorArtifacts) {
             .buf::<(String, Vec<RecordRoleSummary>)>(c.parameter_roles_by_routine.len())
             .strs(c.parameter_roles_by_routine.keys())
             .bufs(c.parameter_roles_by_routine.values()),
-    );
-    emit(
-        "context.upgraded_bindings_by_callsite",
-        Tally::default()
-            .buf::<(String, Vec<UpgradedBinding>)>(c.upgraded_bindings_by_callsite.len())
-            .strs(c.upgraded_bindings_by_callsite.keys())
-            .bufs(c.upgraded_bindings_by_callsite.values()),
     );
     emit(
         "context.reachable_roots",
@@ -2607,8 +2591,40 @@ fn index_uncertainty_by_from(
     by_from
 }
 
-/// `resolved_call_edge_by_callsite`: per call site, the FIRST edge that has a
-/// target, in `calls.edges` order.
+/// What [`SiteEdges::get`] answers for one call site (ENG-835).
+#[derive(Debug, Clone, Copy)]
+pub enum SiteEdge<'e> {
+    /// The site's first targeted edge (see [`SiteEdges`]).
+    Edge(&'e CallEdge),
+    /// The caller is kept and no edge gives the site a target: a platform method, or a call
+    /// the resolver left without one.
+    None,
+    /// The model does not keep the caller's edges (dependency code in a cut cross-app
+    /// model): the site's callee is unknown, never "none".
+    NotKept,
+}
+
+impl<'e> SiteEdge<'e> {
+    /// The edge, if there is one (`None` for both other answers: a reader that takes this
+    /// must treat a missing edge as unknown wherever [`SiteEdge::NotKept`] could arise).
+    #[must_use]
+    pub fn edge(self) -> Option<&'e CallEdge> {
+        match self {
+            SiteEdge::Edge(e) => Some(e),
+            SiteEdge::None | SiteEdge::NotKept => None,
+        }
+    }
+
+    /// Whether the caller's edges are not kept.
+    #[must_use]
+    pub fn not_kept(self) -> bool {
+        matches!(self, SiteEdge::NotKept)
+    }
+}
+
+/// The detectors' per-call-site edge (ENG-835: replaces the context's map of cloned
+/// edges): the model's call store plus, per call site, the position of its FIRST edge
+/// that has a target, in kept order.
 ///
 /// Deliberate detector policy (engine-switch S3.6 audit). The only call sites
 /// with several targeted edges are interface dispatches with several workspace
@@ -2622,23 +2638,85 @@ fn index_uncertainty_by_from(
 /// #160 step 11b §4.6 (R9, class P): a collided id's call site takes its LAST
 /// OWNING row's edges only (`CallEdge.from_ix`), so the edge comes from the row
 /// whose bindings R5 holds; inside that row the first targeted edge, as above.
-fn first_resolved_edge_per_callsite(
-    edges: Vec<CallEdge>,
-    routines: &[ModelRoutine],
-) -> HashMap<String, CallEdge> {
-    let owners = projection::site_owners(&projection::RowsOfId::build(routines), routines);
-    projection::first_per_key(
-        edges.into_iter().filter(|ce| {
-            ce.to.is_some()
+pub struct SiteEdges {
+    calls: Arc<crate::program::model::calls::ResolvedCalls>,
+    first: HashMap<Box<str>, u32>,
+}
+
+impl SiteEdges {
+    /// The index over `calls`' kept edges; `routines` are the model's rows (the collided
+    /// ids' site owners).
+    #[must_use]
+    pub fn of(
+        calls: Arc<crate::program::model::calls::ResolvedCalls>,
+        routines: &[ModelRoutine],
+    ) -> Self {
+        let owners = projection::site_owners(&projection::RowsOfId::build(routines), routines);
+        let mut first: HashMap<Box<str>, u32> = HashMap::new();
+        for (i, ce) in calls.kept_edges().iter().enumerate() {
+            if ce.to.is_some()
                 // ENG-691: a platform event's subscriber shares the builtin's call-site id but is
                 // no callee of the call (and binds none of its arguments).
                 && ce.dispatch_kind != crate::program::model::taxonomy::DispatchKind::PlatformEvent
                 && owners
                     .get(ce.callsite_id.as_str())
                     .is_none_or(|&o| o == ce.from_ix)
-        }),
-        |ce| ce.callsite_id.clone(),
-    )
+            {
+                first
+                    .entry(Box::from(ce.callsite_id.as_str()))
+                    .or_insert(u32::try_from(i).expect("edge count fits u32"));
+            }
+        }
+        SiteEdges { calls, first }
+    }
+
+    /// No calls at all (a test context with no model calls).
+    #[must_use]
+    pub fn empty() -> Self {
+        SiteEdges {
+            calls: Arc::new(crate::program::model::calls::ResolvedCalls::new(
+                Vec::new(),
+                crate::program::model::calls::Coverage::Complete,
+            )),
+            first: HashMap::new(),
+        }
+    }
+
+    /// Call site `cs` of `routine` (the row that holds it): its first targeted edge,
+    /// [`SiteEdge::None`], or [`SiteEdge::NotKept`] when the store does not keep
+    /// `routine`'s edges.
+    #[must_use]
+    pub fn get(&self, routine: &ModelRoutine, cs: &PCallSite) -> SiteEdge<'_> {
+        if !self.calls.keeps(routine) {
+            return SiteEdge::NotKept;
+        }
+        self.first.get(cs.id.as_str()).map_or(SiteEdge::None, |&i| {
+            SiteEdge::Edge(&self.calls.kept_edges()[i as usize])
+        })
+    }
+
+    /// The model's call store these positions index.
+    #[must_use]
+    pub fn calls(&self) -> &crate::program::model::calls::ResolvedCalls {
+        &self.calls
+    }
+
+    /// How many sites hold a targeted edge (the census).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.first.len()
+    }
+
+    /// Whether no site holds one.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.first.is_empty()
+    }
+
+    /// The site ids that hold one (the census).
+    pub fn sites(&self) -> impl Iterator<Item = &str> {
+        self.first.keys().map(|k| &**k)
+    }
 }
 
 #[cfg(test)]
@@ -2667,7 +2745,7 @@ mod tests {
                 *id = shared.to_string();
             }
         };
-        for e in &mut std::sync::Arc::make_mut(&mut resolved.calls).edges {
+        for e in std::sync::Arc::make_mut(&mut resolved.calls).edges_mut() {
             rekey(&mut e.from);
             e.to.as_mut().map(rekey);
             e.candidates.iter_mut().flatten().for_each(rekey);
@@ -2692,10 +2770,19 @@ mod tests {
             e.to = to.map(str::to_string);
             e
         };
-        let map =
-            first_resolved_edge_per_callsite(vec![mk(None), mk(Some("a")), mk(Some("b"))], &[]);
+        let calls = crate::program::model::calls::ResolvedCalls::new(
+            vec![mk(None), mk(Some("a")), mk(Some("b"))],
+            crate::program::model::calls::Coverage::Complete,
+        );
+        let map = SiteEdges::of(Arc::new(calls), &[]);
         assert_eq!(map.len(), 1);
-        assert_eq!(map["cs1"].to.as_deref(), Some("a"));
+        let mut caller = crate::engine::l5::test_support::routine("caller", "c");
+        caller.app_guid = "app".to_string();
+        let cs = crate::engine::l5::test_support::call_site("cs1", "X", vec![]);
+        assert_eq!(
+            map.get(&caller, &cs).edge().and_then(|e| e.to.as_deref()),
+            Some("a")
+        );
     }
 
     /// The model's calls are USED, not just present: a hand-made `ResolvedCalls` on
@@ -2728,31 +2815,23 @@ mod tests {
             declared: Default::default(),
             no_implicit_with_apps: Default::default(),
             table_scope: None,
-            calls: std::sync::Arc::new(ResolvedCalls {
-                edges: vec![edge],
-                upgraded_bindings: HashMap::new(),
-                diagnostics: Vec::new(),
-                external_targets: Vec::new(),
-                background_starts: Default::default(),
-                loaded_only_tables: Default::default(),
-                platform_sites: Default::default(),
-                configured: Default::default(),
-                expression_called: Default::default(),
-            }),
+            calls: std::sync::Arc::new(ResolvedCalls::new(
+                vec![edge],
+                crate::program::model::calls::Coverage::Complete,
+            )),
             events: Default::default(),
             page_ui_blocked: Default::default(),
         };
         let owned = build_detector_context(&resolved, crate::engine::l5::registry::substrate::ALL);
         let ctx = owned.ctx();
         assert!(
-            ctx.resolved_call_edge_by_callsite
-                .contains_key("distinct-callsite"),
+            ctx.site_edges.sites().any(|s| s == "distinct-callsite"),
             "build_detector_context ignored the model's calls"
         );
         let base = crate::engine::l4::capability_cone::build_r3a3_source_only_base(&resolved);
         assert!(
             base.calls
-                .edges
+                .kept_edges()
                 .iter()
                 .any(|e| e.callsite_id == "distinct-callsite"),
             "the ordering-facts base ignored the model's calls"
@@ -3702,6 +3781,330 @@ page 50813 "CP3 Wizard"
 #[cfg(test)]
 #[path = "detector_context_11b_tests.rs"]
 mod tests_11b;
+
+/// ENG-835: a cut cross-app model answers `NotKept` for a dependency caller, through every
+/// lifecycle step that rebuilds or thins the base, on the two-app `dependency-callers` fixture.
+#[cfg(test)]
+mod not_kept_lifecycle_tests {
+    use super::*;
+    use crate::engine::gate::run::AnalysisTarget;
+    use crate::program::inputs::WorkspaceInputs;
+    use std::path::Path;
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            let p = to.join(e.file_name());
+            if e.file_type().unwrap().is_dir() {
+                copy_dir(&e.path(), &p);
+            } else {
+                std::fs::copy(e.path(), p).unwrap();
+            }
+        }
+    }
+
+    fn inputs(ws: &Path) -> Arc<WorkspaceInputs> {
+        WorkspaceInputs::read(ws, &Default::default())
+    }
+
+    /// The row index of the routine named `name` whose app is (or is not) the primary.
+    fn row(m: &Model, name: &str, dependency: bool) -> usize {
+        let rows = &m.workspace.routines;
+        let hits: Vec<usize> = (0..rows.len())
+            .filter(|&i| {
+                rows[i].name == name
+                    && (m.routine_role(&rows[i]) == crate::program::model::role::Role::Dependency)
+                        == dependency
+            })
+            .collect();
+        assert_eq!(hits.len(), 1, "one routine {name}: {hits:?}");
+        hits[0]
+    }
+
+    /// The dependency's `CF Engine.Process` and the workspace's `CF Caller.Start` (which calls
+    /// it): the dependency row's every site is `NotKept` in a cut store, the workspace row's
+    /// sites answer as before.
+    fn assert_cut(m: &Model, at: &str) {
+        assert!(m.calls.is_cut(), "{at}: the base's store is cut");
+        let rows = &m.workspace.routines;
+        let (dep, ws) = (row(m, "Process", true), row(m, "Start", false));
+        assert!(!rows[dep].call_sites.is_empty(), "{at}: Process has calls");
+        let site_edges = SiteEdges::of(Arc::clone(&m.calls), rows);
+        for cs in &rows[dep].call_sites {
+            assert!(
+                site_edges.get(&rows[dep], cs).not_kept(),
+                "{at}: ctx {} NotKept",
+                cs.id
+            );
+        }
+        assert!(
+            !m.calls.keeps(&rows[dep]),
+            "{at}: the store keeps no Process edge"
+        );
+        assert!(
+            m.calls.kept_edges().iter().all(|e| e.from_ix.get() != dep),
+            "{at}: no kept edge is Process's"
+        );
+        assert!(
+            rows[ws]
+                .call_sites
+                .iter()
+                .any(|cs| site_edges.get(&rows[ws], cs).edge().is_some()),
+            "{at}: Start's call of Process keeps its edge"
+        );
+    }
+
+    fn write(p: &Path, text: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    /// A workspace `Go` calling dependency `Outer`, which calls `Inner`; nothing writes.
+    fn opaque_fixture(root: &Path) -> std::path::PathBuf {
+        const WS: &str = "aaaa8350-0000-0000-0000-00000000000a";
+        const DEP: &str = "bbbb8350-0000-0000-0000-00000000000b";
+        let app = |guid: &str, name: &str, from: u32, deps: &str| {
+            format!(
+                r#"{{"id":"{guid}","name":"{name}","publisher":"probe","version":"1.0.0.0","runtime":"13.0","idRanges":[{{"from":{from},"to":{}}}],"dependencies":[{deps}]}}"#,
+                from + 99
+            )
+        };
+        let dep_ref =
+            format!(r#"{{"id":"{DEP}","name":"DepApp","publisher":"probe","version":"1.0.0.0"}}"#);
+        write(&root.join("dep/app.json"), &app(DEP, "DepApp", 50000, ""));
+        write(
+            &root.join("dep/src/Dep.al"),
+            "codeunit 50000 \"Z Dep\"\n{\n    procedure Outer()\n    begin\n        Inner();\n    end;\n\n    procedure Inner()\n    begin\n    end;\n}\n",
+        );
+        let ws = root.join("ws");
+        write(&ws.join("app.json"), &app(WS, "WsApp", 60000, &dep_ref));
+        write(
+            &ws.join("al-sem.dependencies.json"),
+            r#"{"sources":["../dep"]}"#,
+        );
+        write(
+            &ws.join("src/Ws.al"),
+            "codeunit 60000 \"Z Ws\"\n{\n    procedure Go()\n    var\n        D: Codeunit \"Z Dep\";\n    begin\n        D.Outer();\n    end;\n}\n",
+        );
+        ws
+    }
+
+    /// cross_rules: a row whose calls the store does not keep is opaque. In the complete
+    /// program nothing here writes; in the cut base `Outer` may write (its calls are unread),
+    /// so its first call is a possible first write, and so is `Go`'s call of it.
+    #[test]
+    fn cross_rules_treat_a_not_kept_row_as_opaque() {
+        use crate::engine::l5::cross_rules::{CrossRules, CrossRulesIndex};
+        let dir = tempfile::tempdir().unwrap();
+        let ws = opaque_fixture(dir.path());
+        let needs = crate::program::model::workspace::AssemblyNeeds::RULES;
+        let program = || {
+            crate::program::resolved::ResolvedProgram::build(
+                &inputs(&ws),
+                crate::program::resolved::ProgramScope::CrossApp,
+            )
+        };
+        let full = crate::program::session::workspace::WorkspaceSession::new()
+            .refresh(&inputs(&ws), false, needs)
+            .expect("program");
+        let base = crate::engine::l4::capability_cone::build_cross_app_base_from(
+            program(),
+            &inputs(&ws),
+            false,
+            needs,
+        )
+        .unwrap_or_else(|_| panic!("base"));
+        for (m, cut) in [(&full.resolved, false), (&base.resolved, true)] {
+            assert_eq!(m.calls.is_cut(), cut);
+            let (outer, go) = (row(m, "Outer", true), row(m, "Go", false));
+            let ix = CrossRulesIndex::new(m);
+            let rules = CrossRules::over(m, &ix);
+            assert_eq!(
+                rules.first_write(outer).is_some(),
+                cut,
+                "Outer's first write (cut: {cut})"
+            );
+            assert_eq!(
+                rules.first_write(go).is_some(),
+                cut,
+                "Go's first write (cut: {cut})"
+            );
+            // The raise sites' ambiguous half reads kept calls: a cut model states it.
+            let c = crate::engine::l5::event_contract::contract(m, &[], &[]);
+            assert_eq!(c.dependency_raisers_unread, cut, "contract (cut: {cut})");
+            assert_eq!(
+                crate::engine::l5::event_contract::to_human(&c).contains("not read in this model"),
+                cut,
+                "contract text (cut: {cut})"
+            );
+            let _ = rules.inherited(&[go]);
+            assert_eq!(
+                rules.reached_unread_calls(),
+                cut,
+                "the walk says it reached unread calls (cut: {cut})"
+            );
+        }
+    }
+
+    /// A warm resident revision: pinned, answering a request (which prepares and releases its
+    /// view over the revision's base), then pinned again with no edit. The second pin reuses the
+    /// same revision, and its base still answers NotKept for the dependency caller.
+    #[test]
+    fn a_warm_resident_revision_keeps_not_kept() {
+        use crate::engine::resident::session::{Built, Freshness, Pinned, ResidentSession};
+        let dir = tempfile::tempdir().unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dependency-callers");
+        copy_dir(&fixture, dir.path());
+        let ws = dir.path().join("ws");
+        let s = Arc::new(ResidentSession::new(ws.clone(), false, "test".into()));
+        let never = || -> Option<crate::engine::resident::store::Stop> { None };
+        let revision = |p: &Pinned| match &p.built {
+            Built::Revision(r) => Arc::clone(r),
+            _ => panic!("a model revision"),
+        };
+        let base = |r: &crate::engine::resident::revision::Revision| match r.target() {
+            AnalysisTarget::CrossApp(b) => Arc::clone(&b.resolved.calls),
+            AnalysisTarget::SingleApp(_) => panic!("a cross-app revision"),
+        };
+        let r1 = revision(&s.pin(Freshness::Fresh, &never).unwrap());
+        assert_cut(target_model(&r1), "first pin");
+        let job = crate::engine::l4::effect_query_cli::QueryJob::effects(
+            &r1.inputs,
+            "CallTarget",
+            "test",
+            true,
+            false,
+        );
+        let out = r1
+            .answer(&job, &crate::engine::resident::store::Control::unreserved())
+            .unwrap();
+        assert_eq!(out.exit, 0, "precondition: the request answers");
+        let r2 = revision(&s.pin(Freshness::Fresh, &never).unwrap());
+        assert!(
+            Arc::ptr_eq(&r1, &r2),
+            "precondition: the revision is reused"
+        );
+        assert!(Arc::ptr_eq(&base(&r1), &base(&r2)));
+        assert_cut(target_model(&r2), "warm pin after a request");
+    }
+
+    /// Impact's callers: in the cut base a workspace trigger (a dependency `Modify` may run it)
+    /// says its dependency callers were not read, and a plain procedure does not; in the
+    /// complete program neither does.
+    #[test]
+    fn impact_callers_say_when_dependency_callers_are_not_read() {
+        const WS: &str = "aaaa8351-0000-0000-0000-00000000000a";
+        const DEP: &str = "bbbb8351-0000-0000-0000-00000000000b";
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let app = |guid: &str, name: &str, from: u32, deps: &str| {
+            format!(
+                r#"{{"id":"{guid}","name":"{name}","publisher":"probe","version":"1.0.0.0","runtime":"13.0","idRanges":[{{"from":{from},"to":{}}}],"dependencies":[{deps}]}}"#,
+                from + 99
+            )
+        };
+        let dep_ref =
+            format!(r#"{{"id":"{DEP}","name":"DepApp","publisher":"probe","version":"1.0.0.0"}}"#);
+        write(&root.join("dep/app.json"), &app(DEP, "DepApp", 50000, ""));
+        write(
+            &root.join("dep/src/Dep.al"),
+            "table 50000 \"Y Dep\"\n{\n    fields\n    {\n        field(1; \"No.\"; Code[20]) { }\n    }\n}\n",
+        );
+        let ws = root.join("ws");
+        write(&ws.join("app.json"), &app(WS, "WsApp", 60000, &dep_ref));
+        write(
+            &ws.join("al-sem.dependencies.json"),
+            r#"{"sources":["../dep"]}"#,
+        );
+        write(
+            &ws.join("src/Ws.al"),
+            "tableextension 60000 \"Y Ext\" extends \"Y Dep\"\n{\n    trigger OnAfterModify()\n    begin\n    end;\n}\n\ncodeunit 60001 \"Y Ws\"\n{\n    procedure Plain()\n    begin\n    end;\n}\n",
+        );
+        let needs = crate::engine::l5::registry::default_assembly_needs();
+        let full = crate::program::session::workspace::WorkspaceSession::new()
+            .refresh(&inputs(&ws), false, needs)
+            .expect("program");
+        let base =
+            crate::engine::l4::capability_cone::build_cross_app_base(&inputs(&ws)).expect("base");
+        for (m, cut) in [(&full.resolved, false), (&base.resolved, true)] {
+            assert_eq!(m.calls.is_cut(), cut, "precondition");
+            let rcx = crate::engine::l5::routine_rollup::RollupCx::new(m, &[]);
+            let names = crate::engine::impact::keys::Names::new(m, &rcx);
+            for (name, want) in [("OnAfterModify", cut), ("Plain", false)] {
+                let r = row(m, name, false);
+                let id = &m.workspace.routines[r].stable_routine_id;
+                let s = crate::engine::impact::keys::summarize(&names, id, None, None)
+                    .expect("a summary");
+                assert_eq!(s.callers.dependency_not_read, want, "{name} (cut: {cut})");
+            }
+        }
+    }
+
+    fn target_model(r: &crate::engine::resident::revision::Revision) -> &Model {
+        match r.target() {
+            AnalysisTarget::CrossApp(b) => &b.resolved,
+            AnalysisTarget::SingleApp(_) => panic!("a cross-app revision"),
+        }
+    }
+
+    #[test]
+    fn a_dependency_caller_is_not_kept_through_release_and_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dependency-callers");
+        copy_dir(&fixture, dir.path());
+        let ws = dir.path().join("ws");
+
+        // The precondition, on the uncut program: Process's calls have edges, so a NotKept
+        // below is a loss of kept edges, never a routine that calls nothing.
+        let mut session = crate::program::session::workspace::WorkspaceSession::new();
+        let needs = crate::engine::l5::registry::default_assembly_needs();
+        let x = session
+            .refresh(&inputs(&ws), false, needs)
+            .expect("program");
+        assert!(!x.resolved.calls.is_cut());
+        let dep = row(&x.resolved, "Process", true);
+        let rows = &x.resolved.workspace.routines;
+        let uncut = SiteEdges::of(Arc::clone(&x.resolved.calls), rows);
+        assert!(
+            rows[dep]
+                .call_sites
+                .iter()
+                .any(|cs| uncut.get(&rows[dep], cs).edge().is_some()),
+            "precondition: Process's calls resolve in the uncut program"
+        );
+        drop(x);
+
+        // The cold base, then the same base after its prepare-time state is released (which
+        // empties `dep_routine_ids`: the store's coverage must not depend on it).
+        let mut base =
+            crate::engine::l4::capability_cone::build_cross_app_base(&inputs(&ws)).expect("base");
+        assert_cut(&base.resolved, "cold base");
+        base.release_past_prepare();
+        assert!(base.dep_routine_ids.is_empty());
+        assert_cut(&base.resolved, "after release_past_prepare");
+
+        // The resident path: a session revision, then a body edit and a refresh. Each cuts a
+        // complete store again (the session keeps the uncut one).
+        let target = |s: &mut _| match crate::engine::resident::session::build_target(
+            s,
+            &inputs(&ws),
+            false,
+        ) {
+            Ok(AnalysisTarget::CrossApp(b)) => b,
+            _ => panic!("a cross-app target"),
+        };
+        assert_cut(&target(&mut session).resolved, "session revision");
+        let callers = ws.join("src/Callers.al");
+        let text = std::fs::read_to_string(&callers).unwrap();
+        let edited = text.replacen("begin", "begin\n        // ENG-835 edit", 1);
+        assert_ne!(edited, text, "the body edit applied");
+        std::fs::write(&callers, edited).unwrap();
+        assert_cut(&target(&mut session).resolved, "after a body refresh");
+    }
+}
 
 // Engine limits B2 (per-arm ids): the readers that look a site up in a
 // routine declared in two `#if` arms.

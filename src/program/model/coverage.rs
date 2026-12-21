@@ -273,7 +273,8 @@ impl Model {
         build_coverage(
             &routines,
             &apps,
-            &resolved.edges,
+            // The primary app's coverage: its routines' calls are always kept.
+            resolved.kept_edges(),
             units,
             index_diagnostics,
             &by_internal,

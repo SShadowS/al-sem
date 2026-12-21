@@ -7,6 +7,111 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-835: a cross-app model no longer reads dependency code's unread calls as "calls nothing")
+
+- In a cross-app model the call store keeps only the workspace callers' edges, by design (the
+  dependency code's own calls live in the execution relation). Several readers took a dependency
+  routine's missing edges as "this routine calls nothing" and so gave answers that were too
+  confident. The store now says which callers it keeps (`Coverage`: complete, or cut by the role
+  rule on the caller row), and the detector context's per-site lookup answers "not kept" for a
+  caller it does not keep. Every reader treats "not kept" as unknown:
+  - **Filter tracking** (d33, d52, the one-hop helper summaries): on a not-kept call, an event that
+    sets a filter is dropped and one that may clear it counts as a clear: `Reset`, `SetView` other
+    than a literal filter, `MarkedOnly` other than a literal `true`, `Copy`/`CopyFilters`, and a
+    call on the record that is not a platform method (a table method may reset its record),
+    a bare self-call in a table method included.
+  - **Platform checks** (d39, d5) read the resolver's platform call sites, which cover both halves.
+  - **Rules across calls** (`explain --field`, `explain --emit-policy`, d65, policy pins): a
+    not-kept routine with calls or record operations is opaque. A routine that dependency code
+    may run (any trigger, event subscriber, interface member, entry trigger) gets no caller
+    rules, since its dependency callers were not read. The policy header, `explain --field`
+    (`rulesDependencyCallsNotRead` in JSON) and d65's skip counter
+    (`crossCallDependencyCallsNotRead`) say when dependency calls were not read.
+  - **Commit scope**: a table-event step reached from a not-kept routine counts as a possibly
+    repeated subscriber, so no "no commit between" proof rests on it.
+  - **explain** prints `dependency-callers-not-read` for a subject dependency code may run, and
+    `cross-call-rules-dependency-calls-not-read`, under a new heading, "gaps from code not read".
+  - **impact**: a deleted routine that dependency code may run says its dependency callers were
+    not read (`Callers.dependencyNotRead`; the human line adds "; callers in dependency code not
+    read"). The impact summary schema goes from 23 to 24, so a cached base without the field is
+    not reused.
+  - **events contract**: the summary gains `dependencyMayRaisesRead`.
+- The cut splits edges by the caller row's role, the same rule every later "kept?" answer uses,
+  so a kept caller never loses its edges. The cloned per-call-site edge map and `edge_unknown`
+  are removed.
+- Measured on a private workspace (two workspaces) and on the pinned baseline workspace, both
+  scopes, against the master commit this branch is built on: every finding is byte-identical,
+  the fingerprint files are equal, no d65 finding or policy pin is added or removed (the policy
+  gains only the header line above), the dependency-body statistics are equal, and peak memory
+  is equal within 1 %. The new answers show where dependency code may run a routine (the
+  explain gaps, impact's flag, the policy header) and in models shaped like the new tests.
+- Follow-up cards: reading the dependency half for real, so these answers become known rather
+  than unknown (ENG-835 PR2); what a called table method does to the record's filters when its
+  call IS kept (ENG-851, older than this change); the snapshot (diff, fingerprint) composed with
+  no dependency calls (ENG-846, older than this change).
+
+### Fixed (ENG-828: a page run reaches the triggers of the pages it shows as parts)
+
+- Opening a page also opens each page it shows as a `part`, and runs the part's lifecycle
+  triggers as the host's own run (`OnInit` before the host's `OnOpenPage`, `OnOpenPage`,
+  `OnFindRecord`, `OnNextRecord`, `OnAfterGetRecord`, `OnAfterGetCurrRecord`, `OnNewRecord`
+  on an editable part with no rows, `OnQueryClosePage`, `OnClosePage`; measured on both the BC
+  28.4 Linux sidecar and a Windows BC 28.4 Cronus, a ListPart and a FactBox alike; a part added
+  by a page extension runs the same list, and a modal run with no handler fires no part
+  trigger). The engine did not follow parts, so `prove` and `query effects` could say
+  `no` about a write in a part's `OnAfterGetRecord`, and the detectors and the solve graph did
+  not see the page run's callers as callers of that code.
+- A page run (`Page.Run(Page::X)`, `P.RunModal()`, `Page.Run(0, Rec)` over the lookup pages)
+  now carries its parts' run triggers as a site fact beside its edge
+  (`RareSiteFacts::part_triggers`, `resolver::page_part_triggers`): the parts of the page and
+  of its page extensions, the parts of those parts, and each part page's extensions'
+  triggers, each page once. The edge itself keeps naming the page it runs, so the histogram,
+  `run_target` and explain's `runs:` do not move. The model gets one call edge per part
+  trigger at the run site, and the cross-app demand loads a dependency part's triggers.
+- A part's page resolves from the object that declares the control (the page or its
+  extension). A part whose page name several visible pages carry follows every candidate,
+  each route marked `AmbiguousDispatch` (its trigger edges may not run); a part naming no page
+  the declaring app sees is an `Unknown(ObjectNotInGraph)` route. A `systempart` or
+  `usercontrol` has no AL page and is not followed. A part with `Visible = false` (in every
+  build) runs no trigger (measured) and is not followed, unless a page extension's layout
+  `modify()` of it writes `Visible`, which may show it; one whose `Visible` is an expression
+  runs its triggers even when the expression is false (measured), and is followed. The IR
+  gains `PageControl::hidden` and a `visibleoverride` control kind for such a `modify()`; the
+  IR cache format is 12, the dependency pack schema 34, the session's declaration projection version 7, and the impact
+  disk cache's entry version 5 (its entries made before this change are not served). A part page whose file lost code to
+  a parse error and kept no trigger gives an opaque route (it is not known to run nothing).
+- The call-graph export (`alsem graph`) has a new `via`, `part`: a `Trigger` edge from a page's
+  object node to each part's page, which the code-call relation follows (it was a `lifecycle`
+  edge, which only the may-execute relation followed). An ambiguous part gets one edge per
+  candidate with the `ambiguousDispatch` condition, instead of the run hub. A reader of the
+  export (bc-dev-mcp's test selection) must accept the new `via`.
+- The readers that walk a page run's lifecycle step through `part` hops too: the tests command's
+  direct callers (`select::direct_callers`) and prove's caller questions (`callers_context`), so
+  they agree with the model. A `Page.Run(0, Rec)` whose lookup page declares no trigger names its
+  table, as before; the export now also runs that page when its parts run
+  (`RareSiteFacts::part_hosts`). explain's `runs:` keeps naming the page run, not a part.
+- Before and after, on the pinned baseline workspace and a second real workspace: workspace
+  findings and fingerprints do not move; with `--scope all`, findings appear in dependency code
+  the parts now reach (Base Application FactBox and Subform pages and what they call), none
+  disappear; the call-graph histogram and the dependency body statistics are unchanged; peak
+  memory is flat. Each new finding was read against Microsoft's source: every part link behind
+  them is real. The false ones are existing detector weaknesses that the newly reached code
+  shows, not wrong links: d43's saturated guarded-write set (ENG-746), d22 not seeing
+  `SetAutoCalcFields` (ENG-346) or a FlowField bound to a page control (ENG-847),
+  temporary records d1 and d33 take as physical (ENG-848), and d3 counting only the fields
+  a routine reads of a `var` record it hands back to its callers (ENG-849).
+- Six of the pinned baseline workspace's rendering goldens (two routines' digest summary, explain
+  and query effects; new blobs in the private store, their six lines in
+  `tests/cli-output-goldens/cdo.manifest`) and the two frozen L4 digests are re-minted: a page
+  a routine runs now brings its parts' triggers, so one more dependency
+  table is written (an Insert in a chart part's `OnOpenPage`, behind a page run shown as the
+  host page's part), three more dependency events are raised, and one table is reached sooner
+  through a FactBox part. Two of the events were read to their part in Microsoft's source;
+  the third is bounded, not traced: the two models differ only by part edges, so whatever the
+  head newly reaches comes through one.
+- The resolver's read facade has a new query, `object_ref_candidates` (the candidates
+  `resolve_object_ref` chose among); `FACADE_VERSION` is 7.
+
 ### Fixed (TLS-457: every `scripts/land --gh-ci` landing failed on a skipped CI job)
 
 - TLS-442 put the job that saves the lane gates' build cache (`gate-cache`) in `ci.yml`, run

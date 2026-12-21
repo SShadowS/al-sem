@@ -12,7 +12,7 @@
 //! Severity low. Confidence likely. Anchor: caller's argumentAnchor.
 //!
 //! Reads `ctx.parameter_roles_by_routine` (both the callee role and, for the
-//! parameter-source fallback, the caller's own role) + `ctx.resolved_call_edge_by_callsite`.
+//! parameter-source fallback, the caller's own role) + `ctx.site_edges`.
 //! The post-upgrade `bindingResolution` lives on `ctx.upgraded_bindings_by_callsite`,
 //! joined POSITIONALLY with `cs.argument_bindings` by index.
 
@@ -129,7 +129,8 @@ pub fn detect_d42(
         let ops = &routine.record_operations;
 
         for cs in &routine.call_sites {
-            let edge = match ctx.resolved_call_edge_by_callsite.get(&cs.id) {
+            // ENG-835: `NotKept` (dependency code in a cut model) is an unknown callee: skipped.
+            let edge = match ctx.site_edges.get(routine, cs).edge() {
                 Some(e) => e,
                 None => continue,
             };
@@ -142,7 +143,7 @@ pub fn detect_d42(
                 None => continue,
             };
 
-            let upgraded = ctx.upgraded_bindings_by_callsite.get(&cs.id);
+            let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
             for (i, binding) in cs.argument_bindings.iter().enumerate() {
                 let binding_resolution = upgraded
                     .and_then(|u| u.get(i))

@@ -104,7 +104,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 22 (ENG-593): code a parse error lost makes the coverage partial (`source-lost`).
 /// 23 (ENG-592): a subscriber whose event or field is written `@'…'` is bound, so its
 /// publisher's effects may grow.
-pub const SUMMARY_SCHEMA: u32 = 23;
+/// 24 (ENG-835): a cut cross-app model keeps no dependency code's calls, so a routine dependency
+/// code may run says so in its callers (`dependencyNotRead`), which a base cached before lacks.
+pub const SUMMARY_SCHEMA: u32 = 24;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +228,10 @@ pub struct Callers {
     pub page_actions: usize,
     /// The first ten: `{display, file, line}`.
     pub first: Vec<CallerSite>,
+    /// ENG-835: dependency code may run this routine, and its calls are not read in this model
+    /// (a cut cross-app model), so `count` is the workspace's callers only. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dependency_not_read: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +256,10 @@ pub struct Names<'m> {
     edges_from: HashMap<&'m str, Vec<&'m CallEdge>>,
     /// Internal routine id → the edges that reach it (callers).
     edges_to: HashMap<&'m str, Vec<&'m CallEdge>>,
+    /// ENG-835: in a cut model (dependency code's calls not kept), the stable ids dependency code
+    /// may run ([`crate::engine::l5::detectors::dependency_may_run_test`], any row): their
+    /// callers from `edges_to` are the workspace's only. Empty in a model that keeps every call.
+    dependency_callers_not_read: std::collections::HashSet<&'m str>,
     /// The short handles the rest of the output names an overload by
     /// ([`RollupCx::handle`]: `Name/n`, `Name/n[position: type]`, ` [<app>]`).
     rollup: &'m RollupCx<'m>,
@@ -270,10 +280,20 @@ impl<'m> Names<'m> {
         }
         let mut edges_from: HashMap<&str, Vec<&CallEdge>> = HashMap::new();
         let mut edges_to: HashMap<&str, Vec<&CallEdge>> = HashMap::new();
-        for e in &model.calls.edges {
+        for e in model.calls.kept_edges() {
             edges_from.entry(e.from.as_str()).or_default().push(e);
             if let Some(t) = &e.to {
                 edges_to.entry(t.as_str()).or_default().push(e);
+            }
+        }
+        let mut dependency_callers_not_read = std::collections::HashSet::new();
+        if model.calls.is_cut() {
+            let declaring = crate::program::model::declaring::DeclaringObjects::new(&ws.objects);
+            let may_run = crate::engine::l5::detectors::dependency_may_run_test(ws);
+            for r in &ws.routines {
+                if may_run(declaring.of(r), r) {
+                    dependency_callers_not_read.insert(r.stable_routine_id.as_str());
+                }
             }
         }
         Names {
@@ -287,6 +307,7 @@ impl<'m> Names<'m> {
             rows_by_stable,
             edges_from,
             edges_to,
+            dependency_callers_not_read,
             rollup,
         }
     }
@@ -714,7 +735,12 @@ fn cone_keys(
 /// Direct callers of `r` on this side.
 fn callers(names: &Names<'_>, r: &ModelRoutine) -> Callers {
     let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
-    let mut c = Callers::default();
+    let mut c = Callers {
+        dependency_not_read: names
+            .dependency_callers_not_read
+            .contains(r.stable_routine_id.as_str()),
+        ..Callers::default()
+    };
     for e in names.edges_to.get(r.id.as_str()).into_iter().flatten() {
         if !seen.insert((e.from.as_str(), e.callsite_id.as_str())) {
             continue;

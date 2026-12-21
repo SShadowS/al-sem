@@ -34,10 +34,12 @@ pub const ENTRY_SCHEMA: &str = "al-sem.impact-base";
 /// not served. 3 since ENG-268: a base with a duplicate object is refused
 /// now, so an entry an earlier build summarized from the merged program is
 /// not served. 4 since ENG-584: a bare call that a missing dependency may take
-/// is undecided, so an entry that read it as the platform's is not served. The
+/// is undecided, so an entry that read it as the platform's is not served. 5 since
+/// ENG-828: a page run reaches its parts' triggers, so an entry without them is not
+/// served. The
 /// folder stays `v2`: the version is in the key, and the bounds prune the old
 /// entries.
-pub const ENTRY_VERSION: u32 = 4;
+pub const ENTRY_VERSION: u32 = 5;
 /// The namespace under `~/.al-sem/`.
 pub const NAMESPACE: &str = "cache/impact-base/v2";
 /// Overrides the folder (tests, probes).

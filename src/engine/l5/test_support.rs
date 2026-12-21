@@ -421,7 +421,10 @@ pub fn empty_resolved() -> Model {
         declared: Default::default(),
         no_implicit_with_apps: Default::default(),
         table_scope: None,
-        calls: Default::default(),
+        calls: std::sync::Arc::new(crate::program::model::calls::ResolvedCalls::new(
+            Vec::new(),
+            crate::program::model::calls::Coverage::Complete,
+        )),
         events: Default::default(),
         page_ui_blocked: Default::default(),
     }
@@ -443,6 +446,25 @@ impl<'a> MinimalCtx<'a> {
     /// Mutate the artifacts BEFORE borrowing a context.
     pub fn art_mut(&mut self) -> &mut DetectorArtifacts {
         &mut self.art
+    }
+
+    /// ENG-835: make the context's calls a CUT store over `edges` that keeps only app
+    /// `primary_app_guid`'s callers, as a cross-app model's after its split: a row of any
+    /// other app reads `NotKept`.
+    pub fn cut_calls(
+        &mut self,
+        primary_app_guid: &str,
+        edges: Vec<crate::program::model::calls::CallEdge>,
+    ) {
+        let (cut, _dependency_half) = crate::program::model::calls::ResolvedCalls::new(
+            edges,
+            crate::program::model::calls::Coverage::Complete,
+        )
+        .cut(primary_app_guid, self.routines);
+        self.art.site_edges = crate::engine::l5::detector_context::SiteEdges::of(
+            std::sync::Arc::new(cut),
+            self.routines,
+        );
     }
 }
 
@@ -488,7 +510,7 @@ pub fn empty_artifacts(
         reverse_call_graph: std::collections::BTreeMap::new(),
         entry_points: std::collections::BTreeSet::new(),
         transaction_spans: vec![],
-        resolved_call_edge_by_callsite: HashMap::new(),
+        site_edges: crate::engine::l5::detector_context::SiteEdges::empty(),
         uncertainty_edges_by_from: HashMap::new(),
         dependency_uncertainty_edges_by_from: HashMap::new(),
         uncertainties_by_node: HashMap::new(),
@@ -499,7 +521,6 @@ pub fn empty_artifacts(
         summaries,
         event_flow_indexes: crate::engine::l5::event_flow::EventFlowIndexes::default(),
         parameter_roles_by_routine: HashMap::new(),
-        upgraded_bindings_by_callsite: HashMap::new(),
         reachable_roots: std::collections::BTreeSet::new(),
         friended_apps: std::collections::BTreeSet::new(),
         dep_routine_ids: std::collections::BTreeSet::new(),
@@ -1158,7 +1179,8 @@ pub fn dependency_half(ws: &std::path::Path) -> Vec<crate::program::model::calls
         .collect();
     x.resolved
         .calls
-        .edges
+        .all_edges()
+        .expect("the cross-app program's calls are not cut yet")
         .iter()
         .filter(|e| dep.contains(e.from.as_str()))
         .cloned()

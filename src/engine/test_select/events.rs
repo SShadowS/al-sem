@@ -184,7 +184,7 @@ pub fn event_roots(
     let graph = &model.events.graph;
     let exact = raise_sites(cone, graph, &arm_rows, &routine_by_id);
     let (inexact, unplaced) =
-        inexact_raise_sites(cone, &model.calls.edges, graph, &arm_rows, &routine_by_id);
+        inexact_raise_sites(cone, &model.calls, graph, &arm_rows, &routine_by_id);
     // Product code = the workspace app without its `Subtype = Test` codeunits (decision 5; alc
     // rejects `[Test]` outside a test codeunit, AL0243).
     let test_objects: HashSet<&str> = model
@@ -424,6 +424,8 @@ pub fn event_roots(
     json!({
         "productionGraph": g.is_some(),
         "inexactUnplaced": unplaced,
+        // ENG-835: a cut model reads no dependency caller's ambiguous raises.
+        "inexactDependencyRaisersRead": !model.calls.is_cut(),
         "testCodePublishers": test_code_publishers,
         "testCodeEventsNamed": test_code_named,
         "productAnyCallers": any_callers.into_iter().map(|(r, id, via)| json!({"routine": r, "stableId": id, "via": via})).collect::<Vec<_>>(),

@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::program::body::features::PCallSite;
-use crate::program::model::calls::CallEdge;
+use crate::program::model::calls::{CallEdge, ResolvedCalls};
 use crate::program::model::events::EventGraph;
 use crate::program::model::projection::ArmRows;
 use crate::program::model::taxonomy::Resolution;
@@ -40,13 +40,18 @@ pub struct InexactRaise<'a> {
 /// The inexact raises (module doc), sorted by (event id, caller id, call site id), and how many
 /// such calls had no caller row or call site in this model (a caller outside the routines given,
 /// e.g. dependency code the model did not keep): counted, never dropped silently.
+///
+/// ENG-835: the ambiguous-overload half reads the model's KEPT calls. A cut cross-app store keeps
+/// no dependency caller's, so the dependency code's ambiguous raises are not read there: a reader
+/// states that when [`ResolvedCalls::is_cut`] (`calls.is_cut()`), never "no such raise".
 pub fn inexact_raise_sites<'a>(
     cone: &'a [TypedEdge],
-    calls: &'a [CallEdge],
+    calls: &'a ResolvedCalls,
     event_graph: &'a EventGraph,
     arm_rows: &ArmRows<'a>,
     routine_by_id: &HashMap<&'a str, &'a ModelRoutine>,
 ) -> (Vec<InexactRaise<'a>>, usize) {
+    let calls: &'a [CallEdge] = calls.kept_edges();
     let mut publisher_event_id: HashMap<&'a str, &'a str> = HashMap::new();
     for ev in &event_graph.events {
         if let Some(pr) = &ev.publisher_routine_id {
@@ -235,7 +240,10 @@ mod tests {
             e
         };
         // One call from a held caller, one from a caller this model does not hold.
-        let calls = vec![ambiguous("C", "C/cs0"), ambiguous("GONE", "GONE/cs0")];
+        let calls = ResolvedCalls::new(
+            vec![ambiguous("C", "C/cs0"), ambiguous("GONE", "GONE/cs0")],
+            crate::program::model::calls::Coverage::Complete,
+        );
         let (raises, unplaced) =
             inexact_raise_sites(&[], &calls, &graph, &arm_rows, &routine_by_id);
         assert_eq!(raises.len(), 1, "one raise per call and event");

@@ -906,7 +906,7 @@ impl<T: std::fmt::Debug + Sync> SeqItems for Vec<T> {
 /// [`write_model`] and [`model_fingerprint`] both read these, so they cover the
 /// same fields.
 fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
-    use crate::program::model::calls::ResolvedCalls;
+    use crate::program::model::calls::CallsParts;
     use crate::program::model::events::{EventGraph, ProgramEvents};
     use crate::program::model::workspace::{Model, ModelEntities};
     let CrossAppProgram {
@@ -944,8 +944,9 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         tables,
         routines,
     } = workspace;
-    let ResolvedCalls {
+    let CallsParts {
         edges,
+        coverage: calls_coverage,
         upgraded_bindings,
         diagnostics,
         external_targets,
@@ -954,7 +955,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         platform_sites,
         configured,
         expression_called,
-    } = &**calls;
+    } = calls.parts();
     let platform_sites = platform_sites.sorted();
     let mut expression_called: Vec<_> = expression_called.iter().collect();
     expression_called.sort();
@@ -989,7 +990,8 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
             )
         })),
         Part::Seq("declared", Box::new(declared_rows)),
-        Part::Seq("calls.edges", Box::new(&edges[..])),
+        Part::Seq("calls.edges", Box::new(edges)),
+        Part::Text(Box::new(move |w| writeln!(w, "{calls_coverage:?}"))),
         Part::Seq("calls.upgraded_bindings", Box::new(bindings)),
         Part::Text(Box::new(move |w| {
             writeln!(w, "{diagnostics:?}\n{external_targets:?}")

@@ -57,7 +57,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::program::graph::ProgramGraph;
 use crate::program::node::ObjectNodeId;
-use crate::program::node_extract::{ObjectNode, ObjectRef};
+use crate::program::node_extract::{ObjectNode, ObjectRef, PageControlKind};
 
 /// The record operations a page can block, as bits over
 /// [`crate::program::impact_graph::sited::RECORD_OPS`] indexes (insert 0,
@@ -453,7 +453,10 @@ fn editable_at_runtime(graph: &ProgramGraph) -> (HashSet<ObjectNodeId>, bool) {
                     std::iter::once(o)
                         .chain(on_base)
                         .flat_map(|x| x.page_controls.iter().map(move |c| (x, c)))
-                        .find(|(_, c)| c.name_lc.as_str() == name.as_str())
+                        .find(|(_, c)| {
+                            c.name_lc.as_str() == name.as_str()
+                                && c.kind != PageControlKind::VisibleOverride
+                        })
                         .and_then(|(x, c)| resolve(x, &c.target))
                 }
                 EditableSetter::Unknown => None,
@@ -661,6 +664,46 @@ codeunit 50865 "PU Run Read Only Set"
             "{pages}codeunit 50870 \"PU Any\" {{ trigger OnRun() begin Undeclared.Editable(true); end; }}\n"
         ));
         assert_eq!(blocks_of(&g, "PU Read Only Page").candidate, edits);
+    }
+
+    /// ENG-828: a page extension's `modify(Lines) { Visible = ...; }` is not the
+    /// `Lines` control: the extension's `CurrPage.Lines.Page.Editable(true)` still
+    /// reaches the base page's part page.
+    #[test]
+    fn a_part_setter_skips_a_visible_override() {
+        let src = r#"page 50880 "PU Part Page" { SourceTable = "PU Rec"; Editable = false; }
+page 50883 "PU Other Page" { SourceTable = "PU Rec"; Editable = false; }
+page 50881 "PU Host Page"
+{
+    SourceTable = "PU Rec";
+    layout { area(Content) { part(Lines; "PU Part Page") { } } }
+}
+pageextension 50882 "PU Host Ext" extends "PU Host Page"
+{
+    layout { modify(Lines) { Visible = true; } }
+    trigger OnOpenPage()
+    begin
+        CurrPage.Lines.Page.Editable(true);
+    end;
+}
+"#;
+        let g = graph_of(src);
+        let ext = g
+            .objects
+            .iter()
+            .find(|o| o.name.as_str() == "PU Host Ext")
+            .expect("ext");
+        assert!(
+            ext.page_controls
+                .iter()
+                .any(|c| c.kind == PageControlKind::VisibleOverride),
+            "precondition: the extension carries the override"
+        );
+        let edits = op::INSERT | op::MODIFY | op::RENAME | op::VALIDATE;
+        assert_eq!(blocks_of(&g, "PU Part Page").candidate, edits);
+        // Not "any page": an unresolved setter would make this one a candidate too.
+        assert_eq!(blocks_of(&g, "PU Other Page").candidate, 0);
+        assert_eq!(blocks_of(&g, "PU Other Page").certain, edits);
     }
 
     /// ENG-246: a local named `CurrPage` (alc 18.0.41 compiles `CurrPage: Page "X"` in a page trigger) is that
