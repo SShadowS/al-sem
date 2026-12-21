@@ -1545,12 +1545,14 @@ fn collect_page_controls(
         });
         let names = node.children_by_field(FieldName::Name);
         let sources = node.children_by_field(FieldName::Source);
+        let hidden = control_hidden(node, source);
         for ((kind, name), src) in kinds.zip(names).zip(sources) {
             if let Some(kind) = kind {
                 out.push(crate::ir::PageControl {
                     name: ident_text(name, source),
                     kind: kind.to_string(),
                     target: reference_name(src, source),
+                    hidden,
                 });
             }
         }
@@ -1571,7 +1573,26 @@ fn collect_page_controls(
             // A qualified source (`part(Sub; KA.P)`, grammar 3752d75d, #49) names the
             // page by its last segment; a number (`part(Sub; 50162)`, #51) stays its text.
             target: reference_name(src, source),
+            hidden: control_hidden(node, source),
         });
+    }
+    // A page extension's layout `modify(X)` that writes `Visible` (any value, any build): X may
+    // be shown although its own section says `Visible = false` (ENG-828).
+    if matches!(
+        node.kind(),
+        RawKind::ModifyModification | RawKind::PreprocSplitModify
+    ) && own_item_properties(node, source)
+        .iter()
+        .any(|(n, _, _)| n == "visible")
+    {
+        for t in node.children_by_field(FieldName::Target) {
+            out.push(crate::ir::PageControl {
+                name: ident_text(t, source),
+                kind: "visibleoverride".to_string(),
+                target: String::new(),
+                hidden: false,
+            });
+        }
     }
     if node.kind() == RawKind::CodeBlock {
         return;
@@ -1579,6 +1600,12 @@ fn collect_page_controls(
     for c in node.named_children() {
         collect_page_controls(c, source, out, issues);
     }
+}
+
+/// Whether a page control section says `Visible = false` in every build (its own
+/// properties; a `Visible` written only in `#if` arms, or as an expression, is not).
+fn control_hidden(section: RawNode, source: &str) -> bool {
+    bool_property(&own_item_properties(section, source), "visible", true) == Some(false)
 }
 
 /// Collect table `field(...)` declarations + `key(...)` member-name lists (prune at

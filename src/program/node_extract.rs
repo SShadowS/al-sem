@@ -62,6 +62,10 @@ pub enum PageControlKind {
     Part,
     SystemPart,
     UserControl,
+    /// Not a control: a page extension's layout `modify(<name_lc>)` that writes `Visible`,
+    /// so a `Visible = false` part of that name may be shown (ENG-828). Its `target` is
+    /// empty; a lookup of a control by name skips it.
+    VisibleOverride,
 }
 
 /// One `part` / `systempart` / `usercontrol` layout control on a
@@ -73,6 +77,9 @@ pub struct PageControlNode {
     pub name_lc: SharedStr,
     pub kind: PageControlKind,
     pub target: ObjectRef,
+    /// `Visible = false` in every build: BC runs none of the part's triggers
+    /// (ENG-828); a `CurrPage.<part>` call still reaches its page.
+    pub hidden: bool,
 }
 
 /// One report `dataitem(Name; "Source Table")` declaration — Report /
@@ -1221,6 +1228,7 @@ fn page_control_kind(raw: &str) -> Option<PageControlKind> {
         "part" => Some(PageControlKind::Part),
         "systempart" => Some(PageControlKind::SystemPart),
         "usercontrol" => Some(PageControlKind::UserControl),
+        "visibleoverride" => Some(PageControlKind::VisibleOverride),
         _ => None,
     }
 }
@@ -1293,6 +1301,7 @@ pub fn extract_nodes(
                         name_lc: pc.name.fold_identifier().into(),
                         kind: page_control_kind(&pc.kind)?,
                         target: parse_object_ref_value(&pc.target).0,
+                        hidden: pc.hidden,
                     })
                 })
                 .collect()
@@ -1599,6 +1608,7 @@ pub(crate) mod test_fixtures {
                     raw: "Sales Line Subform".to_string(),
                     normalized_lc: "sales line subform".to_string(),
                 },
+                hidden: false,
             }],
             fields: vec![FieldNode {
                 name_lc: "no.".into(),
@@ -1834,6 +1844,7 @@ page 50100 "Card"
                     raw: "Sales Line Subform".to_string(),
                     normalized_lc: "sales line subform".to_string(),
                 },
+                hidden: false,
             }
         );
     }

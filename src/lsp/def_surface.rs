@@ -480,6 +480,7 @@ fn page_control_kind_tag(k: PageControlKind) -> u8 {
         PageControlKind::Part => 0,
         PageControlKind::SystemPart => 1,
         PageControlKind::UserControl => 2,
+        PageControlKind::VisibleOverride => 3,
     }
 }
 
@@ -487,6 +488,7 @@ fn write_page_control(h: &mut Hasher, pc: &PageControlNode) {
     write_str(h, &pc.name_lc);
     write_tag(h, page_control_kind_tag(pc.kind));
     write_object_ref(h, &pc.target);
+    write_tag(h, u8::from(pc.hidden));
 }
 
 fn write_field(h: &mut Hasher, f: &FieldNode) {

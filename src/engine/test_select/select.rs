@@ -700,12 +700,19 @@ pub fn direct_callers(g: &SitedGraph, r: NodeIx) -> BTreeSet<NodeIx> {
             {
                 add(site.from, &mut out);
             }
-            // An object running its trigger: whoever runs the object.
+            // An object running its trigger: whoever runs the object, or
+            // (ENG-828) a page showing it as a part, transitively.
             Boundary::Lifecycle if !from_routine && run_reaches => {
-                for &t in g.sites_into(site.from) {
-                    let run = &g.sites()[t as usize];
-                    if run.boundary == Boundary::Run && called(run) {
-                        add(run.from, &mut out);
+                let mut pages = vec![site.from];
+                let mut seen = BTreeSet::from([site.from]);
+                while let Some(p) = pages.pop() {
+                    for &t in g.sites_into(p) {
+                        let into = &g.sites()[t as usize];
+                        if into.boundary == Boundary::Run && called(into) {
+                            add(into.from, &mut out);
+                        } else if into.via() == "part" && seen.insert(into.from) {
+                            pages.push(into.from);
+                        }
                     }
                 }
             }
@@ -1211,6 +1218,7 @@ mod tests {
         let page = w.obj(a, ObjectKind::Page, 2, "Ed", TrustTier::Workspace);
         let tests = w.obj(a, ObjectKind::Codeunit, 3, "Tests", TrustTier::Workspace);
         w.object_mut(&page).page_controls = vec![PageControlNode {
+            hidden: false,
             name_lc: "body".into(),
             kind: PageControlKind::UserControl,
             target: ObjectRef::Name {
@@ -1279,6 +1287,7 @@ mod tests {
         let a = w.app("A");
         let rep = w.obj(a, ObjectKind::Report, 4, "Rep", TrustTier::Workspace);
         w.object_mut(&rep).page_controls = vec![PageControlNode {
+            hidden: false,
             name_lc: "requestpage".into(),
             kind: PageControlKind::UserControl,
             target: ObjectRef::Name {

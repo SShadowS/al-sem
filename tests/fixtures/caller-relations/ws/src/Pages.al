@@ -113,4 +113,21 @@ codeunit 51010 "CR Openers"
     begin
         Page.Run(Page::"CR Host Page");
     end;
+
+    procedure OpenLookup()
+    var
+        L: Record "CR Lookup Entry";
+    begin
+        Page.Run(0, L);
+    end;
+}
+
+table 51001 "CR Lookup Entry"
+{
+    LookupPageId = "CR Host Page";
+
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
 }

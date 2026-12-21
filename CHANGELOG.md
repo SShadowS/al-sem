@@ -17,6 +17,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   off) refuses. A new tooling test refuses `wait $!` right after a process substitution in any
   script.
 
+### Fixed (ENG-828: a page run reaches the triggers of the pages it shows as parts)
+
+- Opening a page also opens each page it shows as a `part`, and runs the part's lifecycle
+  triggers as the host's own run (`OnInit` before the host's `OnOpenPage`, `OnOpenPage`,
+  `OnFindRecord`, `OnNextRecord`, `OnAfterGetRecord`, `OnAfterGetCurrRecord`, `OnNewRecord`
+  on an editable part with no rows, `OnQueryClosePage`, `OnClosePage`; measured on both the BC
+  28.4 Linux sidecar and a Windows BC 28.4 Cronus, a ListPart and a FactBox alike; a part added
+  by a page extension runs the same list, and a modal run with no handler fires no part
+  trigger). The engine did not follow parts, so `prove` and `query effects` could say
+  `no` about a write in a part's `OnAfterGetRecord`, and the detectors and the solve graph did
+  not see the page run's callers as callers of that code.
+- A page run (`Page.Run(Page::X)`, `P.RunModal()`, `Page.Run(0, Rec)` over the lookup pages)
+  now carries its parts' run triggers as a site fact beside its edge
+  (`RareSiteFacts::part_triggers`, `resolver::page_part_triggers`): the parts of the page and
+  of its page extensions, the parts of those parts, and each part page's extensions'
+  triggers, each page once. The edge itself keeps naming the page it runs, so the histogram,
+  `run_target` and explain's `runs:` do not move. The model gets one call edge per part
+  trigger at the run site, and the cross-app demand loads a dependency part's triggers.
+- A part's page resolves from the object that declares the control (the page or its
+  extension). A part whose page name several visible pages carry follows every candidate,
+  each route marked `AmbiguousDispatch` (its trigger edges may not run); a part naming no page
+  the declaring app sees is an `Unknown(ObjectNotInGraph)` route. A `systempart` or
+  `usercontrol` has no AL page and is not followed. A part with `Visible = false` (in every
+  build) runs no trigger (measured) and is not followed, unless a page extension's layout
+  `modify()` of it writes `Visible`, which may show it; one whose `Visible` is an expression
+  runs its triggers even when the expression is false (measured), and is followed. The IR
+  gains `PageControl::hidden` and a `visibleoverride` control kind for such a `modify()`; the
+  IR cache format is 12, the dependency pack schema 34, the session's declaration projection version 7, and the impact
+  disk cache's entry version 5 (its entries made before this change are not served). A part page whose file lost code to
+  a parse error and kept no trigger gives an opaque route (it is not known to run nothing).
+- The call-graph export (`alsem graph`) has a new `via`, `part`: a `Trigger` edge from a page's
+  object node to each part's page, which the code-call relation follows (it was a `lifecycle`
+  edge, which only the may-execute relation followed). An ambiguous part gets one edge per
+  candidate with the `ambiguousDispatch` condition, instead of the run hub. A reader of the
+  export (bc-dev-mcp's test selection) must accept the new `via`.
+- The readers that walk a page run's lifecycle step through `part` hops too: the tests command's
+  direct callers (`select::direct_callers`) and prove's caller questions (`callers_context`), so
+  they agree with the model. A `Page.Run(0, Rec)` whose lookup page declares no trigger names its
+  table, as before; the export now also runs that page when its parts run
+  (`RareSiteFacts::part_hosts`). explain's `runs:` keeps naming the page run, not a part.
+- Before and after, on the pinned baseline workspace and a second real workspace: workspace
+  findings and fingerprints do not move; with `--scope all`, findings appear in dependency code
+  the parts now reach (Base Application FactBox and Subform pages and what they call), none
+  disappear; the call-graph histogram and the dependency body statistics are unchanged; peak
+  memory is flat. Each new finding was read against Microsoft's source: every part link behind
+  them is real. The false ones are existing detector weaknesses that the newly reached code
+  shows, not wrong links: d43's saturated guarded-write set (ENG-746), d22 not seeing
+  `SetAutoCalcFields` (ENG-346) or a FlowField bound to a page control (ENG-847),
+  temporary records d1 and d33 take as physical (ENG-848), and d3 counting only the fields
+  a routine reads of a `var` record it hands back to its callers (ENG-849).
+- Six of the pinned baseline workspace's rendering goldens (two routines' digest summary, explain
+  and query effects; new blobs in the private store, their six lines in
+  `tests/cli-output-goldens/cdo.manifest`) and the two frozen L4 digests are re-minted: a page
+  a routine runs now brings its parts' triggers, so one more dependency
+  table is written (an Insert in a chart part's `OnOpenPage`, behind a page run shown as the
+  host page's part), three more dependency events are raised, and one table is reached sooner
+  through a FactBox part. Two of the events were read to their part in Microsoft's source;
+  the third is bounded, not traced: the two models differ only by part edges, so whatever the
+  head newly reaches comes through one.
+- The resolver's read facade has a new query, `object_ref_candidates` (the candidates
+  `resolve_object_ref` chose among); `FACADE_VERSION` is 7.
+
 ### Fixed (TLS-457: every `scripts/land --gh-ci` landing failed on a skipped CI job)
 
 - TLS-442 put the job that saves the lane gates' build cache (`gate-cache`) in `ci.yml`, run

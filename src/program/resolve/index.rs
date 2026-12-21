@@ -925,57 +925,74 @@ impl ResolveIndex {
         r: &ObjectRef,
     ) -> ObjectRefResolution {
         crate::program::resolve::reads::probe();
-        let closure = graph.topology.closure(from.app);
-        match r {
-            ObjectRef::Id(n) => {
-                let candidates = self
-                    .objects_by_id
-                    .get(&(kind, *n))
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                if candidates.is_empty() {
-                    return ObjectRefResolution::Unresolved;
-                }
-                // Own-app shadow, for NUMBERS only: `from`'s own declaration
-                // wins over any dependency's same-`(kind, id)` object (object
-                // numbers are unique across installed apps), as
-                // `object_by_number` does. The Name arm below has no such
-                // shadow since ENG-193.
-                if let Some(own) = candidates.iter().find(|oid| oid.app == from.app) {
-                    return ObjectRefResolution::Unique(own.clone());
-                }
-                let in_closure: Vec<&ObjectNodeId> = candidates
-                    .iter()
-                    .filter(|oid| closure.contains(&oid.app))
-                    .collect();
-                match in_closure.len() {
-                    0 => ObjectRefResolution::OutOfClosure,
-                    1 => ObjectRefResolution::Unique(in_closure[0].clone()),
-                    _ => ObjectRefResolution::Ambiguous,
-                }
-            }
+        let Some(in_closure) = self.ref_candidates(graph, &from, kind, r) else {
+            return ObjectRefResolution::Unresolved;
+        };
+        match in_closure.len() {
+            0 => ObjectRefResolution::OutOfClosure,
+            1 => ObjectRefResolution::Unique(in_closure[0].clone()),
+            _ => ObjectRefResolution::Ambiguous,
+        }
+    }
+
+    /// The objects [`Self::resolve_object_ref`] chose among: every candidate
+    /// visible from `from` (after the own-app shadow for a number), in index
+    /// order. Two or more is that function's `Ambiguous`; empty is any of its
+    /// other declines. ENG-828: a page run follows each candidate of an
+    /// ambiguous part as a may-run route.
+    pub fn object_ref_candidates(
+        &self,
+        graph: &ProgramGraph,
+        from: ObjectNodeId,
+        kind: ObjectKind,
+        r: &ObjectRef,
+    ) -> Vec<ObjectNodeId> {
+        crate::program::resolve::reads::probe();
+        self.ref_candidates(graph, &from, kind, r)
+            .unwrap_or_default()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    /// The one candidate rule of [`Self::resolve_object_ref`] and
+    /// [`Self::object_ref_candidates`]: `None` when no object anywhere matches,
+    /// else the matches in `from`'s closure.
+    fn ref_candidates<'s>(
+        &'s self,
+        graph: &ProgramGraph,
+        from: &ObjectNodeId,
+        kind: ObjectKind,
+        r: &ObjectRef,
+    ) -> Option<Vec<&'s ObjectNodeId>> {
+        let candidates = match r {
+            ObjectRef::Id(n) => self.objects_by_id.get(&(kind, *n)),
             ObjectRef::Name { normalized_lc, .. } => {
-                let candidates = self
-                    .objects_by_name
-                    .get(&(kind, normalized_lc.clone()))
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                if candidates.is_empty() {
-                    return ObjectRefResolution::Unresolved;
-                }
-                // No own-app shadow (ENG-193): the own app's object competes with
-                // every other visible one.
-                let in_closure: Vec<&ObjectNodeId> = candidates
-                    .iter()
-                    .filter(|oid| closure.contains(&oid.app))
-                    .collect();
-                match in_closure.len() {
-                    0 => ObjectRefResolution::OutOfClosure,
-                    1 => ObjectRefResolution::Unique(in_closure[0].clone()),
-                    _ => ObjectRefResolution::Ambiguous,
-                }
+                self.objects_by_name.get(&(kind, normalized_lc.clone()))
             }
         }
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+        if candidates.is_empty() {
+            return None;
+        }
+        // Own-app shadow, for NUMBERS only: `from`'s own declaration wins over
+        // any dependency's same-`(kind, id)` object (object numbers are unique
+        // across installed apps), as `object_by_number` does. A name has no
+        // such shadow since ENG-193: the own app's object competes with every
+        // other visible one.
+        if matches!(r, ObjectRef::Id(_))
+            && let Some(own) = candidates.iter().find(|oid| oid.app == from.app)
+        {
+            return Some(vec![own]);
+        }
+        let closure = graph.topology.closure(from.app);
+        Some(
+            candidates
+                .iter()
+                .filter(|oid| closure.contains(&oid.app))
+                .collect(),
+        )
     }
 
     /// [`Self::resolve_object_ref`] for proofs that must not guess (#264's

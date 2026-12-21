@@ -1910,28 +1910,35 @@ fn direct_callees(
     // of the object it runs (OnOpenPage, OnClosePage, …); the call is the
     // run, not whichever trigger edge came last.
     use crate::program::model::taxonomy::DispatchKind;
-    let to_of: HashMap<&str, (&str, bool)> = model
+    // ENG-828: a run site's first edge is the run's own (an empty run's names no
+    // routine); the part triggers its page runs come after it, so a run keeps it.
+    let mut to_of: HashMap<&str, (Option<&str>, bool)> = HashMap::new();
+    for e in model
         .calls
         .edges
         .iter()
         .filter(|e| e.from == r.id)
         // ENG-691: a platform event's subscriber is no callee of the builtin's site.
         .filter(|e| e.dispatch_kind != DispatchKind::PlatformEvent)
-        .filter_map(|e| {
-            let run = matches!(
-                e.dispatch_kind,
-                DispatchKind::PageRun | DispatchKind::ReportRun | DispatchKind::CodeunitRun
-            );
-            Some((e.callsite_id.as_str(), (e.to.as_deref()?, run)))
-        })
-        .collect();
+    {
+        let run = matches!(
+            e.dispatch_kind,
+            DispatchKind::PageRun | DispatchKind::ReportRun | DispatchKind::CodeunitRun
+        );
+        let slot = to_of.entry(e.callsite_id.as_str());
+        if run {
+            slot.or_insert((e.to.as_deref(), run));
+        } else if let Some(to) = e.to.as_deref() {
+            slot.insert_entry((Some(to), run));
+        }
+    }
     let mut sites: Vec<&crate::program::body::features::PCallSite> = r.call_sites.iter().collect();
     sites.sort_by_key(|c| (c.source_anchor.start_line, c.source_anchor.start_column));
     let mut seen = HashSet::new();
     let mut items: Vec<(String, u32)> = Vec::new();
     let mut runs: Vec<(String, String, u32)> = Vec::new();
     for c in sites {
-        let Some(&(to, run)) = to_of.get(c.id.as_str()) else {
+        let Some(&(Some(to), run)) = to_of.get(c.id.as_str()) else {
             continue;
         };
         let Some(stable) = stable_of.get(to) else {
@@ -6141,6 +6148,76 @@ codeunit 50100 Handler
         assert_eq!(
             runs_line(&model, &names, root).as_deref(),
             Some("runs: Page Recipients (RunModal at :19)")
+        );
+    }
+
+    /// ENG-828: a run's part triggers are edges at its site too; `runs:` still
+    /// names the page run (a host with a trigger), and nothing for a host with
+    /// none (an empty run, as before parts), never the part.
+    #[test]
+    fn a_page_run_names_its_page_not_its_part() {
+        let src = "page 50100 \"Host\"
+{
+    layout { area(Content) { part(P; \"Part\") { } } }
+
+    trigger OnOpenPage()
+    begin
+        Message('open');
+    end;
+}
+
+page 50101 \"Bare\"
+{
+    layout { area(Content) { part(P; \"Part\") { } } }
+}
+
+page 50102 \"Part\"
+{
+    trigger OnOpenPage()
+    begin
+        Message('part');
+    end;
+}
+
+codeunit 50100 Handler
+{
+    procedure Go()
+    begin
+        Page.Run(Page::\"Host\");
+        Page.Run(Page::\"Bare\");
+    end;
+}
+";
+        let model = assemble_and_resolve_inline_program_default(
+            &[("src/Code.al".to_string(), src.to_string())],
+            "11111111-0000-0000-0000-0000000a0011",
+        );
+        let r = model
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "Go")
+            .expect("root");
+        let part_open = model
+            .workspace
+            .routines
+            .iter()
+            .find(|x| x.object_number == 50102 && x.name == "OnOpenPage")
+            .expect("part trigger");
+        assert_eq!(
+            model
+                .calls
+                .edges
+                .iter()
+                .filter(|e| e.from == r.id && e.to.as_ref() == Some(&part_open.id))
+                .count(),
+            2,
+            "precondition: both runs reach the part's trigger"
+        );
+        let names = crate::engine::l5::routine_rollup::RoutineNames::new(&model, &[]);
+        assert_eq!(
+            runs_line(&model, &names, &r.stable_routine_id).as_deref(),
+            Some("runs: Page Host (Run at :28)")
         );
     }
 

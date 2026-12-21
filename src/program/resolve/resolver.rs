@@ -3566,8 +3566,9 @@ fn entry_trigger_name(kind: ObjectKind) -> &'static str {
 /// only a user's action runs (`OnAction`, a field's `OnValidate`,
 /// `OnInsertRecord`/`OnModifyRecord`/`OnDeleteRecord`) are not followed:
 /// platform entry points are not modelled (the call graph's
-/// `platformEntryPointsNotModelled` assumption). A page part's triggers are
-/// not followed either.
+/// `platformEntryPointsNotModelled` assumption). A page's parts run this same
+/// list when the page opens (ENG-828, measured on the BC 28.4 Linux sidecar):
+/// the run site carries them beside its edge ([`page_part_triggers`]).
 ///
 /// A report's request page has its own list (`request_page`): a run loads the
 /// request page, so its `OnInit` runs, and `OnOpenPage`/`OnClosePage` run
@@ -3950,6 +3951,123 @@ fn dispatch_entry_trigger(
         },
         routes,
     )
+}
+
+/// ENG-828: the run triggers of every page a run of the pages `targets` shows
+/// as a `part` (measured on the BC 28.4 Linux sidecar: opening a host page runs
+/// each part's page through the same lifecycle as the host, `run_triggers`),
+/// and of the parts of those pages, each with its page extensions' triggers
+/// ([`dispatch_entry_trigger`] on the part's page). The site carries them
+/// beside its edge (`RareSiteFacts::part_triggers`); the edge's own routes stay
+/// the run page's. The controls are a page's own and its extensions'; a part's
+/// page resolves from the object declaring the control. A `systempart` or
+/// `usercontrol` has no AL page. A part with `Visible = false` runs nothing
+/// and is skipped; a `Visible` expression runs, even when false (measured). Several targets: a
+/// `Page.Run(0, Rec)` over each lookup page, so a shared part is walked once.
+///
+/// - A part naming several visible pages (ENG-193): each candidate's routes
+///   carry [`Condition::AmbiguousDispatch`] (one of the pages is the part), and
+///   so do the routes of everything reached only through one.
+/// - A part naming no page the declaring app sees: one
+///   `Unknown(ObjectNotInGraph)` route, a hole in the run.
+///
+/// Every page reachable without an ambiguous part is walked before any page
+/// reached through one, so a page reachable both ways gets plain routes; each
+/// page is walked once (the targets included), so a cycle ends.
+pub(crate) fn page_part_triggers(
+    targets: &[ObjectNodeId],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+) -> Vec<Route> {
+    use crate::program::node_extract::PageControlKind;
+    use crate::program::resolve::index::ObjectRefResolution;
+    use std::collections::{HashSet, VecDeque};
+
+    let mut routes = Vec::new();
+    let mut walked: HashSet<ObjectNodeId> = HashSet::new();
+    // Pages to walk: plain ones first, then the ones reached through an ambiguous part.
+    let mut plain: VecDeque<ObjectNodeId> = targets.iter().cloned().collect();
+    let mut maybe: VecDeque<ObjectNodeId> = VecDeque::new();
+    loop {
+        let (page, may) = match plain.pop_front() {
+            Some(p) => (p, false),
+            None => match maybe.pop_front() {
+                Some(p) => (p, true),
+                None => break,
+            },
+        };
+        if !walked.insert(page.clone()) {
+            continue;
+        }
+        let Some(node) = graph.object_first(&page) else {
+            continue;
+        };
+        let mut declarers: Vec<&ObjectNodeId> = vec![&page];
+        declarers.extend(index.page_extensions_of(&node.name.fold_identifier()));
+        if !targets.contains(&page) {
+            let (_, _, mut own) =
+                dispatch_entry_trigger(&page, node.tier, ObjectKind::Page, graph, index, surface);
+            // ENG-593's rule for an empty run: a part page whose file lost code
+            // may have lost its triggers, so none left is not "runs nothing".
+            if node.parse_incomplete
+                && !own
+                    .iter()
+                    .any(|r| matches!(&r.target, RouteTarget::Routine(rid) if rid.object == page))
+            {
+                own.push(opaque_entry_route(&page, "onopenpage"));
+            }
+            if may {
+                for r in &mut own {
+                    if !r.conditions.contains(&Condition::AmbiguousDispatch) {
+                        r.conditions.push(Condition::AmbiguousDispatch);
+                    }
+                }
+            }
+            routes.extend(own);
+        }
+        // A `Visible = false` part runs nothing, unless an extension's `modify()` may show it.
+        let overridden: Vec<&str> = declarers
+            .iter()
+            .filter_map(|d| graph.object_first(d))
+            .flat_map(|d| d.page_controls.iter())
+            .filter(|c| c.kind == PageControlKind::VisibleOverride)
+            .map(|c| c.name_lc.as_str())
+            .collect();
+        for declarer in declarers {
+            let Some(d) = graph.object_first(declarer) else {
+                continue;
+            };
+            for control in d.page_controls.iter().filter(|c| {
+                c.kind == PageControlKind::Part
+                    && (!c.hidden || overridden.contains(&c.name_lc.as_str()))
+            }) {
+                match index.resolve_object_ref(
+                    graph,
+                    declarer.clone(),
+                    ObjectKind::Page,
+                    &control.target,
+                ) {
+                    ObjectRefResolution::Unique(part) if may => maybe.push_back(part),
+                    ObjectRefResolution::Unique(part) => plain.push_back(part),
+                    ObjectRefResolution::Ambiguous => maybe.extend(index.object_ref_candidates(
+                        graph,
+                        declarer.clone(),
+                        ObjectKind::Page,
+                        &control.target,
+                    )),
+                    ObjectRefResolution::OutOfClosure | ObjectRefResolution::Unresolved => {
+                        let mut hole = unresolved_route(UnknownReason::ObjectNotInGraph);
+                        if may {
+                            hole.conditions.push(Condition::AmbiguousDispatch);
+                        }
+                        routes.push(hole);
+                    }
+                }
+            }
+        }
+    }
+    routes
 }
 
 /// The object a static run (`Page.Run(Page::X)`, `Codeunit.Run(Codeunit::50000)`)
@@ -17526,5 +17644,636 @@ page 50102 "P"
             "control: T searched, the platform's is sure"
         );
         assert!(!complete(true), "T not known");
+    }
+
+    // -----------------------------------------------------------------------
+    // ENG-828: a page run follows its parts' run triggers (`part_routes`).
+    // -----------------------------------------------------------------------
+
+    /// Each route of a run as `Object#id::trigger`, `?` after a may-run one
+    /// (`AmbiguousDispatch`), `unknown:<reason>` for a hole; sorted.
+    fn eng828_labels(graph: &ProgramGraph, routes: &[Route]) -> Vec<String> {
+        let mut out: Vec<String> = routes
+            .iter()
+            .map(|r| match &r.target {
+                RouteTarget::Routine(rid) => {
+                    let o = graph.object_first(&rid.object).expect("route object");
+                    let may = if r.conditions.contains(&Condition::AmbiguousDispatch) {
+                        "?"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{}#{}::{}{may}",
+                        o.name,
+                        o.declared_id.unwrap_or(0),
+                        rid.name_lc
+                    )
+                }
+                RouteTarget::Unresolved => match &r.evidence {
+                    Evidence::Unknown(reason) => format!(
+                        "unknown:{}{}",
+                        reason.as_str(),
+                        if r.conditions.contains(&Condition::AmbiguousDispatch) {
+                            "?"
+                        } else {
+                            ""
+                        }
+                    ),
+                    e => format!("unresolved:{e:?}"),
+                },
+                t => format!("{t:?}"),
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The labels of `page_part_triggers` for a run of page `host` (as seen
+    /// from app `from_app`).
+    fn eng828_run(
+        units: &[ParsedUnit],
+        deps: &[(&str, &str)],
+        from_app: &str,
+        host: &str,
+    ) -> Vec<String> {
+        let graph = build_graph_multi_dep(units, deps);
+        let index = ResolveIndex::build(&graph);
+        let surface = DeclSurface::build(&graph, units);
+        let host = graph
+            .resolve_object(graph.app_ref_by_name(from_app), ObjectKind::Page, host)
+            .expect("host page")
+            .id
+            .clone();
+        let routes = page_part_triggers(&[host], &graph, &index, &surface);
+        eng828_labels(&graph, &routes)
+    }
+
+    const ENG828_S: &str = r#"
+page 50802 "S"
+{
+    PageType = ListPart;
+    trigger OnInit()
+    begin
+    end;
+    trigger OnOpenPage()
+    begin
+    end;
+    trigger OnAfterGetRecord()
+    begin
+    end;
+    actions
+    {
+        area(Processing)
+        {
+            action(DoIt)
+            {
+                trigger OnAction()
+                begin
+                end;
+            }
+        }
+    }
+}
+"#;
+
+    #[test]
+    fn eng828_a_page_run_reaches_its_parts_run_triggers_only() {
+        let h = r#"
+page 50801 "H"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Lines; "S")
+            {
+            }
+        }
+    }
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let ws = make_app_id("Ws");
+        let units = [
+            make_unit(ws.clone(), "H.al", h),
+            make_unit(ws, "S.al", ENG828_S),
+        ];
+        assert_eq!(
+            eng828_run(&units, &[], "Ws", "H"),
+            [
+                "S#50802::onaftergetrecord",
+                "S#50802::oninit",
+                "S#50802::onopenpage",
+            ],
+            "the part's lifecycle runs, its OnAction does not"
+        );
+    }
+
+    #[test]
+    fn eng828_parts_of_parts_and_extensions_are_followed_once() {
+        // H shows S; an extension of H adds T; T shows U, and U shows H back (a
+        // cycle); an extension of S has its own OnOpenPage.
+        let h = r#"
+page 50811 "H"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Lines; "S")
+            {
+            }
+        }
+    }
+}
+"#;
+        let h_ext = r#"
+pageextension 50812 "HExt" extends "H"
+{
+    layout
+    {
+        addlast(Content)
+        {
+            part(More; "T")
+            {
+            }
+        }
+    }
+}
+"#;
+        let s = r#"
+page 50813 "S"
+{
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let s_ext = r#"
+pageextension 50814 "SExt" extends "S"
+{
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let t = r#"
+page 50815 "T"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Deeper; "U")
+            {
+            }
+        }
+    }
+    trigger OnClosePage()
+    begin
+    end;
+}
+"#;
+        let u = r#"
+page 50816 "U"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Back; "H")
+            {
+            }
+            part(Again; "S")
+            {
+            }
+        }
+    }
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let ws = make_app_id("Ws");
+        let units = [
+            make_unit(ws.clone(), "H.al", h),
+            make_unit(ws.clone(), "HExt.al", h_ext),
+            make_unit(ws.clone(), "S.al", s),
+            make_unit(ws.clone(), "SExt.al", s_ext),
+            make_unit(ws.clone(), "T.al", t),
+            make_unit(ws, "U.al", u),
+        ];
+        assert_eq!(
+            eng828_run(&units, &[], "Ws", "H"),
+            [
+                "S#50813::onopenpage",
+                "SExt#50814::onopenpage",
+                "T#50815::onclosepage",
+                "U#50816::onopenpage",
+            ],
+            "an extension's part, a part's extension and a part of a part, each once"
+        );
+    }
+
+    #[test]
+    fn eng828_a_systempart_or_usercontrol_is_no_page_part() {
+        // Pages named as the systempart's and the usercontrol's targets, so only
+        // the kind keeps them out.
+        let h = r#"
+page 50821 "H"
+{
+    layout
+    {
+        area(Content)
+        {
+            systempart(MyNotes; Notes)
+            {
+            }
+            usercontrol(Ctl; "S")
+            {
+            }
+        }
+    }
+}
+"#;
+        let notes = r#"
+page 50822 "Notes"
+{
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let ws = make_app_id("Ws");
+        let units = [
+            make_unit(ws.clone(), "H.al", h),
+            make_unit(ws.clone(), "Notes.al", notes),
+            make_unit(ws, "S.al", ENG828_S),
+        ];
+        let graph = build_graph_multi_dep(&units, &[]);
+        let kinds: Vec<_> = find_obj(&graph, "H")
+            .page_controls
+            .iter()
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                crate::program::node_extract::PageControlKind::SystemPart,
+                crate::program::node_extract::PageControlKind::UserControl,
+            ],
+            "precondition: both controls are extracted"
+        );
+        assert_eq!(eng828_run(&units, &[], "Ws", "H"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn eng828_an_ambiguous_part_is_may_run_and_a_missing_one_a_hole() {
+        // Two dependencies each declare a page "S"; DepA's shows U (from Core);
+        // H shows "S", U and a part naming no page.
+        let s_a = r#"
+page 50831 "S"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Inner; "U")
+            {
+            }
+            part(OnlyHere; "V")
+            {
+            }
+            part(LostHere; "Nowhere")
+            {
+            }
+        }
+    }
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let s_b = r#"
+page 50832 "S"
+{
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let u = r#"
+page 50833 "U"
+{
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let v = r#"
+page 50834 "V"
+{
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let h = r#"
+page 50835 "H"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Lines; "S")
+            {
+            }
+            part(Plain; "U")
+            {
+            }
+            part(Gone; "Nowhere")
+            {
+            }
+        }
+    }
+}
+"#;
+        let units = [
+            make_unit(make_app_id("DepA"), "SA.al", s_a),
+            make_unit(make_app_id("DepB"), "SB.al", s_b),
+            make_unit(make_app_id("Core"), "U.al", u),
+            make_unit(make_app_id("Core"), "V.al", v),
+            make_unit(make_app_id("Ws"), "H.al", h),
+        ];
+        let deps = [
+            ("Ws", "DepA"),
+            ("Ws", "DepB"),
+            ("Ws", "Core"),
+            ("DepA", "Core"),
+        ];
+        assert_eq!(
+            eng828_run(&units, &deps, "Ws", "H"),
+            [
+                "S#50831::onopenpage?",
+                "S#50832::onopenpage?",
+                "U#50833::onopenpage",
+                "V#50834::onopenpage?",
+                "unknown:objectNotInGraph",
+                "unknown:objectNotInGraph?",
+            ],
+            "both candidates and what only one shows are may-run; U, also shown \
+             plainly, is plain; a part naming no page is a hole"
+        );
+    }
+
+    #[test]
+    fn eng828_a_page_run_edge_keeps_only_the_run_pages_routes() {
+        use crate::program::resolve::receiver::ReceiverType;
+        let h = r#"
+page 50841 "H"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Lines; "S")
+            {
+            }
+        }
+    }
+}
+"#;
+        let caller = r#"
+codeunit 50843 "Caller"
+{
+    procedure Go()
+    begin
+    end;
+}
+"#;
+        let ws = make_app_id("Ws");
+        let units = [
+            make_unit(ws.clone(), "H.al", h),
+            make_unit(ws.clone(), "S.al", ENG828_S),
+            make_unit(ws, "Caller.al", caller),
+        ];
+        let graph = build_graph(&units, None);
+        let index = ResolveIndex::build(&graph);
+        let surface = DeclSurface::build(&graph, &units);
+        let receiver = ReceiverType::Object {
+            kind: ObjectKind::Page,
+            name_lc: "h".into(),
+            id: None,
+        };
+        let (_, routes) = resolve_member(
+            &receiver,
+            "runmodal",
+            0,
+            find_obj(&graph, "Caller"),
+            &graph,
+            &index,
+            &surface,
+        );
+        assert_eq!(
+            eng828_labels(&graph, &routes),
+            Vec::<String>::new(),
+            "the run edge stays H's (H has no trigger); its parts are a site fact"
+        );
+    }
+
+    #[test]
+    fn eng828_a_part_resolves_from_the_object_declaring_it() {
+        // HExt (app E, which sees Lib) adds part T from Lib; H's own app does not
+        // see Lib, so resolving from H would make the part a hole.
+        let h = r#"
+page 50851 "H"
+{
+    layout
+    {
+        area(Content)
+        {
+        }
+    }
+}
+"#;
+        let h_ext = r#"
+pageextension 50852 "HExt" extends "H"
+{
+    layout
+    {
+        addlast(Content)
+        {
+            part(FromLib; "T")
+            {
+            }
+        }
+    }
+}
+"#;
+        let t = r#"
+page 50853 "T"
+{
+    trigger OnOpenPage()
+    begin
+    end;
+}
+"#;
+        let units = [
+            make_unit(make_app_id("Ws"), "H.al", h),
+            make_unit(make_app_id("E"), "HExt.al", h_ext),
+            make_unit(make_app_id("Lib"), "T.al", t),
+        ];
+        assert_eq!(
+            eng828_run(&units, &[("E", "Ws"), ("E", "Lib")], "E", "H"),
+            ["T#50853::onopenpage"]
+        );
+    }
+
+    #[test]
+    fn eng828_a_diamond_and_a_self_part_give_each_trigger_once() {
+        // H shows A and B; both show C; C shows itself; several targets share C.
+        let page = |id: u32, name: &str, parts: &[&str]| {
+            let parts: String = parts
+                .iter()
+                .map(|p| {
+                    format!("            part(P{p}; \"{p}\")\n            {{\n            }}\n")
+                })
+                .collect();
+            format!(
+                "page {id} \"{name}\"\n{{\n    layout\n    {{\n        area(Content)\n        {{\n{parts}        }}\n    }}\n    trigger OnOpenPage()\n    begin\n    end;\n}}\n"
+            )
+        };
+        let srcs: Vec<(String, String)> = vec![
+            ("H.al".into(), page(50861, "H", &["A", "B"])),
+            ("A.al".into(), page(50862, "A", &["C"])),
+            ("B.al".into(), page(50863, "B", &["C"])),
+            ("C.al".into(), page(50864, "C", &["C"])),
+            ("K.al".into(), page(50865, "K", &["C"])),
+        ];
+        let ws = make_app_id("Ws");
+        let units: Vec<ParsedUnit> = srcs
+            .into_iter()
+            .map(|(f, s)| {
+                make_unit(
+                    ws.clone(),
+                    Box::leak(f.into_boxed_str()),
+                    Box::leak(s.into_boxed_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            eng828_run(&units, &[], "Ws", "H"),
+            [
+                "A#50862::onopenpage",
+                "B#50863::onopenpage",
+                "C#50864::onopenpage",
+            ]
+        );
+        // Two run targets (a lookup run's pages) sharing C: C once, neither target.
+        let graph = build_graph_multi_dep(&units, &[]);
+        let index = ResolveIndex::build(&graph);
+        let surface = DeclSurface::build(&graph, &units);
+        let targets = [
+            find_obj(&graph, "A").id.clone(),
+            find_obj(&graph, "K").id.clone(),
+        ];
+        assert_eq!(
+            eng828_labels(
+                &graph,
+                &page_part_triggers(&targets, &graph, &index, &surface)
+            ),
+            ["C#50864::onopenpage"]
+        );
+    }
+
+    #[test]
+    fn eng828_a_part_with_visible_false_runs_nothing() {
+        // Measured (probe 2): `Visible = false` runs none of the part's triggers;
+        // a `Visible` expression runs them, even when it is false.
+        let h = r#"
+page 50880 "H"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Hid; "S")
+            {
+                Visible = false;
+            }
+            part(Shown; "T")
+            {
+                Visible = ShowIt;
+            }
+        }
+    }
+    var
+        ShowIt: Boolean;
+}
+"#;
+        let t = "page 50881 \"T\"\n{\n    trigger OnOpenPage()\n    begin\n    end;\n}\n";
+        let ws = make_app_id("Ws");
+        let units = [
+            make_unit(ws.clone(), "H.al", h),
+            make_unit(ws.clone(), "S.al", ENG828_S),
+            make_unit(ws, "T.al", t),
+        ];
+        assert_eq!(eng828_run(&units, &[], "Ws", "H"), ["T#50881::onopenpage"]);
+        // A page extension that writes the hidden part's `Visible` may show it: followed.
+        let ext = "pageextension 50882 \"HX\" extends \"H\"\n{\n    layout\n    {\n        modify(Hid)\n        {\n            Visible = true;\n        }\n    }\n}\n";
+        let ws = make_app_id("Ws");
+        let units = [
+            make_unit(ws.clone(), "H.al", h),
+            make_unit(ws.clone(), "S.al", ENG828_S),
+            make_unit(ws.clone(), "T.al", t),
+            make_unit(ws, "HX.al", ext),
+        ];
+        let got = eng828_run(&units, &[], "Ws", "H");
+        assert!(
+            got.iter().any(|l| l == "S#50802::onopenpage"),
+            "the shown-again part runs: {got:?}"
+        );
+    }
+
+    /// A part page whose file lost code to a parse error and kept no trigger is
+    /// not "runs nothing": one opaque route stands for what it may have lost.
+    /// Stated precondition: the part's object is `parse_incomplete`.
+    #[test]
+    fn eng828_a_recovered_part_with_no_trigger_left_is_opaque() {
+        let h = r#"
+page 50870 "H"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Lines; "R")
+            {
+            }
+        }
+    }
+}
+"#;
+        let r = "page 50871 \"R\"\n{\n    layout\n    {\n        area(Content)\n        {\n            field(; )\n        }\n    }\n}\n";
+        let ws = make_app_id("Ws");
+        let units = [make_unit(ws.clone(), "H.al", h), make_unit(ws, "R.al", r)];
+        let graph = build_graph_multi_dep(&units, &[]);
+        assert!(
+            find_obj(&graph, "R").parse_incomplete,
+            "precondition: R lost code"
+        );
+        let index = ResolveIndex::build(&graph);
+        let surface = DeclSurface::build(&graph, &units);
+        let routes = page_part_triggers(
+            &[find_obj(&graph, "H").id.clone()],
+            &graph,
+            &index,
+            &surface,
+        );
+        assert_eq!(routes.len(), 1, "{routes:?}");
+        assert!(matches!(routes[0].evidence, Evidence::Opaque), "{routes:?}");
     }
 }

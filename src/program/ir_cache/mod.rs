@@ -44,7 +44,8 @@ pub(crate) use seam::parse_package;
 /// `EnumValueDecl::ordinal` and `caption`.
 /// 10: ENG-764's `ObjectDecl::keys_enabled`.
 /// 11: ENG-312's `ObjectDecl::declared_calls`.
-pub(crate) const IR_FORMAT: u32 = 11;
+/// 12: ENG-828's `PageControl::hidden` and its `visibleoverride` kind.
+pub(crate) const IR_FORMAT: u32 = 12;
 
 /// One process's IR cache: where it lives, whether it reads and writes, and its counters.
 pub struct IrCache {

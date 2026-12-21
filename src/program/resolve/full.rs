@@ -750,6 +750,8 @@ impl std::fmt::Debug for SiteFacts {
             interface_holder,
             argument_codeunits,
             run_target,
+            part_triggers,
+            part_hosts,
             build_context,
             run_trigger_excluded,
             open,
@@ -773,6 +775,8 @@ impl std::fmt::Debug for SiteFacts {
             .field("argument_codeunits", argument_codeunits)
             .field("receiver", receiver)
             .field("run_target", run_target)
+            .field("part_triggers", part_triggers)
+            .field("part_hosts", part_hosts)
             .field("build_context", build_context)
             .field("run_trigger_excluded", run_trigger_excluded)
             .field("unqualified_record_op", unqualified_record_op)
@@ -837,6 +841,16 @@ pub struct RareSiteFacts {
     /// object's source declares none). The edge itself then names no routine;
     /// the adapter needs the object to keep its run shape.
     pub run_target: Option<ObjectNodeId>,
+    /// ENG-828: the run triggers of the pages a page run shows as parts, and
+    /// of their parts ([`crate::program::resolve::resolver::page_part_triggers`]):
+    /// they run when the page opens, beside the edge's own routes, which stay
+    /// the run page's. A route of a page reached through an ambiguous part
+    /// carries `AmbiguousDispatch`; a part naming no page is an Unknown route.
+    pub part_triggers: Vec<Route>,
+    /// ENG-828: a lookup run's pages when it names its table as
+    /// [`Self::run_target`] (no page declares a run trigger) and their parts run:
+    /// the call graph export runs them, so the parts are reached from the run.
+    pub part_hosts: Vec<ObjectNodeId>,
     /// S9.0d: the build context the call site sits in (`Ir::preproc_context`:
     /// its `#if` branches and its routine's arm); empty for unconditional code.
     pub build_context: Vec<(String, bool)>,
@@ -2716,6 +2730,15 @@ fn resolve_call_site_obligation(
                         );
                     facts_out.rare_mut().dataset_run =
                         member_dataset_run(*kind, &method_lc, target, facts_out.starts_object);
+                    if *kind == ObjectKind::Page && s == DispatchShape::Multicast {
+                        facts_out.rare_mut().part_triggers =
+                            crate::program::resolve::resolver::page_part_triggers(
+                                std::slice::from_ref(&target.id),
+                                graph,
+                                index,
+                                surface,
+                            );
+                    }
                     if facts_out.starts_object == crate::program::resolve::dataset::ObjectStart::Yes
                     {
                         facts_out.rare_mut().start_method = Some(method_lc.clone());
@@ -2861,6 +2884,8 @@ fn resolve_call_site_obligation(
             if let Some((table, pages)) = lookup {
                 let mut routes = Vec::new();
                 let mut broken = None;
+                // The lookup pages the run may show (ENG-828: their parts run too).
+                let mut shown: Vec<ObjectNodeId> = Vec::new();
                 for v in pages {
                     let (text, is_name) =
                         match crate::program::impact_graph::facts::property_object_ref(v) {
@@ -2881,25 +2906,35 @@ fn resolve_call_site_obligation(
                         surface,
                     );
                     routes.extend(r);
-                    broken = broken.or_else(|| {
-                        crate::program::resolve::resolver::object_run_target(
-                            caller_app,
-                            ObjectKind::Page,
-                            &text,
-                            is_name,
-                            graph,
-                            index,
-                        )
-                        .filter(|p| p.parse_incomplete)
-                        .map(|p| p.id.clone())
-                    });
+                    let page = crate::program::resolve::resolver::object_run_target(
+                        caller_app,
+                        ObjectKind::Page,
+                        &text,
+                        is_name,
+                        graph,
+                        index,
+                    );
+                    broken = broken
+                        .or_else(|| page.filter(|p| p.parse_incomplete).map(|p| p.id.clone()));
+                    shown.extend(page.map(|p| p.id.clone()));
                 }
+                facts_out.rare_mut().part_triggers =
+                    crate::program::resolve::resolver::page_part_triggers(
+                        &shown, graph, index, surface,
+                    );
                 // A table with no lookup page: the platform shows a page of its
                 // own, which runs no AL code (`program_calls`' empty run). ENG-593: a
                 // lookup page whose file has errors may have lost its trigger, so the
                 // run names the page, and that empty run is not known to run nothing.
                 if routes.is_empty() {
-                    facts_out.rare_mut().run_target = Some(broken.unwrap_or(table));
+                    let rare = facts_out.rare_mut();
+                    if !rare.part_triggers.is_empty() {
+                        rare.part_hosts = shown
+                            .into_iter()
+                            .filter(|p| Some(p) != broken.as_ref())
+                            .collect();
+                    }
+                    rare.run_target = Some(broken.unwrap_or(table));
                 }
                 // A table extension outside the program may set another page.
                 (
@@ -2972,6 +3007,26 @@ fn resolve_call_site_obligation(
                             &method_lc,
                             report,
                             request_window,
+                        );
+                }
+                if okind == ObjectKind::Page
+                    && shape == DispatchShape::Multicast
+                    && let Some(t) = target_ref
+                    && let Some(page) = crate::program::resolve::resolver::object_run_target(
+                        caller_app,
+                        okind,
+                        t,
+                        *target_is_name,
+                        graph,
+                        index,
+                    )
+                {
+                    facts_out.rare_mut().part_triggers =
+                        crate::program::resolve::resolver::page_part_triggers(
+                            std::slice::from_ref(&page.id),
+                            graph,
+                            index,
+                            surface,
                         );
                 }
                 if shape == DispatchShape::Multicast
@@ -11790,6 +11845,169 @@ codeunit 50141 "TP Calls"
         assert_eq!(
             raised[0].resolution,
             crate::program::model::taxonomy::Resolution::Maybe
+        );
+    }
+
+    /// ENG-828: every page run form carries its parts' triggers as model edges of
+    /// the run site, while the run itself keeps naming the page it runs; an
+    /// ambiguous part's candidates (two `#if` pages of one name) may not run.
+    #[test]
+    fn a_page_run_reaches_its_parts_triggers_in_the_model() {
+        const PARTS: &str = r#"table 50150 "PT Row"
+{
+    LookupPageId = "PT L1";
+    fields
+    {
+        field(1; K; Integer) { }
+    }
+}
+
+page 50152 "PT Host"
+{
+    layout
+    {
+        area(Content)
+        {
+            part(Lines; "PT Part")
+            {
+            }
+            part(Either; "PT Amb")
+            {
+            }
+        }
+    }
+}
+
+page 50153 "PT Part"
+{
+    trigger OnOpenPage()
+    begin
+    end;
+}
+
+#if ALT
+page 50156 "PT Amb"
+{
+    trigger OnClosePage()
+    begin
+    end;
+}
+#else
+page 50157 "PT Amb"
+{
+    trigger OnClosePage()
+    begin
+    end;
+}
+#endif
+
+page 50154 "PT L1"
+{
+    SourceTable = "PT Row";
+    layout
+    {
+        area(Content)
+        {
+            part(Lines; "PT Part")
+            {
+            }
+        }
+    }
+}
+
+codeunit 50155 "PT Calls"
+{
+    procedure StaticRun()
+    begin
+        Page.Run(Page::"PT Host");
+    end;
+
+    procedure TypedRun()
+    var
+        P: Page "PT Host";
+    begin
+        P.RunModal();
+    end;
+
+    procedure LookupRun()
+    var
+        R: Record "PT Row";
+    begin
+        Page.Run(0, R);
+    end;
+}
+"#;
+        let (_dir, inputs) = workspace_of(&[("Parts.al", PARTS)]);
+        let model = crate::program::model::program_calls::assemble_and_resolve_workspace_program(
+            &inputs,
+            false,
+            crate::program::model::workspace::AssemblyNeeds::BASE,
+        )
+        .expect("model");
+        let routines = &model.workspace.routines;
+        let trigger_of = |number: i64, name: &str| -> String {
+            routines
+                .iter()
+                .find(|r| r.object_number == number && r.name.eq_fold_identifier(name))
+                .unwrap_or_else(|| panic!("{number}::{name}"))
+                .id
+                .clone()
+        };
+        let part_open = trigger_of(50153, "OnOpenPage");
+        let amb = [
+            trigger_of(50156, "OnClosePage"),
+            trigger_of(50157, "OnClosePage"),
+        ];
+        // Per caller: (edges to the part's OnOpenPage, their `fires`), and the
+        // ambiguous candidates' edges with theirs.
+        let of = |caller: &str| {
+            let ix = routines
+                .iter()
+                .position(|r| r.name == caller)
+                .unwrap_or_else(|| panic!("{caller}"));
+            model
+                .calls
+                .edges
+                .iter()
+                .filter(|e| e.from_ix.get() == ix)
+                .collect::<Vec<_>>()
+        };
+        use crate::engine::l4::combined_graph::TriggerFires;
+        for caller in ["StaticRun", "TypedRun"] {
+            let edges = of(caller);
+            let to_part: Vec<_> = edges
+                .iter()
+                .filter(|e| e.to.as_deref() == Some(part_open.as_str()))
+                .collect();
+            assert_eq!(to_part.len(), 1, "{caller}: {edges:#?}");
+            assert_eq!(to_part[0].fires, None, "{caller}: a plain part runs");
+            for a in &amb {
+                let e = edges
+                    .iter()
+                    .find(|e| e.to.as_deref() == Some(a.as_str()))
+                    .unwrap_or_else(|| panic!("{caller} -> {a}: {edges:#?}"));
+                assert_eq!(
+                    e.fires,
+                    Some(TriggerFires::Maybe),
+                    "{caller}: a candidate may not"
+                );
+            }
+            // The run itself still names the host (no trigger: the empty-run shape).
+            assert!(
+                edges
+                    .iter()
+                    .any(|e| e.to.is_none() && e.external_type_ref.is_some()),
+                "{caller}: the host run kept: {edges:#?}"
+            );
+        }
+        let lookup = of("LookupRun");
+        assert_eq!(
+            lookup
+                .iter()
+                .filter(|e| e.to.as_deref() == Some(part_open.as_str()))
+                .count(),
+            1,
+            "the lookup page's part: {lookup:#?}"
         );
     }
 }
