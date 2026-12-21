@@ -356,6 +356,9 @@ fn wide_others<'t>(
                     &whole_but(row, true, &targets),
                     &targets,
                     &written,
+                    // The wide read reads no commit (`whole_but`, `all`): nothing for a
+                    // `[CommitBehavior]` to change (ENG-850).
+                    true,
                     inputs.pending,
                 );
                 tables.extend(p.tables);

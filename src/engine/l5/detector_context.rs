@@ -43,7 +43,7 @@ use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::reverse_call_graph::{ReverseCallGraph, build_reverse_call_graph};
 use crate::engine::l5::rules_index::RulesIndex;
 use crate::engine::l5::transaction_spans::{
-    TransactionSpan, compute_transaction_spans_with_gaps, site_gaps_of,
+    TransactionSpan, commit_declarers_of, compute_transaction_spans_with_gaps, site_gaps_of,
 };
 use crate::engine::perf_trace as pt;
 use crate::program::body::features::PCallSite;
@@ -2093,6 +2093,10 @@ pub(crate) fn harvest_detector_artifacts(
                 &cone,
                 Some(rel.unknown_facts()),
                 Some(&site_gaps),
+                // ENG-850: a checked run's span reads past a Commit an Ignore may suppress.
+                Some(&commit_declarers_of(&ws.routines, &ws.objects, &|r| {
+                    resolved.may_have_unseen_caller(r)
+                })),
             )
         } else {
             Vec::new()

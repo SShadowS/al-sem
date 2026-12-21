@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-850: d50 reads a Commit that `[CommitBehavior(Ignore)]` may suppress as clearing nothing)
+
+- d50 reports the writes pending at a checked `Codeunit.Run` (the run raises an error then).
+  Its span read treated every earlier `Commit()` as ending the transaction, even one an
+  `Ignore` behavior suppresses. Measured on the BC 28.4 Linux sidecar (not yet confirmed on a
+  Windows Cronus): under `Ignore`, on the routine itself or on a caller, `Insert; Commit()`
+  leaves the write open and a later checked run raises "An error occurred and the transaction
+  is stopped"; under `Error` the Commit itself raises; the `Ignore` reaches a Commit inside an
+  unchecked `Codeunit.Run` started under it.
+- Now a checked run's span reads a member's own Commit as clearing nothing when an `Ignore` may
+  be in force at it: declared by the member (its attribute, or its object's
+  `InherentCommitBehavior`, read as commit_scope reads them), or passed to it down a route the
+  span walk took (its parameter requirements met). A dependency caller the walk cannot follow
+  counts as such a route. Past a Commit like that, the walk follows only callers an `Ignore`
+  may cover, so a helper also called from normal code gains nothing from that code. Under
+  `Error` the Commit raises: the route ends there, also when an `Ignore` is declared above it
+  (the strictest behavior holds), and an `Error` in only some builds is no `Ignore`. A local
+  declarer that can only be reached through an `Error` counts for nothing.
+- An explicit Commit's span (d8, d9) is unchanged: when that Commit commits, every Commit on
+  its stack runs normally. A seed Commit that may itself be suppressed is ENG-854. A mark a
+  callee leaves open past its own suppressed Commit is ENG-855.
+
 ### Changed (ENG-842: a d1 finding's confidence is capped only by gaps that may run inside its loop)
 
 - d1 (database operation in a loop) used to read `possible` whenever the loop's routine had any
