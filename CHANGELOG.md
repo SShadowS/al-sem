@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-446: `cdo-gate --only impact`)
+
+- The pre-submit subset can run the impact ratchets (`output_cdo_impact`), so a change to
+  the text or budget of `alsem impact` fails before the landing and not in it (the explain,
+  query and digest goldens are in `output`). The phase runs the full gate's command. When
+  `output_cdo` did not run first, one `alsem analyze` fills the IR cache folder, as after a
+  skipped `output_cdo`.
+- The pre-submit record names the phase, a full gate's record too. `scripts/land` does not
+  ask for it.
+
 ### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
 
 - land listed each branch's changed files through a process substitution and then ran

@@ -2595,6 +2595,64 @@ fn tmpdir_in_a_walked_folder_skips_nothing() {
     assert!(r.text.contains(&why), "{}", r.text);
 }
 
+/// TLS-446: `--only impact` runs `output_cdo_impact` with the full gate's command. Nothing
+/// filled the run's IR folder, so one `alsem analyze` does first (the impact rule wants
+/// disk hits); after `output` in the same subset there is no such build. The pre-submit
+/// record names the phase, a subset's and a full gate's alike.
+///
+/// Proofs: the warm-up asked only for a skipped output_cdo -> no `alsem analyze` call; asked
+/// always -> one after `output` too; the full gate's record without the impact phase -> the
+/// last assert.
+#[test]
+fn only_impact_warms_the_ir_folder_and_is_recorded() {
+    let fx = Fx::new();
+    let cmd = "test --profile cdo --test cli output_cdo::cdo_impact";
+    let warm_ups = |calls: &str| {
+        calls
+            .lines()
+            .take_while(|l| *l != cmd)
+            .filter(|l| l.starts_with("alsem analyze "))
+            .count()
+    };
+    let presubmit = || {
+        let mut files = std::fs::read_dir(fx.root.join("presubmit")).unwrap();
+        std::fs::read_to_string(files.next().unwrap().unwrap().path()).unwrap()
+    };
+    let r = fx.gate(&["--only", "impact"], &[]).ok();
+    assert!(r.text.contains("PASS (SUBSET --only impact:"), "{}", r.text);
+    let calls = fx.calls();
+    assert!(calls.lines().any(|l| l == cmd), "{calls}");
+    assert_eq!(warm_ups(&calls), 1, "{calls}");
+    assert!(!calls.contains("--skip output_cdo::cdo_impact"), "{calls}");
+    assert_eq!(presubmit(), "output_cdo_impact\n");
+
+    fx.reset_calls();
+    fx.gate(&["--only", "output,impact"], &[]).ok();
+    let calls = fx.calls();
+    assert!(calls.lines().any(|l| l == cmd), "{calls}");
+    assert_eq!(warm_ups(&calls), 0, "{calls}");
+
+    // A checkout with an untracked file lists no executables: the warm-up runs the
+    // build folder's `alsem`.
+    fx.reset_calls();
+    let new = fx.repo().join("new.txt");
+    write(&new, "x\n");
+    let build = "mkdir -p target/cdo && cp \"$fx/stub/exe/alsem\" target/cdo/alsem";
+    fx.gate(&["--only", "impact"], &[("STUB_AT_BUILD", build)])
+        .ok();
+    let calls = fx.calls();
+    assert_eq!(warm_ups(&calls), 1, "{calls}");
+    std::fs::remove_file(&new).unwrap();
+
+    std::fs::remove_dir_all(fx.root.join("presubmit")).unwrap();
+    fx.record();
+    assert!(
+        presubmit().lines().any(|l| l == "output_cdo_impact"),
+        "{}",
+        presubmit()
+    );
+}
+
 /// Section 10: the command is keyed at the phase's start, without the layout: a
 /// serial run's records serve the parallel layout, lib_cdo's too (⟨TLS-322⟩ it runs
 /// at 2 threads in both; the lane-2 phases' `nice` is not in their command); and
