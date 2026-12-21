@@ -499,6 +499,94 @@ fn a_two_arm_if_that_breaks_or_raises_keeps_the_rest_of_the_loop_off_the_success
     }
 }
 
+/// Does the write at `first` run before the one at `then` on some run, as the digest's
+/// readers ask it (`ordering::ordered_before` and `may_co_execute`)?
+fn pairs(a: &RoutineOperationOrder, first: u32, then: u32) -> bool {
+    use al_sem::engine::l5::ordering::{OrderedOp, may_co_execute, ordered_before};
+    let op = |line: u32| {
+        let ord = op_order_at_line(a, line, None).expect("the write has an order");
+        let frames = frame_map(a);
+        let mut chain = Vec::new();
+        let mut at = frames.get(&ord.frame_id);
+        while let Some(f) = at {
+            chain.insert(0, (*f).clone());
+            at = frames.get(&f.parent_frame_id);
+        }
+        OrderedOp {
+            occurrence_id: line.to_string(),
+            order_id: ord.order_id,
+            on_success_path: ord.on_success_path,
+            frame_chain: chain,
+            dominates_success_return: ord.dominates_success_return,
+        }
+    };
+    let (x, y) = (op(first), op(then));
+    ordered_before(&x, &y) && may_co_execute(&x, &y)
+}
+
+/// ENG-841: [`crate::l2cc_oracles::EXIT_SPLITS`]. The Modify before the raise (line 9)
+/// is off the success path, but its frame says only what the arm's own code does.
+/// After the `break`, the Insert (line 16) is on it and the Delete (line 19) is not;
+/// they share a frame that never falls through, so neither pairs with the Find after
+/// the loop (line 22).
+#[test]
+fn a_break_then_an_exit_before_an_error_splits_the_arm_twice() {
+    let a = analyze(crate::l2cc_oracles::EXIT_SPLITS, "P");
+    assert_frame_table_wellformed(&a);
+    let at = |line| op_order_at_line(&a, line, None).expect("the write has an order");
+    assert!(!at(9).on_success_path);
+    let own = frame_map(&a)[&at(9).frame_id];
+    assert_eq!(own.branch_may_fall_through, Some(true), "{own:?}");
+    assert!(at(16).on_success_path && !at(19).on_success_path);
+    assert_eq!(at(16).frame_id, at(19).frame_id);
+    let f = frame_map(&a)[&at(16).frame_id];
+    assert_eq!(f.branch_terminates_by.as_deref(), Some("exit"), "{f:?}");
+    assert!(!pairs(&a, 16, 22) && !pairs(&a, 19, 22));
+}
+
+/// ENG-841 (Opus r2): an arm that may `break`, then writes and raises (lines 8-11), in an
+/// arm that raises too (line 13). No run does the Insert (line 10) and then the Modify
+/// after the loop (line 15). Then an `if` whose then-arm may `exit` before it raises and
+/// whose `else` raises: its Insert (line 17) is on the success path, and nothing after
+/// the `if` runs (line 23). Break: `own_frame` false when only the outer arm's raise
+/// follows by position (its last statement is the mark) -> the pair (10, 15).
+#[test]
+fn a_raise_of_its_own_before_the_outer_raise_keeps_its_frame() {
+    let src = "codeunit 50100 A\n{\n    procedure P(var Cust: Record Customer; b: Boolean; d: Boolean; e: Boolean; i: Integer)\n    begin\n        for i := 1 to 3 do\n            if b then begin\n                if d then begin\n                    if e then\n                        break;\n                    Cust.Insert();\n                    Error('x');\n                end;\n                Error('y');\n            end;\n        Cust.Modify();\n        if b then begin\n            Cust.Insert();\n            if d then\n                exit;\n            Error('x');\n        end else\n            Error('y');\n        Cust.Delete();\n    end;\n}";
+    let a = analyze(src, "P");
+    assert_frame_table_wellformed(&a);
+    assert!(!pairs(&a, 10, 15));
+    for (line, on) in [(10, false), (15, true), (17, true), (23, false)] {
+        let ord = op_order_at_line(&a, line, None).expect("the write has an order");
+        assert_eq!(ord.on_success_path, on, "line {line}: {ord:?}");
+    }
+}
+
+/// ENG-841: in an arm that may `exit` before it raises, the writes up to the
+/// `exit` (lines 6, 8, 18) are on the success path and those after it (lines 11,
+/// 21) are off it, all in frames that never fall through. The write before the
+/// `exit` still pairs with the one after it, as a call pairs with the raise
+/// (Opus r1 P1: a frame of its own for the rest lost true d47/d49/d51 findings).
+/// Breaks: as in `l2cc_oracles::an_exit_before_an_error_in_an_arm_is_not_error_path`;
+/// `own_frame` always true -> the pairs fail.
+#[test]
+fn an_exit_before_an_error_in_an_arm_is_on_the_success_path() {
+    let a = analyze(crate::l2cc_oracles::EXIT_BEFORE_RAISE, "P");
+    assert_frame_table_wellformed(&a);
+    for (line, on) in [(6, true), (8, true), (11, false), (18, true), (21, false)] {
+        let ord = op_order_at_line(&a, line, None).expect("the write has an order");
+        assert_eq!(ord.on_success_path, on, "line {line}: {ord:?}");
+        let f = frame_map(&a)[&ord.frame_id];
+        assert_eq!(
+            (f.branch_may_fall_through, f.branch_terminates_by.as_deref()),
+            (Some(false), Some("exit")),
+            "line {line}: {f:?}"
+        );
+    }
+    assert!(pairs(&a, 6, 11) && pairs(&a, 18, 21));
+    assert!(!pairs(&a, 6, 14) && !pairs(&a, 11, 14));
+}
+
 /// Any order inside a frame with `branchAlwaysTerminates && terminatesBy=="error"`
 /// is NOT on the success path. An exit-arm site IS on the success path (exit is a
 /// normal return). This is the `term != error` (NOT `!terminates`) rule.

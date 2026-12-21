@@ -106,7 +106,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// publisher's effects may grow.
 /// 24 (ENG-835): a cut cross-app model keeps no dependency code's calls, so a routine dependency
 /// code may run says so in its callers (`dependencyNotRead`), which a base cached before lacks.
-pub const SUMMARY_SCHEMA: u32 = 24;
+/// 25 (ENG-831, ENG-841): in an arm that may `break`, `continue` or `exit` before it
+/// raises, code no run reaches is unreachable, not error-path, so its effects go.
+pub const SUMMARY_SCHEMA: u32 = 25;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
