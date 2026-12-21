@@ -36,6 +36,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - privacy-scan refuses any file added or changed under `tests/cli-output-goldens/cdo/`, in any
   letter case, and a file committed as that folder's own name.
 
+### Fixed (TLS-448: two cdo-slot pipes whose early end pipefail could misread)
+
+- cdo-slot's keeper check (`is_keeper_cmd`) piped the process's command line into `grep -q`:
+  a match before `tr` finished writing read as 141 under pipefail, and a real keeper went
+  unrecognized. It now reads the line whole, then matches. `field` piped `sed` into
+  `head -n 1`; an `|| true` inside the pipe kept that safe, but the pipe lint (TLS-447)
+  allows no such pipe, so it now keeps the first line itself, with the same output. The lint
+  has no exceptions left.
+
 ### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
 
 - `branch_termination` answers "is the next statement reached". Its readers also used it for a

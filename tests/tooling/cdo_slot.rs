@@ -14852,3 +14852,70 @@ fn check_refuses_a_module_shadow() {
     std::fs::write(c.main.join("scripts/target_heal.so"), "").unwrap();
     c.assert_all_refused(&c.main, &[], &["holds target_heal.so"]);
 }
+
+/// ⟨TLS-448⟩ cdo-slot's `field`, run alone (its text taken from the script): the first value of
+/// a key named twice, nothing (and status 0, so `x=$(field k)` survives `set -e`) for a key
+/// not there. Break (/work/.al-sem/tools-notes/tls448/proofs.md): print `$v` whole -> the first
+/// row fails.
+#[test]
+fn cdo_slot_field_gives_the_first_value_or_nothing() {
+    let text = std::fs::read_to_string(SLOT).unwrap();
+    let start = text.find("\nfield() {\n").expect("cdo-slot defines field") + 1;
+    let end = start + text[start..].find("\n}\n").expect("field's end") + 3;
+    let script = format!(
+        "set -euo pipefail\n{}snap=$'a=1\\nk=first\\nk=second\\nk2=\\nk2=x'\n\
+         echo \"[$(field k)]\"\nx=$(field none)\necho \"[$x]\"\necho \"[$(field a)]\"\n\
+         y=$(field k2)\necho \"[$y]\"\n",
+        &text[start..end]
+    );
+    let out = crate::clean_env::command("bash")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    let got = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{got}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // k2: an empty first value is the answer, never the next line's.
+    assert_eq!(got, "[first]\n[]\n[1]\n[]\n");
+}
+
+/// ⟨TLS-448 review r1, sol⟩ cdo-slot's keeper check stays case-sensitive in a bash started
+/// with `nocasematch` (as an inherited BASHOPTS gives it): ` _keep ` matches, ` _KEEP ` does
+/// not. Run: cdo-slot's own `shopt -u nocasematch` line, then `is_keeper_cmd`, both taken from
+/// the script. Break (proofs.md): drop that line -> the ` _KEEP ` row matches.
+#[test]
+fn cdo_slot_keeper_check_is_case_sensitive_under_nocasematch() {
+    let text = std::fs::read_to_string(SLOT).unwrap();
+    let shopt = "\nshopt -u nocasematch\n";
+    let prologue = if text.contains(shopt) { shopt } else { "\n" };
+    let start = text
+        .find("\nis_keeper_cmd() {\n")
+        .expect("cdo-slot defines is_keeper_cmd")
+        + 1;
+    let end = start + text[start..].find("\n}\n").expect("its end") + 3;
+    let script = format!(
+        "set -euo pipefail{prologue}{}\
+         bash -c 'sleep 5; :' x _keep y >/dev/null 2>&1 & a=$!\n\
+         bash -c 'sleep 5; :' x _KEEP y >/dev/null 2>&1 & b=$!\n\
+         sleep 0.3\n\
+         is_keeper_cmd $a && echo lower=yes || echo lower=no\n\
+         is_keeper_cmd $b && echo upper=yes || echo upper=no\n\
+         kill $a $b\n",
+        &text[start..end]
+    );
+    let out = crate::clean_env::command("bash")
+        .args(["-O", "nocasematch", "-c", &script])
+        .output()
+        .unwrap();
+    let got = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        got,
+        "lower=yes\nupper=no\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

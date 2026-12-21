@@ -6,16 +6,14 @@
 //! read. The fix for any hit: read the value whole first, then a here-string
 //! (`grep -q x <<<"$v"`), or a shell builtin (`compgen -e`).
 //!
-//! Exceptions: exactly the two cdo-slot sites TLS-448 fixes (cdo-slot is a SLOT_FILES file, so
-//! it lands on its own). TLS-448 removes both lines from `EXCEPTIONS`.
+//! Exceptions: none since TLS-448 fixed cdo-slot's two sites. A hit in a file that cannot land
+//! with the change that finds it (the two-step rule) is listed in `EXCEPTIONS` with the card
+//! that fixes it; each entry must waive exactly one hit.
 
 use std::path::Path;
 
 /// (file, a text the line holds, the card that removes it).
-const EXCEPTIONS: &[(&str, &str, &str)] = &[
-    ("scripts/cdo-slot", r#"| grep -q " _keep ""#, "TLS-448"),
-    ("scripts/cdo-slot", "field() { {", "TLS-448"),
-];
+const EXCEPTIONS: &[(&str, &str, &str)] = &[];
 
 /// Does the script set pipefail anywhere (`set -o pipefail`, `set -euo pipefail`, ...)?
 fn sets_pipefail(text: &str) -> bool {
@@ -225,13 +223,18 @@ fn no_script_misreads_an_early_end_of_a_pipe() {
 
 /// Every hit no exception waives, and every exception that does not waive exactly one hit.
 fn check(scripts: &[(String, String)]) -> Vec<String> {
+    check_with(scripts, EXCEPTIONS)
+}
+
+/// [`check`] with the given exception list.
+fn check_with(scripts: &[(String, String)], exceptions: &[(&str, &str, &str)]) -> Vec<String> {
     let mut found = Vec::new();
-    let mut used = vec![0usize; EXCEPTIONS.len()];
+    let mut used = vec![0usize; exceptions.len()];
     for (rel, text) in scripts {
         let lines: Vec<&str> = text.lines().collect();
         for (n, what) in hits(text) {
             let line = lines[n - 1];
-            match EXCEPTIONS
+            match exceptions
                 .iter()
                 .position(|(f, s, _)| f == rel && line.contains(s))
             {
@@ -240,7 +243,7 @@ fn check(scripts: &[(String, String)]) -> Vec<String> {
             }
         }
     }
-    for (k, (f, s, card)) in EXCEPTIONS.iter().enumerate() {
+    for (k, (f, s, card)) in exceptions.iter().enumerate() {
         // Exactly one hit each: an exception never waives a second pipe.
         if used[k] != 1 {
             found.push(format!(
@@ -261,9 +264,16 @@ fn an_exception_waives_exactly_one_hit() {
     let one = format!("set -uo pipefail\n{line}\n{field}\n");
     let two = format!("{one}{line}\n");
     let at = |t: &str| vec![("scripts/cdo-slot".to_string(), t.to_string())];
-    assert_eq!(check(&at(&one)), Vec::<String>::new());
-    let p = check(&at(&two));
+    // A list of its own: the real one is empty since TLS-448.
+    let ex: &[(&str, &str, &str)] = &[
+        ("scripts/cdo-slot", r#"| grep -q " _keep ""#, "TLS-X"),
+        ("scripts/cdo-slot", "field() { {", "TLS-X"),
+    ];
+    assert_eq!(check_with(&at(&one), ex), Vec::<String>::new());
+    let p = check_with(&at(&two), ex);
     assert!(p.len() == 1 && p[0].contains("waives 2 hits"), "{p:?}");
-    let p = check(&at("set -uo pipefail\n"));
+    let p = check_with(&at("set -uo pipefail\n"), ex);
     assert_eq!(p.len(), 2, "{p:?}");
+    // With no exception the two shapes are plain hits.
+    assert_eq!(check_with(&at(&one), &[]).len(), 2);
 }
