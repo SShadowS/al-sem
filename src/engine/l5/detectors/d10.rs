@@ -349,21 +349,26 @@ fn is_own_local(r: &ModelRoutine, var: &str) -> bool {
 /// P2, Opus P3): a by-value parameter of a workspace procedure, a platform call reading a field
 /// (`Message('%1', R.Name)`), and a read-only platform method of the record (`R.FieldCaption(..)`)
 /// do not; a whole record given to any other call, or to a callee the engine does not see, does.
-fn call_takes(cx: &Cx<'_>, c: &PCallSite, var: &str) -> bool {
+fn call_takes(cx: &Cx<'_>, r: &ModelRoutine, c: &PCallSite, var: &str) -> bool {
     // A record operation (`R.Modify()`, `R.SetRange(..)`) is no call site: a member call on the
     // record here is a procedure of its table or a platform method the body walk does not list.
     let receiver_call = matches!(&c.callee, PCallee::Member { receiver, method }
         if field_key(receiver) == var
             && !READ_ONLY_RECORD_METHODS.contains(&method.fold_identifier().as_str()));
     receiver_call
-        || c.argument_texts
-            .iter()
-            .enumerate()
-            .any(|(i, a)| names_var(a, var) && argument_may_change(cx, c, i, field_key(a) == var))
+        || c.argument_texts.iter().enumerate().any(|(i, a)| {
+            names_var(a, var) && argument_may_change(cx, r, c, i, field_key(a) == var)
+        })
 }
 
 /// Whether call site `c` may change its argument `i` (`whole`: the record itself, else a field).
-fn argument_may_change(cx: &Cx<'_>, c: &PCallSite, i: usize, whole: bool) -> bool {
+fn argument_may_change(
+    cx: &Cx<'_>,
+    r: &ModelRoutine,
+    c: &PCallSite,
+    i: usize,
+    whole: bool,
+) -> bool {
     let edges = cx
         .calls_by_site
         .get(c.id.as_str())
@@ -394,8 +399,20 @@ fn argument_may_change(cx: &Cx<'_>, c: &PCallSite, i: usize, whole: bool) -> boo
                 crate::program::model::taxonomy::Resolution::Builtin
             )
         });
-    if whole || !builtin {
+    if !builtin {
         return true;
+    }
+    if whole {
+        // ENG-735: the AL compiler's reference table says whether a platform method writes a
+        // whole record it is given (`RecordRef.SetTable(R)` does; `GetTable(R)` takes a copy,
+        // measured: eng735/eng736 probes, BC 28.4 Linux and Windows). A copy still moves the
+        // loop's row when the receiver writes it (`RR.GetTable(R); ..; RR.Modify()`: probe R1),
+        // so the copy is harmless only in a local receiver that `r` never writes or hands on.
+        let PCallee::Member { receiver, method } = &c.callee else {
+            return true;
+        };
+        return crate::program::resolve::platform_writes::may_write_ref_arg(method, i as u32)
+            || receiver_may_write(r, receiver);
     }
     // Review r2 (sol P1-1, Opus P2-2): many platform methods write a `var` argument
     // (`UploadIntoStream`'s file name, `IsolatedStorage.Get`'s value): the AL compiler's own table
@@ -406,6 +423,39 @@ fn argument_may_change(cx: &Cx<'_>, c: &PCallSite, i: usize, whole: bool) -> boo
         _ => return true,
     };
     crate::program::resolve::platform_writes::may_write_arg(method, i as u32)
+}
+
+/// ENG-735: whether `receiver`, which a platform call gave a copy of a record, may write that row
+/// back: it is no local variable of `r` (a global, parameter or object is written elsewhere), or
+/// `r` runs `Modify`, `Rename` or `Insert` on it, passes it to any call, or copies it into another
+/// variable (`RR2 := RR` shares a RecordRef's row).
+fn receiver_may_write(r: &ModelRoutine, receiver: &str) -> bool {
+    let rk = field_key(receiver);
+    let local = r
+        .variables
+        .find(|v| field_key(&v.name) == rk)
+        .is_some_and(|v| v.scope.as_deref() == Some("local"))
+        && !r
+            .record_variables
+            .iter()
+            .any(|rv| field_key(&rv.name) == rk && (rv.is_parameter || rv.is_implicit_rec));
+    if !local {
+        return true;
+    }
+    let writes = |m: &str| matches!(m.fold_identifier().as_str(), "modify" | "rename" | "insert");
+    r.record_operations
+        .iter()
+        .any(|o| field_key(&o.record_variable_name) == rk && writes(&o.op))
+        || r.call_sites.iter().any(|c| {
+            matches!(&c.callee, PCallee::Member { receiver, method }
+                if field_key(receiver) == rk && writes(method))
+                || c.argument_texts.iter().any(|a| names_var(a, &rk))
+        })
+        || r.var_assignments.iter().any(|a| {
+            a.rhs_identifier
+                .as_deref()
+                .is_some_and(|s| field_key(s) == rk)
+        })
 }
 
 /// The fields of the key `var`'s loop walks, plus the primary key, as field ids: every member of
@@ -443,7 +493,7 @@ fn watched_set(
     // `Ascending(false)` before a loop turns the walk round and keeps the key (T4, ENG-727).
     if r.call_sites
         .iter()
-        .any(|c| call_takes(cx, c, var) && !(is_ascending(c, var) && c.loop_stack.is_empty()))
+        .any(|c| call_takes(cx, r, c, var) && !(is_ascending(c, var) && c.loop_stack.is_empty()))
     {
         return Err("the record is passed to a call");
     }
@@ -845,7 +895,7 @@ fn only_deletes(
     q.changes.extend(
         r.call_sites
             .iter()
-            .filter(|c| call_takes(cx, c, var))
+            .filter(|c| call_takes(cx, r, c, var))
             .map(|c| c.id.as_str()),
     );
     walk_paths(tree, TOUCHED, &mut q);
