@@ -62,7 +62,7 @@ case "${1:-}" in
         done | sort -z | xargs -0 -r sha256sum | sha256sum) && pk=${pk:0:16} && [[ "$pk" =~ ^[0-9a-f]{16}$ ]] \
         || { say "cannot hash the packages of $ws"; exit 2; }
     bin=$(command -v -- "$2") || { say "no binary $2"; exit 2; }
-    version=$(set -o pipefail; "$bin" --version 2>/dev/null | head -n 1) && [[ -n "$version" ]] \
+    version=$("$bin" --version 2>/dev/null) && version=${version%%$'\n'*} && [[ -n "$version" ]] \
         || { say "cannot read the version of $bin"; exit 2; }
     # The version alone names no build (every build of a release says the same): its bytes do.
     sum=$(sha256sum <"$bin" 2>/dev/null) && sum=${sum:0:16} && [[ "$sum" =~ ^[0-9a-f]{16}$ ]] \

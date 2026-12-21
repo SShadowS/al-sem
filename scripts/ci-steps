@@ -440,7 +440,9 @@ run_clippy_windows() {
             return 0
             ;;
     esac
-    if ! rustup target list --installed 2>/dev/null | grep -qx "$WINDOWS_TARGET"; then
+    local installed
+    if ! installed=$(rustup target list --installed 2>/dev/null) \
+        || ! grep -qx "$WINDOWS_TARGET" <<<"$installed"; then
         echo "ci-steps: the $WINDOWS_TARGET target is required (rustup target add $WINDOWS_TARGET)" >&2
         return 1
     fi

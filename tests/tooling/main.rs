@@ -158,6 +158,7 @@ mod nextest_groups;
 mod nightly_pick;
 mod nightly_publish;
 mod perf_probe;
+mod pipe_lint;
 #[cfg(unix)]
 mod privacy_scan;
 #[cfg(target_os = "linux")]
