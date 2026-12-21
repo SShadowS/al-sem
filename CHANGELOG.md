@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-735: d10 no longer reads `RecRef.GetTable(R)` as a call that may change the loop record's key)
+
+- d10 kept a loop as "the engine cannot see which key the loop walks (the record is passed to a
+  call)" whenever the loop's record was given whole to any platform method. `RecordRef.GetTable(R)`
+  only takes a copy (measured on BC 28.4, Linux and a Windows Cronus), so the loop's key stays
+  known and d10 judges the loop by it.
+- d10 now asks the AL compiler's own table (`platform_writes::may_write_ref_arg`) whether a
+  platform method writes a whole record it is given: `SetTable(R)` does and keeps the key
+  unknown; `GetTable(R)` does not. There is no method-name list in d10.
+- A copy can still move the loop's row: a key-field write through the RecordRef followed by
+  `RR.Modify()` made the measured loop visit every row again. So the copy counts as harmless
+  only when its receiver is a local variable that the routine never gives `Modify`, `Rename` or
+  `Insert`, never passes to a call, and never copies into another variable. Otherwise the key
+  stays unknown, as before.
+- Measured on a private workspace (two workspaces) and on the pinned baseline workspace, both
+  scopes, against the master commit this branch is built on: every finding is byte-identical and
+  the fingerprint files are equal. The `GetTable` loops seen there pass their
+  RecordRef on to a procedure that raises an event with it, so they correctly stay "key unknown".
+  ENG-861 brings them back: a per-procedure fact "may write through this RecordRef parameter",
+  over read callees and loaded subscribers.
+
 ### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
 
 - `branch_termination` answers "is the next statement reached". Its readers also used it for a
