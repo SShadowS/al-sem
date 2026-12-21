@@ -22,7 +22,7 @@ use al_syntax::IdentifierFoldExt;
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::{anchor_of, is_known_temp};
+use crate::engine::l5::detectors::{anchor_of, is_known_temp, lower_if_expected_temporary};
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::{PCFNNode, PLoop};
@@ -159,6 +159,7 @@ pub fn detect_d69(
     let mut skipped_parse_incomplete = 0u64;
     let mut skipped_temp = 0u64;
     let mut skipped_repositions = 0u64;
+    let mut lowered = 0u64;
 
     for routine in &ws.routines {
         if resolved.routine_role(routine) != Role::Primary || !routine.body_available {
@@ -236,6 +237,13 @@ pub fn detect_d69(
                 cohort_contexts: None,
                 loose_subject: None,
             };
+            lowered += u64::from(lower_if_expected_temporary(
+                &mut finding,
+                [op],
+                routine,
+                ctx,
+                "If a caller passes a real one, the advice applies.",
+            ));
             finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
             findings.push(finding);
         }
@@ -247,5 +255,7 @@ pub fn detect_d69(
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("tempRecord", skipped_temp);
     stats.add_skip("loopRepositions", skipped_repositions);
+    // Not skips: emitted, at `info` (d1's `downgradedToInfo` precedent).
+    stats.add_skip("expectedTemporaryToInfo", lowered);
     Ok(DetectorOutput::no_diag(findings, stats))
 }

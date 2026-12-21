@@ -1290,11 +1290,13 @@ pub(crate) fn sites_before_may(
 /// the Commit. Each row that holds a target (or every row, when an edge has no
 /// site) is read with its own targets; a row that holds none does not reach
 /// the Commit through this member in its build. With one row, or when no row
-/// holds a target, `rows`' last row is read as before.
+/// holds a target, `rows`' last row is read as before. `commits_end` as in
+/// [`sites_before_where`].
 pub(crate) fn rows_before<'r, 't>(
     rows: &[&'r ModelRoutine],
     targets: &[&'t str],
     unsited: bool,
+    commits_end: bool,
 ) -> Vec<(&'r ModelRoutine, Vec<&'t str>, Before)> {
     let Some(&last) = rows.last() else {
         return Vec::new();
@@ -1309,7 +1311,7 @@ pub(crate) fn rows_before<'r, 't>(
                     .filter(|t| crate::program::model::projection::row_holds_site(r, t))
                     .collect();
                 (unsited || !own.is_empty()).then(|| {
-                    let before = sites_before(r, &own, unsited);
+                    let before = sites_before_where(r, &own, unsited, commits_end);
                     (r, own, before)
                 })
             })
@@ -1318,7 +1320,8 @@ pub(crate) fn rows_before<'r, 't>(
             return parts;
         }
     }
-    vec![(last, targets.to_vec(), sites_before(last, targets, unsited))]
+    let before = sites_before_where(last, targets, unsited, commits_end);
+    vec![(last, targets.to_vec(), before)]
 }
 
 /// What `r` has pending when control reaches any of `targets`: the effects of
@@ -1329,17 +1332,19 @@ pub(crate) fn pending_of(
     targets: &[&str],
     cx: &PendingCtx<'_>,
 ) -> Pending {
-    pending_of_written(r, before, targets, &BTreeSet::new(), cx)
+    pending_of_written(r, before, targets, &BTreeSet::new(), true, cx)
 }
 
 /// [`pending_of`], where the record operations at `written` (targets) have
 /// written before the span member they lead to runs (an OnAfter table event's
-/// subscriber): their own writes count, their callees still do not.
+/// subscriber): their own writes count, their callees still do not. `commits_end` as in
+/// [`sites_before_where`], for the consistency marks (`before` was read with the same).
 pub(crate) fn pending_of_written(
     r: &ModelRoutine,
     before: &Before,
     targets: &[&str],
     written: &BTreeSet<&str>,
+    commits_end: bool,
     cx: &PendingCtx<'_>,
 ) -> Pending {
     // ENG-480: a consistency mark of `r` still open at a target (anywhere, when the order is
@@ -1347,7 +1352,9 @@ pub(crate) fn pending_of_written(
     let marked = if before.all {
         has_mark_site(r)
     } else {
-        targets.iter().any(|t| mark_open_at(r, Some(t), true))
+        targets
+            .iter()
+            .any(|t| mark_open_at(r, Some(t), commits_end))
     };
     let target_list = targets;
     let targets: BTreeSet<&str> = targets.iter().copied().collect();
@@ -1361,7 +1368,7 @@ pub(crate) fn pending_of_written(
         && !out.other.contains(PENDING_INCONSISTENT)
         && r.call_sites.iter().any(|c| c.write_txn_query)
     {
-        let sites = mark_sites_before(r, target_list, true);
+        let sites = mark_sites_before(r, target_list, commits_end);
         if effects(r, &sites, &targets, written, cx)
             .other
             .contains(PENDING_INCONSISTENT)

@@ -568,7 +568,7 @@ pub(crate) mod tests {
             fields: Vec::new(),
             keys: Vec::new(),
             is_temporary: false,
-            table_type_temporary: false,
+            expects_temporary: false,
             is_extension_stub: stub,
             extends_table_id: None,
         }
@@ -739,6 +739,7 @@ pub(crate) mod tests {
             inherent_commit_behavior: None,
             inherent_commit_behavior_conditional: false,
             source_table_temporary: None,
+            real_record_tables: Vec::new(),
             page_controls: Vec::new(),
             single_instance: None,
             editable: None,

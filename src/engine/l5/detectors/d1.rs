@@ -1688,10 +1688,16 @@ fn assemble_cohort_findings(
     // The same idea for the object/table ids: 563,126 entries over 2,042
     // distinct values on 8020 (276x duplication). See `affected_objects` below.
     let mut object_ids: HashMap<&str, Arc<str>> = HashMap::new();
-    // ENG-287: each loop routine's coverage lites, built once and shared (Arc
-    // clones) by every finding whose winner loop sits in that routine.
-    let mut lites_by_loop: HashMap<&str, Vec<crate::engine::l5::confidence::UncertaintyLite>> =
-        HashMap::new();
+    // ENG-287: each loop's coverage lites, built once and shared by every finding
+    // whose winner loop it is (ENG-842: per loop, not per routine).
+    let mut lites_by_loop: HashMap<
+        (&str, Option<&str>),
+        Vec<crate::engine::l5::confidence::UncertaintyLite>,
+    > = HashMap::new();
+    // ENG-842: the cone's typed edges by caller, built on first need.
+    let cone_by_from: std::cell::OnceCell<
+        HashMap<&str, Vec<&crate::engine::l4::combined_graph::TypedEdge>>,
+    > = std::cell::OnceCell::new();
     // Catalog group -> its loop routine's OWNING OBJECT id, resolved ONCE per
     // distinct loop instead of once per (cohort, set bit). The `affected_objects`
     // loop below runs over every reaching loop of every cohort of every terminal
@@ -1950,11 +1956,39 @@ fn assemble_cohort_findings(
             None => Vec::new(),
         };
 
-        // The winner cohort's path set, then (ENG-287) the loop routine's cone
-        // (every callee, on the path or not).
-        let lites = lites_by_loop.entry(loop_routine_id).or_insert_with(|| {
-            crate::engine::l5::confidence::coverage_lites(ctx, [loop_routine_id])
-        });
+        // The winner cohort's path set, then (ENG-287) the loop routine's cone (every
+        // callee, on the path or not), but (ENG-842) only what may run inside the loop:
+        // a gap before or after it does not cap.
+        let winner_loop = winner_rep
+            .witness
+            .first_steps
+            .first()
+            .and_then(|s| s.loop_id.as_deref());
+        let lites = lites_by_loop
+            .entry((loop_routine_id, winner_loop))
+            .or_insert_with(|| {
+                let range = loop_routine.zip(winner_loop).and_then(|(r, l)| {
+                    r.loops.iter().find(|p| p.id == l).map(|p| {
+                        let a = &p.source_anchor;
+                        (a.start_line, a.start_column, a.end_line, a.end_column)
+                    })
+                });
+                match loop_routine.zip(range) {
+                    Some((r, range)) => crate::engine::l5::confidence::loop_coverage_lites(
+                        ctx,
+                        r,
+                        range,
+                        cone_by_from.get_or_init(|| {
+                            let mut m: HashMap<&str, Vec<_>> = HashMap::new();
+                            for e in ctx.cone.iter() {
+                                m.entry(e.from.as_str()).or_default().push(e);
+                            }
+                            m
+                        }),
+                    ),
+                    None => crate::engine::l5::confidence::coverage_lites(ctx, [loop_routine_id]),
+                }
+            });
         let confidence: FindingConfidence = to_confidence(
             &crate::engine::l5::confidence::with_walked(
                 uncertainty_lites_of_ids(&winner_rep.uncertainties, &ctx.uncertainties),
@@ -4492,3 +4526,7 @@ codeunit 50790 "T5 D1 G7"
         );
     }
 }
+
+#[cfg(test)]
+#[path = "d1_loop_cap_tests.rs"]
+mod loop_cap_tests;
