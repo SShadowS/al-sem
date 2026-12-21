@@ -44,7 +44,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::engine::l4::cone_derived::{ConeDerivedStore, fact_is_known_temp, write_op_bit};
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::reverse_call_graph::ReverseCallGraph;
-use crate::program::body::control_flow::{branch_termination, terminates};
+use crate::program::body::control_flow::{Via, reaching_in, reaching_stmts};
 use crate::program::body::features::PCFNNode;
 use crate::program::model::workspace::ModelRoutine;
 
@@ -1002,6 +1002,11 @@ struct May<'m> {
     ids: &'m BTreeSet<&'m str>,
     open: BTreeSet<String>,
     cleared: bool,
+    /// ENG-831: which runs out of an `if`/`case` arm reach the target, in the loop around
+    /// the arm ([`Via`]): `Falls` for a statement before the target in the same pass,
+    /// `Continue` for an earlier pass of a loop that holds the target ([`walk_node`]),
+    /// `Any` inside a loop that does not hold it.
+    via: Via,
 }
 
 static NO_MAY_IDS: std::sync::LazyLock<BTreeSet<&'static str>> =
@@ -1015,6 +1020,7 @@ impl May<'static> {
             ids: &NO_MAY_IDS,
             open: BTreeSet::new(),
             cleared: false,
+            via: Via::Falls,
         }
     }
 }
@@ -1033,7 +1039,7 @@ impl May<'_> {
     fn add(&mut self, n: &PCFNNode, out: &mut BTreeSet<String>) {
         if self.ids.is_empty() || !self.holds(n) {
             let mut own = BTreeSet::new();
-            collect_reaching(n, &mut own);
+            collect_reaching(n, self.via, &mut own);
             for s in &own {
                 self.open.remove(s);
             }
@@ -1043,6 +1049,8 @@ impl May<'_> {
         let leaves = kids(&n.condition_leaves);
         match n.kind.as_str() {
             "repeat" => {
+                // ENG-831: an arm in the body leaves this loop, not the one around it.
+                let via = std::mem::replace(&mut self.via, Via::Any);
                 for c in kids(&n.children)
                     .iter()
                     .chain(kids(&n.else_children))
@@ -1050,10 +1058,11 @@ impl May<'_> {
                 {
                     self.add(c, out);
                 }
+                self.via = via;
                 return;
             }
             "while" if leaves.iter().any(|l| self.holds(l)) => {
-                collect_reaching(n, out);
+                collect_reaching(n, self.via, out);
                 self.open = out.clone();
                 self.cleared = true;
                 return;
@@ -1091,10 +1100,12 @@ impl May<'_> {
             _ => {
                 let body = kids(&n.children).iter().chain(kids(&n.else_children));
                 let mut own = BTreeSet::new();
-                for c in body.clone() {
-                    collect_reaching(c, &mut own);
+                let via = within(n, self.via);
+                for c in body {
+                    collect_reaching(c, via, &mut own);
                 }
-                if body.clone().any(|c| self.holds(c)) {
+                // ENG-831: a may-clear the body may run (not one only on the way to a raise).
+                if own.iter().any(|s| self.ids.contains(s.as_str())) {
                     self.open.extend(own.iter().cloned());
                 } else {
                     for s in &own {
@@ -1115,8 +1126,9 @@ impl May<'_> {
         let mut firm = BTreeSet::new();
         let mut cleared = true;
         let mut any = false;
-        let falls = arms.iter().copied().filter(|a| !a.iter().any(ends));
-        for arm in falls.chain((!exhaustive).then_some(&[][..])) {
+        let via = self.via;
+        let falls = arms.iter().copied().filter_map(|a| reaching_arm(a, via));
+        for arm in falls.chain((!exhaustive).then(Vec::new)) {
             self.open = open0.clone();
             self.cleared = cleared0;
             let mut o = out0.clone();
@@ -1218,6 +1230,7 @@ pub(crate) fn sites_before_may(
                 ids: may,
                 open: BTreeSet::new(),
                 cleared: false,
+                via: Via::Falls,
             };
             if !walk_list(
                 std::slice::from_ref(tree),
@@ -1592,31 +1605,44 @@ fn collect(n: &PCFNNode, out: &mut BTreeSet<String>) {
 /// Every site in `n`'s subtree that can run and then fall through: an `if`
 /// arm (or a `case` branch) that always exits or raises never reaches what
 /// follows, so its sites are not before it.
-fn collect_reaching(n: &PCFNNode, out: &mut BTreeSet<String>) {
+fn collect_reaching(n: &PCFNNode, via: Via, out: &mut BTreeSet<String>) {
     for id in [&n.operation_id, &n.callsite_id].into_iter().flatten() {
         out.insert(id.clone());
     }
     for c in kids(&n.condition_leaves) {
-        collect_reaching(c, out);
+        collect_reaching(c, via, out);
     }
-    let arm_reaches = |b: &PCFNNode| !terminates(branch_termination(b));
+    let inner = within(n, via);
     for c in kids(&n.children).iter().chain(kids(&n.else_children)) {
-        let arm = match n.kind.as_str() {
-            "if" | "case-branch" => arm_reaches(c),
-            _ => true,
-        };
-        if arm {
-            collect_reaching(c, out);
+        match n.kind.as_str() {
+            // ENG-831: of an arm, only what may run on a run out of it that `via` admits
+            // (up to its last `continue`, or `break` too, as `via` says).
+            "if" | "case-branch" => {
+                for s in reaching_stmts(c, via).unwrap_or_default() {
+                    collect_reaching(s, via, out);
+                }
+            }
+            _ => collect_reaching(c, inner, out),
         }
     }
 }
 
-/// An arm that always exits or raises (a `case` branch by its body).
-fn ends(n: &PCFNNode) -> bool {
-    if n.kind == "case-branch" {
-        kids(&n.children).iter().any(ends)
-    } else {
-        terminates(branch_termination(n))
+/// ENG-831: the [`Via`] for the statements of `n`'s body: `Any` in a loop's (an arm
+/// there leaves that loop, which does not hold the target), else `via`.
+fn within(n: &PCFNNode, via: Via) -> Via {
+    match n.kind.as_str() {
+        "while" | "for" | "foreach" | "repeat" => Via::Any,
+        _ => via,
+    }
+}
+
+/// The statements of `if`/`case` arm `arm` (an `if` arm's block, or a `case` branch)
+/// that may run before the target on a run `via` admits ([`reaching_in`], ENG-831);
+/// `None` when no such run exists.
+fn reaching_arm(arm: &[PCFNNode], via: Via) -> Option<Vec<&PCFNNode>> {
+    match arm {
+        [b] if b.kind == "case-branch" => reaching_arm(kids(&b.children), via),
+        _ => reaching_in(arm, via),
     }
 }
 
@@ -1784,7 +1810,7 @@ fn walk_to_end(nodes: &[PCFNNode], ends: Ends<'_>, out: &mut BTreeSet<String>) {
         } else if n.kind == "block" && n.condition_leaves.is_none() {
             walk_to_end(kids(&n.children), ends, out);
         } else {
-            collect_reaching(n, out);
+            collect_reaching(n, Via::Falls, out);
         }
     }
 }
@@ -1870,6 +1896,8 @@ fn walk_node(
         // An earlier pass also ran the whole condition (round 2): `t` itself
         // and the operands after it (`while Worker() do;`).
         if matches!(n.kind.as_str(), "while" | "repeat") {
+            // ENG-831: the body reaches the condition by falling through or `continue`.
+            let via = std::mem::replace(&mut may.via, Via::Continue);
             for c in kids(&n.children)
                 .iter()
                 .chain(kids(&n.else_children))
@@ -1877,6 +1905,7 @@ fn walk_node(
             {
                 may.add(c, out);
             }
+            may.via = via;
         }
         return;
     }
@@ -1900,9 +1929,13 @@ fn walk_node(
         "for" | "foreach" | "while" | "repeat" => {
             // sol r2 P1: the first pass of a `repeat` runs nothing of the loop before `t`.
             let first = repeat.then(|| (may.open.clone(), may.cleared, out.clone()));
+            // ENG-831: an earlier pass reaches this one by falling through or `continue`,
+            // never by `break`.
+            let via = std::mem::replace(&mut may.via, Via::Continue);
             for c in kids(&n.children).iter().chain(kids(&n.else_children)) {
                 may.add(c, out);
             }
+            may.via = via;
             // ENG-382 (sol rebase review P1a): a `while` or `repeat` condition runs again
             // after that pass, before this one, so a may-clear there opens the pass's writes.
             // (With no may-clear its sites are already in `out`: no change.)
@@ -2012,6 +2045,160 @@ mod tests {
         assert_eq!(before(&looped, "T"), vec!["T", "w"]);
     }
 
+    /// A loop of kind `lp` around `stmt`, in the builder's shape: a `repeat` body is flat,
+    /// a `while`/`for`/`foreach` body one block.
+    fn looped(lp: &str, stmt: PCFNNode) -> PCFNNode {
+        let body = if lp == "repeat" {
+            stmt
+        } else {
+            with("block", vec![stmt], None)
+        };
+        with(lp, vec![body], None)
+    }
+
+    /// `(sites before T, open, may-cleared)` with `U` the routine's one may-clear when `may`.
+    fn before_all(tree: &PCFNNode, t: &str, may: bool) -> (Vec<String>, Vec<String>, bool) {
+        let ids: BTreeSet<&str> = ["U"].into_iter().collect();
+        let mut m = May {
+            ids: if may { &ids } else { &NONE },
+            open: BTreeSet::new(),
+            cleared: false,
+            via: Via::Falls,
+        };
+        let mut out = BTreeSet::new();
+        let tree = std::slice::from_ref(tree);
+        assert!(walk_list(
+            tree,
+            t,
+            &BTreeSet::new(),
+            &mut out,
+            &mut false,
+            &mut m
+        ));
+        (
+            out.into_iter().collect(),
+            m.open.into_iter().collect(),
+            m.cleared,
+        )
+    }
+
+    /// ENG-831: `<loop>: <arm: g; if c then break|continue; U; d; Error>` then `T`, the arm an
+    /// `if` arm or a `case` branch. It does not always raise (it may leave the loop first), so
+    /// `g` runs before `T`; `U` and `d` run only on the way to the raise, so `d` is not before
+    /// `T` and the may-clear `U` clears nothing (sol r1 P1): `g` stays firm. Through
+    /// `collect_reaching` (no may-clear: the loop's sites) and `May::paths` (with one).
+    /// Breaks: `reaching_stmts` ignores `leaves_loop` -> `g` missing; the whole arm walked ->
+    /// `d` before `T`, `g` open, cleared; a loop's body walked at the outer `Via` (`within`)
+    /// -> `g` missing; nested blocks kept whole (`flat`) -> the nested case: `d`, cleared; a
+    /// `while` body opened by a may-clear anywhere in it (`holds`) -> `g` open there.
+    #[test]
+    fn an_arm_that_may_leave_its_loop_before_it_raises_reaches_what_follows() {
+        let b = |v: Vec<PCFNNode>| with("block", v, None);
+        for leave in ["break", "continue"] {
+            // sol r2 P1: also as `g; begin if c then leave; U; d; Error end`.
+            for kind in ["if", "case", "nested"] {
+                for may in [false, true] {
+                    let tail = vec![
+                        with("if", vec![b(vec![node(leave)])], None),
+                        op("U"),
+                        op("d"),
+                        node("error"),
+                    ];
+                    let arm = if kind == "nested" {
+                        b(vec![op("g"), b(tail)])
+                    } else {
+                        b([vec![op("g")], tail].concat())
+                    };
+                    let stmt = if kind != "case" {
+                        with("if", vec![arm], None)
+                    } else {
+                        with("case", vec![with("case-branch", vec![arm], None)], None)
+                    };
+                    for lp in ["repeat", "while"] {
+                        let tree = b(vec![looped(lp, stmt.clone()), op("T")]);
+                        let (sites, open, cleared) = before_all(&tree, "T", may);
+                        let what = format!("{leave} {kind} {lp} {may}: {sites:?} {open:?}");
+                        assert!(sites.contains(&"g".to_string()), "{what}");
+                        assert!(!sites.contains(&"d".to_string()), "{what}");
+                        assert!(open.is_empty() && !cleared, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// ENG-831 (for ENG-830's d9 coverage): `<loop>: if b then (T; if c then continue|break;
+    /// Error)`: with `continue`, an earlier pass ran `T` and went on, so `T` is in the walk's
+    /// output, which [`Before::repeats`] reads (`sites.remove(T)`), in every loop kind, with or
+    /// without a may-clear; with `break`, the pass that ran `T` ended the loop, so it is not
+    /// (sol r2 P2: master's answer). Breaks: `reaching_stmts` ignores `leaves_loop` -> `T`
+    /// missing on `continue`; the earlier passes walked at `Via::Any` -> `T` there on `break`.
+    #[test]
+    fn a_target_in_an_arm_that_continues_before_it_raises_repeats_in_every_loop() {
+        let b = |v: Vec<PCFNNode>| with("block", v, None);
+        for leave in ["continue", "break"] {
+            for lp in ["while", "for", "foreach", "repeat"] {
+                for may in [false, true] {
+                    let mut arm = vec![op("T")];
+                    if may {
+                        arm.push(op("U"));
+                    }
+                    arm.push(with("if", vec![b(vec![node(leave)])], None));
+                    arm.push(node("error"));
+                    let tree = b(vec![looped(lp, with("if", vec![b(arm)], None))]);
+                    let (sites, _, _) = before_all(&tree, "T", may);
+                    let again = sites.contains(&"T".to_string());
+                    assert_eq!(again, leave == "continue", "{leave} {lp} {may}: {sites:?}");
+                }
+            }
+        }
+    }
+
+    /// ENG-831 (Opus r2 P1-1, sol r2 P1): `<loop>: (if b then (g; if c then break|continue; U;
+    /// d; Error)); T`, `T` later in the same pass. A run through the arm reaches `T` only on a
+    /// later pass, after a `continue`: so `g` is before `T` on `continue` and not on `break`
+    /// (master's answer), `d` never, and the may-clear `U` clears nothing, in every loop kind.
+    /// The same with `T` in a `while`/`repeat` condition. Breaks: the current pass walked at
+    /// `Via::Any` -> `g` before `T` on `break`; the condition walk at `Via::Falls` -> `g`
+    /// missing there on `continue`.
+    #[test]
+    fn an_arm_that_breaks_before_it_raises_does_not_reach_the_rest_of_its_pass() {
+        let b = |v: Vec<PCFNNode>| with("block", v, None);
+        for leave in ["continue", "break"] {
+            for lp in ["while", "for", "foreach", "repeat"] {
+                for may in [false, true] {
+                    let arm = b(vec![
+                        op("g"),
+                        with("if", vec![b(vec![node(leave)])], None),
+                        op("U"),
+                        op("d"),
+                        node("error"),
+                    ]);
+                    let body = vec![with("if", vec![arm.clone()], None), op("T")];
+                    let body = if lp == "repeat" { body } else { vec![b(body)] };
+                    let tree = b(vec![with(lp, body, None)]);
+                    // Opus r3: with `T` in a `while`/`repeat` condition, the body reaches it
+                    // the same way (the condition walk).
+                    let mut cond = with(lp, vec![b(vec![with("if", vec![arm], None)])], None);
+                    cond.condition_leaves = Some(vec![op("T")]);
+                    let trees = if matches!(lp, "while" | "repeat") {
+                        vec![("body", tree), ("condition", b(vec![cond]))]
+                    } else {
+                        vec![("body", tree)]
+                    };
+                    for (at, tree) in trees {
+                        let (sites, open, cleared) = before_all(&tree, "T", may);
+                        let what = format!("{leave} {lp} {at} {may}: {sites:?} {open:?}");
+                        let g = sites.contains(&"g".to_string());
+                        assert_eq!(g, leave == "continue", "{what}");
+                        assert!(!sites.contains(&"d".to_string()), "{what}");
+                        assert!(open.is_empty() && !cleared, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
     /// `(sites before T, cleared)` with `C` the routine's one Commit.
     fn before_committed(tree: &PCFNNode, t: &str) -> (Vec<String>, bool) {
         let mut out = BTreeSet::new();
@@ -2036,6 +2223,7 @@ mod tests {
             ids: &NONE,
             open: BTreeSet::new(),
             cleared: false,
+            via: Via::Falls,
         }
     }
 
@@ -2048,6 +2236,7 @@ mod tests {
             ids: &ids,
             open: BTreeSet::new(),
             cleared: false,
+            via: Via::Falls,
         };
         let mut out = BTreeSet::new();
         assert!(walk_list(
