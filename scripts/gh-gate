@@ -19,12 +19,16 @@
 #   3. A journal line in <git common dir>/gh-gate/<nonce>, then the push of <sha> to
 #      refs/gate/<sha>/<nonce> (that ref only: no tags, no hook), then the dispatch of
 #      gate.yml on master with the nonce in its run name.
-#   4. The run is found by its exact name, on master, as master's commit before or after
-#      the dispatch. None within 5 minutes: the ref is deleted and this exits 75 (no run
-#      exists, so the laptop may run it instead).
+#   4. The run is found by its exact name (the nonce is in it), on master, whatever its
+#      commit: master may move during the dispatch (TLS-444). A list that shows none after
+#      5 minutes (30 s when the dispatch call failed: GitHub may have taken it all the same)
+#      gives 75: the ref is deleted, then one more look cancels a run that is there after
+#      all, and the laptop may run it instead. After a dispatch that went through, a list
+#      that cannot be read proves nothing: the wait goes on, and is red at the cap.
 #   5. From here there is no fallback. Green only when: the API says the run is gate.yml,
 #      workflow_dispatch, on master, success, every required job a success; the cache
 #      probe key the run tried to save (`cache-mode: read`'s live proof) does not exist;
+#      its commit is origin master's at the dispatch or a later one of it;
 #      exactly one `gate-receipt` artifact whose contract this script knows, every field
 #      equal to what was sent, and its last line `TESTED <sha> <tree>`.
 #   6. The receipt (remote-gate's form plus `source=github run=<id> attempt=<n>`) and,
@@ -34,12 +38,13 @@
 #
 # ⟨TLS-421⟩ A red run prints the failing tests' names, or else its failed jobs'.
 #
-# Exits: 0 green; 75 GitHub unavailable before any run existed (remote-gate falls back to
+# Exits: 0 green; 75 GitHub unavailable and no run found (remote-gate falls back to
 # the laptop); 3 two gates are running (without --wait); 1 red or a refusal; 2 usage. Tests put stub `gh` and `git` first on PATH.
 # test-hooks: ALSEM_GH_GATE_TIMEOUT_S ALSEM_GH_GATE_FIND_S ALSEM_GH_GATE_POLL_S
 set -uo pipefail
 
 repo_slug=SShadowS/al-sem
+export GH_REPO=$repo_slug # gh-run's calls name no --repo; the caller's GH_REPO must not decide
 workflow=gate.yml
 cap="${ALSEM_GH_GATE_TIMEOUT_S:-5400}"
 find_s="${ALSEM_GH_GATE_FIND_S:-300}"
@@ -63,7 +68,7 @@ esac
 for n in "$cap" "$find_s" "$poll_s"; do [[ "$n" =~ ^[1-9][0-9]*$ ]] || usage; done
 
 say() { echo "gh-gate: $*" >&2; }
-unavailable() { # <why>: no run exists; the laptop may run it
+unavailable() { # <why>: no run found; the laptop may run it
     say "GitHub unavailable ($1)"
     exit 75
 }
@@ -186,14 +191,24 @@ nonce="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 ref="refs/gate/$sha/$nonce"
 title="gate $sha $kind $nonce"
 journal="$jdir/$nonce"
-run_id=""
+run_id="" dispatched=""
 cleanup() {
-    local rc=0
+    local rc=0 id
+    trap '' INT TERM HUP # every call below is bounded; a signal must not cut this short
     ghr_delete_ref "$PWD" "$push_url" "$ref" "$sha" || rc=$?
     if ((rc == 1)); then
         say "could not delete $ref (the next gh-gate run retries); see its journal $journal"
     else
         rm -f "$journal"
+    fi
+    # ⟨TLS-444⟩ A dispatch whose run was never taken up: one that is there now lost its ref.
+    if [[ -n "$dispatched" && -z "$run_id" ]]; then
+        ghr_find "$workflow" master "" "$title" \
+            || { ghr_ids=""; say "cannot list the runs; one named \"$title\" would fail at checkout"; }
+        for id in $ghr_ids; do
+            say "cancelling run $id: this gate ended without it"
+            ghr_call run cancel "$id" --repo "$repo_slug" >/dev/null 2>&1 || say "could not cancel run $id"
+        done
     fi
     rm -rf "$tmp"
 }
@@ -209,26 +224,36 @@ trap on_signal INT TERM HUP
 timeout -k 5 300 git -c core.hooksPath=/dev/null -c push.followTags=false -c pack.threads=1 \
     push --no-follow-tags --quiet "$push_url" "$sha:$ref" 2>>"$ghr_log" \
     || unavailable "the push of $ref failed: $(tail -n 1 "$ghr_log")"
+dispatched=1 dispatch_failed=""
 ghr_call workflow run "$workflow" --repo "$repo_slug" --ref master \
     -f sha="$sha" -f ref="$ref" -f grammar="$gsha" -f request="$kind" -f nonce="$nonce" >/dev/null \
-    || unavailable "the dispatch failed: $(tail -n 1 "$ghr_log")"
-master_after="$(timeout -k 5 60 git ls-remote "$fetch_url" refs/heads/master | cut -f 1)" || master_after=""
+    || {
+        # GitHub can take a dispatch and its answer be lost (a 502, our timeout): look first.
+        dispatch_failed="the dispatch failed: $(tail -n 1 "$ghr_log")"
+        ((find_s <= 30)) || find_s=30
+    }
 
-# 4. Find the run.
-find_end=$((SECONDS + find_s))
-while [[ -z "$run_id" ]]; do
-    for m in "$master_before" "$master_after"; do
-        [[ "$m" =~ ^[0-9a-f]{40}$ ]] || continue
-        ghr_find "$workflow" master "$m" "$title" || continue
+# 4. Find the run, by its name alone. ⟨TLS-444⟩ It used to need master's commit from before
+# or after the dispatch too: two pushes to master around it hid a live run, whose ref was
+# then deleted under it.
+find_end=$((SECONDS + find_s)) blind=""
+while :; do
+    if ghr_find "$workflow" master "" "$title"; then
         if [[ -n "$ghr_ids" ]]; then
             (($(wc -l <<<"$ghr_ids") == 1)) || red "more than one run is named \"$title\""
-            run_id=$ghr_ids master_run=$m
+            run_id=$ghr_ids master_run=$ghr_heads
             break
         fi
-    done
-    [[ -n "$run_id" ]] && break
-    ((SECONDS < find_end)) || unavailable "no run named \"$title\" within $find_s s"
-    sleep 5
+        ((SECONDS < find_end)) || unavailable "${dispatch_failed:-no run named \"$title\" within $find_s s}"
+    elif [[ -n "$dispatch_failed" ]]; then
+        ((SECONDS < find_end)) || unavailable "$dispatch_failed"
+    elif [[ -z "$blind" ]]; then
+        blind=1
+        say "cannot list the runs ($(tail -n 1 "$ghr_log")); trying again until the cap"
+    fi
+    # The cap is far longer than a run takes, so no run is left to lose its ref here.
+    ((SECONDS < deadline)) || red "could not list the runs within $cap s to find \"$title\""
+    sleep $((poll_s < 5 ? poll_s : 5))
 done
 say "run $run_id: $title"
 
@@ -269,6 +294,25 @@ why="$(jq -r --arg t "$title" --arg s "$master_run" --arg a "$ghr_attempt" '
     elif .conclusion != "success" then "its conclusion is \(.conclusion)"
     else "" end' <<<"$out")" || red "cannot read run $run_id"
 [[ -z "$why" ]] || red "run $run_id: $why"
+
+# ⟨TLS-444⟩ Its commit is master's at the dispatch or a later one of master's, so the gate.yml
+# that ran is master's and no older. Tried 5 times: a read of master can lag or fail.
+on_master() {
+    local tip
+    [[ "$master_run" != "$master_before" ]] || return 0
+    tip="$(timeout -k 5 60 git ls-remote "$fetch_url" refs/heads/master | cut -f 1)"
+    [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || return 1
+    { git cat-file -e "$tip^{commit}" && git cat-file -e "$master_run^{commit}"; } 2>/dev/null \
+        || timeout -k 5 120 git -c pack.threads=1 fetch --quiet --no-tags --no-write-fetch-head --refmap= "$fetch_url" refs/heads/master 2>>"$ghr_log" \
+        || return 1
+    git merge-base --is-ancestor "$master_before" "$master_run" 2>>"$ghr_log" \
+        && git merge-base --is-ancestor "$master_run" "$tip" 2>>"$ghr_log"
+}
+for ((i = 1; ; i++)); do
+    on_master && break
+    ((i < 5)) || red "run $run_id ran $master_run, which cannot be shown to be origin master's ${master_before:0:12} or later"
+    sleep "$poll_s"
+done
 
 # cache-mode: read's live proof: the saves the run tried must not have happened, in gate.yml's
 # own job and in suite.yml's test-build, where lane code runs (Opus r1).
