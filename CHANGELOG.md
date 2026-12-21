@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-312 step 1: a routine a page field or property may call is never "not called")
+
+- An expression outside a routine (a page field's or report column's source, a property value
+  such as `Visible = CanSee()`, a table field's `CaptionClass`) makes no call site, so al-sem said
+  "nobody calls it" of a routine only such an expression calls. Now every routine the expression
+  may call is marked, by alc 18.0.41's rules (probed): a name without parentheses calls too, a
+  procedure wins over a field of its name, `this.X()` means the object, `CurrPage.X()` nothing, and
+  where al-sem can't type the receiver every routine of the name that is not `local`. No winner is
+  picked. Query columns and XmlPort elements can't call (alc), so they mark nothing. An
+  expression that runs an object or a record trigger (`Codeunit.Run(...)`, `Rec.Modify(true)`)
+  marks nothing yet (ENG-813).
+- Looking down, the same expressions were a false `no`: `prove X may-commit` answered `no` when X
+  opens a page whose field source commits. A static run of an object whose expressions may call
+  code (they mark a routine, or call on a receiver al-sem can't type) is now a coverage gap,
+  `expression-not-followed`, so `prove`, `query` and `digest` answer `unknown` there, and `prove`
+  says why. The run counts when its target is named, extended (by name or number), or holds the
+  page's source table, and in dependency code too. On the live workspace it turns at least 0.3 %
+  of routines' definite answers into `unknown` (a lower bound: the count matched runs by name only,
+  not by number or source table). Not reached yet: a dependency page's run in a single-app build,
+  `Page.Run(0, Rec)` lookup-page runs and page parts (ENG-805).
+- Tracked by ENG-830: d9 (transaction span summary) can now report a span as
+  "effect scope unknown" when a routine in it runs such a page only after its call toward the
+  Commit. A transaction span reads a routine's gaps for its whole body, not only the part before
+  the Commit. The extra finding is info-level and errs the safe way; ENG-830 builds the analysis
+  that can tell when the code after a call cannot run again before the Commit.
+- What reads the mark: the call graph's `hiddenCallers` gets `expressionCaller` (so `tests` and
+  bc-dev-mcp see that static selection is incomplete there); `impact` prints its hidden reasons
+  (`may also run with no call site shown: ...`), which it never printed: both channels, the new
+  `expressionCaller` and `unraisedPublisher` (an event no code here raises; in the JSON before,
+  shown now); `explain`'s callers line
+  and `digest --tests` (`expression-caller`) say a caller may be missing; d14 no longer calls such a
+  routine dead (skip `unseenCaller`), d32, d40 and d66 no longer judge its callers as complete, and
+  a `local` parameter is no longer proven temporary for it. No caller rule is credited to it
+  (d65, `explain`'s `caller rule`), since the unseen caller may apply none.
+  `query touches --direction up` no longer says it has no callers. The LSP's "never called"
+  hint and `--analyze`'s `unused_procedure` skip it, and its lens says `references not known`
+  (or `N+ references`). Code the parser lost counts the same way in `explain` and d40.
+- Finding confidence: `expression-not-followed` caps like an opaque callee, so a d1 or d3 finding
+  whose routine runs such an object drops from `likely` to `possible` (`cappedBy: ["opaque-callee"]`);
+  fingerprints, severity and titles are unchanged. The cap reads every uncertainty of the loop's
+  routine, also a run outside the loop; capping only by the loop's path is ENG-842.
+- Step 2 makes these expressions call sites.
+
+### Fixed (ENG-312: the call graph export dropped the path from a flagged routine to the workspace)
+
+- `alsem graph` kept a routine with `hiddenCallers` but could prune the routines between it and the
+  workspace, so a consumer walking back from a changed routine never met the flag. The paths below
+  a flagged routine are kept now. This holds for the existing reasons as well.
+
 ### Changed (TLS-438: cdo-gate names what changed in the checkout's top folder)
 
 - On 2026-12-20 a landing lost its pre-submit record and its speed proof with only

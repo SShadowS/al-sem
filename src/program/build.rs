@@ -409,6 +409,7 @@ fn build_dep_nodes(
         bodies,
         lsp: Default::default(),
         lsp_events: Default::default(),
+        expression_calls: Default::default(),
     }
 }
 

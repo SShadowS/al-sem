@@ -111,6 +111,10 @@ pub struct DepNodes {
     /// set by the first snapshot that computes them. Separate from `lsp`: they
     /// read no dependency text, so S10.1b's deferral does not wait for them.
     pub lsp_events: OnceLock<Arc<crate::lsp::snapshot::DepEventLinks>>,
+    /// ENG-312: what the tier's own expressions outside routines may call, set by the
+    /// first build that reads dependency trees
+    /// ([`crate::program::resolve::full::ProgramContext::expression_callers`]).
+    pub expression_calls: OnceLock<Arc<crate::program::expression_calls::ExpressionCalls>>,
 }
 
 /// Dependency-derived LSP data, shared with [`DepNodes`].

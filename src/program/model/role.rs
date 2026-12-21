@@ -30,6 +30,14 @@ impl Role {
 }
 
 impl Model {
+    /// ENG-312: whether a caller the call graph does not show may call `r`: an expression
+    /// outside a routine, or code the parser lost. Ask it before "nobody calls `r`" or
+    /// "these are all its callers".
+    #[must_use]
+    pub fn may_have_unseen_caller(&self, r: &ModelRoutine) -> bool {
+        self.calls.expression_called.contains(&r.id) || self.events.graph.lost_code.may_call(r)
+    }
+
     /// THE role rule ([`role_of_app_guid`]). No primary app => every row is primary.
     #[must_use]
     pub fn role_of_app(&self, app_guid: &str) -> Role {

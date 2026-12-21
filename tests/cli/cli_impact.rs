@@ -123,8 +123,10 @@ pub(crate) fn assert_cdo_diff_human(human: &str, err: &str, code: i32) {
     // text, the entry and test-code qualifiers join): one more fits. +681
     // since round-2 W5 (G37: in a change of several routines a routine's
     // block prints each population's line and nearest entry, no entries by
-    // kind): each block is shorter, so four more fit.
-    assert!(human.contains("  … +681 routines"), "{human}");
+    // kind): each block is shorter, so four more fit. +683 since ENG-312
+    // (a routine's callers gain the `may also run with no call site shown`
+    // line): each block is longer, so two fewer fit.
+    assert!(human.contains("  … +683 routines"), "{human}");
 }
 
 /// TLS-249's contract: a request's JSON answer, rendered by `--from-json`, is

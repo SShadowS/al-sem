@@ -3516,9 +3516,25 @@ struct DirectCallers {
     actions: Vec<String>,
     action_objects: usize,
     reached: usize,
+    /// ENG-312: an expression outside a routine may call it; no caller here shows it.
+    expression: bool,
+    /// Code the parser lost may call it (`LostCode::may_call`).
+    lost: bool,
 }
 
 impl DirectCallers {
+    /// What ends every form of the line: the page actions that reach it, and whether a
+    /// caller may be missing.
+    fn tail(&self, reach: String) -> String {
+        if self.expression {
+            reach + "; an expression outside a routine may call it"
+        } else if self.lost {
+            reach + "; code al-sem could not parse may call it"
+        } else {
+            reach
+        }
+    }
+
     /// The parts of the direct set: `13 routines and page triggers, 30 page
     /// actions`.
     fn parts(&self) -> Vec<String> {
@@ -3544,6 +3560,7 @@ impl DirectCallers {
         } else {
             String::new()
         };
+        let reach = self.tail(reach);
         if self.total == 0 {
             return format!(
                 "callers: none{}",
@@ -3582,6 +3599,7 @@ impl DirectCallers {
         } else {
             String::new()
         };
+        let reach = self.tail(reach);
         if self.total == 0 {
             return format!("callers: none direct{reach}");
         }
@@ -3602,6 +3620,7 @@ impl DirectCallers {
         } else {
             String::new()
         };
+        let reach = self.tail(reach);
         if self.total == 0 {
             return format!("none direct{reach}");
         }
@@ -3630,12 +3649,19 @@ impl DirectCallers {
     }
 
     fn json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "direct": self.total,
             "directRoutines": self.routines.len(),
             "directPageActions": self.actions.len(),
             "pageActionsInAll": self.reached,
-        })
+        });
+        if self.expression {
+            v["expressionCaller"] = Value::from(true);
+        }
+        if self.lost {
+            v["lostCodeCaller"] = Value::from(true);
+        }
+        v
     }
 }
 
@@ -5184,6 +5210,13 @@ impl Card {
             actions: action_callers,
             action_objects,
             reached: reached_from.len(),
+            // `rid` is the stable id: ask each row.
+            expression: rows
+                .iter()
+                .any(|&i| model.calls.expression_called.contains(&ix.row(i).id)),
+            lost: rows
+                .iter()
+                .any(|&i| model.events.graph.lost_code.may_call(ix.row(i))),
         };
         let run_by = RunBy::of(ix, &rows, rid, &direct, opts);
         totals.callers = Some(routine_callers.len());
@@ -5563,6 +5596,7 @@ impl Card {
             Some(rb) => line(&rb.human),
             // §5.3: `callers: none` with no page action is the summary's own
             // clause.
+            // §5.3 holds for the expression note too: the summary's clause ends with it.
             None if self.direct.total == 0 && actions == 0 && self.callers.is_empty() => {}
             // r3 §5.1 (A P5): above a callers' context block, the direct
             // callers' counts; their names fold behind `detail`.

@@ -887,6 +887,14 @@ impl Updater {
         self.decl_multiplicity = Some(build_decl_multiplicity(&decls_by_file));
         let (incoming, publisher_fanout) = build_incoming(&edges_by_file, &event_edges);
         let publisher_fanout = Arc::new(publisher_fanout);
+        // The LSP reads no dependency tree, so the dependencies' part stays empty.
+        let expression_callers = Arc::new(crate::program::expression_calls::ExpressionCallers {
+            workspace: crate::program::expression_calls::expression_calls(
+                &new_graph,
+                std::slice::from_ref(&self.workspace),
+            ),
+            dependencies: Arc::clone(&cur.expression_callers.dependencies),
+        });
 
         LspSnapshot {
             generation: cur.generation + 1,
@@ -899,6 +907,7 @@ impl Updater {
             dep_events: Arc::clone(&cur.dep_events),
             ws_incoming: incoming,
             ws_publisher_fanout: publisher_fanout,
+            expression_callers,
             decls_by_file,
             decl_by_id,
             // Dependency source cannot change at rung 2 (it reuses the
@@ -1286,6 +1295,7 @@ fn apply_rung1_core(
         dep_events: Arc::clone(&cur.dep_events),
         ws_incoming: incoming,
         ws_publisher_fanout: publisher_fanout,
+        expression_callers: Arc::clone(&cur.expression_callers),
         decls_by_file,
         decl_by_id,
         // Rung 1 touches ONLY workspace files — dependency source is
@@ -2036,6 +2046,60 @@ mod tests {
         );
 
         assert_eq!(new_snap.generation, base.generation + 1);
+    }
+
+    /// ENG-312: the marks another file's "never called" hint reads follow an edit of a page
+    /// field's expression (rung 2), and a body edit in the page stays rung 1 and keeps them.
+    #[test]
+    fn an_expression_edit_takes_rung2_and_a_body_edit_above_it_rung1() {
+        let dir = fixture_dir();
+        for old in ["Alpha.al", "Beta.al", "Gamma.al"] {
+            std::fs::remove_file(dir.path().join(old)).expect("remove");
+        }
+        let page = |body: &str, source: &str, ty: &str| {
+            let text = format!(
+                "page 50100 P\n{{\n    trigger OnOpenPage()\n    begin\n{body}    end;\n\
+                 \n    layout {{ area(Content) {{ field(F; {source}) {{ }} }} }}\n\
+                 \n    var H: Codeunit {ty};\n}}\n"
+            );
+            std::fs::write(dir.path().join("P.al"), text).expect("write P.al");
+        };
+        let codeunit = |id: u32, name: &str| {
+            let text = format!(
+                "codeunit {id} {name}\n{{\n    procedure Help(): Text\n    begin\n    end;\n}}\n"
+            );
+            std::fs::write(dir.path().join(format!("{name}.al")), text).expect("write");
+        };
+        codeunit(50101, "A");
+        codeunit(50102, "B");
+        page("", "H.Help()", "A");
+        let (base, parsed) = build(dir.path());
+        let mut updater = Updater::new(dir.path().to_path_buf(), parsed);
+        let marked = |snap: &LspSnapshot| -> Vec<String> {
+            let mut files: Vec<String> = snap
+                .decls_by_file
+                .iter()
+                .filter(|(_, ds)| ds.iter().any(|d| snap.expression_may_call(&d.id)))
+                .map(|(f, _)| f.clone())
+                .collect();
+            files.sort();
+            files
+        };
+        assert_eq!(marked(&base), ["A.al"]);
+
+        let batch = [ChangeEvent::FileSaved(dir.path().join("P.al"))];
+        let mut save = |snap: &LspSnapshot| updater.apply_batch(snap, &batch).expect("apply");
+        // The expression moves down and means the same.
+        page("        Message('');\n", "H.Help()", "A");
+        let (s, rung) = save(&base);
+        assert_eq!((rung, marked(&s)), (Rung::One, vec!["A.al".to_string()]));
+        // The variable's type decides which routine the same text means.
+        page("        Message('');\n", "H.Help()", "B");
+        let (s, rung) = save(&s);
+        assert_eq!((rung, marked(&s)), (Rung::Two, vec!["B.al".to_string()]));
+        page("        Message('');\n", "''", "B");
+        let (s, rung) = save(&s);
+        assert_eq!((rung, marked(&s)), (Rung::Two, vec![]));
     }
 
     // ── (c) file delete → rung 2, edges gone from buckets + incoming ─────

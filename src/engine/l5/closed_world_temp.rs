@@ -18,7 +18,8 @@
 //!      case-insensitive) matches R's name — or whose callee shape is
 //!      `unknown` — must appear on a resolved combined-graph edge; and no
 //!      same-object routine is `parse_incomplete` (a broken body could hide a
-//!      call). Any gap → no proof.
+//!      call); and no expression outside a routine, nor lost code, may call R
+//!      (ENG-312). Any gap → no proof.
 //!   3. R has at least ONE resolved caller (a dead `local` routine is NOT
 //!      vacuously proven — suppression-direction discipline: keep firing).
 //!   4. EVERY resolved caller edge into R is a binding-carrying kind
@@ -92,15 +93,18 @@ struct ProofEnv<'a> {
     routines_by_object: HashMap<&'a str, Vec<&'a ModelRoutine>>,
     reverse: &'a ReverseCallGraph,
     entry_points: &'a BTreeSet<String>,
+    unseen_caller: &'a dyn Fn(&ModelRoutine) -> bool,
 }
 
 /// Compute the full closed-world proven set for a workspace (see module docs).
 /// Pure + deterministic: a set lookup table built once in the detector context.
+/// `unseen_caller`: [`crate::program::model::workspace::Model::may_have_unseen_caller`].
 pub fn prove_closed_world_temp_params(
     routines: &[ModelRoutine],
     graph: &PrimaryGraph,
     reverse: &ReverseCallGraph,
     entry_points: &BTreeSet<String>,
+    unseen_caller: &dyn Fn(&ModelRoutine) -> bool,
 ) -> ClosedWorldTempParams {
     let mut routine_by_id: HashMap<&str, &ModelRoutine> = HashMap::new();
     let mut dup_ids: HashSet<&str> = HashSet::new();
@@ -150,6 +154,7 @@ pub fn prove_closed_world_temp_params(
         routines_by_object,
         reverse,
         entry_points,
+        unseen_caller,
     };
     let mut memo: HashMap<(String, u32), bool> = HashMap::new();
     let mut proven: ClosedWorldTempParams = HashSet::new();
@@ -210,6 +215,10 @@ fn prove_inner(
         return false;
     }
     if env.entry_points.contains(rid) {
+        return false;
+    }
+    // (2, ENG-312) A page field's expression may pass its own record.
+    if (env.unseen_caller)(r) {
         return false;
     }
     // The param must exist (sanity — a stale PD index proves nothing).

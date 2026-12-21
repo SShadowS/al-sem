@@ -90,7 +90,8 @@ use crate::program::body::features::{
 };
 use crate::program::model::symbol_table::SymbolTable;
 use crate::program::model::workspace::{
-    ModelEntities, ModelObject, ModelRecordOperation, ModelRecordVariable, ModelRoutine, ModelTable,
+    Model, ModelEntities, ModelObject, ModelRecordOperation, ModelRecordVariable, ModelRoutine,
+    ModelTable,
 };
 
 /// `beforeAnchor(a, b)` — true iff `a` is strictly before `b` by source position.
@@ -497,12 +498,17 @@ fn walk_path_kind(
 /// from outside (`local`; `internal` when its app gives no other app internal
 /// access and no interface can dispatch to it — the same facts d14 uses). A
 /// public routine with no workspace caller has its owner outside the workspace,
-/// so the finding must stay on the routine itself.
+/// so the finding must stay on the routine itself. So must one an expression
+/// outside a routine may call (ENG-312): no detector judges that caller.
 pub(crate) fn owner_is_judged(
     routine: &ModelRoutine,
+    resolved: &Model,
     ctx: &DetectorContext,
     implements_member: &impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember,
 ) -> bool {
+    if resolved.may_have_unseen_caller(routine) {
+        return false;
+    }
     let access = routine.access_modifier.as_deref();
     let closed = access == Some("local")
         || (access == Some("internal")

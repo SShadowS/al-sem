@@ -458,6 +458,7 @@ fn file_metrics(
                     r,
                     crate::lsp::lens::effective_incoming_count(g.snap, &d.id),
                 )
+                && !g.snap.expression_may_call(&d.id)
             {
                 unused.push(Finding {
                     category: "unused_procedure".to_string(),

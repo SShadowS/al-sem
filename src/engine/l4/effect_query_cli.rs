@@ -5092,7 +5092,20 @@ fn render_touches_up_solve(
         ));
     }
     if callers.is_empty() {
-        human.push_str("  up: no transitive callers\n");
+        // ENG-312: a caller the graph does not show (an expression outside a
+        // routine, lost code) is no caller here, so "none" is not the answer.
+        let internal = query.bundle().routine_id(rix);
+        let unseen = cx
+            .resolved
+            .workspace
+            .routines
+            .iter()
+            .any(|r| r.id == internal && cx.resolved.may_have_unseen_caller(r));
+        human.push_str(if unseen {
+            "  up: no transitive callers shown; one the call graph does not show may call it\n"
+        } else {
+            "  up: no transitive callers\n"
+        });
         return;
     }
     if touches_down {
@@ -5693,7 +5706,8 @@ fn render_query_effects_body(
         let has = |k: &str| usize::from(b.entry.coverage_reasons.iter().any(|r| r.starts_with(k)));
         let unreadable = has(crate::engine::l4::combined_graph::UNREADABLE_SUBSCRIBER)
             + has(crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED)
-            + has(crate::engine::l4::combined_graph::SOURCE_LOST);
+            + has(crate::engine::l4::combined_graph::SOURCE_LOST)
+            + has(crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED);
         (b.entry.unresolved.len() - open + unreadable, open)
     });
     // Engine limits B8: the operations are inventoried one dependency

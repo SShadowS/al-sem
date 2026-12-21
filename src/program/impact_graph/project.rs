@@ -1523,6 +1523,11 @@ impl<'a> Builder<'a> {
             {
                 flags.push("unboundSubscriber");
             }
+            // ENG-312: a page field, a report column or a property may call it, and
+            // such an expression makes no site.
+            if self.inp.facts.expression_callers.may_call(r) {
+                flags.push("expressionCaller");
+            }
             if !flags.is_empty() {
                 out.insert(r.id.clone(), flags);
             }
@@ -1667,13 +1672,17 @@ pub fn project_keeping(inp: &Inputs<'_>, keep_local_sources: bool) -> Projection
         backward.extend(walk(&[a], &pred));
     }
     let universal_reached = any.is_some_and(|a| forward.contains(&a));
+    // A routine with hidden callers is a start no site shows: the routines on its
+    // paths to the workspace stay, or a walk up from the workspace never meets its
+    // flag. Intersected with `backward` below, so a branch that never returns goes.
+    let flagged: Vec<u32> = hidden
+        .keys()
+        .filter_map(|r| b.sited.ix(&Key::Routine(r.clone())))
+        .collect();
+    let below_flagged = walk(&flagged, &succ);
     let keep: HashSet<u32> = backward
         .iter()
-        .filter(|k| {
-            universal_reached
-                || forward.contains(*k)
-                || matches!(&keys[**k as usize], Key::Routine(r) if hidden.contains_key(r))
-        })
+        .filter(|k| universal_reached || forward.contains(*k) || below_flagged.contains(*k))
         .copied()
         .chain(workspace.iter().copied())
         .chain(local_sources.iter().copied())
@@ -2739,6 +2748,52 @@ pub(crate) mod tests {
         assert_eq!(
             o.edge("Customer.OnAfterInsertEvent", "Cu.OnAfterInsertCustomer"),
             ("Event", "Resolved", "eventFlow")
+        );
+    }
+
+    /// ENG-312: the routines between a flagged dependency routine and the workspace
+    /// are exported too, though the workspace never reaches them, so a walk up from
+    /// `Cu.Sub` meets the flag. A branch under the flagged routine that never returns
+    /// to the workspace stays out.
+    #[test]
+    fn pruning_keeps_the_path_from_a_flagged_routine() {
+        let mut w = World::default();
+        let a = w.app("A");
+        let d = w.app("D");
+        w.deps.push((a, d));
+        let cu = w.obj(a, ObjectKind::Codeunit, 1, "Cu", TrustTier::Workspace);
+        let dep = w.obj(d, ObjectKind::Codeunit, 9, "Dep", TrustTier::EmbeddedSource);
+        let sub = w.rtn(&cu, "Sub");
+        let unbound = w.rtn_with(&dep, "Unbound", |r| {
+            r.event_subscribers = vec![subscriber_args("table", "customer", "onafterinsertevent")]
+        });
+        let middle = w.rtn(&dep, "Middle");
+        let raised = w.rtn_with(&dep, "Raised", |r| {
+            r.publisher_kind = Some(PublisherKind::Integration)
+        });
+        let dead = w.rtn(&dep, "DeadEnd");
+        w.call(&unbound, &middle, 1);
+        w.call(&middle, &raised, 2);
+        w.call(&middle, &dead, 3);
+        w.event(&raised, &[&sub]);
+        let o = w.project(a);
+        assert_eq!(
+            o.node("Dep.Unbound").hidden_callers,
+            vec!["unboundSubscriber"]
+        );
+        for (from, to) in [
+            ("Dep.Unbound", "Dep.Middle"),
+            ("Dep.Middle", "Dep.Raised"),
+            ("Dep.Raised", "Cu.Sub"),
+        ] {
+            assert!(
+                o.has(from) && o.has(to) && !o.edges(from, to).is_empty(),
+                "{from} -> {to} is exported"
+            );
+        }
+        assert!(
+            !o.has("Dep.DeadEnd"),
+            "a branch that never returns is pruned"
         );
     }
 

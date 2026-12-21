@@ -509,6 +509,92 @@ fn a_declared_fill_of_a_model_the_session_did_not_build_fails_whole() {
 /// unrelated edit reuses the page's rows: model differs from cold"; reverted,
 /// passes. Re-run on the shared-rows layout (`ModelDeclRows` behind an `Arc`):
 /// the same failure, both modes; reverted, passes.
+fn expression_runs_follow_a_refresh(mode: MemoryMode) {
+    // ENG-312 4b: a page whose field source calls a routine, so the event graph names it.
+    let page = "page 50172 \"E312 Page\"\n{\n    layout { area(Content) { field(F; C.Q()) { } } }\n    var C: Codeunit \"Callee\";\n}\n";
+    let ws = Ws::new(&[("Callee.Codeunit.al", CALLEE), ("E312.Page.al", page)]);
+    let cold =
+        assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED).expect("cold model");
+    assert!(
+        !cold.resolved.events.graph.expression_runs.is_empty(),
+        "precondition: the page is an expression run"
+    );
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.edit(
+        "Callee.Codeunit.al",
+        "        exit(X);",
+        "        X += 1;\n        exit(X);",
+    );
+    refresh_and_compare(&mut s, &ws, "a body edit keeps the expression runs");
+}
+
+/// ENG-312 4b (review F3): a run inside dependency code of a page whose field source
+/// calls code is a gap in the relation's dependency half, which the cone carries to a
+/// workspace caller (`Caller.Go` calls `Dep Lib.A`). Control: the page shows a field.
+#[test]
+fn a_dependency_run_of_a_page_with_expressions_is_a_gap() {
+    use crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED;
+    use crate::program::model::role::Role;
+    let gaps = |source: &str| -> Vec<String> {
+        let ws = base_ws();
+        let lib = DEP_LIB.replace(
+            "    procedure A()\n    begin\n    end;",
+            "    procedure A()\n    begin\n        Page.RunModal(Page::\"Dep P\");\n    end;",
+        );
+        assert_ne!(lib, DEP_LIB, "precondition: A runs the page");
+        let page = format!(
+            "page 70002 \"Dep P\"\n{{\n    layout {{ area(Content) {{ field(F; {source}) {{ }} }} }}\n    var L: Codeunit \"Dep Lib\";\n}}\n"
+        );
+        ws.write_dep(&[
+            ("src/DepLib.Codeunit.al", &lib),
+            ("src/DepP.Page.al", &page),
+        ]);
+        let x = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::BASE)
+            .expect("cold model");
+        let m = &x.resolved;
+        let dep: std::collections::HashSet<&str> = m
+            .workspace
+            .routines
+            .iter()
+            .filter(|r| m.routine_role(r) == Role::Dependency)
+            .map(|r| r.id.as_str())
+            .collect();
+        let (dependency, primary): (Vec<_>, Vec<_>) = m
+            .calls
+            .edges
+            .iter()
+            .cloned()
+            .partition(|e| dep.contains(e.from.as_str()));
+        let rel = crate::engine::l4::exec_relation::ExecRelation::new(
+            &m.workspace,
+            m.primary_app.as_ref().map(|p| p.app_guid.as_str()),
+            &primary,
+            &dependency,
+            &m.events.graph,
+            Arc::clone(&m.calls.platform_sites),
+        );
+        // The routine's object and name, for the assertion (`from` is a hashed id).
+        let name = |id: &str| {
+            let r = m
+                .workspace
+                .routines
+                .iter()
+                .find(|r| r.id == id)
+                .expect("a row");
+            let o = m.workspace.objects.iter().find(|o| o.id == r.object_id);
+            format!("{}::{}", o.map_or("?", |o| o.name.as_str()), r.name)
+        };
+        rel.dependency_uncertainty()
+            .iter()
+            .filter(|u| u.uncertainty.kind == EXPRESSION_NOT_FOLLOWED)
+            .map(|u| name(&u.from))
+            .collect()
+    };
+    assert_eq!(gaps("'x'"), Vec::<String>::new(), "control");
+    assert_eq!(gaps("L.B()"), ["Dep Lib::A"]);
+}
+
 fn declared_refs_follow_column_and_relation_edits(mode: MemoryMode) {
     let ws = Ws::new(&[
         ("Callee.Codeunit.al", CALLEE),
@@ -2997,6 +3083,7 @@ in_both_modes!(
     consistent_marks_follow_edits,
     under_with_follows_edits,
     declared_refs_follow_column_and_relation_edits,
+    expression_runs_follow_a_refresh,
     table_relation_and_option_members_follow_edits,
     declared_rows_stay_shared_across_refreshes,
     a_duplicate_object_is_refused_then_built_again,

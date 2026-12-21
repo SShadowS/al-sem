@@ -196,6 +196,8 @@ fn alias_capped_by(kind: &str) -> &'static [&'static str] {
         "record-table-unresolved" => &["dynamic-dispatch"],
         // ENG-593: code the parser lost may run here.
         "source-lost" => &["parse-incomplete"],
+        // ENG-312 4b: an object run whose expressions the engine does not follow.
+        "expression-not-followed" => &["opaque-callee"],
         _ => &[],
     }
 }

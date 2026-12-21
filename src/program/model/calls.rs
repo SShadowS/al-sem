@@ -337,6 +337,10 @@ pub struct ResolvedCalls {
     /// the resolution (both halves: a cross-app model's `edges` keep the workspace callers'
     /// only, this set keeps the dependency code's too). Shared, never recomputed per reader.
     pub platform_sites: std::sync::Arc<PlatformSites>,
+    /// ENG-312: the routines (internal ids) an expression outside a routine may call (a
+    /// page field's source, a property value). It makes no edge, so "no edge reaches it"
+    /// is no "nobody calls it" for them. Set at attach; empty without a program build.
+    pub expression_called: std::sync::Arc<std::collections::HashSet<String>>,
 }
 
 /// ENG-137: the call sites the resolver classified as platform methods: a

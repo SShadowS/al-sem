@@ -411,7 +411,10 @@ fn compute_file(
         // still a real, free win now that the call itself is O(1).
         let incoming_count = effective_incoming_count(snap, &decl.id);
 
-        if cfg.unused_procedures && is_unused_procedure(decl, routine, incoming_count) {
+        if cfg.unused_procedures
+            && is_unused_procedure(decl, routine, incoming_count)
+            && !snap.expression_may_call(&decl.id)
+        {
             out.entry(uri.clone())
                 .or_default()
                 .push(unused_procedure_diagnostic(snap, decl, table, enc));
@@ -461,7 +464,8 @@ fn diagnostic_sort_key(d: &Diagnostic) -> (u32, u32, String) {
 // ---------------------------------------------------------------------------
 
 /// The unused-procedure rule, shared with `--analyze`'s `unused_procedure`
-/// findings (`crate::analysis`), which pass the same `incoming_count`.
+/// findings (`crate::analysis`), which pass the same `incoming_count`. Both ask
+/// [`LspSnapshot::expression_may_call`] too (ENG-312).
 pub(crate) fn is_unused_procedure(
     decl: &DeclEntry,
     routine: &al_syntax::ir::RoutineDecl,

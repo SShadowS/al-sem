@@ -280,6 +280,7 @@ mod tests {
             events: vec![symbol],
             edges,
             lost_code: Default::default(),
+            expression_runs: Default::default(),
         };
         let ctx = detector_context(&m, &art, None, None);
         detect_d12(&m, &ctx)
