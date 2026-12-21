@@ -1684,7 +1684,12 @@ pub(crate) fn cdo_round2_size_ratchets() {
             // one folding rule prints the UI-navigation entries by kind and
             // by context with `detail: true` in diff mode too (c20 asks for
             // detail; it used to print none there).
-            6_500,
+            // 6_500 -> 6_600 on 2026-12-21 (ENG-312, measured 6,567 B): the
+            // root's new "may also run with no call site shown" line, which
+            // prints both channels: `expressionCaller` (new) and
+            // `unraisedPublisher` (in the JSON before, shown now), and the
+            // `hidden-callers` test fallback (orchestrator's yes).
+            6_600,
         ),
         (
             "c25",

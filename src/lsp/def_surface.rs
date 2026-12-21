@@ -61,6 +61,10 @@
 //! 28. per object (after item 25), its `presence`, the whole-object `#if` its copies share
 //!     (ENG-652: the resolver's build checks read a call target's conditions less it, so
 //!     `#if X` to `#if Y` around an object, even one with no routines, takes rung 2)
+//! 29. per object (after item 28), what its expressions outside routines may call
+//!     (ENG-312: another file's "never called" hint reads it): the names, and the object's
+//!     own facts that decide what each may mean. No position: an edit above them stays
+//!     rung 1.
 //!
 //! Then, for each routine of that object, in `RoutineNodeId` order (sorted by
 //! `(name_lc, enclosing_member_lc, params_count, sig_fp)` — audit §4 item 3's
@@ -201,7 +205,7 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
     let mut object_iter = object_nodes.into_iter();
     let mut routine_iter = routine_nodes.into_iter();
 
-    let mut objects: Vec<(ObjectNode, Vec<RoutineEntry>, bool)> =
+    let mut objects: Vec<(ObjectNode, Vec<RoutineEntry>, &al_syntax::ir::ObjectDecl)> =
         Vec::with_capacity(pf.file.objects.len());
     for obj_ir in &pf.file.objects {
         let object = object_iter
@@ -222,7 +226,7 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
             };
             routines.push(RoutineEntry { node, raw });
         }
-        objects.push((object, routines, obj_ir.conditional));
+        objects.push((object, routines, obj_ir));
     }
 
     // Stable, deterministic order (independent of source declaration order —
@@ -233,7 +237,7 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
     }
 
     let mut h = Hasher::new();
-    write_list(&mut h, &objects, |h, (obj, routines, conditional)| {
+    write_list(&mut h, &objects, |h, (obj, routines, ir)| {
         write_object_identity(h, &obj.id); // 1
         write_str(h, &obj.name.fold_identifier()); // 2 (see module doc's "object name" section)
         write_opt_i64(h, obj.declared_id); // 3
@@ -248,12 +252,13 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
         write_bool(h, obj.parse_incomplete); // 11
         write_str(h, &obj.name); // 22 (LSP-surface addition — see module doc)
         write_list(h, &obj.interface_bases, write_iface_ref); // 24
-        write_bool(h, *conditional); // 25 (ENG-268: an `#if`-arm wrap or unwrap takes rung 2)
+        write_bool(h, ir.conditional); // 25 (ENG-268: an `#if`-arm wrap or unwrap takes rung 2)
         write_list(h, &obj.presence, |h, (s, v)| {
             // 28 (ENG-652)
             write_str(h, s);
             write_bool(h, *v);
         });
+        write_expression_calls(h, ir); // 29 (ENG-312)
 
         write_list(h, routines, |h, entry| {
             write_routine_identity(h, &entry.node.id); // 12
@@ -282,6 +287,47 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
     write_bool(&mut h, crate::program::build::sets_own_symbols(&pf.text));
 
     DefSurface(*h.finalize().as_bytes())
+}
+
+/// Item 29: every fact of the file [`crate::program::expression_calls`] reads that the
+/// items above do not hold.
+fn write_expression_calls(h: &mut Hasher, o: &al_syntax::ir::ObjectDecl) {
+    write_list(h, &o.declared_calls, |h, c| {
+        write_str(h, &c.name.fold_identifier());
+        write_opt_str(h, &c.receiver.as_deref().map(|r| r.fold_identifier()));
+        write_opt_i64(h, c.args.map(i64::from));
+        let at = c.origin.byte().start;
+        write_bool(h, o.request_pages.iter().any(|p| p.byte().contains(&at)));
+    });
+    // An extension of this page marks more when its table is in only some builds, so
+    // this counts even for a page with no expression of its own.
+    write_bool(h, o.source_table_in_some_builds);
+    if o.declared_calls.is_empty() {
+        return;
+    }
+    let receivers: std::collections::HashSet<String> = o
+        .declared_calls
+        .iter()
+        .filter_map(|c| c.receiver.as_deref())
+        .map(|r| crate::program::resolve::receiver::unquote_identifier(r).fold_identifier())
+        .collect();
+    let variables: Vec<_> = o
+        .globals
+        .iter()
+        .filter(|v| receivers.contains(&v.name.fold_identifier()))
+        .collect();
+    write_list(h, &variables, |h, v| {
+        write_str(h, &v.name.fold_identifier());
+        write_opt_str(h, &v.ty);
+    });
+    let tables: Vec<&str> = o
+        .properties
+        .iter()
+        .filter(|p| p.name == "sourcetable")
+        .map(|p| p.value.as_str())
+        .chain(o.request_page_tables.iter().map(String::as_str))
+        .collect();
+    write_list(h, &tables, |h, t| write_str(h, t));
 }
 
 // ---------------------------------------------------------------------------
@@ -805,6 +851,17 @@ page 50100 "Card"
     layout { area(Content) { } }
 }
 "#;
+        assert_ne!(fp(base), fp(variant));
+    }
+
+    /// ENG-312: an extension of a page marks more when its table is in only some builds,
+    /// so wrapping `SourceTable` in `#if` must take rung 2 even with no expression here.
+    #[test]
+    fn source_table_in_some_builds_changes_fingerprint() {
+        let base = "page 50100 \"Card\"\n{\n    SourceTable = Customer;\n    layout { area(Content) { } }\n}\n";
+        let variant = "page 50100 \"Card\"\n{\n#if X\n    SourceTable = Customer;\n#endif\n    layout { area(Content) { } }\n}\n";
+        let bit = |s: &str| al_syntax::parse(s).objects[0].source_table_in_some_builds;
+        assert!(!bit(base) && bit(variant), "precondition: the bit moves");
         assert_ne!(fp(base), fp(variant));
     }
 

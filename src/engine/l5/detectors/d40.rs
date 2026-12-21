@@ -154,7 +154,7 @@ pub fn detect_d40(
                 // only when those callers are visible (`owner_is_judged`): a public
                 // routine with no workspace caller keeps the finding.
                 if binding.source_kind == "parameter"
-                    && owner_is_judged(routine, ctx, &implements_member)
+                    && owner_is_judged(routine, resolved, ctx, &implements_member)
                     && let Some(src_ix) = binding.source_parameter_index
                     && ctx
                         .parameter_roles_by_routine

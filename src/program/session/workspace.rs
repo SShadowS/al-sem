@@ -952,8 +952,11 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         background_starts,
         loaded_only_tables,
         platform_sites,
+        expression_called,
     } = &**calls;
     let platform_sites = platform_sites.sorted();
+    let mut expression_called: Vec<_> = expression_called.iter().collect();
+    expression_called.sort();
     let ProgramEvents {
         graph,
         census,
@@ -963,6 +966,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         events: event_symbols,
         edges: event_edges,
         lost_code,
+        expression_runs,
     } = graph;
     let mut bindings: Vec<_> = upgraded_bindings.iter().collect();
     bindings.sort_by(|a, b| a.0.cmp(b.0));
@@ -992,9 +996,11 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Seq("calls.background_starts", Box::new(starts)),
         Part::Text(Box::new(move |w| writeln!(w, "{loaded_only:?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{platform_sites:?}"))),
+        Part::Text(Box::new(move |w| writeln!(w, "{expression_called:?}"))),
         Part::Seq("events.graph.events", Box::new(&event_symbols[..])),
         Part::Seq("events.graph.edges", Box::new(&event_edges[..])),
         Part::Text(Box::new(move |w| writeln!(w, "{lost_code:?}"))),
+        Part::Text(Box::new(move |w| writeln!(w, "{expression_runs:?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{census:#?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{table_events:#?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{page_ui_blocked:?}"))),

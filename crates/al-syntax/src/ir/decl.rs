@@ -140,6 +140,10 @@ pub struct ObjectDecl {
     /// one entry per `#if` arm, document order: `Page "Customer Card"`,
     /// `Codeunit 50100`, … A user or a `TestPage` action opens that object.
     pub run_objects: Vec<String>,
+    /// ENG-312: every name an expression outside the object's routines may call,
+    /// document order, every `#if` arm's. Page, report, XmlPort and table kinds
+    /// and their extensions; empty otherwise.
+    pub declared_calls: Vec<DeclaredCall>,
     /// The `value(<n>; <Name>)` declarations of an Enum or EnumExtension
     /// object, document order, values inside `#if` wrappers included (every
     /// arm). Empty for every other object kind.
@@ -457,6 +461,29 @@ pub struct DatasetItemDecl {
     pub auto_update: Option<bool>,
     /// XmlPort table element `AutoReplace` (default `false`).
     pub auto_replace: Option<bool>,
+    pub origin: Origin,
+}
+
+/// ENG-312: one name in an expression outside a routine (a page field's or report
+/// column's source, a property value) that may be a call: `GetTotal()`,
+/// `Helper.Total(Rec)`, and `GetTotal` or `Rec.Total` without parentheses, which may as
+/// well be a variable or a field. The engine decides (`program::expression_calls`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeclaredCall {
+    /// Unquoted, as written.
+    pub name: Box<str>,
+    /// The text before the dot, as written; `None` for a bare name.
+    pub receiver: Option<Box<str>>,
+    /// How many arguments the parentheses hold; `None` without parentheses.
+    pub args: Option<u16>,
+    /// The field, control, column or element that holds the expression, unquoted;
+    /// empty for a property of the object itself.
+    pub holder: Box<str>,
+    /// The property, folded; empty for a source expression.
+    pub property: Box<str>,
+    /// The builds that have it, as [`RoutineDecl::preproc_context`].
+    pub build: super::PreprocSymbols,
+    /// The name itself.
     pub origin: Origin,
 }
 
@@ -1008,6 +1035,7 @@ impl ObjectDecl {
             fields,
             keys,
             run_objects,
+            declared_calls,
             enum_values,
             actions,
             extends_namespace: _,
@@ -1056,6 +1084,7 @@ impl ObjectDecl {
         exact_size(fields);
         exact_size(keys);
         exact_size(run_objects);
+        exact_size(declared_calls);
         exact_size(enum_values);
         exact_size(actions);
     }

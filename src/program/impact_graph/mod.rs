@@ -347,7 +347,8 @@ pub fn sited_from_program(
         }
         DependencyBodies::Keep => ctx.all_units(),
     };
-    let facts = extract_source_facts(graph, &index, &units);
+    let mut facts = extract_source_facts(graph, &index, &units);
+    facts.expression_callers = ctx.expression_callers();
     let surface = ctx.decl_surface();
     let recovered: HashSet<String> = pm.recovered_files.iter().cloned().collect();
     // The apps whose manifest names an `internalsVisibleTo` friend, loaded or
@@ -416,7 +417,11 @@ fn export_as(
     let ctx = &body.ctx;
     let graph = ctx.graph();
     let index = crate::program::resolve::index::ResolveIndex::build(graph);
-    let facts = extract_source_facts(graph, &index, &ctx.all_units());
+    let mut facts = extract_source_facts(graph, &index, &ctx.all_units());
+    facts.expression_callers = ctx.expression_callers();
+    if crate::engine::census::enabled() {
+        ctx.print_unplaced_expressions();
+    }
     let surface = ctx.decl_surface();
     let recovered: HashSet<String> = pm.recovered_files.iter().cloned().collect();
     // §4.8: the apps loaded from local source, and their folders.

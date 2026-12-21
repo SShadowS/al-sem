@@ -413,6 +413,7 @@ reachability.
 |---|---|---|
 | `unraisedPublisher` | (a) a synthetic platform **table** event publisher with no incoming edge from a non-hub node (until F1, 2026-11-06: every one, unconditionally, since record operations did not raise it; now each record operation on its table raises it through a `tableEvent` edge, and a page's lifecycle edge counts as raising it; a hub edge still does not clear the flag); (b) a real publisher with subscribers but no incoming edge after all rules above. Synthetic **page** events are not flagged: a page's events fire exactly when the page runs, which its lifecycle edges show. | F1 narrowed (a) |
 | `unboundSubscriber` | an `[EventSubscriber]` with no incoming `Event` edge | (a resolution fix per case) |
+| `expressionCaller` | a routine an expression outside a routine may call (a page field's or report column's source, a property value such as `Visible = CanSee()`, a table field's `CaptionClass`). Every routine the name may mean is flagged; none is picked (ENG-312, `program::expression_calls`) | ENG-312 step 2: such expressions become call sites |
 | `unmodeledRecordTrigger` | a table-extension `OnBefore<Op>`/`OnAfter<Op>` trigger or field `OnBeforeValidate`/`OnAfterValidate`. **Retired 2026-11-13** (F5 closed by ENG-15: record operations reach them); no longer emitted | F5 |
 
 **Consumer policy** (section 8): walk backwards from the changed node(s). A path that
@@ -468,7 +469,10 @@ callers and no history is `uncoverable`, and with al-sem that is now a proof.
     reverse cone without the flag, and the consumer would report the change
     `uncoverable`, which 4.5 calls a proof. So every node of the backward closure
     that carries `hiddenCallers` is kept, with the edges from it that stay inside
-    the kept set.
+    the kept set. ENG-312 (2026-12-20): so is every node of the backward closure
+    such a node reaches. Until then only its direct edge into the kept set survived:
+    with a routine between it and the workspace, that routine was dropped, and the
+    consumer's walk up from the workspace never met the flag.
   This loses nothing for test selection (changed routines and tests are both
   workspace routines) and drops the dependency code that can never call back into the
   workspace, which is most of it (fact 10).

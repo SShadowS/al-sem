@@ -575,6 +575,13 @@ pub(crate) fn assemble(
     unreadable_subscriber_gaps(workspace, event_graph, &mut uncertainty_edges);
     // --- code the parser lost: a coverage gap wherever it may run ---
     source_lost_gaps(workspace, &event_graph.lost_code, &mut uncertainty_edges);
+    // --- a run of an object whose expressions al-sem does not follow (ENG-312 4b) ---
+    expression_run_gaps(
+        workspace,
+        call_edges,
+        &event_graph.expression_runs,
+        &mut uncertainty_edges,
+    );
 
     // --- assemble: sorted nodes, sorted per-from edge lists, sorted uncertainties ---
     let mut nodes: Vec<String> = workspace.routines.iter().map(|r| r.id.clone()).collect();
@@ -682,6 +689,118 @@ pub const METHOD_MAYBE_NOT_FOLLOWED: &str = "method-maybe-not-followed";
 /// The uncertainty kind of a routine that may run, or be, code the parser lost
 /// (ENG-593, [`crate::program::model::events::LostCode`]).
 pub const SOURCE_LOST: &str = "source-lost";
+
+/// ENG-312 4b: the uncertainty kind of a site that runs an object with an expression
+/// outside a routine (a field's source, a property value) that may call code: al-sem
+/// does not follow those expressions into what they call.
+pub const EXPRESSION_NOT_FOLLOWED: &str = "expression-not-followed";
+
+/// ENG-312 4b: an [`EXPRESSION_NOT_FOLLOWED`] uncertainty on each site that runs
+/// (statically, resolved or with no trigger) an object of
+/// [`EventGraph::expression_runs`], once per routine and site.
+fn expression_run_gaps(
+    workspace: &ModelEntities,
+    call_edges: &[CallEdge],
+    runs: &std::collections::BTreeSet<(String, String)>,
+    uncertainty_edges: &mut Vec<UncertaintyEdge>,
+) {
+    use al_syntax::IdentifierFoldExt;
+    if runs.is_empty() {
+        return;
+    }
+    // The edge names its target in both forms (`Page.Run(Page::X)` has no `ObjectRun`
+    // callee): a run with no trigger keeps the object in `external_type_ref`, a resolved
+    // run lands on a trigger of the object or of an extension of it.
+    use crate::program::model::workspace::ModelObject;
+    use crate::program::resolve::dataset::ObjectStart;
+    let by_id: HashMap<&str, &ModelObject> = workspace
+        .objects
+        .iter()
+        .map(|o| (o.id.as_str(), o))
+        .collect();
+    // A quoted name's `""` is unescaped on some paths and not on others; the key unescapes.
+    let key = |kind: &str, name: &str| {
+        (
+            kind.fold_identifier(),
+            name.replace("\"\"", "\"").fold_identifier(),
+        )
+    };
+    // By name and by number: `extends 50110` and `SourceTable = 18` name a number.
+    let mut by_key: HashMap<(String, String), &ModelObject> = HashMap::new();
+    for o in &workspace.objects {
+        by_key.insert(key(&o.object_type, &o.name), o);
+        if o.object_number != 0 {
+            by_key.insert(key(&o.object_type, &o.object_number.to_string()), o);
+        }
+    }
+    let object_of: HashMap<&str, &str> = workspace
+        .routines
+        .iter()
+        .map(|r| (r.id.as_str(), r.object_id.as_str()))
+        .collect();
+    let found = |k: (String, String)| by_key.get(&k).copied().ok_or(k);
+    // The object's own expressions, by name or number, and its source table's (a
+    // field's `CaptionClass` runs when the page shows the field).
+    let keys_of = |o: Result<&ModelObject, (String, String)>| -> Vec<(String, String)> {
+        let o = match o {
+            Ok(o) => o,
+            Err(k) => return vec![k],
+        };
+        let mut out = vec![key(&o.object_type, &o.name)];
+        if o.object_number != 0 {
+            out.push(key(&o.object_type, &o.object_number.to_string()));
+        }
+        if let Some(table) = &o.source_table_name {
+            match found(key("Table", table)) {
+                Ok(t) => out.push(key("Table", &t.name)),
+                Err(k) => out.push(k),
+            }
+        }
+        out
+    };
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    for ce in call_edges {
+        // A variable's run (`PageVar.RunModal()`) is a `Method` edge that starts its object.
+        if !is_object_run_kind(ce.dispatch_kind.as_str()) && ce.starts_object == ObjectStart::No {
+            continue;
+        }
+        let keys = match (ce.resolution, &ce.to) {
+            (Resolution::Builtin, _) => ce
+                .external_type_ref
+                .as_ref()
+                .map_or_else(Vec::new, |t| keys_of(found(key(&t.kind, &t.name)))),
+            (Resolution::Resolved, Some(to)) => {
+                match object_of.get(to.as_str()).and_then(|o| by_id.get(o)) {
+                    Some(o) => match o.object_type.fold_identifier().as_str() {
+                        "pageextension" | "reportextension" => {
+                            let mut keys = keys_of(found(key(
+                                o.object_type.trim_end_matches("Extension"),
+                                o.extends_target_name.as_deref().unwrap_or_default(),
+                            )));
+                            keys.extend(keys_of(Ok(o)));
+                            keys
+                        }
+                        _ => keys_of(Ok(o)),
+                    },
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+        if keys.iter().any(|k| runs.contains(k)) && seen.insert((&ce.from, &ce.callsite_id)) {
+            uncertainty_edges.push(UncertaintyEdge {
+                from: ce.from.clone(),
+                uncertainty: Uncertainty {
+                    kind: EXPRESSION_NOT_FOLLOWED.to_string(),
+                    callsite_id: Some(ce.callsite_id.clone()),
+                    operation_id: None,
+                    routine_id: None,
+                    interface_name: None,
+                },
+            });
+        }
+    }
+}
 
 /// ENG-593: a [`SOURCE_LOST`] uncertainty on every routine when the lost code
 /// may run from anywhere; otherwise on each routine of a file with parse errors

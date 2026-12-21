@@ -365,13 +365,17 @@ enum SetupOnly {
 
 /// The caller walk from `start` over `callers_of`, judging each root (a routine nobody calls) by
 /// `setup_root` (`Some(true)`: setup or test code, `Some(false)`: other code, `None`: not known,
-/// which keeps the site). Pure, so a test can drive it with a small `cap`.
+/// which keeps the site). `unseen` is asked at EVERY routine on the way up (ENG-312): `No` when
+/// an expression outside a routine may call it (a page, report or table is never setup or test
+/// code), `Unknown` when lost code may. Pure, so a test can drive it with a small `cap`.
 fn setup_walk<'a>(
     start: &'a str,
     callers_of: impl Fn(&'a str) -> Vec<&'a str>,
     setup_root: impl Fn(&'a str) -> Option<bool>,
+    unseen: impl Fn(&'a str) -> SetupOnly,
     cap: usize,
 ) -> SetupOnly {
+    let mut answer = SetupOnly::Yes;
     let mut stack = vec![start];
     let mut seen: HashSet<&str> = HashSet::new();
     while let Some(id) = stack.pop() {
@@ -380,6 +384,11 @@ fn setup_walk<'a>(
         }
         if seen.len() > cap {
             return SetupOnly::Unknown;
+        }
+        match unseen(id) {
+            SetupOnly::No => return SetupOnly::No,
+            SetupOnly::Unknown => answer = SetupOnly::Unknown,
+            SetupOnly::Yes => {}
         }
         let callers = callers_of(id);
         if callers.is_empty() {
@@ -390,12 +399,13 @@ fn setup_walk<'a>(
         }
         stack.extend(callers);
     }
-    SetupOnly::Yes
+    answer
 }
 
 /// [`setup_walk`] over the model (module doc).
 fn setup_only(
     r: &ModelRoutine,
+    resolved: &Model,
     ctx: &DetectorContext,
     by_id: &HashMap<&str, &ModelRoutine>,
 ) -> SetupOnly {
@@ -420,6 +430,16 @@ fn setup_only(
                         || (matches!(subtype.as_str(), "install" | "upgrade")
                             && root.kind == "trigger")),
             )
+        },
+        |id| {
+            if resolved.calls.expression_called.contains(id) {
+                return SetupOnly::No;
+            }
+            let lost = &resolved.events.graph.lost_code;
+            match by_id.get(id) {
+                Some(r) if lost.may_call(r) => SetupOnly::Unknown,
+                _ => SetupOnly::Yes,
+            }
         },
         SETUP_WALK_CAP,
     )
@@ -568,7 +588,7 @@ pub fn detect_d66(
                     });
                 (bad.clone(), Some(related))
             };
-            match *setup.get_or_insert_with(|| setup_only(routine, ctx, &by_id)) {
+            match *setup.get_or_insert_with(|| setup_only(routine, resolved, ctx, &by_id)) {
                 SetupOnly::Yes => {
                     skip("setupOnly");
                     continue;
@@ -722,10 +742,22 @@ mod tests {
             }
         };
         // Every root judged: only setup roots -> Yes; one other root -> No.
-        assert_eq!(setup_walk("a", callers, setup, 10), SetupOnly::Yes);
-        assert_eq!(setup_walk("x", callers, setup, 10), SetupOnly::No);
+        let seen = |_: &'static str| SetupOnly::Yes;
+        assert_eq!(setup_walk("a", callers, setup, seen, 10), SetupOnly::Yes);
+        assert_eq!(setup_walk("x", callers, setup, seen, 10), SetupOnly::No);
         // The cap reached before the root: Unknown, whatever the root would have said.
-        assert_eq!(setup_walk("a", callers, setup, 2), SetupOnly::Unknown);
+        assert_eq!(setup_walk("a", callers, setup, seen, 2), SetupOnly::Unknown);
+        // ENG-312: asked on the way up (`b` has a caller), not only at the root. A page
+        // expression decides `No`; lost code only where no other root does.
+        let at_b =
+            |is: SetupOnly| move |id: &'static str| if id == "b" { is } else { SetupOnly::Yes };
+        let walk = |start, is| setup_walk(start, callers, setup, at_b(is), 10);
+        assert_eq!(walk("a", SetupOnly::No), SetupOnly::No);
+        assert_eq!(walk("a", SetupOnly::Unknown), SetupOnly::Unknown);
+        assert_eq!(
+            setup_walk("x", callers, setup, |_| SetupOnly::Unknown, 10),
+            SetupOnly::No
+        );
     }
 
     /// The filter tokenizer: operators split, quotes keep a token whole, `%n` takes its

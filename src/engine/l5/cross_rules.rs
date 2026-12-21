@@ -1227,6 +1227,14 @@ impl<'m> CrossRules<'m> {
     /// The caller rules of `rows` (spec §4.3).
     #[must_use]
     pub fn caller_rules(&self, rows: &[usize]) -> Vec<CallerRule> {
+        // A caller al-sem cannot see (an expression outside a routine, lost
+        // code) may apply none of them: the known callers are not all (ENG-312).
+        if rows
+            .iter()
+            .any(|&r| self.model.may_have_unseen_caller(self.row(r)))
+        {
+            return Vec::new();
+        }
         let callers = self.known_callers(rows);
         // caller -> its sites into the routine.
         let mut sites: BTreeMap<usize, Vec<&PAnchor>> = BTreeMap::new();

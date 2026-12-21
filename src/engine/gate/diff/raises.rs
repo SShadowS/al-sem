@@ -689,6 +689,10 @@ fn fallback_hole(reasons: &[String]) -> String {
             crate::engine::l4::combined_graph::SOURCE_LOST,
             "code lost to a parse error",
         ),
+        (
+            crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED,
+            "object run with expressions not followed",
+        ),
     ] {
         if reasons.iter().any(|r| r == reason) {
             return text.to_string();

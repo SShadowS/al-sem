@@ -146,6 +146,12 @@ pub fn detect_d32(
             continue;
         }
 
+        // ENG-312: a page field's expression may pass another value.
+        if resolved.may_have_unseen_caller(callee) {
+            skipped_unresolved_or_mixed_edges += 1;
+            continue;
+        }
+
         candidates_considered += 1;
 
         for param in bool_params {

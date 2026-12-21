@@ -1,0 +1,486 @@
+//! ENG-312: which routines an expression outside a routine (a page field's or report
+//! column's source, a property value) may call. Such an expression belongs to no
+//! routine, so it makes no call site and no edge; until it does, every reader that says
+//! "nobody calls this" asks [`ExpressionCallers::may_call`].
+//!
+//! It marks EVERY routine a name may mean and picks no winner: one mark too many turns
+//! a "no" into "can't tell", one too few leaves a silent wrong "nobody calls it". The
+//! rules are alc 18.0.41's, probed 2026-12-20; a name without parentheses calls too, and
+//! wins over a field of that name. It marks routines by name only: an expression that
+//! runs an object (`Codeunit.Run(Codeunit::X)`) or a record trigger (`Rec.Modify(true)`)
+//! marks nothing yet (ENG-813). An `#if`-split routine is marked in every declaration.
+//! - **A bare name**: the object itself (its `local` routines too), the object it
+//!   extends and that one's other extensions, and every record in scope: the source
+//!   table, a dataitem's or table element's table, a request page's table. alc lets the
+//!   table win over the object, so the object alone is not enough.
+//! - **`this`**: the object. **`CurrPage`, `CurrReport`**: nothing (AL0161); a part's
+//!   page (`CurrPage.Lines.Page.Total()`) is the last case.
+//! - **A receiver whose declared type names an object**: that object and its extensions.
+//! - **Any other receiver** (an interface, a call's result, a variable al-sem does not
+//!   see, any variable inside a request page, which may declare its own): every routine
+//!   of that name that is not `local`, and the object's own.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use al_syntax::IdentifierFoldExt;
+use al_syntax::ir::{DeclaredCall, ObjectDecl, ObjectKind};
+
+use crate::program::graph::ProgramGraph;
+use crate::program::impact_graph::facts::property_object_ref;
+use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
+use crate::program::node_extract::{Access, ObjectNode, ObjectRef, RoutineNode};
+use crate::program::resolve::reads::GraphReads;
+use crate::program::resolve::receiver::{
+    ParsedType, classify_type_text, strip_namespace, unquote_identifier,
+};
+use crate::snapshot::ParsedUnit;
+
+/// What the expressions of some units may call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExpressionCalls {
+    called: HashSet<RoutineNodeId>,
+    /// Folded names called on a receiver al-sem cannot type: any routine of that name
+    /// that is not `local`. `true`: written with parentheses, so it may take arguments.
+    anywhere: HashMap<String, bool>,
+    /// The objects a run of which may evaluate an expression: (folded kind, folded name), an
+    /// extension's under the object it extends. By name, as `LostCode` is.
+    runs: HashSet<(String, String)>,
+}
+
+impl ExpressionCalls {
+    fn may_call(&self, r: &RoutineNode) -> bool {
+        self.called.contains(&r.id)
+            || (r.access != Access::Local
+                && !r.is_trigger
+                && self
+                    .anywhere
+                    .get(&*r.id.name_lc)
+                    .is_some_and(|&args| args || r.id.params_count == 0))
+    }
+}
+
+/// A program's marks: the workspace's expressions, and the dependencies', which the
+/// dependency tier keeps
+/// ([`crate::program::resolve::full::ProgramContext::expression_callers`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExpressionCallers {
+    pub(crate) workspace: ExpressionCalls,
+    pub(crate) dependencies: Arc<ExpressionCalls>,
+}
+
+impl ExpressionCallers {
+    /// Whether an expression outside a routine may call `r`.
+    #[must_use]
+    pub fn may_call(&self, r: &RoutineNode) -> bool {
+        self.workspace.may_call(r) || self.dependencies.may_call(r)
+    }
+
+    /// The objects whose run may evaluate an expression (ENG-312 4b), as
+    /// [`ExpressionCalls::runs`] keys them.
+    #[must_use]
+    pub fn runs(&self) -> std::collections::BTreeSet<(String, String)> {
+        let deps = self.dependencies.runs.iter();
+        self.workspace.runs.iter().chain(deps).cloned().collect()
+    }
+}
+
+/// Every object of `units` that has an entry, with its app.
+fn objects<'a>(
+    graph: &'a ProgramGraph,
+    units: &'a [ParsedUnit],
+) -> impl Iterator<Item = (AppRef, &'a ObjectDecl)> {
+    units.iter().flat_map(|u| {
+        let app = graph.apps.find(&u.app);
+        u.files
+            .iter()
+            .flat_map(|f| f.file.objects.iter())
+            .filter(|o| !o.declared_calls.is_empty())
+            .filter_map(move |o| Some((app?, o)))
+    })
+}
+
+/// The marks of every object in `units`.
+#[must_use]
+pub(crate) fn expression_calls(graph: &ProgramGraph, units: &[ParsedUnit]) -> ExpressionCalls {
+    let mut out = ExpressionCalls::default();
+    let names = Names::of(graph);
+    let mut closures: HashMap<AppRef, HashSet<AppRef>> = HashMap::new();
+    // Names of routines a bare name on a receiver al-sem cannot type may call; built once.
+    let mut bare_routines: Option<HashSet<String>> = None;
+    for (app, o) in objects(graph, units) {
+        let own = ObjectNodeId {
+            app,
+            kind: o.kind,
+            key: ObjKey::from_source(o),
+        };
+        let visible = closures
+            .entry(app)
+            .or_insert_with(|| graph.topology.closure(app).into_iter().collect());
+        let base = match o.kind {
+            ObjectKind::PageExtension => Some((ObjectKind::Page, o.extends_target.as_deref())),
+            ObjectKind::ReportExtension => Some((ObjectKind::Report, o.extends_target.as_deref())),
+            _ => None,
+        };
+        let (kind, name) = base.unwrap_or((o.kind, Some(o.name.as_str())));
+        // A run evaluates the object's expressions; it is a gap only when one may call code.
+        let mut calls_code = false;
+        let mut scopes = Scopes::new(o, &own, &names, visible);
+        for c in &o.declared_calls {
+            let name = c.name.fold_identifier();
+            let mut mark = |object: &ObjectNodeId| {
+                for r in graph.routines_named(object, &name) {
+                    // Without parentheses only a routine without parameters is meant.
+                    if !r.is_trigger
+                        && (c.args.is_some() || r.id.params_count == 0)
+                        && (r.access != Access::Local || *object == own)
+                    {
+                        calls_code = true;
+                        out.called.insert(r.id.clone());
+                        // The lookup shows one declaration of an `#if`-split
+                        // routine; any of them may be the one built.
+                        out.called
+                            .extend(graph.declarations_of(&r.id).iter().cloned());
+                    }
+                }
+            };
+            match scopes.of(c) {
+                Some(scope) => scope.iter().for_each(mark),
+                None => {
+                    mark(&own);
+                    let bare_routines = bare_routines.get_or_insert_with(|| {
+                        graph
+                            .routines
+                            .iter()
+                            .filter(|r| {
+                                !r.is_trigger && r.access != Access::Local && r.id.params_count == 0
+                            })
+                            .map(|r| r.id.name_lc.to_string())
+                            .collect::<HashSet<String>>()
+                    });
+                    calls_code |= c.args.is_some() || bare_routines.contains(&name);
+                    *out.anywhere.entry(name).or_default() |= c.args.is_some();
+                }
+            }
+        }
+        if let Some(name) = name.filter(|_| calls_code) {
+            // The model unescapes a quoted name's `""`; so must the key.
+            out.runs.insert((
+                format!("{kind:?}").fold_identifier(),
+                name.replace("\"\"", "\"").fold_identifier(),
+            ));
+        }
+    }
+    out
+}
+
+/// Entries whose name al-sem cannot place at all, by folded name: a call may hide there.
+/// Measured, never judged on (`ALSEM_RETAINED_CENSUS=1 alsem graph` prints them).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unplaced {
+    /// With parentheses: no routine and no built-in function has the name.
+    pub calls: BTreeMap<String, usize>,
+    /// Without: no field, variable or control has it either.
+    pub names: BTreeMap<String, usize>,
+}
+
+#[must_use]
+pub(crate) fn unplaced(graph: &ProgramGraph, units: &[&[ParsedUnit]]) -> Unplaced {
+    let mut out = Unplaced::default();
+    let routines: HashSet<&str> = graph.routines.iter().map(|r| &*r.id.name_lc).collect();
+    let mut values: HashSet<&str> = HashSet::new();
+    for o in graph.objects.iter() {
+        values.extend(o.fields.iter().map(|f| &*f.name_lc));
+        values.extend(o.page_controls.iter().map(|c| &*c.name_lc));
+        values.extend(o.dataitems.iter().map(|d| &*d.name_lc));
+    }
+    values.extend(crate::program::model::workspace::SYSTEM_FIELDS.map(|f| f.0));
+    values.extend(["rec", "xrec", "this", "currpage", "currreport"]);
+    let protected: HashSet<String> = graph
+        .objects
+        .iter()
+        .flat_map(|o| o.protected_vars.iter().map(|v| v.0.fold_identifier()))
+        .collect();
+    for (_, o) in units.iter().flat_map(|u| objects(graph, u)) {
+        let variables: HashSet<String> = o
+            .globals
+            .iter()
+            .map(|v| v.name.fold_identifier())
+            .chain(o.declared_calls.iter().map(|c| c.holder.fold_identifier()))
+            .collect();
+        for c in &o.declared_calls {
+            let name = c.name.fold_identifier();
+            if routines.contains(name.as_str())
+                || crate::program::resolve::global_builtins::is_global_builtin(&name)
+            {
+                continue;
+            }
+            if c.args.is_some() {
+                *out.calls.entry(name).or_default() += 1;
+            } else if !(values.contains(name.as_str())
+                || variables.contains(&name)
+                || protected.contains(&name))
+            {
+                *out.names.entry(name).or_default() += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The program's objects by name and number, and its extensions by what they extend.
+struct Names<'g> {
+    by_name: HashMap<(ObjectKind, String), Vec<&'g ObjectNode>>,
+    by_number: HashMap<(ObjectKind, i64), Vec<&'g ObjectNode>>,
+    /// Keyed by the extension's kind.
+    extensions: HashMap<(ObjectKind, String), Vec<&'g ObjectNode>>,
+}
+
+impl<'g> Names<'g> {
+    fn of(graph: &'g ProgramGraph) -> Self {
+        let mut n = Names {
+            by_name: HashMap::new(),
+            by_number: HashMap::new(),
+            extensions: HashMap::new(),
+        };
+        for o in graph.objects.iter() {
+            let kind = o.id.kind;
+            if let Some(base) = &o.extends_target {
+                let base = base.fold_identifier();
+                n.extensions.entry((kind, base)).or_default().push(o);
+                continue;
+            }
+            let name = o.name.fold_identifier();
+            n.by_name.entry((kind, name)).or_default().push(o);
+            if let Some(id) = o.declared_id {
+                n.by_number.entry((kind, id)).or_default().push(o);
+            }
+        }
+        n
+    }
+}
+
+/// Objects to look a name up in; `None` stands for "any".
+type Scope = Option<HashSet<ObjectNodeId>>;
+
+/// The scopes of one object's expressions.
+struct Scopes<'a> {
+    o: &'a ObjectDecl,
+    own: &'a ObjectNodeId,
+    names: &'a Names<'a>,
+    /// The apps the object's app can see.
+    visible: &'a HashSet<AppRef>,
+    this: Scope,
+    records: Scope,
+    bare: Scope,
+    by_receiver: HashMap<String, Scope>,
+}
+
+impl<'a> Scopes<'a> {
+    fn new(
+        o: &'a ObjectDecl,
+        own: &'a ObjectNodeId,
+        names: &'a Names<'a>,
+        visible: &'a HashSet<AppRef>,
+    ) -> Self {
+        let mut s = Scopes {
+            o,
+            own,
+            names,
+            visible,
+            this: None,
+            records: None,
+            bare: None,
+            by_receiver: HashMap::new(),
+        };
+        s.this = s.own_scope();
+        s.records = s.record_scope();
+        s.bare = union([s.this.clone(), s.records.clone()]);
+        s
+    }
+
+    fn of(&mut self, c: &DeclaredCall) -> Option<&HashSet<ObjectNodeId>> {
+        let Some(receiver) = &c.receiver else {
+            return self.bare.as_ref();
+        };
+        let name = unquote_identifier(receiver).fold_identifier();
+        match name.as_str() {
+            "rec" | "xrec" => return self.records.as_ref(),
+            "this" => return self.this.as_ref(),
+            _ => {}
+        }
+        // A request page may declare a variable that hides the object's.
+        let at = c.origin.byte().start;
+        if !matches!(name.as_str(), "currpage" | "currreport")
+            && self.o.request_pages.iter().any(|p| p.byte().contains(&at))
+        {
+            return None;
+        }
+        if !self.by_receiver.contains_key(&name) {
+            let scope = self.receiver_scope(&name);
+            self.by_receiver.insert(name.clone(), scope);
+        }
+        self.by_receiver[&name].as_ref()
+    }
+
+    /// A global variable, or a dataitem or table element by its name.
+    fn receiver_scope(&self, name: &str) -> Scope {
+        if matches!(name, "currpage" | "currreport") {
+            return Some(HashSet::new());
+        }
+        let variables = self
+            .o
+            .globals
+            .iter()
+            .filter(|v| v.name.fold_identifier() == name)
+            .map(|v| self.type_scope(v.ty.as_deref()?));
+        let items = self
+            .o
+            .dataitems
+            .iter()
+            .filter(|(n, _)| n.fold_identifier() == name)
+            .map(|(_, table)| self.extended(ObjectKind::Table, &named(table)));
+        let found: Vec<Scope> = variables.chain(items).collect();
+        if found.is_empty() { None } else { union(found) }
+    }
+
+    fn type_scope(&self, ty: &str) -> Scope {
+        match classify_type_text(ty) {
+            ParsedType::Record { table_ref } => self.extended(ObjectKind::Table, &table_ref),
+            ParsedType::Object { kind, object_ref } => self.extended(kind, &object_ref),
+            _ => None,
+        }
+    }
+
+    /// The object, the one it extends and that one's other extensions.
+    fn own_scope(&self) -> Scope {
+        let mut s = match base_kind(self.own.kind) {
+            Some(base) => self.extended(base, &named(self.o.extends_target.as_deref()?))?,
+            None => self
+                .extended(self.own.kind, &named(&self.o.name))
+                .unwrap_or_default(),
+        };
+        s.insert(self.own.clone());
+        Some(s)
+    }
+
+    /// The tables whose record a bare name or `Rec` may mean.
+    fn record_scope(&self) -> Scope {
+        let o = self.o;
+        let mut found: Vec<Scope> = o
+            .properties
+            .iter()
+            .filter(|p| p.name == "sourcetable" && !p.value.is_empty())
+            .map(|p| p.value.as_str())
+            .chain(o.request_page_tables.iter().map(String::as_str))
+            // As written: a namespace goes before the quotes do.
+            .map(|t| property_object_ref(strip_namespace(t)))
+            .chain(o.dataitems.iter().map(|(_, table)| named(table)))
+            .map(|t| self.extended(ObjectKind::Table, &t))
+            .collect();
+        match o.kind {
+            ObjectKind::Table | ObjectKind::TableExtension => found.push(self.this.clone()),
+            ObjectKind::PageExtension => found.push(self.base_page_records()),
+            // Its columns may stand in the base's dataitems, and its own request page
+            // table is not collected: any table.
+            ObjectKind::ReportExtension => return None,
+            _ => {}
+        }
+        union(found)
+    }
+
+    /// The source table of the extended page; any when al-sem does not know it.
+    fn base_page_records(&self) -> Scope {
+        let base = named(self.o.extends_target.as_deref()?);
+        let pages = self.objects(ObjectKind::Page, &base);
+        if pages.is_empty() || pages.iter().any(|p| p.source_table_unknown) {
+            return None;
+        }
+        union(pages.iter().map(|p| match &p.source_table {
+            Some(t) => self.extended(ObjectKind::Table, t),
+            None => Some(HashSet::new()),
+        }))
+    }
+
+    /// Every object of `kind` the app sees that `r` may name.
+    fn objects(&self, kind: ObjectKind, r: &ObjectRef) -> Vec<&'a ObjectNode> {
+        let found = match r {
+            ObjectRef::Id(n) => self.names.by_number.get(&(kind, *n)),
+            ObjectRef::Name { normalized_lc, .. } => {
+                self.names.by_name.get(&(kind, normalized_lc.clone()))
+            }
+        };
+        found
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|o| self.visible.contains(&o.id.app))
+            .collect()
+    }
+
+    /// [`Self::objects`] and their extensions. `None` when al-sem sees no such object:
+    /// what it declares is not known.
+    fn extended(&self, kind: ObjectKind, r: &ObjectRef) -> Scope {
+        let found = self.objects(kind, r);
+        if found.is_empty() {
+            return None;
+        }
+        let mut out: HashSet<ObjectNodeId> = found.iter().map(|o| o.id.clone()).collect();
+        let extension = match kind {
+            ObjectKind::Table => ObjectKind::TableExtension,
+            ObjectKind::Page => ObjectKind::PageExtension,
+            ObjectKind::Report => ObjectKind::ReportExtension,
+            _ => return Some(out),
+        };
+        for o in &found {
+            // `extends` gives a name, or (allowed too) the number.
+            let keys = [
+                Some(o.name.fold_identifier()),
+                o.declared_id.map(|n| n.to_string()),
+            ];
+            for key in keys.into_iter().flatten() {
+                let extensions = self.names.extensions.get(&(extension, key));
+                out.extend(
+                    extensions
+                        .into_iter()
+                        .flatten()
+                        .filter(|e| self.visible.contains(&e.id.app))
+                        .map(|e| e.id.clone()),
+                );
+            }
+        }
+        Some(out)
+    }
+}
+
+fn base_kind(extension: ObjectKind) -> Option<ObjectKind> {
+    match extension {
+        ObjectKind::TableExtension => Some(ObjectKind::Table),
+        ObjectKind::PageExtension => Some(ObjectKind::Page),
+        ObjectKind::ReportExtension => Some(ObjectKind::Report),
+        _ => None,
+    }
+}
+
+/// The reference an unquoted name makes; a number (`extends 50101`) names by number.
+fn named(name: &str) -> ObjectRef {
+    match name.parse::<i64>() {
+        Ok(n) => ObjectRef::Id(n),
+        Err(_) => ObjectRef::Name {
+            raw: name.to_string(),
+            normalized_lc: name.fold_identifier(),
+        },
+    }
+}
+
+/// Every object in any of `scopes`; any object when one of them is any.
+fn union(scopes: impl IntoIterator<Item = Scope>) -> Scope {
+    scopes.into_iter().try_fold(HashSet::new(), |mut all, s| {
+        all.extend(s?);
+        Some(all)
+    })
+}
+
+#[cfg(test)]
+#[path = "expression_calls_tests.rs"]
+mod tests;

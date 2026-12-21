@@ -2059,6 +2059,7 @@ pub(crate) fn harvest_detector_artifacts(
             &graph,
             &reverse_call_graph,
             &entry_points,
+            &|r| resolved.may_have_unseen_caller(r),
         )
     } else {
         Default::default()
@@ -2695,6 +2696,7 @@ mod tests {
                 background_starts: Default::default(),
                 loaded_only_tables: Default::default(),
                 platform_sites: Default::default(),
+                expression_called: Default::default(),
             }),
             events: Default::default(),
             page_ui_blocked: Default::default(),

@@ -582,6 +582,28 @@ fn d40_blames_an_internal_forwarder_only_when_a_friend_may_call_it() {
     assert_eq!(blamed(Some(ABSENT_FRIEND)).0, vec!["Forward"]);
 }
 
+/// ENG-312: the same when code the parser lost may call it (ENG-593's attribute, whose
+/// recovery drops the routine after it; the subscriber comment lets the lost code run
+/// from other files): that caller is no workspace caller d40 judges.
+#[test]
+fn d40_blames_an_internal_forwarder_lost_code_may_call() {
+    let broken = "codeunit 50759 \"Eng753 Broken\"\n{\n    // [EventSubscriber(\n    [IntegrationEvent(\n#if OLD\n    false, false\n#else\n    true, false\n#endif\n    procedure Gone()\n    begin\n    end;\n}\n";
+    assert!(
+        al_syntax::parse(broken)
+            .recovery
+            .is_some_and(|r| r.lost && r.anywhere),
+        "precondition: lost code that may run from anywhere"
+    );
+    let dir = write_ws(
+        &[("src/Chain.al", FORWARDER), ("src/Broken.al", broken)],
+        None,
+        None,
+    );
+    let m = single_app(dir.path());
+    has_body(&m, "Forward", APP_GUID);
+    assert_eq!(run(&m, D40).0, vec!["Forward"]);
+}
+
 /// The same when `Forward` implements an interface member: an app holding the
 /// interface may be the caller, so the finding stays on `Forward`, with no
 /// friend named.

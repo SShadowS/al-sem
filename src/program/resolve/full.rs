@@ -5334,6 +5334,42 @@ impl ProgramContext {
         });
     }
 
+    /// ENG-312: what expressions outside routines may call. A build that reads no
+    /// dependency tree (`Summary`: single-app, the LSP) has the workspace's expressions
+    /// alone, as it has no dependency call sites. Others read the dependencies' once per
+    /// tier: a name a dependency can see is in the tier, whatever workspace uses it.
+    #[must_use]
+    pub(crate) fn expression_callers(&self) -> crate::program::expression_calls::ExpressionCallers {
+        use crate::program::expression_calls::{ExpressionCallers, expression_calls};
+        let _s = pt::span("resolve", "resolve.expression_callers");
+        let workspace = expression_calls(&self.graph, self.workspace_unit());
+        // Never fill the cell from a build without trees: `Summary` and `OnDemand`
+        // share their tier, and an empty answer would stay.
+        let dependencies = if self.profile.reads_dependency_trees() {
+            let cell = &self.dep_layer.dep_nodes.expression_calls;
+            Arc::clone(cell.get_or_init(|| {
+                self.ensure_dep_bodies();
+                let units = self.dep_bodies().unwrap_or_default();
+                Arc::new(expression_calls(&self.graph, units))
+            }))
+        } else {
+            Arc::default()
+        };
+        ExpressionCallers {
+            workspace,
+            dependencies,
+        }
+    }
+
+    /// The retained census' line for the names in expressions al-sem cannot place (ENG-312).
+    pub(crate) fn print_unplaced_expressions(&self) {
+        let deps = self.dep_bodies().unwrap_or_default();
+        let u =
+            crate::program::expression_calls::unplaced(&self.graph, &[self.workspace_unit(), deps]);
+        eprintln!("[expression-calls] unplaced calls={:?}", u.calls);
+        eprintln!("[expression-calls] unplaced names={:?}", u.names);
+    }
+
     /// Every parsed unit in `snap.apps` order (workspace first, then the
     /// dependency bodies): what `parse_snapshot` would give. Needs `Keep`.
     ///

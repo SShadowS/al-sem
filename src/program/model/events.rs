@@ -107,6 +107,10 @@ pub struct EventGraph {
     pub edges: Vec<EventEdge>,
     /// Code the parser lost, subscribers included (ENG-593).
     pub lost_code: LostCode,
+    /// ENG-312 4b: the objects whose run may evaluate an expression outside a routine
+    /// (folded kind, folded name; an extension's under the object it extends). al-sem
+    /// does not follow those expressions, so such a run is a coverage gap.
+    pub expression_runs: std::collections::BTreeSet<(String, String)>,
 }
 
 /// ENG-593: the source files whose parse has errors. Recovery drops whole
@@ -129,6 +133,13 @@ impl LostCode {
     #[must_use]
     pub fn anywhere(&self) -> bool {
         self.files.iter().any(|f| f.anywhere)
+    }
+
+    /// Whether lost code may call `r`: a `local` routine only from its own object.
+    #[must_use]
+    pub fn may_call(&self, r: &super::workspace::ModelRoutine) -> bool {
+        self.objects.contains(&r.object_id)
+            || (r.access_modifier.as_deref() != Some("local") && self.anywhere())
     }
 
     /// The files to name beside an `unknown`; `None` when nothing was lost.
@@ -936,6 +947,7 @@ pub fn program_event_graph(
             events,
             edges,
             lost_code: LostCode::of(ctx),
+            expression_runs: Default::default(),
         },
         census: c,
         table_events,
