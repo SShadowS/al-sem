@@ -283,6 +283,7 @@ const NOT_SWITCHES: &[(&[&str], &str)] = &[
             "ALSEM_RETAINED_CENSUS",
             "ALSEM_SUMMARIES_CENSUS",
             "ALSEM_TXSPAN_CENSUS",
+            "ALSEM_TXSPAN_ONCE",
             "ALSEM_UNCERTAINTY_CENSUS",
             "ALSEM_CONES_SCHEDULE_FILE",
             "ALSEM_TRACE_FILE",
