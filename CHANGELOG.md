@@ -57,6 +57,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `SetAutoCalcFields` (ENG-346) or a FlowField bound to a page control (ENG-847),
   temporary records d1 and d33 take as physical (ENG-848), and d3 counting only the fields
   a routine reads of a `var` record it hands back to its callers (ENG-849).
+- Six of the pinned baseline workspace's rendering goldens (two routines' digest summary, explain
+  and query effects; new blobs in the private store, their six lines in
+  `tests/cli-output-goldens/cdo.manifest`) and the two frozen L4 digests are re-minted: a page
+  a routine runs now brings its parts' triggers, so one more dependency
+  table is written (an Insert in a chart part's `OnOpenPage`, behind a page run shown as the
+  host page's part), three more dependency events are raised, and one table is reached sooner
+  through a FactBox part. Two of the events were read to their part in Microsoft's source;
+  the third is bounded, not traced: the two models differ only by part edges, so whatever the
+  head newly reaches comes through one.
 - The resolver's read facade has a new query, `object_ref_candidates` (the candidates
   `resolve_object_ref` chose among); `FACADE_VERSION` is 7.
 
