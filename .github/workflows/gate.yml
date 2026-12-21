@@ -118,6 +118,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           save-if: false
+          # TLS-442: the entry ci.yml's `gate-cache` job saves on each push to master (this
+          # job id alone named a key no master workflow ever saved: a cold dependency build).
+          shared-key: gate-task-lint
 
       - name: ci-steps task-lint
         env:
