@@ -129,6 +129,28 @@ fn round_trip_model(label: &str, model: &Model) -> (Vec<String>, usize) {
 /// Every `{selector, stableId}` pair written anywhere in the JSON files
 /// under `dir` (recursively).
 fn golden_selectors(dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
+    let mut texts = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == "json")
+                && let Ok(text) = std::fs::read_to_string(&p)
+            {
+                texts.push(text);
+            }
+        }
+    }
+    selectors_in(texts)
+}
+
+/// Every `{selector, stableId}` pair written anywhere in the JSON `texts`.
+fn selectors_in(texts: impl IntoIterator<Item = String>) -> BTreeMap<String, BTreeSet<String>> {
     fn walk(v: &Value, out: &mut BTreeMap<String, BTreeSet<String>>) {
         match v {
             Value::Object(m) => {
@@ -150,21 +172,9 @@ fn golden_selectors(dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
         }
     }
     let mut out = BTreeMap::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "json")
-                && let Ok(text) = std::fs::read_to_string(&p)
-                && let Ok(v) = serde_json::from_str::<Value>(&text)
-            {
-                walk(&v, &mut out);
-            }
+    for text in texts {
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            walk(&v, &mut out);
         }
     }
     out
@@ -327,9 +337,18 @@ pub(crate) fn cdo_round_trip(ws: &Path) {
         }
     }
     assert!(members > 100, "CDO holds many member triggers ({members})");
-    let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli-output-goldens/cdo");
+    // ⟨TLS-449⟩ The CDO goldens live in the private store, named by the
+    // committed manifest; an ungated run without the store checks none.
+    let mut texts = Vec::new();
+    let store = crate::cdo_goldens::Store::open(ws, false);
+    for (name, text) in store.iter().flat_map(|s| s.json_goldens()) {
+        match text {
+            Ok(t) => texts.push(t),
+            Err(e) => failures.push(format!("CDO golden {name}: {e}")),
+        }
+    }
     let mut checked = 0usize;
-    for (id, selectors) in golden_selectors(&goldens) {
+    for (id, selectors) in selectors_in(texts) {
         if !model
             .workspace
             .routines

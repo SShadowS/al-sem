@@ -177,7 +177,7 @@ GATE_ENV_PREFIXES = ("ALSEM_BUILD_HOST_", "ALSEM_GH_GATE_", "ALSEM_IR_CACHE", "A
 # (its prefix classifies it too). A test hook (cdo-slot's `# test-hooks:` line), so land refuses it.
 # ALSEM_DO_WS_ROOT (TLS-413): where scripts/do-ws looks for the live DO checkout; a test hook (its
 # `# test-hooks:` line), so land refuses it. No gate runs do-ws.
-GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "ALSEM_DO_WS_ROOT", "CARGO_TARGET_DIR", "CDO_SLOT_TEST_GIT_TIMEOUT_S",
+GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "ALSEM_CDO_GOLDENS", "ALSEM_DO_WS_ROOT", "CARGO_TARGET_DIR", "CDO_SLOT_TEST_GIT_TIMEOUT_S",
                   "CDO_SPEED_BUILD_LOCK_WAIT_S",
                   "CDO_SPEED_COOL_C", "CDO_SPEED_COOL_WAIT_S", "CI_STEPS_BUILD_LOCK_WAIT_S",
                   "DO_WS", "ENFORCE_CDO_WS", "FLOW_LOG", "GITHUB_ACTIONS", "MERGE_WARM_GRAMMAR",

@@ -19231,3 +19231,121 @@ fn locale_check_takes_its_target_from_the_objects_it_compiled() {
         "{text}"
     );
 }
+
+/// ⟨TLS-449⟩ cdo-gate FAILS, before cargo runs, when the output phase is to run and the
+/// private CDO goldens are not all there: no store, a blob the manifest names missing, or a
+/// blob whose bytes changed; and on the real rule (this tree's manifest, the store at
+/// ALSEM_CDO_GOLDENS) too. A subset without the output phase checks no store. Breaks
+/// (/work/.al-sem/tools-notes/tls449/proofs.md): skip the check -> every refusal row fails.
+#[cfg(unix)]
+#[test]
+fn cdo_gate_fails_without_the_private_cdo_goldens() {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = tempfile::tempdir().unwrap();
+    let calls = stub.path().join("calls");
+    std::fs::write(
+        stub.path().join("cargo"),
+        format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 0\n", calls.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        stub.path().join("cargo"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let blob = "a golden\n";
+    let hash: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(blob.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let gate = |only: &str, env: &[(&str, &str)]| {
+        let mut base = crate::clean_env::command("bash");
+        let cmd = crate::cdo_slot::owned(&mut base);
+        cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+            .args(["--only", only])
+            .arg(ws.path())
+            .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    stub.path().display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("HOME", stub.path())
+            .env("CARGO_TARGET_DIR", target.path())
+            .env("CDO_SLOT_DIR", target.path().join("slot"))
+            .env("CDO_SLOT_MEM_MIN_GB", "0")
+            .env("CDO_PRESUBMIT_DIR", target.path().join("presubmit"))
+            .env("CDO_PASS_DIR", target.path().join("pass"))
+            .env("ALSEM_IR_CACHE", "off");
+        for (k, v) in env {
+            if v.is_empty() {
+                cmd.env_remove(k);
+            } else {
+                cmd.env(k, v);
+            }
+        }
+        let out = cmd.output().unwrap();
+        (
+            out.status.code(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let s = store.path().to_str().unwrap();
+    let refused = |env: &[(&str, &str)], why: &str| {
+        let (code, text) = gate("output", env);
+        assert_eq!(code, Some(1), "{why}: {text}");
+        assert!(
+            text.contains("cdo-gate: FAILED: the private CDO goldens: ") && text.contains(why),
+            "{why}: {text}"
+        );
+        assert!(!calls.exists(), "cargo ran: {text}");
+    };
+    // The stand-in store's manifest, but no store.
+    // No newline after the last line: it is checked all the same.
+    std::fs::write(store.path().join("manifest"), format!("{hash}  a.txt")).unwrap();
+    refused(&[("CDO_GATE_TEST_GOLDENS", s)], "no private CDO goldens at");
+    std::fs::create_dir(store.path().join("blobs")).unwrap();
+    refused(&[("CDO_GATE_TEST_GOLDENS", s)], "a.txt: no blob");
+    std::fs::write(store.path().join("blobs").join(&hash), "changed\n").unwrap();
+    refused(&[("CDO_GATE_TEST_GOLDENS", s)], "does not hash to its name");
+    // The real rule: this tree's manifest against an empty store.
+    let empty = tempfile::tempdir().unwrap();
+    std::fs::create_dir(empty.path().join("blobs")).unwrap();
+    refused(
+        &[
+            ("CDO_GATE_TEST_GOLDENS", ""),
+            ("ALSEM_CDO_GOLDENS", empty.path().to_str().unwrap()),
+        ],
+        ": no blob ",
+    );
+    // A whole store passes the check; a subset without output checks none.
+    std::fs::write(store.path().join("blobs").join(&hash), blob).unwrap();
+    for (only, env) in [
+        ("output", vec![("CDO_GATE_TEST_GOLDENS", s)]),
+        ("harness", vec![]),
+    ] {
+        let (_, text) = gate(only, &env);
+        assert!(
+            !text.contains("FAILED: the private CDO goldens"),
+            "{only}: {text}"
+        );
+        assert_eq!(
+            text.contains(&format!("cdo-gate: private CDO goldens: {s}")),
+            only == "output",
+            "{only}: {text}"
+        );
+    }
+}

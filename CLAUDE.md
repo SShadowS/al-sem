@@ -1081,6 +1081,13 @@ metric-definition change is never stat-juked.
   Inspect the diff is intended before committing. Manifest "matrix" oracles hold
   Rust-owned numbers; update them to the current Rust value when the engine intentionally
   improves.
+- **The CDO rendering goldens are never in the repo (TLS-449).** They are blobs named by
+  their sha256 in a private store outside any git tree (`ALSEM_CDO_GOLDENS`, else
+  `<the CDO workspace's checkout>.private-goldens/cli-output/cdo`); the repo keeps only
+  `tests/cli-output-goldens/cdo.manifest`. A re-mint (`REGEN_TEMP_GOLDENS=1` with `CDO_WS`)
+  writes new blobs and a manifest diff; never add a file under `tests/cli-output-goldens/cdo/`
+  (privacy-scan refuses it), and seed a new host's store from an existing one (blobs are
+  never deleted).
 - **One change moves SEVERAL golden families — regen and run them together, never
   one at a time.** A change anywhere under `src/engine/`, `crates/al-syntax/src/`,
   `tests/r0-corpus/` (fixtures), `tests/fixtures/`, or any golden/vector dir can

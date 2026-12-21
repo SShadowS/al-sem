@@ -28,6 +28,9 @@ The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bd
           that decodes as CBOR completely is scanned instead (TLS-441): every text
           string and map key by the rules above, all of them one block for `count`; a hit
           names the file and the decoded path. A number in an integer field is no text.
+  goldens an added or changed file under tests/cli-output-goldens/cdo/ (TLS-449): the CDO
+          rendering goldens live in the private store, named by the committed
+          tests/cli-output-goldens/cdo.manifest (tests/common/cdo_goldens.rs)
 
 Every private name and path lives in the privacy folder, never in this public script:
   partners.txt  partner names
@@ -82,6 +85,7 @@ ALLOWED_NUM_RES = [
 NUM_RE = re.compile(r'\d')
 
 
+PRIVATE_GOLDENS = "tests/cli-output-goldens/cdo/"  # TLS-449: never in the repo
 CBOR_MAX = 64 << 20  # a decoded golden larger than this stays refused
 # Text no golden holds, which could hide other text from the rules (UTF-16's NULs, say).
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -424,6 +428,11 @@ def main(argv):
             if status and status[0] != "D":
                 path_hits(f"commit {short} {name}", name)
                 added.add(name)
+                # ⟨TLS-449⟩ The CDO rendering goldens live in the private store only.
+                # Any case (CDO/ checks out into cdo/ on Windows and macOS), and the bare
+                # name too (a file or link committed as .../cdo itself).
+                if (name.lower() + "/").startswith(PRIVATE_GOLDENS):
+                    hits.append(f"commit {short}: goldens (a private CDO golden in the repo: {name})")
         # ⟨TLS-441⟩ Binary files by their exact names (numstat's `-\t-`), never parsed from the
         # patch's `Binary files a/x and b/y differ` line, which a name holding " and " splits
         # wrongly. Every added or changed CBOR golden is decoded, binary to git or not.
