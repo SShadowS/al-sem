@@ -346,6 +346,8 @@ mod cli_eng804_d10_own_order;
 mod cli_eng80_error_scope;
 mod cli_eng837_page_events;
 mod cli_eng871_not_reported;
+mod cli_eng871_one_key;
+mod cli_eng871_writes_unseen;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;
 mod cli_escaped_object_names;

@@ -7,11 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added (ENG-871: `alsem analyze` says what d10 left to its opt-in id)
+### Changed (ENG-871: d10 on another app's table has its own opt-in id)
 
-- When `d10-self-modifying-loop` leaves writes to `d10-key-unknown`, which is not in the default
-  set, the run now says how many in one line, so that output without them does not look complete.
-  The count follows `--scope`. Nothing is said when none was left out or the opt-in id runs too.
+- `d10-self-modifying-loop` no longer reports a write whose only ground is that the engine cannot
+  see all code that runs on the record's table, mostly because the table belongs to another app.
+  Those findings are now `d10-writes-unseen`, which is not in the default set. Run it with
+  `--detector d10-writes-unseen`. Their fingerprints change, since a fingerprint holds the detector
+  id; a baseline entry or suppression for one of them has to be renewed.
+- A field the engine read a write to is judged first. When the key is known, a loop that changes a
+  field of it, a primary key field or a field that `ModifyAll` filters on stays in the default id on
+  such a table too. Its text now names that field, and says that more fields may change. Its
+  fingerprint is the same.
+- A `Validate` of a field in a trigger or subscriber now counts as a write to that field. So a
+  `Delete` whose `OnDelete` validates a field of the walked key is reported, as one that assigns it
+  already was.
+- When more than one key is possible (several keys start with the `SetCurrentKey` fields, or the key
+  is set in a branch or after the loop), d10 says that the field is in "a key the loop may walk". It
+  used to say "the key the loop walks".
+- A loop whose key is not known keeps the id it had. No finding is lost and none is reported
+  under two ids.
+- Docs: d10 skips temporary records because judging them has so far given almost only false
+  findings, not because such a loop is safe there. Business Central skips and repeats rows of a
+  temporary record in the same way (measured on BC 28.4).
+
+### Added (ENG-871: `alsem analyze` says what d10 left to its opt-in ids)
+
+- When `d10-self-modifying-loop` leaves writes to `d10-key-unknown` or `d10-writes-unseen`, which
+  are not in the default set, the run now says how many in one line, so that output without them
+  does not look complete. The count follows `--scope`. Nothing is said when none was left out or
+  the opt-in ids run too.
 - The line is in every format: a diagnostic in JSON and in the plain terminal, a
   `toolExecutionNotifications` note in SARIF, a line in HTML, the PR summary and `--group-by`. Exit
   codes and findings do not change.

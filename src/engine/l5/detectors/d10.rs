@@ -8,10 +8,9 @@
 //!
 //! Within-detector sort by `compareStrings(a.id, b.id)` (byte order).
 //!
-//! G-13: ops whose record is `Known(true)` TEMPORARY are skipped — an
-//! in-memory cursor self-modify is safe (cursor corruption only applies to
-//! physical SQL cursors). Mirrors the d33 temp gate. Physical/Unknown keep
-//! firing (suppression-direction safe).
+//! G-13: ops whose record is `Known(true)` TEMPORARY are skipped, though BC skips or repeats rows
+//! of a temporary record just as of a real one (measured on BC 28.4, all ten shapes tried): judging
+//! them has so far given almost only false findings (ENG-929). Physical/Unknown keep firing.
 //!
 //! ENG-720 (CentralGauge Q-6): only the writes that move the record in the loop's order fire,
 //! as measured on BC 28.4 Linux (/work/.al-sem/engine-notes/eng720/probe/RESULTS.md; to be
@@ -21,9 +20,9 @@
 //! only leaves the filter, `Delete`, and `ModifyAll` of a plain field are safe and do not fire.
 //! Whatever the engine cannot see keeps the old firing: the key of a parameter, global or
 //! implicit `Rec` the routine does not set itself (the caller's; ENG-804), a record passed by `var` to a call or copied, writes inside a
-//! `with`, and every effect of a dependency table (its triggers and subscribers are no edge of the
-//! model) or of a trigger or subscriber that calls out or changes the record beyond assignments
-//! ([`Risk::KeyUnknown`], [`Risk::WritesUnknown`]). `Modify` also sets the system fields
+//! `with`, and every effect of a trigger or subscriber that calls out or changes the record beyond
+//! assignments ([`Risk::KeyUnknown`], [`Risk::WritesUnknown`]). A dependency table's triggers and
+//! subscribers are no edge of the model (ENG-871, below). `Modify` also sets the system fields
 //! `SystemModifiedAt`/`SystemModifiedBy`, which a key may name. A loop body that re-reads,
 //! re-filters or advances its own record keeps firing ([`Risk::Repositions`], ENG-726).
 //!
@@ -41,11 +40,22 @@
 //! field, not only a key's (eng736/probe K1), so a written field outside every declared key proves
 //! nothing on its own.
 //!
-//! ENG-833: a finding whose walked key or direction is unknown ([`Risk::order_unknown`]) has its own
+//! ENG-833: a finding whose walked key or direction is unknown ([`Risk::detector`]) has its own
 //! opt-in id, `d10-key-unknown`: it says what the engine cannot see, not that a row moves. The
 //! default id counts them as `keyUnknownOptIn`. One where the routine itself assigns or
 //! validates a primary-key field of the record in the loop stays in the default id: every key ends
 //! with the primary key ([`writes_primary_key`]). Reading the unknown keys is ENG-834.
+//!
+//! ENG-871: a finding whose only ground is code the engine cannot see on the record's table
+//! ([`effects_unseen`]: the table belongs to another app, mostly) has the opt-in id
+//! `d10-writes-unseen`. A field the engine read a write to is judged first, so a loop that changes a
+//! field of the key it walks stays in the default id, and its text says that more may change. On
+//! another app's table a workspace subscriber that does more than write a field (it calls, or
+//! re-keys the record) names no field, so it does not keep the default; on a workspace table it
+//! does, as before. One write gives one finding, by the first that holds: `Rename`, `DeleteAll` or a
+//! loop that re-positions its record; `ModifyAll` of a filter field; a key or direction that is not
+//! known (ENG-833); a loop body that resets or copies the record; a write read that moves the row;
+//! code that is not seen. Reading that code is ENG-793.
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -69,6 +79,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub(crate) const DETECTOR: &str = "d10-self-modifying-loop";
 /// ENG-833: the opt-in id for the loops whose key the engine cannot see.
 pub(crate) const KEY_UNKNOWN: &str = "d10-key-unknown";
+/// ENG-871: the opt-in id for the writes that may run code the engine cannot see.
+pub(crate) const WRITES_UNSEEN: &str = "d10-writes-unseen";
 
 // Rename moves the driving record to a new key, the strongest self-modify.
 const MUTATING_OPS: &[&str] = &[
@@ -104,6 +116,9 @@ enum Risk {
     Repositions(String),
     /// The engine cannot see which fields change.
     WritesUnknown(&'static str),
+    /// The same, only because code on the record's table is not seen ([`effects_unseen`]): no write
+    /// that was read moves the row.
+    CodeUnseen(&'static str),
     /// ENG-727: another variable on the loop's current row changes a field of the key the loop
     /// walks, or renames the row (`field` empty) ([`moved_by_other`]).
     MovedByOther {
@@ -118,15 +133,48 @@ enum Risk {
 }
 
 impl Risk {
-    /// ENG-833: whether the finding says what the engine cannot see of the loop's order, not that a
-    /// row moves: the opt-in id's.
-    fn order_unknown(&self) -> bool {
-        matches!(self, Risk::KeyUnknown(_) | Risk::DirectionUnknown { .. })
+    /// The detector id that reports it. A finding that says what the engine cannot see, not that a
+    /// row moves, has an opt-in one: of the loop's order (ENG-833), or of the code that runs
+    /// (ENG-871).
+    fn detector(&self) -> &'static str {
+        match self {
+            Risk::KeyUnknown(_) | Risk::DirectionUnknown { .. } => KEY_UNKNOWN,
+            Risk::CodeUnseen(_) => WRITES_UNSEEN,
+            _ => DETECTOR,
+        }
     }
 
-    fn root_cause(&self, routine: &str, op: &str, var: &str) -> String {
+    /// Whether it names a field the write was read to change.
+    fn names_a_write(&self) -> bool {
+        matches!(
+            self,
+            Risk::KeyField(_) | Risk::PrimaryKey(_) | Risk::ModifyAllFiltered(_)
+        )
+    }
+
+    /// `one_key`: [`watches_one_key`]; without it the text says no more than that the loop may walk
+    /// a key with the changed field.
+    fn root_cause(&self, routine: &str, op: &str, var: &str, one_key: bool) -> String {
         let safe = "a field that only leaves the loop's filter is safe";
         match self {
+            Risk::KeyField(f) if !one_key => format!(
+                "{routine} runs {op} on the iterating record {var} inside its own loop after \
+                 changing {f}, a field of a key the loop may walk: if it walks that key, Next() \
+                 continues from the record's new position, so rows are skipped or visited again \
+                 ({safe})."
+            ),
+            Risk::MovedByOther { driver, field } if !field.is_empty() && !one_key => format!(
+                "{routine} runs {op} on {var} after changing {field}, a field of a key the loop \
+                 over {driver} may walk, and {var} holds the record {driver} stands on: if it \
+                 walks that key, Next() continues from {driver}'s old values, so the loop can \
+                 meet the same record again, and may not end ({safe})."
+            ),
+            Risk::DirectionUnknown { driver, field } if !one_key => format!(
+                "{routine} runs {op} on {var} after changing {field}, a field of a key the loop \
+                 over {driver} may walk, and {var} holds the record {driver} stands on, but the \
+                 engine cannot see the loop's direction: if the change moves the record ahead, \
+                 the loop can meet it again, and may not end."
+            ),
             Risk::KeyField(f) => format!(
                 "{routine} runs {op} on the iterating record {var} inside its own loop after \
                  changing {f}, a field of the key the loop walks: Next() continues from the \
@@ -160,7 +208,7 @@ impl Risk {
                  engine cannot see which key the loop walks ({why}): a change to a field of \
                  that key makes Next() skip rows or visit them again ({safe})."
             ),
-            Risk::WritesUnknown(why) => format!(
+            Risk::WritesUnknown(why) | Risk::CodeUnseen(why) => format!(
                 "{routine} runs {op} on the iterating record {var} inside its own loop, and the \
                  engine cannot see which fields change ({why}): a change to a field of the key \
                  the loop walks makes Next() skip rows or visit them again ({safe})."
@@ -220,6 +268,9 @@ fn field_id(table: &ModelTable, text: &str) -> Option<String> {
         dot.and_then(|i| find(&t[i + 1..]))
     })
 }
+
+/// Changed fields: (field id, the name as written).
+type FieldNames = Vec<(String, String)>;
 
 /// What d10 reads of the model besides the routine (ENG-720).
 struct Cx<'m> {
@@ -614,6 +665,55 @@ fn watched_set(
     Ok(out)
 }
 
+/// Whether [`watched_set`] holds one key only, so that a finding may say "the key the loop walks"
+/// (ENG-871): no `SetCurrentKey` on `var` in the routine (the primary key), or every one of them
+/// starts the same single key of the table, one runs before the loop at `at` on every path, and no
+/// `Reset` comes after it. Only the text depends on it.
+fn watches_one_key(r: &ModelRoutine, var: &str, table: &ModelTable, at: &PAnchor) -> bool {
+    let ops = |name: &'static str| {
+        r.record_operations
+            .iter()
+            .filter(move |o| o.op == name && field_key(&o.record_variable_name) == var)
+    };
+    let mut keys: BTreeSet<Vec<String>> = BTreeSet::new();
+    for o in ops("SetCurrentKey") {
+        let args: Option<Vec<String>> = o
+            .field_arguments
+            .iter()
+            .flatten()
+            .map(|a| field_id(table, a))
+            .collect();
+        let Some(args) = args else { return false };
+        let started: Vec<Vec<String>> = table
+            .keys
+            .iter()
+            .filter_map(|k| k.resolved())
+            .map(|m| m.into_iter().map(str::to_string).collect::<Vec<_>>())
+            .filter(|m| m.starts_with(&args))
+            .collect();
+        if started.is_empty() {
+            keys.insert(args);
+        }
+        keys.extend(started);
+    }
+    if keys.is_empty() {
+        return true;
+    }
+    let Some(tree) = r.statement_tree.as_deref() else {
+        return false;
+    };
+    let start = |a: &PAnchor| (a.start_line, a.start_column);
+    let set = ops("SetCurrentKey")
+        .filter(|o| {
+            start(&o.source_anchor) < start(at)
+                && !in_an_arm(tree, &o.id)
+                && !may_be_skipped(tree, start(&o.source_anchor), start(at))
+        })
+        .map(|o| start(&o.source_anchor))
+        .max();
+    keys.len() == 1 && set.is_some_and(|set| ops("Reset").all(|o| start(&o.source_anchor) < set))
+}
+
 /// ENG-804: `Ok` when the routine itself sets the order of `var`, a record that is not its own local
 /// (a parameter, a global, the implicit `Rec`), before the loop at `at`: one `Reset` or
 /// `SetCurrentKey` on it comes before the loop on every path (no branch, case arm, loop body or
@@ -973,8 +1073,9 @@ fn filter_fields(
 
 /// The fields the triggers and subscribers that `op` runs write on its record (ENG-720: an
 /// `OnValidate` in the table or an extension, `OnBefore/AfterValidateEvent`, `OnModify`,
-/// `OnBeforeModifyEvent`), as field ids. `Err` when one may change anything: code the engine
-/// cannot see ([`effects_unseen`]), a call inside it, a record operation on the record other than a
+/// `OnBeforeModifyEvent`), as field ids, and why code the engine cannot see may write more
+/// ([`effects_unseen`]). `Err` when one of a workspace table may change anything (another app's
+/// table is not seen anyway, ENG-871): a call inside it, a record operation on the record other than a
 /// read-only one (`Validate(Other, ..)`, `Init`, `TransferFields`, `Get`: review r1 Opus P1-1),
 /// a whole-record assignment, a `with`, a target with no body. Writes count on any record
 /// variable of the table (the record parameter may have any name, the implicit `Rec` a reserved
@@ -984,26 +1085,32 @@ fn effect_writes(
     r: &ModelRoutine,
     op: &ModelRecordOperation,
     table: &ModelTable,
-) -> Result<BTreeSet<String>, &'static str> {
-    let (writes, unread) = effect_writes_seen(cx, r, op, table);
-    unread.map_or(Ok(writes), Err)
+) -> Result<(BTreeSet<String>, Option<&'static str>), &'static str> {
+    let (writes, unseen, unread) = effect_writes_seen(cx, r, op, table);
+    let own = cx.model.role_of_app(&table.app_guid) == crate::program::model::role::Role::Primary;
+    match unread {
+        Some(why) if own => Err(why),
+        _ => Ok((writes, unseen)),
+    }
 }
 
-/// [`effect_writes`]'s reading, kept apart: the writes it sees, and the first reason there may be
-/// more. A `Delete` counts the ones it sees even then (ENG-736: an `OnDelete` that writes a key
-/// field and then calls `DeleteLines()`).
+/// [`effect_writes`]'s reading, kept apart: the writes it sees, why code on the table may not be
+/// seen ([`effects_unseen`]), and the first reason the code it does see may write more. A `Delete`
+/// counts the writes it sees even then (ENG-736: an `OnDelete` that writes a key field and then
+/// calls `DeleteLines()`).
 fn effect_writes_seen(
     cx: &Cx<'_>,
     r: &ModelRoutine,
     op: &ModelRecordOperation,
     table: &ModelTable,
-) -> (BTreeSet<String>, Option<&'static str>) {
-    let mut unread = effects_unseen(cx, table);
+) -> (BTreeSet<String>, Option<&'static str>, Option<&'static str>) {
+    let unseen = effects_unseen(cx, table);
+    let mut unread = None;
     // ENG-835: a routine whose calls the model does not keep is dependency code, which can name
     // only its own app's tables and those of its dependencies, never the primary app's, so
     // `effects_unseen` already says the effects are not read.
     debug_assert!(
-        cx.model.calls.keeps(r) || unread.is_some(),
+        cx.model.calls.keeps(r) || unseen.is_some(),
         "a not-kept routine writes a table whose effects read as seen"
     );
     let mut out = BTreeSet::new();
@@ -1041,13 +1148,19 @@ fn effect_writes_seen(
             })
             .map(|rv| field_key(&rv.name))
             .collect();
-        if t.record_operations.iter().any(|o| {
+        for o in t.record_operations.iter().filter(|o| {
             of_table.contains(&field_key(&o.record_variable_name))
                 && !READ_ONLY_RECORD_METHODS.contains(&o.op.fold_identifier().as_str())
         }) {
             unread = unread.or(Some(
                 "a trigger or subscriber it runs changes the record beyond assignments",
             ));
+            // ENG-871 (review): what `Validate` runs may write more, but its own field is read.
+            if o.op == "Validate"
+                && let Some(f) = o.field_arguments.as_ref().and_then(|a| a.first())
+            {
+                out.extend(field_id(table, f));
+            }
         }
         if t.var_assignments
             .iter()
@@ -1074,7 +1187,7 @@ fn effect_writes_seen(
             }
         }
     }
-    (out, unread)
+    (out, unseen, unread)
 }
 
 /// Whether the statement `n` holds the source position `at`.
@@ -1142,12 +1255,7 @@ fn may_be_skipped(n: &PCFNNode, p: (u32, u32), at: (u32, u32)) -> bool {
 /// The fields `r` assigns on `var` between the last operation that loads it before the loop at
 /// `scope` and that loop, on every path to it: they move the record as a change in the loop does
 /// (eng736/probe D8).
-fn changed_before(
-    r: &ModelRoutine,
-    var: &str,
-    table: &ModelTable,
-    scope: &PAnchor,
-) -> Vec<(String, String)> {
+fn changed_before(r: &ModelRoutine, var: &str, table: &ModelTable, scope: &PAnchor) -> FieldNames {
     let start = |a: &PAnchor| (a.start_line, a.start_column);
     let at = start(scope);
     let loaded = r
@@ -1331,14 +1439,15 @@ fn only_deletes(
 /// The fields the loop body (`scope`) changes on `var`, as (field id, name as written): its
 /// assignments (direct or through the implicit record), each `Validate`'s field, and the writes
 /// of the triggers and subscribers its `Validate`/`Modify`/`ModifyAll` run. `Err` when the engine
-/// cannot see them all.
+/// cannot see them all. When that is only because code on the table is not seen, the fields it did
+/// read, and why there may be more (ENG-871).
 fn changed_fields(
     cx: &Cx<'_>,
     r: &ModelRoutine,
     var: &str,
     table: &ModelTable,
     scope: &PAnchor,
-) -> Result<Vec<(String, String)>, &'static str> {
+) -> Result<(FieldNames, Option<&'static str>), &'static str> {
     if r.names_opaque {
         return Err("the routine uses `with`");
     }
@@ -1350,7 +1459,8 @@ fn changed_fields(
     {
         return Err("the record is assigned as a whole");
     }
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut unseen = None;
+    let mut out = FieldNames::new();
     let mut push = |id: String, name: &str| {
         if !out.iter().any(|(i, _)| *i == id) {
             out.push((id, name.to_string()));
@@ -1403,7 +1513,9 @@ fn changed_fields(
             _ => {}
         }
         if matches!(o.op.as_str(), "Validate" | "Modify" | "ModifyAll") {
-            for id in effect_writes(cx, r, o, table)? {
+            let (writes, why) = effect_writes(cx, r, o, table)?;
+            unseen = unseen.or(why);
+            for id in writes {
                 let name = table.field_name(&id).unwrap_or(&id).to_string();
                 push(id, &name);
             }
@@ -1415,7 +1527,7 @@ fn changed_fields(
             }
         }
     }
-    Ok(out)
+    Ok((out, unseen))
 }
 
 /// Whether the `Next` `op` is `lp`'s own step: it stands in `lp`'s condition, not in the condition
@@ -1512,7 +1624,7 @@ fn risk_of(
         }
         // What the triggers and subscribers it runs write on every row, and the system fields:
         // a filter field (review r1, Opus P2-2) or a key field.
-        let mut writes = match effect_writes(cx, r, op, table) {
+        let (mut writes, unseen) = match effect_writes(cx, r, op, table) {
             Ok(w) => w,
             Err(why) => return Some(Risk::WritesUnknown(why)),
         };
@@ -1524,7 +1636,8 @@ fn risk_of(
         return writes
             .iter()
             .find(|id| watched.contains(*id))
-            .map(|id| Risk::KeyField(name(id)));
+            .map(|id| Risk::KeyField(name(id)))
+            .or(unseen.map(Risk::CodeUnseen));
     }
     // `Modify` / `Validate` / `Delete`.
     if op.op == "Delete" && only_deletes(cx, r, var, table, op) {
@@ -1537,7 +1650,7 @@ fn risk_of(
         }
         Err(why) => return Some(Risk::KeyUnknown(why)),
     };
-    let mut changed = match changed_fields(cx, r, var, table, scope) {
+    let (mut changed, unseen) = match changed_fields(cx, r, var, table, scope) {
         Ok(c) => c,
         Err(why) => return Some(Risk::WritesUnknown(why)),
     };
@@ -1559,6 +1672,7 @@ fn risk_of(
         .iter()
         .find(|(id, _)| watched.contains(id))
         .map(|(_, name)| Risk::KeyField(name.clone()))
+        .or(unseen.map(Risk::CodeUnseen))
 }
 
 /// Whether `r` itself writes a primary-key field of `var` inside `scope`, by assignment or
@@ -1969,7 +2083,7 @@ fn moved_by_other(
     })
 }
 
-/// Every risk but [`Risk::order_unknown`]'s.
+/// Every risk that has no opt-in id ([`Risk::detector`]).
 pub fn detect_d10(
     resolved: &Model,
     ctx: &DetectorContext,
@@ -1977,7 +2091,7 @@ pub fn detect_d10(
     detect(resolved, ctx, DETECTOR)
 }
 
-/// ENG-833: only [`Risk::order_unknown`]'s.
+/// ENG-833: only the risks of the loop's unknown order.
 pub fn detect_d10_key_unknown(
     resolved: &Model,
     ctx: &DetectorContext,
@@ -1985,24 +2099,51 @@ pub fn detect_d10_key_unknown(
     detect(resolved, ctx, KEY_UNKNOWN)
 }
 
-/// ENG-871: the run's line on what the default id left to the opt-in one.
+/// ENG-871: only [`Risk::CodeUnseen`]'s.
+pub fn detect_d10_writes_unseen(
+    resolved: &Model,
+    ctx: &DetectorContext,
+) -> Result<DetectorOutput, DetectorError> {
+    detect(resolved, ctx, WRITES_UNSEEN)
+}
+
+/// ENG-871: the run's line on what the default id left to the opt-in ones.
 pub(crate) fn not_reported_line(left_out: &[NotReported]) -> String {
     let n = left_out.len();
     let s = if n == 1 { "" } else { "s" };
+    let why: Vec<String> = [
+        (
+            KEY_UNKNOWN,
+            "which key the loop walks, or in which direction",
+        ),
+        (
+            WRITES_UNSEEN,
+            "all code that runs on the record's table, mostly another app's",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(id, unseen)| {
+        let n = left_out.iter().filter(|r| r.opt_in == Some(id)).count();
+        (n > 0).then(|| {
+            format!("{n} where the engine cannot see {unseen} (--detector {id} lists them)")
+        })
+    })
+    .collect();
     format!(
-        "{DETECTOR}: {n} write{s} to a loop's own record not reported, because the engine cannot see \
-         which key the loop walks: rows may be skipped or visited again there. --detector \
-         {KEY_UNKNOWN} lists them."
+        "{DETECTOR}: {n} write{s} to the row a loop stands on not reported, where rows may be \
+         skipped or visited again: {}.",
+        why.join("; ")
     )
 }
 
-/// Both ids judge the same writes; each reports its own and counts the other's as a skip.
+/// All three ids judge the same writes; each reports its own and counts the others' as skips.
 fn detect(
     resolved: &Model,
     ctx: &DetectorContext,
     detector: &'static str,
 ) -> Result<DetectorOutput, DetectorError> {
     let mut skipped_other_id = 0u64;
+    let mut skipped_writes_unseen = 0u64;
     let mut not_reported: Vec<NotReported> = Vec::new();
     let ws = &resolved.workspace;
     let fp_index = &ctx.fingerprint_index;
@@ -2113,7 +2254,7 @@ fn detect(
             }
         }
         // G-13: skip Known(true) TEMPORARY records — no SQL cursor to corrupt when the iterating
-        // record is in-memory (same gate as d33).
+        // record is in-memory (same gate as d33). BC misses rows on it the same way: see the header.
         // G-19: a ParameterDependent record (keyword-less by-var param) whose `(routine, param)`
         // is CLOSED-WORLD PROVEN temp — a `local` routine all of whose resolved callers pass a
         // Known(true) temp — is treated exactly like Known(true). Any unproven PD keeps firing.
@@ -2173,7 +2314,10 @@ fn detect(
                         .table_id
                         .as_deref()
                         .and_then(|t| cx.tables.get(t))
-                        .is_some_and(|t| effect_writes_seen(&cx, routine, op, t).1.is_some());
+                        .is_some_and(|t| {
+                            let (_, unseen, unread) = effect_writes_seen(&cx, routine, op, t);
+                            unseen.or(unread).is_some()
+                        });
                 if unread {
                     skipped_delete_code_unread += 1;
                 } else {
@@ -2181,12 +2325,17 @@ fn detect(
                 }
                 continue;
             };
-            if risk.order_unknown() != (detector == KEY_UNKNOWN) {
-                skipped_other_id += 1;
+            let id = risk.detector();
+            if id != detector {
+                if id == WRITES_UNSEEN {
+                    skipped_writes_unseen += 1;
+                } else {
+                    skipped_other_id += 1;
+                }
                 if detector == DETECTOR {
                     not_reported.push(NotReported {
                         routine_id: routine.id.clone(),
-                        opt_in: Some(KEY_UNKNOWN),
+                        opt_in: Some(id),
                     });
                 }
                 continue;
@@ -2231,7 +2380,19 @@ fn detect(
 
             let confidence: FindingConfidence = to_confidence(&[], "likely");
 
-            let root_cause = risk.root_cause(&routine.name, &op.op, &op.record_variable_name);
+            let table = op.table_id.as_deref().and_then(|t| cx.tables.get(t));
+            let one_key = table.zip(loop_node).is_some_and(|(t, l)| {
+                watches_one_key(routine, &field_key(driver), t, &l.source_anchor)
+            });
+            let mut root_cause =
+                risk.root_cause(&routine.name, &op.op, &op.record_variable_name, one_key);
+            // ENG-871: what the finding names is not all that may change.
+            if risk.names_a_write()
+                && let Some(t) = table
+                && let Some(why) = effects_unseen(&cx, t)
+            {
+                root_cause.push_str(&format!(" More fields may change: {why}."));
+            }
 
             let mut finding = Finding {
                 id,
@@ -2272,12 +2433,13 @@ fn detect(
 
     let emitted = findings.len();
     let mut stats = DetectorStats::new(detector, candidates_considered, emitted);
-    let other_id = if detector == KEY_UNKNOWN {
-        "keyKnown"
-    } else {
-        "keyUnknownOptIn"
+    let other_id = match detector {
+        KEY_UNKNOWN => "keyKnown",
+        WRITES_UNSEEN => "otherD10Id",
+        _ => "keyUnknownOptIn",
     };
     stats.add_skip(other_id, skipped_other_id);
+    stats.add_skip("writesUnseenOptIn", skipped_writes_unseen);
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("tempRecord", skipped_temp_record);
     stats.add_skip("measuredSafe", skipped_measured_safe);

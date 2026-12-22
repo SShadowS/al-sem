@@ -3,9 +3,9 @@
 
 use std::process::Command;
 
-const ONE: &str = "d10-self-modifying-loop: 1 write to a loop's own record not reported";
-const TWO: &str = "d10-self-modifying-loop: 2 writes to a loop's own record not reported";
-const ANY: &str = "own record not reported";
+const ONE: &str = "d10-self-modifying-loop: 1 write to the row a loop stands on not reported";
+const TWO: &str = "d10-self-modifying-loop: 2 writes to the row a loop stands on not reported";
+const ANY: &str = "a loop stands on not reported";
 
 const DEP: &str = r#"table 70010 "E871 Dep Row"
 {
@@ -115,7 +115,6 @@ const FORMATS: &[&[&str]] = &[
     &["--format", "terminal"],
     &["--format", "terminal", "--group-by", "detector"],
     &["--format", "sarif"],
-    // The page writes the apostrophe as an entity.
     &["--format", "html"],
     &["--format", "pr-summary"],
 ];
@@ -124,9 +123,7 @@ const FORMATS: &[&[&str]] = &[
 fn every_format_says_once_what_was_left_out() {
     let ws = workspace(true);
     for args in FORMATS {
-        let html = args[1] == "html";
         let out = analyze(&ws, D10, args);
-        let out = if html { out.replace("&#39;", "'") } else { out };
         assert_eq!(out.matches(ONE).count(), 1, "{args:?}\n{out}");
     }
 }

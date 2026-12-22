@@ -570,6 +570,7 @@ pub fn incompleteness_signals(detector: &str) -> Option<&'static [Incomplete]> {
         | d9::DETECTOR
         | d10::DETECTOR
         | d10::KEY_UNKNOWN
+        | d10::WRITES_UNSEEN
         | d11::DETECTOR
         | d12::DETECTOR
         | d13::DETECTOR

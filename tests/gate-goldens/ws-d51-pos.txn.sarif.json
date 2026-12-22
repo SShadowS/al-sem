@@ -80,6 +80,13 @@
               }
             },
             {
+              "id": "d10-writes-unseen",
+              "name": "SelfModifyingLoopWritesUnseen",
+              "shortDescription": {
+                "text": "Loop changes its own record; not all code that runs on it is seen"
+              }
+            },
+            {
               "id": "d11-modify-without-get",
               "name": "ModifyWithoutGet",
               "shortDescription": {
