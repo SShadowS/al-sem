@@ -549,7 +549,14 @@ fn session_refresh_cmd(args: &[String]) -> ExitCode {
             });
         }
         if let Some(r) = &r {
-            if r.changed.is_empty() == expect_change {
+            // The `app.json` steps edit no AL file (ENG-381): their edit shows
+            // in the class.
+            let reached = if name.starts_with("appjson") {
+                r.class == al_sem::program::session::classify::ChangeClass::Package
+            } else {
+                !r.changed.is_empty()
+            };
+            if reached != expect_change {
                 row["noOpError"] = json!(if expect_change {
                     "the step's edit reached no file"
                 } else {

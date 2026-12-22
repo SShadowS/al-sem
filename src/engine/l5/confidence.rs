@@ -1025,4 +1025,130 @@ codeunit 50297 "E287 Io Loop"
         assert_eq!(c.level, "possible");
         assert_eq!(c.capped_by, Some(vec!["opaque-callee".to_string()]));
     }
+
+    /// ENG-570: `src("")` gives one `detector` finding, `likely`; `src("Side();")`
+    /// gives the same one, `possible`, though its evidence does not visit
+    /// `Side`: only the coverage record knows the hole.
+    fn eng570_capped_by_a_hole_off_the_witness(detector: &str, src: impl Fn(&str) -> String) {
+        let control = eng287_findings(&src(""), detector);
+        assert_eq!(control.len(), 1, "precondition: one {detector} finding");
+        assert_eq!(control[0].confidence.level, "likely", "precondition");
+        let found = eng287_findings(&src("Side();"), detector);
+        assert_eq!(found.len(), 1, "one {detector} finding");
+        assert_eq!(found[0].id, control[0].id, "precondition: the same finding");
+        let path = crate::engine::l5::finding::evidence_path_of(&found[0]);
+        assert!(!path.is_empty(), "precondition: evidence");
+        assert!(
+            path.iter()
+                .all(|s| !s.routine_id.contains("Side") && !s.note.contains("Side")),
+            "precondition: the evidence does not visit Side: {path:#?}"
+        );
+        assert_eq!(found[0].confidence.level, "possible", "{detector}");
+    }
+
+    /// ENG-570, d46. Break: d46 drops `coverage_lites` -> `likely`.
+    #[test]
+    fn eng570_d46_reads_the_triggers_coverage() {
+        eng570_capped_by_a_hole_off_the_witness("d46-commit-in-lifecycle", |side| {
+            format!(
+                r#"codeunit 50300 "E570 Install"
+{{
+    Subtype = Install;
+
+    trigger OnInstallAppPerCompany()
+    begin
+        {side}
+        Commit();
+    end;
+{ENG287_SIDE}}}
+"#
+            )
+        });
+    }
+
+    /// ENG-570, d48. Break: d48 drops `coverage_lites` -> `likely`.
+    #[test]
+    fn eng570_d48_reads_the_callees_coverage() {
+        eng570_capped_by_a_hole_off_the_witness("d48-io-in-loop", |side| {
+            format!(
+                r#"codeunit 50301 "E570 Io Loop"
+{{
+    procedure Loop()
+    var
+        I: Integer;
+    begin
+        for I := 1 to 3 do
+            Mid();
+    end;
+
+    local procedure Mid()
+    var
+        Client: HttpClient;
+        Req: HttpRequestMessage;
+        Resp: HttpResponseMessage;
+    begin
+        Client.Send(Req, Resp);
+        {side}
+    end;
+{ENG287_SIDE}}}
+"#
+            )
+        });
+    }
+
+    /// ENG-570, d2: two subscribers touch the database, and only one holds the
+    /// hole; both orders, so whichever is counted second is covered. Breaks: d2
+    /// drops `coverage_lites`, or reads only the first of `counted` -> `likely`.
+    #[test]
+    fn eng570_d2_reads_every_counted_subscribers_coverage() {
+        for hole_in_first in [true, false] {
+            eng570_capped_by_a_hole_off_the_witness("d2-event-fanout-in-loop", |side| {
+                let (one, two) = if hole_in_first {
+                    (side, "")
+                } else {
+                    ("", side)
+                };
+                format!(
+                    r#"codeunit 50302 "E570 Pub"
+{{
+    procedure RaiseInLoop()
+    var
+        I: Integer;
+    begin
+        for I := 1 to 3 do
+            OnLine();
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnLine()
+    begin
+    end;
+}}
+codeunit 50303 "E570 One"
+{{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E570 Pub", 'OnLine', '', true, true)]
+    local procedure HandleOne()
+    var
+        C: Record "E287 Cust";
+    begin
+        C.FindFirst();
+        {one}
+    end;
+{ENG287_SIDE}}}
+codeunit 50304 "E570 Two"
+{{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E570 Pub", 'OnLine', '', true, true)]
+    local procedure HandleTwo()
+    var
+        C: Record "E287 Cust";
+    begin
+        C.FindFirst();
+        {two}
+    end;
+{ENG287_SIDE}}}
+"#
+                )
+            });
+        }
+    }
 }

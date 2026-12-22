@@ -5155,25 +5155,12 @@ mod engine {
                 return serde_json::json!({"revision": null, "error": "session/open first"});
             };
             let start = Instant::now();
-            // ENG-375: a refresh builds, so it holds memory as an ask does, and
-            // the build's reclaim counts its caller as the one admitted holder.
-            // Admitted for the pin only: the report below takes the builder lock,
-            // which a reclaim may hold while it waits for admitted holders.
-            let Some(admitted) = o.budget.admit(&|| (cx.stop)().is_some()) else {
-                return serde_json::json!({"revision": null, "error": "stopped"});
-            };
-            let builds_before = o.session.stats().builds;
-            let pinned = o
-                .session
-                .pin(al_sem::engine::resident::session::Freshness::Fresh, cx.stop);
-            drop(admitted);
-            match pinned {
-                Ok(p) => {
+            match o.session.pin_refresh(cx.stop) {
+                Ok((p, built)) => {
                     // Whether this refresh built (agent-tasks design §2.3:
                     // `rebuilt` or `already-fresh`), its class and the
                     // workspace files it found changed.
                     let stats = o.session.stats();
-                    let built = stats.builds > builds_before;
                     let mut v = serde_json::json!({
                         "revision": p.built.revision_id(),
                         "waitedForBuildMs": p.waited_for_build_ms,

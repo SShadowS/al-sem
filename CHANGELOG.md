@@ -31,6 +31,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In an arm that raises, a write in a `with` body after a possible `exit` counts as error-only.
 - `alsem impact`'s cached summaries are rebuilt once (schema 27).
 
+### Fixed (ENG-882: small fixes in the context server and `alsem impact`)
+
+No finding or golden moves.
+
+- **Refresh first** (ENG-384): new requests no longer pass a refresh that waits to be admitted.
+- **Kept results** (ENG-386): a cone refresh takes its starting values in one step, so memory
+  reclaim no longer evicts a value the refresh is just taking (which freed nothing).
+- **File change notifications** (ENG-379): a freshness check no longer clears a notification that
+  arrived while it ran, or one that a build beside it had not seen.
+- **Stale marks** (ENG-380): an ask that waited for the site graph and was answered from a newer
+  revision is no longer marked stale, and `waitedForBuildMs` counts its whole wait.
+- **Status** (ENG-383): the status answer no longer waits for a running build.
+- **`alsem impact`** (ENG-284): when the sources change while it runs and a later retry fails, the
+  "reached from" part is asked again on the newer sources. It no longer shows the older state beside
+  them. When preparing or making that ask fails, the error says that asking again helps.
+
+### Changed (ENG-882: a refresh keeps the syntax trees of unchanged files)
+
+- **A refresh after a change of `app.json` or of a dependency** keeps the syntax trees of the
+  workspace files that did not change (ENG-381). The refresh answer's `changedFiles` and the
+  status's `changed` and `parsed` now count only the files that changed: 0 for an edit of
+  `app.json` alone, where they counted every file before.
+- The freshness check lost a parameter that did nothing (ENG-638).
+
+Tests only: a dependency extension's inherited `protected var`s, cold and in a session (ENG-566);
+the coverage half of d2's, d46's and d48's confidence (ENG-570).
+
 ### Added (TLS-446: `cdo-gate --only impact`)
 
 - The pre-submit subset can run the impact ratchets (`output_cdo_impact`), so a change to

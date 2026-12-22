@@ -139,7 +139,7 @@ fn an_injected_production_edit_is_a_change_of_the_test_universe() {
     let core = root.join("App/src/Core.al");
     let text = std::fs::read_to_string(&core).unwrap();
     std::fs::write(&core, text.replace("Item.Qty + 1", "Item.Qty + 2")).unwrap();
-    let checked = Manifest::check_against(&consumed, &ws, false, true);
+    let checked = Manifest::check_against(&consumed, &ws, true);
     let changes = consumed.changes(&checked, &ws);
     let cats: Vec<(&str, Option<String>)> = changes
         .iter()

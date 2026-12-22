@@ -254,7 +254,9 @@ fn tests_outcome(
     run: &mut RunPart<'_>,
 ) -> Result<TestsOutcome, String> {
     let stamp_before = main["productionSourceStamp"].clone();
-    let parts = select_parts(main, &req.workspace, run, main_argv)?;
+    // Not `?` yet (ENG-284): a failed part may follow a retry that already
+    // replaced `main`, and `up` must read those bytes all the same.
+    let parts = select_parts(main, &req.workspace, run, main_argv);
     // ENG-271: the ids and universes of `main` as the select parts last left
     // it (a retry can replace it), and `up` asked again on those bytes when
     // the stamp moved, so every block of the answer reads one production state.
@@ -265,9 +267,12 @@ fn tests_outcome(
         *up = if ids.is_empty() {
             Err("no changed routine resolved".to_string())
         } else {
-            config_entries(main).and_then(|c| run(Target::Production, req.up_argv(&ids, &c)))
+            config_entries(main)
+                .and_then(|c| run(Target::Production, req.up_argv(&ids, &c)))
+                .map_err(|e| format!("{e} (the sources changed while impact ran: ask again)"))
         };
     }
+    let parts = parts?;
     let up = up.as_ref().ok();
     // Roots no test universe has: probe their nearest production ancestors.
     let status_of = |id: &str| -> Vec<String> {

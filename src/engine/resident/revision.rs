@@ -588,21 +588,19 @@ impl Revision {
     }
 
     /// [`Revision::fold_seed`] with the raw facts emitted over that fold
-    /// (plan 2026-11-03 L6), read off one snapshot: this revision's
-    /// published `Fold` and `Raw` artifacts, else the seed it was given and
-    /// the raw seed that came with it.
+    /// (plan 2026-11-03 L6), cloned in one step beside a reclaim (ENG-386,
+    /// [`Store::clone_values`]): this revision's published `Fold` and `Raw`
+    /// artifacts, else the seed it was given and the raw seed that came with
+    /// it.
     #[must_use]
     pub fn fold_seed_with_raws(&self) -> Option<(Arc<Artifact>, Vec<Arc<Artifact>>)> {
-        let snap = self.store.load();
-        match snap.get(&ArtifactKey::Fold) {
-            Some(a) => {
-                let raws = snap
-                    .keys()
-                    .filter(|k| matches!(k, ArtifactKey::Raw(_)))
-                    .filter_map(|k| snap.get(k).cloned())
-                    .collect();
-                Some((Arc::clone(a), raws))
-            }
+        let (folds, raws): (Vec<_>, Vec<_>) = self
+            .store
+            .clone_values(|k| matches!(k, ArtifactKey::Fold | ArtifactKey::Raw(_)))
+            .into_iter()
+            .partition(|(k, _)| matches!(k, ArtifactKey::Fold));
+        match folds.into_iter().next() {
+            Some((_, fold)) => Some((fold, raws.into_iter().map(|(_, a)| a).collect())),
             None => self
                 .fold_seed
                 .lock()

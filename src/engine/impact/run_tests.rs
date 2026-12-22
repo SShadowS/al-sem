@@ -318,3 +318,62 @@ fn a_retry_asks_the_up_part_again() {
     assert!(!up_again.contains("p:Codeunit:1#aa"), "{up_again}");
     assert_eq!(stamps.get(), 2, "the inputs stamp follows the retry");
 }
+
+/// ENG-284: the up part is asked again on the final bytes also when the tests part then fails:
+/// one retry moved the stamp (S to Y), a later test app's retry failed. The answer still stands,
+/// with no tests block.
+///
+/// DISCRIMINATION: returning the failure before the up part is asked again (`?` on
+/// `select_parts`) leaves 7 calls: fails.
+#[test]
+fn a_failed_later_retry_still_asks_the_up_part_again() {
+    let on = |mut v: Value, stamp: &str| {
+        v["productionSourceStamp"] = json!(stamp);
+        v
+    };
+    let mut main_s = main_doc();
+    let mut second = main_s["scope"]["apps"][0].clone();
+    second["name"] = json!("T2");
+    second["root"] = json!("/ws/Test2");
+    second["appId"] = json!("t2");
+    main_s["scope"]["apps"].as_array_mut().unwrap().push(second);
+    let mut main_y = on(main_s.clone(), "Y");
+    main_y["roots"][0]["stableId"] = json!("p:Codeunit:1#cc");
+    // Up again, on Y: answered, or failed too (then the text says what helps).
+    for up_again in [Ok(up_doc()), Err("no memory".to_string())] {
+        let up_fails = up_again.is_err();
+        let mut parts = vec![
+            Ok(main_s.clone()),
+            Ok(up_doc()),
+            Ok(on(select("reached", vec![]), "X")), // T on other bytes
+            Ok(main_y.clone()),                     // the retry: main on Y
+            Ok(on(select("reached", vec![]), "Y")), // T on Y
+            Ok(on(select("reached", vec![]), "Z")), // T2 on other bytes again
+            Err("the engine went away".to_string()), // its retry fails
+            up_again,
+        ]
+        .into_iter();
+        let mut argvs: Vec<Vec<String>> = Vec::new();
+        let mut run = |_: Target<'_>, argv: Vec<String>| -> Result<Value, String> {
+            argvs.push(argv);
+            parts.next().expect("one answer per part")
+        };
+        let r = orchestrate(
+            &req(),
+            super::super::compare::Comparison {
+                source: "routines",
+                ..Default::default()
+            },
+            RenderOpts::default(),
+            &mut run,
+            None,
+        )
+        .unwrap();
+        assert_eq!(argvs.len(), 8, "{argvs:?}");
+        let up_again = argvs[7].join(" ");
+        assert!(up_again.starts_with("impact --part up"), "{up_again}");
+        assert!(up_again.contains("--root-id=p:Codeunit:1#cc"), "{up_again}");
+        assert!(r.text.contains("the engine went away"), "{}", r.text);
+        assert_eq!(r.text.contains("ask again"), up_fails, "{}", r.text);
+    }
+}
