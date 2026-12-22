@@ -851,8 +851,8 @@ pub struct RareSiteFacts {
     /// carries `AmbiguousDispatch`; a part naming no page is an Unknown route.
     pub part_triggers: Vec<Route>,
     /// ENG-828: a lookup run's pages that declare no run trigger (no route of the edge names
-    /// them), when parts run or the page's file has errors (it may have lost its trigger): the
-    /// call graph export runs them, so the parts are reached from the run. `true`: the run may show another page instead (ENG-869).
+    /// them), when parts run: the call graph export runs them, so the parts are reached from the
+    /// run. `true`: the run may show another page instead (ENG-869).
     pub part_hosts: Vec<(ObjectNodeId, bool)>,
     /// S9.0d: the build context the call site sits in (`Ir::preproc_context`:
     /// its `#if` branches and its routine's arm); empty for unconditional code.
@@ -2890,7 +2890,6 @@ fn resolve_call_site_obligation(
                 .and_then(|t| graph.lookup_pages(&t).map(|pages| (t, pages)));
             if let Some((table, pages)) = lookup {
                 let mut runs: Vec<(Option<ObjectNodeId>, Vec<Route>)> = Vec::new();
-                let mut broken: Vec<ObjectNodeId> = Vec::new();
                 // The lookup pages the run may show (ENG-828: their parts run too).
                 let mut shown: Vec<ObjectNodeId> = Vec::new();
                 for v in pages {
@@ -2903,7 +2902,7 @@ fn resolve_call_site_obligation(
                                 (raw, true)
                             }
                         };
-                    let (_, _, r) = resolve_object_run(
+                    let (_, _, mut r) = resolve_object_run(
                         caller_app,
                         ObjectKind::Page,
                         Some(&text),
@@ -2920,9 +2919,33 @@ fn resolve_call_site_obligation(
                         graph,
                         index,
                     );
-                    broken.extend(page.filter(|p| p.parse_incomplete).map(|p| p.id.clone()));
+                    // ENG-593, ENG-933: a page whose file has errors may have lost its trigger,
+                    // so none left is not "runs nothing", whatever another lookup page runs.
+                    if let Some(p) = page
+                        && p.parse_incomplete
+                        && r.is_empty()
+                    {
+                        r.push(crate::program::resolve::resolver::opaque_entry_route(
+                            &p.id,
+                            "onopenpage",
+                        ));
+                    }
                     shown.extend(page.map(|p| p.id.clone()));
                     runs.push((page.map(|p| p.id.clone()), r));
+                }
+                // ENG-933: a table whose file has errors and that names no lookup page may have
+                // lost the property: any page may be the one shown.
+                if graph
+                    .object_first(&table)
+                    .is_some_and(|t| t.parse_incomplete && t.lookup_pages.is_empty())
+                {
+                    runs.push((
+                        None,
+                        vec![crate::program::resolve::resolver::opaque_entry_route(
+                            &table,
+                            "onopenpage",
+                        )],
+                    ));
                 }
                 // ENG-869: one run shows one of the pages, so only what each of them shows is
                 // certain. A page that is not found may be the one shown: then none is.
@@ -2952,22 +2975,19 @@ fn resolve_call_site_obligation(
                         page_events_out,
                     );
                 // A table with no lookup page: the platform shows a page of its
-                // own, which runs no AL code (`program_calls`' empty run). ENG-593: a
-                // lookup page whose file has errors may have lost its trigger, so the
-                // run names the page, and that empty run is not known to run nothing.
+                // own, which runs no AL code (`program_calls`' empty run).
                 let rare = facts_out.rare_mut();
                 if runs.iter().all(|(_, r)| r.is_empty()) {
-                    rare.run_target = Some(broken.first().cloned().unwrap_or(table));
+                    rare.run_target = Some(table);
                 }
-                let parts = !rare.part_triggers.is_empty();
-                rare.part_hosts = runs
-                    .iter()
-                    .filter(|(_, r)| r.is_empty())
-                    .filter_map(|(p, _)| p.clone())
-                    .filter(|p| parts || broken.contains(p))
-                    .filter(|p| Some(p) != rare.run_target.as_ref())
-                    .map(|p| (p.clone(), may(&p)))
-                    .collect();
+                if !rare.part_triggers.is_empty() {
+                    rare.part_hosts = runs
+                        .iter()
+                        .filter(|(_, r)| r.is_empty())
+                        .filter_map(|(p, _)| p.clone())
+                        .map(|p| (p.clone(), may(&p)))
+                        .collect();
+                }
                 let routes: Vec<Route> = runs.into_iter().flat_map(|(_, r)| r).collect();
                 // A table extension outside the program may set another page.
                 (
@@ -11593,45 +11613,6 @@ mod eng837_tests {
         };
         assert_eq!(part_triggers("Page.Run(Page::Host);"), 1);
         assert_eq!(part_triggers("with Rec do Page.Run(Page::Host);"), 0);
-    }
-
-    /// ENG-869: a lookup page whose file has errors may have lost its trigger, so the run names it
-    /// beside a page that has one. A clean page with no trigger and no parts runs nothing.
-    ///
-    /// Discrimination: a page with errors named only when no lookup page has a trigger -> no host.
-    #[test]
-    fn a_lookup_page_with_errors_stays_beside_one_with_a_trigger() {
-        let hosts = |b: &str| -> Vec<(String, bool)> {
-            let (ctx, report) = build(
-                "LookupPageId = A;",
-                &[
-                    page(
-                        50101,
-                        "A",
-                        "    trigger OnOpenPage()\n    begin\n    end;\n",
-                    ),
-                    page(50102, "B", b),
-                    "tableextension 50103 TX extends T\n{\n    LookupPageId = B;\n}\n".to_string(),
-                    go("", "Page.Run(0, Rec);"),
-                ],
-            );
-            report
-                .site_facts
-                .values()
-                .flat_map(|f| &f.rare().part_hosts)
-                .map(|(p, may)| {
-                    (
-                        ctx.graph.object(p).expect("the page").name.to_string(),
-                        *may,
-                    )
-                })
-                .collect()
-        };
-        assert_eq!(hosts(""), []);
-        assert_eq!(
-            hosts("    procedure Q()\n    begin\n        Foo(((;\n    end;\n"),
-            [("B".to_string(), true)]
-        );
     }
 
     /// No run, no event: a page's own `Run` with a parameter, and a `Page.Run` the engine cannot

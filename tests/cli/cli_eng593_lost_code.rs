@@ -333,7 +333,9 @@ fn a_base_page_that_lost_a_trigger_clouds_a_run_through_its_extension() {
 }
 
 /// `Page.RunModal(0, Rec)` runs the table's lookup page; here that page lost its only
-/// trigger (Fable). DISCRIMINATION (2026-12-13): without `broken` in `full.rs`, `no`.
+/// trigger (Fable). ENG-933: also when a table extension names a second lookup page that has one,
+/// and `alsem graph` keeps the run of the damaged page.
+/// DISCRIMINATION: without the `opaque_entry_route` of a damaged lookup page in `full.rs`, `no`.
 #[test]
 fn a_lookup_page_that_lost_its_trigger_clouds_a_run_by_its_table() {
     let looked_up = table("", "").replace(
@@ -350,13 +352,78 @@ fn a_lookup_page_that_lost_its_trigger_clouds_a_run_by_its_table() {
             "unknown",
         ),
     ] {
-        let page = format!("page 50936 \"L Page\"\n{{\n{split}{trigger}}}\n");
+        // The action survives, so the page stays in the call graph.
+        let page = format!(
+            "page 50936 \"L Page\"\n{{\n    actions {{ area(Processing) {{ action(Do) {{ trigger OnAction() begin end; }} }} }}\n{split}{trigger}}}\n"
+        );
         if !split.is_empty() {
             lost(&page, "OnOpenPage");
         }
-        let t = workspace(&[("tab.al", &looked_up), ("page.al", &page), ("run.al", run)]);
+        let second = "page 50938 \"L Second\"\n{\n    trigger OnOpenPage() begin end;\n}\ntableextension 50939 \"L TX\" extends \"L Tab\"\n{\n    LookupPageId = \"L Second\";\n}\n";
+        for second in ["", second] {
+            let t = workspace(&[
+                ("tab.al", &looked_up),
+                ("page.al", &page),
+                ("second.al", second),
+                ("run.al", run),
+            ]);
+            let (answer, blockers) = may_commit(t.path(), "L Run::Go", &[]);
+            assert_eq!(answer, want, "{second}: {blockers}");
+            if split.is_empty() {
+                continue;
+            }
+            let lines: Vec<Value> = text(t.path(), &["graph", "."])
+                .lines()
+                .map(|l| serde_json::from_str(l).expect("a json line"))
+                .collect();
+            let node = lines
+                .iter()
+                .find(|l| l["t"] == "node" && l["v"]["objectName"] == "L Page")
+                .expect("the page's node");
+            assert!(
+                lines.iter().any(|l| l["t"] == "edge"
+                    && l["v"]["kind"] == "Run"
+                    && l["v"]["confidence"] == "OverApprox"
+                    && l["v"]["callee"] == node["v"]["id"]),
+                "{second}: no run edge to the damaged page"
+            );
+        }
+    }
+}
+
+/// ENG-933: a table that lost its `LookupPageId` may show any page, also when a table extension
+/// names one. DISCRIMINATION: without the table's `opaque_entry_route` in `full.rs`, `no`; without
+/// `"table"` in `abi_check.rs`' `is_entry_trigger_boundary_key`, `abiUnmapped` is 1.
+#[test]
+fn a_table_that_lost_its_lookup_page_clouds_a_run_by_it() {
+    let page = "page 50936 \"L Page\"\n{\n    trigger OnOpenPage() begin Commit(); end;\n}\n";
+    let second = "page 50938 \"L Second\"\n{\n    trigger OnOpenPage() begin end;\n}\ntableextension 50939 \"L TX\" extends \"L Tab\"\n{\n    LookupPageId = \"L Second\";\n}\n";
+    let run = "codeunit 50937 \"L Run\"\n{\n    procedure Go()\n    var T: Record \"L Tab\";\n    begin\n        Page.RunModal(0, T);\n    end;\n}\n";
+    let head =
+        |lines: &str| table("", "").replace("    fields {", &format!("{lines}    fields {{"));
+    let property = "    LookupPageId = \"L Page\";\n";
+    for (tab, second, want) in [
+        (head(""), second, "no"),
+        (head(property), second, "yes"),
+        (head(&format!("{SPLIT}{property}")), "", "unknown"),
+        (head(&format!("{SPLIT}{property}")), second, "unknown"),
+    ] {
+        let t = workspace(&[
+            ("tab.al", &tab),
+            ("page.al", page),
+            ("second.al", second),
+            ("run.al", run),
+        ]);
         let (answer, blockers) = may_commit(t.path(), "L Run::Go", &[]);
-        assert_eq!(answer, want, "{blockers}");
+        assert_eq!(answer, want, "{tab}{second}: {blockers}");
+        let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
+            .arg("--program-call-graph-stats")
+            .arg(t.path())
+            .env("RUST_LOG", "off")
+            .output()
+            .expect("spawn aldump");
+        let stats: Value = serde_json::from_slice(&out.stdout).expect("json");
+        assert_eq!(stats["abiIntegrity"]["abiUnmapped"], 0, "{tab}{second}");
     }
 }
 
