@@ -37950,9 +37950,8 @@ PROCEED with postcard** — worst round **110.2 ms** in a logged 36-round sample
 artifact; range 66.2–110.2 ms, median 85.0, mean 83.8) against a ~200 ms proceed line and
 ~600 ms switch line, to save a **measured 1,204–1,336 ms on the same corpus**. The shared
 string-table alternative stays in reserve. Ledger:
-`docs/2026-08-07-dep-pack-gate-measurement.md`; raw stdout of all six runs:
-`docs/measurements/2026-08-07-dep-pack-gate-runs.log`, from which every timing in the
-ledger is transcribed.
+`docs/2026-08-07-dep-pack-gate-measurement.md`; its timings are transcribed from the raw
+stdout of all six runs, kept outside the repository.
 
 **110.2 ms is a sample maximum on a shared machine, not a bound — treat it as ±20 %.** An
 independent reviewer re-running the prior commit's binary on the same workspace got a
