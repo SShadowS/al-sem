@@ -1170,16 +1170,11 @@ const PHASE_AFTER_WRITE: u8 = 2;
 fn run_phase(e: &CombinedEdge) -> Option<u8> {
     match e.kind.as_str() {
         "implicit-trigger" => Some(1),
-        "table-event" => Some(
-            match e
-                .event_id
-                .as_deref()
-                .and_then(|id| id.rsplit_once("/event/"))
-            {
-                Some((_, name)) if name.starts_with("onbefore") => 0,
-                _ => PHASE_AFTER_WRITE,
-            },
-        ),
+        "table-event" => Some(if e.event_id.as_deref().is_some_and(is_before_event) {
+            0
+        } else {
+            PHASE_AFTER_WRITE
+        }),
         // ENG-691: a builtin's platform event (a page run's order is `PageRunStep`'s, read in
         // `add_dispatch_siblings`): its subscribers all run inside the call, in no
         // order the engine knows, siblings as an event's are (no write of the call to order
@@ -1187,6 +1182,14 @@ fn run_phase(e: &CombinedEdge) -> Option<u8> {
         "event-dispatch" | "platform-event" => Some(PHASE_AFTER_WRITE),
         _ => None,
     }
+}
+
+/// Whether platform table event `event_id` runs before the table's trigger.
+pub(crate) fn is_before_event(event_id: &str) -> bool {
+    // The first one: a validate event's id ends in its field's name, which may hold any text.
+    event_id
+        .split_once("/event/")
+        .is_some_and(|(_, name)| name.starts_with("onbefore"))
 }
 
 fn edge_site(e: &CombinedEdge) -> Option<&str> {

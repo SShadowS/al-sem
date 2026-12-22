@@ -4008,10 +4008,8 @@ impl<'a> LiteralReach<'a> {
                     // An operation minted on a call site (a call's result, a
                     // Media import) has no site of its own: its call site's.
                     t => {
-                        write_sites.insert(
-                            crate::program::model::workspace::field_ref_op_call_site(t.id())
-                                .unwrap_or(t.id()),
-                        );
+                        write_sites
+                            .insert(crate::engine::l5::pending_writes::statement_site(t.id()));
                     }
                 }
             }

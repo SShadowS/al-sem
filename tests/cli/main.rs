@@ -298,6 +298,7 @@ mod cli_eng26_protected_var_record_ops;
 mod cli_eng27_d56_d14_arms;
 mod cli_eng28_stable_site_key;
 mod cli_eng312_expression_callers;
+mod cli_eng361_keyed_setup_get;
 mod cli_eng382_join_harness;
 mod cli_eng382_undecided_sites;
 mod cli_eng382_unknown_code;
