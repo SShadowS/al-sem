@@ -394,6 +394,67 @@ fn a_boundary_group_behind_a_dead_crossing_is_dropped_whole() {
     }
 }
 
+/// ENG-470 (for ENG-464): dependency code passes its RecordRef to a platform function
+/// (`GetUrl`) before it hands it to a guarded procedure. The platform function cannot rebind it,
+/// so the write behind the guard for a `Dep Batch` still cannot run for a `Customer`. The call
+/// has no target and `keeps_unresolved` does not name it (as it does `StrSubstNo`), so only the
+/// snapshot's builtin sites say that it is the platform's. Break: `RecRefFlow::new` gets no
+/// builtin site -> `Cust` is no longer `no`.
+#[test]
+fn a_platform_call_in_a_dependency_keeps_the_table_of_its_argument() {
+    let answer = |passed: &str| -> serde_json::Value {
+        let lib = format!(
+            r#"codeunit 10 "Dep Lib"
+{{
+    procedure Outer()
+    var
+        Cust: Record Customer;
+        Other: Record "Dep Batch";
+        RecRef: RecordRef;
+        Note: Text;
+    begin
+        RecRef.GetTable({passed});
+        Note := GetUrl(ClientType::Web, CompanyName(), ObjectType::Page, 22, RecRef);
+        Guarded(RecRef);
+    end;
+
+    local procedure Guarded(var RecRef: RecordRef)
+    var
+        Cust: Record Customer;
+    begin
+        if RecRef.Number <> Database::"Dep Batch" then
+            exit;
+        Cust.Insert();
+    end;
+}}
+
+table 12 "Dep Batch"
+{{
+    fields {{ field(1; Code; Code[20]) {{ }} }}
+}}
+"#
+        );
+        let t = tempfile::tempdir().unwrap();
+        crate::dep_dispatch_fixture::write_own_lib(t.path(), "", &lib);
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .arg("prove")
+            .arg(t.path())
+            .args(["CallChain", "writes-table:Customer", "--deterministic"])
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)))["payload"]
+            ["result"]["answer"]
+            .clone()
+    };
+    assert_eq!(
+        [answer("Other"), answer("Cust")],
+        ["yes", "no"],
+        "(a Dep Batch passes the guard, a Customer does not)"
+    );
+}
+
 /// The cone keeps ONE fact per kind per root (the nearest), so an effect's
 /// merged origins are that representative's. Here the nearer write (in a
 /// recursive routine, guarded by a literal `false`) cannot run, and the
