@@ -4778,6 +4778,62 @@ fn land_gh_ci_two_runs_for_one_commit_stop_it() {
     }
 }
 
+/// ⟨TLS-428⟩ GitHub starts the run late: until then it is listed under the plain name "CI".
+/// After LAND_GH_LOST_S land says so once, with the run it did see and the command to look
+/// it up, dispatches nothing more, and lands on the run once it has its name. A run that is
+/// late by less than that gets no warning.
+///
+/// Breaks (run 2026-12-22, red as said): `!gh_late_said` dropped -> the first row red (a warning at
+/// every look); `SECONDS - gh_start >= gh_lost_s` dropped -> the second row red; a second
+/// `gh workflow run` beside the warning -> the first row red.
+#[test]
+fn land_gh_ci_warns_once_when_github_starts_the_run_late() {
+    const UNNAMED: &str = r#"[{"databaseId":7,"headSha":"@SHA@","displayTitle":"CI"}]"#;
+    for (lost_s, warnings) in [("2", 1), ("60", 0)] {
+        let r = repo();
+        r.gh_answers(UNNAMED, &[GH_GREEN]);
+        let mut child = spawn_gh_land(&r, &["tools/tls-58-x"], &[("LAND_GH_LOST_S", lost_s)]);
+        if warnings == 1 {
+            wait_for_out(&r, "land: WARNING: GitHub shows no run");
+        }
+        // Three more looks that show no run of ours.
+        let looks = || {
+            let calls = r.gh_calls();
+            calls
+                .iter()
+                .filter(|c| c.starts_with("gh run list"))
+                .count()
+        };
+        let (seen, t0) = (looks(), std::time::Instant::now());
+        while looks() < seen + 3 {
+            assert!(t0.elapsed().as_secs() < 60, "land stopped looking");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        std::fs::write(r.gh_dir().join("list"), GH_LIST).unwrap();
+        let status = wait_at_most(&mut child, 60);
+        let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+        assert_eq!(status.code(), Some(0), "{lost_s}: {out}");
+        assert_eq!(
+            out.matches("land: WARNING: GitHub shows no run").count(),
+            warnings,
+            "{lost_s}: {out}"
+        );
+        if warnings == 1 {
+            assert!(
+                out.contains("(seen: 7 for ")
+                    && out.contains("up to about 35 minutes seen")
+                    && out.contains(
+                        "gh run list --workflow ci.yml --branch landing/tls58 --event workflow_dispatch"
+                    ),
+                "{out}"
+            );
+        }
+        let calls = r.gh_calls();
+        let dispatches = calls.iter().filter(|c| c.starts_with("gh workflow run"));
+        assert_eq!(dispatches.count(), 1, "{lost_s}: {calls:?}");
+    }
+}
+
 /// ⟨TLS-228, Fable P3-2⟩ The deadline gets one more read: a run that went
 /// green while land could not look still lands. Here the first read (pending)
 /// is before the 3 s deadline (3, not 1: `SECONDS` counts whole seconds) and
@@ -5093,6 +5149,344 @@ fn land_local_holds_the_slot_through_the_push() {
         .unwrap();
     assert!(calls[push + 1].starts_with("held by land"), "{calls:?}");
     assert!(!r.verdict().contains("slot released"), "{}", r.verdict());
+}
+
+/// ⟨TLS-461⟩ A TERM to land while merge-and-push runs (the stub sits in it until the test
+/// lets it go) is only noted, on the local and the GitHub path: land lives until the push
+/// has ended (the local path keeps the CDO slot too), writes the push's verdict, says
+/// whether master has the landing, and exits 143. The stub pushes for real in the first two
+/// rows; in the third it fails and nothing moves, in the fourth it pushes and then fails
+/// (origin took the push, the answer was lost).
+///
+/// Breaks (run 2026-12-22, red as said): the `# push` section's three traps removed -> the local
+/// rows red (land died of the TERM while the push ran); those traps with `exit 143` in
+/// place of `sig=143` -> every row red (no push verdict); `has_landing`'s `1)` arm printing
+/// the `0)` text -> the third row red.
+#[test]
+fn land_term_during_the_push_is_noted_until_it_ends() {
+    for (gh_ci, pushes, push_rc) in [
+        (false, true, "0"),
+        (true, true, "0"),
+        (false, false, "1"),
+        (true, true, "1"),
+    ] {
+        let row = format!("gh_ci={gh_ci} pushes={pushes} rc={push_rc}");
+        let r = repo();
+        let go = r.root.join("go");
+        let push = if pushes {
+            "git merge -q --ff-only \"$1\" && git push -q origin master; "
+        } else {
+            ""
+        };
+        // At most 60 s, so a failing test leaves no stub behind.
+        let hook = format!(
+            "n=0; while [ ! -e '{}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done; \
+             {push}echo push-ended >> \"$STUB_LOG\"",
+            go.display()
+        );
+        let env = [
+            ("STUB_MERGE_AND_PUSH_HOOK", hook.as_str()),
+            ("STUB_MERGE_AND_PUSH_RC", push_rc),
+        ];
+        let args = ["--push", "tools/tls-58-x"];
+        let mut child = if gh_ci {
+            r.gh_answers(GH_LIST, &[GH_GREEN]);
+            spawn_gh_land(&r, &args, &env)
+        } else {
+            let out = std::fs::File::create(r.root.join("out")).unwrap();
+            r.land_cmd(&r.scripts().join("land"), &args, &env)
+                .stdout(out.try_clone().unwrap())
+                .stderr(out)
+                .spawn()
+                .unwrap()
+        };
+        wait_for_call(&r, "merge-and-push landing/tls58");
+        // SAFETY: TERM to the land process this test started, and to it alone.
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let early = child.try_wait().unwrap();
+        let slot = r.slot("other", &["status"]).1;
+        std::fs::write(&go, "").unwrap();
+        assert!(early.is_none(), "{row}: land ended before its push did");
+        assert!(
+            gh_ci || slot.starts_with("held by land"),
+            "{row}: the slot was let go under the push: {slot}"
+        );
+        let status = wait_at_most(&mut child, 60);
+        let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+        assert_eq!(status.code(), Some(143), "{row}: {out}");
+        assert_eq!(
+            r.calls().last().map(String::as_str),
+            Some("push-ended"),
+            "{row}: {out}"
+        );
+        let verdict = r.verdict();
+        assert!(
+            verdict.contains(&format!("\npush {push_rc} ")),
+            "{row}: {verdict}"
+        );
+        assert!(!out.contains("land: PASS"), "{row}: {out}");
+        if push_rc == "0" {
+            assert!(
+                verdict.contains("\npush done, then stopped:land got TERM\n")
+                    && out.contains(
+                        "land: STOPPED (land got TERM) after the push: landing/tls58 LANDED on master"
+                    ),
+                "{row}: {verdict}{out}"
+            );
+        } else {
+            let has = if pushes { "has" } else { "does not have" };
+            let says = format!("origin's master {has} the landing, local master {has} the landing");
+            assert!(
+                out.contains("land: FAIL at push (land got TERM): see ")
+                    && out.contains(&says)
+                    && verdict.contains(&says),
+                "{row}: {verdict}{out}"
+            );
+        }
+        let (_, free) = r.slot("other", &["status"]);
+        assert!(free.contains("free"), "{row}: {free}");
+    }
+}
+
+/// ⟨TLS-461⟩ A local `land --push` in a process group of its own, `bin` first on PATH,
+/// stderr to `<root>/out` and stdout there too, or to a pipe.
+fn spawn_push_land(r: &Repo, piped: bool, env: &[(&str, &str)]) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let path = r.bin_path();
+    let mut all = vec![("PATH", path.as_str())];
+    all.extend_from_slice(env);
+    let out = std::fs::File::create(r.root.join("out")).unwrap();
+    let mut cmd = r.land_cmd(
+        &r.scripts().join("land"),
+        &["--push", "tools/tls-58-x"],
+        &all,
+    );
+    if piped {
+        cmd.stdout(std::process::Stdio::piped());
+    } else {
+        cmd.stdout(out.try_clone().unwrap());
+    }
+    cmd.stderr(out).process_group(0).spawn().unwrap()
+}
+
+/// ⟨TLS-461⟩ A `jq` that says when land marks the push's `event` (start or end), in
+/// `<root>/in-mark`, and sits there until `<root>/go` exists (at most 60 s).
+fn slow_push_mark(r: &Repo, event: &str) {
+    stand_in(
+        r,
+        "jq",
+        &format!(
+            "case \" $* \" in *' phase push --arg event {event} '*)\n\
+             touch '{0}/in-mark'; n=0\n\
+             while [ ! -e '{0}/go' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done ;; esac",
+            r.root.display()
+        ),
+    );
+}
+
+/// `<root>/bin/<name>`: runs `body` (shell), then the real `name` with the same arguments.
+fn stand_in(r: &Repo, name: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no {name} on PATH"));
+    let file = r.root.join("bin").join(name);
+    std::fs::write(
+        &file,
+        format!("#!/bin/sh\n{body}\nexec '{}' \"$@\"\n", real.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn wait_for_mark(r: &Repo) {
+    let t0 = std::time::Instant::now();
+    while !r.root.join("in-mark").exists() {
+        assert!(t0.elapsed().as_secs() < 60, "land never marked its push");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// ⟨TLS-461⟩ A signal noted after the traps are set but before the push starts stops it:
+/// merge-and-push is never called, and land says so.
+///
+/// Break (run 2026-12-22, red as said): the `[[ -z "$sig" ]] || ...` line in the push's subshell
+/// dropped -> red (merge-and-push runs).
+#[test]
+fn land_a_signal_before_the_push_starts_stops_it() {
+    let r = repo();
+    slow_push_mark(&r, "start");
+    let mut child = spawn_push_land(&r, false, &[]);
+    wait_for_mark(&r);
+    // SAFETY: TERM to the land process this test started, and to it alone.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    std::fs::write(r.root.join("go"), "").unwrap();
+    let status = wait_at_most(&mut child, 60);
+    let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+    assert_eq!(status.code(), Some(143), "{out}");
+    let calls = r.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("merge-and-push")),
+        "{calls:?}"
+    );
+    assert!(
+        out.contains("merge-and-push: not started: land got TERM first")
+            && out.contains("origin's master does not have the landing")
+            && !out.contains("can still arrive")
+            && r.verdict().contains("\npush 1 "),
+        "{out}{}",
+        r.verdict()
+    );
+}
+
+/// ⟨TLS-461⟩ TERM to land's whole process group, as its header says to end a push that hangs:
+///   - `done`: the push had just ended with 0 and the signal kills the `jq` of land's own
+///     bookkeeping: the push's line and "LANDED" are still written;
+///   - `late`: the push is cut off, and origin moves only after land's first look (the
+///     stand-in for a server that finishes a push whose client is gone): land looks again
+///     and says origin has it;
+///   - `gone`: cut off, and nothing arrives: land says it can still arrive.
+///
+/// `broken` is `late` with no signal: git's push itself failed (the connection broke), exit 1.
+///
+/// Breaks (run 2026-12-22, red as said): the push section's `set +e` dropped -> `done` red (no push
+/// line); its second look dropped -> `late` red; its `sleep 10` dropped -> `late` red; the
+/// `cut_off=` text dropped -> `gone` red; the `grep` for git's failed push dropped -> `broken` red.
+#[test]
+fn land_says_where_master_is_after_a_push_that_was_cut_off() {
+    for case in ["done", "late", "gone", "broken"] {
+        let r = repo();
+        // land's own pause between its two looks is the moment the landing arrives.
+        stand_in(
+            &r,
+            "sleep",
+            &format!(
+                "if [ \"$*\" = 10 ] && grep -qsE '^push (143|1) ' '{}'/logs/*/verdict; then\n\
+                 {}; exit 0\nfi",
+                r.root.display(),
+                if case == "gone" {
+                    ":".to_string()
+                } else {
+                    format!(
+                        "git -C '{}' push -q origin landing/tls58:master",
+                        r.main.display()
+                    )
+                }
+            ),
+        );
+        let hook = match case {
+            "done" => {
+                slow_push_mark(&r, "end");
+                String::new()
+            }
+            "broken" => format!(
+                "echo 'merge-and-push: git push origin master failed; x'; touch '{}/in-mark'",
+                r.root.display()
+            ),
+            _ => format!("touch '{}/in-mark'; sleep 60", r.root.display()),
+        };
+        let push_rc = if case == "broken" { "1" } else { "0" };
+        let mut child = spawn_push_land(
+            &r,
+            false,
+            &[
+                ("STUB_MERGE_AND_PUSH_HOOK", &hook),
+                ("STUB_MERGE_AND_PUSH_RC", push_rc),
+            ],
+        );
+        wait_for_mark(&r);
+        if case != "broken" {
+            // SAFETY: TERM to the process group this test made for land.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+        }
+        let status = wait_at_most(&mut child, 60);
+        let out = std::fs::read_to_string(r.root.join("out")).unwrap();
+        let verdict = r.verdict();
+        let (code, line, says) = match case {
+            "done" => (143, "\npush 0 ", "landing/tls58 LANDED on master"),
+            "late" => (143, "\npush 143 ", "origin's master has the landing"),
+            "broken" => (1, "\npush 1 ", "origin's master has the landing"),
+            _ => (
+                143,
+                "\npush 143 ",
+                "origin's master does not have the landing",
+            ),
+        };
+        assert_eq!(status.code(), Some(code), "{case}: {out}");
+        assert!(
+            verdict.contains(line) && out.contains(says),
+            "{case}: {verdict}{out}"
+        );
+        assert_eq!(
+            out.contains("a push that was cut off can still arrive"),
+            case == "gone",
+            "{case}: {out}"
+        );
+        assert_eq!(
+            verdict.contains("\npush done, then stopped:land got TERM\n"),
+            case == "done",
+            "{case}: {verdict}"
+        );
+        assert!(r.slot("other", &["status"]).1.contains("free"), "{case}");
+    }
+}
+
+/// ⟨TLS-461⟩ The terminal closed during the push (its reader is gone, then HUP): land still
+/// writes that the landing is on master, and exits 129, not 1.
+///
+/// Breaks (run 2026-12-22, red as said): `trap : PIPE` dropped -> red (land dies of SIGPIPE); the
+/// push section's `set +e` dropped -> red (the failed `echo` ends land with 1).
+#[test]
+fn land_with_its_terminal_closed_still_records_the_push() {
+    let r = repo();
+    let go = r.root.join("go");
+    let hook = format!(
+        "n=0; while [ ! -e '{}' ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done",
+        go.display()
+    );
+    let mut child = spawn_push_land(&r, true, &[("STUB_MERGE_AND_PUSH_HOOK", &hook)]);
+    wait_for_call(&r, "merge-and-push landing/tls58");
+    drop(child.stdout.take());
+    // SAFETY: HUP to the land process this test started, and to it alone.
+    unsafe { libc::kill(child.id() as i32, libc::SIGHUP) };
+    std::fs::write(&go, "").unwrap();
+    let status = wait_at_most(&mut child, 60);
+    let verdict = r.verdict();
+    assert_eq!(status.code(), Some(129), "{verdict}");
+    assert!(
+        verdict.contains("\npush 0 ")
+            && verdict.contains("\npush done, then stopped:land got HUP\n"),
+        "{verdict}"
+    );
+}
+
+/// ⟨TLS-461⟩ A failed push and an origin that can't be read: land says it does not know
+/// where origin's master is, never "does not have".
+///
+/// Break (run 2026-12-22, red as said): `has_landing`'s `*)` arm printing the `1)` text -> red.
+#[test]
+fn land_says_not_known_when_origin_cannot_be_read() {
+    let r = repo();
+    let (code, text) = r.land(
+        &["--push", "tools/tls-58-x"],
+        &[
+            (
+                "STUB_MERGE_AND_PUSH_HOOK",
+                "git remote set-url origin /nowhere/origin.git",
+            ),
+            ("STUB_MERGE_AND_PUSH_RC", "1"),
+        ],
+    );
+    assert_eq!(code, Some(1), "{text}");
+    let says = "origin's master NOT KNOWN to have the landing or not (it can't be read), \
+                local master does not have the landing";
+    assert!(
+        text.contains(says) && r.verdict().contains(says),
+        "{text}{}",
+        r.verdict()
+    );
 }
 
 /// ⟨TLS-267⟩ A land whose `cdo-slot` is a wrapper: `<root>/wbin` links every
