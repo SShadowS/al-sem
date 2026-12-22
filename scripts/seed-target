@@ -5,9 +5,14 @@
 #
 # TLS-08 (owner decision 2026-11-10, crate-split Phase 0 candidate C): a reflink
 # copy of a 20 GB warm target/ takes about 1 s, and the first build then reuses
-# every dependency and rebuilds only al-sem and al-syntax (their source paths
-# differ, so cargo and rustc's incremental cache treat them as new). It is the
+# every dependency and rebuilds only the repo's own packages. It is the
 # one for every new worktree (kraken lanes, a worktree made by hand).
+#
+# ⟨TLS-478⟩ The repo's own packages (al-sem, al-syntax, ...) are left out of the copy:
+# their records, their outputs and the finished binaries. This header used to say cargo
+# treats them as new because their paths differ. It does not: it names a unit alike in
+# every checkout and goes by file time, so a worktree whose sources were older than the
+# copied build kept the other branch's al-syntax.
 #
 # ⟨TLS-308⟩ Only profiles that can be trusted are copied (scripts/target_heal.py
 # `seed`, read its doc): each source profile is held against builds and checks

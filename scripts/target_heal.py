@@ -888,10 +888,49 @@ def reclaim(td):
     return busy
 
 
+def own_packages(worktree):
+    """The repo's own packages: those `worktree`'s Cargo.lock gives no source."""
+    lock = os.path.join(worktree, "Cargo.lock")
+    try:
+        with open(lock, "rb") as f:
+            return {p["name"] for p in tomllib.load(f)["package"] if "source" not in p}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise HealError(4, f"{lock} does not say which packages are the repo's own ({e!r}): nothing copied")
+
+
+def drop_own_packages(copy, own):
+    """⟨TLS-478⟩ Remove what `copy` (a copied profile folder) holds of the packages `own`:
+    records, `build/` folders, outputs. Cargo names a unit alike in every checkout and calls
+    it fresh by file time, so sources older than the copied build were never compiled: the
+    worktree got another branch's al-syntax. A registry package's sources never change, so
+    those units stay."""
+    for sub in (".fingerprint", "build", "deps"):
+        if os.path.islink(os.path.join(copy, sub)):
+            raise HealError(4, f"{sub} of the source is a link: nothing copied")
+    units = set()
+    for sub in (".fingerprint", "build"):
+        d = os.path.join(copy, sub)
+        for n in os.listdir(d) if os.path.isdir(d) else ():
+            name, _, unit = n.rpartition("-")
+            if name in own:
+                shutil.rmtree(os.path.join(d, n))
+                units.add(unit)
+    deps = os.path.join(copy, "deps")
+    for n in os.listdir(deps) if os.path.isdir(deps) else ():
+        # `<crate>-<unit>`, then nothing or `.<more>`.
+        if n.partition(".")[0].rpartition("-")[2] in units:
+            os.unlink(os.path.join(deps, n))
+    # Cargo puts only the repo's own finished files at the top and in examples/.
+    shutil.rmtree(os.path.join(copy, "examples"), ignore_errors=True)
+    for e in list(os.scandir(copy)):
+        if not e.is_dir(follow_symlinks=False):
+            os.unlink(e.path)
+
+
 def seed(src, dst, wait_s=30):
-    """Seed the new target `dst` from `src` (for seed-target). Returns the profiles
-    published (relative paths); none when no profile of `src` is a clean one of this
-    boot (then nothing is published)."""
+    """Seed the new target `dst` from `src` (for seed-target), less the repo's own packages
+    (`drop_own_packages`). Returns the profiles published (relative paths); none when no
+    profile of `src` is a clean one of this boot (then nothing is published)."""
     if mode() != "full":
         raise HealError(4, UNSUPPORTED)
     boot = boot_id()
@@ -902,6 +941,7 @@ def seed(src, dst, wait_s=30):
     for cwd in (src, os.path.dirname(os.path.abspath(dst))):
         check_layout(cwd)
     parent = os.path.dirname(os.path.abspath(dst))
+    own = own_packages(parent)
     # A stage a killed seed left (an untracked folder in the new worktree).
     for n in os.listdir(parent):
         bits = n[len(".target-seeding-"):].split("-") if n.startswith(".target-seeding-") else []
@@ -951,6 +991,7 @@ def seed(src, dst, wait_s=30):
             for n in os.listdir(copy):
                 if n.startswith(".heal-") or n.startswith(".cdo-speed"):
                     os.unlink(os.path.join(copy, n))
+            drop_own_packages(copy, own)
             if scan(copy)[0]:
                 shutil.rmtree(copy)
                 say(f"{rel}: the copy holds empty outputs: not published")
