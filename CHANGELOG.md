@@ -702,11 +702,10 @@ any other app is ordinary code, and nothing about it changes.
   configured workflow (Workflow Response Handling)]". Ids and fingerprints do not change.
 - **Detectors.** d1, d2, d34, d35, d43, d44, d45 and d48 judge code facts; a finding that only an
   arm makes is dropped and counted in the detector's `configuredOnly` skip counter (once per
-  dispatch site), never silently. Cause and effect in the same arm stay as before. A kept finding
-  keeps its fingerprint and location (checked on the pinned baseline workspace and a private
-  workspace, both scopes: no fingerprint added, none moved). There, at `--scope primary` the
-  findings are all but unchanged; at `--scope all` d43 falls to about a third and d44 to about
-  half. An arm's own Commit still covers a code call that commits in the same loop for d34
+  dispatch site), never silently. Cause and effect in the same arm stay as before. What a kept
+  finding's fingerprint and location are built from does not change. At `--scope all` d43 and d44
+  report clearly fewer findings, because a route that only a configured workflow runs no longer
+  counts as certain. An arm's own Commit still covers a code call that commits in the same loop for d34
   (counted under `configuredCover`). d2 and d50 end their root cause with one more sentence when
   a configured workflow may write tables that `affectedTables` (the tables code writes) leaves out.
 - **New limit `configured-dispatch-mismatch`** when the loaded dispatcher does not have the shape
