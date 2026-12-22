@@ -1,7 +1,7 @@
 //! ENG-27: d56 reported a copy into a TEMPORARY buffer as "an extra SQL
 //! round-trip", and twice when two copies preceded one write; d14 reported a
 //! procedure once per `#if` arm under one id. Found in ENG-25's CDO triage
-//! (`CDOSetupWizardUserSetup.Page.al:57`, Base App `PageManagement`).
+//! (page "CDO Setup Wizard User Setup", Base App `PageManagement`).
 
 use std::process::Command;
 

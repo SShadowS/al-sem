@@ -220,7 +220,7 @@ fn hidden_call_evidence(dir: &Path) -> String {
 
 /// The workspace's own app.json `internalsVisibleTo` is read: its friend resolves
 /// the call, a non-friend is refused. Before S7.1 the workspace unit's friend list
-/// was always empty, so DO's test app had 517 `InternalNotVisible` call sites.
+/// was always empty, so DO's test app had many `InternalNotVisible` call sites.
 ///
 /// Discrimination (2026-10-06): restoring `internals_visible_to: Vec::new()` for
 /// the workspace unit in `SnapshotBuilder` makes the friend case come back
@@ -475,7 +475,7 @@ fn d13_count(dir: &Path) -> usize {
 
 /// d13 and calls into a dependency's `internal` procedure, end to end through the
 /// cross-app base. A FRIEND (named in the dependency's `<InternalsVisibleTo>`) was
-/// let in on purpose: no finding (engine-switch S8.5; 20 of 20 such cross-app
+/// let in on purpose: no finding (engine-switch S8.5; all such cross-app
 /// findings on CDO/DO were friend calls). A stranger's call cannot compile: the
 /// program resolver refuses it (`InternalNotVisible`), so there is no edge to flag.
 /// d13's remaining positive is the `[InternalProc]` shape (`ws-d13-internal-call`'s
@@ -617,7 +617,7 @@ fn d43_confidence(dir: &Path) -> Vec<String> {
 /// IsHandled. A subscriber that sets IsHandled unconditionally is "confirmed"; one
 /// that can `exit` before the setter sets it on some paths only, so "likely" —
 /// `classify_subscriber` called every top-level setter "always sets" (CDO's eDocs
-/// Sending Profile subscriber, 26 findings on CDO and DO).
+/// Sending Profile subscriber, several findings on CDO and DO).
 ///
 /// Discrimination (2026-10-06): removing the `exit_before` condition in
 /// `classify_subscriber` makes the early-exit case "confirmed"; restored, it passes.
@@ -765,7 +765,7 @@ fn shared_subscribers_workspace(dir: &Path) {
 
 /// S7.4 triage fix: d44 anchors a finding on a WORKSPACE subscriber when the event
 /// has one. It took the first subscriber in id order, which in cross-app mode can
-/// be a dependency's; the scope filter then dropped the finding (14 lost on CDO and
+/// be a dependency's; the scope filter then dropped the finding (some were lost on CDO and
 /// DO for OnRegisterManualSetup).
 ///
 /// Discrimination (2026-10-06): making `d44::anchor_subscriber` return the first

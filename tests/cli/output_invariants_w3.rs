@@ -1616,12 +1616,12 @@ fn query_analysis_counts_the_families_blockers() {
 /// `impact` compares each line with the analyzed file, so the text is read from the workspace;
 /// the repo keeps no copy of it.
 fn c20_diff(ws: &std::path::Path) -> String {
-    const FILE: &str = "src/Features/SendOnPosting/CDOSubscribers.Codeunit.al";
-    let text = std::fs::read_to_string(ws.join(FILE)).unwrap();
+    let path = crate::output_cdo::cdo_file(ws, "codeunit \"CDO Subscribers\"");
+    let text = std::fs::read_to_string(ws.join(&path)).unwrap();
     let hunk: Vec<&str> = text.lines().skip(35).take(29).collect();
     assert_eq!(hunk.len(), 29, "c20: the hunk's lines");
     let mut diff = format!(
-        "diff --git a/Cloud/{FILE} b/Cloud/{FILE}\nindex fa85c71..de30f55 100644\n--- a/Cloud/{FILE}\n+++ b/Cloud/{FILE}\n@@ -36,6 +36,29 @@\n"
+        "diff --git a/Cloud/{path} b/Cloud/{path}\nindex fa85c71..de30f55 100644\n--- a/Cloud/{path}\n+++ b/Cloud/{path}\n@@ -36,6 +36,29 @@\n"
     );
     for (i, line) in hunk.iter().enumerate() {
         diff.push(if (3..26).contains(&i) { '+' } else { ' ' });
@@ -1694,7 +1694,7 @@ pub(crate) fn cdo_round2_size_ratchets() {
         (
             "c25",
             "alsem_digest",
-            json!({"files": ["src/Features/Email/Sending/CDOSendMailManagement.Codeunit.al"], "tests": true}),
+            json!({"files": [crate::output_cdo::cdo_file(&ws, "codeunit \"CDO Send Mail Management\"")], "tests": true}),
             // 376_500 -> 391_000 on 2026-11-08 (r3 E2, measured ~386.4 KB):
             // the within-routine flow rules out more effect rows (125
             // distinct rows, 43 literal-dead, against 95 and 15 on master

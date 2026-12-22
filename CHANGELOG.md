@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed (TLS-469: the census probe's recorded outputs)
+
+- The recorded outputs under `tools/census-probe/runs*/` are gone; the probe, its README and its scripts
+  stay. Notes and older entries that name those folders keep the figures they used.
+- Tests on the baseline workspace find a source file by the object it declares, and an expected line by
+  its source text, instead of naming the place. Comments in tests and tools were reworded.
+
 ### Fixed (ENG-865: code after a `case` whose every branch leaves is unreachable)
 
 - After `case N of 0: exit; else exit; end;` nothing runs, but the code there read as

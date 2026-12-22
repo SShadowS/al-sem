@@ -241,7 +241,7 @@ fn sha256_hex(s: &str) -> String {
 }
 
 /// The PERMANENT CDO whole-program regression anchor (spec Part B.1): the CDO v2
-/// output is too large (the source-only workspace's ~3685-routine population) to
+/// output is too large (every routine of the source-only workspace) to
 /// commit as a readable baseline, so it is frozen as a **SHA-256 digest** over
 /// the canonical complete-`RoutineSummary`
 /// serialization (`tests/l4-summary-baseline/cdo-whole-program-digest.txt`).

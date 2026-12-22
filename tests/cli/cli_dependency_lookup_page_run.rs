@@ -1,6 +1,6 @@
 //! `Page.Run(0, Rec)` on a dependency's table runs that table's lookup page.
 //!
-//! Continia DO's `Page.Run(0, TempServDocLog)` is on Base Application's
+//! Continia DO has such a run on a temporary record of Base Application's
 //! `Service Document Log` (`LookupPageID = "Service Document Log"`). Only a
 //! workspace table's `LookupPageId` was known, so the run on a dependency table
 //! was an unresolved dynamic `Page.Run`, and `prove` reported it as an
