@@ -516,9 +516,9 @@ impl Job for EventsJob<'_> {
 /// diagnostic.
 ///
 /// The lines are `analyzeWorkspace`'s diagnostics: workspace + dependency-ledger
-/// warnings + overlay + the default detectors' (e.g. `d43-event-ishandled-skip`).
+/// warnings + overlay + the default detectors'.
 /// events-fanout.ts emits them to stderr at the end; `infra_diagnostics` alone
-/// omits the detector-stage ones the goldens' `.stderr.txt` capture.
+/// omits the detector-stage ones (no default detector writes one since ENG-746).
 fn events_head(cx: &mut ViewCx<'_>, strict: bool) -> Result<Vec<String>, EventsRunResult> {
     let key = cx.keys()[0].clone();
     let diag_lines = diagnostic_lines(&analyzer_diagnostics_of_view(cx.view(), &key));

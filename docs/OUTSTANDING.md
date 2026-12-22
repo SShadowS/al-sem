@@ -36,7 +36,9 @@ sizings marked pre-arc).
   2026-10-06; all bindings verified correct, these are detector limits):
   d43 (most of the FPs on both private workspaces): a subscriber that replaces Base App `Document Sending
   Profile.Send` for one channel; the caller's skipped writes belong to channels that
-  profile cannot have. Table identity cannot see it. d35 (a few FPs): a Commit on an
+  profile cannot have. Table identity cannot see it. **d43 is OPT-IN since 2026-12-22**
+  (ENG-746): many subscribers skip the write on purpose. The next precision step is ENG-965;
+  where the check belongs is ENG-966. d35 (a few FPs): a Commit on an
   inactive-app activation branch reached through `Page.Run` from a UI "start wizard"
   hook with no transaction. d44 (a few FPs): table 1518 reached through Base App
   `InstructionMgt`, which writes only for one Microsoft notification id. The

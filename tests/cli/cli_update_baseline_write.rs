@@ -315,6 +315,35 @@ fn a_detector_not_run_keeps_its_entries() {
     );
 }
 
+/// ENG-746: a baseline whose only entry is a d43 fingerprint that no longer exists (d43's
+/// fingerprints changed) breaks nothing: a run of d43 reports its finding as new, and an update
+/// that runs d43 drops the entry and writes the new one.
+#[test]
+fn an_old_d43_fingerprint_does_no_harm() {
+    const D43: &str = "d43-event-ishandled-skip";
+    const WS: &str = "tests/r0-corpus/ws-event-ishandled";
+    let run = ["--detector", D43];
+    let dir = tempfile::tempdir().unwrap();
+    let (path, seed) = seed_of(&dir, WS, &run);
+    let mut old: serde_json::Value = serde_json::from_str(&seed).unwrap();
+    assert_eq!(entries_of(&seed, "primary"), 1, "precondition: one finding");
+    assert_eq!(reported(WS, &path, &run), serde_json::json!([]), "accepted");
+    old["fingerprints"] = serde_json::json!([STALE]);
+    old["entries"][0]["fingerprint"] = STALE.into();
+    std::fs::write(&path, serde_json::to_string_pretty(&old).unwrap()).unwrap();
+
+    let new = reported(WS, &path, &run);
+    assert_eq!(new.as_array().map(Vec::len), Some(1), "{new}");
+    assert_eq!(new[0]["detector"], D43);
+    let (code, counts) = update_json(WS, &path, &run);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        counts,
+        serde_json::json!({"written": 1, "dropped": 1, "added": 1, "keptUnchecked": {}})
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), seed);
+}
+
 /// TLS-106 (review, Fable 2 and sol P1): a detector whose walk stopped short
 /// keeps its entries. A real cut: d45's relay walk stops at 256 subscribers,
 /// and this workspace gives its publisher 258.

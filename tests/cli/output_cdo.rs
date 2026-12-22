@@ -1513,8 +1513,9 @@ fn cdo_every_finding_site_id_has_a_stable_key() {
     });
     let findings = v["payload"]["findings"].as_array().map_or(0, Vec::len);
     // A floor against an empty run. Was 30_000: ENG-753 stopped d14 from judging dependency routines.
+    // Was 10_000: ENG-746 made d43 report once per call site and subscriber, not once per table.
     assert!(
-        findings > 10_000,
+        findings > 5_000,
         "precondition: CDO's findings at all scopes ({findings})"
     );
     let warnings: Vec<&Value> = v["diagnostics"]

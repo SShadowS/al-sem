@@ -1560,7 +1560,7 @@ fn callsite_id_for_edge(e: &TypedEdge) -> Option<String> {
 /// source either. The site is the edge's `callsite_id`, else its
 /// `operation_id` (an implicit-trigger edge has no call site). The cone's SCCs
 /// are built over this filtered graph.
-fn build_typed_edge_graph(
+pub(crate) fn build_typed_edge_graph(
     typed: &[TypedEdge],
     nodes: &[String],
     dead: &DeadSites<'_>,
@@ -2979,7 +2979,7 @@ pub(crate) fn site_reqs<'f>(
 /// Every routine's guard frame ([`super::param_guard`]), for the routines that
 /// have a usable guard parameter, over the typed graph's call edges; a site with none is a
 /// platform method only when `platform` holds it (ENG-137).
-fn guard_frames(
+pub(crate) fn guard_frames(
     g: &TypedEdgeGraph,
     routines: &[ModelRoutine],
     routines_by_id: &HashMap<&str, &ModelRoutine>,

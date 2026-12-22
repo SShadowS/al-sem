@@ -1,5 +1,5 @@
 {
-  "mintedAt": "81e183802+ENG-833",
+  "mintedAt": "92d111d60+ENG-756",
   "fixtures": {
     "fixtures/analyze-json": {
       "findings": [
@@ -1140,8 +1140,10 @@
         "11111111-0000-0000-0000-00000000d350:Codeunit:51100#70651530caee0c1d7a5bff0fa6da803446a7a10092730ec1ad3d142da9620c7f",
         "11111111-0000-0000-0000-00000000d350:Codeunit:51100#70651530caee0c1d7a5bff0fa6da803446a7a10092730ec1ad3d142da9620c7f/op0",
         "11111111-0000-0000-0000-00000000d350:Codeunit:51100#a48ec94ff9566709129af3e35f12ad569c376df0c9883faaebb98023a0e9da4a",
+        "11111111-0000-0000-0000-00000000d350:Codeunit:51100#a48ec94ff9566709129af3e35f12ad569c376df0c9883faaebb98023a0e9da4a/op0",
         "11111111-0000-0000-0000-00000000d350:Codeunit:51100#c937f452b226f2394cc4c00d2efb29e7f15730196e2230b656bab5c00ec98d1a",
-        "11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050"
+        "11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050",
+        "11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050/cs0"
       ],
       "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-0000-0000-0000-00000000d350\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"aa8df1015850eade\",\n    \"b3ca233d9570d451\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"aa8df1015850eade\",\n      \"detector\": \"d35-commit-in-event-subscriber\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"b3ca233d9570d451\",\n      \"detector\": \"d35-commit-in-event-subscriber\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
@@ -1802,7 +1804,7 @@
     },
     "r0-corpus/ws-d61": {
       "findings": [
-        "d43-event-ishandled-skip|al-sem/v2=7c5d33914f948945",
+        "d43-event-ishandled-skip|al-sem/v2=cf7a2fe54cf281cd",
         "d61-ishandled-bypasses-critical-write|al-sem/v2=961bbdb3f27d4491"
       ],
       "stableIds": [
@@ -1815,7 +1817,7 @@
         "11111111-0000-0000-0000-00000000d610:Codeunit:50938#1351c29ab401c55e64b2bdb3314c159c0945184930643845faad30db566f9e0d",
         "11111111-0000-0000-0000-00000000d610:Codeunit:50938#e6e398e903780705582b5498b6a010544f8c28ccbdea4a68f615f413f01f3b0b"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-0000-0000-0000-00000000d610\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"7c5d33914f948945\",\n    \"961bbdb3f27d4491\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"7c5d33914f948945\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"961bbdb3f27d4491\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-0000-0000-0000-00000000d610\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"961bbdb3f27d4491\",\n    \"cf7a2fe54cf281cd\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"961bbdb3f27d4491\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"cf7a2fe54cf281cd\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-d62": {
       "findings": [
@@ -2080,7 +2082,7 @@
     },
     "r0-corpus/ws-event-ishandled": {
       "findings": [
-        "d43-event-ishandled-skip|al-sem/v2=52d05070d6171282",
+        "d43-event-ishandled-skip|al-sem/v2=fd805af99d8acc84",
         "d61-ishandled-bypasses-critical-write|al-sem/v2=84e3417b29267250"
       ],
       "stableIds": [
@@ -2090,11 +2092,11 @@
         "11111111-1111-1111-1111-111111111111:Codeunit:50000#79767d9473a76d5a6a2ba94c6eb8b6272dba8f6125ea7ab2d39e177ba2a91cd1",
         "11111111-1111-1111-1111-111111111111:Codeunit:50001#c3bb782f1040543444021f9a71fa49e45f785ab17e8164a15d51e6d62581007f"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-1111-1111-1111-111111111111\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"52d05070d6171282\",\n    \"84e3417b29267250\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"52d05070d6171282\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"84e3417b29267250\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-1111-1111-1111-111111111111\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"84e3417b29267250\",\n    \"fd805af99d8acc84\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"84e3417b29267250\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"fd805af99d8acc84\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-event-ishandled-conditional-set": {
       "findings": [
-        "d43-event-ishandled-skip|al-sem/v2=d076abb420b68db9",
+        "d43-event-ishandled-skip|al-sem/v2=4a598aedc42f1568",
         "d61-ishandled-bypasses-critical-write|al-sem/v2=86a716d144c7b5ab"
       ],
       "stableIds": [
@@ -2104,11 +2106,11 @@
         "dddddddd-dddd-dddd-dddd-dddddddddd01:Codeunit:50000#79767d9473a76d5a6a2ba94c6eb8b6272dba8f6125ea7ab2d39e177ba2a91cd1",
         "dddddddd-dddd-dddd-dddd-dddddddddd01:Codeunit:50001#7c46317fb2eae08cd9e180ac8c0f3eb97aa9a943892f39bbe0e06e7e0562debd"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"dddddddd-dddd-dddd-dddd-dddddddddd01\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"86a716d144c7b5ab\",\n    \"d076abb420b68db9\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"86a716d144c7b5ab\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"d076abb420b68db9\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"dddddddd-dddd-dddd-dddd-dddddddddd01\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"4a598aedc42f1568\",\n    \"86a716d144c7b5ab\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"4a598aedc42f1568\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"86a716d144c7b5ab\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-event-ishandled-exit": {
       "findings": [
-        "d43-event-ishandled-skip|al-sem/v2=c6b9d8b35b9c1e9d"
+        "d43-event-ishandled-skip|al-sem/v2=bd00920c72c2fff1"
       ],
       "stableIds": [
         "77777777-7777-7777-7777-777777777777:Codeunit:50000#52d4f6e9f0d8415f293b8e403f633ad1730b40db6a00641cc763ead4b55d5249",
@@ -2116,12 +2118,12 @@
         "77777777-7777-7777-7777-777777777777:Codeunit:50000#79767d9473a76d5a6a2ba94c6eb8b6272dba8f6125ea7ab2d39e177ba2a91cd1",
         "77777777-7777-7777-7777-777777777777:Codeunit:50001#7c46317fb2eae08cd9e180ac8c0f3eb97aa9a943892f39bbe0e06e7e0562debd"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"77777777-7777-7777-7777-777777777777\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"c6b9d8b35b9c1e9d\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"c6b9d8b35b9c1e9d\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"77777777-7777-7777-7777-777777777777\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"bd00920c72c2fff1\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"bd00920c72c2fff1\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-event-ishandled-helper": {
       "findings": [
         "d40-transitive-load-missing|al-sem/v2=bdeda011ee659970",
-        "d43-event-ishandled-skip|al-sem/v2=b023dd22c666095c"
+        "d43-event-ishandled-skip|al-sem/v2=8e357314bbda81ae"
       ],
       "stableIds": [
         "88888888-8888-8888-8888-888888888888:Codeunit:50000#52d4f6e9f0d8415f293b8e403f633ad1730b40db6a00641cc763ead4b55d5249",
@@ -2131,12 +2133,12 @@
         "88888888-8888-8888-8888-888888888888:Codeunit:50000#b35f55e82da626aedc065b77a1583026a77d8008d2c455daa751b5747dec0690",
         "88888888-8888-8888-8888-888888888888:Codeunit:50001#7c46317fb2eae08cd9e180ac8c0f3eb97aa9a943892f39bbe0e06e7e0562debd"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"88888888-8888-8888-8888-888888888888\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"b023dd22c666095c\",\n    \"bdeda011ee659970\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"b023dd22c666095c\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"bdeda011ee659970\",\n      \"detector\": \"d40-transitive-load-missing\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"88888888-8888-8888-8888-888888888888\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"8e357314bbda81ae\",\n    \"bdeda011ee659970\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"8e357314bbda81ae\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"bdeda011ee659970\",\n      \"detector\": \"d40-transitive-load-missing\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-event-ishandled-multi-dispatch": {
       "findings": [
-        "d43-event-ishandled-skip|al-sem/v2=307d42e8c01d5c49",
-        "d43-event-ishandled-skip|al-sem/v2=45bdbe7eb5a62ad1",
+        "d43-event-ishandled-skip|al-sem/v2=85302df49bfc37d4",
+        "d43-event-ishandled-skip|al-sem/v2=988a4356d555a141",
         "d61-ishandled-bypasses-critical-write|al-sem/v2=9e4d454b72e58dd9",
         "d61-ishandled-bypasses-critical-write|al-sem/v2=9fcd211adae2f61c"
       ],
@@ -2150,11 +2152,11 @@
         "99999999-9999-9999-9999-999999999999:Codeunit:50000#79767d9473a76d5a6a2ba94c6eb8b6272dba8f6125ea7ab2d39e177ba2a91cd1",
         "99999999-9999-9999-9999-999999999999:Codeunit:50001#7c46317fb2eae08cd9e180ac8c0f3eb97aa9a943892f39bbe0e06e7e0562debd"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"99999999-9999-9999-9999-999999999999\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"307d42e8c01d5c49\",\n    \"45bdbe7eb5a62ad1\",\n    \"9e4d454b72e58dd9\",\n    \"9fcd211adae2f61c\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"307d42e8c01d5c49\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"45bdbe7eb5a62ad1\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"9e4d454b72e58dd9\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"9fcd211adae2f61c\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"99999999-9999-9999-9999-999999999999\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"85302df49bfc37d4\",\n    \"988a4356d555a141\",\n    \"9e4d454b72e58dd9\",\n    \"9fcd211adae2f61c\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"85302df49bfc37d4\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"988a4356d555a141\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"9e4d454b72e58dd9\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"9fcd211adae2f61c\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-event-ishandled-nested-guard": {
       "findings": [
-        "d43-event-ishandled-skip|al-sem/v2=c6274ff35ad70b1e",
+        "d43-event-ishandled-skip|al-sem/v2=0e8ab993fd8d0d8e",
         "d61-ishandled-bypasses-critical-write|al-sem/v2=c6d6f4b0246779c0"
       ],
       "stableIds": [
@@ -2164,7 +2166,7 @@
         "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:Codeunit:50000#96425754e5e43afe040f3ce4e0f55d252bd94cca7ab36deb8051595315b0e7d0/op0",
         "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:Codeunit:50001#7c46317fb2eae08cd9e180ac8c0f3eb97aa9a943892f39bbe0e06e7e0562debd"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"c6274ff35ad70b1e\",\n    \"c6d6f4b0246779c0\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"c6274ff35ad70b1e\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"c6d6f4b0246779c0\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"0e8ab993fd8d0d8e\",\n    \"c6d6f4b0246779c0\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"0e8ab993fd8d0d8e\",\n      \"detector\": \"d43-event-ishandled-skip\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"c6d6f4b0246779c0\",\n      \"detector\": \"d61-ishandled-bypasses-critical-write\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-event-isolated": {
       "findings": [
