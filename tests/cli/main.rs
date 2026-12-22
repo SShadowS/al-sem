@@ -265,6 +265,7 @@ mod cli_diff_raises;
 mod cli_diff_strict;
 mod cli_digest_changed_spans;
 mod cli_digest_include_reads;
+mod cli_digest_leaving_arm;
 mod cli_digest_query_dependencies;
 mod cli_digest_temp_state;
 mod cli_digest_test_coverage;

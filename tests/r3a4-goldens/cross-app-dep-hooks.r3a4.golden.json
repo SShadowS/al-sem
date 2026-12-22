@@ -29,7 +29,7 @@
         "stamp": {
           "appId": "cccccccc-0001-0000-0000-000000000001",
           "version": "1.0.0.0",
-          "orderIndexSchemaVersion": "1",
+          "orderIndexSchemaVersion": "2",
           "fresh": true
         },
         "routineCount": 2,

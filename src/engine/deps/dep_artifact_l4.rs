@@ -56,7 +56,8 @@ use crate::program::model::workspace::ModelRoutine;
 
 /// Schema version for the dep order index. Mirrors al-sem
 /// `DEP_ORDER_INDEX_SCHEMA_VERSION` (`src/deps/dep-order-types.ts`).
-pub const DEP_ORDER_INDEX_SCHEMA_VERSION: &str = "1";
+/// 2 (ENG-935): a scope frame carries `arm_of`.
+pub const DEP_ORDER_INDEX_SCHEMA_VERSION: &str = "2";
 
 // ===========================================================================
 // Embedded-source extraction (port of `iterateEmbeddedSource`).
@@ -196,6 +197,8 @@ pub struct DepScopeFrame {
     pub branch_always_terminates: Option<bool>,
     pub branch_terminates_by: Option<String>,
     pub branch_may_fall_through: Option<bool>,
+    /// `ScopeFrame::arm_of` (ENG-935).
+    pub arm_of: Option<i64>,
 }
 
 /// Per-routine order data. Mirrors al-sem `DepRoutineOrderEntry`.
@@ -537,6 +540,7 @@ fn apply_dep_operation_order(r: &mut ModelRoutine) -> Vec<DepScopeFrame> {
             branch_always_terminates: f.branch_always_terminates,
             branch_terminates_by: f.branch_terminates_by,
             branch_may_fall_through: f.branch_may_fall_through,
+            arm_of: f.arm_of,
         })
         .collect()
 }
@@ -712,6 +716,7 @@ fn merge_order_entries(group: Vec<DepRoutineOrderEntry>) -> DepRoutineOrderEntry
             if f.parent_frame_id >= 0 {
                 f.parent_frame_id += off;
             }
+            f.arm_of = f.arm_of.map(|id| id + off);
             next = next.max(f.frame_id + 1);
             scope_frames.push(f);
         }
@@ -965,6 +970,50 @@ pub fn is_dep_order_index_stamp_fresh(
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod merged_order_tests {
+    use super::*;
+
+    /// ENG-935: the merge shifts `arm_of` with the frame ids. Hand-stated: two entries of one id,
+    /// each an `if`/`else` with one operation; the last keeps its ids, the first is shifted by 3.
+    #[test]
+    fn a_shifted_entrys_else_names_its_own_first_arm() {
+        let frame = |id: i64, parent: i64, kind: &str, arm_of: Option<i64>| DepScopeFrame {
+            frame_id: id,
+            parent_frame_id: parent,
+            kind: kind.to_string(),
+            branch_always_terminates: None,
+            branch_terminates_by: None,
+            branch_may_fall_through: None,
+            arm_of,
+        };
+        let entry = |op: &str| DepRoutineOrderEntry {
+            routine_id: "r".to_string(),
+            scope_frames: vec![
+                frame(0, -1, "block", None),
+                frame(1, 0, "if-then", None),
+                frame(2, 0, "if-else", Some(1)),
+            ],
+            operation_orders: vec![DepOperationOrder {
+                operation_id: op.to_string(),
+                order_id: 0,
+                frame_id: 2,
+                on_success_path: true,
+                dominates_success_return: false,
+            }],
+            callsite_orders: Vec::new(),
+        };
+        let merged = merge_order_entries(vec![entry("op0"), entry("op1")]);
+        let arms: Vec<_> = merged
+            .scope_frames
+            .iter()
+            .filter(|f| f.kind == "if-else")
+            .map(|f| (f.frame_id, f.arm_of))
+            .collect();
+        assert_eq!(arms, [(2, Some(1)), (5, Some(4))]);
+    }
 }
 
 #[cfg(test)]

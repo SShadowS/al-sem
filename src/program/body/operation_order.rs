@@ -90,6 +90,21 @@ pub struct ScopeFrame {
     pub branch_may_fall_through: Option<bool>,
     #[serde(rename = "branchTerminatesBy", skip_serializing_if = "Option::is_none")]
     pub branch_terminates_by: Option<String>,
+    /// ENG-935: the frame of the first arm of this arm's own `if` or `case` (of the first `#if`
+    /// group in the parent frame for an arm of an `#if` group). The first arm
+    /// itself has none (nor has an arm whose statement gives no other arm a frame).
+    /// [`ScopeFrame::is_other_arm_of`] reads it.
+    #[serde(rename = "armOf", default, skip_serializing_if = "Option::is_none")]
+    pub arm_of: Option<i64>,
+}
+
+impl ScopeFrame {
+    /// Two arms of ONE `if` or `case`: no run through the statement takes both. Two arms of two
+    /// statements in a row are not.
+    pub fn is_other_arm_of(&self, other: &ScopeFrame) -> bool {
+        self.frame_id != other.frame_id
+            && self.arm_of.unwrap_or(self.frame_id) == other.arm_of.unwrap_or(other.frame_id)
+    }
 }
 
 /// The operation-order maps + frame table for a routine.
@@ -111,6 +126,8 @@ struct OrderWalkResult {
     next_order_id: u32,
     /// Monotonic frameId counter.
     next_frame_id: i64,
+    /// Per parent frame, the first arm of its first `#if` group ([`walk_case_node`]).
+    first_preproc_arm: HashMap<i64, i64>,
 }
 
 fn children_of(node: &PCFNNode) -> &[PCFNNode] {
@@ -133,6 +150,7 @@ fn condition_leaves_of(node: &PCFNNode) -> &[PCFNNode] {
 struct BranchInfo {
     always_terminates: bool,
     by: Option<String>,
+    arm_of: Option<i64>,
 }
 
 /// The [`BranchInfo`] of an arm whose every run ends as `t` says.
@@ -140,6 +158,7 @@ fn branch_info(t: Termination) -> BranchInfo {
     BranchInfo {
         always_terminates: terminates(t),
         by: termination_kind(t),
+        arm_of: None,
     }
 }
 
@@ -153,6 +172,7 @@ fn push_frame(
     let frame_id = result.next_frame_id;
     result.next_frame_id += 1;
 
+    let arm_of = branch_info.as_ref().and_then(|info| info.arm_of);
     let (branch_always_terminates, branch_terminates_by, branch_may_fall_through) =
         match branch_info {
             Some(info) => {
@@ -177,6 +197,7 @@ fn push_frame(
         branch_always_terminates,
         branch_terminates_by,
         branch_may_fall_through,
+        arm_of,
     });
     frame_id
 }
@@ -355,6 +376,7 @@ fn walk_if_node(
     }
 
     // then-arm.
+    let mut first_arm = None;
     if let Some(then_body) = then_body {
         let then_frame_id = push_frame(
             result,
@@ -362,6 +384,7 @@ fn walk_if_node(
             "if-then",
             Some(branch_info(arm_termination(&then_body))),
         );
+        first_arm = Some(then_frame_id);
         let then_on_success = if then_leaves != Termination::Error {
             on_success_path
         } else {
@@ -382,7 +405,10 @@ fn walk_if_node(
             result,
             frame_id,
             "if-else",
-            Some(branch_info(arm_termination(&else_body))),
+            Some(BranchInfo {
+                arm_of: first_arm,
+                ..branch_info(arm_termination(&else_body))
+            }),
         );
         let else_on_success = if else_leaves != Termination::Error {
             on_success_path
@@ -413,6 +439,10 @@ fn walk_case_node(
 ) {
     walk_condition_leaves(node, frame_id, on_success_path, result);
 
+    // An `#if` group continues the groups before it in this frame, as if all were one statement:
+    // the tree holds no symbols, and `#if A` with a later `#if not A` is in no build.
+    let earlier = result.first_preproc_arm.get(&frame_id).copied();
+    let mut first_arm = earlier.filter(|_| node.is_preproc());
     for branch in children_of(node) {
         let body = children_of(branch).first();
         // ENG-831: whether every run into the arm leaves the routine.
@@ -421,7 +451,16 @@ fn walk_case_node(
             .map(arm_termination)
             .unwrap_or(Termination::Fallthrough);
 
-        let branch_frame_id = push_frame(result, frame_id, "case-branch", Some(branch_info(own)));
+        let info = BranchInfo {
+            arm_of: first_arm,
+            ..branch_info(own)
+        };
+        let branch_frame_id = push_frame(result, frame_id, "case-branch", Some(info));
+        first_arm.get_or_insert(branch_frame_id);
+        if node.is_preproc() {
+            let first = result.first_preproc_arm.entry(frame_id);
+            first.or_insert(branch_frame_id);
+        }
         let branch_on_success = if term != Termination::Error {
             on_success_path
         } else {
@@ -627,6 +666,7 @@ pub fn compute_operation_order(
         scope_frames: Vec::new(),
         next_order_id: 0,
         next_frame_id: 0,
+        first_preproc_arm: HashMap::new(),
     };
 
     // TryFunction routines: empty maps + NO frames.
