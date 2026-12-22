@@ -847,88 +847,47 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_real_app_file() {
-        // This test requires the actual test file to exist
-        let test_path = Path::new(
-            "u:/Git/DO/Cloud/.alpackages/Continia Software_Continia Core_26.0.0.183530.app",
+    fn a_whole_package_gives_its_name_objects_and_event_kinds() {
+        let app = crate::engine::deps::app_package_zip::test_apps::build_app(&[
+            (
+                "NavxManifest.xml",
+                br#"<Package xmlns="http://schemas.microsoft.com/navx/2015/manifest"><App Id="aaaaaaaa-0000-0000-0000-000000000002" Name="Events App" Publisher="Test" Version="1.0.0.0" /></Package>"#,
+            ),
+            (
+                "SymbolReference.json",
+                br#"{"Codeunits":[{"Id":1535,"Name":"Approvals Mgmt.","Methods":[
+                    {"Name":"OnSend","Attributes":[{"Name":"IntegrationEvent"}],"Parameters":[{"Name":"Rec","IsVar":true,"TypeDefinition":{"Name":"Record","Subtype":{"Name":"Sales Header"}}}]},
+                    {"Name":"OnAsk","Attributes":[{"Name":"BusinessEvent"}]},
+                    {"Name":"OnOwn","Attributes":[{"Name":"InternalEvent"}]},
+                    {"Name":"Handle","Attributes":[{"Name":"EventSubscriber"}]},
+                    {"Name":"Send"}]}]}"#,
+            ),
+        ]);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("events.app");
+        std::fs::write(&path, &app).expect("write crafted .app");
+
+        let package = extract_app_package_at(&path).expect("parse");
+        assert_eq!(package.metadata.name, "Events App");
+        assert_eq!(package.objects.len(), 1);
+        let object = &package.objects[0];
+        assert_eq!(object.object_type, ObjectType::Codeunit);
+        assert_eq!(object.name, "Approvals Mgmt.");
+        let kinds: Vec<_> = object.methods.iter().map(|m| m.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ExternalMethodKind::IntegrationEvent,
+                ExternalMethodKind::BusinessEvent,
+                ExternalMethodKind::InternalEvent,
+                ExternalMethodKind::EventSubscriber,
+                ExternalMethodKind::Procedure,
+            ]
         );
-        if !test_path.exists() {
-            eprintln!("Skipping test: test file not found");
-            return;
-        }
-
-        let result = extract_app_package_at(test_path);
-        assert!(result.is_ok(), "Failed to parse app: {:?}", result.err());
-
-        let package = result.unwrap();
-        assert_eq!(package.metadata.name, "Continia Core");
-        assert!(!package.objects.is_empty());
-
-        // Count by type
-        let codeunits: Vec<_> = package
-            .objects
-            .iter()
-            .filter(|o| o.object_type == ObjectType::Codeunit)
-            .collect();
-        assert!(!codeunits.is_empty(), "Should have codeunits");
-
-        println!(
-            "Parsed {} objects from {}",
-            package.objects.len(),
-            package.metadata.name
+        assert_eq!(
+            object.methods[0].signature,
+            r#"procedure OnSend(var Rec: Record "Sales Header")"#
         );
-    }
-
-    /// Parse Approvals Mgmt. from the real Base Application package and
-    /// assert that event-publisher methods are detected with full signatures.
-    /// Skipped when the test .app file is not available.
-    #[test]
-    fn test_parse_approvals_mgmt_events() {
-        let test_path = Path::new(
-            r"U:\Git\DO.Support-wi-75360\DocumentOutput\.alpackages\Microsoft_Base Application_28.0.46665.47126.app",
-        );
-        if !test_path.exists() {
-            eprintln!("Skipping: Base Application app not present");
-            return;
-        }
-
-        let pkg = extract_app_package_at(test_path).expect("parse Base Application");
-        let approvals = pkg
-            .objects
-            .iter()
-            .find(|o| o.name == "Approvals Mgmt." && o.object_type == ObjectType::Codeunit)
-            .expect("Approvals Mgmt. codeunit");
-
-        // The real Approvals Mgmt. codeunit has ~258 methods including
-        // around 137 IntegrationEvent publishers in BC 28. Don't assert
-        // exact counts (Microsoft adjusts them across patch releases);
-        // do assert the orders of magnitude and that classification works.
-        assert!(approvals.methods.len() > 100, "expected many methods");
-        let int_events = approvals
-            .methods
-            .iter()
-            .filter(|m| m.kind == ExternalMethodKind::IntegrationEvent)
-            .count();
-        assert!(int_events > 50, "expected many IntegrationEvents");
-
-        // Pick one event and confirm the signature is populated.
-        let any_event = approvals
-            .methods
-            .iter()
-            .find(|m| m.kind == ExternalMethodKind::IntegrationEvent)
-            .unwrap();
-        assert!(
-            any_event.signature.starts_with("procedure ")
-                || any_event.signature.starts_with("local procedure ")
-        );
-        assert!(any_event.signature.contains('('));
-
-        eprintln!(
-            "Approvals Mgmt.: {} methods, {} IntegrationEvents",
-            approvals.methods.len(),
-            int_events
-        );
-        eprintln!("Sample event: {}", any_event.signature);
     }
 
     // -----------------------------------------------------------------------

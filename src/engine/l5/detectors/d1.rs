@@ -1113,7 +1113,7 @@ pub(crate) fn detect_d1_premerge(resolved: &Model, ctx: &DetectorContext) -> Vec
             // collided too and `edges_by_from[{rid}]` mixed BOTH bodies' edges
             // under one key. Task 3 gave `compute_routine_id` a conditional
             // enclosing-member discriminator, which closes that collision for
-            // every member trigger (DO: 262 groups → 0). This guard is KEPT
+            // every member trigger (DO: no group left). This guard is KEPT
             // deliberately: a small residual still collides by construction
             // (8020: 15 groups — XMLport same-name elements at different nesting
             // paths, and preproc `#if` alternatives), and it is fail-closed for

@@ -575,7 +575,7 @@ pub(crate) mod test_apps {
     ///
     /// The stream length at offset 28 counts from the mark's END (offset 48),
     /// not from the header's end — the community-documented layout, verified
-    /// against all 36 Continia 29.0 sample files.
+    /// against every sample file of a Continia release.
     pub(crate) fn wrap_runtime(inner_zip: &[u8]) -> Vec<u8> {
         let scrambled = super::rc4_descramble_stream(inner_zip);
         let mut out = Vec::with_capacity(48 + scrambled.len() + 10);

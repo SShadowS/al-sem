@@ -180,7 +180,7 @@ pub fn check_declared_size(declared: u64, cap: u64) -> Result<(), CapReadError> 
 // ===========================================================================
 // Per-surface caps (Task T2.2). Each ceiling is grounded in a real size
 // measured against the CDO_WS reference workspace
-// (`U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`, 10 real BC apps
+// (a second private workspace at the time, with real BC apps
 // including Microsoft BaseApp/System Application) — see the task report —
 // with headroom chosen to comfortably admit legitimate outliers while still
 // giving a hostile archive a fixed, known ceiling instead of none.

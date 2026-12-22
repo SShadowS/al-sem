@@ -23,7 +23,7 @@ pub(crate) const DETECTOR: &str = "d21-read-without-load";
 
 /// The reads that need the current record. Not `CalcSums` (ENG-179): it totals the records the
 /// filters select into the record's fields and reads no current record (`SetRange(..);
-/// X.CalcSums(F); T := X.F` is the standard shape; 138 of 138 such CDO findings, 15 sampled,
+/// X.CalcSums(F); T := X.F` is the standard shape; all such CDO findings, some of them sampled,
 /// were that).
 const READING_OPS: &[&str] = &["TestField", "CalcFields"];
 

@@ -146,8 +146,8 @@ pub fn shared_coverage_text(text: &str) -> crate::program::str_pool::SharedStr {
 /// longer shared.
 pub const SHARED_COVERAGE_TEXT_CAP: usize = 16_384;
 
-/// Texts [`shared_table_text`] keeps per thread: CDO with its dependencies has about 2,300
-/// (1,149 table names, 1,120 table ids); a workspace past this still answers right, it only
+/// Texts [`shared_table_text`] keeps per thread: CDO with its dependencies fills about 14 %
+/// of it (table names and table ids); a workspace past this still answers right, it only
 /// stops sharing the further texts.
 pub const SHARED_TABLE_TEXT_CAP: usize = 16_384;
 
@@ -531,8 +531,8 @@ impl PlatformBinding {
     }
 }
 
-/// [`PCallSite::rare`]: the facts almost no call site has (CDO: `implicit_receiver` on 4 of
-/// 160,213 call sites).
+/// [`PCallSite::rare`]: the facts almost no call site has (CDO: `implicit_receiver` on
+/// under 0.01 % of the call sites).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PCallSiteRare {
     /// For a BARE `SetAutoCalcFields` call, the record it is made on: the

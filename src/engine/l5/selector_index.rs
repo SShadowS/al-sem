@@ -1734,7 +1734,7 @@ mod tests {
         assert!(split_member("OnValidate").is_none());
     }
 
-    /// V3 §2.1 (found by the CDO round trip: 37 routines' selectors named
+    /// V3 §2.1 (found by the CDO round trip: some selectors named
     /// none): a parameter list whose type text holds commas (`option A,B`,
     /// `Dictionary of [Code[10], Text]`), pasted from the display, selects
     /// its overload; a list one type short does not.

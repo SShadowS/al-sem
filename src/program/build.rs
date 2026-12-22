@@ -834,7 +834,7 @@ pub(crate) fn sets_own_symbols(text: &str) -> bool {
 /// the `LookupPageId` values it and the loaded table extensions of it declare
 /// (`ObjectNode::lookup_pages`). An extension whose base table does not
 /// resolve to a table with source adds nothing. A dependency's table counts
-/// as the workspace's does: Continia DO's `Page.Run(0, TempServDocLog)` on
+/// as the workspace's does: in Continia DO a zero-id `Page.Run` on
 /// Base Application's `Service Document Log` (`LookupPageID = "Service
 /// Document Log"`) was an unresolved dynamic run.
 fn source_lookup_pages(graph: &ProgramGraph) -> HashMap<ObjectNodeId, Vec<String>> {
@@ -2088,7 +2088,7 @@ codeunit 50100 "Ws2 Cu"
     /// Pin the post-Task-2 `source_overload_aliased` collision-guard-marked
     /// GROUP count on CDO (sigfp-and-ambiguous-reclassification plan, Task 2,
     /// T1-review fold-in). Pre-Task-2 (source `sig_fp` always `0`), CDO
-    /// measured 6 primary / 313 whole-program ALIASED groups — every genuine
+    /// had ALIASED groups, about 2 % of them primary — every genuine
     /// same-name/same-arity overload pair, since none had distinct ids.
     /// Post-Task-2, a real overload pair gets a real distinct `sig_fp` and no
     /// longer reaches the guard at all; a NONZERO count here now means a

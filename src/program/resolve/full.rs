@@ -2501,9 +2501,9 @@ fn resolve_call_site_obligation(
                 // record no variable names (a call's result,
                 // `GetRef().Modify(true)`, `GetRef().FindFirst()`; an array
                 // element and `this.X` are record operations,
-                // `record_ops::receiver_variable`). On CDO 3 such sites, all in
+                // `record_ops::receiver_variable`). On CDO a few such sites, all in
                 // dependency code and all RecordRef results
-                // (`CreationFactory.GeteDocumentHeader().Modify`).
+                // (`Factory.GetHeader().Modify`).
                 // A known table: a record operation of its own
                 // (`CallResultRecord`, built by the model as ENG-06's
                 // `FieldRef.Validate` is); a RecordRef: an honest open dispatch;
@@ -8663,7 +8663,7 @@ codeunit 50003 \"Check Dimensions\"
 
     /// S9.0e: a member call on a `DotNet` receiver is a .NET interop leaf, a
     /// catalog route `DotNet::<alias>::<member>`, not an unknown (`catalogMiss`,
-    /// 3,331 sites in CDO's dependency bodies).
+    /// common in CDO's dependency bodies).
     #[test]
     fn dotnet_member_call_is_a_catalog_leaf() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -8962,7 +8962,7 @@ codeunit 50003 \"Check Dimensions\"
     }
 
     /// S9.0e: `X[i].M()` on a declared `array[..] of T` types the receiver as `T`
-    /// (untrackedReceiver before; 368 sites in CDO's dependency bodies).
+    /// (untrackedReceiver before; seen in CDO's dependency bodies).
     #[test]
     fn array_element_receiver_types_by_the_element_type() {
         let dir = tempfile::tempdir().expect("tempdir");

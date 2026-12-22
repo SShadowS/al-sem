@@ -1643,142 +1643,48 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_real_project() {
-        let test_path = Path::new("u:/Git/DO/Cloud");
-        if !test_path.exists() {
-            eprintln!("Skipping test: test project not found");
-            return;
-        }
-
-        let result = resolve_all(test_path);
-        assert!(result.is_ok(), "Failed to resolve: {:?}", result.err());
-
-        let resolved = result.unwrap();
-        println!("Resolved {} dependencies", resolved.len());
-
-        for dep in &resolved {
-            println!(
-                "  {} v{} -> {} objects",
-                dep.package.metadata.name,
-                dep.package.metadata.version,
-                dep.package.objects.len()
+    fn a_declared_dependency_resolves_to_its_highest_compatible_package() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::write(
+            root.join("app.json"),
+            r#"{"dependencies": [
+                {"id": "11111111-0000-0000-0000-000000000001", "name": "Core", "publisher": "Pub", "version": "29.0.0.0"},
+                {"id": "11111111-0000-0000-0000-000000000002", "name": "Absent", "publisher": "Pub", "version": "1.0.0.0"}
+            ]}"#,
+        )
+        .unwrap();
+        let alpackages = root.join(".alpackages");
+        std::fs::create_dir_all(&alpackages).unwrap();
+        for version in ["28.0.0.0", "29.0.0.9", "29.0.0.10"] {
+            write_app_with_symbols(
+                &alpackages,
+                &format!("Pub_Core_{version}.app"),
+                "11111111-0000-0000-0000-000000000001",
+                version,
+                r#"{"Codeunits":[{"Id":50100,"Name":"Core Mgt."}]}"#,
             );
         }
 
-        // Should have at least the declared dependencies
-        assert!(
-            !resolved.is_empty(),
-            "Should resolve at least one dependency"
+        let deps = parse_app_json(&root.join("app.json")).expect("app.json");
+        assert_eq!(deps.len(), 2);
+        assert_eq!(find_alpackages_folder(root), Some(alpackages.clone()));
+        assert_eq!(
+            find_matching_app(&alpackages, &deps[0]),
+            Some(alpackages.join("Pub_Core_29.0.0.10.app"))
         );
-    }
+        assert_eq!(find_matching_app(&alpackages, &deps[1]), None);
 
-    #[test]
-    fn test_parse_app_json_real_project() {
-        let app_json = Path::new("U:/Git/DO.Support-wi-75148/DocumentOutput/Cloud/app.json");
-        if !app_json.exists() {
-            eprintln!("Skipping test: DO.Support-wi-75148 not available");
-            return;
-        }
-
-        let deps = parse_app_json(app_json).expect("Failed to parse app.json");
-        assert!(!deps.is_empty(), "Should have dependencies");
-        println!("Found {} dependencies", deps.len());
-        for dep in &deps {
-            println!("  {} by {} v{}", dep.name, dep.publisher, dep.version);
-        }
-    }
-
-    #[test]
-    fn test_find_alpackages_folder_exists() {
-        let project = Path::new("U:/Git/DO.Support-wi-75148/DocumentOutput/Cloud");
-        if !project.exists() {
-            eprintln!("Skipping test: project not available");
-            return;
-        }
-
-        let result = find_alpackages_folder(project);
-        assert!(result.is_some(), "Should find .alpackages folder");
+        let resolved = resolve_all(root).expect("resolve");
+        assert_eq!(resolved.len(), 1, "the absent one is left out");
+        assert_eq!(resolved[0].package.metadata.version, "29.0.0.10");
+        assert_eq!(resolved[0].package.objects[0].name, "Core Mgt.");
     }
 
     #[test]
     fn test_find_alpackages_folder_missing() {
         let result = find_alpackages_folder(Path::new("/nonexistent/path"));
         assert!(result.is_none());
-    }
-
-    #[test]
-    fn test_find_matching_app_real() {
-        let alpackages = Path::new("U:/Git/DO.Support-wi-75148/DocumentOutput/Cloud/.alpackages");
-        if !alpackages.exists() {
-            eprintln!("Skipping test: .alpackages not available");
-            return;
-        }
-
-        let dep = AppDependency {
-            app_id: String::new(),
-            name: "Continia Core".to_string(),
-            publisher: "Continia Software".to_string(),
-            version: "29.0.0.0".to_string(),
-            implied_by: None,
-        };
-
-        let result = find_matching_app(alpackages, &dep);
-        assert!(
-            result.is_some(),
-            "Should find matching .app for Continia Core"
-        );
-        let path = result.unwrap();
-        assert!(
-            path.to_string_lossy()
-                .contains("Continia Software_Continia Core_")
-        );
-        println!("Found: {}", path.display());
-    }
-
-    #[test]
-    fn test_find_matching_app_not_found() {
-        let alpackages = Path::new("U:/Git/DO.Support-wi-75148/DocumentOutput/Cloud/.alpackages");
-        if !alpackages.exists() {
-            eprintln!("Skipping test: .alpackages not available");
-            return;
-        }
-
-        let dep = AppDependency {
-            app_id: String::new(),
-            name: "NonExistent App".to_string(),
-            publisher: "Nobody".to_string(),
-            version: "1.0.0.0".to_string(),
-            implied_by: None,
-        };
-
-        let result = find_matching_app(alpackages, &dep);
-        assert!(result.is_none(), "Should not find non-existent app");
-    }
-
-    #[test]
-    fn test_resolve_all_do_support() {
-        let project = Path::new("U:/Git/DO.Support-wi-75148/DocumentOutput/Cloud");
-        if !project.exists() {
-            eprintln!("Skipping test: DO.Support-wi-75148 not available");
-            return;
-        }
-
-        let result = resolve_all(project);
-        assert!(result.is_ok(), "Failed to resolve: {:?}", result.err());
-        let resolved = result.unwrap();
-        println!("Resolved {} dependencies", resolved.len());
-        for dep in &resolved {
-            println!(
-                "  {} v{} -> {} objects",
-                dep.package.metadata.name,
-                dep.package.metadata.version,
-                dep.package.objects.len()
-            );
-        }
-        assert!(
-            !resolved.is_empty(),
-            "Should resolve at least one dependency"
-        );
     }
 
     #[test]

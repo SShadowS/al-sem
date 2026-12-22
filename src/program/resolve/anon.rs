@@ -64,7 +64,7 @@
 //!
 //! [`anon`] takes a `domain` tag as well as the value to hash:
 //! `anon(domain, s) = HMAC-SHA256(key, domain || 0x00 || s)`, truncated to 16
-//! bytes (128 bits — collision-safe for the ~13k-site CDO golden, keeps the
+//! bytes (128 bits — collision-safe for the whole CDO golden, keeps the
 //! minified JSON compact). The SAME plaintext string hashed under two
 //! different domains yields two DIFFERENT, uncorrelatable ids. This matters
 //! because several plaintext roles can share literal values — e.g. a call
@@ -125,7 +125,7 @@ pub const PAIR_DOMAIN_V1: &str = "pair:v1";
 const ANON_SALT: &[u8] = b"al-call-hierarchy/1B.3b/anon-fixed-salt/v1";
 
 /// Number of HMAC-SHA256 output bytes kept per [`AnonId`] (truncated from the
-/// full 32-byte digest). 128 bits is collision-safe for the ~13k-site CDO
+/// full 32-byte digest). 128 bits is collision-safe for the whole CDO
 /// golden and keeps the minified JSON compact.
 const ID_BYTES: usize = 16;
 

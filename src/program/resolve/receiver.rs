@@ -1398,7 +1398,7 @@ fn declared_value_steps(
     //
     // `lookup_lc` is the SAME quote-aware unquoted lookup key Step 2 just
     // computed, so a dot-bearing QUOTED dataitem name
-    // (`"Sales Cr.Memo Header Filter"`, 5/16 of a real CDO report's dataitem
+    // (`"Sales Cr.Memo Header Filter"`, 31 % of a real CDO report's dataitem
     // names) matches correctly here too — the naive dot-substring guard this
     // task's `is_atomic_receiver_token` replaces mislabeled it
     // `CompoundReceiver` before it could ever reach this step. A dataitem
@@ -1455,10 +1455,10 @@ fn declared_value_steps(
     // excluded, exactly like `resolve_bare`'s Step 3 — a Codeunit's
     // `TableNo`/a Report's dataitems are a DIFFERENT mechanism, out of this
     // step's scope). The known real site:
-    // `"View (Blob)".CreateInStream(ReadStream)` in Page 6175411's own
-    // procedure (`CDOPageDefaultFilters.Page.al:88`), `"View (Blob)"` =
-    // `field(28; ...; Blob)` on the page's SourceTable
-    // (`CDOPageDefaultfilter.Table.al:35`).
+    // `"View (Blob)".CreateInStream(ReadStream)` in a procedure of
+    // `Page "CDO Page - Default Filters"`, `"View (Blob)"` being a
+    // Blob field on the page's SourceTable
+    // (`Table "CDO Page - Default filter"`).
     //
     // The with-guard requires the same `WithState::NoWithProven` proof
     // `resolve_bare`'s Step 3 requires — a bare reference inside an
@@ -4211,7 +4211,7 @@ pub(crate) fn parse_object_kind_type(kind: ObjectKind, name_rest: &str) -> Parse
 ///
 /// Replaces the naive `!s.contains('.')` check those call sites used before
 /// this task: a QUOTED identifier may legally contain an EMBEDDED period
-/// (`"Sales Cr.Memo Header Filter"` — 5/16 of a real CDO report's dataitem
+/// (`"Sales Cr.Memo Header Filter"` — 31 % of a real CDO report's dataitem
 /// names), and the naive check mislabeled it compound, since the interior dot
 /// sits inside quotes and is therefore NOT a segment separator at all.
 ///
@@ -4233,7 +4233,7 @@ pub(crate) fn parse_object_kind_type(kind: ObjectKind, name_rest: &str) -> Parse
 ///   (XML)"` — and MUST classify atomic (Task 1 review-fix: the prior
 ///   version applied the unquoted branch's `(` exclusion BEFORE the
 ///   quote-parity check, so any well-formed quoted token containing a paren
-///   wrongly fell to COMPOUND — an 8-site CDO regression, since fixed).
+///   wrongly fell to COMPOUND — a regression on CDO, since fixed).
 ///   `"A.B".C` and `"A.B"."C.D"` both have an UNQUOTED `.` after/between the
 ///   quoted span(s) — a real segment separator — and so correctly stay
 ///   COMPOUND (caught by the quoted branch's `ends_with('"')`/exactly-2-quotes
@@ -6781,9 +6781,9 @@ mod tests {
     /// UNQUOTED branch (`foo(1)` is a call; a quoted span never is). The
     /// pre-fix version applied the unquoted branch's `contains('(')` check
     /// before the quote-parity check and wrongly failed these to COMPOUND —
-    /// an 8-site CDO regression (Table 6175282/:172,:179,
-    /// 6175284/:900,:911, 6175307/:287,:298 +2 in
-    /// `CDOPageDefaultfilter.Table.al`), since fixed.
+    /// a regression on CDO (Table 6175282,
+    /// Table 6175284, Table 6175307 and
+    /// `Table "CDO Page - Default filter"`), since fixed.
     #[test]
     fn is_atomic_receiver_token_quoted_paren_is_atomic() {
         assert!(
@@ -9879,14 +9879,14 @@ codeunit 50100 "C"
     /// Task 1 review-fix regression guard: the SAME Step 3a shape as above,
     /// but the quoted field name carries an INTERIOR PAREN — mirrors the
     /// real CDO shape (Table 6175282 "CDO Update Output Profile Line",
-    /// fields `"Request Page (XML)"` at rows :172/:179; also Table 6175284
-    /// :900/:911, Table 6175307 :287/:298, and 2 sites in the `.dependencies`
-    /// `CDOPageDefaultfilter.Table.al` :184/:193). The dataitem-receivers
+    /// field `"Request Page (XML)"`; also Table 6175284,
+    /// Table 6175307 and the `.dependencies` copy of
+    /// `Table "CDO Page - Default filter"`). The dataitem-receivers
     /// plan Task 1 centralized this step's quote guard into
     /// `is_atomic_receiver_token`, which (pre-fix) applied the UNQUOTED
     /// branch's `contains('(')` call-shape exclusion BEFORE the quote-parity
     /// check — so a well-formed quoted token containing a paren wrongly
-    /// classified COMPOUND and this step never engaged, regressing these 8
+    /// classified COMPOUND and this step never engaged, regressing these
     /// sites from `Catalog` (`Blob::createoutstream`/`createinstream`) to
     /// `Unknown(CompoundReceiver)`. Fixed: the quoted branch is now judged
     /// purely on quote-parity, so `"req page (xml)"` classifies atomic and
@@ -10004,10 +10004,10 @@ codeunit 50100 "C"
     // Page/PageExtension via `resolver::implicit_rec_table_id` — the SAME
     // bare-field-chain machinery Table/TableExtension already had, now
     // reachable through a Page's/PageExtension's own `SourceTable`. Real
-    // site: `"View (Blob)".CreateInStream(ReadStream)` in Page 6175411's own
-    // procedure (`.dependencies/CDO/Page/CDOPageDefaultFilters.Page.al:88`),
-    // `"View (Blob)"` = `field(28; ...; Blob)` on the page's SourceTable
-    // (`CDOPageDefaultfilter.Table.al:35`).
+    // site: `"View (Blob)".CreateInStream(ReadStream)` in a procedure of
+    // `Page "CDO Page - Default Filters"`,
+    // `"View (Blob)"` being a Blob field on the page's SourceTable
+    // (`Table "CDO Page - Default filter"`).
     // -----------------------------------------------------------------------
 
     /// POSITIVE: a Page's own procedure references its SourceTable's Blob

@@ -1,7 +1,7 @@
 // Dataitem-receivers plan, Task 1 — report-dataitem receivers end to end.
 // Real CDO grounding (grepped `CDO_WS`, see the plan): `Report 6175283 "CDO
-// Update Output Profile"` declares 16 dataitems in 3 report files, ~29
-// quoted-name receiver uses; the measured ~27-site UntrackedReceiver
+// Update Output Profile"` declares many dataitems with
+// quoted-name receiver uses; the measured UntrackedReceiver
 // subpopulation this task resolves. This fixture mirrors that shape:
 // `Cust` (plain name) / `"Sales Cr.Memo Header Filter"` (a real dot-bearing
 // dataitem name, the quote-guard fix's own grounding).
