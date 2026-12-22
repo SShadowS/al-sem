@@ -299,7 +299,7 @@ Measure-Command { cargo test --no-run 2>$null } | % TotalSeconds
 Run 3 times (touch before each); report the median vs Task 0's baseline (36.7 s).
 - [ ] **Step 4 (CDO gate):** run `scripts/cdo-gate`'s commands manually (PowerShell; superpowers bash scripts don't run on Windows):
 ```powershell
-$env:CDO_WS='u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud'; $env:ENFORCE_CDO_WS='1'
+$env:CDO_WS='<a second private workspace>'; $env:ENFORCE_CDO_WS='1'
 cargo test --release --test program_resolve_harness -- --test-threads=1     # expect 187 passed
 cargo test --release --test lsp -- program_graph:: snapshot_robustness::    # expect 2 passed
 ```

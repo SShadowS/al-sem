@@ -1392,6 +1392,7 @@ fn w2_0c_prove_pass_drops_a_disproved_resource_from_the_refined_list() {
         suppressed_commits: Vec::new(),
         try_root_refusal: false,
         conditional: Vec::new(),
+        arm_places: Default::default(),
     }];
     crate::engine::l5::digest_cli::literal_reach_pass(
         &tree,
@@ -1533,6 +1534,7 @@ fn an_own_row_whose_listed_paths_cannot_run_gets_a_searched_witness() {
         suppressed_commits: Vec::new(),
         try_root_refusal: false,
         conditional: Vec::new(),
+        arm_places: Default::default(),
     }];
     crate::engine::l5::digest_cli::literal_reach_pass(
         &tree,
@@ -1547,17 +1549,35 @@ fn an_own_row_whose_listed_paths_cannot_run_gets_a_searched_witness() {
         .unwrap();
     assert!(!row.literal_unreachable, "the write stays live");
     assert!(row.via_paths.is_empty(), "the dead listed path is dropped");
-    match &row.own_path {
-        Some(Ok(w)) => {
-            assert_eq!(
-                w.steps.iter().map(|s| s.to.as_str()).collect::<Vec<_>>(),
-                [writer.as_str()],
-                "the live route: TwoCalls → WriteLedger"
-            );
-            assert_eq!(w.terminal.operation_id, own_insert, "the row's own insert");
-        }
-        other => panic!("a searched witness: {other:?}"),
-    }
+    let Some(Ok(w)) = &row.own_path else {
+        panic!("a searched witness: {:?}", row.own_path);
+    };
+    assert_eq!(
+        w.steps.iter().map(|s| s.to.as_str()).collect::<Vec<_>>(),
+        [writer.as_str()],
+        "the live route: TwoCalls → WriteLedger"
+    );
+    assert_eq!(w.terminal.operation_id, own_insert, "the row's own insert");
+
+    // The card prints that route, and says so when it enters a dependency and comes back
+    // (hand-stated: a first step into PostWith).
+    use crate::engine::l5::routine_rollup::{RollupCx, own_witness_lines};
+    let cx = RollupCx::new(model, &[]);
+    let mut shown = crate::engine::l5::digest_cli::tests::effect("DB_INSERT", &[], &[]);
+    shown.own_path = row.own_path.clone();
+    let lines = own_witness_lines(&cx, &root, &shown, "Insert", 1);
+    assert!(lines[1].starts_with("path: "), "{lines:?}");
+    let mut w = w.clone();
+    let mut entry = w.steps[0].clone();
+    entry.to = post.clone();
+    w.steps.insert(0, entry);
+    shown.own_path = Some(Ok(w));
+    let lines = own_witness_lines(&cx, &root, &shown, "Insert", 1);
+    assert!(
+        lines[1].starts_with("path (re-enters workspace code beyond ")
+            && lines[1].contains("PostWith; no listed workspace route"),
+        "{lines:?}"
+    );
 }
 
 /// W2-0b's census (design §11.4): how many crossings of each site kind the
@@ -1672,6 +1692,7 @@ fn cdo_crossing_census() {
             suppressed_commits: Vec::new(),
             try_root_refusal: false,
             conditional: Vec::new(),
+            arm_places: Default::default(),
         }];
         let started = std::time::Instant::now();
         crate::engine::l5::digest_cli::literal_reach_pass(

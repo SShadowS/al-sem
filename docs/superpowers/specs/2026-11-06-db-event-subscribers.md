@@ -142,8 +142,8 @@ Measured with release-fast builds, before (`6e577c24`) and after, on the pinned 
   two routes (the before and after publisher).
 - **The cone grows where it should.** The cross-app model demands the subscribers of the
   table events the workspace raises and their cones; on CDO the `--scope all` findings grow
-  by 1,189 (almost all in that newly demanded dependency code), the `--scope primary` ones by
-  15. A table event with many subscribers (Customer, Job Queue Entry, Sales Line) pulls in all
+  (almost all in that newly demanded dependency code), the `--scope primary` ones by
+  about 1 % as much. A table event with many subscribers (Customer, Job Queue Entry, Sales Line) pulls in all
   of them; that is the platform's behaviour, not an over-approximation.
 - **Time and memory** of one explain and one prove: the CHANGELOG entry gives them (the host
   ran at a load of 150-400 on 22 cores during the measurement, so wall times are noisy; user

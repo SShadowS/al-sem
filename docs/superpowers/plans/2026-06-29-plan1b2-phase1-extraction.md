@@ -17,7 +17,7 @@
 - Record ops `Validate`/`Insert`/`Modify`/`Delete` (with a resolved table) additionally produce `DispatchKind::ImplicitTrigger` edges keyed by `op.id` (`{routine}/op{N}`), anchored at the record-op call position — these are data-is-control-flow edges with NO PCallSite.
 - Event publisher→subscriber edges are SEPARATE (`event_graph.rs`, not in `resolve_calls`).
 - `classify_callee` (`ir_walk.rs`): `Identifier`/`QuotedIdentifier`→Bare; `Member` on a `keyword_identifier` receiver (`codeunit`/`page`/`report`) with method `run`→ObjectRun; other `Member`→Member; else Unknown.
-- The 58,256 Phase-0 extra_site are predominantly record-op + commit sites that fresh counts but L3 doesn't make PCallSites for. **They are justified-extra.**
+- The Phase-0 extra_site are predominantly record-op + commit sites that fresh counts but L3 doesn't make PCallSites for. **They are justified-extra.**
 
 ## Global Constraints
 
@@ -26,7 +26,7 @@
 - CI gates every commit: `cargo clippy --release --all-features -- -D warnings` (NO `--tests` — that surfaces unrelated pre-existing lint debt), `cargo fmt --check`, `cargo test --workspace`. All must pass.
 - **The `src/engine/l3` resolver + its goldens are the read-only ORACLE — do not modify them.**
 - Determinism: all emitted collections sorted by a stable key; harness runs byte-identical run-to-run.
-- CDO fixture env-gated: tests needing it read `CDO_WS` (= `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`) and **return early when unset** — run them WITH the env set to genuinely assert.
+- CDO fixture env-gated: tests needing it read `CDO_WS` (= `<a second private workspace>`) and **return early when unset** — run them WITH the env set to genuinely assert.
 - Update `CHANGELOG.md` under `## [Unreleased]` → `### Added`/`### Changed` once per task that adds a user-visible capability.
 - New `resolve/*` code folds names with `to_ascii_lowercase` (matches existing `src/program/`).
 - **rust-analyzer diagnostics on `resolve/*` are NOT authoritative** (confirmed ~16× on the Phase-0 branch, incl. E0255/E0432-class) — only `cargo build`/`test`/`clippy` results count.
@@ -265,7 +265,7 @@ fn phase1_site_extraction_reconciles_with_l3() {
 
 - [ ] **Step 2: Run to verify it fails** — `cargo test -p al-call-hierarchy --test program_resolve_harness phase1_site` (compile/lookup error first).
 - [ ] **Step 3: Implement** `project_l3_sites`, the `DiffReport` category fields, switch the stub/`run_harness` to structured extraction with category-aware bucketing. The site-level comparison uses the existing `match_sites` matcher.
-- [ ] **Step 4: Run with CDO_WS set** — `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" cargo test -p al-call-hierarchy --test program_resolve_harness phase1_site -- --nocapture 2>&1 | tail -20`. Confirm the body ran; print the breakdown; all asserts pass. If `extra_unexplained > 0`, investigate per Step 1's note before adjusting anything.
+- [ ] **Step 4: Run with CDO_WS set** — `CDO_WS="<a second private workspace>" cargo test -p al-call-hierarchy --test program_resolve_harness phase1_site -- --nocapture 2>&1 | tail -20`. Confirm the body ran; print the breakdown; all asserts pass. If `extra_unexplained > 0`, investigate per Step 1's note before adjusting anything.
 - [ ] **Step 5: Full gate + commit**
 
 ```bash

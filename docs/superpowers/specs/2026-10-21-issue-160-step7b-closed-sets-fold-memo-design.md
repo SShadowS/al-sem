@@ -11,8 +11,8 @@ for the panel.
 
 Base: master `afd5d88f`, worktree `/work/al-sem-issue-160-a3`. It differs from 7a's bench
 head `7bb9f90c` by a grammar bump only (`crates/al-syntax`, `cache_prune.rs`); no cone code
-moved, and the CDO shape is the same (31,658 routines, 30,942 singleton calls, 28,191
-fact cones, 714 recursive members). Every `file:line` is in that tree. Every fact the design
+moved, and the CDO shape is the same (routines, singleton calls,
+fact cones, recursive members). Every `file:line` is in that tree. Every fact the design
 rests on is a row of the ledger's `## Assumption probes` table (`.agent/issue-160/ledger.md`,
 P1-P22).
 
@@ -111,8 +111,8 @@ per SCC**, not once per member. Today, under `ConeOutput::DerivedOnly`,
 every cone entry of every out-edge (12,610,531 closed entries scanned on CDO, as a
 `BTreeMap<&str, Best>` keyed by string) only to fold its 10,584,764 survivors, and the
 witness it keeps per key (dist, first hop) is never read in that mode. 7a's recursive
-branch folds the same SCC set for each of an SCC's members (4,292,741 folds for 67,491
-distinct set entries).
+branch folds the same SCC set for each of an SCC's members (about 64 folds for each
+distinct set entry).
 
 After 7b the derived row of every routine is
 F(memo rows of the distinct callee SCCs) ∪ F(substituted open entries) ∪ F(own entries)
@@ -127,7 +127,7 @@ recursive member. Both equal today's row exactly (§4.1). No output byte moves (
   (singletons) and walk per member (recursive): the raw facts carry a per-key witness
   (first hop, distance) that a row cannot give. `inherited_facts_by_bfs`, `emit_picks` and
   the `best` scan stay production code for those modes.
-- **No change to `fact_cone_for_scc`** (1,564.8 ms, x28,191), to `pd_solve` (step 6), to
+- **No change to `fact_cone_for_scc`** (1,564.8 ms), to `pd_solve` (step 6), to
   the coverage cone, or to which routines get a row.
 - **No ordering bits.** The derived row holds five presence bits (`cone_derived.rs:111-123`);
   Decision 38's ordering bits live in step 2's ordering cell (`detector_context.rs:1044`).
@@ -154,8 +154,8 @@ Per non-recursive member m (`capability_cone.rs:1741-1958`):
 
 Under `DerivedOnly` steps 2-5 compute a witness nobody reads: the fold is a function of the
 key (F), and `best` holds exactly one entry per key of (closed ∪ substituted open ∪ own).
-CDO census at base (ledger P4): `scan_cone + scan_own + fold` 4,269.3 ms median; 15,104
-singletons read no cone, 7,821 one, 8,017 two or more; 51,095 cone-bearing edges, of which
+CDO census at base (ledger P4): `scan_cone + scan_own + fold` 4,269.3 ms median; 49 % of
+singletons read no cone, 25 % one, 26 % two or more; 51,095 cone-bearing edges, of which
 8,183 repeat a (subject, callee SCC) pair already read (P12).
 
 The recursive branch (7a §4.2) folds `fact_cones[i]` (or a root's local set) entry by entry
@@ -195,7 +195,7 @@ F(self half). F(SCC set of i) does not depend on m, so it is folded once per SCC
 `fold_row`-ed per member.
 
 Probe evidence: the memo construction, run beside the real path on CDO cross-app,
-reproduced **31,656 of 31,656** rows (singletons and recursive members) in each of its
+reproduced **every** row (singletons and recursive members) in each of its
 five runs, in both probe rounds:
 - Round 1 (ledger P7) compared flags and the four resolved id lists only.
 - Round 2 (P16) used 7a's complete comparator: row-id sets, flags, the four lists AND the
@@ -282,7 +282,7 @@ to `fact_cones` (`capability_cone.rs:2545`).
 
 - A memo row of j is built at its first read and removed in the refcount-free loop at the
   same point as `fact_cones[j]` (`fact_cones.remove(y)` in the loop after the member loop).
-  It never outlives its cone. CDO: at most 1,568 rows / 836,418 ids live (≈ 4 MB, P11).
+  It never outlives its cone. CDO: at most ≈ 4 MB live (P11).
 - The leak `debug_assert!` after the SCC walk (`fact_cones.is_empty() &&
   cov_cones.is_empty()`) gains `&& memo.is_empty()`, with its message naming the memo.
   Memo destruction is measured: 2.5-2.7 ms per run (P15 `drop`), included in X.
@@ -358,7 +358,7 @@ universe composes TWICE over the det cone's exact inputs (`det_cone_inputs`):
      build no memo row: `tests/r0-corpus/ws-d7-event-cycle` holds only recursive
      participants (sol S1-7).
    - T7' sums `closed_memo_builds` over its whole corpus and asserts the sum `> 0`.
-   - T8' asserts `> 0` on the CDO cross-app universe, where the probe counted 25,498
+   - T8' asserts `> 0` on the CDO cross-app universe, where the probe counted many
      builds (P5). Single-app is not asserted, since its count was not measured.
 2. `RawOnly`, the witness engine step 6 keeps, run with the test-only streaming hook
    `raw_fold_hook` (a `#[cfg(test)]` module holding a thread-local oracle builder; final panel
@@ -439,8 +439,8 @@ no test asserts it.
 
 One new census line after `singleton pop:`:
 `[cones-census]   closed: memo_builds=… memo_reads=… memo_entries=… scc_set_folds=… singleton_scans=… memo_live_max=…`.
-Expected on CDO cross-app `analyze`: 25,498 / 42,912 / 3,879,321 / 67 / 0 / 1,568 (P5,
-P11, P12, unchanged in P15). The `singleton:` line drops `fold=` and gains `memo= row= open= own=`; no test
+Expected on CDO cross-app `analyze`: 1.7 reads per build, one set fold per recursive SCC
+and no singleton scan (P5, P11, P12, unchanged in P15). The `singleton:` line drops `fold=` and gains `memo= row= open= own=`; no test
 pins that line (P14). The build counters (`build.cone`, …) do not move (I1).
 
 ## 5. Test plan
@@ -643,16 +643,16 @@ class of the differing rows. There are three outcomes, and every one ends in a d
 ## 9. Amendments this spec asks the epic to take
 
 - **7B-1, no `FactKeyInterner` / `SetArena`: the memo key is the callee Cone-SCC.** The
-  epic named hash-consed sets so that equal sets share one fold. On CDO the closed sets
-  that are read come from 25,498 cones, of which 14,438 are distinct.
+  epic named hash-consed sets so that equal sets share one fold. On CDO 57 % of the closed sets
+  that are read are distinct.
   Measured, entry-weighted (P17):
-  - the 11,060 duplicate builds fold 2,047,522 of the 3,879,321 memo entries (52.8 %);
+  - the duplicate builds fold 52.8 % of the memo entries;
   - those builds cost 304.1-403.3 ms (median 314.4);
   - hashing each new closed set to find the duplicates (`DefaultHasher` over the key
     strings) costs 182.1-198.6 ms (median 183.4).
   Hash-consing would therefore save about 131 ms net, below 2 × any Q band measured (314.8
   at the quietest reading). It would need a key interner to hash more cheaply, and that
-  interner has a cost of its own. Per-singleton union sets (7,825 distinct of 15,838) would
+  interner has a cost of its own. Per-singleton union sets (49 % distinct) would
   save part of `fold_row`, which costs 5.6-6.0 ms in total. A cone is already an
   immutable, uniquely numbered set while it lives (§4.1 point 4), so its index is a valid
   SetId.

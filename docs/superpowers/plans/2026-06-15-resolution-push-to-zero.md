@@ -23,7 +23,7 @@
 
 **Architecture:** Three independent features on the existing ReceiverType lattice (`src/engine/l3/receiver_type.rs` Phase A infer / Phase B dispatch) + the builtin catalog (`src/engine/l3/member_builtins.rs`). No new subsystem.
 
-**Tech Stack:** Rust, `phf` perfect-hash catalogs, tree-sitter-al. Measure with `aldump --l3-call-graph-stats-cross-app` / `--l3-unknown-breakdown-cross-app` on `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud` (CDO, clean deps — the source of truth) and `.../DocumentCapture/Cloud` (DC).
+**Tech Stack:** Rust, `phf` perfect-hash catalogs, tree-sitter-al. Measure with `aldump --l3-call-graph-stats-cross-app` / `--l3-unknown-breakdown-cross-app` on a second private workspace (CDO, clean deps — the source of truth) and a third (DC).
 
 **Baseline (deps-loaded):** CDO 1.55% (212 unknown: non-object 68, untracked 81, compound 62). DC 2.10%.
 
@@ -33,7 +33,7 @@
 
 ## Feature A — AL platform-type builtin catalogs (the `non-object` win)
 
-The `non-object-receiver-type` bucket is NOT a primitives floor — it is AL platform types with real builtin method surfaces that aren't wired as `ReceiverBuiltinKind`. The method catalogs ALREADY exist in `tools/gen-al-builtins/out/member_builtins.json` (keys: `Notification`, `ErrorInfo`, `ModuleInfo`, `RecordId`, `BigText`, `SecretText`, `DataTransfer`, `SessionSettings`, `Text`, `Label`, `Date`, `DateTime`, `Time`, `Guid`, `Integer`, `Decimal`, `Boolean`, `Duration`, `BigInteger`, `Byte`, `File`, `FileUpload`, `NumberSequence`, `Version`, `Cookie`, `FilterPageBuilder`, `Debugger`, `SessionInformation`, `CompanyProperty`, `ProductName`, …). Observed on CDO+DC (counts): Notification 77, Text 30, RecordId 17, ErrorInfo 19, ModuleInfo 13, BigText 9, SecretText 6, DataTransfer 5, SessionSettings 4.
+The `non-object-receiver-type` bucket is NOT a primitives floor — it is AL platform types with real builtin method surfaces that aren't wired as `ReceiverBuiltinKind`. The method catalogs ALREADY exist in `tools/gen-al-builtins/out/member_builtins.json` (keys: `Notification`, `ErrorInfo`, `ModuleInfo`, `RecordId`, `BigText`, `SecretText`, `DataTransfer`, `SessionSettings`, `Text`, `Label`, `Date`, `DateTime`, `Time`, `Guid`, `Integer`, `Decimal`, `Boolean`, `Duration`, `BigInteger`, `Byte`, `File`, `FileUpload`, `NumberSequence`, `Version`, `Cookie`, `FilterPageBuilder`, `Debugger`, `SessionInformation`, `CompanyProperty`, `ProductName`, …). Observed on CDO+DC (most common first): Notification, Text, ErrorInfo, RecordId, ModuleInfo, BigText, SecretText, DataTransfer, SessionSettings.
 
 **Files:** `src/engine/l3/member_builtins.rs` (enum + catalogs + classify_receiver + disposition). `tests/`.
 

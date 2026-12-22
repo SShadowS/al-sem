@@ -18,17 +18,20 @@ ghr_call() {
 
 # ghr_find <workflow file> <branch> <head sha> <title>: the workflow_dispatch runs of
 # <workflow file> on <branch>. ghr_ids: the ids of those for <head sha> whose title is
-# exactly <title> (a run someone else dispatched has another title); ghr_other: the
-# rest, said for the log. (land: the landing branch and the landed commit; the gate:
-# master and master's commit at dispatch, the title carrying the run's nonce.)
+# exactly <title> (a run someone else dispatched has another title); ghr_heads: their head
+# shas; ghr_other: the rest, said for the log. An empty <head sha> matches any. (land: the
+# landing branch and the landed commit. The gate: master and any commit, because the title
+# carries the run's nonce and master can move during the dispatch, TLS-444.)
 ghr_find() {
     local ghr_out
     ghr_out=$(ghr_call run list --workflow "$1" --branch "$2" --event workflow_dispatch \
         --json databaseId,headSha,displayTitle --limit 50) || return 1
     ghr_ids=$(jq -r --arg s "$3" --arg t "$4" \
-        '.[] | select(.headSha == $s and .displayTitle == $t) | .databaseId' <<<"$ghr_out") || return 1
+        '.[] | select(($s == "" or .headSha == $s) and .displayTitle == $t) | .databaseId' <<<"$ghr_out") || return 1
+    ghr_heads=$(jq -r --arg s "$3" --arg t "$4" \
+        '.[] | select(($s == "" or .headSha == $s) and .displayTitle == $t) | .headSha' <<<"$ghr_out") || return 1
     ghr_other=$(jq -r --arg s "$3" --arg t "$4" \
-        '[.[] | select(.headSha != $s or .displayTitle != $t)
+        '[.[] | select(($s != "" and .headSha != $s) or .displayTitle != $t)
           | "\(.databaseId) for \(.headSha[0:8]) \"\(.displayTitle)\""] | join(", ")' <<<"$ghr_out") || return 1
 }
 

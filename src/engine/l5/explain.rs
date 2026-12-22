@@ -3265,6 +3265,8 @@ struct Card {
     configured_crossings: Vec<Value>,
     /// ENG-762 (V3-1): `--detail`'s `effects.conditionalWitnesses`; empty without it.
     conditional_witnesses: Vec<Value>,
+    /// ENG-762: `effects.conditionalPlaces` (`arm_places::ArmPlaces::json`); `None` without one.
+    conditional_places: Option<Value>,
     reached_from: Vec<(Value, String)>,
     extension_points: Vec<(Value, String)>,
     tests: Vec<(Value, String)>,
@@ -3376,6 +3378,7 @@ fn empty_entry(rid: &str) -> DigestEntryFull {
         suppressed_commits: Vec::new(),
         try_root_refusal: false,
         conditional: Vec::new(),
+        arm_places: Default::default(),
     }
 }
 
@@ -5518,6 +5521,8 @@ impl Card {
             } else {
                 Vec::new()
             },
+            conditional_places: (!full.arm_places.is_empty())
+                .then(|| full.arm_places.json(opts.detail)),
             reached_from,
             extension_points,
             tests,
@@ -5547,6 +5552,9 @@ impl Card {
         }
         if !self.conditional_witnesses.is_empty() {
             effects["conditionalWitnesses"] = json!(self.conditional_witnesses);
+        }
+        if let Some(p) = &self.conditional_places {
+            effects["conditionalPlaces"] = p.clone();
         }
         for (key, _) in FAMILIES {
             let rows = self.families.get(key).cloned().unwrap_or_default();

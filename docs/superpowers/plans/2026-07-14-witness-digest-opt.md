@@ -8,7 +8,7 @@
 re-profile in `.superpowers/sdd/alsem-parallel/witness-investigation.md`: the digest
 par-loop is ~76 s of the 88 s and splits ~50% witness BFS / ~48% per-fact merge+projection;
 both halves pay a measured 2.32× duplicate-effect-fact factor, and the merge is O(F²) with
-repeated `query_hops_json` serialization concentrated in the 9 tail Page roots (1000–1552
+repeated `query_hops_json` serialization concentrated in the few tail Page roots (the most
 facts each) that bound the parallel wall. Fix order: (1) O(F) effect-map index + memoized
 path JSON (mechanical), (2) merge-identity effect-fact dedup (the 2.3× lever, with an
 invariance proof), (3) `compose_snapshot` cached-key sort + parallel fact emission.
@@ -21,7 +21,7 @@ cross-root cone/suffix sharing (byte-unstable, payoff ≤ dedup).
 
 - Branch: `feat/witness-digest-opt` off master `ff124fb`.
 - BYTE-IDENTICAL output everywhere: full `cargo test` passes with ZERO golden diffs (digest / ordering / scoped-guarantee goldens are the oracle) — never rebaseline; a golden diff means the change is wrong.
-- CDO byte-compare per code task: run `alsem analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --preset transaction-integrity --deterministic --format json` (the `--deterministic` flag pins the `generatedAt` timestamp) before/after and `fc.exe /b` the outputs — must be identical.
+- CDO byte-compare per code task: run `alsem analyze '<a second private workspace>' --preset transaction-integrity --deterministic --format json` (the `--deterministic` flag pins the `generatedAt` timestamp) before/after and `fc.exe /b` the outputs — must be identical.
 - `rustfmt <file>` per touched file, NEVER `cargo fmt`. `cargo clippy --all-targets --all-features` clean per task. CHANGELOG.md per code task.
 - Commits: stage only intended paths (never `git add -A`; never stage `.panel/`, `demo-out/`, `finish-cleanup.ps1`, `finish-t1-cleanup.ps1`, `scripts/peak_rss.py`). Trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.
 - Baseline (median, CDO): default analyze 7.31 s; transaction-integrity preset 88.4 s (compose_snapshot 3.1 s, digest par-loop ~76 s, d48 3.8 s).
@@ -42,7 +42,7 @@ cross-root cone/suffix sharing (byte-unstable, payoff ≤ dedup).
 
 ```powershell
 cd U:\Git\al-call-hierarchy; cargo build --release --bin alsem
-.\target\release\alsem.exe analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --preset transaction-integrity --deterministic --format json 1>$env:TEMP\witness-base.json 2>$null
+.\target\release\alsem.exe analyze '<a second private workspace>' --preset transaction-integrity --deterministic --format json 1>$env:TEMP\witness-base.json 2>$null
 ```
 Also time it with a Stopwatch and record (expect ~88 s).
 
@@ -65,7 +65,7 @@ In `digest_one_root`:
 ```rust
         // O(1) key → position index over effect_map (same keys, same positions —
         // the Vec keeps insertion order for output; this only replaces the O(F)
-        // `iter().position()` scan that made the loop O(F²) on 1500-fact roots).
+        // `iter().position()` scan that made the loop O(F²) on fact-heavy roots).
         let mut effect_index: HashMap<String, usize> = HashMap::new();
 ```
 
@@ -169,7 +169,7 @@ Expected: all green, zero golden diffs, clippy clean.
 
 ```powershell
 cargo build --release --bin alsem
-.\target\release\alsem.exe analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --preset transaction-integrity --deterministic --format json 1>$env:TEMP\witness-t1.json 2>$null
+.\target\release\alsem.exe analyze '<a second private workspace>' --preset transaction-integrity --deterministic --format json 1>$env:TEMP\witness-t1.json 2>$null
 fc.exe /b $env:TEMP\witness-base.json $env:TEMP\witness-t1.json
 ```
 Expected: `FC: no differences encountered`. Record the new elapsed (the O(F²) removal
@@ -181,7 +181,7 @@ cause; do not proceed.
 `rustfmt src/engine/l5/digest.rs`. CHANGELOG under `Changed`:
 ```markdown
 - digest per-root merge loop de-quadratized: O(1) HashMap index over the insertion-ordered
-  effect map (was an O(F) scan per fact → O(F²) on 1500-fact Page roots) + `query_hops_json`
+  effect map (was an O(F) scan per fact → O(F²) on fact-heavy Page roots) + `query_hops_json`
   memoized per path instead of re-serialized on every merge sort/dedupe. Byte-identical
   (fc-verified on CDO). transaction-integrity preset: 88.4 s → <measured> s.
 ```
@@ -215,8 +215,8 @@ idempotently for equal inputs, so the duplicate's entire merge is a NO-OP; the
 first-insert-only fields (`evidence*`, `provenance`, `fact_subject`) are set by the
 representative. Duplicate BFS outcomes' `diagnostics`/`incomplete` are NOT consumed in
 `digest_one_root` (only `reconstruct_witness_paths_pub` forwards them — different caller),
-so skipping emits nothing different. Measured dedup factor on CDO: ≤2.32× (13,025 distinct
-identities vs 30,204 case-C calls).
+so skipping emits nothing different. Measured dedup factor on CDO: ≤2.32× (case-C calls per
+distinct identity).
 
 - [ ] **Step 1: Add the identity key fn**
 
@@ -430,7 +430,7 @@ cost); cross-root cone/suffix sharing (first hop carries the root id — not por
 and shared BFS budgets break byte-identity).
 
 Remaining lever if <30 s is still wanted: Candidate F — inner-root parallelism over the
-distinct-fact loop of the ~9 giant Page roots (deterministic re-assembly required);
+distinct-fact loop of the few giant Page roots (deterministic re-assembly required);
 see witness-investigation.md §5.
 ```
 (fill measured numbers; state whether the <30 s target was met and the go/no-go on F).

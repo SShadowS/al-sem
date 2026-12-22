@@ -6,7 +6,7 @@
 
 **Architecture:** Replace the stringly-typed `(dispatch_kind, resolution)` ladder with strict Rust enums (`DispatchKind` / `Resolution`, folding `UnknownReason` into `Resolution::Unknown(reason)`), keeping the golden/projection boundary byte-stable via `enum→&str`. Then ship pure RECLASSIFICATION (no new resolved edges): a generated bare-global catalog + framework-catalog gaps. Baseline the metric cleanly. THEN ship graph EXPANSION (new resolved edges) phase by phase — Record table-procedure dispatch, receiver-type scope/globals/return-type inference, TableID const-prop, guard-predicate suppression — each gated by a fresh CDO re-measurement + detector-precision re-triage.
 
-**Tech Stack:** Rust, `phf` perfect-hash catalogs, tree-sitter-al V2, rayon. Goldens are Rust-owned (`REGEN_TEMP_GOLDENS=1 cargo test`). Measurement harness: `aldump --l3-call-graph-stats <ws>` + `aldump --l3-unknown-breakdown <ws>`. CDO app under test: `U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`.
+**Tech Stack:** Rust, `phf` perfect-hash catalogs, tree-sitter-al V2, rayon. Goldens are Rust-owned (`REGEN_TEMP_GOLDENS=1 cargo test`). Measurement harness: `aldump --l3-call-graph-stats <ws>` + `aldump --l3-unknown-breakdown <ws>`. CDO app under test: a second private workspace.
 
 **Branch:** `engine-d22` (continue; off `master`).
 

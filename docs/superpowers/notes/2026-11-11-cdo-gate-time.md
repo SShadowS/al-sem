@@ -26,7 +26,7 @@ the same time, so the longer one counts. `speed` runs alone, then the test phase
 into the phase and `cdo_test_selection_ratchets` 347-364 s in; `cdo_impact_ratchets` ends 657-687 s
 in and `cdo_impact_base_ratchets` 798-1,032 s in. So 470-700 s of the phase waits on those two.
 They run one-shot `alsem impact` processes (`tests/cli/cli_impact.rs:547`, three at once: a
-699-root diff as JSON and as human text, and one routine; `tests/cli/cli_impact_base.rs:1136`,
+large multi-root diff as JSON and as human text, and one routine; `tests/cli/cli_impact_base.rs:1136`,
 two at once: `--base bc3ccb18~5` as JSON without tests and as human text with tests). Each builds
 the CDO model (and the base's, and the test universe) from scratch. CLAUDE.md's "the length is
 output_cdo's impact ratchets" is confirmed.
@@ -84,13 +84,13 @@ review and goldens; all are inferences from code and totals until traced (sectio
 
 | # | Candidate | Expected | Risk | From |
 |---|-----------|----------|------|------|
-| P1 | Run what follows the witnesses in parallel over roots (the literal-reach pass, the per-root finish and rollup: `digest_cli.rs:2135-2166`, `:2358-2370`, `impact/jobs.rs:441-456`; the witnesses already run on rayon, `digest.rs:4866`) | up to most of the ~200 s a 699-root impact adds; `--base` pays it twice; with P2, G1 becomes unnecessary | output order must stay pinned; the shared `SuffixCache` must become a concurrent memo | Fable (round 2) |
+| P1 | Run what follows the witnesses in parallel over roots (the literal-reach pass, the per-root finish and rollup: `digest_cli.rs:2135-2166`, `:2358-2370`, `impact/jobs.rs:441-456`; the witnesses already run on rayon, `digest.rs:4866`) | up to most of the ~200 s a large multi-root impact adds; `--base` pays it twice; with P2, G1 becomes unnecessary | output order must stay pinned; the shared `SuffixCache` must become a concurrent memo | Fable (round 2) |
 | P2 | Share one program build across a one-shot's parts (main, up, select, probes, base each rebuild today: `src/bin/alsem.rs:2649-2717`, `impact/run.rs:153-166`) | one-shot floor ~65 s -> perhaps 35-45 s, for CLI and CI users | peak memory rises | Fable (round 2) |
 | P3 | Refresh the test universe incrementally after a body edit (today a `Package`-class rebuild: `alsem_tests` after an edit 13-14 s, warm 0.2 s; CHANGELOG `:5471-5476`) | the agents' edit loop: 13 s -> seconds | highest: must equal a cold build | Fable (round 2) |
 | P4 | Cut prove's first call per routine (13-16 s, one thread; `digest.rs:5212`; `literal_reach.rs` has no rayon use) | depends on which span dominates | depends | Fable (round 2) |
 | P5 | Trace the cold start's serial stages (`program_calls.rs`, `demand.rs`, `program/build.rs`, `impact_graph/` have no parallel code; up to ~30 s of a 35-41 s first ask may be one thread) | to be measured | - | Fable (round 2) |
 | P6 | Keep each root's small result per revision for large asks | repeat asks fall to the render | low | Fable (round 2) |
-| P7 | Walk impact's up part over a bounded number of roots at once (`src/engine/impact/up.rs:1164`, serial today by design: one visitor alive at a time) | 53-62 s of a 699-root impact (traced) | memory: more visitors alive; order of the output must stay pinned | traces (this note) |
+| P7 | Walk impact's up part over a bounded number of roots at once (`src/engine/impact/up.rs:1164`, serial today by design: one visitor alive at a time) | 53-62 s of a large multi-root impact (traced) | memory: more visitors alive; order of the output must stay pinned | traces (this note) |
 
 Not proposed: trimming the speed phase's rounds or running its two sides at once (load noise in the
 judged ratio); a parser per worker thread (creating one is tiny beside parsing; the `engine_stages`
@@ -116,7 +116,7 @@ a test-only branch; G1-G4 give most of it.
 `4a3caaaa`, one at a time, the engine lane building beside them (no other CDO job), summarized with
 `scripts/trace_summary.py` (self time per span; the main thread's spans tile the wall time):
 
-| Span (self, s) | impact `--diff` (699 roots, 315 s) | impact `--base`, JSON (520 s) | prove (39 s) | explain (36 s) |
+| Span (self, s) | impact `--diff` (many roots, 315 s) | impact `--base`, JSON (520 s) | prove (39 s) | explain (36 s) |
 |---|---|---|---|---|
 | `prove.reach_effects` | 108.8 | 196.8 | 5.5 | 5.6 |
 | `job.0.impact-up` (the up part) | 53.4 | 62.4 | - | - |
@@ -133,7 +133,7 @@ What this settles:
   of the base call's 520 s, on one thread. Even one root pays 5.5 s of it (prove, explain).
 - **A new candidate, P7: the up part is serial too.** `up::up` (`src/engine/impact/up.rs:1164`) walks
   the roots one at a time, by design ("one is alive at a time": a memory bound on the visitors):
-  53-62 s on 699 roots. Walking a bounded number at once trades some of that bound for time.
+  53-62 s on the large diff. Walking a bounded number at once trades some of that bound for time.
 - **P2 is confirmed but smaller than estimated.** Each one-shot builds the model three times (the
   `n = 3` of `crossapp.resolve_dependency_bodies` and `preflight.parse_snapshot`), about 40-60 s in
   all, so sharing one build saves about 25-40 s of a 315-520 s call. Fable's "65 s floor ->
@@ -164,7 +164,7 @@ Records: `cdo-gate-time/tls17-runs.jsonl`.
 
 | Call | `digest.unresolved_cones` (self) | Wall | CPU | Peak RSS |
 |------|----------------------------------|------|-----|----------|
-| `impact --diff` (699 roots) | 30.4 -> 3.6 s | 318.0 -> 338.6 s | 729 -> 780 s | 3,283 -> 3,273 MiB |
+| `impact --diff` (many roots) | 30.4 -> 3.6 s | 318.0 -> 338.6 s | 729 -> 780 s | 3,283 -> 3,273 MiB |
 | `impact --base`, JSON | 41.8 -> 4.0 s | 408.1 -> 371.0 s | 906 -> 866 s | 3,663 -> 3,680 MiB |
 
 - The span falls by about 88% in both calls: the index builds were nearly all of it.

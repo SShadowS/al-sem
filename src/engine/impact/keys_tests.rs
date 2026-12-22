@@ -20,6 +20,37 @@ fn coverage_incomplete_has_a_reason() {
     assert_eq!(c.why(), vec!["2 unresolved calls in its cone".to_string()]);
 }
 
+/// ENG-762: what only a configured workflow runs has a cone key of its own beside the code's,
+/// so an effect that moves from code to a workflow is a change, and one that goes is not lost.
+/// Break: drop `cone_keys`' loop over `entry.conditional` -> the `configured` key is missing.
+#[test]
+fn a_conditional_effect_has_a_cone_key_of_its_own() {
+    use crate::engine::l5::digest::ConditionalEffect;
+    use crate::engine::l5::digest_cli::tests::{effect, entry_with};
+    let mut entry = entry_with(Vec::new());
+    entry.effects = vec![effect("COMMIT", &[], &[])];
+    entry.conditional = vec![ConditionalEffect {
+        effect_type: "DB_INSERT",
+        resource_id: Some("t".into()),
+        resource_display: Some("Log".into()),
+        via: Vec::new(),
+        configured_hop: None,
+        dispatcher: None,
+        evidence: None,
+    }];
+    let mut labels = BTreeMap::new();
+    let (cone, dead) = cone_keys(&entry, &mut labels);
+    assert_eq!(
+        cone.iter().map(String::as_str).collect::<Vec<_>>(),
+        vec!["COMMIT|", "DB_INSERT|t|configured"]
+    );
+    assert_eq!(dead, 0);
+    assert_eq!(
+        labels["DB_INSERT|t|configured"],
+        "DB_INSERT Log only through a configured workflow"
+    );
+}
+
 /// Engine limits B2 (per-arm ids): `Work` is declared in two `#if` arms (arm A
 /// inserts `IK A`, arm B, the second row, inserts `IK B` after a call), and
 /// `Target` is called from both arms of `Caller`. A summary holds every arm's

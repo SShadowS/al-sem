@@ -296,6 +296,7 @@ mod tests {
     fn span(seed: &str, pending: &[&str]) -> TransactionSpan {
         TransactionSpan {
             seed_kind: SeedKind::CheckedRunImplicit,
+            seed_commit: crate::engine::l5::commit_scope::N,
             commit_operation_id: format!("{seed}/cs0"),
             seed_callsite_id: Some(format!("{seed}/cs0")),
             commit_routine_id: seed.to_string(),

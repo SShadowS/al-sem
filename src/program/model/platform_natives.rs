@@ -12,7 +12,7 @@
 //! bad input.
 //!
 //! Continia DO reaches `Base64Convert` through System Application's
-//! `Base64 Convert Impl.`: 35 call sites in its prove claims' cones.
+//! `Base64 Convert Impl.`, at call sites in its prove claims' cones.
 
 use super::workspace::ModelRoutine;
 

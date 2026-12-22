@@ -2118,10 +2118,9 @@ pub(crate) fn harvest_detector_artifacts(
                 &cone,
                 Some(rel.unknown_facts()),
                 Some(&site_gaps),
-                // ENG-850: a checked run's span reads past a Commit an Ignore may suppress.
-                Some(&commit_declarers_of(&ws.routines, &ws.objects, &|r| {
-                    resolved.may_have_unseen_caller(r)
-                })),
+                // ENG-850, ENG-854: what `[CommitBehavior]` does to the spans' Commits.
+                &commit_declarers_of(resolved, dep_routine_ids, &graph),
+                &crate::program::model::events::extended_pages(&ws.objects),
             )
         } else {
             Vec::new()

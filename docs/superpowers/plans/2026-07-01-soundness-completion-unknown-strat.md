@@ -105,7 +105,7 @@ NO new resolution logic — this plan measures and hardens; it does not burn dow
 
 **Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary `<= 0.021`, measured 1.91%);
 `cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING = 10`, `FRESH_WRONG_CEILING = 149`).
-`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`.
+`CDO_WS="<a second private workspace>"`.
 
 ## Global Constraints
 

@@ -50,7 +50,7 @@ dependencies.
 - Never pipe long gates through `| tail` (exit code lies); redirect to a log.
 - Measurement builds: `cargo build --profile release-fast`; kill stale
   `alsem.exe` first; quiet machine (`Get-CimInstance Win32_Processor` load
-  < ~15%); DO workspace: `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`;
+  < ~15%); DO workspace: `<a second private workspace>`;
   8020 corpus recipe: Wave-1 plan Global Constraints
   (`docs/superpowers/plans/2026-07-18-engine-memory-speed-wave1.md`).
 - CHANGELOG.md updated (Keep a Changelog; Added/Changed/Removed/Fixed groups).
@@ -563,7 +563,7 @@ git commit -m "feat(l5): d1_reach — product-state reachability search + witnes
   "new-coverage" vs "severity-upgrade"). Run:
 
 ```bash
-DO_WS='U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud' \
+DO_WS='<a second private workspace>' \
   cargo test -p al-call-hierarchy --lib shadow_do_workspace -- --ignored --nocapture \
   > logs/d1-shadow-do.log 2>&1
 grep -E "SUBSET|SEVERITY|added|upgraded" logs/d1-shadow-do.log
@@ -703,7 +703,7 @@ Expected: all green.
 
 ```bash
 cargo build --profile release-fast 2>&1 | tail -2
-./target/release-fast/alsem analyze 'U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud' \
+./target/release-fast/alsem analyze '<a second private workspace>' \
   --format json > logs/d1-do-after.json 2> logs/d1-do-after.err
 ```
 

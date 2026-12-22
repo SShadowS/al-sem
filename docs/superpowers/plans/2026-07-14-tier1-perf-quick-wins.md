@@ -549,7 +549,7 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 
 - [ ] **Step 1: Measure LSP steady-state RSS + cold start (AFTER only)**
 
-Workspace: `U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`. Methodology: EXACTLY §8's (scratch raw-stdio LSP client, documented in `.superpowers/sdd/owned-decl-surface/task-4-report.md` §4 — spawn release binary, `initialize` (percent-encoded rootUri), `initialized`, `didOpen` one workspace file, `prepareCallHierarchy`, RSS via psutil at first response and +30s; ≥4 fresh-process trials, exclude the disk-cold first, report the median of the rest). BEFORE baselines (do NOT re-measure): steady-state RSS ~726-750 MB, cold start ~2.82 s (perf doc §8, measured at the cold-start fix). Expected AFTER: RSS down ~100 MB (the dep_decl_by_id deletion), cold start down ~150-200 ms. Delete the scratch driver afterwards — never commit it.
+Workspace: a second private workspace. Methodology: EXACTLY §8's (scratch raw-stdio LSP client, documented in `.superpowers/sdd/owned-decl-surface/task-4-report.md` §4 — spawn release binary, `initialize` (percent-encoded rootUri), `initialized`, `didOpen` one workspace file, `prepareCallHierarchy`, RSS via psutil at first response and +30s; ≥4 fresh-process trials, exclude the disk-cold first, report the median of the rest). BEFORE baselines (do NOT re-measure): steady-state RSS ~726-750 MB, cold start ~2.82 s (perf doc §8, measured at the cold-start fix). Expected AFTER: RSS down ~100 MB (the dep_decl_by_id deletion), cold start down ~150-200 ms. Delete the scratch driver afterwards — never commit it.
 
 - [ ] **Step 2: Append §10 to `docs/perf-regression-t3-vs-0.9.3.md`**
 
@@ -570,4 +570,4 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 
 ---
 
-## Post-plan (not tasks): final whole-branch review (errors+performance focus), then CDO gate (`scripts/cdo-gate` semantics: `cargo test --release --test program_resolve_harness -- --test-threads=1` then `--test program_graph --test snapshot_robustness`, with `CDO_WS=u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud` and `ENFORCE_CDO_WS=1`) before any merge to master — merge only on explicit user request.
+## Post-plan (not tasks): final whole-branch review (errors+performance focus), then CDO gate (`scripts/cdo-gate` semantics: `cargo test --release --test program_resolve_harness -- --test-threads=1` then `--test program_graph --test snapshot_robustness`, with `CDO_WS=<a second private workspace>` and `ENFORCE_CDO_WS=1`) before any merge to master — merge only on explicit user request.

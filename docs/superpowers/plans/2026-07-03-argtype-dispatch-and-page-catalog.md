@@ -57,13 +57,13 @@
 **T1 — catalog segmentation + proof (gemini C2, gpt I1-I2):**
 - **`SaveRecord` is CurrPage-ONLY** (a compiler error on a page VAR) — it is NOT added to the general Page instance
   catalog; only the CurrPage receiver path gets it (verify how CurrPage receivers are typed; no CDO site uses SaveRecord
-  — the 18 are SetTableView/SetRecord/GetRecord only). General page vars get SetTableView/SetRecord/GetRecord/
+  — the sites found are SetTableView/SetRecord/GetRecord only). General page vars get SetTableView/SetRecord/GetRecord/
   SetSelectionFilter; Report vars get SetTableView.
 - Per-method version/support matrix (MS Learn citation + the L3-catalog precedent per entry; runtime-gate or document
   the minimum BC target).
 - The golden adjudication table compares ROUTE IDENTITY per site (call text, receiver type, expected target member, L3
   target, fresh target) — bucket movement alone insufficient.
-- The 7 eCandidates sites: the ratchet notes must NOT imply "proven absent" — they remain Unknown diagnostics.
+- The eCandidates sites: the ratchet notes must NOT imply "proven absent" — they remain Unknown diagnostics.
 
 **T3 — the ParseStatus gate, scoped honestly (gemini C1 rebutted-in-part, gpt I6):**
 - Blanket "any `#if` file → Unknown" is REJECTED (it would wholesale-degrade normal files; `#if` union-read is
@@ -80,13 +80,13 @@
 - T2's baseline is POST-T1 (remeasure between tasks; per-task CDO runs as always). Ninth resolution arc (master `25928f6`, CDO primary real-`unknown` 0.52% /
 > `unknown=95`: CompoundReceiver 51, MemberNotFound 25, UntrackedReceiver 18, BuiltinPrecedenceCollision 1;
 > `ambiguousResolved=56` carried candidate sets; `genuine_wrong=0`; legacy-comparable 0.83%). Two grounding reports (this
-> session) fixed the scope — INCLUDING FALSIFYING the original "ProvenAbsent for the 13" idea:
-> 1. **The 13 workspace-tier `MemberNotFound` are NOT absences** — all 13 (and 5 embedded siblings) are ONE deliberate
+> session) fixed the scope — INCLUDING FALSIFYING the original "ProvenAbsent for the workspace tier" idea:
+> 1. **The workspace-tier `MemberNotFound` are NOT absences** — all of them (and their embedded siblings) are ONE deliberate
 >    engine catalog gap: `is_metadata_sensitive_instance_method` (`resolver.rs:1651-1660`) excludes
 >    `Page.{SetTableView,SetRecord,GetRecord,SetSelectionFilter,SaveRecord}` + `Report.SetTableView` — REAL, always-present
 >    platform intrinsics (L3's own catalogs have them; the targets verified to exist). Building `ProvenAbsent` for them
->    would codify a FALSE claim. THE FIX: **catalog completion** — 18/25 sites become genuinely `Resolved`/Catalog
->    (95→~77), an ordinary correctness fix (no metric-definition ceremony). The remaining 7 (`CDOeCandidatesEventHandler`
+>    would codify a FALSE claim. THE FIX: **catalog completion** — most of the sites become genuinely `Resolved`/Catalog
+>    (95→~77), an ordinary correctness fix (no metric-definition ceremony). The rest (`CDOeCandidatesEventHandler`
 >    → CTS-CDN page members that PROVABLY don't exist in the installed dependency — a real API-contract break in the
 >    workspace's own code) stay honest `Unknown(MemberNotFound)` diagnostic-only — the documented future `ProvenAbsent`
 >    prototype site.
@@ -100,13 +100,13 @@
 >    loop)) — fix or explicitly pin as documented gaps; the `ParseStatus::Clean` precondition is UNENFORCED (zero
 >    consultation under `src/program`) — decide + wire the gate.
 
-**Goal:** Close the Page/Report instance-catalog gap (18 sites → Resolved), land fail-closed arg-type dispatch (some of
+**Goal:** Close the Page/Report instance-catalog gap (its sites → Resolved), land fail-closed arg-type dispatch (some of
 the 56 → single Resolved routes — each flip fixture-proven compiler-correct), and pin the preprocessor soundness
 foundations — with `genuine_wrong=0` and zero false `Source`/`Catalog`.
 
 **Tech Stack:** Rust (edition 2024). No new dependency. No `engine::l3`/`engine::l2` import in `src/program/resolve`
 (grep-guarded; L3 catalogs/type-rel are PRECEDENT to port, never import). FOREGROUND cargo ALWAYS. Full CDO harness
-(`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"` + `ENFORCE_CDO_WS=1`, `--test-threads=1`) per task — never
+(`CDO_WS="<a second private workspace>"` + `ENFORCE_CDO_WS=1`, `--test-threads=1`) per task — never
 a curated subset.
 
 ## Key facts (verified on `25928f6` — the two grounding reports are authoritative; anchors below)
@@ -115,12 +115,12 @@ a curated subset.
 - `is_metadata_sensitive_instance_method` (`resolver.rs:1651-1660`): Page excludes settableview/setrecord/getrecord/
   setselectionfilter/saverecord; Report excludes settableview. The original rationale (can't validate the ARGUMENT)
   conflates argument-type soundness with member EXISTENCE — the resolver validates no catalog method's args today.
-- All 13 workspace + 5 embedded `MemberNotFound` sites enumerated + verified: the targets exist (e.g.
+- All workspace and embedded `MemberNotFound` sites of this gap enumerated + verified: the targets exist (e.g.
   `Page 6175316 "CDO Fields (With Relation)"`; L3 `PAGE_INSTANCE` `member_builtins.rs:735-751`).
-- **Golden interaction (CRITICAL, opposite shape from plan 8):** L3 RESOLVES these 18 — fresh is currently BEHIND. The
+- **Golden interaction (CRITICAL, opposite shape from plan 8):** L3 RESOLVES these sites — fresh is currently BEHIND. The
   fix moves them toward `matches` (not fresh_extra). Verify per-site against the frozen golden BEFORE landing; any
   target mismatch = investigate (the audit gate's `genuine_wrong=0` is the tripwire); `fresh_missing` may DROP.
-- The 7 eCandidates sites: `OnlyVendorsAreHandled`/`OnlyCustomersAreHandled`/`GetOutputProfile` verified ABSENT from the
+- The eCandidates sites: `OnlyVendorsAreHandled`/`OnlyCustomersAreHandled`/`GetOutputProfile` verified ABSENT from the
   installed `CTS-CDN Connect eCandidates` page source at ANY visibility (`.alpackages/...29.0.0.101335.app`). Stay
   `Unknown(MemberNotFound, embedded_source)`; document as the real ProvenAbsent prototype population (deferred).
 
@@ -181,13 +181,13 @@ a curated subset.
 - **Correctness over compatibility (user directive):** rebaseline tests/pins/goldens where the new behavior is
   verifiably right (the ws_overload_collision flip; the ambiguousResolved pins; fresh-bucket movements).
 - Determinism; additive-only export changes; ratchets DOWN with dated notes.
-- **Out of scope:** ProvenAbsent machinery (the 7-site prototype documented for a future plan); ABI-tier arg dispatch;
+- **Out of scope:** ProvenAbsent machinery (the eCandidates prototype documented for a future plan); ABI-tier arg dispatch;
   implicit conversions; Enum::Value/call-result/field arg typing (deferred increments); the eCandidates workspace-code
   bug itself (it's Continia's code, not the engine's).
 
 ## Tasks
 
-### Task 1: Page/Report instance-catalog completion (the 18-site fix)
+### Task 1: Page/Report instance-catalog completion
 **Files:** `resolver.rs` (`is_metadata_sensitive_instance_method` removal/narrowing + the catalog entries),
 `member_catalog.rs` (if the names live there); fixtures + gates.
 - [ ] Step 1: failing fixtures — `PageVar.SetTableView(Rec)` / `.SetRecord` / `.GetRecord` / `.SetSelectionFilter` /
@@ -196,9 +196,9 @@ a curated subset.
 - [ ] Step 2: run — fail. Step 3: implement (delete/narrow the exclusion; per-entry provenance comments citing MS Learn
   + the L3 catalog precedent; document the rationale correction — existence ≠ argument-validation).
 - [ ] Step 4: FULL CDO harness — expect `MemberNotFound` 25→7, `unknown` 95→~77, rate ~0.43%; **the golden interaction
-  check FIRST**: these 18 move toward `matches` (L3 resolves them) — verify per-site targets agree (any disagreement →
-  investigate before landing); `fresh_missing` may drop; `genuine_wrong=0`. EXHAUSTIVE adjudication of all 18 flips.
-  Ratchets re-derived, dated. The 7 eCandidates sites: assert they REMAIN Unknown + document as the ProvenAbsent
+  check FIRST**: these sites move toward `matches` (L3 resolves them) — verify per-site targets agree (any disagreement →
+  investigate before landing); `fresh_missing` may drop; `genuine_wrong=0`. EXHAUSTIVE adjudication of every flip.
+  Ratchets re-derived, dated. The eCandidates sites: assert they REMAIN Unknown + document as the ProvenAbsent
   prototype population. Step 5: gates + commit
   `fix(resolve): complete the Page/Report instance catalog — SetTableView/SetRecord/GetRecord-class members exist (Task 1)`.
 
@@ -232,14 +232,14 @@ snapshot/graph (the Recovered-count diagnostic), gates.
   `fix(al-syntax): preproc union-read for properties + implements; ParseStatus diagnostic; union-read pinned (Task 3)`.
 
 ### Task 4: Measure + close
-- [ ] Full re-measure (all gates); adjudication sign-off (18 + the T2 flips + any T3 movement == the deltas); ratchets
-  at the floors, dated; CHANGELOG (the arc: the falsified-ProvenAbsent story told honestly — the 13 were an engine gap,
-  not absences; the catalog fix; the dispatch increment; the preproc pins; DEFERRED: ProvenAbsent for the 7 (the real
+- [ ] Full re-measure (all gates); adjudication sign-off (the Task-1 flips + the T2 flips + any T3 movement == the deltas); ratchets
+  at the floors, dated; CHANGELOG (the arc: the falsified-ProvenAbsent story told honestly — the sites were an engine gap,
+  not absences; the catalog fix; the dispatch increment; the preproc pins; DEFERRED: ProvenAbsent for eCandidates (the real
   population), the deferred arg-typing increments, ABI arg dispatch, implicit conversions); charter memory + MEMORY.md.
   Commit: `docs(resolve): catalog completion + arg-type dispatch + preproc foundations — real-unknown 0.52%→X% (Task 4)`.
 
 ## Roadmap — beyond this plan
-ProvenAbsent prototyped against the 7 eCandidates sites (the verified-real absence population; needs the new
+ProvenAbsent prototyped against the eCandidates sites (the verified-real absence population; needs the new
 outcome/completeness machinery per plan-8's grounding); the deferred arg-typing increments (Enum::Value, call-result,
 Rec.Field args); ABI param-type retention (unlocks SymbolOnly dispatch); implicit-conversion modeling (compiler-backed);
 the full ParseStatus gate; deeper CompoundReceiver chains; protected Variables[]; Sender param-TYPE.

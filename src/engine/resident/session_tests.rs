@@ -469,51 +469,67 @@ fn configured_dispatch_answers_equal_cold_after_b_and_s() {
         let ws = dir.path().join("ws");
         let s =
             Arc::new(ResidentSession::new(ws.clone(), false, "test".into()).with_low_mem(low_mem));
-        let check = |step: &str, class: Option<ChangeClass>, commits: bool| {
+        edit(
+            &ws,
+            "src/Callers.al",
+            "codeunit 52808 \"CF Outer\"",
+            "codeunit 52893 \"CF Buttons\"\n{\n    procedure QueueNow()\n    begin\n        Handle(true);\n    end;\n\n    local procedure Handle(UseQueue: Boolean)\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        if not UseQueue then\n            Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n}\n\ncodeunit 52808 \"CF Outer\"",
+        );
+        let check = |step: &str, class: Option<ChangeClass>, commits: bool, queues: bool| {
             let rev = pin(&s);
             if let Some(class) = class {
                 assert_eq!(s.last_refresh().expect("a report").class, class, "{step}");
             }
-            assert_answers_equal_cold(step, &rev, &ws, &["Approve", "Mixed"]);
+            assert_answers_equal_cold(step, &rev, &ws, &["Approve", "Mixed", "QueueNow"]);
             let mut says = vec![
                 // The arm is deeper than the index reads, so the cone's totals alone say it.
-                (Cmd::Query, "\"conditional\":{\"wholeCone\":{"),
-                (Cmd::Explain, "\"conditional\":[{"),
-                (Cmd::Digest, "\"conditional\":[{"),
+                (
+                    Cmd::Query,
+                    "Approve",
+                    "\"conditional\":{\"wholeCone\":{",
+                    true,
+                ),
+                (Cmd::Explain, "Approve", "\"conditional\":[{", true),
+                (Cmd::Digest, "Approve", "\"conditional\":[{", true),
+                // Its literal decides whether it reaches the dispatch at all.
+                (Cmd::Digest, "QueueNow", "\"conditional\":[{", !queues),
             ];
             if commits {
-                says.push((Cmd::Prove, "\"configured-dispatch\""));
+                says.push((Cmd::Prove, "Approve", "\"configured-dispatch\"", true));
             }
-            for (cmd, words) in says {
+            for (cmd, root, words, has) in says {
                 let out = rev
-                    .answer(&*job(cmd, &rev.inputs, "Approve"), &Control::unreserved())
+                    .answer(&*job(cmd, &rev.inputs, root), &Control::unreserved())
                     .unwrap();
                 let [WriteAction::Stdout(bytes), ..] = &out.actions[..] else {
                     panic!("{step}: {cmd:?} writes stdout first: {out:?}");
                 };
                 let mut text = String::from_utf8_lossy(bytes).into_owned();
                 text.retain(|c| !c.is_whitespace());
-                assert!(
+                assert_eq!(
                     text.contains(words),
-                    "low_mem={low_mem} {step}: {cmd:?} has the configured facts: {text}"
+                    has,
+                    "low_mem={low_mem} {step}: {cmd:?} {root} has the configured facts: {text}"
                 );
             }
         };
-        check("cold", None, false);
+        check("cold", None, false, true);
         edit(
             &ws,
             "src/Callers.al",
             "        Log.Insert();\n",
             "        Log.Insert();\n        Commit();\n",
         );
-        check("body edit", Some(ChangeClass::BodyOnly), true);
+        check("body edit", Some(ChangeClass::BodyOnly), true, true);
         edit(
             &ws,
             "src/Callers.al",
             "procedure CallTarget()",
             "procedure CallTarget(X: Integer)",
         );
-        check("signature edit", Some(ChangeClass::Declaration), true);
+        check("signature edit", Some(ChangeClass::Declaration), true, true);
+        edit(&ws, "src/Callers.al", "Handle(true);", "Handle(false);");
+        check("the flag's edit", Some(ChangeClass::BodyOnly), true, false);
     }
 }
 

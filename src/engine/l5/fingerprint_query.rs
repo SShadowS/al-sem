@@ -1577,8 +1577,13 @@ fn external_label(kind: &str) -> &'static str {
 }
 
 /// What `block` may do only through a configured dispatch, for the human line `label`
-/// (ENG-762); `None` when nothing of that kind. `more`: the line names code facts too.
-fn configured_words(block: &FingerprintBlock, label: &str, more: bool) -> Option<String> {
+/// (ENG-762); `None` when nothing of that kind. `code`: the resources of the code facts the line
+/// names, `None` without one.
+fn configured_words(
+    block: &FingerprintBlock,
+    label: &str,
+    code: Option<&[&str]>,
+) -> Option<String> {
     use crate::engine::l4::cone_derived::UNRESOLVED_WRITE_KINDS;
     use crate::program::impact_graph::configured_dispatch::ONLY_CONFIGURED;
     let of = |ty: &str| match label {
@@ -1600,21 +1605,35 @@ fn configured_words(block: &FingerprintBlock, label: &str, more: bool) -> Option
         .filter(|c| of(c.effect_type))
         .map(|c| c.resource_id.as_deref())
         .collect();
-    let (n, more) = (held.len(), if more { "more " } else { "" });
+    let again = held
+        .iter()
+        .filter(|r| r.is_some_and(|r| code.is_some_and(|c| c.contains(&r))))
+        .count();
+    let (n, more) = (
+        held.len() - again,
+        if code.is_some() { "more " } else { "" },
+    );
     let unit = match label {
         "writes" | "reads" => "table",
         "publish" => "event",
-        _ => return (n > 0).then(|| format!("{more}{ONLY_CONFIGURED}")),
+        _ => return (!held.is_empty()).then(|| format!("{more}{ONLY_CONFIGURED}")),
     };
     let s = if n == 1 { "" } else { "s" };
-    (n > 0).then(|| format!("up to {n} {more}{unit}{s} {ONLY_CONFIGURED}"))
+    let mut what = Vec::new();
+    if n > 0 {
+        what.push(format!("up to {n} {more}{unit}{s}"));
+    }
+    if again > 0 {
+        what.push(format!("other operations on up to {again} of them"));
+    }
+    (!what.is_empty()).then(|| format!("{} {ONLY_CONFIGURED}", what.join(" and ")))
 }
 
 fn render_family_line(
     block: &FingerprintBlock,
     label: &str,
     kind: &str,
-    op: &str,
+    ops: &[&str],
     lines: &mut Vec<String>,
 ) {
     let fam = block.families.iter().find(|f| f.kind == kind);
@@ -1622,11 +1641,12 @@ fn render_family_line(
         .map(|f| {
             f.resources
                 .iter()
-                .filter(|r| r.ops.contains(&op.to_string()))
+                .filter(|r| r.ops.iter().any(|op| ops.contains(&op.as_str())))
                 .collect()
         })
         .unwrap_or_default();
-    let configured = configured_words(block, label, !items.is_empty());
+    let ids: Vec<&str> = items.iter().filter_map(|r| r.id.as_deref()).collect();
+    let configured = configured_words(block, label, (!items.is_empty()).then_some(&ids));
     if items.is_empty() {
         if let Some(w) = configured {
             lines.push(format!("  {}{w}", pad(label)));
@@ -1651,7 +1671,7 @@ fn render_commit(block: &FingerprintBlock, lines: &mut Vec<String>) {
         return; // omit "no" commits in compact
     }
     let presence = block.may_commit.presence;
-    let words = configured_words(block, "commit", false).filter(|_| presence == "unknown");
+    let words = configured_words(block, "commit", None).filter(|_| presence == "unknown");
     let words = words.as_deref().unwrap_or(presence);
     lines.push(format!("  {}{words}", pad("commit")));
 }
@@ -1693,7 +1713,7 @@ fn render_external_families(block: &FingerprintBlock, verbosity: &str, lines: &m
     for &kind in EXTERNAL_FAMILIES {
         let fam = block.families.iter().find(|f| f.kind == kind);
         let present = fam.map(|f| !f.resources.is_empty()).unwrap_or(false);
-        let configured = configured_words(block, external_label(kind), present);
+        let configured = configured_words(block, external_label(kind), present.then_some(&[]));
         if !present {
             if let Some(w) = configured {
                 lines.push(format!("  {}{w}", pad(external_label(kind))));
@@ -2023,10 +2043,11 @@ fn render_block(block: &FingerprintBlock, verbosity: &str, lines: &mut Vec<Strin
         ));
     }
 
-    render_family_line(block, "writes", "table", "insert", lines);
-    render_family_line(block, "reads", "table", "read", lines);
+    let writes = ["insert", "modify", "delete"];
+    render_family_line(block, "writes", "table", &writes, lines);
+    render_family_line(block, "reads", "table", &["read"], lines);
     render_commit(block, lines);
-    render_family_line(block, "publish", "event", "publish", lines);
+    render_family_line(block, "publish", "event", &["publish"], lines);
     render_dispatch(block, lines);
     render_external_families(block, verbosity, lines);
     render_permissions(block, lines);

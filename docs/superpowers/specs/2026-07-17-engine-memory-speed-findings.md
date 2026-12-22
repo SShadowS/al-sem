@@ -176,8 +176,8 @@ load-bearing claims were re-verified before adoption.
   registered detectors call it at the top of their `detect_dNN` (plus
   `gate/policy/policy_engine.rs:155`); `DetectorContext` carries NO
   fingerprint index (`detector_context.rs:55-175`), so nothing shares it —
-  on CDO-scale (~18k routines) a full-detector run makes ~1.9M avoidable
-  String allocations. Fix is a one-liner-shaped hoist (build once in ctx).
+  on CDO-scale a full-detector run makes two avoidable
+  String allocations per routine per detector. Fix is a one-liner-shaped hoist (build once in ctx).
 - Investigator sweep also confirmed this is the ONLY whole-workspace
   per-detector rebuild (no detector re-runs event/reverse/symbol/summary
   builds; remaining per-detector maps are routine-local). One sibling waste:
@@ -604,8 +604,8 @@ name-sorted order. Determinism preserved by the merge order; `project_file`
 touches only its own file's state. Expected: 36 s → ~10 s at 8k.
 
 **W1.5 FingerprintIndex once per run** (`l5/fingerprint.rs:64`): build in
-`DetectorContext`, pass by ref. Matters at 40+ detectors (~1.9M avoidable
-String allocations on CDO-scale full runs; also cover
+`DetectorContext`, pass by ref. Matters at 40+ detectors (two avoidable
+String allocations per routine per detector on full runs; also cover
 `gate/policy/policy_engine.rs:155`).
 
 **W1.6 small-waste bundle**: A7 assembly partial moves, A8

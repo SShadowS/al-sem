@@ -163,7 +163,7 @@ walks live in `extract.rs` against parsed files directly).
    tripwire for any field missing from `RoutineMeta`.
 7. **Memory acceptance (the point of the exercise):** real stdio LSP session
    (perf doc §5 repro commands) against
-   `U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`, steady-state RSS
+   a second private workspace, steady-state RSS
    before/after. Expectation per §3.3: from ~2,000 MB to ~150–300 MB
    (one shared text copy + graph + indexes). Measured numbers get appended to
    `docs/perf-regression-t3-vs-0.9.3.md` as a §7 close-out.

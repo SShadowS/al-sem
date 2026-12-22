@@ -240,7 +240,7 @@ of 3, wall time + peak working set; before = master `b77025e4`.
 | `events chains` (json, primary / all) | same | same | same |
 | `policy check` (json, default policy) | time, MB, findings by rule | default + `--single-app` | single-app byte-equal; cross-app findings delta, every new one triaged |
 | `prove`, `fingerprint --format json`, `diff ws ws` | output sha | output sha | byte-identical (they stay single-app; fingerprint unchanged because CDO's closure is its own folder [D9]) |
-| `digest --file CDOIssueDocument.Codeunit.al` | json sha, time | after leaf change | equal unless CDO has a workspace→dependency-publisher call; report the count of such call edges (the population) |
+| `digest --file` on Codeunit "CDO Issue Document" | json sha, time | after leaf change | equal unless CDO has a workspace→dependency-publisher call; report the count of such call edges (the population) |
 | `alsem analyze` (default, cross-app) | findings count by detector, time | after leaf change | equal unless that population is non-zero |
 | `aldump --program-call-graph-stats` | histogram sha | | byte-identical (resolution untouched) |
 | `scripts/cdo-gate` | | green | |

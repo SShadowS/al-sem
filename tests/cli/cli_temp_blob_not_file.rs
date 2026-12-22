@@ -2,8 +2,8 @@
 //! was a FILE effect (`fileOp: "write-blob"`, ported from al-sem's
 //! `file-blob.ts`), so `explain` printed "FILE at …" for it and `digest` counted
 //! it under `kinds.file` (round-2 fact check n10:
-//! `CDOeDocumentsDispatcher.Codeunit.al:286`, c25:
-//! `CDOUniversigneSealService.Codeunit.al:218`). A write through the AL `File`
+//! codeunit "CDO eDocuments Dispatcher", c25:
+//! "CDO Universign eSeal Service"). A write through the AL `File`
 //! type is still a FILE effect.
 //!
 //! Through the shipped binary, so the body's capability extraction, the cone and

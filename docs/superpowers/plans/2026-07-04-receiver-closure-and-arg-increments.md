@@ -45,7 +45,7 @@
   resolvable addins is itself a latent false-Catalog vector; fix it in the same task (fixture: direct-var typo'd
   method on a source-declared addin → Unknown/MemberNotFound).
 - Negative fixture: `CurrPage.X.Typo()` on a source-declared usercontrol → Unknown (not Catalog).
-- **SystemPart is OUT of the ControlAddIn arm entirely** (both C2): native platform components, not JS addins. The 37
+- **SystemPart is OUT of the ControlAddIn arm entirely** (both C2): native platform components, not JS addins. The
   CDO sites are all usercontrols — zero metric impact. SystemPart receivers: default-decline (Unknown) with a dated
   note (a closed SystemPart catalog is future work if real sites appear). SystemPart negative fixture mandatory.
 - M1: rename (not just flip) the corrected negative tests so old semantics don't linger; keep the `.Page`-fabrication
@@ -85,30 +85,30 @@
   one-signal; fixtures: `// with`, block-comment with, `'with'` string, `"with"` quoted identifier, real `with` block.
 
 **Cross-task (I4/I5):**
-- T3 states its unknown delta explicitly: ~27→~12. The final ~8 is CONDITIONAL on ErrorInfo representability + all 4
+- T3 states its unknown delta explicitly: ~27→~12. The final ~8 is CONDITIONAL on ErrorInfo representability + all the
   enum flips; state both-ways.
 - **Per-task L3 preflight site ledger** (blocks landing): for each affected site — prior fresh bucket, prior L3 result,
   new fresh result, source adjudication, classification (matches_l3 / fresh_extra_verified / l3_disagreement / wrong).
   Any `wrong` or unexplained L3 disagreement blocks the task regardless of aggregate ratchet improvement. Tenth resolution arc (master `e430fe7`, CDO primary real-`unknown` 0.43% /
 > 77: CompoundReceiver 51, UntrackedReceiver 18, MemberNotFound 7 [real eCandidates absences], BuiltinPrecedenceCollision
-> 1; `ambiguousResolved=13`; `genuine_wrong=0`). Two grounding reports (this session) enumerated ALL 69
-> CompoundReceiver+UntrackedReceiver sites against source and ALL 13 ambiguous sites: **the 69 are 100% mechanical —
-> zero genuinely-dynamic residue**. Categories: (C) `CurrPage.<UserControl>` 37; (E) named-return-binding receivers 11;
-> (A) parens-optional zero-arg framework form 9; (B)+(H) framework-row/implicit-self-field gaps 8; (D)(F)(G) enum-shape
-> receivers 4. Of the 13 ambiguous: member-field args flip 3 (+2 partial), named-return fixes 2, the with-comment
-> false-positive blocks 1; Enum::Value/bare-call-result increments = ZERO CDO yield (deferred).
+> 1; `ambiguousResolved=13`; `genuine_wrong=0`). Two grounding reports (this session) enumerated ALL
+> CompoundReceiver+UntrackedReceiver sites against source and ALL ambiguous sites: **the receiver sites are 100% mechanical —
+> zero genuinely-dynamic residue**. Categories, largest first: (C) `CurrPage.<UserControl>` (over half); (E) named-return-binding
+> receivers; (A) parens-optional zero-arg framework form; (B)+(H) framework-row/implicit-self-field gaps; (D)(F)(G) enum-shape
+> receivers. Of the ambiguous: member-field args flip some (more partly), named-return fixes a few, the with-comment
+> false-positive blocks one; Enum::Value/bare-call-result increments = ZERO CDO yield (deferred).
 
-**Goal:** Close the mechanical receiver population (77 → ~8, where the residual is the 7 verified-real absences + 1
+**Goal:** Close the mechanical receiver population (77 → ~8, where the residual is the verified-real absences + the
 collision) and shrink `ambiguousResolved` 13 → ~7 — all fail-closed, `genuine_wrong=0`, zero false `Source`/`Catalog`.
 
 **Tech Stack:** Rust. Cross-crate (al-syntax lowerer) in T3. No `engine::l3`/`l2` imports in `src/program/resolve`
-(grep-guarded). FOREGROUND cargo. Full CDO harness per task (`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`
+(grep-guarded). FOREGROUND cargo. Full CDO harness per task (`CDO_WS="<a second private workspace>"`
 + `ENFORCE_CDO_WS=1`, `--test-threads=1`) — never a subset. Clippy bar: `--all-targets` clean.
 
 ## Key facts (verified on `e430fe7`; the grounding reports are authoritative)
 
-- **(C) 37 sites** `CurrPage.<control>.Method(...)` where the control is a `usercontrol` (source-declared CDO.Editor /
-  CDO.PrintService — 30) or platform `WebPageViewer` (7). Decline point: Step 0 (`receiver.rs:560-577`) requires the
+- **(C)** `CurrPage.<control>.Method(...)` where the control is a `usercontrol` (mostly source-declared CDO.Editor /
+  CDO.PrintService) or platform `WebPageViewer` (the rest). Decline point: Step 0 (`receiver.rs:560-577`) requires the
   `currpage.<part>.page` shape + `PageControlKind::Part`; UserControl/SystemPart fall to Step 6 → generic 2-hop decline.
   The machinery EXISTS: `FrameworkKind::ControlAddIn` + the accepted open policy (`member_catalog.rs:447-448` — every
   ControlAddIn method is a JS-side platform invocation → builtin Catalog, no closed member set) already applies to
@@ -116,7 +116,7 @@ collision) and shrink `ambiguousResolved` 13 → ~7 — all fail-closed, `genuin
   base controls. Missing wire: a Step-0 sibling matching `currpage.<control>.<member>` for UserControl/SystemPart
   entries → `Framework(ControlAddIn)`. The negative test `infer_currpage_usercontrol_dot_page_stays_unknown_not_fabricated`
   (`receiver.rs:4903`) gets EXTENDED (the `.Page`-suffix fabrication stays declined) not deleted.
-- **(A) 9 sites** `Response.Content.ReadAs(...)`-style: zero-arg framework members written WITHOUT parens (idiomatic AL)
+- **(A)** `Response.Content.ReadAs(...)`-style: zero-arg framework members written WITHOUT parens (idiomatic AL)
   parse as `ExprKind::Member` (`is_method=false`) and miss the `is_method:true, arity:0` table keys
   (`framework_returns.rs:146-149`). The module doc (`framework_returns.rs:35-37`) claims "AL procedures ALWAYS require
   parens" — FALSE (the user's standing correction, third recurrence; see the al-parens memory) — and the negative test
@@ -124,21 +124,21 @@ collision) and shrink `ambiguousResolved` 13 → ~7 — all fail-closed, `genuin
   behavior. FIX SYSTEMICALLY: normalize at the AST-recursion boundary (a bare zero-arg Member and a zero-arg Call
   collapse to ONE table key — true for every zero-arg AL procedure, not per-entry rows); flip the negative test as a
   correctness rebaseline; correct the doc.
-- **(B) 4 sites** `ErrorInfo.CustomDimensions.{ContainsKey,Get}` — missing `framework_returns` rows + possibly a
-  Dictionary-like `FrameworkKind` (check; add honestly or decline-documented). **(H) 4 sites** implicit-self table
+- **(B)** `ErrorInfo.CustomDimensions.{ContainsKey,Get}` — missing `framework_returns` rows + possibly a
+  Dictionary-like `FrameworkKind` (check; add honestly or decline-documented). **(H)** implicit-self table
   fields (bare `Attachment.CreateInStream(...)` inside the table's own procedure) — Step 2 has no arm; mirror the
   existing `Rec."Field"` field-index machinery without the `Rec.` prefix (Table/TableExtension from_object only,
   routine-shadow-guarded per the parens memory).
-- **(E) 11 sites + ambiguous #9/#10**: named-return-value bindings (`procedure X(): Name: Type`) — the NAME is discarded
+- **(E) + ambiguous #9/#10**: named-return-value bindings (`procedure X(): Name: Type`) — the NAME is discarded
   at lowering (`lower/mod.rs:691-693` drops `FieldName::ReturnValue`; `RoutineDecl.return_type` is text-only). New
   primitive: capture the binding name on `RoutineDecl`; synthesize a scoped `VarDecl{name, ty}` into Step 2's local scan
   (own-routine scope only; AL forbids shadowing the return name) AND the arg-typing caller-scope lookup. Cross-crate.
-- **(D)(F)(G) 4 sites**: enum-shape receivers — `X::Y.AsInteger()` (enum-value-literal chain), `Enum::"Type".Ordinals()`
+- **(D)(F)(G)**: enum-shape receivers — `X::Y.AsInteger()` (enum-value-literal chain), `Enum::"Type".Ordinals()`
   (static enum-type call), `"Type".FromInteger(...)` (bare enum-type-name receiver). `infer_receiver_type_for_expr`'s
   match (`receiver.rs:993-1064`) lacks arms (falls to `_ => Unknown`). All static closed-form constructs. Needs: the
   QualifiedEnum/enum-type arms + an enum-type-name cross-check for the bare case (fail-closed: only when the token
   resolves to exactly one Enum object AND no var/field/routine shadows it).
-- **Member-field ARG typing (3 clean ambiguous flips + 2 partial)**: `Foo(Rec.Field)` / `Foo(X."Field Name")` — reuse
+- **Member-field ARG typing (a few clean ambiguous flips, some partial)**: `Foo(Rec.Field)` / `Foo(X."Field Name")` — reuse
   `field_in_table` + the caller-scope-exact base lookup (WithState-gated identically) + `unquote_identifier`; the
   result feeds the UNMODIFIED `pick_candidate` (all guards apply automatically; `var_passable:false` correct — a
   member-field expr is never var-passable... VERIFY: AL allows `var`-passing a field? A field ref CAN bind var params
@@ -173,7 +173,7 @@ collision) and shrink `ambiguousResolved` 13 → ~7 — all fail-closed, `genuin
 
 ## Tasks
 
-### Task 1: CurrPage UserControl receivers — closed-if-known gating (the 37)
+### Task 1: CurrPage UserControl receivers — closed-if-known gating
 **Files:** `receiver.rs` (the Step-0 sibling + tests), the controladdin decl surface (node_extract/index as needed),
 fixtures; harness ratchets.
 - [ ] Failing fixtures: `usercontrol(X; "My Addin")` (source-declared) + `CurrPage.X.Init(...)` where `Init` IS a
@@ -186,11 +186,11 @@ fixtures; harness ratchets.
 - [ ] Implement: the tri-state resolution (Resolved→gated union lookup [declared procedures + platform base, arity per
   the closer]; TruePlatformSurface→open-accept; Ambiguous/Degraded→Unknown); the Step-0 sibling for UserControl ONLY;
   the direct-var retrofit; PageExtension base-control merge (`find_page_control` reuse).
-- [ ] FULL CDO harness + the L3 preflight site ledger (all 37 sites; blocks on wrong/unexplained): expect
+- [ ] FULL CDO harness + the L3 preflight site ledger (every site; blocks on wrong/unexplained): expect
   CompoundReceiver 51→14, unknown 77→~40; ratchets re-derived, dated; `genuine_wrong=0`. Commit:
   `feat(resolve): CurrPage UserControl receivers — closed-if-known ControlAddIn gating (Task 1)`.
 
-### Task 2: Parens-optional zero-arg normalization + framework rows (the 9+4)
+### Task 2: Parens-optional zero-arg normalization + framework rows
 **Files:** `receiver.rs` (the boundary normalization), `framework_returns.rs` (doc fix + ErrorInfo rows), tests.
 - [ ] Failing fixtures: `Response.Content.ReadAs(X)` parens-less `Content` → resolves (today declines); explicit-parens
   form still resolves (one table key serves both); the flipped negative test (documented rebaseline citing the parens
@@ -201,12 +201,12 @@ fixtures; harness ratchets.
   `Member` → property row first, then zero-arg method fallback; both-exist-with-conflicting-kinds → Unknown;
   assignment-LHS never a call — verify/gate + fixture); the pre-flip audit of existing `is_method:false` rows; correct
   the false doc; the ErrorInfo rows w/ provenance (representability investigated FIRST — if unrepresentable, the
-  metric expectations below shift +4 explicitly).
+  metric expectations below shift explicitly).
 - [ ] FULL CDO harness + the L3 preflight site ledger: expect CompoundReceiver 14→1 (the (D) enum chain remains for
   T4), unknown ~40→~27 (or ~31 if ErrorInfo unrepresentable); ratchets; `genuine_wrong=0`. Commit:
   `fix(resolve): zero-arg framework members resolve parens-less — parens are optional in AL (Task 2)`.
 
-### Task 3: Named-return bindings + implicit-self fields (the 11+4, + ambiguous #9/#10)
+### Task 3: Named-return bindings + implicit-self fields (+ ambiguous #9/#10)
 **Files:** `crates/al-syntax/src/lower/mod.rs` (+ ir/decl.rs: the binding name), `receiver.rs` (Step-2 synthesize +
 implicit-self arm), `arg_dispatch.rs` (the caller-scope lookup gains the binding), `node_extract.rs` if RoutineNode
 needs it; cross-crate tests.
@@ -241,18 +241,18 @@ needs it; cross-crate tests.
   asserts a var-param candidate is eliminated); the with-scan LEXER-TOKEN-based (uncertain → conservative; two-signal
   retained).
 - [ ] FULL CDO harness + the L3 preflight site ledger: expect CompoundReceiver→0, UntrackedReceiver→0, unknown → ~8
-  (the 7 absences + 1 collision; +4 if ErrorInfo unrepresentable); ambiguousResolved 11→~7 (3 member-field flips + #5
+  (the absences + the collision; a few more if ErrorInfo unrepresentable); ambiguousResolved 11→~7 (member-field flips + #5
   restored); ratchets; `genuine_wrong=0`. Commit:
   `feat(resolve): enum-shape receivers, member-field arg dispatch, comment-aware with scan (Task 4)`.
 
 ### Task 5: Measure + close
 - [ ] Full re-measure; adjudication sign-off (every delta == the per-task sums); ratchets at floors, dated; CHANGELOG
-  capstone (the 100%-mechanical-population story; the residual = 7 verified-real absences + 1 collision + the honest
-  ambiguous ~7; DEFERRED visible: ProvenAbsent for the 7, builtin/member call-result args, ABI param retention, the
+  capstone (the 100%-mechanical-population story; the residual = the verified-real absences + the collision + the honest
+  ambiguous ~7; DEFERRED visible: ProvenAbsent for those absences, builtin/member call-result args, ABI param retention, the
   2 grammar defects, the double-include root cause); charter memory + MEMORY.md. Commit:
   `docs(resolve): receiver-closure arc complete — real-unknown 0.43%→~0.04% (Task 5)`.
 
 ## Roadmap — beyond this plan
-ProvenAbsent for the 7 (consult recoveredFiles per the invariant); builtin-return-type catalog (call-result args);
+ProvenAbsent for the verified-real absences (consult recoveredFiles per the invariant); builtin-return-type catalog (call-result args);
 member/cross-object call-result args; ABI param retention (SymbolOnly dispatch); the 2 tree-sitter-al grammar fixes;
 the .dependencies double-include root cause; implicit-conversion modeling; protected Variables[]; Sender param-TYPE.

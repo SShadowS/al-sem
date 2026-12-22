@@ -29,10 +29,10 @@
 //! ## No caps
 //!
 //! The unscoped up-query (`--table T` with no `--from`) is workspace-global and
-//! its DO median answer is 377 routines. This surface makes that VISIBLE by
+//! its DO median answer is 10% of the routines. This surface makes that VISIBLE by
 //! reporting `routineCount` before the list — it does **not** truncate the
 //! list. Capping/sampling was explicitly rejected for this engine in a prior
-//! arc; a count that says "377" and a complete list is honest, a silently
+//! arc; the full count and a complete list is honest, a silently
 //! elided list is not.
 
 use al_syntax::IdentifierFoldExt;
@@ -138,7 +138,9 @@ use crate::program::resolve::full::LoadedDependencies;
 /// 3.14.0 (ENG-762, additive): what runs only through a configured dispatch, apart from the
 /// code answer: `payload.conditional` rows and `summary.conditional` in an effects answer (the
 /// `operations` listed there, and `wholeCone`, the cone's totals as explain has them), the
-/// reason `configured-dispatch` in a touches answer, the field-mode scope `conditional`.
+/// reason `configured-dispatch` in a touches answer, the field-mode scope `conditional`;
+/// `payload.conditionalPlaces`, the literal route status `onlyConfiguredDispatch` and its count
+/// in `summary.literalRoutes`.
 const QUERY_SCHEMA_VERSION: &str = "3.14.0";
 
 /// Which direction(s) a `query touches` run reports.
@@ -926,6 +928,8 @@ enum LiteralRoute<'c> {
     /// kind on it stays live, and no dependency group lists it for that
     /// kind.
     NotInCone,
+    /// ENG-762: ruled out as the two above say, for code: a configured dispatch may run it.
+    OnlyConfigured,
 }
 
 type ConeEffect = crate::engine::l5::digest_cli::DigestEffectFull;
@@ -958,6 +962,8 @@ struct ConeRoutes<'c> {
     kinds: std::collections::HashSet<(&'c str, &'c str)>,
     /// The cone's search was cut short: no `NotInCone`.
     truncated: bool,
+    /// ENG-762: what a configured dispatch runs where no code route does.
+    arms: &'c crate::engine::l5::arm_places::ArmPlaces,
 }
 
 impl<'c> ConeRoutes<'c> {
@@ -994,6 +1000,29 @@ impl<'c> ConeRoutes<'c> {
             by_anchor,
             kinds,
             truncated: entry.unresolved_traversal.truncated,
+            arms: &entry.arm_places,
+        }
+    }
+
+    /// [`Self::judge_code`], where "no route runs" is said only when no configured dispatch
+    /// runs the operation either (ENG-762); not judged when that is not known, nor when only the
+    /// loaded-subscribers assumption rules out a dispatch, or code beside one.
+    fn judge(
+        &self,
+        operation_id: &str,
+        anchor: Option<(&str, u32, u32)>,
+        first_hop: Option<&str>,
+        write: Option<(&str, &str)>,
+    ) -> Option<LiteralRoute<'c>> {
+        match self.judge_code(operation_id, anchor, first_hop, write)? {
+            LiteralRoute::RuledOut | LiteralRoute::NotInCone if self.arms.cut_short => None,
+            r @ (LiteralRoute::RuledOut | LiteralRoute::NotInCone) => {
+                match self.arms.run_by_arm.get(operation_id) {
+                    None => (!self.arms.open_cut_short).then_some(r),
+                    Some(decided) => decided.then_some(LiteralRoute::OnlyConfigured),
+                }
+            }
+            r => Some(r),
         }
     }
 
@@ -1002,7 +1031,7 @@ impl<'c> ConeRoutes<'c> {
     /// row, which only `RuledOut` and `NotInCone` can mark). `write`: the
     /// row's `(effect type, table id)` when it is a write a workspace routine
     /// performs. `None`: not judged.
-    fn judge(
+    fn judge_code(
         &self,
         operation_id: &str,
         anchor: Option<(&str, u32, u32)>,
@@ -5481,6 +5510,7 @@ fn render_query_effects_body(
                 "coneFirstHop": {"display": route_display(s), "stableId": s},
             }),
             LiteralRoute::NotInCone => json!({"status": "notInCone"}),
+            LiteralRoute::OnlyConfigured => json!({"status": "onlyConfiguredDispatch"}),
         }
     };
     // Both mean no route runs under the root's literal arguments.
@@ -5730,6 +5760,10 @@ fn render_query_effects_body(
             "coneRoute": n(|r| *r == LiteralRoute::ConeRoute),
             "notJudged": literal.iter().filter(|r| r.is_none()).count(),
         });
+        let only = n(|r| *r == LiteralRoute::OnlyConfigured);
+        if only > 0 {
+            summary["literalRoutes"]["onlyConfiguredDispatch"] = only.into();
+        }
     }
 
     // Output validation V2 (§5.2, F61; query 3.8.0, additive): the scope of
@@ -5906,6 +5940,12 @@ fn render_query_effects_body(
     }
     if !only_configured.is_empty() {
         payload["summary"]["conditional"] = only_configured.clone().into();
+    }
+    if let Some(b) = &beyond
+        && !b.entry.arm_places.is_empty()
+    {
+        // Totals and the workspace places; `explain --detail` has the count per effect.
+        payload["conditionalPlaces"] = b.entry.arm_places.json(false);
     }
 
     // Human (design §4.5): summary first, then the buckets; every row with
@@ -6252,7 +6292,24 @@ fn render_query_effects_body(
                      literal arguments, and its live route enters through {})",
                     route_display(s)
                 ),
+                Some(LiteralRoute::OnlyConfigured) => {
+                    " (no code route runs it with the root's literal arguments; a configured \
+                     workflow may, see below)"
+                        .to_string()
+                }
                 _ => String::new(),
+            };
+            let only_configured = rows
+                .iter()
+                .filter(|&&i| literal[i] == Some(LiteralRoute::OnlyConfigured))
+                .count();
+            let mark = if only_configured > 0 && rows.len() > 1 {
+                format!(
+                    "{mark}; {only_configured} of {} only through a configured workflow",
+                    rows.len()
+                )
+            } else {
+                mark
             };
             let ruled_out = rows.iter().filter(|&&i| ruled_out_row(&literal[i])).count();
             let ruled_out = match (ruled_out, rows.len()) {
@@ -6479,6 +6536,9 @@ fn render_query_effects_body(
         let mark = match lit {
             Some(LiteralRoute::RuledOut | LiteralRoute::NotInCone) => {
                 " [ruled out by literal arguments]".to_string()
+            }
+            Some(LiteralRoute::OnlyConfigured) => {
+                " [no code route runs it; a configured workflow may]".to_string()
             }
             Some(LiteralRoute::OtherRoute(s)) => {
                 format!(

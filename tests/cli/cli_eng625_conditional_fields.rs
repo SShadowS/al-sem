@@ -494,6 +494,130 @@ fn a_table_extension_field_in_an_if_arm_does_not_take_the_name() {
     );
 }
 
+/// ENG-633 (Opus r2 N1b on ENG-625): a table extension whose `#if` copies extend different
+/// tables may extend "UT Log", so its `Delete` field may be what `R.Delete` reads: `unknown`,
+/// not the certain delete (`yes`) of the control without the extension. Break: the untargeted
+/// extensions left out of `table_scope_may_have_field_from` -> `yes`.
+#[test]
+fn a_field_of_an_extension_with_no_known_target_leaves_a_record_operation_unresolved() {
+    let ext = |table: &str| {
+        format!(
+            "tableextension 50300 \"UT Log Ext\" extends \"{table}\"\n{{\n    fields\n    {{\n        field(50000; Delete; Boolean) {{ }}\n    }}\n}}\n"
+        )
+    };
+    let split = format!(
+        "#if CLEAN\n{}#else\n{}#endif\n",
+        ext("UT Log"),
+        ext("UT Item")
+    );
+    let source = |ext: &str| {
+        format!(
+            "{}{ITEM_NO_FIELD}{ext}{}",
+            log_table("", ""),
+            r#"codeunit 50150 "UT Run"
+{
+    procedure P()
+    var
+        R: Record "UT Log";
+    begin
+        if R.Delete then
+            exit;
+    end;
+}
+"#
+        )
+    };
+    assert_eq!(
+        [answer(&source(&split), "P"), answer(&source(""), "P")],
+        ["unknown", "yes"],
+        "(split extension, control: no extension)"
+    );
+}
+
+/// ENG-633 (Opus r2 P3 on ENG-625): the conditional field sits in the SECOND place of the value
+/// lookup, the request page's table; the dataitem's table has no such name. The field takes the
+/// name only in the builds that declare it, so the read stays undecided. (Neither build writes
+/// "UT Log": an engine that reads both arms may answer `no`.) No table procedure of the name
+/// here: one would end the search by itself. Break: only the first place's field is
+/// asked whether every build has it -> `no`, as the plain control.
+#[test]
+fn a_conditional_field_in_the_second_place_does_not_take_the_name() {
+    let source = |field: &str| {
+        format!(
+            r#"table 50000 "UT Tab"
+{{
+    fields
+    {{
+        field(1; Code; Code[20]) {{ }}
+{field}
+    }}
+    keys {{ key(PK; Code) {{ }} }}
+}}
+{}{ITEM_NO_FIELD}{}"#,
+            log_table("", ""),
+            HOLDERS[0].2
+        )
+    };
+    let field = "        field(2; GuiAllowed; Boolean) { }";
+    let arm = source(&format!("#if CLEAN\n{field}\n#endif"));
+    let plain = source(field);
+    assert_eq!(
+        [answer(&arm, HOLDERS[0].1), answer(&plain, HOLDERS[0].1)],
+        ["unknown", "no"],
+        "(field in an #if arm of the second place, control: plain field there)"
+    );
+}
+
+/// ENG-633: a table with a callable `Delete` procedure and a `Delete` field in an `#if` arm:
+/// `if Delete then` and `if R.Delete then` bind the procedure, so `alsem graph` keeps both
+/// calls. Break: `R.Delete` binds the table's procedure only when no field may take the name ->
+/// no edge from `Q`.
+#[test]
+fn a_procedure_beside_a_conditional_field_keeps_its_graph_edge() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(
+        t.path().join("app.json"),
+        r#"{"id":"62562562-0000-4000-8000-000000000625","name":"E625","publisher":"t","version":"1.0.0.0","dependencies":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        t.path().join("a.al"),
+        log_table(
+            "#if CLEAN\n        field(2; Delete; Boolean) { }\n#endif",
+            "    procedure Delete(): Boolean\n    begin\n    end;\n\n    procedure P()\n    begin\n        if Delete then\n            exit;\n    end;\n\n    procedure Q()\n    var\n        R: Record \"UT Log\";\n    begin\n        if R.Delete then\n            exit;\n    end;",
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["graph", "."])
+        .current_dir(t.path())
+        .env("RUST_LOG", "off")
+        .output()
+        .unwrap();
+    let rows: Vec<serde_json::Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let id = |name: &str| {
+        rows.iter()
+            .find(|r| r["t"] == "node" && r["v"]["memberName"] == name)
+            .unwrap_or_else(|| panic!("no node for {name}: {rows:?}"))["v"]["id"]
+            .clone()
+    };
+    let delete = id("Delete");
+    for caller in ["P", "Q"] {
+        let from = id(caller);
+        assert!(
+            rows.iter().any(|r| r["t"] == "edge"
+                && r["v"]["caller"] == from
+                && r["v"]["callee"] == delete
+                && r["v"]["via"] == "call"),
+            "{caller}: {rows:?}"
+        );
+    }
+}
+
 /// "UT Item" with no `GuiAllowed` field.
 const ITEM_NO_FIELD: &str = r#"table 50002 "UT Item"
 {

@@ -59,7 +59,7 @@ the deleted re-derivation.** A capstone that leads with a speed number is wrong.
 export WT=U:/Git/al-call-hierarchy/.claude/worktrees/perf-d1-followups
 export TREE_SITTER_AL_PATH=U:/Git/al-call-hierarchy/tree-sitter-al
 export CORPUS_8020='C:/Users/SShadowS/AppData/Local/Temp/claude/U--Git-al-call-hierarchy/66efc3ec-d07b-48e2-8181-95ce2f62dd04/scratchpad/corpus-8020'
-export DO_WS='U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud'
+export DO_WS='<a second private workspace>'
 cd "$WT"
 ```
 

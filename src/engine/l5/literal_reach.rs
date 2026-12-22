@@ -7,7 +7,7 @@
 //! cone across its members, so a requirement on one member's parameter has
 //! nowhere to live. On Continia DO, `DocSave` calls `RunReport(false, …)`, which
 //! passes `UseQueue` on to `RunReportID`, where `if UseQueue then QueueMail`
-//! inserts a `CDO Queue Entry`; `RunReport` and `RunReportID` sit in a 489-routine
+//! inserts a `CDO Queue Entry`; `RunReport` and `RunReportID` sit in one large
 //! recursive SCC, so the write reached `DocSave`'s cone and `prove … writes-table`
 //! answered `yes` for a path that cannot run.
 //!
@@ -66,6 +66,7 @@ use crate::engine::l5::terminal_facts::TerminalFacts;
 use crate::engine::l5::traps::{TrapCallee, TrapKind, call_trap, is_try_function};
 use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::program::body::features::{PCFNNode, TableCase};
+use crate::program::model::events::PageRunStep;
 use crate::program::model::workspace::{Model, ModelRoutine};
 use al_syntax::IdentifierFoldExt;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -373,6 +374,10 @@ pub(crate) struct FlowNotes {
     /// ruling also assumes the root's callers do not call it under
     /// `[CommitBehavior(Ignore)]` or `(Error)` ([`TrapScope::clean_by_commit`]).
     pub trap_assumes_normal_commit: bool,
+    /// ENG-762: the row is [`TrapVerdict::Caught`] on every CODE route, but not on the walk over
+    /// every edge: the error may leave the root through a configured dispatch (its own route, or
+    /// a write the dispatch leaves pending at a checked run).
+    pub escapes_by_arm: bool,
     /// L30: the routines with `[ErrorBehavior(ErrorBehavior::Collect)]` on
     /// the row's listed route (the root first): a collectible error raised
     /// under one is collected and raised when it ends, unless the code
@@ -1689,6 +1694,9 @@ impl<'a> EdgeSite<'a> {
 /// the snapshot edge kind).
 type OutEdge<'a> = (&'a str, Option<EdgeSite<'a>>, bool, &'a str);
 
+/// [`LiteralReach::page_events`].
+type PageEvents<'a> = FxHashMap<(&'a str, &'a str, &'a str), Vec<&'a str>>;
+
 /// A search state: a routine and the known values of its parameters.
 type State<'a> = (&'a str, Bindings);
 
@@ -1712,6 +1720,18 @@ pub(crate) enum Stop {
     Capped,
     /// The caller's cancellation check said stop.
     Cancelled,
+}
+
+/// ENG-762: whether the code walk runs a fact the uncut walk runs
+/// ([`LiteralReach::places_beyond`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodeReach {
+    /// A live code route runs it.
+    Live,
+    /// None does.
+    No,
+    /// None does only because the loaded subscribers are assumed to be all (r3 E2).
+    Assumed,
 }
 
 /// A search's result: the routines reached with guards ignored, and the
@@ -1784,6 +1804,11 @@ fn shared_by_the_pass_workers(r: &LiteralReach<'_>, c: &SuffixCache<'_>, t: &Liv
 /// The search context over one snapshot and model, shared by every root.
 pub(crate) struct LiteralReach<'a> {
     out: HashMap<&'a str, Vec<OutEdge<'a>>>,
+    /// ENG-837: (caller, subscriber, call site) -> the ids of the page events a page run there
+    /// raises that the subscriber takes.
+    page_events: PageEvents<'a>,
+    /// [`crate::program::model::events::extended_pages`].
+    extended_pages: HashMap<&'a str, &'a str>,
     by_stable: HashMap<&'a str, &'a ModelRoutine>,
     /// ENG-464 (ENG-466): the rows nobody read ([`crate::engine::l5::pending_writes::unread_row`],
     /// d50's own test): unknown code, as a callee with no row is.
@@ -2506,9 +2531,24 @@ impl<'a> LiteralReach<'a> {
             .collect();
         let mut out: HashMap<&str, Vec<OutEdge>> = HashMap::new();
         let mut traps: HashMap<&str, Vec<(u32, TrapKind)>> = HashMap::new();
+        let mut page_events: PageEvents<'_> = FxHashMap::default();
         for (i, e) in edges.iter().enumerate() {
             if code_only && tree.configured.edges.contains(&i) {
                 continue;
+            }
+            if let SnapshotGraphEdge::PlatformEvent {
+                from,
+                to,
+                callsite_id,
+                event_id,
+                ..
+            } = e
+                && crate::program::model::events::page_event_name(event_id).is_some()
+            {
+                page_events
+                    .entry((from, to, callsite_id))
+                    .or_default()
+                    .push(event_id);
             }
             if let Some((from, to, site, binds)) = edge_parts(e) {
                 let list = out.entry(from).or_default();
@@ -2573,6 +2613,8 @@ impl<'a> LiteralReach<'a> {
             .collect();
         let mut reach = LiteralReach {
             out,
+            page_events,
+            extended_pages: crate::program::model::events::extended_pages(&model.workspace.objects),
             by_stable,
             unread,
             unknown_sites,
@@ -4311,6 +4353,9 @@ impl<'a> LiteralReach<'a> {
     /// fires it is itself a write. The second is conservative for `OnBefore…`
     /// events and `OnInsert`-style triggers, which run before the write.
     /// ENG-480: with `marks`, a sibling that may return with a table marked inconsistent.
+    /// ENG-837: a page run's triggers are siblings of the page events raised at its site, both
+    /// ways, in the page's own order ([`PageRunStep`]; two triggers of one run are not siblings
+    /// yet: ENG-867). A codeunit's or a report's run shares its site with no event-like edge.
     fn event_entry_may_be_dirty(
         &self,
         p: &'a str,
@@ -4325,21 +4370,77 @@ impl<'a> LiteralReach<'a> {
                 "event-dispatch" | "table-event" | "implicit-trigger" | "platform-event"
             )
         };
+        let run_trigger = |to: &str, kind: &str| {
+            matches!(kind, "object-run-resolved" | "variable-typed-call")
+                && self.by_stable.get(to).is_some_and(|r| r.kind == "trigger")
+        };
         let out = &self.out[p];
-        let (_, site, _, kind) = out[j as usize];
-        if !is_event(kind) || site.is_none() {
+        let (target, site, _, kind) = out[j as usize];
+        let event = is_event(kind);
+        if !(event || run_trigger(target, kind)) || site.is_none() {
             return false;
         }
-        if !marks
+        if event
+            && !marks
             && let Some(EdgeSite::Guarded(op)) = site
             && w.write_sites.contains(op)
         {
             return true;
         }
+        // What of the page run an edge is; empty for every other edge.
+        let steps = |to: &'a str, kind: &str| -> Vec<PageRunStep<'a>> {
+            if run_trigger(to, kind) {
+                return self
+                    .by_stable
+                    .get(to)
+                    .map(|r| PageRunStep::of_trigger(&r.object_id, &r.name, &self.extended_pages))
+                    .into_iter()
+                    .collect();
+            }
+            self.page_events(p, to, site)
+                .iter()
+                .filter_map(|id| PageRunStep::of_event(id))
+                .collect()
+        };
+        let entered = steps(target, kind);
         let may = if marks { &w.may_mark } else { &w.may_write };
+        // An event raised again enters its subscriber with what the last raise left (a page's own
+        // repeated trigger: ENG-867).
+        if may.contains(target) && entered.iter().any(PageRunStep::is_repeated_event) {
+            return true;
+        }
         out.iter().enumerate().any(|(k, &(to, s, _, kd))| {
-            k != j as usize && s == site && is_event(kd) && may.contains(to)
+            k != j as usize
+                && s == site
+                && (is_event(kd) || (event && run_trigger(to, kd)))
+                && may.contains(to)
+                && (entered.is_empty() || {
+                    let first = steps(to, kd);
+                    first.is_empty()
+                        || first.iter().any(|a| {
+                            // One subscriber of one event, raised once, does not precede itself.
+                            entered
+                                .iter()
+                                .any(|b| (to != target || a != b) && a.may_precede(b))
+                        })
+                })
         })
+    }
+
+    /// ENG-837: the ids of the page events the page run at `site` of `from` raises and `to`
+    /// takes; empty for any other edge.
+    pub(crate) fn page_events(
+        &self,
+        from: &'a str,
+        to: &'a str,
+        site: Option<EdgeSite<'a>>,
+    ) -> &[&'a str] {
+        let Some(EdgeSite::Guarded(cs)) = site else {
+            return &[];
+        };
+        self.page_events
+            .get(&(from, to, cs))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// ENG-22: the checked runs in `f`'s rows as sites: every call site the
@@ -4745,6 +4846,113 @@ impl<'a> LiteralReach<'a> {
         }
         self.first_trap(&steps, Untrap::Definite, scope)
             .map(TrapVerdict::SomeRoutes)
+    }
+
+    /// Whether the fact `r` can run in a state of `tree` (one with no site: whether its routine
+    /// has a state), under the publisher keeps `keep`.
+    fn record_live(
+        &self,
+        tree: &LiveTree<'a>,
+        r: &crate::engine::l5::terminal_facts::TerminalRecord<'a>,
+        keep: &Keeps,
+    ) -> bool {
+        let site = r.terminal.id();
+        tree.states_of(r.owner).iter().any(|&i| {
+            site.is_empty() || !self.dead_at_m(r.owner, site, &tree.order[i as usize].1, keep)
+        })
+    }
+
+    /// The guarded search from `root` that does not assume the loaded subscribers are all (r3
+    /// E2). `None`: it hit the cap.
+    fn open_world_tree(&self, root: &str) -> Option<LiveTree<'a>> {
+        let (&root, _) = self.by_stable.get_key_value(root)?;
+        let start = (root, Bindings::default());
+        self.tree_recording_m(start, STATE_CAP, &|| false, None, NONE, None)
+            .ok()
+    }
+
+    /// ENG-762: the sites, each `(owner, site)` (`""` when the fact has none), whose fact this
+    /// walk from `root` may run if a subscriber that is not loaded changes a value;
+    /// `only_assumed`: less those it runs anyway. `None`: a search hit the cap.
+    pub(crate) fn open_world_sites(
+        &self,
+        root: &str,
+        only_assumed: bool,
+    ) -> Option<HashSet<(&'a str, &'a str)>> {
+        let sites = |tree: &LiveTree<'a>, keep: &Keeps| -> HashSet<(&'a str, &'a str)> {
+            let records = self.terminals.records().iter();
+            records
+                .filter(|r| self.record_live(tree, r, keep))
+                .map(|r| (r.owner, r.terminal.id()))
+                .collect()
+        };
+        let mut out = sites(&self.open_world_tree(root)?, NONE);
+        if only_assumed {
+            let known = sites(&self.live_tree_of(root)?, ALL);
+            out.retain(|s| !known.contains(s));
+        }
+        Some(out)
+    }
+
+    /// The tables read on a live state of `tree` (`""`: one not resolved), but on records known
+    /// to be temporary, for `arm_places::unlisted`.
+    #[cfg(test)]
+    pub(crate) fn reads_run(
+        &self,
+        tree: &LiveTree<'a>,
+        facts: &'a [crate::engine::l5::snapshot::SnapshotCapabilityFact],
+    ) -> Vec<(&'static str, String)> {
+        use crate::engine::l5::terminal_facts::{TerminalFacts, TerminalTemp};
+        TerminalFacts::reads(facts)
+            .iter()
+            .filter(|r| r.temp != TerminalTemp::Known(true) && self.record_live(tree, r, ALL))
+            .map(|r| (r.effect_type, r.resource.unwrap_or("").to_string()))
+            .collect()
+    }
+
+    /// ENG-762: every direct fact live from `root` on this walk (over every edge, with its
+    /// search `tree`), in fact order, with whether the walk `code` (code edges only, its search
+    /// `code_tree`) runs it too. A fact `code` rules out only under the loaded-subscribers
+    /// assumption is [`CodeReach::Assumed`]. `None` when a search hit the cap.
+    pub(crate) fn places_beyond(
+        &self,
+        tree: &LiveTree<'a>,
+        code: &Self,
+        code_tree: &LiveTree<'a>,
+        root: &str,
+    ) -> Option<
+        Vec<(
+            crate::engine::l5::terminal_facts::TerminalRecord<'a>,
+            CodeReach,
+        )>,
+    > {
+        // The arm bodies' own facts are no record of the code walk; both lists are in fact order.
+        let in_code = |fact: usize| {
+            code.terminals
+                .records()
+                .binary_search_by_key(&fact, |r| r.fact)
+                .is_ok()
+        };
+        let mut out: Vec<_> = self
+            .terminals
+            .records()
+            .iter()
+            .filter(|r| self.record_live(tree, r, ALL))
+            .map(|r| {
+                let live = in_code(r.fact) && code.record_live(code_tree, r, ALL);
+                let reach = if live { CodeReach::Live } else { CodeReach::No };
+                (r.clone(), reach)
+            })
+            .collect();
+        if out.iter().any(|(_, c)| *c == CodeReach::No) {
+            let strict = code.open_world_tree(root)?;
+            for (r, c) in &mut out {
+                if *c == CodeReach::No && in_code(r.fact) && code.record_live(&strict, r, NONE) {
+                    *c = CodeReach::Assumed;
+                }
+            }
+        }
+        Some(out)
     }
 
     /// Whether `tree` has a state of `routine` (stable id): the guarded

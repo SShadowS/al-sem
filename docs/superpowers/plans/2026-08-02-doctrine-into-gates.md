@@ -368,7 +368,7 @@ Expected: test PASSES; goldens exit 0; the `grep -vc` prints `0`.
 ```bash
 export TREE_SITTER_AL_PATH=U:/Git/al-call-hierarchy/tree-sitter-al
 cargo build --profile release-fast --bin alsem > /tmp/b.log 2>&1; echo "build=$?"
-./target/release-fast/alsem.exe analyze 'U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud' \
+./target/release-fast/alsem.exe analyze '<a second private workspace>' \
   --format json --deterministic 2>/dev/null | sha256sum
 ```
 
@@ -604,7 +604,7 @@ export TREE_SITTER_AL_PATH=U:/Git/al-call-hierarchy/tree-sitter-al
 cargo build --profile release-fast --bin alsem > /tmp/b.log 2>&1
 ALSEM_TRACE=1 ALSEM_TRACE_DETAIL=hot ALSEM_TRACE_FILE=/tmp/t.json \
   ./target/release-fast/alsem.exe analyze \
-  'U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud' --format json > /dev/null 2>&1
+  '<a second private workspace>' --format json > /dev/null 2>&1
 python scripts/trace_summary.py /tmp/t.json
 ```
 

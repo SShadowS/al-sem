@@ -6,7 +6,7 @@
 
 **Architecture:** Two independent fixes ordered algorithmic-first, per the investigation
 (`.superpowers/sdd/alsem-parallel/investigation.md`): (1) `compute_ordering_facts` — 43.6 s
-for 120/635 roots, never completing for all 635 — runs EAGERLY in `build_detector_context`
+for about a fifth of the roots, never completing for all of them — runs EAGERLY in `build_detector_context`
 but its ONLY consumers (d47/d49/d51) are opt-in detectors absent from the default set; make
 it lazy (`OnceLock`), restoring al-sem's own documented lazy semantics (`ctx.getOrderingFacts()`,
 memoized — see the field doc in `detector_context.rs:146-153`). (2) `digest_query`'s per-root
@@ -24,7 +24,7 @@ d47/d48/d49.
 - `cargo clippy --all-targets --all-features` clean per task.
 - CHANGELOG.md updated per code task (Keep a Changelog; group under Fixed/Changed).
 - Commits: stage only intended paths (never `git add -A`; never stage `.panel/`, `finish-cleanup.ps1`, `finish-t1-cleanup.ps1`, `scripts/peak_rss.py`). Trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.
-- Measurement workspace: `u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud` (CDO). Baseline: default `analyze --format json` DNF (>10 min, 1 thread 100% CPU); phase profile in `.superpowers/sdd/alsem-parallel/investigation.md`.
+- Measurement workspace: `<a second private workspace>` (CDO). Baseline: default `analyze --format json` DNF (>10 min, 1 thread 100% CPU); phase profile in `.superpowers/sdd/alsem-parallel/investigation.md`.
 
 ---
 
@@ -172,7 +172,7 @@ Expected: all green, clippy clean, `git status` shows only intended files.
 Run (PowerShell):
 ```powershell
 cargo build --release --bin alsem
-$sw=[System.Diagnostics.Stopwatch]::StartNew(); .\target\release\alsem.exe analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --format json 1>$env:TEMP\alsem-t1.json 2>$null; $sw.Stop(); "exit=$LASTEXITCODE elapsed=$($sw.Elapsed.TotalSeconds)s"
+$sw=[System.Diagnostics.Stopwatch]::StartNew(); .\target\release\alsem.exe analyze '<a second private workspace>' --format json 1>$env:TEMP\alsem-t1.json 2>$null; $sw.Stop(); "exit=$LASTEXITCODE elapsed=$($sw.Elapsed.TotalSeconds)s"
 ```
 Expected: completes, elapsed ≈ 5–10 s (investigation predicts ~5 s: assemble 1 s + ctx ~1 s + detectors ~4 s). Record the number for Task 3. If it still hangs, STOP — something else is eager; re-instrument, do not proceed.
 
@@ -306,7 +306,7 @@ selects ordering detectors:
 
 ```powershell
 cargo build --release --bin alsem
-$sw=[System.Diagnostics.Stopwatch]::StartNew(); .\target\release\alsem.exe analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --preset transaction-integrity --format json 1>$env:TEMP\alsem-t2.json 2>$null; $sw.Stop(); "exit=$LASTEXITCODE elapsed=$($sw.Elapsed.TotalSeconds)s"
+$sw=[System.Diagnostics.Stopwatch]::StartNew(); .\target\release\alsem.exe analyze '<a second private workspace>' --preset transaction-integrity --format json 1>$env:TEMP\alsem-t2.json 2>$null; $sw.Stop(); "exit=$LASTEXITCODE elapsed=$($sw.Elapsed.TotalSeconds)s"
 ```
 
 Run once at the Task-1 commit (sequential baseline — expect many minutes; if it exceeds
@@ -361,7 +361,7 @@ Content (fill real numbers):
 ## 11. alsem `analyze` hang fix + digest parallelization (2026-07-14)
 
 Investigation: `.superpowers/sdd/alsem-parallel/investigation.md`. Root cause of the
-"never completes" hang: `compute_ordering_facts` (43.6 s for 120/635 roots on CDO;
+"never completes" hang: `compute_ordering_facts` (43.6 s for about a fifth of the roots on CDO;
 witness reconstruction is ~O(cone²) on top-of-graph Page roots) ran EAGERLY in
 `build_detector_context` although only opt-in d47/d49/d51 read it — pure dead work for
 the default detector set.

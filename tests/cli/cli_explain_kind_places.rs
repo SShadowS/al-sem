@@ -2,8 +2,8 @@
 //! `background tasks at N places`, …) name the dependency routines a group of
 //! places enters ONCE, and list where they are entered, keeping every place
 //! and every count. On CDO `CDO Update Handled Sales::SetHandled` (an event
-//! with five subscribers raised at 10 `ModifyAll` sites) the lines repeated
-//! the five routine names once per site, about 5 KB, and never showed the
+//! with several subscribers raised at many `ModifyAll` sites) the lines repeated
+//! every subscriber's name once per site, about 5 KB, and never showed the
 //! sites.
 //!
 //! The shape: `Grp Caller.Run` calls the dependency's `Grp Dep.Make` at three

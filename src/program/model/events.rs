@@ -242,6 +242,124 @@ pub fn encode_event_id(publisher_object_id: &str, event_name: &str) -> String {
     )
 }
 
+/// The event name (folded) of a PAGE's event id (`<app>/Page/<n>/event/<name>`), else `None`.
+/// ENG-837: on a platform-event edge it tells a page run, which raises every one of its events,
+/// from a builtin call, whose events are alternatives.
+#[must_use]
+pub fn page_event_name(event_id: &str) -> Option<&str> {
+    let (publisher, name) = event_id.rsplit_once("/event/")?;
+    (publisher.rsplit('/').nth(1) == Some("Page")).then_some(name)
+}
+
+/// ENG-837: each page extension's object id -> the id of the page it extends, for
+/// [`PageRunStep::of_trigger`]. The model keeps the page's name only, so an extension is left out
+/// when no page, or more than one, has that name.
+#[must_use]
+pub fn extended_pages(
+    objects: &[crate::program::model::workspace::ModelObject],
+) -> std::collections::HashMap<&str, &str> {
+    let mut pages: std::collections::HashMap<String, Option<&str>> = Default::default();
+    for o in objects.iter().filter(|o| o.object_type == "Page") {
+        pages
+            .entry(o.name.fold_identifier())
+            .and_modify(|id| {
+                // An `#if`-split page has a row per arm, all with one id.
+                if *id != Some(o.id.as_str()) {
+                    *id = None;
+                }
+            })
+            .or_insert(Some(&o.id));
+    }
+    objects
+        .iter()
+        .filter(|o| o.object_type == "PageExtension")
+        .filter_map(|o| {
+            let page = pages.get(&o.extends_target_name.as_deref()?.fold_identifier())?;
+            Some((o.id.as_str(), (*page)?))
+        })
+        .collect()
+}
+
+/// ENG-837: one thing a page run runs: a trigger, or the subscribers of a page event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageRunStep<'a> {
+    /// The object id of the page; of the page extension, where the page it extends is not known.
+    object: &'a str,
+    /// 0 `OnInit`, 1 `OnOpenPage`, 3 `OnClosePage`, 2 whatever runs between, in any order.
+    rank: u8,
+    event: bool,
+}
+
+impl<'a> PageRunStep<'a> {
+    fn new(object: &'a str, trigger_lc: &str, event: bool) -> Self {
+        let rank = match trigger_lc {
+            "oninit" => 0,
+            "onopenpage" => 1,
+            "onclosepage" => 3,
+            _ => 2,
+        };
+        Self {
+            object,
+            rank,
+            event,
+        }
+    }
+
+    /// The step of a page's event id; `None` for any other event.
+    #[must_use]
+    pub fn of_event(event_id: &'a str) -> Option<Self> {
+        let name = page_event_name(event_id)?;
+        let (object, _) = event_id.rsplit_once("/event/")?;
+        Some(Self::new(
+            object,
+            name.strip_suffix("event").unwrap_or(name),
+            true,
+        ))
+    }
+
+    /// The step of trigger `name` of the page (or page extension) `object`; `extended`:
+    /// [`extended_pages`].
+    #[must_use]
+    pub fn of_trigger(
+        object: &'a str,
+        name: &str,
+        extended: &std::collections::HashMap<&'a str, &'a str>,
+    ) -> Self {
+        let page = extended.get(object).copied().unwrap_or(object);
+        Self::new(page, &name.fold_identifier(), false)
+    }
+
+    /// Whether this is an event the page raises again when its trigger runs again
+    /// (`OnAfterGetRecordEvent` once per record, ...): every one but the open and the close.
+    #[must_use]
+    pub fn is_repeated_event(&self) -> bool {
+        self.event && self.rank == 2
+    }
+
+    /// Whether this step may run before `other` in one run of the page. On one page an event
+    /// follows its trigger, the page extensions' included (measured on the BC 28.4 Linux
+    /// sidecar, not confirmed on Windows: ENG-868), and the ranks are the order. Between two
+    /// pages (a host and its part) only this is used: a close comes after everything that is no
+    /// close.
+    ///
+    /// A write of the open is taken as maybe pending at the close, for `Page.Run` as for
+    /// `RunModal`. Measured on the sidecar with a test handler that closes the page, not yet in a
+    /// real client, where `Page.Run` may return, and its caller commit, before the close
+    /// (ENG-867). Every reader has it as a "may": `pending_order_unknown_tables`,
+    /// `escapes-if-write-pending`.
+    #[must_use]
+    pub fn may_precede(&self, other: &Self) -> bool {
+        if self.object != other.object {
+            return self.rank != 3 || other.rank == 3;
+        }
+        match self.rank.cmp(&other.rank) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => self.rank == 2 || !self.event || other.event,
+        }
+    }
+}
+
 /// `EventEdge::resolution` of an `[EventSubscriber]` the engine could not read.
 pub const UNREADABLE_RESOLUTION: &str = "unreadable";
 
@@ -1159,6 +1277,63 @@ pub fn project_event_graph(graph: &EventGraph) -> EventGraphProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENG-837: the extended page is read by name, so only a name one page has decides it.
+    ///
+    /// Discrimination (2026-12-22): the second page of a name not dropping it -> the extension of `Two` is
+    /// given the first one; a second row of one page dropping it too -> the extension of `One` is
+    /// left out. Each restored, it passes.
+    #[test]
+    fn an_extension_of_an_ambiguous_page_name_is_left_out() {
+        let obj = |id: &str, ty: &str, name: &str, ext: Option<&str>| {
+            super::super::workspace::ModelObject {
+                id: id.to_string(),
+                app_guid: "app".to_string(),
+                object_type: ty.to_string(),
+                object_number: 1,
+                object_key: "1".to_string(),
+                name: name.to_string(),
+                source_table_name: None,
+                extends_target_name: ext.map(str::to_string),
+                namespace: Default::default(),
+                implements_interfaces: None,
+                interface_bases: Vec::new(),
+                interface_members: Vec::new(),
+                object_subtype: None,
+                page_type: None,
+                inherent_commit_behavior: None,
+                inherent_commit_behavior_conditional: false,
+                source_table_temporary: None,
+                real_record_tables: Vec::new(),
+                page_controls: Vec::new(),
+                single_instance: None,
+                editable: None,
+                insert_allowed: None,
+                modify_allowed: None,
+                delete_allowed: None,
+                source_anchor: None,
+                declaration_only_routines: Vec::new(),
+                run_actions: None,
+                enum_impls: None,
+                enum_values: Vec::new(),
+                declared_refs: None,
+            }
+        };
+        let objects = [
+            obj("a/Page/1", "Page", "One", None),
+            obj("a/Page/1", "Page", "One", None), // the other `#if` arm of the same page
+            obj("a/Page/2", "Page", "Two", None),
+            obj("b/Page/3", "Page", "TWO", None),
+            obj("a/Table/4", "Table", "One", None),
+            obj("a/PageExtension/5", "PageExtension", "X5", Some("one")),
+            obj("a/PageExtension/6", "PageExtension", "X6", Some("Two")),
+            obj("a/PageExtension/7", "PageExtension", "X7", Some("Gone")),
+        ];
+        assert_eq!(
+            extended_pages(&objects),
+            [("a/PageExtension/5", "a/Page/1")].into()
+        );
+    }
     use crate::engine::l4::db_effect_solver::tests::pd_routine;
     use crate::program::attributes::AttributeArg;
 

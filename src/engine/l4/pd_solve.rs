@@ -72,7 +72,7 @@ pub struct ConeLink {
 ///
 /// **Limits** (each checked where a state is stored: a workspace past one panics naming it,
 /// never wraps; widen the field): producers, routines, states, links and edges at most
-/// `u32::MAX` each (CDO: 2,744 producers, 9,433 routines, 3.36 M states, 4.77 M links);
+/// `u32::MAX` each (CDO: 3.36 M states, 4.77 M links, far fewer of the others);
 /// distance at most `u32::MAX` (CDO: 51); distinct requirement lists at most 65,535 (`u16`;
 /// CDO: 39).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -603,7 +603,7 @@ fn producer_cmp(a: &Producer, b: &Producer) -> std::cmp::Ordering {
 /// (so the order stays total for an id of any other shape). As strings,
 /// `…/op10` sorts before `…/op8`; the solve's producers came in source order
 /// before stage 1b (`direct_raw` order), so on CDO a string order changed the
-/// winner of 21,424 equal-candidate ties among a routine's own entries
+/// winner of many equal-candidate ties among a routine's own entries
 /// (`capability_cone::candidate_wins` keeps the first), for no reason but the
 /// digit count. The ordinal keeps today's winner.
 fn op_id_cmp(a: &str, b: &str) -> std::cmp::Ordering {

@@ -1379,7 +1379,9 @@ struct ProveCli {
     /// Without it, prove assumes only that no event subscriber exists beyond
     /// the loaded ones (which includes the loggers behind System Application's
     /// `Telemetry Logger`, registered by subscribers). An answer that holds
-    /// only under that carries `assumptions: ["loaded-subscribers"]`.
+    /// only under that carries `assumptions: ["loaded-subscribers"]`, and
+    /// `"page-user-actions-not-followed"` too when the code opens a page: what
+    /// a user then does on the page is not followed.
     #[arg(long = "closed-world", default_value_t = false)]
     closed_world: bool,
 

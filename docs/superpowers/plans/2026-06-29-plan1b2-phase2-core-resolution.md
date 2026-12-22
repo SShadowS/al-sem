@@ -27,7 +27,7 @@
 - CI gates: `cargo clippy --release --all-features -- -D warnings` (NO `--tests`), `cargo fmt --check`, `cargo test --workspace`.
 - **`src/engine/l3` + goldens are the read-only ORACLE — do not modify.** Do NOT import L3's `al_builtins.rs` disposition logic into the fresh catalog (clean-room: fresh owns its disposition→evidence; membership data may come from the generator's authoritative output).
 - Determinism: emitted collections sorted; harness run-to-run identical.
-- CDO env-gated: `CDO_WS` (= `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`); tests return early when unset — run WITH it set.
+- CDO env-gated: `CDO_WS` (= `<a second private workspace>`); tests return early when unset — run WITH it set.
 - Update `CHANGELOG.md` per user-visible capability.
 - **rust-analyzer diagnostics on `resolve/*` are NOT authoritative** (confirmed ~17×, incl. E0716/E0432 compile-error-class) — only `cargo build`/`test`/`clippy` count.
 

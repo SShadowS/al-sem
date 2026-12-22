@@ -619,23 +619,19 @@ impl<'a> Builder<'a> {
                     line,
                     BTreeSet::new(),
                 );
-                // ENG-828: the lookup pages whose parts run, when the run names their table.
-                let hosts = inp
-                    .edges
-                    .site_facts
-                    .get(&ce.obligation_id())
-                    .map_or(&[][..], |f| f.rare().part_hosts.as_slice());
-                for page in hosts {
+            }
+            // ENG-828: the lookup pages with no run trigger of their own whose parts run.
+            if ce.obligation_kind() == ObligationKind::CallSite
+                && let Some(f) = inp.edges.site_facts.get(&ce.obligation_id())
+            {
+                for (page, may) in &f.rare().part_hosts {
                     let to = Key::Object(self.run_object(page));
-                    self.add(
-                        from.clone(),
-                        to,
-                        Kind::Run,
-                        Conf::Resolved,
-                        "run",
-                        line,
-                        BTreeSet::new(),
-                    );
+                    let (conf, conditions) = if *may {
+                        (Conf::OverApprox, BTreeSet::from(["ambiguousDispatch"]))
+                    } else {
+                        (Conf::Resolved, BTreeSet::new())
+                    };
+                    self.add(from.clone(), to, Kind::Run, conf, "run", line, conditions);
                 }
             }
             // B6 round 2: the platform's own dataset operations at a run (an
@@ -835,15 +831,13 @@ impl<'a> Builder<'a> {
         match kind {
             EdgeKind::Run => {
                 let to = self.run_key(&rid.object);
-                self.add(
-                    from.clone(),
-                    to,
-                    Kind::Run,
-                    Conf::Resolved,
-                    "run",
-                    line,
-                    BTreeSet::new(),
-                );
+                // ENG-869: one of several lookup pages keeps its mark.
+                let conf = if conditions.is_empty() {
+                    Conf::Resolved
+                } else {
+                    Conf::OverApprox
+                };
+                self.add(from.clone(), to, Kind::Run, conf, "run", line, conditions);
             }
             EdgeKind::Call if to_trigger => {
                 // A typed-variable run (`Cu.Run()`, `PageVar.RunModal()`): no
@@ -889,7 +883,7 @@ impl<'a> Builder<'a> {
                 line,
                 conditions,
             ),
-            // ENG-691: a builtin raises a platform codeunit's event; the publisher's own
+            // ENG-691: a builtin raises a platform codeunit's event (ENG-837: a page run the page's); the publisher's own
             // `eventFlow` edges go on to the subscribers, as for `tableEvent`.
             EdgeKind::PlatformEvent => self.add(
                 from.clone(),
@@ -1111,7 +1105,11 @@ impl<'a> Builder<'a> {
                         ObjectKind::Page,
                         &c.target,
                     ) {
-                        ObjectRefResolution::Unique(t) => parts.push((self.run_object(&t), false)),
+                        // ENG-869: one an extension's `modify()` shows or hides only may run.
+                        ObjectRefResolution::Unique(t) => parts.push((
+                            self.run_object(&t),
+                            overridden.contains(&c.name_lc.as_str()),
+                        )),
                         ObjectRefResolution::Ambiguous => parts.extend(
                             self.inp
                                 .index
@@ -2252,6 +2250,17 @@ pub(crate) mod tests {
             vec![src(&on_run)],
             5,
         );
+        let page = w.obj(a, ObjectKind::Page, 5, "Shown", TrustTier::Workspace);
+        let open = w.trigger(&page, "OnOpenPage");
+        let mut one_of_two = src(&open);
+        one_of_two.conditions = vec![Condition::AmbiguousDispatch];
+        w.edge(
+            &caller,
+            EdgeKind::Run,
+            DispatchShape::Multicast,
+            vec![one_of_two],
+            10,
+        );
         let mut amb_route = src(&amb);
         amb_route.conditions = vec![Condition::AmbiguousDispatch];
         w.edge(
@@ -2277,6 +2286,8 @@ pub(crate) mod tests {
             ("Interface", "OverApprox", "interface")
         );
         assert_eq!(o.edge("Cu.Caller", "Run"), ("Run", "Resolved", "run"));
+        // ENG-869: one of two lookup pages. Discrimination: the conditions dropped -> `Resolved`.
+        assert_eq!(o.edge("Cu.Caller", "Shown"), ("Run", "OverApprox", "run"));
         assert!(
             o.edges("Cu.Caller", "Run.OnRun").is_empty(),
             "a run never targets the trigger directly"
@@ -2516,12 +2527,22 @@ pub(crate) mod tests {
                 .any(|s| g.object_node(s.to).as_ref() == Some(&hidden)),
             "a hidden part has no site"
         );
-        assert!(
+        // ENG-869: marked as one that may not run; the part no `modify()` touches is not.
+        // Discrimination: the override not read -> `[false]` for the first.
+        let marks = |to: &ObjectNodeId| -> Vec<bool> {
             g.sites()
                 .iter()
-                .any(|s| s.via() == "part" && g.object_node(s.to).as_ref() == Some(&shown)),
+                .enumerate()
+                .filter(|(_, s)| s.via() == "part" && g.object_node(s.to).as_ref() == Some(to))
+                .map(|(i, _)| g.has_condition(i as u32, "ambiguousDispatch"))
+                .collect()
+        };
+        assert_eq!(
+            marks(&shown),
+            [true],
             "an overridden hidden part has its part site"
         );
+        assert_eq!(marks(&part), [false]);
     }
 
     /// Rules 2-4: a declared runnable variable, `[HandlerFunctions]` and the

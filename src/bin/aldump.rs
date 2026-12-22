@@ -447,7 +447,7 @@ fn session_refresh_cmd(args: &[String]) -> ExitCode {
                     let t = std::fs::read_to_string(&p).ok()?;
                     // `lines` strips `\r\n` too: a CRLF file qualifies (ENG-93).
                     (t.lines().any(|l| l == "    begin")
-                        // A byte-order mark is not text (29 of CDO's codeunit files).
+                        // A byte-order mark is not text (some of CDO's codeunit files have one).
                         && t.trim_start_matches('\u{feff}')
                             .trim_start()
                             .to_lowercase()

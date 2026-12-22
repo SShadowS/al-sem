@@ -42,8 +42,8 @@ At 7 CG roots, default (`embedded`) mode:
 - **The old L3 model is small** (90 MiB on CDO, plus 55 MiB of detector context) and never
   lives at the same time as the program graph. B3 is about correct results and one parse,
   not about memory on its own.
-- **Why B3 matters for results:** on CDO the L3 resolver leaves 656 calls unresolved and
-  treats 654 dependency calls as dead ends; the program engine has 0 unknown. Every
+- **Why B3 matters for results:** on CDO the L3 resolver leaves hundreds of calls unresolved and
+  treats as many dependency calls as dead ends; the program engine has 0 unknown. Every
   call-following detector sees less than it could.
 - **Not yet measured (review finding, gpt-6.1-sol, 2026-10-04):** the census built snapshots
   but did not run the LSP updater. Each root's updater builds a `Rung1Context` (a whole-graph
@@ -285,7 +285,7 @@ conditions) and **the call graph** (L3's resolution). The call graph is the weak
   triage as their written evidence.
 
 **Main risk: the adapter.** The engines identify routines and sites differently (L3 string
-ids versus `RoutineNodeId`; 15,529 L3 call sites versus 20,707 program edges on CDO, which also
+ids versus `RoutineNodeId`; on CDO the program has a third more edges than L3 has call sites, since its edges also
 include event and trigger links). Position matching alone is not enough (review finding 3).
 The Phase A adapter's contract:
 - **Normalized site identity:** file + routine + byte span. L2 anchors use UTF-16 columns

@@ -1507,6 +1507,33 @@ pub struct ConfiguredOnly {
     pub families: BTreeSet<&'static str>,
 }
 
+/// The writes only an arm runs: `tables` the code does not write, `code_tables` it writes too, by
+/// another operation. Two counts, not their sum: a reader adds them to the code's own. `code`: the
+/// text before it names a code write.
+#[must_use]
+pub fn writes_what(
+    tables: usize,
+    code_tables: usize,
+    unresolved: bool,
+    code: bool,
+) -> Option<String> {
+    let mut what = Vec::new();
+    if tables > 0 {
+        let more = if code { " more" } else { "" };
+        what.push(format!("up to {}{more}", plural(tables, "table", "tables")));
+    }
+    if code_tables > 0 {
+        what.push(format!(
+            "other operations on up to {} of them",
+            thousands(code_tables)
+        ));
+    }
+    if unresolved {
+        what.push("a table not resolved".to_string());
+    }
+    (!what.is_empty()).then(|| what.join(" and "))
+}
+
 impl ConfiguredOnly {
     fn of(r: &RoutineRollup, entry: &DigestEntryFull, cx: &RollupCx<'_>) -> ConfiguredOnly {
         let mut out = ConfiguredOnly::default();
@@ -1540,6 +1567,9 @@ impl ConfiguredOnly {
                 (ty, _) => out.families.extend(family_of(ty)),
             }
         }
+        if !r.arm_errors.is_empty() {
+            out.families.insert("errors");
+        }
         out.code_tables = tables
             .iter()
             .filter(|t| r.may_write.contains_key(**t))
@@ -1568,32 +1598,18 @@ impl ConfiguredOnly {
     /// The writes part, `None` without one. `code`: the text before it names a code write.
     #[must_use]
     pub fn writes_words(&self, code: bool) -> Option<String> {
-        let mut what = Vec::new();
-        if self.tables > 0 {
-            what.push(if code {
-                format!("up to {} more", plural(self.tables, "table", "tables"))
-            } else {
-                format!("up to {}", plural(self.tables, "table", "tables"))
-            });
-        }
-        if self.code_tables > 0 {
-            what.push(format!(
-                "other operations on up to {} of them",
-                thousands(self.code_tables)
-            ));
-        }
-        if self.unresolved_writes {
-            what.push("a table not resolved".to_string());
-        }
-        if what.is_empty() {
-            return None;
-        }
-        let what = what.join(" and ");
+        let what = self.writes_what(code)?;
         Some(if code {
             format!("{what} {}", self.via())
         } else {
             format!("{}, {what}", self.via())
         })
+    }
+
+    /// [`writes_what`] of these totals (the digest's short answer names no dispatcher).
+    #[must_use]
+    pub fn writes_what(&self, code: bool) -> Option<String> {
+        writes_what(self.tables, self.code_tables, self.unresolved_writes, code)
     }
 
     /// `"conditional"` of the totals' JSON: the kinds held, each left out when absent.
@@ -2384,6 +2400,9 @@ pub struct RoutineRollup {
     /// B7/L23: own error rows a definite trap catches on every route from
     /// the root (not in `kind_sites`, not counted as errors).
     pub caught_errors: Vec<usize>,
+    /// ENG-762: error rows held on every code route that may leave the root through a
+    /// configured dispatch (`prove::escapes_by_arm`): in no other list.
+    pub arm_errors: Vec<usize>,
     /// ENG-10: own try-call refusal rows ruled "not raised" (not errors, not
     /// caught).
     pub not_raised: Vec<usize>,
@@ -2583,7 +2602,11 @@ impl RoutineRollup {
                 // crosses a trap never leave the root.
                 if crate::engine::l5::prove::caught_at(e).is_some() {
                     if family_of(ty) == Some("errors") {
-                        r.caught_errors.push(i);
+                        if crate::engine::l5::prove::escapes_by_arm(e) {
+                            r.arm_errors.push(i);
+                        } else {
+                            r.caught_errors.push(i);
+                        }
                     }
                     r.note_caught_assumes(e);
                     continue;
@@ -2703,7 +2726,11 @@ impl RoutineRollup {
                 // never leaves the root: counted apart, not an error place.
                 // (Its dialog, `UI_ERROR`, is no error place either way.)
                 other if crate::engine::l5::prove::caught_at(e).is_some() => {
-                    if not_raised(e) {
+                    if crate::engine::l5::prove::escapes_by_arm(e) {
+                        if family_of(other) == Some("errors") {
+                            r.arm_errors.push(i);
+                        }
+                    } else if not_raised(e) {
                         r.not_raised.push(i);
                     } else if family_of(other) == Some("errors") {
                         r.caught_errors.push(i);
@@ -3328,7 +3355,7 @@ fn crossing_name(c: &CrossingView) -> &str {
 /// distinct call sites (a crossing with no site by its id). One routine
 /// entered at two sites is one routine and two call sites; the crossings are
 /// never the routine count (CDO DocSave: `CSC Core`::IsAppActiveOrAskToActivate
-/// entered twice printed as 2 of "3 dependency routines entered that commit").
+/// entered twice counted twice in "dependency routines entered that commit").
 #[must_use]
 pub fn crossing_counts<'c>(crossings: impl IntoIterator<Item = &'c CrossingView>) -> EntryCount {
     let mut points: BTreeSet<&str> = BTreeSet::new();
@@ -4065,8 +4092,8 @@ pub struct EntryCount {
 /// `all.points == writing.points + other.points`; the routines and sites are
 /// unions, so a routine or site in both kinds counts once in `all`.
 /// Before, the scope line counted writing CROSSINGS and summed their sites
-/// (IssueReminder on CDO: "14 entry points at 14 sites") while the sections
-/// counted entry points ("12 … at 14 sites", "15 … at 17 sites"). A line
+/// (seen on CDO's IssueReminder) while the sections
+/// counted entry points, so their numbers disagreed. A line
 /// that says "dependency routines entered" states `routines` (round-2 c11:
 /// one event entry point into three subscribers printed "1 dependency
 /// routine entered" beside the three routines' names).
@@ -4321,8 +4348,13 @@ pub fn configured_lines(
     o: RenderOpts,
 ) -> Vec<String> {
     let c = &r.totals.configured;
-    if c.is_empty() {
-        return Vec::new();
+    // Errors only an arm lets out (`arm_errors`) have a line of their own among the errors.
+    if entry.conditional.is_empty() {
+        let mut out = arm_place_lines(entry, cx, o);
+        if !out.is_empty() {
+            out.insert(0, format!("{ONLY_CONFIGURED}: no effect the code has not"));
+        }
+        return out;
     }
     let mut what = Vec::new();
     let up_to = |verb: &str, n: usize, one: &str, many: &str| {
@@ -4447,6 +4479,79 @@ pub fn configured_lines(
     }
     if o.detail {
         out.extend(entry.conditional.iter().map(|e| format!("  {}", effect(e))));
+    }
+    out.extend(arm_place_lines(entry, cx, o));
+    out
+}
+
+/// ENG-762: the places no code route runs and a configured one may, also of an effect the code
+/// has elsewhere (`arm_places`): the totals; with `--detail` one line per effect, the workspace
+/// places named. What is not listed is said with its count.
+fn arm_place_lines(entry: &DigestEntryFull, cx: &RollupCx<'_>, o: RenderOpts) -> Vec<String> {
+    place_lines(&entry.arm_places, cx, o.detail, o.detail_input())
+}
+
+/// [`arm_place_lines`] of `p`; `list`: name the places, else `input` says what names them.
+pub(crate) fn place_lines(
+    p: &crate::engine::l5::arm_places::ArmPlaces,
+    cx: &RollupCx<'_>,
+    list: bool,
+    input: impl std::fmt::Display,
+) -> Vec<String> {
+    use crate::engine::l5::arm_places::unlisted_words;
+    if p.cut_short {
+        return vec![
+            "  places only a configured workflow runs: not known (the search stopped at its limit)"
+                .to_string(),
+        ];
+    }
+    if p.is_empty() {
+        return Vec::new();
+    }
+    // One effect's places: a file is named once, its next lines as `:n`.
+    let row = |e: &crate::engine::l5::arm_places::ArmEffect, not_listed: &str| {
+        let name = e.resource_display.as_deref().or(e.resource_id.as_deref());
+        let mut parts = Vec::new();
+        let mut last = "";
+        for (f, l) in &e.workspace {
+            let at = cx.location(f, *l);
+            let line = at.rfind(':').filter(|_| f.as_str() == last);
+            parts.push(line.map_or(at.clone(), |i| at[i..].to_string()));
+            last = f.as_str();
+        }
+        parts.extend(unlisted_words(e.other_apps, not_listed, e.undecided));
+        format!(
+            "{}{}: {}",
+            e.effect_type,
+            match name {
+                Some(n) => format!(" {n}"),
+                None if e.effect_type.starts_with("DB_") => ", table not known".to_string(),
+                None => String::new(),
+            },
+            parts.join(", ")
+        )
+    };
+    let head = "  places only a configured workflow runs:";
+    if let ([e], true) = (p.effects.as_slice(), list) {
+        return vec![format!("{head} {}", row(e, " (not listed)"))];
+    }
+    let mut parts = Vec::new();
+    if p.workspace_sites > 0 {
+        let n = thousands(p.workspace_sites);
+        parts.push(if list {
+            format!("{n} in workspace code")
+        } else {
+            format!("{n} in workspace code ({input} lists them)")
+        });
+    }
+    parts.extend(unlisted_words(
+        p.other_app_sites,
+        " (not listed)",
+        p.undecided_sites,
+    ));
+    let mut out = vec![format!("{head} {}", parts.join(", "))];
+    if list {
+        out.extend(p.effects.iter().map(|e| format!("    {}", row(e, ""))));
     }
     out
 }
@@ -4802,9 +4907,15 @@ pub fn literal_dead_lines(r: &RoutineRollup, o: RenderOpts) -> Vec<String> {
         return Vec::new();
     }
     let mut s = format!(
-        "literal arguments rule out: {} ({}) the cone lists but the root cannot reach",
+        "literal arguments rule out: {} ({}) the cone lists but the root cannot reach{}",
         plural(r.literal_dead.len(), "table", "tables"),
-        plural(r.literal_dead_rows.len(), "effect row", "effect rows")
+        plural(r.literal_dead_rows.len(), "effect row", "effect rows"),
+        // ENG-762: the rows are code's; an arm may still run one.
+        if r.totals.configured.is_empty() {
+            ""
+        } else {
+            " by code"
+        }
     );
     if o.detail && !r.literal_dead.is_empty() {
         let names: Vec<&str> = r.literal_dead.values().map(String::as_str).collect();
@@ -4823,7 +4934,13 @@ pub fn temporary_lines(r: &RoutineRollup, o: RenderOpts) -> Vec<String> {
     names.sort();
     let names = fold(names, caps::TEMP_NAMES, "tables", o.detail);
     let mut s = format!(
-        "temporary records (writes to them do not directly persist): {} in workspace code ({})",
+        "temporary records{} (writes to them do not directly persist): {} in workspace code ({})",
+        // ENG-762: a table only an arm writes, on temporary records, is not in the counts.
+        if r.totals.configured.is_empty() {
+            ""
+        } else {
+            " by code"
+        },
         plural(r.temporary_ws.len(), "table", "tables"),
         plural(r.temporary_rows.len(), "effect row", "effect rows")
     );
@@ -4999,12 +5116,15 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
             )
         ));
     }
-    // B7/L23: errors a definite trap catches on every route, apart.
-    if !r.caught_errors.is_empty() {
+    // B7/L23: errors a definite trap catches on every route, apart; and (ENG-762) those held on
+    // every code route only.
+    for (rows, by_arm) in [(&r.caught_errors, false), (&r.arm_errors, true)] {
+        if rows.is_empty() {
+            continue;
+        }
         // Engine limits wave 2 (compact card): a trap in the error's own
         // file is named by its line, and places in one file share it.
-        let places: Vec<Place> = r
-            .caught_errors
+        let places: Vec<Place> = rows
             .iter()
             .filter_map(|&i| {
                 let e = &entry.effects[i];
@@ -5028,8 +5148,13 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
         } else {
             "they do not leave the routine"
         };
+        let what = if by_arm {
+            format!("errors that may leave {ONLY_CONFIGURED} (code holds them)")
+        } else {
+            format!("errors caught on every route by a trap ({leave})")
+        };
         out.push(format!(
-            "errors caught on every route by a trap ({leave}): {}: {}{more}",
+            "{what}: {}: {}{more}",
             plural(n, "place", "places"),
             places_words(&f.shown)
         ));
@@ -5042,7 +5167,7 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
 /// first-crossing order, each with the number of crossings (places) it
 /// stands for. Engine limits wave 0 (B8): a routine that enters the same
 /// dependency routines from many call sites (CDO `SetHandled`: an event with
-/// five subscribers raised at 10 `ModifyAll` sites) printed the five names
+/// several subscribers raised at many `ModifyAll` sites) printed all the names
 /// once per site, about 5 KB, while the sites themselves were never shown.
 /// Now the names print once and the group lists where it is entered; a
 /// group of one crossing prints as before.

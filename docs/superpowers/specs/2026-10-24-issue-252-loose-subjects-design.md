@@ -63,7 +63,7 @@ Binary: master `ae3439c5`, `cargo build --profile release-fast --bin alsem`, cop
 | P1 d22 | rck `d22/{rid}/{recVar}/{field_lc}` (`d22.rs:143`); routine-bound: **record variable name**. **Claim confirmed**: a variable named `op2`/`cs1`/`loop0`/`u3` sits straight after the rid, so `site_segment_len` (`fingerprint.rs:266`) eats it (`d22/~/{field}`). Effect is small here: the field stays, so only same-table same-field reads through two such variables merge. | code |
 | P1 d39–d42 | key `dNN/{caller}/{cs}/{calleeParamIndex}` (`d39.rs:245`, `d40.rs:194`, `d41.rs:199`, `d42.rs:277`). `affectedTables` is empty (`d39.rs:267`, `d40.rs:217`, `d41.rs:219`, `d42.rs:302`). Strip leaves `dNN/~/~/{idx}`: **neither the callee nor the table is in the loose key. Claim confirmed** (runtime, P2 d41). Note: a move of the caller code is already stable today; the defect is the collision. | code + P2 |
 | P1 d43 | key `d43/{eventId}\|{caller}\|{caller}/csN\|{setter}\|{table}` (`d43.rs:508-511`); anchor = setter subscriber (`d43.rs:569`). Strip removes the setter only; **the caller routine and its call site stay**. | code |
-| P1 d45 | key `d45/{publisher}\|{table}` (`d45.rs:169`). Primary publisher = anchor → stripped → `d45/~\|{table}`. **Claim confirmed**: two primary publishers on one table share a key (P2, and 3 real pairs on CDO, P3). | code + P2 + P3 |
+| P1 d45 | key `d45/{publisher}\|{table}` (`d45.rs:169`). Primary publisher = anchor → stripped → `d45/~\|{table}`. **Claim confirmed**: two primary publishers on one table share a key (P2, and real pairs on the pinned baseline workspace, P3). | code + P2 + P3 |
 | P1 d48 | rck `d48/{loopRoutine}` for both shapes (`d48.rs:374`, `d48.rs:525`). Direct: anchor = loop routine → `d48/~`. Transitive: anchor = IO routine (`d48.rs:534`), **loop routine stays**. A direct↔transitive move flips whether it is stripped. | code |
 | P1 d57 | rck `d57/{rid}/{globalVar_lc}` (`d57.rs:214`). The variable is a **global** (object-level), but **claim confirmed**: a global named `op1`/`op2` is eaten with the rid, so all such findings in one object share `d57/~`. | code + P2 |
 | P1 d59 | key `d59/{rid}/{paramIndex}` (`d59.rs:66`); anchor = the event publisher. Routine-bound: **parameter position**. | code |
@@ -75,8 +75,8 @@ Binary: master `ae3439c5`, `cargo build --profile release-fast --bin alsem`, cop
 | P7 table mismatch (Task 1 stop-and-revise) | On master: the P5 generic-`Record` shape gives 0 findings for d39 (`Validate`+`exit` helper, two variants), d40 (`Modify`) and d42 (`SetLoadFields` callers, helper reads `Address`); only d41 fires. A callee declared `var R: Record Customer` called with an `Item` (compile-invalid, parses clean) gives 2 findings per detector with one shared loose key: d39 `d5c2ded7b4a5f997`, d40 `e9f74b1117eaf6a9`, d41 `caa8c009477bf228`, d42 `f8cea889e143e973`. The same pass confirmed the d48 move/direct-vs-transitive/two-object shapes and d7's two-cycle shape fire | `/work/bench/252/p7/{d39g,d39g2,d40g,d42g,d39gm,d40gm,d41gm,d42gm,d48*,d7two}`, `before/alsem analyze … --detector <name>` |
 | P5 generic `Record` (r2, sol 1) | One helper `ResetIt(var R: Record)` (no table), called from `CallerC` with `Customer` and `CallerI` with `Item`. d41 **fires twice**, both loose `caa8c009477bf228`, `affectedTables: []`. alsem warns "1 recovered file": bare `Record` is not valid AL and the parser recovers, but the engine still builds the role and the finding. So same callee + same index + different caller tables is reachable, and callee/index alone does not separate tables. **sol 1 confirmed.** | `p2/d41g`, `--detector d41-transitive-filter-loss` |
 | P6 d7 anchor object (r2, sol 2) | Two-object cycle: `D7X` (`OnA`, `RaiseA`, a subscriber to `D7Y.OnB` calling `RaiseA`), `D7Y` (`OnB`, `RaiseB`, `SubA` subscribing to `OnA`, calling `RaiseB`). Renaming only `D7Y`'s subscriber: `SubA` → anchor `D7X`/`RaiseA`; `Q3`, `Q6`, `Q7` → anchor `D7Y`/that routine; `SubA2`, `HandleA`, `Q1`, `Q2`, `Q4`, `Q5`, `Q8`, `Q9` → `D7X`. A rename inside one object moves the anchor to the other object. **sol 2 confirmed**, and the pair `SubA`/`Q3` gives a pinned test. Master loose differs for every rename (the other members stay in the key). | `p2/d7x-*`, `p2/d7y-*`, `--detector d7-recursive-event-expansion` |
-| P3 CDO population (findings / distinct loose today → predicted after) | **primary**: d12 23/23→23; d16 71/40→40; d18 10/10→10; d39 3/1→1; d40 143/57→87; d42 2/1→1; d43 5/5→5; d45 150/147→150; d48 78/28→~4–5. **all**: as primary, plus d18 64/60→59, d22 86/58→52, d43 4573/4573→4573, d48 79/29→~5, d59 72/59→72. **0 findings** in both scopes: d4, d7, d41, d57, d60. | jq over `p3/before-*.json` (group by detector: length, unique looseFingerprint). "After" is a jq prediction from the JSON (object + tables + the subject's parts, read from `id`/`rootCause`), not a run; d48's prediction lacks the loop object, which the JSON does not show. The measurement plan replaces it with real numbers. |
-| P3 d45 pairs | The 3 CDO d45 collisions are `OnAfterEnableCDOFeature` vs `OnAfterDisableCDOFeature` on tables 471, 472, 9178. The new subject separates them. | jq group_by looseFingerprint |
+| P3 population of the pinned baseline workspace (distinct loose keys as a share of the findings, today → predicted after) | **primary**: d12, d18, d43 100 % → same; d16 56 % → same; d39 33 % → same; d40 40 % → 61 %; d42 50 % → same; d45 98 % → 100 %; d48 36 % → ~6 %. **all**: as primary, plus d18 94 % → 92 %, d22 67 % → 60 %, d43 100 % → same, d48 37 % → ~6 %, d59 82 % → 100 %. **No finding** in both scopes: d4, d7, d41, d57, d60. | jq over `p3/before-*.json` (group by detector: length, unique looseFingerprint). "After" is a jq prediction from the JSON (object + tables + the subject's parts, read from `id`/`rootCause`), not a run; d48's prediction lacks the loop object, which the JSON does not show. The measurement plan replaces it with real numbers. |
+| P3 d45 pairs | The baseline's d45 collisions are `OnAfterEnableCDOFeature` vs `OnAfterDisableCDOFeature` on tables 471, 472, 9178. The new subject separates them. | jq group_by looseFingerprint |
 | P4 consumers of `looseFingerprint` | Computed once: `projection.rs:111` (`loose_fingerprint_of`). Emitted once: `format_json.rs:211`. Test-only literals `""`: `baseline.rs:132`, `filter.rs:102`, `inline_suppression.rs:302,344`, `format_pr_summary.rs:285`, `format_terminal.rs:495`, `tests/cli/cli_analyze_coverage_ledger.rs:285`, `tests/cli/gate_suppress_baseline_differential.rs:469`. Goldens: only `tests/cli-a-goldens/json/*` (19 files). Not in SARIF (`format_sarif.rs:298` uses `fingerprint`), HTML, baselines or r4. | `grep -rn 'loose_fingerprint\|looseFingerprint' src tests` |
 | P4 cli-a lines that will move | Findings of listed detectors in cli-a: d45 in `ws-d8-commit-in-tx.{all,default}.json` (1 each), d48 in `ws-txn-d48-pos.all.json` (2). **4 lines.** d12 is listed but its subject equals today's key, so it does not move. | jq over `tests/cli-a-goldens/json/*.json` |
 | P4 consumers of `rootCauseKey` | `fingerprint_of` (`fingerprint.rs:160`), `loose_fingerprint_of` (`:175`), `path_merge.rs:208` (d1/d2 only), sort ties (`finding.rs:972,1072`, `registry.rs:746`), `d45.rs:241` (cap grouping), policy JSON (`format_policy.rs:119`), r4 `StableFinding` (`finding.rs:535`). None changes, because `rootCauseKey` does not change. | grep |
@@ -277,9 +277,9 @@ The existing T1–T5 and the other `fingerprint.rs` #247 unit tests stay unchang
 - *Coarser keys.* d4, d18, d22 and d60 drop the variable name; d43 drops the caller;
   d48 drops the loop routine. Two same-shaped problems in one object then share one key.
   This is the issue's definition (the routine is ignored); counting per key handles it.
-  d48 is the largest: on CDO primary about 78 findings over ~4–5 keys (today 28).
+  d48 is the largest: on the pinned baseline workspace, primary, about x6 today's findings per key.
 - *Unknown table* (d4, d18, d60). The record variable name stays in the subject, so a
-  rename there still changes the key. On CDO: 0 such d18 findings, 0 d4/d60 findings.
+  rename there still changes the key. On the baseline: no such d18 finding, no d4/d60 finding.
 - *Anchor that switches objects* (d7, dependency d45). The anchor is the first routine
   by internal id, so a rename can move it to another object (P6). Fixed by the
   detector-chosen `object_id`, a hash input only (sol 2; revision 1 wrongly called this
@@ -293,8 +293,8 @@ The existing T1–T5 and the other `fingerprint.rs` #247 unit tests stay unchang
   stored separately, `:146-157`). Two same-named overloads of one event in one object
   whose guard parameter has the same name therefore share a d59 loose key. Accepted and
   stated in the README list: a signature-based discriminator would break the
-  parameter-position test (a reorder changes the signature), and on CDO d59 has 72
-  findings over 72 predicted keys (P3), so no real case is known.
+  parameter-position test (a reorder changes the signature), and on CDO every d59
+  finding has its own predicted key (P3), so no real case is known.
 - *d16 callee*. Renaming or moving the obsolete callee changes the key, by design.
 - *Stale subject*. A later step that rewrites `root_cause_key` would leave the subject
   stale. Only `path_merge` (d1/d2) groups by key, and it rewrites nothing; no listed
@@ -315,8 +315,8 @@ branch HEAD, both `release-fast`, on `/work/src/cdo-baseline/Cloud` at `bc3ccb18
    because the prediction lacks the loop object. Any number outside the prediction is
    explained by a subject in the table above, or it is a discovery.
 3. Non-listed detectors: their `looseFingerprint` multiset identical (default run).
-4. Wall time: indicative only. The change adds one `LooseSubject` per listed finding
-   (~5 300 on `--scope all`); no new index.
+4. Wall time: indicative only. The change adds one `LooseSubject` per listed
+   finding; no new index.
 
 ## Pre-stated fallbacks
 

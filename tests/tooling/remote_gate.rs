@@ -3196,15 +3196,20 @@ fn a_hidden_entry_cleared_before_the_test_step_records_nothing() {
 /// ⟨TLS-298⟩ Another process holding cdo-speed's build lock (`flock -o`, so only
 /// `flock` itself holds it; killing it releases it) running `script`; returned once
 /// the lock is seen held. Its `Reap` kills and waits on it when dropped, also on a panic.
+/// ⟨TLS-400⟩ In a process group of its own (`owned`), so that drop kills `script`'s
+/// shell and its children too: without one, `Reap` killed `flock` alone and the `sh -c`
+/// (a `sleep`, a `timeout ... until` loop) kept the test's output (nextest's LEAK).
 fn hold_build_lock(lock: &Path, script: &str) -> crate::cdo_slot::Reap {
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
     let child = crate::cdo_slot::Reap(
-        std::process::Command::new("flock")
-            .arg("-o")
-            .arg(lock)
-            .args(["-c", script])
-            .spawn()
-            .expect("spawn flock"),
+        crate::cdo_slot::owned(
+            std::process::Command::new("flock")
+                .arg("-o")
+                .arg(lock)
+                .args(["-c", script]),
+        )
+        .spawn()
+        .expect("spawn flock"),
     );
     for _ in 0..400 {
         let free = std::process::Command::new("flock")

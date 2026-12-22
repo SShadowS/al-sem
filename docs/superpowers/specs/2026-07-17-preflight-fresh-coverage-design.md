@@ -9,8 +9,8 @@ verified against source before adoption)
 
 ## Problem
 
-`alsem analyze` preflight-warns `analysis coverage degraded — 1045 unresolved
-callsite(s)` on DO, a workspace where the AUTHORITATIVE fresh resolver reports
+`alsem analyze` preflight-warns `analysis coverage degraded — <n> unresolved
+callsite(s)` on the live private workspace, where the AUTHORITATIVE fresh resolver reports
 `unknown = 0`. The warning is doubly wrong:
 
 1. It comes from the retired-advisory L3 engine, whose `unknown` definition the

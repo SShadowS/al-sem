@@ -15,7 +15,7 @@ does not apply it, on every later run, like the bundled rules.
    field the workspace writes.
 2. `alsem policy check <ws> --policy <file>` enforces those entries.
 3. A team can also write or edit an entry by hand: the triage on Continia DO found a
-   majority rule on only 6 of the 166 fields with 3 or more writers, so an
+   majority rule on only 4 % of the fields with 3 or more writers, so an
    auto-mined majority must not be the only way in.
 
 **Terms.** A **pin** is a policy entry with a `requires:` block (2.2). A **write

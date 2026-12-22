@@ -470,16 +470,13 @@ fn effects_clause(e: &Value) -> String {
     let unresolved = u(e, "unresolvedTableWrites");
     // ENG-762: what only a configured dispatch runs; no absence of a kind it holds.
     let only = &e["conditional"];
-    let only_tables = u(only, "writeTables") + u(only, "writeTablesAlsoByCode");
-    let only_writes = if only_tables > 0 {
-        Some(format!(
-            "up to {} written {ONLY_CONFIGURED}",
-            plural(only_tables, "table", "tables")
-        ))
-    } else {
-        (only["unresolvedTableWrites"] == json!(true))
-            .then(|| format!("a table not resolved written {ONLY_CONFIGURED}"))
-    };
+    let only_writes = crate::engine::l5::routine_rollup::writes_what(
+        u(only, "writeTables"),
+        u(only, "writeTablesAlsoByCode"),
+        only["unresolvedTableWrites"] == json!(true),
+        writes > 0 || unresolved > 0,
+    )
+    .map(|what| format!("{what} written {ONLY_CONFIGURED}"));
     if writes == 0 && unresolved == 0 && only_writes.is_some() {
         // The clause below says it.
     } else if writes == 0 && unresolved == 0 {

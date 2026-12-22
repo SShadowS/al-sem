@@ -286,7 +286,7 @@ impl BoundaryMode {
     }
 }
 
-fn build_fingerprint_indexes(snap: &CapabilitySnapshot) -> FingerprintIndexes<'_> {
+pub(crate) fn build_fingerprint_indexes(snap: &CapabilitySnapshot) -> FingerprintIndexes<'_> {
     build_fingerprint_indexes_in(snap, BoundaryMode::On)
 }
 
@@ -474,12 +474,12 @@ fn edge_kind(e: &SnapshotGraphEdge) -> &str {
     e.edge_kind()
 }
 
-fn edge_from(e: &SnapshotGraphEdge) -> &str {
+pub(crate) fn edge_from(e: &SnapshotGraphEdge) -> &str {
     e.edge_from()
 }
 
 /// `to` endpoint. None only for object-run-unresolved (no `to`).
-fn edge_to(e: &SnapshotGraphEdge) -> Option<&str> {
+pub(crate) fn edge_to(e: &SnapshotGraphEdge) -> Option<&str> {
     e.edge_to()
 }
 
@@ -660,7 +660,8 @@ enum WitnessHop {
         routine_display: String,
         operation_id: String,
     },
-    /// ENG-691: a builtin call raising a platform event that `routine_id` subscribes to. Keeps
+    /// ENG-691: a builtin call, or (ENG-837) a page run, raising a platform event that
+    /// `routine_id` subscribes to. Keeps
     /// the raising call's site (review r1: ordering and conditionality read it).
     PlatformEvent {
         routine_id: String,
@@ -1098,8 +1099,9 @@ fn edge_to_hop(edge: &SnapshotGraphEdge, idx: &FingerprintIndexes) -> Option<Wit
                     .unwrap_or_else(|| event_id.clone()),
             })
         }
-        // ENG-691: a builtin raising a platform codeunit's event: the hop names that event
-        // (`UI Helper Triggers`' `GetDefaultRoundingPrecision`, ...) and keeps the call's site.
+        // ENG-691: a builtin raising a platform codeunit's event (`UI Helper Triggers`'
+        // `GetDefaultRoundingPrecision`, ...), or a page run raising the page's (ENG-837): the hop
+        // names that event and keeps the call's site.
         SnapshotGraphEdge::PlatformEvent {
             to,
             event_id,
@@ -4537,6 +4539,91 @@ pub struct DigestEffectResult {
     pub(crate) flow_notes: Option<Box<crate::engine::l5::literal_reach::FlowNotes>>,
 }
 
+impl DigestEffectResult {
+    /// ENG-762: a row that is one site, only to be ruled by the traps on its routes
+    /// (`digest_cli::judge_traps`); never listed.
+    pub(crate) fn at_site(effect_type: &str, resource: Option<&str>, site: &str) -> Self {
+        DigestEffectResult {
+            effect_type: effect_type.to_string(),
+            boundary_group: false,
+            detail: resource
+                .map(|r| ("resourceId".to_string(), r.to_string()))
+                .into_iter()
+                .collect(),
+            provenance: "transitive",
+            evidence: ProjectedEvidence {
+                source_kind: "unavailable",
+                file: None,
+                line: None,
+                column: None,
+                excerpt: None,
+            },
+            evidence_operation_id: None,
+            evidence_callsite_id: Some(site.to_string()),
+            via_paths: Vec::new(),
+            via_paths_truncated: false,
+            conditionality: crate::engine::l5::conditionality::UNKNOWN,
+            fact_id: String::new(),
+            fact_subject: String::new(),
+            canonical_key: String::new(),
+            link_signature: String::new(),
+            sort_file: String::new(),
+            sort_line: 0,
+            temp_state: None,
+            origin_operation_ids: Vec::new(),
+            scoped_guarantees: Vec::new(),
+            group_resources: Vec::new(),
+            group_resource_ops: Vec::new(),
+            dead_group_resources: Vec::new(),
+            group_resource_paths: Vec::new(),
+            group_terminal_path: None,
+            own_path: None,
+            group_resource_status: Vec::new(),
+            literal_unreachable: false,
+            crossing: None,
+            flow_notes: None,
+        }
+    }
+}
+
+/// ENG-762: the resource name and the position of the direct fact `fact` (an index of
+/// `capability_facts`), as a conditional row states them.
+pub(crate) fn place_of_fact(
+    fact: usize,
+    idx: &FingerprintIndexes<'_>,
+) -> (Option<String>, Option<HopAnchor>) {
+    let f = &idx.capability_facts[fact];
+    let at = match &terminal_hop_from_fact(f, idx) {
+        WitnessHop::Terminal {
+            source_file,
+            line,
+            column,
+            ..
+        } => hop_anchor(source_file, *line, *column),
+        _ => None,
+    };
+    (resource_display_of(f, &idx.stable_id_to_display), at)
+}
+
+/// ENG-762: whether `root`'s arms do what the table fact `f` does, by the fold's own rows
+/// (those code does too included): a write they do only to temporary records is no write.
+/// Any other fact, and any fact in a tree that states no rows, holds.
+pub(crate) fn held_by_arms(snap: &CapabilitySnapshot, root: &str, f: &Fact) -> bool {
+    let (Some(set), "table", Some(t)) = (
+        snap.configured.conditional(root),
+        f.resource_kind(),
+        f.resource_id(),
+    ) else {
+        return true;
+    };
+    std::iter::once(set)
+        .chain(set.also_code.as_deref())
+        .any(|s| match f.op() {
+            "read" => s.reads.iter().any(|r| r == t),
+            op => s.writes.get(t).is_some_and(|ops| ops.contains(&op)),
+        })
+}
+
 #[derive(Debug, Clone)]
 pub struct ProjectedEvidence {
     pub source_kind: &'static str,
@@ -5038,6 +5125,9 @@ pub struct DigestEntryResult {
     /// ENG-762 stage (d): what the root may do only through a configured dispatch, with
     /// witnesses ([`ConditionalEffect`]); never in `effects`. Not serialized.
     pub conditional: Vec<ConditionalEffect>,
+    /// ENG-762: the places only a configured dispatch reaches, of every effect. Set by the
+    /// literal pass; empty before it. Not serialized.
+    pub arm_places: crate::engine::l5::arm_places::ArmPlaces,
 }
 
 /// A commit that runs on no route as a commit (B4/L16): what happens to it
@@ -7015,6 +7105,7 @@ fn digest_one_root<'i>(
             suppressed_commits: suppressed_commits.into_iter().collect(),
             try_root_refusal: false,
             conditional,
+            arm_places: Default::default(),
         })
     }
 }

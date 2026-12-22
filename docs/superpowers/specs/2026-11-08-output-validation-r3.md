@@ -42,11 +42,10 @@ spec's E1/E2, astra's round-3 deferred engine items are called **D1–D3** here.
 
 **Problem.** The literal reach (`src/engine/l5/literal_reach.rs`) binds Boolean parameters and
 RecordRef tables, not Integer, Enum or Option values. n10: `DocSave` passes
-`OutputAction::SaveAsPDF` into `RunReportID`'s **Integer** parameter `OutputActionInt`; the
-labels are members of a **global Option variable** (`OutputAction: Option Print,EMailOpen,…,,,SaveAsPDF`,
-`CDOEMailHandler.Codeunit.al:26`), used as `case OutputActionInt of OutputAction::Print …`
-(:426) and `if OutputActionInt = OutputAction::SaveAsPDF` (:461). So n10 counts 282 tables and
-5 commit sites that only other branches reach, while its own detail says "no listed workspace
+an option label (`Act::Save`) into `RunReportID`'s **Integer** parameter (here `ActInt`); the
+labels are members of a **global Option variable** (as `Act: Option Print,Open,,,Save`),
+used as `case ActInt of Act::Print …` and `if ActInt = Act::Save`. So n10 counts tables and
+commit sites that only other branches reach, while its own detail says "no listed workspace
 route runs with these literal arguments".
 
 **Value domain.** A bound value is a finite set of concrete values, or **unknown**. A join
@@ -90,10 +89,10 @@ extension member. One discrimination proof per rule.
 
 ### E2 — Within-routine values and publisher `var` parameters (fixes n01)
 
-**Problem.** After E1, n01's commit at `CDOMailManagement.Codeunit.al:123` still looks
-reachable: `UseSMTP` is reassigned (`if UseHandleDoc then UseSMTP := true`), passed `var` to
-the publisher `OnBeforeCreateAndSendMailV2`, and `IsEmailPreview := not UseSMTP` is derived.
-The witness condition "guarded-by-IsHandled" leaves out the real guards (`if IsEmailPreview`,
+**Problem.** After E1, n01's commit in Codeunit "CDO Mail Management" still looks
+reachable: a Boolean (`A`) is reassigned (`if B then A := true`), passed `var` to
+a publisher, and a second one is derived from it (`P := not A`).
+The witness condition "guarded-by-IsHandled" leaves out the real guards (`if P`,
 `if Modal`).
 
 **Flow rules.**
@@ -218,7 +217,7 @@ consumer notice (bc-dev-mcp reads the tests output).
 | A P6 | c06's write location; m07's own behavior | **Do**: c06 with H4 (the write's own location too); m07 prints `starts by: …` from its first statements (read from the routine's statement tree, the same source as explain's excerpt), labelled as a start, not a summary. |
 | A P10 | Compact zero-operation answers; duplicate digest-index maps | **Do** zero-operation (keeps blockers, scope, and the page-context distinction). Dedup index maps only where they are aliases by construction, not equal by chance; the index keeps its own compatibility contract. |
 | A P12 | Optional extra routes | **Defer**: they are optional evidence available through further queries. |
-| F top-9 | c28 headline count; c25 `testStatus`; c15 `tableAnswers` | **Do**: c28 `337 more by UI navigation only in 36 codeunits` (the full list stays in the JSON); c25 a shared default `testStatus` field at document level with per-row values only where they differ, the index keeping per-row status; c15 shared answers only if table-specific verdicts and blockers and the schema-4 rebuild survive. |
+| F top-9 | c28 headline count; c25 `testStatus`; c15 `tableAnswers` | **Do**: c28 `<n> more by UI navigation only in <n> codeunits` (the full list stays in the JSON); c25 a shared default `testStatus` field at document level with per-row values only where they differ, the index keeping per-row status; c15 shared answers only if table-specific verdicts and blockers and the schema-4 rebuild survive. |
 | F cross-8 | Impact header line 3 | **Deliberate deferral** (round-2 G56 kept visible limits; G27 shortened only some scope prose; further shortening is not planned this round). |
 | A D1–D3 | Deep read/lock inventory; declaration rename consumers; caller-held locks | **Defer** (engine; answers state the limits). |
 
@@ -291,7 +290,7 @@ the rows' `relation`. (On `fix/r4-tests-relation`; this states the review condit
 | R3 | F8, A3 | **Dependency witnesses name the terminal operation's own site.** A callers'-context or prove witness that ends in dependency code prints the operation and its own location (`Modify on "T" at dep:…:N`) before the entry (`entered at …`); callers'-context witnesses keep the enclosing-call and later-call locations c06 shows. | p09, m04, c06 |
 | R4 | F7, A10 | **`starts by:` keeps what matters.** It ends at a statement boundary and keeps literal arguments (`RunReportID(…, OutputAction::SaveAsPDF)`); above about 200 characters it is cut at an argument boundary with `… (+k arguments)`, never inside an argument. It is omitted only when the retained lines already carry the same information, literal arguments included (a bare `calls: RunReport` does not). It stays labelled a start, not a summary. | n10, p09, c06, m07 |
 | R5 | F4, A4 | **Error answers state their boundary.** A `yes` to throws-error whose witness ends beyond a dependency entry says `guards beyond the dependency entry: not analyzed` only when they were not analyzed; guards that were analyzed but not decided keep their expressions and polarity as `not evaluated` / `unresolved`, and `N guards` counts the analyzed part of the route only (`N guards on the analyzed route`). An error question about a subscriber adds `whether it escapes <publisher>: not established` (the caller-interception follow-up stays). Explain's `(conditional)` / `(error-path)` tags stay as class labels only where no route was replayed; otherwise explain uses the shared guard form, as prove and digest do. | m04, n04, p08 |
-| R6 | F5, A9 | **Touches lead with the operations the task asks about.** With `opFamily: "write"` (and in the write follow-up the answers offer), write sites are ordered persistent → caller-dependent → temporary state not resolved → temporary, Insert before Modify before Delete, and the heading states the split (`record writes: 38 sites — persistent 32, caller-dependent 1, not resolved 0, temporary 5`). Without a mode, the neutral family sampler stays; c30's key mode keeps its key-relevant order. In field mode, in-memory assignments and validations stay apart from record persistence and do not take the record-write heading. | p03, n03, m09, c30 |
+| R6 | F5, A9 | **Touches lead with the operations the task asks about.** With `opFamily: "write"` (and in the write follow-up the answers offer), write sites are ordered persistent → caller-dependent → temporary state not resolved → temporary, Insert before Modify before Delete, and the heading states the split (`record writes: <n> sites — persistent <n>, caller-dependent <n>, not resolved <n>, temporary <n>`). Without a mode, the neutral family sampler stays; c30's key mode keeps its key-relevant order. In field mode, in-memory assignments and validations stay apart from record persistence and do not take the record-write heading. | p03, n03, m09, c30 |
 
 **R1 amendment (round-4 final, c25).** A site may be ruled out only by several publisher
 keeps together (two routes to it, each cut by its own publisher). Then every one of them is

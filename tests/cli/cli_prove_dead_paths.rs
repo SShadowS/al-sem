@@ -6,7 +6,7 @@
 //! under `if UseQueue then`. Outside a recursive SCC the cone's
 //! `param_guard` already drops it (`DocSave` here); inside one it did not,
 //! because a recursive SCC shares one cone (`DocSaveRecursive`, where
-//! `RunReportRec` and `RunReportIDRec` call each other, as DO's 489-routine
+//! `RunReportRec` and `RunReportIDRec` call each other, as DO's one large
 //! SCC does): `literal_reach` follows the literals per root.
 //!
 //! The controls keep every case that can still run a `yes`: a literal `true`

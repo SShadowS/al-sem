@@ -4,7 +4,7 @@
 
 **Goal:** `alsem analyze`'s preflight warning/exit gate re-keys from the legacy L3
 no-deps coverage to the authoritative fresh resolver, killing the misleading
-"1045 unresolved callsite(s)" warning on DO and closing the fail-closed
+"<n> unresolved callsite(s)" warning on DO and closing the fail-closed
 silent-clean hole.
 
 **Architecture:** A new `FreshCoverage` status struct + `fresh_coverage(ws)` entry on
@@ -738,19 +738,19 @@ Expected: all green.
 
 ```bash
 cargo build --profile release-fast --bin alsem
-target/release-fast/alsem.exe analyze "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" --format json 1>NUL_out.json 2>do-stderr.txt; echo exit=$?
+target/release-fast/alsem.exe analyze "<a second private workspace>" --format json 1>NUL_out.json 2>do-stderr.txt; echo exit=$?
 cat do-stderr.txt
 ```
 
 Expected: NO `analysis coverage degraded` line (DO fresh-resolves unknown=0, its
 deps carry embedded source), exit 0/1 per findings; `totalFindings` in the JSON
-unchanged vs the 2307 baseline (`jq .payload.summary.totalFindings NUL_out.json`).
+unchanged vs the recorded baseline (`jq .payload.summary.totalFindings NUL_out.json`).
 Any warning present → STOP, root-cause (opaque closure or recovered files on DO?),
 do not ship.
 
 - [ ] **Step 3: North-star guard**
 
-Run: `target/release-fast/aldump.exe --program-call-graph-stats "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" | sha256sum`
+Run: `target/release-fast/aldump.exe --program-call-graph-stats "<a second private workspace>" | sha256sum`
 Expected: `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`
 (build aldump with the same profile first: `cargo build --profile release-fast --bin aldump`).
 This change is read-only over resolution — any hash drift = STOP.
@@ -765,7 +765,7 @@ This change is read-only over resolution — any hash drift = STOP.
   Ambiguous/MemberNotFound/ExternalTarget), adds coverage-contract / recovered-file
   / symbol-only-dependency clauses, and gains a first-class "coverage could not be
   verified" state. CI-visible: `--require-dependencies` exit-4 semantics moved —
-  previously-degraded workspaces (e.g. DO's false "1045 unresolved callsite(s)")
+  previously-degraded workspaces (e.g. DO's false "<n> unresolved callsite(s)")
   now pass clean; fail-closed workspaces newly warn and exit 4 under the flag
   (was silent clean, exit 0); formatter `opaqueApps` now reports the fresh
   snapshot's closure-scoped symbol-only deps. Wording: "unresolved callsite(s)"

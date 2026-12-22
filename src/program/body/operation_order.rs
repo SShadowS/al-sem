@@ -29,8 +29,8 @@
 //!    + all conditionLeaves + error/exit leaves reset it to false.
 
 use super::control_flow::{
-    Termination, branch_termination, else_leaves_routine, else_termination, has_explicit_else,
-    leaves_routine, may_exit, raise_split, terminates,
+    Termination, arm_termination, else_leaves_routine, has_explicit_else, leaves_routine, may_exit,
+    outcomes, raise_split, terminates,
 };
 use super::features::{PCFNNode, PCallSite, PFeatures, POperationSite};
 use serde::{Deserialize, Serialize};
@@ -135,6 +135,14 @@ struct BranchInfo {
     by: Option<String>,
 }
 
+/// The [`BranchInfo`] of an arm whose every run ends as `t` says.
+fn branch_info(t: Termination) -> BranchInfo {
+    BranchInfo {
+        always_terminates: terminates(t),
+        by: termination_kind(t),
+    }
+}
+
 /// Push a new ScopeFrame onto the stack and return its frameId.
 fn push_frame(
     result: &mut OrderWalkResult,
@@ -232,9 +240,7 @@ fn walk_condition_leaves(
 // Block-level walker (postdominance tracking)
 // ============================================================================
 
-/// Walk a "block" node's children in execution order. Returns whether control is
-/// still reachable at the end of the block (false after an unconditional
-/// exit/error).
+/// Walk a "block" node's children in execution order.
 ///
 /// `is_root_block`: true only for the routine's root block — enables
 /// `dominates_success_return` tracking. Nested blocks pass false.
@@ -244,7 +250,7 @@ fn walk_block(
     on_success_path: bool,
     is_root_block: bool,
     result: &mut OrderWalkResult,
-) -> bool {
+) {
     let mut reachable = true;
     let mut normal_return_possible_before_here = false;
 
@@ -270,19 +276,14 @@ fn walk_block(
                 walk_condition_leaves(stmt, frame_id, on_success_path, result);
                 // Error never dominates a normal return.
                 assign_leaf(stmt, frame_id, on_success_path, false, result);
-                reachable = false;
             }
             "exit" => {
                 walk_condition_leaves(stmt, frame_id, on_success_path, result);
                 // exit IS the return, not an op before it.
                 assign_leaf(stmt, frame_id, on_success_path, false, result);
-                reachable = false;
             }
             "if" => {
-                let still_reachable = walk_if_node(stmt, frame_id, on_success_path, result);
-                if !still_reachable {
-                    reachable = false;
-                }
+                walk_if_node(stmt, frame_id, on_success_path, result);
             }
             "case" => {
                 walk_case_node(stmt, frame_id, on_success_path, result);
@@ -296,6 +297,9 @@ fn walk_block(
             }
         }
 
+        // ENG-865: as in `control_context::walk_block`.
+        reachable = outcomes(stmt).falls;
+
         // THE one may-exit rule (engine limits B2, shared with control_context):
         // a statement that MAY `exit` on some path (an `exit` at any depth: an
         // `if` or `case` arm, a `#if` arm, a loop body, a bare block, a `with`
@@ -307,8 +311,6 @@ fn walk_block(
             normal_return_possible_before_here = true;
         }
     }
-
-    reachable
 }
 
 // ============================================================================
@@ -316,26 +318,21 @@ fn walk_block(
 // ============================================================================
 
 /// Walk an `if` node. Visits conditionLeaves (in the PARENT frame) first, then
-/// each arm body in its own frame. Returns whether the continuation is still
-/// reachable (false when both arms always terminate). Ops in arms NEVER dominate.
+/// each arm body in its own frame. Ops in arms NEVER dominate.
 fn walk_if_node(
     node: &PCFNNode,
     frame_id: i64,
     on_success_path: bool,
     result: &mut OrderWalkResult,
-) -> bool {
+) {
     walk_condition_leaves(node, frame_id, on_success_path, result);
 
     let then_body = children_of(node).first().cloned();
     let else_body = else_children_of(node).first().cloned();
 
-    let then_term = then_body
-        .as_ref()
-        .map(branch_termination)
-        .unwrap_or(Termination::Fallthrough);
-    let else_term = else_termination(node);
     // ENG-831: the arms' frames and success path ask whether every run into them
-    // leaves the routine; the continuation asks only whether it is reached.
+    // leaves the routine; the continuation asks only whether it is reached
+    // (`walk_block`).
     let then_leaves = then_body
         .as_ref()
         .map(leaves_routine)
@@ -350,32 +347,20 @@ fn walk_if_node(
                 result,
                 frame_id,
                 "if-then",
-                Some(BranchInfo {
-                    always_terminates: true,
-                    by: Some("error".to_string()),
-                }),
+                Some(branch_info(arm_termination(&then_body))),
             );
             collect_node(&then_body, then_frame_id, false, false, result);
         }
-        return true;
+        return;
     }
 
     // then-arm.
     if let Some(then_body) = then_body {
-        let then_always = terminates(then_leaves);
-        let then_by = if then_always {
-            termination_kind(then_leaves)
-        } else {
-            None
-        };
         let then_frame_id = push_frame(
             result,
             frame_id,
             "if-then",
-            Some(BranchInfo {
-                always_terminates: then_always,
-                by: then_by,
-            }),
+            Some(branch_info(arm_termination(&then_body))),
         );
         let then_on_success = if then_leaves != Termination::Error {
             on_success_path
@@ -393,20 +378,11 @@ fn walk_if_node(
 
     // else-arm (explicit only).
     if let Some(else_body) = else_body {
-        let else_always = terminates(else_leaves);
-        let else_by = if else_always {
-            termination_kind(else_leaves)
-        } else {
-            None
-        };
         let else_frame_id = push_frame(
             result,
             frame_id,
             "if-else",
-            Some(BranchInfo {
-                always_terminates: else_always,
-                by: else_by,
-            }),
+            Some(branch_info(arm_termination(&else_body))),
         );
         let else_on_success = if else_leaves != Termination::Error {
             on_success_path
@@ -421,11 +397,6 @@ fn walk_if_node(
             result,
         );
     }
-
-    // Continuation reachable iff at least one arm falls through.
-    let then_falls = then_term == Termination::Fallthrough;
-    let else_falls = else_term == Termination::Fallthrough;
-    (then_falls as u8) + (else_falls as u8) > 0
 }
 
 // ============================================================================
@@ -446,18 +417,11 @@ fn walk_case_node(
         let body = children_of(branch).first();
         // ENG-831: whether every run into the arm leaves the routine.
         let term = body.map(leaves_routine).unwrap_or(Termination::Fallthrough);
-        let always = terminates(term);
-        let by = if always { termination_kind(term) } else { None };
+        let own = body
+            .map(arm_termination)
+            .unwrap_or(Termination::Fallthrough);
 
-        let branch_frame_id = push_frame(
-            result,
-            frame_id,
-            "case-branch",
-            Some(BranchInfo {
-                always_terminates: always,
-                by,
-            }),
-        );
+        let branch_frame_id = push_frame(result, frame_id, "case-branch", Some(branch_info(own)));
         let branch_on_success = if term != Termination::Error {
             on_success_path
         } else {
@@ -531,10 +495,11 @@ fn walk_loop_node(
 // ============================================================================
 
 /// Collect branch body `body` in frame `frame_id` (of kind `kind`); ENG-831: what
-/// runs only on the way to its raise, after the last `break`/`continue`
-/// ([`raise_split`]), is off the success path, in a child frame of the same kind
-/// that always terminates by error, so no reader pairs it with what runs after
-/// the arm (`ordering::may_co_execute`).
+/// runs only on the way to its raise, after the last `break`/`continue`/`exit`
+/// ([`raise_split`]), is off the success path. After a `break`/`continue` it is
+/// in a child frame of the same kind that always terminates, so no reader pairs
+/// it with what runs after the arm (`ordering::may_co_execute`); after an `exit`
+/// alone the arm's own frame says that (`own_frame`).
 fn collect_arm(
     body: &PCFNNode,
     frame_id: i64,
@@ -545,16 +510,14 @@ fn collect_arm(
     match raise_split(body) {
         Some(s) => {
             collect_node(&s.pre, frame_id, on_success_path, false, result);
-            let rest_frame_id = push_frame(
-                result,
-                frame_id,
-                kind,
-                Some(BranchInfo {
-                    always_terminates: true,
-                    by: Some("error".to_string()),
-                }),
-            );
-            collect_node(&s.rest, rest_frame_id, false, false, result);
+            let rest_frame_id = if s.own_frame {
+                push_frame(result, frame_id, kind, Some(branch_info(s.ends)))
+            } else {
+                frame_id
+            };
+            // After a `break` the rest may still `exit` before the raise.
+            let rest_on_success = on_success_path && s.reached && s.ends != Termination::Error;
+            collect_arm(&s.rest, rest_frame_id, kind, rest_on_success, result);
         }
         None => collect_node(body, frame_id, on_success_path, false, result),
     }

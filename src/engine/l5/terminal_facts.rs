@@ -170,8 +170,34 @@ impl<'a> TerminalFacts<'a> {
         out
     }
 
-    /// Every record, in fact order. Read by W2-0b; until then by the tests.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// One `DB_READ` record per direct table read of `facts`. A read has no effect type, so
+    /// no other record holds one.
+    #[cfg(test)]
+    pub(crate) fn reads(facts: &'a [SnapshotCapabilityFact]) -> Vec<TerminalRecord<'a>> {
+        let reads = facts.iter().enumerate().filter(|(_, f)| {
+            f.provenance() == "direct" && f.op() == "read" && f.resource_kind() == "table"
+        });
+        reads
+            .map(|(fact, f)| {
+                let (op_kind, temp) = temp_of(f);
+                TerminalRecord {
+                    fact,
+                    effect_type: "DB_READ",
+                    resource: f.resource_id(),
+                    owner: f.subject(),
+                    terminal: match (f.witness_operation_id(), f.witness_callsite_id()) {
+                        (Some(op), _) => TerminalSite::Operation(op),
+                        (None, Some(cs)) => TerminalSite::Callsite(cs),
+                        (None, None) => TerminalSite::None,
+                    },
+                    op_kind,
+                    temp,
+                }
+            })
+            .collect()
+    }
+
+    /// Every record, in fact order.
     pub(crate) fn records(&self) -> &[TerminalRecord<'a>] {
         &self.records
     }

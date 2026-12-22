@@ -707,7 +707,7 @@ impl<'a> PendingCtx<'a> {
 /// run's target included) explain. That catches a cone fact with no edge
 /// behind it; it subtracts by table, so such a fact on a table a run also
 /// writes is still dropped (no such fact is known; on CDO the residue was empty
-/// for every routine, 4,694 checked).
+/// for every routine checked).
 pub(crate) struct RunCleanCones<'a> {
     /// The routines walked: they reach a checked run over `fwd`, have a
     /// summary and one row (a collided id's edges are read through one row
@@ -1018,7 +1018,7 @@ impl<'a> RunCleanCones<'a> {
             arm_tables.extend(out.tables.difference(&code).copied());
             out.tables = code;
         }
-        // The walk follows forward sites the cone does not (on CDO 140
+        // The walk follows forward sites the cone does not (on CDO some
         // routines' sites reach writes their cone leaves out): keep only the
         // cone's, so leaving the runs out can remove a write, never add one.
         let mut cone = Effects::default();

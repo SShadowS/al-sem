@@ -17,11 +17,11 @@
 //!
 //! | carried by `db_effects` | DO evidence | `cone_derived` |
 //! |---|---|---|
-//! | reads on TEMP tables | 77 009 of 222 483 memberships (34.6%) are `temp = known(true)`; `physical_table_reads` excludes every one | absent |
-//! | the full read verb set (`Get`/`Next`/`FindSet`/`CalcFields`/`IsEmpty`/`LockTable`/…) | 38 410 / 37 673 / 32 904 / 25 795 / 15 171 / 2 296 … | collapsed to one physical-read id set |
-//! | parameter-dependent temp state | 493 memberships | not modeled |
-//! | per-operation identity (`operation_id`) | 2 281 distinct | not carried |
-//! | `via` provenance | direct 2 281 / implicit-trigger 452 / event-subscriber 23 / inherited 219 727 | not carried |
+//! | reads on TEMP tables | 34.6% of the memberships are `temp = known(true)`; `physical_table_reads` excludes every one | absent |
+//! | the full read verb set (`Get`/`Next`/`FindSet`/`CalcFields`/`IsEmpty`/`LockTable`/…) | relative to `Get`: x1 / x0.98 / x0.86 / x0.67 / x0.39 / x0.06 … | collapsed to one physical-read id set |
+//! | parameter-dependent temp state | 0.2% of the memberships | not modeled |
+//! | per-operation identity (`operation_id`) | distinct ids, 1% as many as memberships | not carried |
+//! | `via` provenance | direct 1.0% / implicit-trigger 0.2% / event-subscriber 0.01% / inherited 98.8% | not carried |
 //!
 //! ## Three queries, very different support
 //!
@@ -53,8 +53,8 @@
 //! query built, so a test can see the full product was not made.
 //!
 //! U-global alone is not a feature and must not be rendered raw: on DO the
-//! per-table `routines_touching` cardinality has a **median of 377** of 3 685
-//! routines (top 1 051 / 955 / 885 / 681, excluding the `"unknown"` bucket).
+//! per-table `routines_touching` cardinality has a **median of 10%** of the
+//! routines (top 29% / 26% / 24% / 18%, excluding the `"unknown"` bucket).
 //! The scoping is what turns the substrate into an answer.
 //!
 //! ## Two design rules, held here so consumers cannot break them
@@ -90,7 +90,7 @@ use crate::engine::l4::scc::SccResult;
 /// record operation's target table could not be determined (`op.table_id` was
 /// `None`) — see that module's `base_intraprocedural_summary`. It is **NOT a
 /// table id**: it is the "effect is real, target unresolved" bucket, and on DO
-/// it is the LARGEST posting of all (1 334 of 3 685 routines).
+/// it is the LARGEST posting of all (36% of the routines).
 ///
 /// Consequences every surface must honour:
 ///
@@ -639,7 +639,7 @@ impl<'a> DbEffectQuery<'a> {
     /// **U-global.** Every routine in the workspace that touches `table_id`,
     /// ascending [`SolveIx`].
     ///
-    /// WORKSPACE-WIDE and unscoped: on DO the median answer is 377 routines.
+    /// WORKSPACE-WIDE and unscoped: on DO the median answer is 10% of the routines.
     /// Report the count and scope it (see [`Self::ancestors_touching`]) rather
     /// than rendering the list raw.
     pub fn routines_touching(&self, table_id: &str) -> Vec<SolveIx> {

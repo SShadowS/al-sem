@@ -27,25 +27,25 @@ sizings marked pre-arc).
 - [ ] **Make `alsem analyze` cross-app?** (recorded 2026-10-06, engine-switch S7). The
   program-backed cross-app model (`assemble_and_resolve_cross_app_program`) runs every
   detector over the workspace plus the dependencies it requires. On CDO it reports
-  79 d13, 71 d16 and 3 d17 findings that `alsem analyze` (single-app) can never
+  many d13 and d16 and a few d17 findings that `alsem analyze` (single-app) can never
   report; the CDO cross-app findings run peaks at ~6.0 GB (not compared with
   single-app analyze's peak). Owner
   decision, together with S8's world growth. Before turning it on, the detector
   limits below (S7.4 triage) need answers.
 - [ ] **Detector precision once dependency bodies are in view** (S7.4 triage,
   2026-10-06; all bindings verified correct, these are detector limits):
-  d43 (26 FP on CDO+DO): a subscriber that replaces Base App `Document Sending
+  d43 (most of the FPs on both private workspaces): a subscriber that replaces Base App `Document Sending
   Profile.Send` for one channel; the caller's skipped writes belong to channels that
-  profile cannot have. Table identity cannot see it. d35 (2 FP): a Commit on an
+  profile cannot have. Table identity cannot see it. d35 (a few FPs): a Commit on an
   inactive-app activation branch reached through `Page.Run` from a UI "start wizard"
-  hook with no transaction. d44 (2 FP): table 1518 reached through Base App
+  hook with no transaction. d44 (a few FPs): table 1518 reached through Base App
   `InstructionMgt`, which writes only for one Microsoft notification id. The
   per-finding triage is summarised in the S7.4 CHANGELOG entry.
 - [ ] **Cone propagation inside a dependency stops at the admitted edges** (S7.4).
   A dependency's own edges reach the cone only as R3a-4 intra-app edges (direct,
   resolved method, interface). `CODEUNIT.Run` inside a dependency, triggers, and an
   event raised in one dependency with a subscriber in another are not followed, so
-  real writes behind them are missed (the d44/d45 triage found five writes dropped
+  real writes behind them are missed (the d44/d45 triage found writes dropped
   "by luck" this way). Feeding every program edge to the cone grew CDO's r3a5
   projection from 329 MB to 9.8 GB. S8 decides the demand policy.
 - [ ] **`aldump --r3a5-cross-app-summary` on CDO is 1.39 GB** (S7.4; >2 GB before
@@ -77,10 +77,10 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 
 - [ ] **False-positive causes exposed by S8.6** (TLS-45: the blank-field rule is owned by
   ENG-13) (recorded 2026-10-07; triage
-  `s86-triage.md`, 43 new CDO/DO findings, all newly followed edges real).
+  `s86-triage.md`, the new CDO/DO findings, all newly followed edges real).
   - **Event subscribers that exit on an event argument.** `if ExtensionId <> GetAppId()
     then exit` and `case ObjectID of`. The raiser passes a FIELD value (a Guided
-    Experience item looked up by object id), not a literal. This explains all 12 d45
+    Experience item looked up by object id), not a literal. This explains all the d45
     false positives (Company Information, Email Connector Logo, My Notifications).
     Constant-argument guards cannot see it; it needs value tracking from the
     record the raiser read.
@@ -100,43 +100,43 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     Fixable by tracking a field left blank after `Init()` across calls (through
     `Codeunit.Run(.., Rec)` into the `OnRun` record), but only the `Init()` path:
     `Restart()` on an existing entry also needs foreign-key reasoning. Explains
-    4 findings.
+    a few findings.
     **Re-measured 2026-11-10 (ENG-01, master `71c56ee8`, CDO baseline, default cross-app
     `analyze`):** the population is now these d44 findings on table 471 (Job Queue Category):
-    - **Confirmed, workspace (`--scope primary`): 1.** `2ff4764a478e59cf`: "CDO Telemetry"
+    - **Confirmed, workspace (`--scope primary`).** `2ff4764a478e59cf`: "CDO Telemetry"
       and System Initialization both subscribe to `OnCompanyOpenCompleted`. `alsem explain
       --writes-table 471` gives CDO Telemetry one piece of evidence: `QueueUpload` →
       `Init()` → `Codeunit.Run("Job Queue - Enqueue", ..)` → `CheckAndCreateCategory`. The
       engine already does not credit the `Restart()` branch with a 471 write. Dropping that
       writer leaves one subscriber, so the finding goes.
-    - **Confirmed, Base App (`--scope all` only): 2.** `539db450524a0f9b` (O365 Sync.
+    - **Confirmed, Base App (`--scope all` only).** `539db450524a0f9b` (O365 Sync.
       Management `SetupContactSyncJobQueue`): the `Init()` is one call deeper, inside
       `InitRecurringJob`. `58d2fd25e7b7a3cc` (OCR - Sync Master Data `OnAfterModifyVendor`):
       `CreateNewJob` uses a fresh local record with no `Init()` at all. The other
       subscriber of each (Graph Mgt `ApiSetup`; Workflow Event Handling) was not traced.
-    - **Not this cause: 2.** `8e19eb42226cfdc1` (IC Data Exchange API) sets a real category
+    - **Not this cause.** `8e19eb42226cfdc1` (IC Data Exchange API) sets a real category
       code: a true positive. `2815117b8bb13e7f` (CDS/CRM `OnAfterUncoupleRecord`) writes 471
       through `ScheduleUncoupling` with the category 'BCI INTEG', on a branch that the
       literal `RemoveCoupling(.., false)` turns off. That is the constant-argument cause
       above, not this one.
-    - **Unverifiable: the original 4.** `s86-triage.md` was never committed, and there is
+    - **Unverifiable: the original ones.** `s86-triage.md` was never committed, and there is
       no DO workspace in the kraken container.
     No subscriber of `OnBeforeEnqueueJobQueueEntry` (a `var` record that could set the
     category) exists in CDO, Base App or System App. A rule must cover three shapes: an
     explicit `Init()`, an `Init()` inside a method on the record, and a fresh local
     record.
     **Wake:** build the rule when the confirmed population reaches 3 or more, or when a DO
-    workspace confirms the original 4. As of 2026-11-10 it is 3 (1 workspace + 2 Base App),
-    which meets the bar; only 1 of the 3 is a default (`--scope primary`) finding.
+    workspace confirms the original ones. As of 2026-11-10 it meets the bar, counting the
+    Base App ones; most of them are not default (`--scope primary`) findings.
   - **d45 is OPT-IN since 2026-10-07** because of these causes. The first one
-    (an argument read from a database row) explains 12 of its 16 S8.6 findings,
+    (an argument read from a database row) explains three quarters of its S8.6 findings,
     and no sound static rule decides it. Wake: a data-model fact source, for
     example "rows of table T are only inserted by app A with field F =
     ModuleInfo.Id", or a measured d45 rate under 30% on a new sample.
 
-- [ ] **d8 after S8 gap 3: 9 findings each on CDO and DO, causes still open** (TLS-45:
+- [ ] **d8 after S8 gap 3: findings left on both private workspaces, causes still open** (TLS-45:
   `pending_writes` is `src/engine/l5/pending_writes.rs`; still may-commit only) (recorded
-  2026-10-07; triage `g3-d8-triage.md` of the 28 pre-fix survivors). The real ones
+  2026-10-07; triage `g3-d8-triage.md` of the pre-fix survivors). The real ones
   are small intended Commits (setup wizard Finish, send-code migration batches,
   `LogUsage`). The open false-positive causes are listed below.
   - **Guards on local values derived from parameters.** `IsEmailPreview := not
@@ -196,8 +196,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   with S8" is a stale wake: S8 landed with no decision recorded) (recorded
   2026-10-06, engine-switch S3.6). Two detector decisions, both changing findings, kept
   out of the switch so its steps move resolution only:
-  - A record operation on a dependency table whose trigger exists (44 routes on CDO, 46
-    on DO) gets no edge and no uncertainty, as under L3. Its target and body state are
+  - A record operation on a dependency table whose trigger exists (seen on CDO and
+    DO) gets no edge and no uncertainty, as under L3. Its target and body state are
     kept in `ResolvedCalls::external_targets` under the operation's id. Should it make
     the routine uncertain ("external-target"), as a call into a dependency does? Decide
     with S8 (dependency bodies), when such a trigger can be analysed instead.
@@ -232,7 +232,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     implemented in S8.
   - **d38 on dependency events.** d38 (subscriber to an obsolete event) reads the
     publisher from `routine_by_id`, so a subscription to an obsolete Base App event is
-    `noPublisherRoutine` (93 on CDO). Flagging it needs the dependency publisher's
+    `noPublisherRoutine` (common on CDO). Flagging it needs the dependency publisher's
     `Obsolete` attribute on `EventSymbol` (or the registry). Measure the population
     first.
   - **`isolated` for dependency publishers** is `None` on their `EventSymbol` (not read
@@ -330,13 +330,13 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     entry.
 - [x] **CDO L4 frozen digest re-freeze** — DONE 2026-07-25 (task-3 fix wave,
   review I-2). `tests/l4-summary-baseline/cdo-whole-program-digest.txt` moved
-  `d3fc4f0e…` → `d9eac0c7…` (3685 → 4842 routines) as a consequence of task 3's
+  `d3fc4f0e…` → `d9eac0c7…` (x1.31 routines) as a consequence of task 3's
   enclosing-member discriminator. It was NOT blind-regenerated: disabling that one
   conditional key-part append, with the rest of the tree unchanged, reproduces the
   OLD digest byte for byte — an exact single-variable attribution, stronger than
   the masked-diff method the committed goldens needed. Full evidence table
-  (population decomposition 3231 unchanged / 454 replaced / 1611 minted, the
-  +1157 matching `detector_context.rs`'s independently-measured figure, zero
+  (population decomposition: 88 % of the old ids unchanged, 12 % replaced, the
+  net growth matching `detector_context.rs`'s independently-measured figure, zero
   shape or value-domain movement) is in
   `tests/l4-summary-baseline/README.md`'s re-freeze log — **add an entry there
   for every future re-freeze; the independent oracle behind this baseline was
@@ -503,9 +503,9 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   the whole run**) › `resolve_full` 535.6 › `snapshot_build` 458.8 › `ctx_drop`
   248.7 › `dep_layer` 141.9 › `assemble_graph` 116.4. On 8020 it is 10.8 % and the
   ORDER INVERTS: `resolve_full` 1,838.4 leads, `dep_layer` is zero.
-  **The two corpora have opposite shapes — this was never one lever.** DO has 551
+  **The two corpora have opposite shapes — this was never one lever.** DO has far fewer
   primary `.al` files and **11 dependency `.app` packages**; 8020 has 8,020 files
-  and none. `parse_snapshot` parses every source-bearing app including deps, and
+  and no package. `parse_snapshot` parses every source-bearing app including deps, and
   BC 24+ `.app`s ship embedded source, so ~**95 % of DO's preflight parse is
   dependency source re-parsed from scratch on every run**.
   **The ceiling is in not redoing the work, not in making it faster** — the
@@ -577,7 +577,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     would serve a stale verdict after any edit. The house pattern is
     `src/snapshot/cache.rs`, a live content-addressed cache (blake3 of the whole
     `.app`) that already caches dep source EXTRACTION across runs; what repeats is
-    the ~11,600-file PARSE of that text.
+    the PARSE of that text.
   - **Two open questions gate the dep-parse lever** (design pointers in
     `docs/superpowers/notes/2026-08-01-preflight-cache-pointers.md`): (Q1) the
     preflight's `unknown` is primary-scoped but `coverage_holds`/`recovered_files`
@@ -928,7 +928,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   finding M-3, fix wave⟩ Promoted out of the CLOSED `compute_routine_id` entry
   below — a reader scanning this section for open work used to meet a closed item
   first, with the genuinely-open residual buried as one of its sub-paragraphs. The
-  member-discriminator fold that entry describes (closing DO's 262 collision
+  member-discriminator fold that entry describes (closing DO's collision
   groups to 0 and 8020's 3,058 to 15) leaves two shapes a FLAT enclosing-member
   string cannot separate: **13 XMLport same-name `fieldelement` members at
   different nesting paths** — a flat member name cannot separate a nested XMLport
@@ -983,10 +983,10 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 
   | corpus | routines | collision groups | routines erased by the collapse |
   |---|---:|---:|---:|
-  | DO (`DocumentOutput/Cloud`) | 4 842 | 262 | **1 157 (23.9 %)** |
+  | the live private workspace | - | - | **23.9 %** |
   | 8020 (BC Base App) | 100 941 | 3 058 | **16 906 (16.7 %)** |
 
-  Largest group: 17 routines on one id (DO), 100 (8020). Every colliding
+  Largest group: 100 routines on one id (8020), far fewer on the other. Every colliding
   routine is a member trigger; 98 % of groups carry real call graph.
   `enclosing_member` is already in the model at every `compute_routine_id`
   call site and closes DO to **0** residual groups, 8020 to 15 groups / 19
@@ -1001,8 +1001,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   (`build_detector_context_cross_app` reads with `get()` and never had the
   accident, which is what identified the drain as an accident rather than a
   decision.) The builder now skips the later occurrence instead; `forget` is
-  deleted. Measured on DO: **+4 `d8-commit-in-transaction` findings, −1
-  `d9-transaction-span-summary`, 20 findings changed in place** — see
+  deleted. Measured on DO: **a few more `d8-commit-in-transaction` findings, one fewer
+  `d9-transaction-span-summary`, under one finding in a hundred changed in place** — see
   `.superpowers/sdd/task-1-report.md`. Zero golden movement.
 
   **DONE (T3, 2026-07-25): the INTERNAL id schema is fixed.**
@@ -1012,7 +1012,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   dependency-ABI routine (the dep projection passes `None`) keep byte-identical
   ids and the cross-app join stays symmetric by construction. The id's SHAPE is
   unchanged — `routine_id_shape_is_two_parts_with_64_hex_regardless_of_member`
-  pins it independently of its content. Measured closure: **DO 262 collision
+  pins it independently of its content. Measured closure: **DO collision
   groups → 0; 8020 3 058 → 15 groups / 19 routines (0.019 %)**, the residual
   being 13 XMLport same-name `fieldelement` members at different nesting paths
   (wake condition for a path-qualified member, if a consumer ever needs one)
@@ -1022,8 +1022,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   (6-part + lowercased member), every masked run in `{modelInstanceId}/`
   position; no fact content or fingerprint moved. (`git diff --stat -- tests/`
   says 22: it also counts 2 hand-edited `tests/l2_ir/*.rs` sources.) DO
-  findings 2 387 → 2 369: −14 d34 / −3 d45 / −3 d8 / −2 d9 (cone shrink, the
-  predicted direction — cross-body splices removed) and +3 d1 / +1 d3
+  findings fell 0.8 %: fewer d34 (most of the fall), d45, d8 and d9 (cone shrink, the
+  predicted direction — cross-body splices removed) and a few more d1 and d3
   (previously unaddressable sibling BODIES becoming real routines). See
   `.superpowers/sdd/task-3-report.md`.
 
@@ -1039,11 +1039,11 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   `stable_sub_id`'s two-part split and `DepIdStabilizer`, moving EVERY
   fingerprint in the product), pinned independently of its content by
   `stable_routine_id_shape_is_object_plus_64_hex_regardless_of_member`.
-  Measured on DO: **71 of 2 369 findings (3.00 %) get a new fingerprint and
-  2 295 of 2 362 baseline fingerprints (97.16 %) still match** — against the
-  scoping doc's 81/2 384 (3.4 %) prediction, made before T1/T3 moved the
+  Measured on the live private workspace: **3.00 % of findings get a new fingerprint and
+  97.16 % of baseline fingerprints still match** — against the
+  scoping doc's 3.4 % prediction, made before T1/T3 moved the
   population. **Zero findings appeared or disappeared**; every detector count is
-  identical. **Duplicate-fingerprint excess 7 → 3**, closing all four
+  identical. **Duplicate-fingerprint excess more than halved**, closing all the
   sibling-`OnAction` groups (including `b2d1b142f0577a38` and
   `47500c86760f3f93`). 50 goldens moved, every one explained order-insensitively
   by the stable-id substitution (42) or by it plus the 4 intended fingerprint
@@ -1066,13 +1066,13 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   files every sibling's out-edges under the one shared `from` key, so the cone
   walk consumes their union — `(last sibling's direct facts) ∪ (cone over the
   union of ALL siblings' callees)`, an over-approximation. This explained why
-  the +4 d8 findings above were genuine rather than accidental (their manager
+  the added d8 findings above were genuine rather than accidental (their manager
   qualification rode the union) and predicted the direction of the
   member-discriminator fix's own diff: de-colliding ids SHRINKS each sibling's
-  cone back to its own callees, so some of those +4 d8 findings would disappear
+  cone back to its own callees, so some of those d8 findings would disappear
   again if a manager's `writes_physical_tables_count_of >= 3` was only met by
   the union — expected movement, not a regression.
-  **T3 CONFIRMED that prediction exactly**: 3 of the d8 findings went away,
+  **T3 CONFIRMED that prediction exactly**: most of those d8 findings went away,
   including the `CDO Move Logs` one this entry called out by hand (it anchored
   on line 212, `UpdateStatusAction`'s trigger, while its `Commit()` sits at line
   188 in the sibling `StartmovinglogsAction` — `routine_by_id` had resolved the
@@ -1087,9 +1087,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   `d55/{routine.id}/{loop_info.id}` while the finding `id` additionally carries
   `/cs{n}`. Measured on DO (2026-07-25, after T4 closed every id-collision
   duplicate): this is now the **entire** remaining duplicate-fingerprint
-  population — 2 groups / 3 excess, `CDO Payment Link Handler.al:43,51`
-  (`/cs9`, `/cs18`) and `CDOEMailJob.Table.al:254,257,464`
-  (`/cs6`, `/cs7`, `/cs86`), each group inside a single routine with a single
+  population — for example in a payment link codeunit
+  and an e-mail job table, each group inside a single routine with a single
   internal id. **Not an id defect** — the ids are correct and distinct; the
   detector's key is coarser than its findings. Two coherent fixes: include the
   callsite in the key (one finding per publish site, distinct fingerprints), or
@@ -1098,19 +1097,19 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   d55 finding silently suppressed a second publish in the same loop, or the next
   deliberate fingerprint-moving change (piggyback — the cost is the same class as
   T4's 3 %).
-- [x] **Preflight shared parse — RE-SIZED 2026-07-31 to ~54 ms; effectively dead.**
+- [x] **Preflight shared parse — RE-SIZED 2026-07-31 to under 0.1 s; effectively dead.**
   CLOSED 2026-11-13 (TLS-45): obsolete; L3 is gone, so `analyze` parses once through the
   program context and there is no second parse to share.
   ⟨`docs/2026-07-31-preflight-census.md`⟩ The premise below is CONFIRMED (deps parse
   once, so only the primary app's parse is duplicated) but the sizing was three
-  orders out. 8020 parses 8,020 files in 786.4 ms = **0.098 ms/file**, so DO's 551
-  primary files are **~54 ms**, not a "sub-second saving". The dep-source parse —
+  orders out. 8020 parses 8,020 files in 786.4 ms = **0.098 ms/file**, so the live private
+  workspace's primary files are **under 0.1 s**, not a "sub-second saving". The dep-source parse —
   ~95 % of DO's 1,139 ms `preflight.parse_snapshot` — is NOT duplicated and is not
   reachable by sharing a parse; it is reachable by CACHING one (see the Track B
   preflight entry). Do not build this; build the cache. Original text: measured
   2026-07-17: duplicated work is the PRIMARY
-  app's parse only (deps parse once in the fresh pass); on DO that's 407 files of a
-  dep-dominated 4.8 s resolve → sub-second saving. Live BOM divergence (DO has 4
+  app's parse only (deps parse once in the fresh pass); there that's a small part of a
+  dep-dominated 4.8 s resolve → sub-second saving. Live BOM divergence (it has a few
   BOM-carrying `.al` files; snapshot keeps BOM, L3 strips) makes naive sharing
   behavior-changing. Investigation: `.superpowers/sdd/shared-parse-investigation.md`.
   **Wake:** analyze latency becomes user-facing pain, dep-parse caching lands, or BOM
@@ -1127,7 +1126,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   fixed by #83 (2.0.2): every id takes the object key (`ir_object_key`). Residual: an object
   with an empty name, and a table whose number does not parse. Original item: `o.id.unwrap_or(0)`
   (`src/engine/l2/l2_workspace.rs:355/414/593`) gives every Interface/ControlAddIn in
-  an app the id `{guid}/{type}/0`. Harness symptom fixed; harm latent (DO: 5
+  an app the id `{guid}/{type}/0`. Harness symptom fixed; harm latent (DO: its
   interfaces share one id, zero shared routine names → no routine-id collapse
   observed). Fix is a stable-id earthquake (fingerprints/baselines/digests/cache).
   **Wake:** two same-app number-less objects sharing a routine name, a misattributed
@@ -1171,7 +1170,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 - [x] condition_references consumer audit — CLEAN, no consumer bitten
   (`.superpowers/sdd/condref-audit-report.md`)
 - [x] d56 re-promotion OPT-IN → DEFAULT via keyRemappedClone analysis (`752a496`;
-  DO: 0 findings, both real key-remap sites verified excluded)
+  DO: no findings, the real key-remap sites verified excluded)
 - [x] MERGE-TIME CRLF re-materialization on master (552 files; detection law: use
   `file`/`od`, never grep — MSYS grep strips CR)
 - [x] Stale-section corrections: deep-review T0-T4 ALL merged long ago (T2 `542740e`,
@@ -1182,7 +1181,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 2026-07-17, preflight-fresh-coverage arc (`d14cf84`):
 - [x] §1 preflight fix — analyze preflight re-keyed to the fresh resolver
   (FreshCoverage + could-not-verify state + fail-closed hole + empty-ABI exemption);
-  DO warning gone, totalFindings 2307 exact, north-star SHA byte-identical
+  DO warning gone, totalFindings unchanged, north-star SHA byte-identical
 
 2026-07-16/17, BCQuality detector wave (`8bb9756`):
 - [x] 13 detectors d52–d64 + `bcquality` preset; FP triage on DO; root-cause fixes for

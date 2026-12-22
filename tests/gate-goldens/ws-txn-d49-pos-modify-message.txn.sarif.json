@@ -66,6 +66,13 @@
               }
             },
             {
+              "id": "d10-key-unknown",
+              "name": "SelfModifyingLoopKeyUnknown",
+              "shortDescription": {
+                "text": "Loop changes its own record; the key it walks is not known"
+              }
+            },
+            {
               "id": "d10-self-modifying-loop",
               "name": "SelfModifyingLoop",
               "shortDescription": {

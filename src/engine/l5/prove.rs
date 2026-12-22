@@ -216,6 +216,9 @@ pub struct ProveObligations {
     /// ignores them or makes them an error), which a commit answer names
     /// with why. From the entry.
     pub(crate) suppressed_commits: Vec<crate::engine::l5::digest::SuppressedCommit>,
+    /// ENG-762: the places only a configured dispatch reaches, of every effect. From the entry;
+    /// an answer states the question's ([`places_asked`]).
+    pub(crate) arm_places: crate::engine::l5::arm_places::ArmPlaces,
     /// B7 review: a `no` or `unknown` that left out an error caught by a
     /// trap, where a checked `Codeunit.Run` with no write pending within the
     /// root may be the trap: it holds only if the root's own callers have
@@ -240,8 +243,12 @@ pub(crate) struct EventsRaised {
     pub table_events: bool,
     /// Live explicit event publications.
     pub publications: usize,
-    /// Live page opens (the platform page events).
+    /// Live page opens (the platform page events), and window-opening calls whose kind is not known.
     pub pages: usize,
+    /// ENG-876: live report runs.
+    pub reports: usize,
+    /// Those of them that show, or may show, a request page.
+    pub request_pages: usize,
     /// ENG-06: a record operation that may hold any table, kept closed because
     /// no loaded table could run anything there
     /// (`UnresolvedCone::any_table_loaded_only`): its triggers too are the
@@ -251,7 +258,9 @@ pub(crate) struct EventsRaised {
 
 impl EventsRaised {
     /// `table events of its record operations, 2 event publications, 1
-    /// page opened`.
+    /// page opened (what a user then does on it is not followed)`: a page run
+    /// reaches what opening the page runs, not its actions, validations and
+    /// record changes, nor the subscribers of their events (ENG-837).
     fn words(&self) -> String {
         use crate::engine::l5::routine_rollup::plural;
         let mut parts = Vec::new();
@@ -273,7 +282,19 @@ impl EventsRaised {
             ));
         }
         if self.pages > 0 {
-            parts.push(format!("{} opened", plural(self.pages, "page", "pages")));
+            parts.push(format!(
+                "{} opened (what a user then does on {} is not followed)",
+                plural(self.pages, "page", "pages"),
+                if self.pages == 1 { "it" } else { "them" }
+            ));
+        }
+        if self.reports > 0 {
+            let runs = plural(self.reports, "report run", "report runs");
+            parts.push(if self.request_pages > 0 {
+                format!("{runs} (what a user then does on a request page is not followed)")
+            } else {
+                runs
+            });
         }
         parts.join(", ")
     }
@@ -292,7 +313,24 @@ impl ProveObligations {
             None
         }
     }
+
+    /// The JSON `assumptions` of the answer: [`Self::assumption`], and
+    /// [`PAGE_USER_ACTIONS`] exactly where the text says it
+    /// ([`EventsRaised::words`]). Empty when it assumes nothing.
+    fn assumption_labels(&self) -> Vec<&'static str> {
+        let page = self.relies_on_loaded_subscribers
+            && self
+                .events_raised
+                .is_some_and(|e| e.pages + e.request_pages > 0);
+        self.assumption()
+            .into_iter()
+            .chain(page.then_some(PAGE_USER_ACTIONS))
+            .collect()
+    }
 }
+
+/// The answer follows what opening a page runs, not what a user then does on it.
+const PAGE_USER_ACTIONS: &str = "page-user-actions-not-followed";
 
 /// Effects that raise an event any app may subscribe to: an explicit event
 /// publication, and opening a page (the platform page events). Table events
@@ -320,22 +358,35 @@ fn events_raised(
     entry: &DigestEntryFull,
     cone: ConeEvents,
 ) -> Option<EventsRaised> {
-    let live = |ty: &str| {
+    use crate::engine::l5::ui_call::{RequestPage, WindowCall};
+    let live = |ty: &'static str| {
         entry
             .effects
             .iter()
-            .filter(|e| !e.literal_unreachable && e.effect_type == ty)
+            .filter(move |e| !e.literal_unreachable && e.effect_type == ty)
+    };
+    // ENG-876: a `StrMenu` opens no page: it raises no event.
+    let windows = |report: bool| {
+        live("UI_WINDOW_OPEN")
+            .filter(|e| e.window != Some(WindowCall::StrMenu))
+            .filter(|e| matches!(e.window, Some(WindowCall::Report(_))) == report)
             .count()
     };
     debug_assert_eq!(SUBSCRIBABLE_EFFECTS, ["EVENT_PUBLISH", "UI_WINDOW_OPEN"]);
     let raised = EventsRaised {
         table_events: cone.fires_table_events,
-        publications: live("EVENT_PUBLISH"),
-        pages: live("UI_WINDOW_OPEN"),
+        publications: live("EVENT_PUBLISH").count(),
+        pages: windows(false),
+        reports: windows(true),
+        request_pages: live("UI_WINDOW_OPEN")
+            .filter(|e| matches!(e.window, Some(WindowCall::Report(p)) if p != RequestPage::Off))
+            .count(),
         any_table_ops: cone.any_table_loaded_only,
     };
     (result.answer == ProveAnswer::No
-        && (raised.table_events || raised.any_table_ops || raised.publications + raised.pages > 0))
+        && (raised.table_events
+            || raised.any_table_ops
+            || raised.publications + raised.pages + raised.reports > 0))
         .then_some(raised)
 }
 
@@ -518,6 +569,7 @@ fn compute_obligations(
         events_raised: None,
         universe: String::new(),
         suppressed_commits: entry.suppressed_commits.clone(),
+        arm_places: entry.arm_places.clone(),
         trap_assumes_clean_entry: false,
         trap_assumes_normal_commit: false,
         try_root_refusal: entry.try_root_refusal,
@@ -1037,20 +1089,45 @@ fn conditional_matches(
     c: &crate::engine::l5::digest::ConditionalEffect,
     question: &ProveQuestion,
 ) -> bool {
-    let named =
-        |q: &str| name_or_id_matches(c.resource_display.as_deref(), c.resource_id.as_deref(), q);
+    is_asked(
+        c.effect_type,
+        c.resource_id.as_deref(),
+        c.resource_display.as_deref(),
+        question,
+    )
+}
+
+/// [`conditional_matches`] of an effect by its type and resource.
+fn is_asked(ty: &str, id: Option<&str>, display: Option<&str>, question: &ProveQuestion) -> bool {
+    let named = |q: &str| name_or_id_matches(display, id, q);
     match question {
-        ProveQuestion::MayCommit | ProveQuestion::CommitsOnSuccessPath => c.effect_type == "COMMIT",
+        ProveQuestion::MayCommit | ProveQuestion::CommitsOnSuccessPath => ty == "COMMIT",
         ProveQuestion::WritesTable { table } => {
             // One with no table may write any (a code row's `unknown-table-write`).
-            DB_WRITE_TYPES.contains(&c.effect_type) && (c.resource_id.is_none() || named(table))
+            DB_WRITE_TYPES.contains(&ty) && (id.is_none() || named(table))
         }
-        ProveQuestion::PublishesEvent { event } => c.effect_type == "EVENT_PUBLISH" && named(event),
-        ProveQuestion::ReachesUi => UI_TYPES.contains(&c.effect_type),
-        ProveQuestion::ThrowsError => {
-            matches!(c.effect_type, "ERROR_THROW" | "ERROR_IMPLICIT")
-        }
+        ProveQuestion::PublishesEvent { event } => ty == "EVENT_PUBLISH" && named(event),
+        ProveQuestion::ReachesUi => UI_TYPES.contains(&ty),
+        ProveQuestion::ThrowsError => matches!(ty, "ERROR_THROW" | "ERROR_IMPLICIT"),
     }
+}
+
+/// ENG-762: the places of the question's effects only a configured dispatch reaches, whatever
+/// the answer: a `yes` by code says nothing of them otherwise.
+fn places_asked(
+    question: &str,
+    o: &ProveObligations,
+) -> Option<crate::engine::l5::arm_places::ArmPlaces> {
+    let q = parse_question(question)?;
+    let p = o.arm_places.only(|e| {
+        is_asked(
+            e.effect_type,
+            e.resource_id.as_deref(),
+            e.resource_display.as_deref(),
+            &q,
+        )
+    });
+    (!p.is_empty()).then_some(p)
 }
 
 /// ENG-762 stage (e), plan F1 and rule A: one blocker per conditional row matching
@@ -1654,8 +1731,9 @@ pub(crate) fn table_answer_value(table: &str, a: &TableAnswer) -> serde_json::Va
         "evidence": r.evidence.as_ref().map_or(0, Vec::len),
         "blockedBy": r.blocked_by.as_ref().map_or_else(Vec::new, |b| b.iter().map(blocker_to_value).collect()),
     });
-    if let Some(label) = r.obligations.assumption() {
-        v["assumptions"] = serde_json::json!([label]);
+    let labels = r.obligations.assumption_labels();
+    if !labels.is_empty() {
+        v["assumptions"] = serde_json::json!(labels);
     }
     v
 }
@@ -1993,6 +2071,10 @@ pub(crate) fn trap_value(eff: &DigestEffectFull) -> Option<serde_json::Value> {
     if let Some(l) = at.line {
         m.insert("line".into(), shown(l).into());
     }
+    // ENG-762 (additive): the verdict holds on code routes only.
+    if escapes_by_arm(eff) {
+        m.insert("escapesThroughConfiguredDispatch".into(), true.into());
+    }
     Some(serde_json::Value::Object(m))
 }
 
@@ -2027,11 +2109,14 @@ fn caught_count(effects: &[DigestEffectFull], types: &[&str]) -> usize {
 /// `None` when there is none.
 pub(crate) fn caught_line(effects: &[DigestEffectFull], types: &[&str]) -> Option<String> {
     use crate::engine::l5::traps::TrapKind;
+    // ENG-762: what holds on code routes only is no "every route": a line of its own.
+    let (by_arm, caught): (Vec<&DigestEffectFull>, Vec<&DigestEffectFull>) =
+        caught_rows(effects, types).partition(|e| escapes_by_arm(e));
     // ENG-22: a checked run's own error with no write pending at the run is
     // not raised at all, which is no trap catching it: a line of its own.
-    let (unraised, caught): (Vec<&DigestEffectFull>, Vec<&DigestEffectFull>) =
-        caught_rows(effects, types)
-            .partition(|e| caught_at(e).is_some_and(|a| a.kind == TrapKind::RunCheck));
+    let (unraised, caught): (Vec<&DigestEffectFull>, Vec<&DigestEffectFull>) = caught
+        .into_iter()
+        .partition(|e| caught_at(e).is_some_and(|a| a.kind == TrapKind::RunCheck));
     // ENG-10: so is a try call's refusal error when nothing inside it may be
     // refused.
     let (unrefused, caught): (Vec<&DigestEffectFull>, Vec<&DigestEffectFull>) = caught
@@ -2042,6 +2127,16 @@ pub(crate) fn caught_line(effects: &[DigestEffectFull], types: &[&str]) -> Optio
             .unwrap_or_else(|| "no position kept".to_string())
     };
     let mut lines: Vec<String> = Vec::new();
+    if let Some(first) = by_arm.first() {
+        lines.push(format!(
+            "  may escape {}: {} (first: {} at {}, on every code route held by the {}); not counted",
+            crate::engine::l5::routine_rollup::ONLY_CONFIGURED,
+            crate::engine::l5::routine_rollup::plural(by_arm.len(), "error site", "error sites"),
+            first.effect_type,
+            site(first),
+            caught_at(first)?.words()
+        ));
+    }
     if let Some(first) = caught.first() {
         let at = caught_at(first)?;
         lines.push(format!(
@@ -2090,6 +2185,12 @@ pub(crate) fn caught_at(
         crate::engine::l5::literal_reach::TrapVerdict::Caught(at) => Some(at),
         _ => None,
     }
+}
+
+/// ENG-762: an error row caught on every code route that may leave the root through a
+/// configured dispatch (`FlowNotes::escapes_by_arm`).
+pub(crate) fn escapes_by_arm(eff: &DigestEffectFull) -> bool {
+    eff.flow_notes.as_deref().is_some_and(|n| n.escapes_by_arm)
 }
 
 /// The witness prove prints for a group row: with a `writes-table`
@@ -2728,11 +2829,18 @@ pub fn project_prove_document(args: ProveDocumentArgs<'_>) -> String {
             ),
         );
     }
+    // ENG-762 (additive); a filtered answer's are its slice's own (`armSites`).
+    if slice.is_none()
+        && let Some(p) = places_asked(question, &prove_result.obligations)
+    {
+        result_obj.insert("conditionalPlaces".into(), p.json(true));
+    }
     // G24/G29: the label a KB needs for an answer that holds only in a world
     // beyond the open one.
     let o = &prove_result.obligations;
-    if let Some(label) = o.assumption() {
-        result_obj.insert("assumptions".into(), serde_json::json!([label]));
+    let labels = o.assumption_labels();
+    if !labels.is_empty() {
+        result_obj.insert("assumptions".into(), serde_json::json!(labels));
     }
     // r3 E2 (additive): the publishers whose loaded subscribers keep a value
     // the evidence (or the answer) rests on, with the subscribers considered.
@@ -3635,6 +3743,13 @@ pub fn format_prove_human(
     // and the first one placed (they are no evidence).
     if let Some(line) = caught_line(effects, caught_types(question)) {
         lines.push(line);
+    }
+    if let Some(p) = paths
+        && let Some(places) = places_asked(question, &prove_result.obligations)
+    {
+        lines.extend(crate::engine::l5::routine_rollup::place_lines(
+            &places, p.cx, true, "",
+        ));
     }
 
     // Round 2 G17: on `throws-error`, the root's own TryFunction
@@ -4552,6 +4667,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             events_raised: None,
             universe: String::new(),
             suppressed_commits: Vec::new(),
+            arm_places: Default::default(),
             trap_assumes_clean_entry: false,
             trap_assumes_normal_commit: false,
             try_root_refusal: false,
@@ -5995,6 +6111,7 @@ mod tests {
             suppressed_commits: Vec::new(),
             try_root_refusal: false,
             conditional: Vec::new(),
+            arm_places: Default::default(),
         }
     }
 
@@ -6073,6 +6190,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6149,6 +6267,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: dead,
             crossing: None,
             flow_notes: None,
@@ -6337,6 +6456,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6403,6 +6523,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6541,6 +6662,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6596,6 +6718,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,

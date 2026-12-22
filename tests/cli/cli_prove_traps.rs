@@ -608,7 +608,7 @@ fn error_collection_is_stated_and_the_error_kept() {
 
 /// Errors beyond a call into dependency code are one boundary group per
 /// crossing (cross-app mode): the group is caught when every route to its
-/// crossing crosses a trap. CDO's `SendQueue` had 67 such groups behind its
+/// crossing crosses a trap. CDO's `SendQueue` had many such groups behind its
 /// checked `Codeunit.Run`.
 const DEP_TRAP_AL: &str = r#"codeunit 50190 "Ws Trap Runner"
 {

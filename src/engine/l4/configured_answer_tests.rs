@@ -391,6 +391,250 @@ fn a_write_only_through_an_arm_is_never_no() {
     assert_conditional(&v, "writes-table");
 }
 
+/// Buttons that hand a document to `Handle`, which queues it or calls the dispatcher.
+const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
+{
+    procedure QueueNow()
+    begin
+        Handle(true);
+    end;
+
+    procedure QueueOn()
+    begin
+        PassOn(true);
+    end;
+
+    procedure SendNow()
+    begin
+        PassOn(false);
+    end;
+
+    procedure Asked()
+    var
+        UseQueue: Boolean;
+    begin
+        UseQueue := true;
+        Ask(UseQueue);
+        Handle(UseQueue);
+    end;
+
+    procedure SetAgain()
+    begin
+        Overrule(true);
+    end;
+
+    local procedure Overrule(UseQueue: Boolean)
+    begin
+        UseQueue := false;
+        Handle(UseQueue);
+    end;
+
+    local procedure Ask(var UseQueue: Boolean)
+    begin
+        UseQueue := false;
+    end;
+
+    procedure EachOne()
+    var
+        Flags: List of [Boolean];
+    begin
+        InEach(true, Flags);
+    end;
+
+    local procedure InEach(UseQueue: Boolean; Flags: List of [Boolean])
+    begin
+        foreach UseQueue in Flags do
+            Handle(UseQueue);
+    end;
+
+    procedure Counted()
+    begin
+        InFor(true);
+    end;
+
+    local procedure InFor(UseQueue: Boolean)
+    begin
+        for UseQueue := false to true do
+            Handle(UseQueue);
+    end;
+
+    procedure Evaluated()
+    begin
+        ByEvaluate(true);
+    end;
+
+    local procedure ByEvaluate(UseQueue: Boolean)
+    begin
+        if Evaluate(UseQueue, 'false') then
+            Handle(UseQueue);
+    end;
+
+    procedure Cleared()
+    begin
+        ByClear(true);
+    end;
+
+    local procedure ByClear(UseQueue: Boolean)
+    begin
+        Clear(UseQueue);
+        Handle(UseQueue);
+    end;
+
+    procedure Listed()
+    var
+        Flags: List of [Boolean];
+    begin
+        FromList(true, Flags);
+    end;
+
+    local procedure FromList(UseQueue: Boolean; Flags: List of [Boolean])
+    begin
+        if Flags.Get(1, UseQueue) then
+            Handle(UseQueue);
+    end;
+
+    procedure Looked()
+    var
+        Flags: Dictionary of [Integer, Boolean];
+    begin
+        FromDictionary(true, Flags);
+    end;
+
+    local procedure FromDictionary(UseQueue: Boolean; Flags: Dictionary of [Integer, Boolean])
+    begin
+        if Flags.Get(1, UseQueue) then
+            Handle(UseQueue);
+    end;
+
+    procedure Streamed()
+    var
+        S: InStream;
+    begin
+        FromStream(true, S);
+    end;
+
+    local procedure FromStream(UseQueue: Boolean; S: InStream)
+    begin
+        S.Read(UseQueue);
+        Handle(UseQueue);
+    end;
+
+    procedure EachWrites()
+    var
+        Flags: List of [Boolean];
+    begin
+        WriteEach(true, Flags);
+    end;
+
+    local procedure WriteEach(Quiet: Boolean; Flags: List of [Boolean])
+    begin
+        foreach Quiet in Flags do
+            WriteUnless(Quiet);
+    end;
+
+    procedure CountWrites()
+    begin
+        WriteCounted(true);
+    end;
+
+    local procedure WriteCounted(Quiet: Boolean)
+    begin
+        for Quiet := false to true do
+            WriteUnless(Quiet);
+    end;
+
+    local procedure WriteUnless(Quiet: Boolean)
+    var
+        Log: Record \"CF Log\";
+    begin
+        if not Quiet then
+            Log.Insert();
+    end;
+
+    local procedure PassOn(UseQueue: Boolean)
+    begin
+        Handle(UseQueue);
+    end;
+
+    local procedure Handle(UseQueue: Boolean)
+    var
+        Handling: Codeunit \"Workflow Response Handling\";
+        StepInstance: Record \"Workflow Step Instance\";
+        V: Variant;
+    begin
+        if UseQueue then
+            Clear(V)
+        else
+            Handling.ExecuteResponse(V, StepInstance, V);
+    end;
+}
+
+codeunit 52808 \"CF Outer\"";
+
+pub(super) fn buttons_ws() -> tempfile::TempDir {
+    ws_with(&[("ws/src/Callers.al", "codeunit 52808 \"CF Outer\"", BUTTONS)])
+}
+
+/// A button that only queues never runs the workflow: its literal `true` closes the branch that
+/// calls the dispatcher, also through a routine that passes the value on, so no conditional row
+/// blocks its `no`. Its twin that sends directly has one, and so has every caller whose value is
+/// not known: one a helper sets by `var`, and a parameter the routine sets itself.
+///
+/// Breaks: the walk to the dispatcher without its guards -> `QueueNow` is `unknown`; closing on
+/// a value not known (`param_guard::across_edge`) -> `Asked` is `no`.
+#[test]
+fn a_button_that_only_queues_has_no_conditional_row() {
+    let t = buttons_ws();
+    let w = t.path().join("ws");
+    let ask = |r: &str| prove(&w, &format!("CF Buttons.{r}"), "writes-table:CF Log", None);
+    for queues in ["QueueNow", "QueueOn"] {
+        let v = ask(queues);
+        assert_eq!(answer(&v), "no", "{queues}: {:?}", blocker_kinds(&v));
+    }
+    for sends in ["SendNow", "Asked", "SetAgain"] {
+        assert_conditional(&ask(sends), sends);
+    }
+}
+
+/// Every way AL changes a by-value Boolean parameter without an assignment (each compiles, alc
+/// 18.0.41): a `foreach` variable, a `for` counter, and a platform method's `var` argument. The
+/// caller's literal says nothing of the changed value, so it closes no way: neither to the
+/// workflow nor to a write in code. (`+=` takes no Boolean, `:=` is no expression, and a page
+/// field cannot show a parameter: the compiler refuses all three.)
+///
+/// Break: `param_guard::frame_guards` without the loop variables -> `EachOne` is `no`.
+#[test]
+fn a_flag_the_routine_changes_without_an_assignment_closes_no_way() {
+    let t = buttons_ws();
+    let w = t.path().join("ws");
+    let ask = |r: &str| prove(&w, &format!("CF Buttons.{r}"), "writes-table:CF Log", None);
+    let mut wrong = Vec::new();
+    for r in [
+        "EachOne",
+        "Counted",
+        "Evaluated",
+        "Cleared",
+        "Listed",
+        "Looked",
+        "Streamed",
+    ] {
+        let v = ask(r);
+        let kinds = blocker_kinds(&v);
+        // The workflow alone blocks the `no`: nothing about the flag itself does.
+        let by_workflow = !kinds.is_empty() && kinds.iter().all(|k| k == "configured-dispatch");
+        if answer(&v) != "unknown" || !by_workflow {
+            wrong.push((r, answer(&v).to_string(), kinds));
+        }
+    }
+    for r in ["EachWrites", "CountWrites"] {
+        let v = ask(r);
+        if answer(&v) != "yes" {
+            wrong.push((r, answer(&v).to_string(), blocker_kinds(&v)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The arm's `Commit()`: `commits-on-success-path` is no MUST `yes` (rule B) and no `no`
 /// (rule A); `may-commit` is not `no`.
 #[test]

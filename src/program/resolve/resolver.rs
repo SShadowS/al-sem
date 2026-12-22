@@ -2295,8 +2295,8 @@ pub(crate) static NO_BARE_GLOBAL_FORM: phf::Set<&'static str> = phf_set! {
 /// "global or page-intrinsic" reading AT ALL, so there is no collision to
 /// detect: the table-scope candidate simply wins (Step 3's caller returns
 /// its routes directly, never reaching this guard's `Unknown` branch). This
-/// is the fix for the real CDO site (`CDOEMailJobs.Page.al:125`'s bare
-/// `Run()` vs `CDOEMailJob.Table.al:192`'s `procedure Run()`): `run` ∈
+/// is the fix for the real CDO site (`Page "CDO E-Mail Jobs"`'s bare
+/// `Run()` vs `Table "CDO E-Mail Job"`'s `procedure Run()`): `run` ∈
 /// `PAGE_INSTANCE` ∧ ∈ `GLOBAL_BUILTIN_METHODS`, but is compiler-grounded to
 /// have NO bare form anywhere — the table's own procedure was always the
 /// only real candidate.
@@ -3953,6 +3953,45 @@ fn dispatch_entry_trigger(
     )
 }
 
+/// ENG-837: the platform events a run of page `page` raises with no user acting: the
+/// `<trigger>Event` of each of its [`run_triggers`] that has one (`OnOpenPageEvent`,
+/// `OnAfterGetRecordEvent`, `OnAfterGetCurrRecordEvent`, `OnNewRecordEvent`,
+/// `OnQueryClosePageEvent`, `OnClosePageEvent`), whether or not the page declares the trigger.
+/// Never a record change, validate or action event: a user's step. Measured on the BC 28.4
+/// Linux sidecar, not confirmed on Windows (ENG-868): each event follows its trigger and the
+/// page extensions' trigger.
+///
+/// One route per synthetic [`PublisherKind::Platform`] publisher, which exists only when a
+/// loaded app subscribes (as in [`resolve_table_events`]). An event is as certain as the
+/// trigger it follows: `MayRaise` where [`run_trigger_may_not_run`] holds.
+fn page_run_events(page: &ObjectNode, graph: &dyn GraphReads) -> Vec<Route> {
+    use crate::program::resolve::event::{PublisherKind, is_platform_page_event};
+    let mut routes = Vec::new();
+    for trigger in run_triggers(ObjectKind::Page).map_or(&[][..], |t| t.object) {
+        let event = format!("{trigger}event");
+        if !is_platform_page_event(&event) {
+            continue;
+        }
+        let may = run_trigger_may_not_run(ObjectKind::Page, trigger, TriggerLevel::Object);
+        for r in graph.routines_named(&page.id, &event) {
+            if r.publisher_kind == Some(PublisherKind::Platform) {
+                routes.push(Route {
+                    target: RouteTarget::Routine(r.id.clone()),
+                    evidence: tier_evidence(page.tier),
+                    conditions: if may {
+                        vec![Condition::MayRaise]
+                    } else {
+                        vec![]
+                    },
+                    witness: Witness::Platform,
+                    receiver_tier: None,
+                });
+            }
+        }
+    }
+    routes
+}
+
 /// ENG-828: the run triggers of every page a run of the pages `targets` shows
 /// as a `part` (measured on the BC 28.4 Linux sidecar: opening a host page runs
 /// each part's page through the same lifecycle as the host, `run_triggers`),
@@ -3968,27 +4007,64 @@ fn dispatch_entry_trigger(
 /// - A part naming several visible pages (ENG-193): each candidate's routes
 ///   carry [`Condition::AmbiguousDispatch`] (one of the pages is the part), and
 ///   so do the routes of everything reached only through one.
+/// - ENG-869: so do the routes of a part whose `Visible` an extension's `modify()` writes,
+///   and, when `targets` are several (one run shows one lookup page), of every page that not
+///   each of them shows for certain.
 /// - A part naming no page the declaring app sees: one
 ///   `Unknown(ObjectNotInGraph)` route, a hole in the run.
 ///
-/// Every page reachable without an ambiguous part is walked before any page
+/// Every page reachable without such a mark is walked before any page
 /// reached through one, so a page reachable both ways gets plain routes; each
 /// page is walked once (the targets included), so a cycle ends.
+///
+/// ENG-837: `events` gets the platform page events the run raises on every
+/// page walked, the targets included ([`page_run_events`]), so triggers and
+/// events follow the same parts. An ambiguous part's page marks them alike.
 pub(crate) fn page_part_triggers(
     targets: &[ObjectNodeId],
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     surface: &dyn SurfaceReads,
+    events: &mut Vec<Route>,
 ) -> Vec<Route> {
-    use crate::program::node_extract::PageControlKind;
-    use crate::program::resolve::index::ObjectRefResolution;
+    let certain = pages_shown_by_all(targets, graph, index);
+    part_triggers_from(targets, &certain, graph, index, surface, events)
+}
+
+/// ENG-869: the pages a run shows whichever of `targets` it opens, some of `targets` among them.
+pub(crate) fn pages_shown_by_all(
+    targets: &[ObjectNodeId],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<ObjectNodeId> {
+    if targets.iter().all(|t| *t == targets[0]) {
+        return targets.to_vec();
+    }
+    let mut shown = targets.iter().map(|t| certain_pages(t, graph, index));
+    let first = shown.next().unwrap_or_default();
+    let rest: Vec<_> = shown.collect();
+    first
+        .into_iter()
+        .filter(|p| rest.iter().all(|r| r.contains(p)))
+        .collect()
+}
+
+/// [`page_part_triggers`] where only the pages `certain`, and what they show, surely run.
+pub(crate) fn part_triggers_from(
+    targets: &[ObjectNodeId],
+    certain: &[ObjectNodeId],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    events: &mut Vec<Route>,
+) -> Vec<Route> {
     use std::collections::{HashSet, VecDeque};
 
     let mut routes = Vec::new();
     let mut walked: HashSet<ObjectNodeId> = HashSet::new();
-    // Pages to walk: plain ones first, then the ones reached through an ambiguous part.
-    let mut plain: VecDeque<ObjectNodeId> = targets.iter().cloned().collect();
-    let mut maybe: VecDeque<ObjectNodeId> = VecDeque::new();
+    // Pages to walk: plain ones first, then the ones that may not be shown.
+    let mut plain: VecDeque<ObjectNodeId> = certain.iter().cloned().collect();
+    let mut maybe: VecDeque<ObjectNodeId> = targets.iter().cloned().collect();
     loop {
         let (page, may) = match plain.pop_front() {
             Some(p) => (p, false),
@@ -4003,8 +4079,14 @@ pub(crate) fn page_part_triggers(
         let Some(node) = graph.object_first(&page) else {
             continue;
         };
-        let mut declarers: Vec<&ObjectNodeId> = vec![&page];
-        declarers.extend(index.page_extensions_of(&node.name.fold_identifier()));
+        let mut raised = page_run_events(node, graph);
+        if may {
+            for r in &mut raised {
+                r.conditions.push(Condition::AmbiguousDispatch);
+                r.conditions.sort();
+            }
+        }
+        events.extend(raised);
         if !targets.contains(&page) {
             let (_, _, mut own) =
                 dispatch_entry_trigger(&page, node.tier, ObjectKind::Page, graph, index, surface);
@@ -4026,48 +4108,98 @@ pub(crate) fn page_part_triggers(
             }
             routes.extend(own);
         }
-        // A `Visible = false` part runs nothing, unless an extension's `modify()` may show it.
-        let overridden: Vec<&str> = declarers
-            .iter()
-            .filter_map(|d| graph.object_first(d))
-            .flat_map(|d| d.page_controls.iter())
-            .filter(|c| c.kind == PageControlKind::VisibleOverride)
-            .map(|c| c.name_lc.as_str())
-            .collect();
-        for declarer in declarers {
-            let Some(d) = graph.object_first(declarer) else {
-                continue;
-            };
-            for control in d.page_controls.iter().filter(|c| {
-                c.kind == PageControlKind::Part
-                    && (!c.hidden || overridden.contains(&c.name_lc.as_str()))
-            }) {
-                match index.resolve_object_ref(
-                    graph,
-                    declarer.clone(),
-                    ObjectKind::Page,
-                    &control.target,
-                ) {
-                    ObjectRefResolution::Unique(part) if may => maybe.push_back(part),
-                    ObjectRefResolution::Unique(part) => plain.push_back(part),
-                    ObjectRefResolution::Ambiguous => maybe.extend(index.object_ref_candidates(
-                        graph,
-                        declarer.clone(),
-                        ObjectKind::Page,
-                        &control.target,
-                    )),
-                    ObjectRefResolution::OutOfClosure | ObjectRefResolution::Unresolved => {
-                        let mut hole = unresolved_route(UnknownReason::ObjectNotInGraph);
-                        if may {
-                            hole.conditions.push(Condition::AmbiguousDispatch);
-                        }
-                        routes.push(hole);
+        for (part, unsure) in parts_shown(&page, node, graph, index) {
+            let may = may || unsure;
+            match part {
+                Some(part) if may => maybe.push_back(part),
+                Some(part) => plain.push_back(part),
+                None => {
+                    let mut hole = unresolved_route(UnknownReason::ObjectNotInGraph);
+                    if may {
+                        hole.conditions.push(Condition::AmbiguousDispatch);
                     }
+                    routes.push(hole);
                 }
             }
         }
     }
     routes
+}
+
+/// The pages `page` (`node`) and its extensions show as a `part`, `None` for one naming no page
+/// the declaring app sees, each with whether it only may be shown: one of several pages of the
+/// name, or (ENG-869) one whose `Visible` an extension's `modify()` writes.
+fn parts_shown(
+    page: &ObjectNodeId,
+    node: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<(Option<ObjectNodeId>, bool)> {
+    use crate::program::node_extract::PageControlKind;
+    use crate::program::resolve::index::ObjectRefResolution;
+
+    let mut declarers: Vec<&ObjectNodeId> = vec![page];
+    declarers.extend(index.page_extensions_of(&node.name.fold_identifier()));
+    let overridden: Vec<&str> = declarers
+        .iter()
+        .filter_map(|d| graph.object_first(d))
+        .flat_map(|d| d.page_controls.iter())
+        .filter(|c| c.kind == PageControlKind::VisibleOverride)
+        .map(|c| c.name_lc.as_str())
+        .collect();
+    let mut out = Vec::new();
+    for declarer in declarers {
+        let Some(d) = graph.object_first(declarer) else {
+            continue;
+        };
+        for c in d
+            .page_controls
+            .iter()
+            .filter(|c| c.kind == PageControlKind::Part)
+        {
+            let unsure = overridden.contains(&c.name_lc.as_str());
+            // A `Visible = false` part runs nothing, unless an extension's `modify()` may show it.
+            if c.hidden && !unsure {
+                continue;
+            }
+            let from = declarer.clone();
+            match index.resolve_object_ref(graph, from.clone(), ObjectKind::Page, &c.target) {
+                ObjectRefResolution::Unique(part) => out.push((Some(part), unsure)),
+                ObjectRefResolution::Ambiguous => out.extend(
+                    index
+                        .object_ref_candidates(graph, from, ObjectKind::Page, &c.target)
+                        .into_iter()
+                        .map(|p| (Some(p), true)),
+                ),
+                ObjectRefResolution::OutOfClosure | ObjectRefResolution::Unresolved => {
+                    out.push((None, unsure));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// ENG-869: `target` and every page a run of it shows for certain ([`parts_shown`]).
+fn certain_pages(
+    target: &ObjectNodeId,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<ObjectNodeId> {
+    let mut pages = vec![target.clone()];
+    let mut next = 0;
+    while let Some(page) = pages.get(next).cloned() {
+        next += 1;
+        let Some(node) = graph.object_first(&page) else {
+            continue;
+        };
+        for (part, unsure) in parts_shown(&page, node, graph, index) {
+            if let Some(p) = part.filter(|p| !unsure && !pages.contains(p)) {
+                pages.push(p);
+            }
+        }
+    }
+    pages
 }
 
 /// The object a static run (`Page.Run(Page::X)`, `Codeunit.Run(Codeunit::50000)`)
@@ -4942,7 +5074,7 @@ fn object_instance_framework_kind(kind: ObjectKind) -> Option<FrameworkKind> {
         ObjectKind::Report => Some(FrameworkKind::ReportInstance),
         // A `V: Query "Name"` variable's members (`Open`/`Read`/`Close`/...)
         // unconditionally exist on every Query object. Added 2026-09-13 after
-        // 3 CDO sites resolved their RECEIVER to a workspace Query object and
+        // a few CDO sites resolved their RECEIVER to a workspace Query object and
         // then found no catalog to look the member up in — see
         // `member_catalog::ENTRY_DISPATCH_BUILTIN_IDS`'s doc for why the
         // ENTRY-DISPATCH exclusion was never a reason to withhold the catalog.
@@ -4967,8 +5099,8 @@ fn object_instance_framework_kind(kind: ObjectKind) -> Option<FrameworkKind> {
 /// argument types (`RunModal()`, `SaveAsPdf()`, etc. are accepted with zero
 /// arity/type checking too), so the exclusion was withholding a `Catalog` edge
 /// for a member that unconditionally EXISTS on every Page/Report object,
-/// regardless of its source table. All 18 real-world CDO sites hitting this
-/// exclusion (13 workspace-tier + 5 embedded-tier, all `SetTableView`/
+/// regardless of its source table. All real-world CDO sites hitting this
+/// exclusion (workspace-tier and embedded-tier, all `SetTableView`/
 /// `SetRecord`/`GetRecord` calls on ordinary declared Page/Report variables)
 /// confirm this: L3's own `PAGE_INSTANCE`/`REPORT_INSTANCE` catalogs
 /// (`engine::l3::member_builtins.rs:731-786`) already list every one of these
@@ -6437,7 +6569,7 @@ codeunit 50101 "CallerCU"
     // of compiler-grounded instance-only names (`INSTANCE_ONLY_NEVER_BARE`)
     // from the bare-call builtin candidate set — both the Step 3 collision
     // guard and the Step 4 plain catalog fallback. Real site:
-    // `CDOEMailJobs.Page.al:125`'s bare `Run()` vs `CDOEMailJob.Table.al:192`'s
+    // `Page "CDO E-Mail Jobs"`'s bare `Run()` vs `Table "CDO E-Mail Job"`'s
     // `procedure Run()`.
     // -----------------------------------------------------------------------
 
@@ -13647,46 +13779,46 @@ codeunit 50702 "NoSubPub"
     #[test]
     fn platform_table_event_subscriber_wires_via_synthetic_publisher() {
         let tbl_src: &'static str = r#"
-table 18 Customer
+table 50709 Gadget
 {
     fields { field(1; "No."; Code[20]) { } }
 }
 "#;
         let sub_src: &'static str = r#"
-codeunit 50710 "CustDeleteSub"
+codeunit 50710 "GadgetDeleteSub"
 {
-    [EventSubscriber(ObjectType::Table, Database::Customer, 'OnAfterDeleteEvent', '', true, false)]
-    local procedure OnDeleteCustomer(var Rec: Record Customer; RunTrigger: Boolean)
+    [EventSubscriber(ObjectType::Table, Database::Gadget, 'OnAfterDeleteEvent', '', true, false)]
+    local procedure OnDeleteGadget(var Rec: Record Gadget; RunTrigger: Boolean)
     begin
     end;
 }
 "#;
         let app_id = make_app_id("TestApp");
         let units = vec![
-            make_unit(app_id.clone(), "Customer.al", tbl_src),
-            make_unit(app_id, "CustDeleteSub.al", sub_src),
+            make_unit(app_id.clone(), "Gadget.al", tbl_src),
+            make_unit(app_id, "GadgetDeleteSub.al", sub_src),
         ];
         // build_graph is the local test helper (extract only); run the injection
         // that build_program_graph applies in production.
         let mut graph = build_graph(&units, None);
         crate::program::build::inject_platform_event_publishers(&mut graph);
 
-        // A synthetic Platform publisher for OnAfterDeleteEvent now sits on Customer.
-        let cust = graph
+        // A synthetic Platform publisher for OnAfterDeleteEvent now sits on Gadget.
+        let gadget = graph
             .objects
             .iter()
-            .find(|o| o.name == "Customer")
-            .expect("Customer table");
+            .find(|o| o.name == "Gadget")
+            .expect("Gadget table");
         let synth = graph
             .routines
             .iter()
             .find(|r| {
-                r.id.object == cust.id
+                r.id.object == gadget.id
                     && r.id.name_lc == "onafterdeleteevent"
                     && r.publisher_kind
                         == Some(crate::program::resolve::event::PublisherKind::Platform)
             })
-            .expect("synthetic platform publisher injected on Customer");
+            .expect("synthetic platform publisher injected on Gadget");
 
         // The subscriber binds to it → exactly one EventFlow edge, one route, Resolved.
         let surface = DeclSurface::build(&graph, &units);
@@ -14239,13 +14371,13 @@ pageextension 53921 "ProtXBaseExt" extends ProtXBase
     // merge into base-Page member resolution. `ReceiverType::Object{kind:
     // Page}` must reach a method declared ONLY in a closure-visible
     // PageExtension, not just the base page's own procedures — the CDO
-    // grounding's 7 `eCandidates` sites (`GetOutputProfile`/
+    // grounding's `eCandidates` sites (`GetOutputProfile`/
     // `OnlyVendorsAreHandled`/`OnlyCustomersAreHandled`, all `internal`,
     // same-app). See `resolve_in_page_scope`'s doc for the full design.
     // -----------------------------------------------------------------------
 
     // (T1-pos-1) base-Page receiver, PageExtension-declared `internal`
-    // procedure, same app — must resolve to Source (the 7 sites' exact shape).
+    // procedure, same app — must resolve to Source (those sites' exact shape).
     #[test]
     fn resolve_member_object_page_merge_same_app_internal_extension_resolves_to_source() {
         use crate::program::resolve::receiver::ReceiverType;
@@ -17705,7 +17837,7 @@ page 50102 "P"
             .expect("host page")
             .id
             .clone();
-        let routes = page_part_triggers(&[host], &graph, &index, &surface);
+        let routes = page_part_triggers(&[host], &graph, &index, &surface, &mut Vec::new());
         eng828_labels(&graph, &routes)
     }
 
@@ -18183,10 +18315,64 @@ page 50853 "T"
         assert_eq!(
             eng828_labels(
                 &graph,
-                &page_part_triggers(&targets, &graph, &index, &surface)
+                &page_part_triggers(&targets, &graph, &index, &surface, &mut Vec::new())
             ),
             ["C#50864::onopenpage"]
         );
+        // ENG-869: C runs whichever page is shown; a page only one of them shows may run.
+        // Discrimination: the shared pages not read as certain -> `C?` above; every page of the
+        // first target read as certain -> a plain `B` here.
+        let targets = [
+            find_obj(&graph, "H").id.clone(),
+            find_obj(&graph, "A").id.clone(),
+        ];
+        assert_eq!(
+            eng828_labels(
+                &graph,
+                &page_part_triggers(&targets, &graph, &index, &surface, &mut Vec::new())
+            ),
+            ["B#50863::onopenpage?", "C#50864::onopenpage"]
+        );
+    }
+
+    /// ENG-837: a part whose name two pages carry raises the events of both, each marked as
+    /// the one that may not be the part, as its triggers are.
+    ///
+    /// Discrimination (2026-12-22): the marking dropped -> no `AmbiguousDispatch`. Each
+    /// restored, it passes.
+    #[test]
+    fn eng837_an_ambiguous_parts_events_are_marked() {
+        let s = |id: u32| -> &'static str {
+            String::leak(format!(
+                "page {id} \"S\"\n{{\n}}\ncodeunit {id} \"Subs {id}\"\n{{\n    \
+                 [EventSubscriber(ObjectType::Page, Page::\"S\", 'OnOpenPageEvent', '', false, false)]\n    \
+                 local procedure H()\n    begin\n    end;\n}}\n"
+            ))
+        };
+        let (a, b) = (s(50831), s(50832));
+        let h = "page 50835 \"H\"\n{\n    layout\n    {\n        area(Content)\n        {\n            part(Lines; \"S\") { }\n        }\n    }\n}\n";
+        let units = [
+            make_unit(make_app_id("DepA"), "SA.al", a),
+            make_unit(make_app_id("DepB"), "SB.al", b),
+            make_unit(make_app_id("Ws"), "H.al", h),
+        ];
+        let mut graph = build_graph_multi_dep(&units, &[("Ws", "DepA"), ("Ws", "DepB")]);
+        crate::program::build::inject_platform_event_publishers(&mut graph);
+        let index = ResolveIndex::build(&graph);
+        let surface = DeclSurface::build(&graph, &units);
+        let run = |page: &str, app: &str| {
+            let host = graph
+                .resolve_object(graph.app_ref_by_name(app), ObjectKind::Page, page)
+                .expect("the page run")
+                .id
+                .clone();
+            let mut events = Vec::new();
+            page_part_triggers(&[host], &graph, &index, &surface, &mut events);
+            events.into_iter().map(|r| r.conditions).collect::<Vec<_>>()
+        };
+        assert_eq!(run("H", "Ws"), vec![vec![Condition::AmbiguousDispatch]; 2]);
+        // The control: run by itself, the page is no candidate.
+        assert_eq!(run("S", "DepA"), vec![Vec::<Condition>::new()]);
     }
 
     #[test]
@@ -18233,8 +18419,8 @@ page 50880 "H"
         ];
         let got = eng828_run(&units, &[], "Ws", "H");
         assert!(
-            got.iter().any(|l| l == "S#50802::onopenpage"),
-            "the shown-again part runs: {got:?}"
+            got.iter().any(|l| l == "S#50802::onopenpage?"),
+            "the shown-again part may run (ENG-869): {got:?}"
         );
     }
 
@@ -18272,6 +18458,7 @@ page 50870 "H"
             &graph,
             &index,
             &surface,
+            &mut Vec::new(),
         );
         assert_eq!(routes.len(), 1, "{routes:?}");
         assert!(matches!(routes[0].evidence, Evidence::Opaque), "{routes:?}");

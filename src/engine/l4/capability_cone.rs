@@ -2295,13 +2295,82 @@ pub(crate) fn configured_operations<'m>(
     out
 }
 
+/// Callee → its callers with the edge each calls it by, in no fixed order (a hash map's).
+fn callers_of(g: &TypedEdgeGraph) -> HashMap<&str, Vec<(&str, &TypedOutEdge)>> {
+    let mut callers: HashMap<&str, Vec<(&str, &TypedOutEdge)>> = HashMap::new();
+    for (from, list) in &g.outgoing {
+        for e in list {
+            callers.entry(&e.to).or_default().push((from, e));
+        }
+    }
+    callers
+}
+
+/// The most lists [`needs_to_reach`] keeps per routine before the empty one.
+const MAX_NEED_LISTS: usize = 16;
+
+/// Every routine that reaches dispatcher `d` (`d` included) over `callers` (callee → its
+/// callers), each with the lists of guard values that open a way ([`apply_configured_overlay`]):
+/// at most [`MAX_NEED_LISTS`] and the empty one.
+///
+/// It goes in rounds, one call further back each, and settles a routine's lists of a round
+/// together, so the order of `callers` decides nothing, nor does a caller off the way. A list is
+/// left out only when a shorter one is held that needs nothing else: whatever can run with the
+/// longer one can run with the shorter. Where lists are cleared (one that grows too long in
+/// `conjoin`, too many of them here) the routine counts as needing nothing. So it errs to more
+/// routines, never to fewer: an `unknown` too many, never a false `no`. How many is the same on
+/// every run, but a longer list that comes a round earlier than the shorter one is kept.
+fn needs_to_reach<'g>(
+    d: &'g str,
+    callers: &HashMap<&'g str, Vec<(&'g str, &'g TypedOutEdge)>>,
+    routines_by_id: &HashMap<&str, &ModelRoutine>,
+    frames: &HashMap<String, super::param_guard::FrameGuards>,
+) -> HashMap<&'g str, Vec<Vec<super::param_guard::Req>>> {
+    use super::param_guard::Req;
+    let covers = |short: &Vec<Req>, long: &Vec<Req>| short.iter().all(|need| long.contains(need));
+    let mut held = HashMap::from([(d, vec![Vec::new()])]);
+    let mut round = vec![(d, Vec::new())];
+    while !round.is_empty() {
+        let mut found: HashMap<&str, BTreeSet<Vec<Req>>> = HashMap::new();
+        for (to, reqs) in round.drain(..) {
+            let callee = routines_by_id.get(to).copied();
+            for &(from, e) in callers.get(to).map_or(&[][..], Vec::as_slice) {
+                let frame = frames.get(from);
+                let own = frame.zip(e.site()).and_then(|(f, s)| f.by_site.get(s));
+                let own = own.map_or(&[][..], Vec::as_slice);
+                let caller = routines_by_id.get(from).copied();
+                let needs = super::pd_solve::carry_reqs(&reqs, e, caller, callee, frame, own);
+                if let Some(needs) = needs {
+                    found.entry(from).or_default().insert(needs);
+                }
+            }
+        }
+        for (from, lists) in found {
+            let had = held.entry(from).or_default();
+            let mut new: Vec<Vec<Req>> = (lists.iter())
+                .filter(|l| !had.iter().any(|h| covers(h, l)))
+                .filter(|l| !lists.iter().any(|o| o != *l && covers(o, l)))
+                .cloned()
+                .collect();
+            if had.len() + new.len() > MAX_NEED_LISTS && !new.is_empty() {
+                new = vec![Vec::new()];
+            }
+            round.extend(new.iter().map(|needs| (from, needs.clone())));
+            had.extend(new);
+        }
+    }
+    held
+}
+
 /// ENG-762: the conditional class over a fold's code outcome (plan F1, F2). For each
 /// dispatcher `D` (a source of a cut edge, or of a configured direct fact):
 /// - `X_D`: the code rows of `D`'s configured targets and `D`'s own configured direct facts,
 ///   unioned with `X_E` when a target of `D` reaches dispatcher `E` in `G'` (the least
 ///   fixpoint, sol P2);
-/// - `reachD`: every routine that reaches `D` in `G'` (`D` included), by a reverse walk, the
-///   `MAY_PENDING_INCONSISTENT` reach's precedent;
+/// - `reachD`: every routine that reaches `D` in `G'` (`D` included), by a reverse walk over
+///   states (routine, guard values) with the fold's own guard step
+///   ([`super::pd_solve::carry_reqs`]): a caller whose literal argument rules the way to `D` out
+///   is not in it, up to the limits of [`needs_to_reach`]; a value not known rules nothing out;
 /// - coverage: a routine in `reachD` whose `X_D` coverage (its targets' records, `D`'s
 ///   configured holes) is not complete becomes `partial`, with `X_D`'s reasons and unknown
 ///   targets and the reason `configuredDispatch` (F2): a hole behind the cut never turns an
@@ -2320,6 +2389,8 @@ fn apply_configured_overlay(
     g: &TypedEdgeGraph,
     cut: &CutEdges,
     own: &HashMap<String, Vec<CapabilityFact>>,
+    routines_by_id: &HashMap<&str, &ModelRoutine>,
+    frames: &HashMap<String, super::param_guard::FrameGuards>,
     coverage: &mut HashMap<String, CoverageRecord>,
     derived: Option<&mut super::cone_derived::ConeDerivedStore>,
 ) -> HashMap<String, CoverageRecord> {
@@ -2339,28 +2410,12 @@ fn apply_configured_overlay(
         }
         return HashMap::new();
     }
-    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (from, list) in &g.outgoing {
-        for e in list {
-            callers
-                .entry(e.to.as_str())
-                .or_default()
-                .push(from.as_str());
-        }
-    }
+    let callers = callers_of(g);
     let reach: Vec<HashSet<&str>> = dispatchers
         .iter()
         .map(|&d| {
-            let mut seen: HashSet<&str> = HashSet::from([d]);
-            let mut q = vec![d];
-            while let Some(x) = q.pop() {
-                for &c in callers.get(x).map_or(&[][..], Vec::as_slice) {
-                    if seen.insert(c) {
-                        q.push(c);
-                    }
-                }
-            }
-            seen
+            let needs = needs_to_reach(d, &callers, routines_by_id, frames);
+            needs.into_keys().collect()
         })
         .collect();
     let no_targets = BTreeSet::new();
@@ -5736,6 +5791,8 @@ pub(crate) fn compose_cone_over_graph_retained(
         &g,
         &cut,
         &own_configured,
+        &routines_by_id,
+        &frames,
         &mut coverage,
         (!derived.is_empty()).then_some(&mut derived),
     );
@@ -9613,8 +9670,10 @@ mod scc_set_tests {
         };
         let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
         for e in typed {
-            // An unresolved run names no target routine.
-            if e.kind == "object-run-unresolved" {
+            // An unresolved run names no target routine. A configured arm is not followed: the
+            // engine sets this bit over code routes only, on purpose (ENG-762), since a mark an
+            // arm may leave is no answer about the code.
+            if e.kind == "object-run-unresolved" || e.configured {
                 continue;
             }
             let Some(to) = e.to.as_deref() else { continue };
@@ -10095,6 +10154,128 @@ codeunit 50100 C
         assert_rows_equal("T4", &new.derived, &oracle);
     }
 
+    /// ENG-762: [`OpenRoutes`]: a literal that contradicts the guard and a temporary record close
+    /// a route, also behind a cycle and through a routine that passes the value on. A value not
+    /// known, one the routine sets itself and one it hands out by `var` close none.
+    ///
+    /// Break: let a contradicted edge through (`None` keeps the state) -> `No` is reached.
+    #[test]
+    fn open_routes_stop_at_a_contradicted_guard_and_a_temporary_record() {
+        const SRC: &str = r#"
+codeunit 50101 "Routes"
+{
+    procedure Loop(Flag: Boolean)
+    begin
+        Write(Flag);
+        Loop(Flag);
+    end;
+
+    procedure Write(Flag: Boolean)
+    var
+        C: Record "Cust";
+    begin
+        if Flag then
+            C.Modify();
+    end;
+
+    procedure No()
+    begin
+        Loop(false);
+    end;
+
+    procedure Yes()
+    begin
+        Loop(true);
+    end;
+
+    procedure Maybe(Flags: Dictionary of [Integer, Boolean])
+    begin
+        Loop(Flags.Get(1));
+    end;
+
+    procedure Reassigned(Flag: Boolean)
+    begin
+        Flag := not Flag;
+        Loop(Flag);
+    end;
+
+    procedure ReassignedRoot()
+    begin
+        Reassigned(false);
+    end;
+
+    procedure Changed(Flag: Boolean)
+    begin
+        Change(Flag);
+        Loop(Flag);
+    end;
+
+    procedure Change(var Flag: Boolean)
+    begin
+        Flag := true;
+    end;
+
+    procedure ChangedRoot()
+    begin
+        Changed(false);
+    end;
+
+    procedure Kept(Flag: Boolean)
+    begin
+        Loop(Flag);
+    end;
+
+    procedure KeptRoot()
+    begin
+        Kept(false);
+    end;
+
+    procedure Put(var C: Record "Cust")
+    begin
+        C.Insert();
+    end;
+
+    procedure Temp()
+    var
+        TempC: Record "Cust" temporary;
+    begin
+        Put(TempC);
+    end;
+
+    procedure Real()
+    var
+        C: Record "Cust";
+    begin
+        Put(C);
+    end;
+}
+"#;
+        let m = model(SRC);
+        let rel = ExecRelation::single_app(&m);
+        let i = det_cone_inputs(&m, &rel);
+        let routes = OpenRoutes::over(&m, &rel, &i, rel.cone());
+        let cust = table_id(&m, "Cust");
+        let names = |op| {
+            let (ids, _) = routes.reached(&(op, cust.clone()));
+            let named = (m.workspace.routines.iter()).filter(|r| ids.contains(r.id.as_str()));
+            named.map(|r| r.name.as_str()).collect::<BTreeSet<_>>()
+        };
+        // Not `No`, `KeptRoot`; not `Temp`.
+        let modify = [
+            "Changed",
+            "ChangedRoot",
+            "Kept",
+            "Loop",
+            "Maybe",
+            "Reassigned",
+            "ReassignedRoot",
+            "Write",
+            "Yes",
+        ];
+        assert_eq!(names("modify"), BTreeSet::from(modify));
+        assert_eq!(names("insert"), BTreeSet::from(["Put", "Real"]));
+    }
+
     // -- T11 ------------------------------------------------------------------
 
     /// §5.5b T11: `nodes = [A, C]`, edges A -> B, B -> A, B -> C; B is in the
@@ -10186,6 +10367,12 @@ codeunit 50100 C
         /// #160 step 7b: memo builds summed (asserted `> 0` over T7''s corpus
         /// and on T8''s CDO cross-app universe, never per composition).
         closed_memo_builds: u64,
+        /// ENG-762: the recursive members of the graph with its arms ([`check_arms`]), and the
+        /// routines that have a conditional write, read or event.
+        members_with_arms: u64,
+        conditional_routines: usize,
+        /// ENG-762: the effects only the graph with its arms has, in some routine.
+        closed: Vec<Item>,
     }
 
     impl Classes {
@@ -10229,8 +10416,271 @@ codeunit 50100 C
         failures: &mut Vec<String>,
     ) -> ComposeStats {
         let i = det_cone_inputs(m, rel);
-        let new = compose_cone_over_graph(
+        // Side by side: each is a raw fold of the whole graph, minutes on CDO.
+        let (stats, arms_failures) = std::thread::scope(|s| {
+            let arms = s.spawn(|| {
+                let mut failures = Vec::new();
+                let has_arms = !m.calls.configured.sites.is_empty();
+                let of = has_arms.then(|| check_arms(m, rel, &i, where_, &mut failures));
+                (of, failures)
+            });
+            let (stats, _) = check_graph(m, rel, &i, rel.cone(), where_, failures);
+            let (of, arms_failures) = arms.join().expect("the graph with its arms");
+            if let Some((members, conditional, closed)) = of {
+                classes.members_with_arms += members;
+                classes.conditional_routines += conditional;
+                classes.closed.extend(closed);
+            }
+            (stats, arms_failures)
+        });
+        failures.extend(arms_failures);
+        classes.add(&stats, i.nodes.len());
+        stats
+    }
+
+    /// ENG-762: the cone above leaves the configured dispatch's arms out, so the same oracle
+    /// also runs over the graph WITH them (the marks cleared): every routine and cycle the
+    /// oracle covered before the arms were cut. Then the conditional class itself, for every
+    /// routine of the production composition (the model's configured sites given): its code row
+    /// is within the raw fold of that whole graph, and what that fold has beyond the code row and
+    /// the conditional rows has no open route ([`OpenRoutes`]). The conditional rows may hold more
+    /// than the fold: each arm is read in its own frame, without the call's arguments. Returns the
+    /// recursive members of that graph, the routines with a conditional row, and the effects only
+    /// that graph has.
+    fn check_arms(
+        m: &Model,
+        rel: &ExecRelation,
+        i: &crate::engine::l5::detector_context::DetConeInputs,
+        where_: &str,
+        failures: &mut Vec<String>,
+    ) -> (u64, usize, Vec<Item>) {
+        let whole_edges: Vec<TypedEdge> = rel
+            .cone()
+            .iter()
+            .map(|e| TypedEdge {
+                configured: false,
+                ..e.clone()
+            })
+            .collect();
+        let at = format!("{where_} (with arms)");
+        let (stats, whole) = check_graph(m, rel, i, &whole_edges, &at, failures);
+        let mut conditional_routines = 0;
+        let split = compose_cone_over_graph_retained(
             rel.cone(),
+            &rel.unknown_facts().platform,
+            &m.calls.configured,
+            &i.nodes,
+            &i.direct_full,
+            &i.coverage_in,
+            &m.workspace.routines,
+            scope_of::derived_only(),
+            PdRetain::No,
+            1,
+        )
+        .derived;
+        let whole = whole.code_only();
+        let crate::engine::l4::cone_derived::CodeAndArms { code, arms } = split.code_and_arms();
+        let items = |writes: BTreeMap<String, Vec<&'static str>>, reads, events| {
+            let writes = (writes.into_iter()).flat_map(|(t, ops)| {
+                let of = move |op| (op, t.clone());
+                ops.into_iter().map(of).collect::<Vec<Item>>()
+            });
+            let named = |op, ids: Vec<String>| ids.into_iter().map(move |r| (op, r));
+            let out = writes.chain(named("read", reads));
+            out.chain(named("publish", events)).collect::<BTreeSet<_>>()
+        };
+        let start = std::time::Instant::now();
+        let routes = OpenRoutes::over(m, rel, i, &whole_edges);
+        // What the whole graph has beyond the two lists, and the conditional rows beyond it:
+        // how many routines each.
+        let mut closed: BTreeMap<Item, BTreeSet<&str>> = BTreeMap::new();
+        let mut more: BTreeMap<Item, usize> = BTreeMap::new();
+        for id in split.row_ids() {
+            let conditional = items(
+                arms.conditional_physical_writes_of(id)
+                    .into_iter()
+                    .collect(),
+                arms.conditional_physical_reads_of(id),
+                arms.conditional_events_of(id),
+            );
+            conditional_routines += usize::from(!conditional.is_empty());
+            let of = |c: crate::engine::l4::cone_derived::CodeCone<'_>| {
+                items(
+                    c.physical_table_write_ops_of(id),
+                    c.physical_table_reads_of(id),
+                    c.publishes_events_of(id),
+                )
+            };
+            let (code, whole) = (of(code), of(whole));
+            for (op, r) in code.difference(&whole) {
+                failures.push(format!(
+                    "{at}: {id}: code has {op} {r}, the whole graph not"
+                ));
+            }
+            for item in conditional.difference(&whole) {
+                *more.entry(item.clone()).or_default() += 1;
+            }
+            for item in &whole - &(&code | &conditional) {
+                closed.entry(item).or_default().insert(id);
+            }
+        }
+        for (item, without) in &closed {
+            let (reached, mut shut) = routes.reached(item);
+            for id in without.iter().filter(|id| reached.contains(**id)) {
+                failures.push(format!(
+                    "{at}: {id}: an open route runs {} {}, and neither list has it",
+                    item.0, item.1
+                ));
+            }
+            shut.retain(|(from, _)| without.contains(from));
+            println!(
+                "{at}: only the whole graph has {item:?}: {} routines; the edges into them that \
+                 close it: {shut:#?}",
+                without.len()
+            );
+        }
+        println!(
+            "{at}: {} effects are conditional beyond the whole graph, in up to {} routines; the \
+             lists and routes took {:.1?}",
+            more.len(),
+            more.values().max().unwrap_or(&0),
+            start.elapsed()
+        );
+        let members = stats.recursive_members_emitted;
+        (members, conditional_routines, closed.into_keys().collect())
+    }
+
+    /// A physical write `(insert | modify | delete, table)`, a read `(read, table)` or an event
+    /// `(publish, event)`.
+    type Item = (&'static str, String);
+
+    /// ENG-762: which routines run an effect on a route no argument closes, over the graph with
+    /// its arms. The fold cannot say: inside a cycle it drops the guards and the temporary
+    /// states it cannot anchor, so the whole graph, whose largest cycle only the arms close,
+    /// holds effects no call reaches. This walks back from the effect call by call, each state
+    /// (routine, temporary state, guard values) once, by the cone's own edge step
+    /// ([`crate::engine::l4::pd_solve::cross_edge`]), where a value not known closes nothing.
+    struct OpenRoutes<'a> {
+        i: &'a crate::engine::l5::detector_context::DetConeInputs,
+        /// The edges by callee, each with its caller.
+        callers: HashMap<String, Vec<(String, TypedOutEdge)>>,
+        frames: HashMap<String, crate::engine::l4::param_guard::FrameGuards>,
+        rows: HashMap<&'a str, ModelRoutine>,
+    }
+
+    impl<'a> OpenRoutes<'a> {
+        fn over(
+            m: &'a Model,
+            rel: &ExecRelation,
+            i: &'a crate::engine::l5::detector_context::DetConeInputs,
+            edges: &[TypedEdge],
+        ) -> Self {
+            let routines = &m.workspace.routines;
+            let graph = build_typed_edge_graph(edges, &i.nodes, &DeadSites::of(routines));
+            let unions = crate::program::model::projection::merged_site_rows(routines);
+            let by_id =
+                crate::program::model::projection::by_id_with_site_unions(routines, &unions);
+            let frames = guard_frames(&graph, routines, &by_id, &rel.unknown_facts().platform);
+            let rows = (routines.iter())
+                .map(|r| (r.id.as_str(), by_id[r.id.as_str()].clone()))
+                .collect();
+            let mut callers: HashMap<String, Vec<(String, TypedOutEdge)>> = HashMap::new();
+            for (from, list) in graph.outgoing {
+                for e in list {
+                    let of = callers.entry(e.to.clone()).or_default();
+                    of.push((from.clone(), e));
+                }
+            }
+            OpenRoutes {
+                i,
+                callers,
+                frames,
+                rows,
+            }
+        }
+
+        /// The routines with an open route to `item`, and the edges that closed one: the caller,
+        /// and where and why.
+        fn reached(&self, item: &Item) -> (HashSet<&str>, BTreeSet<(&str, String)>) {
+            use crate::engine::l4::pd_solve::cross_edge;
+            use crate::engine::l4::summary::TempState;
+            let mut queue: Vec<(&str, TempState, Vec<crate::engine::l4::param_guard::Req>)> =
+                Vec::new();
+            for (id, facts) in &self.i.direct_full {
+                for f in facts {
+                    let kind = if item.0 == "publish" {
+                        "event"
+                    } else {
+                        "table"
+                    };
+                    if (f.op, f.resource_kind, f.resource_id.as_deref())
+                        != (item.0, kind, Some(item.1.as_str()))
+                        || fact_is_known_temp(f)
+                    {
+                        continue;
+                    }
+                    let t =
+                        fact_pd_index(f).map_or(TempState::Unknown, TempState::ParameterDependent);
+                    let reqs = self.frames.get(id).and_then(|g| site_reqs(g, f)).cloned();
+                    queue.push((id, t, reqs.unwrap_or_default()));
+                }
+            }
+            let mut seen: HashSet<_> = queue.iter().cloned().collect();
+            let mut shut = BTreeSet::new();
+            while let Some((to, t, reqs)) = queue.pop() {
+                for (from, e) in self.callers.get(to).map_or(&[][..], Vec::as_slice) {
+                    let from = self
+                        .rows
+                        .get_key_value(from.as_str())
+                        .map_or("", |(k, _)| *k);
+                    let frame = self.frames.get(from);
+                    let own = frame.zip(e.site()).and_then(|(f, s)| f.by_site.get(s));
+                    let own = own.map_or(&[][..], Vec::as_slice);
+                    let (caller, callee) = (self.rows.get(from), self.rows.get(to));
+                    match cross_edge(&t, &reqs, e, caller, callee, frame, own) {
+                        next @ (Some((TempState::Known(true), _)) | None) => {
+                            let name = |r: Option<&ModelRoutine>| {
+                                r.map_or(String::new(), |r| format!("{}::{}", r.object_id, r.name))
+                            };
+                            let call = caller.zip(e.callsite.as_ref()).and_then(|(r, s)| {
+                                let c = r.call_sites.iter().find(|c| &c.id == s)?;
+                                let (at, args) = (&c.source_anchor, c.argument_texts.join(", "));
+                                let line = at.start_line + 1;
+                                Some(format!("{}:{line} ({args})", at.source_unit_id))
+                            });
+                            let why = next
+                                .map_or(format!("not {reqs:?}"), |_| format!("temporary, {t:?}"));
+                            let (caller, callee) = (name(caller), name(callee));
+                            shut.insert((
+                                from,
+                                format!("{caller} -> {callee}, {} {call:?}: {why}", e.kind),
+                            ));
+                        }
+                        Some((t, reqs)) => {
+                            let state = (from, t, reqs);
+                            if seen.insert(state.clone()) {
+                                queue.push(state);
+                            }
+                        }
+                    }
+                }
+            }
+            (seen.iter().map(|(id, _, _)| *id).collect(), shut)
+        }
+    }
+
+    /// One graph: production's derived rows against the raw fold, per routine. Returns
+    /// production's stats and the fold.
+    fn check_graph(
+        m: &Model,
+        rel: &ExecRelation,
+        i: &crate::engine::l5::detector_context::DetConeInputs,
+        typed: &[TypedEdge],
+        where_: &str,
+        failures: &mut Vec<String>,
+    ) -> (ComposeStats, ConeDerivedStore) {
+        let new = compose_cone_over_graph(
+            typed,
             &rel.unknown_facts().platform,
             &i.nodes,
             &i.direct_full,
@@ -10246,7 +10696,7 @@ codeunit 50100 C
         }
         let (_raw, oracle) = raw_fold_hook::fold(|| {
             compose_cone_over_graph(
-                rel.cone(),
+                typed,
                 &rel.unknown_facts().platform,
                 &i.nodes,
                 &i.direct_full,
@@ -10255,12 +10705,11 @@ codeunit 50100 C
                 scope_of::raw_only(),
             )
         });
-        let reach = oracle_mark_reach(rel.cone(), &m.workspace.routines);
+        let reach = oracle_mark_reach(typed, &m.workspace.routines);
         if let Some(d) = rows_diff_reach(&new.derived, &oracle, Some(&reach)) {
             failures.push(format!("{where_}: {d}"));
         }
-        classes.add(&new.stats, i.nodes.len());
-        new.stats
+        (new.stats, oracle)
     }
 
     fn check_cross_app(
@@ -10282,6 +10731,133 @@ codeunit 50100 C
                 failures.push(format!("{where_}: no cross-app base built"));
                 None
             }
+        }
+    }
+
+    /// ENG-762: what only the graph with its arms has must be closed on every route
+    /// ([`check_arms`]). `DupRoot` passes `true`, the arm closes a cycle through `Dup`, and that
+    /// graph loses the argument: with the arm passing `true` too, `OnNotPosting` has no open
+    /// route; with `false` it has one, and the conditional list names it.
+    ///
+    /// Breaks: `conditional_events_of` empty -> open routes to the arms' events; a contradicted
+    /// edge let through -> an open route to `OnNotPosting` in the `true` case.
+    #[test]
+    fn what_only_the_graph_with_arms_has_is_closed_on_every_route() {
+        for (arg, closed) in [("true", true), ("false", false)] {
+            let t = super::configured_tree_tests::all_families(
+                "Boolean",
+                "false",
+                "true",
+                &format!("Dup({arg})"),
+            );
+            let (mut classes, mut failures) = (Classes::default(), Vec::new());
+            check_cross_app(&t.path().join("ws"), arg, &mut classes, &mut failures);
+            assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+            let of_event = |i: &Item| i.1.ends_with("/event/onnotposting");
+            assert_eq!(classes.closed.iter().any(of_event), closed, "{arg}");
+        }
+    }
+
+    /// ENG-762: the walk to the dispatcher (`apply_configured_overlay`) leaves out only callers
+    /// with no open route to it: a caller whose value is not known keeps its conditional rows.
+    ///
+    /// Break: that walk also closed on a value not known -> open routes from `Asked`.
+    #[test]
+    fn a_caller_with_an_open_route_to_the_workflow_keeps_its_conditional_rows() {
+        let t = super::configured_answer_tests::buttons_ws();
+        let (mut classes, mut failures) = (Classes::default(), Vec::new());
+        check_cross_app(&t.path().join("ws"), "buttons", &mut classes, &mut failures);
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    }
+
+    /// ENG-762 (sol): the walk to a dispatcher keeps few lists of guard values per routine, however
+    /// many ways a routine calls itself. `Same` calls itself under each of 20 flags and hands them
+    /// on unchanged: it needs none of them. `Turn` hands them on one place further and calls the
+    /// dispatcher only under the first, so each flag alone opens a way: past the bound it counts as
+    /// needing nothing. `Shut` passes `Same` literals that close every guarded call, not the open one.
+    ///
+    /// Breaks: keep a list beside a shorter one it holds, up to the bound -> `Same` has more than
+    /// one (without that bound the walk never ends); no bound -> `Turn` has more than 17.
+    #[test]
+    fn the_walk_to_a_dispatcher_keeps_few_lists_per_routine() {
+        const N: usize = 20;
+        let flags =
+            |at: usize| -> Vec<String> { (0..N).map(|i| format!("P{}", (i + at) % N)).collect() };
+        let params: Vec<String> = flags(0).iter().map(|p| format!("{p}: Boolean")).collect();
+        let odd = |name: &str, open: &str, on: usize| {
+            let calls: String = (flags(0).iter())
+                .map(|p| format!("if {p} then {name}({});\n", flags(on).join(", ")))
+                .collect();
+            format!(
+                "procedure {name}({})\nbegin\n{open}Dispatch();\n{calls}end;\n",
+                params.join("; ")
+            )
+        };
+        let m = model(&format!(
+            "codeunit 50190 \"Odd\"\n{{\nprocedure Dispatch()\nbegin\nend;\n{}{}procedure Shut()\nbegin\nSame({});\nend;\n}}\n",
+            odd("Same", "", 0),
+            odd("Turn", "if P0 then ", 1),
+            vec!["false"; N].join(", ")
+        ));
+        let rel = ExecRelation::single_app(&m);
+        let i = det_cone_inputs(&m, &rel);
+        let routines = &m.workspace.routines;
+        let g = build_typed_edge_graph(rel.cone(), &i.nodes, &DeadSites::of(routines));
+        let by_id: HashMap<&str, &ModelRoutine> =
+            routines.iter().map(|r| (r.id.as_str(), r)).collect();
+        let frames = guard_frames(&g, routines, &by_id, &rel.unknown_facts().platform);
+        let callers = callers_of(&g);
+        let id = |name: &str| {
+            routines
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .id
+                .as_str()
+        };
+        assert_eq!(
+            frames[id("Same")].usable.len(),
+            N,
+            "precondition: every flag guards"
+        );
+        let held = needs_to_reach(id("Dispatch"), &callers, &by_id, &frames);
+        assert_eq!(held[id("Same")], [Vec::new()]);
+        assert_eq!(held[id("Shut")], [Vec::new()]);
+        let turn = &held[id("Turn")];
+        assert!(turn.len() <= 17, "{}", turn.len());
+        assert!(turn.contains(&Vec::new()), "{turn:?}");
+    }
+
+    /// ENG-762 (Opus): the order of the callers (a hash map's) decides nothing. `T` reaches the
+    /// dispatcher through `W1` under `P0` and through `W2` under all four flags; `U` calls `T` under
+    /// a fifth, `Q`, which `Root` shuts. A walk that takes one list at a time, `W2`'s first, needs
+    /// five values in `U`, clears them, and says that `Root` reaches it.
+    ///
+    /// Break: the walk one list at a time (last in, first out) -> two lists in `T`, `W1` first.
+    #[test]
+    fn the_walk_to_a_dispatcher_does_not_depend_on_the_callers_order() {
+        let flags = "P0: Boolean; P1: Boolean; P2: Boolean; P3: Boolean";
+        let m = model(&format!(
+            "codeunit 50190 \"Order\"\n{{\nprocedure Dispatch()\nbegin\nend;\nprocedure W1()\nbegin\nDispatch();\nend;\nprocedure W2()\nbegin\nDispatch();\nend;\nprocedure T({flags})\nbegin\nif P0 then begin\nW1();\nif P1 then if P2 then if P3 then W2();\nend;\nend;\nprocedure U({flags}; Q: Boolean)\nbegin\nif Q then T(P0, P1, P2, P3);\nend;\nprocedure Root()\nbegin\nU(true, true, true, true, false);\nend;\n}}\n"
+        ));
+        let rel = ExecRelation::single_app(&m);
+        let i = det_cone_inputs(&m, &rel);
+        let routines = &m.workspace.routines;
+        let by_id: HashMap<&str, &ModelRoutine> =
+            routines.iter().map(|r| (r.id.as_str(), r)).collect();
+        let id = |name: &str| (routines.iter().find(|r| r.name == name).unwrap().id).as_str();
+        let g = build_typed_edge_graph(rel.cone(), &i.nodes, &DeadSites::of(routines));
+        let frames = guard_frames(&g, routines, &by_id, &rel.unknown_facts().platform);
+        let mut callers = callers_of(&g);
+        assert_eq!(callers[id("Dispatch")].len(), 2, "precondition: W1 and W2");
+        for first in ["W1", "W2"] {
+            let list = callers.get_mut(id("Dispatch")).unwrap();
+            list.sort_by_key(|(from, _)| *from != id(first));
+            assert_eq!(list[0].0, id(first));
+            let held = needs_to_reach(id("Dispatch"), &callers, &by_id, &frames);
+            assert_eq!(held[id("T")], [vec![(0, true)]], "{first} first");
+            assert_eq!(held[id("U")], [vec![(0, true), (4, true)]], "{first} first");
+            assert!(!held.contains_key(id("Root")), "{first} first");
         }
     }
 
@@ -10441,6 +11017,11 @@ codeunit 50192 "Hand Callers"
             single.closed_memo_builds + cross.closed_memo_builds > 0,
             "{label}: no memo row built over the whole corpus"
         );
+        // ENG-762: the fixtures with a catalogued dispatcher reach [`check_arms`].
+        assert!(
+            single.conditional_routines > 0 && cross.conditional_routines > 0,
+            "{label}: no routine with a conditional row"
+        );
     }
 
     /// 7b §4.7 T8' (was 7a §5.8 T8): the oracle ([`check_model`]) on CDO
@@ -10471,8 +11052,10 @@ codeunit 50192 "Hand Callers"
                 )
             });
             println!(
-                "{label} on CDO ({mode}): {} routines, {} recursive SCCs, {} members, max {}, {}, singleton_scans {}, {:.1?}",
+                "{label} ({mode}): {} routines, {} members with arms, {} routines with a conditional row, {} recursive SCCs, {} members, max {}, {}, singleton_scans {}, {:.1?}",
                 classes.routines,
+                classes.members_with_arms,
+                classes.conditional_routines,
                 stats.recursive_sccs,
                 stats.recursive_members_emitted,
                 stats.max_recursive_members,
@@ -10509,12 +11092,18 @@ codeunit 50192 "Hand Callers"
                 // pinned baseline: with `dataset::starts_object` answering no
                 // for those methods and nothing else changed, this count is
                 // exactly 972 again.
-                assert_eq!(
-                    stats.recursive_members_emitted, 1039,
-                    "CDO cross-app recursive members emitted: step 0 counted 714 BFS calls, \
-                     1039 since report saves and query opens run their triggers (2026-11-10); \
-                     a different number means the input moved and the spec's numbers are stale"
-                );
+                // 1039 -> 463 on 2026-12-22 (ENG-762): the cone cuts the configured
+                // workflow's arms, which closed the largest SCC (650 -> 68). With the
+                // arms the count is 1039 still, so the input did not move.
+                // A pin fails with the comparisons, never before them: it once hid one.
+                let members = (classes.members_with_arms, stats.recursive_members_emitted);
+                if members != (1039, 463) {
+                    failures.push(format!(
+                        "CDO cross-app recursive members, with the configured arms and without: \
+                         {members:?}, pinned (1039, 463); a different first number means the \
+                         input moved, a different second one that the cut did"
+                    ));
+                }
                 // T8' is the only real-code oracle for these classes (T7''s
                 // fixtures reach none of them), so a moved baseline must not drop them
                 // silently. Roots are 0 on CDO, so the root-set build is carried
@@ -10526,7 +11115,9 @@ codeunit 50192 "Hand Callers"
                     ("with-guarded-successor", classes.with_guarded_successor),
                     ("members-with-own-entry", classes.members_with_own_entry),
                 ] {
-                    assert!(n >= 1, "CDO cross-app: no {class} class");
+                    if n == 0 {
+                        failures.push(format!("CDO cross-app: no {class} class"));
+                    }
                 }
                 cross_memo_builds = stats.closed_memo_builds;
             }

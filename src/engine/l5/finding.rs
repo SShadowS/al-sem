@@ -673,7 +673,7 @@ fn map_table_id(internal: &str) -> String {
 /// Per position it looks up one substring per DISTINCT key length (longest first),
 /// not every key: two keys of equal length cannot both match at one position, so
 /// this is the same longest-first rule. The per-key scan was (characters × keys)
-/// per string, and a cross-app model holds over 100k routines (55 s on CDO,
+/// per string, and a cross-app model holds very many routines (55 s on CDO,
 /// engine-switch S8.0).
 fn make_stable_finding_id_fn(map: &HashMap<String, String>) -> impl Fn(&str) -> String + '_ {
     let mut lengths: Vec<usize> = map.keys().map(String::len).collect();

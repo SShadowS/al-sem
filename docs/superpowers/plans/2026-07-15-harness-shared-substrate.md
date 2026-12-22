@@ -17,7 +17,7 @@
 - The harness's resolve-determinism test (its two independent `resolve_full_program(&ws)` builds, around `tests/program_resolve_harness.rs:2793`) and the three `#[ignore]`d diagnostic dumps (lines ~3146/3228/3279) are NOT rewired — leave them byte-identical.
 - Audit-internal determinism re-runs (`audit2` at harness lines ~3768/3858/3920) SWITCH to the `_on` core over the same shared report: they keep asserting audit-projection determinism; resolve-layer determinism stays covered by the dedicated test. Call this out in the CHANGELOG.
 - Metric identity: all printed north-star numbers/digests must match the Task 0 baseline capture byte-for-byte (modulo timing lines).
-- Perf measurement uses plain `cargo` (never nextest). CDO env for gate runs (PowerShell): `$env:CDO_WS='u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud'; $env:ENFORCE_CDO_WS='1'`.
+- Perf measurement uses plain `cargo` (never nextest). CDO env for gate runs (PowerShell): `$env:CDO_WS='<a second private workspace>'; $env:ENFORCE_CDO_WS='1'`.
 - `cdo_shared()` panics if the one shared build fails (every consumer would have failed identically); skips (returns `None`) exactly when `cdo_ws_or_enforce()` does.
 
 ---
@@ -27,7 +27,7 @@
 - [ ] **Step 1:** `git checkout master; git checkout -b feat/harness-shared-substrate`
 - [ ] **Step 2:** Capture the pre-refactor printed metrics and timing (release, single-threaded, hot tests only — nocapture output IS the baseline artifact):
 ```powershell
-$env:CDO_WS='u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud'; $env:ENFORCE_CDO_WS='1'
+$env:CDO_WS='<a second private workspace>'; $env:ENFORCE_CDO_WS='1'
 New-Item -ItemType Directory -Force .superpowers\sdd\harness-substrate | Out-Null
 cargo test --release --test program_resolve_harness -- --test-threads=1 --nocapture 2>&1 |
   Out-File .superpowers\sdd\harness-substrate\baseline-metrics.txt -Encoding utf8
@@ -274,7 +274,7 @@ fn cdo_shared() -> Option<&'static CdoShared> {
 - [ ] **Step 3: Fixture-path compile check** — `cargo test --test program_resolve_harness --no-run` then run WITHOUT CDO env: `cargo test --test program_resolve_harness` — all fixture tests green, CDO tests skip (proves `cdo_shared()`'s skip path).
 - [ ] **Step 4: CDO run** (the real gate):
 ```powershell
-$env:CDO_WS='u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud'; $env:ENFORCE_CDO_WS='1'
+$env:CDO_WS='<a second private workspace>'; $env:ENFORCE_CDO_WS='1'
 cargo test --release --test program_resolve_harness -- --test-threads=1
 ```
 Expected: `ok. 187 passed` (+ the Task 1 equivalence test = 188 if counted here — use the actual number from Task 0's baseline plus one).

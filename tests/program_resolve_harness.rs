@@ -1545,7 +1545,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // `test/corpus/preproc_if_elif_whitespace_tolerance_test.txt` (renamed
     // from `..._not_recognized_test.txt`) for the full fix and fixtures.
     //
-    // Both `tools/tree-harness.sh` (CDO source, 551 files; BC.History,
+    // Both `tools/tree-harness.sh` (CDO source; BC.History,
     // 16,898 files — CORRECTED 2026-07-05, Task 5: this checkout's actual
     // BC.History corpus size at the time Task 4 ran the harness, per its own
     // report; "15,358" was a stale figure inherited from this repo's
@@ -1760,8 +1760,8 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // other bucket byte-identical. Both newly-resolved sites EXHAUSTIVELY
     // hand-adjudicated correct against real System Application embedded
     // source (see `.superpowers/sdd/task-3-report.md`): `Codeunit 6175364
-    // "CDO Universign E-Seal Service"`'s `ProcessSealResponse`, lines
-    // 165/168, `Response.GetContent().AsText()`/`.AsBlob()` where `Response:
+    // "CDO Universign E-Seal Service"`'s `ProcessSealResponse`,
+    // `Response.GetContent().AsText()`/`.AsBlob()` where `Response:
     // Codeunit "Http Response Message"` (System App id 2356) declares
     // `GetContent(): Codeunit "Http Content"` (id 2354), which declares
     // `AsText(): Text`/`AsBlob(): Codeunit "Temp Blob"` — confirmed by
@@ -1782,11 +1782,11 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // hand-adjudicated correct by diffing the full edge dump before/after
     // (not a sample — see `tests/r0-corpus/ws-chain-tables/PROOF.md`): 4
     // `RecordRef.Field(n).<Leaf>()` chains (`Codeunit 6175309 "CDO Legacy
-    // eDoc Dispatcher"` line 148, `Codeunit 6175372 "CDO eDocs Send Code
-    // Migration"` lines 296-298), 1 `RecordRef.KeyIndex(1).FieldIndex(1)`
-    // chain (`Codeunit 6175399 "CDO Data Delete Handler"` line 216), and 5
+    // eDoc Dispatcher"`, `Codeunit 6175372 "CDO eDocs Send Code
+    // Migration"`), 1 `RecordRef.KeyIndex(1).FieldIndex(1)`
+    // chain (`"CDO Data Delete Handler"`), and five
     // `Node.AsXmlElement().<Add|GetChildNodes>()` chains (`Codeunit 6175324
-    // "CDO Xml Node"` lines 89/93/120/131/141). `genuine_wrong` stays 0.
+    // "CDO Xml Node"`). `genuine_wrong` stays 0.
     // This task ALSO found and fixed a genuine PRE-EXISTING fail-open bug in
     // Step 4 (`classify_type_text`'s `starts_with("xml")` catch-all firing
     // on a COMPOUND receiver text, not just a bare identifier — see
@@ -1834,7 +1834,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // on Table 6175301, `"Error Message"`/`"E-Mail"` on Table 6175273,
     // `"PDF Sign Certificate"` on 6175283, `"Statement PDF"` on 6175287,
     // `Blob` on 6175296 "CDO Temp Blob", `Template` on 6175330), 7
-    // `Enum::asinteger` (5 distinct verified Enum fields on 6175283/6175284),
+    // `Enum::asinteger` (verified Enum fields on 6175283/6175284),
     // 1 `Enum::ordinals` + 1 `List::count` (the multi-level
     // `Rec."eSeal Service".Ordinals().Count()` on Page 6175455, field
     // verified `Enum CDOESealService` on Table 6175329 "CDO eSeal Setup"),
@@ -1873,8 +1873,8 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // sets — a pure re-resolution of the same 54 sites, zero site
     // additions/removals/collateral changes): 53 Blob-catalog edges
     // (`Blob::createinstream`/`createoutstream`/`hasvalue`, every field
-    // spot-verified `Blob` in its declaring table's real source across 11
-    // distinct tables — e.g. `"To BLOB"`/`"Cc BLOB"`/`"Bcc BLOB"` on Table
+    // spot-verified `Blob` in its declaring table's real source, across
+    // several tables — e.g. `"To BLOB"`/`"Cc BLOB"`/`"Bcc BLOB"` on Table
     // 6175273, `"HTML E-Mail Template"`/`"Plain Text E-Mail Template"`/
     // `"Request Page (xml)"` on Table 6175284, `"Request Page (XML)"` on
     // Table 6175282) and 1 `Text::trim` (Table 6175281 "CDO Setup",
@@ -2031,8 +2031,8 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // AL reference — see `TRUE_PLATFORM_CONTROL_ADDINS`'s doc] via the
     // `TruePlatform` open-accept). Every one of the 30 declared-addin calls
     // was exhaustively hand-verified against the real `.al` declarations
-    // (`ControlAddin/HTMLEditor/HTML Editor.al`,
-    // `ControlAddin/PrintService/Print Service.al`) to call a REAL declared
+    // (the source of the two add-ins, `CDO.Editor` and
+    // `CDO.PrintService`) to call a REAL declared
     // procedure at the REAL declared arity — zero Typos, zero arity
     // mismatches, zero events called — so all 37 sites landed `Resolved`
     // (Catalog), none in `MemberNotFound`/`UntrackedReceiver` (both
@@ -2087,13 +2087,13 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // diagnostic, kept alongside the sibling Task-2 dump) + direct source
     // read: 2 are `Enum::"Type".
     // Ordinals()` static enum-type calls (category F, `Codeunit 6175279`
-    // line 28 + `Codeunit 6175317 "CDO Core Event Handler"` line 26), 1 is a
+    // + `Codeunit "CDO Core Event Handler"`), one is a
     // bare enum-type-name receiver `"CDO Send on Posting".FromInteger(...)`
-    // (category G, `Codeunit 6175288 "CDO Data Upgrade"` line 625) — both
+    // (category G, `Codeunit 6175288 "CDO Data Upgrade"`) — both
     // categories explicitly deferred to Task 4 (enum-shape receivers) — and
     // 1 is a Page's own `CalcFields`+bare-quoted-field reference to its
     // SourceTable's field (`"View (Blob)".CreateInStream(...)` in
-    // `.dependencies/CDO/Page/CDOPageDefaultFilters.Page.al` line 88) —
+    // the page default filters page) —
     // Step 3a is Table/TableExtension-only BY DESIGN (module doc, unchanged
     // by this task); a Page's implicit-Rec bare-field shorthand is a
     // separately-tracked, explicitly out-of-scope gap ("Page-with-
@@ -2116,21 +2116,21 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // with scan): 0.072% → 0.05%, measured 0.0497% [9/18104=0.0004971].
     // `CompoundReceiver` 1→0 (the (D) enum-value-literal-chain site,
     // `EMailLog."Linked to Table"::Customer.AsInteger()` in `Codeunit
-    // 6175403 "CDO Auto-Send Log Runner"` line 38, now resolves via the new
+    // 6175403 "CDO Auto-Send Log Runner"`, now resolves via the new
     // `QualifiedEnum` receiver arm's VALUE-instance branch). `UntrackedReceiver`
     // 4→1 (-3): the 2 `Enum::"Type".Ordinals()` static enum-type-reference
-    // sites (category F, `Codeunit 6175279 "CDO Module Manager"` line 28 +
-    // `Codeunit 6175317 "CDO Core Event Handler"` line 26) resolve via the
+    // sites (category F, `Codeunit 6175279 "CDO Module Manager"` +
+    // `Codeunit 6175317 "CDO Core Event Handler"`) resolve via the
     // new `QualifiedEnum` receiver arm's TYPE-static branch
     // (`ReceiverType::EnumTypeStatic`, existence-checked against the real
     // `Enum "CDO Module Type"` object); the bare enum-type-name receiver
     // `"CDO Send on Posting".FromInteger(...)` (category G, `Codeunit
-    // 6175288 "CDO Data Upgrade"` line 625) resolves via the new Step 4b
+    // 6175288 "CDO Data Upgrade"`) resolves via the new Step 4b
     // bare-enum-type-name gate (unique `Enum "CDO Send on Posting"` match,
     // zero same-name non-Enum objects anywhere, no routine/value-symbol
     // shadow). The residual `UntrackedReceiver`=1 is the HONEST Page-gap
     // (`"View (Blob)".CreateInStream(...)` in
-    // `.dependencies/CDO/Page/CDOPageDefaultFilters.Page.al` line 88 —
+    // the page default filters page —
     // Step 3a is Table/TableExtension-only by design, explicitly out of this
     // plan's scope). `BuiltinPrecedenceCollision` stays 1;
     // `MemberNotFound` stays 7 (the honest eCandidates absences).
@@ -2150,20 +2150,20 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // 0.000111 → 0.0, measured 0.0000% (0/18104). Both Task-2 targets closed:
     // (a) the Page implicit-Rec field arm (Step 3a widened Table|TableExtension
     // -> also Page|PageExtension via `resolver::implicit_rec_table_id`) resolved
-    // the honest Page-gap `"View (Blob)".CreateInStream(...)` (`.dependencies/
-    // CDO/Page/CDOPageDefaultFilters.Page.al:88`) to `Framework(Blob)`'s Catalog
+    // the honest Page-gap `"View (Blob)".CreateInStream(...)` (in
+    // the page default filters page) to `Framework(Blob)`'s Catalog
     // route via the page's SourceTable's own field, closing `UntrackedReceiver`
     // 1->0; (b) the GLOBAL compiler-grounded suppression
     // (`resolver::INSTANCE_ONLY_NEVER_BARE` — 19 `PAGE_INSTANCE` names, MS
     // Learn-cited, proven to have NO bare-call form anywhere in AL) removed
     // `run` from the bare-call builtin candidate set, so the real CDO site
-    // (`CDOEMailJobs.Page.al:125`'s bare `Run()` vs `CDOEMailJob.Table.al:192`'s
+    // (the e-mail jobs page's bare `Run()` vs table `"CDO E-Mail Job"`'s
     // `procedure Run()`) resolves to the table's own procedure instead of
     // colliding, closing `BuiltinPrecedenceCollision` 1->0. `unknownByReason`=
     // {} (EMPTY on both primary and whole-program — first time ANY `Unknown`
     // reason bucket exists at all). CDO real-unknown rate reaches the FLOOR:
     // 0.0000% (0/18104). `genuine_wrong` stays 0 (the manifest's stale
-    // `.dependencies/CDO/Page/CDOEMailJobs.Page.al:124` entry — pre-dating the
+    // entry for that page's bare `Run()` — pre-dating the
     // collision-detection code, adjudicated when fresh's OWN disposition there
     // WAS `Catalog`/Builtin(`run`) — was CORRECTED IN PLACE to the new
     // `SameAppSourceProcedure` shape, not removed; see
@@ -2250,7 +2250,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // ("extension base") the same way Task 1 filtered `resolve_in_table_scope`;
     // pre-fix, Step 2 had ZERO access filtering. All +10 were spot-check
     // VERIFIED on CDO: every one is a bare call from
-    // `Al/Extensions/eCandidates/CDOConnecteCandidates.PageExt.al`
+    // the eCandidates page extension
     // (PageExtension 6175296, app "Continia Document Output") to
     // `internal procedure` `GetIsSingleConnect`/`GeteCandidatesFiltered`/
     // `GetIsVendor`, all declared on the base Page `"CTS-CDN Connect
@@ -2293,7 +2293,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // 60 (`InternalNotVisible`) + 7 (`ReceiverOutOfClosure`); "10" would
     // over-count the drop by 3). Those 7 sites are the SAME bare
     // `GetIsSingleConnect`/`GeteCandidatesFiltered`/
-    // `GetIsVendor` calls from `CDOConnecteCandidates.PageExt.al` (extending
+    // `GetIsVendor` calls from the eCandidates page extension (extending
     // base Page `"CTS-CDN Connect eCandidates"`, id 6252183, all 3 procedures
     // declared `internal`) that `resolve_bare`'s Step 2 (extension-base) now
     // resolves directly via the SAME `object_has_visible_member_candidate`
@@ -2304,7 +2304,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // reason-overwrite imprecision — see the plan's "Out of scope" list); now
     // that Step 2 succeeds outright, that overwrite path is never reached for
     // these 7 sites. Spot-check VERIFIED against real CDO/CTS-CDN source
-    // (both `.app`s extracted directly): `CTSCDNConnecteCandidates.Page.al`
+    // (both `.app`s extracted directly): the base page
     // (page 6252183) declares `internal procedure GetIsSingleConnect`/
     // `GeteCandidatesFiltered`/`GetIsVendor`; `IPrePostValidator.Validate`'s
     // TWO implementers (`CTS-CDN Default PrePost Valid.` id 6225611 and
@@ -2593,9 +2593,9 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // "CDO Send Code"`-typed local can never bind a `Code[20]` parameter, or
     // vice versa — two disjoint AL runtime representations, the SOUNDEST
     // elimination category in the whole design) — e.g. `CheckAndSetHandled`
-    // (2 Record-typed overloads, 5 call sites), `PrintPDFFile` (2 Record-
-    // typed overloads, 4 sites), `RunPrePostValidation` (`Record "Sales
-    // Header"` vs `Record "Service Header"`, 2 sites), the obsoleted
+    // (Record-typed overloads), `PrintPDFFile` (Record-
+    // typed overloads too), `RunPrePostValidation` (`Record "Sales
+    // Header"` vs `Record "Service Header"`), the obsoleted
     // `SendElectronicDocument` shim family (4 arities all funnel through a
     // local `Record "CDO Send Code"` var into the one Record-typed 7-arg
     // overload, elimination against the sibling `Code[20]`-typed overload).
@@ -2624,9 +2624,8 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // Management"`, calling `ContiniaOnlineAuth.Authorize(HttpClient,
     // false)`) — no site was added. Root cause: this routine's own body
     // contains NO real `with` block (the AST-depth signal is correctly 0),
-    // but its LEADING COMMENT ("`// Callers running inside a TryFunction MUST
-    // share the same "CDO Http Management" instance with an outside-
-    // TryFunction warmup call...`") contains a standalone word "with" —
+    // but its LEADING COMMENT (prose about how callers must share one
+    // instance of the codeunit) contains a standalone word "with" —
     // `extract::routine_has_with_token`'s raw-text scan is BY DESIGN
     // comment-blind (see that fn's doc: "a `with` token inside a ... comment
     // still trips this ... over-skip is always safe, a false negative is
@@ -2657,17 +2656,17 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // family (`(Text,Text,var Text)` / `(JsonObject,Text,var Text)` /
     // `(JsonObject,Text,var Integer)`):
     //   - `GetErrorMessageFromResponse(response: Text) ReturnValue: Text`
-    //     (line 291) calls `GetJsonAttribute(JObject, 'message', ReturnValue)`
-    //     (line 296) — `ReturnValue` is this routine's OWN named-return
+    //     calls `GetJsonAttribute(<object>, <name>, ReturnValue)`
+    //     — `ReturnValue` is this routine's OWN named-return
     //     binding (type `Text`, never a param/local/global before this task
     //     existed a way to type it at all); typing it now exact-matches the
     //     `(JsonObject, Text, var Text)` overload's 3rd `var` param and
     //     provably eliminates the sibling `var Integer` overload (disjoint
     //     canonical types, C5's ByRef-exact rule) — a clean pick.
     //   - `GetStatusCodeFromResponse(response: Text) ReturnValue: Integer`
-    //     (line 299) calls `GetJsonAttribute(JObject, 'statusCode',
-    //     ReturnValue)` (line 306) — the SAME shape, `ReturnValue: Integer`
-    //     (assigned `:= 200` earlier in the body — a live "used-before- AND
+    //     calls `GetJsonAttribute(<object>, <name>,
+    //     ReturnValue)` — the SAME shape, `ReturnValue: Integer`
+    //     (assigned earlier in the body — a live "used-before- AND
     //     after-assignment" real-world confirmation the engine is correctly
     //     flow-INsensitive) — exact-matches the sibling `var Integer`
     //     overload, eliminating `var Text`.
@@ -2695,7 +2694,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // additions). All 4 individually adjudicated against the real CDO field
     // declarations (source-verified, not merely plausible):
     //   - `CreateReportUsingTemplateLineReports` (`Codeunit 6175296 "CDO
-    //     E-Mail Template Management"` line 408) calls
+    //     E-Mail Template Management"`) calls
     //     `DOFile.CreateDocumentFromReport(EMailTemplLineReport."Output
     //     Format", EMailTemplLineReport."Report-ID", ReportLayout,
     //     EMailTemplLineReport."Report Layout Name",
@@ -2704,7 +2703,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     //     (`DocumentType: Integer` vs `OutputFormat: Enum "CDO Report Output
     //     Format"`) — position 0's field `"Output Format"` IS declared `Enum
     //     "CDO Report Output Format"` on `Table 6175307 "CDO E-Mail Templ.
-    //     Line Report"` (source-verified, field 253) — the SAME enum object
+    //     Line Report"` (source-verified) — the SAME enum object
     //     the candidate param names, exact Object-identity match, provably
     //     eliminating the Integer-first-param sibling (disjoint canonical
     //     families). Positions 1/3/4 (`"Report-ID"`/`"Report Layout
@@ -2713,7 +2712,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     //     non-discriminating but MUST type too (the module doc's "ALL args
     //     typed" call-level degradation) — the new Member arm supplies
     //     exactly that.
-    //   - `CreateReportUsingReportSelection` (same codeunit, line 473) calls
+    //   - `CreateReportUsingReportSelection` (same codeunit) calls
     //     the SAME overload family with `DocumentType: Integer` (a bare local
     //     var — pre-existing typing, unaffected) discriminating at position
     //     0, but positions 3/4
@@ -2723,24 +2722,24 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     //     PREVIOUSLY untyped member-field args blocking the whole call —
     //     the new Member arm unblocks it.
     //   - `PrintPDFFile`'s own 1-arg overload body (`Page 6175389 "CDO Local
-    //     Print Service Part"` line 225) calls `PrintPDFFile(DOPrintDocument,
+    //     Print Service Part"`) calls `PrintPDFFile(DOPrintDocument,
     //     DOPrintDocument.Printername)` against a 2-overload family
     //     (`DOFile: Record "CDO File"` vs `DOPrintDocument: Record "CDO
     //     Print document"`, BOTH with `PrinterName: Text` at position 1) —
     //     position 0 (`DOPrintDocument`, a declared Record var — pre-existing
     //     typing) already discriminates via Record-object identity;
-    //     `Printername` IS declared `Text[250]` on `CDOPrintdocument.Table.al`
-    //     (source-verified, field 14) — matches `PrinterName: Text` on BOTH
+    //     `Printername` IS declared as a long `Text` on that same table
+    //     (source-verified) — matches `PrinterName: Text` on BOTH
     //     overloads (non-discriminating, but the new Member arm's typing of
     //     it is what unblocks the previously-degraded whole call).
     //   - `UseContiniaAuthorization` (`Codeunit 6175322 "CDO Http
-    //     Management"` line 32) calls `ContiniaOnlineAuth.Authorize(HttpClient,
+    //     Management"`) calls `ContiniaOnlineAuth.Authorize(HttpClient,
     //     false)` — this is NOT a member-field flip at all: `HttpClient` is
     //     the codeunit's OWN object-level global (bare identifier, ordinary
     //     pre-existing typing), and this is the RESTORATION the comment-aware
-    //     with-scan fixes — the routine's own leading comment ("...share the
-    //     same \"CDO Http Management\" instance WITH an outside-TryFunction
-    //     warmup call...") contains a standalone "with" that the OLD
+    //     with-scan fixes — the routine's own leading comment
+    //     (prose about sharing one instance of the codeunit)
+    //     contains a standalone "with" that the OLD
     //     comment-blind scan mis-flagged as `scan_hit=true`, forcing
     //     `WithState::Unknown` for the whole routine and blocking the
     //     bare-identifier arg-typing gate; the new comment-aware scan
@@ -2769,12 +2768,12 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // hand-adjudicated against the real embedded/workspace source (a mix of
     // direct grep over `.alpackages`-embedded `.app` zip source and a
     // Microsoft ALAppExtensions checkout present alongside this workspace):
-    //   - 2× `PrintPDFFile` (`Page 6175389 "CDO Local Print Service Part"`,
-    //     lines 238/252): `PrintPDFFile(DOTempBlob.ToBase64String(),
-    //     PrinterName)` against the 3-overload family (`Record "CDO
+    //   - `PrintPDFFile`, twice (`Page "CDO Local Print Service Part"`):
+    //     a member call result and a plain `Text`
+    //     argument against the 3-overload family (`Record "CDO
     //     File"`/`Record "CDO Print document"`/`(fileAsBase64: Text;
     //     printerName: Text)`). `"CDO Temp Blob".ToBase64String() Base64String:
-    //     Text` (source-verified, `Table 6175296` line 55) — a Member-
+    //     Text` (source-verified, `Table 6175296`) — a Member-
     //     function call-result, `arg_dispatch::type_one_arg`'s new `Call{
     //     function: Member{..}}` arm — types `Text`, exact-matching the
     //     `(Text, Text)` overload and PROVABLY eliminating both Record-typed
@@ -2782,7 +2781,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     //     family crosses that boundary). The EXACT PrintPDFFile shape this
     //     task's grounding named.
     //   - `SendElectronicDocument` (`Codeunit 6175296 "CDO E-Mail Template
-    //     Management"` line 1357): the caller's own `SendCode` local is
+    //     Management"`): the caller's own `SendCode` local is
     //     declared `Record "CDO Send Code"` (source-verified — used
     //     elsewhere in the SAME call's arg list via `SendCode.EmailEDoc()`/
     //     `SendCode."Fallback to Email"`, both real members of that table) —
@@ -2826,7 +2825,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     //     inner calls are declared `BuildUserMessage(HTML: Text; Language:
     //     Text): Text` / `BuildUserMessageForWording(HTML: Text; Tone: Text):
     //     Text` on the WORKSPACE'S OWN `Codeunit 6175367 "CDO Email
-    //     Translate Config"` (source-verified, lines 83/96) — a Member-
+    //     Translate Config"` (source-verified) — a Member-
     //     function call-result (Step-6-mirroring arm,
     //     `type_call_result_arg_member` — `ConfigCU.Method(...)` is a
     //     `Member{object, member}` call, not a bare `Identifier`) types
@@ -2841,9 +2840,9 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     //     ground-truth checked directly against the real MS source, both
     //     independently by a research sub-agent and by direct `.app`-zip
     //     extraction).
-    //   - `AddAttachment` (`Codeunit 6175335 "CDO Send Mail Management"`
-    //     line 180): `EmailMsg.AddAttachment(DOFile.Filename, '', DOTempBlob.
-    //     ToBase64String())` — position 2 is the SAME `"CDO Temp Blob".
+    //   - `AddAttachment` (`Codeunit 6175335 "CDO Send Mail Management"`):
+    //     a call with a field, an empty text and a member call result
+    //     — position 2 is the SAME `"CDO Temp Blob".
     //     ToBase64String(): Text` Member-call-result as the PrintPDFFile
     //     sites — exact-matches Microsoft's real `Email Message`
     //     (`Codeunit 8904`) `AddAttachment(AttachmentName: Text[250];
@@ -2865,7 +2864,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // `ExprKind::Unknown` whose registered-but-orphaned children a tree
     // walker starting from the statement root could never reach — e.g.
     // `Session.CurrentClientType() in [ClientType::Web, ..]` in `Codeunit
-    // 6175362 "CDO Telemetry"` line 478 previously hid its own nested
+    // 6175362 "CDO Telemetry"` previously hid its own nested
     // `CurrentClientType()` call obligation entirely); `coverage.holds`
     // stays `true` (no orphaned obligation), confirmed by the determinism
     // re-run below.
@@ -4207,8 +4206,8 @@ fn cdo_compiler_audit_explains_every_disagreement() {
         // `Validate("CDO Automatic statement", ..)` (the table extension field's
         // `OnValidate`, 1 pair).
         // 41 -> 43 (2026-11-13, ENG-15: a table extension's OnBefore/OnAfter
-        // triggers run): CDO codeunit 6175338 `InitRecurringDailyJob` (line 426)
-        // and 6175405 `EnqueueOnHold` (line 246) validate Job Queue Entry
+        // triggers run): CDO codeunit 6175338 `InitRecurringDailyJob`
+        // and 6175405 `EnqueueOnHold` validate Job Queue Entry
         // fields whose Base App table extension 472 "Job Queue Entry Ext."
         // declares a field `OnAfterValidate`; the compiler has no Validate
         // trigger edges (A10/A11), so both pairs are program-only.
@@ -4239,9 +4238,9 @@ fn cdo_compiler_audit_explains_every_disagreement() {
         // #28: the first line of every agreeing pair is compared too. Two
         // Trigger pairs start later in the program, both because the compiler's
         // first line is a RunTrigger-false `Insert()` the program excludes:
-        // CDOMailManagement.GetBodyAndCID (`Insert()` on line 180, the
-        // program's first `Insert(true)` on 208) and
-        // CDOEMailTemplateManagement.GetDocumentAttachments (1530, 1564).
+        // CDOMailManagement.GetBodyAndCID (an `Insert()`, then the
+        // program's first `Insert(true)`) and
+        // CDOEMailTemplateManagement.GetDocumentAttachments (the same).
         (
             (
                 Side::FirstLineDiffers,
@@ -6287,7 +6286,7 @@ fn assert_picks_init_new(
     );
 }
 
-/// CDO `CDOLogManagement.Codeunit.al:224/263/353`: an `Integer` field of a
+/// CDO codeunit "CDO Log Management": an `Integer` field of a
 /// record PARAMETER at the discriminating position picks the `Integer`
 /// overload (AL has no implicit Integer -> Code conversion), even though an
 /// untyped option value sits at a shared position.
@@ -11696,12 +11695,12 @@ fn dependency_body_unknown_ceiling_on_cdo() {
 /// rows. Measured 2026-10-24 on branch 200d679c, the pinned CDO baseline
 /// (`/work/bench/264/cdo-after/REPORT.md`, M2): 12 of 318 interface sites, every
 /// one source-checked:
-/// - CDO `CDOeDocPrePostValid.Codeunit.al:29`, `:55` (`CTS-CDN IPrePostValidator`
+/// - CDO's pre- and post-validation codeunit (`CTS-CDN IPrePostValidator`
 ///   over `CTS-CDN PrePost Valid. Type`, an own call with a named return);
-/// - CDN `CreateeReminder.Codeunit.al:134`, `CTSCDNCreateeBilling.Codeunit.al:1551`,
-///   `:1577` (`CTS-CDN INetworkProfileSelector` over `CTS-CDN Net. Profile
+/// - CDN's reminder and billing document codeunits
+///   (`CTS-CDN INetworkProfileSelector` over `CTS-CDN Net. Profile
 ///   Selection`, a parameter of the enum type);
-/// - SYS `AzureBlobStorageMgt.Codeunit.al:211`, `:226`, `:498`
+/// - SYS's Azure blob storage codeunit
 ///   (`CTS-SYS IAzureBlobAuthorization` over `CTS-SYS Azure Blob Auth. Type`, a
 ///   global enum variable);
 /// - System App `CopilotCapabilityImpl.Codeunit.al:121` (`AI Service Name` over

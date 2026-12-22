@@ -21,11 +21,11 @@ NOT a dep — use `RwLock<Arc<LspSnapshot>>`). Engine changes strictly additive.
 
 ## Global Constraints (every task inherits these)
 
-- **Frozen CDO SHA:** `aldump --program-call-graph-stats U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`
+- **Frozen CDO SHA:** `aldump --program-call-graph-stats <a second private workspace>`
   output SHA-256 must equal `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0` after every
   engine-touching task (Tasks 5, 6 and the capstone; other tasks run it only if they touched `src/program/`
   or `src/snapshot/`). Command:
-  `./target/release/aldump.exe --program-call-graph-stats U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud | sha256sum`
+  `./target/release/aldump.exe --program-call-graph-stats <a second private workspace> | sha256sum`
 - **Fail closed:** an unprovable edge/answer is Unknown/absent, never guessed.
 - Clippy bar: `cargo clippy --all-targets --all-features -- -D warnings` clean.
 - Format per-file `rustfmt <file>` (NEVER `cargo fmt`); stage only named paths (NEVER `git add -A`).
@@ -40,7 +40,7 @@ NOT a dep — use `RwLock<Arc<LspSnapshot>>`). Engine changes strictly additive.
 
 ## Key verified facts (2026-07-12, master `e147264`)
 
-- Full pipeline on CDO: **~5.3–5.6s** (release, warm dep cache; 551 ws files + 20 deps; 43,375 edges).
+- Full pipeline on CDO: **~5.3–5.6s** (release, warm dep cache; 20 deps; 43,375 edges).
 - `resolve_full_program(workspace_root: &Path) -> Option<ProgramReport>` — `src/program/resolve/full.rs:831`;
   `build_context` returns `ProgramContext { snap, graph, parsed, primary_app_ref, ws_file_set }` (`full.rs:834-839`).
 - `resolve_full_program_from_parts(graph, parsed, primary_app_ref, ws_file_set) -> (Vec<ClassifiedEdge>, Coverage, BuiltinDispatchAudit)`
@@ -236,7 +236,7 @@ fn utf16_conversion_danish_and_emoji() {
   `perf_support` module path trick).
 - [ ] **Step 2:** CDO timing: a `#[test]` + `#[ignore]` fn (or a small `--timings` addition NOWHERE —
   do NOT touch aldump; use an ignored test) gated on `CDO_WS`, printing per-stage wall-clock.
-  Run: `CDO_WS=U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud cargo test --release stage_split -- --ignored --nocapture`.
+  Run: `CDO_WS=<a second private workspace> cargo test --release stage_split -- --ignored --nocapture`.
 - [ ] **Step 3:** Record results + derived budgets in `.superpowers/sdd/t3-stage-split.md`:
   rung-1 budget = parse(1 file) + fingerprint + resolve-single-file + ResolveIndex/BodyMap rebuild (if
   needed) + incoming rebuild — state whether <100ms holds on CDO scale; rung-2 = everything minus
@@ -793,7 +793,7 @@ impl DiagnosticsState { pub fn diff(&mut self, new: HashMap<String, Vec<Diagnost
   two consumers: LSP surface + CLI/aldump); perf table replaced with Task 16's rows + measured numbers;
   Key Modules updated (graph/indexer/parser removed, src/lsp/* added); README checked. CHANGELOG.
 - [ ] **Step 4:** Final gates, in order: full suite; release build; CDO SHA byte-identical
-  (`0a3b85bc…`); Task-10 incremental gate; `scripts/cdo-gate U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`
+  (`0a3b85bc…`); Task-10 incremental gate; `scripts/cdo-gate <a second private workspace>`
   (the full CDO-gated suite). Commit-before-gate law applies.
 - [ ] **Step 5:** Whole-branch Opus review (refute-by-default), fix wave if needed, then present the
   finishing-a-development-branch menu — merge to master ONLY on the user's explicit "1".

@@ -317,7 +317,7 @@ fn object_global_temp_record_by_var_is_not_physical() {
 
 #[test]
 fn page_global_temp_record_from_onopenpage_is_not_physical() {
-    // The CDO shape (CDOAssistAutStatementUpg.Page.al OnOpenPage).
+    // The CDO shape (page "CDO Assist. Aut. Statement Upg", OnOpenPage).
     let r = resolve();
     assert_eq!(
         physical_writes(&r, "CT Upgrade Page", "OnOpenPage"),

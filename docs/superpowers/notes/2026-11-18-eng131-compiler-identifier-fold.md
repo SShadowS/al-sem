@@ -12,7 +12,7 @@ tools commit 536d7f69: `alsem query touches --from Root --direction up` read `lo
 ## The compiler's answer (step 1)
 
 alc 18.0.41.62505 (`/opt/al-tool`, .NET 10.0.15), compiled locally in the kraken container
-(Linux) against `/work/src/cdo-baseline/Cloud/.alpackages`. Compile-only: identifier binding is a
+(Linux) against the pinned baseline workspace's packages. Compile-only: identifier binding is a
 compile-time question. Linux results; Windows confirmation pending. Probe apps: `eng131-probes/`
 beside this note (`dup-*`: two procedures of the pair in one codeunit, AL0440 = one identifier;
 `call-*`: a call by the other spelling, AL0118 = two identifiers).

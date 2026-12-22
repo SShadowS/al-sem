@@ -975,10 +975,10 @@ mod tests {
     /// on the frozen CDO workspace, so the fix's real-world effect (not just
     /// the synthetic fixtures above) is a durable regression guard.
     ///
-    /// Investigative run (2026-07-10): CDO's workspace root
-    /// (`DO.Support-SlowDOSetup/DocumentOutput/Cloud`) has its OWN
-    /// `.alpackages`, and its ANCESTOR (`DO.Support-SlowDOSetup/
-    /// DocumentOutput`) has a SECOND `.alpackages` that `find_all_alpackages_
+    /// Investigative run (2026-07-10): the root of the workspace then used
+    /// for CDO (a second private workspace) has its OWN
+    /// `.alpackages`, and its ANCESTOR
+    /// folder has a SECOND `.alpackages` that `find_all_alpackages_
     /// folders` also scans (by design — a monorepo's shared package cache) —
     /// 10 of CDO's 12 real dependency apps are cached in BOTH,
     /// byte-identical. TWO (`Continia Document Output`, `Continia Connector
@@ -1002,7 +1002,7 @@ mod tests {
         //
         // The 12 were never a property of CDO's dependencies. They were a property
         // of the OLD workspace's LAYOUT: that tree had its own `.alpackages` AND an
-        // ancestor one (`DocumentOutput/Cloud` plus `DocumentOutput`), and
+        // ancestor one (in the folder above it), and
         // `find_all_alpackages_folders` scans both, so 10 apps appeared twice
         // byte-identically and 2 more carried a genuinely stale ancestor copy.
         //

@@ -13,7 +13,7 @@
 3. **B** (the one rule): the projection becomes the full-value union for set-valued inputs of a
    collided id, and the LAST owning row for single-valued lookups.
 
-Only C moves output, by exactly the 14 pinned cross-app CDO results (spec §3.4).
+Only C moves output, by exactly the pinned cross-app CDO results (spec §3.4).
 
 **Architecture** (spec §4):
 - C edits `RowNodes::build` (`src/program/model/workspace.rs`), the key join's caller check
@@ -128,7 +128,7 @@ the step-6 agent used another, its name wins and the ledger maps the two.
 ## Review Focus
 
 1. **C changes three reads and nothing else** (spec §4.2). `j2_row` differs from today's only
-   on alias nodes. The caller check differs only on the 5 `GetPurchaseHeaderPageID` sites. J5
+   on alias nodes. The caller check differs only on the `GetPurchaseHeaderPageID` sites. J5
    differs only where `j5_compat_rows` counted (0 on CDO).
 2. **A is byte-neutral by construction** (spec §4.5). Every compat function reproduces its
    point's CURRENT rule, BEFORE the computation. The cone, the solve, the event graph and the
@@ -182,8 +182,8 @@ being in the worktree.
   through `cross_app_event_graph_after`.
 - T8:
   - `collision_census_counts_groups` (unchanged);
-  - `adapter_cross_app_losses_on_cdo`, whose expected set is R-RESIDUAL minus the 5 (18
-    `shape_mismatch`, 18 `adapter_l3_fallback_sites`). CDO; it runs in the licensing
+  - `adapter_cross_app_losses_on_cdo`, whose expected set is R-RESIDUAL minus the `GetPurchaseHeaderPageID`
+    sites (`shape_mismatch` and `adapter_l3_fallback_sites`, equal in number). CDO; it runs in the licensing
     `cdo-gate`.
 - `j5_compat_rows_counts_the_subscriber_gaps_only`:
   - after C the counter compares against `node_of`, so its gap fixture reads 0;
@@ -214,7 +214,7 @@ B): every test of spec §5.0's operation table except the ones above.
     `event_graph_reads_node_of` fails (row B emits `OnA`).
   - A8: break 8 (mark the id processed before the row maps, `events.rs` `processed`) → the
     second case fails.
-  - T8: restore the anchor check → `adapter_cross_app_losses_on_cdo` fails, with the 5 back.
+  - T8: restore the anchor check → `adapter_cross_app_losses_on_cdo` fails, with those sites back.
     CDO; run it with the prefix of Step 2.
 - [ ] **Step 4: Gate and commit.**
   - Move the held tests out (see above) and confirm `cargo test --no-run` compiles.
@@ -232,7 +232,7 @@ B): every test of spec §5.0's operation table except the ones above.
 
   Required:
   - exit 0, 3,952 runs, 1,976 reports, 0 violations;
-  - the 4 cross-app CDO reports differ in exactly the 14 pinned identities (rule + fingerprint
+  - the cross-app reports of the pinned baseline workspace differ in exactly the pinned identities (rule + fingerprint
     + location), each message-only, "publishes N event(s)" +1;
   - every other report identical; the histogram identical;
   - the census line `j2_alias_nodes=0 j5_compat_rows=0`.
@@ -244,7 +244,7 @@ B): every test of spec §5.0's operation table except the ones above.
 
 **Fallbacks that can fire here** (spec §10):
 - **F2**: `accept` reports any violation, or the census is not 0/0, or the loss gate is not the
-  residual minus 5. This is a defect: diff the implementation against `probe-final.patch`'s
+  residual minus the `GetPurchaseHeaderPageID` sites. This is a defect: diff the implementation against `probe-final.patch`'s
   rules and fix. Not closed in one attempt → stop at the base: nothing merges, and the ledger
   records why.
 - **F3**: the base moved since the pin (the XmlPort fix, for example).
@@ -445,7 +445,7 @@ run record.
   - no golden moved.
 - `docs/measurements/2026-10-22-issue-160-step11b.md` (new):
   - the three identity runs' verdicts (SHAs, run and report counts, violations);
-  - the C move (14 identities per report, by span root);
+  - the C move (the identities per report, by span root);
   - the census lines per stage and both universes;
   - the cdo-gate records;
   - "no bench (Decision 58)".

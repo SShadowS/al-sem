@@ -72,6 +72,7 @@ use crate::engine::l5::pending_writes::{
 };
 use crate::engine::l5::reverse_call_graph::ReverseCallGraph;
 use crate::program::body::features::{PCallSite, PCallee};
+use crate::program::model::events::PageRunStep;
 use crate::program::model::projection::ArmRows;
 use crate::program::model::workspace::ModelRoutine;
 use crate::program::str_pool::SharedStr;
@@ -92,6 +93,10 @@ pub enum SeedKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionSpan {
     pub seed_kind: SeedKind,
+    /// ENG-854: what the seed's Commit may do under the `[CommitBehavior]` on its routes
+    /// ([`ExplicitScope::seed_commit`]'s bits): read it through [`Self::never_commits`] and
+    /// [`Self::commit_doubt`]. Always `N` for a checked run, which no CommitBehavior stops.
+    pub seed_commit: u8,
     /// The Commit operation that bounds the span (for checked-run-implicit, the
     /// checked callsite id — al-sem stores the callsite id here too).
     pub commit_operation_id: String,
@@ -153,6 +158,33 @@ pub struct TransactionSpan {
 }
 
 impl TransactionSpan {
+    /// ENG-854: whether the span's Commit is ignored or raises on every route: no transaction
+    /// ends at it.
+    pub fn never_commits(&self) -> bool {
+        self.seed_commit & crate::engine::l5::commit_scope::N == 0
+    }
+
+    /// ENG-854: a sentence (with a leading space) for a Commit that may be ignored or raise. It
+    /// claims no route: the zones it rests on follow calls al-sem cannot rule out.
+    pub fn commit_doubt(&self) -> Option<&'static str> {
+        use crate::engine::l5::commit_scope::{E, I};
+        match (self.seed_commit & I != 0, self.seed_commit & E != 0) {
+            (false, false) => None,
+            (true, false) => Some(
+                " al-sem cannot rule out that this Commit runs under CommitBehavior::Ignore, \
+                 where it commits nothing.",
+            ),
+            (false, true) => Some(
+                " al-sem cannot rule out that this Commit runs under CommitBehavior::Error, \
+                 where it raises an error.",
+            ),
+            (true, true) => Some(
+                " al-sem cannot rule out that this Commit runs under CommitBehavior::Ignore or \
+                 CommitBehavior::Error, where it commits nothing or raises an error.",
+            ),
+        }
+    }
+
     /// ENG-24 (orchestrator ruling): the pending physical tables whose order
     /// is known (`pending_physical_tables` minus
     /// `pending_order_unknown_tables`): what the default detectors d8 and d9
@@ -199,81 +231,125 @@ fn closes_span(caller: &str, site: Option<&str>, inputs: &SpanInputs<'_>) -> boo
 /// attribute and the object's `InherentCommitBehavior`, a build-dependent attribute and the
 /// property read as "may"), and the ones that surely make them raise (`error`: every row exactly
 /// [`E`](crate::engine::l5::commit_scope::E)). `closed`: the routines every caller of which the
-/// call graph shows (a `local` procedure no unseen caller may call, `closed_world_temp`'s rule).
+/// call graph shows (a `local` procedure no unseen caller may call, `closed_world_temp`'s rule,
+/// and no call that did not resolve: ENG-854).
+///
+/// ENG-854, for the explicit seeds: `may_error` (a row may make its scope's commits raise),
+/// `abnormal` (every row surely makes them ignored or raise), `commit_rows` (each Commit -> what
+/// the row that holds it declares) and `run_sites` (the sites that start an object, where a
+/// scope only MAY follow: [`Step::Run`](crate::engine::l5::commit_scope::Step::Run)).
 #[derive(Default)]
 pub(crate) struct CommitDeclarers {
     ignore: HashSet<String>,
     error: HashSet<String>,
     closed: HashSet<String>,
+    may_error: HashSet<String>,
+    abnormal: HashSet<String>,
+    commit_rows: HashMap<String, u8>,
+    run_sites: HashSet<String>,
 }
 
-/// `unseen`: [`crate::program::model::workspace::Model::may_have_unseen_caller`].
 pub(crate) fn commit_declarers_of(
-    routines: &[ModelRoutine],
-    objects: &[crate::program::model::workspace::ModelObject],
-    unseen: &dyn Fn(&ModelRoutine) -> bool,
+    model: &crate::program::model::workspace::Model,
+    dep_routine_ids: &BTreeSet<String>,
+    graph: &crate::engine::l4::combined_graph::PrimaryGraph,
 ) -> CommitDeclarers {
-    use crate::engine::l5::commit_scope::{E, I, declared};
-    let declaring = crate::program::model::declaring::DeclaringObjects::new(objects);
+    use crate::engine::l5::commit_scope::{E, I, N, declared, object_runs};
+    let routines = &model.workspace.routines;
+    let declaring =
+        crate::program::model::declaring::DeclaringObjects::new(&model.workspace.objects);
     let mut out = CommitDeclarers::default();
-    // An id is a sure Error only when every row of it is (engine limits B2, per-arm rows), and
-    // closed only when every row is.
+    // An id is a sure Error (or surely abnormal) only when every row of it is (engine limits
+    // B2, per-arm rows), and closed only when every row is.
     let mut not_error: HashSet<&str> = HashSet::new();
-    let mut open: HashSet<&str> = HashSet::new();
+    let mut normal: HashSet<&str> = HashSet::new();
+    let mut commit_rows: HashMap<&str, u8> = HashMap::new();
     for r in routines {
-        if r.kind == "procedure" && r.access_modifier.as_deref() == Some("local") && !unseen(r) {
-            out.closed.insert(r.id.clone());
-        } else {
-            open.insert(&r.id);
-        }
-        let states = declared(r, declaring.of(r)).map_or(0, |d| d.states);
+        let states = declared(r, declaring.of(r)).map_or(N, |d| d.states);
         if states & I != 0 {
             out.ignore.insert(r.id.clone());
+        }
+        if states & E != 0 {
+            out.may_error.insert(r.id.clone());
         }
         if states == E {
             out.error.insert(r.id.clone());
         } else {
             not_error.insert(&r.id);
         }
+        if states & N == 0 {
+            out.abnormal.insert(r.id.clone());
+        } else {
+            normal.insert(&r.id);
+        }
+        // The last row that holds the Commit wins, as `seed_of_commit` picks the seed.
+        if is_primary(r, dep_routine_ids) {
+            for os in r.operation_sites.iter().filter(|os| os.kind == "commit") {
+                commit_rows.insert(&os.id, states);
+            }
+        }
     }
     out.error.retain(|r| !not_error.contains(r.as_str()));
+    out.abnormal.retain(|r| !normal.contains(r.as_str()));
+    if out.ignore.is_empty() && out.may_error.is_empty() {
+        return out; // no declarer: nothing reads the rest
+    }
+    out.commit_rows = commit_rows
+        .into_iter()
+        .map(|(op, states)| (op.to_string(), states))
+        .collect();
+    let unresolved = crate::engine::l5::closed_world_temp::UnresolvedCalls::of(
+        routines,
+        dep_routine_ids,
+        graph,
+        &model.calls.platform_sites,
+    );
+    let mut open: HashSet<&str> = HashSet::new();
+    for r in routines {
+        if r.kind == "procedure"
+            && r.access_modifier.as_deref() == Some("local")
+            && !model.may_have_unseen_caller(r)
+            && !unresolved.may_call(r)
+        {
+            out.closed.insert(r.id.clone());
+        } else {
+            open.insert(&r.id);
+        }
+    }
     out.closed.retain(|r| !open.contains(r.as_str()));
+    out.run_sites = object_runs(model, &[]).into_keys().collect();
     out
 }
 
-/// ENG-850: whether every route into `r` passes an Error declarer before it can start (at a
-/// routine some caller the graph does not show may call, or none calls): then an Ignore `r`
-/// declares is never in force, the Error above it holds (the strictest behavior on a route).
-/// Unsure answers (a cycle still open, the depth cap, a dependency caller) say no.
-fn error_shadowed(
-    r: &str,
-    d: &CommitDeclarers,
-    reverse: &ReverseCallGraph,
-    typed_callers: &HashMap<&str, Vec<&str>>,
-    memo: &mut HashMap<String, bool>,
-    depth: usize,
-) -> bool {
-    if d.error.contains(r) {
+/// ENG-850: whether every route into `r` passes a routine of `s.base` before it can start (at a
+/// routine some caller the graph does not show may call, or none calls). With the sure Error
+/// declarers as the base, an Ignore `r` declares is never in force, the Error above it holds
+/// (the strictest behavior on a route); with the surely abnormal ones (ENG-854), no Commit in
+/// `r` ever commits. Unsure answers (a cycle still open, the depth cap, a dependency caller)
+/// say no.
+fn shadowed(r: &str, s: &Shadow<'_>, memo: &mut HashMap<String, bool>, depth: usize) -> bool {
+    if s.base.contains(r) {
         return true;
     }
-    if !d.closed.contains(r) || depth >= MAX_DEPTH {
+    if !s.closed.contains(r) || depth >= MAX_DEPTH {
         return false;
     }
     if let Some(&known) = memo.get(r) {
         return known;
     }
-    let callers = reverse.get(r).map_or(&[][..], Vec::as_slice);
-    let hidden = typed_callers
+    let callers = s.reverse.get(r).map_or(&[][..], Vec::as_slice);
+    let hidden = s
+        .typed_callers
         .get(r)
         .is_some_and(|ts| ts.iter().any(|t| !callers.iter().any(|c| c.from == *t)));
     memo.insert(r.to_string(), false);
-    let shadowed = !callers.is_empty()
+    let all = !callers.is_empty()
         && !hidden
         && callers
             .iter()
-            .all(|c| error_shadowed(&c.from, d, reverse, typed_callers, memo, depth + 1));
-    memo.insert(r.to_string(), shadowed);
-    shadowed
+            .all(|c| shadowed(&c.from, s, memo, depth + 1));
+    memo.insert(r.to_string(), all);
+    all
 }
 
 /// ENG-850: where an ignored `Commit()` may leave a write open at a CHECKED run (d50's seeds).
@@ -285,13 +361,15 @@ fn error_shadowed(
 /// reverse graph does not hold). It also crosses a checked run, which the probe did not try: a
 /// "may", like commit_scope's reading of object runs.
 ///
-/// Only checked-run seeds read it. An explicit seed's span asks what is pending at a Commit that
-/// commits: then every frame on its stack runs normally, and so does every Commit the span
-/// clears with (ENG-850 plan review; ENG-854 is the seed that may not commit).
+/// Only checked-run seeds walk by it. An explicit seed's span asks what is pending at a Commit
+/// that commits: then every frame on its stack runs normally, and so does every Commit the span
+/// clears with. The one exception is a frame above an object run, kept because the scope may not
+/// follow into the run (ENG-854): its own Commit is still read as one that ends the transaction.
+/// (The BC 28 probe saw the scope follow into an unchecked `Codeunit.Run`.)
 ///
-/// `declares`: the Ignore declarers that are not Error declarers too and not
-/// [`error_shadowed`]. `shadow`: what that answer reads, for [`IgnoreZone::under_error`]
-/// (`None` in a hand-stated test zone: only `errors` then).
+/// `declares`: the Ignore declarers that are not Error declarers too and not [`shadowed`] by
+/// them. `shadow`: that answer, for [`IgnoreZone::under_error`] (`None` in a hand-stated test
+/// zone: only `errors` then).
 struct IgnoreZone<'a> {
     declares: HashSet<&'a str>,
     errors: &'a HashSet<String>,
@@ -299,29 +377,108 @@ struct IgnoreZone<'a> {
     shadow: Option<Shadow<'a>>,
 }
 
-/// The inputs of [`error_shadowed`], with its memo.
+/// The inputs of [`shadowed`], with the memo of its one `base`.
 struct Shadow<'a> {
-    d: &'a CommitDeclarers,
+    base: &'a HashSet<String>,
+    closed: &'a HashSet<String>,
     reverse: &'a ReverseCallGraph,
     typed_callers: &'a HashMap<&'a str, Vec<&'a str>>,
     memo: std::cell::RefCell<HashMap<String, bool>>,
+}
+
+impl Shadow<'_> {
+    fn covers(&self, r: &str) -> bool {
+        shadowed(r, self, &mut self.memo.borrow_mut(), 0)
+    }
+}
+
+/// Every routine reachable from `start` over the span walk's edges and the typed cone edges,
+/// entering none of `stop`.
+fn reach<'a>(
+    start: impl Iterator<Item = &'a str>,
+    stop: &HashSet<String>,
+    out_edges: &HashMap<&'a str, Vec<&'a CombinedEdge>>,
+    typed_callees: &HashMap<&'a str, Vec<&'a str>>,
+) -> HashSet<&'a str> {
+    let mut zone: HashSet<&'a str> = HashSet::new();
+    let mut stack: Vec<&'a str> = start.collect();
+    while let Some(r) = stack.pop() {
+        if !zone.insert(r) {
+            continue;
+        }
+        let calls = out_edges.get(r).map_or(&[][..], Vec::as_slice).iter();
+        let typed = typed_callees.get(r).map_or(&[][..], Vec::as_slice).iter();
+        for to in calls.map(|e| e.to.as_str()).chain(typed.copied()) {
+            if !stop.contains(to) && !zone.contains(to) {
+                stack.push(to);
+            }
+        }
+    }
+    zone
+}
+
+/// ENG-854: what `[CommitBehavior]` does to the explicit seeds, whose own Commit it may stop.
+/// `shadow` (base: the surely abnormal declarers) answers "every route into this routine is
+/// under an Ignore or an Error"; `error_zone`: the routines an Error may cover (it passes
+/// through Ignore declarers: an Ignore under an Error still raises).
+struct ExplicitScope<'a> {
+    d: &'a CommitDeclarers,
+    shadow: Shadow<'a>,
+    error_zone: HashSet<&'a str>,
+}
+
+impl ExplicitScope<'_> {
+    /// What Commit `op` of `routine` may do, in `commit_scope`'s bits: commit
+    /// ([`N`](crate::engine::l5::commit_scope::N)), be ignored
+    /// ([`I`](crate::engine::l5::commit_scope::I)), raise
+    /// ([`E`](crate::engine::l5::commit_scope::E)). Without `N` it never commits: the row that
+    /// holds it surely declares Ignore or Error (a stricter caller changes only which), or
+    /// every route into it is under one. `I` and `E` are a "may": the zones follow calls the
+    /// span walk would not.
+    fn seed_commit(&self, routine: &str, op: &str, ignore: Option<&IgnoreZone<'_>>) -> u8 {
+        use crate::engine::l5::commit_scope::{E, I, N};
+        let mut states = self.d.commit_rows.get(op).copied().unwrap_or(N);
+        if self.shadow.covers(routine) {
+            states &= !N;
+        }
+        // A sure Error declarer raises under an Ignore too.
+        if !self.d.error.contains(routine) && ignore.is_some_and(|z| self.entered(routine, &z.zone))
+        {
+            states |= I;
+        }
+        if self.entered(routine, &self.error_zone) {
+            states |= E;
+        }
+        states
+    }
+
+    /// Whether a routine of `zone` calls `routine`. Not "`routine` is in `zone`": a zone holds
+    /// ids, so another `#if` arm's own declaration would count for this one.
+    fn entered(&self, routine: &str, zone: &HashSet<&str>) -> bool {
+        let s = &self.shadow;
+        let calls = s.reverse.get(routine).map_or(&[][..], Vec::as_slice);
+        let typed = s.typed_callers.get(routine).map_or(&[][..], Vec::as_slice);
+        calls.iter().any(|e| zone.contains(e.from.as_str()))
+            || typed.iter().any(|t| zone.contains(t))
+    }
+
+    /// Whether the call at `caller`'s site starts an object, where its scope only MAY follow. An
+    /// event dispatch has no site and is a plain step, as in
+    /// [`CommitScopes::step`](crate::engine::l5::commit_scope::CommitScopes::step).
+    fn crosses(&self, caller: &CombinedEdge) -> bool {
+        caller
+            .callsite_id
+            .as_ref()
+            .or(caller.operation_id.as_ref())
+            .is_some_and(|s| self.d.run_sites.contains(s))
+    }
 }
 
 impl<'a> IgnoreZone<'a> {
     /// Whether every route into `r` passes an Error declarer (`r` one included): a Commit read
     /// as ignored below it raises instead.
     fn under_error(&self, r: &str) -> bool {
-        self.errors.contains(r)
-            || self.shadow.as_ref().is_some_and(|s| {
-                error_shadowed(
-                    r,
-                    s.d,
-                    s.reverse,
-                    s.typed_callers,
-                    &mut s.memo.borrow_mut(),
-                    0,
-                )
-            })
+        self.errors.contains(r) || self.shadow.as_ref().is_some_and(|s| s.covers(r))
     }
 
     fn build(
@@ -331,37 +488,25 @@ impl<'a> IgnoreZone<'a> {
         typed_callers: &'a HashMap<&'a str, Vec<&'a str>>,
         reverse: &'a ReverseCallGraph,
     ) -> Option<Self> {
-        let mut memo: HashMap<String, bool> = HashMap::new();
+        let shadow = Shadow {
+            base: &d.error,
+            closed: &d.closed,
+            reverse,
+            typed_callers,
+            memo: Default::default(),
+        };
         let declares: HashSet<&'a str> = d
             .ignore
             .iter()
-            .filter(|r| !error_shadowed(r, d, reverse, typed_callers, &mut memo, 0))
+            .filter(|r| !shadow.covers(r))
             .map(String::as_str)
             .collect();
-        let mut zone: HashSet<&'a str> = HashSet::new();
-        let mut stack: Vec<&'a str> = declares.iter().copied().collect();
-        while let Some(r) = stack.pop() {
-            if !zone.insert(r) {
-                continue;
-            }
-            let calls = out_edges.get(r).map_or(&[][..], Vec::as_slice).iter();
-            let typed = typed_callees.get(r).map_or(&[][..], Vec::as_slice).iter();
-            for to in calls.map(|e| e.to.as_str()).chain(typed.copied()) {
-                if !d.error.contains(to) && !zone.contains(to) {
-                    stack.push(to);
-                }
-            }
-        }
+        let zone = reach(declares.iter().copied(), &d.error, out_edges, typed_callees);
         (!zone.is_empty()).then_some(Self {
             declares,
             errors: &d.error,
             zone,
-            shadow: Some(Shadow {
-                d,
-                reverse,
-                typed_callers,
-                memo: std::cell::RefCell::new(memo),
-            }),
+            shadow: Some(shadow),
         })
     }
 }
@@ -479,11 +624,17 @@ fn ignore_in_force(
 /// covers such a Commit ([`Walk::Ignored`]) an Error-declaring caller is not. A member reached
 /// in two states is walked in the wider. Also returns the members whose own Commits are read as
 /// ignored ([`ignore_in_force`]; empty with no `ignore`).
+///
+/// ENG-854: with `explicit` (explicit seeds only), a caller whose every route is under an Ignore
+/// or an Error is left out: where it calls, the seed's Commit commits nothing. Only while no
+/// object run lies between it and the seed (the scope may not follow into one); a member reached
+/// both ways is walked as reached over a run, the wider.
 fn backward_cone(
     seed: &str,
     seed_reqs: &[Req],
     seed_walk: Walk,
     ignore: Option<&IgnoreZone<'_>>,
+    explicit: Option<&ExplicitScope<'_>>,
     inputs: &SpanInputs<'_>,
     scratch: &mut SpanScratch,
 ) -> (BTreeSet<String>, HashSet<String>) {
@@ -501,9 +652,10 @@ fn backward_cone(
         return (reached.into_keys().collect(), HashSet::new());
     }
     // The members whose callers are walked: reached through at least one call
-    // that no Commit of their own precedes (ENG-850: and how, [`Walk`]).
-    let mut open: HashMap<String, Walk> = HashMap::new();
-    open.insert(seed.to_string(), seed_walk);
+    // that no Commit of their own precedes (ENG-850: and how, [`Walk`]; ENG-854: and whether
+    // over an object run).
+    let mut open: HashMap<String, (Walk, bool)> = HashMap::new();
+    open.insert(seed.to_string(), (seed_walk, false));
     let frames = &mut scratch.frames;
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
     queue.push_back((seed.to_string(), 0));
@@ -516,7 +668,7 @@ fn backward_cone(
         }
         // A member whose every call toward the Commit follows a Commit of its
         // own: the transaction its callers opened ended there.
-        let Some(&walk) = open.get(&id) else {
+        let Some(&(walk, over_run)) = open.get(&id) else {
             continue;
         };
         let reqs = reached[&id].clone();
@@ -534,6 +686,10 @@ fn backward_cone(
             if walk == Walk::Ignored && ignore.is_some_and(|z| z.under_error(&caller.from)) {
                 continue;
             }
+            let over_run = explicit.is_some_and(|x| over_run || x.crosses(caller));
+            if !over_run && explicit.is_some_and(|x| x.shadow.covers(&caller.from)) {
+                continue;
+            }
             // Engine limits B2: the caller's row that holds the call (its `#if`
             // arm), for the site, its guard frame and its order.
             let caller_site = caller
@@ -547,8 +703,8 @@ fn backward_cone(
                 .map(|r| {
                     caller_site.map_or(r, |s| inputs.arms.row_for(caller.from.as_str(), s, r))
                 });
-            // ENG-691: a builtin's platform-event subscriber shares the builtin's call site but
-            // takes none of its arguments: no call to substitute through (its requirements on
+            // ENG-691: a platform-event subscriber (a builtin's, or a page run's) shares the call
+            // site but takes none of its arguments: no call to substitute through (its requirements on
             // its own parameters do not carry; the site's own guards still apply below).
             let cs = caller
                 .callsite_id
@@ -607,12 +763,12 @@ fn backward_cone(
                 Walk::Closed => false,
                 w => match open.get_mut(&caller.from) {
                     None => {
-                        open.insert(caller.from.clone(), w);
+                        open.insert(caller.from.clone(), (w, over_run));
                         true
                     }
                     // Reached before in a narrower state: walk its callers again, wider.
-                    Some(old) if w > *old => {
-                        *old = w;
+                    Some(old) if w > old.0 || (over_run && !old.1) => {
+                        *old = (w.max(old.0), over_run || old.1);
                         true
                     }
                     Some(_) => false,
@@ -1009,6 +1165,10 @@ struct SpanInputs<'a> {
     open_ops: Option<&'a HashSet<String>>,
     /// ENG-850: where an Ignore may suppress a Commit (`None`: no declarer, or not known).
     ignore: Option<&'a IgnoreZone<'a>>,
+    /// ENG-854: what may stop an explicit seed's own Commit.
+    explicit: &'a ExplicitScope<'a>,
+    /// [`crate::program::model::events::extended_pages`].
+    extended_pages: &'a HashMap<&'a str, &'a str>,
     /// ENG-830: `once::self_reach` per seed.
     self_reach: &'a std::cell::RefCell<HashMap<String, bool>>,
 }
@@ -1036,7 +1196,8 @@ fn run_phase(e: &CombinedEdge) -> Option<u8> {
                 _ => PHASE_AFTER_WRITE,
             },
         ),
-        // ENG-691: a builtin's platform event: its subscribers all run inside the call, in no
+        // ENG-691: a builtin's platform event (a page run's order is `PageRunStep`'s, read in
+        // `add_dispatch_siblings`): its subscribers all run inside the call, in no
         // order the engine knows, siblings as an event's are (no write of the call to order
         // against). A test's handlers are no dispatch of one site: `None`.
         "event-dispatch" | "platform-event" => Some(PHASE_AFTER_WRITE),
@@ -1076,10 +1237,38 @@ fn add_dispatch_siblings<'a>(
     // several events (`FieldRef.SetFilter` on a field of unknown type: `MakeTextFilter` OR
     // `MakeDateFilter`), alternatives of which only one runs, so their subscribers are no
     // siblings. Every other dispatch groups per site, as before.
+    // ENG-837: a page run raises ALL its events, and runs its triggers beside them: they group
+    // by the site, in the page's own order ([`PageRunStep`]). (Two triggers of one run are no
+    // siblings yet: ENG-867.)
+    let page_event = |e: &CombinedEdge| {
+        e.kind == "platform-event"
+            && e.event_id
+                .as_deref()
+                .is_some_and(|id| crate::program::model::events::page_event_name(id).is_some())
+    };
+    let page_runs: BTreeSet<Option<&str>> = out
+        .iter()
+        .filter(|e| page_event(e))
+        .map(|e| edge_site(e))
+        .collect();
+    let run_trigger = |e: &CombinedEdge| run_phase(e).is_none();
+    let step = |e: &'a CombinedEdge| -> Option<PageRunStep<'a>> {
+        if page_event(e) {
+            return e.event_id.as_deref().and_then(PageRunStep::of_event);
+        }
+        let t = inputs.routine_by_id.get(e.to.as_str())?;
+        run_trigger(e)
+            .then(|| PageRunStep::of_trigger(&t.object_id, &t.name, inputs.extended_pages))
+    };
     let mut groups: SiblingGroups<'_, 'a> = BTreeMap::new();
     for &e in out {
-        if let Some(ph) = run_phase(e) {
-            let event = (e.kind == "platform-event")
+        let phase = run_phase(e).or_else(|| {
+            page_runs
+                .contains(&edge_site(e))
+                .then_some(PHASE_AFTER_WRITE)
+        });
+        if let Some(ph) = phase {
+            let event = (e.kind == "platform-event" && !page_event(e))
                 .then_some(e.event_id.as_deref())
                 .flatten();
             groups
@@ -1092,7 +1281,19 @@ fn add_dispatch_siblings<'a>(
         for &(e, ph) in group {
             let latest_member_after = group
                 .iter()
-                .filter(|(e2, _)| e2.to != e.to && visited.contains(&e2.to))
+                // One subscriber of two of the page's events is its own sibling.
+                .filter(|(e2, _)| {
+                    e2.to != e.to || (page_event(e) && page_event(e2) && e2.event_id != e.event_id)
+                })
+                .filter(|(e2, _)| visited.contains(&e2.to))
+                .filter(|(e2, _)| !(run_trigger(e) && run_trigger(e2)))
+                .filter(|(e2, _)| {
+                    every_phase
+                        || match (step(e), step(e2)) {
+                            (Some(a), Some(b)) => a.may_precede(&b),
+                            _ => true,
+                        }
+                })
                 .map(|&(_, ph2)| ph2)
                 .max();
             let Some(member_ph) = latest_member_after.filter(|&m| every_phase || ph <= m) else {
@@ -1176,8 +1377,8 @@ fn site_callees<'a>(inputs: &SpanInputs<'a>, from: &str, cs_id: &str) -> SiteCal
             .get(from)
             .map_or(&[][..], Vec::as_slice)
             .iter()
-            // ENG-691: a builtin's platform-event subscriber shares the builtin's call-site id
-            // but takes none of its arguments: no callee of the site.
+            // ENG-691: a platform-event subscriber (a builtin's, or a page run's) shares the
+            // call-site id but takes none of its arguments: no callee of the site.
             .filter(|e| e.kind != "platform-event")
             .filter(|e| e.callsite_id.as_deref().or(e.operation_id.as_deref()) == Some(cs_id))
             .map(|e| e.to.as_str())
@@ -1212,7 +1413,8 @@ fn seed_reqs(
     reqs(scratch.frames.entry(frame_key(r)).or_insert_with(compute))
 }
 
-/// `checked`: a checked run's span, which reads [`SpanInputs::ignore`] (ENG-850).
+/// `checked`: a checked run's span, which reads [`SpanInputs::ignore`] (ENG-850); an explicit
+/// one reads [`SpanInputs::explicit`] (ENG-854).
 fn span_template<'c>(
     seed: &str,
     seed_reqs: &[Req],
@@ -1224,15 +1426,22 @@ fn span_template<'c>(
 ) -> &'c SpanTemplate {
     scratch.census.template_calls += 1;
     let ignore = inputs.ignore.filter(|_| checked);
+    let explicit = (!checked && !inputs.explicit.shadow.base.is_empty()).then_some(inputs.explicit);
     let seed_open = seed_walk != Walk::Closed;
     // One template per seed routine, the requirements its Commit needs, and
     // whether a Commit of the seed precedes it (then the seed's callers are
-    // not in the span), and whether an Ignore may suppress Commits on the way.
-    let key = format!("{seed}|{seed_reqs:?}|{seed_walk:?}|{}", ignore.is_some());
+    // not in the span), whether an Ignore may suppress Commits on the way, and whether
+    // callers whose Commit never commits are left out.
+    let key = format!(
+        "{seed}|{seed_reqs:?}|{seed_walk:?}|{}|{}",
+        ignore.is_some(),
+        explicit.is_some()
+    );
     if !cache.contains_key(&key) {
         scratch.truncated = false;
-        let (visited, in_force) =
-            backward_cone(seed, seed_reqs, seed_walk, ignore, inputs, scratch);
+        let (visited, in_force) = backward_cone(
+            seed, seed_reqs, seed_walk, ignore, explicit, inputs, scratch,
+        );
         scratch.census.templates += 1;
         scratch.census.visited_total += visited.len();
         let (writes_tables, writes_physical_tables_count, publishes_events) = aggregate_span(
@@ -1364,14 +1573,15 @@ pub(crate) fn compute_transaction_spans(
         typed,
         unknown_facts,
         None,
-        None,
+        &CommitDeclarers::default(),
+        &HashMap::new(),
     )
 }
 
 /// [`compute_transaction_spans`] with the per-site gaps ([`SpanInputs::site_gaps`]): in a span
 /// proven to fire each target once, a member's own gap after its target is not the span's.
-/// `commit_declarers` ([`commit_declarers_of`]; `None`: none known) lets a checked run's span
-/// read past a Commit an Ignore may suppress (ENG-850).
+/// `commit_declarers` ([`commit_declarers_of`]) lets a checked run's span read past a Commit an
+/// Ignore may suppress (ENG-850), and says what an explicit seed's Commit may do (ENG-854).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_transaction_spans_with_gaps(
     routines: &[ModelRoutine],
@@ -1382,7 +1592,8 @@ pub(crate) fn compute_transaction_spans_with_gaps(
     typed: &[crate::engine::l4::combined_graph::TypedEdge],
     unknown_facts: Option<&crate::engine::l5::pending_writes::UnknownFacts>,
     site_gaps: Option<&SiteGaps<'_>>,
-    commit_declarers: Option<&CommitDeclarers>,
+    commit_declarers: &CommitDeclarers,
+    extended_pages: &HashMap<&str, &str>,
 ) -> Vec<TransactionSpan> {
     let mut spans: Vec<TransactionSpan> = Vec::new();
 
@@ -1474,8 +1685,24 @@ pub(crate) fn compute_transaction_spans_with_gaps(
         out_edges.entry(e.from.as_str()).or_default().push(e);
     }
     let no_platform = PlatformSites::default();
-    let ignore_zone = commit_declarers
-        .and_then(|d| IgnoreZone::build(d, &out_edges, &typed_callees, &typed_callers, reverse));
+    let d = commit_declarers;
+    let ignore_zone = IgnoreZone::build(d, &out_edges, &typed_callees, &typed_callers, reverse);
+    let explicit = ExplicitScope {
+        d,
+        shadow: Shadow {
+            base: &d.abnormal,
+            closed: &d.closed,
+            reverse,
+            typed_callers: &typed_callers,
+            memo: Default::default(),
+        },
+        error_zone: reach(
+            d.may_error.iter().map(String::as_str),
+            &HashSet::new(),
+            &out_edges,
+            &typed_callees,
+        ),
+    };
     let pending = PendingCtx {
         fwd: &fwd,
         routines: &routine_by_id,
@@ -1501,7 +1728,9 @@ pub(crate) fn compute_transaction_spans_with_gaps(
         typed_callees: &typed_callees,
         open_ops: unknown_facts.map(|f| &f.open_ops),
         self_reach: &self_reach_cache,
+        extended_pages,
         ignore: ignore_zone.as_ref(),
+        explicit: &explicit,
     };
     // ENG-830 census lines (`ALSEM_TXSPAN_ONCE`), written at the end.
     let once_lines: std::cell::RefCell<Vec<serde_json::Value>> = Default::default();
@@ -1666,17 +1895,15 @@ pub(crate) fn compute_transaction_spans_with_gaps(
         census: TxSpanCensus::default(),
         truncated: false,
     };
-    if let Some(d) = commit_declarers {
-        let dep = d
-            .ignore
-            .iter()
-            .filter(|r| dep_routine_ids.contains(*r))
-            .count();
-        scratch.census.cb_ignore_dep = dep;
-        scratch.census.cb_ignore_primary = d.ignore.len() - dep;
-        scratch.census.cb_error = d.error.len();
-        scratch.census.cb_zone = ignore_zone.as_ref().map_or(0, |z| z.zone.len());
-    }
+    let dep = d
+        .ignore
+        .iter()
+        .filter(|r| dep_routine_ids.contains(*r))
+        .count();
+    scratch.census.cb_ignore_dep = dep;
+    scratch.census.cb_ignore_primary = d.ignore.len() - dep;
+    scratch.census.cb_error = d.error.len();
+    scratch.census.cb_zone = ignore_zone.as_ref().map_or(0, |z| z.zone.len());
 
     // --- explicit-commit seeds ---
     for (commit_routine_id, commit_ops) in &commits_by_routine {
@@ -1715,6 +1942,11 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                 + t.span_roots.len();
             spans.push(TransactionSpan {
                 seed_kind: SeedKind::ExplicitCommit,
+                seed_commit: explicit.seed_commit(
+                    commit_routine_id,
+                    commit_operation_id,
+                    ignore_zone.as_ref(),
+                ),
                 commit_operation_id: commit_operation_id.clone(),
                 seed_callsite_id: None,
                 commit_routine_id: commit_routine_id.clone(),
@@ -1786,6 +2018,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
             // runtime); seed_callsite_id provides the typed accessor.
             spans.push(TransactionSpan {
                 seed_kind: SeedKind::CheckedRunImplicit,
+                seed_commit: crate::engine::l5::commit_scope::N,
                 commit_operation_id: cs.id.clone(),
                 seed_callsite_id: Some(cs.id.clone()),
                 commit_routine_id: r.id.clone(),
@@ -2213,7 +2446,8 @@ mod tests {
                 &[],
                 None,
                 given.then_some(&gaps),
-                None,
+                &CommitDeclarers::default(),
+                &HashMap::new(),
             );
             assert_eq!(spans.len(), 1, "one span");
             spans[0].coverage_complete
@@ -2396,7 +2630,8 @@ mod tests {
             typed,
             unknown,
             Some(&gaps),
-            None,
+            &CommitDeclarers::default(),
+            &HashMap::new(),
         );
         assert_eq!(spans.len(), 1, "one span");
         assert!(

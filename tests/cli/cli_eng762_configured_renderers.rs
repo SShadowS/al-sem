@@ -1214,6 +1214,439 @@ fn prove_names_the_configured_dispatch_as_the_reason() {
     }
 }
 
+/// An error a trap holds on every code route, that the dispatcher's arm lets out, is named as
+/// such, never as "caught on every route", also when code raises another error of its type (the
+/// type is then no conditional row). `TrapRoot` raises `own error` itself, `held error` only
+/// inside a try call, and `arm error` inside a try call by code but openly through the arm.
+///
+/// Discrimination (2026-12-22): `escapes_by_arm` never set in `literal_reach_entries` fails the
+/// explain, digest and unfiltered prove asserts; never set in `compute_slice`, the filtered one.
+#[test]
+fn an_error_only_an_arm_lets_out_is_not_caught_on_every_route() {
+    let (_t, ws) = edited(&[
+        (
+            "        Deep.Work();\n        Deep.CommitIt();\n",
+            "        Deep.Work();\n        Deep.CommitIt();\n        Deep.ArmError();\n",
+        ),
+        (
+            "    procedure CommitIt()\n",
+            "    procedure ArmError()\n    begin\n        Error('arm error');\n    end;\n\n    procedure HeldError()\n    begin\n        Error('held error');\n    end;\n\n    [TryFunction]\n    procedure TryBoth()\n    begin\n        ArmError();\n        HeldError();\n    end;\n\n    procedure CommitIt()\n",
+        ),
+        (
+            "    procedure LoopArm()\n",
+            "    procedure TrapRoot()\n    var\n        Deep: Codeunit \"WF Deep\";\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        if Deep.TryBoth() then\n            Handling.ExecuteResponse(V, StepInstance, V);\n        Error('own error');\n    end;\n\n    procedure LoopArm()\n",
+        ),
+    ]);
+    let text = std::fs::read_to_string(std::path::Path::new(&ws).join("src/Workflow.al")).unwrap();
+    let at = |error: &str| {
+        let i = text.lines().position(|l| l.contains(error)).unwrap();
+        format!("Workflow.al:{}", i + 1)
+    };
+    let (arm, held) = (at("Error('arm error')"), at("Error('held error')"));
+
+    for cmd in ["explain", "digest"] {
+        let t = human(&ws, &[cmd], "TrapRoot");
+        let l = line(
+            &t,
+            "errors that may leave only through a configured workflow",
+        );
+        assert!(l.contains("(code holds them): 1 place: "), "{l}");
+        assert!(l.contains(&arm) && !l.contains(&held), "{l}");
+        let l = line(&t, "errors caught on every route by a trap");
+        assert!(l.contains(&held) && !l.contains(&arm), "{l}");
+    }
+    // Asked for one message, and for all of them.
+    let prove = |more: &[&str]| {
+        let mut args = vec![
+            "prove",
+            &ws,
+            "TrapRoot",
+            "throws-error",
+            "--format",
+            "human",
+        ];
+        args.extend(more);
+        alsem(&args)
+    };
+    for t in [prove(&[]), prove(&["--match", "error"])] {
+        let l = line(
+            &t,
+            "may escape only through a configured workflow: 1 error site",
+        );
+        assert!(l.contains(&arm), "{l}");
+        let l = line(&t, "caught on every route by a trap: 1 error site");
+        assert!(l.contains(&held), "{l}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The places of an effect the code has elsewhere
+// ---------------------------------------------------------------------------
+
+/// `TwoPlaces` inserts into "WF Deep Log" and "WF Lib Log" itself, reads "WF Side Log" through
+/// `Look` (as the arm does) and calls `Guarded(false)`, whose insert needs `true`; `arm` is what
+/// the arm calls besides `Work`, `CommitIt`, `Send` and `Look`.
+fn two_places(arm: &str) -> (tempfile::TempDir, String) {
+    let arm = format!("        Deep.Work();\n        Deep.CommitIt();\n{arm}");
+    let (t, ws) = edited(&[
+        (
+            "    local procedure PostIt(var Variant: Variant)\n    var\n",
+            "    local procedure PostIt(var Variant: Variant)\n    var\n        Lib: Codeunit \"WF Lib\";\n",
+        ),
+        ("        Deep.Work();\n        Deep.CommitIt();\n", &arm),
+        (
+            "    procedure CommitIt()\n",
+            "    procedure Guarded(Do: Boolean)\n    var\n        DeepLog: Record \"WF Deep Log\";\n    begin\n        if Do then\n            DeepLog.Insert(true);\n    end;\n\n    procedure CommitIt()\n",
+        ),
+        (
+            "    procedure LoopArm()\n",
+            "    procedure TwoPlaces()\n    var\n        DeepLog: Record \"WF Deep Log\";\n        LibLog: Record \"WF Lib Log\";\n        Deep: Codeunit \"WF Deep\";\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        DeepLog.Insert();\n        LibLog.Insert();\n        Deep.Look();\n        Deep.Guarded(false);\n        Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n\n    procedure LoopArm()\n",
+        ),
+    ]);
+    let lib = t.path().join("lib/src/Lib.al");
+    let text = std::fs::read_to_string(&lib).unwrap();
+    let insert = "        LibLog.Insert();\n";
+    assert_eq!(text.matches(insert).count(), 1);
+    let with_error = format!("{insert}        Error('lib error');\n");
+    std::fs::write(&lib, text.replacen(insert, &with_error, 1)).unwrap();
+    (t, ws)
+}
+
+/// The lines (1-based) of `text` that hold `what`.
+fn lines_of(ws: &str, what: &str) -> Vec<usize> {
+    let text = std::fs::read_to_string(std::path::Path::new(ws).join("src/Workflow.al")).unwrap();
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains(what))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// A place only the arm runs, of a write the code does elsewhere, is named in workspace code
+/// and counted in a dependency; one the code runs too stays the code's.
+#[test]
+fn places_only_an_arm_runs_are_named_or_counted_beside_the_codes_own() {
+    let (_t, ws) = two_places("        Deep.Guarded(true);\n        Lib.Store();\n");
+    // `Work`'s insert is the first in the file, the root's own the second.
+    let work = lines_of(&ws, "DeepLog.Insert();")[0];
+    let guarded = lines_of(&ws, "DeepLog.Insert(true);")[0];
+
+    let doc = json(&ws, &["explain"], "TwoPlaces", &["--detail"]);
+    let places = &doc["cards"][0]["effects"]["conditionalPlaces"];
+    let rows = places["effects"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{doc}"));
+    let of = |table: &str| -> Vec<&Value> {
+        rows.iter()
+            .filter(|r| r["type"] == "DB_INSERT" && r["resourceDisplay"] == table)
+            .collect()
+    };
+    let deep = of("WF Deep Log");
+    assert_eq!(deep.len(), 1, "{places}");
+    let at: Vec<u64> = deep[0]["places"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(at, [work as u64, guarded as u64], "{places}");
+    let lib = of("WF Lib Log");
+    assert_eq!(lib.len(), 1, "{places}");
+    assert_eq!(lib[0]["placesInOtherAppsNotListed"], 1, "{places}");
+    assert_eq!(lib[0].get("places"), None, "{places}");
+    // Both routes read it at the one place: the code's.
+    assert!(!places.to_string().contains("WF Side Log"), "{places}");
+
+    for cmd in ["explain", "digest"] {
+        let t = human(&ws, &[cmd], "TwoPlaces");
+        let l = line(&t, "places only a configured workflow runs:");
+        assert!(l.contains("in workspace code"), "{l}");
+        assert!(l.contains("in other apps (not listed)"), "{l}");
+    }
+
+    let prove = |more: &[&str]| {
+        let mut args = vec!["prove", &ws, "TwoPlaces"];
+        args.extend(more);
+        args.extend(["--format", "human"]);
+        alsem(&args)
+    };
+    // `yes` by the root's own insert: the arm's places are said beside it.
+    let t = prove(&["writes-table:WF Lib Log"]);
+    assert!(line(&t, "answer:").starts_with("answer: yes"), "{t}");
+    let l = line(&t, "places only a configured workflow runs:");
+    assert!(
+        l.ends_with(" WF Lib Log: 1 in other apps (not listed)"),
+        "{l}"
+    );
+    let t = prove(&["writes-table:WF Deep Log"]);
+    assert!(line(&t, "answer:").starts_with("answer: yes"), "{t}");
+    // One effect: on the heading's own line, its file named once.
+    let l = line(
+        &t,
+        "places only a configured workflow runs: DB_INSERT WF Deep Log:",
+    );
+    assert!(
+        l.ends_with(&format!("Workflow.al:{work}, :{guarded}")),
+        "{l}"
+    );
+    // A filter only the dependency's place matches is not answered as if there were none.
+    let t = prove(&["throws-error", "--match", "lib error"]);
+    assert!(
+        line(&t, "answer:").starts_with("answer: unknown — blocked by: configured dispatch"),
+        "{t}"
+    );
+    let l = line(&t, &format!("also {ONLY}:"));
+    assert!(l.contains("1 place in other apps, not listed"), "{l}");
+
+    // A routine that calls no dispatcher says nothing of one.
+    let doc = json(&ws, &["explain"], "Work", &["--detail"]);
+    assert!(!doc.to_string().contains("conditionalPlaces"), "{doc}");
+    assert!(!human(&ws, &["explain"], "Work").contains("configured workflow"));
+}
+
+/// "No route runs it" is said of an operation the literal arguments rule out only when no arm
+/// runs it either.
+#[test]
+fn query_effects_rules_out_no_operation_an_arm_runs() {
+    let judged = |arm: &str| {
+        let (_t, ws) = two_places(arm);
+        // A delete, which nothing else here does: a write the code also does elsewhere is
+        // not judged.
+        let file = std::path::Path::new(&ws).join("src/Workflow.al");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text.matches("DeepLog.Insert(true);").count(), 1);
+        let text = text.replace("DeepLog.Insert(true);", "DeepLog.Delete();");
+        std::fs::write(&file, text).unwrap();
+        let doc = json(&ws, &["query", "effects"], "TwoPlaces", &[]);
+        let routes = doc["payload"]["summary"]["literalRoutes"].clone();
+        let all = alsem(&[
+            "query",
+            "effects",
+            &ws,
+            "--routine",
+            "TwoPlaces",
+            "--format",
+            "human",
+            "--all",
+        ]);
+        (routes, all)
+    };
+    let (routes, t) = judged("        Deep.Guarded(true);\n");
+    assert_eq!(routes["onlyConfiguredDispatch"], 1, "{routes}");
+    assert!(
+        t.contains("[no code route runs it; a configured workflow may]"),
+        "{t}"
+    );
+    assert!(!t.contains("[ruled out by literal arguments]"), "{t}");
+    let (routes, t) = judged("");
+    assert_eq!(routes.get("onlyConfiguredDispatch"), None, "{routes}");
+    assert!(t.contains("[ruled out by literal arguments]"), "{t}");
+}
+
+/// A filtered `prove` counts a site as one "the literal arguments never run" only when no arm
+/// runs it either.
+///
+/// Break: count the code walk's alone -> 1 with the arm.
+#[test]
+fn a_filtered_prove_rules_out_no_site_an_arm_runs() {
+    for (arm, ruled_out) in [("        Deep.Guarded(true);\n", 0), ("", 1)] {
+        let (_t, ws) = two_places(arm);
+        let args = |format| {
+            let q = "writes-table:WF Deep Log";
+            [
+                "prove",
+                &ws,
+                "TwoPlaces",
+                q,
+                "--op",
+                "Insert",
+                "--format",
+                format,
+            ]
+        };
+        let doc: Value = serde_json::from_str(&alsem(&args("json"))).unwrap();
+        assert_eq!(doc["payload"]["slice"]["literalDead"], ruled_out, "{doc}");
+        let t = alsem(&args("human"));
+        assert_eq!(
+            t.contains("the literal arguments never run"),
+            ruled_out == 1,
+            "{t}"
+        );
+    }
+}
+
+/// `MaybePlace` runs `Deep.Remove` by code only if a subscriber that is not loaded sets the flag;
+/// an arm runs it too. Whether code reaches the delete is not decided, so nothing says that only
+/// the workflow does.
+///
+/// Breaks: `arm_places` keeps such a place as the arm's own -> `query` says "no code route";
+/// `prove_slice::arm_sites` without the open-world search -> "only through".
+#[test]
+fn a_place_code_may_reach_is_not_said_to_be_the_workflows_alone() {
+    let (_t, ws) = edited(&[
+        (
+            "        Deep.Work();\n        Deep.CommitIt();\n",
+            "        Deep.Work();\n        Deep.Remove();\n        Deep.CommitIt();\n",
+        ),
+        (
+            "    procedure CommitIt()\n",
+            "    procedure Remove()\n    var\n        DeepLog: Record \"WF Deep Log\";\n    begin\n        DeepLog.Delete();\n    end;\n\n    procedure CommitIt()\n",
+        ),
+        (
+            "    procedure LoopArm()\n",
+            "    procedure MaybePlace()\n    var\n        RunIt: Boolean;\n        Deep: Codeunit \"WF Deep\";\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        RunIt := false;\n        OnChoose(RunIt);\n        if RunIt then\n            Deep.Remove();\n        Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n\n    [IntegrationEvent(false, false)]\n    local procedure OnChoose(var RunIt: Boolean)\n    begin\n    end;\n\n    procedure LoopArm()\n",
+        ),
+    ]);
+    // The precondition: the places walk itself does not decide it.
+    let doc = json(&ws, &["explain"], "MaybePlace", &["--detail"]);
+    let places = &doc["cards"][0]["effects"]["conditionalPlaces"];
+    assert_eq!(places["placesNotDecided"], 1, "{doc}");
+
+    let at = lines_of(&ws, "DeepLog.Delete();")[0];
+    let q = "writes-table:WF Deep Log";
+    let args = |format| {
+        [
+            "prove",
+            &ws,
+            "MaybePlace",
+            q,
+            "--op",
+            "Delete",
+            "--format",
+            format,
+        ]
+    };
+    let t = alsem(&args("human"));
+    assert!(!t.contains(&format!("also {ONLY}")), "{t}");
+    let l = line(&t, "also through a configured workflow");
+    assert!(l.contains("(not decided)"), "{l}");
+    assert!(l.ends_with(&format!("Workflow.al:{at}")), "{l}");
+    let doc: Value = serde_json::from_str(&alsem(&args("json"))).unwrap();
+    let sites = &doc["payload"]["slice"]["armSites"];
+    assert_eq!(sites["places"], serde_json::json!([]), "{sites}");
+    let maybe = &sites["codeNotDecided"]["places"];
+    assert_eq!(maybe[0]["line"], at, "{sites}");
+    assert_eq!(maybe[0]["file"], "ws:src/Workflow.al", "{sites}");
+
+    let doc = json(&ws, &["query", "effects"], "MaybePlace", &[]);
+    let routes = &doc["payload"]["summary"]["literalRoutes"];
+    assert_eq!(routes.get("onlyConfiguredDispatch"), None, "{routes}");
+    let t = alsem(&[
+        "query",
+        "effects",
+        &ws,
+        "--routine",
+        "MaybePlace",
+        "--format",
+        "human",
+        "--all",
+    ]);
+    assert!(!t.contains("no code route runs it"), "{t}");
+    assert!(!t.contains("[ruled out by literal arguments]"), "{t}");
+}
+
+/// `ArmMaybe` never runs `Drop`'s delete by code; an arm does only if a subscriber that is not
+/// loaded sets its flag. `prove` says so beside "never run", and `query effects` does not call
+/// the delete ruled out.
+///
+/// Breaks: `add_arms` without the open-world search over every edge -> no such words;
+/// `arm_places` without it -> "ruled out".
+#[test]
+fn a_place_an_arm_may_run_through_a_subscriber_is_not_ruled_out() {
+    let (_t, ws) = edited(&[
+        (
+            "    local procedure PostIt(var Variant: Variant)\n    var\n",
+            "    [IntegrationEvent(false, false)]\n    local procedure OnChoose(var RunIt: Boolean)\n    begin\n    end;\n\n    local procedure PostIt(var Variant: Variant)\n    var\n        RunIt: Boolean;\n",
+        ),
+        (
+            "        Deep.Work();\n        Deep.CommitIt();\n",
+            "        Deep.Work();\n        RunIt := false;\n        OnChoose(RunIt);\n        if RunIt then\n            Deep.Drop(true);\n        Deep.CommitIt();\n",
+        ),
+        (
+            "    procedure CommitIt()\n",
+            "    procedure Drop(Do: Boolean)\n    var\n        DeepLog: Record \"WF Deep Log\";\n    begin\n        if Do then\n            DeepLog.Delete();\n    end;\n\n    procedure CommitIt()\n",
+        ),
+        (
+            "    procedure LoopArm()\n",
+            "    procedure ArmMaybe()\n    var\n        Deep: Codeunit \"WF Deep\";\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        Deep.Drop(false);\n        Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n\n    procedure LoopArm()\n",
+        ),
+    ]);
+    let args = |format| {
+        let q = "writes-table:WF Deep Log";
+        [
+            "prove", &ws, "ArmMaybe", q, "--op", "Delete", "--format", format,
+        ]
+    };
+    let doc: Value = serde_json::from_str(&alsem(&args("json"))).unwrap();
+    let slice = &doc["payload"]["slice"];
+    assert_eq!(slice["literalDead"], 1, "{slice}");
+    assert_eq!(slice["literalDeadUnlessSubscribed"], 1, "{slice}");
+    let t = alsem(&args("human"));
+    let l = line(&t, "ruled out:");
+    assert!(l.contains("if a subscriber that is not loaded"), "{l}");
+
+    let t = alsem(&[
+        "query",
+        "effects",
+        &ws,
+        "--routine",
+        "ArmMaybe",
+        "--format",
+        "human",
+        "--all",
+    ]);
+    assert!(!t.contains("[ruled out by literal arguments]"), "{t}");
+    assert!(!t.contains("no code route runs it"), "{t}");
+}
+
+/// Code runs `Put`'s insert on a temporary record only; the arm runs it on a real one. The place
+/// is counted as not decided. When no arm calls `Put`, it is no place of the workflow's, and when
+/// code hands `Put` a real record too, it is the code's.
+///
+/// Breaks: `arm_places` skipping every place code runs -> no count; without the walk from the
+/// arms -> a count with no arm calling it; without `code_on_temporary` -> a count for the code's.
+#[test]
+fn a_place_code_runs_only_on_temporary_records_is_counted() {
+    let put = "        Deep.Put(DeepLog);\n";
+    for (arm, code, undecided) in [(put, "TempLog", 1), ("", "TempLog", 0), (put, "DeepLog", 0)] {
+        let arm = format!("        Deep.Work();\n{arm}        Deep.CommitIt();\n");
+        let root = "    procedure TempPlace()\n    var\n        DeepLog: Record \"WF Deep Log\";\n        TempLog: Record \"WF Deep Log\" temporary;\n        Deep: Codeunit \"WF Deep\";\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        DeepLog.Insert();\n        Deep.Put(TempLog);\n        Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n\n    procedure LoopArm()\n";
+        let root = root.replace("Put(TempLog)", &format!("Put({code})"));
+        let (_t, ws) = edited(&[
+            (
+                "    local procedure PostIt(var Variant: Variant)\n    var\n",
+                "    local procedure PostIt(var Variant: Variant)\n    var\n        DeepLog: Record \"WF Deep Log\";\n",
+            ),
+            ("        Deep.Work();\n        Deep.CommitIt();\n", &arm),
+            (
+                "    procedure CommitIt()\n",
+                "    procedure Put(var L: Record \"WF Deep Log\")\n    begin\n        L.Insert();\n    end;\n\n    procedure CommitIt()\n",
+            ),
+            ("    procedure LoopArm()\n", &root),
+        ]);
+        let doc = json(&ws, &["explain"], "TempPlace", &["--detail"]);
+        let places = &doc["cards"][0]["effects"]["conditionalPlaces"];
+        assert_eq!(
+            places["placesNotDecided"], undecided,
+            "{code}, {arm}: {places}"
+        );
+        // The arm's own insert, in `Work`, is named either way.
+        assert_eq!(places["effects"][0]["type"], "COMMIT", "{places}");
+        let rows = places["effects"].as_array().unwrap();
+        let insert = rows.iter().find(|r| r["type"] == "DB_INSERT").unwrap();
+        assert_eq!(insert["places"].as_array().unwrap().len(), 1, "{places}");
+        // The temporary line says that it counts code only: the arm's are not in it.
+        for cmd in ["explain", "digest"] {
+            let t = human(&ws, &[cmd], "TempPlace");
+            assert_eq!(
+                t.contains("temporary records by code ("),
+                code == "TempLog",
+                "{cmd}: {t}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // fingerprint
 // ---------------------------------------------------------------------------
@@ -1282,6 +1715,30 @@ fn fingerprint_says_what_an_arm_may_do_in_both_forms() {
         line(&t, "up to"),
         format!("up to 2 more rights {via}"),
         "{t}"
+    );
+
+    // Nor is "WF Side Log" one more table: a reader adds the two counts to the code's.
+    let what = "and other operations on up to 1 of them";
+    let more = format!("up to 1 table more {what}");
+    let effects = line(&human(&ws2, &["impact"], "RenameRoot"), "effects:");
+    assert!(
+        effects.contains(&format!("{more} written {ONLY}")),
+        "{effects}"
+    );
+    let mut s = crate::mcp_server::Server::ready(std::path::Path::new(&ws2), None);
+    let args = serde_json::json!({"routines": ["RenameRoot"], "deterministic": true});
+    let env = crate::mcp_server::envelope(&s.call(1, "alsem_digest", args));
+    let answer = env["summary"]["routines"][0]["answer"].as_str().unwrap();
+    assert!(answer.contains(&format!("), {more} {ONLY}")), "{answer}");
+    let t = human(&ws2, &["explain"], "RenameRoot");
+    assert!(t.contains(&format!("; {more} {ONLY}")), "{t}");
+    assert!(s.finish().success());
+    // ENG-941: a modify is a write on the fingerprint's `writes:` line, as an insert is.
+    let t = human(&ws2, &["fingerprint"], "RenameRoot");
+    let writes = line(&block(&t, "RenameRoot"), "writes:");
+    assert!(
+        writes.ends_with(&format!(", up to 1 more table {what} {via}")),
+        "{writes}"
     );
 }
 

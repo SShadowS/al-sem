@@ -440,7 +440,7 @@ fn an_error_above_the_ignore_declarer_is_not_walked() {
 /// `Inner` public: a caller the workspace does not show may call it with no Error above, so the
 /// Ignore may be in force and A is open; `X`, whose every route passes `Entry`, stays out.
 ///
-/// Discrimination: `error_shadowed` answering no always fails the first half (`CB A` pending);
+/// Discrimination: `shadowed` answering no always fails the first half (`CB A` pending);
 /// it treating a public routine as closed (no `closed` check) fails the control (nothing
 /// pending); `IgnoreZone::under_error` reading direct Error declarers only fails the control
 /// (`X` joins); restored, all pass.
@@ -705,11 +705,17 @@ fn an_ignore_passes_no_error_on_a_free_route() {
     );
 }
 
-/// `M`'s checked span computed from `m`'s own context inputs with every reverse-graph call from
-/// the routines `hidden` into routine `into` removed: a caller only the typed cone edges hold,
-/// as dependency code's calls are in a cross-app model (the reverse graph holds workspace
-/// callers only).
+/// `M`'s checked span in [`spans_hiding`].
 fn run_span_hiding(m: &Model, hidden: &[&str], into: &str) -> Read {
+    let spans = spans_hiding(m, hidden, into);
+    read_in(m, &spans, "M", SeedKind::CheckedRunImplicit)
+}
+
+/// The spans computed from `m`'s own context inputs with every reverse-graph call from the
+/// routines `hidden` into routine `into` removed: a caller only the typed cone edges hold, as
+/// dependency code's calls are in a cross-app model (the reverse graph holds workspace callers
+/// only).
+fn spans_hiding(m: &Model, hidden: &[&str], into: &str) -> Vec<TransactionSpan> {
     let owned = build_detector_context(m, substrate::ALL);
     let ctx = owned.ctx();
     let hidden: BTreeSet<String> = hidden.iter().map(|n| id_of(m, n)).collect();
@@ -730,7 +736,7 @@ fn run_span_hiding(m: &Model, hidden: &[&str], into: &str) -> Read {
             .any(|e| hidden.contains(&e.from) && e.to.as_deref() == Some(into.as_str())),
         "precondition: the typed edges still hold the call"
     );
-    let spans = crate::engine::l5::transaction_spans::compute_transaction_spans_with_gaps(
+    crate::engine::l5::transaction_spans::compute_transaction_spans_with_gaps(
         &m.workspace.routines,
         &ctx.dep_routine_ids,
         &reverse,
@@ -739,13 +745,13 @@ fn run_span_hiding(m: &Model, hidden: &[&str], into: &str) -> Read {
         &ctx.cone,
         None,
         None,
-        Some(&crate::engine::l5::transaction_spans::commit_declarers_of(
-            &m.workspace.routines,
-            &m.workspace.objects,
-            &|r| m.may_have_unseen_caller(r),
-        )),
-    );
-    read_in(m, &spans, "M", SeedKind::CheckedRunImplicit)
+        &crate::engine::l5::transaction_spans::commit_declarers_of(
+            m,
+            &ctx.dep_routine_ids,
+            &ctx.graph,
+        ),
+        &Default::default(),
+    )
 }
 
 /// The premise of the rows below, pinned: a member with a caller only the typed edges hold
@@ -946,4 +952,393 @@ fn ignore_in_force_starts_at_no_error_declarer() {
         names(&["E"]),
         "control"
     );
+}
+
+// --- ENG-854: an explicit Commit that may itself be ignored or raise (d8, d9) ---
+
+const IGNORE: &str = "[CommitBehavior(CommitBehavior::Ignore)]";
+const ERROR: &str = "[CommitBehavior(CommitBehavior::Error)]";
+const IF_IGNORE: &str = "#if X\n    [CommitBehavior(CommitBehavior::Ignore)]\n#endif\n";
+const IF_ERROR: &str = "#if X\n    [CommitBehavior(CommitBehavior::Error)]\n#endif\n";
+
+/// `S`, which only commits; `head` is what stands before `procedure`.
+fn seed_s(head: &str) -> String {
+    format!("    {head} procedure S()\n    begin\n        Commit();\n    end;\n")
+}
+
+/// A routine that writes A and B, then runs `call`: a posting manager for d8 when its name
+/// starts with `Post`, and enough tables for d9.
+fn poster(name: &str, attr: &str, call: &str) -> String {
+    format!(
+        r#"    {attr}
+    procedure {name}()
+    var
+        A: Record "CB A";
+        B: Record "CB B";
+    begin
+        A.Insert();
+        B.Insert();
+        {call};
+    end;
+"#
+    )
+}
+
+/// `CB Work` with `members`, and `extra` objects.
+fn work(members: &[String], extra: &str) -> Model {
+    build(&format!(
+        "codeunit 50850 \"CB Work\"\n{{\n{}}}\n{extra}",
+        members.concat()
+    ))
+}
+
+/// Per explicit Commit of `S`, in source order: its `seed_commit` bits, its span's members, and
+/// d8's and d9's `(confidence, text)` for it.
+type Said = Option<(String, String)>;
+fn commits_of_s(m: &Model) -> Vec<(u8, Vec<String>, Said, Said)> {
+    let owned = build_detector_context(m, substrate::ALL);
+    let ctx = owned.ctx();
+    let d8 = crate::engine::l5::detectors::d8::detect_d8(m, &ctx).expect("d8 runs");
+    let d9 = crate::engine::l5::detectors::d9::detect_d9(m, &ctx).expect("d9 runs");
+    let said = |out: &crate::engine::l5::registry::DetectorOutput, id: String| -> Said {
+        let f = out.findings.iter().find(|f| f.id == id)?;
+        Some((f.confidence.level.clone(), f.root_cause.clone()))
+    };
+    let s = id_of(m, "S");
+    let mut spans: Vec<&TransactionSpan> = ctx
+        .transaction_spans
+        .iter()
+        .filter(|t| t.seed_kind == SeedKind::ExplicitCommit && t.commit_routine_id == s)
+        .collect();
+    spans.sort_by_key(|t| t.commit_operation_id.clone());
+    assert!(!spans.is_empty(), "precondition: S commits");
+    spans
+        .into_iter()
+        .map(|t| {
+            let op = &t.commit_operation_id;
+            let mut members: Vec<String> = t
+                .routines_in_span
+                .iter()
+                .map(|id| ctx.routine_by_id[id.as_str()].name.clone())
+                .collect();
+            members.sort();
+            (
+                t.seed_commit,
+                members,
+                said(&d8, format!("d8/{op}")),
+                said(&d9, format!("d9/{op}")),
+            )
+        })
+        .collect()
+}
+
+/// [`commits_of_s`] for one Commit.
+fn commit_of_s(m: &Model) -> (u8, Vec<String>, Said, Said) {
+    let mut all = commits_of_s(m);
+    assert_eq!(all.len(), 1, "precondition: one Commit in S");
+    all.remove(0)
+}
+
+/// What d8 and d9 say of a Commit that commits, with `doubt` for one that may not.
+#[track_caller]
+fn assert_kept(got: &(u8, Vec<String>, Said, Said), doubt: Option<&str>, row: &str) {
+    let (_, _, Some((c8, t8)), Some((_, t9))) = got else {
+        panic!("{row}: d8 and d9 report: {got:?}");
+    };
+    assert_eq!(
+        c8,
+        if doubt.is_some() {
+            "possible"
+        } else {
+            "likely"
+        },
+        "{row}"
+    );
+    assert_eq!(
+        t9.starts_with("Where this Commit commits,"),
+        doubt.is_some(),
+        "{row}: {t9}"
+    );
+    for t in [t8, t9] {
+        match doubt {
+            Some(d) => assert!(t.contains("cannot rule out") && t.contains(d), "{row}: {t}"),
+            None => assert!(!t.contains("CommitBehavior"), "{row}: {t}"),
+        }
+    }
+}
+
+#[track_caller]
+fn assert_silent(got: &(u8, Vec<String>, Said, Said), row: &str) {
+    assert_eq!((&got.2, &got.3), (&None, &None), "{row}");
+}
+
+/// What the row that holds the Commit declares, with a plain posting caller `PostAll`.
+///
+/// Discrimination: `never_commits` returning false fails it (d8 on the first silent row);
+/// `commit_doubt` returning `None` fails it (the `#if` row); `seed_commit` starting from `N`
+/// instead of `commit_rows` fails it; restored, it passes.
+#[test]
+fn an_explicit_commit_reads_its_own_declaration() {
+    use crate::engine::l5::commit_scope::{E, I, N};
+    let of = |head: &str, object: &str| {
+        commit_of_s(&work(
+            &[
+                object.to_string(),
+                seed_s(head),
+                poster("PostAll", "", "S()"),
+            ],
+            "",
+        ))
+    };
+    let plain = of("", "");
+    assert_eq!(plain.0, N);
+    assert_kept(&plain, None, "plain");
+    for (head, bits) in [(IGNORE, I), (ERROR, E)] {
+        let got = of(head, "");
+        assert_eq!(got.0, bits, "{head}");
+        assert_silent(&got, head);
+    }
+    let got = of(IF_IGNORE, "");
+    assert_eq!(got.0, N | I);
+    assert_kept(&got, Some("CommitBehavior::Ignore"), "#if Ignore");
+    let got = of("", "    InherentCommitBehavior = Error;\n");
+    assert_eq!(got.0, N | E);
+    assert_kept(&got, Some("CommitBehavior::Error"), "inherent Error");
+}
+
+/// The routes into the Commit. `S` is `local` unless said, so its callers are all known.
+///
+/// Discrimination: `seed_commit` without the `shadow.covers` drop fails it (`N` kept in "every
+/// caller ignored"); the shadow's base holding only the Error declarers fails it (the same
+/// row); `error_zone` started from `d.error` fails it ("a caller with an #if Error");
+/// `error_zone` left empty fails it ("one ignored, one raising"); `backward_cone` without the
+/// surely-abnormal `continue` fails it (`PostAll` in the span of "one Error route");
+/// restored, it passes.
+#[test]
+fn an_explicit_commit_reads_its_callers_declarations() {
+    use crate::engine::l5::commit_scope::{E, I, N};
+    let of = |head: &str, a: &str, b: Option<&str>| {
+        let mut parts = vec![seed_s(head), poster("PostAll", a, "S()")];
+        parts.extend(b.map(|b| poster("PostOther", b, "S()")));
+        commit_of_s(&work(&parts, ""))
+    };
+    let got = of("local", IGNORE, None);
+    assert_eq!(got.0, I, "every caller ignored");
+    assert_silent(&got, "every caller ignored");
+
+    let got = of("local", IGNORE, Some(ERROR));
+    assert_eq!(got.0, I | E, "one ignored, one raising");
+    assert_silent(&got, "one ignored, one raising");
+
+    let got = of("local", ERROR, Some(""));
+    assert_eq!(got.0, N | E, "one Error route");
+    assert_eq!(got.1, names(&["PostOther", "S"]), "one Error route");
+    assert_kept(&got, Some("CommitBehavior::Error"), "one Error route");
+
+    let got = of("local", IF_ERROR, None);
+    assert_eq!(got.0, N | E, "a caller with an #if Error");
+    assert_eq!(got.1, names(&["PostAll", "S"]));
+    assert_kept(
+        &got,
+        Some("CommitBehavior::Error"),
+        "a caller with an #if Error",
+    );
+
+    // Public: code nobody loaded may call `S` with no Ignore, but `PostAll`'s writes are not
+    // what that Commit commits.
+    let got = of("", IGNORE, None);
+    assert_eq!(got.0, N | I, "public");
+    assert_eq!(got.1, names(&["S"]), "public");
+    assert_silent(&got, "public");
+}
+
+/// Two `#if` arms of `S`, one declaring Ignore: a build runs one arm, so each Commit reads its
+/// own arm's declaration.
+///
+/// Discrimination: `entered` answering `zone.contains(routine)` fails it (the plain arm in
+/// doubt); restored, it passes.
+#[test]
+fn each_arms_commit_reads_its_own_arm() {
+    use crate::engine::l5::commit_scope::{I, N};
+    let m = work(
+        &[
+            format!("#if X\n{}#else\n{}#endif\n", seed_s(IGNORE), seed_s("")),
+            poster("PostAll", "", "S()"),
+        ],
+        "",
+    );
+    let got = commits_of_s(&m);
+    assert_eq!(got.iter().map(|c| c.0).collect::<Vec<_>>(), [I, N]);
+    assert_silent(&got[0], "the Ignore arm");
+    assert_kept(&got[1], None, "the plain arm");
+}
+
+/// Into a started object the scope only MAY follow, so an Ignore caller above a run stays in
+/// the span. `Mid` reaches `S` both ways, first directly: the wider read wins.
+///
+/// Discrimination: `crosses` returning false fails it (`PostAll` left out); the `open`
+/// re-queue without its `over_run` part fails the second; restored, it passes.
+#[test]
+fn an_ignore_caller_above_an_object_run_stays() {
+    use crate::engine::l5::commit_scope::{I, N};
+    let runner = r#"codeunit 50851 "CB Inner"
+{
+    trigger OnRun()
+    var
+        W: Codeunit "CB Work";
+    begin
+        W.S();
+    end;
+}
+"#;
+    const RUN: &str = "Codeunit.Run(Codeunit::\"CB Inner\")";
+    let got = commit_of_s(&work(&[seed_s(""), poster("PostAll", IGNORE, RUN)], runner));
+    assert_eq!(got.0, N | I);
+    assert_eq!(got.1, names(&["OnRun", "PostAll", "S"]));
+    assert_kept(&got, Some("CommitBehavior::Ignore"), "above a run");
+
+    let mid = format!("    procedure Mid()\n    begin\n        S();\n        {RUN};\n    end;\n");
+    let got = commit_of_s(&work(
+        &[seed_s(""), mid, poster("PostAll", IGNORE, "Mid()")],
+        runner,
+    ));
+    assert_eq!(got.1, names(&["Mid", "OnRun", "PostAll", "S"]), "both ways");
+}
+
+/// A call al-sem cannot resolve may be the normal route: `PostAll` calls an `S` on a receiver
+/// nobody declares, so the known callers of the `local` `S` (all ignored) may not be all of
+/// them, and the Commit stays in doubt.
+///
+/// Discrimination: `commit_declarers_of` without `unresolved.may_call` fails it (`I` alone);
+/// restored, it passes.
+#[test]
+fn an_unresolved_call_may_be_the_normal_route() {
+    use crate::engine::l5::commit_scope::{I, N};
+    let m = work(
+        &[
+            seed_s("local"),
+            "    procedure PostAll()\n    begin\n        CurrentThing.S();\n    end;\n".to_string(),
+            poster("Quiet", IGNORE, "S()"),
+        ],
+        "",
+    );
+    let owned = build_detector_context(&m, substrate::ALL);
+    let ctx = owned.ctx();
+    let post = id_of(&m, "PostAll");
+    let r = ctx.routine_by_id[post.as_str()];
+    assert_eq!(r.call_sites.len(), 1, "precondition: one call");
+    assert!(
+        ctx.graph.edges_by_from.get(&post).is_none_or(|es| es
+            .iter()
+            .all(|e| e.callsite_id.as_ref() != Some(&r.call_sites[0].id))),
+        "precondition: the call has no edge"
+    );
+    assert_eq!(commit_of_s(&m).0, N | I);
+
+    // d50's side of the same rule: `M` (Ignore) has one known caller, under an Error; the
+    // unresolved call may reach it with none, and then A is open at the run.
+    let m = work(
+        &[
+            seed_m(&format!("{IGNORE} local")),
+            "    procedure Other()\n    begin\n        CurrentThing.M();\n    end;\n".to_string(),
+            caller("Loud", ERROR, 'B', "M"),
+        ],
+        "",
+    );
+    assert_eq!(run_span(&m, "M").tables, names(&["CB A"]));
+}
+
+/// An event's subscribers run under the publisher's behavior and under that of the code that
+/// raises it: a plain step, not an object run. So `PostAll`'s writes are not what `S` commits,
+/// whichever of the two declares Ignore.
+///
+/// Discrimination: `crosses` answering true for an edge with no site fails it (`PostAll` and
+/// `OnBeforeX` in the span); restored, it passes.
+#[test]
+fn an_ignore_above_an_event_leaves_its_callers_out() {
+    use crate::engine::l5::commit_scope::{I, N};
+    for (on_poster, on_event, members) in [
+        (IGNORE, "", &["OnBeforeX", "S"][..]),
+        ("", IGNORE, &["S"][..]),
+    ] {
+        let m = work(
+            &[
+                poster("PostAll", on_poster, "OnBeforeX()"),
+                format!(
+                    "    {on_event}\n    [IntegrationEvent(false, false)]\n    local procedure \
+                     OnBeforeX()\n    begin\n    end;\n"
+                ),
+            ],
+            r#"codeunit 50851 "CB Sub"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"CB Work", 'OnBeforeX', '', false, false)]
+    local procedure S()
+    begin
+        Commit();
+    end;
+}
+"#,
+        );
+        let got = commit_of_s(&m);
+        assert_eq!(got.0, N | I);
+        assert_eq!(got.1, names(members));
+        assert_silent(&got, "above an event");
+    }
+}
+
+/// Callers only the typed edges hold (dependency code's) count both ways: one under an Ignore
+/// puts the Commit in doubt, and a plain one keeps `N` though every caller the reverse graph
+/// shows is ignored.
+///
+/// Discrimination: `entered` without its typed callers fails the first row (`N` alone);
+/// `shadowed` without its `hidden` check fails the second (`I` alone); restored, it passes.
+#[test]
+fn a_dependency_caller_of_the_commit_counts() {
+    use crate::engine::l5::commit_scope::{I, N};
+    let bits = |hidden_attr: &str, shown_attr: &str| {
+        let m = work(
+            &[
+                seed_s("local"),
+                poster("Hidden", hidden_attr, "S()"),
+                poster("Shown", shown_attr, "S()"),
+            ],
+            "",
+        );
+        let s = id_of(&m, "S");
+        let spans = spans_hiding(&m, &["Hidden"], "S");
+        let of_s: Vec<u8> = spans
+            .iter()
+            .filter(|t| t.commit_routine_id == s)
+            .map(|t| t.seed_commit)
+            .collect();
+        assert_eq!(of_s.len(), 1, "precondition: one Commit in S");
+        of_s[0]
+    };
+    assert_eq!(bits(IGNORE, ""), N | I, "a hidden Ignore caller");
+    assert_eq!(bits("", IGNORE), N | I, "a hidden plain caller");
+}
+
+/// The checked run and the Commit of one routine ask for one walk each: `Post` (Error) is above
+/// both. The Commit raises under it, so `Post` is not in the Commit's span; the run does run
+/// under it, so it is in the run's. With no Ignore in the model only the template key's
+/// `explicit` part tells the two apart.
+///
+/// Discrimination: that part dropped from `span_template`'s key fails it (`Post` missing from
+/// the run's span); restored, it passes.
+#[test]
+fn a_commits_walk_is_not_a_checked_runs() {
+    let m = work(
+        &[
+            "    procedure Work()\n    begin\n        if Codeunit.Run(Codeunit::\"CB Runner\") then;\n        \
+             Commit();\n    end;\n"
+                .to_string(),
+            caller("Post", ERROR, 'B', "Work"),
+        ],
+        "",
+    );
+    assert_eq!(
+        spans_of(&m, "Work", SeedKind::ExplicitCommit).members,
+        names(&["Work"])
+    );
+    assert_eq!(run_span(&m, "Work").members, names(&["Post", "Work"]));
 }

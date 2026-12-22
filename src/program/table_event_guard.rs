@@ -35,8 +35,8 @@
 //!    table trigger, global table trigger, database operation, trigger event
 //!    after) lists the events beside the table trigger, and hands the flag to
 //!    the subscriber as its `RunTrigger` parameter. Subscribers branch on it
-//!    (`if not RunTrigger then exit;`: 10 in the CDO baseline and its
-//!    dependency source, e.g. `CDODataDeleteHandler.Codeunit.al:137-138`),
+//!    (`if not RunTrigger then exit;`: several in the CDO baseline and its
+//!    dependency source, e.g. in `Codeunit "CDO Data Delete Handler"`),
 //!    which only makes sense if the event fires with `RunTrigger = false`.
 //!    `Insert()`, `Modify()`, `Delete()`, `DeleteAll()`, `ModifyAll(F, V)`
 //!    pass `false` (the argument's default; measured on BC 28 for the table

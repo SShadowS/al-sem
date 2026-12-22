@@ -71,7 +71,7 @@ enforced by a new grep-guard test).
   `FRESH_MISSING_CEILING = 191` (`tests/program_resolve_harness.rs:1666`) = page_rec=115 + codeunit_implicit_rec=24
   + trigger=38 + other=14 (compound ≈47 in a separate counter). `fresh_wrong`/`genuine_wrong` = fresh-vs-golden
   divergence (the soundness signal to keep flat-or-down).
-- Env: `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`; `ENFORCE_CDO_WS=1` hard-fails on
+- Env: `CDO_WS="<a second private workspace>"`; `ENFORCE_CDO_WS=1` hard-fails on
   missing workspace/golden/zero-comparison (`cdo_ws_or_enforce()` `tests/program_resolve_harness.rs:1222`).
 
 **Lookup precedence + builtin catalog (Tasks 1, 3):**
@@ -389,7 +389,7 @@ Tasks 1–2), `needs_manual_review` (any dimension unavailable — fail closed, 
 `src/program` closure builder reads only the explicit app.json `dependencies[]` array and never converts
 the top-level `application`/`platform` fields (Base App / System App) into topology edges. Real BC apps
 declare Base App via `application`, NOT `dependencies[]`, so Base App is systematically absent from every
-app's closure → 246 CDO PageExt sites (and all cross-Microsoft-layer resolution) resolve to
+app's closure → every CDO PageExt site (and all cross-Microsoft-layer resolution) resolves to
 `OutOfClosure`. Task 5's PageExt→base-page path and Tasks 6/7 all hit this identical wall until fixed.
 
 **Files:** Modify `src/snapshot/snapshot.rs` (implicit-dep injection at both dep-construction sites),
@@ -426,7 +426,7 @@ implementer picks the cleaner architecture.
   with justification (`REGEN_TEMP_GOLDENS=1` where applicable). A fixture whose resolution changes
   UNEXPECTEDLY is a finding, not a rebaseline.
 - [ ] **Step 5: CDO re-measure** (WITH `CDO_WS`, single tests): `cdo_full_program_coverage_and_self_reported_metric`
-  (expect a LARGE real-`unknown` rate DROP — the 246 PageExt sites + more) AND `cdo_l3_semantic_audit_no_fresh_wrong`
+  (expect a LARGE real-`unknown` rate DROP — the PageExt sites + more) AND `cdo_l3_semantic_audit_no_fresh_wrong`
   (expect `fresh_missing` to DROP SHARPLY from 176 as fresh converges to L3's already-Base-App-wired
   resolution; `genuine_wrong` MUST stay 0 — fresh converging toward L3, never diverging; a NEW
   `genuine_wrong` would mean a wrong cross-app resolution → a REAL bug, fix it, do not whitelist).

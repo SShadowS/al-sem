@@ -206,9 +206,9 @@ Spec §7, §8, §10, A5-A9. Depends on Task 1's commit.
   1. `python3 /work/alsem/.claude/skills/cdo-measure/scripts/measure.py run --bin <side> --label before|after --out /work/bench/160-5/final/measure`,
      then `comp`. Expected (prototype): changes only in d35 and d9, plus their
      `detectorStats`. Fingerprint bytes equal (A5).
-  2. d45 explicitly at both scopes and `--single-app` (as `run-d45.sh`). Expected 150 → 150,
-     text only.
-  3. `analyze --single-app` both sides. Expected d35 6 → 67, d9 27 → 37.
+  2. d45 explicitly at both scopes and `--single-app` (as `run-d45.sh`). Expected: the same findings,
+     text changes only.
+  3. `analyze --single-app` both sides. Expected: d35 rises about elevenfold, d9 by over a third.
   4. `events fanout --format json --deterministic`, both universes. Diff
      `capabilityComposition` per event.
   5. `policy check`, bundled (byte-identical required, A9) and `ws-policy-custom`, both

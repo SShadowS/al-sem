@@ -1210,7 +1210,8 @@ fn row_key(row: &ModelRoutine) -> usize {
 fn label_of(kind: &str, trap: Option<TrapKind>) -> &'static str {
     match (kind, trap) {
         (_, Some(TrapKind::IsolatedEvent)) => "isolated-subscriber",
-        // ENG-691: a builtin's platform event dispatches to its subscriber too.
+        // A platform event (a builtin's, ENG-691; a page run's, ENG-837) dispatches to its
+        // subscriber too.
         ("event-dispatch" | "platform-event", _) => "through-event",
         ("object-run-resolved", _) => "through-object-run",
         ("implicit-trigger" | "table-event", _) => "through-trigger",
@@ -1410,6 +1411,14 @@ fn fires_surely<'a>(w: &Walk<'a, '_>, s: &Step<'a>) -> bool {
 /// `OnClosePage` (`OnQueryClosePage` runs again after it returns false,
 /// `OnFindRecord` on a refresh).
 fn may_repeat<'a>(w: &Walk<'a, '_>, s: &Step<'a>) -> Option<(&'static str, &'static str)> {
+    // ENG-837: before the rule below, which would call it a manual binding.
+    if page_events_may_rerun(w, s) {
+        return Some((
+            "repeated-trigger-on-route",
+            "into a subscriber of page events that may run more than once in one run of the page \
+             (OnQueryClosePageEvent, OnAfterGetRecordEvent, two events of the page, …)",
+        ));
+    }
     // Reviews r6 and r7: first, for every step kind (an event, a table
     // event): a subscriber that may be bound manually runs once per bound
     // instance.
@@ -1549,6 +1558,19 @@ fn conditional_subscribers(model: &Model) -> HashSet<&str> {
         .filter_map(|e| e.to.as_deref())
         .map(|to| stable.get(to).copied().unwrap_or(to));
     events.chain(table_events).collect()
+}
+
+/// ENG-837: whether step `s` runs a page event's subscriber more than once in one run of the
+/// page: an event raised again whenever its trigger runs again (every one but
+/// `OnOpenPageEvent` and `OnClosePageEvent`, as [`page_trigger_may_rerun`]), or a subscriber of
+/// two of the run's events.
+fn page_events_may_rerun<'a>(w: &Walk<'a, '_>, s: &Step<'a>) -> bool {
+    let events = w.reach.page_events(s.from, s.to, s.site);
+    events.len() > 1
+        || events.iter().any(|id| {
+            crate::program::model::events::page_event_name(id)
+                .is_some_and(|n| !matches!(n, "onopenpageevent" | "onclosepageevent"))
+        })
 }
 
 /// The (from, to, site) of every edge marked `TriggerFires::Maybe`.
@@ -2287,7 +2309,8 @@ fn site_co_edges<'a>(w: &mut Walk<'a, '_>, s: &Step<'a>) {
                     *kind,
                     "implicit-trigger"
                         | "table-event"
-                        // ENG-691: a builtin's other platform-event subscribers.
+                        // The other platform-event subscribers of a builtin (ENG-691) or a page
+                        // run (ENG-837).
                         | "platform-event"
                         | "object-run-resolved"
                         | "variable-typed-call"

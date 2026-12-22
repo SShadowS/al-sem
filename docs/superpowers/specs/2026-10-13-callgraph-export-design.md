@@ -160,8 +160,8 @@ pass found.
      no callers.
    - A run reaches only the entry trigger, not the rest of the run object's triggers.
 10. **Q6, size.** DO, release-fast `aldump --graphify-export` (workspace edges + event
-    flow, no dependency bodies): 5.7 s, 127,277 routine nodes (about 121k in
-    dependencies), 126 MB of graphify JSON. Dependency-body edges were not measured.
+    flow, no dependency bodies): 5.7 s, about 95 % of the routine nodes in
+    dependencies, 126 MB of graphify JSON. Dependency-body edges were not measured.
 11. **Q5, fixtures.** No test walks `tests/fixtures/` as a whole, so a new fixture
     there is safe. Avoid `tests/r0-corpus/` (it moves three golden families).
 12. **Existing pieces to reuse:** `is_framework_invocation_attribute` (the test and
@@ -253,7 +253,7 @@ trigger is a `Multicast`, so shape alone would mislabel it):
 
 | Engine | Export | Confidence |
 |---|---|---|
-| `EdgeKind::Run`, or a `Call` route whose target is a trigger (typed-variable run; no other `Call` reaches a trigger) | `Run`, caller -> the run object's node (4.4) | `Resolved` (static target) |
+| `EdgeKind::Run`, or a `Call` route whose target is a trigger (typed-variable run; no other `Call` reaches a trigger) | `Run`, caller -> the run object's node (4.4) | `Resolved` (static target); `OverApprox` with `ambiguousDispatch` for a lookup page that a run only may show (ENG-869, 4.4 rule 1) |
 | `Call`, `Exact` | `Direct` | `Resolved` |
 | `Call`, `AmbiguousOverload` (each candidate; the review read `edge.rs:103-118`, "NOTHING constructs this shape yet", but that doc is stale: `resolve_in_object`'s `_` arm builds it, and DO has 23 workspace and 459 dependency `ambiguousResolved` edges. The unit test still hand-states the edge, so it does not depend on the resolver producing one) | `Direct` | `OverApprox` |
 | `Call`, `Polymorphic` (interface dispatch) | `Interface` | `OverApprox` |
@@ -301,10 +301,17 @@ are exact derivations from parsed declarations, not new dispatch resolution.
    nor a part with `Visible = false`, which BC runs no trigger of, unless a page
    extension's `modify()` of it writes `Visible`):
    `Resolved`, or `OverApprox` with the condition `ambiguousDispatch` for each candidate
-   of a part whose page name several visible pages carry. The part's page runs with the
+   of a part whose page name several visible pages carry, and (ENG-869) for a part whose
+   `Visible` an extension's `modify()` writes. The part's page runs with the
    page (measured on BC 28: its run triggers run as the host's do), so the code-call
    relation follows this edge, unlike `lifecycle` edges to pages a user opens. It was
    a `lifecycle` edge before.
+
+   **Several lookup pages (ENG-869).** `Page.Run(0, Rec)` shows the lookup page of the
+   record's table; a table extension may name another. Each candidate gets a `Run` edge,
+   `OverApprox` with the condition `ambiguousDispatch`, unless every candidate shows that
+   page (then `Resolved`). A candidate with no trigger of its own gets one too when the run
+   shows parts, or when its file has parse errors (it may have lost its trigger).
 
    **Partial starts (2026-11-14, TLS-52; owner-approved, coord
    `q-20261114T103029-2c027eca`).** A start method that runs only part of the object
@@ -559,9 +566,9 @@ arrives with Stage C.
 | `caller`, `callee` | string | node ids |
 | `kind` | `Direct` \| `Event` \| `Interface` \| `Run` \| `Trigger` | 4.3 |
 | `confidence` | `Resolved` \| `OverApprox` \| `Open` | 4.3 |
-| `via` | string | provenance: `call`, `run`, `implicitTrigger`, `eventFlow`, `interface`, `lifecycle`, `declaredRunnable`, `testHandler`, `testRunner`, `opaqueBody`, `unresolved`, `dynamic`, `dispatchingBuiltin`, `parseRecovered`, `codeLost` (additive, ENG-593: the same edge for every other routine of a program in which a file lost code to a parse error), `hubExpansion`, `backgroundStart` (additive, F3: a `Run` edge from a static background start to the started codeunit's object; the target runs in a new session or task), `clientEvent` (additive, 2026-11-06: a `Trigger` edge from a page's object node to an event trigger of one of its `usercontrol` add-ins; only a client's JavaScript raises it, so test selection must not walk it — see rule 1), `tableEvent` (additive, F1: an `Event` edge from a record operation's routine to its table's synthetic platform publisher of an event the operation raises; the publisher's `eventFlow` edges go on to the subscribers), `platformEvent` (additive, ENG-691: an `Event` edge from a builtin call's routine (`Round(x)`, `CaptionClassTranslate`, a `SetFilter` with a `%` token) to the platform codeunit's publisher of the event it raises, only when a loaded app subscribes; its `eventFlow` edges go on to the subscribers), `part` (additive, ENG-828: a `Trigger` edge from a page's object node to a page it shows as a `part`, which runs with it; rule 1's "Parts") |
+| `via` | string | provenance: `call`, `run`, `implicitTrigger`, `eventFlow`, `interface`, `lifecycle`, `declaredRunnable`, `testHandler`, `testRunner`, `opaqueBody`, `unresolved`, `dynamic`, `dispatchingBuiltin`, `parseRecovered`, `codeLost` (additive, ENG-593: the same edge for every other routine of a program in which a file lost code to a parse error), `hubExpansion`, `backgroundStart` (additive, F3: a `Run` edge from a static background start to the started codeunit's object; the target runs in a new session or task), `clientEvent` (additive, 2026-11-06: a `Trigger` edge from a page's object node to an event trigger of one of its `usercontrol` add-ins; only a client's JavaScript raises it, so test selection must not walk it — see rule 1), `tableEvent` (additive, F1: an `Event` edge from a record operation's routine to its table's synthetic platform publisher of an event the operation raises; the publisher's `eventFlow` edges go on to the subscribers), `platformEvent` (additive, ENG-691: an `Event` edge from a builtin call's routine (`Round(x)`, `CaptionClassTranslate`, a `SetFilter` with a `%` token) to the platform codeunit's publisher of the event it raises, only when a loaded app subscribes; its `eventFlow` edges go on to the subscribers; ENG-837: also from a routine that runs a page to the publishers of the page events that run raises, `OnOpenPageEvent` and the like, on the page and its parts), `part` (additive, ENG-828: a `Trigger` edge from a page's object node to a page it shows as a `part`, which runs with it; rule 1's "Parts") |
 | `line` | number | first call-site line in the caller's file, for engine edges |
-| `conditions` | string[] | `manualBinding`, `ambiguousDispatch`, `runTriggerGuarded`, `onTaskFailure` (additive, F3: `TaskScheduler.CreateTask`'s failure codeunit, which runs only when the task fails; the edge is `OverApprox`), `configuredDispatch` (additive, 2026-11-06: see below), `someBuilds` (additive, ENG-618: a route only some builds of its declaration have; ENG-707: also both routes of a two-reading call, a procedure missing from some builds and the platform method of its name; the edge is `OverApprox`), `ambiguousDispatch` also marks both routes of a two-reading call the argument types decide (ENG-707), `mayRaise` (additive, ENG-691: a platform event's subscriber a builtin call may run depending on runtime text, e.g. `SetFilter` with a filter that may hold a `%` token; the edge is `OverApprox`; bc-dev-mcp 0.5.0 stores `conditions` as plain strings), ...; omitted when empty |
+| `conditions` | string[] | `manualBinding`, `ambiguousDispatch`, `runTriggerGuarded`, `onTaskFailure` (additive, F3: `TaskScheduler.CreateTask`'s failure codeunit, which runs only when the task fails; the edge is `OverApprox`), `configuredDispatch` (additive, 2026-11-06: see below), `someBuilds` (additive, ENG-618: a route only some builds of its declaration have; ENG-707: also both routes of a two-reading call, a procedure missing from some builds and the platform method of its name; the edge is `OverApprox`), `ambiguousDispatch` also marks both routes of a two-reading call the argument types decide (ENG-707), `mayRaise` (additive, ENG-691: a platform event's subscriber a builtin call may run depending on runtime text, e.g. `SetFilter` with a filter that may hold a `%` token, or a page event's subscriber whose trigger may not run when the page opens (ENG-837); the edge is `OverApprox`; bc-dev-mcp 0.5.0 stores `conditions` as plain strings), ...; omitted when empty |
 
 **`configuredDispatch`** (additive; callers-through-dependency design r2 §4,
 `docs/superpowers/specs/2026-11-06-dependency-callers-design.md`). The edge is an arm of a
@@ -924,7 +931,7 @@ Same discrimination-proof rule, with `bun test` and `bun run typecheck`.
 
 ## 13. Measurement (Stage A)
 
-On DO (`U:/Git/DO/Cloud`, not the CDO gate) with the `release-fast` `alsem`: wall time
+On DO (the day-to-day checkout, not the CDO gate) with the `release-fast` `alsem`: wall time
 (cold and warm dependency cache), peak memory, output bytes, and counts of nodes,
 edges, hubs and universal callers, with and without pruning. Also count `Unknown` and
 `HonestDynamic` sites in dependency bodies; those numbers bound how much the universal
@@ -945,7 +952,7 @@ input state in the consumer, not a less precise export.
   it says a site is open but not what it may reach, so the consumer could only treat
   every open site as reaching everything. Bounded hubs are as simple for the consumer
   and far more precise.
-- **Emitting every dependency routine**: about 121k nodes on DO, nearly all off any
+- **Emitting every dependency routine**: about 95 % of all routine nodes on the live private workspace, nearly all off any
   workspace path.
 - **Test-selection rules in the consumer** (lifecycle, handlers, test pages): would
   re-derive engine facts in TypeScript.
@@ -1009,12 +1016,12 @@ Answers to section 15 and the decisions the build took:
   `Trigger`, `callbacks` uses `Event` (into the hub) and `Event`/`Interface`/`Trigger`
   (out of it); every hub edge is `Open`.
 - **`methodId`** is not emitted until Stage C.
-- **Measured on DO** (`U:/Git/DO/Cloud`, release-fast `alsem`, 2026-10-13, dev
+- **Measured on DO** (the day-to-day checkout, release-fast `alsem`, 2026-10-13, dev
   machine; 10 apps with embedded source plus the symbol-only `Application`): 10.4 s
-  cold / 9.2 s warm wall, 2.13 GB peak working set, 24.0 MB of JSONL; 31,827 nodes
-  (14,730 methods, 14,216 triggers, 2,871 objects, 10 hubs) and 79,860 edges after
-  pruning; no universal-hub caller; coverage contract holds. Dependency bodies: 431,321
-  call sites, 0 `unknown`, 1,059 `honestDynamic`. The unpruned counts were not
+  cold / 9.2 s warm wall, 2.13 GB peak working set, 24.0 MB of JSONL; nodes
+  46 % methods, 45 % triggers, 9 % objects, plus the hubs; after pruning
+  no universal-hub caller; coverage contract holds. Dependency bodies:
+  no `unknown`, 0.2 % `honestDynamic`. The unpruned counts were not
   measured.
 
 ### 16.1 F3: static background starts (as built, 2026-11-05)
@@ -1046,4 +1053,4 @@ Answers to section 15 and the decisions the build took:
   cover `CurrPage.EnqueueBackgroundTask`, and its line does not name the started codeunit.
 - **Measured on CDO** (`DO-cdo-baseline/Cloud`, 2026-11-05): no background start in the workspace
   (workspace histogram unchanged); dependency bodies +58 edges, all `resolvedSource`; `alsem graph`
-  callers of `h:run:codeunit` 125 → 82, 21 `backgroundStart` edges after pruning.
+  callers of `h:run:codeunit` fell by a third, 21 `backgroundStart` edges after pruning.

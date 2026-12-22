@@ -15,8 +15,8 @@ resolution entry point survives under another name (an adapter that still contai
 resolver is not completion); every regeneration path (goldens, builtin catalog, minted
 fixtures) runs.
 
-Trigger: #57. On CDO the detectors' event graph (built by L3, source-only) has 56
-subscriber edges, 54 `unknown` because the publisher is in a dependency, and the event
+Trigger: #57. On the pinned baseline workspace the detectors' event graph (built by L3, source-only) has nearly
+every subscriber edge `unknown` because the publisher is in a dependency, and the event
 index keeps only `resolved` edges (`event_flow.rs:206`).
 
 ## What exists (census, 2026-10-06)
@@ -249,9 +249,9 @@ zero unexplained differences, zero regressions, written golden triage.
   `calls_for` builders); a dependency or platform publisher is a symbol with
   `publisher_routine_id: None` and a `PublisherRef`; platform field/action events are one
   event per element; `ambiguous` is a new unproven resolution. S4.3a/b: both engines
-  dropped subscriptions that name the event as an identifier (35 of CDO's 96) or the
-  publisher by number (4); both now parse and bind. CDO: 95 of 95 bound (was 2 of 56
-  seen); findings unchanged — d44's five-plus co-subscribed CDO events write only via
+  dropped subscriptions that name the event as an identifier (about a third of those in the pinned baseline workspace) or the
+  publisher by number (a few); both now parse and bind. The baseline: all bound (was 4 % of those
+  seen); findings unchanged — d44's co-subscribed events write only via
   dependency calls (S7/S8), temporary records, or different tables. Element filter and
   conditions are on the program `Subscription`, not yet on the detector `EventEdge` (no
   consumer). The d45 decision is listed under Decisions (owner) as open.

@@ -935,6 +935,12 @@ pub fn entry_v3(
             );
         }
     }
+    if !entry.arm_places.is_empty() {
+        m.insert(
+            "conditionalPlaces".into(),
+            entry.arm_places.json(rt.witnesses),
+        );
+    }
     Value::Object(m)
 }
 

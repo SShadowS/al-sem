@@ -68,13 +68,13 @@ predictions stay auditable; the live tasks are the revised ones.
 export WT=U:/Git/al-call-hierarchy/.claude/worktrees/perf-transaction-spans
 export TREE_SITTER_AL_PATH=U:/Git/al-call-hierarchy/tree-sitter-al
 export CORPUS_8020='C:/Users/SShadowS/AppData/Local/Temp/claude/U--Git-al-call-hierarchy/66efc3ec-d07b-48e2-8181-95ce2f62dd04/scratchpad/corpus-8020'
-export DO_WS='U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud'
+export DO_WS='<a second private workspace>'
 cd "$WT"
 ```
 
 `corpus-8020` = BC Base App, 8,020 `.al` files / 100,941 routines (the corpus that
 actually exercises this code path). `DO_WS` = the real Continia customer workspace —
-small (4,842 routines), fast (~10 s), and the byte-identity oracle.
+small, fast (~10 s), and the byte-identity oracle.
 
 ## File Structure
 

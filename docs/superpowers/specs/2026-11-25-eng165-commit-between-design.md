@@ -115,14 +115,14 @@ The other commands, on the same fixture:
 - **Worlds.** prove's assumption labels (`loaded-subscribers`, `closed-world`) and its blockers
   (unresolved call sites, open interface dispatch, truncated cone).
 
-### 2.3 CDO (counts only)
+### 2.3 The pinned baseline workspace (shapes only)
 
 `/work/src/cdo-baseline/Cloud` at `bc3ccb18`. A textual census over the workspace source
-(5,512 routines, split crudely at `procedure`/`trigger` lines):
-- 55 routines hold a direct `Commit()`.
-- 1 routine holds both a direct `Commit()` and a direct `.Insert(`, and its commit comes after
-  the inserts.
-- 0 routines hold a send, then a direct commit, then an insert.
+(routines split crudely at `procedure`/`trigger` lines):
+- About 1 % of the routines hold a direct `Commit()`.
+- Almost none hold both a direct `Commit()` and a direct `.Insert(`, and there the commit comes
+  after the inserts.
+- No routine holds a send, then a direct commit, then an insert.
 
 So on CDO the shape is never inside one routine. **The commit sits in a callee or a
 subscriber, or B sits in a callee.** Callees and subscribers are the core of this question,
@@ -130,8 +130,8 @@ not an extension.
 
 One engine run on CDO, in the CDO slot: `prove may-commit` on the print routine of the mail
 template code (A is the print dialog's `RunModal`, B is the log `Insert` inside a callee, and the
-routine's only direct `Commit()` is just before A). It answered `yes` with 6 COMMIT effects (4 of
-conditionality `unknown`, 2 `guarded-by-IsHandled`). The direct commit before A is one of them.
+routine's only direct `Commit()` is just before A). It answered `yes` with several COMMIT effects (two thirds of
+conditionality `unknown`, the rest `guarded-by-IsHandled`). The direct commit before A is one of them.
 None is placed before or after A or B. The right answer to the ordered question there is `no`
 (only a status check runs between A and B). That commit right before a `RunModal` is the shape
 T18 (§2.4) explains: a pending write at a `Page.RunModal` is an error. Locations are in the private
@@ -198,22 +198,23 @@ carries the label "BC 28 Linux; Windows confirmation pending" and the probe app'
 the owner can rerun it. The `Page.RunModal` and request-page rows matter most for that check: an
 interactive web client on Windows Cronus is the one setting not measured here.
 
-### 2.5 The DO workspace (counts only)
+### 2.5 The live private workspace (shapes only)
 
 A clean DO checkout (`b3b4459`, 2026-10-05) was searched. Its source is private: no names or
 text here. The owner's 11-20 session was on a later revision, and the owner does not remember
 which two places he found. **The two places below are engine findings: two places the engine
 finds in the DO workspace that match the owner's description. They are not confirmed by the
 owner.** The future CHANGELOG entry uses the same wording.
-- Textual census (§2.3's script): 5,665 routines, 56 with a direct `Commit()`, 0 with send →
-  commit → insert in one routine. A second census for "a delivery call, then a log call, in one
-  routine" found 8 routines (CDO: 8), 7 with other calls between the two (CDO: 5), **0 with a
-  direct `Commit()` between** (CDO: 0).
+- Textual census (§2.3's script): about 1 % of the routines with a direct `Commit()`, none with
+  send → commit → insert in one routine. A second census for "a delivery call, then a log call, in
+  one routine" found a few routines, most with other calls between the two, **none with a
+  direct `Commit()` between** (the same on the baseline).
 - Engine runs (copy of the workspace with the CDO baseline's dependency packages, same
   versions; in the CDO slot). On the eDocument dispatch routine of the codeunit that matches the
-  owner's description, `may-commit` answers `yes` with 9 distinct commit sites. Placed by the
-  first call on their path in that routine: 6 lie behind the call that sends the document, 3
-  behind the calls that finalize and log the delivery, **0** behind the calls between those two.
+  owner's description, `may-commit` answers `yes` with several distinct commit sites. Placed by the
+  first call on their path in that routine: two thirds lie behind the call that sends the document,
+  the rest behind the calls that finalize and log the delivery, **none** behind the calls between
+  those two.
 - **The first place (an engine finding).** The send goes down into a dependency app. There the routine sets the
   document's status, commits, makes the delivery call, and **on success commits again**, then
   returns. Back in the workspace routine, two explicit error calls (and the implicit errors of the
@@ -223,8 +224,8 @@ owner.** The future CHANGELOG entry uses the same wording.
   `Commit()` and then a checked `Codeunit.Run` of its dispatcher (the dispatcher sends, in its own
   transaction). Back in the workspace, a handled-field update (a record `Modify`) runs between the
   send and the log call; its errors can stop the code before the log entry. Engine run on the
-  mail routine: `may-commit` answers `yes` with 3 commit rows: two at the `Email.Send` crossing
-  (the explicit commit, and the checked-run commit), one behind the log call itself, **0** behind
+  mail routine: `may-commit` answers `yes` with commit rows at the `Email.Send` crossing
+  (the explicit commit, and the checked-run commit) and behind the log call itself, **none** behind
   the record update between them.
 
 **How the design finds them** (revision 3):
@@ -599,7 +600,7 @@ commits, when B is `Insert(true)`; a commit anywhere in B's callee, when B is a 
 output says "name a deeper `--before` to order them", as for A (N6). Revision 2 answered those
 with a silent `no`.
 
-Why a list and not a `yes` (review finding 5): on DO, 6 of 9 and 2 of 3 commits sit behind A.
+Why a list and not a `yes` (review finding 5): on the live private workspace, two thirds of the commits sit behind A in both places.
 Counting them as `yes` would make the answer nearly always `yes`, and it would contradict the
 definition. Each `commitsInsideA` row carries its own `errorsAfterCommit`, so the dangerous case
 inside A is still shown.

@@ -1410,6 +1410,8 @@ pub struct DigestEntryFull {
     /// ([`crate::engine::l5::digest::DigestEntryResult::conditional`]). Never in `effects`;
     /// not serialized yet (stage f renders them).
     pub conditional: Vec<crate::engine::l5::digest::ConditionalEffect>,
+    /// ENG-762 ([`crate::engine::l5::digest::DigestEntryResult::arm_places`]).
+    pub arm_places: crate::engine::l5::arm_places::ArmPlaces,
 }
 
 /// ENG-09: how a human output names a checked run's own commit, whose anchor
@@ -1504,6 +1506,9 @@ pub struct DigestEffectFull {
     /// same write in a CALLER's frame (G25). Not serialized.
     pub origin_operation_ids: Vec<String>,
     pub effect_is_kt: bool,
+    /// ENG-876: what a `UI_WINDOW_OPEN` row's call opens; `None` where its site is not known (a
+    /// boundary group), and off such a row. Not serialized.
+    pub(crate) window: Option<crate::engine::l5::ui_call::WindowCall>,
     /// G23: unreachable from the root once literal Boolean arguments are
     /// followed ([`crate::engine::l5::literal_reach`]); a MAY question does not
     /// count it. Not serialized.
@@ -1757,6 +1762,8 @@ pub struct DigestEffects {
     /// (`ResolvedCalls::background_starts`): a `BACKGROUND_TASK` row at a start
     /// names the codeunit it starts (detail `starts`).
     pub background_starts: Arc<HashMap<String, crate::program::model::calls::BackgroundStart>>,
+    /// ENG-876: the window-opening calls the rows of `entries` name, by call-site id.
+    pub(crate) window_calls: Arc<HashMap<String, crate::engine::l5::ui_call::WindowCall>>,
     /// The files the parser lost code in, to name beside a `source-lost`
     /// coverage reason (`LostCode::named`).
     pub lost_code: Option<Arc<str>>,
@@ -2434,6 +2441,14 @@ impl<'t> FinishCx<'t> {
         drop(unresolved_span);
         read.into_iter()
             .map(|(entries, unresolved)| DigestEffects {
+                window_calls: Arc::new(crate::engine::l5::ui_call::window_calls_of(
+                    entries
+                        .iter()
+                        .flat_map(|e: &DigestEntryResult| &e.effects)
+                        .filter(|e| e.effect_type == "UI_WINDOW_OPEN" && !e.boundary_group)
+                        .filter_map(|e| e.evidence_callsite_id.as_deref()),
+                    self.model,
+                )),
                 entries,
                 unresolved,
                 coverage: Arc::clone(&tree.coverage),
@@ -2591,6 +2606,9 @@ pub(crate) struct LiteralPass<'t> {
 struct CodeWalk<'t> {
     reach: crate::engine::l5::literal_reach::LiteralReach<'t>,
     suffixes: crate::engine::l5::literal_reach::SuffixCache<'t>,
+    /// The behaviors a commit runs under, on code and on every edge (`arm_places`).
+    commits: Option<crate::engine::l5::commit_scope::CbGraph<'t>>,
+    uncut_commits: Option<crate::engine::l5::commit_scope::CbGraph<'t>>,
 }
 
 /// Whether `root`'s uncut walk may differ from its code walk: the tree has configured
@@ -2650,6 +2668,8 @@ impl<'t> LiteralPass<'t> {
                     self.tree, self.model,
                 ),
                 suffixes: Default::default(),
+                commits: crate::engine::l5::commit_scope::CbGraph::of_walk(self.tree, true),
+                uncut_commits: crate::engine::l5::commit_scope::CbGraph::of_walk(self.tree, false),
             });
         }
         literal_reach_entries(self, entries);
@@ -2872,6 +2892,38 @@ fn judge_traps<'t>(
     }
 }
 
+/// ENG-762: [`judge_traps`]' verdict on each error site `(effect type, resource, site)` of
+/// `root` over `reach`.
+fn caught_sites(
+    reach: &crate::engine::l5::literal_reach::LiteralReach<'_>,
+    root: &str,
+    sites: &[(&'static str, Option<&str>, &str)],
+) -> Vec<Option<crate::engine::l5::literal_reach::TrapVerdict>> {
+    let mut entry = DigestEntryResult {
+        routine_id: root.to_string(),
+        effects: sites
+            .iter()
+            .map(|(ty, resource, site)| {
+                crate::engine::l5::digest::DigestEffectResult::at_site(ty, *resource, site)
+            })
+            .collect(),
+        partial_site_types: Vec::new(),
+        literal_dead_sites: Vec::new(),
+        literal_narrowed_sites: Vec::new(),
+        arm_only_sites: Vec::new(),
+        suppressed_commits: Vec::new(),
+        try_root_refusal: false,
+        conditional: Vec::new(),
+        arm_places: Default::default(),
+    };
+    judge_traps(reach, &mut None, &mut entry);
+    entry
+        .effects
+        .into_iter()
+        .map(|e| e.flow_notes.and_then(|n| n.trap))
+        .collect()
+}
+
 fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResult]) {
     let LiteralPass {
         reach: uncut,
@@ -2882,7 +2934,7 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         tree,
         code,
         promote_idx,
-        ..
+        model,
     } = pass;
     // On the calling thread around the whole pass, whatever runs the roots.
     let _s = crate::engine::perf_trace::span("digest", "prove.reach_effects");
@@ -3073,6 +3125,7 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         // caught there and not on the uncut walk escapes only through an arm (its own route, or
         // a write the arm leaves pending at a checked run).
         let mut escapes: Vec<String> = Vec::new();
+        let mut uncut_tree = None;
         if code.is_some() {
             let caught = |e: &crate::engine::l5::digest::DigestEffectResult| {
                 matches!(
@@ -3080,7 +3133,7 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                     Some(crate::engine::l5::literal_reach::TrapVerdict::Caught(_))
                 )
             };
-            judge_traps(uncut, &mut None, entry);
+            judge_traps(uncut, &mut uncut_tree, entry);
             let held: Vec<bool> = entry.effects.iter().map(caught).collect();
             for n in entry
                 .effects
@@ -3093,13 +3146,17 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                 n.collected_by.clear();
             }
             judge_traps(reach, &mut root_tree, entry);
-            escapes = entry
-                .effects
-                .iter()
-                .zip(held)
-                .filter(|(e, held)| !held && caught(e))
-                .map(|(e, _)| e.effect_type.to_string())
-                .collect();
+            for (e, held) in entry.effects.iter_mut().zip(held) {
+                if held || !caught(e) {
+                    continue;
+                }
+                escapes.push(e.effect_type.clone());
+                // The row says so itself: its type alone names no place, and gets no
+                // conditional row when code raises another error of the type.
+                if let Some(n) = e.flow_notes.as_mut() {
+                    n.escapes_by_arm = true;
+                }
+            }
         } else {
             judge_traps(reach, &mut root_tree, entry);
         }
@@ -3121,6 +3178,44 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         }
         // ENG-762: every code row is ruled now, so the conditional list becomes final.
         crate::engine::l5::digest::promote_conditional(entry, &escapes, tree, promote_idx);
+        // ENG-762: and the places of every effect that only an arm reaches.
+        if let Some(c) = code {
+            let root = entry.routine_id.clone();
+            let uncut_tree = &*uncut_tree.get_or_insert_with(|| uncut.live_tree_of(&root));
+            let code_tree = &*root_tree.get_or_insert_with(|| reach.live_tree_of(&root));
+            entry.arm_places = crate::engine::l5::arm_places::arm_places(
+                &root,
+                &crate::engine::l5::arm_places::Walks {
+                    tree,
+                    model,
+                    uncut,
+                    uncut_tree: uncut_tree.as_ref(),
+                    code: reach,
+                    code_tree: code_tree.as_ref(),
+                    uncut_commits: c.uncut_commits.as_ref(),
+                    code_commits: c.commits.as_ref(),
+                },
+                |sites| caught_sites(uncut, &root, sites),
+                |r| {
+                    crate::engine::l5::digest::held_by_arms(
+                        tree,
+                        &root,
+                        &tree.capability_facts[r.fact],
+                    )
+                },
+                |r| {
+                    let idx = promote_idx
+                        .get_or_init(|| crate::engine::l5::digest::build_fingerprint_indexes(tree));
+                    crate::engine::l5::digest::place_of_fact(r.fact, idx)
+                },
+            );
+            // The walk's records hold no read; the check over all facts wants them too.
+            #[cfg(test)]
+            if let Some(u) = uncut_tree {
+                let reads = uncut.reads_run(u, &tree.capability_facts);
+                entry.arm_places.run.extend(reads);
+            }
+        }
         // A listed witness path that cannot run is not evidence: drop it.
         // When none is left for a still-reachable effect, a live path exists
         // that was not listed.
@@ -3284,6 +3379,7 @@ pub fn run_digest_query_full_from_entries(
     let (spans, touched) = (&changed.spans, &changed.touched);
     let mut query_diagnostics: Vec<DigestQueryDiagnostic> = Vec::new();
     let background_starts = Arc::clone(&effects.background_starts);
+    let window_calls = Arc::clone(&effects.window_calls);
     let lost_code = effects.lost_code.clone();
 
     // Coverage map
@@ -3376,6 +3472,7 @@ pub fn run_digest_query_full_from_entries(
                 suppressed_commits: Vec::new(),
                 try_root_refusal: false,
                 conditional: Vec::new(),
+                arm_places: Default::default(),
             });
             continue;
         }
@@ -3421,8 +3518,10 @@ pub fn run_digest_query_full_from_entries(
         let mut suppressed_commits = Vec::new();
         let mut try_root_refusal = false;
         let mut conditional = Vec::new();
+        let mut arm_places = Default::default();
 
         if let Some(entry) = base_entry {
+            arm_places = std::mem::take(&mut entry.arm_places);
             suppressed_commits = std::mem::take(&mut entry.suppressed_commits);
             try_root_refusal = entry.try_root_refusal;
             conditional = std::mem::take(&mut entry.conditional);
@@ -3615,6 +3714,11 @@ pub fn run_digest_query_full_from_entries(
                     own_path: eff.own_path.take(),
                     origin_operation_ids: eff.origin_operation_ids.clone(),
                     effect_is_kt: is_known_temp_state(eff.temp_state.as_ref()),
+                    window: eff
+                        .evidence_callsite_id
+                        .as_ref()
+                        .filter(|_| eff.effect_type == "UI_WINDOW_OPEN" && !eff.boundary_group)
+                        .and_then(|cs| window_calls.get(cs).copied()),
                     literal_unreachable: eff.literal_unreachable,
                     flow_notes: eff.flow_notes.take(),
                     crossing: eff.crossing.clone(),
@@ -3652,6 +3756,7 @@ pub fn run_digest_query_full_from_entries(
             suppressed_commits,
             try_root_refusal,
             conditional,
+            arm_places,
         });
     }
 
@@ -3983,6 +4088,9 @@ fn entry_to_value(entry: &DigestEntryFull) -> serde_json::Value {
                 .map(|c| c.json(c.hops().iter().map(hop_to_value).collect()))
                 .collect(),
         );
+    }
+    if !entry.arm_places.is_empty() {
+        m.insert("conditionalPlaces".into(), entry.arm_places.json(true));
     }
 
     serde_json::Value::Object(m)
@@ -5317,14 +5425,8 @@ fn short_answer(
     // ENG-762: what only a configured dispatch runs, as its own clause below; no absence of a
     // kind it holds.
     let only = &t.configured;
-    let only_writes = only.tables + only.code_tables;
-    if only_writes > 0 {
-        writes.push(format!(
-            "up to {} {ONLY_CONFIGURED}",
-            plural(only_writes, "table", "tables")
-        ));
-    } else if only.unresolved_writes {
-        writes.push(format!("a table not resolved {ONLY_CONFIGURED}"));
+    if let Some(what) = only.writes_what(!writes.is_empty()) {
+        writes.push(format!("{what} {ONLY_CONFIGURED}"));
     }
     parts.push(if writes.is_empty() && complete {
         "writes: no".to_string()
@@ -6158,7 +6260,7 @@ pub(crate) fn assert_prepare_refuses_a_reduced_set(
 mod tests_rule_b;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// c25's 20 roots (round 2): the selectors after the owner, as the
@@ -6777,7 +6879,7 @@ mod tests {
         assert_eq!(join.render(), None, "NoL4Row: the field must be absent");
     }
 
-    fn entry_with(diagnostics: Vec<EntryDiagnostic>) -> DigestEntryFull {
+    pub(crate) fn entry_with(diagnostics: Vec<EntryDiagnostic>) -> DigestEntryFull {
         DigestEntryFull {
             routine_id: "r".to_string(),
             routine_display: "R".to_string(),
@@ -6801,12 +6903,17 @@ mod tests {
             suppressed_commits: Vec::new(),
             try_root_refusal: false,
             conditional: Vec::new(),
+            arm_places: Default::default(),
         }
     }
 
     /// A digest effect of `ty` with `detail` and (for a boundary group) its
     /// whole resource set.
-    fn effect(ty: &str, detail: &[(&str, &str)], group: &[(&str, &str)]) -> DigestEffectFull {
+    pub(crate) fn effect(
+        ty: &str,
+        detail: &[(&str, &str)],
+        group: &[(&str, &str)],
+    ) -> DigestEffectFull {
         DigestEffectFull {
             effect_type: ty.to_string(),
             detail: detail
@@ -6837,6 +6944,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -7946,6 +8054,7 @@ mod tests {
     fn tx_context_reads_the_writes_pending_at_the_commit() {
         let span = |op: &str, pending: &[&str], unordered: &[&str]| TransactionSpan {
             seed_kind: SeedKind::ExplicitCommit,
+            seed_commit: crate::engine::l5::commit_scope::N,
             commit_operation_id: op.to_string(),
             seed_callsite_id: None,
             commit_routine_id: "r".to_string(),

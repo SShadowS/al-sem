@@ -39,7 +39,7 @@ implemented; controls (b)/(d)/(f) already passed pre-fix and stayed green post-f
 ## CDO real-world confirmation (case (c) pattern)
 
 The CDO corpus (`CDO_WS`) independently exercises exactly the case-(c) pattern:
-`Al/Extensions/eCandidates/CDOConnecteCandidates.PageExt.al` (PageExtension 6175296, app
+the eCandidates page extension (PageExtension 6175296, app
 "Continia Document Output") bare-calls `internal procedure`s `GetIsSingleConnect`/
 `GeteCandidatesFiltered`/`GetIsVendor`, all declared on the base Page `"CTS-CDN Connect
 eCandidates"` (id 6252183) in app "Continia Delivery Network" — a genuinely different dependency

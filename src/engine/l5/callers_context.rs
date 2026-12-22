@@ -342,6 +342,9 @@ struct Index<'a> {
     /// The model's resolved calls by caller row id, built on first use
     /// (r3 H4: a pending write's own site deeper in a callee's cone).
     calls_from: std::cell::OnceCell<HashMap<&'a str, Vec<&'a str>>>,
+    /// ENG-873: the subscribers a caller row's record operations run, by caller row id, built on
+    /// first use: `(operation or call-site id, subscriber id)`.
+    table_events_from: std::cell::OnceCell<HashMap<&'a str, Vec<(&'a str, &'a str)>>>,
     /// Per routine id, its cone's physical write ops by table
     /// (`CodeCone::physical_table_write_ops_of`), built on first read for this
     /// answer: every witness asks it again for the same callees.
@@ -527,8 +530,34 @@ impl<'a> Index<'a> {
             names,
             model,
             calls_from: std::cell::OnceCell::new(),
+            table_events_from: std::cell::OnceCell::new(),
             write_ops: Default::default(),
         }
+    }
+
+    /// ENG-873: from the model's edges, not the graph's: they are narrowed already to the
+    /// validated field, and leave out a subscriber that exits on a temporary record or on
+    /// `RunTrigger` false where the operation proves it. Kept callers only (a cut store).
+    fn table_events_of(&self, row: &str) -> &[(&'a str, &'a str)] {
+        self.table_events_from
+            .get_or_init(|| {
+                let mut out: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+                for e in self.model.calls.kept_edges() {
+                    if e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::TableEvent
+                        && let Some(to) = &e.to
+                    {
+                        // An XmlPort import's own insert or modify runs at the import.
+                        let site = crate::program::model::program_calls::dataset_op_callsite(
+                            &e.callsite_id,
+                        )
+                        .unwrap_or(&e.callsite_id);
+                        out.entry(&e.from).or_default().push((site, to));
+                    }
+                }
+                out
+            })
+            .get(row)
+            .map_or(&[], Vec::as_slice)
     }
 
     fn sites_from(&self, n: NodeIx) -> &[u32] {
@@ -1619,6 +1648,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 })
                 .min_by_key(|o| (o.source_anchor.start_line, o.source_anchor.start_column));
             self.next_write = own.map(|o| o.source_anchor.clone());
+            // Another call or operation there may write another table only.
+            let cd = self.cx.cone_derived;
+            let writes_t = |id: &str| {
+                cd.code_only()
+                    .physical_write_ids_of(id)
+                    .any(|i| cd.resolve_res(i) == t)
+            };
             let (detail, place) = match own {
                 Some(o) => (
                     format!(
@@ -1640,15 +1676,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         .filter(|cs| wrep.sites.contains(&cs.id) && certain(&cs.id))
                         .find_map(|cs| {
                             fwd_own.iter().find_map(|(s, callee)| {
-                                (s.as_deref() == Some(cs.id.as_str())
-                                    && self
-                                        .cx
-                                        .cone_derived
-                                        .code_only()
-                                        .physical_write_ids_of(callee)
-                                        .next()
-                                        .is_some())
-                                .then_some((cs, callee))
+                                (s.as_deref() == Some(cs.id.as_str()) && writes_t(callee))
+                                    .then_some((cs, callee))
                             })
                         });
                     match via {
@@ -1665,10 +1694,36 @@ impl<'a, 'c> Visitor<'a, 'c> {
                                 )),
                             )
                         }
-                        None => (
-                            format!("a write on {} before the call", self.ix.table(t)),
-                            at.clone(),
-                        ),
+                        // ENG-873: a table event's subscriber writes, at the record operation.
+                        None => match r.record_operations.iter().find(|o| {
+                            wrep.sites.contains(&o.id)
+                                && certain(&o.id)
+                                && self
+                                    .ix
+                                    .table_events_of(&r.id)
+                                    .iter()
+                                    .any(|(s, sub)| *s == o.id && writes_t(sub))
+                        }) {
+                            Some(o) => {
+                                self.next_write = Some(o.source_anchor.clone());
+                                (
+                                    format!(
+                                        "a write on {} by a subscriber of the table event that {} \
+                                         raises before the call",
+                                        self.ix.table(t),
+                                        o.op
+                                    ),
+                                    Some((
+                                        o.source_anchor.source_unit_id.to_string(),
+                                        o.source_anchor.start_line + 1,
+                                    )),
+                                )
+                            }
+                            None => (
+                                format!("a write on {} before the call", self.ix.table(t)),
+                                at.clone(),
+                            ),
+                        },
                     }
                 }
             };
@@ -1709,7 +1764,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
             );
         } else if src.is_none()
             && let Some((id, to)) = fwd_own.iter().find_map(|(s, to)| {
-                let id = s.as_deref().filter(|s| rep.sites.contains(*s))?;
+                // An operation on a call's result or a FieldRef sits at its call site.
+                let id = s.as_deref()?;
+                let id = crate::program::model::workspace::field_ref_op_call_site(id).unwrap_or(id);
+                let id = rep.sites.get(id)?.as_str();
                 let row = self.ix.by_id.get(to.as_str()).copied();
                 let run = r
                     .call_sites
@@ -2043,8 +2101,26 @@ impl<'a, 'c> Visitor<'a, 'c> {
             for t in targets {
                 if let Some(callee) = self.ix.row_for(g, t, None) {
                     out.fwd.push((Some(bs.id().to_string()), callee.id.clone()));
+                    continue;
+                }
+                // ENG-837: a page event's publisher has no row; its subscribers run at this site.
+                // Only the run's own `platformEvent` sites: an object's links name every
+                // publisher it has, a user's events too. (A record operation's table events: below.)
+                if o.via() != "platformEvent" {
+                    continue;
+                }
+                for &x in self.ix.sites_from(t) {
+                    let x = g.sites()[x as usize];
+                    if x.boundary == Boundary::EventDispatch
+                        && let Some(sub) = self.ix.row_for(g, x.to, None)
+                    {
+                        out.fwd.push((Some(bs.id().to_string()), sub.id.clone()));
+                    }
                 }
             }
+        }
+        for &(op, sub) in self.ix.table_events_of(&r.id) {
+            out.fwd.push((Some(op.to_string()), sub.to_string()));
         }
         let f = std::rc::Rc::new(out);
         self.facts.insert(key, f.clone());

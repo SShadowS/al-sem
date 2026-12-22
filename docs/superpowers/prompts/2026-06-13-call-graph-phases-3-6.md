@@ -18,7 +18,7 @@ Drive the AL call-graph resolution engine (alch-engine, Rust, BC/AL static analy
 - Diagnostics: `aldump --l3-call-graph-stats <ws>` (honest-taxonomy histogram + realUnknownRate) and `aldump --l3-unknown-breakdown <ws>` (attributes every `unknown` edge to an `UnknownReason`). `UnknownReason` enum lives in `call_resolver.rs`.
 - Full `cargo test` is green at master. Branch `engine-d22` == master == origin/master.
 
-## Measured starting point — CDO app `U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`
+## Measured starting point — CDO app (a second private workspace)
 `aldump --l3-call-graph-stats`: 13971 edges, builtin 3639, unknown 3295, realUnknownRate 23.6% (was 42.2% before phases 1-2), ZERO unresolved→resolved regressions.
 `aldump --l3-unknown-breakdown` attributes the 3295 residual unknowns (100% attributed):
 - bare-unresolved 1247 — bare `Foo()` not in own object, not in the ~25-entry global-builtin allowlist (`src/engine/l3/al_builtins.rs`). AL forbids unqualified cross-object calls → these are overwhelmingly missing PLATFORM GLOBAL functions (GuiAllowed, CreateInStream, Database::, StrSubstNo overloads, etc.).

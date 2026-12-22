@@ -43,7 +43,7 @@ with a new head. The CHANGELOG says the same once this lands.
 
 - **One-shot `alsem analyze`** spends 25.4-25.5 CPU-s of 57 in `al_syntax::parse` (parse plus
   lower): 44.7-45.0 % in two samply profiles.
-- **Dependencies** are 96 % of the source bytes: 10,881 of 11,463 files, 115.5 of 120.4 MiB, in
+- **Dependencies** are 96 % of the source bytes, 115.5 of 120.4 MiB, in
   11 packages (`probe3.log`). So dependency parsing is ≈24 CPU-s a process.
 - **In instructions:** the parser and lowerer symbols' self shares in ENG-112's `perf record` are
   ≈39 % of user instructions combined; a lower bound.
@@ -66,7 +66,7 @@ with a new head. The CHANGELOG says the same once this lands.
   - **The image hash:** blake3 of the 49.7 MB release-fast `alsem`, 1 MiB reads: 0.043 CPU-s
     (0.061 s wall) with the file out of the page cache, 0.027-0.028 warm.
   - **The small-package table:** a hit (read + blake3 + decode) costs 0.026-0.046 of the
-    package's parse+lower at every size, down to CDO's smallest package (12 files, 25 KB): the
+    package's parse+lower at every size, down to CDO's smallest package (25 KB): the
     cache wins by more than 20x everywhere. `SMALL_PACKAGE_MIN_FILES = 8`, below every CDO
     package, keeps only one-to-seven-file packages (not measured) from making tiny entries.
   - **nextest honours `[env]`** (cargo-nextest 0.9.152): the test and its child saw the

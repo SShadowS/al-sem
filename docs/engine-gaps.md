@@ -1,8 +1,8 @@
 # Engine detector-quality gaps (backlog)
 
 False-positive / quality classes surfaced by triaging the **post-temp-state-epoch** binary
-against a real shipping app (Continia DocumentOutput / Cloud, ~2260 findings; 441 crit+high
-in primary scope reviewed against source → 93 false positives, ~21%). The temp-state epoch
+against a real shipping app (the live private workspace; every crit+high finding
+in primary scope reviewed against source → ~21% false positives). The temp-state epoch
 fixed the *declared*-temp class (the `ClearFiles` d33 critical is gone); these are the
 classes that remain. Ordered by volume × ease.
 
@@ -45,7 +45,7 @@ an extra DB op added to the body — removing it breaks the loop.
 **Evidence:** the single largest FP class. Batch 5 (lines 191, 966, 972), batch 6 (CDO Setup
 Data 268/291/314, CDO Send Cust. Statement Mgt. 245/273, CDO Handled Fields 74/105/238),
 batch 7 (multiple `Next` on RecordRef terminators), batch 10 (VendorLedgerEntry.Next:354,
-EMailLog.Next:189). ~15+ FPs.
+EMailLog.Next:189).
 
 **Approach:** in the d1 candidate filter, exclude a `Next()` op whose call site is the
 `until`-condition position of the *enclosing* `repeat` (the loop it advances), as opposed to
@@ -82,8 +82,9 @@ declaration stay `Unknown` → detectors fire. Two shapes:
   temp record (`CDO Printer::UpdateFromXml`, `CDO Continia Online PDF Mgt::EmbedFiles`,
   `CDO E-Mail Template Line::FindAndInsertSignaturesInTemplate`).
 
-**Evidence:** batch 1 (CDO File ops, 8 FPs), batch 9 (EmbedFiles, signatures, ~3), batch 11
-(CDO File SetAttachmentsCopy, CDO Printer UpdateFromXml, 2). ~15 FPs.
+**Evidence:** batch 1 (operations on the app's file table, over half of the FPs), batch 9
+(EmbedFiles, signatures), batch 11 (that table's SetAttachmentsCopy, the printer table's
+UpdateFromXml).
 
 **Approach:** two sub-features, both structural reads (no dataflow):
 1. **Self-guarding temp table:** replaced by ENG-541, see the status above.
@@ -116,12 +117,11 @@ controls). No in-repo golden moved; the CDO-run rebaseline remains with the cons
 rebaseline task.
 
 **Symptom:** `d33-unfiltered-bulk-write` fires on `DeleteAll`/`ModifyAll` when the filter was
-applied by a *helper procedure call* (`SetTemplateFilter(Rec)`, `GetAttachments(Rec)`,
-`SetMergeFieldFilter(Rec)`) immediately before, rather than an inline `SetRange`/`SetFilter`.
+applied by a *helper procedure call* (`SetMyFilter(Rec)`, `GetMyLines(Rec)`) immediately
+before, rather than an inline `SetRange`/`SetFilter`.
 
 **Evidence:** batch 9 (CDO E-Mail Template Line OnDelete 456/458, DeleteEMailTemplate 872),
 batch 10 (Output Profile Conflicts, Payment Link Template UpdateFromXml, MergeField OnDelete).
-~5 FPs.
 
 **Approach:** when a `DeleteAll`/`ModifyAll` receiver has, earlier in the routine, a call to a
 procedure that takes the receiver `var` and whose body sets a filter on it, treat the receiver
@@ -221,7 +221,7 @@ rebaseline remains with the consolidated rebaseline task.
 which have no physical SQL backing (they read BC's internal metadata store). Engine marks them
 "type not loaded" and fires conservatively.
 
-**Evidence:** batch 5 (AllObjWithCaption 223/233/239, Field 666/667/677). 6 FPs.
+**Evidence:** batch 5 (AllObjWithCaption, for example 223, and Field, for example 666).
 
 **Approach:** maintain a small allowlist of known virtual/system tables (AllObjWithCaption,
 Field, Object, Integer, Date, etc.) classified non-physical → SQL-cost detectors skip them.
@@ -301,7 +301,7 @@ Confirm before treating as a bug.
 
 # Additional gaps from the medium/low triage
 
-Triaging the 524 medium+low primary findings (→ 329 real, ~195 FP, ~37%) surfaced these,
+Triaging the medium+low primary findings (~37% FP) surfaced these,
 dominated by detectors that reason about *load state* (d3/d11/d21/d37) rather than loops.
 
 ## G-9 — page/table trigger `Rec` is platform-loaded (NEW, the biggest medium/low FP class)
@@ -323,7 +323,7 @@ these the AL platform has already loaded `Rec` before the trigger runs, and a fi
 `OnValidate` calling `Validate(...)` on a sibling field is normal field-chain validation whose
 persistence is the caller's responsibility — not a missing Get / lost Validate.
 
-**Evidence:** the single largest medium/low FP source — ~40+ FPs across batches 2, 5, 6, 9, 10,
+**Evidence:** the single largest medium/low FP source — across batches 2, 5, 6, 9, 10,
 11, 12 (e.g. CDO E-Mail Template Card page triggers, CDO Setup/CDO Vendor OnValidate, every
 SMTP Setup OnAction).
 
@@ -358,7 +358,7 @@ literal `Get`/`Find`: `GetBySystemId`, custom `FindTemplate`/`FindXxx` wrappers,
 `InsertIfNotExists`, and `var`-out facade loaders like
 `GetApplicationAreaSetupRecFromCompany(var Rec, …): Boolean`.
 
-**Evidence:** batches 1 (GetBySystemId ×4), 10 (FindTemplate ×4, SetDataRecord/GetDataRecord),
+**Evidence:** batches 1 (GetBySystemId), 10 (FindTemplate, SetDataRecord/GetDataRecord),
 11 (facade loaders, InsertIfNotExists), 12.
 
 **Approach:** treat platform loaders `GetBySystemId`/`GetBySystemId` and any callee that takes
@@ -388,7 +388,7 @@ a single-line function body that is just `exit(expr)`, and (c) the fall-through 
 a *conditional* `if … then exit(x)`.
 
 **Evidence:** batches 4 (ReadSendEDocsOrdinal conditional exit), 7 (conditional exit-in-loop),
-11 (CDO Functions single-line exits ×2), 12 (trailing-comment exits ×2). ~6 FPs, all clearly
+11 (CDO Functions single-line exits), 12 (trailing-comment exits). All clearly
 wrong.
 
 **Approach:** fix d20's position/reachability logic: an `exit` only makes following code dead if
@@ -430,7 +430,7 @@ SetLoadFields anywhere before the Get in the routine. Each removes a clean FP su
 
 1. **G-9** (trigger `Rec` loaded) — biggest medium/low FP class, structural, suppression-safe.
 2. **G-1** (Next-terminator) — biggest crit/high FP class, pure structural check.
-3. **G-11** (d20 comment/exit position) — clear correctness bug, ~6 obvious FPs, cheap.
+3. **G-11** (d20 comment/exit position) — clear correctness bug, obvious FPs, cheap.
 4. **G-6** (virtual tables) — cheap allowlist.
 5. **G-12** (d3 PK/FlowField/existence) — several clean sub-classes, modest effort.
 6. **G-2** (runtime-implied tempness) — high volume, two structural sub-features.
@@ -446,10 +446,10 @@ IsTemporary guard, PK/FlowField field class), everything else stays firing.
 
 ## FP-rate summary (this CDO run, post-temp-state binary)
 
-| Severity band reviewed | Findings | Confirmed real | False positive | FP rate |
-|---|---|---|---|---|
-| critical + high (primary) | 441 | 348 | 93 | ~21% |
-| medium + low (primary) | 524 | 329 | ~195 | ~37% |
+| Severity band reviewed | Confirmed real | FP rate |
+|---|---|---|
+| critical + high (primary) | ~79% | ~21% |
+| medium + low (primary) | ~63% | ~37% |
 
 The medium/low band's higher FP rate is concentrated in G-9 (trigger-`Rec`) and the load-state
 detectors — addressing G-9 alone would remove the largest single chunk.
@@ -459,8 +459,8 @@ detectors — addressing G-9 alone would remove the largest single chunk.
 
 # Iteration-2 gaps (G-13..G-19) — residual FPs found re-triaging the post-G1..G12 binary
 
-Re-triaged all 768 post-fix primary findings against source (19 Sonnet batches) → ~110 residual
-false positives (~14%, down from ~29%). Several are INCOMPLETE prior fixes; a few are genuinely
+Re-triaged all post-fix primary findings against source (19 Sonnet batches) → ~14% residual
+false positives, down from ~29%. Several are INCOMPLETE prior fixes; a few are genuinely
 missed detectors. Ordered by volume x ease.
 
 ## G-13 — d10 (self-modifying-loop) and d39 never temp-gated (HIGH volume, easy)
@@ -468,7 +468,7 @@ missed detectors. Ordered by volume x ease.
 it is a `temporary` record — an in-memory cursor self-modify is safe (cursor corruption only
 applies to physical SQL cursors). The temp-state epoch gated d1/d3/d33/d36/d37/d40 on `Known(true)`
 but d10 (and `d39-record-left-dirty-across-chain`) were never added to that set.
-**Evidence:** batches 1 (x3), 4, 13 (x2), 14, 17 — ~10 FPs (TempDOFileEDoc, temp worksheet line,
+**Evidence:** batches 1, 4, 13, 14, 17 (TempDOFileEDoc, temp worksheet line,
 OpenDocFiles, DOFileExportedXml...). d39 on temp: batch 19 (DOFile).
 **Approach:** add the same `Known(true)` temp gate the other detectors use to d10 and d39
 (skip/suppress when the op's record is `Known(true)` temporary). Reuse the existing `op.temp_state`
@@ -486,7 +486,7 @@ prove it). New `tempRecord` skip counter in both detectors' stats.
 (and field-level `OnValidate` lookups). G-9 covered OnValidate/OnAction/OnAfterGetRecord/
 OnDrillDown/OnAfterGetCurrRecord but NOT OnLookup/OnAssistEdit — the AL platform loads `Rec`
 before those too, and a `Validate` in OnLookup is persisted by the page framework.
-**Evidence:** batches 12 (x4), 14 (x8), 15 (x4), 18 (x2) — ~18 FPs. residual-of-G9.
+**Evidence:** batches 12, 14 (the most), 15, 18. residual-of-G9.
 **Approach:** extend `is_platform_loaded_trigger_rec` (detectors/mod.rs) — add `OnLookup`,
 `OnAssistEdit` to the page trigger-name set (and confirm field-level OnValidate is covered).
 **Status: FIXED (commit `fix(engine-g14): extend trigger-Rec suppression to OnLookup/OnAssistEdit (G-14)`).**
@@ -500,8 +500,8 @@ WRITTEN (Init + assign + Insert / "if not Get then begin Init; ... end"), not re
 SetLoadFields. (b) An intervening `Init()`/`Clear()` resets the buffer, making the prior load
 irrelevant. (c) `d42-cross-call-wrong-setloadfields` includes PRIMARY-KEY fields in the
 must-be-loaded set (PK is always loaded — same as the G-12 fix, not applied to d42).
-**Evidence:** batches 3 (write-only-after-get x1, d42 PK x3), 5 (get-false-writes), 6
-(write-after-init), 12 (write-after-init) — ~8 FPs.
+**Evidence:** batches 3 (write-only-after-get, d42 PK), 5 (get-false-writes), 6
+(write-after-init), 12 (write-after-init).
 **Approach:** d3 — only count field READS as "accessed without load" (exclude write targets);
 treat an `Init`/`Clear` between the Get and the access as resetting load relevance; also suppress
 when the Get returns into a `if not Get then` construct-and-Insert. d42 — exclude PK fields
@@ -523,9 +523,9 @@ normal-field reads (same-routine, RHS-of-assignment, pre-Init, and cross-call) s
 **Symptom:** d11/d21 fire "never loaded" when the record was loaded via (a) a multi-hop or
 non-Get-named wrapper (`FindTemplate`->`FindTemplateWithReportID`->FindSet;
 `GetApplicationAreaSetupRecFromCompany(var,...)` facade; `InsertIfNotExists` which Gets-or-Inserts),
-or (b) a record `:=` assignment from a loaded var (`Cust := Rec`, `EmailLog2 := EmailLog`).
-**Evidence:** batches 8, 16 (x4 + assign x2), 18 (facade x2 + assign x1), 19 (InsertIfNotExists)
-— ~10 FPs. residual-of-G10 (one-hop was too shallow) + NEW record-assign-as-load.
+or (b) a record `:=` assignment from a loaded var (`Cust := Rec`, `Log2 := Log`).
+**Evidence:** batches 8, 16 (with assign), 18 (facade, assign), 19 (InsertIfNotExists).
+residual-of-G10 (one-hop was too shallow) + NEW record-assign-as-load.
 **Approach:** (a) extend G-10's callee-load summary to follow >1 hop (bounded depth) and recognize
 Get/Find anywhere in the wrapper's transitive body on the by-var arg; (b) treat `RecB := RecA` as
 RecB loaded when RecA is loaded (a load event in the intraprocedural load scan).
@@ -589,7 +589,7 @@ one-hop helper that G-3 should have caught (`SetEMailTemplateLineFilter`, `SetMe
 (b) a helper defined on a DEPENDENCY table (`SetTemplateFilter` in a .app), or (c)
 `CurrPage.SetSelectionFilter(Rec)` (page row selection).
 **Evidence:** batches 9 (in-source helper not recognized — a G-3 BUG; dep-table helper), 16
-(SetMergeFieldFilter), 17 (CurrPage.SetSelectionFilter x2) — ~5 FPs.
+(SetMergeFieldFilter), 17 (CurrPage.SetSelectionFilter).
 **Approach:** debug why G-3's one-hop filter summary misses these in-source helpers (binding
 resolution? the helper sets SetRange on the by-var arg — should match); add `SetSelectionFilter`
 as a filter-applying builtin; dep-table helpers need the ABI side (lower priority).
@@ -640,7 +640,7 @@ row both survive; `ConeDerivedStore::forget` is deleted (nothing else reached it
 **The ROOT CAUSE — the internal id collision itself — is FIXED (Task 3, 2026-07-25).**
 `CanonicalRoutineKey` carries `enclosing_member: Option<String>` and
 `encode_canonical_routine_key` appends it as a CONDITIONAL 7th hash part, so sibling member
-triggers get distinct ids (DO 262 collision groups → 0; 8020 3 058 → 15, the residual being
+triggers get distinct ids (collision groups on the live private workspace → 0; 8020 3 058 → 15, the residual being
 XMLport same-name elements at different nesting paths + preproc `#if` alternatives). The
 derived `{rid}/cs{n}` / `{rid}/op{n}` / `{rid}/loop{n}` ids therefore no longer collide
 either, and the combined graph no longer files two bodies' edges under one `from` key. d1's
@@ -662,7 +662,7 @@ still share a fingerprint; tracked in `docs/OUTSTANDING.md`'s Parked section.
 **Symptom:** d1 reports an op as in-a-loop when, on the real call path, it is NOT inside any loop —
 the engine attributes a loop from a SIBLING call path of a shared callee. (Distinct from G-4, which
 was wording for genuinely-per-iteration ops; here the op truly runs once.)
-**Evidence:** batch 7 (eDocumentsConfigExists IsEmpty x2 — reached via a non-looping chain, loop
+**Evidence:** batch 7 (eDocumentsConfigExists IsEmpty — reached via a non-looping chain, loop
 mis-attributed from RunReport's separate path).
 **Approach:** audit the transitive loop-attribution / path construction — a loop must be on the
 ACTUAL path to the op, not merely in some sibling call of an ancestor. Needs care; correctness fix.
@@ -697,7 +697,7 @@ local shape).
 **Symptom:** d1/d3/d10/d33 fire inside a callee on a `var Record X` param that LACKS the `temporary`
 keyword, even though every resolved caller in this app passes a `temporary` local. Per-path the op
 is `ParameterDependent`; with no single caller frame (intra-callee finding) it stays Unknown/fires.
-**Evidence:** batches 1, 11 (x5 TempAut*), 15 (x4 CDO Temp Blob), 16 (x2), 19 — ~12 FPs.
+**Evidence:** batches 1, 11 (TempAut*), 15 (CDO Temp Blob), 16, 19.
 **Assessment:** OPEN-WORLD CORRECT to fire (the callee could be called with a physical record
 elsewhere). Two non-suppression options: (1) whole-program closed-world — if ALL resolved callers
 pass temp, treat the param as temp (precision, app-scoped); (2) recommend the SOURCE add the

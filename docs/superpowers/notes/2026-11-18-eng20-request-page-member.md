@@ -13,8 +13,8 @@ both declaration orders: a run answered `writes-table: no` for the trigger's wri
 procedure read the trigger's body or answered `unknown`.
 
 The fix gives a request page's own triggers an enclosing member, so both ids differ from the
-procedure's. Measured on CDO: 0 findings and 0 fingerprints move (both scopes); 11 stable routine ids
-move (its request-page triggers, in `alsem fingerprint` output only). Fixtures: 1 stable id
+procedure's. Measured on the pinned baseline workspace: no finding and no fingerprint moves (both scopes); only the
+stable routine ids of its request-page triggers move (in `alsem fingerprint` output only). Fixtures: 1 stable id
 (`ws-report-dataitem`), no fingerprint, every parent-minted baseline still suppresses.
 
 ## The member text: two options
@@ -44,5 +44,5 @@ pack schema 21). The display prints `Report X.requestpage::OnOpenPage`, and a fi
 
 **Decided: C**, owner, q-20261118T113518-4b94aa60 ("I want the best solution, not the fastest,
 simplest or easiest. The result has to be correct, as this is about deterministic output."). Same
-moves as A: on CDO 11 stable routine ids (its request-page triggers), 0 findings, 0 fingerprints.
+moves as A: on CDO only the stable routine ids of its request-page triggers, no finding, no fingerprint.
 Principles: 1 (correct first), 3 (root cause), 13 (no magic text).

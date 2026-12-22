@@ -53,21 +53,21 @@ The cause is the corpus shape, and it is not subtle:
 
 | | primary `.al` files | dependency `.app` packages |
 |---|---:|---:|
-| DO | 551 | **11** (Base App, System App, Business Foundation, 5× Continia, …) |
+| DO | a small fraction of 8020's | **11** (Base App, System App, Business Foundation, 5× Continia, …) |
 | 8020 | 8,020 | **0** |
 
 `parse_snapshot` parses every SOURCE-BEARING app in the snapshot, dependencies
 included, and BC 24+ dependency `.app`s ship embedded source. 8020 parses 8,020
-files in 786.4 ms — **0.098 ms/file** — so DO's 1,139.2 ms is on the order of
-**11,600 files, of which 551 are the primary app.** Roughly **95 % of DO's
-preflight parse is dependency source**, re-parsed from scratch on every run.
+files in 786.4 ms — **0.098 ms/file** — so DO's 1,139.2 ms covers far more
+files than the primary app has. **Nearly all of DO's preflight parse is
+dependency source**, re-parsed from scratch on every run.
 
 **This falsifies the sizing on the parked "Preflight shared parse" item.** That
 entry says the duplicated work is the primary app's parse only (correct — deps
-parse once, in the fresh pass) and sizes it at "407 files of a dep-dominated
-4.8 s resolve → sub-second saving". At the measured rate the primary app's 551
-files are **~54 ms**, not sub-second. Shared parse is a ~54 ms item on DO. It
-should be re-labelled, not built.
+parse once, in the fresh pass) and sizes it as the primary files of a
+dep-dominated 4.8 s resolve, a sub-second saving. At the measured rate the primary
+app's files take **well under 0.1 s**, so shared parse is a very small item on DO.
+It should be re-labelled, not built.
 
 ## What the preflight actually returns
 
@@ -77,8 +77,8 @@ and then throws the entire semantic model away (`preflight.ctx_drop`). Of those,
 `unknown` and `coverage_holds` are what force the full resolve.
 
 So on DO the analyze CLI spends 2.64 s of a 3.17 s run building, resolving and
-destroying a whole-program model of ~11,600 files — the overwhelming majority of
-them **dependency files that did not change since the last run** — to produce four
+destroying a whole-program model — the overwhelming majority of its files
+are **dependency files that did not change since the last run** — to produce four
 numbers.
 
 ## Where the ceiling actually is
@@ -96,7 +96,7 @@ Not in making any of these phases faster. In not redoing them:
   cache for embedded `.app` source EXTRACTION, keyed on blake3 of the whole `.app`
   — is the house pattern to copy (atomic tmp+rename, fall through on a corrupt
   entry, never fatal). Note what it means: dep source TEXT is already cached across
-  runs; the ~11,600-file PARSE of it is not.
+  runs; the PARSE of it is not.
 
 **Two corrections to an earlier draft of this section, both verified at source:**
 

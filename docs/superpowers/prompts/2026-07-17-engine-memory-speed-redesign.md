@@ -32,7 +32,7 @@ ONE app, zero dependencies, only 3 cheap detectors selected):
 - one run was later found alive at **7.1 GB RSS**;
 - 2,674-file slices of the SAME corpus finish in ~3 min each → time superlinear,
   memory strongly superlinear in corpus size;
-- for scale: DO (Continia DocumentOutput, 551 units) analyzes in ~7-11 s.
+- for scale: DO (Continia DocumentOutput, a much smaller workspace) analyzes in ~7-11 s.
 
 The user's driving question: **how does so little source code consume so much
 memory?** 8k files of AL is maybe 40-80 MB of text; the engine turns it into 7+ GB.
@@ -46,7 +46,7 @@ python -c "
 import zipfile, re, json, os
 ws = r'<SCRATCHPAD>/baseapp-ws'   # use the session scratchpad dir
 os.makedirs(ws, exist_ok=True)
-z = zipfile.ZipFile(r'U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud/.alpackages/Microsoft_Base Application_28.0.46665.48632.app')
+z = zipfile.ZipFile(r'<a second private workspace>/.alpackages/Microsoft_Base Application_28.0.46665.48632.app')
 mani = [n for n in z.namelist() if n.endswith('NavxManifest.xml')][0]
 xml = z.read(mani).decode('utf-8', 'ignore')
 g = lambda a: re.search(f'{a}=\"([^\"]+)\"', xml).group(1)
@@ -167,7 +167,7 @@ then reconcile:
 - Read `CLAUDE.md` first and follow it (build commands, golden discipline,
   rustfmt-per-file, `scripts/check-goldens`, never `git add -A`).
 - The north-star behavior anchor: `aldump --program-call-graph-stats` on
-  `U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud` currently hashes SHA-256
+  a second private workspace currently hashes SHA-256
   `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`. ANY future
   implementation of these designs must reproduce resolution SEMANTICS (Track B may
   change output SHAPE, never resolution TRUTH — same edges, same taxonomy counts).

@@ -822,14 +822,14 @@ every-file re-parse). Record the numbers.
 
 - [ ] **Step 2: Real-workspace measurement (requires access to the baseline workspace)**
 
-If `U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud` is reachable:
+If `<a second private workspace>` is reachable:
 
 ```powershell
 cargo build --release --bin al-call-hierarchy
 # CLI wall time (was 3.69-4.04 s)
-Measure-Command { .\target\release\al-call-hierarchy.exe --project U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud }
+Measure-Command { .\target\release\al-call-hierarchy.exe --project <a second private workspace> }
 # Peak RSS (was 1,869 MB CLI / ~2,000 MB LSP steady state)
-python scripts/peak_rss.py .\target\release\al-call-hierarchy.exe --project U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud
+python scripts/peak_rss.py .\target\release\al-call-hierarchy.exe --project <a second private workspace>
 ```
 
 Expected direction: LSP cold start toward CLI parity (§3.2 predicted

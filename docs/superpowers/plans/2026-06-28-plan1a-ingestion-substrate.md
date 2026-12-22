@@ -301,8 +301,8 @@ fn url_decode(s: &str) -> String {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `CDO_APP="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud/Continia Software_Continia Document Output_29.0.0.0.app" cargo test -p al-call-hierarchy snapshot::embedded 2>&1 | tail -10`
-Expected: PASS (extracts 551 `.al` files; both tests pass).
+Run: `CDO_APP="<a second private workspace>/<its compiled app>.app" cargo test -p al-call-hierarchy snapshot::embedded 2>&1 | tail -10`
+Expected: PASS (extracts the app's `.al` files; both tests pass).
 
 - [ ] **Step 5: Format, lint, commit**
 
@@ -450,7 +450,7 @@ impl SourceProvider for EmbeddedAppProvider {
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `CDO_APP="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud/Continia Software_Continia Document Output_29.0.0.0.app" cargo test -p al-call-hierarchy snapshot::provider 2>&1 | tail -10`
+Run: `CDO_APP="<a second private workspace>/<its compiled app>.app" cargo test -p al-call-hierarchy snapshot::provider 2>&1 | tail -10`
 Expected: PASS.
 
 - [ ] **Step 5: Format, lint, commit**
@@ -734,7 +734,7 @@ Wire all field/type names exactly as declared in the Interfaces blocks above (ru
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" cargo test -p al-call-hierarchy snapshot::snapshot 2>&1 | tail -12`
+Run: `CDO_WS="<a second private workspace>" cargo test -p al-call-hierarchy snapshot::snapshot 2>&1 | tail -12`
 Expected: PASS — snapshot has ≥10 apps, ≥9 with source, ≥1 symbol-only.
 
 - [ ] **Step 5: Format, lint, commit**
@@ -793,7 +793,7 @@ In `src/snapshot/parse.rs`: iterate `snap.apps`, for each unit with `Some(source
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" cargo test -p al-call-hierarchy snapshot::parse 2>&1 | tail -10`
+Run: `CDO_WS="<a second private workspace>" cargo test -p al-call-hierarchy snapshot::parse 2>&1 | tail -10`
 Expected: PASS (parses >1000 files across the source units).
 
 - [ ] **Step 5: Format, lint, commit**
@@ -853,7 +853,7 @@ Implement `src/snapshot/cache.rs` (blake3-keyed dir of extracted source; JSON or
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" cargo test -p al-call-hierarchy --test snapshot_robustness 2>&1 | tail -10`
+Run: `CDO_WS="<a second private workspace>" cargo test -p al-call-hierarchy --test snapshot_robustness 2>&1 | tail -10`
 Expected: PASS.
 
 - [ ] **Step 5: Full gate + commit**

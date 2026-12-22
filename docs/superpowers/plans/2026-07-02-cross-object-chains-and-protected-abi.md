@@ -97,10 +97,10 @@ charter (§5 taxonomy, §6 no-false-certainty, §8 metric).
   dispatch — verified).
 
 **Leaf tables (Task 4) — the other real CDO buckets:**
-- Bucket (b) Xml chains (≥10 real CDO sites: `XmlElement.Create(...).AsXmlNode()`, `Node.AsXmlElement().GetChildNodes()`,
-  `ChildNode.AsXmlText().Value`, …): base already types `Framework(Xml)`; `framework_returns.rs` simply lacks Xml entries
+- Bucket (b) Xml chains (real sites in the pinned baseline workspace: `XmlElement.Create(...).AsXmlNode()`, `AsXmlElement().GetChildNodes()`,
+  `AsXmlText().Value`, …): base already types `Framework(Xml)`; `framework_returns.rs` simply lacks Xml entries
   (deliberate Task-4 scope cut). Pure table extension, MS-Learn provenance per the file's own doctrine.
-- Bucket (d) RecordRef-family chains (3+ real sites: `SourceRecRef.KeyIndex(1).FieldCount`, `KeyRef.FieldIndex(1).Value`):
+- Bucket (d) RecordRef-family chains (a few real sites: `R.KeyIndex(1).FieldCount`, `K.FieldIndex(1).Value`):
   `infer_compound_member_receiver` (`receiver.rs:870-872`) hard-matches `ReceiverType::Framework` — `RecordRef`/`FieldRef`/
   `KeyRef` are SIBLING ReceiverType variants that decline before any table. `member_catalog.rs`'s RECORDREF/KEYREF sets are
   membership-only (no return types). Needs a small new typed-return table for `(RecordRef|FieldRef|KeyRef, member_lc,
@@ -116,7 +116,7 @@ the honest-taxonomy reclassification (OverloadAmbiguous 56 / MemberNotFound 25);
 **Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary ceiling `0.019`, measured 1.82% /
 `unknown=329`, count ceiling 337); `cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING=10`,
 `FRESH_WRONG_CEILING=149`); `sum(unknownByReason) == unknown`.
-`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`. Run CDO tests SINGLY (parallel L3 assemblies crash).
+`CDO_WS="<a second private workspace>"`. Run CDO tests SINGLY (parallel L3 assemblies crash).
 
 ## Global Constraints
 
@@ -306,7 +306,7 @@ no-CDO harness + CDO gate.
 `src/program/resolve/receiver.rs` (the RecordRef-family arm); Test `tests/r0-corpus/ws-chain-tables/` + CDO gate.
 
 - [ ] **Step 1: Write failing + negative fixtures.** POSITIVES: (a) `XmlElement.Create(...).AsXmlNode()` +
-  `Node.AsXmlElement().GetChildNodes()` + `Child.AsXmlText().Value()` (the real CDO shapes) resolve via new Xml entries;
+  `N.AsXmlElement().GetChildNodes()` + `Child.AsXmlText().Value()` (the real shapes) resolve via new Xml entries;
   (b) `RecRef.KeyIndex(1).FieldIndex(1).Value()` — `KeyIndex→KeyRef`, `FieldIndex→FieldRef`, leaf resolves (Catalog);
   (c) `Content.AsText()` on a typed `HttpContent` receiver resolves via the refreshed HTTPCONTENT set. NEGATIVES
   (→ `Unknown`): un-tabled Xml member; wrong arity/form (a method-entry invoked as a property, a property invoked with

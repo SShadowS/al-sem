@@ -15,7 +15,7 @@ in place rather than quietly dropped — see §7 (the `CompilationContext` ratio
 ## §1 — The problem
 
 `alsem analyze` fully parses and lowers every dependency source file on every run. On DO
-that is 11,856 files producing 11,165 objects and 126,640 routines, costing
+that is thousands of files, most of them Base Application's, costing
 `preflight.parse_snapshot` 1,139.2 ms plus `preflight.dep_layer` 141.9 ms ≈ **1,280 ms**.
 
 **Only declarations are ever consumed from dependencies.** Verified at three sites:
@@ -258,7 +258,7 @@ app's source is never read.
 Three reasons this is a prerequisite rather than a nice-to-have:
 
 1. **Without it the saving is not realized.** `preflight.snapshot_build` is 458.8 ms on DO,
-   most of it loading 11,856 dependency source texts a hit never parses.
+   most of it loading dependency source texts a hit never parses.
 2. **It structurally enforces the declarations-only invariant.** "Only declarations are
    consumed" is true today and unenforced. On a hit the dependency's `ParsedFile`s simply do
    not exist (`parse_snapshot` skips units whose `source` is `None`,
@@ -362,7 +362,7 @@ bench had to build its own `par_iter` over pack paths
 (`benches/dep_pack_roundtrip.rs:437-441`); the seam will have to do the same.
 
 > **FALSIFIED BY THE MEASUREMENT — do not build on this paragraph.** The gate showed
-> parallelism buys almost nothing here. Base Application is 100,944 of 119,773 routines in ONE
+> parallelism buys almost nothing here. Base Application is 84 % of the routines, in ONE
 > serial decode unit and accounted for 89–99 % of every logged round's wall time; the ledger
 > concludes outright that "more cores will not help … the critical path is effectively serial"
 > (`docs/2026-08-07-dep-pack-gate-measurement.md:239-250`). The serial-decode ESTIMATE above
@@ -518,8 +518,8 @@ sites repo-wide). **Fix:** correct the paths only.
 ### §17.5 — Per-file parser construction (separate deliverable; measured and closed 2026-11-15, see the end)
 
 `al_syntax::parse` builds a fresh `tree_sitter::Parser` and calls `set_language` on every
-call (`crates/al-syntax/src/parse.rs:11-14`), so a DO run pays that ~11,856 times for
-dependencies alone plus once per workspace file.
+call (`crates/al-syntax/src/parse.rs:11-14`), so a DO run pays that once per
+dependency file plus once per workspace file.
 
 Not folded into step 0 because it is a real change to the parse path and deserves its own
 before/after measurement rather than riding in a docs commit. **No saving is claimed here —
@@ -529,10 +529,10 @@ Worth doing independently of packs: a pack hit skips this entirely, but the miss
 first analysis of any new base version) and every workspace file still pay it on every run.
 
 **Measured and closed (TLS-67, 2026-11-15): no gain of 1% shown, not landed.** A throwaway probe on the CDO
-baseline's 582 workspace files (`release-fast`, one thread, 3 rounds, load average ~21 from
-other work): `Parser::new` + `set_language` took 86-117 µs for all 582 files (~0.15-0.2 µs
-each), against 685-781 ms for parse + lower, so 0.011-0.016% of it. A reused parser's run
-(663-817 ms) was within the noise (about ±7%) of the fresh one. What warm internal buffers
+baseline's workspace files (`release-fast`, one thread, 3 rounds, load average ~21 from
+other work): `Parser::new` + `set_language` took ~0.15-0.2 µs
+a file, against about 1.2 ms for parse + lower, so 0.011-0.016% of it. A reused parser's run
+was within the noise (about ±7%) of the fresh one. What warm internal buffers
 (the parse stack and subtree pools a fresh parser regrows) save was then measured directly: a
 thread-local parser in `al_syntax::parse` against a parser per file, 12 interleaved rounds per
 run, load average 9-21. Wall-time median ratio 0.94 (another session's build overlapped
@@ -540,7 +540,7 @@ that run), then 1.06 (rounds 0.85-1.57); thread CPU time median 0.987 (rounds 0.
 12 faster). In both wall-time runs the side calling `parse()` was ~6% slower whichever parser
 it used, so wall time was confounded by the code path and could not isolate reuse. The bar was 1%; no run reached it
 reliably, and the change was dropped. At ~0.2 µs a file, the
-~11,856 dependency files add ~2 ms. The probe was deleted after the run.
+dependency files add ~2 ms. The probe was deleted after the run.
 
 **Checked and found clean while hunting** — recorded so the sweep is not repeated: the
 grammar pin is genuinely v3.2.0; the goldens table's "30 golden directories / 9 test targets"

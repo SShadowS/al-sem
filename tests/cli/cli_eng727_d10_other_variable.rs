@@ -4,7 +4,7 @@
 
 use std::process::Command;
 
-const DETECTOR: &str = "d10-self-modifying-loop";
+const DETECTOR: &str = "d10-self-modifying-loop,d10-key-unknown";
 
 const SOURCE: &str = r#"table 50860 "O Row"
 {
@@ -253,6 +253,64 @@ codeunit 50861 "O Loops"
                 R2.Amount -= 1000;
                 R2.Modify();
             until R.Next(-1) = 0;
+    end;
+
+    // Quiet: walking backwards, `+=` moves the row behind.
+    procedure BackwardsUp()
+    var
+        R, R2 : Record "O Row";
+    begin
+        R.SetCurrentKey(Amount);
+        if R.FindLast() then
+            repeat
+                R2.Get(R."No.");
+                R2.Amount += 1000;
+                R2.Modify();
+            until R.Next(-1) = 0;
+    end;
+
+    // The direction unknown: the loop walks both ways.
+    procedure BackwardsAndForwards()
+    var
+        R, R2 : Record "O Row";
+    begin
+        R.SetCurrentKey(Amount);
+        if R.FindLast() then
+            repeat
+                if R.Next(-1) <> 0 then begin
+                    R2.Get(R."No.");
+                    R2.Amount += 1000;
+                    R2.Modify();
+                end;
+            until R.Next(2) = 0;
+    end;
+
+    // `Next(2)` walks forwards too.
+    procedure ByTwo()
+    var
+        R, R2 : Record "O Row";
+    begin
+        R.SetCurrentKey(Amount);
+        if R.FindSet() then
+            repeat
+                R2.Get(R."No.");
+                R2.Amount += 1000;
+                R2.Modify();
+            until R.Next(2) = 0;
+    end;
+
+    // Quiet: moved behind.
+    procedure ByTwoDown()
+    var
+        R, R2 : Record "O Row";
+    begin
+        R.SetCurrentKey(Amount);
+        if R.FindSet() then
+            repeat
+                R2.Get(R."No.");
+                R2.Amount -= 1000;
+                R2.Modify();
+            until R.Next(2) = 0;
     end;
 
     procedure FilterRange()
@@ -719,6 +777,10 @@ fn d10_reports_the_row_another_variable_moves_ahead() {
             } else {
                 rc.to_string()
             };
+            let why = match f["detector"].as_str().unwrap() {
+                "d10-self-modifying-loop" => why,
+                other => format!("{other} {why}"),
+            };
             (name.to_string(), why)
         })
         .collect();
@@ -737,6 +799,8 @@ fn d10_reports_the_row_another_variable_moves_ahead() {
         ("DescendingDown", "Amount R"),
         ("DirectionResets", "Amount R"),
         ("Backwards", "Amount R"),
+        ("BackwardsAndForwards", "d10-key-unknown Amount R"),
+        ("ByTwo", "Amount R"),
         ("FilterRange", "Status R"),
         ("SecondFieldToo", "Amount R"),
         ("OnSomePaths", "Amount R"),

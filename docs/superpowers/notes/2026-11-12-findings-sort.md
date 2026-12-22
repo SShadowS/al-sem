@@ -7,7 +7,7 @@ Branch `tools/tls-27-findings-sort`, base master `af0612da`.
 
 The findings sort (detector name in natural order, then location text, then root cause) used a
 comparator that ran `compare_natural` and formatted both location strings on every comparison.
-With ~144 k findings on CDO that is millions of tokenizations and string builds.
+With the many findings on CDO that is millions of tokenizations and string builds.
 
 `sort_by_detector_location_cause` (`src/engine/l5/registry.rs`):
 - `natural_ranks` sorts the distinct detector names once with `compare_natural` and gives each a
