@@ -26,7 +26,7 @@
 //!   - `flags` — presence bits OR-merged over the cone (table / commit / http / file,
 //!     plus `TOUCHES_PHYSICAL_TABLE`, the table bit minus known-temp non-reads, which
 //!     d2 prunes on, issue #100).
-//!   - `table_writes_all` — insert|modify|delete on `resource_kind == "table"`
+//!   - `table_writes_all` — insert|modify|delete|rename on `resource_kind == "table"`
 //!     with a `resource_id`, INCLUDING known-temp. Backs `writes_tables_of`.
 //!   - `physical_table_writes` — the same, EXCLUDING [`fact_is_known_temp`], each
 //!     id carrying a `u8` op-mask. Backs `writes_physical_tables_of` and d44's
@@ -76,7 +76,7 @@
 //!
 //! With the class in the key that is over. [`ConeDerivedBuilder::fold_fact`]
 //! discriminates only on `(resource_kind, resource_id, op,
-//! fact_is_known_temp)`, and all four are now IN the key — so two facts sharing
+//! fact_is_known_temp)` and, for a write with no table, on `fact_is_known_physical`, all IN the key — so two facts sharing
 //! a key contribute identically, the fold is dedup-INVARIANT on both halves, and
 //! folding the raw Vec or the deduped map gives the same derived row either way.
 //! The asymmetry is now purely a COST choice (one representative is cheaper than
@@ -101,9 +101,9 @@
 //!
 //! Four `BTreeSet`/`BTreeMap` per routine would be ~404k tree allocations. Instead
 //! the fold runs into reusable scratch `Vec`s, and each routine is frozen into
-//! sorted slices kept in five shared pools (a slice equal to an earlier routine's shares
+//! sorted slices kept in four shared pools (a slice equal to an earlier routine's shares
 //! its window, ENG-122); the per-routine [`ConeDerivedRow`]
-//! holds five `Range<u32>` + `flags` + `kinds` (48 B). Resource ids are interned once
+//! holds four `Range<u32>` + `flags` + `kinds` (40 B). Resource ids are interned once
 //! workspace-wide ([`ResInterner`]) — the same CSR playbook `l4::effect_store`
 //! uses for db-effects. Interning ORDER never reaches output: every query resolves
 //! ids back to `String` and sorts by the resolved string, reproducing the
@@ -194,6 +194,11 @@ const _: () = assert!(KIND_TYPES.len() <= 15);
 /// temporary; one that names its table is in the row's `physical_table_reads`. A bit of its own:
 /// only a digest with `--include-reads` has such a code row, so it is no [`KIND_TYPES`] entry.
 pub const UNRESOLVED_READS: u32 = 1 << 16;
+/// ENG-949: the `kinds` bit of a write on a table not resolved whose record is surely not
+/// temporary (`RecRef.Open(N)`), beside [`MAY_PENDING_UNRESOLVED_WRITE`]. It grades a code
+/// write and is no effect of its own, so the conditional class leaves it out
+/// ([`ArmsCone::x_kinds`]).
+const UNRESOLVED_PHYSICAL_WRITE: u32 = 1 << 17;
 
 /// The [`UNRESOLVED_WRITE_KINDS`] bits.
 fn unresolved_write_bits() -> u32 {
@@ -221,22 +226,20 @@ pub const OP_DELETE: u8 = 1 << 2;
 /// (`capability_cone::fact_inserts_fresh_platform_key`). Decoded as `insert`; only d44 reads
 /// it apart ([`CodeCone::fresh_key_insert_only_tables_of`]).
 pub const OP_INSERT_FRESH: u8 = 1 << 3;
+/// ENG-949: `op == "rename"`.
+pub const OP_RENAME: u8 = 1 << 4;
 
-/// The table-write op bit for `op`, or `None` when `op` is not a write
-/// (al-sem `TABLE_WRITE_OPS = {insert, modify, delete}`; identical to d44's
-/// `is_write_op`). The ONE definition of "is this a table write" — `capability_query`
-/// and the fold both route through it.
 /// ENG-24: the ONE rule for "this operation may leave a write pending" (an
 /// open write transaction a checked `Codeunit.Run` after it errors on), read
 /// by the trap search (`LiteralReach`'s pending writes), d50's transaction
 /// spans (`pending_writes`) and this fold's [`MAY_PENDING_LOCK`] /
 /// [`MAY_PENDING_UNRESOLVED_WRITE`] bits. `op` is the folded operation family:
-/// an `insert`, `modify` or `delete` that is not known temporary, whatever its
+/// an `insert`, `modify`, `delete` or `rename` (ENG-949) that is not known temporary, whatever its
 /// table (a RecordRef's, or one that does not resolve), and every `lock`
 /// (ENG-22, measured: `LockTable` then a read opens a write transaction).
 pub fn op_may_leave_write_pending(op: &str, known_temp: bool) -> bool {
     match op {
-        "insert" | "modify" | "delete" => !known_temp,
+        "insert" | "modify" | "delete" | "rename" => !known_temp,
         "lock" => true,
         _ => false,
     }
@@ -246,19 +249,22 @@ pub fn op_may_leave_write_pending(op: &str, known_temp: bool) -> bool {
 /// operation (`capability_cone::isolated_storage_op`'s family), read by the
 /// same three readers. Measured on BC 28.4 (`tests/bc-probes/eng232-p1`,
 /// RESULTS.tsv): `IsolatedStorage.Set` opens a write transaction (Wtx06) and a
-/// checked `Codeunit.Run` after it fails (Run07); `Delete` writes the same
-/// store (not measured on its own). A read opens none. Of the other non-table
+/// checked `Codeunit.Run` after it fails (Run07); `Delete`, also of a missing key, and `SetEncrypted`
+/// too (ENG-949, `SetEncrypted` on Linux only). A read opens none. Of the other non-table
 /// capabilities the probes measured, `Session.LogMessage` opens none (Wtx07,
 /// Run08), so telemetry stays out.
 pub fn store_op_may_leave_write_pending(op: &str) -> bool {
     matches!(op, "store-write" | "store-delete")
 }
 
+/// The table-write op bit for `op`, or `None` when `op` is not a write. The ONE definition of
+/// "is this a table write": `capability_query` and the fold both route through it.
 pub fn write_op_bit(op: &str) -> Option<u8> {
     match op {
         "insert" => Some(OP_INSERT),
         "modify" => Some(OP_MODIFY),
         "delete" => Some(OP_DELETE),
+        "rename" => Some(OP_RENAME),
         _ => None,
     }
 }
@@ -279,7 +285,7 @@ pub fn io_kind_bit(kind: &str) -> Option<u16> {
 }
 
 /// Decode an op-mask into op literals in **LEXICAL** order — `delete, insert,
-/// modify`. d44 unions its ops into a `BTreeSet<&str>` and renders
+/// modify, rename`. d44 unions its ops into a `BTreeSet<&str>` and renders
 /// `op_union.join(", ")`, so the decoder must emit the `BTreeSet` iteration
 /// order, NOT the mask's bit order.
 pub fn decode_op_mask(mask: u8) -> Vec<&'static str> {
@@ -292,6 +298,9 @@ pub fn decode_op_mask(mask: u8) -> Vec<&'static str> {
     }
     if mask & OP_MODIFY != 0 {
         out.push("modify");
+    }
+    if mask & OP_RENAME != 0 {
+        out.push("rename");
     }
     out
 }
@@ -324,6 +333,12 @@ pub fn fact_is_known_temp(f: &CapabilityFact) -> bool {
         }
         _ => false,
     }
+}
+
+/// ENG-949: a write/read on a record that is surely NOT temporary; an unknown state is neither.
+pub(crate) fn fact_is_known_physical(f: &CapabilityFact) -> bool {
+    matches!(&f.extra, Some(CapabilityExtra::Table { temp_state: Some(t), .. })
+        if t.known_value() == Some(false))
 }
 
 /// ⟨issue 100⟩ The ONE rule for [`TOUCHES_PHYSICAL_TABLE`]: a `table` fact sets
@@ -580,13 +595,13 @@ impl ResInterner {
 // The per-routine row + the pooled store.
 // ---------------------------------------------------------------------------
 
-/// One routine's derived cone: presence flags + five `Range<u32>` windows into
+/// One routine's derived cone: presence flags + four `Range<u32>` windows into
 /// the owning [`ConeDerivedStore`]'s pools. Meaningless without its store.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ConeDerivedRow {
     /// OR-merged presence bits ([`TOUCHES_TABLE`] / [`MAY_COMMIT`] /
     /// [`TOUCHES_HTTP`] / [`TOUCHES_FILE`] / ...). ENG-480: a `u16`, as bits 0-7 were full;
-    /// the row is 48 bytes (five `Range<u32>`, `kinds`, and this with its padding).
+    /// the row is 40 bytes (four `Range<u32>`, `kinds`, and this with its padding).
     pub flags: u16,
     /// ENG-762 stage (e): OR-merged [`KIND_TYPES`] bits, [`RUN_COMMITS`] and [`UNRESOLVED_READS`].
     pub kinds: u32,
@@ -598,10 +613,6 @@ pub struct ConeDerivedRow {
     pub physical_table_reads: Range<u32>,
     /// Window into `events_pool` — sorted, deduped [`ResId`]s.
     pub event_publishes: Range<u32>,
-    /// ENG-762: window into `phys_renames_pool` — sorted, deduped [`ResId`]s: the physical
-    /// tables renamed. Apart from the writes (`write_op_bit` knows no rename, and no detector
-    /// reads one); only the conditional class reads it ([`ArmsCone::x_physical_renames`]).
-    pub physical_table_renames: Range<u32>,
 }
 
 /// The row every routine WITHOUT a folded row reads as: no flags, no ids. A
@@ -615,7 +626,6 @@ static EMPTY_ROW: ConeDerivedRow = ConeDerivedRow {
     physical_table_writes: 0..0,
     physical_table_reads: 0..0,
     event_publishes: 0..0,
-    physical_table_renames: 0..0,
 };
 
 /// The workspace-wide derived cone substrate: one row per routine plus the shared
@@ -628,7 +638,6 @@ pub struct ConeDerivedStore {
     phys_writes_pool: Vec<(ResId, u8)>,
     phys_reads_pool: Vec<ResId>,
     events_pool: Vec<ResId>,
-    phys_renames_pool: Vec<ResId>,
     rows: HashMap<String, ConeDerivedRow>,
     /// ENG-762: each configured dispatcher's conditional set `X` (in this store's ids), by
     /// its reach bit; set whole after every fold ([`Self::set_configured`]).
@@ -847,7 +856,6 @@ impl ConeDerivedStore {
             phys_writes_pool,
             phys_reads_pool,
             events_pool,
-            phys_renames_pool,
             rows,
             configured,
         } = self;
@@ -867,10 +875,6 @@ impl ConeDerivedStore {
                 Box::new(phys_reads_pool),
             ),
             ("det.cone_derived.events_pool", Box::new(events_pool)),
-            (
-                "det.cone_derived.phys_renames_pool",
-                Box::new(phys_renames_pool),
-            ),
             ("det.cone_derived.interner", Box::new(interner)),
         ]
     }
@@ -897,7 +901,6 @@ impl ConeDerivedStore {
         let physical_table_writes = append(&mut self.phys_writes_pool, &row.phys_writes);
         let physical_table_reads = append(&mut self.phys_reads_pool, &row.phys_reads);
         let event_publishes = append(&mut self.events_pool, &row.events);
-        let physical_table_renames = append(&mut self.phys_renames_pool, &row.phys_renames);
         self.rows.insert(
             routine_id,
             ConeDerivedRow {
@@ -907,7 +910,6 @@ impl ConeDerivedStore {
                 physical_table_writes,
                 physical_table_reads,
                 event_publishes,
-                physical_table_renames,
             },
         );
     }
@@ -1022,8 +1024,6 @@ impl ConeDerivedStore {
                     .extend_from_slice(window(&self.phys_reads_pool, &r.physical_table_reads));
                 x.events
                     .extend_from_slice(window(&self.events_pool, &r.event_publishes));
-                x.phys_renames
-                    .extend_from_slice(window(&self.phys_renames_pool, &r.physical_table_renames));
             }
             for f in &input.own {
                 x.add(&mut self.interner, f);
@@ -1120,7 +1120,16 @@ impl<'a> ArmsCone<'a> {
             .store
             .sets_reached(routine_id)
             .fold(0, |bits, x| bits | x.kinds);
-        part.of_bits(x, code)
+        part.of_bits(x & !UNRESOLVED_PHYSICAL_WRITE, code)
+    }
+
+    /// ENG-762: whether `routine_id` may write through a configured dispatch, whatever its code
+    /// writes: a physical table, IsolatedStorage, or a table that is not known.
+    pub(crate) fn may_write(self, routine_id: &str) -> bool {
+        self.store.sets_reached(routine_id).any(|x| {
+            !x.phys_writes.is_empty()
+                || x.flags & (MAY_PENDING_STORE_WRITE | MAY_PENDING_UNRESOLVED_WRITE) != 0
+        })
     }
 
     /// ENG-762: the PHYSICAL tables `routine_id` may write only through a configured dispatch,
@@ -1186,26 +1195,6 @@ impl<'a> ArmsCone<'a> {
         );
         let left: Vec<ResId> = x
             .phys_reads
-            .iter()
-            .copied()
-            .filter(|id| part.keeps(code.binary_search(id).is_ok()))
-            .collect();
-        store.resolve_sorted(&left)
-    }
-
-    /// `X`'s physical renames for `routine_id` on one side of its code row ([`XPart`]),
-    /// sorted: apart from [`Self::x_physical_writes`], whose readers know no rename.
-    pub(crate) fn x_physical_renames(self, routine_id: &str, part: XPart) -> Vec<String> {
-        let store = self.store;
-        let Some(x) = store.conditional_x(routine_id) else {
-            return Vec::new();
-        };
-        let code = window(
-            &store.phys_renames_pool,
-            &store.code_row(routine_id).physical_table_renames,
-        );
-        let left: Vec<ResId> = x
-            .phys_renames
             .iter()
             .copied()
             .filter(|id| part.keeps(code.binary_search(id).is_ok()))
@@ -1295,6 +1284,11 @@ impl<'a> CodeCone<'a> {
     /// Any reachable `commit` on `transaction` (the Yes arm of `may_commit`).
     pub fn may_commit_flag(self, routine_id: &str) -> bool {
         self.flags_of(routine_id) & MAY_COMMIT != 0
+    }
+
+    /// [`Self::may_commit_flag`], or a checked run's own commit ([`RUN_COMMITS`]).
+    pub fn may_commit_any(self, routine_id: &str) -> bool {
+        self.may_commit_flag(routine_id) || self.store.code_row(routine_id).kinds & RUN_COMMITS != 0
     }
 
     /// Any reachable http/file fact — d48's `routine_touches_external_io`.
@@ -1396,6 +1390,26 @@ impl<'a> CodeCone<'a> {
         .map(|(id, _)| *id)
     }
 
+    /// The row's kind bits, for the oracle that compares two folds.
+    #[cfg(test)]
+    pub(crate) fn kinds_of(self, routine_id: &str) -> u32 {
+        self.store.code_row(routine_id).kinds
+    }
+
+    /// ENG-949: what `routine_id` may write with no table to name, and whether it surely is such
+    /// a write (`false`: its record may be temporary).
+    pub(crate) fn unnamed_write_of(self, routine_id: &str) -> Option<(&'static str, bool)> {
+        let row = self.store.code_row(routine_id);
+        if row.flags & MAY_PENDING_STORE_WRITE != 0 {
+            Some(("IsolatedStorage", true))
+        } else {
+            (row.flags & MAY_PENDING_UNRESOLVED_WRITE != 0).then_some((
+                "a table that is not known",
+                row.kinds & UNRESOLVED_PHYSICAL_WRITE != 0,
+            ))
+        }
+    }
+
     /// The routine's published-EventId window as interned ids, BORROWED. Same
     /// contract as [`Self::writes_table_ids_of`].
     pub fn event_ids_of(self, routine_id: &str) -> &'a [ResId] {
@@ -1406,7 +1420,7 @@ impl<'a> CodeCone<'a> {
     }
 
     /// PHYSICAL written TableId → its op set, in d44's `BTreeSet<&str>` order
-    /// (`delete, insert, modify`) — d44's per-table op-union.
+    /// (`delete, insert, modify, rename`) — d44's per-table op-union.
     pub fn physical_table_write_ops_of(
         self,
         routine_id: &str,
@@ -1577,7 +1591,6 @@ struct Scratch {
     phys_writes: Vec<(ResId, u8)>,
     phys_reads: Vec<ResId>,
     events: Vec<ResId>,
-    phys_renames: Vec<ResId>,
 }
 
 impl Scratch {
@@ -1588,7 +1601,6 @@ impl Scratch {
         self.phys_writes.clear();
         self.phys_reads.clear();
         self.events.clear();
-        self.phys_renames.clear();
     }
 
     /// What ONE fact contributes: the one classifier behind
@@ -1628,6 +1640,9 @@ impl Scratch {
                             kind_bit(f)
                         };
                     }
+                    if write_op_bit(f.op).is_some() && fact_is_known_physical(f) {
+                        self.kinds |= UNRESOLVED_PHYSICAL_WRITE;
+                    }
                     return;
                 };
                 if let Some(bit) = write_op_bit(f.op) {
@@ -1644,14 +1659,11 @@ impl Scratch {
                 } else if f.op == "read" && !is_temp {
                     let id = interner.res_id(rid);
                     self.phys_reads.push(id);
-                } else if f.op == "rename" && !is_temp {
-                    let id = interner.res_id(rid);
-                    self.phys_renames.push(id);
                 }
             }
             "transaction" => {
-                // ENG-09: a checked run's own commit is left out of `MAY_COMMIT`. Its
-                // readers (d34, d35) ask about a `Commit()` that commits the caller's
+                // ENG-09: a checked run's own commit is left out of `MAY_COMMIT`. Its readers
+                // (d34, d35) ask about a `Commit()` that commits the caller's
                 // work, which the run's commit never does (engine limits L28).
                 if f.op == "commit" {
                     if f.resource_id.as_deref() == Some(super::capability_cone::RUN_COMMIT) {
@@ -1706,7 +1718,6 @@ impl Scratch {
             phys_writes: Box::from(self.phys_writes.as_slice()),
             phys_reads: ids(&mut self.phys_reads),
             events: ids(&mut self.events),
-            phys_renames: ids(&mut self.phys_renames),
         }
     }
 
@@ -1718,7 +1729,6 @@ impl Scratch {
         self.phys_writes.extend_from_slice(&row.phys_writes);
         self.phys_reads.extend_from_slice(&row.phys_reads);
         self.events.extend_from_slice(&row.events);
-        self.phys_renames.extend_from_slice(&row.phys_renames);
     }
 }
 
@@ -1794,7 +1804,6 @@ pub(crate) struct FoldedRow {
     phys_writes: Box<[(ResId, u8)]>,
     phys_reads: Box<[ResId]>,
     events: Box<[ResId]>,
-    phys_renames: Box<[ResId]>,
 }
 
 impl ConeDerivedBuilder {
@@ -1842,10 +1851,6 @@ impl ConeDerivedBuilder {
             &mut s.phys_writes_pool,
             window(&old.phys_writes_pool, &r.physical_table_writes),
         );
-        let physical_table_renames = append(
-            &mut s.phys_renames_pool,
-            window(&old.phys_renames_pool, &r.physical_table_renames),
-        );
         s.rows.insert(
             routine_id.to_string(),
             ConeDerivedRow {
@@ -1855,7 +1860,6 @@ impl ConeDerivedBuilder {
                 physical_table_writes,
                 physical_table_reads,
                 event_publishes,
-                physical_table_renames,
             },
         );
         true
@@ -1901,12 +1905,10 @@ impl ConeDerivedBuilder {
         normalize_masked(&mut c.phys_writes);
         normalize_ids(&mut c.phys_reads);
         normalize_ids(&mut c.events);
-        normalize_ids(&mut c.phys_renames);
         let table_writes_all = append(&mut s.writes_all_pool, &c.writes_all);
         let physical_table_writes = append(&mut s.phys_writes_pool, &c.phys_writes);
         let physical_table_reads = append(&mut s.phys_reads_pool, &c.phys_reads);
         let event_publishes = append(&mut s.events_pool, &c.events);
-        let physical_table_renames = append(&mut s.phys_renames_pool, &c.phys_renames);
         self.store.rows.insert(
             routine_id.to_string(),
             ConeDerivedRow {
@@ -1916,7 +1918,6 @@ impl ConeDerivedBuilder {
                 physical_table_writes,
                 physical_table_reads,
                 event_publishes,
-                physical_table_renames,
             },
         );
     }
@@ -1979,12 +1980,6 @@ impl ConeDerivedBuilder {
         compact_pool(
             &mut s.events_pool,
             rows.values_mut().map(|r| &mut r.event_publishes).collect(),
-        );
-        compact_pool(
-            &mut s.phys_renames_pool,
-            rows.values_mut()
-                .map(|r| &mut r.physical_table_renames)
-                .collect(),
         );
         s.rows.shrink_to_fit();
         s
@@ -2563,7 +2558,7 @@ mod tests {
     // -- R7: d44's op order is lexical ----------------------------------------
 
     /// One routine writing ONE table with all three ops: the mask decoder must
-    /// emit `delete, insert, modify` — the order d44's `BTreeSet<&str>` yields.
+    /// emit `delete, insert, modify` (and `rename` last) — the order d44's `BTreeSet<&str>` yields.
     #[test]
     fn d44_op_mask_decodes_in_lexical_order() {
         assert_eq!(

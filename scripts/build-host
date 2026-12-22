@@ -42,7 +42,9 @@
 # place, the memory. A --cdo run that holds the CDO slot gets the next free place before plain
 # runs. Its first line there says how long it waited; the run folder's `push` file how long the
 # pushes took. ⟨TLS-437⟩ Each bare repo keeps `refs/keep/<lane>` at what the lane ran last, so a
-# push sends only what server1 does not have.
+# push sends only what server1 does not have. ⟨TLS-474⟩ The CDO slot and the places go to waiters
+# in order of arrival (~/work/locks/queue-*); one that gives up and asks again within a minute keeps
+# its place. `status` names the holders and the waiters.
 #
 # ⟨TLS-426⟩ A run ends with its client. This side sends a line every 5 s while it lives;
 # when they end (a kill, a closed connection) or stay away for 120 s (this machine asleep
@@ -120,7 +122,28 @@ avail() {
     done
     echo $(( m / 1048576 ))
 }
-held() { flock -n "$1" true 2>/dev/null && echo free || echo held; }
+# A lock: free, or who holds it (`<lock>.by`: its last holder, right only while that shell lives).
+held() {
+    local pid="" who=""
+    flock -n "$1" true 2>/dev/null && { echo free; return; }
+    read -r pid who 2>/dev/null <"$1.by"
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || who="?"
+    echo "held by $who"
+}
+# ⟨TLS-474⟩ The CDO slot and the run places serve in arrival order. A waiter has a ticket,
+# locks/queue-<cdo|run>/<arrival, ns>.<lane>.<PID>, and keeps it locked: one nobody locks is dead.
+waits() { [ -e "$1" ] && ! flock -n -s 0 2>/dev/null <"$1"; }
+queue() {
+    local t n list=""
+    # Held whole only by the CDO slot holder that waits for a place; it goes before the tickets.
+    [ "$1" = run ] && ! flock -n -s locks/cdo-next.lock true 2>/dev/null && list="the cdo slot holder"
+    for t in "locks/queue-$1"/*; do
+        waits "$t" || continue
+        t=${t##*/} n=${t%.*} # <arrival>.<lane>
+        list+="${list:+, }${n#*.} since $(date -u -d "@$((10#${n%%.*} / 1000000000))" +%H:%MZ)"
+    done
+    echo "${list:-nobody}"
+}
 # end_run <run> <PID to leave alone, or 0>: end every process of that run, and say how many.
 # A process belongs to the run when its environment names the run, when it holds the very lane
 # lock one of those holds and names no run (a command may clear the environment), or when such
@@ -225,6 +248,7 @@ fi
 if [ "$1" = status ]; then
     lanes=$(cd wt && ls -1 2>/dev/null | tr "\n" " ")
     echo "build-host: up, $(nproc) cores, $(avail) GB available; cdo slot $(held locks/cdo.lock), runs $(held locks/build0.lock)/$(held locks/build1.lock); lanes: ${lanes:-none}"
+    echo "build-host: waiting, first to last: for the cdo slot: $(queue cdo); for a run place: $(queue run)"
     exit 0
 fi
 shift
@@ -282,12 +306,41 @@ until flock -n 5; do
     [ "$SECONDS" -lt "$deadline" ] || fail "another run of lane $lane stayed busy for ${wait_s} s"
     sleep 5
 done
+ticket="" joined="" came=0
+# Take a ticket. A lane that gave up less than two minutes ago (`late`) gets its old place back:
+# one minute to ask again, one for its pushes.
+enqueue() {
+    local from at
+    joined=$1 came=$(date +%s%N)
+    mkdir -p "locks/queue-$1"
+    if read -r from at 2>/dev/null <"locks/left-$1-$lane" && [ $((came - at)) -lt 120000000000 ]; then
+        came=$from
+    fi
+    rm -f "locks/left-$1-$lane"
+    ticket="locks/queue-$1/$(printf "%020d" "$came").$lane.$$"
+    # Locked before it is seen, so nobody takes it for a dead one.
+    exec 3>"locks/ticket.$$" && flock -n 3 && mv "locks/ticket.$$" "$ticket" || fail "cannot take a ticket"
+}
+# No live waiter came before me. Tickets of dead ones go.
+turn() {
+    local t
+    for t in "locks/queue-$joined"/*; do
+        [ "$t" = "$ticket" ] && return 0
+        waits "$t" && return 1
+        rm -f "$t"
+    done
+}
+# Served: the ticket goes, and the lock names its holder.
+served() { rm -f "$ticket"; exec 3>&-; echo "$$ $lane since $(date -u +%H:%MZ)" >"locks/$1.by"; }
+late() { rm -f "$ticket"; echo "$came $(date +%s%N)" >"locks/left-$joined-$lane"; fail "$@"; }
 if [ "$cdo" = 1 ]; then
     exec 6>locks/cdo.lock
-    until flock -n 6; do
-        [ "$SECONDS" -lt "$deadline" ] || fail "the CDO slot stayed busy for ${wait_s} s"
+    enqueue cdo
+    until turn && flock -n 6; do
+        [ "$SECONDS" -lt "$deadline" ] || late "the CDO slot stayed busy for ${wait_s} s"
         sleep 5
     done
+    served cdo.lock
 fi
 exec 4>locks/cdo-next.lock 7>/dev/null
 # A place: a --cdo run asks with cdo-next held (exclusive, kept until it has one), a plain
@@ -298,7 +351,7 @@ place() {
     else
         flock -n -s 4 || return 1
     fi
-    { exec 7>locks/build0.lock && flock -n 7; } || { exec 7>locks/build1.lock && flock -n 7; } || {
+    { got=build0.lock; exec 7>locks/build0.lock && flock -n 7; } || { got=build1.lock; exec 7>locks/build1.lock && flock -n 7; } || {
         [ "$cdo" = 1 ] || flock -u 4
         return 1
     }
@@ -308,14 +361,20 @@ place() {
 poll=0.2
 # A plain run holds cdo-next shared for a few ms: the CDO holder waits those out once, so no
 # place that frees in its first second goes to a plain run.
-[ "$cdo" = 1 ] && { poll=1; flock -w 5 4 || fail "cannot claim the next run place"; }
-until place; do
-    [ "$SECONDS" -lt "$deadline" ] || fail "both run slots stayed busy for ${wait_s} s"
+if [ "$cdo" = 1 ]; then
+    poll=1
+    flock -w 5 4 || late "cannot claim the next run place"
+else
+    enqueue run
+fi
+until { [ "$cdo" = 1 ] || turn; } && place; do
+    [ "$SECONDS" -lt "$deadline" ] || late "both run slots stayed busy for ${wait_s} s"
     sleep "$poll"
 done
+served "$got"
 exec 4>&-
 until [ "$(avail)" -ge "$mem" ]; do
-    [ "$SECONDS" -lt "$deadline" ] || fail "only $(avail) GB available after ${wait_s} s, $mem GB needed"
+    [ "$SECONDS" -lt "$deadline" ] || late "only $(avail) GB available after ${wait_s} s, $mem GB needed"
     sleep 5
 done
 waited=$((SECONDS - began))

@@ -318,6 +318,40 @@ pub(crate) fn is_setup_singleton_get(
     ends_with_setup_ci(name)
 }
 
+/// The rootCause note of a setup-table `Get` ([`is_setup_singleton_get`]). ENG-361: a `Get` costs one
+/// SQL statement per different key, keyed or not, so a keyed one stays `info` too. Measured on BC 28.4
+/// on Linux (ENG-901 probe: 5,000 Gets, 20 keys in turn, 20 statements). Not measured: a lock or a
+/// write on the setup table itself; Windows.
+fn setup_note(op: &ModelRecordOperation) -> &'static str {
+    SETUP_NOTES[usize::from(has_key(op))]
+}
+
+/// [`setup_note`]'s texts: without a key, with one.
+const SETUP_NOTES: [&str; 2] = [
+    " (Setup singleton — BC caches Get() per session, so the round-trip happens at most once.)",
+    " (Setup table — BC keeps read rows in its data cache, so this costs one round trip per \
+     different key, not one per pass)",
+];
+
+/// The fix option's text that goes with [`setup_note`].
+fn setup_fix_text(keyed: bool) -> &'static str {
+    if keyed {
+        "BC keeps read rows in its data cache, so a Get() with a key costs one round trip per \
+         different key, not one per pass. Move it out of the loop only if the call site shows up \
+         in a CPU profile."
+    } else {
+        "Setup tables are session-cached by BC, so a Get() inside a loop is typically O(1) after \
+         the first hit. Hoist the Get() outside the loop only if the call site shows up in a CPU \
+         profile."
+    }
+}
+
+/// Whether a `Get` may have a key. `None`: its arguments are not recorded (a `Get` on a call's result
+/// or on an inherited protected variable); the keyed text is true without a key too.
+fn has_key(op: &ModelRecordOperation) -> bool {
+    op.field_arguments.as_ref().is_none_or(|a| !a.is_empty())
+}
+
 /// `display.replace(/\s*\(type not loaded\)$/i, "")`: strip a trailing
 /// (case-insensitive) `(type not loaded)` plus any whitespace immediately before
 /// it. Anchored at the end only.
@@ -516,7 +550,7 @@ fn build_finding(
         TempVerdict::Physical => "",
     };
     let setup_note = if setup_singleton {
-        " (Setup singleton — BC caches Get() per session, so the round-trip happens at most once.)"
+        setup_note(terminal_op)
     } else {
         ""
     };
@@ -576,10 +610,7 @@ fn build_finding(
 
     let fix_options = if setup_singleton {
         vec![FixOption {
-            description: "Setup tables are session-cached by BC, so a Get() inside a loop is \
-                          typically O(1) after the first hit. Hoist the Get() outside the loop \
-                          only if the call site shows up in a CPU profile."
-                .into(),
+            description: setup_fix_text(has_key(terminal_op)).into(),
             safety: "high".into(),
         }]
     } else {
@@ -1517,7 +1548,7 @@ fn build_group_finding(
         TempVerdict::Physical => "",
     };
     let setup_note = if winner.setup_singleton {
-        " (Setup singleton — BC caches Get() per session, so the round-trip happens at most once.)"
+        setup_note(terminal_op)
     } else {
         ""
     };
@@ -1578,10 +1609,7 @@ fn build_group_finding(
 
     let fix_options = if winner.setup_singleton {
         vec![FixOption {
-            description: "Setup tables are session-cached by BC, so a Get() inside a loop is \
-                          typically O(1) after the first hit. Hoist the Get() outside the loop \
-                          only if the call site shows up in a CPU profile."
-                .into(),
+            description: setup_fix_text(has_key(terminal_op)).into(),
             safety: "high".into(),
         }]
     } else {
@@ -1758,19 +1786,15 @@ fn assemble_cohort_findings(
                 .map(|r| r.object_id.as_str())
         })
         .collect();
-    // Every d1 finding carries the SAME title and one of TWO fix options
-    // (census: `title` 1 distinct over 22,383 findings, `fix_options`
+    // Every d1 finding carries the SAME title and one of THREE fix options
+    // (census before the third: `title` 1 distinct over 22,383 findings, `fix_options`
     // description/safety 2 each). Hoisted out of the emit loop so the run holds
     // one allocation of each instead of one per finding.
     let title: Arc<str> = Arc::from("Database operation inside a loop");
-    let setup_fix = FixOption {
-        description: Arc::from(
-            "Setup tables are session-cached by BC, so a Get() inside a loop is \
-             typically O(1) after the first hit. Hoist the Get() outside the loop \
-             only if the call site shows up in a CPU profile.",
-        ),
+    let [keyless_setup_fix, keyed_setup_fix] = [false, true].map(|keyed| FixOption {
+        description: Arc::from(setup_fix_text(keyed)),
         safety: Arc::from("high"),
-    };
+    });
     let general_fix = FixOption {
         description: Arc::from(
             "Move the database operation outside the loop, or batch it into a \
@@ -1935,7 +1959,7 @@ fn assemble_cohort_findings(
         let setup_singleton =
             is_setup_singleton_get(terminal_op, Some(terminal_routine), &ctx.table_by_id);
         let setup_note = if setup_singleton {
-            " (Setup singleton — BC caches Get() per session, so the round-trip happens at most once.)"
+            setup_note(terminal_op)
         } else {
             ""
         };
@@ -2038,10 +2062,12 @@ fn assemble_cohort_findings(
             "likely",
         );
 
-        // A refcount bump on one of the two hoisted options, not a fresh pair of
+        // A refcount bump on one of the hoisted options, not a fresh pair of
         // allocations per finding.
-        let fix_options = vec![if setup_singleton {
-            setup_fix.clone()
+        let fix_options = vec![if setup_singleton && has_key(terminal_op) {
+            keyed_setup_fix.clone()
+        } else if setup_singleton {
+            keyless_setup_fix.clone()
         } else {
             general_fix.clone()
         }];
@@ -2153,7 +2179,7 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     // the old post-merge count, d1.ts:439) — unchanged.
     let mut downgraded_setup_singleton = 0u64;
     for f in &findings {
-        if f.root_cause.contains("Setup singleton") {
+        if SETUP_NOTES.iter().any(|n| f.root_cause.contains(n)) {
             downgraded_setup_singleton += 1;
         }
     }
@@ -2248,8 +2274,7 @@ const NOTE_DEAD_ROUTINE: &str =
 /// lands the note exactly where the winner's temp note sat. Used for G-7's
 /// `NOTE_DEAD_ROUTINE`.
 fn insert_temp_note(root_cause: &str, note: &str) -> String {
-    const SETUP_NOTE_PREFIX: &str = " (Setup singleton";
-    if let Some(pos) = root_cause.find(SETUP_NOTE_PREFIX) {
+    if let Some(pos) = SETUP_NOTES.iter().find_map(|n| root_cause.find(n)) {
         let mut s = root_cause.to_string();
         s.insert_str(pos, note);
         return s;
@@ -4189,7 +4214,7 @@ mod assembly_tests {
     /// `d1` emits 563,126 `affected_objects` entries over 2,042 distinct values,
     /// 22,383 titles of ONE distinct value, and 22,383 fix options drawn from
     /// TWO — so these are interned (`object_ids`) or hoisted out of the emit loop
-    /// (`title`, `setup_fix`/`general_fix`) rather than rebuilt per finding.
+    /// (`title`, the `*_fix` options) rather than rebuilt per finding.
     ///
     /// Like the witness-step and note claims, equality cannot see this: a version
     /// that allocated per finding produces byte-identical output. So this asserts
@@ -4221,7 +4246,7 @@ mod assembly_tests {
             "the title must be hoisted out of the emit loop, not rebuilt per finding"
         );
 
-        // fix_options: drawn from a two-entry menu, so the text is shared too.
+        // fix_options: drawn from a three-entry menu, so the text is shared too.
         assert_eq!(a.fix_options.len(), 1);
         assert_eq!(a.fix_options[0], b.fix_options[0]);
         assert!(

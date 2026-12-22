@@ -1585,8 +1585,9 @@ fn cdo_every_finding_site_id_has_a_stable_key() {
         )
     });
     let findings = v["payload"]["findings"].as_array().map_or(0, Vec::len);
-    // Only a guard against an empty run, well below the real number: a detector fix must not
-    // trip it.
+    // A floor against an empty run, well below the real number: a detector fix must not trip it.
+    // Was 30_000: ENG-753 stopped d14 from judging dependency routines.
+    // Was 10_000: ENG-746 made d43 report once per call site and subscriber, not once per table.
     assert!(
         findings > 5_000,
         "precondition: CDO's findings at all scopes ({findings})"

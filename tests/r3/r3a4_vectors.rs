@@ -307,10 +307,10 @@ fn injection_absent_ends_skipped() {
     );
 }
 
-/// The schema-version constant matches al-sem's DEP_ORDER_INDEX_SCHEMA_VERSION.
+/// The schema version is a deliberate bump: 2 since a frame carries `arm_of` (ENG-935).
 #[test]
 fn schema_version_constant_matches() {
-    assert_eq!(DEP_ORDER_INDEX_SCHEMA_VERSION, "1");
+    assert_eq!(DEP_ORDER_INDEX_SCHEMA_VERSION, "2");
 }
 
 /// Structural-content parity against the al-sem golden's id-INDEPENDENT fields
@@ -352,7 +352,10 @@ fn producer_payload_structural_parity_with_golden() {
     let idx = artifact.abi.dep_order_index.as_ref().expect("order index");
     assert_eq!(idx.stamp.app_id, "cccccccc-0001-0000-0000-000000000001");
     assert_eq!(idx.stamp.version, "1.0.0.0");
-    assert_eq!(idx.stamp.order_index_schema_version, "1");
+    assert_eq!(
+        idx.stamp.order_index_schema_version,
+        DEP_ORDER_INDEX_SCHEMA_VERSION
+    );
     assert_eq!(idx.routines.len(), 2);
     assert_eq!(idx.return_summaries.len(), 2);
 

@@ -81,36 +81,34 @@ pub fn may_co_execute(a: &OrderedOp, b: &OrderedOp) -> bool {
 
     let prefix_len = common_prefix_length(a_chain, b_chain);
 
-    // (i) Mutual exclusion: divergent siblings both selector kinds.
-    if prefix_len < a_chain.len() && prefix_len < b_chain.len() {
-        let a_frame = &a_chain[prefix_len];
-        let b_frame = &b_chain[prefix_len];
-        if is_selector_kind(&a_frame.kind) && is_selector_kind(&b_frame.kind) {
-            return false;
-        }
+    // Two roots: two bodies under one routine id (a procedure in both arms of an `#if`). No build
+    // has both, and their order ids say nothing about each other.
+    if prefix_len == 0 && !a_chain.is_empty() && !b_chain.is_empty() {
+        return false;
     }
 
-    // (ii) Non-fallthrough exclusion.
-    let b_ids: std::collections::HashSet<i64> = b_chain.iter().map(|f| f.frame_id).collect();
-    for f in a_chain {
-        if is_selector_kind(&f.kind)
-            && f.branch_may_fall_through == Some(false)
-            && !b_ids.contains(&f.frame_id)
-        {
-            return false;
-        }
-    }
-    let a_ids: std::collections::HashSet<i64> = a_chain.iter().map(|f| f.frame_id).collect();
-    for f in b_chain {
-        if is_selector_kind(&f.kind)
-            && f.branch_may_fall_through == Some(false)
-            && !a_ids.contains(&f.frame_id)
-        {
-            return false;
-        }
+    // (i) Mutual exclusion: two arms of one `if` or `case` (ENG-935: not of two in a row, but for
+    // `#if` groups in a row, whose arms the walker chains: the frames do not hold their symbols, so
+    // `#if A` and `#if not A` would pair).
+    if let (Some(a_frame), Some(b_frame)) = (a_chain.get(prefix_len), b_chain.get(prefix_len))
+        && a_frame.is_other_arm_of(b_frame)
+    {
+        return false;
     }
 
-    true
+    // (ii) The earlier op sits in an arm that always leaves and the later one does not: the run
+    // never gets there. The other way round it does: the earlier op ran before the arm was entered.
+    let (first, later) = if a.order_id <= b.order_id {
+        (a_chain, b_chain)
+    } else {
+        (b_chain, a_chain)
+    };
+    let later_ids: std::collections::HashSet<i64> = later.iter().map(|f| f.frame_id).collect();
+    !first.iter().any(|f| {
+        is_selector_kind(&f.kind)
+            && f.branch_may_fall_through == Some(false)
+            && !later_ids.contains(&f.frame_id)
+    })
 }
 
 /// `orderedBefore(a, b)` — a sequentially ordered before b (not loop-carried).
@@ -276,6 +274,14 @@ mod tests {
             branch_always_terminates: None,
             branch_may_fall_through: fall_through,
             branch_terminates_by: None,
+            arm_of: None,
+        }
+    }
+
+    fn else_of(first_arm: i64, f: ScopeFrame) -> ScopeFrame {
+        ScopeFrame {
+            arm_of: Some(first_arm),
+            ..f
         }
     }
 
@@ -329,9 +335,37 @@ mod tests {
         let b = op(
             "b",
             3,
-            vec![root_frame(), frame(2, 0, "if-else", Some(true))],
+            vec![root_frame(), else_of(1, frame(2, 0, "if-else", Some(true)))],
         );
         assert!(!may_co_execute(&a, &b));
+    }
+
+    /// ENG-935: `if A then a; if B then b else c;`: with A and B true, a and b both run.
+    #[test]
+    fn two_statements_in_a_row_are_not_exclusive() {
+        let arm = |id| vec![root_frame(), frame(id, 0, "if-then", Some(true))];
+        let (a, b) = (op("a", 1, arm(1)), op("b", 2, arm(2)));
+        let or_else = else_of(2, frame(3, 0, "if-else", Some(true)));
+        let c = op("c", 3, vec![root_frame(), or_else]);
+        assert!(may_co_execute(&a, &b) && may_co_execute(&a, &c));
+        assert!(!may_co_execute(&b, &c));
+    }
+
+    /// ENG-909: hand-stated, the shifted frame tables of two bodies under one id.
+    #[test]
+    fn ops_of_two_bodies_under_one_id_never_pair() {
+        let a = op("a", 0, vec![root_frame()]);
+        let other = |frames| op("b", 1, frames);
+        let root = || frame(2, -1, "root", None);
+        assert!(!may_co_execute(&a, &other(vec![root()])));
+        let arm = frame(3, 2, "if-then", Some(false));
+        assert!(!may_co_execute(&a, &other(vec![root(), arm.clone()])));
+        assert!(!may_co_execute(&other(vec![root(), arm]), &a));
+        assert!(may_co_execute(&a, &other(vec![root_frame()])), "one body");
+        assert!(
+            may_co_execute(&a, &other(Vec::new())),
+            "a call site without frames"
+        );
     }
 
     #[test]
@@ -344,6 +378,19 @@ mod tests {
         );
         let b = op("b", 3, vec![root_frame()]);
         assert!(!may_co_execute(&a, &b));
+        assert!(!may_co_execute(&b, &a), "the argument order says nothing");
+    }
+
+    /// ENG-909: `a; if B then begin b; exit; end;`: with B true both run.
+    #[test]
+    fn what_runs_before_an_arm_that_leaves_runs_with_what_is_in_it() {
+        let leaving = vec![root_frame(), frame(1, 0, "if-then", Some(false))];
+        let a = op("a", 1, vec![root_frame()]);
+        let b = op("b", 2, leaving);
+        assert!(may_co_execute(&a, &b));
+        assert!(may_co_execute(&b, &a), "the argument order says nothing");
+        let hb = HbIndex::new(vec![vec![a, b]]);
+        assert!(hb.has_edge("a", "b"));
     }
 
     #[test]
@@ -375,7 +422,7 @@ mod tests {
         let b = op(
             "b",
             2,
-            vec![root_frame(), frame(2, 0, "if-else", Some(true))],
+            vec![root_frame(), else_of(1, frame(2, 0, "if-else", Some(true)))],
         );
         let c = op("c", 3, vec![root_frame()]);
         let d = op("d", 2, vec![root_frame()]);

@@ -165,7 +165,8 @@
           "parentFrameId": 0,
           "kind": "if-else",
           "branchAlwaysTerminates": false,
-          "branchMayFallThrough": true
+          "branchMayFallThrough": true,
+          "armOf": 1
         }
       ],
       "invariants": [
@@ -269,7 +270,8 @@
           "kind": "case-branch",
           "branchAlwaysTerminates": true,
           "branchTerminatesBy": "exit",
-          "branchMayFallThrough": false
+          "branchMayFallThrough": false,
+          "armOf": 1
         },
         {
           "frameId": 3,
@@ -495,7 +497,8 @@
           "kind": "if-else",
           "branchAlwaysTerminates": true,
           "branchTerminatesBy": "exit",
-          "branchMayFallThrough": false
+          "branchMayFallThrough": false,
+          "armOf": 1
         }
       ],
       "invariants": [

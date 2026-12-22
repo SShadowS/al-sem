@@ -7,6 +7,147 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-746: d43 runs only when asked for)
+
+- **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it
+  with `--detector d43-event-ishandled-skip`. Many subscribers skip the publisher's write on
+  purpose, and the engine can't tell those apart yet. The commands that run the default set
+  (`digest`, `prove`, `fingerprint`, `impact`, `diff --strict`, `events fanout`, `events chains`,
+  `policy check`, `explain --callers-context`) no longer run it either.
+- **For readers of `diagnostics`:** the warning "d43-event-ishandled-skip: conditionReferences
+  substrate empty; dispatch-site detection limited" is gone from those runs, both in the JSON
+  field `diagnostics` and on stderr. d43 was the only detector that wrote a warning of its own.
+  `detectorStats` has no d43 row unless d43 ran, and a run of every detector lists it last.
+- An ordinary run ignores d43 entries in a baseline, and `--update-baseline` without d43 keeps
+  them.
+
+### Changed (ENG-746: d43 reports once per call site and subscriber)
+
+- **`d43-event-ishandled-skip` now gives one finding per call site and subscriber**, not one per
+  table (ENG-745 is part of this). The finding names the tables written in the guarded region
+  itself and those that each routine run from there writes directly (one call deep; a trigger or a
+  table event's subscriber that a guarded write runs is one too). Tables that only deeper calls may
+  write are counted, not named: "... doesn't write T1, T2 (and N tables that deeper calls may
+  write)". When a subscriber skips only such deeper tables, the finding names none: `affectedTables`
+  is empty, the confidence is `possible` and the severity one step lower. That happens
+  when the guarded call only passes the work on and writes nothing itself.
+- An accepted finding in a baseline now covers its call site and subscriber, so a table the
+  publisher guards there later is no new finding.
+- **For readers of the output: every d43 fingerprint changes**, the loose one too, because the
+  table is no longer part of the finding's identity. An old d43 entry in a baseline matches nothing
+  any more and does no harm; the findings come back under their new fingerprints, so accept them
+  again. An `// al-sem-ignore` comment names the detector and works as before. Whoever pins d43
+  fingerprints or counts must pin them again.
+
+### Changed (ENG-756 part A: d35 shows the route to the Commit it found)
+
+- **What changes for users.** A d35 finding that reaches a `Commit()` through its callees used to
+  say only that the subscriber "transitively commits". Its evidence now shows how: one step per
+  hop of a shortest route from the subscriber to the `Commit()`, at each call site (or at the
+  operation that fires a trigger), then the `Commit()` itself. Each step says how it goes
+  on: "calls", "runs" (an object run, `Page.RunModal` on a page variable included), "fires
+  trigger" or "raises an event handled by". A direct `Commit()` and
+  the "may be reachable" answer are unchanged.
+- **The route is the one the verdict counts.** It runs over the same graph the may-commit fold
+  uses (dead code and unresolved object runs left out), starts only at the `Commit()` facts the
+  fold counts (a checked `Codeunit.Run`'s own commit left out), and
+  carries constant-argument guards across each call as the fold does, so a call such as
+  `MaybeCommit(false)` is never shown as the way to a `Commit()` it rules out. Where the fold
+  drops a guard (inside a recursion, and for the condition around the subscriber's own call),
+  and only there, the route may drop it too.
+- **A workflow step that only runs when a user has configured it is on no route.** The verdict
+  doesn't count such a step either (ENG-762).
+- **Fingerprints do not move.** A finding's fingerprint is its anchor and root cause key, so
+  baselines and suppressions keep matching (a test pins it). A finding's evidence quality can
+  change: a route through a routine with an undecided binding now says so (`cappedBy`), and the
+  PR summary then calls its coverage partial. The PR summary also adds its `cross-app` line
+  when the route enters another app.
+- New module `engine::l5::commit_paths` (one backward breadth-first search from every
+  `Commit()` at once; ties go by call-site order, the same under any thread count).
+
+### Fixed (ENG-933: a damaged lookup page beside a clean one)
+
+- `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with
+  parse errors and lost its only trigger, while another has a trigger, `prove may-commit` and
+  `commits-on-success-path` answered `no`. The same happened when the table's own file has parse
+  errors and lost its `LookupPageId`, while a table extension names a page. Both now answer
+  `unknown`, as they already did when nothing else was named. In the second case `alsem graph`
+  has an `OverApprox` run of the table. Where `alsem graph` lists the damaged page, its run is now
+  `OverApprox` also when it is the only lookup page.
+
+### Fixed (ENG-920: a cancel sent right after an `alsem_tests` or `alsem_impact` call)
+
+- The context server lost such a cancel: the call ran to its end and was answered. It now stops the
+  call. A second call with the same id sent right after the first is now refused.
+- A call that cannot be started is answered with an error. It got no answer before.
+
+### Fixed (ENG-939: d10 watches the key the loop walks, not every key the routine may select)
+
+- **`d10-self-modifying-loop` no longer takes a field of another key for one of the key the loop
+  walks.** It watched every key that starts with the fields of any `SetCurrentKey` in the routine.
+  It now follows what Business Central does (measured on BC 28.4): the last `SetCurrentKey` or
+  `Reset` that ran decides, also one after the find, and of several keys that start with its fields
+  the first declared is taken, the table's own before an extension's. A key set after the loop
+  counts only when an outer loop runs the loop again.
+- The text is firm ("the key the loop walks") wherever exactly one key is possible.
+- `d10-writes-unseen` now says that no field change the engine could read moves the record, but other
+  code may, and why (another app's table, or a trigger or subscriber that makes calls, say). Before,
+  it said that the engine cannot see which fields change, also where it had read them and ruled them
+  out.
+- Not covered: a trigger or subscriber that sets the record's key (ENG-947).
+- On the two private workspaces measured nothing moves at the default scope. At `--scope all`, a
+  few findings in Microsoft's Base Application go from the default id to `d10-writes-unseen`: the
+  field they named is not in the key walked, and the table's subscribers are not visible.
+
+### Fixed (ENG-361: d1's note on a keyed read of a setup table)
+
+- **`d1-db-op-in-loop`'s note on a `Get` with a key from a setup table is right now.** It said that
+  the round trip happens at most once. It is one per different key, as measured on Business Central
+  28.4 on Linux (5,000 Gets over 20 keys: 20 SQL statements). The severity stays `info`.
+
+### Fixed (ENG-949, ENG-262: writes the pending-write readers missed)
+
+- **A `Rename` counts as a write of its table, as an insert or a modify does.** It was left out of
+  the tables a routine writes, so `prove callers-have-pending-writes` said `no` after one, d50 did
+  not report a checked `Codeunit.Run` after one, and d2, d8, d9, d43, d44 and d45 did not see the table as
+  written. d44 names the operation `rename`. d8, d9, d43 and d50 may name more tables: those that
+  the code they judge only renames.
+- **`alsem diff` reports an added rename as a gained write.** Until now it reported only a removed
+  one, as lost.
+- **`prove callers-have-pending-writes` said `no` after a write with no table to name**: an
+  `IsolatedStorage` write, or a write through a RecordRef whose table is not known. It says `yes`
+  now, and `unknown` when the record may be temporary or a called routine may have committed the
+  write.
+- **An XmlPort import counts as a write before the call**, for `prove callers-have-pending-writes`,
+  d50 and the trap search. A routine that runs inside an import's own insert or modify was `no`: now
+  `yes`, or `unknown` when another table of the import may have a row by then. Inside a write on a
+  call's result (`GetRow().Insert(true)`) it was `no` too: now `unknown`, as is every such write on a
+  record that is not known to be physical or temporary (some of those were `yes`).
+- `TaskScheduler.CreateTask` opens a write transaction too, and no reader knows it yet (ENG-956).
+- Which operations open a write transaction was measured on BC 28 on Linux and on Windows
+  (`tests/bc-probes/eng949-write-operations`; `IsolatedStorage.SetEncrypted` on Linux only).
+
+### Fixed (ENG-942: a table-event subscriber's write, seen from the operation's own trigger)
+
+- **`prove callers-have-pending-writes` said `no` for a routine that a record operation's trigger
+  runs, when a subscriber of the same operation's "before" event writes.** BC runs the event's
+  subscribers first and then the trigger, so that write is pending there: `yes` now. This was wrong
+  for `Validate`, and for insert, modify, delete and rename on a temporary record (on a physical
+  one the operation itself already gave `yes`). For `DeleteAll` and `ModifyAll` with triggers the
+  "after" event counts too: it ran for the record before.
+- **The same operation in a loop** (`repeat Rec.Validate(F); until Rec.Next() = 0`) counts the
+  "after" event's subscribers of the pass before: `no` became `yes`, unless each pass surely commits
+  after it. An XmlPort import gives `unknown`: its order was not measured.
+- A subscriber that commits after its last write on every path does not count, nor does a write
+  inside a checked `Codeunit.Run` (`if Codeunit.Run(X) then`): the run commits it or rolls it back
+  (measured on BC 28, `tests/bc-probes/eng949-write-operations`). The answer is
+  `unknown`, naming the subscriber, when it may have committed, may not run (bound by hand) or may run
+  unknown code, or when a caller's `CommitBehavior` may stop the commit.
+- **`yes` became `unknown` where such a subscriber may run unknown code** after the caller's own
+  write: that code may have committed it, as it may in a called routine (ENG-382).
+- The order (event, trigger, "after" event; record by record in the two bulk operations) was
+  measured on BC 28.4 on Linux.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**
@@ -29,6 +170,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one that provably shows no request page has no user-action label.
 - On the pinned baseline workspace no finding and no `alsem graph` edge changes: it has no page run
   of the ENG-869 kind. The fixtures show the changes. Its `prove` answers were not compared.
+
+### Fixed (TLS-474: build-host serves its waiters in arrival order)
+
+- `scripts/build-host run`: the CDO slot and the run places on server1 went to whichever waiter asked
+  first after a release, so a run could reach its wait limit while later ones went in. Waiters now
+  have tickets and are served in order of arrival. A dead waiter holds up nobody, and one that gives
+  up and asks again within a minute keeps its place.
+- `scripts/build-host status` names who holds the slot and the places, and the waiters in order.
+- A copy of the script from before this change takes no ticket and can still go first.
+
+### Changed (ENG-871: d10 on another app's table has its own opt-in id)
+
+- `d10-self-modifying-loop` no longer reports a write whose only ground is that the engine cannot
+  see all code that runs on the record's table, mostly because the table belongs to another app.
+  Those findings are now `d10-writes-unseen`, which is not in the default set. Run it with
+  `--detector d10-writes-unseen`. Their fingerprints change, since a fingerprint holds the detector
+  id; a baseline entry or suppression for one of them has to be renewed.
+- A field the engine read a write to is judged first. When the key is known, a loop that changes a
+  field of it, a primary key field or a field that `ModifyAll` filters on stays in the default id on
+  such a table too. Its text now names that field, and says that more fields may change. Its
+  fingerprint is the same.
+- A `Validate` of a field in a trigger or subscriber now counts as a write to that field. So a
+  `Delete` whose `OnDelete` validates a field of the walked key is reported, as one that assigns it
+  already was.
+- When more than one key is possible (several keys start with the `SetCurrentKey` fields, or the key
+  is set in a branch or after the loop), d10 says that the field is in "a key the loop may walk". It
+  used to say "the key the loop walks".
+- A loop whose key is not known keeps the id it had. No finding is lost and none is reported
+  under two ids.
+- Docs: d10 skips temporary records because judging them has so far given almost only false
+  findings, not because such a loop is safe there. Business Central skips and repeats rows of a
+  temporary record in the same way (measured on BC 28.4).
+
+### Added (ENG-871: `alsem analyze` says what d10 left to its opt-in ids)
+
+- When `d10-self-modifying-loop` leaves writes to `d10-key-unknown` or `d10-writes-unseen`, which
+  are not in the default set, the run now says how many in one line, so that output without them
+  does not look complete. The count follows `--scope`. Nothing is said when none was left out or
+  the opt-in ids run too.
+- The line is in every format: a diagnostic in JSON and in the plain terminal, a
+  `toolExecutionNotifications` note in SARIF, a line in HTML, the PR summary and `--group-by`. Exit
+  codes and findings do not change.
+
+### Fixed (ENG-935: two `if`s in a row are not either/or)
+
+- `if A then Client.Get(..); if B then Commit();` can send the request and then commit, but the digest
+  left out `EXTERNAL_IO_BEFORE_COMMIT`: the engine took any two arms side by side for exclusive, also
+  those of two `if`s or `case`s in a row. Only the arms of ONE statement are exclusive now; `#if`
+  groups in a row still are, whatever their symbols (ENG-946). The other pair labels and the
+  ordering facts built on the same rule follow, also in d47, d49 and d51.
+- Findings can be added: d51 now sees a request in an arm of a `case` and an uncaught error in the
+  `if` that follows it. d47 can lose an advisory on a request in an event subscriber that runs after
+  a write: with `if A then Commit(); if B then Client.Post(..);` in the subscriber, a commit may lie
+  in between, as it may without the `if B`, which never got that advisory.
+- A scope frame of a second or later arm names the first arm of its statement (for `#if` groups in a
+  row: of the first group): `armOf` in a
+  snapshot's `routineOrderFrames` (optional, so `schemaVersion` stays 5 and older snapshots still
+  load). The dependency order index goes to schema 2.
+
+### Fixed (ENG-909: what runs before an arm that always leaves is paired with what is in it)
+
+- `Client.Get(..); if B then begin Commit(); exit; end;` sends the request and then commits, but the
+  digest left out `EXTERNAL_IO_BEFORE_COMMIT`: the engine took any two operations for exclusive when
+  one of them sits in an arm that always leaves. Only the EARLIER one's arm decides that now. The
+  other pair labels and the ordering facts built on the same rule follow, also in d47, d49 and d51:
+  findings can be added, and one that a commit in between now answers can go.
+- Two bodies of one procedure in the two arms of an `#if` no longer pair with each other when their
+  blocks differ: no build has both. Two bodies with the same blocks still do (ENG-946).
 
 ### Changed (TLS-454: privacy-scan reads file names and folders in text, and ratios as ratios)
 
@@ -57,6 +266,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tests on the baseline workspace find a source file by the object it declares, and an expected line by
   its source text, instead of naming the place. Comments in tests and tools were reworded.
 
+### Fixed (ENG-915: a dependency's expression no longer "calls" a workspace routine)
+
+- A dependency page that shows, say, `Token.IsObject` counted as running code when the workspace
+  had any routine named `IsObject`, which the dependency cannot call. It no longer does, so such
+  a page is not a gap in the analysis. A loaded app that the workspace does not require, such as a
+  test app, may call it, and still counts.
+- The context server kept the answer from before the workspace got (or lost) a routine, so its
+  model could differ from a cold build. It now keeps the answer only for the apps the workspace
+  requires, which cannot refer to it (one whose outdated package still lists the workspace does
+  not count), and reads every other loaded app on each refresh. Cost:
+  x1.0001 of master's instructions on the pinned baseline.
+
 ### Fixed (ENG-865: code after a `case` whose every branch leaves is unreachable)
 
 - After `case N of 0: exit; else exit; end;` nothing runs, but the code there read as
@@ -68,6 +289,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An error guard inside unreachable code read as error-only. It is now unreachable too.
 - In an arm that raises, a write in a `with` body after a possible `exit` counts as error-only.
 - `alsem impact`'s cached summaries are rebuilt once (schema 27).
+
+### Fixed (ENG-882: small fixes in the context server and `alsem impact`)
+
+No finding or golden moves.
+
+- **Refresh first** (ENG-384): new requests no longer pass a refresh that waits to be admitted.
+- **Kept results** (ENG-386): a cone refresh takes its starting values in one step, so memory
+  reclaim no longer evicts a value the refresh is just taking (which freed nothing).
+- **File change notifications** (ENG-379): a freshness check no longer clears a notification that
+  arrived while it ran, or one that a build beside it had not seen.
+- **Stale marks** (ENG-380): an ask that waited for the site graph and was answered from a newer
+  revision is no longer marked stale, and `waitedForBuildMs` counts its whole wait.
+- **Status** (ENG-383): the status answer no longer waits for a running build.
+- **`alsem impact`** (ENG-284): when the sources change while it runs and a later retry fails, the
+  "reached from" part is asked again on the newer sources. It no longer shows the older state beside
+  them. When preparing or making that ask fails, the error says that asking again helps.
+
+### Changed (ENG-882: a refresh keeps the syntax trees of unchanged files)
+
+- **A refresh after a change of `app.json` or of a dependency** keeps the syntax trees of the
+  workspace files that did not change (ENG-381). The refresh answer's `changedFiles` and the
+  status's `changed` and `parsed` now count only the files that changed: 0 for an edit of
+  `app.json` alone, where they counted every file before.
+- The freshness check lost a parameter that did nothing (ENG-638).
+
+Tests only: a dependency extension's inherited `protected var`s, cold and in a session (ENG-566);
+the coverage half of d2's, d46's and d48's confidence (ENG-570).
 
 ### Added (TLS-446: `cdo-gate --only impact`)
 
@@ -153,12 +401,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calls. `SetCurrentKey` alone does not make it known: it keeps the direction the caller set.
 - One literal `Next(-1)` in the loop is read as walking the other way, unless code that the
   record's own writes run may turn the order round.
-- **Confirmed on Linux, Windows pending** (BC 28.4 container, server 28.0.54946): `Reset` gives
+- **Confirmed on Linux and Windows** (server 28.0.54946): `Reset` gives
   the primary key in ascending order, also after `SetCurrentKey` and `Ascending(false)`;
   `SetCurrentKey` keeps an earlier `Ascending(false)`; a procedure given the record by `var`, a
   procedure of the same codeunit with no argument, and a single-instance codeunit's subscriber to
-  another table's `Modify` each change the order the loop then walks. ENG-870 compares them with
-  a Windows run.
+  another table's `Modify` each change the order the loop then walks.
 - On its own this mostly gives more exact reasons. Measured on a private workspace (two workspaces),
   both scopes: no finding is added or removed, and every other detector is identical. The loops
   there that set their own order also run code the engine does not see (calls made by dependency

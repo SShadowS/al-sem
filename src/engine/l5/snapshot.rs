@@ -1915,6 +1915,7 @@ impl<'a> CollidedRows<'a> {
                     if f.parent_frame_id >= 0 {
                         f.parent_frame_id += off;
                     }
+                    f.arm_of = f.arm_of.map(|id| id + off);
                     next = next.max(f.frame_id + 1);
                     table.push(f);
                 }
@@ -3570,20 +3571,14 @@ fn derive_conditional_rows<'s>(
 ) -> HashMap<String, ConditionalSet> {
     use crate::engine::l4::cone_derived::XPart;
     let arms = derived.code_and_arms().arms;
-    let part = |id: &str, part: XPart| {
-        let mut writes = arms.x_physical_writes(id, part);
-        for t in arms.x_physical_renames(id, part) {
-            writes.entry(t).or_default().push("rename");
-        }
-        ConditionalSet {
-            dispatchers: Vec::new(),
-            writes,
-            reads: arms.x_physical_reads(id, part),
-            events: arms.x_events(id, part),
-            flags: arms.x_flags(id, part),
-            kinds: arms.x_kinds(id, part),
-            also_code: None,
-        }
+    let part = |id: &str, part: XPart| ConditionalSet {
+        dispatchers: Vec::new(),
+        writes: arms.x_physical_writes(id, part),
+        reads: arms.x_physical_reads(id, part),
+        events: arms.x_events(id, part),
+        flags: arms.x_flags(id, part),
+        kinds: arms.x_kinds(id, part),
+        also_code: None,
     };
     subjects
         .filter(|id| arms.reaches_configured_dispatch(id))
@@ -5134,6 +5129,7 @@ mod routine_order_frames_tests {
             branch_always_terminates: None,
             branch_may_fall_through: None,
             branch_terminates_by: None,
+            arm_of: None,
         };
         let ids = ["R0", "R1", "R2", "R3", "R4"];
         let frames = RoutineOrderFrames::from_entries(
@@ -6573,5 +6569,48 @@ mod collided_rows_order_tests {
             c.order(4, Some(o)).unwrap().dominates_success_return,
             "control: a single-row id keeps it"
         );
+    }
+
+    /// ENG-935: a row's `armOf` is shifted with its frame ids. Two rows of one id: the second
+    /// one's `else` names its own `if`'s first arm, not a frame of the first row.
+    #[test]
+    fn a_shifted_rows_else_names_its_own_first_arm() {
+        let src = r#"codeunit 50935 "E935 Rows"
+{
+#if A
+    procedure P(B: Boolean)
+    begin
+        while B do
+            Commit();
+    end;
+#else
+    procedure P(B: Boolean)
+    begin
+        if B then
+            Commit()
+        else
+            Commit();
+    end;
+#endif
+}
+"#;
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/T.al".to_string(), src.to_string())],
+            "22222222-0000-0000-0000-000000000935",
+        );
+        let c = CollidedRows::build(&m.workspace.routines);
+        assert_eq!(c.frames.len(), 1, "precondition: one collided id");
+        let table = c.frames.values().next().expect("its table");
+        let of_kind = |k: &str| {
+            let mut found = table.iter().filter(|f| f.kind == k);
+            (found.next().expect("a frame"), found.next().is_none())
+        };
+        let ((then_arm, one_then), (else_arm, one_else)) = (of_kind("if-then"), of_kind("if-else"));
+        assert!(one_then && one_else);
+        assert!(
+            then_arm.frame_id > 1,
+            "precondition: the second row is shifted"
+        );
+        assert_eq!(else_arm.arm_of, Some(then_arm.frame_id), "{table:?}");
     }
 }

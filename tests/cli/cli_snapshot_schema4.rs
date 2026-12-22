@@ -763,6 +763,39 @@ fn diff_refuses_schema_3() {
     );
 }
 
+/// ENG-935: a snapshot saved before frames carried `armOf` loads, and `diff` against one with it
+/// says what it says of two equal files. Both copies get the arms of one `if` in every frame table.
+#[test]
+fn a_snapshot_without_arm_of_differs_in_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = |out: &str, arm_of: bool| {
+        v4_copy(dir.path(), "event-added-old.snap.json", out, |v| {
+            let tables = v["routineOrderFrames"].as_object_mut().expect("the frames");
+            assert!(!tables.is_empty(), "precondition: a frame table");
+            for frames in tables.values_mut() {
+                let first = serde_json::json!({
+                    "frameId": 101, "parentFrameId": 0, "kind": "if-then",
+                    "branchAlwaysTerminates": false, "branchMayFallThrough": true,
+                });
+                let mut second = first.clone();
+                second["frameId"] = 102.into();
+                second["kind"] = "if-else".into();
+                if arm_of {
+                    second["armOf"] = 101.into();
+                }
+                frames.as_array_mut().unwrap().extend([first, second]);
+            }
+        })
+    };
+    let (old, new) = (copy("old.json", false), copy("new.json", true));
+    assert_ne!(std::fs::read(&old).unwrap(), std::fs::read(&new).unwrap());
+    let (same, changed) = (diff(&old, &old), diff(&old, &new));
+    assert_eq!(changed.error_message, None);
+    assert_eq!(changed.exit_code, 0);
+    let doc = |o: DiffRunOutcome| -> Value { serde_json::from_str(&o.output.unwrap()).unwrap() };
+    assert_eq!(doc(changed)["payload"], doc(same)["payload"]);
+}
+
 fn loads(p: &Path) -> Result<CborValue, String> {
     deserialize_snapshot(&std::fs::read(p).unwrap(), None)
 }

@@ -1183,6 +1183,8 @@ pub struct PCFNRare {
     /// the L2 projection drops sourceAnchor, so we carry this flag for the L4
     /// branch-aware walker's "case without else joins pre" rule.
     pub is_case_else: bool,
+    /// ENG-935: marks a `case` that is an `#if` group (`build_preproc`).
+    pub is_preproc: bool,
     /// #343: what a must-path walk needs that the kind does not say ([`PathHint`]).
     pub path_hint: Option<PathHint>,
     /// G33: a `case` on a RecordRef's table number, or one of its branches' tables
@@ -1247,6 +1249,9 @@ impl PCFNNode {
     }
     pub fn is_case_else(&self) -> bool {
         self.rare.as_ref().is_some_and(|r| r.is_case_else)
+    }
+    pub fn is_preproc(&self) -> bool {
+        self.rare.as_ref().is_some_and(|r| r.is_preproc)
     }
     pub fn path_hint(&self) -> Option<PathHint> {
         self.rare.as_ref().and_then(|r| r.path_hint)

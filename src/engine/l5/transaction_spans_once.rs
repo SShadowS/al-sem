@@ -139,7 +139,7 @@ fn kids(n: &PCFNNode) -> impl Iterator<Item = &PCFNNode> {
 /// it (its body or its condition). An operation on a call's result or a FieldRef (ENG-479,
 /// `<cs>/callresult`) has no node: it sits at its call site, as `sites_before` reads it.
 pub(super) fn loop_of(tree: &PCFNNode, id: &str) -> Option<bool> {
-    let id = crate::program::model::workspace::field_ref_op_call_site(id).unwrap_or(id);
+    let id = crate::engine::l5::pending_writes::statement_site(id);
     fn go(n: &PCFNNode, id: &str, in_loop: bool) -> Option<bool> {
         if holds(n, id) {
             return Some(in_loop);

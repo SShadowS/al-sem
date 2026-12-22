@@ -237,7 +237,8 @@ pub struct AbiIntegrityReport {
 /// exempting this shape changes no other outcome.
 ///
 /// Keep in sync with `resolver.rs::entry_trigger_name` (Page -> "onopenpage",
-/// Report -> "onprereport", Query -> "onbeforeopen", everything else -> "onrun").
+/// Report -> "onprereport", Query -> "onbeforeopen", everything else -> "onrun"). A table: the
+/// page a run by a table that may have lost its `LookupPageId` shows (ENG-933, `full.rs`).
 fn is_entry_trigger_boundary_key(key: &AbiRoutineKey) -> bool {
     if key.routine_kind != AbiRoutineKind::Procedure
         || key.event_kind != AbiEventKind::None
@@ -246,7 +247,7 @@ fn is_entry_trigger_boundary_key(key: &AbiRoutineKey) -> bool {
         return false;
     }
     let entry_trigger_name = match key.object_type.as_str() {
-        "page" => "onopenpage",
+        "page" | "table" => "onopenpage",
         "report" => "onprereport",
         "query" => "onbeforeopen",
         _ => "onrun",

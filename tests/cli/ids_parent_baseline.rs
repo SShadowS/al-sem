@@ -174,6 +174,17 @@
 //! section). No finding was added or lost, every stable id is the same, and every other fixture's
 //! record is byte-identical.
 //!
+//! Re-minted 2026-12-22 (ENG-746, licensed by the orchestrator) at `75633f7d8+ENG-746`: a d43
+//! finding is one call site and one subscriber, so the table left its `rootCauseKey`. The eight d43
+//! fingerprints changed one for one, with their baseline entries: `r0-corpus/ws-d61` and the six
+//! `r0-corpus/ws-event-ishandled*` fixtures (`-multi-dispatch` has two). No finding was added or
+//! lost, every stable id is the same, and every other fixture's record is byte-identical.
+//!
+//! Re-minted 2026-12-22 (ENG-756 part A, licensed by the orchestrator) at `92d111d60+ENG-756`:
+//! d35's "yes" evidence now carries its route to the Commit, so `r0-corpus/ws-d35` gained the
+//! two stable sub-ids that route names (the call site `…/cs0` and the Commit `…/op0`). No
+//! fingerprint moved, no id was lost, and every other fixture's record is byte-identical.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.

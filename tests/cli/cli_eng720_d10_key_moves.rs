@@ -841,13 +841,16 @@ fn workspace() -> tempfile::TempDir {
 fn kind(rc: &str) -> &'static str {
     if rc.contains("a primary key field") {
         "pk"
-    } else if rc.contains("a field of the key the loop walks") && rc.contains("after changing") {
+    } else if (rc.contains("a field of the key the loop walks")
+        || rc.contains("a field of a key the loop may walk"))
+        && rc.contains("after changing")
+    {
         "key"
     } else if rc.contains("and the loop also runs") {
         "repos"
     } else if rc.contains("cannot see which key") {
         "key?"
-    } else if rc.contains("cannot see which fields change") {
+    } else if rc.contains("cannot see which fields change") || rc.contains("but other code may") {
         "writes?"
     } else if rc.contains(" renames ") {
         "rename"
@@ -872,7 +875,7 @@ fn firing_why(ws: &std::path::Path) -> BTreeSet<(String, &'static str)> {
         .arg(ws)
         .args([
             "--detector",
-            "d10-self-modifying-loop,d10-key-unknown",
+            "d10-self-modifying-loop,d10-key-unknown,d10-writes-unseen",
             "--format",
             "json",
             "--scope",
@@ -893,6 +896,17 @@ fn firing_why(ws: &std::path::Path) -> BTreeSet<(String, &'static str)> {
                     .is_some_and(|d| d.starts_with("d10-"))
                     && let Some(rc) = m.get("rootCause").and_then(|r| r.as_str())
                 {
+                    // ENG-871: exactly the writes whose only reason is code that is not seen.
+                    let unseen = [
+                        "belongs to another app)",
+                        "cannot read its subscribers)",
+                        "did not parse, and may run here)",
+                    ];
+                    assert_eq!(
+                        m["detector"] == "d10-writes-unseen",
+                        unseen.iter().any(|u| rc.contains(u)),
+                        "{rc}"
+                    );
                     names.insert((
                         rc.split_whitespace().next().unwrap_or_default().to_string(),
                         kind(rc),

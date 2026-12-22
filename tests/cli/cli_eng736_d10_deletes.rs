@@ -760,7 +760,10 @@ codeunit 50856 "N Loops"
 /// Why d10 fired, from its finding text: `key` (a field of the key the loop walks), `key?` (the
 /// key not known), `next` (an extra advance).
 fn kind(rc: &str) -> &'static str {
-    if rc.contains("a field of the key the loop walks") && rc.contains("after changing") {
+    if (rc.contains("a field of the key the loop walks")
+        || rc.contains("a field of a key the loop may walk"))
+        && rc.contains("after changing")
+    {
         "key"
     } else if rc.contains("cannot see which key") {
         "key?"

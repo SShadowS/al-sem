@@ -445,6 +445,7 @@ table 50279 "EH Code If Upper" { fields { field(1; Code; Code[20]) { } } keys { 
 table 50280 "EH Code If Other" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50281 "EH Txt Wide" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50282 "EH Txt Wide Else" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
+table 50310 "EH Txt Wide In" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50284 "EH Code Ne Lower" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50285 "EH Txt Idx A" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50286 "EH Txt Idx B" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
@@ -931,7 +932,68 @@ codeunit 50283 "EH Text"
         end;
     end;
 
-    // Non-ASCII text: the comparison rules are not measured, so unresolved.
+    // Non-ASCII text on either side of `case` or `in`: Windows takes it for two letters.
+    procedure TxtAeHeld() begin OnTxtPlain('æ'); end;
+    procedure TxtSsHeld() begin OnTxtPlain('ß'); end;
+    procedure TxtAeLabel() begin OnTxtWide('ae'); end;
+    procedure TxtSsLabel() begin OnTxtWide('ss'); end;
+    procedure CodeAeHeld() begin OnCodePlain('Æ'); end;
+    procedure CodeSsHeld() begin OnCodePlain('ß'); end;
+    procedure CodeAeLabel() begin OnCodeWide('AE'); end;
+    procedure CodeSsLabel() begin OnCodeWide('SS'); end;
+
+    local procedure OnTxtPlain(T: Text[10])
+    var
+        W: Record "EH Txt Wide";
+        I: Record "EH Txt Wide In";
+    begin
+        case T of
+            'ae', 'ss':
+                W.Insert();
+        end;
+        if T in ['ae', 'ss'] then
+            I.Insert();
+    end;
+
+    local procedure OnTxtWide(T: Text[10])
+    var
+        W: Record "EH Txt Wide";
+        I: Record "EH Txt Wide In";
+    begin
+        case T of
+            'æ', 'ß':
+                W.Insert();
+        end;
+        if T in ['æ', 'ß'] then
+            I.Insert();
+    end;
+
+    local procedure OnCodePlain(C: Code[10])
+    var
+        W: Record "EH Txt Wide";
+        I: Record "EH Txt Wide In";
+    begin
+        case C of
+            'AE', 'SS':
+                W.Insert();
+        end;
+        if C in ['AE', 'SS'] then
+            I.Insert();
+    end;
+
+    local procedure OnCodeWide(C: Code[10])
+    var
+        W: Record "EH Txt Wide";
+        I: Record "EH Txt Wide In";
+    begin
+        case C of
+            'Æ', 'ß':
+                W.Insert();
+        end;
+        if C in ['Æ', 'ß'] then
+            I.Insert();
+    end;
+
     procedure TxtWide()
     begin
         OnWide('Æ');
@@ -1263,6 +1325,26 @@ fn text_and_code_parameters_compare_by_the_measured_rules() {
         ("TxtWide", "EH Txt Wide", "yes"),
         ("TxtWide", "EH Txt Wide Else", "yes"),
     ]);
+}
+
+/// ⟨ENG-133⟩ On Windows (BC 28.0) `case` and `in` take `æ` for `ae` and `ß` for `ss`, both ways, so
+/// a non-ASCII letter in the held value or in the label prunes nothing. Break: `in_domain` without
+/// its two `is_ascii()` checks.
+#[test]
+fn a_non_ascii_letter_on_either_side_prunes_nothing() {
+    let ws = Ws::new();
+    let cases = [
+        "TxtAeHeld",
+        "TxtSsHeld",
+        "TxtAeLabel",
+        "TxtSsLabel",
+        "CodeAeHeld",
+        "CodeSsHeld",
+        "CodeAeLabel",
+        "CodeSsLabel",
+    ]
+    .map(|r| [(r, "EH Txt Wide", "yes"), (r, "EH Txt Wide In", "yes")]);
+    ws.expect(cases.as_flattened());
 }
 
 /// ⟨ENG-30 review⟩ A Text parameter holds its literal only while nothing can

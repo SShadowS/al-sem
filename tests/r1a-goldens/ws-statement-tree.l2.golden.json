@@ -2742,14 +2742,16 @@
             "parentFrameId": 0,
             "kind": "case-branch",
             "branchAlwaysTerminates": false,
-            "branchMayFallThrough": true
+            "branchMayFallThrough": true,
+            "armOf": 1
           },
           {
             "frameId": 3,
             "parentFrameId": 0,
             "kind": "case-branch",
             "branchAlwaysTerminates": false,
-            "branchMayFallThrough": true
+            "branchMayFallThrough": true,
+            "armOf": 1
           }
         ]
       },
@@ -3561,7 +3563,8 @@
             "parentFrameId": 0,
             "kind": "case-branch",
             "branchAlwaysTerminates": false,
-            "branchMayFallThrough": true
+            "branchMayFallThrough": true,
+            "armOf": 1
           }
         ]
       },
@@ -4311,7 +4314,8 @@
             "parentFrameId": 0,
             "kind": "if-else",
             "branchAlwaysTerminates": false,
-            "branchMayFallThrough": true
+            "branchMayFallThrough": true,
+            "armOf": 1
           }
         ]
       },
@@ -4593,7 +4597,8 @@
             "parentFrameId": 0,
             "kind": "if-else",
             "branchAlwaysTerminates": false,
-            "branchMayFallThrough": true
+            "branchMayFallThrough": true,
+            "armOf": 1
           }
         ]
       },

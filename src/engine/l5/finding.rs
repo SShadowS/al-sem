@@ -331,8 +331,9 @@ pub struct LooseSubject {
     pub key: String,
     /// ENG-154: the finding's one table (its own operation's, `affected_tables`) is part
     /// of the subject, hashed with the key. True where the table is what the subject is
-    /// about and the key leaves it out (d4, d18, d22, d43, d45, d60); false for a subject
-    /// with no table or a derived table set (d9's span tables would churn the key).
+    /// about and the key leaves it out (d4, d18, d22, d45, d60); false for a subject
+    /// with no table or a derived table set (d9's span tables, d43's skipped tables (ENG-746)
+    /// would churn the key).
     pub own_table: bool,
 }
 

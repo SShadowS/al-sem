@@ -2043,7 +2043,7 @@ fn render_block(block: &FingerprintBlock, verbosity: &str, lines: &mut Vec<Strin
         ));
     }
 
-    let writes = ["insert", "modify", "delete"];
+    let writes = ["insert", "modify", "delete", "rename"];
     render_family_line(block, "writes", "table", &writes, lines);
     render_family_line(block, "reads", "table", &["read"], lines);
     render_commit(block, lines);

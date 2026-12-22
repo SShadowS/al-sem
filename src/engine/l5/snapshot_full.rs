@@ -55,7 +55,9 @@ pub(crate) use key_classes::{close_shard, filter_by_class};
 /// The snapshot schema version: THE one constant (the composer, the loader and
 /// the shard manifest read it). 4 (#220): `analysisUniverse` and `apps[].role`.
 /// 5 (MCP output plan 1a): every `startLine`/`endLine` is 1-based, and the
-/// header `lineBase: 1` says so (columns stay 0-based).
+/// header `lineBase: 1` says so (columns stay 0-based). ENG-935 added a scope
+/// frame's optional `armOf` without a new version: no reader of a snapshot
+/// uses the frames.
 /// 6 (ENG-762): `capabilityFacts` and `permissionFacts` rows that only a configured dispatch
 /// reaches carry `condition: "configuredDispatch"`. In a version 5 file such rows are there
 /// too, not told apart.
@@ -2682,6 +2684,7 @@ page 50818 "T5 I-3 Wizard Alpha"
             branch_always_terminates: None,
             branch_may_fall_through: None,
             branch_terminates_by: None,
+            arm_of: None,
         };
         vec![frame(0, -1, "block"), frame(1, 0, "loop")]
     }
@@ -3574,6 +3577,7 @@ page 50818 "T5 I-3 Wizard Alpha"
         frame.branch_always_terminates = Some(true);
         frame.branch_may_fall_through = Some(false);
         frame.branch_terminates_by = Some(s("error"));
+        frame.arm_of = Some(0);
         let mut meta: IndexMap<String, CborValue> = IndexMap::new();
         meta.insert("rootsConfigIgnored".into(), CborValue::Bool(true));
 

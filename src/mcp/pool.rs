@@ -524,6 +524,30 @@ impl Pool {
             .contains(&id_key(id))
     }
 
+    /// Register composite call `id` and its cancel flag (for
+    /// [`Self::run_tests`], [`Self::run_impact`]). In the reader loop, before
+    /// the call gets a thread: the next message may cancel it or use its id
+    /// again (ENG-920).
+    pub fn register(&self, id: &Value) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.shared
+            .in_flight
+            .lock()
+            .expect("in flight")
+            .insert(id_key(id));
+        self.shared
+            .cancels
+            .lock()
+            .expect("cancels")
+            .insert(id_key(id), Arc::clone(&cancel));
+        cancel
+    }
+
+    /// Take [`Self::register`] back: the call did not start.
+    pub fn unregister(&self, id: &Value) {
+        self.shared.forget(id);
+    }
+
     /// Cancel call `id`: a queued call is dropped, a running one is sent
     /// `session/cancel`; either way the transport's
     /// [`Transport::cancelled`] ends it. `false`: no such call.
@@ -586,8 +610,8 @@ impl Pool {
     /// engine waits in that engine's own queue, holding no other.
     ///
     /// **Cancellation reaches every part** (milestone C item 2): when the
-    /// composite's own id `id` is registered with a cancel flag (as
-    /// `run_tests` registers it), each part is queued with THAT flag, so a
+    /// composite's own id `id` is registered with a cancel flag
+    /// ([`Self::register`]), each part is queued with THAT flag, so a
     /// client's cancel of `id` drops a queued part, sends `session/cancel` to
     /// a running one, and every part after it is not run
     /// ([`SubOutcome::NotComputed`] `cancelled`).
@@ -648,23 +672,12 @@ impl Pool {
     /// (TLS-253, `engine::compose`), so its stdout is `alsem tests`' bytes and
     /// a child that dies is an error answer for this call alone; the envelope
     /// carries the revision vector (`revisions`: the production revision and
-    /// each test universe's).
-    pub fn run_tests(&self, id: &Value, call: &tools::TestsCall) {
+    /// each test universe's). `cancel` is the call's own flag from
+    /// [`Self::register`]: `Pool::cancel(id)` sets it, and `run_composite`
+    /// queues every part with it.
+    pub fn run_tests(&self, id: &Value, call: &tools::TestsCall, cancel: &Arc<AtomicBool>) {
         use crate::engine::test_select::run::Target;
         let shared = &self.shared;
-        shared
-            .in_flight
-            .lock()
-            .expect("in flight")
-            .insert(id_key(id));
-        // The call's own cancel flag (item 2): `Pool::cancel(id)` sets it, and
-        // `run_composite` queues every part with it.
-        let cancel = Arc::new(AtomicBool::new(false));
-        shared
-            .cancels
-            .lock()
-            .expect("cancels")
-            .insert(id_key(id), Arc::clone(&cancel));
         let started = Instant::now();
         let mut production_rev = Value::Null;
         let mut test_revs: Vec<Value> = Vec::new();
@@ -732,7 +745,7 @@ impl Pool {
             &call.command.argv,
             call.command.diff_text.as_deref(),
             None,
-            &cancel,
+            cancel,
             crate::engine::compose::Serve {
                 part: &mut run,
                 base: None,
@@ -833,21 +846,10 @@ impl Pool {
     /// stamp is the main part's revision, sent with each part's answer; a
     /// one-shot CLI run has none). A child that dies is an error answer for
     /// this call alone. Over the inline cap or the client's budget the answer
-    /// goes to a file with its summary.
-    pub fn run_impact(&self, id: &Value, call: &tools::ImpactCall) {
+    /// goes to a file with its summary. `cancel`: as [`Self::run_tests`]'.
+    pub fn run_impact(&self, id: &Value, call: &tools::ImpactCall, cancel: &Arc<AtomicBool>) {
         use crate::engine::test_select::run::Target;
         let shared = &self.shared;
-        shared
-            .in_flight
-            .lock()
-            .expect("in flight")
-            .insert(id_key(id));
-        let cancel = Arc::new(AtomicBool::new(false));
-        shared
-            .cancels
-            .lock()
-            .expect("cancels")
-            .insert(id_key(id), Arc::clone(&cancel));
         let started = Instant::now();
         let main_rev = std::cell::RefCell::new(Value::Null);
         let mut part_revs: Vec<Value> = Vec::new();
@@ -922,7 +924,7 @@ impl Pool {
                 };
                 // The base side (B2): a one-shot child admitted under the
                 // children bound, run after the production parts.
-                let base_cancel = Arc::clone(&cancel);
+                let base_cancel = Arc::clone(cancel);
                 let base_rev = std::cell::RefCell::new(Value::Null);
                 let mut base = |argv: Vec<String>, stdin: String| {
                     let waited = Instant::now();
@@ -960,7 +962,7 @@ impl Pool {
                     &call.command.argv,
                     call.command.diff_text.as_deref(),
                     with_base.then_some(scratch.as_path()),
-                    &cancel,
+                    cancel,
                     crate::engine::compose::Serve {
                         part: &mut run,
                         base: Some(&mut base),

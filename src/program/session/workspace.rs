@@ -41,7 +41,8 @@
 //! S parses them all again (`ProgramContext::ensure_dep_bodies`) because every
 //! dependency body is re-resolved; B parses none, except the files whose kept
 //! rows or routine ids miss in the model assembly (a demand expansion, the
-//! needs changing, the rows evicted), which parses exactly those. The trees
+//! needs changing, the rows evicted), which parses exactly those, and the loaded
+//! apps that may refer to the workspace (`ProgramContext::expression_callers`). The trees
 //! die with the revision's build context. Every answer is the same: a tree is
 //! `al_syntax::parse` of the file's text, and the text is the one the
 //! snapshot read from the acquired package image at the stamp the tier and the
@@ -479,10 +480,19 @@ impl WorkspaceSession {
             .retained
             .as_ref()
             .is_none_or(|r| r.dep_key != dep_key || r.identity != identity);
+        // P: a full rebuild, but for the workspace's trees: a parse reads its
+        // file's text alone, neither `app.json` nor a package (ENG-381).
+        let mut trees_before = HashMap::new();
         if package_change {
-            // P: a full rebuild. The old tier is released; the cache misses on
-            // the new key and builds it from the packages.
-            self.retained = None;
+            // The old tier is released; the cache misses on the new key and
+            // builds it from the packages.
+            if let Some(r) = self.retained.take() {
+                trees_before = r
+                    .files
+                    .into_iter()
+                    .map(|(path, f)| (path, (f.text, f.tree)))
+                    .collect();
+            }
             #[cfg(test)]
             let probe = self.rows.probe.take();
             self.rows = RowCache::default();
@@ -495,8 +505,11 @@ impl WorkspaceSession {
         // L0: the parse, reusing the tree of every byte-equal file.
         let retained = self.retained.as_ref();
         let reuse = |path: &str, text: &str| -> Option<Arc<al_syntax::ir::AlFile>> {
-            let r = retained?.files.get(path)?;
-            (*r.text == *text).then(|| Arc::clone(&r.tree))
+            let (kept, tree) = match retained {
+                Some(r) => r.files.get(path).map(|f| (&f.text, &f.tree))?,
+                None => trees_before.get(path).map(|(text, tree)| (text, tree))?,
+            };
+            (**kept == *text).then(|| Arc::clone(tree))
         };
         let ctx = f::build_context_from_snapshot_reusing(
             snap,
@@ -526,8 +539,15 @@ impl WorkspaceSession {
                 let p = match kept {
                     Some(r) => r.projection,
                     None => {
-                        parsed += 1;
-                        changed.push(pf.virtual_path.clone());
+                        // Under P the projection is made again (it is built
+                        // with the primary app's ref), also over a kept tree.
+                        if !trees_before
+                            .get(&pf.virtual_path)
+                            .is_some_and(|(_, tree)| Arc::ptr_eq(tree, &pf.file))
+                        {
+                            parsed += 1;
+                            changed.push(pf.virtual_path.clone());
+                        }
                         crate::program::session::classify::decl_projection(
                             primary,
                             pf.provenance.tier,
@@ -541,7 +561,14 @@ impl WorkspaceSession {
             })
             .collect();
         let class = match retained {
-            None => ChangeClass::Package,
+            None => {
+                for path in trees_before.keys() {
+                    if !ctx.ws_file_set.contains(path) {
+                        changed.push(path.clone());
+                    }
+                }
+                ChangeClass::Package
+            }
             Some(r) => {
                 for path in r.files.keys() {
                     if !ctx.ws_file_set.contains(path) {
@@ -559,6 +586,9 @@ impl WorkspaceSession {
             }
         };
         changed.sort();
+        // The trees of changed and removed files end here, before the new
+        // resolution and model take their memory.
+        drop(trees_before);
 
         // L2 + L2b: the workspace resolution, reusing every unchanged file's
         // retained resolution under B.

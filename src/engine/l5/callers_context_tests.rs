@@ -690,92 +690,6 @@ fn as_base_app(ws: &std::path::Path) {
     std::fs::write(&app, base).unwrap();
 }
 
-/// ENG-762: C validates a field, and the validate event's subscriber writes only through the
-/// workflow dispatcher's arm. On a variable and on a call's result alike that rules out `no`: the
-/// second operation's id is not its statement site's.
-///
-/// Discrimination: the site looked up by the raw operation id -> the call-result row says `no`.
-#[test]
-fn a_table_events_subscriber_that_writes_through_an_arm_blocks_no() {
-    let handling = r#"table 50127 "Workflow Step Instance"
-{
-    fields { field(1; ID; Guid) { } }
-}
-table 50128 "Workflow Response"
-{
-    fields { field(1; "Function Name"; Code[128]) { } }
-}
-codeunit 50129 "Workflow Response Handling"
-{
-    procedure ExecuteResponse(var Variant: Variant; ResponseWorkflowStepInstance: Record "Workflow Step Instance"; xVariant: Variant)
-    var
-        WorkflowResponse: Record "Workflow Response";
-        Other: Record "Pw Rec";
-    begin
-        case WorkflowResponse."Function Name" of
-            PostCode():
-                Other.Modify();
-        end;
-    end;
-
-    procedure PostCode(): Code[128]
-    begin
-        exit('POST');
-    end;
-}
-"#;
-    let sub = |body: &str| {
-        cu(
-            50125,
-            "Pw Subs",
-            &format!(
-                "    [EventSubscriber(ObjectType::Table, Database::\"Pw Two\", 'OnAfterValidateEvent', 'A', \
-                 false, false)]\n    local procedure H()\n    var\n        \
-                 Handling: Codeunit \"Workflow Response Handling\";\n        \
-                 StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        \
-                 {body}\n    end;\n"
-            ),
-        )
-    };
-    let arm = "Handling.ExecuteResponse(V, StepInstance, V);";
-    for (op, body, want) in [
-        ("Two.Validate(A, 'X')", arm, "unknown"),
-        ("GetTwo().Validate(A, 'X')", arm, "unknown"),
-        ("GetTwo().Validate(A, 'X')", "", "no"),
-    ] {
-        let c = cu(
-            50110,
-            "C1",
-            &format!(
-                "    local procedure P()\n    var\n        Two: Record \"Pw Two\";\n        \
-                 Target: Codeunit \"Pw Target\";\n    begin\n        {op};\n        Target.R();\n    end;\n\n    \
-                 local procedure GetTwo(): Record \"Pw Two\"\n    begin\n    end;\n"
-            ),
-        );
-        let w = ws(&[
-            ("Rec.al", TABLE),
-            ("Target.al", TARGET),
-            (
-                "Two.al",
-                "table 50126 \"Pw Two\"\n{\n    fields\n    {\n        field(1; A; Code[20]) { }\n    }\n}\n",
-            ),
-            ("S.al", &sub(body)),
-            ("H.al", handling),
-            ("C.al", &c),
-        ]);
-        as_base_app(w.path());
-        let v = prove_json(
-            w.path(),
-            "Pw Target::R",
-            "callers-have-pending-writes",
-            true,
-        );
-        assert_eq!(answer(&v), want, "{op} {body}: {v:#}");
-        let by_arm = blocked(&v).iter().any(|k| k == "configured-dispatch");
-        assert_eq!(by_arm, want == "unknown", "{op} {body}: {v:#}");
-    }
-}
-
 /// ENG-762 with ENG-873: `ExecuteResponse` is the catalogued dispatcher. In an arm it inserts a
 /// record whose table-event subscriber writes, and then calls R. That write need not have run:
 /// `unknown`, never `yes`. With a code operation whose subscriber writes the same table, `yes`,
@@ -855,6 +769,424 @@ codeunit 50129 "Workflow Response Handling"
     let text = v.to_string();
     assert!(text.contains("table event that Modify raises"), "{v:#}");
     assert!(!text.contains("table event that Insert raises"), "{v:#}");
+}
+
+/// ENG-942, ENG-762: a table event's subscriber writes only through a branch of the workflow
+/// dispatcher. That rules out `no`, on a variable, on a call's result (whose operation id is not
+/// its statement site's) and in the operation's own trigger alike, and it is no witness.
+#[test]
+fn a_table_events_subscriber_that_writes_through_the_workflow_dispatcher() {
+    let handling = r#"table 50127 "Workflow Step Instance"
+{
+    fields { field(1; ID; Guid) { } }
+}
+table 50128 "Workflow Response"
+{
+    fields { field(1; "Function Name"; Code[128]) { } }
+}
+codeunit 50129 "Workflow Response Handling"
+{
+    procedure ExecuteResponse(var Variant: Variant; ResponseWorkflowStepInstance: Record "Workflow Step Instance"; xVariant: Variant)
+    var
+        WorkflowResponse: Record "Workflow Response";
+        Other: Record "Pw Rec";
+    begin
+        case WorkflowResponse."Function Name" of
+            PostCode():
+                Other.Modify();
+        end;
+    end;
+
+    procedure PostCode(): Code[128]
+    begin
+        exit('POST');
+    end;
+}
+"#;
+    let sub = |event: &str, body: &str| {
+        cu(
+            50125,
+            "Pw Subs",
+            &format!(
+                "    [EventSubscriber(ObjectType::Table, Database::\"Pw Two\", '{event}', 'A', \
+                 false, false)]\n    local procedure H()\n    var\n        \
+                 Handling: Codeunit \"Workflow Response Handling\";\n        \
+                 StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        \
+                 {body}\n    end;\n"
+            ),
+        )
+    };
+    let arm = "Handling.ExecuteResponse(V, StepInstance, V);";
+    let after = "OnAfterValidateEvent";
+    // ENG-949: so does a write there with no table to name.
+    let stored = handling.replace("Other.Modify();", "IsolatedStorage.Set('k', 'v');");
+    assert_ne!(stored, handling);
+    for handling in [handling, stored.as_str()] {
+        for (event, op, body, want) in [
+            (after, "Two.Validate(A, 'X'); Target.R()", arm, "unknown"),
+            (
+                after,
+                "GetTwo().Validate(A, 'X'); Target.R()",
+                arm,
+                "unknown",
+            ),
+            (after, "GetTwo().Validate(A, 'X'); Target.R()", "", "no"),
+            // ENG-942: R in the operation's own trigger.
+            (
+                "OnBeforeValidateEvent",
+                "Two.Validate(A, 'X')",
+                arm,
+                "unknown",
+            ),
+            (after, "Two.Validate(A, 'X')", arm, "no"),
+        ] {
+            let c = cu(
+                50110,
+                "C1",
+                &format!(
+                    "    local procedure P()\n    var\n        Two: Record \"Pw Two\";\n        \
+                 Target: Codeunit \"Pw Target\";\n    begin\n        {op};\n    end;\n\n    \
+                 local procedure GetTwo(): Record \"Pw Two\"\n    begin\n    end;\n"
+                ),
+            );
+            let w = ws(&[
+                ("Rec.al", TABLE),
+                ("Target.al", TARGET),
+                (
+                    "Two.al",
+                    &format!(
+                        "table 50126 \"Pw Two\"\n{{\n    fields\n    {{\n        field(1; A; Code[20]) {{ {} }}\n    }}\n}}\n",
+                        if op.contains("Target.R()") {
+                            ""
+                        } else {
+                            "trigger OnValidate() var T: Codeunit \"Pw Target\"; begin T.R(); end;"
+                        }
+                    ),
+                ),
+                ("S.al", &sub(event, body)),
+                ("H.al", handling),
+                ("C.al", &c),
+            ]);
+            as_base_app(w.path());
+            let v = prove_json(
+                w.path(),
+                "Pw Target::R",
+                "callers-have-pending-writes",
+                true,
+            );
+            assert_eq!(answer(&v), want, "{event} {op} {body}: {v:#}");
+            let by_arm = blocked(&v).iter().any(|k| k == "configured-dispatch");
+            assert_eq!(by_arm, want == "unknown", "{event} {op} {body}: {v:#}");
+        }
+    }
+}
+
+/// ENG-942: C's operation reaches R through its own trigger, and a subscriber of the same
+/// operation writes `Pw Rec`. BC runs the "before" event first, then the trigger (measured on BC
+/// 28.4 on Linux, 2026-12-22), so that write is pending in R; the "after" event's is not, but for
+/// the record before in `DeleteAll` and `ModifyAll`. C's record is temporary where no `phys` is
+/// said, so the operation itself is no write.
+#[test]
+fn a_write_in_a_before_events_subscriber_is_pending_in_the_operations_trigger() {
+    let run_r = |t: &str| format!("trigger {t}() var T: Codeunit \"Pw Target\"; begin T.R(); end;");
+    let table = format!(
+        "table 50126 \"Pw Two\"\n{{\n    fields\n    {{\n        field(1; Key; Code[20]) {{ }}\n        \
+         field(2; \"Long/event/Field\"; Code[20]) {{ {} }}\n    }}\n    {}\n    {}\n    {}\n    {}\n}}\n",
+        run_r("OnValidate"),
+        run_r("OnInsert"),
+        run_r("OnModify"),
+        run_r("OnDelete"),
+        run_r("OnRename"),
+    );
+    let run = cu(
+        50130,
+        "Pw Run",
+        "    trigger OnRun()\n    var\n        Other: Record \"Pw Rec\";\n    begin\n        Other.Modify();\n    end;\n",
+    );
+    let port = |id: u32, table: &str, temp: &str| {
+        format!(
+            "xmlport {id} \"Port {table}\"\n{{\n    schema\n    {{\n        textelement(Root)\n        {{\n            \
+             tableelement(T; \"{table}\") {{ {temp} fieldelement(F; T.\"{}\") {{ }} }}\n        }}\n    }}\n}}\n",
+            if temp.is_empty() { "No." } else { "Key" }
+        )
+    };
+    let ports = port(50131, "Pw Rec", "") + &port(50132, "Pw Two", "UseTemporary = true;");
+    let ask = |event: &str, extra: &str, body: &str, op: &str, phys: bool| {
+        let field = if event.contains("Validate") {
+            "Long/event/Field"
+        } else {
+            ""
+        };
+        let sub = cu(
+            50125,
+            "Pw Subs",
+            &format!(
+                "    {}\n    [EventSubscriber(ObjectType::Table, Database::\"Pw Two\", '{event}', \
+                 '{field}', false, false)]\n    local procedure H(var Rec: Record \"Pw Two\")\n    \
+                 var\n        Other: Record \"Pw Rec\";\n        \
+                 Tmp: Record \"Pw Rec\" temporary;\n        InS: InStream;\n    begin\n        \
+                 {body}\n    end;\n\n    \
+                 local procedure Save()\n    begin\n        Commit();\n    end;\n\n    \
+                 local procedure Write()\n    var\n        Other: Record \"Pw Rec\";\n    begin\n        \
+                 Other.Modify();\n    end;\n",
+                extra
+            ),
+        );
+        let c = cu(
+            50110,
+            "C1",
+            &format!(
+                "    local procedure P()\n    var\n        Two: Record \"Pw Two\"{};\n        \
+                 Own: Record \"Pw Rec\";\n        InS: InStream;\n    begin\n        \
+                 {op};\n    end;\n\n    local procedure GetTwo() Two: Record \"Pw Two\"\n    begin\n    end;\n",
+                if phys { "" } else { " temporary" }
+            ),
+        );
+        pending(&[
+            ("Two.al", table.as_str()),
+            ("S.al", &sub),
+            ("C.al", &c),
+            ("Run.al", &run),
+            ("Ports.al", &ports),
+        ])
+    };
+    let w = "Other.Modify();";
+    let validate = "Two.Validate(\"Long/event/Field\", 'X')";
+    let (bv, av) = ("OnBeforeValidateEvent", "OnAfterValidateEvent");
+    for (event, body, op, phys, want) in [
+        (bv, w, validate, true, "yes"),
+        (bv, w, validate, false, "yes"),
+        (
+            bv,
+            w,
+            "GetTwo().Validate(\"Long/event/Field\", 'X')",
+            false,
+            "yes",
+        ),
+        (bv, "", validate, false, "no"),
+        (av, w, validate, false, "no"),
+        ("OnBeforeInsertEvent", w, "Two.Insert(true)", false, "yes"),
+        ("OnBeforeInsertEvent", w, "Two.Insert(true)", true, "yes"),
+        ("OnBeforeInsertEvent", w, "Two.Insert(false)", false, "no"),
+        ("OnAfterInsertEvent", w, "Two.Insert(true)", false, "no"),
+        ("OnBeforeModifyEvent", w, "Two.Modify(true)", false, "yes"),
+        ("OnAfterModifyEvent", w, "Two.Modify(true)", false, "no"),
+        ("OnBeforeDeleteEvent", w, "Two.Delete(true)", false, "yes"),
+        ("OnBeforeDeleteEvent", w, "Two.Delete(true)", true, "yes"),
+        ("OnAfterDeleteEvent", w, "Two.Delete(true)", false, "no"),
+        ("OnBeforeRenameEvent", w, "Two.Rename('B')", false, "yes"),
+        ("OnBeforeRenameEvent", w, "Two.Rename('B')", true, "yes"),
+        ("OnAfterRenameEvent", w, "Two.Rename('B')", false, "no"),
+        // One record after the other.
+        (
+            "OnBeforeDeleteEvent",
+            w,
+            "Two.DeleteAll(true)",
+            false,
+            "yes",
+        ),
+        ("OnAfterDeleteEvent", w, "Two.DeleteAll(true)", false, "yes"),
+        (
+            "OnBeforeModifyEvent",
+            w,
+            "Two.ModifyAll(\"Long/event/Field\", 'X', true)",
+            false,
+            "yes",
+        ),
+        (
+            "OnAfterModifyEvent",
+            w,
+            "Two.ModifyAll(\"Long/event/Field\", 'X', true)",
+            false,
+            "yes",
+        ),
+        (
+            av,
+            w,
+            "repeat Two.Validate(\"Long/event/Field\", 'X'); until Two.Next() = 0",
+            false,
+            "yes",
+        ),
+        (
+            "OnAfterInsertEvent",
+            w,
+            "Xmlport.Import(Xmlport::\"Port Pw Two\", InS)",
+            false,
+            "unknown",
+        ),
+        // The loop is another one, or commits in each pass, or only may.
+        (
+            av,
+            w,
+            "Two.Validate(\"Long/event/Field\", 'X'); repeat until Two.Next() = 0",
+            false,
+            "no",
+        ),
+        (
+            av,
+            w,
+            "repeat Two.Validate(\"Long/event/Field\", 'X'); Commit(); until Two.Next() = 0",
+            false,
+            "no",
+        ),
+        (
+            av,
+            w,
+            "repeat Commit(); Two.Validate(\"Long/event/Field\", 'X'); until Two.Next() = 0",
+            false,
+            "no",
+        ),
+        (
+            av,
+            w,
+            "repeat if Two.Key = 'Z' then Two.Validate(\"Long/event/Field\", 'X'); Commit(); until Two.Next() = 0",
+            false,
+            "no",
+        ),
+        (
+            av,
+            w,
+            "repeat Two.Validate(\"Long/event/Field\", 'X'); if Two.Key = 'Z' then Commit(); until Two.Next() = 0",
+            false,
+            "yes",
+        ),
+        (
+            av,
+            w,
+            "while Two.Next() <> 0 do begin Two.Validate(\"Long/event/Field\", 'X'); if Two.Key = 'Z' then continue; Commit(); end",
+            false,
+            "yes",
+        ),
+        (
+            av,
+            w,
+            "repeat repeat Two.Validate(\"Long/event/Field\", 'X'); until Two.Next() = 0; Commit(); until Two.Next() = 0",
+            false,
+            "yes",
+        ),
+        // What the subscriber itself does with its write.
+        (
+            bv,
+            "if Rec.Key = 'Z' then Other.Modify();",
+            validate,
+            false,
+            "yes",
+        ),
+        (
+            "OnBeforeInsertEvent",
+            "if Rec.IsTemporary() then exit; Other.Modify();",
+            "Two.Insert(true)",
+            false,
+            "no",
+        ),
+        (bv, "Other.Modify(); Commit();", validate, false, "no"),
+        (
+            bv,
+            "if Rec.Key = '' then exit; Other.Modify(); Commit();",
+            validate,
+            false,
+            "no",
+        ),
+        (
+            bv,
+            "Other.Modify(); if Rec.Key = '' then exit; Commit();",
+            validate,
+            false,
+            "unknown",
+        ),
+        (
+            bv,
+            "Other.Modify(); Commit(); Tmp.Insert();",
+            validate,
+            false,
+            "no",
+        ),
+        (bv, "Commit(); Other.Modify();", validate, false, "unknown"),
+        (bv, "Commit(); Write();", validate, false, "unknown"),
+        (
+            bv,
+            "Commit(); if Rec.Key = 'Z' then Other.Modify();",
+            validate,
+            false,
+            "unknown",
+        ),
+        (
+            bv,
+            "Commit(); Xmlport.Import(Xmlport::\"Port Pw Rec\", InS);",
+            validate,
+            false,
+            "unknown",
+        ),
+        (
+            bv,
+            "Other.Modify(); if Rec.Key = 'Z' then Commit();",
+            validate,
+            false,
+            "unknown",
+        ),
+        (bv, "Other.Modify(); Save();", validate, false, "unknown"),
+        (
+            bv,
+            "Other.Modify(); Codeunit.Run(Rec.Count());",
+            validate,
+            false,
+            "unknown",
+        ),
+    ] {
+        let v = ask(event, "", body, op, phys);
+        assert_eq!(answer(&v), want, "{event} {body} {op} {phys}: {v:#}");
+        let named = v.to_string().contains("H, a subscriber of the table event");
+        let own_write = phys && !op.contains("Validate");
+        assert_eq!(
+            named,
+            want != "no" && !own_write,
+            "{event} {body} {op}: {v:#}"
+        );
+    }
+    let commits = "Other.Modify(); Commit();";
+    let ignore = "[CommitBehavior(CommitBehavior::Ignore)]";
+    // P's own caller ignores commits, so the subscriber's ends nothing.
+    let under = format!(
+        "{validate};\n    end;\n\n    {ignore}\n    local procedure P0()\n    begin\n        P()"
+    );
+    let own = format!("Own.Modify(); {validate}");
+    let dynamic = "Codeunit.Run(Rec.Count());";
+    // A checked run commits what it wrote, or rolls it back.
+    let checked = "if Codeunit.Run(Codeunit::\"Pw Run\") then;";
+    let v = ask(bv, "", checked, validate, false);
+    assert_eq!(answer(&v), "no", "{v:#}");
+    for (extra, body, op, why) in [
+        // Bound by hand, and nobody shows that it is.
+        (
+            "EventSubscriberInstance = Manual;",
+            w,
+            validate,
+            "may not run",
+        ),
+        (ignore, commits, validate, "may commit"),
+        ("", commits, &under, "under a CommitBehavior"),
+        ("", checked, &under, "under a CommitBehavior"),
+        // Its own write after the run is still open.
+        (
+            "",
+            "if Codeunit.Run(Codeunit::\"Pw Run\") then; Other.Modify();",
+            validate,
+            "may commit",
+        ),
+        ("", dynamic, validate, "may run unknown code"),
+        // It may also commit what P wrote before.
+        (
+            "",
+            dynamic,
+            &own,
+            "H, a subscriber of the table event that Validate raises before the trigger, may run unknown code",
+        ),
+    ] {
+        let v = ask(bv, extra, body, op, false);
+        assert_eq!(answer(&v), "unknown", "{extra} {body} {op}: {v:#}");
+        assert!(v.to_string().contains(why), "{extra} {body} {op}: {v:#}");
+    }
+    assert_eq!(answer(&ask(bv, "", "", &own, false)), "yes");
 }
 
 /// ENG-869: `Page.RunModal(0, Rec)` may show either lookup page. The first has an empty trigger;
@@ -1797,5 +2129,113 @@ fn an_undecided_gui_allowed_reading_is_no_guard() {
             (0, Some(3)),
             "{what}: undecided"
         );
+    }
+}
+
+/// ENG-949: the routine runs inside an insert whose site is a call (an XmlPort import, an insert
+/// on a call's result), and a subscriber's write that names no table (IsolatedStorage, a RecordRef
+/// on a table not known) counts as one that does. The operations themselves are the command test
+/// `every_operation_that_may_open_a_write_transaction_against_both_readers`.
+#[test]
+fn a_write_at_a_call_or_with_no_table_to_name_is_pending() {
+    let files = [
+        (
+            "Trig.al",
+            "table 50126 \"Pw Trig\"\n{\n    fields { field(1; Key; Code[20]) { } field(2; F; Code[20]) \
+             { trigger OnValidate() var T: Codeunit \"Pw Target\"; begin T.R(); end; } }\n    \
+             trigger OnInsert() var T: Codeunit \"Pw Target\"; begin T.R(); end;\n}\n"
+                .to_string(),
+        ),
+        (
+            "Ports.al",
+            "xmlport 50131 \"Pw In\" { schema { textelement(Root) { tableelement(T; \"Pw Trig\") \
+             { fieldelement(K; T.Key) { } } } } }\nxmlport 50132 \"Pw Tmp\" { schema { \
+             textelement(Root) { tableelement(T; \"Pw Trig\") { UseTemporary = true; \
+             fieldelement(K; T.Key) { } } } } }\nxmlport 50133 \"Pw Log In\" { schema { \
+             textelement(Root) { tableelement(L; \"Pw Log\") { fieldelement(K; L.Key) { } } } } \
+             }\nxmlport 50134 \"Pw Mix\" { schema { textelement(Root) { tableelement(L; \"Pw Log\") \
+             { fieldelement(K; L.Key) { } } tableelement(T; \"Pw Trig\") { UseTemporary = true; \
+             fieldelement(K2; T.Key) { } } } } }\ntable 50127 \"Pw Log\" { fields { field(1; Key; \
+             Code[20]) { } } }\n"
+                .to_string(),
+        ),
+    ];
+    let ask = |event: &str, sub: &str, body: &str| {
+        let subs = cu(
+            50125,
+            "Pw Subs",
+            &format!(
+                "    [EventSubscriber({event}, false, false)]\n    local procedure H()\n    var\n        \
+                 Ref: RecordRef;\n        N: Integer;\n        B: Boolean;\n    begin\n        {sub}\n    \
+                 end;\n\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"C1\", 'OnGo', '', \
+                 false, false)]\n    local procedure RunsR()\n    var\n        T: Codeunit \"Pw \
+                 Target\";\n    begin\n        T.R();\n    end;\n"
+            ),
+        );
+        let c = cu(
+            50110,
+            "C1",
+            &format!(
+                "    local procedure P()\n    var\n        Trig: Record \"Pw Trig\";\n        T: Codeunit \"Pw Target\";\n        N: Integer;\n        B: Boolean;\n        InS: \
+                 InStream;\n    begin\n        {body}\n    end;\n\n    local procedure GetTrig() \
+                 Trig: Record \"Pw Trig\"\n    begin\n    end;\n\n    local procedure GetTmp() \
+                 Trig: Record \"Pw Trig\" temporary\n    begin\n    end;\n\n    \
+                 [InternalEvent(false)]\n    local procedure OnGo()\n    begin\n    end;\n\n    local procedure Kept()\n    begin\n        IsolatedStorage.Set('k', 'v');\n    end;\n\n    local procedure Saved()\n    begin\n        IsolatedStorage.Set('k', 'v');\n        Commit();\n    end;\n\n    local procedure Both(N: Integer; B: Boolean)\n    begin\n        Both2(N, B);\n    end;\n\n    local procedure Both2(N: Integer; B: Boolean)\n    var\n        Ref: RecordRef;\n        Ref2: RecordRef;\n    begin\n        Ref2.Open(N, B);\n        Ref2.Modify();\n        Ref.Open(N);\n        Ref.Modify();\n    end;\n\n    local procedure Doubt(N: Integer; B: Boolean)\n    var\n        Ref: RecordRef;\n    begin\n        Ref.Open(N, B);\n        Ref.Modify();\n    end;\n\n    local procedure Raise()\n    begin\n        OnGo();\n    end;\n"
+            ),
+        );
+        let mut all: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        all.extend([("S.al", subs.as_str()), ("C.al", c.as_str())]);
+        pending(&all)
+    };
+    let go = "ObjectType::Codeunit, Codeunit::\"C1\", 'OnGo', ''";
+    let bv = "ObjectType::Table, Database::\"Pw Trig\", 'OnBeforeValidateEvent', 'F'";
+    let store = "IsolatedStorage.Set('k', 'v');";
+    let v = "Trig.Validate(F, 'X');";
+    for (event, sub, body, want) in [
+        (go, "", "Xmlport.Import(Xmlport::\"Pw In\", InS);", "yes"),
+        (go, "", "Xmlport.Import(Xmlport::\"Pw Tmp\", InS);", "no"),
+        // ENG-955: the engine does not read whether a returned record is temporary.
+        (go, "", "GetTrig().Insert(true);", "unknown"),
+        (go, "", "GetTmp().Insert(true);", "unknown"),
+        // The import's other table may have a row by then.
+        (
+            go,
+            "",
+            "Xmlport.Import(Xmlport::\"Pw Mix\", InS);",
+            "unknown",
+        ),
+        (
+            go,
+            "",
+            "Xmlport.Import(Xmlport::\"Pw Log In\", InS); T.R();",
+            "yes",
+        ),
+        (
+            go,
+            "",
+            "T.R(); Xmlport.Import(Xmlport::\"Pw Log In\", InS);",
+            "no",
+        ),
+        // A called routine that may have committed its own write.
+        (go, "", "Kept(); T.R();", "yes"),
+        (go, "", "Saved(); T.R();", "unknown"),
+        // The surely physical write counts, whichever of the two comes first, two calls down.
+        (go, "", "Both(N, B); T.R();", "yes"),
+        (go, "", "Doubt(N, B); T.R();", "unknown"),
+        // Another subscriber of the event that leads to the routine.
+        (go, "", "OnGo();", "no"),
+        (go, store, "OnGo();", "yes"),
+        (go, "Ref.Open(N); Ref.Rename('X');", "OnGo();", "yes"),
+        (go, "Ref.Open(N, B); Ref.Rename('X');", "OnGo();", "unknown"),
+        // A subscriber of the operation's own "before" event.
+        (bv, "", v, "no"),
+        (bv, store, v, "yes"),
+        (bv, "Ref.Open(N); Ref.Rename('X');", v, "yes"),
+        (bv, "Ref.Open(N, B); Ref.Rename('X');", v, "unknown"),
+        (bv, "IsolatedStorage.Set('k', 'v'); Commit();", v, "no"),
+        (bv, "Commit(); IsolatedStorage.Set('k', 'v');", v, "unknown"),
+    ] {
+        let a = ask(event, sub, body);
+        assert_eq!(answer(&a), want, "{event} | {sub} | {body}: {a:#}");
     }
 }

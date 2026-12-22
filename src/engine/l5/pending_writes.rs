@@ -299,11 +299,7 @@ pub(crate) fn unknown_at(r: &ModelRoutine, cx: &PendingCtx<'_>) -> BTreeSet<Stri
             r.record_operations
                 .iter()
                 .filter(|o| ops.contains(o.id.as_str()))
-                .map(|o| {
-                    crate::program::model::workspace::field_ref_op_call_site(&o.id)
-                        .unwrap_or(&o.id)
-                        .to_string()
-                }),
+                .map(|o| statement_site(&o.id).to_string()),
         );
     }
     for &(site, to) in cx.fwd.get(r.id.as_str()).map_or(&[][..], Vec::as_slice) {
@@ -319,7 +315,7 @@ pub(crate) fn unknown_at(r: &ModelRoutine, cx: &PendingCtx<'_>) -> BTreeSet<Stri
         }
         // ENG-479: an operation on a call's result or a FieldRef is no statement site; it
         // runs at its call site, which the walk meets ([`sites_before_may`]).
-        let at = crate::program::model::workspace::field_ref_op_call_site(site).unwrap_or(site);
+        let at = statement_site(site);
         out.insert(at.to_string());
     }
     out
@@ -1295,18 +1291,11 @@ pub(crate) fn sites_before_may(
     // `if IsInWriteTransaction() then Commit();` reads as a `Commit()`
     // ([`is_guarded_commit`]); under a `[CommitBehavior]` that stops commits
     // (`commits_end` false) it ends nothing either.
-    let commits: BTreeSet<&str> = r
-        .operation_sites
-        .iter()
-        .filter(|o| commits_end && o.kind == "commit")
-        .map(|o| o.id.as_str())
-        .chain(
-            r.call_sites
-                .iter()
-                .filter(|c| commits_end && c.write_txn_query)
-                .map(|c| c.id.as_str()),
-        )
-        .collect();
+    let commits = if commits_end {
+        commit_ids(r)
+    } else {
+        BTreeSet::new()
+    };
     if let Some(tree) = &r.statement_tree
         && !all
     {
@@ -1315,7 +1304,7 @@ pub(crate) fn sites_before_may(
             let mut cleared = false;
             // ENG-479: an operation on a call's result or a FieldRef
             // (`<cs>/callresult`) is no statement site: it runs at its call site.
-            let at = crate::program::model::workspace::field_ref_op_call_site(t).unwrap_or(t);
+            let at = statement_site(t);
             let mut m = May {
                 ids: may,
                 open: BTreeSet::new(),
@@ -1501,7 +1490,7 @@ pub(crate) fn mark_sites_before(
             ends: &ends,
             blocks: true,
         };
-        let at = crate::program::model::workspace::field_ref_op_call_site(t).unwrap_or(t);
+        let at = statement_site(t);
         // A fresh set per target (sol r2 1): a commit on one target's route must not erase
         // the sites found on another's.
         let mut one = BTreeSet::new();
@@ -1515,6 +1504,13 @@ pub(crate) fn mark_sites_before(
         sites.remove(*t);
     }
     sites
+}
+
+/// The statement site an operation or call `id` runs at: an XmlPort import's own operations at
+/// the import, one on a call's result or a FieldRef at its call site.
+pub(crate) fn statement_site(id: &str) -> &str {
+    let id = crate::program::model::program_calls::dataset_op_callsite(id).unwrap_or(id);
+    crate::program::model::workspace::field_ref_op_call_site(id).unwrap_or(id)
 }
 
 /// ENG-24: the label of unknown code reached through a call, by its text.
@@ -1554,8 +1550,7 @@ fn effects(
     // member's to count, as for a variable's operation).
     let before = |w: &str| {
         sites.contains(w)
-            || crate::program::model::workspace::field_ref_op_call_site(w)
-                .is_some_and(|site| sites.contains(site) && !targets.contains(w))
+            || statement_site(w) != w && sites.contains(statement_site(w)) && !targets.contains(w)
     };
     let mut out = Pending::default();
     // ENG-24: unknown code before the target (a call no edge resolves): it may
@@ -1766,6 +1761,93 @@ fn reaching_arm(arm: &[PCFNNode], via: Via) -> Option<Vec<&PCFNNode>> {
     }
 }
 
+/// The ids [`is_commit`] reads in `r`: its `Commit()` operations and its
+/// `IsInWriteTransaction()` calls.
+fn commit_ids(r: &ModelRoutine) -> BTreeSet<&str> {
+    let ops = r.operation_sites.iter().filter(|o| o.kind == "commit");
+    let queries = r.call_sites.iter().filter(|c| c.write_txn_query);
+    ops.map(|o| o.id.as_str())
+        .chain(queries.map(|c| c.id.as_str()))
+        .collect()
+}
+
+/// ENG-942: whether a `Commit()` of `r` surely ends what its sites `writes` wrote, on every
+/// path out of it. Reads the statements of its outer block only: a commit in a branch, a loop
+/// or a callee proves nothing, nor does one that an `exit` after a write may skip.
+pub(crate) fn commits_last(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
+    fn holds(n: &PCFNNode, ids: &BTreeSet<&str>) -> bool {
+        [&n.operation_id, &n.callsite_id]
+            .into_iter()
+            .flatten()
+            .any(|id| ids.contains(id.as_str()))
+            || kids(&n.condition_leaves)
+                .iter()
+                .chain(kids(&n.children))
+                .chain(kids(&n.else_children))
+                .any(|c| holds(c, ids))
+    }
+    /// `None`: a path leaves with a write pending. Else whether one is pending after `n`.
+    fn pending(
+        n: &PCFNNode,
+        was: bool,
+        writes: &BTreeSet<&str>,
+        commits: &BTreeSet<&str>,
+    ) -> Option<bool> {
+        if n.kind == "block" {
+            return kids(&n.children)
+                .iter()
+                .try_fold(was, |p, c| pending(c, p, writes, commits));
+        }
+        if is_commit(n, commits) {
+            return Some(false);
+        }
+        let now = was || holds(n, writes);
+        (!now || !crate::program::body::control_flow::may_exit(n)).then_some(now)
+    }
+    let commits = commit_ids(r);
+    r.statement_tree.as_ref().is_some_and(|t| {
+        // A write the tree does not hold has no known place.
+        writes.iter().all(|w| holds(t, &BTreeSet::from([*w])))
+            && pending(t, false, writes, &commits) == Some(false)
+    })
+}
+
+/// ENG-942: whether a `Commit()` surely runs after site `t` in each pass of the innermost loop
+/// that holds it: one that no `break` or `continue` after `t` may skip.
+pub(crate) fn commits_later_in_pass(r: &ModelRoutine, t: &str) -> bool {
+    fn may_skip(n: &PCFNNode) -> bool {
+        matches!(n.kind.as_str(), "break" | "continue")
+            || kids(&n.children)
+                .iter()
+                .chain(kids(&n.else_children))
+                .any(may_skip)
+    }
+    /// `outer`: the answer for what follows `nodes` in the same pass.
+    fn find(nodes: &[PCFNNode], t: &str, outer: bool, commits: &BTreeSet<&str>) -> bool {
+        let Some(k) = nodes.iter().position(|n| contains(n, t)) else {
+            return false;
+        };
+        let n = &nodes[k];
+        let ending = nodes[k + 1..]
+            .iter()
+            .find(|n| is_commit(n, commits) || may_skip(n));
+        let later = ending.map_or(outer, |n| is_commit(n, commits));
+        if is_site(n, t) {
+            return later;
+        }
+        // An inner loop runs `t` again before what follows that loop.
+        let later = later && within(n, Via::Falls) == Via::Falls;
+        if kids(&n.condition_leaves).iter().any(|l| contains(l, t)) {
+            return later && !may_skip(n);
+        }
+        find(kids(&n.children), t, later, commits)
+            || find(kids(&n.else_children), t, later, commits)
+    }
+    r.statement_tree
+        .as_ref()
+        .is_some_and(|tree| find(std::slice::from_ref(tree), t, false, &commit_ids(r)))
+}
+
 /// Whether `n` is a statement that always commits: a `Commit()` leaf.
 fn is_commit(n: &PCFNNode, commits: &BTreeSet<&str>) -> bool {
     n.operation_id
@@ -1891,7 +1973,7 @@ pub(crate) fn mark_open_at(r: &ModelRoutine, at: Option<&str>, commits_end: bool
         .filter(|o| commits_end && o.kind == "commit")
         .map(|o| o.id.as_str())
         .collect();
-    let at = at.map(|t| crate::program::model::workspace::field_ref_op_call_site(t).unwrap_or(t));
+    let at = at.map(statement_site);
     vars.values()
         .filter(|(marks, _)| !marks.is_empty())
         .any(|(marks, clears)| {

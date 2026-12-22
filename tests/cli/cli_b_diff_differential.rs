@@ -1280,7 +1280,7 @@ fn issue156_a2_public_signature_change_is_one_finding() {
 #[test]
 fn issue156_a2b_capabilities_follow_the_paired_routine() {
     let (c1, c2) = (id156("c1"), id156("c2"));
-    let build = |strict: bool| {
+    let build = |strict: bool, op: &str| {
         let mut old_extra = vec![(
             "capabilityFacts",
             CborValue::Array(vec![cap_fact(&c1, "insert", "app/table/1")]),
@@ -1289,7 +1289,7 @@ fn issue156_a2b_capabilities_follow_the_paired_routine() {
             "capabilityFacts",
             CborValue::Array(vec![
                 cap_fact(&c2, "insert", "app/table/1"),
-                cap_fact(&c2, "modify", "app/table/2"),
+                cap_fact(&c2, op, "app/table/2"),
             ]),
         )];
         if strict {
@@ -1313,18 +1313,21 @@ fn issue156_a2b_capabilities_follow_the_paired_routine() {
         (old, new)
     };
 
-    let (old, new) = build(false);
-    let r = engine(&old, &new, CoveragePolicy::Loose);
-    assert_eq!(
-        kinds_in(&r, "capabilities"),
-        pairs(&[("capability-gained-write", &c2)])
-    );
-    assert_eq!(
-        detail(find_kind(&r, "capability-gained-write"), "op").as_deref(),
-        Some("modify")
-    );
+    // ENG-949: a rename is a write too.
+    for op in ["modify", "rename"] {
+        let (old, new) = build(false, op);
+        let r = engine(&old, &new, CoveragePolicy::Loose);
+        assert_eq!(
+            kinds_in(&r, "capabilities"),
+            pairs(&[("capability-gained-write", &c2)])
+        );
+        assert_eq!(
+            detail(find_kind(&r, "capability-gained-write"), "op").as_deref(),
+            Some(op)
+        );
+    }
 
-    let (old, new) = build(true);
+    let (old, new) = build(true, "modify");
     let r = engine(&old, &new, CoveragePolicy::Strict);
     assert_eq!(
         kinds_in(&r, "capabilities"),

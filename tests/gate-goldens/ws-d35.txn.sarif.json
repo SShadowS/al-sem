@@ -80,6 +80,13 @@
               }
             },
             {
+              "id": "d10-writes-unseen",
+              "name": "SelfModifyingLoopWritesUnseen",
+              "shortDescription": {
+                "text": "Loop changes its own record; not all code that runs on it is seen"
+              }
+            },
+            {
               "id": "d11-modify-without-get",
               "name": "ModifyWithoutGet",
               "shortDescription": {
@@ -478,6 +485,38 @@
                         },
                         "message": {
                           "text": "[EventSubscriber] OnAfterValidateTransitive transitively commits (mayCommit(summary) == \"yes\")"
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "ws:src/Codeunit.al"
+                          },
+                          "region": {
+                            "startLine": 14,
+                            "startColumn": 9
+                          }
+                        },
+                        "message": {
+                          "text": "calls PersistAudit"
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "ws:src/Codeunit.al"
+                          },
+                          "region": {
+                            "startLine": 32,
+                            "startColumn": 9
+                          }
+                        },
+                        "message": {
+                          "text": "Commit"
                         }
                       }
                     }

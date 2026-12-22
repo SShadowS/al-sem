@@ -2596,6 +2596,7 @@ impl<'a> IrCfn<'a> {
             })
             .collect();
         let mut n = cfn_node("case");
+        n.rare_mut().is_preproc = true;
         n.source_range = self.range_of(&g.origin);
         n.children = Some(branches);
         n

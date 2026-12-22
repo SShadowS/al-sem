@@ -743,6 +743,64 @@ fn a_fills_reclaim_evicts_every_unpinned_kind_in_turn() {
     assert!(store.load().get(&K::Y).is_none());
 }
 
+/// ENG-386: a clone beside a reclaim is wholly before it (the key stays) or
+/// wholly after it (nothing to clone); never a clone of a value that was then
+/// evicted, which frees nothing. Forced: the clone starts once the reclaim has
+/// chosen its key.
+///
+/// DISCRIMINATION: the owners counted in a hold of their own before
+/// [`Store::evict`] (the old two steps, the hook between them) lets the clone
+/// in: "cloned, then evicted" fails.
+#[test]
+fn a_reclaim_never_evicts_a_value_cloned_beside_it() {
+    let store: Arc<Store<K, V>> = Arc::new(Store::new());
+    let n = AtomicUsize::new(0);
+    store
+        .ensure_prepared(
+            &needs(&[K::X]),
+            &no_estimate,
+            &numbered(&n),
+            &Control::unreserved(),
+        )
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (weak, tx) = (Arc::downgrade(&store), Mutex::new(tx));
+    let hook: Box<dyn Fn(&'static str) + Send + Sync> = Box::new(move |at| {
+        if at != "evict" {
+            return;
+        }
+        let (store, tx) = (weak.upgrade().unwrap(), tx.lock().unwrap().clone());
+        let clone = std::thread::spawn(move || {
+            let _ = tx.send(store.clone_values(|k| *k == K::X));
+        });
+        // Time enough for a clone that nothing holds back.
+        let start = std::time::Instant::now();
+        while !clone.is_finished() && start.elapsed() < Duration::from_millis(300) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    assert!(store.in_cell.set(hook).is_ok());
+    let evicted = store.evict_unheld(&[K::X]);
+    let cloned = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        (evicted, cloned.len()),
+        (1, 0),
+        "(evicted, cloned): cloned, then evicted"
+    );
+    // Before it: the clone owns the value, so the key stays.
+    store
+        .ensure_prepared(
+            &needs(&[K::X]),
+            &no_estimate,
+            &numbered(&n),
+            &Control::unreserved(),
+        )
+        .unwrap();
+    let cloned = store.clone_values(|k| *k == K::X);
+    assert_eq!(cloned.len(), 1);
+    assert_eq!(store.evict_unheld(&[K::X]), 0, "the clone holds it");
+}
+
 /// A reclaim evicts only what no request holds: a value in a ready
 /// snapshot a request still computes over stays (evicting it would free
 /// nothing until the request ends); once released it goes. Found on CDO:

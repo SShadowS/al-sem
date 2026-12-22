@@ -555,12 +555,12 @@ callers' question reads (`commit_scope::declared`).
   cone fact with no edge behind it, on a table a skipped run also writes, would still be dropped
   (no such fact is known; on CDO nothing was unexplained, every routine checked).
 - A locking read without `LockTable` (`FindSet(true)`, `Find` for update,
-  `ReadIsolation := IsolationLevel::UpdLock`) was not measured and does not count as a write.
+  `ReadIsolation := IsolationLevel::UpdLock`) opens a write transaction (measured for the first and
+  the last, `tests/bc-probes/eng232-p1`: Wtx02, Wtx04, Wtx12) and does not count as a write.
 - A group row beyond a dependency crossing (a run's error in dependency code) gets its terminal
   witness from the run's own terminals (review round 1); no test reaches a group row of this kind.
-- Platform-side database writes before a checked run (`IsolatedStorage.Set`, Media import and
-  similar) do not count as a pending write. Whether BC counts them as a write transaction is not
-  established.
+- `TaskScheduler.CreateTask` before a checked run opens a write transaction (measured, ENG-949) and
+  does not count yet (ENG-956). `IsolatedStorage` writes and Media imports do count.
 - An event with no loaded subscriber before a checked run counts as no write. That rests on the
   loaded-program assumption every answer states.
 - A `Commit()` inside a callee before the run still ends nothing (the pending-writes walk's known

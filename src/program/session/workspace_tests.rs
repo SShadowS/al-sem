@@ -1977,6 +1977,285 @@ fn enum_extensibility_and_impls(mode: MemoryMode) {
     assert_eq!(r.class, ChangeClass::Declaration);
 }
 
+/// ENG-915: whether a dependency page's expression runs code does not depend on
+/// the workspace: `Token.IsObject` is the platform's method, also when the
+/// workspace has a routine of that name. The session keeps the answer with the
+/// dependency tier, so it must equal a cold build's after the routine is added
+/// and after it is gone again.
+///
+/// "Call Page" calls the dependency's own `M` through an interface: it runs
+/// code, and does so too when the workspace has an `M`.
+///
+/// DISCRIMINATION: `expression_calls` counting the workspace's routines for a
+/// dependency (`unseen` `None`) fails "the routine is added"; counting only
+/// routines with parentheses loses "Call Page".
+fn a_dependency_expression_does_not_see_a_workspace_routine(mode: MemoryMode) {
+    let page = |id: u32, name: &str, source: &str, var: &str| {
+        format!(
+            "page {id} \"{name}\"\n{{\n    layout\n    {{\n        area(Content)\n        {{\n            field(F; {source}) {{ }}\n        }}\n    }}\n    var\n        {var};\n}}\n"
+        )
+    };
+    let ws = base_ws();
+    ws.write_dep(&[
+        ("src/DepLib.Codeunit.al", DEP_LIB),
+        (
+            "src/TokPage.Page.al",
+            &page(70020, "Tok Page", "Token.IsObject", "Token: JsonToken"),
+        ),
+        (
+            "src/CallPage.Page.al",
+            &page(70021, "Call Page", "X.M", "X: Interface \"Dep I\""),
+        ),
+    ]);
+    let refresh_and_compare = |s: &mut WorkspaceSession, ws: &Ws, what: &str| {
+        let r = refresh_and_compare(s, ws, what);
+        let model = s
+            .refresh(&ws.inputs(), false, COMPARED)
+            .expect("the session's model");
+        assert_eq!(
+            model.resolved.events.graph.expression_runs,
+            [("page".to_string(), "call page".to_string())].into(),
+            "{what}: the objects whose run may evaluate a call"
+        );
+        r
+    };
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    // `Impl` has an `M` as well: the same name in both apps.
+    let added = "    procedure IsObject(): Boolean\n    begin\n    end;\n\n    procedure M()\n    begin\n    end;\n";
+    ws.edit(
+        "Callee.Codeunit.al",
+        "    procedure Q()",
+        &format!("{added}\n    procedure Q()"),
+    );
+    let r = refresh_and_compare(&mut s, &ws, "the routine is added");
+    assert_eq!(r.class, ChangeClass::Declaration, "the tier is kept");
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold with the routine");
+    ws.edit("Callee.Codeunit.al", &format!("{added}\n"), "");
+    refresh_and_compare(&mut s, &ws, "the routine is gone");
+}
+
+/// ENG-915: only the workspace's own routines are left out. A dependency read
+/// from a source folder counts for the others, and the answer follows an edit
+/// in the folder (today such a tier is never kept: ENG-368).
+///
+/// DISCRIMINATION: `expression_calls` leaving out every app but the
+/// expression's own fails "the folder gets the routine".
+fn a_source_folder_routine_counts_for_a_dependency_expression(mode: MemoryMode) {
+    let ws = base_ws();
+    ws.write_dep(&[
+        ("src/DepLib.Codeunit.al", DEP_LIB),
+        (
+            "src/TokPage.Page.al",
+            "page 70020 \"Tok Page\"\n{\n    layout { area(Content) { field(F; Token.IsObject) { } } }\n    var\n        Token: JsonToken;\n}\n",
+        ),
+    ]);
+    let folder = ws.root.parent().unwrap().join("srcdep");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("app.json"),
+        r#"{"id":"5e550000-0000-4000-8000-0000000000aa","name":"Src Dep","publisher":"probe","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws.root.join(crate::program::source_deps::CONFIG_FILE),
+        r#"{ "sources": ["../srcdep"] }"#,
+    )
+    .unwrap();
+    let mut s = WorkspaceSession::with_mode(mode);
+    for (what, routine, runs) in [
+        ("cold", "Other", false),
+        ("the folder gets the routine", "IsObject", true),
+        ("the folder loses it", "Another", false),
+    ] {
+        std::fs::write(
+            folder.join("S.Codeunit.al"),
+            format!(
+                "codeunit 50300 \"Src Lib\"\n{{\n    procedure {routine}(): Boolean\n    begin\n    end;\n}}\n"
+            ),
+        )
+        .unwrap();
+        refresh_and_compare(&mut s, &ws, what);
+        let model = s
+            .refresh(&ws.inputs(), false, COMPARED)
+            .expect("the session's model");
+        let want = runs.then(|| ("page".to_string(), "tok page".to_string()));
+        assert_eq!(
+            model.resolved.events.graph.expression_runs,
+            want.into_iter().collect(),
+            "{what}: the objects whose run may evaluate a call"
+        );
+    }
+}
+
+/// A page whose one field shows `source`.
+fn expression_page(id: u32, name: &str, source: &str, var: &str) -> String {
+    format!(
+        "page {id} \"{name}\"\n{{\n    layout {{ area(Content) {{ field(F; {source}) {{ }} }} }}\n    var\n        {var};\n}}\n"
+    )
+}
+
+/// Writes the package `app` (GUID, name) at `version` with the source `files`;
+/// `needs`: the app (GUID, name) its manifest depends on. Gives its path.
+fn write_app(
+    ws: &Ws,
+    app: (&str, &str),
+    version: &str,
+    needs: Option<(&str, &str)>,
+    files: &[String],
+) -> PathBuf {
+    use crate::engine::deps::app_package_zip::test_apps;
+    let needs = needs.map_or(String::new(), |(guid, name)| {
+        format!(
+            r#"<Dependencies><Dependency Id="{guid}" Name="{name}" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
+        )
+    });
+    let manifest = test_apps::manifest_xml(app.0, app.1)
+        .replace("28.4.53241.53758", version)
+        .replace("</Package>", &format!("{needs}</Package>"));
+    let names: Vec<String> = (0..files.len()).map(|i| format!("src/F{i}.al")).collect();
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("NavxManifest.xml", manifest.as_bytes()),
+        ("SymbolReference.json", br#"{"Pages":[]}"#),
+    ];
+    entries.extend((names.iter().zip(files)).map(|(n, f)| (n.as_str(), f.as_bytes())));
+    let path = (ws.root).join(format!(".alpackages/Microsoft_{}_{version}.app", app.1));
+    std::fs::write(&path, test_apps::build_app(&entries)).unwrap();
+    path
+}
+
+/// [`refresh_and_compare`], and the pages whose run may evaluate a call are `runs`.
+fn refresh_expecting_runs(
+    s: &mut WorkspaceSession,
+    ws: &Ws,
+    what: &str,
+    runs: &[&str],
+) -> ChangeClass {
+    let class = refresh_and_compare(s, ws, what).class;
+    let model = s
+        .refresh(&ws.inputs(), false, COMPARED)
+        .expect("the session's model");
+    assert_eq!(
+        model.resolved.events.graph.expression_runs,
+        runs.iter()
+            .map(|n| ("page".to_string(), n.to_string()))
+            .collect(),
+        "{what}: the objects whose run may evaluate a call"
+    );
+    class
+}
+
+/// ENG-915: a loaded app the workspace does not require (a test app) may call
+/// it, so its expressions are read on every build and not kept with the
+/// dependency tier. "Above Page" calls a workspace procedure by its type.
+/// "Above Token", in an app that depends on the first one only, calls by a
+/// name on a receiver al-sem cannot type; it counts also when the app between
+/// it and the workspace is not loaded.
+///
+/// DISCRIMINATION: keeping these apps' answer too (no "other" app) fails
+/// "cold"; reading them with the workspace left out (`Some(workspace)`) fails
+/// there too; keeping their answer beside reading them fails "the procedures
+/// are gone"; taking only the apps whose loaded dependencies reach the
+/// workspace fails "the app between is not loaded".
+fn an_app_above_the_workspace_is_read_on_every_build(mode: MemoryMode) {
+    let ws = base_ws();
+    const ABOVE: (&str, &str) = ("5e550000-0000-4000-8000-0000000000ab", "Above App");
+    const TWO_ABOVE: (&str, &str) = ("5e550000-0000-4000-8000-0000000000ad", "Two Above App");
+    let typed = expression_page(70030, "Above Page", "C.Help()", "C: Codeunit \"Callee\"");
+    let own = Some((WS_GUID, "Session Ws"));
+    let between = write_app(&ws, ABOVE, "1.0.0.0", own, &[typed]);
+    let token = expression_page(70031, "Above Token", "Token.IsObject", "Token: JsonToken");
+    write_app(&ws, TWO_ABOVE, "1.0.0.0", Some(ABOVE), &[token]);
+    let added = "    procedure Help(): Boolean\n    begin\n    end;\n\n    procedure IsObject(): Boolean\n    begin\n    end;\n\n";
+    let with_added = format!("{added}    procedure Q()");
+    ws.edit("Callee.Codeunit.al", "    procedure Q()", &with_added);
+    let both = ["above page", "above token"];
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_expecting_runs(&mut s, &ws, "cold", &both);
+    ws.edit("Callee.Codeunit.al", added, "");
+    let class = refresh_expecting_runs(&mut s, &ws, "the procedures are gone", &[]);
+    assert_eq!(class, ChangeClass::Declaration, "the tier is kept");
+    ws.edit("Callee.Codeunit.al", "    procedure Q()", &with_added);
+    refresh_expecting_runs(&mut s, &ws, "the procedures are back", &both);
+    std::fs::remove_file(between).unwrap();
+    let what = "the app between is not loaded";
+    refresh_expecting_runs(&mut s, &ws, what, &["above token"]);
+}
+
+/// ENG-915: the kept answer is that of the apps the workspace requires, so it
+/// does not outlive a change of them: the same packages under an `app.json`
+/// that gains and loses a dependency, and a required app at another version.
+/// "Side Call" calls its own app's codeunit: it always counts. "Side Token"
+/// calls by a name the workspace has: it counts only while the app is not
+/// required. An older package of the workspace itself is not loaded, and a
+/// required app that still lists the workspace is read on every build.
+///
+/// DISCRIMINATION: using the kept answer whatever its `others` are fails "the
+/// app is required"; keeping the answer of a required app that lists the
+/// workspace fails "the listed workspace gets the routine".
+fn the_kept_expression_answer_follows_the_required_apps(mode: MemoryMode) {
+    const SIDE: (&str, &str) = ("5e550000-0000-4000-8000-0000000000ae", "Side App");
+    const OWN: (&str, &str) = (WS_GUID, "Session Ws");
+    let ws = base_ws();
+    ws.edit(
+        "Callee.Codeunit.al",
+        "    procedure Q()",
+        "    procedure IsObject(): Boolean\n    begin\n    end;\n\n    procedure Q()",
+    );
+    let lib =
+        "codeunit 70040 \"Side Lib\"\n{\n    procedure Help(): Boolean\n    begin\n    end;\n}\n";
+    let side = |call: &str| {
+        [
+            lib.to_string(),
+            expression_page(70041, call, "C.Help()", "C: Codeunit \"Side Lib\""),
+            expression_page(70042, "Side Token", "Token.IsObject", "Token: JsonToken"),
+        ]
+    };
+    let first = write_app(&ws, SIDE, "1.0.0.0", None, &side("Side Call"));
+    let old = expression_page(70043, "Old Own", "C.Help()", "C: Codeunit \"Side Lib\"");
+    write_app(&ws, OWN, "0.9.0.0", None, &[old]);
+    let app_json = ws.root.join("app.json");
+    let without = std::fs::read_to_string(&app_json).unwrap();
+    let with = without.replace(
+        r#""dependencies":["#,
+        &format!(
+            r#""dependencies":[{{"id":"{}","name":"{}","publisher":"Microsoft","version":"1.0.0.0"}},"#,
+            SIDE.0, SIDE.1
+        ),
+    );
+    assert_ne!(without, with, "precondition: another dependency");
+    let mut s = WorkspaceSession::with_mode(mode);
+    // Held here, as another user of the tier would: the session drops its own.
+    let tier = |s: &WorkspaceSession| Arc::clone(&s.retained.as_ref().unwrap()._tier);
+    let both = ["side call", "side token"];
+    refresh_expecting_runs(&mut s, &ws, "the app is not required", &both);
+    let held = tier(&s);
+    std::fs::write(&app_json, &with).unwrap();
+    refresh_expecting_runs(&mut s, &ws, "the app is required", &["side call"]);
+    assert!(Arc::ptr_eq(&held, &tier(&s)), "precondition: the same tier");
+    std::fs::write(&app_json, &without).unwrap();
+    refresh_expecting_runs(&mut s, &ws, "it is not required any more", &both);
+    assert!(Arc::ptr_eq(&held, &tier(&s)), "precondition: the same tier");
+    std::fs::write(&app_json, &with).unwrap();
+    refresh_expecting_runs(&mut s, &ws, "required again", &["side call"]);
+    std::fs::remove_file(first).unwrap();
+    let second = write_app(&ws, SIDE, "2.0.0.0", None, &side("New Call"));
+    refresh_expecting_runs(&mut s, &ws, "another version", &["new call"]);
+    std::fs::remove_file(second).unwrap();
+    let circle = expression_page(70044, "Circle", "C.Later()", "C: Codeunit \"Callee\"");
+    write_app(&ws, SIDE, "3.0.0.0", Some(OWN), &[circle]);
+    refresh_expecting_runs(&mut s, &ws, "a required app lists the workspace", &[]);
+    ws.edit(
+        "Callee.Codeunit.al",
+        "    procedure Q()",
+        "    procedure Later()\n    begin\n    end;\n\n    procedure Q()",
+    );
+    let what = "the listed workspace gets the routine";
+    let class = refresh_expecting_runs(&mut s, &ws, what, &["circle"]);
+    assert_eq!(class, ChangeClass::Declaration, "the tier is kept");
+}
+
 /// P: the dependency package changes (a new procedure); the session rebuilds.
 /// A `roots.config.json` change alone is B with nothing re-resolved, and the
 /// model reads the new config.
@@ -2004,6 +2283,54 @@ fn package_change_rebuilds_and_roots_config_is_b(mode: MemoryMode) {
     assert_eq!((r.parsed, r.resolved), (0, 0));
 }
 
+/// ENG-566: a dependency extension's routine sees its base's `protected var`
+/// (what a label's ordinal is read from) through the session's own hand-off,
+/// and the package that reorders its members, the extension's text unchanged,
+/// moves it. The answer this feeds is pinned cold by `cli_eng493_*`.
+///
+/// DISCRIMINATION: `inherited_protected` left empty in `dep_record`'s
+/// bindings fails "the session's type".
+fn inherited_protected_vars_of_a_dependency_follow_the_package(mode: MemoryMode) {
+    let ext = "tableextension 70011 \"Pv Ext\" extends \"Pv Base\"\n{\n    procedure Other(): Integer\n    begin\n        exit(Status::Open);\n    end;\n}\n";
+    let base = |members: &str| {
+        format!(
+            "table 70010 \"Pv Base\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n    protected var\n        Status: Option {members};\n}}\n"
+        )
+    };
+    let caller = "codeunit 50150 \"Pv Use\"\n{\n    procedure Go()\n    var\n        B: Record \"Pv Base\";\n    begin\n        B.Other();\n    end;\n}\n";
+    let ws = Ws::new(&[("PvUse.Codeunit.al", caller)]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    for members in ["A,B,Open", "Open,A,B,Closed"] {
+        ws.write_dep(&[
+            ("src/DepLib.Codeunit.al", DEP_LIB),
+            ("src/PvBase.Table.al", &base(members)),
+            ("src/PvExt.TableExt.al", ext),
+        ]);
+        let r = refresh_and_compare(&mut s, &ws, members);
+        assert_eq!(r.class, ChangeClass::Package);
+        let inputs = ws.inputs();
+        let model = s
+            .refresh(&inputs, false, COMPARED)
+            .expect("the session's model");
+        let other = model
+            .resolved
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "Other")
+            .expect("precondition: the dependency routine is in the model");
+        let status = other
+            .variables
+            .find(|v| v.name == "status")
+            .map(|v| al_syntax::fold_identifier(&v.declared_type.replace(' ', "")));
+        assert_eq!(
+            status,
+            Some(format!("option{}", al_syntax::fold_identifier(members))),
+            "the session's type"
+        );
+    }
+}
+
 /// The coverage config (`al-sem.coverage.yaml`) appearing, and a nested
 /// `app.json` added under the root (the manifest's `app.json-paths`), are
 /// each B alone: no file is parsed or resolved again (agent-tasks design
@@ -2026,6 +2353,44 @@ fn coverage_config_and_nested_app_json_are_b(mode: MemoryMode) {
     let r = refresh_and_compare(&mut s, &ws, "nested app.json");
     assert_eq!(r.class, ChangeClass::BodyOnly);
     assert_eq!((r.parsed, r.resolved), (0, 0));
+}
+
+/// ENG-381: an `app.json` newline is P, but no AL file changed: the trees are
+/// kept and none is reported. A file edited, and one removed, together with
+/// `app.json` are.
+///
+/// DISCRIMINATION: `trees_before` left empty fails "no file changed" (every
+/// file parsed and reported); the removed-files loop under P dropped fails
+/// "only what moved".
+fn app_json_change_keeps_the_workspace_trees(mode: MemoryMode) {
+    let ws = base_ws();
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let newline = |ws: &Ws| {
+        let app = std::fs::read_to_string(ws.root.join("app.json")).unwrap();
+        std::fs::write(ws.root.join("app.json"), app + "\n").unwrap();
+    };
+    newline(&ws);
+    let r = refresh_and_compare(&mut s, &ws, "app.json newline");
+    assert_eq!(r.class, ChangeClass::Package);
+    assert_eq!((r.parsed, r.changed), (0, Vec::new()), "no file changed");
+    assert_eq!(r.resolved, 4, "every file is resolved again");
+    newline(&ws);
+    ws.edit("Callee.Codeunit.al", "exit(X);", "exit(X + 1);");
+    ws.remove("Sub.Codeunit.al");
+    let r = refresh_and_compare(&mut s, &ws, "app.json and two files");
+    assert_eq!(r.class, ChangeClass::Package);
+    assert_eq!(
+        (r.parsed, r.changed),
+        (
+            1,
+            vec![
+                "src/Callee.Codeunit.al".to_string(),
+                "src/Sub.Codeunit.al".to_string()
+            ]
+        ),
+        "only what moved"
+    );
 }
 
 /// The root `app.json` is a P input: any change rebuilds (A-S is taken
@@ -3355,8 +3720,14 @@ in_both_modes!(
     enum_extensibility_and_impls,
     dataset_property_of_an_unchanged_caller,
     package_change_rebuilds_and_roots_config_is_b,
+    a_dependency_expression_does_not_see_a_workspace_routine,
+    a_source_folder_routine_counts_for_a_dependency_expression,
+    an_app_above_the_workspace_is_read_on_every_build,
+    the_kept_expression_answer_follows_the_required_apps,
+    inherited_protected_vars_of_a_dependency_follow_the_package,
     coverage_config_and_nested_app_json_are_b,
     app_json_change_is_p,
+    app_json_change_keeps_the_workspace_trees,
     app_json_friend_reopens_an_internal_interface,
     abi_block_is_reused_while_its_inputs_hold,
     symbol_only_package_change_rebuilds_the_abi_block,

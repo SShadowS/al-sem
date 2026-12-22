@@ -292,7 +292,6 @@ pub fn check(descriptor: &InputDescriptor, opts: CheckOptions) -> Value {
         Ok(m) => m,
         Err(e) => return incomplete(format!("the published descriptor does not decode: {e}")),
     };
-    let single_app = descriptor.universe == "singleApp";
     let workspace = descriptor.workspace.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let observer = std::thread::Builder::new()
@@ -302,12 +301,7 @@ pub fn check(descriptor: &InputDescriptor, opts: CheckOptions) -> Value {
             let workspace = workspace.clone();
             move || {
                 std::thread::sleep(opts.delay);
-                let _ = tx.send(Manifest::check_against(
-                    &published,
-                    &workspace,
-                    single_app,
-                    opts.verify,
-                ));
+                let _ = tx.send(Manifest::check_against(&published, &workspace, opts.verify));
             }
         });
     if let Err(e) = observer {

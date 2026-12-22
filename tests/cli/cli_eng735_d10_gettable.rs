@@ -175,7 +175,9 @@ fn gettable_copies_and_a_receiver_that_may_write_keeps_the_key_unknown() {
             let rc = f["rootCause"].as_str().unwrap();
             let why = if rc.contains("cannot see which key") {
                 "key?"
-            } else if rc.contains("a field of the key the loop walks") {
+            } else if rc.contains("a field of the key the loop walks")
+                || rc.contains("a field of a key the loop may walk")
+            {
                 "key"
             } else {
                 "other"

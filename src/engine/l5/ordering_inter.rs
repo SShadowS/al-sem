@@ -1333,6 +1333,7 @@ mod tests {
             branch_always_terminates: None,
             branch_may_fall_through: fall_through,
             branch_terminates_by: None,
+            arm_of: None,
         }
     }
 

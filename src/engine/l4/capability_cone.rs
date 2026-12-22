@@ -35,7 +35,7 @@ use super::combined_graph::{CombinedGraph, TypedEdge, UncertaintyEdge, build_com
 use super::cone_census;
 use super::cone_derived::{
     ConeDerivedBuilder, ConeDerivedStore, ConeScope, DerivedFold, FoldedRow, MemberMode,
-    WitnessScope, fact_is_known_temp,
+    WitnessScope, fact_is_known_physical, fact_is_known_temp, write_op_bit,
 };
 use super::inherited_facts::{InheritedBuilder, InheritedFacts, InheritedRef};
 use super::param_guard::PlatformSites;
@@ -1774,7 +1774,17 @@ fn inherited_fact_key(f: &CapabilityFact) -> String {
         f.resource_kind,
         f.resource_id.as_deref().unwrap_or(""),
         f.confidence,
-        if fact_is_known_temp(f) { "kt" } else { "nt" }
+        if fact_is_known_temp(f) {
+            "kt"
+        } else if f.resource_id.is_none()
+            && write_op_bit(f.op).is_some()
+            && fact_is_known_physical(f)
+        {
+            // ENG-949: a sure write with no table to name, apart from one that may be temporary.
+            "np"
+        } else {
+            "nt"
+        }
     )
 }
 
@@ -3551,7 +3561,7 @@ pub(crate) fn site_reqs<'f>(
 /// Every routine's guard frame ([`super::param_guard`]), for the routines that
 /// have a usable guard parameter, over the typed graph's call edges; a site with none is a
 /// platform method only when `platform` holds it (ENG-137).
-fn guard_frames(
+pub(crate) fn guard_frames(
     g: &TypedEdgeGraph,
     routines: &[ModelRoutine],
     routines_by_id: &HashMap<&str, &ModelRoutine>,
@@ -9598,6 +9608,8 @@ mod scc_set_tests {
                 "physical_table_reads_of"
             } else if a.publishes_events_of(id) != b.publishes_events_of(id) {
                 "publishes_events_of"
+            } else if a.kinds_of(id) != b.kinds_of(id) {
+                "kinds_of"
             } else {
                 continue;
             };
@@ -9742,6 +9754,10 @@ mod scc_set_tests {
         let tmp = |op: &'static str, t: &str| temp_fact("X", op, t, "known", Some(true));
         let commit = fact("X", "commit", "transaction", None);
         let publish = |e: &str| fact("X", "publish", "event", Some(e));
+        let unnamed = |state: &'static str, temp: Option<bool>| CapabilityFact {
+            resource_id: None,
+            ..temp_fact("X", "insert", "t/A", state, temp)
+        };
         let pairs: Vec<(&str, Rows, Rows)> = vec![
             (
                 "flags_of",
@@ -9777,6 +9793,12 @@ mod scc_set_tests {
                 "publishes_events_of",
                 vec![("X", vec![publish("e/1")])],
                 vec![("X", vec![publish("e/2")])],
+            ),
+            // ENG-949: the same write on an unknown table, surely not temporary against not known.
+            (
+                "kinds_of",
+                vec![("X", vec![unnamed("known", Some(false))])],
+                vec![("X", vec![unnamed("unknown", None)])],
             ),
             (
                 "row ids",

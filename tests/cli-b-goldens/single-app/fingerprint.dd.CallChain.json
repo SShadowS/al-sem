@@ -1,13 +1,7 @@
 {
   "alsemVersion": "cli-fq-x-v1",
   "deterministic": true,
-  "diagnostics": [
-    {
-      "code": "DIAG-detect",
-      "message": "d43-event-ishandled-skip: conditionReferences substrate empty; dispatch-site detection limited",
-      "severity": "warning"
-    }
-  ],
+  "diagnostics": [],
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "fingerprint-query",
   "payload": {
