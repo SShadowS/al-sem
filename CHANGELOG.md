@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-454: privacy-scan reads file names and folders in text, and ratios as ratios)
+
+- `scripts/privacy-scan` judged a private path only as the path of an added file. It now refuses in
+  every scanned text line, commit message and CBOR string: the name of an `.al` file of the private
+  source or the released app, a private checkout folder (`checkout=` lines in the private
+  `paths.txt`), and anything below the pinned baseline's folder. That folder's own name, alone or
+  with `Cloud` or `Test`, may stay.
+- A ratio such as `x2.8` or `28 %` no longer reads as a count; a count beside one is still refused.
+- A line holding a form feed or a Unicode line separator was scanned only up to it. It is now
+  scanned whole.
+- The scan refuses to run (exit 2) when the path list has no `checkout=` line or one with an unknown
+  key, the released snapshot has no `.al` file, or a source folder cannot be read.
+
 ### Fixed (ENG-865: code after a `case` whose every branch leaves is unreachable)
 
 - After `case N of 0: exit; else exit; end;` nothing runs, but the code there read as

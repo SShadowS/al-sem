@@ -15,7 +15,10 @@ The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bd
   source  an added line holding a line of the private source, 40 characters or
           more after whitespace is collapsed (copied code; object and app names are
           allowed, so short lines never count)
-  path    a private source path (relative to its root) or a private `.al` file name
+  path    a private source path (relative to its root) or a private `.al` file name; and in
+          any scanned text (TLS-454) the name of an `.al` file of the private source or the
+          released snapshot, a private checkout folder (paths.txt), and anything below the
+          pinned baseline's folder (its name alone, or with Cloud or Test, may stay)
   name    an object name of the private source that the released snapshot does not
           have (unreleased work): the set difference of the two, whole identifier,
           case-insensitive
@@ -37,7 +40,10 @@ Every private name and path lives in the privacy folder, never in this public sc
   owners.txt    the names a count may not stand beside (at least one); an all-capitals
                 name matches in that case only, any other in any case
   paths.txt     `private=<folder>` (one or more) and `public=<folder>`: the private
-                source roots and the released snapshot, when the settings below are unset
+                source roots and the released snapshot, when the settings below are unset;
+                `checkout=<text>`: a folder name or path no text may hold (any case, written
+                with `/`, which matches a backslash too). At least one, or the scan refuses;
+                with no paths.txt at all the verdict line says they were not checked
 Lists hold one entry a line; `#` starts a comment line.
 
 Settings: ALSEM_PRIVACY_DIR (/work/.al-sem/privacy); ALSEM_PRIVACY_DO (the private
@@ -69,12 +75,15 @@ COUNT_WORD_RE = re.compile(
 # ...and a number left once the allowed forms are taken out (the owner allowed
 # ratios, seconds, sizes and edge counts or rates; ids are no counts).
 ALLOWED_NUM_RES = [
+    # Ratios: x0.93, 28 % (before the identifiers below, which would take `x2` out of x2.8).
+    # A decimal point only: `x2,12` and `12,28%` may be a count and a ratio.
+    re.compile(r'\bx\s?\d+(?:\.\d+)?\b', re.IGNORECASE),
+    re.compile(r'\d+(?:\.\d+)?\s*%'),
     re.compile(r'\b[0-9a-f]*[a-f][0-9a-f]*\b|\b[0-9a-f]{7,40}\b', re.IGNORECASE),  # commit hashes
     re.compile(r'\b[A-Za-z][A-Za-z0-9]*-\d+(?:/\d+)*\b'),  # card ids: TLS-405, ENG-743/744, q-ids
     re.compile(r'\b[A-Za-z_]+\d+[A-Za-z0-9_]*\b'),  # identifiers and ids: d43, G2, r4, v2
     re.compile(r'\b(?:unknown|edges?)\s+\d+(?:[.,]\d+)*\b', re.IGNORECASE),  # edge counts, word first
-    re.compile(r'\bx\s?\d+(?:[.,]\d+)*\b', re.IGNORECASE),  # ratios: x0.93
-    re.compile(r'\d+(?:[.,]\d+)*\s*(?:%|s|ms|us|min|mins|minutes?|seconds?|h|hours?|[KMGT]i?B|cores?|jobs?|threads?)\b',
+    re.compile(r'\d+(?:[.,]\d+)*\s*(?:s|ms|us|min|mins|minutes?|seconds?|h|hours?|[KMGT]i?B|cores?|jobs?|threads?)\b',
                re.IGNORECASE),
     re.compile(r'\d+(?:[.,]\d+)*\s*(?:unknown|edges?|resolved\w*|ambiguous\w*|dynamic\w*|catalog\w*|rate)\b',
                re.IGNORECASE),  # call-graph edge counts
@@ -83,6 +92,13 @@ ALLOWED_NUM_RES = [
     re.compile(r'\b0\.\d+\b'),  # rates
 ]
 NUM_RE = re.compile(r'\d')
+# ⟨TLS-454⟩ The pinned baseline's folder name may be public, alone or with Cloud or Test;
+# any file or folder below it may not (`Cloud\n"` in a string literal is no folder).
+BELOW_BASELINE_RE = re.compile(
+    r'cdo-baseline(?:/|\\(?![nrt]\b))+(?![/\\])'
+    r'(?:(?:Cloud|Test)(?:/|\\(?![nrt]\b))|(?!(?:Cloud|Test)(?![\w-]|\.\w)))[./\\*]*[\w-]',
+    re.IGNORECASE,
+)
 
 
 PRIVATE_GOLDENS = "tests/cli-output-goldens/cdo/"  # TLS-449: never in the repo
@@ -201,7 +217,7 @@ def norm(line):
 
 def al_files(root):
     out = []
-    for d, dirs, files in os.walk(root):
+    for d, dirs, files in os.walk(root, onerror=lambda e: die(f"cannot read {e.filename} ({e.strerror})")):
         dirs[:] = [x for x in dirs if x not in (".git", ".alpackages", ".snapshots")]
         for f in files:
             if f.lower().endswith(".al"):
@@ -258,10 +274,16 @@ def main(argv):
     partners = entries("partners.txt", "partner list")
     owners = entries("owners.txt", "owner list", at_least_one=True)
     # The private roots and the released snapshot: the settings, else paths.txt.
-    if os.environ.get("ALSEM_PRIVACY_DO") and os.environ.get("ALSEM_PRIVACY_CDO"):
+    if (os.environ.get("ALSEM_PRIVACY_DO") and os.environ.get("ALSEM_PRIVACY_CDO")
+            and not os.path.exists(os.path.join(pdir, "paths.txt"))):
         paths = []
     else:
         paths = entries("paths.txt", "path list", at_least_one=True)
+    checkouts = [l[len("checkout="):].strip() for l in paths if l.startswith("checkout=")]
+    if paths and (not checkouts or "" in checkouts):
+        die("no checkout= entry in paths.txt, or an empty one")
+    if not all(l.startswith(("private=", "public=", "checkout=")) for l in paths):
+        die("a line in paths.txt that is no private=, public= or checkout= entry")
     if os.environ.get("ALSEM_PRIVACY_DO"):
         dos = list(filter(None, os.environ["ALSEM_PRIVACY_DO"].split(":")))
     else:
@@ -305,6 +327,17 @@ def main(argv):
                 for n in sorted(unreleased)]
     partner_res = [re.compile(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])', re.IGNORECASE)
                    for n in partners]
+    # ⟨TLS-454⟩ `.al` file names and checkout folders as they may stand in a text line.
+    released = {os.path.basename(p).lower() for p in al_files(cdo)}
+    if not released:
+        die(f"no .al file under {cdo}")
+    file_names = do_names | released
+    # `_name_` is Markdown, and the `n` of an escaped `\n` before a name is no part of it.
+    start = r'(?:(?<![a-z0-9])|(?<=\\[nrt]))'
+    file_re = re.compile(start + '(?:' + "|".join(re.escape(n) for n in sorted(file_names)) + r')(?![a-z0-9])')
+    checkout_res = [re.compile(start + r'[/\\]+'.join(re.escape(s) for s in re.split(r'[/\\]+', n.lower()))
+                               + ('' if n[-1] in '/\\' else r'(?![a-z0-9])'))
+                    for n in checkouts]
 
     hits = []
 
@@ -333,6 +366,15 @@ def main(argv):
         for i, r in enumerate(partner_res):
             if r.search(text):
                 found.append(f"partner (partners.txt entry {i + 1})")
+                break
+        low = text.lower().replace("%20", " ").replace("\\ ", " ").replace("%2f", "/")
+        if ".al" in low and file_re.search(low):
+            found.append("path (names an .al file of the private source or the released app)")
+        if BELOW_BASELINE_RE.search(low):
+            found.append("path (a file or folder below the pinned baseline's)")
+        for i, r in enumerate(checkout_res):
+            if r.search(low):
+                found.append(f"path (a private checkout folder: checkout= entry {i + 1})")
                 break
         return found
 
@@ -449,7 +491,9 @@ def main(argv):
         # A file's header runs from its `diff ` line to its first `@@`; inside a hunk a line
         # `+++ x` is an ADDED line whose text starts `++ ` (sol r2), never a header.
         path, ln, block, in_hunk = None, 0, [], False
-        for line in out.splitlines():
+        # At `\n` only: splitlines also cuts at U+2028, a form feed and others, and what
+        # follows one inside an added line has no `+` and would go unscanned.
+        for line in out.split("\n"):
             if line.startswith("diff "):
                 in_hunk = False
             if line.startswith(("diff ", "@@")) or (line.startswith("+++ ") and not in_hunk):
@@ -479,6 +523,7 @@ def main(argv):
             print(f"privacy-scan: HIT {h}")
     # On the verdict line itself, so nobody reads "clean" as a partner check that never ran.
     unchecked = "" if partners else "; partner names NOT checked: partners.txt is empty"
+    unchecked += "" if checkouts else "; checkout folders NOT checked: no checkout= in paths.txt"
     if hits:
         print(f"privacy-scan: REFUSED ({len(seen)} hit(s) in {len(commits)} commit(s)); nothing may be pushed{unchecked}")
         return 1
