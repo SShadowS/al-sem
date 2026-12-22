@@ -87,13 +87,13 @@ pub fn may_co_execute(a: &OrderedOp, b: &OrderedOp) -> bool {
         return false;
     }
 
-    // (i) Mutual exclusion: divergent siblings both selector kinds.
-    if prefix_len < a_chain.len() && prefix_len < b_chain.len() {
-        let a_frame = &a_chain[prefix_len];
-        let b_frame = &b_chain[prefix_len];
-        if is_selector_kind(&a_frame.kind) && is_selector_kind(&b_frame.kind) {
-            return false;
-        }
+    // (i) Mutual exclusion: two arms of one `if` or `case` (ENG-935: not of two in a row, but for
+    // `#if` groups in a row, whose arms the walker chains: the frames do not hold their symbols, so
+    // `#if A` and `#if not A` would pair).
+    if let (Some(a_frame), Some(b_frame)) = (a_chain.get(prefix_len), b_chain.get(prefix_len))
+        && a_frame.is_other_arm_of(b_frame)
+    {
+        return false;
     }
 
     // (ii) The earlier op sits in an arm that always leaves and the later one does not: the run
@@ -274,6 +274,14 @@ mod tests {
             branch_always_terminates: None,
             branch_may_fall_through: fall_through,
             branch_terminates_by: None,
+            arm_of: None,
+        }
+    }
+
+    fn else_of(first_arm: i64, f: ScopeFrame) -> ScopeFrame {
+        ScopeFrame {
+            arm_of: Some(first_arm),
+            ..f
         }
     }
 
@@ -327,9 +335,20 @@ mod tests {
         let b = op(
             "b",
             3,
-            vec![root_frame(), frame(2, 0, "if-else", Some(true))],
+            vec![root_frame(), else_of(1, frame(2, 0, "if-else", Some(true)))],
         );
         assert!(!may_co_execute(&a, &b));
+    }
+
+    /// ENG-935: `if A then a; if B then b else c;`: with A and B true, a and b both run.
+    #[test]
+    fn two_statements_in_a_row_are_not_exclusive() {
+        let arm = |id| vec![root_frame(), frame(id, 0, "if-then", Some(true))];
+        let (a, b) = (op("a", 1, arm(1)), op("b", 2, arm(2)));
+        let or_else = else_of(2, frame(3, 0, "if-else", Some(true)));
+        let c = op("c", 3, vec![root_frame(), or_else]);
+        assert!(may_co_execute(&a, &b) && may_co_execute(&a, &c));
+        assert!(!may_co_execute(&b, &c));
     }
 
     /// ENG-909: hand-stated, the shifted frame tables of two bodies under one id.
@@ -403,7 +422,7 @@ mod tests {
         let b = op(
             "b",
             2,
-            vec![root_frame(), frame(2, 0, "if-else", Some(true))],
+            vec![root_frame(), else_of(1, frame(2, 0, "if-else", Some(true)))],
         );
         let c = op("c", 3, vec![root_frame()]);
         let d = op("d", 2, vec![root_frame()]);

@@ -1785,6 +1785,7 @@ impl<'a> CollidedRows<'a> {
                     if f.parent_frame_id >= 0 {
                         f.parent_frame_id += off;
                     }
+                    f.arm_of = f.arm_of.map(|id| id + off);
                     next = next.max(f.frame_id + 1);
                     table.push(f);
                 }
@@ -4794,6 +4795,7 @@ mod routine_order_frames_tests {
             branch_always_terminates: None,
             branch_may_fall_through: None,
             branch_terminates_by: None,
+            arm_of: None,
         };
         let ids = ["R0", "R1", "R2", "R3", "R4"];
         let frames = RoutineOrderFrames::from_entries(
@@ -6225,5 +6227,48 @@ mod collided_rows_order_tests {
             c.order(4, Some(o)).unwrap().dominates_success_return,
             "control: a single-row id keeps it"
         );
+    }
+
+    /// ENG-935: a row's `armOf` is shifted with its frame ids. Two rows of one id: the second
+    /// one's `else` names its own `if`'s first arm, not a frame of the first row.
+    #[test]
+    fn a_shifted_rows_else_names_its_own_first_arm() {
+        let src = r#"codeunit 50935 "E935 Rows"
+{
+#if A
+    procedure P(B: Boolean)
+    begin
+        while B do
+            Commit();
+    end;
+#else
+    procedure P(B: Boolean)
+    begin
+        if B then
+            Commit()
+        else
+            Commit();
+    end;
+#endif
+}
+"#;
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/T.al".to_string(), src.to_string())],
+            "22222222-0000-0000-0000-000000000935",
+        );
+        let c = CollidedRows::build(&m.workspace.routines);
+        assert_eq!(c.frames.len(), 1, "precondition: one collided id");
+        let table = c.frames.values().next().expect("its table");
+        let of_kind = |k: &str| {
+            let mut found = table.iter().filter(|f| f.kind == k);
+            (found.next().expect("a frame"), found.next().is_none())
+        };
+        let ((then_arm, one_then), (else_arm, one_else)) = (of_kind("if-then"), of_kind("if-else"));
+        assert!(one_then && one_else);
+        assert!(
+            then_arm.frame_id > 1,
+            "precondition: the second row is shifted"
+        );
+        assert_eq!(else_arm.arm_of, Some(then_arm.frame_id), "{table:?}");
     }
 }

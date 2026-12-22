@@ -279,6 +279,22 @@ fn assert_frame_table_wellformed(a: &RoutineOperationOrder) {
             }
             other => panic!("unexpected frame kind {other:?} on frame {}", f.frame_id),
         }
+
+        // ENG-935: `armOf` names an earlier arm beside this one, which is a first arm.
+        if let Some(first) = f.arm_of {
+            let first = frames[&first];
+            let first_kind = match f.kind.as_str() {
+                "if-else" => "if-then",
+                "case-branch" => "case-branch",
+                other => panic!("a {other} frame has no other arm: {f:?}"),
+            };
+            assert_eq!(first.kind, first_kind, "{f:?} / {first:?}");
+            assert_eq!(first.parent_frame_id, f.parent_frame_id);
+            assert!(
+                first.arm_of.is_none() && first.frame_id < f.frame_id,
+                "{f:?} / {first:?}"
+            );
+        }
     }
 
     // Every order referenced by a site resolves to a frame in the table.
@@ -522,6 +538,99 @@ fn pairs(a: &RoutineOperationOrder, first: u32, then: u32) -> bool {
     };
     let (x, y) = (op(first), op(then));
     ordered_before(&x, &y) && may_co_execute(&x, &y)
+}
+
+/// ENG-935: which writes run in one run, by line, for each way a first arm can look: an `if`
+/// after another, an empty then-arm, a lone statement, a `case` with only an `else`, two `case`s,
+/// and the code of one arm on both sides of an `if` that may `break` before the arm raises.
+#[test]
+fn only_the_arms_of_one_statement_are_exclusive() {
+    let src = "codeunit 50100 A
+{
+    procedure P(var Cust: Record Customer; b: Boolean; d: Boolean; n: Integer)
+    begin
+        if b then
+            Cust.Insert();
+        if d then
+            Cust.Modify()
+        else
+            Cust.Delete();
+        if b then begin end else
+            Cust.Modify();
+        case n of
+            else
+                Cust.Delete();
+        end;
+        case n of
+            1:
+                Cust.Insert();
+            2:
+                Cust.Modify();
+            else
+                Cust.Delete();
+        end;
+    end;
+
+    procedure Split(var Cust: Record Customer; b: Boolean; d: Boolean; i: Integer)
+    begin
+        for i := 1 to 3 do
+            if b then begin
+                if d then
+                    Cust.Insert();
+                if i = 2 then
+                    break;
+                Cust.Modify();
+                Error('x');
+            end;
+    end;
+
+    procedure Groups(var Cust: Record Customer; b: Boolean)
+    begin
+#if A
+        Cust.Insert();
+#endif
+#if not A
+        Cust.Modify();
+#endif
+        if b then
+            Cust.Delete();
+    end;
+}";
+    let a = analyze(src, "P");
+    assert_frame_table_wellformed(&a);
+    let exclusive = [(8, 10), (19, 21), (19, 23), (21, 23)];
+    let lines = [6, 8, 10, 12, 15, 19, 21, 23];
+    for (i, &x) in lines.iter().enumerate() {
+        for &y in &lines[i + 1..] {
+            assert_eq!(pairs(&a, x, y), !exclusive.contains(&(x, y)), "{x} {y}");
+        }
+    }
+    let named = |f: &&ScopeFrame| f.arm_of.is_some();
+    assert_eq!(
+        a.scope_frames.iter().filter(named).count(),
+        4,
+        "two `else`s (one after an empty first arm) and two case arms: {:?}",
+        a.scope_frames
+    );
+
+    // One loop, so `pairs` says no whatever the arms do (ENG-938): ask the arms alone.
+    let s = analyze(src, "Split");
+    assert_frame_table_wellformed(&s);
+    assert!(
+        s.scope_frames.iter().all(|f| f.arm_of.is_none()),
+        "no `if` of Split has a second arm: {:?}",
+        s.scope_frames
+    );
+    let frames = frame_map(&s);
+    let own = frames[&op_order_at_line(&s, 35, None).expect("the Modify").frame_id];
+    let around = frames[&own.parent_frame_id];
+    assert_eq!(around.kind, "if-then", "after the break, its own frame");
+
+    // `#if` groups in a row stay exclusive (no build has both), but not with a real `if`.
+    let g = analyze(src, "Groups");
+    assert_frame_table_wellformed(&g);
+    assert!(!pairs(&g, 43, 46));
+    assert!(pairs(&g, 43, 49) && pairs(&g, 46, 49));
 }
 
 /// ENG-841: [`crate::l2cc_oracles::EXIT_SPLITS`]. The Modify before the raise (line 9)
