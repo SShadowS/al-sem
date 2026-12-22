@@ -30,7 +30,7 @@
 //! `sig_fp`-hardcoded-`0` sites; since it had no live caller, it was deleted
 //! rather than migrated to [`crate::program::sig_fp::source_routine_node_id`].)
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use al_syntax::IdentifierFoldExt;
@@ -74,7 +74,7 @@ use crate::program::resolve::resolver::{
     resolve_member_with_args, resolve_object_run, table_procedure_routes,
 };
 use crate::snapshot::{
-    AppSetSnapshot, AppUnit, DependencySource, ParsedFile, ParsedUnit, SnapshotBuilder,
+    AppId, AppSetSnapshot, AppUnit, DependencySource, ParsedFile, ParsedUnit, SnapshotBuilder,
 };
 use std::sync::Arc;
 
@@ -5431,33 +5431,77 @@ impl ProgramContext {
         );
         self.dep_trees.get_or_init(|| {
             let _s = pt::span("preflight", "preflight.parse_dependency_bodies");
-            Arc::new(crate::program::dep_summary::parse_dep_bodies(&self.snap))
+            Arc::new(crate::program::dep_summary::parse_dep_bodies(
+                &self.snap,
+                |_| true,
+            ))
         });
     }
 
     /// ENG-312: what expressions outside routines may call. A build that reads no
     /// dependency tree (`Summary`: single-app, the LSP) has the workspace's expressions
-    /// alone, as it has no dependency call sites. Others read the dependencies' once per
-    /// tier: a name a dependency can see is in the tier, whatever workspace uses it.
+    /// alone, as it has no dependency call sites. Others keep the answer of the apps the
+    /// workspace requires with the dependency tier: AL has no circular dependencies, so a
+    /// required app cannot refer to the workspace. Every other loaded app may (a test app
+    /// does), so its expressions are read with the workspace's, on every build (ENG-915).
     #[must_use]
     pub(crate) fn expression_callers(&self) -> crate::program::expression_calls::ExpressionCallers {
-        use crate::program::expression_calls::{ExpressionCallers, expression_calls};
+        use crate::program::expression_calls::{
+            ExpressionCallers, KeptExpressionCalls, expression_calls,
+        };
         let _s = pt::span("resolve", "resolve.expression_callers");
-        let workspace = expression_calls(&self.graph, self.workspace_unit());
+        let (graph, workspace) = (&self.graph, self.primary_app_ref);
         // Never fill the cell from a build without trees: `Summary` and `OnDemand`
         // share their tier, and an empty answer would stay.
-        let dependencies = if self.profile.reads_dependency_trees() {
-            let cell = &self.dep_layer.dep_nodes.expression_calls;
-            Arc::clone(cell.get_or_init(|| {
-                self.ensure_dep_bodies();
-                let units = self.dep_bodies().unwrap_or_default();
-                Arc::new(expression_calls(&self.graph, units))
-            }))
-        } else {
-            Arc::default()
+        if !self.profile.reads_dependency_trees() {
+            return ExpressionCallers {
+                workspace: expression_calls(graph, self.workspace_unit(), None),
+                dependencies: Arc::default(),
+            };
+        }
+        // A dependency that is not loaded can only make an app count as an "other" one. So
+        // does an outdated package that still lists the workspace which now requires it.
+        let closure = |a| graph.topology.closure(a);
+        let required = closure(workspace);
+        let others: BTreeSet<AppRef> = (self.snap.apps.iter())
+            .filter_map(|u| graph.apps.find(&u.id))
+            .filter(|&a| a != workspace)
+            .filter(|&a| !required.contains(&a) || closure(a).contains(&workspace))
+            .collect();
+        let is_other = |app: &AppId| graph.apps.find(app).is_some_and(|a| others.contains(&a));
+        let read_required = || {
+            self.ensure_dep_bodies();
+            let units = self.dep_bodies().unwrap_or_default().iter();
+            let units = units.filter(|u| !is_other(&u.app));
+            Arc::new(expression_calls(graph, units, Some(workspace)))
         };
+        let kept =
+            (self.dep_layer.dep_nodes.expression_calls).get_or_init(|| KeptExpressionCalls {
+                calls: read_required(),
+                others: others.clone(),
+            });
+        // The same packages under another `app.json` may be required differently.
+        let dependencies = if kept.others == others {
+            Arc::clone(&kept.calls)
+        } else {
+            read_required()
+        };
+        let parsed;
+        let other_units = match self.dep_bodies() {
+            _ if others.is_empty() => &[][..],
+            Some(held) => held,
+            None => {
+                parsed = crate::program::dep_summary::parse_dep_bodies(&self.snap, is_other);
+                &parsed
+            }
+        };
+        let other_units = other_units.iter().filter(|u| is_other(&u.app));
         ExpressionCallers {
-            workspace,
+            workspace: expression_calls(
+                graph,
+                self.workspace_unit().iter().chain(other_units),
+                None,
+            ),
             dependencies,
         }
     }

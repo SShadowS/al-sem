@@ -41,7 +41,8 @@
 //! S parses them all again (`ProgramContext::ensure_dep_bodies`) because every
 //! dependency body is re-resolved; B parses none, except the files whose kept
 //! rows or routine ids miss in the model assembly (a demand expansion, the
-//! needs changing, the rows evicted), which parses exactly those. The trees
+//! needs changing, the rows evicted), which parses exactly those, and the loaded
+//! apps that may refer to the workspace (`ProgramContext::expression_callers`). The trees
 //! die with the revision's build context. Every answer is the same: a tree is
 //! `al_syntax::parse` of the file's text, and the text is the one the
 //! snapshot read from the acquired package image at the stamp the tier and the

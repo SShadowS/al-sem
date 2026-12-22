@@ -892,6 +892,7 @@ impl Updater {
             workspace: crate::program::expression_calls::expression_calls(
                 &new_graph,
                 std::slice::from_ref(&self.workspace),
+                None,
             ),
             dependencies: Arc::clone(&cur.expression_callers.dependencies),
         });
