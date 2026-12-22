@@ -396,6 +396,72 @@ fn a_case_arm_that_breaks_or_continues_before_it_raises_is_not_error_path() {
     }
 }
 
+/// ENG-841: an arm `begin Modify; if d then begin Insert; exit; end; Delete;
+/// Error; end`, as an `if` arm and as a `case` branch, outside any loop.
+pub const EXIT_BEFORE_RAISE: &str = "codeunit 50100 A\n{\n    procedure P(var Cust: Record Customer; b: Boolean; d: Boolean)\n    begin\n        if b then begin\n            Cust.Modify();\n            if d then begin\n                Cust.Insert();\n                exit;\n            end;\n            Cust.Delete();\n            Error('x');\n        end;\n        Cust.Find();\n        case true of\n            b:\n                begin\n                    Cust.Modify();\n                    if d then\n                        exit;\n                    Cust.Delete();\n                    Error('x');\n                end;\n        end;\n    end;\n}";
+
+/// ENG-841: the writes up to the `exit` (lines 6, 8, 18) run on a normal return:
+/// conditional. Only the Deletes (lines 11, 21) are on the way to the raise. The
+/// code after the arm (line 14) is conditional. Breaks: `leaves_routine` ignores
+/// the `exit` -> lines 6, 8 and 18 error-path; `raise_split` ignores it -> lines
+/// 11 and 21 conditional.
+#[test]
+fn an_exit_before_an_error_in_an_arm_is_not_error_path() {
+    let a = analyze(EXIT_BEFORE_RAISE, "P");
+    for (line, want) in [
+        (6, ControlContext::Conditional),
+        (8, ControlContext::Conditional),
+        (11, ControlContext::ErrorPath),
+        (14, ControlContext::Conditional),
+        (18, ControlContext::Conditional),
+        (21, ControlContext::ErrorPath),
+    ] {
+        let got = op_ctx_at_line(&a, line, None);
+        assert!(got.is(want), "line {line}: {got:?}");
+    }
+}
+
+/// ENG-841 (sol r1, Opus r1): an arm `if d then exit else Modify; Error`, and in a
+/// loop an arm `if d then break; Insert; if .. then exit; Delete; Error`, then a
+/// Find after the loop.
+pub const EXIT_SPLITS: &str = "codeunit 50100 A\n{\n    procedure P(var Cust: Record Customer; c: Boolean; d: Boolean; i: Integer)\n    begin\n        if c then begin\n            if d then\n                exit\n            else\n                Cust.Modify();\n            Error('x');\n        end;\n        for i := 1 to 3 do\n            if c then begin\n                if d then\n                    break;\n                Cust.Insert();\n                if i = 2 then\n                    exit;\n                Cust.Delete();\n                Error('x');\n            end;\n        Cust.Find();\n    end;\n}";
+
+/// ENG-841: the Modify (line 9) runs only when `d` is false, on the way to the
+/// raise: error-path. After the `break`, the Insert (line 16) may still end in the
+/// `exit`: loop-body; the Delete (line 19) may not: error-path. Breaks: no
+/// `raise_ahead` -> line 9 conditional; the rest after the `break` always
+/// error-path -> line 16.
+#[test]
+fn an_arm_is_error_path_exactly_where_every_run_goes_on_to_the_raise() {
+    let a = analyze(EXIT_SPLITS, "P");
+    for (line, want) in [
+        (9, ControlContext::ErrorPath),
+        (16, ControlContext::LoopBody),
+        (19, ControlContext::ErrorPath),
+    ] {
+        let got = op_ctx_at_line(&a, line, None);
+        assert!(got.is(want), "line {line}: {got:?}");
+    }
+}
+
+/// ENG-841: what follows a `case` whose every branch exits or raises (line 12) is
+/// unreachable in the arm. An arm on `not IsHandled` that may `exit` before it
+/// raises is guarded (line 16), and one on `IsHandled` guards what follows it
+/// (line 11 of the second source).
+#[test]
+fn an_exit_before_an_error_keeps_dead_code_and_is_handled_guards() {
+    let src = "codeunit 50100 A\n{\n    procedure P(var IsHandled: Boolean; var Cust: Record Customer; c: Boolean; d: Boolean; i: Integer)\n    begin\n        if c then begin\n            case i of\n                1:\n                    exit;\n                else\n                    Error('y');\n            end;\n            Cust.Modify();\n            Error('x');\n        end;\n        if not IsHandled then begin\n            Cust.Insert();\n            if d then\n                exit;\n            Error('x');\n        end;\n    end;\n}";
+    let a = analyze(src, "P");
+    let dead = op_ctx_at_line(&a, 12, None);
+    assert!(dead.is(ControlContext::Unreachable), "{dead:?}");
+    let body = op_ctx_at_line(&a, 16, None);
+    assert!(body.is(ControlContext::IsHandledGuarded), "{body:?}");
+
+    let src = "codeunit 50100 A\n{\n    procedure P(var IsHandled: Boolean; var Cust: Record Customer; c: Boolean)\n    begin\n        if IsHandled then begin\n            if c then\n                exit;\n            Error('x');\n        end;\n\n        Cust.Modify();\n    end;\n}";
+    let after = op_ctx_at_line(&analyze(src, "P"), 11, None);
+    assert!(after.is(ControlContext::IsHandledGuarded), "{after:?}");
+}
+
 // ===========================================================================
 // unreachable: bare Error() / exit
 // ===========================================================================

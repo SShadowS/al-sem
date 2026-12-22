@@ -263,8 +263,8 @@ fn walk_if_node(
     let guarded_ctx = max_ctx(ambient, ControlContext::IsHandledGuarded);
 
     // Special case: single-arm error-only guard → body error-path, cont unchanged
-    // (a raised error is no successful run). An arm that may also `exit` on the
-    // way is the caller's one may-exit rule (`walk_block`).
+    // (a raised error is no successful run). An arm that may `exit` on the way is
+    // not one (ENG-841): it takes the general path below.
     if !has_explicit_else(node) && then_leaves == Termination::Error {
         if let Some(then_body) = then_body {
             collect_node(then_body, ControlContext::ErrorPath, result);
@@ -395,18 +395,20 @@ fn walk_loop_node(node: &PCFNNode, ambient: ControlContext, result: &mut WalkRes
 // ============================================================================
 
 /// Collect branch body `body` at `ctx`; ENG-831: what runs only on the way to its
-/// raise, after the last `break`/`continue` ([`raise_split`]), is error-path, or
+/// raise, after the last `break`/`continue`/`exit` ([`raise_split`]), is error-path, or
 /// unreachable when no run gets there.
 fn collect_arm(body: &PCFNNode, ctx: ControlContext, result: &mut WalkResult) {
     match raise_split(body) {
         Some(s) => {
             collect_node(&s.pre, ctx, result);
-            let rest_ctx = if s.reached {
-                ControlContext::ErrorPath
+            if !s.reached {
+                collect_node(&s.rest, ControlContext::Unreachable, result);
+            } else if s.ends == Termination::Error {
+                collect_node(&s.rest, ControlContext::ErrorPath, result);
             } else {
-                ControlContext::Unreachable
-            };
-            collect_node(&s.rest, rest_ctx, result);
+                // After a `break` it may still `exit` before the raise.
+                collect_arm(&s.rest, ctx, result);
+            }
         }
         None => collect_node(body, ctx, result),
     }

@@ -88,7 +88,7 @@ pub fn branch_termination(node: &PCFNNode) -> Termination {
 fn statement_termination(node: &PCFNNode) -> Termination {
     match node.kind.as_str() {
         "exit" => Termination::Exit,
-        "error" => Termination::Error,
+        "error" | RAISE_AHEAD => Termination::Error,
         "block" => branch_termination(node),
         "if" => {
             // An `if` always terminates only when it has an explicit else AND both
@@ -137,7 +137,9 @@ fn statement_termination(node: &PCFNNode) -> Termination {
 /// `control_context::walk_block` (the code after it is at least
 /// `conditional`) and `operation_order::walk_block` (no later op dominates the
 /// success return). A new reader of the question must call it too, never
-/// re-derive it from [`branch_termination`].
+/// re-derive it from [`branch_termination`]. ("May a run `exit` before this arm's
+/// raise?" is another question, which counts only an `exit` some run reaches:
+/// [`leaves_routine`], [`raise_split`].)
 pub fn may_exit(node: &PCFNNode) -> bool {
     node.kind == "exit"
         || children_of(node).iter().any(may_exit)
@@ -190,35 +192,44 @@ pub fn reaching_in(stmts: &[PCFNNode], via: Via) -> Option<Vec<&PCFNNode>> {
     else {
         return Some(stmts);
     };
+    let k = up_to_last(&stmts[..=end], |o| match via {
+        Via::Falls => false,
+        Via::Continue => o.continues,
+        Via::Any => o.leaves_loop,
+    })?;
+    stmts.truncate(k);
+    Some(stmts)
+}
+
+/// How many of the sequence `stmts` run up to and with the last reached one whose
+/// outcomes `wanted` accepts; `None` when there is none.
+fn up_to_last(stmts: &[&PCFNNode], wanted: impl Fn(Outcomes) -> bool) -> Option<usize> {
     let mut last = None;
-    for (j, s) in stmts[..=end].iter().enumerate() {
+    for (j, s) in stmts.iter().enumerate() {
         let o = outcomes(s);
-        let leaves = match via {
-            Via::Falls => false,
-            Via::Continue => o.continues,
-            Via::Any => o.leaves_loop,
-        };
-        if leaves {
-            last = Some(j);
+        if wanted(o) {
+            last = Some(j + 1);
         }
         if !o.falls {
             break;
         }
     }
-    let k = last?;
-    stmts.truncate(k + 1);
-    Some(stmts)
+    last
 }
 
 /// ENG-831: how every run into branch body `node` ends: [`branch_termination`],
 /// but `Fallthrough` when some run may `break` or `continue` out of it first
 /// ([`reaching_stmts`]): that run leaves the loop, or goes on to its next pass,
-/// without leaving the routine. For "is the next statement reached", ask
-/// [`branch_termination`].
+/// without leaving the routine. ENG-841: and `Exit`, not `Error`, when some run
+/// may `exit` before the raise: every run leaves, not every one by the error. For
+/// "is the next statement reached", ask [`branch_termination`].
 pub fn leaves_routine(node: &PCFNNode) -> Termination {
-    match reaching_stmts(node, Via::Any) {
-        Some(_) => Termination::Fallthrough,
-        None => branch_termination(node),
+    if reaching_stmts(node, Via::Any).is_some() {
+        return Termination::Fallthrough;
+    }
+    match branch_termination(node) {
+        Termination::Error if outcomes(node).returns => Termination::Exit,
+        t => t,
     }
 }
 
@@ -230,14 +241,23 @@ pub fn else_leaves_routine(node: &PCFNNode) -> Termination {
 }
 
 /// ENG-831: the split of a block whose every run raises but one that may
-/// `break` or `continue` first ([`raise_split`]).
+/// `break`, `continue` or (ENG-841) `exit` first ([`raise_split`]).
 pub struct RaiseSplit {
-    /// The statements that may run on that way out ([`reaching_stmts`]).
+    /// The statements up to the last one that may `break` or `continue`; when none
+    /// may, up to the last one that may `exit`.
     pub pre: PCFNNode,
-    /// The rest: they run only on the way to the raise, or never (`reached`).
+    /// The rest: to read as an arm of its own, since after a `break` it may still
+    /// `exit` (`ends`).
     pub rest: PCFNNode,
+    /// [`leaves_routine`] of `rest`: `Error` when it runs only on the way to the raise.
+    pub ends: Termination,
     /// Some run reaches `rest`: the last statement of `pre` may fall through.
     pub reached: bool,
+    /// The arm may leave without leaving the routine (`break`, `continue`), but
+    /// `rest` never does: `rest` needs a scope frame of its own to say so. When only
+    /// an `exit` comes first, the arm's frame already never falls through, and a
+    /// second frame would part `rest` from the code before it.
+    pub own_frame: bool,
 }
 
 /// ENG-831: block `node` split as [`RaiseSplit`] says (nested blocks opened).
@@ -247,27 +267,94 @@ pub fn raise_split(node: &PCFNNode) -> Option<RaiseSplit> {
         return None;
     }
     let stmts = flat(children_of(node));
-    let k = reaching_stmts(node, Via::Any)?.len();
+    let loop_cut = up_to_last(&stmts, |o| o.leaves_loop);
+    let k = loop_cut.or_else(|| up_to_last(&stmts, |o| o.returns))?;
     if k == stmts.len() {
         return None;
     }
-    let part = |s: &[&PCFNNode]| PCFNNode {
-        kind: node.kind.clone(),
+    let part = |s: &[&PCFNNode]| plain("block", s.iter().map(|&x| x.clone()).collect(), node);
+    let mut pre = part(&stmts[..k]);
+    let rest = part(&stmts[k..]);
+    let ends = leaves_routine(&rest);
+    if ends == Termination::Error
+        && let Some(last) = pre.children.as_mut().and_then(|c| c.last_mut())
+    {
+        raise_ahead(last);
+    }
+    // A raise that is only ahead ([`RAISE_AHEAD`]) is the outer arm's, in its own frame.
+    let own_frame = loop_cut.is_some() && terminates(arm_termination(&rest));
+    Some(RaiseSplit {
+        pre,
+        rest,
+        ends,
+        reached: outcomes(stmts[k - 1]).falls,
+        own_frame,
+    })
+}
+
+/// A node of `kind` with `children` and no facts, at `at`'s source range.
+fn plain(kind: &str, children: Vec<PCFNNode>, at: &PCFNNode) -> PCFNNode {
+    PCFNNode {
+        kind: kind.to_string(),
         operation_id: None,
         callsite_id: None,
         condition_guard: None,
         condition_leaves: None,
-        children: Some(s.iter().map(|&x| x.clone()).collect()),
+        children: Some(children),
         else_children: None,
         rare: None,
-        source_range: node.source_range,
+        source_range: at.source_range,
         flow: None,
+    }
+}
+
+/// ENG-841: the kind of the mark [`raise_split`] puts at the end of each arm of
+/// `pre`'s last statement: a run that falls out of that arm goes on to the raise.
+/// It ends a block as an `error` does, but is no code: it has no ids, no walker
+/// orders or collects it, and it never leaves [`RaiseSplit`].
+const RAISE_AHEAD: &str = "raise-ahead";
+
+/// Put a [`RAISE_AHEAD`] at the end of each arm of `stmt` (an `if` or a `case`): in
+/// `if d then exit else Modify(); Error('x')`, the `Modify` runs only on the way
+/// to the raise, and the arms' own rules then say so. A loop is left alone: a
+/// later pass of it may still `exit`.
+fn raise_ahead(stmt: &mut PCFNNode) {
+    let mark = |arm: &mut PCFNNode| {
+        let mut stmts: Vec<_> = flat(std::slice::from_ref(arm))
+            .into_iter()
+            .cloned()
+            .collect();
+        stmts.push(plain(RAISE_AHEAD, vec![], arm));
+        *arm = plain("block", stmts, arm);
     };
-    Some(RaiseSplit {
-        pre: part(&stmts[..k]),
-        rest: part(&stmts[k..]),
-        reached: outcomes(stmts[k - 1]).falls,
-    })
+    let first = |v: &mut Option<Vec<PCFNNode>>| {
+        if let Some(arm) = v.as_mut().and_then(|v| v.first_mut()) {
+            mark(arm);
+        }
+    };
+    match stmt.kind.as_str() {
+        "if" => {
+            first(&mut stmt.children);
+            first(&mut stmt.else_children);
+        }
+        "case" => {
+            for branch in stmt.children.iter_mut().flatten() {
+                first(&mut branch.children);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// [`leaves_routine`] of `arm` by its own code alone, without a [`RAISE_AHEAD`]: what
+/// its scope frame says about the arm.
+pub fn arm_termination(arm: &PCFNNode) -> Termination {
+    match children_of(arm).split_last() {
+        Some((mark, own)) if mark.kind == RAISE_AHEAD => {
+            leaves_routine(&plain("block", own.to_vec(), arm))
+        }
+        _ => leaves_routine(arm),
+    }
 }
 
 /// How control can leave a CFN subtree (ENG-80, spec §4.3). A sequence goes on only
@@ -328,7 +415,7 @@ pub(crate) fn outcomes(node: &PCFNNode) -> Outcomes {
         o
     };
     match node.kind.as_str() {
-        "error" => only(|o| o.raises = true),
+        "error" | RAISE_AHEAD => only(|o| o.raises = true),
         "exit" => only(|o| o.returns = true),
         "break" => only(|o| o.leaves_loop = true),
         "continue" => only(|o| {
@@ -515,6 +602,29 @@ mod tests {
             .map(|x| x.kind.as_str())
             .collect();
         assert_eq!(rest, ["op", "error"]);
+        // ENG-841: `a; if c then exit; b; Error`: every run leaves the routine, one of them
+        // without raising, and only `b; Error` is the way to the raise. An `exit` in an inner
+        // loop leaves the routine too; one after a raise is none. With a `break` after the
+        // `exit`, the split comes after the `break`. Breaks: `leaves_routine` ignores `returns`
+        // -> Error; `raise_split` ignores it -> no split.
+        let exit_if = || n("if", vec![block(vec![n("exit", vec![])])]);
+        let in_loop = n("while", vec![block(vec![exit_if()])]);
+        for (what, e) in [("if", exit_if()), ("inner loop", in_loop)] {
+            let arm = block(vec![op("a"), e, op("b"), err()]);
+            assert_eq!(branch_termination(&arm), Termination::Error, "{what}");
+            assert_eq!(leaves_routine(&arm), Termination::Exit, "{what}");
+            let s = raise_split(&arm).expect("split");
+            assert!(s.reached, "{what}");
+            assert_eq!(children_of(&s.pre).len(), 2, "{what}");
+            assert_eq!(children_of(&s.rest).len(), 2, "{what}");
+        }
+        let dead = block(vec![err(), exit_if()]);
+        assert_eq!(leaves_routine(&dead), Termination::Error);
+        assert!(raise_split(&dead).is_none());
+        let brk = n("if", vec![block(vec![n("break", vec![])])]);
+        let arm = block(vec![exit_if(), op("a"), brk, op("b"), err()]);
+        assert_eq!(leaves_routine(&arm), Termination::Fallthrough);
+        assert_eq!(children_of(&raise_split(&arm).expect("split").pre).len(), 3);
         // An arm with no raise reaches whole, an empty one too, on every run.
         for via in [Via::Falls, Via::Continue, Via::Any] {
             let one = block(vec![op("a")]);

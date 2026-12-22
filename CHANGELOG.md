@@ -17,6 +17,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pre-submit record names the phase, a full gate's record too. `scripts/land` does not
   ask for it.
 
+### Fixed (ENG-841: a write before an `exit` no longer reads as error-only because the arm ends in a raise)
+
+- In `if B then begin Modify(); if D then exit; Delete(); Error('x'); end`, every run into the
+  arm leaves the routine, but the run through the `exit` leaves it normally. The whole arm read
+  as "always raises", so `Modify()` counted as error-only, and findings on it could be hidden.
+- Now only what runs on the way to the raise is error-only: here `Delete()`. In
+  `if D then exit else Modify(); Error('x')` that is the `Modify()` too. The same after a
+  `break` or `continue` in a loop arm (ENG-831), which may still `exit` before it raises.
+- An operation before the `exit` still pairs with the raise after it, so a web request
+  followed by an error is reported as before.
+- No finding and no fingerprint moved on the live private workspace or the pinned baseline
+  workspace, at either scope.
+- `alsem impact` summaries: schema 25. Code that no run reaches in such an arm no longer
+  counts.
+
 ### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
 
 - land listed each branch's changed files through a process substitution and then ran
