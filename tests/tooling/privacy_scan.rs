@@ -42,7 +42,7 @@ impl Fixture {
         write(
             &root.join("privacy/paths.txt"),
             &format!(
-                "private={}\nprivate={}\npublic={}\n",
+                "private={}\nprivate={}\npublic={}\ncheckout=Old.Support/Cloud\ncheckout=Git/OWN/\n",
                 root.join("do1").display(),
                 root.join("do2").display(),
                 root.join("cdo").display()
@@ -62,6 +62,10 @@ impl Fixture {
         write(
             &root.join("cdo/Posting.Codeunit.al"),
             "codeunit 50100 \"Released Posting\"\n{\n}\n",
+        );
+        write(
+            &root.join("cdo/Shown Card.Page.al"),
+            "page 50101 Shown\n{\n}\n",
         );
         write(&repo.join("README.txt"), "start\n");
         crate::git::run(&repo, &["init", "-q", "-b", "master"]);
@@ -325,6 +329,123 @@ fn each_rule_hits_and_its_near_miss_passes() {
                 "{label}: {text}"
             );
         }
+    }
+}
+
+/// ⟨TLS-454⟩ One line of text each: a path or file name written in it, and the ratios a
+/// count rule must not read as counts. `rule` is empty for a clean line.
+#[test]
+fn paths_and_ratios_in_a_text_line() {
+    let names = "path (names an .al file";
+    let below = "path (a file or folder below";
+    let checkout = "path (a private checkout folder";
+    let cases = [
+        // An .al file of the private source (either root) or of the released app.
+        ("see Hidden.Table.al", names),
+        ("see src/x/posting.codeunit.al:12.", names),
+        ("a loop at `Shown Card.Page.al:7`", names),
+        ("a loop at _Hidden.Table.al_", names),
+        ("write(\"\\nHidden.Table.al\")", names),
+        ("a loop at src%2FShown%20Card.Page.al", names),
+        ("cat Shown\\ Card.Page.al", names),
+        // Somebody else's file, and a longer name that only ends the same way.
+        ("see SalesPost.Codeunit.al:12", ""),
+        ("see MyPosting.Codeunit.al:12", ""),
+        // The pinned baseline: its folder name, alone or with Cloud or Test, and no more.
+        // `@` stands for the name: written out, these lines would be hits of their own when a
+        // landing merges a branch forked before them.
+        ("run on DO-@", ""),
+        ("run on U:/Git/DO-@/Cloud.", ""),
+        ("run on `U:\\Git\\DO-@\\Test`, twice", ""),
+        ("run on DO-@/Cloud/ now", ""),
+        ("write(\"run on DO-@/Cloud\\n\")", ""),
+        ("write(\"run on DO-@\\n\")", ""),
+        ("run on DO-@%2FCloud%2Fsrc", below),
+        ("run on DO-@/Cloud/src", below),
+        ("run on /src/@/Cloud/src", below),
+        ("run on DO-@\\Test\\.alpackages", below),
+        ("run on DO-@/Other", below),
+        ("run on DO-@/Cloud-old", below),
+        ("run on DO-@/Cloud/-scratch", below),
+        ("run on DO-@/Cloud/**/x", below),
+        // An odd line break inside one added line hides nothing.
+        ("note\rsee Hidden.Table.al", names),
+        ("note\u{c}see Hidden.Table.al", names),
+        // Any listed checkout folder, with either slash.
+        ("run on u:\\git\\old.support\\cloud", checkout),
+        ("run on /src/Git/OWN/Cloud", checkout),
+        ("write(\"\\nOld.Support%2FCloud\")", checkout),
+        ("run on Git/OWN-next", ""),
+        // A share or a ratio is no count; a count beside one still is.
+        ("28 % of the findings on OWN", ""),
+        ("28% of the findings on OWN", ""),
+        ("x2.8 the findings on OWN", ""),
+        ("28 % of the 12 findings on OWN", "count ("),
+        ("x2.8 the findings on OWN, 12 now", "count ("),
+        ("findings on OWN (ratio,count): x2.8,12", "count ("),
+        ("x2,12 findings on OWN", "count ("),
+        ("findings on OWN (count,share): 12,28%", "count ("),
+        ("d43 on OWN: 12.5 findings a day", "count ("),
+    ];
+    let mut wrong = Vec::new();
+    for (line, rule) in cases {
+        let line = line.replace('@', "cdo-baseline");
+        let f = Fixture::new();
+        f.commit(&[("n.md", format!("{line}\n").as_bytes())], "c");
+        let (code, text) = f.scan(&[]);
+        let hit = rule.is_empty() || text.contains(&format!("n.md:1: {rule}"));
+        if code != Some(i32::from(!rule.is_empty())) || !hit {
+            wrong.push(format!("WRONG {line}: {text}"));
+        }
+        assert!(!text.contains("checkout folders NOT checked"), "{text}");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ⟨TLS-454⟩ A path list with no `checkout=` line, or an empty one, is refused, and so is a
+/// released snapshot with no .al file; with no path list at all the verdict line says what
+/// was not checked.
+#[test]
+fn a_missing_checkout_list_or_released_file_is_never_silent() {
+    let f = Fixture::new();
+    f.commit(&[("n.md", b"run on Git/OWN/Cloud\n")], "c");
+    let empty = f.root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let (code, text) = f.scan(&[("ALSEM_PRIVACY_CDO", empty.to_str().unwrap())]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no .al file"), "{text}");
+    for list in ["public=x\n", "public=x\ncheckout=\n"] {
+        write(&f.root.join("privacy/paths.txt"), list);
+        let (code, text) = f.scan(&[]);
+        assert_eq!(code, Some(2), "{list:?}: {text}");
+        assert!(text.contains("no checkout= entry"), "{list:?}: {text}");
+    }
+    // A misspelt key beside a good entry.
+    write(
+        &f.root.join("privacy/paths.txt"),
+        "public=x\ncheckout=a/\nchekout=b/\n",
+    );
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(2), "{text}");
+    std::fs::remove_file(f.root.join("privacy/paths.txt")).unwrap();
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("checkout folders NOT checked"), "{text}");
+}
+
+/// ⟨TLS-454⟩ The text rules also judge a commit message and an added file's own name.
+#[test]
+fn a_released_file_name_in_a_message_or_as_a_file_is_a_hit() {
+    let rule = "path (names an .al file";
+    for (file, message) in [
+        ("a.txt", "see Shown Card.Page.al:7"),
+        ("notes/Shown Card.Page.al", "c"),
+    ] {
+        let f = Fixture::new();
+        f.commit(&[(file, b"")], message);
+        let (code, text) = f.scan(&[]);
+        assert_eq!(code, Some(1), "{file}: {text}");
+        assert!(text.contains(rule), "{file}: {text}");
     }
 }
 
@@ -779,7 +900,7 @@ fn paths_txt_and_do_ws_name_the_private_roots() {
     write(
         &f.root.join("privacy/paths.txt"),
         &format!(
-            "private={}\npublic={}\n",
+            "private={}\npublic={}\ncheckout=Git/OWN/\n",
             f.root.join("do1").display(),
             f.root.join("cdo").display()
         ),
@@ -794,7 +915,10 @@ fn paths_txt_and_do_ws_name_the_private_roots() {
     // No public= line: refused.
     write(
         &f.root.join("privacy/paths.txt"),
-        &format!("private={}\n", f.root.join("do1").display()),
+        &format!(
+            "private={}\ncheckout=Git/OWN/\n",
+            f.root.join("do1").display()
+        ),
     );
     let (code, text) = f.scan(&unset);
     assert_eq!(code, Some(2), "{text}");
