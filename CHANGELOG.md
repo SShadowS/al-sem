@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-474: build-host serves its waiters in arrival order)
+
+- `scripts/build-host run`: the CDO slot and the run places on server1 went to whichever waiter asked
+  first after a release, so a run could reach its wait limit while later ones went in. Waiters now
+  have tickets and are served in order of arrival. A dead waiter holds up nobody, and one that gives
+  up and asks again within a minute keeps its place.
+- `scripts/build-host status` names who holds the slot and the places, and the waiters in order.
+- A copy of the script from before this change takes no ticket and can still go first.
+
 ### Changed (TLS-454: privacy-scan reads file names and folders in text, and ratios as ratios)
 
 - `scripts/privacy-scan` judged a private path only as the path of an added file. It now refuses in
