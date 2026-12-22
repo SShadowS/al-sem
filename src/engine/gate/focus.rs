@@ -193,16 +193,24 @@ impl FocusStatement {
                     thousands(*total),
                     if *total == 1 { "" } else { "s" }
                 );
+                // Two ids can share a number (`d10-key-unknown`): only the first registered one
+                // prints as the bare number.
+                let registry = registered_detectors();
+                let number = |id: &str| id.split('-').next().unwrap_or(id).to_string();
+                let short = |id: &str| {
+                    let n = number(id);
+                    match registry.iter().find(|d| number(&d.name) == n) {
+                        Some(first) if first.name != id => id.to_string(),
+                        _ => n,
+                    }
+                };
                 let groups: Vec<String> = Concern::ALL
                     .into_iter()
                     .filter_map(|c| {
                         let parts: Vec<String> = by_detector
                             .iter()
                             .filter(|h| h.concern == c)
-                            .map(|h| {
-                                let short = h.detector.split('-').next().unwrap_or(&h.detector);
-                                format!("{short} {}", thousands(h.count))
-                            })
+                            .map(|h| format!("{} {}", short(&h.detector), thousands(h.count)))
                             .collect();
                         (!parts.is_empty()).then(|| format!("{}: {}", c.as_str(), parts.join(", ")))
                     })
@@ -360,6 +368,21 @@ mod tests {
         );
     }
 
+    /// ENG-833: two ids with one number stay apart in the line.
+    #[test]
+    fn a_second_id_with_the_same_number_prints_in_full() {
+        let mut kept = vec![
+            summary("d10-self-modifying-loop", "fp-a"),
+            summary("d10-key-unknown", "fp-b"),
+        ];
+        let st = apply_focus(&mut kept, |s| &s.detector, &[Concern::Performance]);
+        let line = st.line();
+        assert!(
+            line.ends_with("2 findings (behaviour: d10 1, d10-key-unknown 1)"),
+            "{line}"
+        );
+    }
+
     /// A detector the registry does not know is kept, never hidden or counted.
     ///
     /// Mutation (2026-11-20): the `_ => true` arm split into `Some(_) => true,
@@ -449,8 +472,10 @@ mod tests {
             ("d69", P),
             ("d70", M),
             ("d66", M),
+            // d10-key-unknown (ENG-833)
+            ("d10", B),
         ];
-        assert_eq!(table.len(), 59);
+        assert_eq!(table.len(), 60);
         let registry = registered_detectors();
         assert_eq!(registry.len(), table.len(), "detector count");
         for d in &registry {

@@ -526,7 +526,7 @@ const WAVE_A: &[Smoke] = &[
     Smoke {
         fixture: "ws-d10-self-mod",
         wave: "R4-A",
-        detectors: &["d10-self-modifying-loop"],
+        detectors: &["d10-self-modifying-loop", "d10-key-unknown"],
         ported: true,
         corpus_dir: None,
     },

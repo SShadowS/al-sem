@@ -1077,7 +1077,7 @@ inventoried)`. The counts include every temp class and unresolved-table operatio
   key-relevant (not exhaustive): Get <g> (primary key), SetCurrentKey <k>, SetRange/SetFilter on key fields …
     [Get] at <file>:<line> in Table "CDO Document Template Line"::…
 ```
-The transitive count and the `Get` at `:1162` are c30's (the fact check's sample); the site counts are not in the
+The transitive count and the place of the `Get` are c30's (the fact check's sample); the site counts are not in the
 round-1 answer and stay symbolic until §9.3 is built; the by-op counts add up to the site total.
 A **workspace site** is an operation on this table in a workspace routine's own body; a
 **dependency site** is one in a dependency routine the workspace reaches (astra: a workspace

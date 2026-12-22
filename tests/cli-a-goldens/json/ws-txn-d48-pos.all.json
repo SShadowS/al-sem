@@ -452,6 +452,12 @@
           "detector": "d66-hard-coded-related-value",
           "findingsEmitted": 0,
           "skipped": {}
+        },
+        {
+          "candidatesConsidered": 5,
+          "detector": "d10-key-unknown",
+          "findingsEmitted": 0,
+          "skipped": {}
         }
       ],
       "encryptedPackages": [],

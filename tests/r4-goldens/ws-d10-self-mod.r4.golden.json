@@ -1,12 +1,13 @@
 {
   "fixtureName": "ws-d10-self-mod",
   "detectors": [
-    "d10-self-modifying-loop"
+    "d10-self-modifying-loop",
+    "d10-key-unknown"
   ],
   "findingCount": 1,
   "findings": [
     {
-      "detector": "d10-self-modifying-loop",
+      "detector": "d10-key-unknown",
       "id": "d10/11111111-0000-0000-0000-00000000d10a:Codeunit:50110#b9f1025f25ce20d9a93c9d76ceea306147d0ba8c85eea2a697cf6eda5402f74c/11111111-0000-0000-0000-00000000d10a:Codeunit:50110#b9f1025f25ce20d9a93c9d76ceea306147d0ba8c85eea2a697cf6eda5402f74c/op1",
       "rootCauseKey": "d10/11111111-0000-0000-0000-00000000d10a:Codeunit:50110#b9f1025f25ce20d9a93c9d76ceea306147d0ba8c85eea2a697cf6eda5402f74c/11111111-0000-0000-0000-00000000d10a:Codeunit:50110#b9f1025f25ce20d9a93c9d76ceea306147d0ba8c85eea2a697cf6eda5402f74c/op1",
       "title": "Self-modifying loop",
@@ -78,7 +79,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "7c595f265e9e5568"
+      "fingerprint": "2ae9f6cf45a2bb83"
     }
   ]
 }

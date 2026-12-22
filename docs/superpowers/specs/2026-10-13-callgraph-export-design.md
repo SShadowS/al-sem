@@ -1012,8 +1012,8 @@ Answers to section 15 and the decisions the build took:
 - **Measured on DO** (the day-to-day checkout, release-fast `alsem`, 2026-10-13, dev
   machine; 10 apps with embedded source plus the symbol-only `Application`): 10.4 s
   cold / 9.2 s warm wall, 2.13 GB peak working set, 24.0 MB of JSONL; nodes
-  46 % methods, 45 % triggers, 9 % objects, plus 10 hubs, and 79,860 edges after
-  pruning; no universal-hub caller; coverage contract holds. Dependency bodies:
+  46 % methods, 45 % triggers, 9 % objects, plus the hubs; after pruning
+  no universal-hub caller; coverage contract holds. Dependency bodies:
   no `unknown`, 0.2 % `honestDynamic`. The unpruned counts were not
   measured.
 
