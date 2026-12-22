@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   few findings in Microsoft's Base Application go from the default id to `d10-writes-unseen`: the
   field they named is not in the key walked, and the table's subscribers are not visible.
 
+### Fixed (ENG-361: d1's note on a keyed read of a setup table)
+
+- **`d1-db-op-in-loop`'s note on a `Get` with a key from a setup table is right now.** It said that
+  the round trip happens at most once. It is one per different key, as measured on Business Central
+  28.4 on Linux (5,000 Gets over 20 keys: 20 SQL statements). The severity stays `info`.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**
