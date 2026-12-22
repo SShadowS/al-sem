@@ -346,6 +346,103 @@ fn prove_follows_the_loaded_subscribers_its_assumption_names() {
     assert!(labels("Codeunit \"C Opener\"::GoCommits", "may-commit").is_null());
 }
 
+/// ENG-876: the assumption line under a `no` names what the routine's call opens. A `StrMenu` opens
+/// no page and raises no event, so nothing rests on it; a report run is no page.
+///
+/// Discrimination: every window-opening call counted as a page -> the `StrMenu` and the report
+/// rows fail; a report without a request page read as one with it -> the `Quiet` row fails.
+#[test]
+fn a_menu_or_a_report_is_not_a_page_opened() {
+    let t = workspace();
+    std::fs::write(
+        t.path().join("src/Windows.al"),
+        r#"report 50190 "R Windows"
+{
+}
+
+codeunit 50191 "C Windows"
+{
+    procedure Menu()
+    begin
+        if StrMenu('A,B') = 1 then;
+    end;
+
+    procedure Rep()
+    begin
+        Report.Run(Report::"R Windows");
+    end;
+
+    procedure Quiet()
+    begin
+        Report.Run(Report::"R Windows", false);
+    end;
+
+    procedure Both()
+    begin
+        if StrMenu('A,B') = 1 then;
+        Page.Run(Page::"P Menu");
+    end;
+}
+
+page 50192 "P Menu" { }
+
+codeunit 50193 "C Arms"
+{
+#if MENU
+    procedure Arms()
+    begin
+        if StrMenu('A,B') = 1 then;
+    end;
+#else
+    procedure Arms()
+    begin
+        Page.Run(Page::"P Menu");
+    end;
+#endif
+}
+"#,
+    )
+    .unwrap();
+    let prove = |routine: &str, format: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .args(["prove", t.path().to_str().unwrap()])
+            .args([routine, "may-commit"])
+            .args(["--format", format])
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let page = "1 page opened (what a user then does on it is not followed)";
+    let report = "1 report run (what a user then does on a request page is not followed)";
+    let both = serde_json::json!(["loaded-subscribers", "page-user-actions-not-followed"]);
+    for (routine, words, labels) in [
+        ("C Windows::Menu", None, serde_json::Value::Null),
+        ("C Windows::Rep", Some(report), both.clone()),
+        (
+            "C Windows::Quiet",
+            Some("1 report run"),
+            serde_json::json!(["loaded-subscribers"]),
+        ),
+        ("C Windows::Both", Some(page), both.clone()),
+        // One routine, two `#if` arms: the arm that opens a page counts.
+        ("C Arms::Arms", Some(page), both),
+    ] {
+        let no = prove(routine, "human");
+        assert!(no.contains("answer: no"), "{no}");
+        for w in [page, report] {
+            assert_eq!(no.contains(w), words == Some(w), "{routine}: {no}");
+        }
+        assert!(no.contains(words.unwrap_or("answer")), "{routine}: {no}");
+        let v: serde_json::Value = serde_json::from_str(&prove(routine, "json")).unwrap();
+        assert_eq!(
+            v["payload"]["result"]["assumptions"], labels,
+            "{routine}: {v}"
+        );
+    }
+}
+
 /// Cross-app `commit-between`: DEPENDENCY code opens the page, whose calls the model does not
 /// keep. The workspace subscriber of its `OnQueryClosePageEvent` may still run twice: never `no`.
 ///

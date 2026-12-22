@@ -1462,6 +1462,9 @@ pub struct DigestEffectFull {
     /// same write in a CALLER's frame (G25). Not serialized.
     pub origin_operation_ids: Vec<String>,
     pub effect_is_kt: bool,
+    /// ENG-876: what a `UI_WINDOW_OPEN` row's call opens; `None` where its site is not known (a
+    /// boundary group), and off such a row. Not serialized.
+    pub(crate) window: Option<crate::engine::l5::ui_call::WindowCall>,
     /// G23: unreachable from the root once literal Boolean arguments are
     /// followed ([`crate::engine::l5::literal_reach`]); a MAY question does not
     /// count it. Not serialized.
@@ -1715,6 +1718,8 @@ pub struct DigestEffects {
     /// (`ResolvedCalls::background_starts`): a `BACKGROUND_TASK` row at a start
     /// names the codeunit it starts (detail `starts`).
     pub background_starts: Arc<HashMap<String, crate::program::model::calls::BackgroundStart>>,
+    /// ENG-876: the window-opening calls the rows of `entries` name, by call-site id.
+    pub(crate) window_calls: Arc<HashMap<String, crate::engine::l5::ui_call::WindowCall>>,
     /// The files the parser lost code in, to name beside a `source-lost`
     /// coverage reason (`LostCode::named`).
     pub lost_code: Option<Arc<str>>,
@@ -2387,6 +2392,14 @@ impl<'t> FinishCx<'t> {
         drop(unresolved_span);
         read.into_iter()
             .map(|(entries, unresolved)| DigestEffects {
+                window_calls: Arc::new(crate::engine::l5::ui_call::window_calls_of(
+                    entries
+                        .iter()
+                        .flat_map(|e: &DigestEntryResult| &e.effects)
+                        .filter(|e| e.effect_type == "UI_WINDOW_OPEN" && !e.boundary_group)
+                        .filter_map(|e| e.evidence_callsite_id.as_deref()),
+                    self.model,
+                )),
                 entries,
                 unresolved,
                 coverage: Arc::clone(&tree.coverage),
@@ -3150,6 +3163,7 @@ pub fn run_digest_query_full_from_entries(
     let (spans, touched) = (&changed.spans, &changed.touched);
     let mut query_diagnostics: Vec<DigestQueryDiagnostic> = Vec::new();
     let background_starts = Arc::clone(&effects.background_starts);
+    let window_calls = Arc::clone(&effects.window_calls);
     let lost_code = effects.lost_code.clone();
 
     // Coverage map
@@ -3478,6 +3492,11 @@ pub fn run_digest_query_full_from_entries(
                     own_path: eff.own_path.take(),
                     origin_operation_ids: eff.origin_operation_ids.clone(),
                     effect_is_kt: is_known_temp_state(eff.temp_state.as_ref()),
+                    window: eff
+                        .evidence_callsite_id
+                        .as_ref()
+                        .filter(|_| eff.effect_type == "UI_WINDOW_OPEN" && !eff.boundary_group)
+                        .and_then(|cs| window_calls.get(cs).copied()),
                     literal_unreachable: eff.literal_unreachable,
                     flow_notes: eff.flow_notes.take(),
                     crossing: eff.crossing.clone(),
@@ -6657,6 +6676,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,

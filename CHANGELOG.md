@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
+
+- **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**
+  (ENG-873). `Rec.Insert(); R();`, where only a subscriber of the table's `OnAfterInsertEvent`
+  writes, is now `yes`. A subscriber of another field's validate event, or one that exits at once
+  on a temporary record or on `RunTrigger` false where the caller proves that, does not count.
+  A temporary XmlPort import that raises the event counts too. The evidence names the record
+  operation that raises it. Dependency code that makes the call is not covered yet (ENG-927).
+- **Page runs that only may show a page are marked so** (ENG-869): each of several lookup pages of
+  `Page.Run(0, Rec)`, and a part whose `Visible` a page extension's `modify()` writes. Their
+  triggers and their events carry the mark that a part naming several pages has (`alsem graph`:
+  `ambiguousDispatch`, confidence `OverApprox`, on the run edge too). A page that each of the
+  lookup pages shows stays certain.
+- **A lookup page with no trigger of its own was missing from the call graph** when another
+  lookup page has one, and so were its parts: `callers-have-pending-writes` could say `no`
+  although a part writes (ENG-869).
+- **`prove` counted a `StrMenu` and a report run as "1 page opened"** (ENG-876). A `StrMenu` opens
+  no page, so an answer no longer rests on it (the labels `loaded-subscribers` and
+  `page-user-actions-not-followed` go where nothing else gives them); a report run has its own words, and
+  one that provably shows no request page has no user-action label.
+- On the pinned baseline workspace no finding and no `alsem graph` edge changes: it has no page run
+  of the ENG-869 kind. The fixtures show the changes. Its `prove` answers were not compared.
+
 ### Changed (TLS-454: privacy-scan reads file names and folders in text, and ratios as ratios)
 
 - `scripts/privacy-scan` judged a private path only as the path of an added file. It now refuses in

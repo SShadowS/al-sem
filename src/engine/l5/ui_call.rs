@@ -37,6 +37,32 @@ pub(crate) enum RequestPage {
     Off,
 }
 
+/// ENG-876: [`window_call`] of each of `sites` (call-site ids, `{routine id}/cs{N}`; the `#if`
+/// arms of one routine have ids of their own) in `model`.
+pub(crate) fn window_calls_of<'a>(
+    sites: impl Iterator<Item = &'a str>,
+    model: &crate::program::model::workspace::Model,
+) -> std::collections::HashMap<String, WindowCall> {
+    let sites: std::collections::HashSet<&str> = sites.collect();
+    // Only the routines that hold one: the model has every routine of every loaded app.
+    let holders: std::collections::HashSet<&str> = sites
+        .iter()
+        .filter_map(|s| Some(s.rsplit_once("/cs")?.0))
+        .collect();
+    if holders.is_empty() {
+        return Default::default();
+    }
+    model
+        .workspace
+        .routines
+        .iter()
+        .filter(|r| holders.contains(r.id.as_str()))
+        .flat_map(|r| r.call_sites.iter().map(move |cs| (r, cs)))
+        .filter(|(_, cs)| sites.contains(cs.id.as_str()))
+        .filter_map(|(r, cs)| Some((cs.id.clone(), window_call(cs, r)?)))
+        .collect()
+}
+
 /// The kind of the window-opening call `cs` in `routine`, matched as the cone's
 /// ui-window-open family matches it; `None` for any other call.
 pub(crate) fn window_call(cs: &PCallSite, routine: &ModelRoutine) -> Option<WindowCall> {

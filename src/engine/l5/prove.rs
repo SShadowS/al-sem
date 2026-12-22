@@ -240,8 +240,12 @@ pub(crate) struct EventsRaised {
     pub table_events: bool,
     /// Live explicit event publications.
     pub publications: usize,
-    /// Live page opens (the platform page events).
+    /// Live page opens (the platform page events), and window-opening calls whose kind is not known.
     pub pages: usize,
+    /// ENG-876: live report runs.
+    pub reports: usize,
+    /// Those of them that show, or may show, a request page.
+    pub request_pages: usize,
     /// ENG-06: a record operation that may hold any table, kept closed because
     /// no loaded table could run anything there
     /// (`UnresolvedCone::any_table_loaded_only`): its triggers too are the
@@ -281,6 +285,14 @@ impl EventsRaised {
                 if self.pages == 1 { "it" } else { "them" }
             ));
         }
+        if self.reports > 0 {
+            let runs = plural(self.reports, "report run", "report runs");
+            parts.push(if self.request_pages > 0 {
+                format!("{runs} (what a user then does on a request page is not followed)")
+            } else {
+                runs
+            });
+        }
         parts.join(", ")
     }
 }
@@ -303,8 +315,10 @@ impl ProveObligations {
     /// [`PAGE_USER_ACTIONS`] exactly where the text says it
     /// ([`EventsRaised::words`]). Empty when it assumes nothing.
     fn assumption_labels(&self) -> Vec<&'static str> {
-        let page =
-            self.relies_on_loaded_subscribers && self.events_raised.is_some_and(|e| e.pages > 0);
+        let page = self.relies_on_loaded_subscribers
+            && self
+                .events_raised
+                .is_some_and(|e| e.pages + e.request_pages > 0);
         self.assumption()
             .into_iter()
             .chain(page.then_some(PAGE_USER_ACTIONS))
@@ -341,22 +355,35 @@ fn events_raised(
     entry: &DigestEntryFull,
     cone: ConeEvents,
 ) -> Option<EventsRaised> {
-    let live = |ty: &str| {
+    use crate::engine::l5::ui_call::{RequestPage, WindowCall};
+    let live = |ty: &'static str| {
         entry
             .effects
             .iter()
-            .filter(|e| !e.literal_unreachable && e.effect_type == ty)
+            .filter(move |e| !e.literal_unreachable && e.effect_type == ty)
+    };
+    // ENG-876: a `StrMenu` opens no page: it raises no event.
+    let windows = |report: bool| {
+        live("UI_WINDOW_OPEN")
+            .filter(|e| e.window != Some(WindowCall::StrMenu))
+            .filter(|e| matches!(e.window, Some(WindowCall::Report(_))) == report)
             .count()
     };
     debug_assert_eq!(SUBSCRIBABLE_EFFECTS, ["EVENT_PUBLISH", "UI_WINDOW_OPEN"]);
     let raised = EventsRaised {
         table_events: cone.fires_table_events,
-        publications: live("EVENT_PUBLISH"),
-        pages: live("UI_WINDOW_OPEN"),
+        publications: live("EVENT_PUBLISH").count(),
+        pages: windows(false),
+        reports: windows(true),
+        request_pages: live("UI_WINDOW_OPEN")
+            .filter(|e| matches!(e.window, Some(WindowCall::Report(p)) if p != RequestPage::Off))
+            .count(),
         any_table_ops: cone.any_table_loaded_only,
     };
     (result.answer == ProveAnswer::No
-        && (raised.table_events || raised.any_table_ops || raised.publications + raised.pages > 0))
+        && (raised.table_events
+            || raised.any_table_ops
+            || raised.publications + raised.pages + raised.reports > 0))
         .then_some(raised)
 }
 
@@ -5897,6 +5924,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -5973,6 +6001,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: dead,
             crossing: None,
             flow_notes: None,
@@ -6161,6 +6190,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6227,6 +6257,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6365,6 +6396,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6420,6 +6452,7 @@ mod tests {
             own_path: None,
             origin_operation_ids: vec![],
             effect_is_kt: false,
+            window: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,

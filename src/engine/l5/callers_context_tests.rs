@@ -548,6 +548,171 @@ fn a_write_in_a_run_pages_event_subscriber_is_pending_at_a_later_call() {
     assert_ne!(answer(&v), "yes", "no run raises it: {v:#}");
 }
 
+/// ENG-873: C's record operation raises a table event whose subscriber writes a second table, then
+/// C calls R. C's own record is temporary, so only the subscriber's write can pend. A subscriber
+/// that the operation proves to exit at once, or of another field's event, writes nothing here.
+///
+/// Discrimination: the model's table-event edges not read -> each `yes` row fails; the graph's
+/// publisher step taken for `tableEvent` sites instead -> each `no` row fails; an XmlPort
+/// import's operation not read at the import -> the last row fails.
+#[test]
+fn a_write_in_a_table_events_subscriber_is_pending_at_a_later_call() {
+    let table = "table 50126 \"Pw Two\"\n{\n    fields\n    {\n        field(1; A; Code[20]) { }\n        \
+                 field(2; B; Code[20]) { }\n    }\n}\n";
+    let sub = |event: &str, field: &str, first: &str| {
+        let run = if field.is_empty() {
+            "RunTrigger: Boolean"
+        } else {
+            "CurrFieldNo: Integer"
+        };
+        cu(
+            50125,
+            "Pw Subs",
+            &format!(
+                "    [EventSubscriber(ObjectType::Table, Database::\"Pw Two\", '{event}', '{field}', false, \
+                 false)]\n    local procedure H(var Rec: Record \"Pw Two\"; {run})\n    var\n        \
+                 Other: Record \"Pw Rec\";\n    begin\n{first}        Other.Modify();\n    end;\n"
+            ),
+        )
+    };
+    let port = "xmlport 50127 \"Pw Port\"\n{\n    schema\n    {\n        textelement(Root)\n        {\n            \
+                tableelement(Two; \"Pw Two\")\n            {\n                UseTemporary = true;\n                \
+                fieldelement(A; Two.A) { }\n            }\n        }\n    }\n}\n";
+    let c = |op: &str| {
+        cu(
+            50110,
+            "C1",
+            &format!(
+                "    local procedure P()\n    var\n        InS: InStream;\n        Two: Record \"Pw Two\" temporary;\n        \
+                 Target: Codeunit \"Pw Target\";\n    begin\n        {op};\n        Target.R();\n    end;\n"
+            ),
+        )
+    };
+    let temp = "        if Rec.IsTemporary() then\n            exit;\n";
+    let run = "        if not RunTrigger then\n            exit;\n";
+    for (event, field, first, op, want) in [
+        ("OnAfterInsertEvent", "", "", "Two.Insert()", true),
+        ("OnAfterInsertEvent", "", temp, "Two.Insert()", false),
+        ("OnAfterInsertEvent", "", run, "Two.Insert(true)", true),
+        ("OnAfterInsertEvent", "", run, "Two.Insert(false)", false),
+        ("OnAfterValidateEvent", "A", "", "Two.Validate(A)", true),
+        ("OnAfterValidateEvent", "B", "", "Two.Validate(A)", false),
+        (
+            "OnAfterInsertEvent",
+            "",
+            "",
+            "Xmlport.Import(Xmlport::\"Pw Port\", InS)",
+            true,
+        ),
+    ] {
+        let v = pending(&[
+            ("Two.al", table),
+            ("X.al", port),
+            ("S.al", &sub(event, field, first)),
+            ("C.al", &c(op)),
+        ]);
+        let what = format!("{event} {field} {op}: {v:#}");
+        assert_eq!(answer(&v) == "yes", want, "{what}");
+        assert!(want || answer(&v) == "no", "{what}");
+        let named = v.to_string().contains("by a subscriber of the table event");
+        assert_eq!(named, want && op.starts_with("Two."), "{what}");
+    }
+}
+
+/// ENG-873: two operations raise table events whose subscribers write different tables; the
+/// evidence names the one that writes the table it reports.
+///
+/// Discrimination: any operation whose subscriber writes taken -> the first one is named.
+#[test]
+fn the_evidence_names_the_operation_that_writes_the_reported_table() {
+    let line = |first: &str, second: &str| {
+        let v = pending(&[
+            (
+                "Two.al",
+                "table 50126 \"Pw Two\"\n{\n    fields\n    {\n        field(1; A; Code[20]) { }\n    }\n}\n\
+                 table 50129 \"Pw Three\"\n{\n    fields\n    {\n        field(1; A; Code[20]) { }\n    }\n}\n",
+            ),
+            (
+                "S.al",
+                &cu(
+                    50125,
+                    "Pw Subs",
+                    "    [EventSubscriber(ObjectType::Table, Database::\"Pw Two\", 'OnAfterInsertEvent', '', \
+                     false, false)]\n    local procedure H()\n    var\n        Other: Record \"Pw Rec\";\n    \
+                     begin\n        Other.Modify();\n    end;\n\n    [EventSubscriber(ObjectType::Table, \
+                     Database::\"Pw Two\", 'OnAfterModifyEvent', '', false, false)]\n    local procedure M()\n    \
+                     var\n        Other: Record \"Pw Three\";\n    begin\n        Other.Modify();\n    end;\n",
+                ),
+            ),
+            (
+                "C.al",
+                &cu(
+                    50110,
+                    "C1",
+                    &format!(
+                        "    local procedure P()\n    var\n        Two: Record \"Pw Two\" temporary;\n        \
+                         Target: Codeunit \"Pw Target\";\n    begin\n        Two.{first}();\n        \
+                         Two.{second}();\n        Target.R();\n    end;\n"
+                    ),
+                ),
+            ),
+        ])
+        .to_string();
+        let at = v
+            .find(" by a subscriber of the table event that ")
+            .unwrap_or_else(|| panic!("{v}"));
+        let table = &v[v[..at].rfind("a write on ").expect("the table")..at];
+        let table = if table.contains("Pw Rec") {
+            "Insert"
+        } else {
+            "Modify"
+        };
+        assert!(
+            v[at..].starts_with(&format!(
+                " by a subscriber of the table event that {table} "
+            )),
+            "{v}"
+        );
+    };
+    line("Insert", "Modify");
+    line("Modify", "Insert");
+}
+
+/// ENG-869: `Page.RunModal(0, Rec)` may show either lookup page. The first has an empty trigger;
+/// the second has none, but shows a part whose trigger writes, and then C calls R.
+///
+/// Discrimination: a lookup page without a trigger not kept as a host beside one that has a
+/// trigger -> `no`.
+#[test]
+fn a_write_in_a_part_of_the_second_lookup_page_is_pending_at_a_later_call() {
+    let v = pending(&[
+        (
+            "T.al",
+            "table 50126 \"Pw Two\"\n{\n    LookupPageId = \"Pw A\";\n    fields\n    {\n        \
+             field(1; A; Code[20]) { }\n    }\n}\ntableextension 50128 \"Pw TX\" extends \"Pw Two\"\n{\n    \
+             LookupPageId = \"Pw B\";\n}\n",
+        ),
+        (
+            "P.al",
+            "page 50130 \"Pw A\"\n{\n    trigger OnOpenPage()\n    begin\n    end;\n}\npage 50131 \"Pw B\"\n{\n    \
+             layout\n    {\n        area(Content)\n        {\n            part(P; \"Pw Part\") { }\n        }\n    \
+             }\n}\npage 50132 \"Pw Part\"\n{\n    trigger OnOpenPage()\n    var\n        Other: Record \"Pw Rec\";\n    \
+             begin\n        Other.Modify();\n    end;\n}\n",
+        ),
+        (
+            "C.al",
+            &cu(
+                50110,
+                "C1",
+                "    local procedure P()\n    var\n        Two: Record \"Pw Two\" temporary;\n        \
+                 Target: Codeunit \"Pw Target\";\n    begin\n        Page.RunModal(0, Two);\n        \
+                 Target.R();\n    end;\n",
+            ),
+        ),
+    ]);
+    assert_eq!(answer(&v), "yes", "{v:#}");
+}
+
 // ---------------------------------------------------------------------------
 // callers-intercept-errors
 // ---------------------------------------------------------------------------
