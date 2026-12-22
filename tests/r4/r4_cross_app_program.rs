@@ -768,8 +768,7 @@ fn shared_subscribers_workspace(dir: &Path) {
 /// be a dependency's; the scope filter then dropped the finding (some were lost on CDO and
 /// DO for OnRegisterManualSetup).
 ///
-/// Discrimination (2026-10-06): making `d44::anchor_subscriber` return the first
-/// subscriber drops the finding (`left: 0`); restored, it passes.
+/// Since ENG-757 each workspace subscriber has its own finding; here there is one.
 #[test]
 fn d44_anchors_on_the_workspace_subscriber() {
     use al_sem::engine::l5::detectors::registered_detectors;
@@ -1027,6 +1026,20 @@ fn transitive_dep_write_workspace(dir: &Path) {
     );
 }
 
+/// How many overlaps d44 reports on `dir`, whose events each have two workspace subscribers: one
+/// finding at each (ENG-757), showing the calls to the table for both.
+fn d44_overlaps(dir: &Path) -> usize {
+    use al_sem::engine::l5::detectors::registered_detectors;
+    use al_sem::engine::l5::finding::project_r4_findings_cross_app;
+    let names = vec!["d44-event-multi-subscriber-overlap".to_string()];
+    let p = project_r4_findings_cross_app(dir, &registered_detectors(), "x", &names);
+    for s in p.findings.iter().flat_map(|f| &f.evidence_path) {
+        assert!(!s.note.contains("not found"), "{:#?}", p.findings);
+    }
+    assert_eq!(p.finding_count % 2, 0, "{:#?}", p.findings);
+    p.finding_count / 2
+}
+
 /// [`transitive_dep_write_workspace`] with the dependency's `Dep A` / `Dep B`
 /// codeunit sources given.
 fn transitive_dep_write_workspace_with(dir: &Path, dep_a: &str, dep_b: &str) {
@@ -1078,13 +1091,9 @@ fn transitive_dep_write_workspace_with(dir: &Path, dep_a: &str, dep_b: &str) {
 /// `graph.typed_edges` there fails this test (`left: 0`); restored, it passes.
 #[test]
 fn a_dependency_internal_edge_reaches_the_cone() {
-    use al_sem::engine::l5::detectors::registered_detectors;
-    use al_sem::engine::l5::finding::project_r4_findings_cross_app;
     let dir = tempfile::tempdir().unwrap();
     transitive_dep_write_workspace(dir.path());
-    let names = vec!["d44-event-multi-subscriber-overlap".to_string()];
-    let p = project_r4_findings_cross_app(dir.path(), &registered_detectors(), "x", &names);
-    assert_eq!(p.finding_count, 1, "{:#?}", p.findings);
+    assert_eq!(d44_overlaps(dir.path()), 1);
 }
 
 /// A workspace subscriber of a dependency event writes `Ws Log`.
@@ -1315,8 +1324,6 @@ fn d3_skips_what_setloadfields_cannot_help() {
 /// `table-method` (`left: 1`); restored, it passes.
 #[test]
 fn a_dependency_write_to_a_temporary_argument_is_not_physical() {
-    use al_sem::engine::l5::detectors::registered_detectors;
-    use al_sem::engine::l5::finding::project_r4_findings_cross_app;
     let run2 = |decl: &str, call: &str| {
         format!(
             "codeunit 50181 \"Dep A\"\n{{\n    procedure Run2()\n    var\n        B: Codeunit \"Dep B\";\n        Buf: Record {decl};\n    begin\n        {call};\n    end;\n}}\n"
@@ -1347,12 +1354,10 @@ fn a_dependency_write_to_a_temporary_argument_is_not_physical() {
             1,
         ),
     ];
-    let names = vec!["d44-event-multi-subscriber-overlap".to_string()];
     for (name, a, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         transitive_dep_write_workspace_with(dir.path(), &a, b);
-        let p = project_r4_findings_cross_app(dir.path(), &registered_detectors(), "x", &names);
-        assert_eq!(p.finding_count, expected, "case {name}: {:#?}", p.findings);
+        assert_eq!(d44_overlaps(dir.path()), expected, "case {name}");
     }
 }
 
@@ -1376,8 +1381,6 @@ fn a_dependency_write_to_a_temporary_argument_is_not_physical() {
 /// not counted as writing its argument in `guard_frames` (`cleared`).
 #[test]
 fn a_dependency_write_behind_a_false_literal_is_not_reached() {
-    use al_sem::engine::l5::detectors::registered_detectors;
-    use al_sem::engine::l5::finding::project_r4_findings_cross_app;
     let run2 = |call: &str| {
         format!(
             "codeunit 50181 \"Dep A\"\n{{\n    procedure Run2()\n    var\n        B: Codeunit \"Dep B\";\n        Flag: Boolean;\n    begin\n        Flag := false;\n        {call};\n    end;\n}}\n"
@@ -1394,12 +1397,10 @@ fn a_dependency_write_behind_a_false_literal_is_not_reached() {
         ("nested-loop-guard", "B.IsAny()", 0),
         ("variable", "B.GetState(Flag)", 1),
     ];
-    let names = vec!["d44-event-multi-subscriber-overlap".to_string()];
     for (name, call, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         transitive_dep_write_workspace_with(dir.path(), &run2(call), b);
-        let p = project_r4_findings_cross_app(dir.path(), &registered_detectors(), "x", &names);
-        assert_eq!(p.finding_count, expected, "case {name}: {:#?}", p.findings);
+        assert_eq!(d44_overlaps(dir.path()), expected, "case {name}");
     }
 }
 
@@ -1553,13 +1554,6 @@ const DEP2_GUID: &str = "dddd4444-0000-0000-0000-0000000000a7";
 /// (`left: 0`); injecting none also fails both; restored, both pass.
 #[test]
 fn the_cone_follows_every_dependency_call() {
-    use al_sem::engine::l5::detectors::registered_detectors;
-    use al_sem::engine::l5::finding::project_r4_findings_cross_app;
-    let names = vec!["d44-event-multi-subscriber-overlap".to_string()];
-    let count = |dir: &Path| {
-        project_r4_findings_cross_app(dir, &registered_detectors(), "x", &names).finding_count
-    };
-
     let dir = tempfile::tempdir().unwrap();
     transitive_dep_write_workspace_with(
         dir.path(),
@@ -1567,7 +1561,7 @@ fn the_cone_follows_every_dependency_call() {
         "codeunit 50182 \"Dep B\"\n{\n    trigger OnRun()\n    var\n        Log: Record \"Dep Log\";\n    begin\n        Log.Insert();\n    end;\n}\n",
     );
     let mut wrong: Vec<String> = Vec::new();
-    let n = count(dir.path());
+    let n = d44_overlaps(dir.path());
     if n != 1 {
         wrong.push(format!("codeunit-run: {n}"));
     }
@@ -1617,7 +1611,7 @@ fn the_cone_follows_every_dependency_call() {
         ],
         "",
     );
-    let n = count(dir.path());
+    let n = d44_overlaps(dir.path());
     if n != 1 {
         wrong.push(format!("cross-dependency: {n}"));
     }
@@ -1676,9 +1670,6 @@ fn event_temp_workspace(dir: &Path, buf: &str, access: &str, sub_body: &str) {
 /// `public-publisher`; restored, all pass.
 #[test]
 fn a_local_event_raised_with_temporary_records_has_temporary_subscribers() {
-    use al_sem::engine::l5::detectors::registered_detectors;
-    use al_sem::engine::l5::finding::project_r4_findings_cross_app;
-    let names = vec!["d44-event-multi-subscriber-overlap".to_string()];
     let cases = [
         (
             "local-temp",
@@ -1713,8 +1704,7 @@ fn a_local_event_raised_with_temporary_records_has_temporary_subscribers() {
     for (name, buf, access, body, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         event_temp_workspace(dir.path(), buf, access, body);
-        let n = project_r4_findings_cross_app(dir.path(), &registered_detectors(), "x", &names)
-            .finding_count;
+        let n = d44_overlaps(dir.path());
         if n != expected {
             wrong.push(format!("{name}: {n} (want {expected})"));
         }

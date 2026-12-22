@@ -13,3 +13,6 @@ the bytes the test's own command printed from `alsem` built from the ENG-241 wor
 
 Edited by hand 2026-12-22 (ENG-746): d43 is opt-in, so its statistics row left `degraded-analyze.merged.golden`
 and its warning line left `policy-diagnostics-out.merged.golden`. Nothing else moved.
+
+Edited by hand 2026-12-22 (ENG-757): d44 is opt-in, so its statistics row left `degraded-analyze.merged.golden`.
+Nothing else moved.

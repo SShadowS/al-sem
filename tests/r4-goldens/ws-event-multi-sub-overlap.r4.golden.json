@@ -3,14 +3,14 @@
   "detectors": [
     "d44-event-multi-subscriber-overlap"
   ],
-  "findingCount": 1,
+  "findingCount": 2,
   "findings": [
     {
       "detector": "d44-event-multi-subscriber-overlap",
-      "id": "d44/22222222-2222-2222-2222-222222222222/Codeunit/50000/event/onafterpost|22222222-2222-2222-2222-222222222222/table/50100",
-      "rootCauseKey": "d44/22222222-2222-2222-2222-222222222222/Codeunit/50000/event/onafterpost|22222222-2222-2222-2222-222222222222/table/50100",
+      "id": "d44/22222222-2222-2222-2222-222222222222/Codeunit/50000/event/onafterpost|22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab",
+      "rootCauseKey": "d44/22222222-2222-2222-2222-222222222222/Codeunit/50000/event/onafterpost|22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab",
       "title": "Multiple event subscribers write the same table",
-      "rootCause": "2 subscribers of event 22222222-2222-2222-2222-222222222222/Codeunit/50000/event/onafterpost write table 22222222-2222-2222-2222-222222222222/table/50100 (ops: modify)",
+      "rootCause": "On event OnAfterPost of Codeunit \"Publisher\", 2 subscribers write the same table, and AL does not define which of them runs first: HandleAfterPost1 in Codeunit \"Sub1\", HandleAfterPost2 in Codeunit \"Sub2\". Widget: HandleAfterPost1 in Codeunit \"Sub1\" (modify), HandleAfterPost2 in Codeunit \"Sub2\" (modify).",
       "severity": "medium",
       "confidence": {
         "level": "likely",
@@ -41,7 +41,23 @@
             "enclosingRoutineId": "22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab",
             "syntaxKind": "procedure"
           },
-          "note": "writes table 22222222-2222-2222-2222-222222222222/table/50100"
+          "note": "HandleAfterPost1 in Codeunit \"Sub1\" writes Widget (modify)"
+        },
+        {
+          "routineId": "22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Sub1.al",
+            "range": {
+              "startLine": 5,
+              "startColumn": 8,
+              "endLine": 5,
+              "endColumn": 22
+            },
+            "enclosingRoutineId": "22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab",
+            "syntaxKind": "call_expression"
+          },
+          "note": "HandleAfterPost1 in Codeunit \"Sub1\": HandleAfterPost1 in Codeunit \"Sub1\" modifies Widget",
+          "operationId": "22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab/op0"
         },
         {
           "routineId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
@@ -56,7 +72,23 @@
             "enclosingRoutineId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
             "syntaxKind": "procedure"
           },
-          "note": "writes table 22222222-2222-2222-2222-222222222222/table/50100"
+          "note": "HandleAfterPost2 in Codeunit \"Sub2\" writes Widget (modify)"
+        },
+        {
+          "routineId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Sub2.al",
+            "range": {
+              "startLine": 5,
+              "startColumn": 8,
+              "endLine": 5,
+              "endColumn": 23
+            },
+            "enclosingRoutineId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
+            "syntaxKind": "call_expression"
+          },
+          "note": "HandleAfterPost2 in Codeunit \"Sub2\": HandleAfterPost2 in Codeunit \"Sub2\" modifies Widget",
+          "operationId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a/op0"
         }
       ],
       "affectedObjects": [],
@@ -74,7 +106,111 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "efb684043c55a3a1",
+      "fingerprint": "668777175a05080b",
+      "eventKind": "integration"
+    },
+    {
+      "detector": "d44-event-multi-subscriber-overlap",
+      "id": "d44/22222222-2222-2222-2222-222222222222/Codeunit/50000/event/onafterpost|22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
+      "rootCauseKey": "d44/22222222-2222-2222-2222-222222222222/Codeunit/50000/event/onafterpost|22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
+      "title": "Multiple event subscribers write the same table",
+      "rootCause": "On event OnAfterPost of Codeunit \"Publisher\", 2 subscribers write the same table, and AL does not define which of them runs first: HandleAfterPost2 in Codeunit \"Sub2\", HandleAfterPost1 in Codeunit \"Sub1\". Widget: HandleAfterPost2 in Codeunit \"Sub2\" (modify), HandleAfterPost1 in Codeunit \"Sub1\" (modify).",
+      "severity": "medium",
+      "confidence": {
+        "level": "likely",
+        "evidence": []
+      },
+      "primaryLocation": {
+        "sourceUnitId": "ws:src/Sub2.al",
+        "range": {
+          "startLine": 3,
+          "startColumn": 4,
+          "endLine": 6,
+          "endColumn": 8
+        },
+        "enclosingRoutineId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
+        "syntaxKind": "procedure"
+      },
+      "evidencePath": [
+        {
+          "routineId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Sub2.al",
+            "range": {
+              "startLine": 3,
+              "startColumn": 4,
+              "endLine": 6,
+              "endColumn": 8
+            },
+            "enclosingRoutineId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
+            "syntaxKind": "procedure"
+          },
+          "note": "HandleAfterPost2 in Codeunit \"Sub2\" writes Widget (modify)"
+        },
+        {
+          "routineId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Sub2.al",
+            "range": {
+              "startLine": 5,
+              "startColumn": 8,
+              "endLine": 5,
+              "endColumn": 23
+            },
+            "enclosingRoutineId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a",
+            "syntaxKind": "call_expression"
+          },
+          "note": "HandleAfterPost2 in Codeunit \"Sub2\": HandleAfterPost2 in Codeunit \"Sub2\" modifies Widget",
+          "operationId": "22222222-2222-2222-2222-222222222222:Codeunit:50002#a1a3b21703db032bf67700be87863bc50598a4cd66a489398a10c01910138e6a/op0"
+        },
+        {
+          "routineId": "22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Sub1.al",
+            "range": {
+              "startLine": 3,
+              "startColumn": 4,
+              "endLine": 6,
+              "endColumn": 8
+            },
+            "enclosingRoutineId": "22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab",
+            "syntaxKind": "procedure"
+          },
+          "note": "HandleAfterPost1 in Codeunit \"Sub1\" writes Widget (modify)"
+        },
+        {
+          "routineId": "22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Sub1.al",
+            "range": {
+              "startLine": 5,
+              "startColumn": 8,
+              "endLine": 5,
+              "endColumn": 22
+            },
+            "enclosingRoutineId": "22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab",
+            "syntaxKind": "call_expression"
+          },
+          "note": "HandleAfterPost1 in Codeunit \"Sub1\": HandleAfterPost1 in Codeunit \"Sub1\" modifies Widget",
+          "operationId": "22222222-2222-2222-2222-222222222222:Codeunit:50001#8df06bda1ebc04b37b09e5e4ce5b4049e0133a67217b991a00f44783110486ab/op0"
+        }
+      ],
+      "affectedObjects": [],
+      "affectedTables": [
+        "22222222-2222-2222-2222-222222222222:Table:50100"
+      ],
+      "fixOptions": [
+        {
+          "description": "Coordinate the writes (single subscriber, or merge intent) to avoid lost-update / ordering surprises.",
+          "safety": "medium"
+        }
+      ],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "fingerprint": "1c91066070f41a9c",
       "eventKind": "integration"
     }
   ]

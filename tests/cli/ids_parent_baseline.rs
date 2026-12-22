@@ -185,6 +185,16 @@
 //! two stable sub-ids that route names (the call site `…/cs0` and the Commit `…/op0`). No
 //! fingerprint moved, no id was lost, and every other fixture's record is byte-identical.
 //!
+//! Re-minted 2026-12-22 (ENG-757, licensed by the orchestrator) at `f25c3fadc+ENG-757`: d44
+//! reports one finding per own subscriber instead of one per event and table, so in each of four
+//! fixtures one d44 fingerprint goes and two come: `r0-corpus/ws-d29` (`8a65746e58cd0cb4` to
+//! `8c9746d26e515bb7`, `e8d9e306f2c0e032`), `r0-corpus/ws-event-chains` (`3451aaa1d93c5902` to
+//! `3cc3776978488d56`, `cbfa5ad61fb956a8`), `r0-corpus/ws-event-multi-sub-overlap`
+//! (`efb684043c55a3a1` to `1c91066070f41a9c`, `668777175a05080b`) and
+//! `r0-corpus/ws-event-read-after-write` (`31594a6551eb90ee` to `7c65eea9ada8f8a1`,
+//! `f7433c50ff2d4592`). The evidence now shows the write or read itself, which adds its operation
+//! id; no stable id is lost. Every other fixture's record is byte-identical.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.

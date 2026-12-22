@@ -301,6 +301,6 @@ codeunit 50592 "Ev Field Subs"
     let run = run_detectors(&resolved, &d44);
     let ids: Vec<&str> = run.findings.iter().map(|f| f.id.as_str()).collect();
     let alpha = format!("d44/{WS_GUID}/Table/50590/event/onaftervalidateevent/alpha|");
-    assert_eq!(ids.len(), 1, "one overlap, on Alpha only: {ids:?}");
-    assert!(ids[0].starts_with(&alpha), "{ids:?}");
+    assert_eq!(ids.len(), 2, "one overlap, on Alpha only: {ids:?}");
+    assert!(ids.iter().all(|id| id.starts_with(&alpha)), "{ids:?}");
 }

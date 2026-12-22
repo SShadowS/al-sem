@@ -546,8 +546,8 @@ pub enum Incomplete {
 pub fn incompleteness_signals(detector: &str) -> Option<&'static [Incomplete]> {
     use crate::engine::l5::detectors::*;
     match detector {
-        // Caps on findings per event.
-        d44::DETECTOR => Some(&[Incomplete::Skip("outputCapped")]),
+        // Uncapped since ENG-757 (one finding per event, kind and subscriber).
+        d44::DETECTOR => Some(&[]),
         // Uncapped since ENG-101 (its `cappedPerTryRoutine` is gone).
         d54::DETECTOR => Some(&[]),
         // The per-publisher cap, and the relay walk's node cap.

@@ -12,8 +12,8 @@
 //! ChainNode dump — d45 uses `collect_relay_subscribers`'s depth map, not
 //! `walk_event_chain`'s tree). Sets `event_kind` (publisher's first event) and
 //! `cross_extension_subscribers` (same first event). Output capped per-publisher
-//! (`D45_MAX_PER_PUBLISHER = 16`) via `group_and_cap`, then sorted by
-//! `compareStrings(id)`. Fingerprint computed PER-FINDING (BEFORE the cap).
+//! (`D45_MAX_PER_PUBLISHER = 16`), then sorted by `compareStrings(id)`. Fingerprint
+//! computed PER-FINDING (BEFORE the cap).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -300,8 +300,8 @@ pub fn detect_d45(
         }
     }
 
-    // Apply the per-publisher cap: `group_and_cap`'s rule (per `^d45/([^|]+)` key, the first
-    // `D45_MAX_PER_PUBLISHER` by id), except that a relay-only finding ranks last (sol r4 #4).
+    // Apply the per-publisher cap: per `^d45/([^|]+)` key, the first `D45_MAX_PER_PUBLISHER` by
+    // id, except that a relay-only finding ranks last (sol r4 #4).
     let mut groups: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
     for f in findings {
         let key = match f.root_cause_key.strip_prefix("d45/") {

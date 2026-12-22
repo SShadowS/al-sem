@@ -1007,6 +1007,24 @@ impl ConeDerivedStore {
             .collect()
     }
 
+    /// Whether `table` is in [`Self::physical_table_reads_of`].
+    pub(crate) fn reads_physical_table(&self, routine_id: &str, table: &str) -> bool {
+        self.interner.get(table).is_some_and(|t| {
+            window(
+                &self.phys_reads_pool,
+                &self.row(routine_id).physical_table_reads,
+            )
+            .contains(&t)
+        })
+    }
+
+    /// Whether `table` is in [`Self::physical_table_write_ops_of`].
+    pub(crate) fn writes_physical_table(&self, routine_id: &str, table: &str) -> bool {
+        self.interner
+            .get(table)
+            .is_some_and(|t| self.physical_write_ids_of(routine_id).any(|w| w == t))
+    }
+
     /// ENG-464: the PHYSICAL tables `routine_id`'s cone writes ONLY by fresh-key inserts
     /// ([`OP_INSERT_FRESH`]): each insert makes its own new row, so two of them never collide.
     /// d44 skips a write/write group made only of such writers; a reader or any other write

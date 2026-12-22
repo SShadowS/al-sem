@@ -838,8 +838,8 @@ const WAVE_D48_NEGATIVE: Smoke = Smoke {
 
 /// R4-EVENT per-detector positive fixtures (event-flow substrate: d43/d44/d45).
 /// d43: 6 fixtures totaling 7 findings (ws-event-ishandled = 1, -conditional-set = ?,
-/// -exit, -helper, -multi-dispatch, -nested-guard). d44: 2 fixtures totaling 2
-/// (ws-event-multi-sub-overlap = 1, ws-event-read-after-write = 1). d45: 2 fixtures
+/// -exit, -helper, -multi-dispatch, -nested-guard). d44: 2 fixtures totaling 4
+/// (ws-event-multi-sub-overlap = 2, ws-event-read-after-write = 2). d45: 2 fixtures
 /// totaling 3 (ws-event-d45-deep = 2, ws-event-transitive-exposure = 1). Each
 /// byte-matches END-TO-END.
 const WAVE_R4_EVENT: &[Smoke] = &[
