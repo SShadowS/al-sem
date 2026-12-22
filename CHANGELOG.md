@@ -706,7 +706,10 @@ any other app is ordinary code, and nothing about it changes.
   finding's fingerprint and location are built from does not change. At `--scope all` d43 and d44
   report clearly fewer findings, because a route that only a configured workflow runs no longer
   counts as certain. An arm's own Commit still covers a code call that commits in the same loop for d34
-  (counted under `configuredCover`). d2 and d50 end their root cause with one more sentence when
+  (counted under `configuredCover`). A d35 finding whose only Commit is behind a configured
+  workflow falls from high ("Commit reachable") to medium ("Commit may be reachable"), with
+  `configuredDispatch` among its reasons. d9 lists only the tables and events of code (ENG-).
+  d2 and d50 end their root cause with one more sentence when
   a configured workflow may write tables that `affectedTables` (the tables code writes) leaves out.
 - **New limit `configured-dispatch-mismatch`** when the loaded dispatcher does not have the shape
   alsem knows (also when its `ExecuteResponse` is gone or renamed): its arms then count as code,
