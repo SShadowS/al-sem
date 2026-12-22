@@ -203,7 +203,7 @@ pub const REFERENCES: &[KeyReferences] = &[
     (
         "routineOrderFrames",
         Some("frameId"),
-        &[("parentFrameId", Frame)],
+        &[("parentFrameId", Frame), ("armOf", Frame)],
     ),
 ];
 

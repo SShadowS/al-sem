@@ -106,6 +106,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `toolExecutionNotifications` note in SARIF, a line in HTML, the PR summary and `--group-by`. Exit
   codes and findings do not change.
 
+### Fixed (ENG-935: two `if`s in a row are not either/or)
+
+- `if A then Client.Get(..); if B then Commit();` can send the request and then commit, but the digest
+  left out `EXTERNAL_IO_BEFORE_COMMIT`: the engine took any two arms side by side for exclusive, also
+  those of two `if`s or `case`s in a row. Only the arms of ONE statement are exclusive now; `#if`
+  groups in a row still are, whatever their symbols (ENG-946). The other pair labels and the
+  ordering facts built on the same rule follow, also in d47, d49 and d51.
+- Findings can be added: d51 now sees a request in an arm of a `case` and an uncaught error in the
+  `if` that follows it. d47 can lose an advisory on a request in an event subscriber that runs after
+  a write: with `if A then Commit(); if B then Client.Post(..);` in the subscriber, a commit may lie
+  in between, as it may without the `if B`, which never got that advisory.
+- A scope frame of a second or later arm names the first arm of its statement (for `#if` groups in a
+  row: of the first group): `armOf` in a
+  snapshot's `routineOrderFrames` (optional, so `schemaVersion` stays 5 and older snapshots still
+  load). The dependency order index goes to schema 2.
+
+### Fixed (ENG-909: what runs before an arm that always leaves is paired with what is in it)
+
+- `Client.Get(..); if B then begin Commit(); exit; end;` sends the request and then commits, but the
+  digest left out `EXTERNAL_IO_BEFORE_COMMIT`: the engine took any two operations for exclusive when
+  one of them sits in an arm that always leaves. Only the EARLIER one's arm decides that now. The
+  other pair labels and the ordering facts built on the same rule follow, also in d47, d49 and d51:
+  findings can be added, and one that a commit in between now answers can go.
+- Two bodies of one procedure in the two arms of an `#if` no longer pair with each other when their
+  blocks differ: no build has both. Two bodies with the same blocks still do (ENG-946).
+
 ### Changed (TLS-454: privacy-scan reads file names and folders in text, and ratios as ratios)
 
 - `scripts/privacy-scan` judged a private path only as the path of an added file. It now refuses in

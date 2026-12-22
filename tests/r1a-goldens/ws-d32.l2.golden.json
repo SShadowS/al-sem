@@ -367,7 +367,8 @@
             "parentFrameId": 0,
             "kind": "if-else",
             "branchAlwaysTerminates": false,
-            "branchMayFallThrough": true
+            "branchMayFallThrough": true,
+            "armOf": 1
           }
         ]
       },

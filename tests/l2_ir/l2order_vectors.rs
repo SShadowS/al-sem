@@ -79,6 +79,8 @@ struct FrameExpect {
     branch_terminates_by: Option<String>,
     #[serde(rename = "branchMayFallThrough")]
     branch_may_fall_through: Option<bool>,
+    #[serde(rename = "armOf")]
+    arm_of: Option<i64>,
 }
 
 fn load_vectors() -> VectorsDoc {
@@ -152,6 +154,7 @@ fn all_l2order_vector_families_match() {
                     branch_always_terminates: act.branch_always_terminates,
                     branch_terminates_by: act.branch_terminates_by.clone(),
                     branch_may_fall_through: act.branch_may_fall_through,
+                    arm_of: act.arm_of,
                 };
                 if &act_exp != exp {
                     failures.push(format!(

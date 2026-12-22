@@ -234,16 +234,15 @@ pub(super) enum Domain {
     /// option type of this name.
     Enum(Arc<str>),
     /// ENG-30: Text (`Text`, `Text[n]`): values compared exactly, case and
-    /// spaces counting (BC 28.4 Linux sidecar: `'ABC'` takes the `'ABC'` arm,
-    /// not `'abc'`; `'ab '` is not `'ab'`; Windows confirmation pending,
-    /// ENG-133).
+    /// spaces counting (BC 28.4 on Linux and 28.0 on Windows, ENG-133: `'ABC'`
+    /// takes the `'ABC'` arm, not `'abc'`; `'ab '` is not `'ab'`).
     Text,
     /// ENG-30: Code (`Code[n]`): a value is held as [`to_code`] gives it. A
     /// `case` arm or `in` label is converted the same way; an `=` / `<>`
-    /// label is compared as written (BC 28.4 Linux sidecar: `'ABC'` takes the
-    /// arm `'abc'` and is `in ['abc']`, but `'ABC' = 'abc'` is false; Windows
-    /// confirmation pending, ENG-133). An `if` label conversion would change
-    /// is unresolved until the IR tells `in` from `=` (ENG-132).
+    /// label is compared as written (measured as for [`Domain::Text`]: `'ABC'`
+    /// takes the arm `'abc'` and is `in ['abc']`, but `'ABC' = 'abc'` is
+    /// false). An `if` label conversion would change is unresolved until the
+    /// IR tells `in` from `=` (ENG-132).
     Code,
 }
 
@@ -387,8 +386,8 @@ pub(super) fn in_domain(v: &Val, d: &Domain) -> Option<Val> {
         (Val::Enum(e, m), Domain::Enum(want)) if e == want => {
             Some(Val::Enum(Arc::clone(e), Arc::clone(m)))
         }
-        // ASCII only: non-ASCII case and comparison rules are not measured
-        // yet (BC on Linux compares with ICU; ENG-133).
+        // ASCII only: `case` and `in` take `æ` for `ae` and `ß` for `ss` on
+        // Windows, and BC on Linux does not (ENG-133).
         (Val::Text(s), Domain::Text) if s.is_ascii() => Some(Val::Text(Arc::clone(s))),
         (Val::Text(s), Domain::Code) if s.is_ascii() => Some(Val::Text(Arc::from(to_code(s)))),
         _ => None,
