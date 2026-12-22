@@ -26,7 +26,7 @@
 //!   - `flags` — presence bits OR-merged over the cone (table / commit / http / file,
 //!     plus `TOUCHES_PHYSICAL_TABLE`, the table bit minus known-temp non-reads, which
 //!     d2 prunes on, issue #100).
-//!   - `table_writes_all` — insert|modify|delete on `resource_kind == "table"`
+//!   - `table_writes_all` — insert|modify|delete|rename on `resource_kind == "table"`
 //!     with a `resource_id`, INCLUDING known-temp. Backs `writes_tables_of`.
 //!   - `physical_table_writes` — the same, EXCLUDING [`fact_is_known_temp`], each
 //!     id carrying a `u8` op-mask. Backs `writes_physical_tables_of` and d44's
@@ -70,7 +70,7 @@
 //!
 //! With the class in the key that is over. [`ConeDerivedBuilder::fold_fact`]
 //! discriminates only on `(resource_kind, resource_id, op,
-//! fact_is_known_temp)`, and all four are now IN the key — so two facts sharing
+//! fact_is_known_temp)` and, for a write with no table, on `fact_is_known_physical`, all IN the key — so two facts sharing
 //! a key contribute identically, the fold is dedup-INVARIANT on both halves, and
 //! folding the raw Vec or the deduped map gives the same derived row either way.
 //! The asymmetry is now purely a COST choice (one representative is cheaper than
@@ -142,6 +142,11 @@ pub const MAY_PENDING_STORE_WRITE: u16 = 1 << 7;
 /// the fold never sets it; [`ConeDerivedStore::set_reach_flag`] sets it after the fold,
 /// over the cone's own edges (`capability_cone::compose_cone_over_graph_retained`).
 pub const MAY_PENDING_INCONSISTENT: u16 = 1 << 8;
+/// ENG-942: a checked run's own commit (`RUN_COMMIT`), which [`MAY_COMMIT`] leaves out.
+pub const RUN_COMMITS: u16 = 1 << 9;
+/// ENG-949: a write on a table not resolved whose record is surely not temporary
+/// (`RecRef.Open(N)`), beside [`MAY_PENDING_UNRESOLVED_WRITE`].
+const UNRESOLVED_PHYSICAL_WRITE: u16 = 1 << 10;
 
 /// `op == "insert"`.
 pub const OP_INSERT: u8 = 1 << 0;
@@ -153,22 +158,20 @@ pub const OP_DELETE: u8 = 1 << 2;
 /// (`capability_cone::fact_inserts_fresh_platform_key`). Decoded as `insert`; only d44 reads
 /// it apart ([`ConeDerivedStore::fresh_key_insert_only_tables_of`]).
 pub const OP_INSERT_FRESH: u8 = 1 << 3;
+/// ENG-949: `op == "rename"`.
+pub const OP_RENAME: u8 = 1 << 4;
 
-/// The table-write op bit for `op`, or `None` when `op` is not a write
-/// (al-sem `TABLE_WRITE_OPS = {insert, modify, delete}`; identical to d44's
-/// `is_write_op`). The ONE definition of "is this a table write" — `capability_query`
-/// and the fold both route through it.
 /// ENG-24: the ONE rule for "this operation may leave a write pending" (an
 /// open write transaction a checked `Codeunit.Run` after it errors on), read
 /// by the trap search (`LiteralReach`'s pending writes), d50's transaction
 /// spans (`pending_writes`) and this fold's [`MAY_PENDING_LOCK`] /
 /// [`MAY_PENDING_UNRESOLVED_WRITE`] bits. `op` is the folded operation family:
-/// an `insert`, `modify` or `delete` that is not known temporary, whatever its
+/// an `insert`, `modify`, `delete` or `rename` (ENG-949) that is not known temporary, whatever its
 /// table (a RecordRef's, or one that does not resolve), and every `lock`
 /// (ENG-22, measured: `LockTable` then a read opens a write transaction).
 pub fn op_may_leave_write_pending(op: &str, known_temp: bool) -> bool {
     match op {
-        "insert" | "modify" | "delete" => !known_temp,
+        "insert" | "modify" | "delete" | "rename" => !known_temp,
         "lock" => true,
         _ => false,
     }
@@ -178,19 +181,22 @@ pub fn op_may_leave_write_pending(op: &str, known_temp: bool) -> bool {
 /// operation (`capability_cone::isolated_storage_op`'s family), read by the
 /// same three readers. Measured on BC 28.4 (`tests/bc-probes/eng232-p1`,
 /// RESULTS.tsv): `IsolatedStorage.Set` opens a write transaction (Wtx06) and a
-/// checked `Codeunit.Run` after it fails (Run07); `Delete` writes the same
-/// store (not measured on its own). A read opens none. Of the other non-table
+/// checked `Codeunit.Run` after it fails (Run07); `Delete`, also of a missing key, and `SetEncrypted`
+/// too (ENG-949, `SetEncrypted` on Linux only). A read opens none. Of the other non-table
 /// capabilities the probes measured, `Session.LogMessage` opens none (Wtx07,
 /// Run08), so telemetry stays out.
 pub fn store_op_may_leave_write_pending(op: &str) -> bool {
     matches!(op, "store-write" | "store-delete")
 }
 
+/// The table-write op bit for `op`, or `None` when `op` is not a write. The ONE definition of
+/// "is this a table write": `capability_query` and the fold both route through it.
 pub fn write_op_bit(op: &str) -> Option<u8> {
     match op {
         "insert" => Some(OP_INSERT),
         "modify" => Some(OP_MODIFY),
         "delete" => Some(OP_DELETE),
+        "rename" => Some(OP_RENAME),
         _ => None,
     }
 }
@@ -211,7 +217,7 @@ pub fn io_kind_bit(kind: &str) -> Option<u16> {
 }
 
 /// Decode an op-mask into op literals in **LEXICAL** order — `delete, insert,
-/// modify`. d44 unions its ops into a `BTreeSet<&str>` and renders
+/// modify, rename`. d44 unions its ops into a `BTreeSet<&str>` and renders
 /// `op_union.join(", ")`, so the decoder must emit the `BTreeSet` iteration
 /// order, NOT the mask's bit order.
 pub fn decode_op_mask(mask: u8) -> Vec<&'static str> {
@@ -224,6 +230,9 @@ pub fn decode_op_mask(mask: u8) -> Vec<&'static str> {
     }
     if mask & OP_MODIFY != 0 {
         out.push("modify");
+    }
+    if mask & OP_RENAME != 0 {
+        out.push("rename");
     }
     out
 }
@@ -256,6 +265,12 @@ pub fn fact_is_known_temp(f: &CapabilityFact) -> bool {
         }
         _ => false,
     }
+}
+
+/// ENG-949: a write/read on a record that is surely NOT temporary; an unknown state is neither.
+pub(crate) fn fact_is_known_physical(f: &CapabilityFact) -> bool {
+    matches!(&f.extra, Some(CapabilityExtra::Table { temp_state: Some(t), .. })
+        if t.known_value() == Some(false))
 }
 
 /// ⟨issue 100⟩ The ONE rule for [`TOUCHES_PHYSICAL_TABLE`]: a `table` fact sets
@@ -836,6 +851,11 @@ impl ConeDerivedStore {
         self.flags_of(routine_id) & MAY_COMMIT != 0
     }
 
+    /// [`Self::may_commit_flag`], or a checked run's own commit ([`RUN_COMMITS`]).
+    pub fn may_commit_any(&self, routine_id: &str) -> bool {
+        self.flags_of(routine_id) & (MAY_COMMIT | RUN_COMMITS) != 0
+    }
+
     /// Any reachable http/file fact — d48's `routine_touches_external_io`.
     pub fn touches_io(&self, routine_id: &str) -> bool {
         self.flags_of(routine_id) & (TOUCHES_HTTP | TOUCHES_FILE) != 0
@@ -935,6 +955,20 @@ impl ConeDerivedStore {
         .map(|(id, _)| *id)
     }
 
+    /// ENG-949: what `routine_id` may write with no table to name, and whether it surely is such
+    /// a write (`false`: its record may be temporary).
+    pub(crate) fn unnamed_write_of(&self, routine_id: &str) -> Option<(&'static str, bool)> {
+        let flags = self.flags_of(routine_id);
+        if flags & MAY_PENDING_STORE_WRITE != 0 {
+            Some(("IsolatedStorage", true))
+        } else {
+            (flags & MAY_PENDING_UNRESOLVED_WRITE != 0).then_some((
+                "a table that is not known",
+                flags & UNRESOLVED_PHYSICAL_WRITE != 0,
+            ))
+        }
+    }
+
     /// The routine's published-EventId window as interned ids, BORROWED. Same
     /// contract as [`Self::writes_table_ids_of`].
     pub fn event_ids_of(&self, routine_id: &str) -> &[ResId] {
@@ -954,7 +988,7 @@ impl ConeDerivedStore {
     }
 
     /// PHYSICAL written TableId → its op set, in d44's `BTreeSet<&str>` order
-    /// (`delete, insert, modify`) — d44's per-table op-union.
+    /// (`delete, insert, modify, rename`) — d44's per-table op-union.
     pub fn physical_table_write_ops_of(
         &self,
         routine_id: &str,
@@ -1150,6 +1184,9 @@ impl Scratch {
                     }
                 }
                 let Some(rid) = f.resource_id.as_deref() else {
+                    if write_op_bit(f.op).is_some() && fact_is_known_physical(f) {
+                        self.flags |= UNRESOLVED_PHYSICAL_WRITE;
+                    }
                     return;
                 };
                 if let Some(bit) = write_op_bit(f.op) {
@@ -1169,13 +1206,12 @@ impl Scratch {
                 }
             }
             "transaction" => {
-                // ENG-09: a checked run's own commit is left out. Its readers
+                // ENG-09: a checked run's own commit is left out of `MAY_COMMIT`. Its readers
                 // (d34, d35) ask about a `Commit()` that commits the caller's
                 // work, which the run's commit never does (engine limits L28).
-                if f.op == "commit"
-                    && f.resource_id.as_deref() != Some(super::capability_cone::RUN_COMMIT)
-                {
-                    self.flags |= MAY_COMMIT;
+                if f.op == "commit" {
+                    let run = f.resource_id.as_deref() == Some(super::capability_cone::RUN_COMMIT);
+                    self.flags |= if run { RUN_COMMITS } else { MAY_COMMIT };
                 }
             }
             "isolated-storage" => {
@@ -2045,7 +2081,7 @@ mod tests {
     // -- R7: d44's op order is lexical ----------------------------------------
 
     /// One routine writing ONE table with all three ops: the mask decoder must
-    /// emit `delete, insert, modify` — the order d44's `BTreeSet<&str>` yields.
+    /// emit `delete, insert, modify` (and `rename` last) — the order d44's `BTreeSet<&str>` yields.
     #[test]
     fn d44_op_mask_decodes_in_lexical_order() {
         assert_eq!(

@@ -63,7 +63,7 @@ pub(crate) fn sites_after_all(tree: &PCFNNode, targets: &[&str]) -> Option<BTree
     let mut all: Option<BTreeSet<String>> = None;
     for t in targets {
         // ENG-479: an operation on a call's result runs at its call site (as `sites_before`).
-        let t = crate::program::model::workspace::field_ref_op_call_site(t).unwrap_or(t);
+        let t = crate::engine::l5::pending_writes::statement_site(t);
         let mut out = BTreeSet::new();
         if !after(tree, &|n| own_ids(n).any(|id| id == t), &mut out) {
             return None;

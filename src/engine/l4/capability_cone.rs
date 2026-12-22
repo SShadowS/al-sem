@@ -35,7 +35,7 @@ use super::combined_graph::{CombinedGraph, TypedEdge, UncertaintyEdge, build_com
 use super::cone_census;
 use super::cone_derived::{
     ConeDerivedBuilder, ConeDerivedStore, ConeScope, DerivedFold, FoldedRow, MemberMode,
-    WitnessScope, fact_is_known_temp,
+    WitnessScope, fact_is_known_physical, fact_is_known_temp, write_op_bit,
 };
 use super::inherited_facts::{InheritedBuilder, InheritedFacts, InheritedRef};
 use super::param_guard::PlatformSites;
@@ -1656,7 +1656,17 @@ fn inherited_fact_key(f: &CapabilityFact) -> String {
         f.resource_kind,
         f.resource_id.as_deref().unwrap_or(""),
         f.confidence,
-        if fact_is_known_temp(f) { "kt" } else { "nt" }
+        if fact_is_known_temp(f) {
+            "kt"
+        } else if f.resource_id.is_none()
+            && write_op_bit(f.op).is_some()
+            && fact_is_known_physical(f)
+        {
+            // ENG-949: a sure write with no table to name, apart from one that may be temporary.
+            "np"
+        } else {
+            "nt"
+        }
     )
 }
 

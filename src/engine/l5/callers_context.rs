@@ -95,10 +95,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::engine::l4::cone_derived::ConeDerivedStore;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::pending_writes::{
-    Before, ForwardSites, PendingCtx, UnknownCode, pending_of, sites_before_may, unknown_at,
+    Before, ForwardSites, PendingCtx, UnknownCode, pending_of, sites_before_may, statement_site,
+    unknown_at,
 };
 use crate::engine::l5::prove::{BlockerAnchor, ProveAnswer, ProveBlocker};
-use crate::engine::l5::traps::{TrapCallee, TrapKind, call_trap, checked_run, is_try_function};
+use crate::engine::l5::traps::{
+    TrapCallee, TrapKind, call_trap, checked_run, is_checked_run, is_try_function,
+};
 use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::impact_graph::SitedGraph;
 use crate::program::impact_graph::reverse::{
@@ -341,12 +344,20 @@ struct Index<'a> {
     /// (r3 H4: a pending write's own site deeper in a callee's cone).
     calls_from: std::cell::OnceCell<HashMap<&'a str, Vec<&'a str>>>,
     /// ENG-873: the subscribers a caller row's record operations run, by caller row id, built on
-    /// first use: `(operation or call-site id, subscriber id)`.
-    table_events_from: std::cell::OnceCell<HashMap<&'a str, Vec<(&'a str, &'a str)>>>,
+    /// first use.
+    table_events_from: std::cell::OnceCell<HashMap<&'a str, Vec<RaisedEvent<'a>>>>,
     /// Per routine id, its cone's physical write ops by table
     /// ([`ConeDerivedStore::physical_table_write_ops_of`]), built on first read for this
     /// answer: every witness asks it again for the same callees.
     write_ops: std::cell::RefCell<HashMap<String, std::rc::Rc<WriteOps>>>,
+}
+
+/// One subscriber of a table event that a record operation raises.
+struct RaisedEvent<'a> {
+    /// The operation's id, or the call-site id of the import that holds it.
+    site: &'a str,
+    to: &'a str,
+    event: Option<&'a crate::program::model::calls::TableEventMeta>,
 }
 
 type WriteOps = std::collections::BTreeMap<String, Vec<&'static str>>;
@@ -369,6 +380,12 @@ fn own_write_site(r: &ModelRoutine, table: &str, op: &str) -> Option<(String, u3
                 o.source_anchor.start_line + 1,
             )
         })
+}
+
+/// ENG-949: `c` writes IsolatedStorage, by the shared rule.
+fn store_write_site(c: &PCallSite) -> bool {
+    crate::engine::l4::capability_cone::isolated_storage_site_op(c)
+        .is_some_and(crate::engine::l4::cone_derived::store_op_may_leave_write_pending)
 }
 
 impl<'a> Index<'a> {
@@ -536,10 +553,10 @@ impl<'a> Index<'a> {
     /// ENG-873: from the model's edges, not the graph's: they are narrowed already to the
     /// validated field, and leave out a subscriber that exits on a temporary record or on
     /// `RunTrigger` false where the operation proves it. Kept callers only (a cut store).
-    fn table_events_of(&self, row: &str) -> &[(&'a str, &'a str)] {
+    fn table_events_of(&self, row: &str) -> &[RaisedEvent<'a>] {
         self.table_events_from
             .get_or_init(|| {
-                let mut out: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
+                let mut out: HashMap<&str, Vec<RaisedEvent<'_>>> = HashMap::new();
                 for e in self.model.calls.kept_edges() {
                     if e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::TableEvent
                         && let Some(to) = &e.to
@@ -549,7 +566,11 @@ impl<'a> Index<'a> {
                             &e.callsite_id,
                         )
                         .unwrap_or(&e.callsite_id);
-                        out.entry(&e.from).or_default().push((site, to));
+                        out.entry(&e.from).or_default().push(RaisedEvent {
+                            site,
+                            to,
+                            event: e.table_event.as_ref(),
+                        });
                     }
                 }
                 out
@@ -1030,6 +1051,9 @@ struct CallerFacts {
     open: Vec<(SiteIx, String, (String, u32))>,
 }
 
+/// A source unit and a 1-based line.
+type Place = Option<(String, u32)>;
+
 /// The walk's visitor: one per question.
 struct Visitor<'a, 'c> {
     q: CallersQuestion,
@@ -1070,6 +1094,9 @@ struct Visitor<'a, 'c> {
     unrecognized: BTreeSet<String>,
     nodes: HashSet<NodeIx>,
     behavior_done: HashSet<NodeIx>,
+    /// ENG-942: `(key, detail, at)` of each subscriber left out because it commits its writes: a
+    /// blocker when a routine of the walk declares a commit behavior, which may stop that commit.
+    commit_skips: Vec<(String, String, Place)>,
     facts: HashMap<(NodeIx, usize), std::rc::Rc<CallerFacts>>,
     guards: crate::engine::resident::guards::GuardCache,
     page_stops: HashSet<SiteIx>,
@@ -1337,6 +1364,253 @@ impl<'a, 'c> Visitor<'a, 'c> {
         }
     }
 
+    /// What `id`'s cone may write by code, as shown, and whether it surely is a write
+    /// ([`ConeDerivedStore::unnamed_write_of`]): its first physical table, else one with no name.
+    fn cone_write(&self, id: &str) -> Option<(String, bool)> {
+        let cd = self.cx.cone_derived;
+        let table = cd
+            .physical_write_ids_of(id)
+            .map(|i| cd.resolve_res(i))
+            .min();
+        table
+            .map(|t| (self.ix.table(t).to_string(), true))
+            .or_else(|| {
+                let (what, sure) = cd.unnamed_write_of(id)?;
+                Some((what.to_string(), sure))
+            })
+    }
+
+    /// ENG-949: a write of `r` at one of `sites` that has no table to name (IsolatedStorage, a
+    /// RecordRef on a table not known): what it is, where, and whether it surely is a write. A
+    /// sure one first.
+    fn unnamed_write(
+        &self,
+        r: &'a ModelRoutine,
+        sites: &BTreeSet<String>,
+        fwd: &[(Option<String>, String)],
+    ) -> Option<(String, &'a crate::program::body::features::PAnchor, bool)> {
+        let mut found = Vec::new();
+        for o in &r.record_operations {
+            let temp = o.temp_state.get(r);
+            if o.table_id.is_none()
+                && crate::engine::l5::op_classification::is_db_write(&o.op)
+                && !crate::program::body::features::temp_state_suppresses(temp)
+                && (sites.contains(&o.id) || sites.contains(statement_site(&o.id)))
+            {
+                let what = format!(
+                    "{} on {}, on a table that is not known, before the call",
+                    o.op, o.record_variable_name
+                );
+                found.push((
+                    what,
+                    &o.source_anchor,
+                    temp.is_some_and(|t| t.known_value() == Some(false)),
+                ));
+            }
+        }
+        for c in r.call_sites.iter().filter(|c| sites.contains(&c.id)) {
+            if store_write_site(c) {
+                found.push((
+                    format!("{} before the call", c.callee_text),
+                    &c.source_anchor,
+                    true,
+                ));
+            }
+        }
+        for (site, to) in fwd {
+            let Some(site) = site.as_deref().map(statement_site) else {
+                continue;
+            };
+            let Some((what, sure)) = self.cx.cone_derived.unnamed_write_of(to) else {
+                continue;
+            };
+            let row = self.ix.by_id.get(to.as_str()).copied();
+            let call = r.call_sites.iter().find(|c| c.id == site);
+            if !sites.contains(site) || call.is_some_and(|c| is_checked_run(c, row)) {
+                continue;
+            }
+            let at = call.map(|c| &c.source_anchor).or_else(|| {
+                r.record_operations
+                    .iter()
+                    .find(|o| statement_site(&o.id) == site)
+                    .map(|o| &o.source_anchor)
+            });
+            if let Some(at) = at {
+                let name = row.map_or("a call", |x| x.name.as_str());
+                found.push((
+                    format!("a write on {what} in {name}, which runs before the call"),
+                    at,
+                    // One that may commit may have ended its own write.
+                    sure && !self.cx.cone_derived.may_commit_any(to),
+                ));
+            }
+        }
+        found.sort_by_key(|(_, a, sure)| (!sure, a.start_line, a.start_column));
+        found.into_iter().next()
+    }
+
+    /// ENG-942: R runs in the trigger of `r`'s operation at `body`. What a subscriber of the same
+    /// operation's "before" event wrote is pending there: BC runs the event first, then the
+    /// trigger. `DeleteAll` and `ModifyAll` run both once per record, so there the "after"
+    /// event's subscribers have run for the record before; so have they in a loop (`repeats`).
+    /// Returns the path bits: [`PENDING`], or [`UNCERTAIN`] when only unknown code ran first.
+    #[allow(clippy::too_many_arguments)]
+    fn earlier_subscribers(
+        &mut self,
+        from: WalkState,
+        site: SiteIx,
+        c: NodeIx,
+        r: &'a ModelRoutine,
+        body: &BodySite<'a>,
+        repeats: bool,
+        at: Option<(String, u32)>,
+    ) -> u8 {
+        let ix = self.ix;
+        let call = statement_site(body.id());
+        let ro = r
+            .record_operations
+            .iter()
+            .find(|o| statement_site(&o.id) == call);
+        let name = ro.map_or("the operation", |o| o.op.as_str());
+        let bulk = ["deleteall", "modifyall"].contains(&name.fold_identifier().as_str());
+        // An import inserts record by record too, in an order nobody measured.
+        let import = ro.is_some_and(|o| {
+            crate::program::model::program_calls::dataset_op_callsite(&o.id).is_some()
+        });
+        let pass_commits =
+            repeats && crate::engine::l5::pending_writes::commits_later_in_pass(r, call);
+        let u_in = from.ext & UNCERTAIN != 0;
+        let cd = self.cx.cone_derived;
+        let mut bits = 0;
+        for e in ix.table_events_of(&r.id) {
+            if statement_site(e.site) != call {
+                continue;
+            }
+            let before = e.event.is_some_and(|m| {
+                crate::engine::l5::transaction_spans::is_before_event(&m.event_id)
+            });
+            if !(before || bulk || repeats || import) {
+                continue;
+            }
+            let when = if before {
+                "before the trigger"
+            } else {
+                "for the record before"
+            };
+            let sub = ix
+                .by_id
+                .get(e.to)
+                .map_or("a subscriber", |s| s.name.as_str());
+            let who = format!("{sub}, a subscriber of the table event that {name} raises {when}");
+            let key = format!("{call}~{}", e.to);
+            let table = self.cone_write(e.to);
+            let unknown = self.cx.unknown.is_some_and(|u| u.reach.contains(e.to));
+            if before && unknown {
+                // It may commit what ran before the operation.
+                bits |= UNCERTAIN;
+            }
+            if !before && !bulk && pass_commits {
+                // What it wrote for the record before is committed.
+                if table.is_some() || unknown {
+                    self.commit_skips.push((
+                        key,
+                        format!("{who}, may write, and the loop commits, under a CommitBehavior"),
+                        at.clone(),
+                    ));
+                }
+                continue;
+            }
+            let doubt = match table {
+                Some(_) if e.event.is_some_and(|m| m.conditional) => "may not run",
+                Some(_) if unknown => "writes and may run unknown code, which may commit",
+                Some(_) if !(before || bulk || repeats) => "writes and may have run already",
+                Some((_, false)) => "may write, unless its record is temporary",
+                Some((t, _)) if !cd.may_commit_any(e.to) => {
+                    let detail = format!("a write on {t} by {who}");
+                    self.witness(
+                        "pending-write",
+                        c,
+                        site,
+                        from,
+                        detail,
+                        at.clone(),
+                        false,
+                        u_in,
+                    );
+                    bits |= PENDING;
+                    continue;
+                }
+                Some(_) if self.commits_its_writes(e.to) => {
+                    self.commit_skips.push((
+                        key,
+                        format!("{who}, writes and commits, under a CommitBehavior above it"),
+                        at.clone(),
+                    ));
+                    continue;
+                }
+                Some(_) => "writes and may commit",
+                None if unknown => "may run unknown code",
+                None => continue,
+            };
+            self.block(
+                "effects-incomplete",
+                key,
+                format!("{who}, {doubt}"),
+                at.clone(),
+            );
+        }
+        // A firm write may be the last to run, after the unknown code.
+        if bits & PENDING != 0 { PENDING } else { bits }
+    }
+
+    /// ENG-942: whether subscriber `id`, which writes and may commit, surely commits after its
+    /// last write, unless a caller's `[CommitBehavior]` stops it ([`Self::commit_skips`]).
+    /// Asked for few routines, so it reads the model's edges once each.
+    fn commits_its_writes(&self, id: &str) -> bool {
+        let Some(sub) = self.ix.by_id.get(id).copied() else {
+            return false;
+        };
+        let calls = &self.ix.model.calls;
+        let object = self.ix.objects.get(sub.object_id.as_str()).copied();
+        let held = crate::engine::l5::commit_scope::declared(sub, object).is_some();
+        if self.ix.collided.contains(id) || !calls.keeps(sub) || held {
+            return false;
+        }
+        let own = sub
+            .record_operations
+            .iter()
+            .filter(|o| {
+                crate::engine::l5::op_classification::is_db_write(&o.op)
+                    && !crate::program::body::features::temp_state_suppresses(o.temp_state.get(sub))
+            })
+            .map(|o| o.id.as_str());
+        let stored = sub.call_sites.iter().filter(|c| store_write_site(c));
+        let called = calls
+            .kept_edges()
+            .iter()
+            .filter(|e| {
+                e.from == id
+                    && e.to
+                        .as_deref()
+                        .is_some_and(|to| self.cone_write(to).is_some())
+            })
+            // A checked run commits what it wrote, or rolls it back (measured, ENG-949).
+            .filter(|e| {
+                let row =
+                    e.to.as_deref()
+                        .and_then(|to| self.ix.by_id.get(to).copied());
+                let call = sub.call_sites.iter().find(|c| c.id == e.callsite_id);
+                !call.is_some_and(|c| is_checked_run(c, row))
+            })
+            .map(|e| e.callsite_id.as_str());
+        let writes = own
+            .chain(stored.map(|c| c.id.as_str()))
+            .chain(called)
+            .map(statement_site)
+            .collect();
+        crate::engine::l5::pending_writes::commits_last(sub, &writes)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn eval_pending(
         &mut self,
@@ -1364,12 +1638,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 let Some(sub) = self.ix.row_for(g, o.to, None) else {
                     continue;
                 };
-                let tables: BTreeSet<String> = self
-                    .cx
-                    .cone_derived
-                    .physical_write_ids_of(&sub.id)
-                    .map(|id| self.cx.cone_derived.resolve_res(id).to_string())
-                    .collect();
+                let wrote = self.cone_write(&sub.id);
                 // ENG-382 (design §4.1 (c)): a sibling whose cone may reach unknown code has
                 // every write open (it may commit them), and may end what is pending above.
                 let unknown = self
@@ -1381,7 +1650,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     sub.source_anchor.source_unit_id.to_string(),
                     sub.source_anchor.start_line + 1,
                 ));
-                if let Some(t) = tables.iter().next() {
+                if let Some((t, true)) = &wrote {
                     let uncertain = u_in || unknown;
                     self.witness(
                         "pending-write",
@@ -1389,9 +1658,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         site,
                         from,
                         format!(
-                            "sibling subscriber {sd} of the same event may write {} \
-                             (subscribers run in an unknown order)",
-                            self.ix.table(t)
+                            "sibling subscriber {sd} of the same event may write {t} \
+                             (subscribers run in an unknown order)"
                         ),
                         place,
                         false,
@@ -1412,6 +1680,16 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     // The target may run first, so the publisher's frames stay firm on some
                     // path unless unknown code is below (sol r2 P2, Fable r2fix).
                     bits |= if u_in { UNCERTAIN } else { CANDIDATE };
+                } else if wrote.is_some() {
+                    self.block(
+                        "effects-incomplete",
+                        format!("{display}~{sd}"),
+                        format!(
+                            "sibling subscriber {sd} of the same event may write a table that is \
+                             not known, unless its record is temporary"
+                        ),
+                        place,
+                    );
                 }
             }
             // A firm write is pending whatever else: the path counts its entries as firm.
@@ -1458,34 +1736,113 @@ impl<'a, 'c> Visitor<'a, 'c> {
             };
         }
         let mut bits = 0;
+        let target_site = statement_site(body.id());
         // R runs inside a write's trigger.
-        if let (Boundary::TriggerOf { op }, BodySite::Record(ro)) = (st.boundary, &body) {
+        // ENG-949: an operation of an XmlPort import, or on a call's result, sits at its call.
+        let ops: Vec<_> = match &body {
+            BodySite::Record(ro) => vec![*ro],
+            BodySite::Call(cs) => r
+                .record_operations
+                .iter()
+                .filter(|o| statement_site(&o.id) == cs.id)
+                .collect(),
+        };
+        // An import has several operations: the ones the model's own edges into this trigger start
+        // from, else (a table event) every one of the boundary's kind.
+        let triggers = self.ix.rows_of(g, st.to);
+        let several = ops.len() > 1;
+        let own: HashSet<&str> = if several {
+            let calls = self.ix.model.calls.kept_edges().iter();
+            calls
+                .filter(|e| e.from == r.id && statement_site(&e.callsite_id) == target_site)
+                .filter(|e| {
+                    triggers
+                        .iter()
+                        .any(|t| e.to.as_deref() == Some(t.id.as_str()))
+                })
+                .map(|e| e.callsite_id.as_str())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let mut inside = Vec::new();
+        let ix = self.ix;
+        for &ro in &ops {
+            let Boundary::TriggerOf { op } = st.boundary else {
+                break;
+            };
             let op_name = op
                 .map(|i| RECORD_OPS[i as usize])
                 .unwrap_or(ro.op.as_str())
                 .fold_identifier();
+            let raises = if own.is_empty() {
+                !several || op_name.eq_fold_identifier(&ro.op)
+            } else {
+                own.contains(ro.id.as_str())
+            };
+            if !raises {
+                continue;
+            }
             if ["insert", "modify", "delete", "rename"].contains(&op_name.as_str()) {
                 let ts = ro.temp_state.get(r);
                 let temp = crate::program::body::features::temp_state_suppresses(ts);
-                let caller_dep = ts.is_some_and(|t| t.kind == "parameter-dependent");
-                if !temp {
-                    let table = ro
-                        .table_id
-                        .as_deref()
-                        .map_or_else(|| ro.record_variable_name.clone(), |t| self.ix.table(t));
-                    self.witness(
-                        "inside-write",
-                        c,
-                        site,
-                        from,
-                        format!("runs inside {} on {table}", ro.op),
-                        at.clone(),
-                        caller_dep,
-                        u_in,
-                    );
-                    bits = PENDING;
-                }
+                inside.push((
+                    ro,
+                    temp,
+                    ts.is_some_and(|t| t.kind == "parameter-dependent"),
+                ));
             }
+        }
+        let named = |ro: &crate::program::model::workspace::ModelRecordOperation| {
+            let table = ro.table_id.as_deref();
+            let table = table.map_or_else(|| ro.record_variable_name.clone(), |t| ix.table(t));
+            format!("{} on {table}", ro.op)
+        };
+        // Which of an import's tables raised the event is not known without an edge.
+        let mixed = own.is_empty() && inside.iter().any(|x| x.1);
+        // A call's result does not say whether its record is temporary (ENG-26).
+        let doubtful = |ro: &crate::program::model::workspace::ModelRecordOperation| {
+            ro.temp_state.get(r).is_some_and(|t| t.kind == "unknown")
+        };
+        let sure = inside.iter().find(|x| !x.1 && !mixed && !doubtful(x.0));
+        if let Some((ro, _, caller_dep)) = sure.copied() {
+            let detail = format!("runs inside {}", named(ro));
+            self.witness(
+                "inside-write",
+                c,
+                site,
+                from,
+                detail,
+                at.clone(),
+                caller_dep,
+                u_in,
+            );
+            bits = PENDING;
+        } else if let Some((ro, ..)) = inside.iter().find(|x| !x.1 && !mixed) {
+            self.block(
+                "effects-incomplete",
+                format!("{display}#{target_site}~inside"),
+                format!(
+                    "{display}: runs inside {}, unless its record is temporary",
+                    named(ro)
+                ),
+                at.clone(),
+            );
+        } else if let Some(ro) = ops.iter().find(|o| {
+            several
+                && matches!(st.boundary, Boundary::TriggerOf { .. })
+                && crate::engine::l5::op_classification::is_db_write(&o.op)
+                && !crate::program::body::features::temp_state_suppresses(o.temp_state.get(r))
+        }) {
+            self.block(
+                "effects-incomplete",
+                format!("{display}#{target_site}~import"),
+                format!(
+                    "{display}: {} may run before it in the same import",
+                    named(ro)
+                ),
+                at.clone(),
+            );
         }
         // The caller's forward sites (for its callees' cone writes) and its
         // unresolved sites, once per caller row.
@@ -1514,11 +1871,12 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let mut may = unknown_at(r, &pcx);
         // ENG-479: an operation on a call's result or a FieldRef runs at its call site, the
         // statement site the walk meets (as `unknown_at` maps its own).
-        may.extend(facts.open.iter().map(|(_, id, _)| {
-            crate::program::model::workspace::field_ref_op_call_site(id)
-                .unwrap_or(id.as_str())
-                .to_string()
-        }));
+        may.extend(
+            facts
+                .open
+                .iter()
+                .map(|(_, id, _)| statement_site(id).to_string()),
+        );
         let may_ids: BTreeSet<&str> = may.iter().map(String::as_str).collect();
         let rep: Before = sites_before_may(r, &[target.as_str()], false, true, &may_ids);
         if rep.all {
@@ -1538,6 +1896,14 @@ impl<'a, 'c> Visitor<'a, 'c> {
             }
             return SiteEval { stop: None, bits };
         }
+        if bits & PENDING == 0
+            && matches!(st.boundary, Boundary::TriggerOf { .. })
+            && st.via() != "tableEvent"
+        {
+            bits |= self.earlier_subscribers(from, site, c, r, &body, rep.repeats, at.clone());
+        }
+        // Unknown code in such a subscriber runs after everything this frame wrote.
+        let u_in = u_in || bits & UNCERTAIN != 0;
         // An unresolved call before the site: its writes are not known.
         for (s2, id, place) in &facts.open {
             if rep.sites.contains(id) {
@@ -1590,18 +1956,22 @@ impl<'a, 'c> Visitor<'a, 'c> {
             Some(&firm_rep)
         };
         let target_ref = [target.as_str()];
-        let firm_pending = firm_part.map(|b| pending_of(r, b, &target_ref, &pcx));
-        let (src, uncertain) = match firm_pending {
-            Some(p) if !p.tables.is_empty() => (Some((firm_part.unwrap(), p)), false),
-            _ if u_in || !rep.open.is_empty() => {
-                let p = pending_of(r, &rep, &target_ref, &pcx);
-                ((!p.tables.is_empty()).then_some((&rep, p)), true)
+        let pending_at = |b: &Before| pending_of(r, b, &target_ref, &pcx);
+        let unnamed_at = |b: &Before| self.unnamed_write(r, &b.sites, fwd_own);
+        let sure = |w: &Option<(String, _, bool)>| w.as_ref().is_some_and(|w| w.2);
+        let firm_pending = firm_part.map(pending_at);
+        let (wrep, pending, uncertain) = match firm_pending {
+            Some(p) if !p.tables.is_empty() || sure(&unnamed_at(firm_part.unwrap())) => {
+                (firm_part.unwrap(), p, false)
             }
-            _ => (None, false),
+            // Nothing is open: the firm part is all of it.
+            Some(p) if rep.open.is_empty() => (&rep, p, false),
+            _ => (&rep, pending_at(&rep), true),
         };
-        if let Some((wrep, pending)) = &src
-            && let Some(t) = pending.tables.iter().next()
-        {
+        let unnamed = unnamed_at(wrep);
+        let src = (!pending.tables.is_empty() || sure(&unnamed)).then_some((wrep, pending));
+        if let Some((wrep, pending)) = &src {
+            let t = pending.tables.iter().next().map_or("", String::as_str);
             // The decisive write: the caller's own first write there, else
             // the first call whose cone writes.
             let own = r
@@ -1610,9 +1980,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 // ENG-479: an operation on a call's result sits at its call
                 // site; a write is the one class table's.
                 .filter(|o| {
-                    wrep.sites.contains(&o.id)
-                        || crate::program::model::workspace::field_ref_op_call_site(&o.id)
-                            .is_some_and(|s| wrep.sites.contains(s))
+                    wrep.sites.contains(&o.id) || wrep.sites.contains(statement_site(&o.id))
                 })
                 .filter(|o| {
                     crate::engine::l5::op_classification::is_db_write(&o.op)
@@ -1626,6 +1994,12 @@ impl<'a, 'c> Visitor<'a, 'c> {
             let cd = self.cx.cone_derived;
             let writes_t = |id: &str| cd.physical_write_ids_of(id).any(|i| cd.resolve_res(i) == t);
             let (detail, place) = match own {
+                _ if t.is_empty() => {
+                    let (what, a, _) = unnamed.clone().expect("a sure write");
+                    self.next_write = Some(a.clone());
+                    let place = (a.source_unit_id.to_string(), a.start_line + 1);
+                    (what, Some(place))
+                }
                 Some(o) => (
                     format!(
                         "{} on {} before the call",
@@ -1671,7 +2045,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                                     .ix
                                     .table_events_of(&r.id)
                                     .iter()
-                                    .any(|(s, sub)| *s == o.id && writes_t(sub))
+                                    .any(|e| e.site == o.id && writes_t(e.to))
                         }) {
                             Some(o) => {
                                 self.next_write = Some(o.source_anchor.clone());
@@ -1719,6 +2093,16 @@ impl<'a, 'c> Visitor<'a, 'c> {
             };
         } else if bits & PENDING != 0 && u_in {
             bits |= UNCERTAIN;
+        }
+        if src.is_none()
+            && let Some((what, a, _)) = &unnamed
+        {
+            self.block(
+                "effects-incomplete",
+                format!("{display}#{target}~unnamed"),
+                format!("{display}: {what}, unless it commits or its record is temporary"),
+                Some((a.source_unit_id.to_string(), a.start_line + 1)),
+            );
         }
         // ENG-382: unknown code on the way to the site may have ended what the frames above
         // opened.
@@ -2052,8 +2436,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 }
             }
         }
-        for &(op, sub) in self.ix.table_events_of(&r.id) {
-            out.fwd.push((Some(op.to_string()), sub.to_string()));
+        for e in self.ix.table_events_of(&r.id) {
+            out.fwd.push((Some(e.site.to_string()), e.to.to_string()));
         }
         let f = std::rc::Rc::new(out);
         self.facts.insert(key, f.clone());
@@ -2452,6 +2836,7 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
         unrecognized: BTreeSet::new(),
         nodes: HashSet::new(),
         behavior_done: HashSet::new(),
+        commit_skips: Vec::new(),
         facts: HashMap::new(),
         guards: Default::default(),
         page_stops: HashSet::new(),
@@ -2495,6 +2880,11 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     }
     let mut scratch = WalkScratch::default();
     let stats = walk_multi(g, roots, &opts, &mut scratch, &mut v);
+    if !v.commit_behavior.is_empty() {
+        for (key, detail, at) in std::mem::take(&mut v.commit_skips) {
+            v.block("effects-incomplete", key, detail, at);
+        }
+    }
     let witness_count = v.witness_count;
     let mut blocked_by: Vec<ProveBlocker> = v.blockers.into_values().flatten().collect();
     blocked_by.sort_by(|a, b| a.kind.cmp(b.kind).then(a.detail.cmp(&b.detail)));

@@ -12,6 +12,7 @@ use indexmap::{IndexMap, IndexSet};
 
 use crate::engine::gate::cbor::CborValue;
 use crate::engine::ids::PARAMETER_EVENT_ATTRIBUTES;
+use crate::engine::l4::cone_derived::write_op_bit;
 
 use super::fingerprint::{DiffCategory, DiffKind, compute_diff_fingerprint};
 use super::indexes::DiffIndexes;
@@ -1037,7 +1038,7 @@ fn writes_of(
                 continue;
             }
             let op = get_str(f, "op").unwrap_or("");
-            if !matches!(op, "insert" | "modify" | "delete") {
+            if write_op_bit(op).is_none() {
                 continue;
             }
             let Some(rid) = get_str(f, "resourceId") else {
@@ -1091,7 +1092,7 @@ fn gained_kind_for(fact: &CborValue) -> Option<DiffKind> {
         if op == "read" {
             return Some(DiffKind::CapabilityGainedRead);
         }
-        if matches!(op, "insert" | "modify" | "delete") {
+        if write_op_bit(op).is_some() {
             return Some(DiffKind::CapabilityGainedWrite);
         }
     }
