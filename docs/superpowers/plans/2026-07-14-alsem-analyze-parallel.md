@@ -24,7 +24,7 @@ d47/d48/d49.
 - `cargo clippy --all-targets --all-features` clean per task.
 - CHANGELOG.md updated per code task (Keep a Changelog; group under Fixed/Changed).
 - Commits: stage only intended paths (never `git add -A`; never stage `.panel/`, `finish-cleanup.ps1`, `finish-t1-cleanup.ps1`, `scripts/peak_rss.py`). Trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.
-- Measurement workspace: `u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud` (CDO). Baseline: default `analyze --format json` DNF (>10 min, 1 thread 100% CPU); phase profile in `.superpowers/sdd/alsem-parallel/investigation.md`.
+- Measurement workspace: `<a second private workspace>` (CDO). Baseline: default `analyze --format json` DNF (>10 min, 1 thread 100% CPU); phase profile in `.superpowers/sdd/alsem-parallel/investigation.md`.
 
 ---
 
@@ -172,7 +172,7 @@ Expected: all green, clippy clean, `git status` shows only intended files.
 Run (PowerShell):
 ```powershell
 cargo build --release --bin alsem
-$sw=[System.Diagnostics.Stopwatch]::StartNew(); .\target\release\alsem.exe analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --format json 1>$env:TEMP\alsem-t1.json 2>$null; $sw.Stop(); "exit=$LASTEXITCODE elapsed=$($sw.Elapsed.TotalSeconds)s"
+$sw=[System.Diagnostics.Stopwatch]::StartNew(); .\target\release\alsem.exe analyze '<a second private workspace>' --format json 1>$env:TEMP\alsem-t1.json 2>$null; $sw.Stop(); "exit=$LASTEXITCODE elapsed=$($sw.Elapsed.TotalSeconds)s"
 ```
 Expected: completes, elapsed ≈ 5–10 s (investigation predicts ~5 s: assemble 1 s + ctx ~1 s + detectors ~4 s). Record the number for Task 3. If it still hangs, STOP — something else is eager; re-instrument, do not proceed.
 
@@ -306,7 +306,7 @@ selects ordering detectors:
 
 ```powershell
 cargo build --release --bin alsem
-$sw=[System.Diagnostics.Stopwatch]::StartNew(); .\target\release\alsem.exe analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --preset transaction-integrity --format json 1>$env:TEMP\alsem-t2.json 2>$null; $sw.Stop(); "exit=$LASTEXITCODE elapsed=$($sw.Elapsed.TotalSeconds)s"
+$sw=[System.Diagnostics.Stopwatch]::StartNew(); .\target\release\alsem.exe analyze '<a second private workspace>' --preset transaction-integrity --format json 1>$env:TEMP\alsem-t2.json 2>$null; $sw.Stop(); "exit=$LASTEXITCODE elapsed=$($sw.Elapsed.TotalSeconds)s"
 ```
 
 Run once at the Task-1 commit (sequential baseline — expect many minutes; if it exceeds

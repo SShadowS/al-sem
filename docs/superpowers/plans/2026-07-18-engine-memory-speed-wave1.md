@@ -26,7 +26,7 @@ python -c "
 import zipfile, re, json, os
 ws = r'<SCRATCH>/baseapp-ws'
 os.makedirs(ws, exist_ok=True)
-z = zipfile.ZipFile(r'U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud/.alpackages/Microsoft_Base Application_28.0.46665.48632.app')
+z = zipfile.ZipFile(r'<a second private workspace>/.alpackages/Microsoft_Base Application_28.0.46665.48632.app')
 mani = [n for n in z.namelist() if n.endswith('NavxManifest.xml')][0]
 xml = z.read(mani).decode('utf-8', 'ignore')
 g = lambda a: re.search(f'{a}=\"([^\"]+)\"', xml).group(1)
@@ -883,7 +883,7 @@ BEFORE touching code in this task, capture the baseline once (pre-change binary)
 
 ```bash
 cargo build --profile release-fast --bin alsem && \
-  target/release-fast/alsem.exe analyze "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" --format json > /tmp/t8-do-baseline.json
+  target/release-fast/alsem.exe analyze "<a second private workspace>" --format json > /tmp/t8-do-baseline.json
 ```
 
 After the change:
@@ -892,7 +892,7 @@ After the change:
 cargo test > /tmp/t8-test.log 2>&1; echo exit=$?                       # all unit + integration
 bash scripts/check-goldens > /tmp/t8-goldens.log 2>&1; echo exit=$?    # byte-stable
 cargo build --profile release-fast --bin alsem 2>&1 | tail -1
-target/release-fast/alsem.exe analyze "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" --format json > /tmp/t8-do-new.json
+target/release-fast/alsem.exe analyze "<a second private workspace>" --format json > /tmp/t8-do-new.json
 diff /tmp/t8-do-baseline.json /tmp/t8-do-new.json && echo BYTE-STABLE
 ```
 
@@ -989,8 +989,8 @@ Also keep the Task-2 stage-probe lines if present in the region (branch carries 
 cargo test > /tmp/t9-test.log 2>&1; echo exit=$?; bash scripts/check-goldens > /tmp/t9-goldens.log 2>&1; echo exit=$?
 # Determinism: two runs on DO must be byte-identical.
 cargo build --profile release-fast --bin alsem 2>&1 | tail -1
-target/release-fast/alsem.exe analyze "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" --format json > /tmp/t9-a.json
-target/release-fast/alsem.exe analyze "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" --format json > /tmp/t9-b.json
+target/release-fast/alsem.exe analyze "<a second private workspace>" --format json > /tmp/t9-a.json
+target/release-fast/alsem.exe analyze "<a second private workspace>" --format json > /tmp/t9-b.json
 diff /tmp/t9-a.json /tmp/t9-b.json && echo DETERMINISTIC
 ```
 
@@ -1159,10 +1159,10 @@ cargo test > /tmp/t10-test.log 2>&1; echo exit=$?          # includes the parity
 bash scripts/check-goldens > /tmp/t10-goldens.log 2>&1; echo exit=$?   # all-detector goldens: byte-stable
 # DO full-default run byte-compare vs pre-task baseline (default preset demands
 # ALL bits in practice — every substrate has a default consumer):
-target/release-fast/alsem.exe analyze "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" --format json > /tmp/t10-do.json
+target/release-fast/alsem.exe analyze "<a second private workspace>" --format json > /tmp/t10-do.json
 diff /tmp/t8-do-baseline.json /tmp/t10-do.json && echo BYTE-STABLE
 # The W1.0 win, 3-detector selection on DO (sanity that skipping engages):
-target/release-fast/alsem.exe analyze "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" --detector d61-ishandled-bypasses-critical-write,d62-telemetry-before-success,d64-api-page-write-surface --format json > /tmp/t10-do-3det.json
+target/release-fast/alsem.exe analyze "<a second private workspace>" --detector d61-ishandled-bypasses-critical-write,d62-telemetry-before-success,d64-api-page-write-surface --format json > /tmp/t10-do-3det.json
 # Byte-compare 3-det output against the SAME selection on the pre-task binary,
 # EXCEPT the summarize cap-hit diagnostics line (decision (a)); on DO the
 # cap-hit set is empty, so expect a clean diff.

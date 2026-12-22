@@ -45,7 +45,7 @@ This is a **scoped sub-phase**, NOT "Phase 4 complete" per spec §7 (which says 
 - **Gate FIRST, resolver SECOND** (the v1 staging error): Task 0 builds the applicability layer + classification + asserts `unverified_extra == 0` BEFORE any new resolver fan-out lands. Each resolution slice (Tasks 1-3) lands WITH its applicability proof + gates immediately.
 - **Witness ≠ applicability** (spec §6.3): a fresh-only route is `fresh_ahead`/matched ONLY with a route-level applicability proof; failing → `unverified_extra`; L3-bound-differently → `divergence`. Never auto-allow a witnessed superset.
 - **Ambiguity → Unknown, not fresh-ahead:** any overload-ambiguous (multiple same-name-same-arity candidates) resolution → `Unknown`/blocked route, NOT a confident route. Do not categorize an ambiguous resolution as fresh-ahead.
-- Determinism; CDO env-gated (`CDO_WS` = `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`, return early when unset, run WITH set); CHANGELOG honest (scoped sub-phase, excluded counts, no full-completion claim).
+- Determinism; CDO env-gated (`CDO_WS` = `<a second private workspace>`, return early when unset, run WITH set); CHANGELOG honest (scoped sub-phase, excluded counts, no full-completion claim).
 - **rust-analyzer diagnostics on `resolve/*` are NOT authoritative** (~18× confirmed) — only `cargo build`/`test`/`clippy`.
 
 ## File / module structure

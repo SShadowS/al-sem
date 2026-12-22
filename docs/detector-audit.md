@@ -102,11 +102,11 @@ does reach 3 writers (the merge field's `Table` field), no writer is without it.
 override (not committed): N = 3, p = 0.5 also gives none. N = 2, p = 0.5 gives a few,
 all triaged against source:
 
-| Writer (file:line) | Rule skipped | Verdict |
-|--------------------|--------------|---------|
-| `ImportXmlDocument` (`CDOEMailTemplateImportExport.Codeunit.al:845`) | `TestField("Dimension Code", '')` when `"Template Variant Field No." > 0` (field `OnValidate`, run by the `Validate` writers) | Premise true (a plain assignment skips `OnValidate`); deliberate: the import copies an exported template field by field before `Insert` |
-| same, `:900` (`Linked to Field No.`) | `TestField("First Table in Report")` (`OnValidate`); `TestField("Linked to")` when `"Linked to Field No." <> 0` | Premise true; deliberate import (it sets `Linked to` on the line above) |
-| `ConvertTemplate` (`CDOVer20Convert.Codeunit.al:116`) | `TestField("First Table in Report")`; `TestField("Linked to")` | Premise true; deliberate upgrade conversion (sets `Linked to` just before) |
+| Writer | Rule skipped | Verdict |
+|--------|--------------|---------|
+| a routine that imports an exported template | a `TestField` that a second field is empty, when a number field is set (field `OnValidate`, run by the `Validate` writers) | Premise true (a plain assignment skips `OnValidate`); deliberate: the import copies an exported template field by field before `Insert` |
+| same, on a link field | a `TestField` on a flag field (`OnValidate`), and one on the link's target when the link field is set | Premise true; deliberate import (it sets the target on the line above) |
+| an upgrade routine that converts old templates | the same two `TestField`s | Premise true; deliberate upgrade conversion (sets the target just before) |
 
 All are real deviations from the field's `OnValidate` rule and all are
 intended (import and upgrade code writes stored values without validating them): the

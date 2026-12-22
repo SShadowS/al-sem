@@ -374,9 +374,9 @@ lists `SendMail`; c26 offers the two-selector value.
 **New:**
 ```
   answer:   unknown — no non-interactive route without a hub was established in the analyzed graph;
-            <n> candidates pass a hub ([hub Codeunit.Run of a variable at OnpremSessionHandler.Codeunit.al:43],
+            <n> candidates pass a hub ([hub Codeunit.Run of a variable at <file>:<line>],
             [hub Codeunit.Run of a variable at JobQueueStartCodeunit.Codeunit.al:32],
-            [hub record trigger (Modify) at CDODataUpgrade.Codeunit.al:128])
+            [hub record trigger (Modify) at <file>:<line>])
   established witnesses: none
   candidates over a hub: <n>; by context (contexts may overlap): background session or task <n>, install <n>, upgrade <n>
     [via-hub] codeunit OnRun [context: background session or task (job queue)]: Codeunit "Job Queue Dispatcher" (448)::OnRun → … →
@@ -526,9 +526,9 @@ unchanged.
 **Current** c10: `field: CDO Setup.Document Folder (caption "Document Folder"): 0 writer(s)`.
 **New:**
 ```
-field: CDO Setup."Document Folder" (field 60, caption "Document Folder", defined at CDOSetup.Table.al:89)
-  confirmed writers: 1
-    Table "CDO Setup"."Document Folder"::OnValidate — assignment at CDOSetup.Table.al:97 (changes the record in memory; persisted by whoever modifies Rec)
+field: CDO Setup."Document Folder" (field <id>, caption "Document Folder", defined at <file>:<line>)
+  confirmed writers: <n>
+    Table "CDO Setup"."Document Folder"::OnValidate — assignment at <file>:<line> (changes the record in memory; persisted by whoever modifies Rec)
   references that may write, not confirmed (kinds: RecordRef.Field by number, TransferFields copies): none observed (search below)
   writer kinds searched: assignment, Validate, ModifyAll
   searched: <n> workspace routine bodies and the dependency bodies loaded; not searched: page and report columns, CalcFormula, TableRelation; dynamic field numbers: <n> sites not matched
@@ -553,7 +553,7 @@ helper. The count is fixed on `fix/field-writers-implicit`; this lands after it.
 **New:**
 ```
   answer:   no — no FieldError site is reachable (every candidate decided)
-  other reachable error sites: 3 — TestField at CDOMergeTableField.Table.al:64; TestField at :65; Get (implicit error) at :526
+  other reachable error sites: 3 — TestField at <file>:<line>; TestField at :<line>; Get (implicit error) at :<line>
   to see their routes: op: "TestField", or no op
 ```
 Up to 5 other sites with op kind and location; the rest as a count. The other sites are
@@ -865,7 +865,7 @@ records, 0 …); first [CalcFields] read at …:740 in Table CDO E-Mail Log::Get
 **New:**
 ```
   up: all <n> transitive callers touch CDO E-Mail Log through other branches (not through SetFiles itself);
-      shared first touch: [CalcFields] at CDOEMailLog.Table.al:740 (GetEMailFromStorage)
+      shared first touch: [CalcFields] at <file>:<line> (<routine>)
   also, not in the <n>: <n> workspace callers [via-dependency]; <n> [via-configuration] candidates
       (Codeunit "Workflow Response Handling" (1521)::ExecuteResponse); the three populations are disjoint
   callers (<n> routines in N objects), by object, nearest hops first:
@@ -1035,7 +1035,7 @@ renderer-owned text (a grep over the 30 answers, also kept as an invariant on th
 - **Calls first** (F55): `calls: Codeunit "CDO E-Mail Template Import/Export"::ExportTemplates
   (:181)`, the direct callees in source order, at most 5 (impact's routine block too), and, for
   each effect the card leads with, its short route from the routine (`UI: DownloadFromStream at
-  CDOEMailTemplateImportExport.Codeunit.al:24, via ExportTemplates → ExportAsXMLDialog`): a
+  <file>:<line>, via ExportTemplates → ExportAsXMLDialog`): a
   callee list alone does not explain how the action reaches its effect (astra).
 - **Tables named when few** (F56): `writes: CDO Setup (Modify at :62; the routine assigns <its 3
   fields>)` when 3 tables or fewer; the field list follows wave-2 2d (the routine's assignments,
@@ -1045,10 +1045,10 @@ renderer-owned text (a grep over the 30 answers, also kept as an invariant on th
 - **Company context** (F75, astra): when the routine's cone calls `ChangeCompany` (a catalogued
   builtin, so the resolved edge is there), each write line it may affect adds `target company:
   not established by this analysis (ChangeCompany at <file>:<line>)`. c20's subscriber calls
-  `CDOSetup.ChangeCompany(NewCompanyName)` at `CDOSubscribers.Codeunit.al:55`, so its CDO Setup
+  `ChangeCompany` on the setup record, so its CDO Setup
   write prints that line. The analysis tracks no company per record (§10), so the fact is never
   inferred and never silently omitted.
-- **Caller rules** (F67): `caller rule: rejects when not VariantRec.IsRecord; checked by <n>
+- **Caller rules** (F67): `caller rule: rejects when not <parameter>.IsRecord; checked by <n>
   callers; no equivalent check recognized in <n> analyzed callers` ("skipped" reads like a bypass,
   "not checked" like a proof of absence).
 - **showSource** (F48): the excerpt shows the executable line (the call or the operation), not
@@ -1075,7 +1075,7 @@ inventoried)`. The counts include every temp class and unresolved-table operatio
   by object: Codeunit "CDO E-Mail Template Management" <n1> sites, Table "CDO Document Template Line" <n2>, …
   transitive: <n> workspace routines reach one of the sites above (workspace or dependency)
   key-relevant (not exhaustive): Get <g> (primary key), SetCurrentKey <k>, SetRange/SetFilter on key fields …
-    [Get] at CDODocumentTemplateLine.Table.al:1162 in Table "CDO Document Template Line"::…
+    [Get] at <file>:<line> in Table "CDO Document Template Line"::…
 ```
 The transitive count and the `Get` at `:1162` are c30's (the fact check's sample); the site counts are not in the
 round-1 answer and stay symbolic until §9.3 is built; the by-op counts add up to the site total.

@@ -71,7 +71,7 @@ enforced by a new grep-guard test).
   `FRESH_MISSING_CEILING = 191` (`tests/program_resolve_harness.rs:1666`) = page_rec=115 + codeunit_implicit_rec=24
   + trigger=38 + other=14 (compound ≈47 in a separate counter). `fresh_wrong`/`genuine_wrong` = fresh-vs-golden
   divergence (the soundness signal to keep flat-or-down).
-- Env: `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`; `ENFORCE_CDO_WS=1` hard-fails on
+- Env: `CDO_WS="<a second private workspace>"`; `ENFORCE_CDO_WS=1` hard-fails on
   missing workspace/golden/zero-comparison (`cdo_ws_or_enforce()` `tests/program_resolve_harness.rs:1222`).
 
 **Lookup precedence + builtin catalog (Tasks 1, 3):**

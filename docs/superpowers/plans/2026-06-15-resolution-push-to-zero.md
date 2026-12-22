@@ -23,7 +23,7 @@
 
 **Architecture:** Three independent features on the existing ReceiverType lattice (`src/engine/l3/receiver_type.rs` Phase A infer / Phase B dispatch) + the builtin catalog (`src/engine/l3/member_builtins.rs`). No new subsystem.
 
-**Tech Stack:** Rust, `phf` perfect-hash catalogs, tree-sitter-al. Measure with `aldump --l3-call-graph-stats-cross-app` / `--l3-unknown-breakdown-cross-app` on `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud` (CDO, clean deps — the source of truth) and `.../DocumentCapture/Cloud` (DC).
+**Tech Stack:** Rust, `phf` perfect-hash catalogs, tree-sitter-al. Measure with `aldump --l3-call-graph-stats-cross-app` / `--l3-unknown-breakdown-cross-app` on a second private workspace (CDO, clean deps — the source of truth) and a third (DC).
 
 **Baseline (deps-loaded):** CDO 1.55% (212 unknown: non-object 68, untracked 81, compound 62). DC 2.10%.
 

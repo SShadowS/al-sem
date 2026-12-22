@@ -251,7 +251,7 @@ Spec §14.4, §14.8, §14.9. No code on the branch.
   `aldump.rs`), plus P-2's census arm (`digest.effects`, `digest.ordering`, DAG, merge window per root).
   Scratch worktree only, never the branch. Every probe run sets `MIMALLOC_PURGE_DELAY=0` (spec §14.6).
 - [ ] **Step 5: Run** `/work/bench/160-6/split/probes-todo.md` P-1 to P-5 in one slot job: `d` and the
-  multi-root `h` (`src/Features/HandledState/CDOUnhandledSalesPagesMgt.Codeunit.al`), 3 rounds each, plus
+  multi-root `h` (a codeunit with many roots), 3 rounds each, plus
   the parent's whole-command `d` and `h` peaks and walls on `alsem`; P-4 (triage of every changed CDO effect on
   the cut, with `unconditional-on-success` → `conditional` flips counted as their own class, A1-03) and P-5
   (corpus golden diff of the DAG rule) are REQUIRED. The probe ports the full rule B of spec §14.3.5 (one group

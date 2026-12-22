@@ -26,8 +26,8 @@ before starting any task).
 - Branch: `feat/tier2-latency-wave` off `master` @ `4a3da07`.
 - **North-star parity**: after EVERY code task, `aldump --program-call-graph-stats <CDO_WS>`
   JSON must hash to SHA-256 `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`
-  (`CDO_WS = u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`). Command:
-  `cargo run --release --bin aldump -- --program-call-graph-stats u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud > $env:TEMP\ns.json; (Get-FileHash $env:TEMP\ns.json -Algorithm SHA256).Hash`
+  (`CDO_WS = <a second private workspace>`). Command:
+  `cargo run --release --bin aldump -- --program-call-graph-stats <a second private workspace> > $env:TEMP\ns.json; (Get-FileHash $env:TEMP\ns.json -Algorithm SHA256).Hash`
   (verify against the CLAUDE.md-documented invocation shape first; if the dump
   includes a non-deterministic preamble, hash only the JSON payload the same way
   the investigation did).

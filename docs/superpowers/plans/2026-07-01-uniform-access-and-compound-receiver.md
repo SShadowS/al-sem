@@ -83,7 +83,7 @@ the charter (§5 taxonomy, §6 no-false-certainty, §8 metric).
 
 **Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary `<= 0.021`, measured 1.97% / `unknown=356`);
 `cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING = 10`, `FRESH_WRONG_CEILING = 149`);
-`sum(unknownByReason) == unknown`. `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`.
+`sum(unknownByReason) == unknown`. `CDO_WS="<a second private workspace>"`.
 
 ## Global Constraints
 

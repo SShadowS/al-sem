@@ -14,7 +14,7 @@
 - The PARITY ORACLE is `src/program/resolve/applicability.rs:159-227` (`implicit_trigger_route_applicable`): RunTrigger::False → no edge; Insert/Modify/Delete → object-level trigger only (`enclosing_member` None); Validate → the SPECIFIC field's OnValidate (`enclosing_member == field`), never an object-level one. Mirror its semantics; do NOT modify it or anything under `src/program/`.
 - Goldens: `scripts/check-goldens --regen` then INSPECT — every changed golden line must be explainable as "edge now correctly dropped/retargeted per the oracle rules". Unexplainable changes = STOP. Then `scripts/check-goldens` green.
 - rustfmt per file, never `cargo fmt`. Explicit staging. No stash. No `| tail` on long runs. Clippy clean. Full `cargo test` green after regen.
-- DO workspace `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`; corpora rebuild script in the Wave-1 plan's Global Constraints.
+- DO workspace: a second private workspace; corpora rebuild script in the Wave-1 plan's Global Constraints.
 - Suggested dispatch: T1 Opus, T2 Sonnet, T3 Opus (judgment), T4 Sonnet (runbook), T5 orchestrator. Reviewers: Opus for T1/T3, Sonnet otherwise.
 
 ---

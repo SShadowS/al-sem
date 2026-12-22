@@ -924,7 +924,7 @@ Same discrimination-proof rule, with `bun test` and `bun run typecheck`.
 
 ## 13. Measurement (Stage A)
 
-On DO (`U:/Git/DO/Cloud`, not the CDO gate) with the `release-fast` `alsem`: wall time
+On DO (the day-to-day checkout, not the CDO gate) with the `release-fast` `alsem`: wall time
 (cold and warm dependency cache), peak memory, output bytes, and counts of nodes,
 edges, hubs and universal callers, with and without pruning. Also count `Unknown` and
 `HonestDynamic` sites in dependency bodies; those numbers bound how much the universal
@@ -1009,7 +1009,7 @@ Answers to section 15 and the decisions the build took:
   `Trigger`, `callbacks` uses `Event` (into the hub) and `Event`/`Interface`/`Trigger`
   (out of it); every hub edge is `Open`.
 - **`methodId`** is not emitted until Stage C.
-- **Measured on DO** (`U:/Git/DO/Cloud`, release-fast `alsem`, 2026-10-13, dev
+- **Measured on DO** (the day-to-day checkout, release-fast `alsem`, 2026-10-13, dev
   machine; 10 apps with embedded source plus the symbol-only `Application`): 10.4 s
   cold / 9.2 s warm wall, 2.13 GB peak working set, 24.0 MB of JSONL; nodes
   46 % methods, 45 % triggers, 9 % objects, plus 10 hubs, and 79,860 edges after

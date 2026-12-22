@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, tree-sitter-al V2 grammar, the existing L2→L3 assembly + cross-app projection, `phf` builtin catalogs.
 
-**North-star check:** measure with `aldump --l3-unknown-breakdown-cross-app "U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud"`. Baseline at plan time: compound-receiver 170 (≈65 `CurrPage.<Part>.Page`, ≈30 `CurrPage.<UserControl>`), realUnknownRate 2.3359%.
+**North-star check:** measure with `aldump --l3-unknown-breakdown-cross-app "<a second private workspace>"`. Baseline at plan time: compound-receiver 170 (≈65 `CurrPage.<Part>.Page`, ≈30 `CurrPage.<UserControl>`), realUnknownRate 2.3359%.
 
 ---
 
@@ -395,7 +395,7 @@ Run: `taskkill //F //IM alsem.exe //IM aldump.exe 2>/dev/null; cargo build --rel
 
 - [ ] **Step 2: Measure**
 
-Run: `./target/release/aldump --l3-unknown-breakdown-cross-app "U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud"`
+Run: `./target/release/aldump --l3-unknown-breakdown-cross-app "<a second private workspace>"`
 Expected: `compound-receiver` drops from 170 by ≈65 (parts) + ≈30 (usercontrols); realUnknownRate ≈2.34% → ≈1.6–1.7%. Record exact numbers.
 
 - [ ] **Step 3: Full suite + regen**

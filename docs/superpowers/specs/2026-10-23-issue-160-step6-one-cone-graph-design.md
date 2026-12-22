@@ -49,7 +49,7 @@ Words:
   per-root digest entries (with their unresolved cones) and the ordering facts computed from the
   tree.
 - **The bound commands** (epic row 6): `d` = cross-app `digest <WS> --file
-  src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al --format json` (a few roots at the
+  <file> --format json` on Codeunit "CDO Issue Document" (a few roots at the
   base); `o` = cross-app `analyze <WS> --detector
   d47-io-unsafe-txn,d49-uncommitted-write-before-ui,d51-retry-side-effect-duplication
   --format sarif`.
@@ -801,7 +801,7 @@ The §14 panel round 1 then found three things the first text missed (scratch pr
 `proto9.sh`, outputs `w6/p4/` to `w6/p9/`):
 1. **The peaks were taken under the wrong allocator.** The probe runs in `aldump` (system malloc); production `alsem`
    runs mimalloc with purge delay 0 (`alsem.rs:28`). Every peak in §14 is now taken under mimalloc (§14.6).
-2. **A digest of an ordinary file did not fit.** `CDOUnhandledSalesPagesMgt.Codeunit.al` (many roots) with the
+2. **A digest of an ordinary file did not fit.** A codeunit with many roots, with the
    shortest-path witnesses alone: 301,356 effect facts, E′ 77.0 s, peak 22.5 GB. Digest's cost scaled with its
    OUTPUT: every dependency write a root reaches became its own effect with full witness paths.
 3. **Digest's per-root ordering pass was quadratic.** `compute_ordering` materialized every happens-before pair of an
@@ -1211,8 +1211,8 @@ appears → fails.
 and reporting them is #161's point. So digest gets a STATED cost (operator decision 1), for `d` and, since a
 digest of a whole file is the ordinary case (A1-12), for a multi-root file:
 
-- `d` = cross-app `digest <WS> --file src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al` (a few roots);
-- `h` = cross-app `digest <WS> --file src/Features/HandledState/CDOUnhandledSalesPagesMgt.Codeunit.al` (many roots).
+- `d` = cross-app `digest <WS> --file` on Codeunit "CDO Issue Document" (a few roots);
+- `h` = cross-app `digest <WS> --file` on a codeunit with many roots.
 
 Measured on the rule-B prototype (`w6/proto9.sh`, output `w6/p9/`; the probe under mimalloc with purge delay 0,
 §14.6; 3 rounds each; ms and KiB). Parent terms are from Task 1 and are re-measured under the same rule at Task 1′.

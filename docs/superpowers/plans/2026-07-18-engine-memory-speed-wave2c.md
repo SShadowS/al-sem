@@ -12,7 +12,7 @@
 
 - Byte-stable: `bash scripts/check-goldens` clean; full `cargo test` green; clippy clean; DO analyze JSON byte-identical modulo the single `generatedAt` line (capture the baseline with the pre-change release-fast binary BEFORE editing).
 - rustfmt per file, never `cargo fmt`. Explicit staging. No stash. No `| tail` on long runs. Foreground commands only for subagents (background watchers cannot resume you).
-- DO workspace `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`; corpora per the Wave-1 plan script; release-fast builds; kill no measurement processes.
+- DO workspace: a second private workspace; corpora per the Wave-1 plan script; release-fast builds; kill no measurement processes.
 - Dispatch: T1 Opus implementer + Opus reviewer; T2 Sonnet runbook; T3 orchestrator.
 
 ---

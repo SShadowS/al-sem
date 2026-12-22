@@ -117,8 +117,8 @@ controls). No in-repo golden moved; the CDO-run rebaseline remains with the cons
 rebaseline task.
 
 **Symptom:** `d33-unfiltered-bulk-write` fires on `DeleteAll`/`ModifyAll` when the filter was
-applied by a *helper procedure call* (`SetTemplateFilter(Rec)`, `GetAttachments(Rec)`,
-`SetMergeFieldFilter(Rec)`) immediately before, rather than an inline `SetRange`/`SetFilter`.
+applied by a *helper procedure call* (`SetMyFilter(Rec)`, `GetMyLines(Rec)`) immediately
+before, rather than an inline `SetRange`/`SetFilter`.
 
 **Evidence:** batch 9 (CDO E-Mail Template Line OnDelete 456/458, DeleteEMailTemplate 872),
 batch 10 (Output Profile Conflicts, Payment Link Template UpdateFromXml, MergeField OnDelete).
@@ -523,7 +523,7 @@ normal-field reads (same-routine, RHS-of-assignment, pre-Init, and cross-call) s
 **Symptom:** d11/d21 fire "never loaded" when the record was loaded via (a) a multi-hop or
 non-Get-named wrapper (`FindTemplate`->`FindTemplateWithReportID`->FindSet;
 `GetApplicationAreaSetupRecFromCompany(var,...)` facade; `InsertIfNotExists` which Gets-or-Inserts),
-or (b) a record `:=` assignment from a loaded var (`Cust := Rec`, `EmailLog2 := EmailLog`).
+or (b) a record `:=` assignment from a loaded var (`Cust := Rec`, `Log2 := Log`).
 **Evidence:** batches 8, 16 (with assign), 18 (facade, assign), 19 (InsertIfNotExists).
 residual-of-G10 (one-hop was too shallow) + NEW record-assign-as-load.
 **Approach:** (a) extend G-10's callee-load summary to follow >1 hop (bounded depth) and recognize

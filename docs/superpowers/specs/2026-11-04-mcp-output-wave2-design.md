@@ -209,8 +209,8 @@ Facts r1 did not have or had wrong. Each is from the runs in Appendix A.
    rows, 39 % group rows, and there are 1.2 crossings per distinct entry-point display. Some entry
    points are entered at two sites (`CSC Core::IsAppActiveOrAskToActivate`, `Reporting Triggers::GetPrinterName`,
    `CTS-CDN Network Doc. Mgt.::CreateEDocumentLog`, `::SendNetworkDocument`,
-   `Document Attachment::ExportToStream`). One crossing has three targets: a `Page.Run` at
-   `CDOSendMailManagement.Codeunit.al:242` enters `Page Email Account Wizard::OnInit, ::OnOpenPage,
+   `Document Attachment::ExportToStream`). One crossing has three targets: a `Page.Run` in
+   the send-mail codeunit enters `Page Email Account Wizard::OnInit, ::OnOpenPage,
    ::OnQueryClosePage` (the joined display comes from `digest.rs:382-394 boundary_displays`). The two
    sites of `CSC Core::IsAppActiveOrAskToActivate` write different table sets (the smaller is a
    subset). RR: about the same, with the same three-target crossing.
@@ -244,9 +244,9 @@ Facts r1 did not have or had wrong. Each is from the runs in Appendix A.
 9. **Query (L4) reports operations the cone rules out under literal arguments, inside workspace
    code.** IR query lists `Modify` on the log attachment table several times (`MoveToFilesystem`,
    `MoveToAzureBlob`, `DeleteLogAndAttachmentData`); the digest has no `DB_MODIFY` on that table at
-   all. Source: the routes from IR pass `OnInsert = true` (`CDOLogAttachment.Table.al:46`,
-   `CDOEMailLog.Table.al:340` → `MoveEMailToFile(…, true)`, which exits at `:932` before the
-   `Modify` and before `LogAttachment.MoveToFilesystem(…, false)` at `:941`). So r1's mock-up line
+   all. Source: the routes from IR pass `true` for an "on insert" parameter (in the log attachment
+   table and the e-mail log table), and the callee exits on it before the `Modify` and before the
+   call that moves the attachment. So r1's mock-up line
    "CDO Log Attachment: …, MODIFY <n>", taken from query, was wrong for explain. The cone's literal
    handling and query's are different substrates; wave 3's fourth agreement leg must allow for it
    (§7).
@@ -255,13 +255,13 @@ Facts r1 did not have or had wrong. Each is from the runs in Appendix A.
     (`Reminder/Fin. Charge Entry` is lock-only), some of them on an unresolved table; table not
     resolved 11 %; reads 40 %; temporary 45 %, on few tables.
 11. **G1, on the branch.** `prove "CDO E-Mail Handler::RunReportID" writes-table:"CDO E-Mail Log"`:
-    `yes`, 3 evidence rows; the third is the group beyond `Codeunit Sales-Calc. Discount::OnRun` at
-    `ws:src/Foundation/CDOFile.Table.al:125`; its `groupPath` (10 hops) runs only through workspace
+    `yes`; the last evidence row is the group beyond `Codeunit Sales-Calc. Discount::OnRun`, entered in
+    `Table CDO File`; its long `groupPath` runs only through workspace
     code (`… → CDO Log Management.CreateLogEntries → implicit-trigger → CDO E-Mail Log.OnInsert →
     MoveEMailToFile → UpdateStoredAtBasedOnFilePath`). Its hops print `Object.Routine` (dot), not
     1d's qualified `Codeunit X::Y`.
 12. **Commits.** IR has no own COMMIT; its COMMIT is the group beyond `Codeunit
-    Reminder-Issue::OnRun`. RR has an own COMMIT (`CDOEMailTemplateManagement.Codeunit.al:1241`,
+    Reminder-Issue::OnRun`. RR has an own COMMIT (in `Codeunit CDO E-Mail Template Management`,
     guarded by IsHandled) and no group COMMIT.
 13. **Digest v3 sizes** (rules of §4.4 applied by script to the real 2.1.0 documents): §4.4.3.
 
@@ -829,53 +829,53 @@ Rules for the implementer:
   same post-crossing search §3.4.3 caches.
 
 **Mock-up: IR, the new card.** Real names and sites from the branch run on CDO; counts are shown
-as `<n>`. Marked values are not computable before W2 lands: `‹op counts›` (from the terminal-fact
+as `<n>` and a workspace location as `ws:<file>:<line>`. Marked values are not computable before W2 lands: `‹op counts›` (from the terminal-fact
 index), `‹path›` (the COMMIT's
 terminal witness, from §3.4), `‹order›` (nearest-first table order, hand-picked from the source).
 The workspace-code paths are today's shortest witnesses.
 
 ```text
-Codeunit CDO Issue Document::IssueReminder  ws:src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:11
+Codeunit CDO Issue Document::IssueReminder  ws:<file>:<line>
   summary: may write <n> tables (<n> owned by this app, <n> by dependencies) and <n> writes on a table not resolved; caller-dependent: none; commits: may (<n> commit-bearing entry point); events: <n> (<n> raised in workspace code); UI at <n> places; HTTP <n>; file <n>; background tasks <n>; isolated storage <n>; telemetry <n>; errors <n>; callers: none, reached from <n> page action; tests: none; gaps: <n> in workspace code, <n> in dependency code, <n> not placed
   coverage: partial — <n> interface calls open world, <n> object runs not resolved
   assumptions: loaded program; unloaded implementations/subscribers are not enumerated
   limits: no-path-kept <n> operations on <n> tables (owners named below)
   scope: dependency code followed through every resolved call, with literal arguments, grouped per entry point (<n> entry points at <n> sites); temporary records are not writes; no lock facts (alsem query effects lists locks); counts are distinct tables unless a line says operations; lines count from one; --detail lists everything
   rules: none of its own; inherited: none
-  callers: none; reached from <n> page action: "Issue and send/print" (IssueSendPrintAction) on Page CDO Reminder Actions at ws:src/DocumentTypes/Finance/Reminder/CDOReminderActions.Page.al:<l>
+  callers: none; reached from <n> page action: "Issue and send/print" (IssueSendPrintAction) on Page CDO Reminder Actions at ws:<file>:<line>
   commits: may — none in workspace code; <n> commit-bearing entry point:
-    Codeunit Reminder-Issue::OnRun, entered at ws:src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:19
+    Codeunit Reminder-Issue::OnRun, entered at ws:<file>:<line>
       path: IssueReminder → [run] Reminder-Issue::OnRun → ‹path› (terminal: the Commit's own anchor in dep:Base Application:…)
   writes in workspace code (<n> tables and writes on a table not resolved, ‹op counts› operations):
     CDO E-Mail Log: Insert <n>, Modify <n> — Modify with temp state unknown
-      at ws:src/Features/Logging/CDOLogManagement.Codeunit.al:392
+      at ws:<file>:<line>
       path: IssueReminder → CDO E-Mail Handler::DocHandle → RunReport → RunReportID → CDO Document Template Line::SendElectronicDocument → CDO E-Mail Template Management::CreateAndSendMail → CreateAndSendMail(…) → CDO Log Management::CreateSkipLogEntries → CreateLogEntries
       fields CreateLogEntries assigns: Insert E-Mail, Table No.
     CDO Log Attachment: DeleteAll <n>, Insert <n> — known persistent
-      at ws:src/Features/Logging/CDOLogManagement.Codeunit.al:380
+      at ws:<file>:<line>
       path: IssueReminder → CDO E-Mail Handler::DocHandle → RunReport → RunReportID → CDO Document Template Line::SendElectronicDocument → CDO E-Mail Template Management::CreateAndSendMail → CreateAndSendMail(…) → CDO Log Management::CreateSkipLogEntries → CreateLogEntries
       fields MoveFilesToLogAttachment assigns: Insert Attachment, Entry No., File Name, Log Entry No.
     CDO File: Insert <n>, Modify <n> — temp state unknown (also temporary records in workspace code; section below)
-      at ws:src/Features/EDocuments/CDOLegacyeDocDispatcher.Codeunit.al:319
+      at ws:<file>:<line>
       path: IssueReminder → CDO E-Mail Handler::DocHandle → RunReport → RunReportID → CDO Document Template Line::SendElectronicDocument → CDO E-Mail Template Management::CreateDocuments → CreateDocumentsForRecord → CDO Electronic Document Mgt.::SendElectronicDocument → CDO Legacy eDoc Dispatcher::GetFile
       fields GetFile assigns: Insert Entry No.; fields … assign: Modify File Blob, File Blob Password Protected
     CDO Template Recipient Setup: Insert <n> — known persistent
-      at ws:src/Features/Recipients/CDORecipientMgt.Codeunit.al:73
+      at ws:<file>:<line>
       path: IssueReminder → CDO E-Mail Handler::DocHandle → RunReport → RunReportID → ValidateCombineGroupRecipients → GetResolvedRecipientKey → ResolveRecipients → CDO E-Mail Template Header::GetRecipients → CDO Recipient Mgt.::MoveRecipientFromHeaderToTable
       fields MoveRecipientFromHeaderToTable assigns: Insert E-Mail Address Field, E-Mail Recipients Field, E-Mail Template Code, Priority
     … <n> more tables in the same form (CDO Azure Application Setup, CDO Document Template Line, …, Incoming Document Attachment (Base Application table))
-    table not resolved (determined at run time or not resolved): Insert <n>, Modify <n> — at ws:src/Features/Email/Templates/CDODocumentTemplateLine.Table.al:<l>
+    table not resolved (determined at run time or not resolved): Insert <n>, Modify <n> — at ws:<file>:<line>
   writes beyond dependency entry points (<n> tables through <n> entry points at <n> sites; names nearest first ‹order›):
-    Codeunit Sales-Calc. Discount::OnRun at ws:src/Foundation/CDOFile.Table.al:125 — <n> tables (Insert on <n>, Modify on <n>, Delete on <n>): Sales Header, Sales Line, … +<n> tables; also file, background task, isolated storage, telemetry, UI_HYPERLINK, UI_PROGRESS; <n> events
-      prefix: IssueReminder → CDO E-Mail Handler::DocHandle → … → CDO File::‹routine at :125›
+    Codeunit Sales-Calc. Discount::OnRun at ws:<file>:<line> — <n> tables (Insert on <n>, Modify on <n>, Delete on <n>): Sales Header, Sales Line, … +<n> tables; also file, background task, isolated storage, telemetry, UI_HYPERLINK, UI_PROGRESS; <n> events
+      prefix: IssueReminder → CDO E-Mail Handler::DocHandle → … → CDO File::‹routine at that site›
       e.g. path: … → [run] Sales-Calc. Discount::OnRun → ‹nearest writer› (Sales Header)
-    Codeunit Reminder-Issue::OnRun at ws:src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:19 — <n> tables (Insert on <n>, Modify on <n>, Delete on <n>): Reminder Header, Reminder Line, Reminder Comment Line, Issued Reminder Header, Issued Reminder Line, Reminder/Fin. Charge Entry, Reminder Action Log, Cust. Ledger Entry, Detailed Cust. Ledg. Entry, Gen. Journal Line, VAT Entry, No. Series Line, … +<n> tables; also COMMIT, errors; <n> events
+    Codeunit Reminder-Issue::OnRun at ws:<file>:<line> — <n> tables (Insert on <n>, Modify on <n>, Delete on <n>): Reminder Header, Reminder Line, Reminder Comment Line, Issued Reminder Header, Issued Reminder Line, Reminder/Fin. Charge Entry, Reminder Action Log, Cust. Ledger Entry, Detailed Cust. Ledg. Entry, Gen. Journal Line, VAT Entry, No. Series Line, … +<n> tables; also COMMIT, errors; <n> events
       e.g. path: IssueReminder → [run] Reminder-Issue::OnRun → ‹nearest writer› (Reminder Header)
-    Codeunit CTS-CDN Network Doc. Mgt.::CreateEDocument at ws:src/Features/EDocuments/CDOeDocumentsDispatcher.Codeunit.al:307 — <n> tables (Insert on <n>, Delete on <n>, Modify on <n>): …; <n> events
-    Codeunit CSC Core::IsAppActiveOrAskToActivate at 2 sites (ws:src/Features/Email/Sending/CDOEMailHandler.Codeunit.al:240: <n> tables; ws:src/Features/Email/Templates/CDOEMailTemplateManagement.Codeunit.al:480: <n> of them) — <n> tables (Delete on <n>, Insert on <n>, Modify on <n>): CSC Subscription, …; also HTTP, telemetry, UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN; <n> events
-    Table Incoming Document Attachment::OnInsert (trigger) at ws:src/Features/EDocuments/CDOElectronicDocumentMgt.Codeunit.al:182 — <n> tables (Delete on <n>, Modify on <n>): …; <n> events
+    Codeunit CTS-CDN Network Doc. Mgt.::CreateEDocument at ws:<file>:<line> — <n> tables (Insert on <n>, Delete on <n>, Modify on <n>): …; <n> events
+    Codeunit CSC Core::IsAppActiveOrAskToActivate at 2 sites (ws:<file>:<line>: <n> tables; ws:<file>:<line>: <n> of them) — <n> tables (Delete on <n>, Insert on <n>, Modify on <n>): CSC Subscription, …; also HTTP, telemetry, UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN; <n> events
+    Table Incoming Document Attachment::OnInsert (trigger) at ws:<file>:<line> — <n> tables (Delete on <n>, Modify on <n>): …; <n> events
     … <n> more entry points with <n> tables each, one line each (as above)
-    <n> entry points at <n> sites write only temporary records or raise only events, among them the three-target crossing Page.Run at ws:src/Features/Email/Sending/CDOSendMailManagement.Codeunit.al:242 → Page Email Account Wizard::OnInit, ::OnOpenPage, ::OnQueryClosePage (--detail lists them)
+    <n> entry points at <n> sites write only temporary records or raise only events, among them the three-target crossing Page.Run at ws:<file>:<line> → Page Email Account Wizard::OnInit, ::OnOpenPage, ::OnQueryClosePage (--detail lists them)
   writes with no path kept (<n> tables, <n> operations; the witness walk found no path from IssueReminder — tracked in the no-path issue):
     in Base Application code (<n> tables): Activity Log, Attachment, Data Exch., Deferral Posting Buffer, IC Outbox Transaction, IC Partner, Interaction Log Entry, Job Planning Line Archive, Job Queue Entry, Job Task Archive, My Notifications, Notification Entry, … +<n> tables
     in System Application code (<n> tables): Email Outbox, Email Rate Limit, Feature Data Update Status, Guided Experience Item, Sent Email
@@ -883,11 +883,11 @@ Codeunit CDO Issue Document::IssueReminder  ws:src/DocumentTypes/Finance/General
   temporary records (not writes): <n> tables only temporary in workspace code (CDO E-Mail Signature, CDO Temp Blob, CDO Template Line Attachment, CDO Template Variant Entry, Error Message, …) and <n> only beyond entry points
   events: <n> raised in workspace code, by publisher: CDO E-Mail Template Management <n>, CDO File <n>, CDO Contnia Online PDF Mgt. <n>, CDO Payment Link Handler <n>, CDO E-Mail Handler <n>, CDO Universign eSeal Service <n>, … +<n> publishers; <n> more only beyond entry points
   extension points: none (the routine publishes no event itself)
-  UI at 3 places: UI_FILE_DIALOG at ws:src/Features/Email/Sending/CDOEMailHandler.Codeunit.al:1288 (conditional); UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN beyond Codeunit CSC Core::IsAppActiveOrAskToActivate; UI_HYPERLINK, UI_PROGRESS beyond Codeunit Sales-Calc. Discount::OnRun
-  HTTP 2: WebClient.Get at ws:src/Foundation/CDOHttpManagement.Codeunit.al:173; beyond Codeunit CSC Core::IsAppActiveOrAskToActivate
-  file 2: PdfTempBlob.CreateOutStream at ws:src/Features/EDocuments/CDOeDocumentsDispatcher.Codeunit.al:286; beyond Codeunit Sales-Calc. Discount::OnRun
+  UI at 3 places: UI_FILE_DIALOG at ws:<file>:<line> (conditional); UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN beyond Codeunit CSC Core::IsAppActiveOrAskToActivate; UI_HYPERLINK, UI_PROGRESS beyond Codeunit Sales-Calc. Discount::OnRun
+  HTTP 2: WebClient.Get at ws:<file>:<line>; beyond Codeunit CSC Core::IsAppActiveOrAskToActivate
+  file 2: TempBlob.CreateOutStream at ws:<file>:<line>; beyond Codeunit Sales-Calc. Discount::OnRun
   background tasks 2: beyond Codeunit CSC Core::UploadUsageAsync; beyond Codeunit Sales-Calc. Discount::OnRun
-  isolated storage 2: IsolatedStorage.Contains at ws:src/Features/ESeal/CDOeSealSetup.Table.al:220; beyond Codeunit Sales-Calc. Discount::OnRun
+  isolated storage 2: IsolatedStorage.Contains at ws:<file>:<line>; beyond Codeunit Sales-Calc. Discount::OnRun
   telemetry 2: beyond Codeunit CSC Core::IsAppActiveOrAskToActivate; beyond Codeunit Sales-Calc. Discount::OnRun
   errors 1 place: ERROR_THROW, ERROR_IMPLICIT, UI_ERROR beyond Codeunit Reminder-Issue::OnRun (the routine's own checks are under rules)
   tests: none reach it
@@ -903,15 +903,15 @@ the count is not known yet (W2-1 measures it).
 **RR, header and callers** (real data):
 
 ```text
-Codeunit CDO E-Mail Handler::RunReportID  ws:src/Features/Email/Sending/CDOEMailHandler.Codeunit.al:283
+Codeunit CDO E-Mail Handler::RunReportID  ws:<file>:<line>
   summary: may write <n> tables (<n> owned by this app, <n> by dependencies) and <n> writes on a table not resolved; caller-dependent: none; commits: may (<n> site); events: <n> (<n> raised in workspace code); …; callers: <n>, reached from <n> page actions on <n> pages; tests: none; gaps: <n> in workspace code, <n> in dependency code, <n> not placed
   …
   callers: 2 — Codeunit CDO E-Mail Handler::RunReport, ::RunReportSelection
-    caller rule (applied by ::RunReport; skipped by ::RunReportSelection): rejects when not VariantRec.IsRecord: "You can not call this function with this variable type."  [Error ws:src/Features/Email/Sending/CDOEMailHandler.Codeunit.al:238]
+    caller rule (applied by ::RunReport; skipped by ::RunReportSelection): rejects when not <parameter>.IsRecord: "<error text>"  [Error ws:<file>:<line>]
     reached from <n> page actions on <n> pages and page extensions, all through ::RunReport; by caption: Open Email <n>, Print PDF <n>, Save PDF <n>, Queue Email <n>, Send/Print <n>, Send eDocument <n>, Print/Email <n>, Post and send/print <n>, … +<n> captions
     most actions: Page CDO Sales Invoice Actions <n>, Page CDO Sales Order Actions <n>, PageExtension CDOSalesOrderExt <n>, PageExtension CDOSalesOrderListExt <n>, PageExtension CDOSalesInvoiceExt <n>, PageExtension CDOSalesInvoiceListExt <n>, … +<n> page objects (--detail lists every action)
   commits: may — 1 site
-    COMMIT at ws:src/Features/Email/Templates/CDOEMailTemplateManagement.Codeunit.al:1241 (guarded by IsHandled)
+    COMMIT at ws:<file>:<line> (guarded by IsHandled)
       path: RunReportID → CDO Document Template Line::Print → CDO E-Mail Template Management::PrintDoc → PrintDocuments → PrintDocuments(…)
 ```
 
@@ -994,7 +994,7 @@ Branch: 2.1.0 (1a → 2.0.0, 1d → 2.1.0). Wave 2 removes fields from the defau
     "summary": {…},
     "routines": {                                  // every routine a hop or a target names
       "r:5b0c9e31a2f4": {"stableId": "f4b69b55-…:Codeunit:6175303#9d6f…", "display": "Codeunit CDO E-Mail Handler::DocHandle",
-                         "signature": "DocHandle(var Rec)", "file": "ws:src/Features/Email/Sending/CDOEMailHandler.Codeunit.al"}
+                         "signature": "DocHandle(var Rec)", "file": "ws:<file>"}
     },
     "entries": [{
       "routine": { /* unchanged: anchor and anchors (bc-dev-mcp reads them) */ },
@@ -1002,7 +1002,7 @@ Branch: 2.1.0 (1a → 2.0.0, 1d → 2.1.0). Wave 2 removes fields from the defau
       "summary": { /* RollupTotals */ },
       "crossings": {
         "c:3f1a…": {"id": "cs:…", "kind": "objectRun", "targets": ["r:…"],
-                    "site": {"file": "ws:…/CDOIssueDocument.Codeunit.al", "line": 19, "column": 8},
+                    "site": {"file": "ws:<file>", "line": 1, "column": 8},
                     "prefix": {"hops": [ … ]}}
       },
       "effects": [                                 // EVERY effect row
@@ -1010,9 +1010,9 @@ Branch: 2.1.0 (1a → 2.0.0, 1d → 2.1.0). Wave 2 removes fields from the defau
           "conditionality": "unknown", "transactionContext": "unknown", "guarantees": [],
           "detail": {"resourceDisplay": "Incoming Document Attachment", "resourceId": "437dbf0e-…/table/133", "tempState": "known(false)"},
           "class": "physical",
-          "evidence": {"file": "ws:…/CDOElectronicDocumentMgt.Codeunit.al", "line": 182, "column": 12, "excerpt": "IncomingDocumentAttachment.Insert", "sourceKind": "source"},
+          "evidence": {"file": "ws:<file>", "line": 1, "column": 12, "excerpt": "MyRec.Insert", "sourceKind": "source"},
           "paths": [{"hops": [{"edge": "variable-typed-call", "to": "r:5b0c9e31a2f4", "line": 23}, "…"],
-                     "terminal": {"operationId": "…", "file": "ws:…", "line": 182}}],
+                     "terminal": {"operationId": "…", "file": "ws:<file>", "line": 1}}],
           "pathsKept": 3, "pathsOmitted": 2, "pathsProducerTruncated": true },
         { "factId": "44b466b874cd339c", "type": "DB_INSERT", "crossing": "c:3f1a…", "class": "physical",
           "provenance": "transitive", "confidence": "static", "conditionality": "unknown", "transactionContext": "unknown",
@@ -1099,9 +1099,9 @@ membership rule below, hand-checked against the source):
   coverage: one routine into dependency code; operations ruled out by literal arguments are listed (alsem explain and prove drop them); lines are 1-based
   scope: per operation, one routine into dependency code (alsem explain and prove follow the whole cone); temporary records are not writes; dependencies: 11 apps (--all lists them)
   writes that may persist (<n> tables):
-    CDO E-Mail Log: Insert <n>, Modify <n> (+ LockTable <n>) — first Insert at ws:src/Features/Logging/CDOLogManagement.Codeunit.al:<l> in Codeunit CDO Log Management::CreateLogEntries, through CDO E-Mail Handler::DocHandle
-    CDO Log Attachment: Modify <n>, DeleteAll <n>, Delete <n>, Insert <n> — first DeleteAll at ws:src/Features/Logging/CDOLogManagement.Codeunit.al:<l> in Codeunit CDO Log Management::CreateLogEntries, through CDO E-Mail Handler::DocHandle
-    CDO File: Insert <n>, Modify <n> (temp state unknown) — first Insert at ws:src/Features/EDocuments/CDOLegacyeDocDispatcher.Codeunit.al:<l> in Codeunit CDO Legacy eDoc Dispatcher::GetFile, through CDO E-Mail Handler::DocHandle
+    CDO E-Mail Log: Insert <n>, Modify <n> (+ LockTable <n>) — first Insert at ws:<file>:<line> in Codeunit CDO Log Management::CreateLogEntries, through CDO E-Mail Handler::DocHandle
+    CDO Log Attachment: Modify <n>, DeleteAll <n>, Delete <n>, Insert <n> — first DeleteAll at ws:<file>:<line> in Codeunit CDO Log Management::CreateLogEntries, through CDO E-Mail Handler::DocHandle
+    CDO File: Insert <n>, Modify <n> (temp state unknown) — first Insert at ws:<file>:<line> in Codeunit CDO Legacy eDoc Dispatcher::GetFile, through CDO E-Mail Handler::DocHandle
     Reminder Header (Base Application): Delete 1, Modify 1 — first Delete at dep:Base Application:src/Sales/Reminder/ReminderIssue.Codeunit.al:183 in Codeunit Reminder-Issue::OnRun, through Reminder-Issue::OnRun ‹hop›
     … <n> more tables, one line each
   locks (<n> tables): CDO E-Mail Log, CDO Azure Application Setup (both also written), Reminder/Fin. Charge Entry (Base Application) at dep:Base Application:src/Sales/Reminder/ReminderIssue.Codeunit.al:‹line› in Codeunit Reminder-Issue::‹routine›; table not resolved: <n> more
@@ -1191,11 +1191,11 @@ Human (IR vs `CDO File`; counts shown as `<n>`):
 --- Codeunit CDO Issue Document::IssueReminder vs table CDO File (workspace) ---
   scope: per operation, one routine into dependency code; lines are 1-based
   down: yes — <n> record touches: <n> known persistent, <n> possibly persistent (temp state unknown), <n> on temporary records (they persist nothing but use the table's schema and run its triggers)
-    [CalcFields] read at ws:src/Foundation/CDOFile.Table.al:704 in Table CDO File::CreateZip, through CDO E-Mail Handler::DocHandle
-    [CalcFields] read at ws:src/Features/ESeal/CDOUniversigneSealService.Codeunit.al:122 in Codeunit CDO Universign eSeal Service::SendSealRequest (temp state unknown), through CDO E-Mail Handler::DocHandle
-    [Insert] write at ws:src/Features/EDocuments/CDOLegacyeDocDispatcher.Codeunit.al:319 in Codeunit CDO Legacy eDoc Dispatcher::GetFile (temp state unknown), through CDO E-Mail Handler::DocHandle
-    [Insert] write at ws:src/Features/EDocuments/CDOeDocumentsDispatcher.Codeunit.al:57 in Codeunit CDO eDocuments Dispatcher::GetFile (temp state unknown), through CDO E-Mail Handler::DocHandle
-    [Modify] write at ws:src/Features/ESeal/CDOUniversigneSealService.Codeunit.al:183 in Codeunit CDO Universign eSeal Service::ProcessSealResponse (temp state unknown), through CDO E-Mail Handler::DocHandle
+    [CalcFields] read at ws:<file>:<line> in Table CDO File::CreateZip, through CDO E-Mail Handler::DocHandle
+    [CalcFields] read at ws:<file>:<line> in Codeunit CDO Universign eSeal Service::SendSealRequest (temp state unknown), through CDO E-Mail Handler::DocHandle
+    [Insert] write at ws:<file>:<line> in Codeunit CDO Legacy eDoc Dispatcher::GetFile (temp state unknown), through CDO E-Mail Handler::DocHandle
+    [Insert] write at ws:<file>:<line> in Codeunit CDO eDocuments Dispatcher::GetFile (temp state unknown), through CDO E-Mail Handler::DocHandle
+    [Modify] write at ws:<file>:<line> in Codeunit CDO Universign eSeal Service::ProcessSealResponse (temp state unknown), through CDO E-Mail Handler::DocHandle
     temporary records: <n> touches in <n> routines (Table CDO File::MergeAndReplacePDF <n>, Codeunit CDO E-Mail Template Management::CreateDocumentsForRecord <n>, ::CreateReportsForRecord <n>, ::CreateDocuments <n>, … +<n> routines) — --all lists them
   up: <n> transitive caller (Page CDO Reminder Actions::OnAction): touches it, through this routine — not a finding; --all lists its witnesses
 ```
@@ -1223,9 +1223,9 @@ Human (IR real except `‹path›`):
   question: writes-table:Issued Reminder Header
   answer:   yes
   evidence: 2 effects
-    [DB_INSERT] beyond Codeunit Reminder-Issue::OnRun, entered at ws:src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:19
+    [DB_INSERT] beyond Codeunit Reminder-Issue::OnRun, entered at ws:<file>:<line>
       path: IssueReminder → [run] Reminder-Issue::OnRun → ‹path to the Insert›
-    [DB_MODIFY] beyond Codeunit Reminder-Issue::OnRun, entered at ws:src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:19
+    [DB_MODIFY] beyond Codeunit Reminder-Issue::OnRun, entered at ws:<file>:<line>
       path: IssueReminder → [run] Reminder-Issue::OnRun → ‹path to the Modify›
   coverage: incomplete — <n> object runs not resolved (<n> in this workspace; top: Codeunit.Run(<dynamic>) ×<n>), <n> interface calls open world (<n> in this workspace); alsem explain lists the workspace ones under gaps
   assumptions: none (default world; --closed-world assumes the loaded interface implementations)
@@ -1234,7 +1234,7 @@ Human (IR real except `‹path›`):
   question: may-commit
   answer:   yes
   evidence: 1 effect
-    [COMMIT] beyond Codeunit Reminder-Issue::OnRun, entered at ws:src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:19
+    [COMMIT] beyond Codeunit Reminder-Issue::OnRun, entered at ws:<file>:<line>
       path: IssueReminder → [run] Reminder-Issue::OnRun → ‹path› (Commit at dep:Base Application:‹file›:‹line›)
   coverage: …
   assumptions: none (…)
@@ -1673,7 +1673,7 @@ edge, an implicit trigger fired by `PostWith`'s `if Flag then L.Insert()` into `
 - IssueReminder `writes-table:"Issued Reminder Header"`: answer `yes` → `yes`, 2 evidence rows;
   both `groupPath`s identical (they already traversed `Codeunit Reminder-Issue::OnRun`), now with
   `throughEntryPoint: true` and a `groupWitness` (e.g. `object-run-resolved` at
-  `ws:src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:19`, `direct-call` to
+  `ws:<file>:<line>`, `direct-call` to
   `InsertIssuedReminderHeader` at `…ReminderIssue.Codeunit.al:157`, terminal line 474).
 - IssueReminder `may-commit`: identical but `schemaVersion`.
 
@@ -1722,8 +1722,8 @@ IR's `NoEntry` resources sit on crossings the root's search never takes (G48 dro
 whole already, e.g. `Sales-Calc. Discount::OnRun` behind `if RecRef.Number <> Database::"Sales
 Header" then exit;`). The pass costs 0.58 s for IR and 3.28 s for RR (`cdo` profile, census).
 The one disproved resource: IR's `DB_INSERT` `Email Connector Logo` beyond `Codeunit Email
-Account::IsAnyAccountRegistered` (call site `ws:src/Features/Email/Sending/CDOEMail.Codeunit.al:
-254`); the only candidate is `Email Account Impl.::ImportLogo`. Checked in System Application's
+Account::IsAnyAccountRegistered` (called from the
+e-mail codeunit); the only candidate is `Email Account Impl.::ImportLogo`. Checked in System Application's
 source: `IsAnyAccountRegistered` calls `GetAllAccounts(false, EmailAccount)`, and
 `GetAllAccounts` calls `ImportLogo` only `if LoadLogos then`; so that insert cannot run beyond
 this crossing. No other row of IR writes the table, so dropping it moves prove's
@@ -2037,6 +2037,6 @@ rows, among them `CDO E-Mail Log` inserts explain shows live: that is the identi
   guarantees, folded diagnostics and dependency unresolved), serialized with sorted keys and
   two-space indent.
 - §1 item 9: query rows for `CDO Log Attachment` against the digest's rows for it, then the CDO
-  source (`CDOLogAttachment.Table.al:38-50, 88-110`, `CDOEMailLog.Table.al:340, 901-945`), read only.
+  source (the log attachment table and the e-mail log table), read only.
 - Mock-up lines are 1-based as the branch prints them. Scratch outputs were removed after the
   measurements; the build directory `target-w2r2` was kept for re-runs.

@@ -45,7 +45,7 @@ exact) is verified against `d1_temp.rs::cross_hop`/`resolve_terminal`.
 - Fresh resolver (`src/program/`) untouched; north-star SHA `0a3b85bc…` must reproduce.
 - Never pipe a gate through `| tail` (exit code lies) — redirect to a log + grep.
 - Measurement: `cargo build --profile release-fast`; kill stale `alsem.exe` first; quiet
-  machine; DO workspace `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`; 8020 corpus
+  machine; DO workspace: a second private workspace; 8020 corpus
   at `…/scratchpad/corpus-8020` (8020 .al files, already built); detector flag is
   `--detector` (SINGULAR, comma-sep); trace `ALSEM_TRACE=1 ALSEM_TRACE_DETAIL=stages,hot`.
 - CHANGELOG.md updated. Stage explicitly; never `git add -A`. Never push/merge master.

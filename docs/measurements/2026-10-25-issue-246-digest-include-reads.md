@@ -16,8 +16,8 @@ round 1 ran at load 7.7 to 24.8 and took 105.6 s wall (528.9 CPU-s): a load arte
 
 ## Argv
 
-`F` = `src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al`, `F88` =
-`src/Features/HandledState/CDOUnhandledSalesPagesMgt.Codeunit.al` (many roots). "+R" = `--include-reads` appended.
+`F` = the file of Codeunit "CDO Issue Document" (a few roots), `F88` = the file of a codeunit with
+many roots. "+R" = `--include-reads` appended.
 
 | key | argv |
 |---|---|
@@ -70,11 +70,10 @@ Rows in `src/engine/batch/admission.rs`: `("digest", X)` = 15 * STEP = 3,932,160
   `temp-state-incoherent` diagnostic. This is a discovery for O8. A sample on `d` shows `reason: "no-l4-row"`
   (the temp-state join finds no L4 row for the read's operation). `ds` has 0 of 44.
 - **Root cause of the `no-l4-row` reads** (follow-up probe, `cdo` profile build of `953a8e0e`, single runs, not timed):
-  - All of them are reason `no-l4-row`. 99 % share ONE evidence site, `RecRef.FindFirst` at
-    `CDOEMailHandler.Codeunit.al:243`, each for a different table; the others have no evidence
-    (`evidence-unavailable`).
+  - All of them are reason `no-l4-row`. 99 % share ONE evidence site, a `RecRef.FindFirst` in the e-mail
+    handler codeunit, each for a different table; the rest have no evidence (`evidence-unavailable`).
   - It is not read-specific. The same `d` document carries write effects with the same `no-l4-row` diagnostic in the
-    DEFAULT output (61 % `DB_INSERT` at one `RecRef.Insert`, 38 % `DB_MODIFY` at one `FilterRecord.Modify`). Writes and
+    DEFAULT output (61 % `DB_INSERT` at one `Insert`, 38 % `DB_MODIFY` at one `Modify`). Writes and
     reads fail the join at the same rate (95% and 93%).
   - The join key is right (the operation id) and it reads the right store (the view's `l4`). The L4 store does hold
     reads: `query effects --routine IssueFinanceChargeMemo` lists operations, most of them reads (`Get`, `Next`,

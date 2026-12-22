@@ -21,7 +21,7 @@ cross-root cone/suffix sharing (byte-unstable, payoff ≤ dedup).
 
 - Branch: `feat/witness-digest-opt` off master `ff124fb`.
 - BYTE-IDENTICAL output everywhere: full `cargo test` passes with ZERO golden diffs (digest / ordering / scoped-guarantee goldens are the oracle) — never rebaseline; a golden diff means the change is wrong.
-- CDO byte-compare per code task: run `alsem analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --preset transaction-integrity --deterministic --format json` (the `--deterministic` flag pins the `generatedAt` timestamp) before/after and `fc.exe /b` the outputs — must be identical.
+- CDO byte-compare per code task: run `alsem analyze '<a second private workspace>' --preset transaction-integrity --deterministic --format json` (the `--deterministic` flag pins the `generatedAt` timestamp) before/after and `fc.exe /b` the outputs — must be identical.
 - `rustfmt <file>` per touched file, NEVER `cargo fmt`. `cargo clippy --all-targets --all-features` clean per task. CHANGELOG.md per code task.
 - Commits: stage only intended paths (never `git add -A`; never stage `.panel/`, `demo-out/`, `finish-cleanup.ps1`, `finish-t1-cleanup.ps1`, `scripts/peak_rss.py`). Trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.
 - Baseline (median, CDO): default analyze 7.31 s; transaction-integrity preset 88.4 s (compose_snapshot 3.1 s, digest par-loop ~76 s, d48 3.8 s).
@@ -42,7 +42,7 @@ cross-root cone/suffix sharing (byte-unstable, payoff ≤ dedup).
 
 ```powershell
 cd U:\Git\al-call-hierarchy; cargo build --release --bin alsem
-.\target\release\alsem.exe analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --preset transaction-integrity --deterministic --format json 1>$env:TEMP\witness-base.json 2>$null
+.\target\release\alsem.exe analyze '<a second private workspace>' --preset transaction-integrity --deterministic --format json 1>$env:TEMP\witness-base.json 2>$null
 ```
 Also time it with a Stopwatch and record (expect ~88 s).
 
@@ -169,7 +169,7 @@ Expected: all green, zero golden diffs, clippy clean.
 
 ```powershell
 cargo build --release --bin alsem
-.\target\release\alsem.exe analyze 'u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud' --preset transaction-integrity --deterministic --format json 1>$env:TEMP\witness-t1.json 2>$null
+.\target\release\alsem.exe analyze '<a second private workspace>' --preset transaction-integrity --deterministic --format json 1>$env:TEMP\witness-t1.json 2>$null
 fc.exe /b $env:TEMP\witness-base.json $env:TEMP\witness-t1.json
 ```
 Expected: `FC: no differences encountered`. Record the new elapsed (the O(F²) removal

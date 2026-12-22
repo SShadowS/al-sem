@@ -1169,7 +1169,7 @@ resolve loops.
 ### 8.2 Position-tolerance delta (NOT a regression — retracted)
 
 Initially flagged as an off-by-one regression; a per-procedure sweep of
-every decl in `Codeunit 6175362 CDO Telemetry.al` against BOTH binaries
+every declaration in Codeunit "CDO Telemetry" against BOTH binaries
 disproved it:
 
 - Both v0.9.3 and `391b68c` resolve every `prepareCallHierarchy` at the

@@ -1087,8 +1087,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   `d55/{routine.id}/{loop_info.id}` while the finding `id` additionally carries
   `/cs{n}`. Measured on DO (2026-07-25, after T4 closed every id-collision
   duplicate): this is now the **entire** remaining duplicate-fingerprint
-  population — for example in `CDO Payment Link Handler.al`
-  and `CDOEMailJob.Table.al`, each group inside a single routine with a single
+  population — for example in a payment link codeunit
+  and an e-mail job table, each group inside a single routine with a single
   internal id. **Not an id defect** — the ids are correct and distinct; the
   detector's key is coarser than its findings. Two coherent fixes: include the
   callsite in the key (one finding per publish site, distinct fingerprints), or
