@@ -130,7 +130,7 @@ the oracle rules."
 
 - [ ] **Step 1:** Build release-fast at T1's commit AND at its parent; run `alsem analyze <DO> --format json` with both; extract findings arrays; diff.
 - [ ] **Step 2:** For EVERY changed finding (added/removed/moved): open the DO source, judge — improvement (edge was false, finding was FP or wrong-cone), regression (real finding lost), or neutral (id/witness drift). d1/d8/d50 (span+cone consumers) and d43/d44/d45 are the likely movers.
-- [ ] **Step 3:** ANY regression = STOP, report BLOCKED with the case. Otherwise report the triage table. Expected honest outcome: few-to-zero changes on DO (551 files, small SCCs) — the fix targets Base-App-scale density; zero DO movement is a PASS, not a failure to verify.
+- [ ] **Step 3:** ANY regression = STOP, report BLOCKED with the case. Otherwise report the triage table. Expected honest outcome: few-to-zero changes on the live private workspace (small, with small SCCs) — the fix targets Base-App-scale density; zero movement there is a PASS, not a failure to verify.
 
 ---
 

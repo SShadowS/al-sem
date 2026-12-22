@@ -284,7 +284,7 @@ around.
   - exit 0;
   - both lines `scc-set oracle on CDO (cross-app): ` and `scc-set oracle on CDO
     (single-app): `;
-  - `recursive_members_emitted == 714` cross-app;
+  - `recursive_members_emitted` matches the recorded cross-app value;
   - on the `PerScc` side, `singleton_scans == 0`, and `closed_memo_builds > 0` cross-app;
   - on the oracle side, `closed_memo_builds == 0` and `closed_memo_reads == 0`.
 - [ ] **Step 2: Record it.** Under the ledger's `## Gate results`, write:

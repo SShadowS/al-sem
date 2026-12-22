@@ -63,17 +63,17 @@ Fixture: a scratch workspace (3 tables, a table extension, 4 table-event subscri
 4. Manual subscribers run only while bound (`BindSubscription`); the engine knows the flag but
    not, per site, whether an instance is bound.
 
-### 2.3 CDO (counts only)
+### 2.3 The pinned baseline workspace
 
 Master `c6f61f04d`, release-fast, in the CDO slot (`/work/.al-sem/tools-notes/eng167/`):
 
-- `events fanout --scope all`: 10,146 events (9,420 with zero subscribers, 24 hot, 111 partial),
-  **0** of them a table event (`On{Before,After}{Insert,Modify,Delete,Rename,Validate}Event`)
-  and 0 a global-trigger event. `events chains --scope all`: 10,146 roots, the same set.
-- Source text (regex, one-line attributes only, so lower bounds): workspace (582 `.al` files)
-  17 `[EventSubscriber(ObjectType::Table, …)]`, 5 of them on insert/modify/delete/rename
-  events, 0 on global triggers, 1 `EventSubscriberInstance = Manual` codeunit, 31 table
-  extensions. Source dependencies: 675 insert/modify/delete/rename table-event subscribers and
+- `events fanout --scope all`: 93 % of the events have no subscriber, 0.2 % are hot, 1 % partial;
+  **none** is a table event (`On{Before,After}{Insert,Modify,Delete,Rename,Validate}Event`)
+  and none a global-trigger event. `events chains --scope all`: the same set as roots.
+- Source text (regex, one-line attributes only, so lower bounds): the workspace has some
+  `[EventSubscriber(ObjectType::Table, …)]`, 29 % of them on insert/modify/delete/rename
+  events, none on global triggers, and few `EventSubscriberInstance = Manual` codeunits. Source
+  dependencies: many insert/modify/delete/rename table-event subscribers and
   14 subscribers to `"Global Triggers"`/codeunit 49, all 14 in the Base Application. One
   package has no source (symbols only).
 - So today a CDO user gets no table-event row from `events`, and the 14 global-trigger

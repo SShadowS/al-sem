@@ -77,7 +77,7 @@ agents and, later, custom methods on the existing LSP server for editors.
 ## 1. Measurements
 
 Every number below was measured on the CDO baseline (`DO-cdo-baseline/Cloud`, detached
-at `bc3ccb18`, 579 workspace `.al` files, 11 dependency `.app`s), release-fast builds, on
+at `bc3ccb18`, 11 dependency `.app`s), release-fast builds, on
 a shared Linux machine (treat ±10 % as noise). Numbers from the requirements spec are
 kept where still valid; later rounds added the rest.
 
@@ -141,17 +141,17 @@ Peak RSS did not grow with the number of jobs (3,352–3,402 MB cross-app for 1�
 | build peak | 3.36–3.49 GB |
 | model + base resident after the build, mimalloc with purge 0 | 1.34–1.37 GB; 2.78 GB under the platform allocator |
 | relation | 33 MB |
-| composition: derived store 73 MB; raw for every primary routine (5,479) 90 MB; pd arena 441 MB (link graph 346 + working 95) | ≈ 605 MB |
-| all-subject composition (33,285 subjects) | +24 s, +1.27 GB; the all-subject snapshot +1.23 GB (peak 5.30 GB) |
+| composition: derived store 73 MB; raw for every primary routine 90 MB; pd arena 441 MB (link graph 346 + working 95) | ≈ 605 MB |
+| all-subject composition | +24 s, +1.27 GB; the all-subject snapshot +1.23 GB (peak 5.30 GB) |
 | the LSP server (`LspSnapshot`, LIGHT) | 0.67–0.71 GB resident; with `--l4-host` 3.1–3.5 GB (platform allocator) |
-| stat pass over the workspace (583 files + 11 `.app`) | 1.2–1.7 ms |
+| stat pass over the workspace (every `.al` file + 11 `.app`) | 1.2–1.7 ms |
 
 ### 1.5 What the LSP's incremental updater does today
 
 Body edit + `didSave` visible in `incomingCalls` in 112 ms; a signature-level edit in
 1.3–1.6 s — on the LIGHT `LspSnapshot`, which holds none of what explain, prove, digest
 and query read (no `Model`, no dependency bodies, no relation, no composition). The
-`--l4-host` re-solves only affected SCCs (83 of 33,285 on a body edit) but republishes
+`--l4-host` re-solves only affected SCCs (well under 1% on a body edit) but republishes
 after 18.7 s because it rebuilds the front end. The design below reuses its generation /
 cancel / publish-only-if-current pattern and its SCC invalidation rule.
 
@@ -625,7 +625,7 @@ its recording facade.
   interface, and declaration changes no dependency file reads. Breaking the rule four ways
   (no negative `implementers_of` answers, no `routines_named` records, comparing queries
   without answers, no witness re-materialization on the shared path) each fails a named test.
-- **Measured on CDO** (`aldump --session-refresh --verify`, every step equal to cold): 10,881
+- **Measured on CDO** (`aldump --session-refresh --verify`, every step equal to cold): all
   dependency files, 499,011 distinct queries, record ~68 MB. Adding a procedure, a signature
   change and adding a file re-resolve 0 files (no answer changed: no dependency file reads
   them); a new implementer of a dependency interface re-resolves 2. The check costs ~30 ms and
@@ -753,7 +753,7 @@ row including anchors**: any file in Δ_files marks every id with a row in it.
   key gives the cold answer. *Found while measuring:* the fill's 2.2-2.4 s
   on CDO was almost all the serial `Debug` digest of every routine row (the
   seeded solve itself is 0.13 s); the digests are now hashed in parallel and
-  the fill is 0.57-0.70 s cold or seeded (115 of 33,285 SCCs re-solved after a
+  the fill is 0.57-0.70 s cold or seeded (well under 1% of the SCCs re-solved after a
   body edit).
 - *Producers (§6.10 "Producers"), done, without the arena tables.* Each
   resident fold keeps `pd_input_digests` (per routine: every model row of
@@ -765,7 +765,7 @@ row including anchors**: any file in Δ_files marks every id with a row in it.
   (one contiguous range per producer in the canonical order) with each link's
   edge re-found in the current graph by its full identity, and everything is
   finalized by stage 1b's canonical pass, so the arena equals a full solve's.
-  CDO, body edit: 2,590 of 2,634 producers copied, `pd.solve` 4.0 s -> 1.4 s
+  CDO, body edit: 98 % of the producers copied, `pd.solve` 4.0 s -> 1.4 s
   (copy 0.37 s, finalize 0.86 s). **Deviation:** no append-only interner or
   arena tables, no epochs and no `lens`: a revision's fold is a self-contained
   immutable value that shares nothing mutable with the next revision (the
@@ -1240,7 +1240,7 @@ GB), right at 6 GiB, so the default cross-app budget is now **8 GiB**; `--low-me
   holds CDO's measured peak (5.4 GB) with margin. **2 GiB single-app** (CDO single-app
   one-shot peak 0.75–0.9 GB). Measured with the default budget: no refusal, RSS after
   query + explain + prove + digest 4.59 GB, retained floor 3.90 GB; with 5 GiB the
-  explain's trees reclaimed the dependency rows (10,881 files) and every answer was given
+  explain's trees reclaimed the dependency rows (every file) and every answer was given
   (RSS 4.34, peak 5.10 GB); with 4.5 GiB explain is refused `budget` (floor 3.75 GB plus
   the trees' 0.9 GB).
 
@@ -1276,7 +1276,7 @@ refresh step equal to cold):
 | live heap after the asks (census-probe) | 3,711 MiB (trees 925 MiB, text inside) | 2,903 MiB (text 117 MiB) |
 | warm query / explain / prove / digest | 0.04 / 6.3–6.4 / 6.1–6.4 / 5.5–5.7 s | 0.04 / 6.3–6.4 / 6.2–6.3 / 5.4–5.7 s |
 | refresh B | 2.52–2.86 s | 2.29–2.37 s (no text extracted again) |
-| refresh S / F | 6.8–7.2 s | 8.0–8.5 s (+1.2–1.4 s: 10,881 files parsed) |
+| refresh S / F | 6.8–7.2 s | 8.0–8.5 s (+1.2–1.4 s: every dependency file parsed) |
 | refresh P | 12.3–13.1 s | 11.9–12.5 s |
 | RSS after a B, an S and an S edit, each with the four asks | 5.36 GB | 4.39 GB |
 

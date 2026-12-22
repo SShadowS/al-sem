@@ -80,7 +80,7 @@ write is allowed. A temporary record's write is allowed.
 
 ## On CDO (master d887bb47)
 
-Of CDO's 30 `[TryFunction]` procedures, 5 have cones that may write (cross-app digest):
+A few of CDO's `[TryFunction]` procedures have cones that may write (cross-app digest):
 
 - `CDO Contnia Online PDF Mgt.`::`TryPerformRequest`, `TryMergePdf` and
   `TryPerformSignatureRequest` reach Continia Core's token cache. Path:

@@ -8,7 +8,7 @@ first design and both reviewers' findings, for ENG-18 and TLS-22 to build on. Ow
 ## 1. Problem, measured
 
 TLS-16 traced one-shot runs on the pinned CDO baseline (`docs/superpowers/notes/2026-11-11-cdo-gate-time.md`,
-"Traced"; `cdo` profile, master `4a3caaaa`). `digest.unresolved_cones` took 33.2 s of a 699-root
+"Traced"; `cdo` profile, master `4a3caaaa`). `digest.unresolved_cones` took 33.2 s of a many-root
 `impact --diff` (315 s) and 66.9 s of `impact --base` (520 s), on one thread.
 
 `unresolved_cone(snap, root)` (`src/engine/l5/unresolved_cone.rs:98`) builds four indexes over the
@@ -20,8 +20,8 @@ WHOLE snapshot before its small breadth-first search from `root`:
 - `ledger_by_routine` over `snap.callsite_resolutions` (`:145-154`).
 
 They depend only on the snapshot, yet its one production caller (`digest_cli.rs:2022`, inside the
-`digest.unresolved_cones` span at `:1994`, in `FinishCx::finish`) calls it once per root: a 699-root
-read builds them 699 times. (Raised by both reviewers of the first design; checked.)
+`digest.unresolved_cones` span at `:1994`, in `FinishCx::finish`) calls it once per root: a read of n
+roots builds them n times. (Raised by both reviewers of the first design; checked.)
 
 ## 2. Goal
 
@@ -122,7 +122,7 @@ them:
   `:589-592`, `:714-727`). So a search's result can depend on which searches ran before it in the
   same read: per-worker evaluator state would make it depend on the chunking, a shared one on
   thread timing, and today's serial output may already depend on what else was asked (one root
-  against 699). Per-worker state alone does NOT remove the dependence. ENG-18 measures it on CDO
+  against many). Per-worker state alone does NOT remove the dependence. ENG-18 measures it on CDO
   and fixes it at the root: no `done` value derived from a cut-off, and a limit that is
   deterministic per evaluation. Whether the r0 fixtures reach either limit is unmeasured (a
   reviewer's reading, not a count).
@@ -264,7 +264,7 @@ reserved for kind `"trees"` at `bin/alsem.rs:4654-4658`; not `Case::Fill("tree")
 The plan raises exactly these two keys, `Case::Fill("witness")` and `Case::Trees`, if measured. Both are measured at the default
   worker count, one request and two concurrent requests, and each case's starting estimate
   (`Case::table_mib`) is set to its measured peak when the pool raises it. The change is rejected
-  if a 699-root ask, or two concurrent ones, overrun the 8 GiB budget where serial does not.
+  if that many-root ask, or two concurrent ones, overrun the 8 GiB budget where serial does not.
   `EffectsStream` gets the worker setting as a field (it has none today, `session.rs:1039-1046`).
 
 ### 8.5 Scheduling and threads
@@ -383,7 +383,7 @@ Release-fast `alsem` on CDO, alone on the machine, through the orchestrator:
   duplicate builds, evictions, `flow_cache` lock wait (a temporary trace counter, removed before
   the landing).
 - The resident engine: `alsem mcp` warm, default and `--low-mem`, RSS against the 8 GiB / 6 GiB
-  budgets: one 699-root impact (the `Trees` case), one ask of at most `WITNESS_MEMO_MAX_ROOTS`
+  budgets: one many-root impact (the `Trees` case), one ask of at most `WITNESS_MEMO_MAX_ROOTS`
   roots (the `Fill("witness")` case), and two of each at once.
 - The per-root working set (8.4a): each root's own allocation peak in the pass (the temporary trace
   field) from the workers = 1 run, and the pass's peak measured directly at every candidate count.
@@ -426,7 +426,7 @@ keeps the old ~3 % (principle 21: no crash, then low memory, then speed).
 - **The acceptance criterion of 8.4a/8.7, revised.** The per-root allocation trace was not built.
   It mattered for the resident budget, which the serial resident engine no longer stresses; a
   one-shot read has no budget. The one-shot pass's extra memory was measured directly at every
-  worker count (+153 MiB at 8 for the 699-root diff, from whole-pass peaks), not from the largest
+  worker count (+153 MiB at 8 for the many-root diff, from whole-pass peaks), not from the largest
   root's working set; on a workspace with much larger roots it grows with them.
 - **Not observed by a test:** the one-shot CLI route's worker count (`session.rs` `read_tree` and
   the streamed one-shot `EffectsStream`). It guards speed only; the goldens and the CDO tests

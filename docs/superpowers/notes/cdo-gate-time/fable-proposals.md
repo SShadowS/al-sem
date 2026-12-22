@@ -49,13 +49,13 @@ from the speed log) and several test universes (~135 s of CPU each) in one phase
 is the TLS-12 lesson again.
 
 Is the cost in `alsem` or in the test setup? Both. The code comment in
-`cli_impact.rs:573` gives, alone on the `cdo` profile: one routine 65 s, the 699-root
-diff 263-275 s, `--base` 428 s. The speed log gives the resident cost of impact on one
+`cli_impact.rs:573` gives, alone on the `cdo` profile: one routine 65 s, the large
+multi-root diff 263-275 s, `--base` 428 s. The speed log gives the resident cost of impact on one
 routine, warm: 1.0-1.5 s. So a one-shot impact has a floor of ~65 s (model + test
-universe) and the diff adds ~200 s for 699 roots, about 0.3 s per root, on ~3 cores
+universe) and the diff adds ~200 s for its many roots, on ~3 cores
 (the gate script's own note). `src/engine/impact/` has no `rayon` use. **Inference, not
 measured:** the per-root work runs one root after another. That is a product speed
-issue: a 94-file diff takes 4.5 minutes for a user too.
+issue: a large diff takes 4.5 minutes for a user too.
 
 ### `lib_cdo`, per test
 
@@ -116,14 +116,14 @@ today. **Saving ~370 s.**
 
 ### 2. Make `alsem impact` on many roots faster (product). Saves up to ~7 min, and users gain.
 
-If the ~200 s per 699-root diff is per-root work on one thread (inference above), then
+If the ~200 s the large diff adds is per-root work on one thread (inference above), then
 running roots in parallel should bring the diff from ~270 s toward the ~65 s floor plus
 a small rest, and `--base` from 428 s toward ~150 s. `output_cdo` would then end when
 its other tests do (~350 s): **saving up to ~450 s** in serial mode. With item 1 done
 too, the saving on top of item 1 is small until item 4 is done, because lane 2 then
 sets the length.
 
-- Weakens: nothing; the ratchets (699 roots, 12,395 lines, `+681 routines`) pin the
+- Weakens: nothing; the ratchets (roots, lines and added routines) pin the
   answer, so an ordering mistake fails them.
 - Risk: output order must stay deterministic; memory per process rises with threads.
 - Verify: first one traced run of `alsem impact --diff` on CDO to confirm where the

@@ -34,8 +34,8 @@ The LSP surface is the last consumer of the old engine.
 
 ### Measured facts driving the decision (2026-07-12, release build, dev machine)
 
-- Full engine pipeline (`aldump --program-call-graph-stats`) on CDO (551 workspace
-  files + 20 deps, 43,375 whole-program edges): **~5.3–5.6s wall-clock**, warm
+- Full engine pipeline (`aldump --program-call-graph-stats`) on CDO (workspace
+  + 20 deps, 43,375 whole-program edges): **~5.3–5.6s wall-clock**, warm
   dependency-source cache. Output SHA-256 byte-matches the frozen baseline
   `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`.
 - `RoutineNodeId` is **content-addressed** (`src/program/node.rs:132`): object identity
@@ -247,7 +247,7 @@ CI convention, same synthetic 1000-file corpus (`tests/perf_support/`):
 | Rung-1 save-to-swap (body edit) | < 100ms |
 | Rung-2 (surface change, background) | < 2s corpus; re-pinned from the measured stage split |
 
-Real-world reference point: ~5.3s full pipeline on CDO (551 files + 20 deps, warm
+Real-world reference point: ~5.3s full pipeline on CDO (with its 20 deps, warm
 dep cache). The snapshot/parse/build/resolve split measurement is an early plan
 task; rung targets are pinned from data, not guesses.
 

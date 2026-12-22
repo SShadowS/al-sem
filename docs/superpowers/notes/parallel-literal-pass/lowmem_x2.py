@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TLS-22: why the --low-mem server's two concurrent 699-root impacts answered no exit code:
+"""TLS-22: why the --low-mem server's two concurrent multi-root impacts answered no exit code:
 the same two asks once more, printing each answer's message."""
 import importlib.machinery, json, os, subprocess, sys, tempfile, time
 

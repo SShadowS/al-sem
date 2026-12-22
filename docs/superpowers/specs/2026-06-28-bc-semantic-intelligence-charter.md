@@ -244,9 +244,9 @@ existing diagnostic sub-states: `ambiguous`, `memberNotFound`.
 > `real_unknown_rate` reports BOTH ways (see `Histogram::real_unknown_rate` — the new, correct
 > metric — and `Histogram::legacy_unknown_rate_including_ambiguous` — the old, pre-Task-4
 > definition, kept side-by-side so this reclassification is never stat-juked). Measured on CDO
-> (`--test-threads=1`, full 160-test harness, all green): `unknown` 151→95 (the FULL 56-site
+> (`--test-threads=1`, full 160-test harness, all green): `unknown` 151→95 (the FULL
 > same-object `OverloadAmbiguous` population reclassified `ambiguousResolved` — Step 0 measured
-> 100% of the 56 CDO sites as this direct same-object shape, zero from the cross-object/interface
+> 100% of these baseline edges as this direct same-object shape, zero from the cross-object/interface
 > populations this plan leaves out of scope), `realUnknownRate` 0.8341%→0.5247% (primary-scoped,
 > 95/18104 edges), `realUnknownRateLegacyIncludingAmbiguous` byte-identical to the pre-Task-4
 > `realUnknownRate` (0.008340698188245692) — the both-ways proof this is a pure relabeling, never

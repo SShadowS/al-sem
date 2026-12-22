@@ -19,18 +19,18 @@ short of a new change with its own measurement.
 
 ## 1. Where the time goes (step 0, measured)
 
-One traced one-shot `alsem impact --diff` on the pinned CDO baseline (the TLS-16 input:
-`bc3ccb18~5..bc3ccb18`, 699 roots), `release-fast` of master `4f2459a6` plus trace spans in
+One traced one-shot `alsem impact --diff` on the pinned baseline workspace (the TLS-16 input:
+`bc3ccb18~5..bc3ccb18`, many roots), `release-fast` of master `4f2459a6` plus trace spans in
 `up::up`, 2026-11-12 13:43-13:46 UTC. The host was busy with other work (load 305 at the start,
 18 at the end), so the absolute times are high; the split is the point.
 
 | Part of `job.0.impact-up` | Time | Share |
 |---|---:|---:|
-| the per-root walks (`walk_one` / `walk_multi`, 699 roots) | 42.7 s | 93 % |
+| the per-root walks (`walk_one` / `walk_multi`) | 42.7 s | 93 % |
 | the per-root summaries (`summary`, `callers_json`, ancestors) | 3.0 s | 6 % |
 | the union walk (every root's nodes at once) | 0.085 s | 0.2 % |
 | the union summary | 0.005 s | 0 % |
-| caption parses (39 files, inside the summaries) | 0.08 s | 0.2 % |
+| caption parses (inside the summaries) | 0.08 s | 0.2 % |
 | the whole up part | 46.0 s | |
 
 The up part runs on the process's main thread (trace thread 1), after the main part, so a pool
@@ -267,7 +267,7 @@ It can also hold chosen tasks. Every hold waits for a condition with a timeout (
 
   The knob also changes the literal pass, so the whole-command numbers mix the two. The up part's
   own time comes from its span.
-- `alsem impact --part up` with the 699 roots given as `--root-id` (taken once from the count-1
+- `alsem impact --part up` with all the roots given as `--root-id` (taken once from the count-1
   composite run's output; `--part up` takes roots only from `--root-id`). Run at 1, 2, 4, 8 and
   16, traced, recording:
   - the walk window's peak over its start (`impact.up.peak_mb` - `impact.up.rss_start_mb`): the

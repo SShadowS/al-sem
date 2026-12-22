@@ -7,7 +7,7 @@
 
 ## 1. Why (measured diagnosis)
 
-On a real 4842-routine BC app (CDO), `aldump --l3-call-graph`:
+On the pinned baseline workspace, a real BC app, `aldump --l3-call-graph`:
 - **13971 call edges, 6541 unresolved (47%).**
 - 6541 = 5934 `unknown` + 528 `external-target` + 58 `member-not-found` + 21 `ambiguous`.
 
@@ -114,7 +114,7 @@ Only after this split is "perfect graph walking" measurable.
 
 ## 7. The false-positive explosion (central risk, NOT a footnote)
 
-Today's clean CDO baseline (699 actionable, heavily triaged) is **partly an artifact** of a graph that can't see through 47% of calls. Driving `unknown`→0 grows the capability cone and WILL surface latent transitive FPs (e.g. `db-op-in-loop` now tracing a benign loop 6 codeunits deep to a `Record.Find`).
+Today's clean result on the pinned baseline workspace (heavily triaged) is **partly an artifact** of a graph that can't see through 47% of calls. Driving `unknown`→0 grows the capability cone and WILL surface latent transitive FPs (e.g. `db-op-in-loop` now tracing a benign loop 6 codeunits deep to a `Record.Find`).
 
 **Decision (do NOT make the cone path-sensitive):** over the SCC condensation, path count is unbounded → fixpoint/memory blowup. Instead:
 - **Guard-predicate edge annotations.** At L2/L3, walk dominating control-flow guards of each call/op and tag the edge with a minimal high-impact guard set: `GuiAllowed`, `IsTemporary`, `HasFilter`, (extend as needed). Cheap, local.

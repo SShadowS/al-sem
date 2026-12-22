@@ -3892,7 +3892,7 @@ target/release/alsem analyze "U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud
 target/release/alsem analyze "U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud" --preset bcquality --format json > demo-out/do-bcquality.json
 ```
 
-Record per-detector counts (d52–d64) from `detectorStats`. Compare the default run's PRE-wave baseline (2,282 findings, doc §2) — the delta must be exactly the new default detectors' findings (d52–d60); d61–d64 appear only in the preset run.
+Record per-detector counts (d52–d64) from `detectorStats`. Compare the default run's PRE-wave baseline (doc §2) — the delta must be exactly the new default detectors' findings (d52–d60); d61–d64 appear only in the preset run.
 
 - [ ] **Step 4: FP triage of the new findings**
 

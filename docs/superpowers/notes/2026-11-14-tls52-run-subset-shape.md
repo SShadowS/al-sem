@@ -23,7 +23,7 @@ over-selects tests; it never hides one. L20 records it as an over-approximation.
 
 Today `RunRequestPage` is the only partial start: for every other (kind, method),
 `start_runs_trigger` is true for every trigger. On the pinned CDO workspace the method
-appears 7 times in 4 files (grep, 2026-11-14), so CDO's output moves very little. The
+appears a few times in a few files (grep, 2026-11-14), so CDO's output moves very little. The
 shape matters for correctness and for any later partial start.
 
 ## Proposal: a start node per (object, partial start method)
@@ -123,14 +123,14 @@ shape matters for correctness and for any later partial start.
     fails.
 - A test that a full start never makes a start node. Discrimination: make every start
   method partial.
-- The CDO graph before and after: only the edges from the 7 `RunRequestPage` sites move,
+- The CDO graph before and after: only the edges from the `RunRequestPage` sites move,
   and each moved one points at a start node.
-  **As built (2026-11-14):** of the grep's 7 hits only one is a static run that reaches the
+  **As built (2026-11-14):** of the grep's hits only one is a static run that reaches the
   export, Base Application Report 25 from "Financial Report Schedule".`EditCustomFilters`.
   Its run moved to a new start node with the same 11 exported lifecycle edges, because the
   export prunes the report's `OnPreReport` and data items (they reach no workspace code).
-  The 4-line diff: edges 58,489 → 58,490, nodes 26,045 → 26,046, histogram unchanged.
-  The workspace's own two calls take a run-time id, so they go to the hub (L20).
+  The 4-line diff: one edge and one node more, histogram unchanged.
+  The workspace's own calls take a run-time id, so they go to the hub (L20).
 
 ## Decision asked
 

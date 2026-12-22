@@ -18,12 +18,12 @@ below: its 8 GiB budget kept only 2 % headroom with 8 workers).
   a time, 2026-11-12 00:58-02:08 UTC. `timeit.py` waited up to 3 minutes for 90 % idle before each
   one-shot run; most started at 86-89 % idle, so they are flagged `noisy` in the raw rows (load
   average 2.5-8 at the start of each run). MemAvailable never fell below 30 GB.
-- One-shot: the gate's two calls on the pinned CDO baseline, `impact --diff` (699 roots) and
+- One-shot: the gate's two calls on the pinned CDO baseline, `impact --diff` (a large multi-root diff) and
   `impact --base bc3ccb18~5 --no-tests`, with `ALSEM_TRACE`, at `AL_SEM_REACH_WORKERS` 1, 8, 2, 4,
   16 (diff) and 1, 8 (base). Span times are self times from `scripts/trace_summary.py`.
 - Resident: one `alsem mcp` server per configuration (1 worker, 8 workers, `--low-mem`), asked in
   turn: a cold explain (the model build), a digest of 20 roots (the `Fill("witness")` case), two
-  10-root digests at once, the 699-root diff impact (the streamed `Trees` case), and two of those at
+  10-root digests at once, the same diff impact (the streamed `Trees` case), and two of those at
   once. Peak memory is the sum of VmHWM over the server's processes after each step.
 - Scripts and raw rows: `parallel-literal-pass/` next to this note (`measure.sh`, `resident.py`,
   `lowmem_x2.py`, `runs.jsonl`, `resident.jsonl`; their paths point at the session's scratchpad).
@@ -60,14 +60,14 @@ every call for one (workspace, universe) to one engine child, and the child runs
 `src/engine/host/child.rs`). So the second impact runs after the first, on top of what the first
 left resident; the walls show it (the pair takes about twice one ask at any worker count).
 
-| Config | Model build | 20-root digest | Two digests | 699-root impact (its peak) | Two impacts in a row | Peak after them |
+| Config | Model build | 20-root digest | Two digests | Diff impact (its peak) | Two impacts in a row | Peak after them |
 |--------|------------:|---------------:|------------:|---------------------------:|---------------------:|----------------:|
 | 1 worker | 36.7 s | 3.7 s | 3.9 s | 206.3 s (6,904 MiB) | 381.6 s | **7,929 MiB** |
 | 8 workers | 33.6 s | 4.3 s | 3.9 s | 140.1 s (6,890 MiB) | 263.6 s | 8,089 MiB |
 | 8 workers, rerun at `e1f36353` | 43.6 s | 5.1 s | 5.7 s | 169.7 s (**6,985 MiB**) | 260.1 s | **8,030 MiB** |
 | `--low-mem` | 31.5 s | 3.0 s | 3.3 s | 194.1 s (5,561 MiB) | one refused | 5,615 MiB |
 
-- **Headroom against the 8 GiB budget (8,192 MiB)** after two 699-root impacts: 2.0 % with 8
+- **Headroom against the 8 GiB budget (8,192 MiB)** after two diff impacts: 2.0 % with 8
   workers (8,030 MiB; 8,089 in the first run), 3.2 % serially (7,929 MiB). The figure is the sum of
   VmHWM over the server and its engine children, an upper bound on the engine's own RSS, which is
   what the budget meters. The gap between them, 100-160 MiB, is about the run-to-run noise (the
@@ -80,7 +80,7 @@ left resident; the walls show it (the pair takes about twice one ask at any work
   ~3 % headroom; the one-shot CLI keeps 8 workers, where the gate spends its time. The inert
   concurrency policy was removed rather than kept as a guard that cannot fire, and with the resident
   engine serial the admission estimate needs no worker term, so that went too.
-- **What the resident engine gives up:** a 699-root impact 206 -> 140 s (32 %) with 8 workers.
+- **What the resident engine gives up:** the diff impact 206 -> 140 s (32 %) with 8 workers.
   Test: `the_resident_engine_runs_the_literal_pass_serially` (default mode and `--low-mem`).
 - **What the budget does when it is passed** (`resident/budget.rs`, module doc): admission checks
   each reservation BEFORE the work, `rss + reserved + estimate <= budget`, with the estimate the
@@ -96,7 +96,7 @@ left resident; the walls show it (the pair takes about twice one ask at any work
   read has no memory budget; its extra over serial is about 7 times the largest root's working set,
   so it grows with the per-root search size.
 - The admission estimates (`resident/budget.rs`) are unchanged: the resident engine is serial.
-- **`--low-mem`: two 699-root impacts at once, the second is refused** ("memory budget: the trees
+- **`--low-mem`: two diff impacts at once, the second is refused** ("memory budget: the trees
   needs about 1204 MiB; budget 6144 MiB, resident 5153 MiB ... retained floor 5153 MiB", rerun with
   `lowmem_x2.py`). That is the budget rule as it was: `--low-mem` runs the pass serially, so the
   worker count plays no part. The first ask answers.

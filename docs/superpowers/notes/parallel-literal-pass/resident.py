@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """TLS-22 plan task 5, resident part: `alsem mcp` on CDO at AL_SEM_REACH_WORKERS 1 and 8,
 and --low-mem, each asked: a witness-case digest (20 roots, under the memo's 64), two such
-digests at once, the 699-root diff impact (a streamed `trees` read), and two of those at
+digests at once, the large multi-root diff impact (a streamed `trees` read), and two of those at
 once. Records wall seconds and the summed peak RSS (VmHWM) of the server's processes after
 each step. Reuses scripts/cdo-speed's client helpers.
 

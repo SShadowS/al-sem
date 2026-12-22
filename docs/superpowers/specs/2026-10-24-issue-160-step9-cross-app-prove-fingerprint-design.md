@@ -88,7 +88,7 @@ Source: `/work/bench/160-9/OPERATOR-DECISIONS-2026-10-24.md`; probe record
 
 - **Fingerprint B0 and `diff` stay single-app** (OD-1 = S′). Their code path is unchanged. So are the query
   forms with no `--routine` (human with no flag, `--roots` alone, `--witness` or `--no-include-inherited`
-  alone): they render every root classification (3,908 on CDO, §8.0), which costs about as much as B0's
+  alone): they render every root classification (§8.0), which costs about as much as B0's
   composition. They move with B0 in the follow-up.
 - `diff` gains no `--single-app` flag in this step: the flag would be inert. The follow-up adds it.
 - No change to resolution, demand, the cone, coverage, roles, key classes, the DAG witness rule or rule B
@@ -108,7 +108,7 @@ Source: `/work/bench/160-9/OPERATOR-DECISIONS-2026-10-24.md`; probe record
 |---|---|---|
 | A9.1 | the cross-app `View` for the commands | prove: §4.2, T1, T2, T8. Query `--routine`: §4.3, T3, T8. Inventory-only: §4.4, T8, T11. Fingerprint B0 and `diff`: **not deliverable in this step, because** OD-1 measured B0 at ≥ 29.1 GB (killed); follow-up filed. If F3, F7 or F8 fires for a form, that form's row reads as §7's alternate contract states |
 | A9.2 | `--single-app` | T8 (dependency fixture), T23 (the corpus-wide parent-versus-head sweep), §8.3 Part 1 (CDO) |
-| A9.3 | three stated output moves | (1) diagnostics source: **pinned by construction, no discriminating fixture**: each command reads its diagnostics off the one view that answers it (§4.2 item 3, §4.3 step 3). No diagnostic is known that only a cross-app build emits; P1 shows 0 lines on CDO in both universes. T14 pins the CHANNEL only. (2) dependency shards: **not deliverable**, shards are a B0 form (follow-up). (3) `unresolved_cone` caps: unchanged by this step; "unchanged" rests on P4's distribution (max 19,284 of 25,000; 0 truncated). T15 pins that a truncation reaches prove's answer end to end and that the depth cap of 64 is what truncates its chain |
+| A9.3 | three stated output moves | (1) diagnostics source: **pinned by construction, no discriminating fixture**: each command reads its diagnostics off the one view that answers it (§4.2 item 3, §4.3 step 3). No diagnostic is known that only a cross-app build emits; P1 shows 0 lines on CDO in both universes. T14 pins the CHANNEL only. (2) dependency shards: **not deliverable**, shards are a B0 form (follow-up). (3) `unresolved_cone` caps: unchanged by this step; "unchanged" rests on P4's distribution (the largest cone stays under the cap; none truncated). T15 pins that a truncation reaches prove's answer end to end and that the depth cap of 64 is what truncates its chain |
 | A9.4 | fixtures (a), (a'), (b), (c), (d) | (a) T1; (a') T2; (b) T3 on the query path; (d) T5, T6. (c) dependency-mediated `capability-gained` is a `diff` fixture: **not deliverable**, follow-up |
 | A9.5 | one discrimination per filter | role filters: T5, T6. Universe switches: T1-B1, T3-B, T8, T21. Gap count: T1-B2, T2-B2. Boundary-group matching: T24. Rule B in the query: T25. Rule B in prove: T19 |
 | A9.6 | no-dependency parity (E9) | T7 over every r0 dir with an `app.json` and no dependency; T22 pins that the dirs with no `app.json` keep today's error, unchanged, in both universes |
@@ -531,7 +531,7 @@ cross-app); `cli_b_fingerprint_differential.rs:425` (the `ERROR_SELECTOR` query,
 - **False `no` through a boundary group's resource list**: T24.
 - **False `yes` on a MUST question through a boundary**: T19.
 - **False `mayCommit: no` across an opaque dependency**: T26.
-- **False PROVEN by truncation**: T15. P4: the largest cross-app cone on CDO visits 19,284 of 25,000.
+- **False PROVEN by truncation**: T15. P4: the largest cross-app cone on the pinned baseline workspace stays under the 25,000 cap.
 - **A scoped composition that drops a needed subject**: T17.
 - **A selector or a root count on a dependency routine**: T5, T6.
 - **A witness that walks into dependency code**: T25.
@@ -580,13 +580,13 @@ Reference: `P_a` ≈ 3.14-3.16 GB (step 6 parent `o` 3,158,924 KiB; P4's cross-a
 
 | Bound | Command (CDO) | Peak estimate | Reasoning | Feasible? |
 |---|---|--:|---|---|
-| B2 | `prove $WS R may-commit` | ≈ 3.14 GB | prove is digest with one root. Digest `d` (3 roots) at the base: 3,137,152 KiB (P4, P19); `h` (88 roots): 3,216,736 KiB; `--tests` (a tree, its read before `det`): 3,169,488 KiB (P19). The tree is dropped before `det` | **yes**; margin ≈ 3 % |
+| B2 | `prove $WS R may-commit` | ≈ 3.14 GB | prove is digest with one root. Digest `d` (a few roots) at the base: 3,137,152 KiB (P4, P19); `h` (many roots): 3,216,736 KiB; `--tests` (a tree, its read before `det`): 3,169,488 KiB (P19). The tree is dropped before `det` | **yes**; margin ≈ 3 % |
 | B1q | `fingerprint $WS --routine R --format json` | ≈ 3.14-3.2 GB (**estimate**) | digest's shape: `Roots({R})`, the tree (≈ 282 MiB, P19) read and dropped before `det`, as digest's. The query result for one root is small | **yes** on estimate; F2, F3 |
 | B1i | `fingerprint $WS --inventory-only` | ≈ 3.14-3.3 GB (**estimate**) | `Roots(∅)`; the read builds four CBOR keys over the tree before `det` (identities 7.2 MB, coverage 3.8 MB, root classifications 3.1 MB shallow, P19) | **yes** on estimate; F2, F3 |
 | B1s | `fingerprint $WS --format json` (B0, single-app) | unchanged ≈ 1.47 GB | path unchanged (step 6 bench: 1,471,224 KiB) | yes |
 | B3s | `diff $WS $WS --format json` (single-app) | unchanged | path unchanged | yes |
 | — | cross-app B0 / `diff` | ≥ 29.1 GB (B0, killed) | OD-1 | **no**: the follow-up |
-| — | wide query forms cross-app | **estimate** ≥ 8 GB | 3,908 root classifications of 5,479 primary routines; policy's composition over all primary routines peaks at 8,327,444 KiB (step 6 B5) before any tree | **no**: they stay single-app (§2) |
+| — | wide query forms cross-app | **estimate** ≥ 8 GB | root classifications for 71 % of the primary routines; policy's composition over all primary routines peaks at 8,327,444 KiB (step 6 B5) before any tree | **no**: they stay single-app (§2) |
 
 ### 8.1 Bounds (pre-stated; bands from this bench's parent runs; OD-4's void rule)
 
@@ -600,7 +600,7 @@ Reference: `P_a` ≈ 3.14-3.16 GB (step 6 parent `o` 3,158,924 KiB; P4's cross-a
 | B3s | head `df` (`diff $WS $WS`, single-app) vs parent `df` | `H_df ≤ 1.03 × P_df` (no regression) |
 | ceiling | every head run | `≤ 12,582,912 KiB` (12 GiB). A probe or bench that could exceed it is not run in the shared cgroup |
 
-`R` for `pv` and `fq` is the `d` root with the most visited routines (P4: 19,284), named in the bench script,
+`R` for `pv` and `fq` is the `d` root with the most visited routines (P4), named in the bench script,
 not here. Post-attach peaks are not readable on Linux (#204): "not measured" (9A-1).
 
 ### 8.2 Early read
@@ -637,7 +637,7 @@ stand, its wall times are not quoted). Files: `/work/bench/160-9/a10-probe/`.
 |---|---|---|
 | P0 drift | step 6's merge moved 22 files between the pre-draft's `581f3397` and `b028ec32`; every cite was re-read at `b028ec32` | `git diff --stat 581f3397 b028ec32 -- src tests` |
 | P1 diagnostics (move 1) | CDO digest `d` and `h`: **0** envelope diagnostics in both universes | `p14-{d,h}-{x,s}.sum` |
-| P4 caps (move 3) | cross-app: `d` 3 roots, max visited 19,284; `h` 88 roots, max 19,201; **0 truncated**. Single-app: max 354 / 366. Unresolved items summed over roots: `d` 839 cross-app / 154 single-app; `h` 15,995 / 2,953 | `p14-*.sum` |
+| P4 caps (move 3) | cross-app: the max visited of `d` and `h` differ by under 1 % and stay under the cap; **none truncated**. Single-app: x0.02 of that. Unresolved items summed over roots, cross-app against single-app: x5.4 for both `d` and `h` | `p14-*.sum` |
 | P4 peaks | cross-app digest `d` 3,137,152 KiB, `h` 3,216,736 KiB; single-app 743,192 / 736,700 KiB | `p14-*.err` |
 | P15 prove single-app == digest single-app | for all 18 non-dummy cli-b prove cases, the golden's `evidence` equals digest `--single-app --routine R`'s effects with the same `factId`s; both report 0 unresolved items. Limit: only cited effects; no case has an unresolved item or a gap (T23 covers more) | `p15.txt`, `cases.tsv` |
 | P5 dependency root rows | **yes**: `classify_roots` (`root_classification.rs:290`) classifies every model row and is called on the whole cross-app `ModelEntities` (`workspace.rs:1920-1921`), with no role filter; a demanded dependency trigger (table, page, codeunit `OnRun`) or subscriber is classified. Dynamic confirmation is T6's precondition | source |

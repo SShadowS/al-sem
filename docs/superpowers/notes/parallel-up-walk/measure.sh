@@ -4,7 +4,7 @@
 #   diff  <counts...>  composite `impact --diff` (TLS-16 input): a traced run (spans, walk
 #                      window) and an untraced timeit run (wall, CPU, process peak) per count
 #   base  <counts...>  composite `impact --base bc3ccb18~5 --no-tests`, the same two runs
-#   partup <counts...> `impact --part up` over the 699 roots of the count-1 diff run, traced and
+#   partup <counts...> `impact --part up` over the roots of the count-1 diff run, traced and
 #                      untraced; stdout kept for the byte comparison with master
 #   master             master's `--part up` over the same roots (the outside reference)
 # Env: AL_SEM_REACH_WORKERS sets the count (one knob for the literal pass and the up walk).

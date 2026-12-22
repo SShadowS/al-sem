@@ -76,23 +76,23 @@ leaves 3,346 MiB (26.1 M allocations, 44.8 s under the counting allocator).
 | `session.tier.dep_meta` | 65 | | |
 | `fold.direct_full`, `base.direct_full` | 56 each | | |
 
-**Counts** (cross-app CDO):
+**Counts** (cross-app CDO, the dependencies; the workspace is small beside them):
 
-| | Workspace | Dependencies |
-|---|---:|---:|
-| files | 582 | 10,881 |
-| expressions | 122,411 | 2,791,331 |
-| statements | 28,424 | 600,787 |
-| blocks | 13,063 | 278,478 |
-| identifier uses (one owned String each) | 78,054 | 1,838,488 |
-| identifier bytes | 0.98 M | 24.4 M |
+| | Dependencies |
+|---|---:|
+| files | 10,881 |
+| expressions | 2,791,331 |
+| statements | 600,787 |
+| blocks | 278,478 |
+| identifier uses (one owned String each) | 1,838,488 |
+| identifier bytes | 24.4 M |
 
 - Retained dependency edges: 438,823, with 325,407 routes; 306,595 edges have exactly one route.
   Route conditions: **13 in the whole graph**. Inline size: edges 154 MiB, routes 74 MiB.
 - Model rows (cross-app, what `explain` needs; the probe's own build, not the resident one):
-  34,205 routines, 126,814 call and operation sites, 323,588 control-flow nodes, **600,851
+  126,814 call and operation sites, 323,588 control-flow nodes, **600,851
   anchors**: their file-id strings 50 MiB, syntax-kind strings 8 MiB, inline 36 MiB. The retained
-  dependency rows (28,726 routines) hold a second set, not counted. The survey estimated 3-5 M
+  dependency rows (most of the routines) hold a second set, not counted. The survey estimated 3-5 M
   anchors and 300-600 MiB over both; A4 can remove only the strings (58 MiB per copy).
 
 **`size_of`** (bytes): Origin 48, Expr 128, ExprKind 80, Stmt 88, Block 72, PAnchor 64,

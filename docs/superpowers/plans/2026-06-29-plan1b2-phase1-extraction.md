@@ -17,7 +17,7 @@
 - Record ops `Validate`/`Insert`/`Modify`/`Delete` (with a resolved table) additionally produce `DispatchKind::ImplicitTrigger` edges keyed by `op.id` (`{routine}/op{N}`), anchored at the record-op call position — these are data-is-control-flow edges with NO PCallSite.
 - Event publisher→subscriber edges are SEPARATE (`event_graph.rs`, not in `resolve_calls`).
 - `classify_callee` (`ir_walk.rs`): `Identifier`/`QuotedIdentifier`→Bare; `Member` on a `keyword_identifier` receiver (`codeunit`/`page`/`report`) with method `run`→ObjectRun; other `Member`→Member; else Unknown.
-- The 58,256 Phase-0 extra_site are predominantly record-op + commit sites that fresh counts but L3 doesn't make PCallSites for. **They are justified-extra.**
+- The Phase-0 extra_site are predominantly record-op + commit sites that fresh counts but L3 doesn't make PCallSites for. **They are justified-extra.**
 
 ## Global Constraints
 

@@ -74,7 +74,7 @@ cd "$WT"
 
 `corpus-8020` = BC Base App, 8,020 `.al` files / 100,941 routines (the corpus that
 actually exercises this code path). `DO_WS` = the real Continia customer workspace —
-small (4,842 routines), fast (~10 s), and the byte-identity oracle.
+small, fast (~10 s), and the byte-identity oracle.
 
 ## File Structure
 

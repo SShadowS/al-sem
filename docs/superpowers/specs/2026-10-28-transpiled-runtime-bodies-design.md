@@ -15,22 +15,22 @@ does not, al-sem knows the app from its symbols only: every routine is **bodyles
 A cone that enters one is `opaque-dependency`, the app is a `symbol-only-boundary`
 analysis gap, and `prove` cannot answer `no`.
 
-On Continia DO 29.0 one package is like that: **Core** (585 entries, 230 `bin/*.cs`,
-0 `.al`). It is behind most of DO's undecided `prove` claims (measured at `d47a7099`,
-408 claims, with and without `--closed-world`: 318 proven, 88 unknown, 2 contradicted):
+On the live private workspace one package is like that: **Core** (`bin/*.cs` files and no
+`.al`). It is behind most of that workspace's undecided `prove` claims (measured at `d47a7099`,
+with and without `--closed-world`: 78 % proven, 22 % unknown, under 1 % contradicted):
 
-| Blocker in the 88 unknown claims | Claims |
+| Blocker in the unknown claims | Share of them |
 |---|---|
-| `coverage-incomplete` (reasons include `opaque-dependency`) | 76 |
-| `analysis-gap` — the gap is Core's `symbol-only-boundary` | 43 |
-| unresolved calls into Core (`CSC XML Node`, `CSC RegEx Management`, `Core.*`, `ContiniaCore.*`) | ~35 |
+| `coverage-incomplete` (reasons include `opaque-dependency`) | 86 % |
+| `analysis-gap` — the gap is Core's `symbol-only-boundary` | 49 % |
+| unresolved calls into Core (`CSC XML Node`, `CSC RegEx Management`, `Core.*`, `ContiniaCore.*`) | about 40 % |
 
 The C# is not obfuscated and is regular. The effects are in it.
 
 ## 2. Facts (probes, all on Core 29.0.0.221304)
 
 - **P1 Routine identity is exact.** Each C# method has `[MethodId(n)]`; it equals the
-  `Id` of that method in `SymbolReference.json`. `CSC XML Node`: 39 of 39 methods match
+  `Id` of that method in `SymbolReference.json`. `CSC XML Node`: all methods match
   by id and name.
 - **P2 Calls name their target exactly.** A codeunit variable is
   `x = new NavCodeunitHandle(scope, <codeunit id>)`; a call is
@@ -42,14 +42,14 @@ The C# is not obfuscated and is regular. The effects are in it.
   `ALModifyAsync`, `ALDeleteAllAsync`, `ALGetAsync`, `ALFindSetAsync`, … each with
   `DataError.ThrowError` (statement position: the error propagates) or
   `DataError.TrapError` (the Boolean is consumed).
-- **P5 Other effects are static runtime calls.** `ALDatabase.ALCommit` (58),
-  `NavDialog.ALError` (260), `ALMessage` (31), `ALConfirm` (28),
-  `ALSystemOperatingSystem.ALHyperlink` (20).
-- **P6 Events.** 113 `[NavEvent(…)]` publishers (Integration 94, Internal 18, Business 1),
-  91 `[NavEventSubscriber(…)]` subscribers.
+- **P5 Other effects are static runtime calls.** `ALDatabase.ALCommit`,
+  `NavDialog.ALError` (the most common), `ALMessage`, `ALConfirm`,
+  `ALSystemOperatingSystem.ALHyperlink`.
+- **P6 Events.** `[NavEvent(…)]` publishers (Integration 83 %, Internal 16 %, Business 1 %)
+  and `[NavEventSubscriber(…)]` subscribers.
 - **P7 Control flow is kept** (`if`, loops, `try`/`catch` around `ALMethodScope`, the
   `CStmtHit(n)` statement counters).
-- **P8 The `NavRuntimeHelpers.CompilationError` calls (194)** are the `default:` arm of
+- **P8 The `NavRuntimeHelpers.CompilationError` calls** are the `default:` arm of
   each codeunit's method-id dispatch switch, not missing code.
 - **P9 An app is either source or symbol-only** in the model: ABI rows
   (`program::model::abi_rows`) are built for symbol-only dependencies; a source app's
@@ -137,8 +137,8 @@ unconditional. Reading P7's control flow for unconditional facts is a later phas
 
 ### 8.1 More facts
 
-- **P10 Per-object metadata.** `bin/<KIND><id>.xml` (286 in Core: 135 `CodeUnit`, 64
-  `MetaTable`, 59 pages, 17 enums, 2 queries, 2 interfaces, permission sets) holds each
+- **P10 Per-object metadata.** `bin/<KIND><id>.xml` (in Core: `CodeUnit`,
+  `MetaTable`, pages, enums, queries, interfaces, permission sets) holds each
   object's declaration: a table's fields (id, name, `Datatype`, length, `FieldClass`, …),
   keys and properties. With `SymbolReference.json` (routine signatures, ids, attributes)
   it is enough to declare every object without its code.
@@ -150,8 +150,8 @@ unconditional. Reading P7's control flow for unconditional facts is a later phas
   an array is `Array`), plus each parameter's subtype hash (object id, or 1) when the
   method can be overloaded (not an event, subscriber or handler) and a parameter is an
   object type. `Combine(a, b) = ((a << 5) + a + (a >> 27)) ^ b` on `i32`.
-  Checked: 14 of 14 probe methods compiled with alc 18.0.43; 1536 of 1568 of Core's
-  methods. The 32 misses all take a generic (`List of [...]`, `Dictionary`) or
+  Checked: 14 of 14 probe methods compiled with alc 18.0.43; 98 % of Core's
+  methods. The misses all take a generic (`List of [...]`, `Dictionary`) or
   `ModuleInfo` parameter; not yet understood, so such a target stays unresolved.
 
 ### 8.2 Shape

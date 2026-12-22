@@ -40,10 +40,10 @@ Words:
 ## 1. Goal
 
 For a member of a recursive Cone-SCC, the derived row is folded from **one set per
-SCC**, not from a breadth-first walk per member. Today each of the 714 recursive members
+SCC**, not from a breadth-first walk per member. Today each recursive member
 on CDO cross-app `analyze` runs its own walk over the whole SCC and pulls every successor
-cone (`inherited_facts_by_bfs`, `capability_cone.rs:1979-2088`); the largest SCC has 479
-members, so the same work is repeated up to 479 times. The walk is the `bfs.walk` timer:
+cone (`inherited_facts_by_bfs`, `capability_cone.rs:1979-2088`); the largest SCC has many
+members, so the same work is repeated once per member. The walk is the `bfs.walk` timer:
 8,627.5 ms median on CDO `analyze`, band 223.6 ms
 (`docs/measurements/2026-10-18-issue-160-step0.md`, §4.1.1 table).
 
@@ -88,9 +88,9 @@ runs `inherited_facts_by_bfs` (`:2588-2604`, timed as `BFS_WALK_NANOS`), which:
 Then `emit_picks` folds every pick (`:2093-2113`, timed as `BFS_FOLD_NANOS`), and the
 self half folds m's raw direct facts (`:2641-2650`).
 
-The census numbers for CDO cross-app `analyze` (step 0 numbers file, §4.1.1): BFS calls
-714, `BFS_PICKS` 4,344,888 (about 6,085 picks per member), `max_scc_members` 479,
-`bfs_walk` 8,627.5 ms (band 223.6), `bfs_fold` 1,029.3 ms (band 31.8). The 479-member
+The census numbers for cross-app `analyze` on the pinned baseline workspace (step 0 numbers file, §4.1.1): one BFS
+call and about 6,085 picks per recursive member,
+`bfs_walk` 8,627.5 ms (band 223.6), `bfs_fold` 1,029.3 ms (band 31.8). The largest
 SCC is a Base Application hub that issue #96's implicit-trigger edges joined
 (`.agent/issue-96/ledger.md:96`: Gen. Journal Line `OnInsert` → approvals → workflow
 `ExecuteResponse` → posting).
@@ -242,7 +242,7 @@ Census timers keep their names, so step 0's lines stay comparable:
   `analyze` reading is like for like; in raw modes too, since both wrap the same work
   plus the fold.
 - `BFS_CALLS` (`:381`) keeps counting recursive member EMISSIONS (after the
-  `routine_ids` filter, `:2576`; 714 on CDO).
+  `routine_ids` filter, `:2576`).
 - `BFS_PICKS` (`:380`) counts picks of walks that actually ran: 0 in DerivedOnly at head.
 
 **The overlap rule.** `COMPOSE_REST_NANOS` = the compose call's elapsed time minus the
@@ -256,7 +256,7 @@ and is not subtracted (`walk_total`, `root_set_probe`, below). No timed region n
 inside another component's region.
 
 **Census counters that move at head** (process totals, `analyze` cross-app):
-- `BFS_PICKS` 4,344,888 → 0 (no walk runs in DerivedOnly);
+- `BFS_PICKS` → 0 (no walk runs in DerivedOnly);
 - `MERGE_CALLS` / `MERGE_TIEBREAKS` do not fall (the walk never calls `merge_cone`);
   they RISE by the merges of the root-set builds (`fact_cone_for_scc`
   merges, `:2197`, `:2275`), the same number as Task 1's `root_set_probe` performs;
@@ -319,7 +319,7 @@ second permanent reader. **7a does not land it.** Reasons:
    other reader 7a adds is the test-only oracle (§4.3), which composes its own.
 2. **7a cannot reuse `rel.scc()`.** That is the Primary SCC (`exec_relation.rs:83-88`):
    on CDO it has no SCC larger than one member (step 0 numbers file, "SCC
-   distribution"), while the Cone graph's largest has 479. They are different graphs:
+   distribution"), while the Cone graph's largest has many. They are different graphs:
    the Cone payload adds the dependency callers' typed edges (child 4 §4.2).
 3. **Holding the pair in the relation lengthens its life with no reader to pay for
    it.** The typed graph and the Cone SCC would live from the det cone through every
@@ -584,7 +584,7 @@ Over the production entry `compose_cone_over_graph`:
   `scc-set oracle on CDO: <n> routines, <r> recursive SCCs, <m> members, max <k>, <classes>, <s>`
   with T7's class counts. *As delivered* it prints one such line per universe,
   `scc-set oracle on CDO (cross-app): …` and `scc-set oracle on CDO (single-app): …`
-  (the `scc-set oracle on CDO ({mode}): …` format in the test). It asserts `recursive_members_emitted == 714` cross-app (step
+  (the `scc-set oracle on CDO ({mode}): …` format in the test). It asserts `recursive_members_emitted == <n>` cross-app (step
   0's BFS calls; a different number means the input moved and the spec's numbers are
   stale, so the test says so). Runs in `scripts/cdo-gate`. **Cost:** it builds the
   CDO cross-app and single-app models once and composes each twice (new path, then the
@@ -620,7 +620,7 @@ the new path. No `--lib` test is rewritten.
 Epic row 7a says "stop rule from step 0's SCC distribution". Step 0 recorded the
 distribution of the PRIMARY SCC (`scc_stats`, emitted by `build_l4`,
 `analysis.rs:184-224`): max 1, one self-recursive routine. Of the Cone graph it recorded
-only `max_scc_members` 479 and `BFS_CALLS` 714 (amendment 7A-3). So plan Task 1 adds the
+only `max_scc_members` and `BFS_CALLS` (amendment 7A-3). So plan Task 1 adds the
 Cone-SCC census (§4.5) with no behaviour change, and takes ONE reading set before any
 switch code. Every threshold below is computed from this reading, on server1, in one
 session: no Windows step-0 number enters a rule (S1-4).
@@ -1007,11 +1007,11 @@ table of step 4's numbers file (machine, commits, profile, harness, commands, ev
 - **7A-3, the stop rule reads the Cone-SCC distribution.** Step 0's recorded SCC
   distribution is the Primary SCC's (`scc_stats`), which has no multi-member SCC on CDO;
   the stop rule needs the Cone graph's, which Task 1 adds (§6). This also explains step
-  0's recorded "disagreement" (max 1 against 479): two different graphs. Its other
-  oddity, `nodes` 31,658 against `sccs` 31,656 with no multi-member SCC, is two colliding
+  0's recorded "disagreement" (max 1 against many): two different graphs. Its other
+  oddity, slightly more `nodes` than `sccs` with no multi-member SCC, is two colliding
   routine ids (gap G-18): `nodes` counts `graph.nodes`, which repeats a colliding id
   (`detector_context.rs:1190` builds `nodes` from every routine; step 3's CDO oracle
-  counted 31,656 distinct cross-app routines, CHANGELOG #160 step 3).
+  counted distinct cross-app routines and matched `sccs`, CHANGELOG #160 step 3).
 - **7A-4, M3 resolved to step 6** (§4.6).
 
 ## 10. Risks and open questions
