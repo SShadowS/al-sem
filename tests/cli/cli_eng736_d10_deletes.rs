@@ -784,7 +784,8 @@ fn d10_reads_what_a_delete_loop_changes() {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(["analyze"])
         .arg(t.path())
-        .args(["--detector", DETECTOR, "--format", "json", "--scope", "all"])
+        .args(["--detector", "d10-self-modifying-loop,d10-key-unknown"])
+        .args(["--format", "json", "--scope", "all"])
         .env("RUST_LOG", "off")
         .output()
         .expect("spawn alsem");
@@ -795,9 +796,15 @@ fn d10_reads_what_a_delete_loop_changes() {
         .expect("findings")
         .iter()
         .map(|f| {
-            assert_eq!(f["detector"], DETECTOR);
             let rc = f["rootCause"].as_str().unwrap();
             let name = rc.split_whitespace().next().unwrap_or_default();
+            // ENG-833: a loop whose key is unknown has the opt-in id, and only such a loop.
+            let id = if kind(rc) == "key?" {
+                "d10-key-unknown"
+            } else {
+                DETECTOR
+            };
+            assert_eq!(f["detector"], id, "{rc}");
             (name.to_string(), kind(rc))
         })
         .collect();
@@ -844,7 +851,12 @@ fn d10_reads_what_a_delete_loop_changes() {
         .iter()
         .find(|s| s["detector"] == DETECTOR)
         .expect("d10 stats");
-    for (counter, n) in [("measuredSafe", 16), ("deleteCodeUnread", 1)] {
+    let handed_over = got.iter().filter(|(_, k)| *k == "key?").count();
+    for (counter, n) in [
+        ("measuredSafe", 16),
+        ("deleteCodeUnread", 1),
+        ("keyUnknownOptIn", handed_over),
+    ] {
         assert_eq!(stats["skipped"][counter], n, "{counter}: {stats}");
     }
 }

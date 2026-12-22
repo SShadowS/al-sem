@@ -33,6 +33,8 @@ use al_sem::engine::l5::registry::run_detectors;
 use al_sem::program::model::program_calls::assemble_and_resolve_inline_program_default;
 
 const APP_GUID: &str = "11111111-0000-0000-0000-0000000g19ab";
+/// These loops walk a parameter, whose key the caller sets (ENG-833).
+const D10: &str = "d10-key-unknown";
 
 /// Run a single detector in isolation over an inline workspace.
 fn run_detector(detector_name: &str, files: &[(String, String)]) -> Vec<Finding> {
@@ -110,10 +112,7 @@ codeunit 50190 "G19 CW Temp"
     end;
 }
 "#;
-    let findings = run_detector(
-        "d10-self-modifying-loop",
-        &[al("G19Line", TABLE_SRC), al("G19CwTemp", cu)],
-    );
+    let findings = run_detector(D10, &[al("G19Line", TABLE_SRC), al("G19CwTemp", cu)]);
     assert!(
         findings.is_empty(),
         "closed-world proven-temp param must suppress d10. findings: {:#?}",
@@ -150,10 +149,7 @@ codeunit 50191 "G19 CW Phys"
     end;
 }
 "#;
-    let findings = run_detector(
-        "d10-self-modifying-loop",
-        &[al("G19Line", TABLE_SRC), al("G19CwPhys", cu)],
-    );
+    let findings = run_detector(D10, &[al("G19Line", TABLE_SRC), al("G19CwPhys", cu)]);
     assert_eq!(
         findings.len(),
         1,
@@ -185,10 +181,7 @@ codeunit 50192 "G19 CW Public"
     end;
 }
 "#;
-    let findings = run_detector(
-        "d10-self-modifying-loop",
-        &[al("G19Line", TABLE_SRC), al("G19CwPublic", cu)],
-    );
+    let findings = run_detector(D10, &[al("G19Line", TABLE_SRC), al("G19CwPublic", cu)]);
     assert_eq!(
         findings.len(),
         1,
@@ -220,10 +213,7 @@ codeunit 50193 "G19 CW Internal"
     end;
 }
 "#;
-    let findings = run_detector(
-        "d10-self-modifying-loop",
-        &[al("G19Line", TABLE_SRC), al("G19CwInternal", cu)],
-    );
+    let findings = run_detector(D10, &[al("G19Line", TABLE_SRC), al("G19CwInternal", cu)]);
     assert_eq!(
         findings.len(),
         1,
@@ -263,10 +253,7 @@ codeunit 50194 "G19 CW Unresolved"
     end;
 }
 "#;
-    let findings = run_detector(
-        "d10-self-modifying-loop",
-        &[al("G19Line", TABLE_SRC), al("G19CwUnresolved", cu)],
-    );
+    let findings = run_detector(D10, &[al("G19Line", TABLE_SRC), al("G19CwUnresolved", cu)]);
     assert_eq!(
         findings.len(),
         1,
@@ -291,10 +278,7 @@ codeunit 50195 "G19 CW Dead"
     end;
 }
 "#;
-    let findings = run_detector(
-        "d10-self-modifying-loop",
-        &[al("G19Line", TABLE_SRC), al("G19CwDead", cu)],
-    );
+    let findings = run_detector(D10, &[al("G19Line", TABLE_SRC), al("G19CwDead", cu)]);
     assert_eq!(
         findings.len(),
         1,
@@ -337,7 +321,7 @@ codeunit 50197 "G19 CW Sub"
 }
 "#;
     let findings = run_detector(
-        "d10-self-modifying-loop",
+        D10,
         &[
             al("G19Line", TABLE_SRC),
             al("G19CwPub", publisher),
@@ -381,10 +365,7 @@ codeunit 50198 "G19 CW Chain"
     end;
 }
 "#;
-    let findings = run_detector(
-        "d10-self-modifying-loop",
-        &[al("G19Line", TABLE_SRC), al("G19CwChain", cu)],
-    );
+    let findings = run_detector(D10, &[al("G19Line", TABLE_SRC), al("G19CwChain", cu)]);
     assert!(
         findings.is_empty(),
         "the PD forwarding chain through local routines must be chased to the temp root. findings: {:#?}",
@@ -409,10 +390,7 @@ codeunit 50199 "G19 Keyword"
     end;
 }
 "#;
-    let findings = run_detector(
-        "d10-self-modifying-loop",
-        &[al("G19Line", TABLE_SRC), al("G19Keyword", cu)],
-    );
+    let findings = run_detector(D10, &[al("G19Line", TABLE_SRC), al("G19Keyword", cu)]);
     assert!(
         findings.is_empty(),
         "a keyword-`temporary` param is Known(true) by contract — must not fire. findings: {:#?}",

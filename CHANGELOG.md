@@ -68,6 +68,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `land_waits_for_the_land_lock` (its local drop killed only the group's leader) and
   remote_gate's `hold_build_lock` (a `Reap` with no group of its own; two tests). Tests only.
 
+### Changed (ENG-833: d10 findings with an unknown key have their own opt-in id)
+
+- When the engine cannot see which key a loop walks, or which way it walks when that decides (a
+  change through another variable), the finding is now `d10-key-unknown`, and that id is opt-in:
+  `alsem analyze <ws> --detector d10-key-unknown`. `d10-self-modifying-loop` keeps
+  every other finding, unchanged, and stays in the default set. Why: read against the source of a
+  private workspace, a random sample of the moved kind held no confirmed defect, and most were false.
+- A finding whose key is unknown stays under `d10-self-modifying-loop`, with its text unchanged,
+  when the routine itself assigns or validates a primary key field of the loop's record inside the
+  loop: every key ends with the primary key, so the field is in the walked key whichever that is.
+  A write of the whole record (`R := Other`, `R.TransferFields(Other)`) and a `ModifyAll` do not
+  count.
+- **The moved findings get a new `fingerprint` and `looseFingerprint`**, since both contain the
+  detector id. Their finding `id`, `rootCauseKey`, text and severity do not change. A baseline
+  entry for one of them no longer matches, and `--update-baseline` with the default detectors drops
+  it; a tool that maps detector ids needs the new one. An `al-sem-ignore d10-self-modifying-loop`
+  comment does not cover `d10-key-unknown`.
+- A default run says how many it handed over: `skipped.keyUnknownOptIn` in d10's `detectorStats`
+  (the opt-in id counts the others as `keyKnown`).
+- The line `--focus` prints names the new id in full; there, `d10` alone is the default id's label.
+- Opt-in is not where they stay: ENG-834 teaches the engine to read more of these keys.
+
+### Changed (ENG-804: d10 knows the key a routine sets itself before its loop)
+
+- `d10-self-modifying-loop` said "the engine cannot see which key the loop walks (the caller sets
+  it)" for every loop over a parameter, a global or the implicit `Rec`, even when the routine
+  itself runs `Reset` or `SetCurrentKey` on the record first. It now reads the key when one such
+  call comes before the loop on every path. A write to a field outside the walked key and the
+  primary key is then quiet; a write to one of theirs still fires, and says which field.
+- The key stays unknown, and the finding stays, when anything may change the order, or move a row,
+  between that call and the loop's last pass:
+  - code that may reach the record: a procedure of the same object, a single-instance codeunit
+    (also through other procedures), or code the engine does not see. The triggers and subscribers
+    that a write runs count too, the routine's own writes included. In a loop nested in another,
+    code after the inner loop counts, since it runs before the inner loop's next pass;
+  - a called procedure, at any depth, that writes to the loop's table: it may move the row the
+    loop stands on (reporting that as its own finding is ENG-808);
+  - an event the called code raises: its subscribers are read too, and one the engine cannot see
+    counts as reaching the record;
+  - a codeunit whose own global may be the caller's record (given as an argument, or a bound
+    subscriber), and a second name for the same record (two `var` parameters, or one and a global);
+  - an order set in one branch only, in one arm of a `? :`, or only inside the loop;
+  - a codeunit's own global, which a subscriber in that codeunit may change.
+- The direction of the walk (used where another variable changes the loop's row, ENG-727) is known
+  after a `Reset` on every path, or the routine's own `Ascending(..)`, under the same rule for
+  calls. `SetCurrentKey` alone does not make it known: it keeps the direction the caller set.
+- One literal `Next(-1)` in the loop is read as walking the other way, unless code that the
+  record's own writes run may turn the order round.
+- **Confirmed on Linux, Windows pending** (BC 28.4 container, server 28.0.54946): `Reset` gives
+  the primary key in ascending order, also after `SetCurrentKey` and `Ascending(false)`;
+  `SetCurrentKey` keeps an earlier `Ascending(false)`; a procedure given the record by `var`, a
+  procedure of the same codeunit with no argument, and a single-instance codeunit's subscriber to
+  another table's `Modify` each change the order the loop then walks. ENG-870 compares them with
+  a Windows run.
+- On its own this mostly gives more exact reasons. Measured on a private workspace (two workspaces),
+  both scopes: no finding is added or removed, and every other detector is identical. The loops
+  there that set their own order also run code the engine does not see (calls made by dependency
+  code, or subscribers to another app's tables), so their key stays unknown; the finding now gives
+  that reason instead of "the caller sets it".
+- Follow-up cards: findings whose key stays unknown move to an opt-in id (ENG-833), and that id's
+  root causes, the callers of a local procedure among them, are ENG-834.
+
 ### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
 
 - land listed each branch's changed files through a process substitution and then ran
@@ -332,8 +394,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scopes, against the master commit this branch is built on: every finding is byte-identical and
   the fingerprint files are equal. The `GetTable` loops seen there pass their
   RecordRef on to a procedure that raises an event with it, so they correctly stay "key unknown".
-  ENG-861 brings them back: a per-procedure fact "may write through this RecordRef parameter",
-  over read callees and loaded subscribers.
+  ENG-861 (a per-procedure fact "may write through this RecordRef parameter") would not clear
+  them: any app may subscribe to that event.
 
 ### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
 

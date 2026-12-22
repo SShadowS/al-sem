@@ -872,7 +872,7 @@ fn firing_why(ws: &std::path::Path) -> BTreeSet<(String, &'static str)> {
         .arg(ws)
         .args([
             "--detector",
-            "d10-self-modifying-loop",
+            "d10-self-modifying-loop,d10-key-unknown",
             "--format",
             "json",
             "--scope",
@@ -888,7 +888,9 @@ fn firing_why(ws: &std::path::Path) -> BTreeSet<(String, &'static str)> {
     while let Some(x) = stack.pop() {
         match x {
             serde_json::Value::Object(m) => {
-                if m.get("detector").and_then(|d| d.as_str()) == Some("d10-self-modifying-loop")
+                if m.get("detector")
+                    .and_then(|d| d.as_str())
+                    .is_some_and(|d| d.starts_with("d10-"))
                     && let Some(rc) = m.get("rootCause").and_then(|r| r.as_str())
                 {
                     names.insert((
