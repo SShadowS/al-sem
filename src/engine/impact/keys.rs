@@ -108,7 +108,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// code may run says so in its callers (`dependencyNotRead`), which a base cached before lacks.
 /// 25 (ENG-831, ENG-841): in an arm that may `break`, `continue` or `exit` before it
 /// raises, code no run reaches is unreachable, not error-path, so its effects go.
-pub const SUMMARY_SCHEMA: u32 = 25;
+/// 27 (ENG-865; 26 is ENG-762's): code after a statement no run falls out of (a `case` with
+/// an `else` whose every branch leaves) is unreachable, so its effects go.
+pub const SUMMARY_SCHEMA: u32 = 27;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

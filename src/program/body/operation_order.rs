@@ -29,8 +29,8 @@
 //!    + all conditionLeaves + error/exit leaves reset it to false.
 
 use super::control_flow::{
-    Termination, arm_termination, branch_termination, else_leaves_routine, else_termination,
-    has_explicit_else, leaves_routine, may_exit, raise_split, terminates,
+    Termination, arm_termination, else_leaves_routine, has_explicit_else, leaves_routine, may_exit,
+    outcomes, raise_split, terminates,
 };
 use super::features::{PCFNNode, PCallSite, PFeatures, POperationSite};
 use serde::{Deserialize, Serialize};
@@ -240,9 +240,7 @@ fn walk_condition_leaves(
 // Block-level walker (postdominance tracking)
 // ============================================================================
 
-/// Walk a "block" node's children in execution order. Returns whether control is
-/// still reachable at the end of the block (false after an unconditional
-/// exit/error).
+/// Walk a "block" node's children in execution order.
 ///
 /// `is_root_block`: true only for the routine's root block — enables
 /// `dominates_success_return` tracking. Nested blocks pass false.
@@ -252,7 +250,7 @@ fn walk_block(
     on_success_path: bool,
     is_root_block: bool,
     result: &mut OrderWalkResult,
-) -> bool {
+) {
     let mut reachable = true;
     let mut normal_return_possible_before_here = false;
 
@@ -278,19 +276,14 @@ fn walk_block(
                 walk_condition_leaves(stmt, frame_id, on_success_path, result);
                 // Error never dominates a normal return.
                 assign_leaf(stmt, frame_id, on_success_path, false, result);
-                reachable = false;
             }
             "exit" => {
                 walk_condition_leaves(stmt, frame_id, on_success_path, result);
                 // exit IS the return, not an op before it.
                 assign_leaf(stmt, frame_id, on_success_path, false, result);
-                reachable = false;
             }
             "if" => {
-                let still_reachable = walk_if_node(stmt, frame_id, on_success_path, result);
-                if !still_reachable {
-                    reachable = false;
-                }
+                walk_if_node(stmt, frame_id, on_success_path, result);
             }
             "case" => {
                 walk_case_node(stmt, frame_id, on_success_path, result);
@@ -304,6 +297,9 @@ fn walk_block(
             }
         }
 
+        // ENG-865: as in `control_context::walk_block`.
+        reachable = outcomes(stmt).falls;
+
         // THE one may-exit rule (engine limits B2, shared with control_context):
         // a statement that MAY `exit` on some path (an `exit` at any depth: an
         // `if` or `case` arm, a `#if` arm, a loop body, a bare block, a `with`
@@ -315,8 +311,6 @@ fn walk_block(
             normal_return_possible_before_here = true;
         }
     }
-
-    reachable
 }
 
 // ============================================================================
@@ -324,26 +318,21 @@ fn walk_block(
 // ============================================================================
 
 /// Walk an `if` node. Visits conditionLeaves (in the PARENT frame) first, then
-/// each arm body in its own frame. Returns whether the continuation is still
-/// reachable (false when both arms always terminate). Ops in arms NEVER dominate.
+/// each arm body in its own frame. Ops in arms NEVER dominate.
 fn walk_if_node(
     node: &PCFNNode,
     frame_id: i64,
     on_success_path: bool,
     result: &mut OrderWalkResult,
-) -> bool {
+) {
     walk_condition_leaves(node, frame_id, on_success_path, result);
 
     let then_body = children_of(node).first().cloned();
     let else_body = else_children_of(node).first().cloned();
 
-    let then_term = then_body
-        .as_ref()
-        .map(branch_termination)
-        .unwrap_or(Termination::Fallthrough);
-    let else_term = else_termination(node);
     // ENG-831: the arms' frames and success path ask whether every run into them
-    // leaves the routine; the continuation asks only whether it is reached.
+    // leaves the routine; the continuation asks only whether it is reached
+    // (`walk_block`).
     let then_leaves = then_body
         .as_ref()
         .map(leaves_routine)
@@ -362,7 +351,7 @@ fn walk_if_node(
             );
             collect_node(&then_body, then_frame_id, false, false, result);
         }
-        return true;
+        return;
     }
 
     // then-arm.
@@ -408,11 +397,6 @@ fn walk_if_node(
             result,
         );
     }
-
-    // Continuation reachable iff at least one arm falls through.
-    let then_falls = then_term == Termination::Fallthrough;
-    let else_falls = else_term == Termination::Fallthrough;
-    (then_falls as u8) + (else_falls as u8) > 0
 }
 
 // ============================================================================
