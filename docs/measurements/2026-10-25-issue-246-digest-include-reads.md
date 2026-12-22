@@ -17,7 +17,7 @@ round 1 ran at load 7.7 to 24.8 and took 105.6 s wall (528.9 CPU-s): a load arte
 ## Argv
 
 `F` = `src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al`, `F88` =
-`src/Features/HandledState/CDOUnhandledSalesPagesMgt.Codeunit.al` (88 roots). "+R" = `--include-reads` appended.
+`src/Features/HandledState/CDOUnhandledSalesPagesMgt.Codeunit.al` (many roots). "+R" = `--include-reads` appended.
 
 | key | argv |
 |---|---|
@@ -66,20 +66,20 @@ Rows in `src/engine/batch/admission.rs`: `("digest", X)` = 15 * STEP = 3,932,160
 
 ## Notes
 
-- The incoherent count is above 0 on `d` and `h` (and so `Up`): 1,059 of 1,133 and 21,707 of 23,248 reads carry a
+- The incoherent count is above 0 on `d` and `h` (and so `Up`): 93 % of the reads on both carry a
   `temp-state-incoherent` diagnostic. This is a discovery for O8. A sample on `d` shows `reason: "no-l4-row"`
   (the temp-state join finds no L4 row for the read's operation). `ds` has 0 of 44.
 - **Root cause of the `no-l4-row` reads** (follow-up probe, `cdo` profile build of `953a8e0e`, single runs, not timed):
-  - All 1,059 are reason `no-l4-row`. 1,047 of them share ONE evidence site, `RecRef.FindFirst` at
-    `CDOEMailHandler.Codeunit.al:243`, each for a different table (524 distinct tables under `IssueFinanceChargeMemo`
-    alone); the other 12 have no evidence (`evidence-unavailable`).
-  - It is not read-specific. The same `d` document carries 772 write effects with the same `no-l4-row` diagnostic in the
-    DEFAULT output (472 `DB_INSERT` at one `RecRef.Insert`, 290 `DB_MODIFY` at one `FilterRecord.Modify`). Writes and
+  - All of them are reason `no-l4-row`. 99 % share ONE evidence site, `RecRef.FindFirst` at
+    `CDOEMailHandler.Codeunit.al:243`, each for a different table; the others have no evidence
+    (`evidence-unavailable`).
+  - It is not read-specific. The same `d` document carries write effects with the same `no-l4-row` diagnostic in the
+    DEFAULT output (61 % `DB_INSERT` at one `RecRef.Insert`, 38 % `DB_MODIFY` at one `FilterRecord.Modify`). Writes and
     reads fail the join at the same rate (95% and 93%).
   - The join key is right (the operation id) and it reads the right store (the view's `l4`). The L4 store does hold
-    reads: `query effects --routine IssueFinanceChargeMemo` lists 307 operations, most of them reads (74 `Get`, 51 `Next`,
-    48 `FindSet`, …). But none of the 529 operations behind the root's unjoined reads is among those 307, and the reads
-    span 524 tables against L4's 52. The capability cone reaches far more code than the L4 summary for this root.
+    reads: `query effects --routine IssueFinanceChargeMemo` lists operations, most of them reads (`Get`, `Next`,
+    `FindSet`, …). But none of the operations behind the root's unjoined reads is among those, and the reads
+    span about ten times as many tables as L4's. The capability cone reaches far more code than the L4 summary for this root.
   - The witness then lands every one of those reads on the one resource-less `RecRef.FindFirst`: `fact_equivalent`
     compares `resourceId` only when both facts have one (the witness.ts parity rule), so a RecordRef fact with no
     resolved table is a carrier for a read of ANY table, and the BFS finds it first. The evidence line is therefore not

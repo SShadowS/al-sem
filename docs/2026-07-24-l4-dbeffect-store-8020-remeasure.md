@@ -12,7 +12,7 @@ columnar EffectStore, all of A1–A4) vs the retained OLD Jacobi solver, complet
 parity for **every** routine on the real Continia Document Output workspace.
 
 ```
-CDO_WS=U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud ENFORCE_CDO_WS=1 \
+CDO_WS=<a second private workspace> ENFORCE_CDO_WS=1 \
   cargo test --release --test l4_summary_differential cdo_whole_program_v2_parity -- --nocapture
 ```
 Result: **PASS** (`ENFORCE_CDO_WS=1`, so genuinely ran — not skipped). v2 is byte-identical to old
