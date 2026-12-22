@@ -603,7 +603,8 @@ enum WitnessHop {
         routine_display: String,
         operation_id: String,
     },
-    /// ENG-691: a builtin call raising a platform event that `routine_id` subscribes to. Keeps
+    /// ENG-691: a builtin call, or (ENG-837) a page run, raising a platform event that
+    /// `routine_id` subscribes to. Keeps
     /// the raising call's site (review r1: ordering and conditionality read it).
     PlatformEvent {
         routine_id: String,
@@ -1037,8 +1038,9 @@ fn edge_to_hop(edge: &SnapshotGraphEdge, idx: &FingerprintIndexes) -> Option<Wit
                     .unwrap_or_else(|| event_id.clone()),
             })
         }
-        // ENG-691: a builtin raising a platform codeunit's event: the hop names that event
-        // (`UI Helper Triggers`' `GetDefaultRoundingPrecision`, ...) and keeps the call's site.
+        // ENG-691: a builtin raising a platform codeunit's event (`UI Helper Triggers`'
+        // `GetDefaultRoundingPrecision`, ...), or a page run raising the page's (ENG-837): the hop
+        // names that event and keeps the call's site.
         SnapshotGraphEdge::PlatformEvent {
             to,
             event_id,

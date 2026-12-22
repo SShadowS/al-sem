@@ -5,8 +5,8 @@
 //! `(var Record "Remit Address"; var Record "Remit Address Buffer")`. Argument
 //! typing read `array[8] of Text[100]` as a malformed generic clause (`of` with
 //! no `[..]`), so the array parameter was untyped and every call of the name
-//! stayed `ambiguousResolved`, the record one included (Continia DO: 8 such
-//! dependency sites).
+//! stayed `ambiguousResolved`, the record one included (seen in a live private
+//! workspace's dependencies).
 
 use std::process::Command;
 
@@ -22,11 +22,11 @@ codeunit 50332 "AR Lib"
     begin
     end;
 
-    procedure AddHeader(Name: Text; Value: Text)
+    procedure PutPair(First: Text; Second: Text)
     begin
     end;
 
-    procedure AddHeader(Name: Text; Value: SecretText)
+    procedure PutPair(First: Text; Second: SecretText)
     begin
     end;
 }
@@ -50,13 +50,13 @@ codeunit 50333 "AR Caller"
         Lib.Fmt(A, B);
     end;
 
-    procedure ToHeader()
+    procedure ToPair()
     var
         Lib: Codeunit "AR Lib";
-        Headers: array[2, 2] of Text;
+        Pairs: array[2, 2] of Text;
     begin
         // An array element is its element type, Text: the exact match.
-        Lib.AddHeader(Headers[1, 1], Headers[1, 2]);
+        Lib.PutPair(Pairs[1, 1], Pairs[1, 2]);
     end;
 }
 "#;

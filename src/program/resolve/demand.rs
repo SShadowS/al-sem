@@ -10,7 +10,7 @@
 //!   calls, runs, implicit triggers, and the subscribers of an event a reached
 //!   publisher raises (the program report's event-flow edges run publisher ->
 //!   subscriber), the platform table events a record op raises included (F1,
-//!   `EdgeKind::TableEvent`), and (ENG-691) a builtin's platform event
+//!   `EdgeKind::TableEvent`), and (ENG-691) a builtin's or a page run's platform event
 //!   (`EdgeKind::PlatformEvent`) and a test's handlers (`EdgeKind::TestHandler`).
 //!   Not a background start (F3): its codeunit runs in another session, which no
 //!   detector follows.

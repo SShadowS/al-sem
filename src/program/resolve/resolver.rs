@@ -3953,6 +3953,45 @@ fn dispatch_entry_trigger(
     )
 }
 
+/// ENG-837: the platform events a run of page `page` raises with no user acting: the
+/// `<trigger>Event` of each of its [`run_triggers`] that has one (`OnOpenPageEvent`,
+/// `OnAfterGetRecordEvent`, `OnAfterGetCurrRecordEvent`, `OnNewRecordEvent`,
+/// `OnQueryClosePageEvent`, `OnClosePageEvent`), whether or not the page declares the trigger.
+/// Never a record change, validate or action event: a user's step. Measured on the BC 28.4
+/// Linux sidecar, not confirmed on Windows (ENG-868): each event follows its trigger and the
+/// page extensions' trigger.
+///
+/// One route per synthetic [`PublisherKind::Platform`] publisher, which exists only when a
+/// loaded app subscribes (as in [`resolve_table_events`]). An event is as certain as the
+/// trigger it follows: `MayRaise` where [`run_trigger_may_not_run`] holds.
+fn page_run_events(page: &ObjectNode, graph: &dyn GraphReads) -> Vec<Route> {
+    use crate::program::resolve::event::{PublisherKind, is_platform_page_event};
+    let mut routes = Vec::new();
+    for trigger in run_triggers(ObjectKind::Page).map_or(&[][..], |t| t.object) {
+        let event = format!("{trigger}event");
+        if !is_platform_page_event(&event) {
+            continue;
+        }
+        let may = run_trigger_may_not_run(ObjectKind::Page, trigger, TriggerLevel::Object);
+        for r in graph.routines_named(&page.id, &event) {
+            if r.publisher_kind == Some(PublisherKind::Platform) {
+                routes.push(Route {
+                    target: RouteTarget::Routine(r.id.clone()),
+                    evidence: tier_evidence(page.tier),
+                    conditions: if may {
+                        vec![Condition::MayRaise]
+                    } else {
+                        vec![]
+                    },
+                    witness: Witness::Platform,
+                    receiver_tier: None,
+                });
+            }
+        }
+    }
+    routes
+}
+
 /// ENG-828: the run triggers of every page a run of the pages `targets` shows
 /// as a `part` (measured on the BC 28.4 Linux sidecar: opening a host page runs
 /// each part's page through the same lifecycle as the host, `run_triggers`),
@@ -3974,11 +4013,16 @@ fn dispatch_entry_trigger(
 /// Every page reachable without an ambiguous part is walked before any page
 /// reached through one, so a page reachable both ways gets plain routes; each
 /// page is walked once (the targets included), so a cycle ends.
+///
+/// ENG-837: `events` gets the platform page events the run raises on every
+/// page walked, the targets included ([`page_run_events`]), so triggers and
+/// events follow the same parts. An ambiguous part's page marks them alike.
 pub(crate) fn page_part_triggers(
     targets: &[ObjectNodeId],
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     surface: &dyn SurfaceReads,
+    events: &mut Vec<Route>,
 ) -> Vec<Route> {
     use crate::program::node_extract::PageControlKind;
     use crate::program::resolve::index::ObjectRefResolution;
@@ -4003,6 +4047,14 @@ pub(crate) fn page_part_triggers(
         let Some(node) = graph.object_first(&page) else {
             continue;
         };
+        let mut raised = page_run_events(node, graph);
+        if may {
+            for r in &mut raised {
+                r.conditions.push(Condition::AmbiguousDispatch);
+                r.conditions.sort();
+            }
+        }
+        events.extend(raised);
         let mut declarers: Vec<&ObjectNodeId> = vec![&page];
         declarers.extend(index.page_extensions_of(&node.name.fold_identifier()));
         if !targets.contains(&page) {
@@ -13647,46 +13699,46 @@ codeunit 50702 "NoSubPub"
     #[test]
     fn platform_table_event_subscriber_wires_via_synthetic_publisher() {
         let tbl_src: &'static str = r#"
-table 18 Customer
+table 50709 Gadget
 {
     fields { field(1; "No."; Code[20]) { } }
 }
 "#;
         let sub_src: &'static str = r#"
-codeunit 50710 "CustDeleteSub"
+codeunit 50710 "GadgetDeleteSub"
 {
-    [EventSubscriber(ObjectType::Table, Database::Customer, 'OnAfterDeleteEvent', '', true, false)]
-    local procedure OnDeleteCustomer(var Rec: Record Customer; RunTrigger: Boolean)
+    [EventSubscriber(ObjectType::Table, Database::Gadget, 'OnAfterDeleteEvent', '', true, false)]
+    local procedure OnDeleteGadget(var Rec: Record Gadget; RunTrigger: Boolean)
     begin
     end;
 }
 "#;
         let app_id = make_app_id("TestApp");
         let units = vec![
-            make_unit(app_id.clone(), "Customer.al", tbl_src),
-            make_unit(app_id, "CustDeleteSub.al", sub_src),
+            make_unit(app_id.clone(), "Gadget.al", tbl_src),
+            make_unit(app_id, "GadgetDeleteSub.al", sub_src),
         ];
         // build_graph is the local test helper (extract only); run the injection
         // that build_program_graph applies in production.
         let mut graph = build_graph(&units, None);
         crate::program::build::inject_platform_event_publishers(&mut graph);
 
-        // A synthetic Platform publisher for OnAfterDeleteEvent now sits on Customer.
-        let cust = graph
+        // A synthetic Platform publisher for OnAfterDeleteEvent now sits on Gadget.
+        let gadget = graph
             .objects
             .iter()
-            .find(|o| o.name == "Customer")
-            .expect("Customer table");
+            .find(|o| o.name == "Gadget")
+            .expect("Gadget table");
         let synth = graph
             .routines
             .iter()
             .find(|r| {
-                r.id.object == cust.id
+                r.id.object == gadget.id
                     && r.id.name_lc == "onafterdeleteevent"
                     && r.publisher_kind
                         == Some(crate::program::resolve::event::PublisherKind::Platform)
             })
-            .expect("synthetic platform publisher injected on Customer");
+            .expect("synthetic platform publisher injected on Gadget");
 
         // The subscriber binds to it → exactly one EventFlow edge, one route, Resolved.
         let surface = DeclSurface::build(&graph, &units);
@@ -17705,7 +17757,7 @@ page 50102 "P"
             .expect("host page")
             .id
             .clone();
-        let routes = page_part_triggers(&[host], &graph, &index, &surface);
+        let routes = page_part_triggers(&[host], &graph, &index, &surface, &mut Vec::new());
         eng828_labels(&graph, &routes)
     }
 
@@ -18183,10 +18235,50 @@ page 50853 "T"
         assert_eq!(
             eng828_labels(
                 &graph,
-                &page_part_triggers(&targets, &graph, &index, &surface)
+                &page_part_triggers(&targets, &graph, &index, &surface, &mut Vec::new())
             ),
             ["C#50864::onopenpage"]
         );
+    }
+
+    /// ENG-837: a part whose name two pages carry raises the events of both, each marked as
+    /// the one that may not be the part, as its triggers are.
+    ///
+    /// Discrimination (2026-12-22): the marking dropped -> no `AmbiguousDispatch`. Each
+    /// restored, it passes.
+    #[test]
+    fn eng837_an_ambiguous_parts_events_are_marked() {
+        let s = |id: u32| -> &'static str {
+            String::leak(format!(
+                "page {id} \"S\"\n{{\n}}\ncodeunit {id} \"Subs {id}\"\n{{\n    \
+                 [EventSubscriber(ObjectType::Page, Page::\"S\", 'OnOpenPageEvent', '', false, false)]\n    \
+                 local procedure H()\n    begin\n    end;\n}}\n"
+            ))
+        };
+        let (a, b) = (s(50831), s(50832));
+        let h = "page 50835 \"H\"\n{\n    layout\n    {\n        area(Content)\n        {\n            part(Lines; \"S\") { }\n        }\n    }\n}\n";
+        let units = [
+            make_unit(make_app_id("DepA"), "SA.al", a),
+            make_unit(make_app_id("DepB"), "SB.al", b),
+            make_unit(make_app_id("Ws"), "H.al", h),
+        ];
+        let mut graph = build_graph_multi_dep(&units, &[("Ws", "DepA"), ("Ws", "DepB")]);
+        crate::program::build::inject_platform_event_publishers(&mut graph);
+        let index = ResolveIndex::build(&graph);
+        let surface = DeclSurface::build(&graph, &units);
+        let run = |page: &str, app: &str| {
+            let host = graph
+                .resolve_object(graph.app_ref_by_name(app), ObjectKind::Page, page)
+                .expect("the page run")
+                .id
+                .clone();
+            let mut events = Vec::new();
+            page_part_triggers(&[host], &graph, &index, &surface, &mut events);
+            events.into_iter().map(|r| r.conditions).collect::<Vec<_>>()
+        };
+        assert_eq!(run("H", "Ws"), vec![vec![Condition::AmbiguousDispatch]; 2]);
+        // The control: run by itself, the page is no candidate.
+        assert_eq!(run("S", "DepA"), vec![Vec::<Condition>::new()]);
     }
 
     #[test]
@@ -18272,6 +18364,7 @@ page 50870 "H"
             &graph,
             &index,
             &surface,
+            &mut Vec::new(),
         );
         assert_eq!(routes.len(), 1, "{routes:?}");
         assert!(matches!(routes[0].evidence, Evidence::Opaque), "{routes:?}");

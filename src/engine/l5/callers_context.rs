@@ -1983,6 +1983,22 @@ impl<'a, 'c> Visitor<'a, 'c> {
             for t in targets {
                 if let Some(callee) = self.ix.row_for(g, t, None) {
                     out.fwd.push((Some(bs.id().to_string()), callee.id.clone()));
+                    continue;
+                }
+                // ENG-837: a page event's publisher has no row; its subscribers run at this site.
+                // Only the run's own `platformEvent` sites: an object's links name every
+                // publisher it has, a user's events too. (A record operation's table events are
+                // not read here: their guards and field are not checked, ENG-873.)
+                if o.via() != "platformEvent" {
+                    continue;
+                }
+                for &x in self.ix.sites_from(t) {
+                    let x = g.sites()[x as usize];
+                    if x.boundary == Boundary::EventDispatch
+                        && let Some(sub) = self.ix.row_for(g, x.to, None)
+                    {
+                        out.fwd.push((Some(bs.id().to_string()), sub.id.clone()));
+                    }
                 }
             }
         }
