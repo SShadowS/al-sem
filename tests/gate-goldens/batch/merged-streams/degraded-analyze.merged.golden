@@ -197,12 +197,6 @@ al-sem: warning: analysis coverage degraded — 1 unknown resolution edge(s)
         },
         {
           "candidatesConsidered": 0,
-          "detector": "d43-event-ishandled-skip",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
           "detector": "d44-event-multi-subscriber-overlap",
           "findingsEmitted": 0,
           "skipped": {}

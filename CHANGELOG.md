@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-746: d43 runs only when asked for)
+
+- **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it
+  with `--detector d43-event-ishandled-skip`. Many subscribers skip the publisher's write on
+  purpose, and the engine can't tell those apart yet. The commands that run the default set
+  (`digest`, `prove`, `fingerprint`, `impact`, `diff --strict`, `events fanout`, `events chains`,
+  `policy check`, `explain --callers-context`) no longer run it either.
+- **For readers of `diagnostics`:** the warning "d43-event-ishandled-skip: conditionReferences
+  substrate empty; dispatch-site detection limited" is gone from those runs, both in the JSON
+  field `diagnostics` and on stderr. d43 was the only detector that wrote a warning of its own.
+  `detectorStats` has no d43 row unless d43 ran, and a run of every detector lists it last.
+- An ordinary run ignores d43 entries in a baseline, and `--update-baseline` without d43 keeps
+  them.
+
 ### Changed (ENG-746: d43 reports once per call site and subscriber)
 
 - **`d43-event-ishandled-skip` now gives one finding per call site and subscriber**, not one per

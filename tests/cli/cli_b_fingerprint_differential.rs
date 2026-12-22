@@ -595,11 +595,11 @@ fn opts_for<'a>(
 #[test]
 fn item15_human_mode_routes_warning_to_stderr() {
     // Human mode prints analyze diagnostics to stderr at exit (fingerprint.ts:331).
-    let ws = read(&fixture_dir("ws-d8-commit-in-tx"));
+    let ws = read(&fixture_dir("ws-d51-jobqueue"));
     let opts = opts_for(&ws, FingerprintFormat::Human, None, false, false);
     let r = run_fingerprint_pipeline(&opts).expect("pipeline");
     assert_eq!(r.exit_code, 0);
-    // ws-d8 emits the d43 warning → must appear in stderr_diagnostics as `warning: ...`.
+    // The fixture's roots.config.json disagrees with its code → one `warning: ...`.
     assert!(
         r.stderr_diagnostics
             .iter()
@@ -613,7 +613,7 @@ fn item15_human_mode_routes_warning_to_stderr() {
 fn item15_json_query_mode_embeds_diags_no_stderr() {
     // JSON-query mode embeds analyze diagnostics in payload.diagnostics + NO stderr
     // (fingerprint.ts:281-297).
-    let ws = read(&fixture_dir("ws-d8-commit-in-tx"));
+    let ws = read(&fixture_dir("ws-d51-jobqueue"));
     let opts = opts_for(&ws, FingerprintFormat::Json, None, false, true);
     let r = run_fingerprint_pipeline(&opts).expect("pipeline");
     assert_eq!(r.exit_code, 0);
@@ -623,7 +623,7 @@ fn item15_json_query_mode_embeds_diags_no_stderr() {
     );
     // The diagnostics live in the JSON payload instead.
     if let FingerprintOutput::Text(t) = &r.output {
-        assert!(t.contains("\"diagnostics\""));
+        assert!(t.contains("\"code\": \"DIAG-discover\""));
     } else {
         panic!("expected Text output");
     }
@@ -632,7 +632,7 @@ fn item15_json_query_mode_embeds_diags_no_stderr() {
 #[test]
 fn item15_shard_mode_no_stderr_diags() {
     // Shard path returns BEFORE the stderr loop (fingerprint.ts:223) → no stderr.
-    let ws = read(&fixture_dir("ws-d8-commit-in-tx"));
+    let ws = read(&fixture_dir("ws-d51-jobqueue"));
     let mut opts = opts_for(
         &ws,
         FingerprintFormat::Json,
@@ -668,10 +668,17 @@ fn item17_shard_without_out_errors_exit1() {
 
 #[test]
 fn item5_strict_passes_on_warning_only_fixture() {
-    // ws-d8 has only a warning → strict gate does NOT trip; normal output proceeds.
-    let ws = read(&fixture_dir("ws-d8-commit-in-tx"));
-    let opts = opts_for(&ws, FingerprintFormat::Json, None, true, false);
+    // ws-d51-jobqueue has only a warning → strict gate does NOT trip; normal output proceeds.
+    let ws = read(&fixture_dir("ws-d51-jobqueue"));
+    let opts = opts_for(&ws, FingerprintFormat::Human, None, true, false);
     let r = run_fingerprint_pipeline(&opts).expect("pipeline");
+    assert!(
+        r.stderr_diagnostics
+            .iter()
+            .any(|l| l.starts_with("warning: ")),
+        "precondition: the run has a warning: {:?}",
+        r.stderr_diagnostics
+    );
     assert_eq!(
         r.exit_code, 0,
         "strict must pass when no error-severity diagnostics"
