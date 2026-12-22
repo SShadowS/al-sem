@@ -214,7 +214,7 @@ impl TestCoverage {
     /// Record the sibling test apps digest does not load: the block is then
     /// `partial` with reason `test-apps-not-loaded`, since a test there may
     /// reach a routine the workspace's tests do not (round-1 c25: the CDO
-    /// test app reaches 13 of 20 routines digest called `no-path`).
+    /// test app reaches 65 % of the routines digest called `no-path`).
     pub fn note_unloaded_test_apps(&mut self, apps: Vec<UnloadedTestApp>) {
         if apps.is_empty() {
             return;

@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
+
+- **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**
+  (ENG-873). `Rec.Insert(); R();`, where only a subscriber of the table's `OnAfterInsertEvent`
+  writes, is now `yes`. A subscriber of another field's validate event, or one that exits at once
+  on a temporary record or on `RunTrigger` false where the caller proves that, does not count.
+  A temporary XmlPort import that raises the event counts too. The evidence names the record
+  operation that raises it. Dependency code that makes the call is not covered yet (ENG-927).
+- **Page runs that only may show a page are marked so** (ENG-869): each of several lookup pages of
+  `Page.Run(0, Rec)`, and a part whose `Visible` a page extension's `modify()` writes. Their
+  triggers and their events carry the mark that a part naming several pages has (`alsem graph`:
+  `ambiguousDispatch`, confidence `OverApprox`, on the run edge too). A page that each of the
+  lookup pages shows stays certain.
+- **A lookup page with no trigger of its own was missing from the call graph** when another
+  lookup page has one, and so were its parts: `callers-have-pending-writes` could say `no`
+  although a part writes (ENG-869).
+- **`prove` counted a `StrMenu` and a report run as "1 page opened"** (ENG-876). A `StrMenu` opens
+  no page, so an answer no longer rests on it (the labels `loaded-subscribers` and
+  `page-user-actions-not-followed` go where nothing else gives them); a report run has its own words, and
+  one that provably shows no request page has no user-action label.
+- On the pinned baseline workspace no finding and no `alsem graph` edge changes: it has no page run
+  of the ENG-869 kind. The fixtures show the changes. Its `prove` answers were not compared.
+
 ### Changed (TLS-454: privacy-scan reads file names and folders in text, and ratios as ratios)
 
 - `scripts/privacy-scan` judged a private path only as the path of an added file. It now refuses in
@@ -19,6 +42,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scanned whole.
 - The scan refuses to run (exit 2) when the path list has no `checkout=` line or one with an unknown
   key, the released snapshot has no `.al` file, or a source folder cannot be read.
+
+### Changed (TLS-469: package tests that run everywhere)
+
+- Eight unit tests of the package reader and the dependency resolver needed files that exist on one
+  machine only, and passed without checking anything elsewhere. Two tests on crafted packages replace
+  them: object names, event kinds and a signature from a whole package, and the choice of the highest
+  compatible package for a declared dependency. Comments in `src/` and `crates/` were reworded.
+
+### Removed (TLS-469: the census probe's recorded outputs)
+
+- The recorded outputs under `tools/census-probe/runs*/` are gone; the probe, its README and its scripts
+  stay. Notes and older entries that name those folders keep the figures they used.
+- Tests on the baseline workspace find a source file by the object it declares, and an expected line by
+  its source text, instead of naming the place. Comments in tests and tools were reworded.
 
 ### Fixed (ENG-865: code after a `case` whose every branch leaves is unreachable)
 

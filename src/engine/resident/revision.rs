@@ -83,8 +83,8 @@ pub const SERVED_COMMANDS: &[&str] = &[
 /// The most roots one effects read memoizes as witnesses
 /// ([`ArtifactKey::Witness`]). A witness is 5.6-7.9 MiB resident per root
 /// on CDO, and an effects read finishes CLONES of its roots' witnesses, so a
-/// read over many roots held them twice: an impact over a 94-file diff (699
-/// roots, CDO) held 2+ GB of witnesses in the store, pinned through its own
+/// read over many roots held them twice: an impact over a large diff (hundreds
+/// of roots, CDO) held 2+ GB of witnesses in the store, pinned through its own
 /// trees, and its trees' reservation was refused at 7.6 GB of 8 GiB. A read
 /// over more roots computes its entries itself, as a one-shot run does (the
 /// same bytes: the memo is only a cache), and publishes none: the memo

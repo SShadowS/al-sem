@@ -78,7 +78,7 @@
 //!    nothing here derives reachability or cycle membership from it.
 //! 2. **Membership comes from the index; WITNESSES come from the bundle.** The
 //!    posting lists discard [`crate::engine::l4::effect_store::ViaRank`], and
-//!    98.8% of real memberships (DO: 219 727 / 222 483) are `via: inherited` —
+//!    98.8% of real memberships (measured on DO) are `via: inherited` —
 //!    so a surface that answers "does R touch T?" from postings alone and
 //!    stops there has answered the less useful half of the question ("does
 //!    THIS routine do it, or something twelve frames down?").
@@ -91,7 +91,7 @@
 //!   substitutes the literal sentinel `"unknown"` when a record operation's
 //!   target table could not be determined (`summary_runner.rs`, the
 //!   `op.table_id.clone().unwrap_or_else(|| "unknown".to_string())` line), and
-//!   on DO that bucket is the LARGEST posting of all (1 334 routines). The
+//!   on DO that bucket is the LARGEST posting of all (36% of the routines). The
 //!   index stores it verbatim — it is a real, queryable effect population —
 //!   but any surface that renders a table must state what it is rather than
 //!   showing it as though it were a table id. See
@@ -804,8 +804,8 @@ mod tests {
     // ⟨Task 6, scope §1.5⟩ Before this, all 7 tests used postings of 1-2
     // elements, so `Dense` construction, `Dense::contains`' word-bounds check
     // and `iter_bits` were exercised by production data and by NOTHING else —
-    // on DO, 4 of 61 table postings cross `POSTING_SPARSE_THRESHOLD` (largest
-    // 650). The first two tests below hand-state the precondition (a literal
+    // on DO, 7% of the table postings cross `POSTING_SPARSE_THRESHOLD` (largest
+    // x2.5 of it). The first two tests below hand-state the precondition (a literal
     // >= 256-element id list) rather than depending on a bundle happening to
     // produce one; the third then proves the production build path REACHES the
     // dense branch, asserting that rather than assuming it.

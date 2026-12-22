@@ -161,7 +161,7 @@ mod row_sizes {
     use std::mem::size_of;
 
     /// ENG-96: the row sizes this module bought, so a field that grows one back fails here
-    /// (CDO: 160,213 call sites and 564,998 record variables, so a byte is 0.7 MiB).
+    /// (on CDO a byte on every call site and record variable is 0.7 MiB).
     #[test]
     fn row_sizes_stay_put() {
         use crate::program::body::features::{PCallSite, PTempState};

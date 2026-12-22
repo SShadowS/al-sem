@@ -4,8 +4,8 @@
 //! Two shapes were reported still resolving "uncertain" after the temp-state
 //! epoch:
 //!
-//! 1. **Case A — codeunit-global temporary record** (CDO eDocuments Dispatcher
-//!    `TempNotes: Record "Error Message" temporary;`): ops on the global
+//! 1. **Case A — codeunit-global temporary record** (seen in private code, on
+//!    a temporary `Record "Error Message"`): ops on the global
 //!    (Insert / FindSet / Next in loops) flagged temp-uncertain. The epoch's
 //!    Task-3 object-global promotion (`l3_workspace.rs`) + pass-2a rebind
 //!    (`record_types.rs`) should already resolve these `Known(true)` — note the

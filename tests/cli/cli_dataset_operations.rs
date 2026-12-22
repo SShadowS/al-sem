@@ -594,7 +594,7 @@ fn a_run_by_another_name_runs_the_triggers_and_a_dynamic_one_is_unknown() {
     // `recref_alias::may_keep_argument`), so `R` still holds "DS Line" at
     // `OnlyForKept`'s guard, which rules out its insert into "DS Kept".
     // (Read as a call that may rebind it, the save cost Continia DO's
-    // `IssueReminder` most of its literal pruning: 418 tables, not 198.) The save
+    // `IssueReminder` most of its literal pruning: x2.1 the tables.) The save
     // runs the report's triggers, user code, and the Variant `V` the RecordRef was
     // taken from is a parameter code elsewhere may keep, so after the save `V` may
     // hold anything; `RR.GetTable(V)` runs BEFORE the save, and the RecordRef flow

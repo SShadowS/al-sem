@@ -3,8 +3,8 @@
 // `src/program/resolve/receiver.rs`): `"Field".X()` with NO `Rec.` prefix at
 // all, written inside the TABLE's OWN procedure, means exactly
 // `Rec."Field".X()`. Field names/types mirror real CDO grounding (the
-// measured ~38-site UntrackedReceiver population): `Table 6175301 "CDO
-// File"` field(20; "File Blob"; Blob), accessed bare from within the table's
+// measured UntrackedReceiver population): `Table 6175301 "CDO
+// File"`'s Blob field "File Blob", accessed bare from within the table's
 // own procedures — see PROOF.md.
 table 51520 "RBF Base"
 {

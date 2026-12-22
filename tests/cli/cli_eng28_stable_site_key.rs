@@ -1,7 +1,7 @@
 //! ENG-28: a finding's fingerprint survives an unrelated site added above it (owner, 2026-11-13: keyed by (kind,
 //! receiver, nth), no loose fallback). Before ENG-28 the fingerprint hashed the site's ordinal (`/op3`), so one
 //! record op added above the finding's op, or above a call site (every call's `operation_id` is `op{op_count + i}`),
-//! moved it, and the user's baseline stopped suppressing an unchanged finding (ENG-25's CDO triage: 139 findings).
+//! moved it, and the user's baseline stopped suppressing an unchanged finding (seen in ENG-25's CDO triage).
 //!
 //! Each case analyzes one workspace in two states through the real binary: the fingerprint of the same finding is
 //! equal, and a baseline written from the first state suppresses it in the second. The same-class case (an op of the

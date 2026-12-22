@@ -709,8 +709,8 @@ mod tests {
         );
     }
 
-    // Engine-switch S4.3b: AL also accepts the publisher's object number (4 of
-    // CDO's 96 subscriptions, e.g. `ObjectType::Codeunit, 80`).
+    // Engine-switch S4.3b: AL also accepts the publisher's object number (4 % of
+    // the pinned baseline's subscriptions, e.g. `ObjectType::Codeunit, 80`).
     #[test]
     fn numeric_publisher_parses_to_an_id() {
         let src = r#"codeunit 50107 Sub

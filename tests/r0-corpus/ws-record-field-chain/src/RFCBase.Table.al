@@ -3,9 +3,9 @@
 // `src/program/resolve/receiver.rs`) and the EnumType-as-chain-base arm
 // (`enum_chain_return_kind`, `src/program/resolve/framework_returns.rs`).
 // Field names/types mirror real CDO grounding (grepped 2026-07-02):
-// `Table 6175273 "CDO E-Mail Log"` field(101; "Error Message"; Blob),
-// `Table 6175329 "CDO E-Seal Setup"` field(2; "eSeal Service"; Enum
-// CDOESealService) — see PROOF.md.
+// `Table 6175273 "CDO E-Mail Log"` has a Blob field "Error Message",
+// `Table 6175329 "CDO E-Seal Setup"` an enum field
+// "eSeal Service" — see PROOF.md.
 table 51500 "RFC Base"
 {
     fields

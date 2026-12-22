@@ -515,11 +515,11 @@ fn named_test_apps_and_unresolved_routines() {
 }
 
 /// C-9 (CDO ratchet, `scripts/cdo-gate`): `alsem tests Cloud --routine
-/// "CDO Telemetry::UpdateLastUpload"` lists exactly the 3 `CDO Telemetry
+/// "CDO Telemetry::UpdateLastUpload"` lists exactly its `CDO Telemetry
 /// Tests` tests, tier local, 1 hop (the pruned export has no such routine;
 /// the sited graph does). The sibling test app is auto-discovered beside the
-/// pinned baseline (`DO-cdo-baseline/Test`). Also RunReportID's 68 local
-/// tests in 7 codeunits and IssueReminder's 0 local with a nearest test
+/// pinned baseline (`DO-cdo-baseline/Test`). Also RunReportID's local
+/// tests and their codeunits, and IssueReminder's lack of any, with a nearest test
 /// through dependency code; `selectionComplete` false with its one reason,
 /// `unresolved-test-calls`. `hidden-callers` was a reason too until the
 /// integration of F1 with the `declaredRunnable` narrowing: F1 alone left two
@@ -530,23 +530,23 @@ fn named_test_apps_and_unresolved_routines() {
 /// on a master + reach + F1 probe build: no hidden node, the same as the
 /// full integration). The C-6 fixture test still pins the `hidden-callers`
 /// reason. And (milestone C item 4, C-12 on CDO) RunReportID's human answer prints
-/// the dependency-tier sameness line exactly: its 376 through-dependency
+/// the dependency-tier sameness line exactly: its through-dependency
 /// tests reach it via dependency nodes that may execute most of the program.
-/// History (all 2026-11-06, measured on the release-fast build of each):
-/// 301 before; the declaredRunnable narrowing alone gave 283 (18 reached it
-/// only over a `declaredRunnable` edge from a routine that declares a page
+/// History (all 2026-11-06, measured on the release-fast build of each, as
+/// ratios to the count before): the declaredRunnable narrowing alone gave x0.94
+/// (the rest reached it only over a `declaredRunnable` edge from a routine that declares a page
 /// variable and never runs it, e.g. `Codeunit 6489::ServiceLineCheck ->
-/// Page 6489`; round-1 c12); F1 alone gave 597 (the record operations of the
+/// Page 6489`; round-1 c12); F1 alone gave x1.98 (the record operations of the
 /// posting tests' dependency code raise the table events whose subscribers
-/// reach it); both together give 377 (`integrate/outval-r1-fixes`), because
+/// reach it); both together give x1.25 (`integrate/outval-r1-fixes`), because
 /// the narrowing removes only `declaredRunnable` edges (and the test walk
-/// skips `clientEvent` ones), so 220 of F1's 597 (the 18 above and 202 of
-/// the ones F1 added) reached it only over such an edge. 376 since the
-/// round-2 table-event guard fix (2026-11-07): one test reached it only
+/// skips `clientEvent` ones), so 37 % of F1's (the ones above and most of
+/// those F1 added) reached it only over such an edge. One fewer since the
+/// round-2 table-event guard fix (2026-11-07): that test reached it only
 /// through a table event raised on a temporary record (or with RunTrigger
 /// false) whose subscriber exits on it first thing.
 /// DISCRIMINATION (2026-11-05, cdo profile): `render`'s `same` never true
-/// fails it ("through dependency code: 301 tests (--tier dependency lists
+/// fails it ("through dependency code: <n> tests (--tier dependency lists
 /// them)", the CLI spelling; since TLS-75 the answer comes over MCP and spells
 /// the hint `tier: "dependency"`); restored, passes.
 /// Run by `output_cdo::cdo_test_selection_ratchets` (the module `cdo-gate`
@@ -632,7 +632,7 @@ pub(crate) fn cdo_selection_ratchets() {
     // code on another app's table may be a field a missing app adds: one unresolved call. One such
     // call reaches the universal hub, which brings IssueReminder's nearest test to `via-hub` (was
     // `via-dependency`) and adds the `universal-hub` fallback. The selection itself is unchanged:
-    // incomplete, the whole suite (1,844 tests). Narrowing the condition: ENG-661.
+    // incomplete, the whole suite. Narrowing the condition: ENG-661.
     // ENG-312: a routine marked by an object's expressions (a page field's source calling it)
     // gets the `expressionCaller` hidden caller, a caller no test path shows, so the
     // `hidden-callers` fallback joins the list. The selection stays the whole suite.

@@ -253,7 +253,7 @@ trigger is a `Multicast`, so shape alone would mislabel it):
 
 | Engine | Export | Confidence |
 |---|---|---|
-| `EdgeKind::Run`, or a `Call` route whose target is a trigger (typed-variable run; no other `Call` reaches a trigger) | `Run`, caller -> the run object's node (4.4) | `Resolved` (static target) |
+| `EdgeKind::Run`, or a `Call` route whose target is a trigger (typed-variable run; no other `Call` reaches a trigger) | `Run`, caller -> the run object's node (4.4) | `Resolved` (static target); `OverApprox` with `ambiguousDispatch` for a lookup page that a run only may show (ENG-869, 4.4 rule 1) |
 | `Call`, `Exact` | `Direct` | `Resolved` |
 | `Call`, `AmbiguousOverload` (each candidate; the review read `edge.rs:103-118`, "NOTHING constructs this shape yet", but that doc is stale: `resolve_in_object`'s `_` arm builds it, and DO has 23 workspace and 459 dependency `ambiguousResolved` edges. The unit test still hand-states the edge, so it does not depend on the resolver producing one) | `Direct` | `OverApprox` |
 | `Call`, `Polymorphic` (interface dispatch) | `Interface` | `OverApprox` |
@@ -301,10 +301,17 @@ are exact derivations from parsed declarations, not new dispatch resolution.
    nor a part with `Visible = false`, which BC runs no trigger of, unless a page
    extension's `modify()` of it writes `Visible`):
    `Resolved`, or `OverApprox` with the condition `ambiguousDispatch` for each candidate
-   of a part whose page name several visible pages carry. The part's page runs with the
+   of a part whose page name several visible pages carry, and (ENG-869) for a part whose
+   `Visible` an extension's `modify()` writes. The part's page runs with the
    page (measured on BC 28: its run triggers run as the host's do), so the code-call
    relation follows this edge, unlike `lifecycle` edges to pages a user opens. It was
    a `lifecycle` edge before.
+
+   **Several lookup pages (ENG-869).** `Page.Run(0, Rec)` shows the lookup page of the
+   record's table; a table extension may name another. Each candidate gets a `Run` edge,
+   `OverApprox` with the condition `ambiguousDispatch`, unless every candidate shows that
+   page (then `Resolved`). A candidate with no trigger of its own gets one too when the run
+   shows parts, or when its file has parse errors (it may have lost its trigger).
 
    **Partial starts (2026-11-14, TLS-52; owner-approved, coord
    `q-20261114T103029-2c027eca`).** A start method that runs only part of the object

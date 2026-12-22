@@ -259,7 +259,7 @@ pub fn framework_return_kind(
         //
         // The Dictionary's VALUE-type parameter (`[Text, Text]`) is NOT
         // tracked by `FrameworkKind::Dictionary` (a bare, non-generic
-        // variant) — deliberately: the 4 real CDO sites this closes
+        // variant) — deliberately: the real CDO sites this closes
         // (`ErrInfo.CustomDimensions.ContainsKey(K)` /
         // `ErrInfo.CustomDimensions.Get(K)`) never need to chain PAST the
         // `ContainsKey`/`Get` call itself (per the Task 2 report's

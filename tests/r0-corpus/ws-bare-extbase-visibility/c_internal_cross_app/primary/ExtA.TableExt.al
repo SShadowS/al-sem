@@ -5,7 +5,7 @@
 // closed to `Unknown`).
 //
 // This is the CDO-confirmed real-world pattern this task's fix closes: see
-// `CDOConnecteCandidates.PageExt.al` (app "Continia Document Output")
+// the eCandidates page extension (app "Continia Document Output")
 // bare-calling `internal procedure`s (`GetIsSingleConnect`/
 // `GeteCandidatesFiltered`/`GetIsVendor`) declared on the base Page
 // `"CTS-CDN Connect eCandidates"` in app "Continia Delivery Network" — a

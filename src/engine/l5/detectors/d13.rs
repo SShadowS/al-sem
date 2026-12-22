@@ -75,7 +75,7 @@ pub fn detect_d13(
             // A caller the callee's app names in `<InternalsVisibleTo>` is a friend:
             // the dependency's owner opened its internals to it on purpose, and a
             // non-friend's call into an `internal` procedure does not compile at
-            // all (engine-switch S8.5 triage: 20 of 20 cross-app findings on
+            // all (engine-switch triage: all cross-app findings on
             // CDO/DO were friend calls into Continia Delivery Network).
             if ctx
                 .friends

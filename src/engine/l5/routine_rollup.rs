@@ -3116,7 +3116,7 @@ fn crossing_name(c: &CrossingView) -> &str {
 /// distinct call sites (a crossing with no site by its id). One routine
 /// entered at two sites is one routine and two call sites; the crossings are
 /// never the routine count (CDO DocSave: `CSC Core`::IsAppActiveOrAskToActivate
-/// entered twice printed as 2 of "3 dependency routines entered that commit").
+/// entered twice counted twice in "dependency routines entered that commit").
 #[must_use]
 pub fn crossing_counts<'c>(crossings: impl IntoIterator<Item = &'c CrossingView>) -> EntryCount {
     let mut points: BTreeSet<&str> = BTreeSet::new();
@@ -3845,8 +3845,8 @@ pub struct EntryCount {
 /// `all.points == writing.points + other.points`; the routines and sites are
 /// unions, so a routine or site in both kinds counts once in `all`.
 /// Before, the scope line counted writing CROSSINGS and summed their sites
-/// (IssueReminder on CDO: "14 entry points at 14 sites") while the sections
-/// counted entry points ("12 … at 14 sites", "15 … at 17 sites"). A line
+/// (seen on CDO's IssueReminder) while the sections
+/// counted entry points, so their numbers disagreed. A line
 /// that says "dependency routines entered" states `routines` (round-2 c11:
 /// one event entry point into three subscribers printed "1 dependency
 /// routine entered" beside the three routines' names).
@@ -4673,7 +4673,7 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
 /// first-crossing order, each with the number of crossings (places) it
 /// stands for. Engine limits wave 0 (B8): a routine that enters the same
 /// dependency routines from many call sites (CDO `SetHandled`: an event with
-/// five subscribers raised at 10 `ModifyAll` sites) printed the five names
+/// several subscribers raised at many `ModifyAll` sites) printed all the names
 /// once per site, about 5 KB, while the sites themselves were never shown.
 /// Now the names print once and the group lists where it is entered; a
 /// group of one crossing prints as before.

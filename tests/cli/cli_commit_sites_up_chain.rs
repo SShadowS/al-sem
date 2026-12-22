@@ -376,10 +376,10 @@ fn a_site_beyond_the_depth_bound_makes_the_counts_a_lower_bound() {
 /// The reported case on the CDO baseline (skipped unless `CDO_WS` names it;
 /// run by `output_cdo::cdo_run_report_id_lists_calc_sales_disc_commits`, the
 /// module `scripts/cdo-gate` runs): from `RunReportID`, `CalcSalesDisc`'s own
-/// `Commit()` (`CDOFile.Table.al:128`) and the COMMIT beyond `Sales-Calc.
-/// Discount::OnRun` (entered at `:125`) are rows beside the nearer one at
-/// `CDOEMailTemplateManagement.Codeunit.al:1241`. Before the fix only `:1241`
-/// was.
+/// `Commit()` (in table "CDO File") and the COMMIT beyond `Sales-Calc.
+/// Discount::OnRun` (entered just before it) are rows beside the nearer one in
+/// codeunit "CDO E-Mail Template Management". Before the fix only the nearer
+/// one was.
 pub(crate) fn cdo_run_report_id_lists_calc_sales_disc_commits() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
         return;
@@ -398,15 +398,19 @@ pub(crate) fn cdo_run_report_id_lists_calc_sales_disc_commits() {
     crate::output_cdo::release_cdo_server("cdo_run_report_id_lists_calc_sales_disc_commits");
     assert_eq!(exit, 0, "prove: {}", String::from_utf8_lossy(&stderr));
     let places = places_of(&serde_json::from_slice(&stdout).expect("prove JSON"));
+    let commit = |object, procedure| {
+        let place = crate::output_cdo::cdo_first_commit(&ws, object, procedure);
+        format!("ws:{place}")
+    };
     for want in [
-        "ws:src/Foundation/CDOFile.Table.al:128",
-        "ws:src/Features/Email/Templates/CDOEMailTemplateManagement.Codeunit.al:1241",
-        "beyond Codeunit Sales-Calc. Discount::OnRun",
+        commit("table \"CDO File\"", "CalcSalesDisc"),
+        commit(
+            "codeunit \"CDO E-Mail Template Management\"",
+            "PrintDocuments",
+        ),
+        "beyond Codeunit Sales-Calc. Discount::OnRun".to_string(),
     ] {
-        assert!(
-            places.iter().any(|p| p == want),
-            "{want} missing: {places:?}"
-        );
+        assert!(places.contains(&want), "{want} missing: {places:?}");
     }
 }
 

@@ -222,7 +222,7 @@ codeunit 50445 "LR Commit"
 /// `AllLiteral` every route binds the enum to a literal (`Fast`, `Slow`), so
 /// the implementation is fixed and the call is not open world. `Mixed` adds
 /// one route with a variable enum and `Loop` one with a `foreach` over the
-/// ordinals (CDO's `CDOCoreEventHandler.Codeunit.al:38`): open world.
+/// ordinals (as codeunit "CDO Core Event Handler" does): open world.
 const NARROW: &str = r#"
 table 50460 "LN Seen" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 codeunit 50461 "LN Manager"
