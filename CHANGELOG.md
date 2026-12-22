@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `Rename` counts as a write of its table, as an insert or a modify does.** It was left out of
   the tables a routine writes, so `prove callers-have-pending-writes` said `no` after one, d50 did
   not report a checked `Codeunit.Run` after one, and d2, d8, d9, d43, d44 and d45 did not see the table as
-  written. d44 names the operation `rename`.
+  written. d44 names the operation `rename`. d8, d9, d43 and d50 may name more tables: those that
+  the code they judge only renames.
 - **`alsem diff` reports an added rename as a gained write.** Until now it reported only a removed
   one, as lost.
 - **`prove callers-have-pending-writes` said `no` after a write with no table to name**: an
