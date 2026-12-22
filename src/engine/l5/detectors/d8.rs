@@ -70,6 +70,7 @@ pub fn detect_d8(
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates_considered = 0usize;
     let mut skipped_other = 0u64;
+    let mut skipped_never_commits = 0u64;
 
     for span in &ctx.transaction_spans {
         // §B: checked-run-implicit seeds are for D50 only — D8 ignores them.
@@ -84,6 +85,12 @@ pub fn detect_d8(
         };
         // roleOf(routine) === "primary": source-only ⇒ every routine is primary.
         candidates_considered += 1;
+
+        // ENG-854: ignored or raising on every route, it breaks no transaction.
+        if span.never_commits() {
+            skipped_never_commits += 1;
+            continue;
+        }
 
         // managers = routinesInSpan minus commitRoutineId, filtered to managing.
         let managers: Vec<&str> = span
@@ -140,7 +147,15 @@ pub fn detect_d8(
             vec![commit_routine.object_id.clone(), manager.object_id.clone()];
         affected_objects.sort();
 
-        let confidence: FindingConfidence = to_confidence(&[], "likely");
+        let doubt = span.commit_doubt();
+        let confidence: FindingConfidence = to_confidence(
+            &[],
+            if doubt.is_some() {
+                "possible"
+            } else {
+                "likely"
+            },
+        );
         let id = format!("d8/{}", span.commit_operation_id);
         let root_cause_key = id.clone();
 
@@ -152,7 +167,7 @@ pub fn detect_d8(
             root_cause: format!(
                 "{} calls Commit while reachable from {}, which writes {} tables before it. \
                  A mid-transaction Commit breaks rollback semantics \u{2014} if the surrounding \
-                 operation later fails, the data is left half-written.{}",
+                 operation later fails, the data is left half-written.{}{}",
                 commit_routine.name,
                 manager.name,
                 write_count,
@@ -164,7 +179,8 @@ pub fn detect_d8(
                         " Possibly also pending (order unknown): {n} table(s) written only in \
                          another event subscriber or trigger."
                     ),
-                }
+                },
+                doubt.unwrap_or_default()
             ),
             severity: "high".to_string(),
             confidence,
@@ -215,6 +231,7 @@ pub fn detect_d8(
     let emitted = deduped.len();
     let mut stats = DetectorStats::new(DETECTOR, candidates_considered, emitted);
     stats.add_skip("other", skipped_other);
+    stats.add_skip("seed-never-commits", skipped_never_commits);
     Ok(DetectorOutput {
         findings: deduped,
         stats,

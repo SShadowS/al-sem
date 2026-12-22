@@ -86,6 +86,61 @@ fn resolved_callsites(graph: &PrimaryGraph) -> HashSet<&str> {
         .collect()
 }
 
+/// The workspace calls the graph has no edge for, which may call a routine nobody names: an
+/// ambiguous overload, an unknown receiver (`unresolved`: the folded name in the call -> the
+/// objects that make one), or a call that could not be classified (`unknown_from`: its objects).
+pub(crate) struct UnresolvedCalls<'a> {
+    unresolved: HashMap<String, HashSet<&'a str>>,
+    unknown_from: HashSet<&'a str>,
+}
+
+impl<'a> UnresolvedCalls<'a> {
+    pub(crate) fn of(
+        routines: &'a [ModelRoutine],
+        dep_routine_ids: &BTreeSet<String>,
+        graph: &PrimaryGraph,
+        platform_sites: &PlatformSites,
+    ) -> Self {
+        let resolved = resolved_callsites(graph);
+        let mut out = Self {
+            unresolved: HashMap::new(),
+            unknown_from: HashSet::new(),
+        };
+        for r in routines.iter().filter(|r| !dep_routine_ids.contains(&r.id)) {
+            for cs in &r.call_sites {
+                let name = match &cs.callee {
+                    PCallee::Bare { name } => name,
+                    PCallee::Member { method, .. } => method,
+                    PCallee::Unknown if !resolved.contains(cs.id.as_str()) => {
+                        out.unknown_from.insert(&r.object_id);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if !resolved.contains(cs.id.as_str()) && !platform_sites.contains(&cs.id) {
+                    let name = al_syntax::fold_identifier(strip_quotes(name));
+                    out.unresolved.entry(name).or_default().insert(&r.object_id);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether one of them may call `r`: only code of its own object calls a `local` routine.
+    pub(crate) fn may_call(&self, r: &ModelRoutine) -> bool {
+        let object = r.object_id.as_str();
+        let local = r.access_modifier.as_deref() == Some("local");
+        let from = self
+            .unresolved
+            .get(&al_syntax::fold_identifier(strip_quotes(&r.name)));
+        if local {
+            self.unknown_from.contains(object) || from.is_some_and(|f| f.contains(object))
+        } else {
+            !self.unknown_from.is_empty() || from.is_some()
+        }
+    }
+}
+
 /// ENG-541: the `(routine, parameter)` pairs (a table method's `Rec` is [`RECEIVER_PARAM_INDEX`]) that hold a
 /// record of a table in `expecting` and to which no known caller passes a real record. NOT a
 /// proof of temporary: a caller that is not loaded may pass anything, so a finding may only be
@@ -139,28 +194,7 @@ pub fn expected_temp_params(
         .collect();
     let object_by_id: HashMap<&str, &ModelObject> =
         objects.iter().map(|o| (o.id.as_str(), o)).collect();
-    let resolved = resolved_callsites(graph);
-    // The name in each call that did not resolve -> the objects that make one.
-    let mut unresolved: HashMap<String, HashSet<&str>> = HashMap::new();
-    // The objects with a call that could not be classified: it may mean any routine.
-    let mut unknown_from: HashSet<&str> = HashSet::new();
-    for r in routines.iter().filter(|r| !dep_routine_ids.contains(&r.id)) {
-        for cs in &r.call_sites {
-            let name = match &cs.callee {
-                PCallee::Bare { name } => name,
-                PCallee::Member { method, .. } => method,
-                PCallee::Unknown if !resolved.contains(cs.id.as_str()) => {
-                    unknown_from.insert(&r.object_id);
-                    continue;
-                }
-                _ => continue,
-            };
-            if !resolved.contains(cs.id.as_str()) && !platform_sites.contains(&cs.id) {
-                let name = al_syntax::fold_identifier(strip_quotes(name));
-                unresolved.entry(name).or_default().insert(&r.object_id);
-            }
-        }
-    }
+    let unresolved = UnresolvedCalls::of(routines, dep_routine_ids, graph, platform_sites);
     // A loaded caller the graph has no edge for, which may pass a real record: the platform (an
     // event it raises, an edit on a page, an expression in a page or report), dependency code (an
     // operation that fires a table extension's trigger, an interface), and a call that did not
@@ -184,17 +218,9 @@ pub fn expected_temp_params(
             o.object_type.as_str(),
             "Page" | "PageExtension" | "Report" | "ReportExtension" | "XmlPort"
         );
-        let name = al_syntax::fold_identifier(strip_quotes(&r.name));
         r.kind != "procedure"
             || unseen(r)
-            || (if local {
-                unknown_from.contains(r.object_id.as_str())
-            } else {
-                !unknown_from.is_empty()
-            })
-            || unresolved
-                .get(&name)
-                .is_some_and(|from| !local || from.contains(r.object_id.as_str()))
+            || unresolved.may_call(r)
             || (!local
                 && o.implements_interfaces
                     .as_ref()
