@@ -106,7 +106,7 @@ foundations — with `genuine_wrong=0` and zero false `Source`/`Catalog`.
 
 **Tech Stack:** Rust (edition 2024). No new dependency. No `engine::l3`/`engine::l2` import in `src/program/resolve`
 (grep-guarded; L3 catalogs/type-rel are PRECEDENT to port, never import). FOREGROUND cargo ALWAYS. Full CDO harness
-(`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"` + `ENFORCE_CDO_WS=1`, `--test-threads=1`) per task — never
+(`CDO_WS="<a second private workspace>"` + `ENFORCE_CDO_WS=1`, `--test-threads=1`) per task — never
 a curated subset.
 
 ## Key facts (verified on `25928f6` — the two grounding reports are authoritative; anchors below)

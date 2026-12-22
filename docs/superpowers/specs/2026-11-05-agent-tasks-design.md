@@ -154,7 +154,7 @@ The query-tool merge of r1 is **dropped** (owner). `alsem_query_effects` and
 ### 0.2 Prerequisites outside this spec
 
 - **P0a. The commit-up-the-chain fix** (Fable fact 1 of the MCP-output review: `RunReportID`
-  loses `CDOFile.Table.al:128` and the commit beyond `Sales-Calc. Discount::OnRun`). In progress
+  loses the commit in Table "CDO File" and the commit beyond `Sales-Calc. Discount::OnRun`). In progress
   on branch `fix/commit-up-chain` (worktree `.claude/worktrees/commitchain`; it touches
   `digest.rs`, `digest_cli.rs`, `literal_reach.rs`, `prove.rs`, `routine_rollup.rs`). **Hard
   dependency** of A (pending writes are commit-sensitive) and B2 (a commit delta over a dropped
@@ -344,7 +344,7 @@ first, the operator data under `details`:
       "hashing": "cached", "complete": true, "incompleteReasons": [],
       "fresh": false,
       "changes": [
-        {"category": "al-file", "path": "src/Features/Email/Sending/CDOEMailHandler.Codeunit.al"},
+        {"category": "al-file", "path": "src/MyFolder/MyHandler.Codeunit.al"},
         {"category": "source-dependency", "path": null, "detail": "al-sem.dependencies.json names a source whose files changed"}
       ],
       "changesTruncated": false,
@@ -1014,21 +1014,21 @@ non-literal target anywhere in the program (`unresolved-background-target: N`); 
 
 ```
 callers-have-pending-writes: yes — a caller may have a write pending when Codeunit CDO E-Mail Handler::RunReportID runs (callers' context; not about R's own effects)
-  nearest witness (4 hops, local): Page CDO Posted Sales Inv. List action "Send" → Codeunit CDO Document Mgt::SendDocuments: Modify "CDO File" at ws:src/…/CDODocumentMgt.Codeunit.al:212, then the call at :219 (no Commit between) → … → RunReportID
-  witnesses by entry kind: page-action 41 entries, event-subscriber 6 (posting events), trigger-table 2 (inside Modify of a physical record)
-  stopped: 3 paths at a Commit before the call; 2 at a checked Codeunit.Run (own transaction)
+  nearest witness (<n> hops, local): Page CDO Posted Sales Inv. List action "Send" → Codeunit CDO Document Mgt::SendDocuments: Modify "CDO File" at ws:<file>:<line>, then the call at :<line> (no Commit between) → … → RunReportID
+  witnesses by entry kind: page-action <n> entries, event-subscriber <n> (posting events), trigger-table <n> (inside Modify of a physical record)
+  stopped: <n> paths at a Commit before the call; <n> at a checked Codeunit.Run (own transaction)
   commit behavior: none on the paths
-  TryFunction callers: 1 (Codeunit CDO Preview::TryRender) — a COMMIT under a try function is not modelled
+  TryFunction callers: <n> (Codeunit CDO Preview::TryRender) — a COMMIT under a try function is not modelled
 coverage: generation <g>; cone complete for <n> nodes; hidden callers <n> (first: unraisedPublisher Table "CDO File" OnAfterModifyEvent); external: RunReportID is public — apps that depend on Continia Document Output are not loaded
 next: alsem_explain RunReportID lists the callers; alsem_prove RunReportID callers-intercept-errors
 ```
 
 ```
-callers-intercept-errors: yes — 2 call sites intercept an error raised in RunReportID (callers' context)
-  catch-and-return-false: if Codeunit.Run(Codeunit::"CDO Send Mail", Rec) then at ws:…/CDOQueueHandler.Codeunit.al:134 (5 hops; the run's own transaction is rolled back)
-  catch-and-return-false: if TryRender(…) then at ws:…/CDOPreview.Codeunit.al:61 (2 hops; a TryFunction does not roll back database changes)
-  not intercepted: TryRender called as a statement at ws:…:88 (its result is discarded, so it is an ordinary call)
-  uncaught at: page-action 38 entries (first: "Send by E-Mail" on Page CDO Posted Sales Invoices), event-subscriber 6
+callers-intercept-errors: yes — <n> call sites intercept an error raised in RunReportID (callers' context)
+  catch-and-return-false: if Codeunit.Run(Codeunit::"CDO Send Mail", Rec) then at ws:<file>:<line> (<n> hops; the run's own transaction is rolled back)
+  catch-and-return-false: if TryRender(…) then at ws:<file>:<line> (<n> hops; a TryFunction does not roll back database changes)
+  not intercepted: TryRender called as a statement at ws:<file>:<line> (its result is discarded, so it is an ordinary call)
+  uncaught at: page-action <n> entries (first: "Send by E-Mail" on Page CDO Posted Sales Invoices), event-subscriber <n>
 coverage: … (as above)
 ```
 
@@ -1072,7 +1072,7 @@ JSON (prove 2.4.0): the same `result` object as every prove answer (`answer`, `e
 
 | Id | Invariant | Discrimination break |
 |---|---|---|
-| A-0 | P0a's regression: `RunReportID`'s commit sites include `CDOFile.Table.al:128` and the one beyond `Sales-Calc. Discount::OnRun`; `Database.Commit()` gives a commit fact (P0c) | — (prerequisite) |
+| A-0 | P0a's regression: `RunReportID`'s commit sites include the one in the file table and the one beyond `Sales-Calc. Discount::OnRun`; `Database.Commit()` gives a commit fact (P0c) | — (prerequisite) |
 | A-1 | Caller `Modify`s then calls R → `yes`, the write as evidence; calls R then `Modify`s → `no` | ignore the statement order |
 | A-1b | Loop: `repeat R(); Rec.Modify(); until …` → `yes` (an earlier iteration) | walk only earlier statements, not the loop body |
 | A-1c | `Modify(); Commit(); R();` → `no` from this caller | ignore the Commit reset |
@@ -1220,7 +1220,7 @@ facts for one field. The query schema is 3.2.0 on master already (output step 1b
 against source): the e-mail log's field 22 "Sent with": the sites are `SetCurrentKey` (Send Mail
 Management :308), `SetRange` (:312), the implicit write in the table's `InitNewEntryCore`
 (:385), and a by-number candidate in CDN's `GetLineUnitPrice` (`RecRef.GetTable(<Variant>)`
-then `Field(22)`); the `"Sent with"::SMTP` enum values are rightly not sites, the page
+then `Field(22)`); the field's enum values (`"X"::Y`) are rightly not sites, the page
 columns are the stated declaration gap. Cross-app 23.2 s / 3.14 GB peak; `--from
 WaitForMailLimit` (cone 1; callers by R0, above) 15.0 s / 3.19 GB on a quieter machine;
 `--single-app` 7.6 s / 0.74 GB.
@@ -1543,7 +1543,7 @@ condition; a `repeat … until` condition is a **continuation** condition; both 
 throws-error matching "already issued": yes — 1 matching site reachable from Codeunit CDO Issue Document::IssueReminder (static candidates, not an observed trace)
 site: dep:Base Application:Sales/Reminder/ReminderIssue.Codeunit.al:72  Error(AlreadyIssuedErr) — "Reminder %1 has already been issued." (Label AlreadyIssuedErr)
   route (6 hops): IssueReminder → [run] Reminder-Issue::OnRun → … → CheckReminder (ReminderIssue:72)
-     guards shown (2 of 3): at ws:…/CDOIssueDocument.Codeunit.al:31 then-branch of `if not ReminderHeader.IsEmpty() then`; at ReminderIssue:68 then-branch of `if ReminderHeader."Issued" then`
+     guards shown (2 of 3): at ws:<file>:<line> then-branch of `if not <record>.IsEmpty() then`; at ReminderIssue:68 then-branch of `if ReminderHeader."Issued" then`
 other error sites: 14 reachable, 3 with no static text (blocked a "no" for other texts)
 to confirm: set a breakpoint at ReminderIssue:68 and read ReminderHeader."Issued"; al-sem reads no runtime traces
 ```
@@ -2058,7 +2058,7 @@ measured twice (64.6 s at load ~200, 23.0 s at load ~40).
 |---|---|---|
 | cold (both engines build, one after the other) | 23.0 s, peak 6.0 GB | 24.0 s, peak 4.6 GB |
 | warm | 0.18-0.20 s | 0.18 s |
-| after a B edit of `CDOEMailHandler.Codeunit.al` (a comment in RunReportID's body) | 13.2-14.3 s, peak 6.5 GB; both universes at generation 2 | 14.2 s, peak 5.0 GB |
+| after a B edit of one codeunit (a comment in a procedure body) | 13.2-14.3 s, peak 6.5 GB; both universes at generation 2 | 14.2 s, peak 5.0 GB |
 | warm after the edit | 0.17-0.19 s | 0.18 s |
 | resident RSS after (production / test universe) | 3.85 / 2.16 GB | 2.80 / 1.21 GB |
 

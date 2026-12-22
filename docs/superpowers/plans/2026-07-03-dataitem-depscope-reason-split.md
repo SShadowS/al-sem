@@ -88,7 +88,7 @@ reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured n
   `AccessNarrowedAmbiguous` (decide in review — it IS a candidate-set ambiguity where access can't legally pick); (3)
   `routine_is_collapse_marked` (`:375-377`) → NEW reason `AbiCollapsedOverload` (an ingestion-fidelity admission, not a
   candidate set); (4) the genuine `>1 visible same-arity distinct RoutineNodeIds` (`:380`) → stays `OverloadAmbiguous`
-  (the textbook case — verified live: `HttpMgt.DownloadFile(ReadStream, Url)` vs two real 2-arg source overloads).
+  (the textbook case — verified live: a call `Mgt.Fetch(InStr, Url)` vs two real 2-arg source overloads).
 - MemberNotFound conflates 2 shapes: (A) **object-not-found** (`resolve_object_run` `:1191-1202`; `resolve_member` Object
   arm `:1582-1586` — the receiver OBJECT is absent from the graph) → NEW reason(s): `ObjectNotInGraph`, and where the
   target names an app/page provably outside the declared snapshot (the CTS-CDN case — charter A1 open-world) →
@@ -108,7 +108,7 @@ reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured n
 **Metric gates:** metric gate (ceilings 0.00995/180 — will be RE-DERIVED after T1's denominator change + T2's drops, each
 dated); audit gate (`genuine_wrong==0`, `FRESH_MISSING_CEILING=3`, `FRESH_WRONG_CEILING=149` — T1 may shift these,
 adjudicate); both applicability gates + the preflight; `sum==unknown`.
-`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`, SINGLE tests, FOREGROUND cargo ALWAYS (no background
+`CDO_WS="<a second private workspace>"`, SINGLE tests, FOREGROUND cargo ALWAYS (no background
 runs/monitors — they idle agents).
 
 ## Round-1 review addenda (BINDING — supersedes conflicting text elsewhere in this plan)

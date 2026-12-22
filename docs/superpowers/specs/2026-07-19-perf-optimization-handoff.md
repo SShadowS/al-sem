@@ -81,7 +81,7 @@ ALSEM_TRACE_EXIT_AFTER=<span>  early exit after a named span
   plan's Global Constraints (`docs/superpowers/plans/2026-07-18-engine-
   memory-speed-wave1.md`) — extracts Base App 28.0 source from DO's
   `.alpackages` + builds slice-5400. DO workspace:
-  `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`.
+  a second private workspace.
 - Measurement hygiene: quiet machine (ambient load polluted one whole batch
   — check `Get-CimInstance Win32_Processor LoadPercentage` < ~15); never two
   alsem.exe concurrently; kill stale alsem.exe before release-fast builds;

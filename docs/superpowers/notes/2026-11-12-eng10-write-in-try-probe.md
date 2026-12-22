@@ -84,14 +84,13 @@ A few of CDO's `[TryFunction]` procedures have cones that may write (cross-app d
 
 - `CDO Contnia Online PDF Mgt.`::`TryPerformRequest`, `TryMergePdf` and
   `TryPerformSignatureRequest` reach Continia Core's token cache. Path:
-  `PerformRequest` → `if not TryPerformRequest(...)` (a used try,
-  `CDOContniaOnlinePDFMgt.Codeunit.al:833`) → `CDO Http Management`::`Request`
-  (`Core.RequestAccessToken(false)`, `CDOHttpManagement.Codeunit.al:212`) → `CSC Core`::
-  `RequestAccessToken` → `Insert` on `CSC Access Token` (Continia Core `AccessToken.Table.al:115`).
-  CDO knows this shape: it is bug #80680, and `PerformRequest` calls `EnsureAccessTokenWarm()`
-  before the try so that the token is cached and the insert does not run inside it; the code
-  comment says a caller that reaches the try another way must warm the token first, and that a
-  subscriber handling `OnBeforeEnsureAccessTokenWarm` without warming "reintroduces bug #80680".
+  `PerformRequest` → `if not TryPerformRequest(...)` (a used try)
+  → `CDO Http Management`::`Request` (it asks for a token) → `CSC Core`::
+  `RequestAccessToken` → `Insert` on `CSC Access Token` (in Continia Core).
+  CDO knows this shape as an earlier bug, and `PerformRequest` fetches the token
+  before the try so that it is cached and the insert does not run inside it. A caller that
+  reaches the try another way must fetch the token first, and so must a subscriber that
+  replaces that step; otherwise the bug is back.
   That guard depends on data (a cached token), which the engine does not read, so the engine's
   answer is "may raise", not a confirmed defect. Whether the token can expire between the warm and
   the request was not checked.

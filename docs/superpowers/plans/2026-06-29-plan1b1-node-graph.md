@@ -579,7 +579,7 @@ fn cdo_program_graph_is_app_qualified_and_panic_free() {
 
 - [ ] **Step 3: Make it pass** — this should pass on the Task-4 implementation; if `build_program_graph` isn't `pub` at `crate::program::`, fix the re-export. Adjust the count thresholds only if the real numbers are below them AND you confirm (by printing) the graph genuinely covers the source-bearing deps (do not lower a threshold to hide a real gap — investigate first).
 
-- [ ] **Step 4: Run test to verify it passes** — `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" cargo test -p al-call-hierarchy --test program_graph 2>&1 | tail -10`. Expected: PASS.
+- [ ] **Step 4: Run test to verify it passes** — `CDO_WS="<a second private workspace>" cargo test -p al-call-hierarchy --test program_graph 2>&1 | tail -10`. Expected: PASS.
 
 - [ ] **Step 5: Full gate + commit**
 ```bash

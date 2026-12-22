@@ -74,8 +74,7 @@ Branch: `engine-switch/s9-delete-l3`, from master `78466762` (S8 merged).
        App), a procedure header split across `#if not CLEAN27` / `#else`. Each arm is
        now its own routine, its body lowered with the symbols its condition decides.
        It raised dependency `ambiguousResolved` 710 -> 716 (calls seeing both arms
-       of one routine: `AccScheduleOverview.Page.al:2130/2139`, Continia Core
-       `CoreSessionManager.Codeunit.al:77/86` twice). FIXED (716 -> 710): overload
+       of one routine, in the Base App and in one other dependency). FIXED (716 -> 710): overload
        selection now drops candidates outside the call's build (its `#if` branches
        and its routine's arm), and a ratchet pins dependency ambiguous <= 710.
     2-3. FIXED (3 -> 1): compoundReceiver `ReconcileCustandVendAccs.Report.al:507/535`,

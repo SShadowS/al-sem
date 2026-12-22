@@ -14,7 +14,7 @@
 - Evidence base: `docs/superpowers/specs/2026-07-18-wave2-measurements.md` (§4a verified root cause) + `.superpowers/sdd/w2-detector-anatomy.md` (file:line complexity analysis). Read both before implementing.
 - `rustfmt <file>` per touched file — NEVER `cargo fmt`. Stage explicitly — NEVER `git add -A`. No `git stash`. No `| tail` on long runs (redirect to file + grep).
 - Branch: `worktree-wave2-measure-design` (worktree `U:\Git\al-call-hierarchy\.claude\worktrees\wave2-measure-design`). It carries a re-armed WIP probes commit (`2b0d1ce`) — env-gated `ALSEM_STAGE_TIMING` instrumentation used by T3's re-measure. Leave probe lines alone; the probe sweep happens at merge time (same procedure as Wave 1: coordinated removal commit, then gate re-run).
-- DO workspace: `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`. Measurement builds: `cargo build --profile release-fast --bin alsem`; kill stale `alsem.exe` on link error os 5.
+- DO workspace: a second private workspace. Measurement builds: `cargo build --profile release-fast --bin alsem`; kill stale `alsem.exe` on link error os 5.
 - Corpus rebuild script for T3: see the Wave-1 plan's Global Constraints (`docs/superpowers/plans/2026-07-18-engine-memory-speed-wave1.md`) — same Base App extraction + slice-5400.
 - Suggested dispatch models: T1, T2 → Opus implementer + Opus reviewer (hot-path semantics); T3 → Sonnet (measurement runbook); T4 → Opus (source-verification judgment); T5 → orchestrator.
 

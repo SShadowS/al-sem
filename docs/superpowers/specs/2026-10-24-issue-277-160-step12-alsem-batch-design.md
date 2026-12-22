@@ -856,7 +856,7 @@ worktrees, `WS` from `cdo_ws` in `.agent/config.json` (never written into a file
 `H` = final-panel head. A round is void when the external load exceeds 8 (load gate before each part, as
 step 9's OD-4). Runs interleave (a, d, f, s, AD, ADF, AS, U, O, a, …), never back to back of one kind. Every
 run stays in the shared 32 GiB cgroup; no other memory-heavy work runs in the slot (step 9's session shares
-it). `F` = step 6's `d` file (`CDOIssueDocument.Codeunit.al`); `F88` = step 6's `h` file set (many roots).
+it). `F` = step 6's `d` file; `F88` = step 6's `h` file set (many roots).
 
 Jobs: `a` = `analyze $WS --format sarif` (default detectors); `d` = `digest $WS --file $F --format json`;
 `h` = `digest $WS <F88> --format json`; `f` = `fingerprint $WS --format json --out $T/f.json` (B0,
