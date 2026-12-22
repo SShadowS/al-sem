@@ -16,7 +16,7 @@ OUT=$S/decl-ab.tsv
 one() { # pass order side exe
   local copy=$S/ab-copy
   rm -rf "$copy" && cp -r /work/src/cdo-baseline/Cloud "$copy"
-  "$4" --session-refresh "$copy" --file "src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al" \
+  "$4" --session-refresh "$copy" --file "${EDIT_FILE:?the .al file to edit, below the workspace}" \
     > "$S/ab-$1-$3.out" 2>&1 || { echo "run failed: $1 $3"; return 1; }
   grep '^{' "$S/ab-$1-$3.out" | jq -r --arg p "$1" --arg o "$2" --arg s "$3" \
     '[$p, $o, $s, .step, .class, .programMs, .refreshMs] | @tsv' >> "$OUT"

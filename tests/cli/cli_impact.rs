@@ -1080,13 +1080,13 @@ fn refused_combinations() {
 /// B1's CDO acceptance (`scripts/cdo-gate`), on the pinned baseline (TLS-249:
 /// two calls, the diff's JSON and the routine's; the diff's human answer is
 /// rendered from its JSON by `--from-json`):
-/// - the 94-file range `bc3ccb18~5..bc3ccb18` (the diff made with `git diff
-///   --diff-algorithm=histogram`, read only): 699 routines, 12,395 changed lines in buckets that sum, every
-///   one of digest's 93 `hunk-outside-routines` named among the hunks that
+/// - the large range `bc3ccb18~5..bc3ccb18` (the diff made with `git diff
+///   --diff-algorithm=histogram`, read only): its routines, changed lines in buckets that
+///   sum, every one of digest's `hunk-outside-routines` named among the hunks that
 ///   touch no routine, no diff/working-tree mismatch (the range ends at the
-///   checked-out commit; 54 of its files add a byte-order mark), and the
+///   checked-out commit; more than half of its files add a byte-order mark), and the
 ///   human answer bounded under the 40 KiB inline cap with its fold;
-/// - `CDO Telemetry::UpdateLastUpload`: its caller `QueueUpload` and the 3
+/// - `CDO Telemetry::UpdateLastUpload`: its caller `QueueUpload` and the
 ///   `CDO Telemetry Tests` tests, local, 1 hop.
 ///
 /// Run by `output_cdo::cdo_impact_ratchets` (the module `cdo-gate` runs).
@@ -1104,7 +1104,7 @@ pub(crate) fn cdo_impact_ratchets() {
             "--dst-prefix=b/",
             // The numbers below were minted with histogram. The machine's own
             // `diff.algorithm` would otherwise pick the hunks: with git's
-            // default (myers) the same range gives 700 roots and 12,351 lines.
+            // default (myers) the same range gives other root and line counts.
             "--diff-algorithm=histogram",
             "bc3ccb18~5",
             "bc3ccb18",

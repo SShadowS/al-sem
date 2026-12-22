@@ -6,7 +6,7 @@
 //! exit too (the L4 walker composes var-to-var calls), so the dirt is not
 //! discarded in the forwarder: d39 judges it one level up, at the routine that
 //! owns the record. On CDO the B3 resolution of the obsolete `NewMail` /
-//! `CreateAndSendMail` forwarders exposed this as 6 false d39 findings.
+//! `CreateAndSendMail` forwarders exposed this as false d39 findings.
 //!
 //! The forwarder still fires when it discards the dirt itself (reloads the
 //! record after the call), because then its own parameter is not dirty at exit.

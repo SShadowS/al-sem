@@ -4,7 +4,7 @@
 //! It used to gate on `span.writes_tables.len()`, the temp-inclusive union, so a
 //! span whose only writes went to `temporary` records still counted as
 //! "interesting" and its text claimed "writes N known table(s)". On CDO that kept
-//! a d9 at `CDOeSealServiceMgt.Codeunit.al:18` alive after the cone fix removed
+//! a d9 in codeunit "CDO eSeal Service Mgt" alive after the cone fix removed
 //! the matching d8. Drives the REGISTERED d9 over inline workspaces.
 
 use al_sem::engine::l5::detectors::registered_detectors;

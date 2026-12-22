@@ -72,7 +72,7 @@ toward the floor, `genuine_wrong=0`, zero false edges, and correcting the "verif
 in CHANGELOG/charter/memory.
 
 **Tech Stack:** Rust. No `engine::l3`/`l2` imports in `src/program/resolve` (grep-guarded). FOREGROUND cargo. Full CDO
-harness per task (`CDO_WS="<a second private workspace>"` + `ENFORCE_CDO_WS=1`,
+harness per task (`CDO_WS="<the pinned baseline workspace>"` + `ENFORCE_CDO_WS=1`,
 `--test-threads=1`). Clippy `--all-targets` clean. The per-task L3 preflight site ledger discipline (plan-10 precedent)
 applies to every CDO movement.
 

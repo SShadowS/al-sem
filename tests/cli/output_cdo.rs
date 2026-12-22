@@ -145,18 +145,18 @@ fn calls(
 }
 
 /// Final CDO review, item 1: IssueReminder's `writes-table:Data Exch.` is
-/// `unknown` with 287 blockers (2026-11-05, `bc3ccb18`); one line each was
-/// 294 lines and 47,875 bytes, over the 40 KiB inline cap.
+/// `unknown` with many blockers (2026-11-05, `bc3ccb18`); one line each was
+/// 47,875 bytes, over the 40 KiB inline cap.
 const DATA_EXCH: &str = "Data Exch.";
 
 /// The table of design §1 item 9: query lists `Modify` operations on it the
 /// capability cone rules out under literal arguments.
 const LOG_ATTACHMENT: &str = "CDO Log Attachment";
 
-/// IssueReminder's three `Modify` operations on [`LOG_ATTACHMENT`] (design §1
-/// item 9): `CDO E-Mail Log::DeleteLogAndAttachmentData`
-/// (`CDOEMailLog.Table.al:566`), `CDO Log Attachment::MoveToFilesystem` (`:110`)
-/// and `::MoveToAzureBlob` (`:132`). Every route from IssueReminder passes
+/// IssueReminder's `Modify` operations on [`LOG_ATTACHMENT`] (design §1
+/// item 9): in `CDO E-Mail Log::DeleteLogAndAttachmentData`,
+/// `CDO Log Attachment::MoveToFilesystem`
+/// and `::MoveToAzureBlob`. Every route from IssueReminder passes
 /// `OnInsert = true` into `MoveEMailToFile`, which exits before them; the
 /// cone drops them, query's per-operation rows (L4, no literal pass) list
 /// them.
@@ -324,6 +324,51 @@ pub(crate) fn with_cdo_server(
         env["engineStderr"]
     );
     result
+}
+
+/// The workspace-relative path of the `.al` file declaring `object` (as `table "X"`; a file
+/// starts with its object). The repo is public, so the baseline's paths never stand in it.
+pub(crate) fn cdo_file(ws: &std::path::Path, object: &str) -> String {
+    let (kind, name) = object.split_once(' ').expect("kind and name");
+    let mut found = Vec::new();
+    let mut dirs = vec![ws.join("src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("a source folder") {
+            let path = entry.expect("a folder entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "al") {
+                let text = std::fs::read_to_string(&path).expect("AL source");
+                let declares = text.lines().any(|l| {
+                    l.trim_start_matches('\u{feff}')
+                        .strip_prefix(kind)
+                        .is_some_and(|rest| rest.trim_end().ends_with(&format!(" {name}")))
+                });
+                if declares {
+                    let rel = path.strip_prefix(ws).expect("below the workspace");
+                    found.push(rel.to_str().expect("UTF-8").replace('\\', "/"));
+                }
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "one file declares {object}");
+    found.remove(0)
+}
+
+/// `<file>:<line>` of the first `Commit();` below the header of `procedure` in the file
+/// declaring `object`, read from the source text and never from an answer.
+pub(crate) fn cdo_first_commit(ws: &std::path::Path, object: &str, procedure: &str) -> String {
+    let file = cdo_file(ws, object);
+    let text = std::fs::read_to_string(ws.join(&file)).expect("AL source");
+    let header = format!("procedure {procedure}(");
+    let line = text
+        .lines()
+        .enumerate()
+        .skip_while(|(_, l)| !l.contains(&header))
+        .find(|(_, l)| l.trim() == "Commit();")
+        .unwrap_or_else(|| panic!("a Commit below {procedure}"))
+        .0;
+    format!("{file}:{}", line + 1)
 }
 
 /// One user (`who`, from [`CDO_SERVER_USERS`]) is done with the shared server.
@@ -842,7 +887,7 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // errors` line, the 12 refusal rows no try call may raise counted
         // apart from the caught errors: IssueReminder 34,585 B (was 34,480).
         // ENG-159 (2026-11-20): the sound rule for records kept elsewhere (owner-approved
-        // precision drop) — IssueReminder may write 422 tables, not 201, and literal arguments
+        // precision drop) — IssueReminder may write x2.1 the tables, and literal arguments
         // rule none out, so more reach is listed: 144 lines, 37,933 B. ENG-161's escape facts
         // should win the tables back; bring this down then.
         ("IssueReminder", "explain human") => (145, 38_200),
@@ -875,8 +920,8 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // (2026-11-09): the earlier exits counted apart and the shown count
         // in prove's words (`… shown (4 of 9 enclosing conditions and 6
         // earlier exits)`): 2,547 B. r4 final (m02, c15, 2026-11-09): one
-        // `fixed by literal arguments:` line for the 2 interface calls
-        // (`CDOModuleManager.Codeunit.al:16`, `:42`) every route fixes by an
+        // `fixed by literal arguments:` line for the interface calls
+        // (codeunit "CDO Module Manager") every route fixes by an
         // enum literal (2,515 B alone); both together measured on the merge.
         ("RunReportID", "prove may-commit human") => (20, 2_750),
         // Engine limits wave 2 (2026-11-10): the first COMMIT row used to print
@@ -886,8 +931,8 @@ fn ratchet(label: &str, call: &str) -> Budget {
         (_, "prove may-commit human") => (20, 2_400),
         ("RunReportID", "prove writes-table human") => (20, 5_000),
         (_, "prove writes-table human") => (20, 2_500),
-        // Final CDO review, item 1: IssueReminder's 287 blockers fold by
-        // kind (22 lines, 2,061 B on 2026-11-05; before 294 / 47,875).
+        // Final CDO review, item 1: IssueReminder's blockers fold by
+        // kind (22 lines, 2,061 B on 2026-11-05; before 47,875 B).
         // RunReportID answers `yes` with 5 evidence rows and their paths
         // (17 lines, 7,366 B). r4 final (m02, c15, 2026-11-09): the
         // `fixed by literal arguments:` line, 21 lines.
@@ -896,10 +941,10 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // IssueReminder's `yes` ran through `Reminder-Issue`'s
         // `TempGenJnlLine` insert into a subscriber that exits on
         // `Rec.IsTemporary()`; without it the answer is `unknown` with its
-        // 287 blockers folded by kind (25 lines, 3,199 B). Round-4 literal
-        // routes (2026-11-08): 284 blockers and one line for the 5 call
+        // blockers folded by kind (25 lines, 3,199 B). Round-4 literal
+        // routes (2026-11-08): fewer blockers and one line for the call
         // sites the literal arguments rule out (26 lines, 3,429 B). r4 final
-        // (m02, c15, 2026-11-09): 282 blockers and one line for the 2
+        // (m02, c15, 2026-11-09): fewer again and one line for the
         // interface calls every route fixes by an enum literal (3,573 B).
         // Engine limits wave 2 (2026-11-10): report saves now run the report's
         // triggers, so the answer is a real `yes` with two evidence rows sharing
@@ -913,7 +958,7 @@ fn ratchet(label: &str, call: &str) -> Budget {
         ("IssueReminder", "digest human") => (130, 40_700),
         // ENG-10 (2026-11-12): the same `not raised:` line: 136 lines.
         // ENG-19 (2026-11-14): `Report.RunRequestPage` with a run-time report id
-        // (CDOEMailTemplateManagement.Codeunit.al:1434) is an open run, one more
+        // (codeunit "CDO E-Mail Template Management") is an open run, one more
         // workspace gap line: 137 lines, 35,898 B.
         ("RunReportID", "digest human") => (137, 46_300),
         (_, "digest human") => (30, 2_500),
@@ -1295,7 +1340,7 @@ fn cdo_rendering_goldens() {
 /// Final CDO review, item 2 on CDO: every table record under `writes in
 /// workspace code` in each routine's explain card and digest (human) has a
 /// `path:` line or `no path kept: <reason>`. And IssueReminder's `CDO Queue
-/// Entry` Insert (`CDODocumentTemplateLine.Table.al:1713`), whose three
+/// Entry` Insert (in the document template line table), whose
 /// listed paths all pass `RunReportID → QueueMail`, which IssueReminder's
 /// literal arguments rule out, carries the searched witness: a real path
 /// that re-enters workspace code beyond `Codeunit Reminder-Issue::OnRun`.
@@ -1350,24 +1395,24 @@ fn cdo_write_lines_have_a_path_or_a_reason() {
 /// entry points are the `writes beyond` section's plus the temporary-only
 /// ones, its sites the union of both sets' sites (read off the `--detail`
 /// card), in explain and digest (human); query effects states the same
-/// section counts. Measured 2026-11-05 on `bc3ccb18`: IssueReminder 27
-/// entry points at 31 sites (12 at 14 with may-persist writes, 15 at 17
-/// temporary-only); before, the scope line said "14 entry points at 14
-/// sites" (the writing crossings, their sites summed).
+/// section counts. Measured 2026-11-05 on `bc3ccb18`: more
+/// than half of IssueReminder's entry points write temporary records only;
+/// before, the scope line counted the writing crossings alone, as many
+/// entry points as sites (their sites summed).
 ///
 /// Discrimination (2026-11-05, cdo profile): restoring the old totals
 /// (`entry_points` = the writing crossings, `crossing_sites` their summed
-/// sites) fails at "IssueReminder: scope says 14 entry points, the sections
-/// 12 + 15"; restored, passes.
+/// sites) fails at "IssueReminder: scope says <n> entry points, the sections
+/// <n> + <n>"; restored, passes.
 ///
 /// Round-2 c11 (2026-11-07): the lines say "dependency routines entered",
 /// so the counts are distinct routines (a multi-target entry point enters
 /// several). Discrimination (cdo profile): counting entry points again
 /// (`EntryCount::routines` = the points, `routines_entered` = the entry
-/// points) fails here at "IssueReminder: scope says 43 routines entered at
-/// 54 sites; the --detail lines enter 46 distinct routines at 54 distinct
-/// sites" (and `cdo_rendering_goldens` at the query answer's "through 15
-/// dependency routines entered", 16 now); restored, passes.
+/// points) fails here at "IssueReminder: scope says <n> routines entered at
+/// <n> sites; the --detail lines enter <n> distinct routines at <n> distinct
+/// sites" (and `cdo_rendering_goldens` at the query answer's "through <n>
+/// dependency routines entered", one more now); restored, passes.
 #[test]
 fn cdo_entry_point_counts_agree() {
     let Some(a) = cdo_answers() else { return };
