@@ -11,17 +11,18 @@
 //! Under-reporting termination would let a continuation be classified at a lower
 //! (less restrictive) context than is sound. The safe direction is to report
 //! `Exit`/`Error` whenever we can prove the branch always leaves; `Fallthrough`
-//! is reserved for branches that genuinely MAY continue. Loops / `case` / call /
-//! op stay `Fallthrough` (the conservative default).
+//! is reserved for branches that genuinely MAY continue. Loops / call / op stay
+//! `Fallthrough` (the conservative default), and so does a `case` with no `else`.
 //!
 //! TWO QUESTIONS (ENG-831): [`branch_termination`] answers "is the statement
 //! after this one reached?"; a body that may `break` or `continue` and else
 //! raises answers `Error` there. "Does every run into it leave the routine?" is
 //! [`leaves_routine`]'s question, and "which of its statements run on the runs
 //! that reach a given point?" is [`reaching_stmts`]'s ([`Via`]). Ask the one you
-//! mean.
+//! mean. The walkers ask [`outcomes`] whether the next statement is reached: it
+//! also knows `break` and `continue`, which [`Termination`] has no value for.
 
-use super::features::PCFNNode;
+use super::features::{FlowFact, PCFNNode};
 
 /// How a branch body terminates with respect to its enclosing routine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,16 +72,24 @@ fn else_children_of(node: &PCFNNode) -> &[PCFNNode] {
 /// leaves the ROUTINE is [`leaves_routine`] (ENG-831).
 pub fn branch_termination(node: &PCFNNode) -> Termination {
     if node.kind == "block" {
-        for s in children_of(node) {
-            let t = statement_termination(s);
-            if terminates(t) {
-                return t;
-            }
-        }
-        Termination::Fallthrough
+        list_termination(children_of(node))
     } else {
         statement_termination(node)
     }
+}
+
+/// The first statement of `stmts` that always terminates decides.
+fn list_termination(stmts: &[PCFNNode]) -> Termination {
+    stmts
+        .iter()
+        .map(statement_termination)
+        .find(|&t| terminates(t))
+        .unwrap_or(Termination::Fallthrough)
+}
+
+/// A `with` statement: its body runs as one sequence with the code around it.
+fn is_with(node: &PCFNNode) -> bool {
+    matches!(node.flow.as_deref(), Some(FlowFact::With))
 }
 
 /// Termination of a single statement (recursive). Returns `Exit`/`Error` only
@@ -109,7 +118,21 @@ fn statement_termination(node: &PCFNNode) -> Termination {
                 Termination::Fallthrough
             }
         }
-        // case / loops / call / op / other — conservatively fall through.
+        // ENG-865: a `case` (or a `#if` group kept as one) leaves only when it has an
+        // `else` AND every branch leaves; with no `else` it may match nothing.
+        "case" if children_of(node).iter().any(PCFNNode::is_case_else) => children_of(node)
+            .iter()
+            .map(|b| list_termination(children_of(b)))
+            .reduce(|a, b| {
+                if terminates(a) && terminates(b) {
+                    join_termination(a, b)
+                } else {
+                    Termination::Fallthrough
+                }
+            })
+            .unwrap_or(Termination::Fallthrough),
+        "other" if is_with(node) => list_termination(children_of(node)),
+        // loops / call / op / other: conservatively fall through.
         _ => Termination::Fallthrough,
     }
 }
@@ -159,12 +182,12 @@ pub enum Via {
     Any,
 }
 
-/// `stmts` with every bare `begin ... end` opened in place: a block runs as one
-/// sequence with the statements around it.
+/// `stmts` with every bare `begin ... end` and `with` body (ENG-865) opened in place:
+/// it runs as one sequence with the statements around it.
 fn flat(stmts: &[PCFNNode]) -> Vec<&PCFNNode> {
     let mut out = Vec::with_capacity(stmts.len());
     for s in stmts {
-        if s.kind == "block" && s.condition_leaves.is_none() {
+        if (s.kind == "block" || is_with(s)) && s.condition_leaves.is_none() {
             out.extend(flat(children_of(s)));
         } else {
             out.push(s);
@@ -275,19 +298,26 @@ pub fn raise_split(node: &PCFNNode) -> Option<RaiseSplit> {
     let part = |s: &[&PCFNNode]| plain("block", s.iter().map(|&x| x.clone()).collect(), node);
     let mut pre = part(&stmts[..k]);
     let rest = part(&stmts[k..]);
-    let ends = leaves_routine(&rest);
-    if ends == Termination::Error
+    let reached = outcomes(stmts[k - 1]).falls;
+    // Code no run reaches (ENG-865) pairs with nothing, whatever it holds.
+    let ends = if reached {
+        leaves_routine(&rest)
+    } else {
+        Termination::Error
+    };
+    if reached
+        && ends == Termination::Error
         && let Some(last) = pre.children.as_mut().and_then(|c| c.last_mut())
     {
         raise_ahead(last);
     }
     // A raise that is only ahead ([`RAISE_AHEAD`]) is the outer arm's, in its own frame.
-    let own_frame = loop_cut.is_some() && terminates(arm_termination(&rest));
+    let own_frame = loop_cut.is_some() && (!reached || terminates(arm_termination(&rest)));
     Some(RaiseSplit {
         pre,
         rest,
         ends,
-        reached: outcomes(stmts[k - 1]).falls,
+        reached,
         own_frame,
     })
 }
@@ -407,7 +437,7 @@ fn outcomes_of_list(nodes: &[PCFNNode]) -> Outcomes {
 }
 
 pub(crate) fn outcomes(node: &PCFNNode) -> Outcomes {
-    use crate::program::body::features::{FlowFact, PathHint};
+    use crate::program::body::features::PathHint;
     let kids = node.children.as_deref().unwrap_or(&[]);
     let only = |f: fn(&mut Outcomes)| {
         let mut o = Outcomes::default();
@@ -463,15 +493,15 @@ pub(crate) fn outcomes(node: &PCFNNode) -> Outcomes {
             }
         }
         "other" if matches!(node.path_hint(), Some(PathHint::AssertError)) => {
-            // `asserterror` traps the body's error: control goes on after it.
-            let o = outcomes_of_list(kids);
+            // `asserterror` traps the body's error: control goes on after it. Always, since
+            // any call or record operation in the body may raise one (ENG-865).
             Outcomes {
-                falls: o.falls || o.raises,
+                falls: true,
                 raises: false,
-                ..o
+                ..outcomes_of_list(kids)
             }
         }
-        "other" if matches!(node.flow.as_deref(), Some(FlowFact::With)) => outcomes_of_list(kids),
+        "other" if is_with(node) => outcomes_of_list(kids),
         // A call, an operation, `try`, anything else: control goes on (conservative).
         _ => Outcomes::FALLS,
     }

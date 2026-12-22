@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-865: code after a `case` whose every branch leaves is unreachable)
+
+- After `case N of 0: exit; else exit; end;` nothing runs, but the code there read as
+  reachable and on the success path. It is now unreachable, as after a two-arm `if`. So is
+  what follows `if A then break else continue`. A `case` with no `else` may match nothing, so
+  the code after it stays reachable.
+- An arm that ends in such a `case` never falls through, so a call in it is no longer paired
+  with a raise after the arm.
+- An error guard inside unreachable code read as error-only. It is now unreachable too.
+- In an arm that raises, a write in a `with` body after a possible `exit` counts as error-only.
+- `alsem impact`'s cached summaries are rebuilt once (schema 27).
+
 ### Added (TLS-446: `cdo-gate --only impact`)
 
 - The pre-submit subset can run the impact ratchets (`output_cdo_impact`), so a change to
@@ -31,6 +43,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   workspace, at either scope.
 - `alsem impact` summaries: schema 25. Code that no run reaches in such an arm no longer
   counts.
+
+### Fixed (TLS-400: eight tooling tests no longer leave a lock holder's child running)
+
+- Eight tooling tests started a lock holder (`flock … sleep`, or `flock -o … -c <script>`)
+  and ended it by killing `flock` alone. The `sleep` or shell it started kept running, holding
+  the test's output (and, without `-o`, the lock itself) for up to 60 s or more; nextest
+  flagged each as LEAK on every gate. Each holder now runs in a process group of its own
+  (`cdo_slot::owned`) inside `cdo_slot::Reap`, whose drop kills the whole group: target_heal's
+  `hold_lock` (four tests), gate_scripts' `speed_refuses_without_its_build_lock`, land_script's
+  `land_waits_for_the_land_lock` (its local drop killed only the group's leader) and
+  remote_gate's `hold_build_lock` (a `Reap` with no group of its own; two tests). Tests only.
 
 ### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
 

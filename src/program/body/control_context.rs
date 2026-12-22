@@ -18,7 +18,7 @@
 
 use super::control_flow::{
     Termination, branch_termination, else_leaves_routine, else_termination, has_explicit_else,
-    leaves_routine, may_exit, raise_split, terminates,
+    leaves_routine, may_exit, outcomes, raise_split,
 };
 use super::features::{PCFNNode, PCallSite, PFeatures, POperationSite};
 use super::scope::ParameterSymbol;
@@ -179,19 +179,13 @@ fn walk_block(
                 // everything after in this block is unreachable.
                 apply_condition_leaves(stmt, continuation_ctx, result);
                 assign_leaf(stmt, continuation_ctx, result);
-                reachable = false;
             }
             "exit" => {
                 apply_condition_leaves(stmt, continuation_ctx, result);
                 assign_leaf(stmt, continuation_ctx, result);
-                reachable = false;
             }
             "if" => {
-                let next = walk_if_node(stmt, continuation_ctx, result);
-                match next {
-                    Some(ctx) => continuation_ctx = ctx,
-                    None => reachable = false,
-                }
+                continuation_ctx = walk_if_node(stmt, continuation_ctx, result);
             }
             "case" => {
                 continuation_ctx = walk_case_node(stmt, continuation_ctx, result);
@@ -201,18 +195,18 @@ fn walk_block(
             }
             "block" => {
                 // A bare `begin … end`: one sequence with the statements around
-                // it, so its own continuation (and whether it always leaves)
-                // carries on after it.
+                // it, so its own continuation carries on after it.
                 continuation_ctx = walk_block(stmt, continuation_ctx, result);
-                if terminates(branch_termination(stmt)) {
-                    reachable = false;
-                }
             }
             _ => {
                 // call / op / other / try → collect at current context.
                 collect_node(stmt, continuation_ctx, result);
             }
         }
+
+        // ENG-865: one rule for every kind of statement: when no run falls out of it
+        // (each exits, raises, breaks or continues), what follows is unreachable.
+        reachable = outcomes(stmt).falls;
 
         // THE one may-exit rule (engine limits B2): a statement that MAY
         // `exit` on some path (an `exit` at any depth: an `if` or `case` arm, a
@@ -228,13 +222,13 @@ fn walk_block(
     continuation_ctx
 }
 
-/// Walk an `if` node, returning the continuation context for siblings AFTER it,
-/// or `None` when every path through the `if` terminates (both arms exit/error).
+/// Walk an `if` node, returning the continuation context for siblings AFTER it
+/// (whether any run reaches them is [`outcomes`]' question, asked by `walk_block`).
 fn walk_if_node(
     node: &PCFNNode,
     ambient: ControlContext,
     result: &mut WalkResult,
-) -> Option<ControlContext> {
+) -> ControlContext {
     // Condition leaves evaluate at ambient BEFORE branch selection.
     apply_condition_leaves(node, ambient, result);
 
@@ -261,20 +255,22 @@ fn walk_if_node(
         }
     });
     let guarded_ctx = max_ctx(ambient, ControlContext::IsHandledGuarded);
+    // ENG-865: dead code stays `unreachable`.
+    let error_ctx = max_ctx(ambient, ControlContext::ErrorPath);
 
     // Special case: single-arm error-only guard → body error-path, cont unchanged
     // (a raised error is no successful run). An arm that may `exit` on the way is
     // not one (ENG-841): it takes the general path below.
     if !has_explicit_else(node) && then_leaves == Termination::Error {
         if let Some(then_body) = then_body {
-            collect_node(then_body, ControlContext::ErrorPath, result);
+            collect_node(then_body, error_ctx, result);
         }
-        return Some(ambient);
+        return ambient;
     }
 
     // then-arm body context: negative-polarity IsHandled guards the BODY.
     let then_body_ctx = if then_leaves == Termination::Error {
-        ControlContext::ErrorPath
+        error_ctx
     } else if recognised == Some("negative") {
         guarded_ctx
     } else {
@@ -286,7 +282,7 @@ fn walk_if_node(
     // Walk explicit else-arm (implicit else has no body to walk).
     if let Some(else_body) = else_body {
         let else_ctx = if else_leaves == Termination::Error {
-            ControlContext::ErrorPath
+            error_ctx
         } else {
             branch_ctx
         };
@@ -296,11 +292,7 @@ fn walk_if_node(
     // Continuation narrowing by fall-through counting (implicit else falls through).
     let then_falls = then_term == Termination::Fallthrough;
     let else_falls = else_term == Termination::Fallthrough;
-    let fallthrough_count = (then_falls as u8) + (else_falls as u8);
-    if fallthrough_count == 0 {
-        return None; // unreachable continuation
-    }
-    if fallthrough_count == 1 {
+    if !(then_falls && else_falls) {
         // One arm terminates → reaching the continuation is guarded. Positive-
         // polarity IsHandled guards the CONTINUATION.
         let narrowed = if recognised == Some("positive") {
@@ -308,11 +300,11 @@ fn walk_if_node(
         } else {
             max_ctx(ambient, ControlContext::Conditional)
         };
-        return Some(narrowed);
+        return narrowed;
     }
     // Both arms fall through: no narrowing here. An arm that may `exit` on the
     // way is the caller's one may-exit rule (`walk_block`).
-    Some(ambient)
+    ambient
 }
 
 /// Walk a `case` node, returning the continuation context for siblings after it.
@@ -340,7 +332,7 @@ fn walk_case_node(
         // the routine.
         let leaves = body.map(leaves_routine).unwrap_or(Termination::Fallthrough);
         let arm_ctx = if leaves == Termination::Error {
-            ControlContext::ErrorPath
+            max_ctx(ambient, ControlContext::ErrorPath)
         } else {
             branch_ctx
         };
@@ -404,7 +396,7 @@ fn collect_arm(body: &PCFNNode, ctx: ControlContext, result: &mut WalkResult) {
             if !s.reached {
                 collect_node(&s.rest, ControlContext::Unreachable, result);
             } else if s.ends == Termination::Error {
-                collect_node(&s.rest, ControlContext::ErrorPath, result);
+                collect_node(&s.rest, max_ctx(ctx, ControlContext::ErrorPath), result);
             } else {
                 // After a `break` it may still `exit` before the raise.
                 collect_arm(&s.rest, ctx, result);

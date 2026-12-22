@@ -3579,11 +3579,7 @@ impl<'a> IrCfn<'a> {
             // so the L4 dataflow walker (cfg_walker.rs) can join their at-break /
             // at-continue state into the enclosing loop's exit/head instead of
             // silently threading state through statements they actually skip.
-            // Other flat-children consumers (control_context.rs, return_summary.rs,
-            // dep_artifact_l4.rs, operation_order.rs, control_flow.rs) fall through
-            // their generic default arm for any unmatched kind — verified they do
-            // not special-case "other" vs an unrecognised kind, so this rename is
-            // behavior-preserving for them.
+            // `control_flow::outcomes` reads them too: what follows one is not reached.
             Break => cfn_node("break"),
             Continue => cfn_node("continue"),
             Unknown => {
