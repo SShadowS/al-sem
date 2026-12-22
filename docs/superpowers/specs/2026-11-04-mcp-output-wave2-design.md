@@ -260,8 +260,8 @@ Facts r1 did not have or had wrong. Each is from the runs in Appendix A.
     code (`… → CDO Log Management.CreateLogEntries → implicit-trigger → CDO E-Mail Log.OnInsert →
     MoveEMailToFile → UpdateStoredAtBasedOnFilePath`). Its hops print `Object.Routine` (dot), not
     1d's qualified `Codeunit X::Y`.
-12. **Commits.** IR has no own COMMIT; its COMMIT is the group beyond `Codeunit
-    Reminder-Issue::OnRun`. RR has an own COMMIT (in `Codeunit CDO E-Mail Template Management`,
+12. **Where the COMMIT is.** IR has none of its own; its COMMIT is the group beyond
+    `Codeunit Reminder-Issue::OnRun`. RR has an own COMMIT (in `Codeunit CDO E-Mail Template Management`,
     guarded by IsHandled) and no group COMMIT.
 13. **Digest v3 sizes** (rules of §4.4 applied by script to the real 2.1.0 documents): §4.4.3.
 
@@ -883,13 +883,13 @@ Codeunit CDO Issue Document::IssueReminder  ws:<file>:<line>
   temporary records (not writes): <n> tables only temporary in workspace code (CDO E-Mail Signature, CDO Temp Blob, CDO Template Line Attachment, CDO Template Variant Entry, Error Message, …) and <n> only beyond entry points
   events: <n> raised in workspace code, by publisher: CDO E-Mail Template Management <n>, CDO File <n>, CDO Contnia Online PDF Mgt. <n>, CDO Payment Link Handler <n>, CDO E-Mail Handler <n>, CDO Universign eSeal Service <n>, … +<n> publishers; <n> more only beyond entry points
   extension points: none (the routine publishes no event itself)
-  UI at 3 places: UI_FILE_DIALOG at ws:<file>:<line> (conditional); UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN beyond Codeunit CSC Core::IsAppActiveOrAskToActivate; UI_HYPERLINK, UI_PROGRESS beyond Codeunit Sales-Calc. Discount::OnRun
-  HTTP 2: WebClient.Get at ws:<file>:<line>; beyond Codeunit CSC Core::IsAppActiveOrAskToActivate
-  file 2: TempBlob.CreateOutStream at ws:<file>:<line>; beyond Codeunit Sales-Calc. Discount::OnRun
-  background tasks 2: beyond Codeunit CSC Core::UploadUsageAsync; beyond Codeunit Sales-Calc. Discount::OnRun
-  isolated storage 2: IsolatedStorage.Contains at ws:<file>:<line>; beyond Codeunit Sales-Calc. Discount::OnRun
-  telemetry 2: beyond Codeunit CSC Core::IsAppActiveOrAskToActivate; beyond Codeunit Sales-Calc. Discount::OnRun
-  errors 1 place: ERROR_THROW, ERROR_IMPLICIT, UI_ERROR beyond Codeunit Reminder-Issue::OnRun (the routine's own checks are under rules)
+  UI at <n> places: UI_FILE_DIALOG at ws:<file>:<line> (conditional); UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN beyond Codeunit CSC Core::IsAppActiveOrAskToActivate; UI_HYPERLINK, UI_PROGRESS beyond Codeunit Sales-Calc. Discount::OnRun
+  HTTP <n>: WebClient.Get at ws:<file>:<line>; beyond Codeunit CSC Core::IsAppActiveOrAskToActivate
+  file <n>: TempBlob.CreateOutStream at ws:<file>:<line>; beyond Codeunit Sales-Calc. Discount::OnRun
+  background tasks <n>: beyond Codeunit CSC Core::UploadUsageAsync; beyond Codeunit Sales-Calc. Discount::OnRun
+  isolated storage <n>: IsolatedStorage.Contains at ws:<file>:<line>; beyond Codeunit Sales-Calc. Discount::OnRun
+  telemetry <n>: beyond Codeunit CSC Core::IsAppActiveOrAskToActivate; beyond Codeunit Sales-Calc. Discount::OnRun
+  errors <n> place: ERROR_THROW, ERROR_IMPLICIT, UI_ERROR beyond Codeunit Reminder-Issue::OnRun (the routine's own checks are under rules)
   tests: none reach it
   gaps in workspace code (<n> calls the engine cannot follow): … (the lines of r1's mock-up, unchanged)
   gaps in dependency code: <n> (<n> interface, <n> dynamic); not placed: <n> (owners named with --detail); top callees: CurrLineWithPrice.SetLine ×<n>, Codeunit.Run(<dynamic>) ×<n>, CurrLineWithPrice.GetTableNo ×<n>, CurrLineWithPrice.GetLine ×<n>, PriceCalculation.ApplyPrice ×<n>
