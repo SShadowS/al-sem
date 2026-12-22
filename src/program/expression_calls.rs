@@ -20,7 +20,7 @@
 //!   see, any variable inside a request page, which may declare its own): every routine
 //!   of that name that is not `local`, and the object's own.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use al_syntax::IdentifierFoldExt;
@@ -60,13 +60,25 @@ impl ExpressionCalls {
     }
 }
 
-/// A program's marks: the workspace's expressions, and the dependencies', which the
-/// dependency tier keeps
+/// A program's marks
 /// ([`crate::program::resolve::full::ProgramContext::expression_callers`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExpressionCallers {
+    /// The expressions of the workspace, and of the loaded apps that may refer to it
+    /// ([`KeptExpressionCalls::others`]).
     pub(crate) workspace: ExpressionCalls,
+    /// Those of the remaining apps.
     pub(crate) dependencies: Arc<ExpressionCalls>,
+}
+
+/// The marks the dependency tier keeps: those of the apps that cannot refer to the
+/// workspace of the build that made them (ENG-915).
+#[derive(Debug)]
+pub struct KeptExpressionCalls {
+    /// The loaded apps left out, for they may: those the workspace does not require, and
+    /// one it requires whose package lists the workspace.
+    pub(crate) others: BTreeSet<AppRef>,
+    pub(crate) calls: Arc<ExpressionCalls>,
 }
 
 impl ExpressionCallers {
@@ -88,9 +100,9 @@ impl ExpressionCallers {
 /// Every object of `units` that has an entry, with its app.
 fn objects<'a>(
     graph: &'a ProgramGraph,
-    units: &'a [ParsedUnit],
+    units: impl IntoIterator<Item = &'a ParsedUnit>,
 ) -> impl Iterator<Item = (AppRef, &'a ObjectDecl)> {
-    units.iter().flat_map(|u| {
+    units.into_iter().flat_map(|u| {
         let app = graph.apps.find(&u.app);
         u.files
             .iter()
@@ -100,9 +112,19 @@ fn objects<'a>(
     })
 }
 
-/// The marks of every object in `units`.
+/// The marks of every object in `units`. `unseen`: the workspace's app, when no app of
+/// `units` has it in its closure. None of them can call it, and their answer is kept with the
+/// dependency tier, so it may not depend on the workspace (ENG-915). Every other app counts,
+/// also one the expression's app does not depend on. Do not tighten that to the app's own
+/// closure: a closure that is not complete would have to count as "any app", and the
+/// workspace's manifest may decide whether it is (a "too old" package, `build.rs`'s
+/// `wire_dependency_topology`).
 #[must_use]
-pub(crate) fn expression_calls(graph: &ProgramGraph, units: &[ParsedUnit]) -> ExpressionCalls {
+pub(crate) fn expression_calls<'a>(
+    graph: &'a ProgramGraph,
+    units: impl IntoIterator<Item = &'a ParsedUnit>,
+    unseen: Option<AppRef>,
+) -> ExpressionCalls {
     let mut out = ExpressionCalls::default();
     let names = Names::of(graph);
     let mut closures: HashMap<AppRef, HashSet<AppRef>> = HashMap::new();
@@ -153,7 +175,10 @@ pub(crate) fn expression_calls(graph: &ProgramGraph, units: &[ParsedUnit]) -> Ex
                             .routines
                             .iter()
                             .filter(|r| {
-                                !r.is_trigger && r.access != Access::Local && r.id.params_count == 0
+                                !r.is_trigger
+                                    && r.access != Access::Local
+                                    && r.id.params_count == 0
+                                    && Some(r.id.object.app) != unseen
                             })
                             .map(|r| r.id.name_lc.to_string())
                             .collect::<HashSet<String>>()
@@ -201,7 +226,7 @@ pub(crate) fn unplaced(graph: &ProgramGraph, units: &[&[ParsedUnit]]) -> Unplace
         .iter()
         .flat_map(|o| o.protected_vars.iter().map(|v| v.0.fold_identifier()))
         .collect();
-    for (_, o) in units.iter().flat_map(|u| objects(graph, u)) {
+    for (_, o) in units.iter().flat_map(|u| objects(graph, *u)) {
         let variables: HashSet<String> = o
             .globals
             .iter()

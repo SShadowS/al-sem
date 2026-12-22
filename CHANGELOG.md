@@ -99,6 +99,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tests on the baseline workspace find a source file by the object it declares, and an expected line by
   its source text, instead of naming the place. Comments in tests and tools were reworded.
 
+### Fixed (ENG-915: a dependency's expression no longer "calls" a workspace routine)
+
+- A dependency page that shows, say, `Token.IsObject` counted as running code when the workspace
+  had any routine named `IsObject`, which the dependency cannot call. It no longer does, so such
+  a page is not a gap in the analysis. A loaded app that the workspace does not require, such as a
+  test app, may call it, and still counts.
+- The context server kept the answer from before the workspace got (or lost) a routine, so its
+  model could differ from a cold build. It now keeps the answer only for the apps the workspace
+  requires, which cannot refer to it (one whose outdated package still lists the workspace does
+  not count), and reads every other loaded app on each refresh. Cost:
+  x1.0001 of master's instructions on the pinned baseline.
+
 ### Fixed (ENG-865: code after a `case` whose every branch leaves is unreachable)
 
 - After `case N of 0: exit; else exit; end;` nothing runs, but the code there read as

@@ -182,19 +182,22 @@ pub(crate) fn parse_for_build_observed(
     parsed
 }
 
-/// The dependency trees of `snap` alone, as [`parse_for_build`] keeps them
+/// The trees of the dependencies `wanted` names, as [`parse_for_build`] keeps them
 /// under `Keep` (the same units in `snap.apps` order, each file parsed from
 /// the snapshot's own text, in its order), for a `DependencyBodies::OnDemand`
 /// build whose tier was a hit (`ProgramContext::ensure_dep_bodies`). Nothing
 /// is summarized: the tier holds the summaries already.
 #[must_use]
-pub fn parse_dep_bodies(snap: &AppSetSnapshot) -> Vec<ParsedUnit> {
+pub fn parse_dep_bodies(
+    snap: &AppSetSnapshot,
+    wanted: impl Fn(&AppId) -> bool + Sync,
+) -> Vec<ParsedUnit> {
     // Read on the calling thread, before the pool (ENG-110 spec Design 7).
     let ir_cache = crate::program::ir_cache::installed();
     crate::big_stack::big_stack_pool().install(|| {
         snap.apps
             .iter()
-            .filter(|unit| unit.id != snap.workspace_app)
+            .filter(|unit| unit.id != snap.workspace_app && wanted(&unit.id))
             .filter_map(|unit| {
                 let source = unit.source.as_ref()?;
                 assert!(
