@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-933: a damaged lookup page beside a clean one)
+
+- `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with
+  parse errors and lost its only trigger, while another has a trigger, `prove may-commit` and
+  `commits-on-success-path` answered `no`. The same happened when the table's own file has parse
+  errors and lost its `LookupPageId`, while a table extension names a page. Both now answer
+  `unknown`, as they already did when nothing else was named. In the second case `alsem graph`
+  has an `OverApprox` run of the table. Where `alsem graph` lists the damaged page, its run is now
+  `OverApprox` also when it is the only lookup page.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**

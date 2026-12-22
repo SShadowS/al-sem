@@ -4616,7 +4616,7 @@ pub(crate) fn member_starts_object(
 
 /// The Opaque boundary for a symbol-only object's entry trigger: the trigger
 /// may exist, and the ABI does not say.
-fn opaque_entry_route(target_id: &ObjectNodeId, trigger_name: &str) -> Route {
+pub(crate) fn opaque_entry_route(target_id: &ObjectNodeId, trigger_name: &str) -> Route {
     let (obj_num, obj_name_lc) = match &target_id.key {
         ObjKey::Id(n) => (*n, String::new()),
         ObjKey::Name(s) => (0i64, s.to_string()),
