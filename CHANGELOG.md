@@ -15,6 +15,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dependencies are copied. `al-sem`, `al-syntax` and the other own packages (those that `Cargo.lock`
   gives no source) are always compiled, and without a readable `Cargo.lock` nothing is seeded.
 
+### Fixed (ENG-938, ENG-948: operations in one pass of a loop)
+
+- Two operations of one routine in the same loop were never taken for "one after the other". So the
+  digest left out `EXTERNAL_IO_BEFORE_COMMIT` for `for .. do begin Client.Get(..); Commit(); end;`,
+  and it reported `WRITE_PENDING_AT_EXTERNAL_IO` for `Insert(); Commit(); Client.Get(..);` in a
+  loop, though the commit always comes in between. One pass of a loop is now read in source order,
+  also in d47, d49 and d51. The warning stays when only some passes commit before a request in the
+  loop body (`if A then Commit();`). Pairs across two passes are still left out (ENG-968).
+- A run that reaches `break` or `continue` skips the rest of the pass, and `break` skips the `until`
+  as well. In `Insert(); repeat if B then begin Commit(); break; end; until Client.Get(..);` whoever
+  sends the request has not committed: `WRITE_PENDING_AT_EXTERNAL_IO` is now there. The same goes for
+  a request after a loop whose every pass commits and then exits.
+
 ### Changed (ENG-746: d43 runs only when asked for)
 
 - **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it

@@ -1145,15 +1145,26 @@ metric-definition change is never stat-juked.
   per detector). Every verdict file starts with `scripts/do-ws --stamp <the alsem binary>`
   (live DO moves). Measure in `alsem analyze`'s default (cross-app) mode: `--single-app` hides
   findings that need dependency code (d43/d44/d45 report none there). Measure event detectors
-  at both `--scope primary` and `--scope all`. Quote ratios from that run (an FP rate), never
+  at both `--scope primary` and `--scope all`. Quote ratios from that run (the useful share), never
   older ones; public text gives no counts of the workspace's objects, findings or files and no
   names or paths from it. The pinned CDO baseline is for speed, regression diffs, goldens and
   ratchets, never a verdict.
-  A detector with **> 30% false positives on its sample ships OPT-IN, not default, and gets
-  a card to fix the root cause** of its false positives: opt-in is not a resting place.
-  When a detector is systematically wrong, **fix the root cause — do not
-  demote-and-ship-broken** (the BCQuality wave found d56/d60/d63 broken on real code and
-  fixed all three). Measure the population before building taxonomy for it.
+  The rules below decide what is on by default.
+- **Default or opt-in: count USEFUL findings, not only false ones** (owner decision 2026-12-22;
+  it replaces the 30% false-positive limit).
+  - **No new detectors** until the owner says so.
+  - Each judged finding is USEFUL (someone who reads it has something worth changing), NOISE
+    (true, not worth acting on), FALSE or UNSURE. NOISE is not a pass.
+  - Weigh by volume: the more findings a detector gives, the more of them are judged.
+  - The judge is not the lane or agent that built the detector.
+  - **The owner decides the default set.** The judged sample goes to them with a proposal; ask before
+    a detector is switched on or off. A low useful share alone switches nothing off: d1, d2, d5, d32,
+    d36, d42, d60 and the direct arm of d34 stay on, also where they are below half.
+  - **Switching off comes before fixing**: "do not demote and ship broken" no longer blocks a
+    switch-off. The fix gets a card only when it is worth one.
+  - Severity is at most `medium` until half of a detector's judged findings are USEFUL. This is the
+    one place where "half" decides something.
+  - A card needs a failing case on real code. Cards marked low value go last; they are not deleted.
 - **Detector substrate gotcha — "is there a branch in this loop?" uses
   `statement_tree`, NOT `condition_references`.** `ModelRoutine.condition_references`
   (built by `ir_walk::collect_cond_idents`) records unquoted IDENTIFIER names only: a

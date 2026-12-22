@@ -2645,6 +2645,7 @@ page 50818 "T5 I-3 Wizard Alpha"
             branch_may_fall_through: None,
             branch_terminates_by: None,
             arm_of: None,
+            flow: None,
         };
         vec![frame(0, -1, "block"), frame(1, 0, "loop")]
     }

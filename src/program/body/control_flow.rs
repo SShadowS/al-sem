@@ -184,7 +184,7 @@ pub enum Via {
 
 /// `stmts` with every bare `begin ... end` and `with` body (ENG-865) opened in place:
 /// it runs as one sequence with the statements around it.
-fn flat(stmts: &[PCFNNode]) -> Vec<&PCFNNode> {
+pub(crate) fn flat(stmts: &[PCFNNode]) -> Vec<&PCFNNode> {
     let mut out = Vec::with_capacity(stmts.len());
     for s in stmts {
         if (s.kind == "block" || is_with(s)) && s.condition_leaves.is_none() {
@@ -384,6 +384,14 @@ pub fn arm_termination(arm: &PCFNNode) -> Termination {
             leaves_routine(&plain("block", own.to_vec(), arm))
         }
         _ => leaves_routine(arm),
+    }
+}
+
+/// The statements of `arm` without a [`RAISE_AHEAD`].
+pub(crate) fn own_code(arm: &PCFNNode) -> &[PCFNNode] {
+    match children_of(arm).split_last() {
+        Some((mark, own)) if mark.kind == RAISE_AHEAD => own,
+        _ => std::slice::from_ref(arm),
     }
 }
 

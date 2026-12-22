@@ -608,7 +608,8 @@ fn tree_text(t: &crate::engine::l5::snapshot::CapabilitySnapshot) -> String {
         ("coverage", j(serde_json::to_string(&t.coverage))),
         ("events", j(serde_json::to_string(&t.event_declarations))),
         ("roots", j(serde_json::to_string(&t.root_classifications))),
-        ("frames", j(serde_json::to_string(&t.routine_order_frames))),
+        // `{:?}`: serde leaves out `ScopeFrame::flow`.
+        ("frames", format!("{:?}", t.routine_order_frames)),
     ] {
         writeln!(out, "{name} {text}").unwrap();
     }
