@@ -587,6 +587,39 @@ fn an_exit_before_an_error_in_an_arm_is_on_the_success_path() {
     assert!(!pairs(&a, 6, 14) && !pairs(&a, 11, 14));
 }
 
+/// ENG-865: code no run reaches is off the success path (`Dead`, `Loop` line 65),
+/// also after a `case` with no fall-through; with no `else` it stays on it. An arm
+/// that ends in such a `case`, or in a `with` body that leaves, never falls through,
+/// so its write (lines 40, 96) does not pair with the one after the arm (lines 46,
+/// 99); nor does dead code in a loop's arm with the code after the loop (lines 65, 66
+/// with 71). Breaks: `reachable` kept true -> `Dead`; the `case` arm of
+/// `statement_termination` gone -> 40 pairs with 46, its `with` arm -> 96 with 99;
+/// `own_frame` without `!reached` -> 65 pairs with 71.
+#[test]
+fn what_follows_a_statement_no_run_falls_out_of_is_off_the_success_path() {
+    use crate::l2cc_oracles::NO_FALL;
+    for (routine, line, on) in [
+        ("Dead", 9, false),
+        ("NoElse", 25, true),
+        ("OneFalls", 34, true),
+        ("Arm", 40, true),
+        ("WithExit", 54, false),
+        ("Loop", 65, false),
+        ("Loop", 69, true),
+        ("Trap", 80, true),
+    ] {
+        let a = analyze(NO_FALL, routine);
+        assert_frame_table_wellformed(&a);
+        let ord = op_order_at_line(&a, line, None).expect("the write has an order");
+        assert_eq!(ord.on_success_path, on, "{routine} line {line}: {ord:?}");
+    }
+    assert!(!pairs(&analyze(NO_FALL, "Arm"), 40, 46));
+    assert!(!pairs(&analyze(NO_FALL, "WithLeaves"), 96, 99));
+    let a = analyze(NO_FALL, "Loop");
+    assert!(!pairs(&a, 65, 71) && !pairs(&a, 66, 71));
+    assert!(pairs(&a, 69, 71), "live code in the loop does pair");
+}
+
 /// Any order inside a frame with `branchAlwaysTerminates && terminatesBy=="error"`
 /// is NOT on the success path. An exit-arm site IS on the success path (exit is a
 /// normal return). This is the `term != error` (NOT `!terminates`) rule.

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-865: code after a `case` whose every branch leaves is unreachable)
+
+- After `case N of 0: exit; else exit; end;` nothing runs, but the code there read as
+  reachable and on the success path. It is now unreachable, as after a two-arm `if`. So is
+  what follows `if A then break else continue`. A `case` with no `else` may match nothing, so
+  the code after it stays reachable.
+- An arm that ends in such a `case` never falls through, so a call in it is no longer paired
+  with a raise after the arm.
+- An error guard inside unreachable code read as error-only. It is now unreachable too.
+- In an arm that raises, a write in a `with` body after a possible `exit` counts as error-only.
+- `alsem impact`'s cached summaries are rebuilt once (schema 27).
+
 ### Added (TLS-446: `cdo-gate --only impact`)
 
 - The pre-submit subset can run the impact ratchets (`output_cdo_impact`), so a change to

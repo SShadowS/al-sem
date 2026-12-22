@@ -39,7 +39,8 @@
 //!   - bare `Error()` / `exit` -> following same-block sites are `unreachable`;
 //!   - both-arms-terminating `if` -> the continuation is `unreachable`;
 //!   - `case` with any terminating arm -> the continuation narrows to
-//!     `conditional`, NEVER `unreachable` (a case is not exhaustive at L2);
+//!     `conditional`; it is `unreachable` only when the `case` has an `else` and
+//!     no run falls out of any branch (ENG-865);
 //!   - `[TryFunction]` routine -> control-context ABSENT (None) on ALL sites;
 //!   - IsHandled positive (`if X then exit`) + negative (`if not X then`) polarity
 //!     upgrade ONLY the TS-recognized region for ELIGIBLE vars, and an INELIGIBLE
@@ -522,9 +523,144 @@ fn both_arms_terminate_continuation_unreachable() {
 // case with a terminating arm narrows to conditional, never unreachable
 // ===========================================================================
 
-/// A `case` with one terminating arm (`exit`) and one fall-through arm narrows
-/// the continuation to `conditional`, NEVER `unreachable` — a case is not proven
-/// exhaustive at L2, so some arm may fall through to the continuation.
+/// ENG-865: statements no run falls out of, one shape per procedure.
+pub const NO_FALL: &str = r#"codeunit 50100 A
+{
+    procedure Dead(var Cust: Record Customer; n: Integer; b: Boolean)
+    begin
+        case n of
+            0: exit;
+            else exit;
+        end;
+        Cust.Delete();
+        if b then begin
+            Cust.Modify();
+            Error('x');
+        end;
+        case n of
+            1: begin Cust.Insert(); Error('y'); end;
+        end;
+    end;
+
+    procedure NoElse(var Cust: Record Customer; n: Integer)
+    begin
+        case n of
+            0: exit;
+            1: exit;
+        end;
+        Cust.Delete();
+    end;
+
+    procedure OneFalls(var Cust: Record Customer; n: Integer)
+    begin
+        case n of
+            0: exit;
+            else Cust.Insert();
+        end;
+        Cust.Delete();
+    end;
+
+    procedure Arm(var Cust: Record Customer; n: Integer; b: Boolean)
+    begin
+        if b then begin
+            Cust.Modify();
+            case n of
+                0: exit;
+                else exit;
+            end;
+        end;
+        Cust.Delete();
+    end;
+
+    procedure WithExit(var Cust: Record Customer; b: Boolean; d: Boolean)
+    begin
+        if b then begin
+            with Cust do begin
+                if d then exit;
+                Modify();
+            end;
+            Error('x');
+        end;
+    end;
+
+    procedure Loop(var Cust: Record Customer; n: Integer; b: Boolean; d: Boolean)
+    begin
+        while n > 0 do begin
+            if b then begin
+                if d then break else continue;
+                Cust.Insert();
+                if n = 2 then begin Cust.Modify(); break; end;
+                Error('x');
+            end;
+            Cust.Delete();
+        end;
+        Cust.FindFirst();
+    end;
+
+    procedure Trap(var Cust: Record Customer)
+    begin
+        asserterror begin
+            Cust.Get('X');
+            exit;
+        end;
+        Cust.Delete();
+    end;
+
+    procedure DeadSplit(var Cust: Record Customer; n: Integer; b: Boolean)
+    begin
+        exit;
+        if b then begin
+            if n = 2 then exit;
+            Cust.Modify();
+            Error('x');
+        end;
+    end;
+
+    procedure WithLeaves(var Cust: Record Customer; b: Boolean)
+    begin
+        if b then begin
+            Cust.Modify();
+            with Cust do exit;
+        end;
+        Cust.Delete();
+    end;
+}"#;
+
+/// ENG-865: after a `case` with an `else` whose every branch leaves, the code is
+/// unreachable (line 9), and the error guards in it too (lines 11, 15), not
+/// error-path. With no `else` (line 25), or with a branch that falls through (line
+/// 34), it is conditional. In an arm that raises, a write in a `with` body after
+/// its `exit` is error-path (line 54). What follows `if d then break else continue`
+/// is unreachable (lines 65, 66). What follows an `asserterror` is reached whatever
+/// its body does: the `Get` may raise before the `exit` (line 80; sol and Opus r1).
+/// Breaks: `outcomes` takes any `case` as exhaustive -> line 25; a plain
+/// `ErrorPath` in `walk_if_node` -> line 11, in `walk_case_node` -> line 15, in
+/// `collect_arm` -> line 88; `flat` leaves a `with` closed -> line 54; the
+/// `asserterror` falls through only after a proven raise -> line 80.
+#[test]
+fn what_follows_a_statement_no_run_falls_out_of_is_unreachable() {
+    for (routine, line, want) in [
+        ("Dead", 9, ControlContext::Unreachable),
+        ("Dead", 11, ControlContext::Unreachable),
+        ("Dead", 15, ControlContext::Unreachable),
+        ("NoElse", 25, ControlContext::Conditional),
+        ("OneFalls", 34, ControlContext::Conditional),
+        ("Arm", 40, ControlContext::Conditional),
+        ("Arm", 46, ControlContext::Conditional),
+        ("WithExit", 54, ControlContext::ErrorPath),
+        ("Loop", 65, ControlContext::Unreachable),
+        ("Loop", 66, ControlContext::Unreachable),
+        ("Loop", 69, ControlContext::LoopBody),
+        ("Trap", 80, ControlContext::Conditional),
+        ("DeadSplit", 88, ControlContext::Unreachable),
+    ] {
+        let got = op_ctx_at_line(&analyze(NO_FALL, routine), line, None);
+        assert!(got.is(want), "{routine} line {line}: {got:?}");
+    }
+}
+
+/// A `case` with one terminating arm (`exit`), one fall-through arm and no `else`
+/// narrows the continuation to `conditional`, never `unreachable`.
 #[test]
 fn case_with_terminating_arm_continuation_conditional_not_unreachable() {
     let src = "codeunit 50100 A\n{\n    procedure P(var Cust: Record Customer; i: Integer)\n    begin\n        case i of\n            1:\n                exit;\n            2:\n                Cust.Insert();\n        end;\n        Cust.Modify();\n    end;\n}";
