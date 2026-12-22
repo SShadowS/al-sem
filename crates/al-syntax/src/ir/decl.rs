@@ -845,6 +845,8 @@ pub struct RoutineRare {
     /// `arg_dispatch.rs`'s caller-scope-exact arg typing via the shared
     /// `caller_scope_symbol` helper (T3, receiver-closure-and-arg-increments plan).
     pub return_name: Option<String>,
+    /// The named return value's type has the `temporary` keyword ([`Param::temporary`]).
+    pub return_temporary: bool,
     /// For a trigger nested inside a report `dataitem(Name; "Source Table")`, the
     /// enclosing (innermost) dataitem's SOURCE TABLE name (unquoted) — the type of the
     /// dataitem trigger's implicit `Rec`. `None` for any non-dataitem routine. Mirrors
@@ -884,6 +886,11 @@ impl RoutineDecl {
     #[must_use]
     pub fn return_name(&self) -> Option<&str> {
         self.rare.as_deref()?.return_name.as_deref()
+    }
+    /// Whether the named return value is a `temporary` record.
+    #[must_use]
+    pub fn return_temporary(&self) -> bool {
+        self.rare.as_deref().is_some_and(|r| r.return_temporary)
     }
     #[must_use]
     pub fn dataitem_source_table(&self) -> Option<&str> {
@@ -962,6 +969,9 @@ pub struct Param {
     /// `var` (by-reference) parameter.
     pub by_ref: bool,
     pub ty: Option<TypeText>,
+    /// The type has the `temporary` keyword. Read this, not the text: a table's name may
+    /// hold the word (`Record "Temporary Import Line"`).
+    pub temporary: bool,
     pub origin: Origin,
 }
 
@@ -1124,6 +1134,7 @@ impl RoutineDecl {
         exact_size(attributes_parsed);
         if let Some(RoutineRare {
             return_name: _,
+            return_temporary: _,
             dataitem_source_table: _,
             preproc_context,
             doc: _,

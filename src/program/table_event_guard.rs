@@ -300,8 +300,8 @@ pub fn subscriber_entry_exits(file: &AlFile, r: &RoutineDecl) -> EntryExits {
 }
 
 /// Whether the record a record operation's receiver names is declared
-/// `temporary` in the routine's scope: a parameter whose type text ends in
-/// `temporary` (a `var` parameter declared temporary accepts only a temporary
+/// `temporary` in the routine's scope: a parameter with the
+/// `temporary` keyword (a `var` parameter declared temporary accepts only a temporary
 /// record, and a by-value one is a temporary copy), else a local, else an
 /// object global declared temporary. Lookup order params, locals, globals:
 /// the first declaration of the name decides. The implicit `Rec` of a page
@@ -325,14 +325,14 @@ pub fn receiver_declared_temporary(
         .iter()
         .find(|p| p.name.eq_fold_identifier(&name))
     {
-        return p.ty.as_deref().is_some_and(ends_with_temporary);
+        return p.temporary;
     }
     if let Some(v) = routine
         .locals
         .iter()
         .find(|v| v.name.eq_fold_identifier(&name))
     {
-        return v.temporary || v.ty.as_deref().is_some_and(ends_with_temporary);
+        return v.temporary;
     }
     if routine
         .return_name()
@@ -341,7 +341,7 @@ pub fn receiver_declared_temporary(
         return false;
     }
     if let Some(v) = globals.iter().find(|v| v.name.eq_fold_identifier(&name)) {
-        return v.temporary || v.ty.as_deref().is_some_and(ends_with_temporary);
+        return v.temporary;
     }
     // ENG-246: a bare record operation's receiver where a declared `Rec` shadows the implicit record: the implicit
     // record's reserved name, which no declaration of the routine has (`ir_walk::implicit_rec_suffix`).
@@ -373,17 +373,6 @@ pub fn page_source_table_temporary(o: &al_syntax::ir::ObjectDecl) -> bool {
     o.kind == al_syntax::ir::ObjectKind::Page
         && entries().any(|p| !p.conditional)
         && entries().all(|p| p.value.trim().eq_ignore_ascii_case("true"))
-}
-
-fn ends_with_temporary(ty: &str) -> bool {
-    let t = ty.trim_end();
-    t.len() > "temporary".len()
-        && t.is_char_boundary(t.len() - "temporary".len())
-        && t[t.len() - "temporary".len()..].eq_ignore_ascii_case("temporary")
-        && t[..t.len() - "temporary".len()]
-            .chars()
-            .last()
-            .is_some_and(char::is_whitespace)
 }
 
 #[cfg(test)]
@@ -517,6 +506,23 @@ mod tests {
         assert!(!t("Rec"));
         assert!(receiver_declared_temporary("Rec", r, &o.globals, true));
         assert!(!t("P.Field"));
+        // ENG-970: a table named `Temporary` is not the keyword.
+        let named = src.replace("Record Customer", "Record Temporary");
+        let f3 = al_syntax::parse(&named);
+        let (o3, r3) = (&f3.objects[0], &f3.objects[0].routines[0]);
+        for (n, want) in [
+            ("P", true),
+            ("Q", false),
+            ("L", true),
+            ("G", false),
+            ("H", false),
+        ] {
+            assert_eq!(
+                receiver_declared_temporary(n, r3, &o3.globals, false),
+                want,
+                "{n}"
+            );
+        }
         // ENG-246 (Fable r1 F10, F12): a declaration decides before the reserved implicit name and the bracket
         // check (alc compiles a variable named `"Rec (implicit)"`); an undeclared `xRec` of a temporary page is as
         // temporary as its `Rec`.

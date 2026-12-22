@@ -86,7 +86,7 @@
 1 src/engine/test_select/universe_tests.rs
 7 src/program/abi_ingest.rs
 2 src/program/attributes.rs
-12 src/program/body/ir_walk.rs
+10 src/program/body/ir_walk.rs
 9 src/program/build.rs
 2 src/program/graph.rs
 2 src/program/graphify_export.rs
@@ -104,7 +104,7 @@
 1 src/program/model/record_types.rs
 2 src/program/model/role.rs
 1 src/program/model/symbol_table.rs
-8 src/program/model/workspace.rs
+9 src/program/model/workspace.rs
 1 src/program/model/rules_tests.rs
 1 src/program/node.rs
 11 src/program/node_extract.rs
@@ -116,7 +116,7 @@
 2 src/program/resolve/background.rs
 3 src/program/resolve/closed_enum.rs
 4 src/program/resolve/compiler_oracle.rs
-7 src/program/resolve/decl_surface.rs
+6 src/program/resolve/decl_surface.rs
 3 src/program/resolve/differential.rs
 4 src/program/resolve/event.rs
 13 src/program/resolve/extract.rs
@@ -131,4 +131,4 @@
 5 src/program/resolve/semantic_golden.rs
 1 src/program/session/workspace_tests.rs
 3 src/program/source_deps.rs
-4 src/program/table_event_guard.rs
+3 src/program/table_event_guard.rs

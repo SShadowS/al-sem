@@ -31,17 +31,6 @@ pub struct ParamMeta {
     pub by_ref: bool,
 }
 
-impl ParamMeta {
-    /// Declared `temporary`: the lowerer keeps the parameter's whole type node as
-    /// `ty`, keyword included (`Record Customer temporary`). `None` without a type.
-    pub fn is_temporary(&self) -> Option<bool> {
-        self.ty.as_deref().map(|t| {
-            t.split_whitespace()
-                .any(|w| w.eq_ignore_ascii_case("temporary"))
-        })
-    }
-}
-
 /// Serde is here because `RoutineMeta` is PERSISTED in a dependency pack
 /// (`crate::program::pack`) — it is not derivable on a pack hit, since
 /// [`RoutineMeta::from_decl`] consumes a `RoutineDecl` and the `ParsedUnit`s
