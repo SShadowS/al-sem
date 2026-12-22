@@ -22,6 +22,7 @@ On local code the first equals R0 restricted to code-call sites
 | `Pages.al` | `CR Openers.OpenAction` (`Page.Run`; only an action's `OnAction` calls it) | no | yes |
 | `Pages.al` | `CR Openers.OpenWithPart` (`Page.Run`; only its part's `OnOpenPage` calls it: a part runs with its page, ENG-828) | yes | yes |
 | `Pages.al` | `CR Openers.OpenLookup` (`Page.Run(0, L)`; the table's lookup page is the host, which has no trigger: only its part's `OnOpenPage` calls it, ENG-828) | yes | yes |
+| `Pages.al` | `CR Event Openers`, four (`Page.Run`, a page variable's `RunModal`, a lookup page, a host of the part; the page has no trigger: only a subscriber of its `OnOpenPageEvent` calls it, ENG-837) | yes | yes |
 
 The page extension's action (`ExtGo`) calls `Target` too: R0-3's
 `select::direct_callers` counts it apart, as explain counts page actions

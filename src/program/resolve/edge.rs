@@ -156,6 +156,8 @@ pub enum EdgeKind {
     /// loaded app subscribes to one of the events (`GraphReads::subscribed_platform_publishers`,
     /// whatever the raising app's closure sees).
     /// Followed like a call: the model flattens it to one call edge per subscriber.
+    /// ENG-837: also the page events a page run raises (`OnOpenPageEvent`, …) on its page and the
+    /// pages it shows as parts (`resolver::page_part_triggers`), beside its `Run` edge.
     PlatformEvent,
     /// ENG-691: a `[Test]` routine runs each handler its `[HandlerFunctions]` names
     /// ([`crate::program::resolve::member_catalog::bound_test_handlers`]): the test runner hands
@@ -465,7 +467,8 @@ pub enum Condition {
     SomeBuilds,
     /// ENG-691: an [`EdgeKind::PlatformEvent`] route whose event the call may raise, not must: a
     /// filter text the site does not show (it raises only with a `%` token), or a field type it
-    /// does not know (one of the `Make*Filter` events runs). Does NOT fire by default
+    /// does not know (one of the `Make*Filter` events runs), or a page event whose trigger may not
+    /// run (ENG-837, `OnAfterGetRecordEvent`). Does NOT fire by default
     /// ([`Route::fires_by_default`]); a may-traversal follows it.
     MayRaise,
 }

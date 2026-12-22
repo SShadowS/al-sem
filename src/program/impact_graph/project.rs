@@ -889,7 +889,7 @@ impl<'a> Builder<'a> {
                 line,
                 conditions,
             ),
-            // ENG-691: a builtin raises a platform codeunit's event; the publisher's own
+            // ENG-691: a builtin raises a platform codeunit's event (ENG-837: a page run the page's); the publisher's own
             // `eventFlow` edges go on to the subscribers, as for `tableEvent`.
             EdgeKind::PlatformEvent => self.add(
                 from.clone(),

@@ -883,6 +883,21 @@ const REVIEW: &str = r#"codeunit 50640 "RV"
         Page.RunModal(Page::"RV Page 51");
     end;
 
+    procedure S56()
+    begin
+        Page.RunModal(Page::"RV Page 56");
+    end;
+
+    procedure S57()
+    begin
+        Page.RunModal(Page::"RV Page 57");
+    end;
+
+    procedure S58()
+    begin
+        Page.RunModal(Page::"RV Page 58");
+    end;
+
     procedure S52()
     var
         D: Record "RV Doc 52";
@@ -1225,6 +1240,65 @@ page 50654 "RV Page 51"
 
     var
         Ok51: Boolean;
+}
+
+page 50660 "RV Page 56"
+{
+    PageType = Card;
+}
+
+codeunit 50661 "RV Subs 56"
+{
+    [EventSubscriber(ObjectType::Page, Page::"RV Page 56", 'OnQueryClosePageEvent', '', false, false)]
+    local procedure QueryClose56(var AllowClose: Boolean)
+    var
+        R: Codeunit "RV";
+        L: Record "EB Log";
+    begin
+        L.Insert(); // S56B
+        R.Transmit(); // S56A
+        Commit();
+        AllowClose := false;
+    end;
+}
+
+page 50662 "RV Page 57"
+{
+    PageType = Card;
+}
+
+codeunit 50663 "RV Subs 57"
+{
+    [EventSubscriber(ObjectType::Page, Page::"RV Page 57", 'OnOpenPageEvent', '', false, false)]
+    [EventSubscriber(ObjectType::Page, Page::"RV Page 57", 'OnClosePageEvent', '', false, false)]
+    local procedure OpenAndClose57()
+    var
+        R: Codeunit "RV";
+        L: Record "EB Log";
+    begin
+        L.Insert(); // S57B
+        R.Transmit(); // S57A
+        Commit();
+    end;
+}
+
+page 50664 "RV Page 58"
+{
+    PageType = Card;
+}
+
+codeunit 50665 "RV Subs 58"
+{
+    [EventSubscriber(ObjectType::Page, Page::"RV Page 58", 'OnOpenPageEvent', '', false, false)]
+    local procedure Open58()
+    var
+        R: Codeunit "RV";
+        L: Record "EB Log";
+    begin
+        L.Insert(); // S58B
+        R.Transmit(); // S58A
+        Commit();
+    end;
 }
 
 table 50655 "RV Doc 52"
@@ -2131,6 +2205,33 @@ fn s51_a_page_trigger_that_runs_again_blocks() {
     let a = ask(ws(), &rv("S51"), &at("S51A"), &at("S51B"));
     assert_eq!(a.answer, "unknown", "{}", a.raw);
     assert!(a.raw.contains("repeated-trigger-on-route"), "{}", a.raw);
+}
+
+/// ENG-837: the page's `OnQueryClosePageEvent` is raised at every close attempt, as its trigger
+/// runs (S51): the Commit of one attempt comes before the B of the next.
+///
+/// Discrimination (2026-12-22): an event counted as raised once -> `no`. Each restored, it
+/// passes.
+#[test]
+fn s56_a_page_event_that_is_raised_again_blocks() {
+    let a = ask(ws(), &rv("S56"), &at("S56A"), &at("S56B"));
+    assert_eq!(a.answer, "unknown", "{}", a.raw);
+    assert!(a.raw.contains("repeated-trigger-on-route"), "{}", a.raw);
+}
+
+/// ENG-837 (review, sol): one subscriber of the page's open AND close events runs twice: the
+/// first run's Commit comes before the second's B. S58, the same body on the open event alone,
+/// runs once: no.
+///
+/// Discrimination (2026-12-22): two events of one subscriber counted once -> `no`. Each
+/// restored, it passes.
+#[test]
+fn s57_a_subscriber_of_two_page_events_runs_twice() {
+    let a = ask(ws(), &rv("S57"), &at("S57A"), &at("S57B"));
+    assert_eq!(a.answer, "unknown", "{}", a.raw);
+    assert!(a.raw.contains("repeated-trigger-on-route"), "{}", a.raw);
+    let once = ask(ws(), &rv("S58"), &at("S58A"), &at("S58B"));
+    assert_eq!(once.answer, "no", "{}", once.raw);
 }
 
 #[test]

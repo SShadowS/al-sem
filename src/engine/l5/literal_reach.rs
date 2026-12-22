@@ -66,6 +66,7 @@ use crate::engine::l5::terminal_facts::TerminalFacts;
 use crate::engine::l5::traps::{TrapCallee, TrapKind, call_trap, is_try_function};
 use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::program::body::features::{PCFNNode, TableCase};
+use crate::program::model::events::PageRunStep;
 use crate::program::model::workspace::{Model, ModelRoutine};
 use al_syntax::IdentifierFoldExt;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1689,6 +1690,9 @@ impl<'a> EdgeSite<'a> {
 /// the snapshot edge kind).
 type OutEdge<'a> = (&'a str, Option<EdgeSite<'a>>, bool, &'a str);
 
+/// [`LiteralReach::page_events`].
+type PageEvents<'a> = FxHashMap<(&'a str, &'a str, &'a str), Vec<&'a str>>;
+
 /// A search state: a routine and the known values of its parameters.
 type State<'a> = (&'a str, Bindings);
 
@@ -1784,6 +1788,11 @@ fn shared_by_the_pass_workers(r: &LiteralReach<'_>, c: &SuffixCache<'_>, t: &Liv
 /// The search context over one snapshot and model, shared by every root.
 pub(crate) struct LiteralReach<'a> {
     out: HashMap<&'a str, Vec<OutEdge<'a>>>,
+    /// ENG-837: (caller, subscriber, call site) -> the ids of the page events a page run there
+    /// raises that the subscriber takes.
+    page_events: PageEvents<'a>,
+    /// [`crate::program::model::events::extended_pages`].
+    extended_pages: HashMap<&'a str, &'a str>,
     by_stable: HashMap<&'a str, &'a ModelRoutine>,
     /// ENG-464 (ENG-466): the rows nobody read ([`crate::engine::l5::pending_writes::unread_row`],
     /// d50's own test): unknown code, as a callee with no row is.
@@ -2483,7 +2492,22 @@ impl<'a> LiteralReach<'a> {
             .collect();
         let mut out: HashMap<&str, Vec<OutEdge>> = HashMap::new();
         let mut traps: HashMap<&str, Vec<(u32, TrapKind)>> = HashMap::new();
+        let mut page_events: PageEvents<'_> = FxHashMap::default();
         for e in edges {
+            if let SnapshotGraphEdge::PlatformEvent {
+                from,
+                to,
+                callsite_id,
+                event_id,
+                ..
+            } = e
+                && crate::program::model::events::page_event_name(event_id).is_some()
+            {
+                page_events
+                    .entry((from, to, callsite_id))
+                    .or_default()
+                    .push(event_id);
+            }
             if let Some((from, to, site, binds)) = edge_parts(e) {
                 let list = out.entry(from).or_default();
                 if let Some(k) = edge_trap(
@@ -2547,6 +2571,8 @@ impl<'a> LiteralReach<'a> {
             .collect();
         let mut reach = LiteralReach {
             out,
+            page_events,
+            extended_pages: crate::program::model::events::extended_pages(&model.workspace.objects),
             by_stable,
             unread,
             unknown_sites,
@@ -4285,6 +4311,9 @@ impl<'a> LiteralReach<'a> {
     /// fires it is itself a write. The second is conservative for `OnBefore…`
     /// events and `OnInsert`-style triggers, which run before the write.
     /// ENG-480: with `marks`, a sibling that may return with a table marked inconsistent.
+    /// ENG-837: a page run's triggers are siblings of the page events raised at its site, both
+    /// ways, in the page's own order ([`PageRunStep`]; two triggers of one run are not siblings
+    /// yet: ENG-867). A codeunit's or a report's run shares its site with no event-like edge.
     fn event_entry_may_be_dirty(
         &self,
         p: &'a str,
@@ -4299,21 +4328,77 @@ impl<'a> LiteralReach<'a> {
                 "event-dispatch" | "table-event" | "implicit-trigger" | "platform-event"
             )
         };
+        let run_trigger = |to: &str, kind: &str| {
+            matches!(kind, "object-run-resolved" | "variable-typed-call")
+                && self.by_stable.get(to).is_some_and(|r| r.kind == "trigger")
+        };
         let out = &self.out[p];
-        let (_, site, _, kind) = out[j as usize];
-        if !is_event(kind) || site.is_none() {
+        let (target, site, _, kind) = out[j as usize];
+        let event = is_event(kind);
+        if !(event || run_trigger(target, kind)) || site.is_none() {
             return false;
         }
-        if !marks
+        if event
+            && !marks
             && let Some(EdgeSite::Guarded(op)) = site
             && w.write_sites.contains(op)
         {
             return true;
         }
+        // What of the page run an edge is; empty for every other edge.
+        let steps = |to: &'a str, kind: &str| -> Vec<PageRunStep<'a>> {
+            if run_trigger(to, kind) {
+                return self
+                    .by_stable
+                    .get(to)
+                    .map(|r| PageRunStep::of_trigger(&r.object_id, &r.name, &self.extended_pages))
+                    .into_iter()
+                    .collect();
+            }
+            self.page_events(p, to, site)
+                .iter()
+                .filter_map(|id| PageRunStep::of_event(id))
+                .collect()
+        };
+        let entered = steps(target, kind);
         let may = if marks { &w.may_mark } else { &w.may_write };
+        // An event raised again enters its subscriber with what the last raise left (a page's own
+        // repeated trigger: ENG-867).
+        if may.contains(target) && entered.iter().any(PageRunStep::is_repeated_event) {
+            return true;
+        }
         out.iter().enumerate().any(|(k, &(to, s, _, kd))| {
-            k != j as usize && s == site && is_event(kd) && may.contains(to)
+            k != j as usize
+                && s == site
+                && (is_event(kd) || (event && run_trigger(to, kd)))
+                && may.contains(to)
+                && (entered.is_empty() || {
+                    let first = steps(to, kd);
+                    first.is_empty()
+                        || first.iter().any(|a| {
+                            // One subscriber of one event, raised once, does not precede itself.
+                            entered
+                                .iter()
+                                .any(|b| (to != target || a != b) && a.may_precede(b))
+                        })
+                })
         })
+    }
+
+    /// ENG-837: the ids of the page events the page run at `site` of `from` raises and `to`
+    /// takes; empty for any other edge.
+    pub(crate) fn page_events(
+        &self,
+        from: &'a str,
+        to: &'a str,
+        site: Option<EdgeSite<'a>>,
+    ) -> &[&'a str] {
+        let Some(EdgeSite::Guarded(cs)) = site else {
+            return &[];
+        };
+        self.page_events
+            .get(&(from, to, cs))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// ENG-22: the checked runs in `f`'s rows as sites: every call site the

@@ -514,6 +514,40 @@ fn a_write_in_a_run_pages_part_is_pending_at_a_later_call() {
     assert_eq!(kinds(&v), kinds(&control), "{v:#}");
 }
 
+/// ENG-837: C runs `Pw Host`, whose `OnOpenPageEvent` subscriber writes, then calls R: the
+/// subscriber's write ran before the call. The run reaches it through the page's publisher,
+/// which is no routine of the model.
+///
+/// Discrimination (2026-12-22): no page events raised -> `no`; the publisher step not followed
+/// -> `no`; its label rule dropped -> the label assertion fails. Each restored, it passes.
+#[test]
+fn a_write_in_a_run_pages_event_subscriber_is_pending_at_a_later_call() {
+    let page = "page 50123 \"Pw Host\"\n{\n}\n";
+    let sub = |event: &str| {
+        cu(
+            50125,
+            "Pw Subs",
+            &format!(
+                "    [EventSubscriber(ObjectType::Page, Page::\"Pw Host\", '{event}', '', false, false)]\n    \
+                 local procedure H()\n    var\n        Rec: Record \"Pw Rec\";\n    begin\n        \
+                 Rec.Modify();\n    end;\n"
+            ),
+        )
+    };
+    let c = caller(
+        50110,
+        "C1",
+        "",
+        "        Page.Run(Page::\"Pw Host\");\n        Target.R();",
+    );
+    let open = sub("OnOpenPageEvent");
+    let v = pending(&[("Host.al", page), ("S.al", &open), ("C.al", &c)]);
+    assert_eq!(answer(&v), "yes", "{v:#}");
+    let user = sub("OnInsertRecordEvent");
+    let v = pending(&[("Host.al", page), ("S.al", &user), ("C.al", &c)]);
+    assert_ne!(answer(&v), "yes", "no run raises it: {v:#}");
+}
+
 // ---------------------------------------------------------------------------
 // callers-intercept-errors
 // ---------------------------------------------------------------------------

@@ -750,6 +750,7 @@ fn spans_hiding(m: &Model, hidden: &[&str], into: &str) -> Vec<TransactionSpan> 
             &ctx.dep_routine_ids,
             &ctx.graph,
         ),
+        &Default::default(),
     )
 }
 

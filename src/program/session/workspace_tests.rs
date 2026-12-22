@@ -1091,6 +1091,65 @@ fn dependency_raiser_follows_a_subscriber_edit(mode: MemoryMode) {
     assert_eq!(r.class, ChangeClass::Declaration);
 }
 
+/// ENG-837: the page RUN is in a DEPENDENCY file (`Dep Lib.OpenIt`), as the raise above. A
+/// workspace subscriber to the page's `OnOpenPageEvent` gives that file its `PlatformEvent`
+/// edge (the publisher node is minted from the subscriber), and removing it takes it away;
+/// each refresh equals a cold build.
+///
+/// Discrimination (2026-12-22): the publisher lookup's read not noted -> the refreshed model
+/// differs from the cold one, in both modes. Each restored, it passes.
+fn dependency_page_run_follows_a_subscriber_edit(mode: MemoryMode) {
+    use crate::program::resolve::edge::EdgeKind;
+    const PAGE: &str = "page 70002 \"Dep Page\"\n{\n}\n";
+    const SUBS: &str =
+        "codeunit 50692 \"R Subs\"\n{\n    local procedure OnOpen()\n    begin\n    end;\n}\n";
+    const ATTR: &str = "    [EventSubscriber(ObjectType::Page, Page::\"Dep Page\", 'OnOpenPageEvent', '', false, false)]\n";
+    let dep_lib = DEP_LIB.replacen(
+        "    procedure Raise()",
+        "    procedure OpenIt()\n    begin\n        Page.Run(Page::\"Dep Page\");\n    end;\n\n    procedure Raise()",
+        1,
+    );
+    assert_ne!(
+        dep_lib, DEP_LIB,
+        "precondition: the dependency opens a page"
+    );
+    let ws = Ws::new(&[("Subs.Codeunit.al", SUBS), ("Caller.Codeunit.al", CALLER)]);
+    ws.write_dep(&[
+        ("src/DepLib.Codeunit.al", dep_lib.as_str()),
+        ("src/DepPage.Page.al", PAGE),
+    ]);
+    let cold = |ws: &Ws| {
+        let p = ResolvedProgram::build(&ws.inputs(), ProgramScope::CrossApp).expect("cold program");
+        p.body()
+            .all_edges()
+            .filter(|e| e.edge.kind == EdgeKind::PlatformEvent && e.edge.from.name_lc == "openit")
+            .count()
+    };
+    assert_eq!(cold(&ws), 0, "precondition: no subscriber, no edge");
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    ws.edit(
+        "Subs.Codeunit.al",
+        "    local procedure OnOpen",
+        &format!("{ATTR}    local procedure OnOpen"),
+    );
+    assert_eq!(
+        cold(&ws),
+        1,
+        "precondition: the dependency's run gains its edge"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "a subscriber added");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    ws.write("Subs.Codeunit.al", SUBS);
+    assert_eq!(
+        cold(&ws),
+        0,
+        "precondition: the edge goes with the subscriber"
+    );
+    let r = refresh_and_compare(&mut s, &ws, "the subscriber removed");
+    assert_eq!(r.class, ChangeClass::Declaration);
+}
+
 /// The harness itself: two cold builds of one workspace give the same text
 /// (so a difference below is the session's, not the build's), and the first
 /// refresh is a cold build (P).
@@ -3154,6 +3213,7 @@ in_both_modes!(
     own_symbol_directives_follow_edits,
     platform_event_edges_follow_a_subscriber_edit,
     dependency_raiser_follows_a_subscriber_edit,
+    dependency_page_run_follows_a_subscriber_edit,
     first_refresh_is_cold_and_the_texts_are_deterministic,
     body_edit_reuses_every_other_resolution,
     newline_before_a_callee_moves_every_witness,

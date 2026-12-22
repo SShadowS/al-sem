@@ -343,6 +343,7 @@ mod cli_eng751_d37;
 mod cli_eng753_live_routines;
 mod cli_eng784_derived_next;
 mod cli_eng80_error_scope;
+mod cli_eng837_page_events;
 mod cli_envelope_detector_set;
 mod cli_error_boundary;
 mod cli_escaped_object_names;

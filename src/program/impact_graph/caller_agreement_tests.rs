@@ -143,6 +143,12 @@ fn solve_callers_equal_the_reverse_walk_over_code_call_sites() {
         // ENG-828: a part runs with its page, a lookup page's too.
         "CR Openers::OpenWithPart",
         "CR Openers::OpenLookup",
+        // ENG-837: a page run raises the page's `OnOpenPageEvent`, in every run form.
+        "CR Event Subs::HandleOpen",
+        "CR Event Openers::OpenStatic",
+        "CR Event Openers::OpenTyped",
+        "CR Event Openers::OpenEventLookup",
+        "CR Event Openers::OpenEventPart",
     ]
     .into_iter()
     .map(String::from)
