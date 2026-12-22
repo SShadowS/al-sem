@@ -86,7 +86,7 @@ variant (or linking the children of `Unknown`).
 Cause: `resolve_implicit_trigger` maps only `insert/modify/delete/validate/rename`
 (`src/program/resolve/resolver.rs:2015-2021`); `deleteall` and `modifyall` fall to "unrecognised
 op: honest empty". `DeleteAll(true)` runs OnDelete per record; `ModifyAll(F, V, true)` runs OnModify
-per record. The workspace has 10 `DeleteAll(true)` sites (e.g. also
+per record. The workspace has more `DeleteAll(true)` sites (e.g. also
 `src/Features/Printing/CDOPrintqueue.Page.al:123`, implicit Rec, hidden because the compiler also
 misses implicit-Rec ops — see S11).
 
@@ -134,7 +134,7 @@ the attribute as a Direct edge at the attribute line (one line above the procedu
 | 6175310 OnUpdatePurchLinesByFieldNo… | table 38 … | `:190` |
 | 6175310 OnUpdateSalesLinesByFieldNo… | table 36 … | `:108` |
 | 6175310 OnUpdateServLinesByFieldNo… | table 5900 … | `:284` |
-| codeunit 6175358 (6 subscribers) | CDN 6252181 / page 6252183 publishers | `src/Integration/DeliveryNetwork/CDOeCandidatesEventHandler.Codeunit.al:9, 20, 30, 50, 61, 75` |
+| codeunit 6175358 (several subscribers) | CDN 6252181 / page 6252183 publishers | `src/Integration/DeliveryNetwork/CDOeCandidatesEventHandler.Codeunit.al:9, 20, 30, 50, 61, 75` |
 | codeunit 6175360 LoadFilesBeforeAttachingToDocument | CDN 6225535 OnBeforeAttachPdfToeDocument | `src/Integration/DeliveryNetwork/CDOCDNEDocEmbedReqSubs.Codeunit.al:108` |
 | codeunit 6175362 "Company Triggers_OnCompanyOpenCompleted" | System 2000000003 OnCompanyOpenCompleted | `src/Platform/Telemetry/CDOTelemetry.Codeunit.al:462` |
 | codeunit 6175374 / 6175402 ShowNotificationOnRoleCenterOpen | Core 6192817 OnRoleCenterOpen | `src/Features/EDocuments/CDODOeDocsNotificHandler.Codeunit.al:6`; `src/Features/OutputProfiles/CDOConflictNotificHandler.Codeunit.al:8` |
@@ -234,10 +234,10 @@ Program emits caller → `OnOpenPage` / `OnRun` / `OnPreReport` of the variable'
 records only `BuiltIn Page # RunModal` / `BuiltIn <codeunit> # Run` (e.g. page 6175285 line 416). These
 are object runs, which the brief excludes, but the comparison only classes static `Page.Run(Page::X)`
 as `Run`. Examples: `src/Features/HandledState/CDOUnhandledPostedSalesShipt.Page.al:416`
-`WarningPage.RunModal()` (13 pages → page 6175461); `src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:19, 34`
+`WarningPage.RunModal()` (several pages → page 6175461); `src/DocumentTypes/Finance/General/CDOIssueDocument.Codeunit.al:19, 34`
 `ReminderIssue.RUN;` / `FinChrgMemoIssue.RUN;` (→ 393/395 OnRun); `src/Features/SendOnPosting/CDOSubscribers.Codeunit.al:1206, 1239`
 `LogRunner.Run()`, `AutoSendRunner.Run()`; `src/Features/EDocuments/CDOInvResponseProcessor.Codeunit.al:71` `DocProcessor.Run(…)`;
-`src/DocumentTypes/Warehouse/General/CDOWhseSalesOrderActions.Page.al:230` (`RUNMODAL` on a report variable; 4 pages → report 7323 OnPreReport);
+`src/DocumentTypes/Warehouse/General/CDOWhseSalesOrderActions.Page.al:230` (`RUNMODAL` on a report variable; a few pages → report 7323 OnPreReport);
 plus page/table variables at `CDOEMailTemplateImportExport.Codeunit.al:687`, `CDOFunctions.Codeunit.al:384`,
 `CDOMailManagement.Codeunit.al:124`, `CDORemittanceManagement.Codeunit.al:39`, `CDOSenderProfileErrorHndl.Codeunit.al:40`,
 `CDOABSAuthSettingsMgt.Codeunit.al:16`, `CDOEMailTemplates.Page.al:157`, `CDOEMailTemplateCard.Page.al:290`,

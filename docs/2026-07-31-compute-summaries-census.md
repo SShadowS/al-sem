@@ -147,7 +147,7 @@ over-materialization shape the transaction-spans arc found (261.8 M strings for 
 
 ## DO is a different shape — this is a Base-App item
 
-DO (4,842 routines): whole span is **130.0 ms**, and inside it `roles` (54.8 ms,
+DO: whole span is **130.0 ms**, and inside it `roles` (54.8 ms,
 42.2 %) slightly EXCEEDS `db_solver` (52.2 ms, 40.1 %), with `side_facts` at
 16.4 ms / 12.6 %. The 8020 ranking (side_facts 46.5 %, roles 9.8 %) does not hold
 on a customer-sized workspace. Any fix here is a survive-Base-App item, exactly

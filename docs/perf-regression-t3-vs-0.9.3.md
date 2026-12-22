@@ -8,8 +8,8 @@
   migrated onto the program engine"), built locally with
   `cargo build --release --bin al-call-hierarchy`
 
-**Baseline workspace:** `U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`
-- 551 workspace `.al` files, **4.2 MB** of source
+**Baseline workspace:** a second private workspace
+- **4.2 MB** of workspace `.al` source
 - `Cloud\.alpackages`: 10 `.app` packages
 - ancestor `DocumentOutput\.alpackages`: 22 more `.app` packages
   (picked up by the intentional `find_all_alpackages_folders` ancestor walk,
@@ -60,9 +60,9 @@ regression; the entire problem is in the initial build.
 |---|---:|---:|
 | Wall time | 0.71–0.76 s (`--format json`) | comparable |
 | Peak RSS | 24 MB | 27 MB |
-| Findings | 1,440 (345 crit / 1,095 warn) | 1,475 (366 / 1,109) |
+| Findings | baseline (24 % crit / 76 % warn) | 2.4 % more (25 % / 75 %) |
 
-Findings diff is **purely additive**: 35 new true positives (e.g.
+Findings diff is **purely additive**: only new true positives (e.g.
 `too_many_parameters` on interface-declared procedures, additional
 `high_complexity` hits), **zero findings lost**. Not a regression.
 
@@ -76,8 +76,8 @@ are fixes/behavior changes, not regressions. They are out of scope for this
 document; the scope is time + memory.
 
 Index-stat counters also changed definition (CHANGELOG-documented):
-- OLD: `3606 definitions, 17948 call sites, 68411 external definitions from 22 packages`
-- NEW: `4872 definitions, 17973 call sites, 126640 dependency definitions (embedded source)`
+- OLD: definitions, call sites and `68411 external definitions from 22 packages`
+- NEW: about 35 % more definitions, about the same call sites, and `126640 dependency definitions (embedded source)`
 
 ---
 
@@ -96,15 +96,15 @@ Measured embedded-source volume in this workspace's `Cloud\.alpackages`:
 |---|---:|---:|
 | Microsoft Base Application | 8,020 | 99.2 |
 | Microsoft System Application | 1,309 | 6.6 |
-| Continia Delivery Network | 505 | 3.9 |
-| Continia Core | 290 | 2.1 |
+| Continia Delivery Network | — | 3.9 |
+| Continia Core | — | 2.1 |
 | Microsoft System | 356 | 1.1 |
-| others | 247 | 1.1 |
+| others | — | 1.1 |
 | **Total (deps)** | **10,727** | **114.1** |
-| Workspace (for contrast) | 551 | 4.2 |
+| Workspace (for contrast) | — | 4.2 |
 
 So NEW tree-sitter-parses **~27× more source than the workspace itself**
-(10,727 dep files + 551 ws files vs OLD's 551), and keeps the results alive:
+(all dep files plus the workspace files vs OLD's workspace files only), and keeps the results alive:
 
 - `ProgramContext.parsed: Vec<ParsedUnit>` holds the parse of *every
   source-bearing app* — per the code's own doc, "the IR arena is exactly as
@@ -174,7 +174,7 @@ independent copies**, and the dep **IR arenas** in one:
 | A1 | `Updater.parsed[*].files[*].file: AlFile` | **IR arenas + trees for all 10,727 dep files** | yes — the dominant single item |
 | A0 | scan #1's dep `AlFile`s | dep IR arenas | **no** — correctly dropped at the end of `from_context` |
 
-Workspace-side copies (551 files / 4.2 MB) exist similarly (snapshot
+Workspace-side copies (4.2 MB) exist similarly (snapshot
 `parsed` + updater unit + `snap`) but are negligible at this scale.
 
 None of T1/T2/T3 need to be independent allocations. If
@@ -205,7 +205,7 @@ What each consumer actually needs, from the code:
 So: **dependency parses are immutable between rung-3 rebuilds; only the
 workspace unit is ever spliced.** The conflict that motivates the double
 parse (`AlFile` is not `Clone`, both sides want ownership) exists **only
-for the 551 workspace files (4.2 MB)** — never for the 10,727 dep files.
+for the workspace files (4.2 MB)** — never for the 10,727 dep files.
 
 **Recommended ownership split** (answers "first or second?"):
 
@@ -280,10 +280,10 @@ demand. Parked for a later task; 3.1–3.3 are worth doing regardless.
 
 ```powershell
 # CLI wall time + verbose stage log
-al-call-hierarchy.exe --verbose --project U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud
+al-call-hierarchy.exe --verbose --project <a second private workspace>
 
 # Peak RSS sampler (20ms polling; psutil) — scripts/peak_rss.py
-python scripts/peak_rss.py <exe> --project U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud
+python scripts/peak_rss.py <exe> --project <a second private workspace>
 
 # LSP cold start: spawn -> initialize -> didOpen -> first hover (blocks on index)
 # (raw stdio LSP driver; remember to percent-encode spaces in file URIs and to
@@ -343,7 +343,7 @@ introduced by Tasks 1-3; no source changed the `build_full` cost path,
 and dep IR sharing/dedup only affects it indirectly via reduced GC/alloc
 pressure. Re-measure on an idle machine if a tighter number is needed.
 
-### 6.2 Real workspace — `U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`
+### 6.2 Real workspace: a second private workspace
 
 Reachable in this session; measured against the release binary
 (`cargo build --release --bin al-call-hierarchy`).
@@ -411,8 +411,8 @@ NAVX header) and summing `.al` entry sizes.
 
 ## 7. 2026-07-13 independent re-measurement (real workspace, LSP stdio driver)
 
-Same harness and workspace as §1 (DO.Support-SlowDOSetup Cloud, 551 ws
-files, raw stdio LSP client, 3 fresh-process cold trials + warm session),
+Same harness and workspace as §1 (a second private workspace,
+raw stdio LSP client, 3 fresh-process cold trials + warm session),
 run against `58df646` (post safe-wins branch merge). "BEFORE" = master
 `b09f9b1` measured in §1; v0.9.3 shown for reference.
 
@@ -541,8 +541,7 @@ part of this task.
 
 ### 8.4 LSP steady-state RSS + cold start, before/after
 
-Same workspace as §7 (`U:\Git\DO.Support-SlowDOSetup\DocumentOutput\
-Cloud`, 551 workspace files), driven with a scratch raw-stdio LSP client
+Same workspace as §7, driven with a scratch raw-stdio LSP client
 (`initialize` → `initialized` → `didOpen` on one workspace file →
 `textDocument/prepareCallHierarchy` at a known procedure declaration,
 matching §5's repro notes: percent-encoded file URIs,
@@ -610,7 +609,7 @@ acceptance bar). Decomposing what is directly measurable:
   plausible owners, in order of likely size, are: (a) the resolved
   `ProgramGraph`/`LspSnapshot` structures retained for query serving —
   built during resolution from ~126,640 dependency definitions plus the
-  551 workspace files' own definitions/edges, which is a wholly separate
+  workspace files' own definitions/edges, which is a wholly separate
   retained structure from the dropped parse arenas and was never in this
   refactor's scope; (b) the *workspace's own* (non-dependency) `AlFile`
   parse trees, which this refactor intentionally does NOT drop (only
@@ -651,7 +650,7 @@ tracked as a follow-up, not a regression introduced by this task.
   ### 9.1 Phase attribution (measured, deterministic)
 
   A scratch harness called `LspSnapshot::build_full_with_parsed` on the §7/§8
-  workspace (`DO.Support-SlowDOSetup` Cloud, 551 ws files / 10,727 dep files /
+  workspace (10,727 dep files /
   ~126,640 dep routine decls) with `std::time::Instant` spans around every
   phase of `build_context` + `from_context`. Stable medians (least-contended
   of 4 fresh-process trials), **pre-fix** (branch HEAD `e86e276`):
@@ -787,8 +786,8 @@ tracked as a follow-up, not a regression introduced by this task.
 
   ### 10.1 Real-workspace measurement (methodology: §4/§8.4/§9.3, unchanged)
 
-  Same workspace (`U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`, 551
-  ws files / 10,727 dep files / ~126,640 dep routine decls), same raw-stdio
+  Same workspace (the live private one of §1,
+  10,727 dep files / ~126,640 dep routine decls), same raw-stdio
   LSP client shape (initialize with percent-encoded `rootUri` → `initialized`
   → `didOpen` one workspace file → `prepareCallHierarchy` at
   `OpenOutlookEMail`'s declaration, line 12 char 14 zero-based — the prior
@@ -876,7 +875,7 @@ tracked as a follow-up, not a regression introduced by this task.
 ## 11. alsem `analyze` hang fix + digest parallelization (2026-07-14)
 
 Investigation: `.superpowers/sdd/alsem-parallel/investigation.md`. Root cause of the
-"never completes" hang: `compute_ordering_facts` (43.6 s for 120/635 roots on CDO;
+"never completes" hang: `compute_ordering_facts` (43.6 s for 19 % of the roots on CDO;
 witness reconstruction is ~O(cone²) on top-of-graph Page roots) ran EAGERLY in
 `build_detector_context` although only opt-in d47/d49/d51 read it — pure dead work for
 the default detector set.
@@ -958,9 +957,8 @@ Raw runs: `.superpowers/sdd/alsem-parallel/witness-close-out.md` (gitignored).
 ## 13. Tier-2 latency wave close-out (2026-07-14)
 
 Plan: `.superpowers/sdd/tier2-lsp/` (investigation.md + task-{1..5}-brief.md).
-Branch `feat/tier2-latency-wave` off `master` @ `4a3da07`. CDO workspace as in
-§1/§7 (`u:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`, 551 ws files /
-10,727 dep files / 4,872 ws decls / 17,973 ws edges / 126,640 dep decls).
+Branch `feat/tier2-latency-wave` off `master` @ `4a3da07`. Same live private
+workspace as in §1/§7 (10,727 dep files / 17,973 ws edges / 126,640 dep decls).
 
 ### 13.1 Honest re-scope
 
@@ -1171,7 +1169,7 @@ resolve loops.
 ### 8.2 Position-tolerance delta (NOT a regression — retracted)
 
 Initially flagged as an off-by-one regression; a per-procedure sweep of
-all 28 decls in `Codeunit 6175362 CDO Telemetry.al` against BOTH binaries
+every decl in `Codeunit 6175362 CDO Telemetry.al` against BOTH binaries
 disproved it:
 
 - Both v0.9.3 and `391b68c` resolve every `prepareCallHierarchy` at the
