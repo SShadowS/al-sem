@@ -1151,21 +1151,20 @@ metric-definition change is never stat-juked.
   ratchets, never a verdict.
   The rules below decide what is on by default.
 - **Default or opt-in: count USEFUL findings, not only false ones** (owner decision 2026-12-22;
-  it replaces the 30% false-positive limit and "do not demote-and-ship-broken").
+  it replaces the 30% false-positive limit).
   - **No new detectors** until the owner says so.
   - Each judged finding is USEFUL (someone who reads it has something worth changing), NOISE
-    (true, not worth acting on), FALSE or UNSURE. In doubt between USEFUL and NOISE it is NOISE,
-    and NOISE is not a pass. A detector goes on by default only when at least half of its judged
-    findings are USEFUL. The owner's default set of 2026-12-22 stands until a new sample says
-    otherwise: it keeps d1 (under half, its fix is ENG-1024) and detectors nobody has judged.
-  - Weigh by volume: the more findings a detector gives, the more of them are judged. A detector
-    with most of the output must not rest on 30 judged findings.
+    (true, not worth acting on), FALSE or UNSURE. NOISE is not a pass.
+  - Weigh by volume: the more findings a detector gives, the more of them are judged.
   - The judge is not the lane or agent that built the detector.
-  - **Switching off comes before fixing.** A detector that fails goes opt-in at once. Its fix gets
-    a card only when the fix is worth one, and it comes back when a new sample passes.
-  - No detector reports above `medium` severity until half of its judged findings are USEFUL.
+  - **The owner decides the default set.** The judged sample goes to them with a proposal; ask before
+    a detector is switched on or off. A low useful share alone switches nothing off: d1, d2, d5, d32,
+    d36, d42, d60 and the direct arm of d34 stay on, also where they are below half.
+  - **Switching off comes before fixing**: "do not demote and ship broken" no longer blocks a
+    switch-off. The fix gets a card only when it is worth one.
+  - Severity is at most `medium` until half of a detector's judged findings are USEFUL. This is the
+    one place where "half" decides something.
   - A card needs a failing case on real code. Cards marked low value go last; they are not deleted.
-  - Settle a claim about Business Central with a measurement before a detector rests on it.
 - **Detector substrate gotcha — "is there a branch in this loop?" uses
   `statement_tree`, NOT `condition_references`.** `ModelRoutine.condition_references`
   (built by `ir_walk::collect_cond_idents`) records unquoted IDENTIFIER names only: a

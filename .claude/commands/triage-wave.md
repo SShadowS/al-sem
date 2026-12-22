@@ -1,5 +1,5 @@
 ---
-description: Judge a wave of L5 detectors' findings on a real workspace, one independent subagent per detector, then switch off every detector with less than half useful findings.
+description: Judge a wave of L5 detectors' findings on a real workspace, one independent subagent per detector, then propose to the owner which detectors stay on by default.
 ---
 
 Triage the new/changed L5 detectors' findings against REAL source, in parallel,
@@ -41,12 +41,12 @@ Steps:
    var declaration, tempness, field class), plus a
    `dNN: USEFUL=n NOISE=m FALSE=k UNSURE=u useful=%` tally and any `DETECTOR-BUG:` flags. Ask for caveman-compressed output to save context.
    Batch tiny detectors (≤2 findings) into one shared agent.
-4. **Gate.** For each detector: **less than half USEFUL on its sample → OPT-IN** (move the
-   registry entry after the d51 block + the `presets.rs` name from DEFAULT_DETECTOR_NAMES to
-   OPT_IN_DETECTOR_NAMES; regen the detectorStats goldens). Switch off first. A
-   `DETECTOR-BUG:` gets a card with the failing case only when the fix is worth one; the
-   fix brings a fixture with the wrong shape, the guard and `scripts/check-goldens`, and the
-   detector comes back when a new sample passes.
+4. **Propose.** Give the owner each detector's useful and false share and a proposal: default or
+   opt-in. The owner decides; half useful is only the bar for a severity above `medium`. An opt-in
+   move: the registry entry goes after the d51 block, the `presets.rs` name from
+   DEFAULT_DETECTOR_NAMES to OPT_IN_DETECTOR_NAMES, and the detectorStats goldens are regenerated.
+   Switch off first. A `DETECTOR-BUG:` gets a card with the failing case only when the fix is worth
+   one; the fix brings a fixture with the wrong shape, the guard and `scripts/check-goldens`.
 5. **Report** a per-detector table (useful share and false share) and the final tiers.
    Append the outcome to the wave's session-notes doc outside the repo
    (`/work/.al-sem/findings/`); anything that enters the repo gives ratios only.
