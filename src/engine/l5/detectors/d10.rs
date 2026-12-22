@@ -36,9 +36,16 @@
 //! it moves that row ahead in the key the loop walks ([`moved_by_other`]).
 //!
 //! ENG-804: the key of a parameter, global or implicit `Rec` is known when the routine itself sets
-//! it before the loop on every path, with no call into AL code after that ([`sets_own_order`]); its
-//! direction only when the routine sets that too. `SetCurrentKey` takes any field, not only a key's
-//! (eng736/probe K1), so a written field outside every declared key proves nothing on its own.
+//! it before the loop on every path, and no code that runs after that may reach the record
+//! ([`sets_own_order`]); its direction only when the routine sets that too. `SetCurrentKey` takes any
+//! field, not only a key's (eng736/probe K1), so a written field outside every declared key proves
+//! nothing on its own.
+//!
+//! ENG-833: a finding whose walked key or direction is unknown ([`Risk::order_unknown`]) has its own
+//! opt-in id, `d10-key-unknown`: it says what the engine cannot see, not that a row moves. The
+//! default id counts them as `keyUnknownOptIn`. One where the routine itself assigns or
+//! validates a primary-key field of the record in the loop stays in the default id: every key ends
+//! with the primary key ([`writes_primary_key`]). Reading the unknown keys is ENG-834.
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -60,6 +67,8 @@ use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 pub(crate) const DETECTOR: &str = "d10-self-modifying-loop";
+/// ENG-833: the opt-in id for the loops whose key the engine cannot see.
+pub(crate) const KEY_UNKNOWN: &str = "d10-key-unknown";
 
 // Rename moves the driving record to a new key, the strongest self-modify.
 const MUTATING_OPS: &[&str] = &[
@@ -87,6 +96,9 @@ enum Risk {
     DeleteAll,
     /// The engine cannot see which key the loop walks.
     KeyUnknown(&'static str),
+    /// The same, and the routine itself writes a primary-key field of the record: every key ends with
+    /// the primary key, so the write is in the walked key whichever that is (default id, ENG-833).
+    PrimaryKeyOrderUnknown(&'static str),
     /// The loop body re-reads, re-filters or advances its own record (`Get`, `Find`, `Reset`,
     /// `SetRange`, a second `Next`, ...): not measured (ENG-726), so it keeps the old firing.
     Repositions(String),
@@ -98,9 +110,20 @@ enum Risk {
         driver: String,
         field: String,
     },
+    /// The same, but the change is safe one way, and the engine cannot see which way the loop walks.
+    DirectionUnknown {
+        driver: String,
+        field: String,
+    },
 }
 
 impl Risk {
+    /// ENG-833: whether the finding says what the engine cannot see of the loop's order, not that a
+    /// row moves: the opt-in id's.
+    fn order_unknown(&self) -> bool {
+        matches!(self, Risk::KeyUnknown(_) | Risk::DirectionUnknown { .. })
+    }
+
     fn root_cause(&self, routine: &str, op: &str, var: &str) -> String {
         let safe = "a field that only leaves the loop's filter is safe";
         match self {
@@ -132,7 +155,7 @@ impl Risk {
                  loop also runs {by} on {var}: Next() continues from wherever that leaves the \
                  cursor, so rows may be skipped or visited again."
             ),
-            Risk::KeyUnknown(why) => format!(
+            Risk::KeyUnknown(why) | Risk::PrimaryKeyOrderUnknown(why) => format!(
                 "{routine} runs {op} on the iterating record {var} inside its own loop, and the \
                  engine cannot see which key the loop walks ({why}): a change to a field of \
                  that key makes Next() skip rows or visit them again ({safe})."
@@ -153,6 +176,12 @@ impl Risk {
                  over {driver} walks, and {var} holds the record {driver} stands on: Next() \
                  continues from {driver}'s old values, so the loop can meet the same record \
                  again, and may not end ({safe})."
+            ),
+            Risk::DirectionUnknown { driver, field } => format!(
+                "{routine} runs {op} on {var} after changing {field}, a field of the key the loop \
+                 over {driver} walks, and {var} holds the record {driver} stands on, but the \
+                 engine cannot see the loop's direction: if the change moves the record ahead, \
+                 the loop can meet it again, and may not end."
             ),
         }
     }
@@ -209,6 +238,11 @@ struct Cx<'m> {
     /// ENG-804: the codeunits written `SingleInstance = true`. A call into one reaches the instance
     /// whose global a record parameter may be ([`sets_own_order`]).
     single_instance: HashSet<&'m str>,
+    /// ENG-804: the subscribers of each event, by the routine that declares it: no call edge of the
+    /// model joins the two.
+    subscribers: HashMap<&'m str, Vec<&'m str>>,
+    /// Whether some subscriber names its event in a way the engine cannot read: it may be any's.
+    unreadable_subscriber: bool,
 }
 
 /// [`Cx::workspace_unseen`] of `model`.
@@ -237,7 +271,19 @@ fn workspace_unseen(model: &Model) -> Option<&'static str> {
 /// the workspace can see, so subscribe to, a workspace table. A table whose code may have been
 /// lost to a parse failure (`events.graph.lost_code`) is not seen either.
 fn effects_unseen(cx: &Cx<'_>, table: &ModelTable) -> Option<&'static str> {
-    if cx.model.role_of_app(&table.app_guid) != crate::program::model::role::Role::Primary {
+    const LOST: &str = "some of the program's code did not parse, and may run here";
+    let lost = &cx.model.events.graph.lost_code;
+    subscribers_unseen(cx, &table.app_guid).or_else(|| {
+        lost.tables_lc
+            .contains(&table.name.fold_identifier())
+            .then_some(LOST)
+    })
+}
+
+/// Why the engine cannot see every subscriber of an event that app `app_guid` declares (a table's or
+/// a codeunit's), or `None`.
+fn subscribers_unseen(cx: &Cx<'_>, app_guid: &str) -> Option<&'static str> {
+    if cx.model.role_of_app(app_guid) != crate::program::model::role::Role::Primary {
         return Some(
             "the engine cannot see this table's triggers and subscribers: the table belongs to another app",
         );
@@ -245,12 +291,13 @@ fn effects_unseen(cx: &Cx<'_>, table: &ModelTable) -> Option<&'static str> {
     if let Some(why) = cx.workspace_unseen {
         return Some(why);
     }
-    let lost = &cx.model.events.graph.lost_code;
-    // Review r2 (sol P1-2): a lost procedure anywhere may be one of the table's subscribers.
-    if lost.anywhere() || lost.tables_lc.contains(&table.name.fold_identifier()) {
-        return Some("some of the program's code did not parse, and may run here");
-    }
-    None
+    // Review r2 (sol P1-2): a lost procedure anywhere may be a subscriber.
+    cx.model
+        .events
+        .graph
+        .lost_code
+        .anywhere()
+        .then_some("some of the program's code did not parse, and may run here")
 }
 
 /// The record operations that move a record or change its key or filters: one on a loop's own
@@ -321,10 +368,30 @@ fn own_primary_key(table: &ModelTable) -> Option<&crate::program::model::workspa
     table.keys.iter().find(|k| k.declared_by.is_none())
 }
 
+/// `text` without the parentheses around it and `this.` (`(R)`, `this.G`).
+fn without_this(text: &str) -> &str {
+    let t = text.trim().trim_start_matches('(');
+    let t = if t.len() < text.trim().len() {
+        t.trim_end_matches(')')
+    } else {
+        t
+    };
+    match t.get(..5) {
+        Some(p) if p.eq_fold_identifier("this.") => &t[5..],
+        _ => t,
+    }
+}
+
+/// The variable `text` names, as a [`field_key`].
+fn bare_name(text: &str) -> String {
+    field_key(without_this(text))
+}
+
 /// Whether call site argument `text` is the record variable `var` or one of its fields. `var` is a
 /// [`field_key`] here and below (ENG-736): an operation and an argument keep the quotes they were
 /// written with (`"Cust Rec".Copy(..)`), a declared name has none.
 fn names_var(text: &str, var: &str) -> bool {
+    let text = without_this(text);
     let mut quoted = false;
     let dot = text.char_indices().find(|(_, c)| {
         quoted ^= *c == '"';
@@ -365,7 +432,7 @@ fn call_takes(cx: &Cx<'_>, r: &ModelRoutine, c: &PCallSite, var: &str) -> bool {
             && !READ_ONLY_RECORD_METHODS.contains(&method.fold_identifier().as_str()));
     receiver_call
         || c.argument_texts.iter().enumerate().any(|(i, a)| {
-            names_var(a, var) && argument_may_change(cx, r, c, i, field_key(a) == var)
+            names_var(a, var) && argument_may_change(cx, r, c, i, bare_name(a) == var)
         })
 }
 
@@ -500,10 +567,9 @@ fn watched_set(
         }
     }
     // `Ascending(false)` before a loop turns the walk round and keeps the key (T4, ENG-727).
-    if r.call_sites
-        .iter()
-        .any(|c| call_takes(cx, r, c, var) && !(is_ascending(c, var) && c.loop_stack.is_empty()))
-    {
+    if r.call_sites.iter().any(|c| {
+        call_takes(cx, r, c, var) && (!is_ascending(c, var) || within(&c.source_anchor, at))
+    }) {
         return Err("the record is passed to a call");
     }
     let key_ids =
@@ -587,12 +653,13 @@ fn sets_own_order(
             field_key(&o.record_variable_name) == var
                 && matches!(o.op.as_str(), "Reset" | "SetCurrentKey")
                 && start(&o.source_anchor) < from
+                && !in_an_arm(tree, &o.id)
                 && !may_be_skipped(tree, start(&o.source_anchor), from)
         })
         .map(|o| start(&o.source_anchor))
         .max()
         .ok_or(CALLER)?;
-    if reached_since(cx, r, var, p, at) {
+    if reached_since(cx, r, var, p, at, true) {
         return Err("code the routine runs may set the key or move a row");
     }
     Ok(())
@@ -602,8 +669,16 @@ fn sets_own_order(
 /// last pass may reach the instance `r`'s record `var` is, or move a row of its table
 /// ([`may_reach_instance`]): `r`'s calls, and the triggers and subscribers `r`'s own writes run. An
 /// outer loop that holds the loop but not `p` runs the code after the loop before its next pass, so
-/// it counts. (A row `r` itself moves through another variable is [`moved_by_other`]'s.)
-fn reached_since(cx: &Cx<'_>, r: &ModelRoutine, var: &str, p: (u32, u32), at: &PAnchor) -> bool {
+/// it counts. (A row `r` itself moves through another variable is [`moved_by_other`]'s.) `fields`: or
+/// write a field of that instance (review r2, Opus P2-1).
+fn reached_since(
+    cx: &Cx<'_>,
+    r: &ModelRoutine,
+    var: &str,
+    p: (u32, u32),
+    at: &PAnchor,
+    fields: bool,
+) -> bool {
     let table = r
         .record_variables
         .iter()
@@ -621,6 +696,28 @@ fn reached_since(cx: &Cx<'_>, r: &ModelRoutine, var: &str, p: (u32, u32), at: &P
         let s = (a.start_line, a.start_column);
         s > p && s <= to
     };
+    // Review r1 (sol P1-1, Opus P2-3): the routine's own statements on a second name of the record.
+    let same: Vec<String> = r
+        .record_variables
+        .iter()
+        .filter(|rv| table.is_some() && rv.table_id.as_deref() == table)
+        .map(|rv| field_key(&rv.name))
+        .filter(|v| may_be_same(r, var, v))
+        .collect();
+    if r.record_operations.iter().any(|o| {
+        runs(&o.source_anchor)
+            && (re_orders(&o.op) || (fields && (refills(&o.op) || o.op == "Validate")))
+            && same.contains(&field_key(&o.record_variable_name))
+    }) || r
+        .call_sites
+        .iter()
+        .any(|c| runs(&c.source_anchor) && same.iter().any(|v| call_takes(cx, r, c, v)))
+        || (fields && fills_one_of(r, &same, runs))
+    {
+        return true;
+    }
+    // What `var`'s own writes run is given the record: `effect_writes` reads the fields it writes.
+    let mut own: Vec<&CallEdge> = Vec::new();
     let mut from: Vec<&CallEdge> = Vec::new();
     for c in r.call_sites.iter().filter(|c| runs(&c.source_anchor)) {
         match cx.calls_by_site.get(c.id.as_str()) {
@@ -634,11 +731,24 @@ fn reached_since(cx: &Cx<'_>, r: &ModelRoutine, var: &str, p: (u32, u32), at: &P
         .filter(|o| runs(&o.source_anchor))
     {
         match write_effects(cx, r, o) {
+            Some(edges) if field_key(&o.record_variable_name) == var => own.extend(edges),
             Some(edges) => from.extend(edges),
             None => return true,
         }
     }
-    may_reach_instance(cx, r, table, from)
+    may_reach_instance(cx, r, table, own, false) || may_reach_instance(cx, r, table, from, fields)
+}
+
+/// Whether `r`, where `runs` says so, assigns one of the records `names` or a field of it.
+fn fills_one_of(r: &ModelRoutine, names: &[String], runs: impl Fn(&PAnchor) -> bool) -> bool {
+    r.field_access_sites().any(|(fa, _)| {
+        fa.access != FieldAccessKind::Read
+            && names.contains(&field_key(&fa.record_variable_name))
+            && runs(&fa.source_anchor)
+    }) || r
+        .var_assignments
+        .iter()
+        .any(|a| names.iter().any(|v| assigns_whole(a, v)) && runs(&a.source_anchor))
 }
 
 /// The triggers and subscribers record operation `o` of `r` runs; none for an operation that writes
@@ -679,26 +789,52 @@ const CONE_LIMIT: usize = 4000;
 /// record of the same table through another variable is another instance, but counts here), a
 /// single-instance codeunit (a `var` parameter may be its global), a routine with no body (known from
 /// symbols, where `SingleInstance` is not), an unresolved call, a write to `loop_table` (it may move
-/// the row the loop stands on: ENG-808's helper, bc-batch-next G9), or a write whose triggers and
-/// subscribers the engine cannot all see. A cone past [`CONE_LIMIT`] is not known and counts as
-/// reaching. Platform methods reach nothing.
+/// the row the loop stands on: ENG-808's helper, bc-batch-next G9), a routine that sets the order or
+/// place of a record of that table it does not own ([`re_orders_shared`]), or a write or a raised
+/// event whose triggers and subscribers the engine cannot all see. A cone past [`CONE_LIMIT`] is not
+/// known and counts as reaching. Platform methods reach nothing. `fields`: a write to a field of a
+/// record it does not own counts too.
 fn may_reach_instance<'a>(
     cx: &Cx<'a>,
     r: &ModelRoutine,
     loop_table: Option<&str>,
     mut todo: Vec<&'a CallEdge>,
+    fields: bool,
 ) -> bool {
     use crate::program::model::taxonomy::Resolution;
     let mut seen: HashSet<&str> = HashSet::new();
-    while let Some(e) = todo.pop() {
-        if matches!(e.resolution, Resolution::Builtin) {
-            continue;
-        }
-        let Some(t) = e.to.as_deref().and_then(|to| cx.routines.get(to)) else {
+    let mut subscribers: Vec<&str> = Vec::new();
+    loop {
+        let id = if let Some(id) = subscribers.pop() {
+            id
+        } else if let Some(e) = todo.pop() {
+            if matches!(e.resolution, Resolution::Builtin) {
+                continue;
+            }
+            let Some(to) = e.to.as_deref() else {
+                return true;
+            };
+            to
+        } else {
+            return false;
+        };
+        let Some(t) = cx.routines.get(id).copied() else {
             return true;
         };
         if !seen.insert(t.id.as_str()) {
             continue;
+        }
+        // An event's own body is empty: what it runs is its subscribers (review r1, Opus P1-1).
+        if t.declares_event() {
+            if subscribers_unseen(cx, &t.app_guid).is_some() || cx.unreadable_subscriber {
+                return true;
+            }
+            if let Some(s) = cx.subscribers.get(t.id.as_str()) {
+                subscribers.extend(s);
+            }
+        }
+        if loop_table.is_some_and(|table| re_orders_shared(cx, t, table, fields)) {
+            return true;
         }
         if seen.len() > CONE_LIMIT
             || t.object_id == r.object_id
@@ -725,7 +861,87 @@ fn may_reach_instance<'a>(
             }
         }
     }
-    false
+}
+
+/// How another routine can hold the instance of `r`'s record variable `var`: `None` for `r`'s own (a
+/// local, or a parameter that copies the record).
+#[derive(PartialEq)]
+enum Shared {
+    Global,
+    /// A `var` parameter or the implicit `Rec`: the instance the caller names.
+    Callers,
+}
+
+fn shared(r: &ModelRoutine, var: &str) -> Option<Shared> {
+    let rv = r
+        .record_variables
+        .iter()
+        .find(|rv| field_key(&rv.name) == var)?;
+    if rv.is_implicit_rec || rv.is_receiver {
+        return Some(Shared::Callers);
+    }
+    if rv.is_parameter {
+        let by_value = r
+            .parameters
+            .iter()
+            .any(|p| Some(p.index) == rv.parameter_index && !p.is_var);
+        return (!by_value).then_some(Shared::Callers);
+    }
+    (!is_own_local(r, var)).then_some(Shared::Global)
+}
+
+/// Whether the record variables `a` and `b` of `r` may be one instance under two names (a caller may
+/// give its record twice, or its global to a procedure that also names the global). Two globals are
+/// two instances.
+fn may_be_same(r: &ModelRoutine, a: &str, b: &str) -> bool {
+    a != b
+        && match (shared(r, a), shared(r, b)) {
+            (Some(x), Some(y)) => x == Shared::Callers || y == Shared::Callers,
+            _ => false,
+        }
+}
+
+/// Whether record operation `op` sets a record's order or place.
+fn re_orders(op: &str) -> bool {
+    matches!(op, "Next" | "GetBySystemId") || REPOSITIONING_OPS.contains(&op)
+}
+
+/// Whether record operation `op` fills a record's fields without a load.
+fn refills(op: &str) -> bool {
+    matches!(op, "Init" | "TransferFields" | "Copy" | "Clear")
+}
+
+/// Whether every target of call site `c` is a platform method.
+fn is_platform(cx: &Cx<'_>, c: &PCallSite) -> bool {
+    use crate::program::model::taxonomy::Resolution;
+    cx.calls_by_site.get(c.id.as_str()).is_some_and(|edges| {
+        !edges.is_empty()
+            && edges
+                .iter()
+                .all(|e| matches!(e.resolution, Resolution::Builtin))
+    })
+}
+
+/// Whether `t` sets the order or place of a record of `table` another routine may hold, itself or
+/// through a platform method; the AL code it calls is read on its own (review r1, sol P1-4, Opus
+/// P2-2: a bound subscriber, or a codeunit given as an argument, that re-keys its own global, the
+/// caller's `var` record). `fields`: or writes a field of it.
+fn re_orders_shared(cx: &Cx<'_>, t: &ModelRoutine, table: &str, fields: bool) -> bool {
+    let held: Vec<String> = t
+        .record_variables
+        .iter()
+        .filter(|rv| rv.table_id.as_deref() == Some(table))
+        .map(|rv| field_key(&rv.name))
+        .filter(|v| shared(t, v).is_some())
+        .collect();
+    !held.is_empty()
+        && (t.record_operations.iter().any(|o| {
+            (re_orders(&o.op) || (fields && (refills(&o.op) || o.op == "Validate")))
+                && held.contains(&field_key(&o.record_variable_name))
+        }) || (fields && fills_one_of(t, &held, |_| true))
+            || t.call_sites
+                .iter()
+                .any(|c| is_platform(cx, c) && held.iter().any(|v| call_takes(cx, t, c, v))))
 }
 
 /// The literal filter fields `var` is filtered on anywhere in `r` (`SetRange`/`SetFilter`), as field
@@ -872,14 +1088,24 @@ fn holds(n: &PCFNNode, at: (u32, u32)) -> bool {
             .any(|k| holds(k, at))
 }
 
+/// Whether the operation or call `id` sits in an arm of a ternary, so it may not run (review r1, sol
+/// P1-2).
+fn in_an_arm(tree: &PCFNNode, id: &str) -> bool {
+    let mut out = Vec::new();
+    arm_leaves(tree, &HashSet::from([id]), &mut out);
+    !out.is_empty()
+}
+
 /// The ids in `ops` of the leaves of `n` that sit in an arm of a ternary (a loop's `until` holds
 /// its leaves in `condition_leaves`).
 fn arm_leaves<'a>(n: &'a PCFNNode, ops: &HashSet<&str>, out: &mut Vec<&'a str>) {
-    if n.ternary_arm().is_some()
-        && let Some(id) = n.operation_id.as_deref()
-        && ops.contains(id)
-    {
-        out.push(id);
+    if n.ternary_arm().is_some() {
+        out.extend(
+            [n.operation_id.as_deref(), n.callsite_id.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter(|id| ops.contains(id)),
+        );
     }
     for k in [&n.condition_leaves, &n.children, &n.else_children]
         .into_iter()
@@ -1306,6 +1532,9 @@ fn risk_of(
     }
     let watched = match watched_set(cx, r, var, table, scope) {
         Ok(w) => w,
+        Err(why) if writes_primary_key(r, var, table, &pk, scope, op) => {
+            return Some(Risk::PrimaryKeyOrderUnknown(why));
+        }
         Err(why) => return Some(Risk::KeyUnknown(why)),
     };
     let mut changed = match changed_fields(cx, r, var, table, scope) {
@@ -1332,6 +1561,39 @@ fn risk_of(
         .map(|(_, name)| Risk::KeyField(name.clone()))
 }
 
+/// Whether `r` itself writes a primary-key field of `var` inside `scope`, by assignment or
+/// `Validate`; for a judged `Validate`, whether that one does. A write of the whole record
+/// (`R := Saved`, `TransferFields`) does not count: in the code read, it put the row's own copy back.
+fn writes_primary_key(
+    r: &ModelRoutine,
+    var: &str,
+    table: &ModelTable,
+    pk: &BTreeSet<String>,
+    scope: &PAnchor,
+    op: &ModelRecordOperation,
+) -> bool {
+    let in_pk = |name: &str| field_id(table, name).is_some_and(|id| pk.contains(&id));
+    let validates = |o: &ModelRecordOperation| {
+        o.op == "Validate"
+            && field_key(&o.record_variable_name) == var
+            && within(&o.source_anchor, scope)
+            && o.field_arguments
+                .as_ref()
+                .and_then(|a| a.first())
+                .is_some_and(|f| in_pk(f))
+    };
+    if op.op == "Validate" {
+        return validates(op);
+    }
+    r.record_operations.iter().any(validates)
+        || r.field_access_sites().any(|(fa, _)| {
+            fa.access != FieldAccessKind::Read
+                && field_key(&fa.record_variable_name) == var
+                && within(&fa.source_anchor, scope)
+                && in_pk(&fa.field_name)
+        })
+}
+
 /// Whether `c` is `var.Ascending(..)`.
 fn is_ascending(c: &PCallSite, var: &str) -> bool {
     matches!(&c.callee, PCallee::Member { receiver, method }
@@ -1340,20 +1602,41 @@ fn is_ascending(c: &PCallSite, var: &str) -> bool {
 
 /// Whether the loop `lp` walks `var`'s key upwards; `None` when the engine cannot tell.
 fn walks_up(cx: &Cx<'_>, r: &ModelRoutine, var: &str, lp: &PLoop) -> Option<bool> {
+    let steps: Vec<Option<i32>> = r
+        .record_operations
+        .iter()
+        .filter(|o| {
+            o.op == "Next"
+                && field_key(&o.record_variable_name) == var
+                && within(&o.source_anchor, &lp.source_anchor)
+        })
+        .map(
+            |o| match o.field_arguments.as_ref().and_then(|a| a.first()) {
+                None => Some(1),
+                Some(n) => n.trim().parse().ok(),
+            },
+        )
+        .collect();
+    // Code the record's own writes run is given it, and may turn it round (review r2, sol P1-3).
+    let turned = || {
+        r.record_operations.iter().any(|o| {
+            field_key(&o.record_variable_name) == var
+                && write_effects(cx, r, o).is_none_or(|edges| !edges.is_empty())
+        })
+    };
+    // `Next(2)` walks the record's order as `Next()` does, `Next(-1)` the other way.
+    match steps[..] {
+        [Some(n)] if n < 0 && !turned() => Some(!order_is_up(cx, r, var, lp)?),
+        _ if steps.iter().all(|n| n.is_some_and(|n| n > 0)) => order_is_up(cx, r, var, lp),
+        _ => None,
+    }
+}
+
+/// Whether `var`'s order in the loop `lp` is ascending; `None` when the engine cannot tell.
+fn order_is_up(cx: &Cx<'_>, r: &ModelRoutine, var: &str, lp: &PLoop) -> Option<bool> {
     let start = |a: &PAnchor| (a.start_line, a.start_column);
     let on_var = |o: &&ModelRecordOperation| field_key(&o.record_variable_name) == var;
     let at = start(&lp.source_anchor);
-    // `Next(-1)` walks backwards; `Next(1)` forwards (review r2, Opus).
-    if r.record_operations.iter().filter(on_var).any(|o| {
-        o.op == "Next"
-            && within(&o.source_anchor, &lp.source_anchor)
-            && o.field_arguments.as_ref().is_some_and(|a| {
-                a.first()
-                    .is_some_and(|s| !s.trim().parse::<u32>().is_ok_and(|n| n > 0))
-            })
-    }) {
-        return None;
-    }
     let set: Vec<&PCallSite> = r
         .call_sites
         .iter()
@@ -1363,7 +1646,7 @@ fn walks_up(cx: &Cx<'_>, r: &ModelRoutine, var: &str, lp: &PLoop) -> Option<bool
     // sets one, and only while no call can reach it. `SetCurrentKey` keeps the direction (eng804/probe
     // P2, BC 28.4); `Reset` restores ascending (P1).
     let own = is_own_local(r, var);
-    let kept = |p| own || !reached_since(cx, r, var, p, &lp.source_anchor);
+    let kept = |p| own || !reached_since(cx, r, var, p, &lp.source_anchor, false);
     let reset = r
         .record_operations
         .iter()
@@ -1391,7 +1674,8 @@ fn walks_up(cx: &Cx<'_>, r: &ModelRoutine, var: &str, lp: &PLoop) -> Option<bool
         .iter()
         .filter(on_var)
         .any(|o| matches!(o.op.as_str(), "Reset" | "Copy") && start(&o.source_anchor) > p);
-    if p >= at || lost || may_be_skipped(r.statement_tree.as_deref()?, p, at) || !kept(p) {
+    let tree = r.statement_tree.as_deref()?;
+    if p >= at || lost || in_an_arm(tree, &c.id) || may_be_skipped(tree, p, at) || !kept(p) {
         return None;
     }
     match c.argument_texts[0].trim() {
@@ -1404,7 +1688,7 @@ fn walks_up(cx: &Cx<'_>, r: &ModelRoutine, var: &str, lp: &PLoop) -> Option<bool
 /// What an operation, a call or an assignment makes of the path states before it.
 type Event = fn(PathStates) -> PathStates;
 
-/// The question of [`states_at`].
+/// The question which states reach the operation `at`.
 #[derive(Default)]
 struct Timeline<'a> {
     at: &'a str,
@@ -1658,30 +1942,56 @@ fn moved_by_other(
         let on_row = if s & !ELSEWHERE == 0 { 0 } else { MOVED };
         (s & ELSEWHERE) | on_row
     };
-    // One walk per change, so the finding names a field that reaches the `Modify`.
-    changes.iter().find_map(|(_, name, _, at)| {
+    // One walk per change, so the finding names a field that reaches the `Modify`. A change whose
+    // side the direction decides comes last: it says less (review r1, Opus P2-1).
+    changes.sort_by_key(|(_, _, raises, _)| up.is_none() && raises.is_some());
+    changes.iter().find_map(|(_, name, raises, at)| {
         let mut q = Timeline {
             at: q.at,
             sites: q.sites.clone(),
             assigns: q.assigns.clone(),
-            seen: 0,
+            ..Default::default()
         };
         match at {
             At::Site(s) => q.sites.insert(*s, moves),
             At::Assign(p) => q.assigns.insert(*p, moves),
         };
         walk_paths(tree, ELSEWHERE, &mut q);
-        (q.seen & MOVED != 0).then(|| Risk::MovedByOther {
-            driver: step.record_variable_name.clone(),
-            field: name.to_string(),
+        (q.seen & MOVED != 0).then(|| {
+            let driver = step.record_variable_name.clone();
+            let field = name.to_string();
+            if up.is_none() && raises.is_some() {
+                Risk::DirectionUnknown { driver, field }
+            } else {
+                Risk::MovedByOther { driver, field }
+            }
         })
     })
 }
 
+/// Every risk but [`Risk::order_unknown`]'s.
 pub fn detect_d10(
     resolved: &Model,
     ctx: &DetectorContext,
 ) -> Result<DetectorOutput, DetectorError> {
+    detect(resolved, ctx, DETECTOR)
+}
+
+/// ENG-833: only [`Risk::order_unknown`]'s.
+pub fn detect_d10_key_unknown(
+    resolved: &Model,
+    ctx: &DetectorContext,
+) -> Result<DetectorOutput, DetectorError> {
+    detect(resolved, ctx, KEY_UNKNOWN)
+}
+
+/// Both ids judge the same writes; each reports its own and counts the other's as a skip.
+fn detect(
+    resolved: &Model,
+    ctx: &DetectorContext,
+    detector: &'static str,
+) -> Result<DetectorOutput, DetectorError> {
+    let mut skipped_other_id = 0u64;
     let ws = &resolved.workspace;
     let fp_index = &ctx.fingerprint_index;
     let mut findings: Vec<Finding> = Vec::new();
@@ -1726,6 +2036,27 @@ pub fn detect_d10(
             .filter(|o| o.single_instance == Some(true))
             .map(|o| o.id.as_str())
             .collect(),
+        subscribers: {
+            let graph = &resolved.events.graph;
+            let publisher: HashMap<&str, &str> = graph
+                .events
+                .iter()
+                .filter_map(|e| Some((e.id.as_str(), e.publisher_routine_id.as_deref()?)))
+                .collect();
+            let mut m: HashMap<&str, Vec<&str>> = HashMap::new();
+            for e in &graph.edges {
+                if let Some(p) = publisher.get(e.event_id.as_str()) {
+                    m.entry(p).or_default().push(&e.subscriber_routine_id);
+                }
+            }
+            m
+        },
+        unreadable_subscriber: resolved
+            .events
+            .graph
+            .edges
+            .iter()
+            .any(|e| crate::program::model::events::unreadable_gap(e).is_some()),
     };
 
     for routine in &ws.routines {
@@ -1838,6 +2169,10 @@ pub fn detect_d10(
                 }
                 continue;
             };
+            if risk.order_unknown() != (detector == KEY_UNKNOWN) {
+                skipped_other_id += 1;
+                continue;
+            }
 
             let mut path: Vec<EvidenceStep> = Vec::new();
             if let Some(l) = loop_node {
@@ -1850,7 +2185,10 @@ pub fn detect_d10(
                     note: format!("{} loop iterating {driver}", l.loop_type),
                 });
             }
-            let on = if matches!(risk, Risk::MovedByOther { .. }) {
+            let on = if matches!(
+                risk,
+                Risk::MovedByOther { .. } | Risk::DirectionUnknown { .. }
+            ) {
                 format!("{}, on the row {driver} stands on", op.record_variable_name)
             } else {
                 format!("iterating record {}", op.record_variable_name)
@@ -1880,7 +2218,7 @@ pub fn detect_d10(
             let mut finding = Finding {
                 id,
                 root_cause_key,
-                detector: DETECTOR.to_string(),
+                detector: detector.to_string(),
                 title: "Self-modifying loop".into(),
                 root_cause,
                 severity: "high".to_string(),
@@ -1915,7 +2253,13 @@ pub fn detect_d10(
     findings.sort_by(|a, b| a.id.cmp(&b.id));
 
     let emitted = findings.len();
-    let mut stats = DetectorStats::new(DETECTOR, candidates_considered, emitted);
+    let mut stats = DetectorStats::new(detector, candidates_considered, emitted);
+    let other_id = if detector == KEY_UNKNOWN {
+        "keyKnown"
+    } else {
+        "keyUnknownOptIn"
+    };
+    stats.add_skip(other_id, skipped_other_id);
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("tempRecord", skipped_temp_record);
     stats.add_skip("measuredSafe", skipped_measured_safe);

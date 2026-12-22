@@ -166,6 +166,14 @@
 //! takes in that unresolved run and the span's effect scope is unknown. Every other fixture's
 //! record is byte-identical (the diff is that entry and `mintedAt` only).
 //!
+//! Re-minted 2026-12-22 (ENG-833, licensed by the orchestrator) at `81e183802+ENG-833`: d10's
+//! findings with an unknown key have their own opt-in detector id, `d10-key-unknown`, and that id is
+//! hashed. So 15 findings changed detector id and fingerprint, one for one, with their baseline
+//! entries (the finding `id` stays):
+//! `r0-corpus/ws-d10-self-mod` 1 and `r0-corpus/ws-d5-modifyall` 14 (their tables have no `keys`
+//! section). No finding was added or lost, every stable id is the same, and every other fixture's
+//! record is byte-identical.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.
