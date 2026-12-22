@@ -117,13 +117,15 @@ usage() {
     exit 2
 }
 
-# `--ssh-rc <file> <ssh args>` (internal): git push's ssh (GIT_SSH_COMMAND), its
+# `--ssh-rc <file> <s> <ssh args>` (internal): git push's ssh (GIT_SSH_COMMAND), its
 # exit code kept in <file>: git itself exits 128 for an unreachable host, ssh 255.
-if [[ "${1:-}" == --ssh-rc && $# -ge 2 ]]; then
-    rc_file=$2
-    shift 2
+# ⟨TLS-394⟩ ssh gets the push's time limit (<s> seconds) itself: the push's own `timeout
+# --foreground` ends git only.
+if [[ "${1:-}" == --ssh-rc && $# -ge 3 ]]; then
+    rc_file=$2 ssh_s=$3
+    shift 3
     rc=0
-    "${ssh_cmd[@]}" "$@" || rc=$?
+    timeout --foreground -k 10 "$ssh_s" "${ssh_cmd[@]}" "$@" || rc=$?
     echo "$rc" >"$rc_file"
     exit "$rc"
 fi
@@ -326,8 +328,10 @@ deadline=$((SECONDS + cap))
 capped() { (($1 == 124 || $1 == 137)) && ((SECONDS >= deadline)); }
 
 # The one ref, never a tag (push.followTags off), no hook (a pre-push hook could
-# hold the lane). No pipe and no --foreground: on the deadline `timeout` ends its
-# whole process group (git, its ssh), and nothing waits on a pipe they hold.
+# hold the lane). ⟨TLS-394⟩ --foreground, as the run's: it keeps git and its ssh in
+# ci-steps' process group, so a group kill reaches them. Without it they lived on until the
+# deadline and held the laptop's push lock. On the deadline `timeout` ends git, and
+# --ssh-rc's own one ends ssh. No pipe: nothing waits on one they hold.
 # Absolute: git may run the ssh command from the checkout's top, not from here.
 # ⟨TLS-322⟩ The second address only when the first push's ssh ended with 255 (no
 # connection, or it was lost): the same commit to the same ref twice changes nothing.
@@ -336,14 +340,15 @@ for i in 0 1; do
     host=${hosts[i]} out="$tmp/push$i"
     left=$((deadline - SECONDS))
     ((left > 0)) || unavailable 75 "no end within $cap s (the push)"
-    GIT_SSH_COMMAND="$(printf '%q --ssh-rc %q' "$(realpath "$0")" "$out-rc")" \
-        timeout -k 10 "$left" git -c core.hooksPath=/dev/null -c push.followTags=false \
+    GIT_SSH_COMMAND="$(printf '%q --ssh-rc %q %q' "$(realpath "$0")" "$out-rc" "$left")" \
+        timeout --foreground -k 10 "$left" git -c core.hooksPath=/dev/null -c push.followTags=false \
         push --no-follow-tags --quiet "$host:$path" "$sha:refs/gate/$sha" >"$out" 2>&1
     prc=$?
     cat "$out" >&2
     ((prc != 0)) || break
-    ! capped "$prc" || unavailable 75 "no end within $cap s (the push)"
     src="$(cat "$out-rc" 2>/dev/null)" || src=""
+    # ⟨TLS-394⟩ Either limit can end first: ssh's makes git exit 128.
+    ! { capped "$prc" || capped "${src:-0}"; } || unavailable 75 "no end within $cap s (the push)"
     [[ "$src" == 255 ]] || break
 done
 if ((prc != 0)); then

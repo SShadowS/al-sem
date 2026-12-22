@@ -94,7 +94,14 @@
 #             It proves `ci-steps all` on that tree with that grammar, not cdo-gate.
 #   push      only with --push: `scripts/merge-and-push landing/<name>` from the
 #             main checkout (it trusts that record, so it gates nothing again).
-#             Without --push it prints that command.
+#             Without --push it prints that command. ⟨TLS-461⟩ Once it has started, a
+#             HUP, INT or TERM to land is only noted, on both paths: the push ends by
+#             itself, its verdict is written, and only then are the CDO slot and the
+#             locks let go. land then says STOPPED (master has the landing) or FAIL,
+#             and exits 129, 130 or 143. A failed or killed push also says whether
+#             origin's and local master have the landing, read then (a push cut off by a
+#             signal: read again 10 s later, and it can still arrive after that). To end
+#             a push that hangs, kill land's whole process group.
 #
 # ⟨TLS-299⟩ A real run (not --dry-run) refuses at start unless the gate worktree,
 # LAND_GRAMMAR and the main checkout are the ones the operator's designation file
@@ -124,7 +131,9 @@
 #   dispatch  `gh workflow run ci.yml --ref landing/<name> -f grammar_ref=<the
 #             grammar commit> -f land_id=<this run's id>` (a dispatch has no
 #             paths filter). ci.yml names such a run `land <id>`: only a run of
-#             that exact name for <landed> is this landing's.
+#             that exact name for <landed> is this landing's. ⟨TLS-428⟩ When gh
+#             answers but shows no such run LAND_GH_LOST_S after the dispatch, land
+#             warns once and waits on: GitHub can start a run late.
 #   then one loop: the CDO slot (in the background), the mem-wait and cdo-gate
 #             on this side; on the other, every LAND_GH_POLL_S this landing's run
 #             for exactly <landed> (two of them stop the landing; a run someone
@@ -193,7 +202,7 @@
 # slot; default: no limit), TREE_SITTER_AL_PATH (the shared grammar clone;
 # default <worktree>/tree-sitter-al), LAND_GRAMMAR (land's own grammar checkout;
 # default /work/.al-sem/land-grammar), for --gh-ci LAND_GH_TIMEOUT_S (3600),
-# LAND_GH_POLL_S (30), LAND_GH_ERR_S (300), LAND_CDO_STOP_S (60) and
+# LAND_GH_POLL_S (30), LAND_GH_ERR_S (300), LAND_GH_LOST_S (180), LAND_CDO_STOP_S (60) and
 # LAND_GH_CALL_S (120: one gh call or push of landing/*),
 # CDO_SLOT_OWNER (the slot's owner label; default "land") and scripts/cdo-slot's
 # own CDO_SLOT_DIR / CDO_SLOT_MEM_MIN_GB.
@@ -379,10 +388,13 @@ mem_timeout="${LAND_MEM_TIMEOUT_S:-1800}"
 gh_timeout="${LAND_GH_TIMEOUT_S:-3600}"
 gh_poll="${LAND_GH_POLL_S:-30}"
 gh_err_s="${LAND_GH_ERR_S:-300}"
+# ⟨TLS-428⟩ How long after the dispatch a run of ours may be missing before land says so
+# (a normal one starts within seconds).
+gh_lost_s="${LAND_GH_LOST_S:-180}"
 cdo_stop_s="${LAND_CDO_STOP_S:-60}"
 call_s="${LAND_GH_CALL_S:-120}"
 for v in LAND_GH_TIMEOUT_S:"$gh_timeout" LAND_GH_POLL_S:"$gh_poll" LAND_GH_ERR_S:"$gh_err_s" \
-    LAND_CDO_STOP_S:"$cdo_stop_s" LAND_GH_CALL_S:"$call_s"; do
+    LAND_GH_LOST_S:"$gh_lost_s" LAND_CDO_STOP_S:"$cdo_stop_s" LAND_GH_CALL_S:"$call_s"; do
     [[ "${v#*:}" =~ ^[1-9][0-9]{0,5}$ ]] || bad_usage "${v%%:*} '${v#*:}': whole seconds, at least 1, no leading zero"
 done
 # cdo-gate parses its workspace as an argument: `--help` or `--layout` there
@@ -1620,7 +1632,7 @@ if ((gh_ci)); then
     ) 7>&- 8>&- 9>&- &
     acq_pid=$(pid_from "$run/slot.pid") || fail slot "the slot acquire did not start"
 
-    local_state=slot mem_said=0 gh_next=0 gh_err_since="" gh_deadline=$((gh_start + gh_timeout))
+    local_state=slot mem_said=0 gh_next=0 gh_late_said=0 gh_err_since="" gh_deadline=$((gh_start + gh_timeout))
     awake_start
     while :; do
         awake_read
@@ -1710,6 +1722,13 @@ if ((gh_ci)); then
                     n=$(wc -w <<<"$gh_ids")
                     ((n <= 1)) || fail gh-ci "$n runs \"$gh_title\" for ${landed:0:8} ($(echo $gh_ids)): none is judged"
                     gh_run=$gh_ids
+                    # ⟨TLS-428⟩ GitHub can start a run late (5, 22 and 35 min seen): until then
+                    # it has no name and no jobs. Said once, and waited for. Never dispatched
+                    # again: both runs would get our name, and two stop the landing.
+                    if ((n == 0 && !gh_late_said && SECONDS - gh_start >= gh_lost_s)); then
+                        gh_late_said=1
+                        echo "land: WARNING: GitHub shows no run \"$gh_title\" $((SECONDS - gh_start)) s after the dispatch${gh_other:+ (seen: $gh_other)}. It can start late (up to about 35 minutes seen); land waits for it until $gh_timeout s after the dispatch. Look it up: gh run list --workflow ci.yml --branch $landing --event workflow_dispatch"
+                    fi
                 else
                     ok=0
                 fi
@@ -1930,20 +1949,73 @@ fi
 # gate or a refusal. Checked right before the push; refused here instead, said plainly.
 [[ "$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$grammar" ]] \
     || die "FAIL before push: $d_main/tree-sitter-al moved off ${grammar:0:8} (the grammar the gates built) during the gates; nothing pushed ($landing kept): land again on the new grammar"
+# ⟨TLS-461⟩ has_landing <commit or ref>: whether it holds this landing. "NOT KNOWN" when
+# that can't be read, never a guess.
+has_landing() {
+    local rc=2
+    [[ -z "$1" ]] || { G merge-base --is-ancestor "$landed" "$1" 2>/dev/null && rc=0; } || rc=$?
+    case "$rc" in
+        0) echo "has the landing" ;;
+        1) echo "does not have the landing" ;;
+        *) echo "NOT KNOWN to have the landing or not (it can't be read)" ;;
+    esac
+}
 start=$SECONDS
-mark push start
 rc=0
+# ⟨TLS-461⟩ From here a signal is only noted. bash runs these traps when the push has ended.
+# Until now the local path had none: land died at once, let the CDO slot go, and the push
+# went on and could still move master.
+sig="" stop_why=""
+trap 'stop_why="land got HUP"; sig=129' HUP
+trap 'stop_why="land got INT"; sig=130' INT
+trap 'stop_why="land got TERM"; sig=143' TERM
+mark push start
+# From the push to land's end nothing may stop land before it has said where master is: not a
+# helper the same signal killed (`mark`'s jq), and not a closed terminal or pipe (`trap :`, not
+# `trap ''`, which the push would inherit).
+set +e
+trap : PIPE
 # MERGE_EXPECT_MASTER: merge-and-push refuses if master moved after the last
 # recheck (it would merge into a tree no gate saw). ⟨TLS-228, sol code r1⟩
 # MERGE_WARM_GRAMMAR: the detached speed-check warm-up outlives the land lock,
 # so it builds from the shared clone (at the same commit, as far as anyone
 # knows), never from LAND_GRAMMAR, which the next land may re-point under it.
-(cd "$main" && MERGE_EXPECT_MASTER="$master" MERGE_EXPECT_SOURCE="$landed" MERGE_WARM_GRAMMAR="$grammar_shared" \
-    scripts/merge-and-push ${owner_yes:+"$owner_yes"} "$landing") \
-    >"$run/push.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
+# ($sig is asked in the subshell: a signal noted before it started stops the push.)
+(
+    [[ -z "$sig" ]] || { echo "merge-and-push: not started: $stop_why first"; exit 1; }
+    cd "$main" && MERGE_EXPECT_MASTER="$master" MERGE_EXPECT_SOURCE="$landed" MERGE_WARM_GRAMMAR="$grammar_shared" \
+        scripts/merge-and-push ${owner_yes:+"$owner_yes"} "$landing"
+) >"$run/push.log" 2>&1 7>&- 8>&- 9>&- || rc=$?
 verdict push "$rc" "$start"
-((rc == 0)) || die "FAIL at push: see $run/push.log
-$(grep '^merge-and-push:' "$run/push.log" | tail -n 1)"
+if ((rc != 0)); then
+    read_published
+    on_origin=$(has_landing "$pub") cut_off=""
+    # A signal ended the push (above 128), or git's own push failed, as when the connection
+    # broke. What it had sent can still move origin's master.
+    if ((rc > 128)) || grep -q '^merge-and-push: git push origin master failed' "$run/push.log"; then
+        [[ "$on_origin" == "has the landing" ]] || {
+            sleep 10 7>&- 8>&- 9>&-
+            read_published
+            on_origin=$(has_landing "$pub")
+        }
+        [[ "$on_origin" == "has the landing" ]] \
+            || cut_off="; a push that was cut off can still arrive: read origin's master again before you land anew"
+    fi
+    on_local=$(has_landing refs/heads/master)
+    # (Empty: a second signal to the group ended the subshell that read it.)
+    why="at $(date -u +%TZ) origin's master ${on_origin:-NOT KNOWN}, local master ${on_local:-NOT KNOWN}$cut_off"
+    echo "push${stop_why:+ stopped:$stop_why}: $why" >>"$run/verdict"
+    echo "land: FAIL at push${stop_why:+ ($stop_why)}: see $run/push.log
+$(grep '^merge-and-push:' "$run/push.log" | tail -n 1)
+land: $why" >&2
+    exit "${sig:-1}"
+fi
+if [[ -n "$sig" ]]; then
+    # merge-and-push's exit 0 is its word that origin's master moved.
+    echo "push done, then stopped:$stop_why" >>"$run/verdict"
+    echo "land: STOPPED ($stop_why) after the push: $landing LANDED on master (the landed worktrees' target/ is not reclaimed)" >&2
+    exit "$sig"
+fi
 # ⟨TLS-229⟩ Landed: delete each landed branch's worktree target/ (build output
 # only; a worktree with a live process inside keeps it). Best effort: a failure
 # warns and never fails the landing, which is already on master. ⟨TLS-246⟩ The
@@ -1956,3 +2028,4 @@ else
     echo "land: warning: reclaiming the landed worktrees' target/ failed (the landing stands): see $run/reclaim.log"
 fi
 echo "land: PASS$no_speed_note$yes_note$proven_note: $landing landed on master$ci_note"
+exit 0 # landed, whether or not anyone could still read that line

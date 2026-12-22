@@ -89,6 +89,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Impact bases and dependency IR caches from before this version are built again (summary schema
   29, IR cache format 13).
 
+### Fixed (TLS-461: a stopped landing says whether master moved)
+
+- **A stop signal sent to `scripts/land` while it pushes to master no longer hides the push.** On
+  the local path land used to end at once and give up its CDO slot while the push went on and could
+  still move master; with `--gh-ci` the push finished but its `push` line was missing. Now land
+  waits for the push to end, always writes that line, and then exits with the signal's code (129,
+  130 or 143) and says whether the landing is on master. A push that fails or is killed also says
+  whether origin's and the local master have the landing, as read at that moment. After a push that
+  a signal or a broken connection cut off, land reads origin again 10 seconds later, and warns that
+  the push can still arrive.
+
+### Changed (TLS-428: land says when GitHub starts a run late)
+
+- `scripts/land --gh-ci` prints one warning when GitHub shows no run for this landing 3 minutes
+  after the dispatch (`LAND_GH_LOST_S`): the runs it did see, how late a run can start (up to about
+  35 minutes seen), and the command to look it up. It waits on as before and dispatches nothing
+  more, because two runs for one landing stop it.
+
+### Fixed (TLS-394: stopping a gate during its push leaves nothing behind)
+
+- Killing the process group of a gate run now also ends the `git push` to the gate container and its
+  ssh. They used to live on until the time limit (up to an hour) and hold the container's push lock,
+  so others had to wait. The time limit still ends a push that hangs, its ssh included.
+
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 
 - `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with
