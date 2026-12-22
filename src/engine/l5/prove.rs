@@ -251,7 +251,9 @@ pub(crate) struct EventsRaised {
 
 impl EventsRaised {
     /// `table events of its record operations, 2 event publications, 1
-    /// page opened`.
+    /// page opened (what a user then does on it is not followed)`: a page run
+    /// reaches what opening the page runs, not its actions, validations and
+    /// record changes, nor the subscribers of their events (ENG-837).
     fn words(&self) -> String {
         use crate::engine::l5::routine_rollup::plural;
         let mut parts = Vec::new();
@@ -273,7 +275,11 @@ impl EventsRaised {
             ));
         }
         if self.pages > 0 {
-            parts.push(format!("{} opened", plural(self.pages, "page", "pages")));
+            parts.push(format!(
+                "{} opened (what a user then does on {} is not followed)",
+                plural(self.pages, "page", "pages"),
+                if self.pages == 1 { "it" } else { "them" }
+            ));
         }
         parts.join(", ")
     }
@@ -292,7 +298,22 @@ impl ProveObligations {
             None
         }
     }
+
+    /// The JSON `assumptions` of the answer: [`Self::assumption`], and
+    /// [`PAGE_USER_ACTIONS`] exactly where the text says it
+    /// ([`EventsRaised::words`]). Empty when it assumes nothing.
+    fn assumption_labels(&self) -> Vec<&'static str> {
+        let page =
+            self.relies_on_loaded_subscribers && self.events_raised.is_some_and(|e| e.pages > 0);
+        self.assumption()
+            .into_iter()
+            .chain(page.then_some(PAGE_USER_ACTIONS))
+            .collect()
+    }
 }
+
+/// The answer follows what opening a page runs, not what a user then does on it.
+const PAGE_USER_ACTIONS: &str = "page-user-actions-not-followed";
 
 /// Effects that raise an event any app may subscribe to: an explicit event
 /// publication, and opening a page (the platform page events). Table events
@@ -1542,8 +1563,9 @@ pub(crate) fn table_answer_value(table: &str, a: &TableAnswer) -> serde_json::Va
         "evidence": r.evidence.as_ref().map_or(0, Vec::len),
         "blockedBy": r.blocked_by.as_ref().map_or_else(Vec::new, |b| b.iter().map(blocker_to_value).collect()),
     });
-    if let Some(label) = r.obligations.assumption() {
-        v["assumptions"] = serde_json::json!([label]);
+    let labels = r.obligations.assumption_labels();
+    if !labels.is_empty() {
+        v["assumptions"] = serde_json::json!(labels);
     }
     v
 }
@@ -2617,8 +2639,9 @@ pub fn project_prove_document(args: ProveDocumentArgs<'_>) -> String {
     // G24/G29: the label a KB needs for an answer that holds only in a world
     // beyond the open one.
     let o = &prove_result.obligations;
-    if let Some(label) = o.assumption() {
-        result_obj.insert("assumptions".into(), serde_json::json!([label]));
+    let labels = o.assumption_labels();
+    if !labels.is_empty() {
+        result_obj.insert("assumptions".into(), serde_json::json!(labels));
     }
     // r3 E2 (additive): the publishers whose loaded subscribers keep a value
     // the evidence (or the answer) rests on, with the subscribers considered.

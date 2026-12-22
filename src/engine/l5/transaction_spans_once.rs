@@ -184,6 +184,17 @@ fn edge_clause(e: &CombinedEdge, r: &ModelRoutine, inputs: &SpanInputs<'_>) -> O
                 Some(_) => None,
             }
         }
+        // ENG-837: a page run raises its open and its close event once (a subscriber of both is two
+        // edges at one site: `site-multi-edge`); every other platform event may be raised again.
+        // One page shown by two parts raises both twice, which is not seen here: ENG-867.
+        "platform-event"
+            if e.event_id
+                .as_deref()
+                .and_then(crate::program::model::events::PageRunStep::of_event)
+                .is_some_and(|s| !s.is_repeated_event()) =>
+        {
+            None
+        }
         k => Some(format!("edge-kind:{k}")),
     }
 }

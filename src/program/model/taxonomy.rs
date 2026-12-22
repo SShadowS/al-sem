@@ -24,7 +24,8 @@ pub enum DispatchKind {
     /// `GetDefaultRoundingPrecision`'s subscribers): keyed by the call's own call-site and
     /// operation ids, the event in `CallEdge::table_event`. Followed like a call (cone, solver,
     /// touches, digest tree), but passes none of the call's arguments (readers that bind a call
-    /// site's arguments to its targets skip it).
+    /// site's arguments to its targets skip it). ENG-837: also a page run → a subscriber of a
+    /// page event it raises (`OnOpenPageEvent`), beside the run's own trigger edges.
     PlatformEvent,
     /// ENG-691: a `[Test]` routine → a handler its `[HandlerFunctions]` names: keyed by a
     /// synthetic site (`<test id>#handler#<name>@<row's first line>`), never a call site.

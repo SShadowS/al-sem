@@ -72,6 +72,7 @@ use crate::engine::l5::pending_writes::{
 };
 use crate::engine::l5::reverse_call_graph::ReverseCallGraph;
 use crate::program::body::features::{PCallSite, PCallee};
+use crate::program::model::events::PageRunStep;
 use crate::program::model::projection::ArmRows;
 use crate::program::model::workspace::ModelRoutine;
 use crate::program::str_pool::SharedStr;
@@ -692,8 +693,8 @@ fn backward_cone(
                 .map(|r| {
                     caller_site.map_or(r, |s| inputs.arms.row_for(caller.from.as_str(), s, r))
                 });
-            // ENG-691: a builtin's platform-event subscriber shares the builtin's call site but
-            // takes none of its arguments: no call to substitute through (its requirements on
+            // ENG-691: a platform-event subscriber (a builtin's, or a page run's) shares the call
+            // site but takes none of its arguments: no call to substitute through (its requirements on
             // its own parameters do not carry; the site's own guards still apply below).
             let cs = caller
                 .callsite_id
@@ -1150,6 +1151,8 @@ struct SpanInputs<'a> {
     ignore: Option<&'a IgnoreZone<'a>>,
     /// ENG-854: what may stop an explicit seed's own Commit.
     explicit: &'a ExplicitScope<'a>,
+    /// [`crate::program::model::events::extended_pages`].
+    extended_pages: &'a HashMap<&'a str, &'a str>,
     /// ENG-830: `once::self_reach` per seed.
     self_reach: &'a std::cell::RefCell<HashMap<String, bool>>,
 }
@@ -1177,7 +1180,8 @@ fn run_phase(e: &CombinedEdge) -> Option<u8> {
                 _ => PHASE_AFTER_WRITE,
             },
         ),
-        // ENG-691: a builtin's platform event: its subscribers all run inside the call, in no
+        // ENG-691: a builtin's platform event (a page run's order is `PageRunStep`'s, read in
+        // `add_dispatch_siblings`): its subscribers all run inside the call, in no
         // order the engine knows, siblings as an event's are (no write of the call to order
         // against). A test's handlers are no dispatch of one site: `None`.
         "event-dispatch" | "platform-event" => Some(PHASE_AFTER_WRITE),
@@ -1217,10 +1221,38 @@ fn add_dispatch_siblings<'a>(
     // several events (`FieldRef.SetFilter` on a field of unknown type: `MakeTextFilter` OR
     // `MakeDateFilter`), alternatives of which only one runs, so their subscribers are no
     // siblings. Every other dispatch groups per site, as before.
+    // ENG-837: a page run raises ALL its events, and runs its triggers beside them: they group
+    // by the site, in the page's own order ([`PageRunStep`]). (Two triggers of one run are no
+    // siblings yet: ENG-867.)
+    let page_event = |e: &CombinedEdge| {
+        e.kind == "platform-event"
+            && e.event_id
+                .as_deref()
+                .is_some_and(|id| crate::program::model::events::page_event_name(id).is_some())
+    };
+    let page_runs: BTreeSet<Option<&str>> = out
+        .iter()
+        .filter(|e| page_event(e))
+        .map(|e| edge_site(e))
+        .collect();
+    let run_trigger = |e: &CombinedEdge| run_phase(e).is_none();
+    let step = |e: &'a CombinedEdge| -> Option<PageRunStep<'a>> {
+        if page_event(e) {
+            return e.event_id.as_deref().and_then(PageRunStep::of_event);
+        }
+        let t = inputs.routine_by_id.get(e.to.as_str())?;
+        run_trigger(e)
+            .then(|| PageRunStep::of_trigger(&t.object_id, &t.name, inputs.extended_pages))
+    };
     let mut groups: SiblingGroups<'_, 'a> = BTreeMap::new();
     for &e in out {
-        if let Some(ph) = run_phase(e) {
-            let event = (e.kind == "platform-event")
+        let phase = run_phase(e).or_else(|| {
+            page_runs
+                .contains(&edge_site(e))
+                .then_some(PHASE_AFTER_WRITE)
+        });
+        if let Some(ph) = phase {
+            let event = (e.kind == "platform-event" && !page_event(e))
                 .then_some(e.event_id.as_deref())
                 .flatten();
             groups
@@ -1233,7 +1265,19 @@ fn add_dispatch_siblings<'a>(
         for &(e, ph) in group {
             let latest_member_after = group
                 .iter()
-                .filter(|(e2, _)| e2.to != e.to && visited.contains(&e2.to))
+                // One subscriber of two of the page's events is its own sibling.
+                .filter(|(e2, _)| {
+                    e2.to != e.to || (page_event(e) && page_event(e2) && e2.event_id != e.event_id)
+                })
+                .filter(|(e2, _)| visited.contains(&e2.to))
+                .filter(|(e2, _)| !(run_trigger(e) && run_trigger(e2)))
+                .filter(|(e2, _)| {
+                    every_phase
+                        || match (step(e), step(e2)) {
+                            (Some(a), Some(b)) => a.may_precede(&b),
+                            _ => true,
+                        }
+                })
                 .map(|&(_, ph2)| ph2)
                 .max();
             let Some(member_ph) = latest_member_after.filter(|&m| every_phase || ph <= m) else {
@@ -1316,8 +1360,8 @@ fn site_callees<'a>(inputs: &SpanInputs<'a>, from: &str, cs_id: &str) -> SiteCal
             .get(from)
             .map_or(&[][..], Vec::as_slice)
             .iter()
-            // ENG-691: a builtin's platform-event subscriber shares the builtin's call-site id
-            // but takes none of its arguments: no callee of the site.
+            // ENG-691: a platform-event subscriber (a builtin's, or a page run's) shares the
+            // call-site id but takes none of its arguments: no callee of the site.
             .filter(|e| e.kind != "platform-event")
             .filter(|e| e.callsite_id.as_deref().or(e.operation_id.as_deref()) == Some(cs_id))
             .map(|e| e.to.as_str())
@@ -1509,6 +1553,7 @@ pub(crate) fn compute_transaction_spans(
         unknown_facts,
         None,
         &CommitDeclarers::default(),
+        &HashMap::new(),
     )
 }
 
@@ -1527,6 +1572,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
     unknown_facts: Option<&crate::engine::l5::pending_writes::UnknownFacts>,
     site_gaps: Option<&SiteGaps<'_>>,
     commit_declarers: &CommitDeclarers,
+    extended_pages: &HashMap<&str, &str>,
 ) -> Vec<TransactionSpan> {
     let mut spans: Vec<TransactionSpan> = Vec::new();
 
@@ -1661,6 +1707,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
         typed_callees: &typed_callees,
         open_ops: unknown_facts.map(|f| &f.open_ops),
         self_reach: &self_reach_cache,
+        extended_pages,
         ignore: ignore_zone.as_ref(),
         explicit: &explicit,
     };
@@ -2338,6 +2385,7 @@ mod tests {
                 None,
                 given.then_some(&gaps),
                 &CommitDeclarers::default(),
+                &HashMap::new(),
             );
             assert_eq!(spans.len(), 1, "one span");
             spans[0].coverage_complete
@@ -2521,6 +2569,7 @@ mod tests {
             unknown,
             Some(&gaps),
             &CommitDeclarers::default(),
+            &HashMap::new(),
         );
         assert_eq!(spans.len(), 1, "one span");
         assert!(

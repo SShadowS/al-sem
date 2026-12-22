@@ -878,7 +878,8 @@ pub enum SnapshotGraphEdge {
         edge_id: String,
     },
     /// ENG-691: a builtin call raising a platform codeunit's event (`Round(x)` raises
-    /// `UI Helper Triggers.GetDefaultRoundingPrecision`) that `to` subscribes to. `callsite_id`
+    /// `UI Helper Triggers.GetDefaultRoundingPrecision`) that `to` subscribes to, or (ENG-837) a
+    /// page run raising one of its page's events (`OnOpenPageEvent`). `callsite_id`
     /// is the raising call's site, where the call's guards are read (`literal_reach`); the
     /// identity (`operation_id`) is that same id. The generic [`Self::edge_callsite_id`] is
     /// `None` for it: the subscriber is no callee of the call (the resolution ledger and the

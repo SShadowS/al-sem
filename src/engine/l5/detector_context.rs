@@ -2118,6 +2118,7 @@ pub(crate) fn harvest_detector_artifacts(
                 Some(&site_gaps),
                 // ENG-850, ENG-854: what `[CommitBehavior]` does to the spans' Commits.
                 &commit_declarers_of(resolved, dep_routine_ids, &graph),
+                &crate::program::model::events::extended_pages(&ws.objects),
             )
         } else {
             Vec::new()

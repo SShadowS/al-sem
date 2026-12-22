@@ -85,6 +85,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call IS kept (ENG-851, older than this change); the snapshot (diff, fingerprint) composed with
   no dependency calls (ENG-846, older than this change).
 
+### Fixed (ENG-837: a page run raises the page's platform events)
+
+- Opening a page raises its platform page events, so the event's subscribers run. The engine
+  gave a subscriber no edge from the routine that opens the page, so `query touches` could say
+  `no` about a write in an `OnOpenPageEvent` subscriber. A page run (`Page.Run(Page::X)`,
+  `P.RunModal()`, `Page.Run(0, Rec)`) now has a `PlatformEvent` edge beside its run edge, to
+  the subscribed ones of `OnOpenPageEvent`, `OnAfterGetRecordEvent`,
+  `OnAfterGetCurrRecordEvent`, `OnNewRecordEvent`, `OnQueryClosePageEvent` and
+  `OnClosePageEvent`, on the page and on each page it shows as a part, whether or not the page
+  declares the trigger, also where the run is read as a value without parentheses
+  (`if P.RunModal = Action::OK then`; such a run also keeps its parts' triggers now). An event is
+  as certain as the trigger it follows: the three whose trigger may not run
+  (`OnAfterGetRecordEvent`, `OnAfterGetCurrRecordEvent`, `OnNewRecordEvent`) are marked
+  `MayRaise`. **Measured on the BC 28.4 Linux sidecar, not confirmed on
+  Windows** (ENG-868). A `Visible = false` part raised none there; the insert, modify, delete
+  and validate events were not raised by opening a page, and action events (which a user
+  starts) were not measured. A test's `TestPage` open is ENG-399.
+- A write in a page's trigger can be pending in a subscriber of its events, and the other way
+  round: the transaction spans (d9, d50) and the checked-run search of `prove` count them as
+  running at one site, in the page's own order (on one page the open trigger, a page
+  extension's too, comes before the open event, and both before the close). That a write of the
+  open is still pending at the close was measured on the BC 28.4 sidecar with a test handler that
+  closes the page; not yet in a real client. An event raised again (`OnAfterGetRecordEvent`)
+  enters its subscriber with what the subscriber itself wrote the last time. `commit-between`
+  answers `unknown` where a subscriber may run more than once in one run of the page
+  (`OnQueryClosePageEvent`, or one subscriber of two of its events); one page shown by two parts
+  still counts as opened once, and d50 does not use the order where the check is in the
+  subscriber of an event that is raised again (ENG-867). `callers-have-pending-writes` follows a page event to
+  its subscribers.
+- What a user then does on the page (an action, a validation, a record change) stays outside the
+  run, its triggers and its events' subscribers alike. `prove` now says so where a `no` rests on
+  the loaded subscribers: `1 page opened (what a user then does on it is not followed)`, and the
+  JSON's `assumptions` carries `page-user-actions-not-followed` beside `loaded-subscribers`.
+- `alsem graph` writes the new edges as `via: "platformEvent"`, from the opener; the schema does
+  not change. The impact disk cache's entry version is 6.
+- Four of the pinned baseline workspace's rendering goldens (new blobs in the private store,
+  their lines in `tests/cli-output-goldens/cdo.manifest`) and the two frozen L4 digests are
+  re-minted. The texts move only in their event counts; in the digests, routines that open a
+  subscribed page gain the subscriber's read, and none loses an effect.
+
 ### Fixed (ENG-828: a page run reaches the triggers of the pages it shows as parts)
 
 - Opening a page also opens each page it shows as a `part`, and runs the part's lifecycle

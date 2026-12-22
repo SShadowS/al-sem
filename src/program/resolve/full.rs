@@ -117,7 +117,8 @@ pub enum ObligationId {
         span: CanonicalSpan,
         callee_fp: u64,
     },
-    /// ENG-691: the platform events a builtin call raises ([`EdgeKind::PlatformEvent`]): the
+    /// ENG-691: the platform events a builtin call raises, and (ENG-837) the page events a page
+    /// run raises ([`EdgeKind::PlatformEvent`]): the
     /// same `(caller, span, callee_fp)` as the builtin's own `CallSite` obligation, kept apart so
     /// the site has one obligation per edge. Only a call some loaded app subscribes to the event
     /// of has one.
@@ -667,6 +668,8 @@ impl SiteFacts {
         self.request_page_may_cancel = false;
         if let Some(r) = self.rare.as_deref_mut() {
             r.run_target = None;
+            r.part_triggers.clear();
+            r.part_hosts.clear();
             r.run_trigger_excluded.clear();
             r.dataset_run = None;
             r.validate_field = None;
@@ -2282,6 +2285,9 @@ fn resolve_call_site_obligation(
     // table's platform-event publishers, `resolve_table_events`); every other
     // arm leaves it empty.
     table_events_out: &mut Vec<Route>,
+    // ENG-837: a page run's arm fills the routes of the site's `PlatformEvent` edge (the
+    // events the run and its parts raise, `page_part_triggers`); every other leaves it empty.
+    page_events_out: &mut Vec<Route>,
     // ENG-691: the record-op arm sets it for the platform's `SetFilter` (a record operation, so
     // its edge carries no `Record::setfilter` catalog route): `Some(table)`, the receiver's
     // table when known, for the site's `PlatformEvent` edge. Every other site leaves `None`.
@@ -2737,6 +2743,7 @@ fn resolve_call_site_obligation(
                                 graph,
                                 index,
                                 surface,
+                                page_events_out,
                             );
                     }
                     if facts_out.starts_object == crate::program::resolve::dataset::ObjectStart::Yes
@@ -2920,7 +2927,11 @@ fn resolve_call_site_obligation(
                 }
                 facts_out.rare_mut().part_triggers =
                     crate::program::resolve::resolver::page_part_triggers(
-                        &shown, graph, index, surface,
+                        &shown,
+                        graph,
+                        index,
+                        surface,
+                        page_events_out,
                     );
                 // A table with no lookup page: the platform shows a page of its
                 // own, which runs no AL code (`program_calls`' empty run). ENG-593: a
@@ -3027,6 +3038,7 @@ fn resolve_call_site_obligation(
                             graph,
                             index,
                             surface,
+                            page_events_out,
                         );
                 }
                 if shape == DispatchShape::Multicast
@@ -3650,6 +3662,7 @@ pub(crate) fn resolve_file_obligations(
                     .or(with_member.as_ref())
                     .unwrap_or(&site.shape);
                 let mut table_events: Vec<Route> = Vec::new();
+                let mut page_events: Vec<Route> = Vec::new();
                 let mut setfilter: Option<Option<ObjectNodeId>> = None;
                 let (kind, shape, completeness, routes, finding) = resolve_call_site_obligation(
                     site_shape,
@@ -3670,6 +3683,7 @@ pub(crate) fn resolve_file_obligations(
                     &mut facts,
                     &pf.text,
                     &mut table_events,
+                    &mut page_events,
                     &mut setfilter,
                 );
                 // B6: what the platform does with the run object's dataset.
@@ -3857,7 +3871,11 @@ pub(crate) fn resolve_file_obligations(
                             RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
                         )
                     });
-                    if !parenless_undecided && !user_reading {
+                    // ENG-837: `if P.RunModal = Action::OK then` runs the page, also one with no
+                    // trigger of its own: its events and its parts' triggers run.
+                    let page_run =
+                        !page_events.is_empty() || !facts.rare().part_triggers.is_empty();
+                    if !parenless_undecided && !user_reading && !page_run {
                         continue;
                     }
                 }
@@ -4016,7 +4034,7 @@ pub(crate) fn resolve_file_obligations(
                 }
                 // ENG-691: the platform events the builtin raises, to its subscribed publishers
                 // (its own edge below).
-                let platform_events = platform_event_routes(
+                let mut platform_events = platform_event_routes(
                     &routes,
                     // The platform's `SetFilter`, still a record operation after the
                     // undecided / `with` / field-or-operation readings above.
@@ -4032,6 +4050,12 @@ pub(crate) fn resolve_file_obligations(
                     graph,
                     index,
                 );
+                // ENG-837: the page events the run raises, while the site still is the run (an
+                // undecided, `with` or field-or-operation reading above made it one unresolved
+                // call, `Exact`). A page run binds no builtin that raises an event.
+                if shape == DispatchShape::Multicast {
+                    platform_events.append(&mut page_events);
+                }
                 // G30: the codeunit variables passed to a routine's interface
                 // parameters (`interface_holder::close_holder_sites` reads them).
                 if let [route] = routes.as_slice()
@@ -11195,6 +11219,262 @@ page 50002 Pg
             "a source-bearing dep must never be reported opaque: {:?}",
             fc.opaque_apps
         );
+    }
+}
+
+/// ENG-837: the platform page events a page run raises, as the site's `PlatformEvent` edge.
+#[cfg(test)]
+mod eng837_tests {
+    use super::*;
+
+    /// Page `name` with `body` between its braces.
+    fn page(id: u32, name: &str, body: &str) -> String {
+        format!("page {id} \"{name}\"\n{{\n    SourceTable = T;\n{body}}}\n")
+    }
+
+    fn layout(parts: &str) -> String {
+        format!("    layout {{ area(Content) {{ {parts} }} }}\n")
+    }
+
+    /// A subscriber to each of `events` of page `page`.
+    fn subscribers(id: u32, page: &str, events: &[&str]) -> String {
+        let subs: String = events
+            .iter()
+            .map(|e| {
+                format!(
+                    "    [EventSubscriber(ObjectType::Page, Page::\"{page}\", '{e}', '', false, false)]\n    \
+                     local procedure Sub{e}()\n    begin\n    end;\n"
+                )
+            })
+            .collect();
+        format!("codeunit {id} \"Subs {id}\"\n{{\n{subs}}}\n")
+    }
+
+    const RUN_EVENTS: [&str; 6] = [
+        "OnOpenPageEvent",
+        "OnAfterGetRecordEvent",
+        "OnAfterGetCurrRecordEvent",
+        "OnNewRecordEvent",
+        "OnQueryClosePageEvent",
+        "OnClosePageEvent",
+    ];
+
+    /// The program of a workspace of `sources` and table `T`, whose lookup page is `lookup`.
+    fn build(lookup: &str, sources: &[String]) -> (ProgramContext, ProgramReport) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"id":"83783783-0000-4000-8000-000000000837","name":"W837","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        let table = format!(
+            "table 50100 T\n{{\n    {lookup}\n    fields {{ field(1; K; Integer) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n}}\n"
+        );
+        std::fs::write(dir.path().join("T.al"), table).unwrap();
+        for (i, s) in sources.iter().enumerate() {
+            std::fs::write(dir.path().join(format!("S{i}.al")), s).unwrap();
+        }
+        let inputs = WorkspaceInputs::read(dir.path(), &Default::default());
+        let (ctx, report, _) = build_program_with_coverage(&inputs).unwrap();
+        assert!(report.coverage.missing.is_empty() && report.coverage.extra.is_empty());
+        (ctx, report)
+    }
+
+    /// The `PlatformEvent` routes of routine `go`: `Page::event` and the conditions, sorted.
+    fn events_of_go(lookup: &str, sources: &[String]) -> Vec<(String, Vec<Condition>)> {
+        let (ctx, report) = build(lookup, sources);
+        let mut out: Vec<_> = report
+            .edges
+            .iter()
+            .filter(|ce| ce.edge.kind == EdgeKind::PlatformEvent && ce.edge.from.name_lc == "go")
+            .flat_map(|ce| ce.edge.routes.iter())
+            .map(|r| {
+                let RouteTarget::Routine(id) = &r.target else {
+                    panic!("a routine: {r:?}")
+                };
+                let page = &ctx.graph.object(&id.object).expect("the page").name;
+                (format!("{page}::{}", id.name_lc), r.conditions.clone())
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn go(vars: &str, stmt: &str) -> String {
+        format!(
+            "codeunit 50190 Opener\n{{\n    procedure Go()\n    var\n        Rec: Record T;\n{vars}    begin\n        {stmt}\n    end;\n}}\n"
+        )
+    }
+
+    fn names(e: &[(String, Vec<Condition>)]) -> Vec<&str> {
+        e.iter().map(|(n, _)| n.as_str()).collect()
+    }
+
+    /// Every form of a run raises the six events on a page that declares no trigger; an event
+    /// whose trigger may not run only may. A user's event (record change, validate, action) is none.
+    ///
+    /// Discrimination (2026-12-22): the certainty dropped -> `MayRaise` missing; a user event
+    /// raised too -> one row more; the form without parentheses not read as a run -> its row is
+    /// empty. Each restored, it passes.
+    #[test]
+    fn every_run_form_raises_the_pages_events() {
+        let mut all = RUN_EVENTS.to_vec();
+        all.extend([
+            "OnInsertRecordEvent",
+            "OnModifyRecordEvent",
+            "OnDeleteRecordEvent",
+            "OnBeforeValidateEvent",
+            "OnAfterValidateEvent",
+            "OnBeforeActionEvent",
+            "OnAfterActionEvent",
+        ]);
+        let may = vec![Condition::MayRaise];
+        let expected: Vec<(String, Vec<Condition>)> = [
+            ("X::onaftergetcurrrecordevent", may.clone()),
+            ("X::onaftergetrecordevent", may.clone()),
+            ("X::onclosepageevent", vec![]),
+            ("X::onnewrecordevent", may),
+            ("X::onopenpageevent", vec![]),
+            ("X::onqueryclosepageevent", vec![]),
+        ]
+        .map(|(n, c)| (n.to_string(), c))
+        .to_vec();
+        for (vars, stmt) in [
+            ("", "Page.Run(Page::X);"),
+            ("", "Page.RunModal(Page::X, Rec);"),
+            ("        P: Page X;\n", "P.Run();"),
+            ("        P: Page X;\n", "P.RunModal();"),
+            ("", "Page.Run(0, Rec);"),
+            ("", "Page.RunModal(0, Rec);"),
+            // Read as a value, without parentheses: still the run.
+            ("        P: Page X;\n", "if P.RunModal = Action::OK then;"),
+        ] {
+            let got = events_of_go(
+                "LookupPageId = X;",
+                &[
+                    page(50101, "X", ""),
+                    subscribers(50110, "X", &all),
+                    go(vars, stmt),
+                ],
+            );
+            assert_eq!(got, expected, "{stmt}");
+        }
+    }
+
+    /// A visible part's page raises its events, declared trigger or not, and so does a part
+    /// whose `Visible` is an expression; a `Visible = false` part raises none.
+    ///
+    /// Discrimination (2026-12-22): the hidden test dropped -> the hidden part raises. Each
+    /// restored, it passes.
+    #[test]
+    fn a_part_raises_its_events_unless_it_is_hidden() {
+        let parts = layout(
+            "part(A; Shown) { } part(B; Hidden) { Visible = false; } part(C; Expr) { Visible = ShowIt; }",
+        );
+        let got = events_of_go(
+            "",
+            &[
+                page(
+                    50101,
+                    "Host",
+                    &format!("{parts}    var\n        ShowIt: Boolean;\n"),
+                ),
+                page(50102, "Shown", ""),
+                page(50103, "Hidden", ""),
+                page(50104, "Expr", ""),
+                subscribers(50110, "Shown", &["OnOpenPageEvent"]),
+                subscribers(50111, "Hidden", &["OnOpenPageEvent"]),
+                subscribers(50112, "Expr", &["OnOpenPageEvent"]),
+                go("", "Page.Run(Page::Host);"),
+            ],
+        );
+        assert_eq!(
+            names(&got),
+            ["Expr::onopenpageevent", "Shown::onopenpageevent"]
+        );
+    }
+
+    /// Two lookup pages (a table extension names a second): each raises its events, also when
+    /// only the first declares a trigger.
+    ///
+    /// Discrimination (2026-12-22): no page events raised -> both lookups are empty. Restored,
+    /// it passes.
+    #[test]
+    fn each_lookup_page_raises_its_events() {
+        let got = events_of_go(
+            "LookupPageId = A;",
+            &[
+                page(
+                    50101,
+                    "A",
+                    "    trigger OnOpenPage()\n    begin\n    end;\n",
+                ),
+                page(50102, "B", ""),
+                "tableextension 50103 TX extends T\n{\n    LookupPageId = B;\n}\n".to_string(),
+                subscribers(50110, "A", &["OnOpenPageEvent"]),
+                subscribers(50111, "B", &["OnOpenPageEvent"]),
+                go("", "Page.Run(0, Rec);"),
+            ],
+        );
+        assert_eq!(names(&got), ["A::onopenpageevent", "B::onopenpageevent"]);
+    }
+
+    /// A `Page.Run` the engine cannot bind (inside a `with`) is one unresolved call: it keeps no
+    /// part triggers either. The bound run is the control.
+    ///
+    /// Discrimination (2026-12-22): the clearing dropped -> 1 part trigger. Each restored, it
+    /// passes.
+    #[test]
+    fn an_unbound_run_keeps_no_part_triggers() {
+        let part_triggers = |stmt: &str| -> usize {
+            let (_, report) = build(
+                "",
+                &[
+                    page(50101, "Host", &layout("part(A; Shown) { }")),
+                    page(
+                        50102,
+                        "Shown",
+                        "    trigger OnOpenPage()\n    begin\n    end;\n",
+                    ),
+                    go("", stmt),
+                ],
+            );
+            report
+                .site_facts
+                .values()
+                .map(|f| f.rare().part_triggers.len())
+                .sum()
+        };
+        assert_eq!(part_triggers("Page.Run(Page::Host);"), 1);
+        assert_eq!(part_triggers("with Rec do Page.Run(Page::Host);"), 0);
+    }
+
+    /// No run, no event: a page's own `Run` with a parameter, and a `Page.Run` the engine cannot
+    /// bind (inside a `with`). The control in the same shape raises it.
+    ///
+    /// Discrimination (2026-12-22): the events filled for every call shape -> the other call
+    /// raises them. Each restored, it passes.
+    #[test]
+    fn a_call_that_is_not_the_run_raises_nothing() {
+        let own = "    procedure Run(N: Integer)\n    begin\n    end;\n";
+        let sources = |vars: &str, stmt: &str| {
+            vec![
+                page(50101, "X", own),
+                subscribers(50110, "X", &["OnOpenPageEvent"]),
+                go(vars, stmt),
+            ]
+        };
+        let var = "        P: Page X;\n";
+        assert_eq!(
+            names(&events_of_go("", &sources(var, "P.RunModal();"))),
+            ["X::onopenpageevent"]
+        );
+        assert!(events_of_go("", &sources(var, "P.Run(1);")).is_empty());
+        assert_eq!(
+            names(&events_of_go("", &sources("", "Page.Run(Page::X);"))),
+            ["X::onopenpageevent"]
+        );
+        assert!(events_of_go("", &sources("", "with Rec do Page.Run(Page::X);")).is_empty());
     }
 }
 
