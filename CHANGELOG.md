@@ -55,6 +55,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `land_waits_for_the_land_lock` (its local drop killed only the group's leader) and
   remote_gate's `hold_build_lock` (a `Reap` with no group of its own; two tests). Tests only.
 
+### Changed (ENG-804: d10 knows the key a routine sets itself before its loop)
+
+- `d10-self-modifying-loop` said "the engine cannot see which key the loop walks (the caller sets
+  it)" for every loop over a parameter, a global or the implicit `Rec`, even when the routine
+  itself runs `Reset` or `SetCurrentKey` on the record first. It now reads the key when one such
+  call comes before the loop on every path. A write to a field outside the walked key and the
+  primary key is then quiet; a write to one of theirs still fires, and says which field.
+- The key stays unknown, and the finding stays, when anything may change the order, or move a row,
+  between that call and the loop's last pass:
+  - code that may reach the record: a procedure of the same object, a single-instance codeunit
+    (also through other procedures), or code the engine does not see. The triggers and subscribers
+    that a write runs count too, the routine's own writes included. In a loop nested in another,
+    code after the inner loop counts, since it runs before the inner loop's next pass;
+  - a called procedure, at any depth, that writes to the loop's table: it may move the row the
+    loop stands on (reporting that as its own finding is ENG-808);
+  - an order set in one branch only, or only inside the loop;
+  - a codeunit's own global, which a subscriber in that codeunit may change.
+- The direction of the walk (used where another variable changes the loop's row, ENG-727) is known
+  after a `Reset` on every path, or the routine's own `Ascending(..)`, under the same rule for
+  calls. `SetCurrentKey` alone does not make it known: it keeps the direction the caller set.
+- **Confirmed on Linux, Windows pending** (BC 28.4 container, server 28.0.54946): `Reset` gives
+  the primary key in ascending order, also after `SetCurrentKey` and `Ascending(false)`;
+  `SetCurrentKey` keeps an earlier `Ascending(false)`; a procedure given the record by `var`, a
+  procedure of the same codeunit with no argument, and a single-instance codeunit's subscriber to
+  another table's `Modify` each change the order the loop then walks. ENG-870 compares them with
+  a Windows run.
+- On its own this mostly gives more exact reasons. Measured on a private workspace (two workspaces),
+  both scopes: no finding is added or removed, and every other detector is identical. The loops
+  there that set their own order also run code the engine does not see (calls made by dependency
+  code, or subscribers to another app's tables), so their key stays unknown; the finding now gives
+  that reason instead of "the caller sets it".
+- Follow-up cards: findings whose key stays unknown move to an opt-in id (ENG-833), and that id's
+  root causes, the callers of a local procedure among them, are ENG-834.
+
 ### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
 
 - land listed each branch's changed files through a process substitution and then ran
@@ -319,8 +353,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scopes, against the master commit this branch is built on: every finding is byte-identical and
   the fingerprint files are equal. The `GetTable` loops seen there pass their
   RecordRef on to a procedure that raises an event with it, so they correctly stay "key unknown".
-  ENG-861 brings them back: a per-procedure fact "may write through this RecordRef parameter",
-  over read callees and loaded subscribers.
+  ENG-861 (a per-procedure fact "may write through this RecordRef parameter") would not clear
+  them: any app may subscribe to that event.
 
 ### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
 
