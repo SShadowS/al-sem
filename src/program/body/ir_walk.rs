@@ -4371,8 +4371,7 @@ pub fn ir_record_variables(
         if !is_record_type_str(ty) {
             continue;
         }
-        let is_temp = ty.to_ascii_lowercase().contains("temporary");
-        let temp_state = if is_temp {
+        let temp_state = if p.temporary {
             ts_known(true)
         } else if p.by_ref {
             ts_param_dependent(i as u32)
@@ -4404,7 +4403,7 @@ pub fn ir_record_variables(
             id: format!("{}/rv/{}", routine_id, name.fold_identifier()).into(),
             name: name.to_string(),
             table_name: parse_record_table_name(ty),
-            temp_state: ts_known(ty.to_ascii_lowercase().contains("temporary")),
+            temp_state: ts_known(routine.return_temporary()),
             is_parameter: false,
             parameter_index: None,
             scope: None,

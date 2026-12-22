@@ -4277,7 +4277,7 @@ fn lower_routine<'t>(
     // hidden/inlined directly onto `node`. Fall back to that child when the direct
     // field is absent, so a controladdin/interface procedure's declared return
     // type is captured with the same fidelity as an ordinary procedure's.
-    let return_type = arm_field(FieldName::ReturnType)
+    let return_node = arm_field(FieldName::ReturnType)
         .or_else(|| {
             node.named_children()
                 .find(|c| c.kind() == RawKind::InterfaceProcedureSuffix)
@@ -4288,8 +4288,8 @@ fn lower_routine<'t>(
                 .iter()
                 .copied()
                 .find(|c| c.kind() == RawKind::TypeSpecification)
-        })
-        .map(|n| crate::ir::shared_type_text(n.text(source).trim()));
+        });
+    let return_type = return_node.map(|n| crate::ir::shared_type_text(n.text(source).trim()));
 
     // Named-return-value binding (T3, receiver-closure-and-arg-increments plan):
     // `procedure X() Ret: Record Y` — grammar's `_procedure_named_return` sets BOTH
@@ -4409,6 +4409,8 @@ fn lower_routine<'t>(
         enclosing_member,
         in_dataset_modify_context,
         rare: crate::ir::RoutineRare {
+            return_temporary: return_name.is_some()
+                && return_node.is_some_and(|n| contains_kind(n, RawKind::TemporaryKeyword)),
             return_name,
             dataitem_source_table,
             preproc_context,
@@ -4622,13 +4624,12 @@ fn lower_param(node: RawNode, source: &str) -> Param {
         .field(FieldName::Name)
         .map(|n| ident_text(n, source))
         .unwrap_or_default();
-    let ty = node
-        .field(FieldName::Type)
-        .map(|n| crate::ir::shared_type_text(n.text(source).trim()));
+    let type_node = node.field(FieldName::Type);
     Param {
         name,
         by_ref,
-        ty,
+        ty: type_node.map(|n| crate::ir::shared_type_text(n.text(source).trim())),
+        temporary: type_node.is_some_and(|n| contains_kind(n, RawKind::TemporaryKeyword)),
         origin: origin_of(node),
     }
 }
@@ -13209,6 +13210,41 @@ codeunit 50100 C
             "issues: {:?}",
             af.issues
         );
+    }
+
+    /// ENG-970: a parameter and a named return value are temporary by the keyword, in every
+    /// place the grammar puts their type; a table's name never makes them so.
+    #[test]
+    fn the_keyword_makes_a_parameter_or_return_value_temporary() {
+        for (ty, want) in [
+            ("Record T temporary", true),
+            ("Record \"T\"TEMPORARY", true),
+            ("Record A.B.T temporary", true),
+            ("Record 18 temporary", true),
+            ("Record Temporary temporary", true),
+            ("Record Temporary", false),
+            ("Record /* c */ Temporary", false),
+            ("Record \"My temporary table\"", false),
+            ("Record \"Temporary\"", false),
+        ] {
+            let src = format!(
+                "codeunit 50100 C\n{{\n    procedure P(A: {ty}; var B: array[2] of {ty}) Ret: {ty}\n    begin\n    end;\n
+    procedure Q(\n#if X\n        C: {ty}\n#endif\n    )\n#if X\n    Ret: {ty}\n#else\n    Ret: {ty}\n#endif\n    begin\n    end;\n
+    procedure R() Ret:\n#if X\n    {ty}\n#else\n    {ty}\n#endif\n    begin\n    end;\n
+    procedure S(): {ty}\n    begin\n    end;\n}}\n"
+            );
+            let af = parse(&src);
+            let rs = &af.objects[0].routines;
+            let params: Vec<bool> = rs
+                .iter()
+                .flat_map(|r| &r.params)
+                .map(|p| p.temporary)
+                .collect();
+            assert_eq!(params, [want; 3], "{ty}");
+            let returns: Vec<bool> = rs.iter().map(|r| r.return_temporary()).collect();
+            // `S` names no return value.
+            assert_eq!(returns, [want, want, want, false], "{ty}");
+        }
     }
 
     /// Grammar 5.0.0 #35: a return clause chosen per `#if` arm. Both forms read one

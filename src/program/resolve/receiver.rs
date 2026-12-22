@@ -4596,12 +4596,14 @@ mod tests {
                 Param {
                     name: "CuParam".into(),
                     by_ref: false,
+                    temporary: false,
                     ty: Some("Codeunit \"MyCodeunit\"".into()),
                     origin: o.clone(),
                 },
                 Param {
                     name: "CuNumParam".into(),
                     by_ref: false,
+                    temporary: false,
                     ty: Some("Codeunit 50100".into()),
                     origin: o.clone(),
                 },
@@ -5219,12 +5221,14 @@ mod tests {
                 Param {
                     name: "ById".into(),
                     by_ref: false,
+                    temporary: false,
                     ty: Some("Record 18".into()),
                     origin: o.clone(),
                 },
                 Param {
                     name: "ByQuotedName".into(),
                     by_ref: false,
+                    temporary: false,
                     ty: Some("Record \"18\"".into()),
                     origin: o.clone(),
                 },
@@ -5369,12 +5373,14 @@ mod tests {
                 Param {
                     name: "ById".into(),
                     by_ref: false,
+                    temporary: false,
                     ty: Some(format!("{keyword} 80").into()),
                     origin: o.clone(),
                 },
                 Param {
                     name: "ByQuotedName".into(),
                     by_ref: false,
+                    temporary: false,
                     ty: Some(format!("{keyword} \"80\"").into()),
                     origin: o.clone(),
                 },
@@ -10702,6 +10708,7 @@ codeunit 50100 "C"
         routine.params.push(Param {
             name: "Ret".to_string(),
             by_ref: false,
+            temporary: false,
             ty: Some("Record SalesHeader".into()),
             origin: test_origin(),
         });
@@ -10762,12 +10769,14 @@ codeunit 50100 "C"
         routine.params.push(Param {
             name: "X".to_string(),
             by_ref: false,
+            temporary: false,
             ty: Some("Integer".into()),
             origin: test_origin(),
         });
         routine.params.push(Param {
             name: "X".to_string(),
             by_ref: false,
+            temporary: false,
             ty: Some("Text".into()),
             origin: test_origin(),
         });

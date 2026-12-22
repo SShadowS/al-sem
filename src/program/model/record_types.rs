@@ -403,7 +403,7 @@ pub fn resolve_routine_record_types(
         // An array of records: its element type (ENG-12, L36). An element of a
         // `temporary` array is temporary; otherwise its state stays unknown.
         if let Some(element) = crate::record_ops::array_element_type(decl)
-            && strip_trailing_temporary(element).len() != element.trim_end().len()
+            && crate::program::model::workspace::declares_temporary(element)
         {
             op.temp_state
                 .set(Some(crate::program::body::scope::ts_known(true)));

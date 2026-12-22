@@ -66,6 +66,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New module `engine::l5::commit_paths` (one backward breadth-first search from every
   `Commit()` at once; ties go by call-site order, the same under any thread count).
 
+### Fixed (ENG-970: a physical table with "temporary" in its name)
+
+- **A parameter or a named return value of such a table counted as a temporary record**, for
+  example `var Line: Record "Temporary Import Line"`. The engine looked for the word in the type's
+  text, the table's name included. A write through that parameter then read as in-memory: detectors
+  left it out or lowered it, and `prove`, `explain`, `digest` and `query effects` did not count it as
+  a write to a physical table. Now only the `temporary` keyword counts, as the parser delivers it.
+- The same for a table named `Temporary`, without quotes: an array of its records, a base object's
+  `protected var` used in an extension, and a record passed to a table event whose subscriber leaves
+  when the record is temporary. And a call from a compiled package now finds a routine whose
+  parameter's table is named `Temporary` or has the word on its own inside a quoted name, for
+  example `"My temporary table"`. No id changes.
+- Impact bases and dependency IR caches from before this version are built again (summary schema
+  29, IR cache format 13).
+
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 
 - `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with

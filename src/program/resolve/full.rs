@@ -2646,19 +2646,13 @@ fn resolve_call_site_obligation(
                                 table: Some(table_node.id.clone()),
                                 // A protected var's declaration says whether it
                                 // is temporary; a call's result does not.
-                                // The trailing modifier only, never a word of a
-                                // quoted table name (`Record "A temporary B"`).
+                                // The keyword only, never a word of a table's
+                                // name (`Record "A temporary B"`, `Record Temporary`).
                                 // ENG-663: a base dataitem's `UseTemporary` (unknown when
                                 // its declarations disagree).
                                 temporary: inherited
                                     .as_deref()
-                                    .map(|ty| {
-                                        crate::program::resolve::receiver::strip_trailing_temporary(
-                                            ty,
-                                        )
-                                        .len()
-                                            != ty.trim_end().len()
-                                    })
+                                    .map(crate::program::model::workspace::declares_temporary)
                                     .or(base_dataitem.flatten()),
                                 triggers,
                                 table_events:

@@ -14,4 +14,5 @@ mod temp_state_promotion;
 mod temp_state_recordref;
 mod temp_state_shadowing;
 mod temp_state_substitution;
+mod temp_state_table_name;
 mod temp_state_tabletype;
