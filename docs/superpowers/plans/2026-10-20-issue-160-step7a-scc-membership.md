@@ -298,7 +298,7 @@ Spec §5.8 (T8), A7a.2. Depends on Task 3.
   (single-app): ` (T8 prints one per universe, its `scc-set oracle on CDO ({mode}): …`
   format) and
   `test result: ok. 1 passed`, with the same three `grep -q` as spec §8 Part 1. Required:
-  `recursive_members_emitted == 714` cross-app; the line's classes and wall recorded in
+  `recursive_members_emitted` matches the recorded cross-app value; the line's classes and wall recorded in
   the ledger (spec §5.8: T8's cost goes into the numbers file).
 - [ ] **Step 2: Proof** (spec §5.8): the T3 Break 2 (skip own entries) on the CDO run →
   record red or green. If green on CDO, use the T1 break, and record the null result as a

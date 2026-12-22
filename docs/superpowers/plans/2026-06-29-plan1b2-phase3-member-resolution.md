@@ -19,7 +19,7 @@
 - **Member catalog:** `member_builtin_disposition(kind, method_lc) -> Option<Disposition{Builtin|FlowsType}>` (`member_builtins.rs:263-332`), 57 `ReceiverBuiltinKind`s. Authoritative source = `tools/gen-al-builtins/out/member_builtins.json` (97 type→methods entries). Clean-room: fresh catalog sources membership from that JSON, owns its disposition logic.
 - **L3 member-edge dispatch kinds** (`receiver_type.rs`): `dispatch_object`/`dispatch_record`(non-builtin) → `DispatchKind::Method`; `dispatch_framework`/`dispatch_record`(catalog) → `DispatchKind::Builtin`; `<CU>.Run` → `CodeunitRun`. **Gate in-scope** = fresh `CalleeShape::Member` sites vs L3 edges from a `PCallee::Member` origin with `dispatch_kind ∈ {method, builtin, codeunit-run}`.
 - **NOT Member-scope:** record-op calls (SetRange/FindSet/etc. on records) are `CalleeShape::RecordOp` → implicit-trigger (Phase 1/2). Member-scope Record calls = `Rec.UserDefinedProcedure()` (table procedures), not record-op builtins.
-- **The 3397 `missing_site`** (Phase-2 deferred Member sites) breakdown estimate: Record table-procedures ~1500-2000 (the mass); Codeunit-var member calls ~800-1200; framework ~300-500; CurrPage compound ~100-200.
+- **The `missing_site`** (Phase-2 deferred Member sites) breakdown estimate, largest first: Record table-procedures (about half, the mass); Codeunit-var member calls; framework; CurrPage compound (a few percent).
 
 ## Global Constraints
 
@@ -109,7 +109,7 @@ git commit -m "feat(resolve): receiver-type lattice + Phase-A inference (Phase 3
 
 ---
 
-### Task 2: Framework/catalog member dispatch (lowest-risk, ~300-500 sites)
+### Task 2: Framework/catalog member dispatch (lowest-risk)
 
 **Files:**
 - Create: `src/program/resolve/member_catalog.rs`
@@ -135,7 +135,7 @@ git commit -m "feat(resolve): member-builtin catalog + Framework/RecordRef dispa
 
 ---
 
-### Task 3: Object dispatch — Codeunit/Page/Report/SelfObject (~800-1200 sites)
+### Task 3: Object dispatch — Codeunit/Page/Report/SelfObject
 
 **Files:**
 - Modify: `src/program/resolve/resolver.rs`
@@ -150,7 +150,7 @@ git commit -m "feat(resolve): member-builtin catalog + Framework/RecordRef dispa
 
 ---
 
-### Task 4: Record dispatch — table procedures (the mass, ~1500-2000 sites)
+### Task 4: Record dispatch — table procedures (the mass)
 
 **Files:**
 - Modify: `src/program/resolve/resolver.rs`
@@ -181,7 +181,7 @@ git commit -m "feat(resolve): member-builtin catalog + Framework/RecordRef dispa
 - [ ] **Step 1: Write the failing CDO gate test.**
 - [ ] **Step 2: Run to verify it fails.**
 - [ ] **Step 3: Implement** the Member-site harness path + bucketing. Run WITH `CDO_WS`; INVESTIGATE any `regression_unexplained`/`evidence_overclaim` > 0 (a receiver-inference gap, a dispatch precedence miss, a wrong evidence/witness) — fix, don't relax/hide. Categorize residual `missing_site` (Interface→Phase-4, table-None→Record-table-unresolved, compound→deferred). Adjudicate any new `divergence`.
-- [ ] **Step 4: Run WITH CDO_WS** — print breakdown; confirm body ran; asserts pass; Member `missing_site` substantially below the Phase-2 3397.
+- [ ] **Step 4: Run WITH CDO_WS** — print breakdown; confirm body ran; asserts pass; Member `missing_site` substantially below the Phase-2 count.
 - [ ] **Step 5: Full gate + commit** — `feat(resolve): Phase-3 Member-resolution gate vs L3 (Phase 3 Task 5)`.
 
 ---

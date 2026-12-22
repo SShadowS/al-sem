@@ -22,8 +22,8 @@ Branch: `engine-switch/s8-phase-c`, from master `fb3f9631` (S7 merged).
   613 MiB / 6 s. Cross-app findings (`aldump --r4-findings-cross-app`) CDO ~6.0 GB /
   ~120 s, DO ~143 s.
 - Cross-app-only false positives triaged in S7 (bindings correct, detector limits):
-  d43 26 (a subscriber that replaces Base App `Send` for one channel), d35 2 (a
-  Commit on an inactive-app branch behind a UI hook), d44 2 (a write only for another
+  most in d43 (a subscriber that replaces Base App `Send` for one channel), a few in d35 (a
+  Commit on an inactive-app branch behind a UI hook) and d44 (a write only for another
   notification id).
 - A dependency's own edges reach the cone only as admitted intra-app edges;
   `CODEUNIT.Run`, triggers and cross-dependency events inside dependencies are not

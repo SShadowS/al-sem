@@ -856,7 +856,7 @@ worktrees, `WS` from `cdo_ws` in `.agent/config.json` (never written into a file
 `H` = final-panel head. A round is void when the external load exceeds 8 (load gate before each part, as
 step 9's OD-4). Runs interleave (a, d, f, s, AD, ADF, AS, U, O, a, …), never back to back of one kind. Every
 run stays in the shared 32 GiB cgroup; no other memory-heavy work runs in the slot (step 9's session shares
-it). `F` = step 6's `d` file (`CDOIssueDocument.Codeunit.al`); `F88` = step 6's `h` file set (88 roots).
+it). `F` = step 6's `d` file (`CDOIssueDocument.Codeunit.al`); `F88` = step 6's `h` file set (many roots).
 
 Jobs: `a` = `analyze $WS --format sarif` (default detectors); `d` = `digest $WS --file $F --format json`;
 `h` = `digest $WS <F88> --format json`; `f` = `fingerprint $WS --format json --out $T/f.json` (B0,
@@ -919,8 +919,8 @@ B1 as first worded (ADF < a + d) is **reported, not a bound** (decided: replaced
 | Run | Wall, median [range] | Peak (`VmHWM`) |
 |---|---|---|
 | `o` (analyze d47/d49/d51; proxy for `a`) | 16.99 s [16.93-17.04] | 3,137,828 KiB |
-| `d` digest 3 roots | 23.77 s [23.71-24.34] | 3,151,384 KiB |
-| `h` digest 88 roots | 41.39 s [41.38-41.45] | 3,510,088 KiB |
+| `d` digest, a few roots | 23.77 s [23.71-24.34] | 3,151,384 KiB |
+| `h` digest, many roots | 41.39 s [41.38-41.45] | 3,510,088 KiB |
 | policy cross-app | 27.50 s [27.49-27.84] | 8,327,444 KiB |
 | fingerprint B0 single-app (1 round) | 5.39 s | 1,471,224 KiB |
 | analyze `--single-app` (older head) | 3.7 s | 714-755 MB |

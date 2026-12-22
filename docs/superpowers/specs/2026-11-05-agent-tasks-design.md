@@ -58,7 +58,7 @@ tree), f7 (master already dropped "safety"; the installed binary is older).
 | a6 | A child light lane does not help: the MCP worker is blocked on its front end | **Accepted, second option.** Verified: `pool.rs` has one worker per engine owning an `EngineFront`; status is answered on the reader loop from snapshots (`server.rs:339-341`). r2 publishes an immutable **input descriptor** per revision into the worker's snapshot; status checks the disk against it on a checker thread in the MCP process, never on the reader loop and never through the busy front end. Refresh gets `queued/running/completed/failed`. F-3 runs status during a real heavy MCP call | §2.2 |
 | a7 | Manifest reuse does not give the promised accounting or cost | **Accepted.** Verified: `changed_paths` drops `source-dependencies`, `al-walk`, `app.json-paths`; cached mode re-hashes source dependencies. r2 returns **input categories** (also for changes with no single path), extends the manifest with per-file stat entries for source dependencies and with injected test inputs, binds the result to `checkedRevision` with start/end times and incomplete reasons, uses the real refresh classes, and fixes the `freshness: verify` description (it rebuilds when stale: `session.rs:416-421`). The cached check is benchmarked with source dependencies | §2.2-2.4, F-6 |
 | a8 | Test universes need a reproducible identity and a multi-revision protocol | **Accepted.** An immutable `TestUniverse` descriptor (test root, production root and app id, source overrides, package policy, config, consumed stamps) carried through the pool key, `session/open`, the manifest and cache keys. Answers carry a revision vector; a production-stamp mismatch is retried once, then refused with the reason | §4.3 |
-| a9 | C's fallback policy contradicts its own example; missing roots over-interpreted | **Accepted.** Output has `runFirst`, `requiredFallback` and `selectionComplete`. Root statuses `reached`, `not-loaded`, `not-in-projection`, `no-known-path`, `analysis-incomplete` stay distinct. Discovery unions workspace tests and sibling apps; a cap gives "discovery incomplete". Narrowed: hidden channels are split into ones that can add unseen test callers (they force the fallback) and platform-raised table events whose raising writes are already edges (they do not); a C1 probe classifies CDO's 47 before the rule ships | §4.4-4.6 |
+| a9 | C's fallback policy contradicts its own example; missing roots over-interpreted | **Accepted.** Output has `runFirst`, `requiredFallback` and `selectionComplete`. Root statuses `reached`, `not-loaded`, `not-in-projection`, `no-known-path`, `analysis-incomplete` stay distinct. Discovery unions workspace tests and sibling apps; a cap gives "discovery incomplete". Narrowed: hidden channels are split into ones that can add unseen test callers (they force the fallback) and platform-raised table events whose raising writes are already edges (they do not); a C1 probe classifies the baseline's hidden channels before the rule ships | §4.4-4.6 |
 | a10 | B1 cannot reuse `HunkOutsideRoutines`: a mixed hunk hides its declaration part | **Accepted.** Verified: `digest_cli.rs:800-821` emits the diagnostic only when a hunk hits no routine. B1 accounts for **every changed line**: routine body, routine signature, object-level declaration (by kind), outside any object, unmapped. One comparison tuple is resolved once and used everywhere | §8.3-8.4 |
 | a11 | B2 needs stable effect identity and per-side coverage | **Accepted.** Semantic effect keys are separate from display anchors; sites match by routine pairing plus normalized operation identity, ambiguity explicit; each side stores its coverage; "no longer observed" when the new side is incomplete; a count-preserving table swap shows. Pairing, preflight and policy are reused from the diff pipeline. Key changes: the shared diff engine gains key passes (it has none today, verified in `passes.rs`) | §10.3-10.5 |
 | a12 | Resident integration assumes capabilities the host lacks | **Accepted** as milestone **M0**, first in the order: graph-only artifact ownership, dependency order independent of `Fold`, guard enrichment from pinned inputs, needs-aware row-cache invalidation, artifact admission/eviction/cancellation, multi-universe orchestration with no nested pool waits. B2 benchmarks lazy per-root base summaries before any all-routine table | §1, §10.6 |
@@ -72,13 +72,13 @@ astra's "resident memory and latency risks" (its own numbered list):
 | # | Risk | r2 |
 |---|---|---|
 | ar1 | Measurements are not resident ones; the test-app `explain` run failed (exit 2) | **Accepted.** The failed run is no longer quoted as an explain cost; it is "a build that then failed in selector resolution" (Appendix A). Every capability has a resident measurement plan |
-| ar2 | 31,265 nodes is the pruned export | **Accepted.** R0's size is estimated from the unpruned site counts (§3.6) and measured in M0 with the construction peak |
+| ar2 | The quoted graph size is the pruned export's | **Accepted.** R0's size is estimated from the unpruned site counts (§3.6) and measured in M0 with the construction peak |
 | ar3 | No dynamic global memory scheduler; children share a fixed budget | **Accepted.** Verified: `child_budget` = min(own, total / max_children). `--max-children 2` stays (owner); no automatic raise |
 | ar4 | Multi-child orchestration can deadlock | **Accepted.** M0-6: a composite request computes the main-side part, releases the main child, then schedules the next; it never holds one child while waiting for another, and answers with a resource reason when admission is impossible |
 | ar5 | Default explain must not start test universes | **Accepted.** explain shows "discovered, not analyzed in this call" and never starts a test child |
 | ar6 | Per-root materialization is the multiplier | **Accepted** (with Fable f10): multi-source and streaming walks; no `ReverseCone` per root is kept |
 | ar7 | B2's all-routine table is unproven | **Accepted.** B2 starts with lazy per-root base summaries; the all-routine option is measured separately |
-| ar8 | "48 changed routines" compares three counts only | **Accepted.** Relabelled as a count-change census (§8.5, Appendix A) |
+| ar8 | The count of changed routines compares three counts only | **Accepted.** Relabelled as a count-change census (§8.5, Appendix A) |
 
 astra's answers to r1's open questions are folded into §13 with the owner's decisions.
 
@@ -90,14 +90,14 @@ astra's answers to r1's open questions are folded into §13 with the owner's dec
 | f2 | The ordering rule has no fact in TryFunction callers and breaks under loops | **Accepted, mechanism changed.** A no longer reads `PCallSite.order`. It reuses `pending_before`, which walks the statement tree (which TryFunction routines do have: `ir_walk.rs:2096` builds it for every body) and counts a loop's whole body. Per the owner, a TryFunction caller still blocks `no` (its write-in-try semantics are not modelled) and is printed as its own row; any caller where the tree walk falls back to the whole body is an `order-unknown` blocker | §6.3 |
 | f3 | Selecting a main-app routine in the test universe needs code; the explain measurement failed | **Accepted.** Selectors are scoped to the primary app (`digest_cli.rs:670-673`). C maps changed roots by stable id over the **test universe's sited-graph node table**, which holds dependency routines too; a miss is `not-in-projection`. The failed run is relabelled | §4.3 |
 | f4 | A source dependency is `LocalSourceApproximate`; pin edge parity too | **Accepted.** C-2b: resolved out-edges of shared routines are equal in both universes (fixture exact; CDO ratchet). The tier is printed in the scope line | §4.8 |
-| f5 | `UpdateLastUpload` has three one-hop tests the export cannot see | **Accepted** as the CDO ratchet C-9 | §4.8 |
+| f5 | `UpdateLastUpload` has one-hop tests the export cannot see | **Accepted** as the baseline ratchet C-9 | §4.8 |
 | f6 | Through-dependency tests are the same for unrelated routines | **Accepted.** Honesty line "effectively the suite's posting tests, not specific to this change" when the dependency hub's cone is over half the graph; `--tier local|dependency|all` | §4.5 |
 | f7 | Prove is already 2.3.0; the relabel missed three questions; "safety" in the instructions | **Accepted, one part already done.** New questions ship as **2.4.0**; all six existing questions are relabelled "existing effects". The word "safety": master's instructions no longer have it (`src/mcp/mod.rs:87` reads "A yes/no question about one routine (may it commit, …)"; `git log -S"safety questions"` shows wave 3b `fefcea35` removed it). The installed `~/.al-sem/bin/alsem` 2.1.1 predates that and still says "alsem_prove for yes/no safety questions"; rebuild and copy it. I-1 adds a test that no description or instruction contains "safe" | §5, I-1 |
 | f8 | D's "no new IR" is false for `by-number`; `rule` and `copy` read gated or missing facts | **Accepted.** r2 says D needs new facts for `by-number` (a RecordRef `Field(<literal>)` site) and for TransferFields' source table; the `rule` kind reads the `TestField` record operation (no message text, no `rules` assembly). The D1 probe decides whether each new fact is in v1 or the kind is printed `not searched` | §7.2-7.3 |
 | f9 | `session/check` placement and side effects | **Accepted, mechanism changed** (with a6): the check runs in the MCP process against the published descriptor; cached hashing on a checker thread, `verify` hashing on the same thread with its own deadline. The check never clears `dirty` and never counts a fresh hit | §2.2 |
 | f10 | Impact over hundreds of roots must not keep a cone per root | **Accepted.** Multi-source walk labelling the nearest root, per-root streaming summaries; R0-6 counts allocations | §3.4 |
-| f11 | Discovery facts on CDO differ from r1's example | **Accepted.** `TestFR` has an `app.json` but no `.al` file: skipped and listed. Counts: 139 files, 101 with `[Test]`, 1,860 `[Test]` lines, 1,844 test nodes loaded; the C1 probe explains the 16. The scan is cached | §4.2, C-3 |
-| f12 | Citations | **Accepted.** Fixture is `tests/fixtures/test-selection-graph`. `HunkOutsideRoutines` carries only file and lines; B1's classification is new work. No `F`/`A-S` classes. "22,790 ancestors" was the test universe's count; the mock-ups say illustrative. Explain `/4` and query 3.2.0 were right | throughout |
+| f11 | Discovery facts on the pinned baseline workspace differ from r1's example | **Accepted.** `TestFR` has an `app.json` but no `.al` file: skipped and listed. 73 % of the test app's files hold a `[Test]`, and 1 % fewer test nodes loaded than `[Test]` lines were counted; the C1 probe explains the difference. The scan is cached | §4.2, C-3 |
+| f12 | Citations | **Accepted.** Fixture is `tests/fixtures/test-selection-graph`. `HunkOutsideRoutines` carries only file and lines; B1's classification is new work. No `F`/`A-S` classes. The ancestor count was the test universe's; the mock-ups say illustrative. Explain `/4` and query 3.2.0 were right | throughout |
 | f13 | P0a not filed; #155 is a second commit hole | **Accepted.** P0a is in progress on branch `fix/commit-up-chain`; #155 (`Database.Commit()` gives no commit fact) is **P0c**. Both are hard dependencies of A and B2 | §0.2 |
 | f14 | `runs-without-ui` can read the capability `start` fact today | **Accepted.** Verified: `extract_background` records `TaskScheduler.CreateTask` (arg0) and `StartSession` (arg1) with a classified value source | §6.5 |
 | f15 | External callers include `internalsVisibleTo` friends | **Accepted.** External = public routine on a public object, or internal routine of an app with friends; `assumeNoDependents` is a separate flag from `closedWorld` | §3.5 |
@@ -118,10 +118,10 @@ spelling.
 | fixture `tests/fixtures/test-selection-acceptance` | `tests/fixtures/test-selection-graph` |
 | B1 reuses `HunkOutsideRoutines` "classified by what they touch" | It carries only file, start and end line, and only for hunks that hit no routine. Every-line accounting is new work (§8.3) |
 | prove JSON 2.3.0 for the new questions | 2.3.0 is today's version. The new questions ship as **2.4.0** |
-| "CDO's whole graph is 31,265 nodes and 78,936 edges" | That is the **pruned, collapsed export**. The unpruned sited graph is larger (§3.6) |
-| "1,844 [Test] procedures" in the test app | 1,860 `[Test]` attribute lines in source; 1,844 test nodes in the loaded graph. The output prints what was loaded; C1's probe explains the 16 |
-| "48 of the 176 changed routines changed behavior" | A **count-change census** over three counts (tables written, own commit sites, error kinds). It misses equal-count changes and other effect families |
-| "~1,000 `.al` files" (verify cost) | CDO `Cloud` has 582 `.al` files and 70 MB in 11 packages (measured with `find`/`du`) |
+| "The baseline's whole graph is 78,936 edges" | That is the **pruned, collapsed export**. The unpruned sited graph is larger (§3.6) |
+| the count of `[Test]` procedures in the test app | It counted the test nodes in the loaded graph, 1 % fewer than the `[Test]` attribute lines in source. The output prints what was loaded; C1's probe explains the difference |
+| "27 % of the changed routines changed behavior" | A **count-change census** over three counts (tables written, own commit sites, error kinds). It misses equal-count changes and other effect families |
+| the `.al` file count (verify cost) | The pinned baseline workspace has fewer `.al` files than r1 said, and 70 MB in 11 packages (measured with `find`/`du`) |
 | "Errors: a caller's earlier writes are rolled back" under any trap | A TryFunction does not roll back database changes. A checked `Codeunit.Run` runs its own transaction, which is rolled back on error |
 | §4.2 discovery would find `TestFR` | `TestFR` has no `.al` file; it is skipped |
 
@@ -430,7 +430,7 @@ change time, is missed.
 
 ### 2.6 Measurement plan (F)
 
-Cached check and `verify` check on CDO cross-app (582 `.al` files, 11 packages, 70 MB), on
+Cached check and `verify` check on CDO cross-app (11 packages, 70 MB), on
 the test universe (with the injected production source), and with one source dependency;
 each while idle and while a heavy explain runs on the same engine. Time from the status call
 to its response, and the reader loop's latency for a second request sent during the check.
@@ -514,9 +514,9 @@ Print order, "a user or a job will hit this" first: `page-action` (by caption), 
 
 ### 3.4 Many roots: multi-source and streaming walks
 
-Impact and tests ask for hundreds of roots (699 on the 94-file CDO range, measured). One
-resolved cone is about 22,452 nodes (RunReportID, workspace universe, measured), so a retained
-map per root would be about 15 million entries.
+Impact and tests can ask for hundreds of roots (measured on the wide CDO range of §8.5). One
+resolved cone is a large part of the graph (RunReportID, workspace universe, measured), so a
+retained map per root would be millions of entries.
 
 - **`walk_multi(roots, visitor)`**: one breadth-first walk from all roots at once; each state
   is labelled with its nearest root (ties by root order). It gives per-root summaries (entries
@@ -540,12 +540,12 @@ Neither flag closes unknown platform scheduling.
 
 ### 3.6 Cost
 
-The export is 31,265 nodes and 78,936 collapsed edges (pruned, measured). The sited graph is
+The export has 78,936 collapsed edges (pruned, measured). The sited graph is
 larger. From the graph's own histogram (measured, `graph-cdo.out` meta): 11,639 + 266
 workspace call edges resolved to source or conditional, and 191,084 dependency-body call edges
 resolved to source, so about 200,000 routine-to-routine call sites, plus trigger, event,
 lifecycle and test edges. **Estimate:** 250,000-350,000 sited edges at 20-24 bytes, 6-9 MB,
-plus a node table of about 40,000 nodes; build time under 300 ms. A walk over it is
+plus a node table; build time under 300 ms. A walk over it is
 milliseconds. M0's measurement settles it.
 
 R0 answers off the **published** revision's sited graph: a stale engine gives a stale cone.
@@ -568,7 +568,7 @@ Every R0 consumer prints the generation in its coverage line (F's headline is th
 ### 3.8 Measurement plan (R0)
 
 On CDO cross-app and the test universe: `walk_one` for RunReportID, IssueReminder,
-UpdateLastUpload (time, states); `walk_multi` for the 699 roots of the 94-file range (time,
+UpdateLastUpload (time, states); `walk_multi` for the roots of the wide range of §8.5 (time,
 peak); both in default and `--low-mem`, and while another heavy request runs on the same child.
 
 ### 3.9 Commits (R0)
@@ -584,8 +584,8 @@ peak); both in default and `--low-mem`, and while another heavy request runs on 
 ### 4.1 What was measured on CDO
 
 CDO keeps its tests in a sibling app, `DO-cdo-baseline/Test` ("Continia Document Output 365 -
-Test"): 139 `.al` files, 101 with `[Test]`, 1,860 `[Test]` attribute lines, 101
-`Subtype = Test` codeunits and one `Subtype = TestRunner` (Fable, measured). `TestFR` has an
+Test"): 73 % of its `.al` files hold a `[Test]`, each a `Subtype = Test` codeunit, and there is
+a `Subtype = TestRunner` (Fable, measured). `TestFR` has an
 `app.json` that depends on Cloud and no `.al` file. `FR`, `OnPrem`, `DemoApp` depend on Cloud
 and hold no test codeunit. The workspace app has no `[Test]`. So every `tests: none reach it`
 in today's outputs means "no test code loaded" (callgraph spec limit F7).
@@ -595,23 +595,23 @@ dependency, and Cloud's `.alpackages` copied in (measured, `alsem` 2.1.1):
 
 | Run | Wall | Peak RSS | Result |
 |---|---|---|---|
-| `alsem graph Cloud` | 12.4 s | 2.54 GB | 31,265 nodes, 78,936 edges (pruned export), 0 tests |
-| `alsem graph TestApp` | 13.5 s | 2.59 GB | 30,149 nodes, 1,844 test nodes; 2,267 Cloud nodes by app id, 2,100 with `sourcePath`; Cloud is `localApproximate`; primary-scoped `unknown` 4,699 (the test libraries were not in `.alpackages`) |
-| stable ids | — | — | all 2,100 shared ids equal in both graphs (`f4b69b55-…:Codeunit:6175303#83ca…` for RunReportID) |
+| `alsem graph Cloud` | 12.4 s | 2.54 GB | 78,936 edges (pruned export), 0 tests |
+| `alsem graph TestApp` | 13.5 s | 2.59 GB | 6 % of the nodes are tests; Cloud nodes by app id, 93 % of them with `sourcePath`; Cloud is `localApproximate`; primary-scoped `unknown` is high (the test libraries were not in `.alpackages`) |
+| stable ids | — | — | all shared ids equal in both graphs (`f4b69b55-…:Codeunit:6175303#83ca…` for RunReportID) |
 | `explain TestApp RunReportID` | 20.5 s | 3.12 GB | **failed, exit 2**: selectors are scoped to the primary app; a build bound only |
 
 Reverse walks over the test graph (Python over the JSONL; re-derived exactly by Fable):
 
-| Routine | Tests, resolved edges | Tests, any edge | Tests by a local path | Nearest |
+| Routine | Share of all tests, resolved edges | Share, any edge | Share by a local path | Nearest |
 |---|---|---|---|---|
-| `CDO E-Mail Handler::RunReportID` | 369 | 622 | **68 in 7 codeunits**, 3-7 hops | `CDO Combine To One PDF Tests` (3 hops) |
-| `CDO Issue Document::IssueReminder` | 369 | 622 | **0** | `CDO Setup Tests` (6 hops, through Base Application) |
-| `CDO Telemetry::UpdateLastUpload` | pruned from the export | — | 3 tests in `CDO Telemetry Tests` exist, one hop (by name) | — |
+| `CDO E-Mail Handler::RunReportID` | 20 % | 34 % | **4 %**, 3-7 hops | `CDO Combine To One PDF Tests` (3 hops) |
+| `CDO Issue Document::IssueReminder` | 20 % | 34 % | **none** | `CDO Setup Tests` (6 hops, through Base Application) |
+| `CDO Telemetry::UpdateLastUpload` | pruned from the export | — | a few tests in `CDO Telemetry Tests` exist, one hop (by name) | — |
 
 Lessons: the engine can load tests today; ranking by tier is the answer (RunReportID and
-IssueReminder reach the **same** 369/622 tests through Base Application posting, Fable f6); the
+IssueReminder reach the **same** tests through Base Application posting, Fable f6); the
 walk must not use the pruned export; and without the test libraries' symbols the test universe
-has 4,699 unknown calls, so any selection there is incomplete (§4.5).
+has many unknown calls, so any selection there is incomplete (§4.5).
 
 ### 4.2 Surface and scope discovery
 
@@ -723,7 +723,7 @@ production child builds no sited graph today (M0's lazy-graph decision). It belo
 - **`requiredFallback`**: the whole discovered suite, with the reasons. It is set when any root
   is `not-in-projection`, `not-loaded` or `analysis-incomplete`, when an `h:any` caller is in a
   cone, or when test code has unresolved calls into symbol-less libraries that could call back
-  into production code (CDO's scratch test universe: 4,699 unknown primary calls).
+  into production code (CDO's scratch test universe has many unknown primary calls).
 - **`selectionComplete`**: `true` only when `requiredFallback` is empty.
 - **Hidden channels, split** (narrowing astra a9 with code evidence). `project.rs:943-956`
   marks platform table publishers hidden even when trigger edges exist. A channel is
@@ -732,7 +732,7 @@ production child builds no sited graph today (M0's lazy-graph decision). It belo
   An `unraisedPublisher` on a table event (`OnAfterModifyEvent` …) is **platform-raised,
   covered** when every write of that table in the program is an edge into the event (the
   platform raises it only on writes, and tests run program code). Only selection-relevant
-  channels force the fallback. **C1 probe:** classify CDO's 47 hidden nodes (all
+  channels force the fallback. **C1 probe:** classify CDO's hidden nodes (all
   `unraisedPublisher`, Fable) before the rule ships; if a covered one cannot be proven covered,
   it counts as relevant.
 - **Dependency-tier sameness** (Fable f6): when a root's through-dependency tests are reached
@@ -742,20 +742,20 @@ production child builds no sited graph today (M0's lazy-graph decision). It belo
 
 ### 4.6 Output
 
-Human (mock-up; per-tier test counts and the local codeunit count are from §4.1; ids, paths
+Human (mock-up; counts are shown as `<n>`; ids, paths
 and the fallback reason are illustrative):
 
 ```
-test scope: workspace 0 [Test]; 1 test app — Continia Document Output 365 - Test (/…/Test, auto-discovered; 1,844 tests loaded; production app loaded as local source, tier localApproximate); skipped: TestFR (no source)
+test scope: workspace 0 [Test]; 1 test app — Continia Document Output 365 - Test (/…/Test, auto-discovered; <n> tests loaded; production app loaded as local source, tier localApproximate); skipped: TestFR (no source)
 revisions: production generation 12, tests generation 3 (same production bytes)
 changed: 1 routine (Codeunit CDO E-Mail Handler::RunReportID) — reached
-run first — local path, 68 tests in 7 codeunits:
-  Codeunit 70xxxx CDO Combine To One PDF Tests: 29 tests, 3 hops (first: PrintEmailAll_CombineDecision_ComesFromTheLineThatActuallySends; via CDO Combine To One PDF::Print… → CDO E-Mail Handler::SendMail → RunReportID)
-  Codeunit 70xxxx CDO Doc Print Functions Tests: 19 tests, 4 hops
-  … +5 codeunits (20 tests)
-through dependency code: 301 tests — effectively the suite's posting tests, not specific to this change
-selection complete: no — run the whole suite as well (requiredFallback): test code makes 4,699 calls that resolve nowhere (test libraries without symbols: Library Assert, Tests-TestLibraries, …); a library may call back into this code
-run first: codeunit filter 70xxxx|70xxxx|…  (the 68 local-path tests)
+run first — local path, <n> tests in <n> codeunits:
+  Codeunit <id> CDO Combine To One PDF Tests: <n> tests, <h> hops (first: PrintEmailAll_CombineDecision_ComesFromTheLineThatActuallySends; via CDO Combine To One PDF::Print… → CDO E-Mail Handler::SendMail → RunReportID)
+  Codeunit <id> CDO Doc Print Functions Tests: <n> tests, <h> hops
+  … +<n> codeunits (<n> tests)
+through dependency code: <n> tests — effectively the suite's posting tests, not specific to this change
+selection complete: no — run the whole suite as well (requiredFallback): test code makes <n> calls that resolve nowhere (test libraries without symbols: Library Assert, Tests-TestLibraries, …); a library may call back into this code
+run first: codeunit filter 70xxxx|70xxxx|…  (the local-path tests)
 this is static reachability, not coverage: a reached test may not exercise the changed lines
 ```
 
@@ -771,7 +771,7 @@ JSON schema `al-sem.tests/1`:
 {"schema": "al-sem.tests", "version": 1, "lineBase": 1,
  "scope": {"workspaceTests": 0, "discovery": "auto" | "configured" | "call" | "off",
            "discoveryComplete": true,
-           "apps": [{"name": "…", "root": "…", "appId": "…", "files": 139, "testsLoaded": 1844,
+           "apps": [{"name": "…", "root": "…", "appId": "…", "files": <n>, "testsLoaded": <n>,
                      "found": "auto", "productionTier": "localApproximate"}],
            "skipped": [{"root": "…", "reason": "no-source" | "no-test-codeunit"}]},
  "revisions": {"production": {}, "tests": []},
@@ -780,8 +780,8 @@ JSON schema `al-sem.tests/1`:
  "runFirst": [{"stableId": "…", "codeunitId": 70000, "codeunit": "…", "procedure": "…",
                "anchor": {}, "tier": "local", "class": "direct" | "event" | "dynamic",
                "hops": 3, "reaches": ["<changed stableId>"], "path": []}],
- "byTier": {"local": 68, "throughDependency": 301, "onlyOpen": 253},
- "requiredFallback": [{"reason": "unresolved-test-calls", "count": 4699, "detail": "…"}],
+ "byTier": {"local": <n>, "throughDependency": <n>, "onlyOpen": <n>},
+ "requiredFallback": [{"reason": "unresolved-test-calls", "count": <n>, "detail": "…"}],
  "selectionComplete": false,
  "hidden": [{"node": "…", "channel": "unraisedPublisher", "selectionRelevant": false}],
  "assumptions": [], "limits": []}
@@ -838,7 +838,7 @@ routine of a local-source app (closes F7 for bc-dev-mcp: it joins changed main-a
 | C-6 | A selection-relevant hidden channel sets `requiredFallback` and `selectionComplete: false`; a covered platform table event does not | treat every hidden channel alike |
 | C-7 | explain's `tests:` line distinguishes "no test code found" from "discovered, not analyzed" and never starts a test child (child count) | start the test child from explain |
 | C-8 | `alsem graph` is byte-identical when no local-source app is loaded | turn `--keep-local-sources` on always |
-| C-9 | CDO (`cdo-gate`): `alsem tests Cloud --routine "CDO Telemetry::UpdateLastUpload"` lists exactly the 3 `CDO Telemetry Tests` tests (`UpdateLastUpload_ShouldSetLastTelemetryUploadToToday`, `…_WhenNeverUploaded_…`, `…_WhenCalledMultipleTimes_…`), tier local, 1 hop | walk the pruned export |
+| C-9 | The pinned baseline workspace (`cdo-gate`): `alsem tests` with the routine `UpdateLastUpload` lists exactly its telemetry tests (`UpdateLastUpload_ShouldSetLastTelemetryUploadToToday`, `…_WhenNeverUploaded_…`, `…_WhenCalledMultipleTimes_…`), tier local, 1 hop | walk the pruned export |
 | C-10 | A production edit after the test universe was built: the answer refreshes the test side or refuses with the stamp reason; never answers with mismatched stamps | skip the stamp comparison |
 | C-11 | A root missing from the test universe's demand is `not-loaded` and sets `requiredFallback` | report it as `no-known-path` |
 | C-12 | A root reached by tests only through Base Application posting gets the sameness line | omit the line |
@@ -850,14 +850,14 @@ On CDO: the test universe cold (graph-only), warm, after a B refresh of a produc
 (the fixture's two, and on CDO a scratch copy of `Test` with a new app id) run sequentially
 and, with `--max-children 3`, side by side; an `alsem_tests` call while a heavy explain runs on
 the production child; cancellation of a cold test-universe build; peak RSS during the test
-universe's sited-graph construction. C1 also records the 16 tests between 1,860 attribute lines
-and 1,844 loaded nodes (`#if` arms, tests outside Test codeunits, parse errors).
+universe's sited-graph construction. C1 also records the tests missing between the attribute lines
+and the loaded nodes (`#if` arms, tests outside Test codeunits, parse errors).
 
 ### 4.12 Commits (C)
 
 1. `feat(tests): test universe descriptor; injected source and package roots; session/open` (C-2, C-2b).
 2. `feat(tests): scope discovery (bounded, cached, skips); explain's tests line reads it` (C-3, C-7) — explain goldens move.
-3. `probe(tests): CDO hidden channels by class; the 16 missing tests` (recorded in the commit and in this spec's Appendix).
+3. `probe(tests): CDO hidden channels by class; the missing tests` (recorded in the commit and in this spec's Appendix).
 4. `feat(tests): alsem tests, al-sem.tests/1, runFirst/requiredFallback/selectionComplete` (C-1, C-4..C-6, C-11, C-12) — new family `tests/cli-tests-goldens/`.
 5. `feat(mcp): alsem_tests through a composite request; revision vector` (C-10).
 6. `feat(graph): --keep-local-sources, meta.apps[].sourceRoot` (C-8) and the CDO ratchet C-9.
@@ -1019,7 +1019,7 @@ callers-have-pending-writes: yes — a caller may have a write pending when Code
   stopped: 3 paths at a Commit before the call; 2 at a checked Codeunit.Run (own transaction)
   commit behavior: none on the paths
   TryFunction callers: 1 (Codeunit CDO Preview::TryRender) — a COMMIT under a try function is not modelled
-coverage: generation 12; cone complete for 22,452 nodes; hidden callers 47 (first: unraisedPublisher Table "CDO File" OnAfterModifyEvent); external: RunReportID is public — apps that depend on Continia Document Output are not loaded
+coverage: generation <g>; cone complete for <n> nodes; hidden callers <n> (first: unraisedPublisher Table "CDO File" OnAfterModifyEvent); external: RunReportID is public — apps that depend on Continia Document Output are not loaded
 next: alsem_explain RunReportID lists the callers; alsem_prove RunReportID callers-intercept-errors
 ```
 
@@ -1171,11 +1171,11 @@ reads), `cdo` profile. The census counts the model's field facts by role.
 
 | # | Question | Finding | v1 decision |
 |---|---|---|---|
-| 1 | Bare field in a table / page trigger | **Not captured.** `Amount := Amount + 1` in a field's `OnValidate` gave no `PFieldAccess`; only `X.F` member forms are recorded. A bare `TestField("No.")` was a record op on `Rec` | **Added**: `ModelRoutine::implicit_field_accesses` (body walk, `IrSpine::implicit_field_accesses`): a bare identifier in an implicit-record frame (`Rec`, a `with` record) that no parameter, local, global, dataitem or procedure takes, with its access kind; a record method's field-naming argument is not one. Kept apart from `field_accesses`, so no detector input or serialized feature moves. CDO: 3,966 workspace + 18,741 dependency rows (2,478 + 15,823 name a field of the record's table), **5.3 MB** against 16.9 MB for `field_accesses` and a 2.96 GB peak build: a plain fact, no gate |
-| 2 | `FieldNo(F)` / `FieldCaption(F)` | **Captured** as call sites with every argument text (also `FieldError`, `SetAutoCalcFields`, `CopyFilter`, `GetFilter`). CDO workspace: 504 metadata calls, 177 filter readers, 15 `SetAutoCalcFields` | No new fact. New kind `metadata` (`FieldNo`, `FieldCaption`, `FieldName`, `FieldActive`): a rename or removal breaks them. `FieldError` is `rule` from its call site, not from the rules-gated fact |
-| 3 | TransferFields' argument | **Not kept** (`TransferFields` is not in `FIELD_ARGS_OPS`; no call site either) | **Added**: `ModelRecordOperation::transfer_fields_source`, read at assembly from the IR beside `modify_all_field`. CDO: 57 + 303 TransferFields, every source captured and its table resolved |
-| 4 | RecordRef `Field(<literal>)` | **Already a call site** with its argument text (Fable f8 looked for a record op); `FieldIndex(n)` too | No new fact. A literal counts only when the routine alone decides the RecordRef's table (a local, every `Open`/`GetTable` naming one table, never assigned or passed): CDO workspace 25 literal sites, 0 decided; dependency 273, 13 decided. The rest are candidates; 64 + 119 non-literal numbers are counted as "any field", never matched |
-| 5 | Dependency rows with `field_accesses` | Under `FULL` (cross-app) every dependency routine the model holds has a body: 27,808, 8,554 with field accesses (60,868 accesses). Code the workspace does not demand is not in the model at all. `--low-mem` (context server only) drops dependency syntax trees between revisions, not model rows; that the answer is the same is checked with the feature (measurement below) | The `searched` line counts bodies by role and states that undemanded dependency code is not loaded |
+| 1 | Bare field in a table / page trigger | **Not captured.** `Amount := Amount + 1` in a field's `OnValidate` gave no `PFieldAccess`; only `X.F` member forms are recorded. A bare `TestField("No.")` was a record op on `Rec` | **Added**: `ModelRoutine::implicit_field_accesses` (body walk, `IrSpine::implicit_field_accesses`): a bare identifier in an implicit-record frame (`Rec`, a `with` record) that no parameter, local, global, dataitem or procedure takes, with its access kind; a record method's field-naming argument is not one. Kept apart from `field_accesses`, so no detector input or serialized feature moves. The pinned baseline workspace: 17 % workspace, 83 % dependency rows (81 % of all name a field of the record's table), **5.3 MB** against 16.9 MB for `field_accesses` and a 2.96 GB peak build: a plain fact, no gate |
+| 2 | `FieldNo(F)` / `FieldCaption(F)` | **Captured** as call sites with every argument text (also `FieldError`, `SetAutoCalcFields`, `CopyFilter`, `GetFilter`). The baseline's own code: 72 % metadata calls, 25 % filter readers, 2 % `SetAutoCalcFields` | No new fact. New kind `metadata` (`FieldNo`, `FieldCaption`, `FieldName`, `FieldActive`): a rename or removal breaks them. `FieldError` is `rule` from its call site, not from the rules-gated fact |
+| 3 | TransferFields' argument | **Not kept** (`TransferFields` is not in `FIELD_ARGS_OPS`; no call site either) | **Added**: `ModelRecordOperation::transfer_fields_source`, read at assembly from the IR beside `modify_all_field`. The baseline: every TransferFields source captured and its table resolved |
+| 4 | RecordRef `Field(<literal>)` | **Already a call site** with its argument text (Fable f8 looked for a record op); `FieldIndex(n)` too | No new fact. A literal counts only when the routine alone decides the RecordRef's table (a local, every `Open`/`GetTable` naming one table, never assigned or passed): no literal site decided in the baseline's own code, 5 % in its dependencies. The rest are candidates; non-literal numbers are counted as "any field", never matched |
+| 5 | Dependency rows with `field_accesses` | Under `FULL` (cross-app) every dependency routine the model holds has a body; 31 % have field accesses. Code the workspace does not demand is not in the model at all. `--low-mem` (context server only) drops dependency syntax trees between revisions, not model rows; that the answer is the same is checked with the feature (measurement below) | The `searched` line counts bodies by role and states that undemanded dependency code is not loaded |
 
 Cost: the census over every fact took 278 ms on CDO (the build 22 s); `--field` scans the same
 facts for one field. The query schema is 3.2.0 on master already (output step 1b), so
@@ -1209,25 +1209,25 @@ facts for one field. The query schema is 3.2.0 on master already (output step 1b
   failed while single-app still used the solve graph). The solve graph names callers only when
   the sited graph did not build (stated as `sited-graph-not-built`); on code with no dependency
   the two agree (`field_callers_agree_with_the_reverse_walk_on_local_code`).
-  Measured on CDO, `WaitForMailLimit`: the solve graph named 967 callers, R0 names 4,827 with a
-  body in the model (local 1,030, through dependency code 2,726, only through an open site
-  1,071) and 20,242 more the model holds no body for (stated as not searched). The sited graph
-  costs ~1.5 s and 58 MB (134,385 nodes, 318,084 sites); the whole answer 15.0 s / 3.19 GB peak.
+  Measured on the pinned baseline workspace, `WaitForMailLimit`: R0 names 5.0 times the callers the solve graph named, all with a
+  body in the model (local 21 %, through dependency code 56 %, only through an open site
+  22 %), and four times as many more the model holds no body for (stated as not searched). The
+  sited graph costs ~1.5 s and 58 MB; the whole answer 15.0 s / 3.19 GB peak.
 - An answer with no site always says `unknown` ("no indexed consumer observed"): in v1 the
   declaration-level consumers are never searched, so coverage is never complete.
 
-**Measured on CDO** (`cdo` profile, cold one-shot CLI, `/usr/bin/time -v`; hand-checked
-against source): `CDO E-Mail Log` field 22 "Sent with": 4 sites — `SetCurrentKey` (Send Mail
+**Measured on the pinned baseline workspace** (`cdo` profile, cold one-shot CLI, `/usr/bin/time -v`; hand-checked
+against source): the e-mail log's field 22 "Sent with": the sites are `SetCurrentKey` (Send Mail
 Management :308), `SetRange` (:312), the implicit write in the table's `InitNewEntryCore`
 (:385), and a by-number candidate in CDN's `GetLineUnitPrice` (`RecRef.GetTable(<Variant>)`
 then `Field(22)`); the `"Sent with"::SMTP` enum values are rightly not sites, the page
 columns are the stated declaration gap. Cross-app 23.2 s / 3.14 GB peak; `--from
 WaitForMailLimit` (cone 1; callers by R0, above) 15.0 s / 3.19 GB on a quieter machine;
 `--single-app` 7.6 s / 0.74 GB.
-`CDO Merge Table Field` field 10 "Merge Table No.": 11 sites — 3 `Validate` in field
+The merge table field's field 10 "Merge Table No.": the sites are `Validate` in field
 triggers, `TestField`, the implicit read as `Field.SetRange(TableNo, "Merge Table No.")`'s
-value, implicit read/write in the XML export/import, 3 reads through `MergeTableField."Merge
-Table No."` in another table, 1 by-number candidate; the two CalcFormula uses (:86, :94) are
+value, implicit read/write in the XML export/import, reads through `MergeTableField."Merge
+Table No."` in another table, a by-number candidate; the CalcFormula uses (:86, :94) are
 the stated gap, and the other tables' same-named fields are not counted. 32.2 s / 3.11 GB.
 The build dominates; the field scan itself is the census's order (278 ms for every fact).
 `--low-mem` exists only on the context server and was not measured here.
@@ -1240,12 +1240,12 @@ and its callers (up, R0).
 
 ```
 field: Table CDO E-Mail Log (6175281) field 12 "Sent with" (Enum "CDO Sent With", Normal)
-searched: workspace bodies 582 files; dependency bodies kept under FULL (2,031 routines with field facts); not searched: dependency bodies not demanded, page/report/query/XMLport columns, CalcFormula, TableRelation (D2), by-number (no fact yet)
-consumers: 41 sites in 17 routines of 9 objects — uses: read 18, write 6 (1 also read), filter 9, validate 2, key-use 1, copy-candidate 3; on temporary records 11, persistent 27, caller-dependent 3; candidates: 2 accesses on a record of unknown table
-  Codeunit CDO E-Mail Handler: 9 sites in 3 routines (write 2, filter 3, read 4; temporary 0)
+searched: workspace bodies <n> files; dependency bodies kept under FULL (<n> routines with field facts); not searched: dependency bodies not demanded, page/report/query/XMLport columns, CalcFormula, TableRelation (D2), by-number (no fact yet)
+consumers: <n> sites in <n> routines of <n> objects — uses: read <n>, write <n> (<n> also read), filter <n>, validate <n>, key-use <n>, copy-candidate <n>; on temporary records <n>, persistent <n>, caller-dependent <n>; candidates: <n> accesses on a record of unknown table
+  Codeunit CDO E-Mail Handler: <n> sites in <n> routines (write <n>, filter <n>, read <n>; temporary <n>)
      CreateLogEntries ws:src/…:612 write, :640 filter …
-  Table CDO E-Mail Log: declared key 3 ("Sent with", "Sent Date"); SetCurrentKey in 2 routines
-  … +5 objects (all: true lists every site)
+  Table CDO E-Mail Log: declared key <k> ("Sent with", "Sent Date"); SetCurrentKey in <n> routines
+  … +<n> objects (all: true lists every site)
 ```
 
 JSON: query **3.2.0** adds `field` (identity), `fieldTouches[]` (`kind`, `uses[]`, `site`,
@@ -1365,25 +1365,25 @@ touches a global and a routine reports both.
 
 ### 8.5 Output (mock-up)
 
-Measured context (Appendix A): the range `bc3ccb18~5..bc3ccb18` (94 files) gave, on the new
-side, 699 resolved roots and 99 digest diagnostics (93 hunks outside routines, 5 unmatched
-files, 1 non-AL file). Joined with the reversed diff on the base tree: 176 roots in both, 523
-only new, 49 only in the base. A **count-change census** over three counts (tables written,
-own commit sites, error kinds) found 48 of the 176 differing; it misses equal-count changes and
+Measured context (Appendix A): the range `bc3ccb18~5..bc3ccb18` ("the wide range") gave, on the
+new side, resolved roots and digest diagnostics (94 % of them hunks outside routines, the rest
+unmatched files and a non-AL file). Joined with the reversed diff on the base tree: 24 % of the
+roots in both, 70 % only new, 7 % only in the base. A **count-change census** over three counts
+(tables written, own commit sites, error kinds) found 27 % of the shared ones differing; it misses equal-count changes and
 other effect families, so it is not a behavior delta. Everything else below is illustrative.
 
 ```
-impact of the working tree against comparison base 3ae74b8 (merge-base of origin/master 9c1e… and HEAD 51d0…); diff 94 files
-input: 699 changed routines resolved (no base given: added/deleted need a base); changed lines 12,395 = routine bodies 10,880, signatures 212, object declarations 1,190 (fields 84, keys 6, global vars 140, properties 311, actions 402, layout 247), outside objects 3, unmapped 110 (5 files not in the workspace, 1 non-AL file); untracked .al files: 0
-current effects of the 699 changed routines (no base given, so no before/after); first 20 by entries:
+impact of the working tree against comparison base 3ae74b8 (merge-base of origin/master 9c1e… and HEAD 51d0…); diff <n> files
+input: <n> changed routines resolved (no base given: added/deleted need a base); changed lines <n> = routine bodies <n>, signatures <n>, object declarations <n> (fields <n>, keys <n>, global vars <n>, properties <n>, actions <n>, layout <n>), outside objects <n>, unmapped <n> (<n> files not in the workspace, <n> non-AL file); untracked .al files: 0
+current effects of the <n> changed routines (no base given, so no before/after); first 20 by entries:
   Codeunit CDO E-Mail Handler::SendMail (ws:src/…:140): writes 3 tables (physical 2), commits 0, errors 7
-      reached from: 12 page actions (first: "Send by E-Mail" on Page CDO Posted Sales Invoices), 6 posting subscribers; 1,008 ancestors
-      tests: 29 local-path (CDO Combine To One PDF Tests, 3 hops)
-  … +679 routines (maxRoots: 50, or format json)
-deleted files: 21 (their routines need a base to resolve)
-schema: 6 key and 84 field lines changed in tables (a base gives the schema findings)
-tests: 1 test app; 412 tests reach changed routines (186 by a local path); selection complete: no (see alsem_tests); run first: 9 codeunits
-not seen: generation 12; 16 workspace gaps, 265 dependency gaps on the changed routines' cones
+      reached from: <n> page actions (first: "Send by E-Mail" on Page <page>), <n> posting subscribers; <n> ancestors
+      tests: <n> local-path (<test codeunit>, <h> hops)
+  … +<n> routines (maxRoots: 50, or format json)
+deleted files: <n> (their routines need a base to resolve)
+schema: <n> key and <n> field lines changed in tables (a base gives the schema findings)
+tests: 1 test app; <n> tests reach changed routines (<n> by a local path); selection complete: no (see alsem_tests); run first: <n> codeunits
+not seen: generation 12; <n> workspace gaps, <n> dependency gaps on the changed routines' cones
 ```
 
 JSON schema `al-sem.impact/1`: `comparison` (the tuple), `input` (buckets, diagnostics,
@@ -1410,16 +1410,16 @@ at the edges of its span) and
 | B-2 | A root's `up` equals R0's walk and explain's `callers:` (R0-3) | compute `up` from digest's crossings |
 | B-3 | `--base REV` alone resolves `comparisonBase` = merge-base; an untracked `.al` file is listed and resolved | diff against `REV` itself |
 | B-3b | A `--diff` whose post-image differs from the working tree is reported and its roots marked `positionUncertain` | trust the diff's line numbers |
-| B-8 | MCP default human ≤ 40 KiB on the CDO 94-file range with folding; full counts kept | drop the `+N` fold |
+| B-8 | MCP default human ≤ 40 KiB on the wide CDO range with folding; full counts kept | drop the `+N` fold |
 | B-10 | Tests not admittable → `tests: not computed` with the reason; the rest of the answer present | wait for the test child while holding the main one |
 
 Golden family: new `tests/cli-impact-goldens/`.
 
 ### 8.8 Measurement plan (B1)
 
-CDO 94-file range: cold, warm, after a B refresh; default and `--low-mem`; with and without
+Wide CDO range: cold, warm, after a B refresh; default and `--low-mem`; with and without
 tests (two test apps on the fixture); while another heavy request runs; cancellation mid-walk;
-peak during the 699-root `walk_multi` and the accounting.
+peak during the range's `walk_multi` and the accounting.
 
 ### 8.9 Commits (B1)
 
@@ -1472,7 +1472,7 @@ them. Re-measured on CDO with the store's counters per call, five causes, all fi
 4. **Witnesses are memoized only for reads of at most 64 roots** (`WITNESS_MEMO_MAX_ROOTS`):
    a larger read computes its entries itself and leaves the store as it found it.
 5. **Estimates are per size class** (`budget::size_class`, by the roots a request's trees,
-   raw facts, tree and witness batch cover): the observed peak of a 699-root request is no
+   raw facts, tree and witness batch cover): the observed peak of a many-root request is no
    longer the next one-routine request's estimate.
 
 ### 8.12 Impact follow-ups (fix, 2026-11-05)
@@ -1485,7 +1485,7 @@ them. Re-measured on CDO with the store's counters per call, five causes, all fi
    `LiteralPass` with the suffix trees, `FinishCx`); a dependency root is read with rule B off,
    as `root_entries` does. A served request reserves the trees for one batch and holds the
    reservation through compute. Within the memo cap the read stays whole, so a warm small ask
-   still reads its memoized witnesses. CDO 94-file range warm: refused before (4.1 GB of trees);
+   still reads its memoized witnesses. Wide CDO range warm: refused before (4.1 GB of trees);
    123 s after, window peak +0.75 GB over the 6.0 GB child, nothing evicted.
 2. **The retained floor counts only what a reclaim can evict now** (`reclaimable_bytes`: not
    pinned, held by no older snapshot). The refused range had read a floor of 3.5 GB while
@@ -1588,7 +1588,7 @@ dependency files on the route); `--low-mem`.
   `commits-on-success-path` take none in E1.
 - Two more `no` blockers than §9.3 names: `message-placeholders` (a text with `%1` that did not
   match: the value may hold the text) and `message-platform-wrapped` (a `FieldError` text). On
-  CDO `IssueReminder` has 5,278 reachable error sites, 4,454 of them with no static text, so a
+  the pinned baseline workspace 84 % of `IssueReminder`'s reachable error sites have no static text, so a
   filtered `no` is out of reach there; the `yes` side is what serves debugging.
 - Guards are shown per route site (at most 2 innermost each), so `k` in "k of n" sums over the
   route's sites. A route through a TryFunction is not marked as trapped
@@ -1660,12 +1660,12 @@ pointer to D (`alsem_query_touches table:T field:F`).
 
 ```
 impact of the working tree against comparison base 3ae74b8 …; base analyzed under the current dependency environment (packages: 11, hashes equal on both sides)
-input: 176 changed, 523 added, 49 deleted (complete inventories); …
-behavior changed in 61 of the 176 changed routines; first 20 by risk:
+input: <n> changed, <n> added, <n> deleted (complete inventories); …
+behavior changed in <n> of the <n> changed routines; first <n> by risk:
   Codeunit CDO E-Mail Handler::SendMail (ws:src/…:140): + write CDO E-Mail Log Entry Insert (physical); errors: + "Recipient %1 is blocked." ; commits 0 → 0
   Upgrade codeunit CDO Upgrade::OnUpgradePerCompany: + writes 4 tables …; - write CDO Setup Modify: no longer observed (the new side has 2 unresolved calls in its cone)
-deleted: 49 routines; 3 still have callers in the base outside the diff (first: Codeunit CDO Ver20 Convert::ConvertSetup, called from CDO Upgrade::OnUpgradePerCompany at base:…:88)
-schema: table-field-removed 1 (Table CDO Setup field 260), table-field-added 6, table-key-fields-changed 2; consumers: alsem_query_touches table:"CDO Setup" field:260
+deleted: <n> routines; <n> still have callers in the base outside the diff (first: Codeunit CDO Ver20 Convert::ConvertSetup, called from CDO Upgrade::OnUpgradePerCompany at base:…:<l>)
+schema: table-field-removed <n> (Table <table> field <id>), table-field-added <n>, table-key-fields-changed <n>; consumers: alsem_query_touches table:"<table>" field:<id>
 ```
 
 ### 10.6 How the base is built
@@ -1731,8 +1731,8 @@ Separate bounded namespace `~/.al-sem/cache/impact-base/v1/` (through `state_pat
 
 ### 10.9 Measurement plan (B2)
 
-CDO 94-file range: first impact against a new base (materialize, base child build, lazy
-summaries for 225 roots), peak of the base child and of the whole process tree (resident child
+Wide CDO range: first impact against a new base (materialize, base child build, lazy
+summaries for its roots), peak of the base child and of the whole process tree (resident child
 plus base child), a second impact against the same base (cache hit), a changed package
 (cache miss); lazy against all-routine summaries; cancellation during the base build; the
 same with `--low-mem` on the resident child.
@@ -1768,9 +1768,9 @@ same with `--low-mem` on the resident child.
   change an own change explains (`write|T|Modify|…` and `DB_MODIFY|T`) is printed once.
 - **Policy reuse** is the function, not a copy: `policy::loss_kind` was split out of
   `apply_coverage_policy`'s loose branch and both call it. One deviation from §10.4's wording,
-  found on CDO: a CALL the analyzed body no longer makes (`callee|`, `event|` own keys) is
+  found on the pinned baseline workspace: a CALL the analyzed body no longer makes (`callee|`, `event|` own keys) is
   "removed" whatever the cone's coverage (the call is read off the body; under the coverage rule
-  1,599 of CDO's changes read "no longer observed", 386 of them calls); effect keys keep the rule.
+  many of its changes read "no longer observed", 24 % of them calls); effect keys keep the rule.
 - **Callees through the pairing**: a base callee id that paired by signature is read as its
   working-tree id (`root_delta_with`), so a call to a routine whose parameter list changed is the
   same call, not a removal plus an addition.
@@ -1798,9 +1798,9 @@ same with `--low-mem` on the resident child.
   (first build) + up 40 s + base child 64 s at a sampled peak of 4.81 GB, admitted at once
   (`admitWaitMs` 0) beside the resident child (4.23 GB RSS idle after, 6.5 GB seen during the
   main part); cached 141.5 s (main 104 s, up 35 s, base from the cache). Cache entry 6.2 MB
-  compressed. Result: 699 roots = 221 paired (175 with a behavior change before the call rule,
-  168 after), 478 added, 19 deleted (13 still called in the base); schema/contract findings
-  table-field-added 123, procedure-added 88, object-added 21, table-key-added 9; the five
+  compressed. Result: 32 % of the roots paired (79 % of those with a behavior change before the call
+  rule, 76 % after), 68 % added, a few deleted (most still called in the base); schema/contract
+  findings: table-field-added 51 %, procedure-added 37 %, object-added 9 %, table-key-added 4 %; the
   dependency version bumps (29 → 30) named. The all-routine base table was not built (lazy
   summaries for the change's roots are what is measured).
 
@@ -1949,10 +1949,10 @@ revert). Measurement: explain card size on CDO `RunReportID` before and after I-
 
 1. M0-1's eager sited graph: if CDO measurement exceeds 300 ms per B refresh, is the
    "graph-capable after first up-question" option acceptable (one rebuild on the first ask)?
-2. C's split of hidden channels (§4.5) depends on the C1 probe; if CDO's 47 cannot be shown
+2. C's split of hidden channels (§4.5) depends on the C1 probe; if CDO's cannot be shown
    covered, every CDO selection carries `requiredFallback` until the test libraries' symbols
    are present. Accept that, or decide a weaker rule?
-3. The 4,699 unresolved test-code calls on CDO come from test libraries missing from the
+3. The unresolved test-code calls on CDO come from test libraries missing from the
    scratch `.alpackages`. Should C print a specific next action ("add Library Assert,
    Tests-TestLibraries symbols to <test app>/.alpackages") when it sees the standard Microsoft
    test library ids unresolved?
@@ -1964,20 +1964,20 @@ revert). Measurement: explain card size on CDO `RunReportID` before and after I-
 | What | Measured / estimate | Number |
 |---|---|---|
 | Manifest check (status, per engine, packages only) | measured (context-server §5.3) | 1.2-1.7 ms; with source dependencies: measure in F |
-| `.al` files / packages in `Cloud` | measured | 582 files; 11 packages, 70 MB |
+| packages in `Cloud` | measured | 11 packages, 70 MB |
 | `alsem graph` cold, workspace universe | measured | 12.4 s, 2.54 GB |
 | `alsem graph` cold, test universe | measured | 13.5 s, 2.59 GB |
 | `explain` on the test-app workspace | measured, **failed** (exit 2) | 20.5 s, 3.12 GB: a build bound only |
 | `fingerprint --inventory-only` cold | measured | 21.1 s, 3.12 GB |
 | `diff ws ws` | measured | 8.6 s, 1.94 GB |
-| `digest --diff` 94-file range, new side (699 roots, paths) | measured | 63.0 s, 5.24 GB, 42 MB JSON |
-| same, reversed diff on the base tree (225 roots) | measured | 42.3 s, 4.07 GB |
+| `digest --diff` wide range, new side (paths) | measured | 63.0 s, 5.24 GB, 42 MB JSON |
+| same, reversed diff on the base tree | measured | 42.3 s, 4.07 GB |
 | `git archive` of `Cloud` | measured | 0.17 s |
-| Export (pruned, collapsed) | measured | 31,265 nodes, 78,936 edges |
+| Export (pruned, collapsed) | measured | 78,936 edges |
 | Call sites resolved (graph histogram) | measured | workspace 11,905; dependency bodies 191,084 |
 | Sited graph per revision | estimate | 250-350k edges, 6-9 MB, < 300 ms |
 | Reverse walk per root | estimate | ms |
-| `walk_multi`, 699 roots | estimate | < 1 s, O(states) |
+| `walk_multi`, the wide range's roots | estimate | < 1 s, O(states) |
 | `gui_guard` | estimate | < 1 MB |
 | Field index per `--field` query | estimate | < 200 ms |
 | Test universe resident (graph-only) | estimate from `graph` | ≤ 2.6 GB peak, less resident |
@@ -1995,7 +1995,7 @@ revert). Measurement: explain card size on CDO `RunReportID` before and after I-
   'RunReportID'`, `explain-testapp-run.out`): it measured a build plus a selector failure, not an
   explain.
 - Test universe: `TestApp/` = a copy of `DO-cdo-baseline/Test` (`app.json`, `src/`), Cloud's
-  `.alpackages` copied in (the test libraries were not available and stay unresolved: 4,699
+  `.alpackages` copied in (the test libraries were not available and stay unresolved:
   primary-scoped unknown calls in the test graph's histogram), `al-sem.dependencies.json` =
   `{ "sources": [".../Cloud"] }`, `git init` so package discovery stops there. The baseline was
   not modified.
@@ -2006,10 +2006,9 @@ revert). Measurement: explain card size on CDO `RunReportID` before and after I-
   `fwd.patch` = `git diff bc3ccb18~5 bc3ccb18 -- Cloud`, `rev.patch` the reverse. New side:
   `digest Cloud --diff fwd.patch --diff-root DO-cdo-baseline --format json --compact`; base side:
   `digest base/Cloud --diff rev.patch --diff-root base …`. Roots joined by `routine.stableId`.
-  The "48 of 176" is a **count-change census**: it compared `summary.mayWriteTables.count`,
+  The "27 %" is a **count-change census**: it compared `summary.mayWriteTables.count`,
   `summary.commits.ownSites` and `summary.kinds.errors` only.
-- Source counts (Fable, on the baseline): `Test/` 139 `.al` files, 101 with `[Test]`, 1,860
-  `[Test]` lines, 101 `Subtype = Test`, 1 `Subtype = TestRunner`; `TestFR/` no `.al`. `Cloud`
+- Source counts (Fable, on the baseline): the `Test/` shares of §4.1; `TestFR/` no `.al`. `Cloud`
   file and package counts by `find … -name '*.al' | wc -l` and `du -sh .alpackages` (this
   revision).
 - Call-site counts: the `histogram` in the `meta` line of `graph-cdo.out` (`wholeProgram`
@@ -2020,26 +2019,26 @@ revert). Measurement: explain card size on CDO `RunReportID` before and after I-
 With `alsem tests` itself (branch `m-c-tests`, release-fast; the real `DO-cdo-baseline/Test`,
 auto-discovered, the production app injected, nothing written into it):
 
-- **Hidden channels in RunReportID's resolved cone: 48** (R0 counted 48, one more than the 47
-  above: `Check Dimensions::OnErrorMessageDrillDown`). By class: **47 `platform-table-event`**
-  (synthetic `OnAfter*Event`/`OnBefore*Event` publishers a subscriber binds to) and **1
-  `unbound-subscriber`**. None of the 47 can be shown covered: a record write routes to the
+- **Hidden channels in RunReportID's resolved cone** (R0 counted one more than r2:
+  `Check Dimensions::OnErrorMessageDrillDown`). By class: **all but one `platform-table-event`**
+  (synthetic `OnAfter*Event`/`OnBefore*Event` publishers a subscriber binds to) and **one
+  `unbound-subscriber`**. None of the platform ones can be shown covered: a record write routes to the
   table's declared triggers only (`resolve_implicit_trigger`), so no write is an edge into a
   platform publisher; they are reached through the record hub alone. By the owner's rule (one
-  that cannot be shown covered counts), all 48 are selection-relevant and the CDO selection stays
+  that cannot be shown covered counts), all of them are selection-relevant and the CDO selection stays
   `selectionComplete: false`. Making them coverable needs a resolver fact (each record write's
   table as a route into its platform events), not a weaker rule.
-- **The 16 tests** between "1,860 `[Test]` lines" and 1,844 loaded nodes: `grep '\[Test\]'` finds
-  1,847 occurrences in `Test/`; 3 are commented out (`// [Test]`, in `CDOOpenDocumentsTests` and
-  twice in `CDOSendCustStatementTests`); the other 1,844 are attribute lines, and the loaded
-  graph has 1,844 test nodes with the same count in every file. No test is lost; the 1,860
-  figure did not reproduce.
-- **Dependency-tier sameness**: RunReportID's 301 through-dependency tests reach it via 7
-  dependency nodes (`Page 42` 160 tests, `Page 144` 109, `Table 60::onbeforesend` 22, …). Their
-  *reverse* cones are 23,567 of 137,196 nodes (17 %); their *forward* (may-execute) cones are
-  91,684 (67 %). C reads §4.5's "own cone" as the forward one: a node that may execute two
+- **The missing tests** between the `[Test]` lines and the loaded nodes: of the `grep '\[Test\]'`
+  occurrences in `Test/` a few are commented out (`// [Test]`, in `CDOOpenDocumentsTests` and
+  `CDOSendCustStatementTests`); the others are attribute lines, and the loaded
+  graph has as many test nodes, with the same count in every file. No test is lost; the earlier
+  line count did not reproduce.
+- **Dependency-tier sameness**: RunReportID's through-dependency tests reach it via 7
+  dependency nodes (`Page 42` 53 % of the tests, `Page 144` 36 %, `Table 60::onbeforesend` 7 %, …).
+  Their *reverse* cones are 17 % of the nodes; their *forward* (may-execute) cones are
+  67 %. C reads §4.5's "own cone" as the forward one: a node that may execute two
   thirds of the program is why the same tests reach unrelated routines.
-- **Unresolved test calls: 4,702** (sites, by call-site anchor, from test-app code); the test
+- **Unresolved test calls** (sites, by call-site anchor, from test-app code) stay many; the test
   app declares 6 Microsoft libraries that are not loaded (`Tests-TestLibraries`, `Test Runner`,
   `Library Assert`, `Permissions Mock`, `Any`, `System Application Test Library`) and
   `Continia Core Internal Activation App`.
@@ -2077,7 +2076,7 @@ measured twice (64.6 s at load ~200, 23.0 s at load ~40).
   in the workspace; 1 test app discovered (not analyzed here; alsem tests)`, as the `tests:` line
   below it does.
 - **Item 4**: `alsem tests Cloud --routine "CDO E-Mail Handler::RunReportID"` (human, cdo
-  profile, 33.4 s, 3.12 GB one-shot) prints `through dependency code: 301 tests — effectively the
+  profile, 33.4 s, 3.12 GB one-shot) prints `through dependency code: <n> tests — effectively the
   suite's posting tests, not specific to this change`; the CDO ratchet pins the line.
 - Not measured here (still open from §4.11): two test apps side by side, `alsem_tests` during a
   heavy explain, a test-file B edit, peak RSS during the sited-graph construction alone.

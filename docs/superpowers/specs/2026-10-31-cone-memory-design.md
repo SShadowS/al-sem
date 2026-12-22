@@ -39,7 +39,7 @@ golden is regenerated.
 Targets (kept until measured): cross-app full-model `compose_snapshot` **≤ 6 GB RSS**
 (from 46.4), cross-app `alsem policy check` **≤ 3.5 GB** (from 9.49), single-app no
 regression. Step 1 also fixes a **live** cost: `policy check` holds the same owned
-copies for its 5,479 primary routines (7.0 GB of its 9.49 GB peak).
+copies for its primary routines (7.0 GB of its 9.49 GB peak).
 
 ## 1. Terms
 
@@ -108,7 +108,7 @@ it is cheap.
 
 | Phase / part | Live heap | Time |
 |---|--:|--:|
-| Model (`assemble_and_resolve_cross_app_program`, 33,287 routines, 88,716 calls) | 0.86 GiB retained, 2.75 GiB phase peak | 19 s |
+| Model (`assemble_and_resolve_cross_app_program`) | 0.86 GiB retained, 2.75 GiB phase peak | 19 s |
 | `build_r3a3_source_only_base` (graph + direct facts + cone) | +12.4 GiB retained | 43 s |
 | — of which **raw inherited facts** | **11.3 GiB** (17,017,608 facts, **713 B/fact**) | |
 | — clone of `ws_routines` / pd solution / graph / calls / direct + coverage / rest | 0.51 / 0.32 / 0.08 / 0.07 / 0.09 / 0.02 GiB | |
@@ -136,8 +136,8 @@ only 0.25 GiB above what it keeps. RSS is 1.2× the live heap here (45.3 GB agai
 
 From `cone-probe cross --stats`:
 
-- **Per routine**: 33,285 routines; 17,536 (53 %) inherit nothing; p50 0, p90 68,
-  **p99 9,402, p99.9 9,675, max 10,027**; mean 511. The graph has a giant core: a routine
+- **Per routine**: 53 % inherit nothing; p50 0, p90 68,
+  **p99 9,402, p99.9 9,675, max 10,027**. The graph has a giant core: a routine
   that reaches it inherits about 9,400 facts.
 - **Sharing**: 25,048 distinct callee facts (the fact without subject, provenance and
   the four first-hop fields) and 38,081 distinct first hops (subject, via, call site,
@@ -146,7 +146,7 @@ From `cone-probe cross --stats`:
   416-byte struct and the strings inside `extra` and `resource_arg_source`.
 - **Kinds**: **78 % are event `publish` facts** (13.3 M); then table read 1.55 M, insert
   0.87 M, delete 0.52 M, modify 0.47 M, lock 0.18 M; everything else under 0.01 M each.
-- **Roots**: the 5,479 reportable roots hold 9.78 M facts, **57.4 %**.
+- **Roots**: the reportable roots hold 9.78 M facts, **57.4 %**.
 - **Serialized**: `snapshot.capability_facts` as compact JSON is **8.8 GiB** (544 B/fact).
 - **Single-app** for scale: 162,651 inherited facts, raw 114 MiB (737 B/fact), snapshot
   facts 160 MiB (1,000 B/fact).
@@ -156,7 +156,7 @@ From `cone-probe cross --stats`:
 
 `alsem policy check` cross-app on CDO composes raw for every primary routine
 (`WitnessRequest::primary`, `src/engine/session.rs:166`). The census prints
-`witness.members=5479 witness.raw_bytes=6966269866` (7.0 GB, a lower bound) against a
+`witness.members=<n> witness.raw_bytes=6966269866` (7.0 GB, a lower bound) against a
 9.49 GB process peak. That is the 9.78 M root facts above in the same 713-byte form.
 
 ### 2.6 Layout sizes (revision 2; `rustc -O`, x86-64)
@@ -784,9 +784,9 @@ Reference values (master `93634d11`, after step 3; CDO `bc3ccb18`; release-fast;
 | cross-app `--hash` | 5.36 GB (hashing adds ~0.07 GB; take peak RSS from the run without it) | 110 s | same |
 | single-app | 0.82 GB | 6.3 s | 162,651 inherited + 4,717 direct |
 
-Cross-app tables: `InheritedTables` 33,285 subjects, 27,477 reps, 38,081 hops; snapshot
-tables 33,285, 66,906, 38,081; pd arena 2,822,661 states, 3,928,044 links, 9,049
-routines. Hashes, equal to the step-2 probe's:
+Cross-app tables: `InheritedTables` one subject per routine, 27,477 reps, 38,081 hops; snapshot
+tables the same subjects, 66,906 reps, 38,081 hops; pd arena 2,822,661 states, 3,928,044
+links. Hashes, equal to the step-2 probe's:
 
 - document (9,463,055,195 bytes): `3b480fbf53066d4d071422ee4b9390f768da655687600860937e95c2c2a2ddaf`
 - pd arena: `76fd29acd662d9bbae6fc899876c94b0ff05e951b288610403e6f52c238b8c98`

@@ -132,7 +132,7 @@ mod.rs:1976–2040`, `opt_in_detectors`), prove and digest run `default_detector
 and query run none. #367 is therefore an `alsem analyze` item, not a context-server latency
 item. Its saving also has a better shape than fact kinds: `ordering_kept_roots` (`digest.rs:4874`)
 drops roots without an IO/UI ingredient *after* the snapshot is built; on single-app CDO
-`ordering.roots_all` = 5,479 against `roots_kept` = 1,350
+`roots_kept` is about a quarter of `ordering.roots_all`
 (`docs/measurements/2026-10-18-issue-160-step0.md:325`), so emitting raw only for kept roots
 removes ~75 % of the subjects before any kind filter.
 

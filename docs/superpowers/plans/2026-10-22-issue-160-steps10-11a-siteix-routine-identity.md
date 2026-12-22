@@ -186,7 +186,7 @@ not ignore it; record that in the ledger.)
   --lib -- key_join_equals_span_join_on_cdo j2_row_equals_decl_join_on_cdo
   event_graph_j5_node_equals_span_join_on_cdo --nocapture > <log> 2>&1`. Required: T1 equals
   R-PAIRS exactly with identical conversion and the census deltas of spec §5.1 point 3
-  (`duplicate_program_span` 24 → 0, `duplicate_l3_span` 23 → 0, `operation_site` +1, cross-app
+  (`duplicate_program_span` and `duplicate_l3_span` drop to none, `operation_site` +1, cross-app
   under the filter); T7, T8 zero differences. (The licensing run of Task 2 Step 0 repeats this
   inside `cdo-gate`.)
 - [ ] **Step 7: Proofs** (spec §5):
@@ -315,7 +315,7 @@ their CDO variants, deleted), `links_keep_every_edge_and_qualify_by_app` (delete
   and the verdict. Every number `<bench>`.
 - [ ] **Step 6: Discoveries** (spec 10A-3) as ledger `## Discoveries` entries: (1) "body walk:
   XmlPort table elements are record receivers (18 Base Application sites on CDO)"; (2) "11b:
-  J2's cross-node alias, J5's two mapping gaps and the collision group's 5 `NoProgramSite`
+  J2's cross-node alias, J5's two mapping gaps and the collision group's `NoProgramSite`
   sites" (with the `j2_alias_nodes` / `j5_compat_rows` counts from Task 2 Step 4's census
   line); (3) A8's precondition must be restated by 11b (spec §5.10).
 - [ ] **Step 7: Gate and commit.** `scripts/ci-steps task-affected`, `scripts/check-goldens`;

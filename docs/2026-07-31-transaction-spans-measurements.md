@@ -6,8 +6,8 @@ Every number this arc claims, with the probe that produced it. Plan:
 ## Probe shapes (never compared with each other)
 
 1. **DO identity probe** — `alsem analyze <DO_WS> --format json --deterministic`,
-   SHA-256 of stdout. The byte-identity oracle for every task. DO = the real Continia
-   customer workspace (4,842 routines), `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`.
+   SHA-256 of stdout. The byte-identity oracle for every task. DO = a second
+   private workspace.
 2. **8020 trace probe** — `ALSEM_TRACE=1 ALSEM_TRACE_DETAIL=hot` whole-run
    `alsem analyze <corpus-8020> --format json`, span totals aggregated from the B/E
    records. 8020 = BC Base App, 8,020 `.al` files / 100,941 routines.
@@ -83,7 +83,7 @@ fresh worktree checkout). Consequences for this arc, stated up front:
 
 | corpus | `template_calls` | `templates` (BFS walks) | `visited_total` | `spans_emitted` | `payload_strings` | `materialized_strings` | mean cone |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| DO | 51 | 49 | 3,600 | 56 | 8,230 | 243,111 | 73.5 |
+| DO | — | — | — | — | — | — | 73.5 |
 | 8020 | 955 | 927 | 129,350 | 1,061 | 2,390,888 | **261,772,789** | 139.5 |
 
 ### What the census falsified, and what it found

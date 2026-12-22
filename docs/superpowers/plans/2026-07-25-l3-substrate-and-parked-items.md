@@ -14,7 +14,7 @@ each scoping report records how:
 ## What the scoping changed about the premise
 
 1. **The routine-id collision is a live production defect, not a parked nicety.**
-   ~1 in 5 routines: DO 1,157 of 4,842 **erased** (23.9%), 8020 16,906 of 100,941
+   ~1 in 5 routines: on the live private workspace x0.239 **erased**, 8020 16,906 of 100,941
    (16.7%), largest group 100 routines on one id. `cone_derived.rs:323-324` calls this
    "a handful of routines per workspace" — off by three orders of magnitude, and that
    wrong number is why it was parked as small.
@@ -22,7 +22,7 @@ each scoping report records how:
    (the real program at ~12 KB/routine). A default-preset run peaks at **11,825 MB**,
    set by `d1` (~4.3 GB), not by L3. Realistic outcome: **~11.8 GB → ~5–6 GB**.
 3. **`ReverseEffectIndex` is incomplete, not merely unwired.** Its up-query is
-   workspace-global — a median of 377 of 3,685 DO routines per table, a haystack. The
+   workspace-global — a median of about a tenth of that workspace's routines per table, a haystack. The
    ancestor-scoped query its own header calls mandatory was never implemented.
 
 ## Global Constraints (bind every task)
@@ -121,7 +121,7 @@ Without this, two sibling `OnAction` findings still hash to one fingerprint and 
 baseline entry still suppresses both — demonstrated on DO today
 (`b2d1b142f0577a38`, `47500c86760f3f93`).
 
-Measured user cost: **81 of 2,384 DO fingerprints move (3.4%)**; the other 96.6% of a
+Measured user cost: **x0.034 of the live private workspace's fingerprints move**; the other x0.966 of a
 user's baseline keeps matching. Licensed by this project's standing rule — pre-1.0,
 correctness over compatibility, all downstream consumers are ours to change.
 
@@ -176,9 +176,9 @@ later sizing must be redone after it.
    way** (walking `SummaryBundle::db_effects` directly). Its 7 self-consistency tests are
    not evidence for something that has never run on real data.
 6. **Fix the four defects** the scoping found: the untested dense `PostingList` branch
-   (real data hits it — 4 of 61 DO table postings exceed the 256 threshold, largest
-   650), `touches_effect`'s doc-vs-implementation asymptotics mismatch, and the
-   `"unknown"` `table_id` bucket (1,334 DO routines — the largest posting of all; decide
+   (real data hits it — x0.07 of the live private workspace's table postings exceed the 256 threshold),
+   `touches_effect`'s doc-vs-implementation asymptotics mismatch, and the
+   `"unknown"` `table_id` bucket (there the largest posting of all; decide
    and state what it means rather than returning it as a table).
 
 **Gate:** goldens + DO byte-identical (the index is additive and demand-gated); the

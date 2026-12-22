@@ -6,7 +6,7 @@ Owner request 2026-11-20.
 ## 1. The problem
 
 An agent used `alsem analyze` on DO to investigate behaviour (what a change does to data,
-transactions and events). It got 2,447 findings, 704 of them in the relevant files. Most were
+transactions and events). It got many findings, 29 % of them in the relevant files. Most were
 performance findings: database calls in loops, missing `SetLoadFields`. They answer "is this
 fast?", not "what does this do?". The agent had to sort the noise from the signal by hand.
 
@@ -142,8 +142,8 @@ groups or rollups. Machine-readable in JSON and SARIF (orchestrator):
   opt-in flag; no schema bump (my call: a reader that ignores unknown keys is unaffected, and
   a run without `--focus` is byte-identical). With `--with-evidence` (schema 2.0.0) the key is
   the same, at the same place:
-  `{"focus": ["behaviour"], "before": "limit, baseline, suppressions", "total": 1743,
-  "byDetector": [{"detector": "d1-db-op-in-loop", "concern": "performance", "count": 612},
+  `{"focus": ["behaviour"], "before": "limit, baseline, suppressions", "total": <n>,
+  "byDetector": [{"detector": "d1-db-op-in-loop", "concern": "performance", "count": <n>},
   ...]}`. `detectorStats` stays run-level (all detectors that ran).
 - **sarif**: `runs[0].properties.hidden`, the same object (the `Run` has no `invocations`
   today, `format_sarif.rs:336-346`). SARIF consumers ignore property bags and treat a missing
@@ -155,8 +155,8 @@ groups or rollups. Machine-readable in JSON and SARIF (orchestrator):
   Fable r2; tested together).
 - **terminal, and `--group-by`'s renderer**: one line after the findings, also when none are
   shown (never a bare "no findings"):
-  `hidden by --focus behaviour (before limit, baseline and suppressions): 1,743 findings
-  (performance: d1 612, d3 400, ...; maintainability: d14 90, ...)`.
+  `hidden by --focus behaviour (before limit, baseline and suppressions): <n> findings
+  (performance: d1 <n>, d3 <n>, ...; maintainability: d14 <n>, ...)`.
 - **pr-summary**: the same line before the empty-result early return, separate from its
   "more ... see SARIF" overflow; with nothing shown it says "no findings in this view".
 - **html**: the same line in the report header, also on the empty branch.

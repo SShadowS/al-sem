@@ -150,7 +150,7 @@ CDO-population-less by grounding; byte-identical harness runs are the acceptance
   fields LANDED in the tenth arc — a dated correcting entry); the charter memory's list purges (dot-quoted +
   unquoted = DONE; Sender param-TYPE = RETIRED [a Sender-type mismatch is a compile error — structurally impossible
   population; EventFlow already fully disambiguates via the attribute triple]; QueryExtension = RETIRED
-  [nonexistent construct]; protected `Variables[]` = DEFERRED-WITH-DESIGN [real declarations exist on CDO (3 pages),
+  [nonexistent construct]; protected `Variables[]` = DEFERRED-WITH-DESIGN [real declarations exist on CDO (a few pages),
   ZERO consuming extension sites; the 3-layer lift documented: VarDecl access-modifier field (grammar parses it,
   lowering drops it) → ObjectNode globals exposure → the scope-merge analog]). (c) Worktree cleanup: remove the
   stale diagnostic worktrees (`git worktree remove` — the `--force` one needs the user informed it's scratch-only;

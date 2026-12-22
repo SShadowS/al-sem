@@ -12,16 +12,16 @@ walk visits the SCCs (strongly connected components: groups of routines that cal
 cycle) one at a time in Tarjan order, callees first. An SCC reads only its successors' cones, so
 SCCs whose successors are done could run at the same time.
 
-Census (`ALSEM_CONES_CENSUS=1`, CDO, 2026-11-13, two runs agree):
+Census (`ALSEM_CONES_CENSUS=1`, the pinned baseline workspace, 2026-11-13, two runs agree):
 
 | | |
 |---|---|
-| SCCs / levels / widest level | 33,227 / 81 / 16,007 |
+| levels / widest level | 81 / 48 % of the SCCs |
 | sum of per-SCC times | 4,951-5,292 ms |
 | critical path (any scheduler's bound) | 381-406 ms |
-| slowest single SCC (704 members) | 122-129 ms |
+| slowest single SCC (the largest one) | 122-129 ms |
 | `fact_cone_for_scc` | 2,703 ms (55%) |
-| closed-set memo row builds | 1,140 ms (27,101 builds, 47,124 reads) |
+| closed-set memo row builds | 1,140 ms (1.7 reads per build) |
 | subst / derived fold / own entries | 247 / 209 / 146 ms |
 | raw-half work (`scan_cone`, BFS picks) | 0: analyze composes derived rows only |
 | peak live fact-cone entries: Tarjan order / level by level | 1,392,716 / 3,116,791 |

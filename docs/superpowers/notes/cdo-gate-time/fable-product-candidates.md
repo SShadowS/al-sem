@@ -17,7 +17,7 @@ the busy run `052939`):
 | `impact`, one routine, warm | 1.0-1.5 s | same | 1.0 |
 
 One-shot `alsem impact`, alone, `cdo` profile (`tests/cli/cli_impact.rs:573`,
-`cli_impact_base.rs:1150`): one routine 65 s; the 699-root diff 263-275 s; `--base`
+`cli_impact_base.rs:1150`): one routine 65 s; the large multi-root diff 263-275 s; `--base`
 428 s.
 
 **[inference] Most of the cold start is one thread.** If the parallel part scaled
@@ -52,8 +52,8 @@ Already parallel: file resolution (`resolve/full.rs:1917`), dependency-body reso
   (`RoutineRollup::build`, `entry_analysis`, `effect_evidence`, `summarize` per entry).
   The unstreamed read (`digest_effects_each`, digest and prove on several roots) calls
   the same pass.
-- **Why slow:** serial over N roots. **[inference]** This is the ~200 s the 699-root
-  diff adds over the 65 s floor (about 0.3 s per root), and it fits the gate script's
+- **Why slow:** serial over N roots. **[inference]** This is the ~200 s the large
+  diff adds over the 65 s floor, and it fits the gate script's
   note that these processes use about 3 cores. `--base` pays it twice (base side and
   working tree: 428 s against 275 s).
 - **Change:** run the pass, the finish and the rollup over a batch's entries on rayon,
@@ -73,7 +73,7 @@ Already parallel: file resolution (`resolve/full.rs:1917`), dependency-body reso
 - **Measure:** `ALSEM_TRACE=1 alsem impact <CDO> --diff -` (the gate's diff): the sum of
   `prove.reach_effects` and of `digest.stream_batch` minus `digest.roots`. If that sum
   is under ~60 s the candidate is dead. Proof after: `streamed_effects_equal_one_read`
-  and the CDO impact ratchets (699 roots, 12,395 lines, `+681 routines`).
+  and the CDO impact ratchets (their pinned root, line and added-routine counts).
 
 ### 2. A production body edit rebuilds the whole test universe
 
@@ -165,7 +165,7 @@ Already parallel: file resolution (`resolve/full.rs:1917`), dependency-body reso
   this matters less; do item 1 first.
 - **Risk:** low: the value is a pure function of the root and the revision **[code]**
   (`digest_cli.rs:2099-2104` states an entry is a function of the root over any tree
-  holding it). Memory: ~699 small values.
+  holding it). Memory: one small value per root.
 - **Measure:** the same `alsem_impact` diff twice on one `alsem mcp`; the second call's
   wall time.
 

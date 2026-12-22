@@ -302,7 +302,7 @@ fn url_decode(s: &str) -> String {
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `CDO_APP="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud/Continia Software_Continia Document Output_29.0.0.0.app" cargo test -p al-call-hierarchy snapshot::embedded 2>&1 | tail -10`
-Expected: PASS (extracts 551 `.al` files; both tests pass).
+Expected: PASS (extracts the app's `.al` files; both tests pass).
 
 - [ ] **Step 5: Format, lint, commit**
 

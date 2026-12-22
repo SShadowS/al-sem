@@ -51,13 +51,13 @@ goldens to show nothing else moved.
 ## 0. The problem in one paragraph
 
 The engine's facts are mostly right and sometimes deep, but the outputs fail an agent. For
-one routine: `explain` is 80 KB / 558 lines (162 writes, 77 of them with a blank table
-name, 57 with no location at all, 18 exact duplicates; 288 gaps, 272 of them inside
-dependency code); `digest` is 5.6 MB and its "short" MCP summary is 270,781 characters,
-which Claude Code moves out of the conversation into a file; `query effects` lists 652
-lines of which 294 are temporary-record operations and only 27 are physical writes; `query
-touches` reports 204 witnesses for "CDO File" of which 199 are temporary, then repeats all
-204 under `up`. Every human output prints 0-based line numbers as `file:line`, so an
+one routine: `explain` is 80 KB / 558 lines (almost half of the writes have a blank table
+name, about a third no location at all, about a tenth are exact duplicates; nearly all gaps
+are inside dependency code); `digest` is 5.6 MB and its "short" MCP summary is 270,781 characters,
+which Claude Code moves out of the conversation into a file; in `query effects` almost half
+of the lines are temporary-record operations and only x0.04 are physical writes; `query
+touches` reports witnesses for one table that are nearly all temporary, then repeats all
+of them under `up`. Every human output prints 0-based line numbers as `file:line`, so an
 agent's `Read` lands one statement early. The three tools disagree on whether
 `IssueReminder` writes "Issued Reminder Header" (`prove` yes with a path, `explain` hides
 it in a blank-named group, `query effects` omits it) — and that disagreement has a
@@ -104,12 +104,12 @@ Rendering defects (each is a renderer reading the wrong field or not reading one
   and `raises  (…)`: the group's tables live in `detail.boundary/resources`
   (`digest.rs:4274-4300`), but `explain.rs:1302-1303, 1380-1388` read only
   `resourceId/resourceDisplay`. Same cause: `extension point : 0 subscriber(s)`
-  (`explain.rs:1398-1460`). 108 of the routine's 275 effects are groups.
+  (`explain.rs:1398-1460`). Well over a third of the routine's effects are groups.
 - **B2 boundary name without its object** [B2]. `boundary_terminal` (`digest.rs:1598-1601`)
   formats `{app}.{routine}` with the bare routine name: "Base Application.OnRun" names both
   Reminder-Issue.OnRun and a `Codeunit.Run` of "Sales-Calc. Discount".
-- **B3 temporary writes shown as writes** [B3]. `explain` never reads `tempState` (60 of
-  275 effects are `known(true)`); `prove` already excludes them (`prove.rs:550
+- **B3 temporary writes shown as writes** [B3]. `explain` never reads `tempState` (about a
+  fifth of the effects are `known(true)`); `prove` already excludes them (`prove.rs:550
   writes_only_temporary`), so two tools disagree on what a write is.
 - **B4 field lists per routine, not per operation** [B4] (`explain.rs:1306-1311`,
   `ix.row_fields`): a `DeleteAll` is annotated with fields. Note the data: a record
@@ -119,7 +119,7 @@ Rendering defects (each is a renderer reading the wrong field or not reading one
   as the routine's assignments", not a per-op recomputation.
 - **B5 exact duplicate lines** [M1]: a temporary and a non-temporary group (`|kt` keys,
   `digest.rs:4303-4309`) render to the same text.
-- **B6 `(no anchor)` rows** (57 of them; **missing from the first draft**). Dependency-
+- **B6 `(no anchor)` rows** (about a third of the writes; **missing from the first draft**). Dependency-
   internal writes whose evidence is `sourceKind: unavailable`. The digest knows the owning
   routine and the via path; the card prints nothing an agent can act on.
 - **P1 may-commit evidence proves nothing** [B6 second half]: `groupPath` is produced only
@@ -129,7 +129,7 @@ Rendering defects (each is a renderer reading the wrong field or not reading one
   fact without a resource id, so every COMMIT/UI/ERROR/HTTP/FILE group claims an
   "unresolved resource". The verdict is unaffected (`prove.rs:597` looks at DB types only).
 - **P4 obligations are counts without pointers** (**missing from the first draft**):
-  `unresolvedCallsites: 21, openWorldRows: 267` with no "which" and no "what would close
+  `unresolvedCallsites: <n>, openWorldRows: <n>` with no "which" and no "what would close
   them".
 - **D1 digest summary embeds every unresolved call site** [B5] (`src/mcp/pool.rs:746`
   `"unresolved": e["unresolved"]`) and the summary is inserted after `bound_frame` ran
@@ -137,7 +137,7 @@ Rendering defects (each is a renderer reading the wrong field or not reading one
 - **D2 the summary decides nothing** (**only half in the first draft**): it needs per-root
   counts by effect type, physical tables written (count, names, workspace vs dependency),
   commits, boundaries entered, coverage reasons — about 1 KB.
-- **D3 5.6 MB, 59% of it `viaPaths`** [M2]: 553 paths × 8.8 hops × ~700 bytes (two 90-char
+- **D3 5.6 MB, 59% of it `viaPaths`** [M2]: many paths, about 9 hops each, ~700 bytes a hop (two 90-char
   ids, two displays, `edgeKind` and `kind` both, receiver type). `--max-paths` is parsed
   (`src/bin/alsem.rs:930`) and never read (`digest_cli.rs:2484, 2506`). `entryDiagnostics`
   (32 KB) and `scopedGuarantees` (17 KB, one object per effect saying the same thing) are
@@ -151,12 +151,12 @@ Rendering defects (each is a renderer reading the wrong field or not reading one
   description should say so.
 - **Q3 `via inherited` on every line** [M1] of a single-routine query carries no information.
 - **Q4 `RecordRef.Next()` printed as `on unknown (target table unresolved — not a table)`**
-  [M1]: 69 lines whose honest reading is "RecordRef: table decided at run time".
+  [M1]: many lines whose honest reading is "RecordRef: table decided at run time".
 - **Q5 `dep:<36-char guid>:…` anchors** [2g]; **Q6** the 400-char `dependencies:` header on
   every answer, the `LockTable` line without a line number, no line-base statement
   (**header and LockTable missing from the first draft**).
 - **T1 touches headline counts temp witnesses as touches**; **T2 the `up` section repeats
-  all 204 down witnesses** in the "trivially" case (`effect_query_cli.rs:1183-1225`) [M1].
+  all the down witnesses** in the "trivially" case (`effect_query_cli.rs:1183-1225`) [M1].
 - **B8 0-based lines printed as `file:line`** [B8] in every human output (`explain.rs:440,
   1102`; `effect_query_cli.rs:725, 1078`; `prove.rs:1262ff`; `digest_cli.rs` human);
   `lineBase` only in prove/fingerprint JSON.
@@ -265,8 +265,8 @@ Structural cause (not a rendering bug):
   bare `(no anchor)`.
 - **2b. Physical vs temporary separated in every tool** (B3, T1, Q2, X4), the way `prove`
   does it: explain's writes split into physical writes and a `temp writes: N` section;
-  query effects and touches headline physical first (`down: yes — 1 physical touch (read,
-  CalcFields in CDO File::CreateZip); 199 temporary-record touches; 4 unknown`); temp and
+  query effects and touches headline physical first (`down: yes — <n> physical touch (read,
+  CalcFields in CDO File::CreateZip); <n> temporary-record touches; <n> unknown`); temp and
   read rows behind `--all` (query) / `--detail` (explain). **JSON keeps every effect**
   with its `tempState` — this wave changes no fact and no JSON row (see §5 Q3).
 - **2c. Summary first, then groups, then detail** (M2, X5, 1.2, D6, T2, Q3, Q6). One
@@ -307,8 +307,8 @@ Structural cause (not a rendering bug):
   `%20` escapes in the human form. Add `--show-source` (an excerpt of the cited line ±2)
   to explain and query, reading the same text that dump command reads.
 - **2h. Prove obligations with pointers** (P4): `unresolvedInWorkspace`, the top three
-  unresolved callee displays, and the human hint `coverage incomplete: 21 dynamic call
-  sites (16 in this workspace, see alsem_explain gaps); 267 interface calls counted
+  unresolved callee displays, and the human hint `coverage incomplete: <n> dynamic call
+  sites (<n> in this workspace, see alsem_explain gaps); <n> interface calls counted
   open-world (closedWorld: true to assume loaded implementations)`.
 
 ### Wave 3 — consistency and guidance
@@ -521,7 +521,7 @@ feature off with a warning on 2.x. `lineBase` is in `payload.lineBase`.
    then the G13 "+1" rule must appear in every description, forever.
 2. **Targets and the detail flag.** ~150 lines / ~200 KB are the right order for
    `IssueReminder` (the summary-and-groups form of its card is about 60 lines of substance
-   plus 93 raises, which a count header makes skimmable). Full detail stays behind flags,
+   plus the raises, which a count header makes skimmable). Full detail stays behind flags,
    never removed: digest already has `--include-reads` and `--tests`; add `--detail` to
    explain and digest, `--all` to query, honour `--max-paths`; the MCP tool inputs expose
    each. Goldens pin both forms.
@@ -551,7 +551,7 @@ feature off with a warning on 2.x. `lineBase` is in `payload.lineBase`.
 
 - **Renumbered the findings back to the review's ids** (B1–B6, P, D, Q, T, S, E) and kept
   the draft's ids in brackets. The draft's "B6" merged my P1 and P2 and dropped my B6 (the
-  57 `(no anchor)` rows); the draft's M1/M2 absorbed Q3/Q4/T2 and lost Q6, E2, P4, D2's
+  `(no anchor)` rows); the draft's M1/M2 absorbed Q3/Q4/T2 and lost Q6, E2, P4, D2's
   content, D3's non-path bulk, D7, S2. Each of those is now an item.
 - **Added wave 0.** The draft built the fixture "with wave 1"; but without it the first
   renderer change has no golden showing a boundary group, and the JSON line-base decision

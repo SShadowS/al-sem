@@ -40,7 +40,7 @@ NOT a dep — use `RwLock<Arc<LspSnapshot>>`). Engine changes strictly additive.
 
 ## Key verified facts (2026-07-12, master `e147264`)
 
-- Full pipeline on CDO: **~5.3–5.6s** (release, warm dep cache; 551 ws files + 20 deps; 43,375 edges).
+- Full pipeline on CDO: **~5.3–5.6s** (release, warm dep cache; 20 deps; 43,375 edges).
 - `resolve_full_program(workspace_root: &Path) -> Option<ProgramReport>` — `src/program/resolve/full.rs:831`;
   `build_context` returns `ProgramContext { snap, graph, parsed, primary_app_ref, ws_file_set }` (`full.rs:834-839`).
 - `resolve_full_program_from_parts(graph, parsed, primary_app_ref, ws_file_set) -> (Vec<ClassifiedEdge>, Coverage, BuiltinDispatchAudit)`

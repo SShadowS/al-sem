@@ -38,7 +38,7 @@ while the other two give `æ`.
 
 | input | what was scanned | `İ` | `Σ` | any non-ASCII capital in an identifier |
 |---|---|---:|---:|---:|
-| CDO source | all 741 `.al` files under `/work/src/cdo-baseline` (Cloud, Test, FR, OnPrem, DemoApp, TestFR) | 0 files | 0 files | 0 (outside strings and comments, the only non-ASCII characters are 98 byte-order marks and 3 em dashes) |
+| CDO source | every `.al` file under `/work/src/cdo-baseline` (Cloud, Test, FR, OnPrem, DemoApp, TestFR) | none | none | none (outside strings and comments, the only non-ASCII characters are byte-order marks and a few em dashes) |
 | dependency symbols | `SymbolReference.json` of all 11 packages (all UTF-8 with a BOM) | 0 | 0 | 0. The two non-ASCII names are `Export Opsætning` (Continia Delivery Network, lowercase `æ`) and `I don’t wish to answer` (Base Application, a typographic apostrophe); all three folds treat both identically |
 | repo fixtures | every `.al` under `tests/`, `crates/`, `src/` | 0 | 0 | 0 |
 | the grammar's own test corpus | `/work/src/tree-sitter-al` | 0 | 0 | 4 (`Æble`, `Ørn` and two quoted names): AL allows such identifiers |

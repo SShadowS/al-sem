@@ -48,7 +48,7 @@ alsem ...`. Two readers in `tools/census-probe/runs-eng84/` read it:
   alsem impact /work/src/cdo-baseline/Cloud --diff - --diff-root /work/src/cdo-baseline \
     --format json < range.diff
   ```
-- **Result:** 699 roots, the gate's diff impact. 536.1 s CPU at the one-shot's default 8
+- **Result:** the gate's diff impact, many roots. 536.1 s CPU at the one-shot's default 8
   workers. Wall time 337 s, which includes the profiling build.
 
 | self | function |

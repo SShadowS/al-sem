@@ -13,8 +13,8 @@
 **Design pointers:** `docs/superpowers/notes/2026-08-01-preflight-cache-pointers.md`.
 
 `preflight.fresh_coverage` is **83.4 % of a DO run** (2,642 ms of 3,171 ms) and
-10.8 % of 8020. It builds, resolves and destroys a whole-program model of ~11,600
-files — ~95 % of them dependency source that did not change since the last run —
+10.8 % of 8020. It builds, resolves and destroys a whole-program model of
+many files — ~95 % of them dependency source that did not change since the last run —
 to produce four scalars.
 
 ---

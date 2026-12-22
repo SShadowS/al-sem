@@ -222,7 +222,12 @@ fn a_test_apps_change_shows_in_status_and_is_rediscovered() {
 /// test engine starts), and the call is never answered, as MCP asks. Its id
 /// is free again after, and a second call with it is answered normally.
 ///
-/// DISCRIMINATION (2026-11-05): queueing the parts with flags of their own
+/// ENG-522: the cancel waits until status lists the production engine with the
+/// part running. A fixed wait was too short on a loaded machine: a cancel after
+/// the call is registered and before its first part is queued starts no engine,
+/// and the list was empty.
+///
+/// DISCRIMINATION (2026-11-05, again 2026-12-22): queueing the parts with flags of their own
 /// (`self.enqueue(sub_id, request, Some(tx), None)` in `run_composite`)
 /// fails it at "the cancelled roots part built no revision" (the roots part
 /// ran on and published generation 1; the call is still not answered and no
@@ -239,7 +244,19 @@ fn a_cancelled_tests_call_stops_its_parts_and_is_not_answered() {
         "tools/call",
         json!({"name": "alsem_tests", "arguments": {"routines": ["TU Core::Post"]}}),
     );
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut poll = 100;
+    while !engines(&mut s, poll)
+        .iter()
+        .any(|e| e["universe"] != "tests" && e["details"]["running"].is_string())
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the roots part never ran"
+        );
+        poll += 1;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     s.notify(
         "notifications/cancelled",
         json!({"requestId": 7, "reason": "test"}),

@@ -48,8 +48,8 @@ Words (the same as 10+11a, plus these):
 
 ## 0. What the probes changed in the pre-draft
 
-1. **R-MOVES is measured, not predicted** (P3, P4, P4c, P5). On CDO, stage C moves exactly 14
-   cross-app SARIF results at each scope. All 14 are `d9-transaction-span-summary`, and in each
+1. **R-MOVES is measured, not predicted** (P3, P4, P4c, P5). On CDO, stage C moves a pinned set of
+   cross-app SARIF results at each scope. All are `d9-transaction-span-summary`, and in each
    one only the "publishes N event(s)" count changes, by +1. The alias correction moves no SARIF
    at all: the row whose edges it changes is reached by no primary routine. J5 moves nothing on
    CDO. Single-app CDO and all 246 fixture directories are byte-identical in both universes
@@ -63,10 +63,10 @@ Words (the same as 10+11a, plus these):
    row on both has 0 direct facts and the same coverage, and the rows differ only in their
    edges, which are already unioned. So the "one rule" has no natural witness. Its evidence is
    the hand-stated fixtures of §5 (a stated limit, F10).
-4. **The `unmapped` branch of the event graph is dead after C** (P13: every one of the 1,087
-   CDO subscriber rows has a node, and so does every fixture row). D7 keeps the branch as a
+4. **The `unmapped` branch of the event graph is dead after C** (P13: every
+   CDO subscriber row has a node, and so does every fixture row). D7 keeps the branch as a
    fail-closed guard and keeps A8 discriminating by setting `None` by hand (§5.5).
-5. Also: the epic row's "byte-identical" survives everywhere except those 14 results (11B-1
+5. Also: the epic row's "byte-identical" survives everywhere except those results (11B-1
    narrows to that). Q1 (fan-out) has its count: 10 routes (P10). The coverage order exists
    (P8). One fixture, `lsp-diff-deps`, has a J5 gap, and correcting it moves nothing (P2, P4c).
 
@@ -133,7 +133,7 @@ Words (the same as 10+11a, plus these):
 | Per-row producers at every rule-bearing merge point | **feasible**: the merge points in eight classes (§3.2); with the cone and solve per id (R1-05) the rule-bearing ones are the computations' INPUTS and the lookups | P6, trace (§3.2) |
 | Per-row cones (epic §5.3 "per-occurrence in the engine" read as far as the cone) | **not in 11b**: undefined inside an SCC and not needed by any reader (R1-05); deferred to step 6 (§12) | `capability_cone.rs:2211` (cone per SCC of string ids) |
 | The collided-id rule, fixture flipped | **feasible** | `collision_rules_hand_stated` (`detector_context.rs:2393`) pins today's rules; T1 is rebuilt on a fixture whose arms can tell the rules apart (R1-06) |
-| Byte-identical (epic row) | **feasible for stages A and B everywhere; stage C everywhere except 14 cross-app CDO results, in SARIF and in JSON** (11B-1) | the fail-closed identity run on the prototype (§3.4): every fixture comparison identical, single-app CDO identical; P12 for B |
+| Byte-identical (epic row) | **feasible for stages A and B everywhere; stage C everywhere except the pinned cross-app CDO results of §3.4, in SARIF and in JSON** (11B-1) | the fail-closed identity run on the prototype (§3.4): every fixture comparison identical, single-app CDO identical; P12 for B |
 | Id-pattern counts per golden dir unchanged | **feasible** | baseline 43 rows / 21,435 occurrences, equal to 10+11a's (P15) |
 | CDO collision delta reported | **feasible** | base line (P11); C line (P4c) |
 | Non-speed (Decision 58) | **yes** | no timed sub-phase is deleted; 11b is on no peak list (epic §5.12) |
@@ -267,8 +267,8 @@ maps. `d1.rs:1993` and `r3a4_projection.rs:71-74` hold identical values (harmles
 
 | Model | rows | ids | groups | aliases | J5 gaps | `caller_mismatch` |
 |---|--:|--:|--:|--:|--:|--:|
-| CDO cross-app | 31,658 | 31,656 | 2 (one node each; dependency source; Base App `PageManagement`) | 1 | 0 | 5 |
-| CDO single-app | 5,479 | 5,479 | 0 | 0 | 0 | 0 |
+| CDO cross-app | — | two fewer than rows | 2 (one node each; dependency source; Base App `PageManagement`) | 1 | 0 | 5 |
+| CDO single-app | — | as many as rows | 0 | 0 | 0 | 0 |
 | fixtures, 246 dirs × 2 universes | — | — | 1 (`ws-cross-object-chain` cross-app: two symbol-only `OnRun` rows) | 0 | 1 (`lsp-diff-deps` cross-app) | 0 |
 
 The two CDO groups are `GetSalesHeaderPageID` (twin rows at one anchor, 5 and 4 call sites) and
@@ -282,19 +282,17 @@ direct facts. The CDO rows are `complete`; the corpus rows are `unknown` / `opaq
 | Correction | Identity | Output move |
 |---|---|---|
 | J2 alias | the 2 routes from dependency row `GetAccessToken` (`…6b4aafd9`, `CoreSessionManager.Codeunit.al` cs4 line 76, cs6 line 85) into node `acquiretokenfromcache`/5 `sig_fp` 8102086367325882817: `to` changes from row `…4f4ac631` to that node's own row `…b353d8a0` | **none in SARIF**: no primary routine reaches row `…6b4aafd9` (P5). J2 sends every call into `getaccesstoken`/0 to its first row `…0eac6119` |
-| Caller check | `GetPurchaseHeaderPageID` first arm, 5 sites (source lines 330, 331, 332 ×2, 351): 5 `Unknown(NoProgramSite)` edges become the program's edges (`RecRef.SetTable`, `IsNullGuid`, `Evaluate`, `GetFilter`, `OnAfterGetPurchaseHeaderPageID`) | **14 `d9-transaction-span-summary` results per cross-app scope, each "publishes N event(s)" +1**: the spans whose cone reaches `PageManagement` (958 primary reachers, P5) now count the `OnAfterGetPurchaseHeaderPageID` event that the not-`CLEAN26` arm publishes. Nothing else changes |
+| Caller check | `GetPurchaseHeaderPageID` first arm, 5 sites (source lines 330, 331, 332 ×2, 351): 5 `Unknown(NoProgramSite)` edges become the program's edges (`RecRef.SetTable`, `IsNullGuid`, `Evaluate`, `GetFilter`, `OnAfterGetPurchaseHeaderPageID`) | **`d9-transaction-span-summary` results only, the same set in each cross-app scope, each "publishes N event(s)" +1**: the spans whose cone reaches `PageManagement` (P5) now count the `OnAfterGetPurchaseHeaderPageID` event that the not-`CLEAN26` arm publishes. Nothing else changes |
 | J5 | no CDO row (`j5_compat_rows=0`); `lsp-diff-deps` cross-app: 1 row | none (P4c: every fixture's SARIF identical) |
 
-The 14 results, keyed by span root (from the measured diff): `RunExportEDocReport`,
-`RunExportEDocCodeunit`, `OpenDOMail`, `PrintDocuments`, `Run`, `PostAndHandle` (×3),
-`PrintOrEMailAll`, `SendPeriodStatements`, `CreateOrSendAutStatements` (×2), `CalcSalesDisc`,
-`LogUsage`. Measured on the prototype in `probe-final.patch`, which used exactly §4.2's rules.
+The results are keyed by span root (from the measured diff), for example `RunExportEDocReport`
+or `PostAndHandle`. Measured on the prototype in `probe-final.patch`, which used exactly §4.2's rules.
 
 **Re-measured fail-closed in round 1 (R1-11, R1-21)** with `identity-run.sh` and `idcheck.py`
 (§8), base binary against the prototype: 3,952 analyzer runs (16 CDO, 246 fixture dirs × 2
 universes × 2 scopes × SARIF and JSON, each side), every one exit 0 and valid, 1,976 exhaustive
 diff reports. `accept` against the round-1 count expectation (`expect-C.json`, superseded by
-`expect-C-exact.json` below): 0 violations. The ONLY differences are the 14
+`expect-C-exact.json` below): 0 violations. The ONLY differences are the
 results above, in each of cross-app `--scope primary` and `--scope all`, in SARIF AND in JSON
 (the `rootCause` text), each message-only with the event count +1; every other report is
 identical (JSON apart from its `generatedAt` timestamp); the histogram is identical. The same
@@ -306,11 +304,11 @@ negative check). Evidence: `/work/bench/160-11b/idrun-C/`, `idrun-C.log`, `idrun
 IDENTITY: rule id, fingerprint (`fingerprints["al-sem/v1"]` in SARIF, `fingerprint` in JSON)
 and location (file, line, column). The 1,976 reports were regenerated from the saved outputs of
 that run (`idrun-C2/`; no new analyzer run). `idcheck.py pin` wrote
-`/work/bench/160-11b/expect-C-exact.json`: per cross-app CDO report, the exact set of 14 moved
-identities. That is R-MOVES, frozen. Each of the 4 reports holds 34 `d9` results, so 20 `d9`
-results per report must NOT move. `accept idrun-C2 expect-C-exact.json`: 1,976 reports, 0
+`/work/bench/160-11b/expect-C-exact.json`: per cross-app baseline report, the exact set of moved
+identities. That is R-MOVES, frozen. In each of the 4 reports they are 41 % of the `d9` results;
+the other `d9` results must NOT move. `accept idrun-C2 expect-C-exact.json`: 1,976 reports, 0
 violations. **Negative substitution** (`neg-subst/`): a right-hand SARIF made from the left one
-with 13 of the 14 pinned moves applied and the 14th "+1" put on a DIFFERENT `d9` result (another
+with all but one of the pinned moves applied and the last "+1" put on a DIFFERENT `d9` result (another
 span root's summary) instead. `accept` fails, exit 1, with exactly two violations: "unexpected
 moved result" (the substituted result) and "expected moved result did not move" (the missing
 pinned one).
@@ -590,8 +588,8 @@ retained additions are `CallEdge.from_ix` and the census counter.
 |---|---|---|
 | `RowNodes.decl_anchor`, `j5_node` (C) | build-local | deleted; `program.row_nodes` is 8,809,976 B today (P11) |
 | `CallEdge.from_ix` (A) | retained with `model.calls` | a `u32` in a `String`-aligned struct: +8 B per edge × 84,717 edges (10+11a P15) ≈ 0.68 MB |
-| transient `rows_of_id` (A) | inside the projection | ≈ 31,656 keys (`&str`, 16 B) + `SmallVec<[RoutineIx; 1]>` (16 B) + slot / 0.875 load ≈ 1.5 MB while the projection runs, then freed |
-| per-row vectors (A) | until the projection consumes them | one `Vec` header (24 B) per row per producer × 31,658 rows ≈ 0.76 MB per producer, transient; the payloads are moved, not copied |
+| transient `rows_of_id` (A) | inside the projection | one key per id (`&str`) + `SmallVec<[RoutineIx; 1]>` + slot, 1-2 MB while the projection runs, then freed |
+| per-row vectors (A) | until the projection consumes them | one `Vec` header (24 B) per row per producer, under 1 MB per producer, transient; the payloads are moved, not copied |
 | carrier split | relation | `typed` moved out of the assembled graph, not copied: 0 |
 
 11b has no peak bound (§5.12 does not list it), and no negligible-overhead claim is made: the
@@ -859,7 +857,7 @@ Each is named in its commit.
 | A11b.1 | J2 alias gone | T3; C's CDO census `j2_alias_nodes=0` |
 | A11b.2 | J5 reads `node_of`, with a fail-closed guard | T5, A8 (both cases); C's CDO census `j5_compat_rows=0` |
 | A11b.3 | The 5 `caller_mismatch` sites leave the residual | T4; the CDO loss gate = 18 / 18 (or F3's set) |
-| A11b.4 | C moves exactly R-MOVES | C's identity run, `accept` against `expect-C-exact.json` with 0 violations: cross-app CDO differs at each scope in exactly the 14 pinned identities (rule + fingerprint + location) of §3.4, in SARIF and JSON, each message-only, event count +1, and no other result of any rule; every other report identical; the 8 golden targets and the histogram SHA identical |
+| A11b.4 | C moves exactly R-MOVES | C's identity run, `accept` against `expect-C-exact.json` with 0 violations: the cross-app baseline workspace differs at each scope in exactly the pinned identities (rule + fingerprint + location) of §3.4, in SARIF and JSON, each message-only, event count +1, and no other result of any rule; every other report identical; the 8 golden targets and the histogram SHA identical |
 | A11b.5 | `RoutineIx` stored where producers need it; `SolveIx` | §4.3; `CallEdge.from_ix`; `rg -w RoutineIx src/engine/l4` hits only the model's type |
 | A11b.6 | Carrier split (M1, M2) | §4.4; `PrimaryGraph` has no `typed_edges` field |
 | A11b.7 | Every class S/K/P point produced per row and projected once, before its computation | §4.5; the plan's per-point checklist from §3.2 (classes S, K, P); classes U, G, F, R and kept: unchanged, stated |
@@ -962,7 +960,7 @@ did not run the goldens). `scripts/cdo-gate` on the head covers the ratchets.
 **Reading the result (pre-stated, binding).**
 - **C:** `accept` with `/work/bench/160-11b/expect-C-exact.json` (frozen, R-MOVES) must report 0
   violations. That means the 4 cross-app CDO reports (SARIF and JSON, both scopes) differ in
-  exactly the 14 pinned identities of §3.4 and in no other result, each one a
+  exactly the pinned identities of §3.4 and in no other result, each one a
   `d9-transaction-span-summary`, message-only, with "publishes N event(s)" +1 and no other text
   changed, and every other report is identical. The census must read
   `j2_alias_nodes=0 j5_compat_rows=0`. The `cdo-measure` skill records the move: findings per
@@ -977,7 +975,7 @@ Numbers go to `docs/measurements/<date>-issue-160-step11b.md`.
 ## 9. Amendments this spec asks the epic to take
 
 - **11B-1: row 11b's "byte-identical" holds for stages A and B everywhere, and for stage C
-  everywhere except the 14 cross-app CDO `d9-transaction-span-summary` results of §3.4 (in every
+  everywhere except the pinned cross-app CDO `d9-transaction-span-summary` results of §3.4 (in every
   serialization of them: SARIF, JSON, and what renders the same findings) and their propagation
   into cross-app `digest` / `fingerprint` of routines that reach `PageManagement`.**
   Reason: the 11b discoveries put the corrections here, and one of them (the caller check)

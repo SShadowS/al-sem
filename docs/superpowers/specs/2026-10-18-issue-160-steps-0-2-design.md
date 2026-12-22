@@ -1024,7 +1024,7 @@ returns (`AnalysisModel.fresh` = `meta.coverage`, moved out of the meta
 steps; it joins a holder at the first step whose reader needs it after the build (epic
 §5.2). What the process retains is the command's own `Arc<InputSet>` (§4.2.6), which
 `meta.inputs` shares. Its size is NOT "a few KB": `al_files[].text` is the whole
-workspace source, 5.09 MB on CDO (582 files), and grows with the workspace. On CDO this
+workspace source, 5.09 MB on CDO, and grows with the workspace. On CDO this
 is inside the 85 MB band; the `inputs` census bucket prints it (A1b.5) so a larger
 workspace is a number, not a surprise. Everything else in `ProgramMeta` is small
 (histograms, ledger rows, the loaded-app rows).
@@ -1766,7 +1766,7 @@ new, `context.event_combined_graph` and `context.core_scc_tarjan` are gone, and
 CDO `U:/Git/DO-cdo-baseline/Cloud` at `bc3ccb18`, clean, pinned `.alpackages`;
 `release-fast` binaries copied out of `target/` (cdo-measure skill §1); the parent commit
 and the step's head built from the same `tree-sitter-al` commit; no concurrent cargo
-build. Commands: `analyze --format sarif`, `digest --diff c.diff` (the P5 diff, 48 roots),
+build. Commands: `analyze --format sarif`, `digest --diff c.diff` (the P5 diff),
 `fingerprint --format json --out f.json`, and for step 2 also `prove` on one P5 root and
 `digest --single-app --diff c.diff`. The peaks come from `read_rss()`, which exists on
 Windows only (§4.1.4, A0.4); the dev machine is Windows.
@@ -2036,7 +2036,7 @@ holds the fix and the D row points at it.
 | D-I2 | `test_support::minimal_ctx` builds today's context as a struct literal from a routine SLICE and owned graph/summaries; 63 call sites; neither `detector_context(model, ..)` nor `OwnedContext<'m>` fits it | `test_support.rs:367-424`; `grep minimal_ctx\(` (63 in 8 files) | Fixed: `DetectorContext::new(routines, objects, tables, art, ordering)` over slices; `detector_context(model, ..)` calls it; `minimal_ctx` returns `MinimalCtx<'a> { routines, art }` with `.ctx()` (§4.4.2, §7) |
 | D-I3 | `View::new(inputs, program, target)` could not be built: `AnalysisTarget::build` returns no `ResolvedProgram`, the cross-app program is consumed inside `build_cross_app_base`, the `run_detectors` callers hold a `&Model`, and nothing at step 2 reads `View.program` | `capability_cone.rs:3455-3585`; `registry.rs:384`, `:447`, `:1088`; callers `run.rs:508/512/1032/1057`, `switch_dump.rs:126`, `finding.rs:952/1049` | Fixed: `View::new(target)`; `inputs` and `program` leave the step-2 `View` (the epic's struct annotated); `run_detectors[_cross_app]` keep their signatures over the shim and share `finish_run` with the view; their callers listed (§4.4.3) |
 | D-M1 | Rule 1 said the cross-app graph is "moved out of the base"; §10 said it is an `Arc` on the base; the r3a5 projections and `from_cross_app_base` read `base.graph` | `effect_query_cli.rs:166-178`, `:207-220`; `capability_cone.rs:3613` | Fixed: the base's `graph` becomes `Arc<CombinedGraph>` and stays; the view clones the pointer (§4.4.3 rule 1, §10 item 3) |
-| D-M2 | The SCC had two or three owners (`View.scc`, `L4Analysis.scc`, `base.combined_scc`), up to three copies over 31,658 routines | `capability_cone.rs:3336`; `scc.rs:40-46` | Fixed: one owner, `L4Analysis.scc: Arc<SccResult>`; `base.combined_scc` is an `Arc` cloned by pointer; `View.scc` deleted; `build_l4` takes `Option<Arc<SccResult>>` and runs Tarjan for `None` (§4.4.1, §4.4.3, §10) |
+| D-M2 | The SCC had two or three owners (`View.scc`, `L4Analysis.scc`, `base.combined_scc`), up to three copies over every routine | `capability_cone.rs:3336`; `scc.rs:40-46` | Fixed: one owner, `L4Analysis.scc: Arc<SccResult>`; `base.combined_scc` is an `Arc` cloned by pointer; `View.scc` deleted; `build_l4` takes `Option<Arc<SccResult>>` and runs Tarjan for `None` (§4.4.1, §4.4.3, §10) |
 | D-M3 | Events read `det.summaries` from the default union with nothing in the plan saying so (non-empty only because d9 demands `TRANSACTION_SPANS`); digest had A12's guard, events none | `events.rs:422-429`; `detector_context.rs:914`, `:939`, `:1245` | Fixed: `Plan.tx_map: bool` generalized to `Plan.after_run: u32`; `prepare` asserts the bits are in the union; events declares `SUMMARIES`, digest/prove `TRANSACTION_SPANS` (§4.4.3, §4.4.4, A2.10, §8.4) |
 | D-M4 | A 10 ms sampler can take no sample on the tiny fixture; `post_attach_mb == 0` fails `phase_peak_is_reported` intermittently | spec §4.1.4, §8.1 | Fixed: one synchronous sample at `mark_phase_start` and one at stop (§4.1.4) |
 | D-M6 | Rule 5's per-fill reset changed what the census numbers mean; `report()` prints cumulative atomics, so step 0 and step 2 lines would not compare | `detector_context.rs:465-558`, `:1150` | Fixed: no reset, counters stay process-cumulative, the numbers file quotes the process total (§4.1.7, rule 5); the EPIC's §5.9 rule 4 amended |

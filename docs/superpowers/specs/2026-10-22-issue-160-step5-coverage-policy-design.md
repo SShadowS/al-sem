@@ -57,29 +57,30 @@ Words:
    evidence. The epic row's golden list becomes "none predicted" (amendment 5-A7). A golden
    that moves is a discovery to explain (F5).
 2. **The CDO move is small and clustered** (P10 early). Cross-app (the default), the
-   prototype added 46 findings at `--scope primary` (d35 11 → 52, d9 34 → 39) and 88 at
-   `--scope all` (d35 79 → 162, d9 34 → 39), removed none, and left every other default
+   prototype added findings at `--scope primary` (d35 x4.7, d9 x1.15) and at
+   `--scope all` (d35 x2.05, d9 x1.15), removed none, and left every other default
    detector's findings AND `detectorStats` byte-identical (d1 and d2 included). Two "partly
-   analysed" hubs explain all 41 added d35 findings at primary scope:
-   `ExecuteRequestInternal` (Codeunit 6225912, 35) and `LogMessageInternal` (Codeunit 8712, 6);
-   12 hubs explain the 83 at all scope. Every one of the 41 names `interface-open-world`.
+   analysed" hubs explain every added d35 finding at primary scope:
+   `ExecuteRequestInternal` (Codeunit 6225912, 85 %) and `LogMessageInternal` (Codeunit 8712,
+   15 %); a few more hubs explain those at all scope. Every primary-scope one names
+   `interface-open-world`.
 3. **d1 and d2 do not move on CDO.** d1 cannot move at all; d2 can only LOSE a finding, through
    its shared walk budget (§3.2, round 2). T9 pins d2's use.
 4. **d45 is opt-in** (`detectors/mod.rs:1636-1648`), so `cdo-measure`'s default `analyze`
-   never runs it. Run explicitly (P10b): 150 findings both sides, 65 change only their text
+   never runs it. Run explicitly (P10b): the same findings both sides, 43 % change only their text
    (`subscriberCoverage=complete` → `partial`). §8 adds the explicit run.
 5. **Single-app moves more, and by a different kind** (P11 early). `--single-app` analyze:
-   d35 6 → 67, d9 27 → 37, two existing d35 findings gain a reason. Every one of the 61 new
+   d35 x11, d9 x1.4, a few existing d35 findings gain a reason. Every one of the new
    d35 findings names `external-target`: in single-app a call into a dependency has no body,
    so the call is `external-target`. The snapshot already folds these in single-app; the
    context now agrees.
 6. **The dependency half is 10.8 × the Primary half** (P1, flagged by its own rule). Cross-app
    four-kind EDGES: Primary half 42 (ambiguous-overload 23, interface-open-world 19),
    dependency half 452 (ambiguous-overload 134, external-target 19, interface-open-world 299).
-   Distinct `from` ROUTINES: Primary 19 / 0 / 15, dependency 106 / 19 / 153. `member-not-found`
-   is 0 everywhere. Single-app Primary: 741 `external-target` edges from 393 routines. The
-   dependency half alone flips 965 primary routines, the Primary half alone 613, both 1,008
-   (18.4 % of 5,479; P2). F3's 50 % trigger does not fire.
+   `member-not-found`
+   is 0 everywhere. Single-app Primary: 741 `external-target` edges. The
+   dependency half alone flips 17.6 % of primary routines, the Primary half alone 11.2 %, both
+   18.4 % (P2). F3's 50 % trigger does not fire.
 7. **The draft's T4 fixture shape resolves** (P6). The pair `I(A: Integer; B: Text)` /
    `I(A: Integer; B: Code[20])` called with a `Text` resolves (exact match); the
    `ws-overload-negatives` comment is stale. The pair `O(X: Interface ...)` / `O(X: Text)`
@@ -87,10 +88,10 @@ Words:
    T4's leniency note); with it the dependency half holds exactly one `ambiguous-overload`
    edge, from `Inner`, and `Go` flips only under the dependency-half fold.
 8. **Policy** (P13). The bundled policy output is byte-identical with the prototype (§3.4).
-   Under `ws-policy-custom`'s fail-open `complete` gate, CDO cross-app loses 182 of 255
-   `cust-coverage-gate` findings (`routinesSkippedCoverage` 1,228 → 2,236, the +1,008 equal to
-   P2's flip count); single-app loses 113 of 159 (+1,588 skipped).
-9. **Identity holds where it can be measured** (P12). With the prototype the CDO `aldump`
+   Under `ws-policy-custom`'s fail-open `complete` gate, the pinned baseline workspace cross-app loses 71 % of its
+   `cust-coverage-gate` findings (`routinesSkippedCoverage` x1.8, the rise equal to
+   P2's flip count); single-app loses 71 % too.
+9. **Identity holds where it can be measured** (P12). With the prototype the baseline `aldump`
    histogram SHA (`c032c8db…`) and the `fingerprint` bytes (`680d9ba8…`; fingerprint is
    single-app only, `fingerprint_cli.rs:372-389`) are unchanged.
 10. **11b changed nothing the design rests on** (P4 re-read). The solve keys
@@ -145,9 +146,9 @@ default set; d45's text when run explicitly), and the `aldump` histogram SHA ide
 On the measured data every acceptance item but one is feasible:
 - **Feasible:** context == snapshot per routine on r0 (T3); the dependency fixture checked
   against its own Cone (T4, P6 shape); the ambiguous-call and policy fixtures (T1, T1b, T2);
-  the triage of every reader that moves. Default mode, prototype: 88 added findings at all
-  scope (83 d35 + 5 d9; 46 at primary scope, 41 + 5), 28 fanout events flipped, and the
-  changed span coverage records (§8 step 4); plus 65 opt-in d45 text changes. The primary
+  the triage of every reader that moves. Default mode, prototype: the added d35 and d9
+  findings at both scopes, the flipped fanout events, and the
+  changed span coverage records (§8 step 4); plus the opt-in d45 text changes. The primary
   scope's d35 adds are 2 root causes.
 - **Partial: "`policy check` with the owner's policy".** CDO has no `al-sem.policy.yaml`, and
   the bundled policy (`requireCoverage: partial`) cannot be moved by the fold (measured:
@@ -215,12 +216,12 @@ P-d's are built from the same calls, so their uncertainty edges are the same lis
 | Reader | Reads | How it can move | CDO, prototype, default mode (P10) |
 |---|---|---|---|
 | transaction spans (`transaction_spans.rs:228-245`) | `reachable_coverage != "complete"` over the span's routines → `coverage_complete = false` | span becomes incomplete | enumerated in §8 step 4 |
-| d9 (`detectors/d9.rs:46-59`, `:77`) | `span.coverage_complete`, on spans with ≥ 2 routines (`:23`, `:46`) | new info finding when the span has < 2 pending physical tables | 34 → 39 (both scopes); single-app 27 → 37 |
+| d9 (`detectors/d9.rs:46-59`, `:77`) | `span.coverage_complete`, on spans with ≥ 2 routines (`:23`, `:46`) | new info finding when the span has < 2 pending physical tables | x1.15 (both scopes); single-app x1.4 |
 | digest tx context (`digest_cli.rs:525-545`; the map from `finish_default_run`, `:53-58`) | `span.coverage_complete` | `transactionContext` `unknown` where it was known, on every explicit-Commit span | §8 step 4 |
 | **prove** tx context (`prove.rs:886`, `:960`; printed through `digest_cli::effect_to_value`, `prove.rs:665`, `digest_cli.rs:1104`) | the same tx map | `transactionContext` of a COMMIT effect in `evidence` | §8 step 4 |
-| d35 (`detectors/d35.rs:64`, reasons `:233-268`) | `may_commit_derived` tri-state + `coverage.reasons` / `unknown_targets` | `No` → `Unknown`: new "may be reachable" findings; reason text grows | primary 11 → 52, all 79 → 162; single-app 6 → 67, 2 change text |
-| d45, **opt-in** (`detectors/d45.rs:66`, `:110`) | `reachable_coverage` for publisher and subscribers | coverage text in the finding | 150 → 150, 65 change text (`--detector` run) |
-| events fanout (`event_flow.rs:350`; `gate/events.rs:441`; `--coverage-policy`, `:456-518`) | `inherited_status` → `capabilityComposition` | `complete` → `partial`; under `--coverage-policy strict` the entry is dropped with a stderr line and exit 1; under `ignore` it is rewritten to `complete` | partial events 7 → 35; single-app 0 → 2 |
+| d35 (`detectors/d35.rs:64`, reasons `:233-268`) | `may_commit_derived` tri-state + `coverage.reasons` / `unknown_targets` | `No` → `Unknown`: new "may be reachable" findings; reason text grows | primary x4.7, all x2.05; single-app x11, a few change text |
+| d45, **opt-in** (`detectors/d45.rs:66`, `:110`) | `reachable_coverage` for publisher and subscribers | coverage text in the finding | same findings, 43 % change text (`--detector` run) |
+| events fanout (`event_flow.rs:350`; `gate/events.rs:441`; `--coverage-policy`, `:456-518`) | `inherited_status` → `capabilityComposition` | `complete` → `partial`; under `--coverage-policy strict` the entry is dropped with a stderr line and exit 1; under `ignore` it is rewritten to `complete` | partial events x5; single-app none → a few |
 | policy coverage gate (`policy_engine.rs:250-264`, gate `:72-79`) | `inherited_status` | only under `requireCoverage: complete` (§3.4) | bundled: byte-identical; custom: §0 item 8 |
 | d1 (`d1_graph.rs:135`, the closure edge filter; `d1.rs:723` is the test-only shadow oracle) | `touches_db_derived` → `presence()` (`capability_query.rs:158-166`) | walk cost only (the d1/d2 limit below) | 0 findings, 0 `detectorStats` change |
 | d2 (`detectors/d2.rs:137`, `:392`) | `touches_physical_table_derived` → `presence()` | walk cost; a finding can be LOST when the 500-node budget is spent on a newly entered branch (below) | 0 findings, 0 `detectorStats` change |
@@ -287,7 +288,7 @@ fails the gate always counts in `routines_skipped_coverage` (`:254`), in both mo
 - `onUnknown: fail-closed`: a coverage finding replaces the rule's finding
   (`emit_coverage_finding`), and the rule's facts are never evaluated (`continue`, `:263`).
 - `onUnknown: fail-open`: nothing is emitted. A rule finding disappears with no trace except
-  the counter. Measured on CDO with `ws-policy-custom`: −182 findings cross-app, −113
+  the counter. Measured on the pinned baseline workspace with `ws-policy-custom`: −71 % of the findings, cross-app and
   single-app (§0 item 8).
 
 ## 4. Design
@@ -490,26 +491,26 @@ not a fold kind (P7), and the prototype left it green. Predicted unchanged, unde
   verdict is the span's reasons, by the rules above.
 
 Shapes:
-- **d35 "may be reachable" findings.** +41 primary, +83 all cross-app, +61 single-app
-  (prototype); primary scope is two hubs, every one naming `interface-open-world`. The
+- **d35 "may be reachable" findings.** More in every mode and scope
+  (prototype, §3.2); primary scope is two hubs, every one naming `interface-open-world`. The
   `Access` of the hubs' interfaces decides most of the verdict. F1.
 - **Single-app `external-target`.** Every new single-app d35 finding names `external-target`
   (calls into dependency apps the mode excludes): epistemically true, likely hazard-false.
   `--single-app` is itself the opt-in mode (the default is cross-app since S8), so these are
   reported and sampled, not gated (Q8).
-- **d9 info findings** and every changed span (+5 d9 cross-app, +10 single-app; the span
+- **d9 info findings** and every changed span (a few more d9 in both modes; the span
   enumeration of §8 step 4 covers spans d9 does not report).
-- **d45 text** (opt-in): `subscriberCoverage` complete → partial on 65 findings; no count
+- **d45 text** (opt-in): `subscriberCoverage` complete → partial on 43 % of the findings; no count
   change.
 - **d1** walks more, output unchanged (§3.2). **d2** walks more and can LOSE a finding when
   the newly entered branch spends its node budget (§3.2, T9); 0 on CDO with the prototype; a
   head loss is F6.
-- **Policy fail-open silent drop** (§3.4): −182 cross-app under the custom policy. It is the
+- **Policy fail-open silent drop** (§3.4): −71 % cross-app under the custom policy. It is the
   declared meaning of `fail-open`, so it is not counted as FP; A9's sample checks that each
   dropped routine really reaches a four-kind edge.
 - **Cross-app digest/prove disagreement until step 6** (5-A3): digest's `coverage` key can say
   `complete` while its `transactionContext` says `unknown`, for a root whose only four-kind
-  edge is in dependency code (P2: 965 primary routines flip from the dependency half alone).
+  edge is in dependency code (P2: 17.6 % of primary routines flip from the dependency half alone).
   Stated; closed by step 6's Cone snapshot.
 - **A collided id** (11b): every row of the id folds the same reasons, and the projection
   takes the least complete, so the per-id value never becomes more complete.
@@ -525,9 +526,9 @@ the background, output to a log file; never piped through `tail`.
 1. `cdo-measure run` both sides, then `comp`. Expected (prototype): fingerprint unchanged;
    analyze changes only in d35 and d9 (findings and their `detectorStats`), counts as §3.2.
 2. d45 explicitly (opt-in): `alsem analyze <WS> --detector d45-event-transitive-table-exposure`
-   at both scopes and `--single-app` (`/work/bench/160-5/run-d45.sh`). Expected: 150 → 150,
+   at both scopes and `--single-app` (`/work/bench/160-5/run-d45.sh`). Expected: same count,
    text moves only.
-3. `--single-app` analyze, both sides (`run-proto.sh`'s loop). Expected: d35 6 → 67, d9 27 → 37.
+3. `--single-app` analyze, both sides (`run-proto.sh`'s loop). Expected: the single-app factors of §3.2.
 4. **Every changed span.** A CDO-gated `#[ignore]` probe test, kept outside the branch like P1,
    prints every transaction span's `(seed kind, commit routine, coverage_complete)` for the
    parent and the head, both universes. For each span that flipped: `alsem digest <WS>
@@ -539,9 +540,9 @@ the background, output to a log file; never piped through `tail`.
 6. `alsem policy check`, bundled and `ws-policy-custom`, both universes (A9).
 7. `aldump --program-call-graph-stats` SHA both sides (A6).
 8. Triage (A8) with §7's verdicts: every added d35 and d9 finding of the default mode
-   (46 at primary scope, 88 at all scope, the primary set included), the 28 flipped fanout
+   (at primary and at all scope), the flipped fanout
    events and the changed spans of step 4, root cause first (one hub, one verdict on its
-   uncertain calls, then a check of each finding of the hub); the 65 d45 text changes the
+   uncertain calls, then a check of each finding of the hub); the d45 text changes the
    same way; single-app: a seeded sample of 30 (seed recorded). Rate per detector, per
    universe, per scope, epistemic and hazard side by side.
 9. `bash scripts/cdo-gate` once, as the branch gate.
@@ -625,7 +626,7 @@ the background, output to a log file; never piped through `tail`.
 - **F3 (any detector has > 300 added findings in one mode and scope, or the head's P2 count
   exceeds 50 % of primary routines cross-app).** Triage a seeded random sample of 30 per
   detector (seed recorded) instead of every finding; the rule applies to the sample. (The
-  prototype predicts neither: max 83, 18.4 %.)
+  prototype predicts neither: well under 300, and 18.4 %.)
 - **Dependency-half attribution (was F4; no scope change).** If F1 or F2 fires, the ledger
   records how many false findings come from the dependency half only (re-run with the
   dependency half dropped from the scan input). The step still folds both halves: a known
@@ -642,7 +643,7 @@ the background, output to a log file; never piped through `tail`.
   `partial`. The old `complete` was wrong; the triage is the gate.
 - **Snapshot/context mismatch in cross-app until step 6** (5-A3).
 - **The hubs.** Two routines explain all primary-scope d35 adds, all through
-  `interface-open-world`. If their interfaces are `Internal`, d35 is 41/41 false at primary
+  `interface-open-world`. If their interfaces are `Internal`, d35 is 100 % false at primary
   scope and F1 fires; it is written to fire without a new round.
 
 ## 12. Open questions for the spec panel (recommended answers)

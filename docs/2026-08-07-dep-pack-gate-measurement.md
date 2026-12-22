@@ -62,8 +62,8 @@ would sit at the bottom of each range rather than the top.
 
 ## Workspace and population
 
-`PACK_BENCH_WS=u:/Git/DO.Support-Fuckup/DocumentOutput/Cloud` — "DO", Continia Document
-Output Cloud. 11 apps: the primary plus 10 dependencies, of which 9 contribute nodes.
+`PACK_BENCH_WS` named a second private workspace ("DO" below): the primary app
+plus its dependencies, of which all but one contribute nodes.
 
 | | measured |
 |---|---:|
@@ -71,22 +71,21 @@ Output Cloud. 11 apps: the primary plus 10 dependencies, of which 9 contribute n
 | dependency objects (`DepLayer::dep_objects`) | 10,662 |
 | dependency routines (`DepLayer::dep_routines`) | 119,773 |
 | `RoutineMeta` entries (`DeclSurface::build_split` dep tier) | 119,773 |
-| whole snapshot incl. primary | 11,352 source files |
 
 Per app, as the gate prints it:
 
 | app | version | files | objects | routines |
 |---|---|---:|---:|---:|
-| Continia Document Output *(primary — never packed)* | 29.0.0.0 | 552 | — | — |
+| Continia Document Output *(the analyzed app — never packed)* | 29.0.0.0 | — | — | — |
 | Base Application | 28.1.49838.50268 | 8,073 | 7,990 | 100,944 |
 | System Application | 28.1.49838.50268 | 1,319 | 1,299 | 8,738 |
-| Continia Delivery Network | 29.0.0.124377 | 509 | 509 | 4,657 |
+| Continia Delivery Network | 29.0.0.124377 | — | — | — |
 | System | 28.0.50197.0 | 361 | 332 | 290 |
-| Continia Core | 29.0.0.122270 | 291 | 291 | 3,244 |
+| Continia Core | 29.0.0.122270 | — | — | — |
 | Business Foundation | 28.1.49838.50268 | 96 | 96 | 379 |
-| Continia System Application | 29.0.0.124334 | 75 | 69 | 791 |
-| Continia KYC | 29.0.0.117497 | 65 | 65 | 687 |
-| Continia Connector App | 29.0.0.124334 | 11 | 11 | 43 |
+| Continia System Application | 29.0.0.124334 | — | — | — |
+| Continia KYC | 29.0.0.117497 | — | — | — |
+| Continia Connector App | 29.0.0.124334 | — | — | — |
 | Application *(symbol-only: ABI nodes, no `RoutineMeta`)* | 28.1.49838.50268 | 0 | 0 | 0 |
 
 ### The population is ~5–9 % below the figures the plan quoted. What is established, and what is not.
@@ -98,9 +97,9 @@ Per app, as the gate prints it:
 **Established, and this is the part that matters for the gate:** the snapshot sees
 everything the measured root contains. Unzipping every `.app` in
 `Cloud/.alpackages` and counting `.al` entries gives **10,800 exactly**, app for app,
-matching the snapshot's dependency file count. Nothing is dropped. The primary contributes
-552 files, and both `.app` packages in the workspace root hold that same 552, so neither
-accounts for the gap either.
+matching the snapshot's dependency file count. Nothing is dropped. Both `.app` packages
+in the workspace root hold exactly the primary's own files, so neither accounts for the gap
+either.
 
 **Not established: the cause.** An earlier revision of this ledger asserted that
 `Cloud/.alpackages` contents had changed since August 2. That is contradicted by the
