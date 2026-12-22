@@ -1,5 +1,6 @@
 //! ENG-871: d10 says "the key the loop walks" only when one key is possible; else "a key the loop may
-//! walk". The findings themselves are the same.
+//! walk". Since ENG-939 a field of a key the loop cannot walk is no finding: `TwoKeys`, `SetAfter`,
+//! `OtherTwoKeys`.
 
 use std::process::Command;
 
@@ -117,6 +118,22 @@ codeunit 50876 "E871 One Key"
             until R.Next() = 0;
     end;
 
+    procedure OtherSetInBranch(B: Boolean)
+    var
+        R: Record "E871 Keys";
+        S: Record "E871 Keys";
+    begin
+        R.SetCurrentKey(Entry);
+        if B then
+            R.SetCurrentKey(Status);
+        if R.FindSet() then
+            repeat
+                S.Get(R."No.");
+                S.Status := 9;
+                S.Modify();
+            until R.Next() = 0;
+    end;
+
     procedure OtherTwoKeys()
     var
         R: Record "E871 Keys";
@@ -183,11 +200,12 @@ fn the_text_is_firm_only_for_one_possible_key() {
             ("OneKey", firm),
             ("OneKeySetTwice", firm),
             ("OtherOneKey", "a field of the key the loop over R walks"),
-            ("OtherTwoKeys", "a field of a key the loop over R may walk"),
+            (
+                "OtherSetInBranch",
+                "a field of a key the loop over R may walk",
+            ),
             ("ResetAfter", may),
-            ("SetAfter", may),
             ("SetInBranch", may),
-            ("TwoKeys", may),
         ]
     );
 }

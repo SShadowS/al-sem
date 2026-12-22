@@ -850,7 +850,7 @@ fn kind(rc: &str) -> &'static str {
         "repos"
     } else if rc.contains("cannot see which key") {
         "key?"
-    } else if rc.contains("cannot see which fields change") {
+    } else if rc.contains("cannot see which fields change") || rc.contains("but other code may") {
         "writes?"
     } else if rc.contains(" renames ") {
         "rename"

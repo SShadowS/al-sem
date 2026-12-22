@@ -1751,6 +1751,35 @@ fn fold_of(rev: &Revision) -> ReadySnapshot {
     rev.snapshot()
 }
 
+/// ENG-386: a next revision's fold seed is cloned with the store's cell held,
+/// so a reclaim started meanwhile finds the fold owned and leaves it.
+///
+/// DISCRIMINATION: the seed read off `store.load()` and cloned after never
+/// reaches the hook: "cloned under the cell" fails.
+#[test]
+fn a_fold_seed_is_cloned_in_one_step_beside_a_reclaim() {
+    let f = two_sites_ws("Twice");
+    let rev = Arc::new(revision(&f));
+    fold_of(&rev);
+    let reclaim: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<usize>>>> = Arc::default();
+    let (weak, slot) = (Arc::downgrade(&rev), Arc::clone(&reclaim));
+    let hook: Box<dyn Fn(&'static str) + Send + Sync> = Box::new(move |at| {
+        if at == "clone" {
+            let rev = weak.upgrade().unwrap();
+            let t = std::thread::spawn(move || rev.reclaim_kind("fold"));
+            *slot.lock().unwrap() = Some(t);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+    assert!(rev.store.in_cell.set(hook).is_ok());
+    let seed = rev.fold_seed_with_raws().expect("the published fold");
+    let t = reclaim.lock().unwrap().take();
+    let evicted = t.expect("cloned under the cell").join().unwrap();
+    assert_eq!(evicted, 0, "the seed holds the fold");
+    assert!(rev.snapshot().get(&ArtifactKey::Fold).is_some());
+    drop(seed);
+}
+
 /// `raw`'s entries as text: every subject sorted, materialized.
 fn raw_text(raw: &InheritedFacts) -> String {
     let mut keys: Vec<&str> = raw.keys().collect();

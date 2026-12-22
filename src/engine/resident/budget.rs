@@ -504,6 +504,8 @@ struct State {
     /// ENG-375: the close guards held ([`Budget::close`]); admission is
     /// closed while any is (a bool reopened it under another reclaim).
     closers: u64,
+    /// ENG-384: refreshes waiting to be admitted ([`Budget::admit_first`]).
+    first_waiters: u64,
     reservations: u64,
     refusals: u64,
     impossible: u64,
@@ -637,6 +639,20 @@ impl Drop for ReclaimWait<'_> {
     }
 }
 
+/// A refresh inside [`Budget::admit_first`]; unregistered on drop.
+pub(super) struct FirstWait<'a> {
+    budget: &'a Budget,
+}
+
+impl Drop for FirstWait<'_> {
+    fn drop(&mut self) {
+        let mut s = self.budget.state();
+        s.first_waiters = s.first_waiters.saturating_sub(1);
+        drop(s);
+        self.budget.changed.notify_all();
+    }
+}
+
 /// Admission is closed while a reclaim runs; the closer reopens it on drop.
 pub struct Closed<'a> {
     budget: &'a Budget,
@@ -743,9 +759,36 @@ impl Budget {
     /// closed (each wait slice re-reads `stop`; a stopped request leaves
     /// with `false`). The reclaim that closed it reopens it after one
     /// attempt, so the wait is bounded.
+    ///
+    /// ENG-384: it also waits while a refresh does ([`Self::admit_first`]), so
+    /// that new requests cannot keep closing the gate ahead of it.
     pub fn admit(&self, stop: &dyn Fn() -> bool) -> Option<Admitted<'_>> {
+        self.admit_when(stop, |s| s.closers == 0 && s.first_waiters == 0)
+    }
+
+    /// [`Self::admit`] ahead of every request that waits there (ENG-384): for
+    /// a refresh, which nobody can stop. Only the holders admitted before it
+    /// and a build no request waits for can close the gate again while it
+    /// waits. A waiting request is no holder, so no reclaim waits for it.
+    pub fn admit_first(&self, stop: &dyn Fn() -> bool) -> Option<Admitted<'_>> {
+        // Unregistered on every exit, an unwinding `stop` included.
+        let _registered = self.first_wait();
+        self.admit_when(stop, |s| s.closers == 0)
+    }
+
+    /// A refresh that waits, until the guard drops.
+    pub(super) fn first_wait(&self) -> FirstWait<'_> {
+        self.state().first_waiters += 1;
+        FirstWait { budget: self }
+    }
+
+    fn admit_when(
+        &self,
+        stop: &dyn Fn() -> bool,
+        open: impl Fn(&State) -> bool,
+    ) -> Option<Admitted<'_>> {
         let mut s = self.state();
-        while s.closers > 0 {
+        while !open(&s) {
             if stop() {
                 return None;
             }

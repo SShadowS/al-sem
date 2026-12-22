@@ -422,6 +422,47 @@ fn admission_stays_closed_while_any_closer_holds_it() {
     assert!(b.admit(&|| true).is_some(), "reopened by the last closer");
 }
 
+/// ENG-384: a request does not pass a refresh that waits for the gate, also
+/// when the gate opens; it goes on once the refresh is in. A refresh that
+/// leaves, by its `stop` or by unwinding, holds nobody back.
+///
+/// DISCRIMINATION: `admit` ignoring `first_waiters` admits the probe at the
+/// open gate: "the refresh goes first" fails.
+#[test]
+fn a_request_does_not_pass_a_waiting_refresh() {
+    let (b, _) = budget(1_000, 0);
+    {
+        // A refresh inside its wait, the gate open: stated, not raced.
+        let waiting = b.first_wait();
+        assert!(b.admit(&|| true).is_none(), "the refresh goes first");
+        assert!(b.admit_first(&|| true).is_some(), "a refresh passes");
+        drop(waiting);
+    }
+    assert!(b.admit(&|| true).is_some(), "the refresh is in");
+
+    let closed = b.close();
+    assert!(
+        b.admit_first(&|| true).is_none(),
+        "a stopped refresh leaves"
+    );
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        b.admit_first(&|| panic!("stop panics")).is_some()
+    }));
+    assert!(unwound.is_err(), "precondition: the wait unwound");
+    // The real refresh: seen waiting, then admitted once the gate opens.
+    std::thread::scope(|s| {
+        let refresh = s.spawn(|| b.admit_first(&|| false).is_some());
+        let start = std::time::Instant::now();
+        while b.state().first_waiters == 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(closed);
+        assert!(refresh.join().unwrap());
+    });
+    assert!(b.admit(&|| true).is_some(), "nobody is held back");
+}
+
 #[test]
 fn sizes_parse_with_binary_units() {
     assert_eq!(parse_bytes("4G").unwrap(), 4 * GIB);

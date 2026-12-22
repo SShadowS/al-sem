@@ -17,6 +17,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has an `OverApprox` run of the table. Where `alsem graph` lists the damaged page, its run is now
   `OverApprox` also when it is the only lookup page.
 
+### Fixed (ENG-920: a cancel sent right after an `alsem_tests` or `alsem_impact` call)
+
+- The context server lost such a cancel: the call ran to its end and was answered. It now stops the
+  call. A second call with the same id sent right after the first is now refused.
+- A call that cannot be started is answered with an error. It got no answer before.
+
+### Fixed (ENG-939: d10 watches the key the loop walks, not every key the routine may select)
+
+- **`d10-self-modifying-loop` no longer takes a field of another key for one of the key the loop
+  walks.** It watched every key that starts with the fields of any `SetCurrentKey` in the routine.
+  It now follows what Business Central does (measured on BC 28.4): the last `SetCurrentKey` or
+  `Reset` that ran decides, also one after the find, and of several keys that start with its fields
+  the first declared is taken, the table's own before an extension's. A key set after the loop
+  counts only when an outer loop runs the loop again.
+- The text is firm ("the key the loop walks") wherever exactly one key is possible.
+- `d10-writes-unseen` now says that no field change the engine could read moves the record, but other
+  code may, and why (another app's table, or a trigger or subscriber that makes calls, say). Before,
+  it said that the engine cannot see which fields change, also where it had read them and ruled them
+  out.
+- Not covered: a trigger or subscriber that sets the record's key (ENG-947).
+- On the two private workspaces measured nothing moves at the default scope. At `--scope all`, a
+  few findings in Microsoft's Base Application go from the default id to `d10-writes-unseen`: the
+  field they named is not in the key walked, and the table's subscribers are not visible.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**
@@ -133,6 +157,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In an arm that raises, a write in a `with` body after a possible `exit` counts as error-only.
 - `alsem impact`'s cached summaries are rebuilt once (schema 27).
 
+### Fixed (ENG-882: small fixes in the context server and `alsem impact`)
+
+No finding or golden moves.
+
+- **Refresh first** (ENG-384): new requests no longer pass a refresh that waits to be admitted.
+- **Kept results** (ENG-386): a cone refresh takes its starting values in one step, so memory
+  reclaim no longer evicts a value the refresh is just taking (which freed nothing).
+- **File change notifications** (ENG-379): a freshness check no longer clears a notification that
+  arrived while it ran, or one that a build beside it had not seen.
+- **Stale marks** (ENG-380): an ask that waited for the site graph and was answered from a newer
+  revision is no longer marked stale, and `waitedForBuildMs` counts its whole wait.
+- **Status** (ENG-383): the status answer no longer waits for a running build.
+- **`alsem impact`** (ENG-284): when the sources change while it runs and a later retry fails, the
+  "reached from" part is asked again on the newer sources. It no longer shows the older state beside
+  them. When preparing or making that ask fails, the error says that asking again helps.
+
+### Changed (ENG-882: a refresh keeps the syntax trees of unchanged files)
+
+- **A refresh after a change of `app.json` or of a dependency** keeps the syntax trees of the
+  workspace files that did not change (ENG-381). The refresh answer's `changedFiles` and the
+  status's `changed` and `parsed` now count only the files that changed: 0 for an edit of
+  `app.json` alone, where they counted every file before.
+- The freshness check lost a parameter that did nothing (ENG-638).
+
+Tests only: a dependency extension's inherited `protected var`s, cold and in a session (ENG-566);
+the coverage half of d2's, d46's and d48's confidence (ENG-570).
+
 ### Added (TLS-446: `cdo-gate --only impact`)
 
 - The pre-submit subset can run the impact ratchets (`output_cdo_impact`), so a change to
@@ -217,12 +268,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calls. `SetCurrentKey` alone does not make it known: it keeps the direction the caller set.
 - One literal `Next(-1)` in the loop is read as walking the other way, unless code that the
   record's own writes run may turn the order round.
-- **Confirmed on Linux, Windows pending** (BC 28.4 container, server 28.0.54946): `Reset` gives
+- **Confirmed on Linux and Windows** (server 28.0.54946): `Reset` gives
   the primary key in ascending order, also after `SetCurrentKey` and `Ascending(false)`;
   `SetCurrentKey` keeps an earlier `Ascending(false)`; a procedure given the record by `var`, a
   procedure of the same codeunit with no argument, and a single-instance codeunit's subscriber to
-  another table's `Modify` each change the order the loop then walks. ENG-870 compares them with
-  a Windows run.
+  another table's `Modify` each change the order the loop then walks.
 - On its own this mostly gives more exact reasons. Measured on a private workspace (two workspaces),
   both scopes: no finding is added or removed, and every other detector is identical. The loops
   there that set their own order also run code the engine does not see (calls made by dependency

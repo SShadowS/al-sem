@@ -291,6 +291,50 @@ fn a_cancelled_tests_call_stops_its_parts_and_is_not_answered() {
     assert!(s.finish().success());
 }
 
+/// ENG-920: a composite call is registered before the server reads the next
+/// message, so a cancel or a second call with its id, written together with
+/// it, finds it: the cancelled call starts no engine and is not answered,
+/// the second call is refused.
+///
+/// DISCRIMINATION: `Pool::register` moved into the call's thread, for either
+/// tool, fails at the status call: the next response is the cancelled call's.
+#[test]
+fn a_composite_call_is_registered_before_the_next_message_is_read() {
+    for tool in ["alsem_tests", "alsem_impact"] {
+        let t = repo();
+        let ws = t.path().join("App");
+        let mut s = Server::ready(&ws, None);
+        let args = json!({"routines": ["TU Core::Post"]});
+        let call = |id: i64| {
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": tool, "arguments": args}})
+        };
+        let cancel = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": 7}});
+        s.raw(format!("{}\n{cancel}\n", call(7)).as_bytes());
+        // Long enough for a call that was not cancelled to start its engine.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        // Reads the next response: the cancelled call sent none before it.
+        let list = engines(&mut s, 8);
+        assert!(list.is_empty(), "{tool}: no engine started: {list:?}");
+
+        s.raw(format!("{0}\n{0}\n", call(9)).as_bytes());
+        let refused = s.response();
+        assert_eq!(refused["id"], 9, "{tool}: {refused}");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("still in flight")),
+            "{tool}: the second call is refused: {refused}"
+        );
+        let answered = s.response();
+        assert_eq!(answered["id"], 9, "{tool}: {answered}");
+        let env = envelope(&answered["result"]);
+        assert_eq!(env["kind"], "cli", "{tool}: {env}");
+        assert!(s.finish().success());
+    }
+}
+
 /// Engine limits wave 0 (B8): a composite answer's header says how fresh
 /// its parts were. Unedited, `alsem_tests` is served
 /// `fresh-by-size-and-time` with that check's residual; after an edit, asked

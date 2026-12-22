@@ -294,6 +294,132 @@ fn verify_and_notify_changed_see_a_rewrite_that_keeps_its_stat() {
     assert_eq!(warm(&notified), cold(ws));
 }
 
+/// ENG-379: a path notified again while a check runs keeps its notification.
+/// Forced: the check has hashed the notified file (unchanged), then the file
+/// is rewritten with its length and mtime kept (no ctime here) and notified
+/// again, then the check clears what it saw.
+///
+/// DISCRIMINATION: the check settling the last number given by now instead of
+/// the last one it saw loses the second notification: "the second
+/// notification is seen" fails (generation 1).
+#[test]
+fn a_check_keeps_a_notification_that_arrived_while_it_ran() {
+    let dir = copy_fixture("tests/fixtures/lsp-diff-deps");
+    let ws = dir.path().to_path_buf();
+    let p = ws.join("Caller.al");
+    let mtime = std::fs::metadata(&p).unwrap().modified().unwrap();
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let session: Arc<std::sync::OnceLock<std::sync::Weak<ResidentSession>>> = Arc::default();
+    let (me, on, at) = (Arc::clone(&session), Arc::clone(&armed), p.clone());
+    let root = ws.clone();
+    let s = Arc::new(
+        ResidentSession::new(ws.clone(), false, "test".into())
+            .without_stat_ctime()
+            .with_hook(Box::new(move |point, _| {
+                if point == BuildPoint::AfterCheck && on.swap(false, Ordering::SeqCst) {
+                    edit(&root, "Compute(5)", "Compute(9)");
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&at)
+                        .unwrap()
+                        .set_modified(mtime)
+                        .unwrap();
+                    let s = me.get().and_then(std::sync::Weak::upgrade).unwrap();
+                    s.notify_changed([at.clone()]);
+                }
+            })),
+    );
+    let _ = session.set(Arc::downgrade(&s));
+    s.pin(Freshness::Fresh, &never).unwrap();
+    s.notify_changed([p]);
+    armed.store(true, Ordering::SeqCst);
+    let during = s.pin(Freshness::Fresh, &never).unwrap();
+    assert_eq!(
+        revision(&during).id.generation,
+        1,
+        "precondition: the check read the file before the rewrite"
+    );
+    assert!(!armed.load(Ordering::SeqCst), "precondition: rewritten");
+    let after = s.pin(Freshness::Fresh, &never).unwrap();
+    assert_eq!(
+        revision(&after).id.generation,
+        2,
+        "the second notification is seen"
+    );
+    assert_eq!(warm(&after), cold(&ws));
+}
+
+/// ENG-379: a check beside a running build does not take that build's
+/// notifications away. Forced: the build has read the edited file, then the
+/// file is put back (its length and mtime kept, no ctime here) and notified,
+/// then a check finds the published state fresh; only then the build
+/// publishes the edited text. The next check must see that the disk moved.
+///
+/// DISCRIMINATION: a fresh check that also drops the paths it saw from the
+/// notified ones fails "the notification reaches the build's state"
+/// (generation 2, answered from text the disk no longer holds).
+#[test]
+fn a_check_beside_a_build_keeps_the_builds_notification() {
+    let dir = copy_fixture("tests/fixtures/lsp-diff-deps");
+    let ws = dir.path().to_path_buf();
+    let p = ws.join("Caller.al");
+    let mtime = std::fs::metadata(&p).unwrap().modified().unwrap();
+    let rewrite = move |ws: &Path, from: &str, to: &str| {
+        edit(ws, from, to);
+        std::fs::File::options()
+            .write(true)
+            .open(ws.join("Caller.al"))
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    };
+    let armed = Arc::new(AtomicBool::new(false));
+    let session: Arc<std::sync::OnceLock<std::sync::Weak<ResidentSession>>> = Arc::default();
+    let (me, on, root) = (Arc::clone(&session), Arc::clone(&armed), ws.clone());
+    let s = Arc::new(
+        ResidentSession::new(ws.clone(), false, "test".into())
+            .without_stat_ctime()
+            .with_hook(Box::new(move |point, _| {
+                if point == BuildPoint::AfterRead && on.swap(false, Ordering::SeqCst) {
+                    rewrite(&root, "Compute(9)", "Compute(5)");
+                    let s = me.get().and_then(std::sync::Weak::upgrade).unwrap();
+                    s.notify_changed([root.join("Caller.al")]);
+                    // `LatestBuilt`: a check that finds a change would wait
+                    // for this very build under `Fresh`.
+                    let beside = s.pin(Freshness::LatestBuilt, &never).unwrap();
+                    assert!(
+                        !beside.stale && revision(&beside).id.generation == 1,
+                        "precondition: the published state is fresh beside the build"
+                    );
+                }
+            })),
+    );
+    let _ = session.set(Arc::downgrade(&s));
+    s.pin(Freshness::Fresh, &never).unwrap();
+    rewrite(&ws, "Compute(5)", "Compute(9)");
+    s.notify_changed([p]);
+    armed.store(true, Ordering::SeqCst);
+    let built = s.pin(Freshness::Fresh, &never).unwrap();
+    assert!(!armed.load(Ordering::SeqCst), "precondition: put back");
+    assert_eq!(
+        revision(&built).id.generation,
+        2,
+        "precondition: the build published what it had read"
+    );
+    assert_eq!(
+        s.stats().discarded_builds,
+        0,
+        "precondition: the build did not see the file being put back"
+    );
+    let after = s.pin(Freshness::Fresh, &never).unwrap();
+    assert_eq!(
+        revision(&after).id.generation,
+        3,
+        "the notification reaches the build's state"
+    );
+    assert_eq!(warm(&after), cold(&ws));
+}
+
 /// T-acquire-during: the read consumes B while the disk holds A before and
 /// after (an overwrite and restore during acquisition): the build is
 /// discarded and retried, and the published revision is A's.
@@ -731,6 +857,46 @@ mod budget {
         assert_eq!(budget.retained_floor(), free_floor);
     }
 
+    /// ENG-384: a refresh is admitted ahead of the asks that wait: with
+    /// another refresh waiting (stated, not raced) an ask is held back, and
+    /// `pin_refresh` is not. It holds its place for the pin only.
+    ///
+    /// DISCRIMINATION: `pin_refresh` using `admit` is held back too: stopped.
+    /// Giving its place back before the pin fails "a holder while it pins".
+    #[test]
+    fn a_refresh_is_admitted_ahead_of_the_asks() {
+        let dir = copy_fixture("tests/r0-corpus/ws-d37");
+        let budget = Arc::new(Budget::new(
+            u64::MAX / 2,
+            Arc::new(crate::engine::resident::budget::ProcMeter),
+            small_estimates(true, 10),
+        ));
+        let (b, at_check) = (Arc::clone(&budget), Arc::new(AtomicUsize::new(0)));
+        let seen = Arc::clone(&at_check);
+        let s = Arc::new(
+            ResidentSession::new(dir.path().to_path_buf(), true, "test".into())
+                .with_budget(Arc::clone(&budget))
+                .with_hook(Box::new(move |point, _| {
+                    if point == BuildPoint::AfterCheck {
+                        seen.store(b.status().holders as usize, Ordering::SeqCst);
+                    }
+                })),
+        );
+        let (_, built) = s.pin_refresh(&never).unwrap();
+        assert!(built);
+        let waiting = budget.first_wait();
+        assert!(budget.admit(&|| true).is_none(), "precondition: asks wait");
+        // `stop` is read only at a closed gate or before a build: neither here.
+        let (pinned, built) = s
+            .pin_refresh(&|| Some(Stop::Cancelled))
+            .expect("the refresh goes first");
+        assert!(!built, "already fresh");
+        assert_eq!(revision(&pinned).id.generation, 1);
+        assert_eq!(at_check.load(Ordering::SeqCst), 1, "a holder while it pins");
+        assert_eq!(budget.status().holders, 0, "its place is given back");
+        drop(waiting);
+    }
+
     /// A workload whose pre-model estimate exceeds the budget is refused
     /// before anything is read (no acquisition, no model); a size-reducing
     /// edit lowers the estimate and the next request builds.
@@ -875,6 +1041,144 @@ mod budget {
         assert_eq!(st.holders, 0);
         assert_eq!(st.wait_cap_expiries, 0, "ended by the counts");
     }
+}
+
+/// ENG-383: what `session/status` reads of the session never waits for a
+/// build: asked while a build is held at its read, it answers with the
+/// published build's report.
+///
+/// DISCRIMINATION: `last_refresh` reading the builder's own report under the
+/// builder lock waits for the build: "status answers during a build" fails.
+#[test]
+fn status_does_not_wait_for_a_build() {
+    let dir = copy_fixture("tests/fixtures/lsp-diff-deps");
+    let ws = dir.path();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (held_tx, go_rx) = (std::sync::Mutex::new(held_tx), std::sync::Mutex::new(go_rx));
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let on = Arc::clone(&armed);
+    let s = Arc::new(
+        ResidentSession::new(ws.to_path_buf(), false, "test".into()).with_hook(Box::new(
+            move |point, _| {
+                if point == BuildPoint::BeforeRead && on.swap(false, Ordering::SeqCst) {
+                    held_tx.lock().unwrap().send(()).unwrap();
+                    // Ends with the test too: a failed assertion drops `go_tx`.
+                    let _ = go_rx.lock().unwrap().recv();
+                }
+            },
+        )),
+    );
+    s.pin(Freshness::Fresh, &never).unwrap();
+    let first = s.last_refresh().expect("the first build's report");
+    edit(ws, "Compute(5)", "Compute(9)");
+    armed.store(true, Ordering::SeqCst);
+    let building = Arc::clone(&s);
+    let build =
+        std::thread::spawn(move || building.pin(Freshness::Fresh, &never).map(|_| ()).is_ok());
+    held_rx
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the build is held");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let asked = Arc::clone(&s);
+    std::thread::spawn(move || {
+        let _ = (asked.memory_status(), asked.descriptor(), asked.stats());
+        let _ = tx.send(asked.last_refresh());
+    });
+    let during = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("status answers during a build");
+    assert_eq!(during, Some(first), "the published build's report");
+    go_tx.send(()).unwrap();
+    assert!(build.join().unwrap());
+    let after = s.last_refresh().expect("the second build's report");
+    assert_eq!(after.changed.len(), 1, "the report follows the build");
+}
+
+/// ENG-384: a refresh says `built` of its own answer. Forced: it finds the
+/// published revision fresh, and another request publishes the next one before
+/// it answers with the first.
+///
+/// DISCRIMINATION: `built` from the session's build count fails "not a build".
+#[test]
+fn a_refresh_does_not_claim_another_requests_build() {
+    let dir = copy_fixture("tests/fixtures/lsp-diff-deps");
+    let ws = dir.path().to_path_buf();
+    let armed = Arc::new(AtomicBool::new(false));
+    let session: Arc<std::sync::OnceLock<std::sync::Weak<ResidentSession>>> = Arc::default();
+    let (me, on, root) = (Arc::clone(&session), Arc::clone(&armed), ws.clone());
+    let s = Arc::new(
+        ResidentSession::new(ws.clone(), false, "test".into()).with_hook(Box::new(
+            move |point, _| {
+                if point == BuildPoint::AfterCheck && on.swap(false, Ordering::SeqCst) {
+                    let s = me.get().and_then(std::sync::Weak::upgrade).unwrap();
+                    edit(&root, "Compute(5)", "Compute(9)");
+                    let other = s.pin(Freshness::Fresh, &never).unwrap();
+                    assert_eq!(revision(&other).id.generation, 2, "precondition: built");
+                }
+            },
+        )),
+    );
+    let _ = session.set(Arc::downgrade(&s));
+    s.pin(Freshness::Fresh, &never).unwrap();
+    armed.store(true, Ordering::SeqCst);
+    let (p, built) = s.pin_refresh(&never).unwrap();
+    assert_eq!(
+        revision(&p).id.generation,
+        1,
+        "precondition: its own answer"
+    );
+    assert!(!built, "not a build");
+}
+
+/// ENG-380: a sited ask under `latest-built` that is answered from a revision
+/// published after its pin reports that revision as current. Forced: the ask
+/// pins the stale revision, then another request publishes the next one with
+/// its graph before the ask takes the builder.
+///
+/// DISCRIMINATION: `..pinned` in `pin_sited` (the old pin's fields) fails
+/// "the answer's revision is current".
+#[test]
+fn a_sited_ask_answered_from_a_newer_revision_is_not_stale() {
+    let dir = copy_fixture("tests/fixtures/lsp-diff-deps");
+    let ws = dir.path();
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let session: Arc<std::sync::OnceLock<std::sync::Weak<ResidentSession>>> = Arc::default();
+    let (me, on) = (Arc::clone(&session), Arc::clone(&armed));
+    let s = Arc::new(
+        ResidentSession::new(ws.to_path_buf(), false, "test".into()).with_hook(Box::new(
+            move |point, _| {
+                if point == BuildPoint::BeforeSitedLock && on.swap(false, Ordering::SeqCst) {
+                    let s = me.get().and_then(std::sync::Weak::upgrade).unwrap();
+                    let other = s.pin_sited(Freshness::Fresh, &never).unwrap();
+                    assert!(revision(&other).sited().is_some());
+                }
+            },
+        )),
+    );
+    let _ = session.set(Arc::downgrade(&s));
+    s.pin(Freshness::Fresh, &never).unwrap();
+    edit(ws, "Compute(5)", "Compute(9)");
+    armed.store(true, Ordering::SeqCst);
+    let p = s.pin_sited(Freshness::LatestBuilt, &never).unwrap();
+    assert!(!armed.load(Ordering::SeqCst), "precondition: raced");
+    assert!(
+        revision(&p).id.generation > 1,
+        "precondition: a newer revision answers"
+    );
+    assert_eq!(
+        (p.stale, p.changed_paths),
+        (false, Vec::new()),
+        "the answer's revision is current"
+    );
+    // The pin's own wait is part of the answer's (stated, not waited for).
+    let waited = Pinned {
+        waited_for_build_ms: 1_000_000,
+        ..s.pin(Freshness::Fresh, &never).unwrap()
+    };
+    let built = waited.built.clone();
+    let answer = waited.answered_by(built, Instant::now());
+    assert!(answer.waited_for_build_ms >= 1_000_000, "the whole wait");
 }
 
 /// The sited graph of a cold cross-app build over the disk now.

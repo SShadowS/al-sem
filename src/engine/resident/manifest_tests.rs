@@ -661,7 +661,7 @@ fn a_freshness_check_keeps_the_revisions_engine_and_grammar() {
     }
     for (what, rev) in &revisions {
         for verify in [true, false] {
-            let checked = Manifest::check_against(rev, ws, false, verify);
+            let checked = Manifest::check_against(rev, ws, verify);
             assert_eq!(
                 details(rev, &checked),
                 Vec::new(),

@@ -300,6 +300,11 @@ pub struct Store<K: StoreKey, V: StoreValue> {
     /// way; the field does not exist outside `cfg(test)`.
     #[cfg(test)]
     before_claim: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Tests only (ENG-386): called with the snapshot cell held, by an
+    /// eviction that has chosen its keys (`"evict"`) and by
+    /// [`Store::clone_values`] (`"clone"`).
+    #[cfg(test)]
+    pub(super) in_cell: std::sync::OnceLock<Box<dyn Fn(&'static str) + Send + Sync>>,
 }
 
 impl<K: StoreKey, V: StoreValue> Default for Store<K, V> {
@@ -366,6 +371,8 @@ impl<K: StoreKey, V: StoreValue> Store<K, V> {
             next_worker: AtomicU64::new(1),
             #[cfg(test)]
             before_claim: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            in_cell: std::sync::OnceLock::new(),
         }
     }
 
@@ -404,9 +411,19 @@ impl<K: StoreKey, V: StoreValue> Store<K, V> {
     /// the entries is published. Keys pinned for assembly are skipped.
     /// Returns how many keys were evicted.
     pub fn evict(&self, keys: &[K]) -> usize {
+        self.evict_where(keys, |_| true)
+    }
+
+    /// [`Self::evict`] of the keys whose current entry `goes`, checked and
+    /// removed in one hold of the registry and the snapshot cell.
+    fn evict_where(&self, keys: &[K], goes: impl Fn(Option<&Published<V>>) -> bool) -> usize {
         let mut reg = self.registry();
+        let mut cell = self.cell();
         let mut gone = Vec::new();
         for k in keys {
+            if !goes(cell.entries.get(k)) {
+                continue;
+            }
             let e = reg.entry(k.clone()).or_default();
             if e.pins > 0 {
                 continue;
@@ -424,7 +441,10 @@ impl<K: StoreKey, V: StoreValue> Store<K, V> {
         if gone.is_empty() {
             return 0;
         }
-        let mut cell = self.cell();
+        #[cfg(test)]
+        if let Some(hook) = self.in_cell.get() {
+            hook("evict");
+        }
         let mut entries = cell.entries.clone();
         for k in &gone {
             entries.remove(k);
@@ -488,22 +508,32 @@ impl<K: StoreKey, V: StoreValue> Store<K, V> {
     /// [`Store::hold`]), and held by no older snapshot. Evicting a value a
     /// request still reads frees nothing until that request ends, and would
     /// only cost the next request its refill. Returns how many.
+    ///
+    /// The owners are counted in the same hold that removes the entry
+    /// (ENG-386), so a [`Self::clone_values`] is wholly before it (the key
+    /// stays) or wholly after it (there is nothing to clone).
     pub fn evict_unheld(&self, keys: &[K]) -> usize {
-        let free: Vec<K> = {
-            let cell = self.cell();
-            keys.iter()
-                .filter(|k| {
-                    cell.entries
-                        .get(*k)
-                        .is_some_and(|p| Arc::strong_count(&p.value) == 1)
-                })
-                .cloned()
-                .collect()
-        };
-        if free.is_empty() {
-            return 0;
+        self.evict_where(keys, |p| {
+            p.is_some_and(|p| Arc::strong_count(&p.value) == 1)
+        })
+    }
+
+    /// The current values of the keys `wanted` names, for a holder that
+    /// outlives any snapshot (a next revision's seed). Cloned with the cell
+    /// held: a value read off a loaded snapshot has no owner of its own until
+    /// it is cloned, and a reclaim in between would evict it and free nothing.
+    #[must_use]
+    pub fn clone_values(&self, wanted: impl Fn(&K) -> bool) -> Vec<(K, Arc<V>)> {
+        let cell = self.cell();
+        #[cfg(test)]
+        if let Some(hook) = self.in_cell.get() {
+            hook("clone");
         }
-        self.evict(&free)
+        cell.entries
+            .iter()
+            .filter(|(k, _)| wanted(k))
+            .map(|(k, p)| (k.clone(), Arc::clone(&p.value)))
+            .collect()
     }
 
     /// The measured bytes of the keys of `keys` a reclaim could evict now
