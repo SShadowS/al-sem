@@ -20,6 +20,7 @@ use crate::engine::ids::sha256_hex;
 use crate::engine::l5::digest::QueryWitnessHop;
 use crate::engine::l5::ordering::{
     HbIndex, OrderedOp, Quantifier, dom, dominates_return, may_co_execute, ordered_before,
+    pass_may_skip,
 };
 use crate::engine::l5::ordering_inter::{
     CallChain, CallsiteByIdMap, OccurrenceWithChain, ResolutionByCallsiteId, error_escapes_chain,
@@ -659,7 +660,7 @@ pub fn compute_ordering(
                             || (ordered_before(write_op, c_op) && may_co_execute(write_op, c_op));
                         let c_before_io = hb.has_edge(&c_occ.occurrence_id, &occ.occurrence_id)
                             || (ordered_before(c_op, io_op) && may_co_execute(c_op, io_op));
-                        w_before_c && c_before_io
+                        w_before_c && c_before_io && !pass_may_skip(c_op, io_op)
                     });
                     !commit_may_clear
                 });
@@ -691,7 +692,7 @@ pub fn compute_ordering(
                             || (ordered_before(write_op, c_op) && may_co_execute(write_op, c_op));
                         let c_before_ui = hb.has_edge(&c_occ.occurrence_id, &occ.occurrence_id)
                             || (ordered_before(c_op, ui_op) && may_co_execute(c_op, ui_op));
-                        w_before_c && c_before_ui
+                        w_before_c && c_before_ui && !pass_may_skip(c_op, ui_op)
                     });
                     !commit_may_clear
                 });
@@ -1223,7 +1224,9 @@ pub fn compute_ordering(
                                 && (hb.has_edge(&c_occ.occurrence_id, &sink_occ.occurrence_id)
                                     || (ordered_before(c_op.unwrap(), sink_op.unwrap())
                                         && may_co_execute(c_op.unwrap(), sink_op.unwrap()))));
-                        w_before_c && c_before_sink
+                        let skipped = intra_usable
+                            && c_op.zip(sink_op).is_some_and(|(c, s)| pass_may_skip(c, s));
+                        w_before_c && c_before_sink && !skipped
                     });
                     if commit_between {
                         continue;
@@ -1351,7 +1354,9 @@ pub fn compute_ordering(
                         && ordered_before(c_op.unwrap(), sink_op.unwrap())
                         && may_co_execute(c_op.unwrap(), sink_op.unwrap()));
 
-                w_before_c && c_before_sink
+                let skipped = c_same_routine_as_sink
+                    && c_op.zip(sink_op).is_some_and(|(c, s)| pass_may_skip(c, s));
+                w_before_c && c_before_sink && !skipped
             });
             if commit_between {
                 continue;

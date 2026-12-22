@@ -111,22 +111,57 @@ pub fn may_co_execute(a: &OrderedOp, b: &OrderedOp) -> bool {
     })
 }
 
-/// `orderedBefore(a, b)` — a sequentially ordered before b (not loop-carried).
-pub fn ordered_before(a: &OrderedOp, b: &OrderedOp) -> bool {
-    if a.order_id >= b.order_id {
-        return false;
-    }
-    if a.occurrence_id == b.occurrence_id {
-        return false;
-    }
-    // Loop-carried: shared `loop` frame → no intra-iteration edge.
-    let a_ids: std::collections::HashSet<i64> = a.frame_chain.iter().map(|f| f.frame_id).collect();
-    for f in &b.frame_chain {
-        if f.kind == "loop" && a_ids.contains(&f.frame_id) {
-            return false;
+/// ENG-948: may a run go on from `a` to `b`, later in the source, with no further pass of a loop
+/// both sit in? Follows the ways out of each frame around `a`, inside out, up to the one that
+/// also holds `b`. A `break` goes on after the loop, a `continue` at the `until` too. Not asked
+/// whether any run gets to `b`: dead code has no effects (but for an `until`, ENG-975).
+fn goes_on_to(a: &OrderedOp, b: &OrderedOp) -> bool {
+    let (mut falls, mut continues, mut leaves_loop) = (true, false, false);
+    for (i, frame) in a.frame_chain.iter().enumerate().rev() {
+        if b.frame_chain.iter().any(|f| f.frame_id == frame.frame_id) {
+            return falls;
+        }
+        let Some(flow) = frame.flow else {
+            continue;
+        };
+        // An operation in the condition of the last `if .. break` still gets to the `break`; for
+        // one in an arm of it, that arm's own frame has said so. (Not for a call in the condition
+        // that may be a record operation or a table's procedure: it has arms of its own there.)
+        let gets_to = |(first, end): (u32, u32)| {
+            let innermost = i + 1 == a.frame_chain.len();
+            a.order_id < if innermost { end } else { first }
+        };
+        if falls {
+            continues |= gets_to(flow.continues);
+            leaves_loop |= gets_to(flow.leaves_loop);
+        }
+        falls &= flow.falls;
+        if frame.kind == "loop" {
+            if (flow.until.0..flow.until.1).contains(&b.order_id) {
+                return falls || continues;
+            }
+            falls |= leaves_loop;
+            (continues, leaves_loop) = (false, false);
         }
     }
     true
+}
+
+/// `orderedBefore(a, b)`: b may run after a with no further pass of a loop both sit in (ENG-938;
+/// pairs across passes are ENG-968's). To ask with [`may_co_execute`], which knows the arms of one
+/// statement.
+pub fn ordered_before(a: &OrderedOp, b: &OrderedOp) -> bool {
+    a.order_id < b.order_id && a.occurrence_id != b.occurrence_id && goes_on_to(a, b)
+}
+
+/// ENG-938: in a loop that holds both, `commit` (earlier in the source) sits in an arm or an inner
+/// loop that does not hold `sink`, so a pass may get to `sink` without it (`if A then Commit();`)
+/// and it does not close a write there. Also said of commits in both arms, which no pass skips, and
+/// not asked outside a loop, nor of a request in the `until` (ENG-969).
+pub fn pass_may_skip(commit: &OrderedOp, sink: &OrderedOp) -> bool {
+    let shared = |f: &ScopeFrame| sink.frame_chain.iter().any(|g| g.frame_id == f.frame_id);
+    let frames = &commit.frame_chain;
+    frames.iter().any(|f| f.kind == "loop" && shared(f)) && !frames.last().is_some_and(shared)
 }
 
 /// `dom(a, b)` — does a dominate b?
@@ -275,6 +310,7 @@ mod tests {
             branch_may_fall_through: fall_through,
             branch_terminates_by: None,
             arm_of: None,
+            flow: None,
         }
     }
 
@@ -394,12 +430,12 @@ mod tests {
     }
 
     #[test]
-    fn ordered_before_false_loop_carried() {
-        // a and b share a loop frame → no intra-iteration edge.
+    fn ordered_before_in_one_pass_of_a_loop() {
         let loop_frame = frame(1, 0, "loop", None);
         let a = op("a", 2, vec![root_frame(), loop_frame.clone()]);
         let b = op("b", 3, vec![root_frame(), loop_frame]);
-        assert!(!ordered_before(&a, &b));
+        assert!(ordered_before(&a, &b));
+        assert!(!ordered_before(&b, &a));
     }
 
     #[test]

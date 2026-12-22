@@ -29,10 +29,10 @@
 //!    + all conditionLeaves + error/exit leaves reset it to false.
 
 use super::control_flow::{
-    Termination, arm_termination, else_leaves_routine, has_explicit_else, leaves_routine, may_exit,
-    outcomes, raise_split, terminates,
+    Termination, arm_termination, else_leaves_routine, flat, has_explicit_else, leaves_routine,
+    may_exit, outcomes, own_code, raise_split, terminates,
 };
-use super::features::{PCFNNode, PCallSite, PFeatures, POperationSite};
+use super::features::{PCFNNode, PCallSite, PFeatures, POperationSite, PathHint};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -96,6 +96,63 @@ pub struct ScopeFrame {
     /// [`ScopeFrame::is_other_arm_of`] reads it.
     #[serde(rename = "armOf", default, skip_serializing_if = "Option::is_none")]
     pub arm_of: Option<i64>,
+    /// ENG-948: how a run goes on inside and after the frame. No output holds it, but two bodies
+    /// under one routine id share a frame table only when it is equal too: it holds order ids.
+    #[serde(skip)]
+    pub flow: Option<FrameFlow>,
+}
+
+/// ENG-948: how a run goes on from a point in a frame's code to the end of it. Ranges are order
+/// ids (first, one past the last); a bare `break` holds none, and its range is empty at its place.
+/// `(0, 0)`: there is no such statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrameFlow {
+    /// A run may go on to what follows the frame.
+    pub falls: bool,
+    /// The last statement that may `continue` the loop around it.
+    pub continues: (u32, u32),
+    /// The last statement that may `break` or `continue` it.
+    pub leaves_loop: (u32, u32),
+    /// On a `repeat`'s frame: its `until`, whose leaves sit in the parent frame.
+    pub until: (u32, u32),
+}
+
+/// The [`FrameFlow`] of the statements `body`, whose first leaf gets order id `at`.
+fn frame_flow(body: &[PCFNNode], mut at: u32) -> FrameFlow {
+    let mut flow = FrameFlow {
+        falls: true,
+        ..Default::default()
+    };
+    for stmt in flat(body) {
+        let range = (at, at + leaf_count(stmt));
+        at = range.1;
+        let o = outcomes(stmt);
+        if o.continues {
+            flow.continues = range;
+        }
+        if o.leaves_loop {
+            flow.leaves_loop = range;
+        }
+        if !o.falls {
+            flow.falls = false;
+            break;
+        }
+    }
+    flow
+}
+
+/// How many order ids the walk gives out below `node` (what [`collect_node`] visits).
+fn leaf_count(node: &PCFNNode) -> u32 {
+    let sum = |nodes: &[PCFNNode]| nodes.iter().map(leaf_count).sum::<u32>();
+    let first = |nodes: &[PCFNNode]| nodes.first().map_or(0, leaf_count);
+    let conditions = sum(condition_leaves_of(node));
+    match node.kind.as_str() {
+        "op" | "call" | "error" | "exit" => conditions + 1,
+        "if" => conditions + first(children_of(node)) + first(else_children_of(node)),
+        "while" | "for" | "foreach" => conditions + first(children_of(node)),
+        "block" | "case-branch" | "try" => sum(children_of(node)),
+        _ => conditions + sum(children_of(node)),
+    }
 }
 
 impl ScopeFrame {
@@ -128,6 +185,9 @@ struct OrderWalkResult {
     next_frame_id: i64,
     /// Per parent frame, the first arm of its first `#if` group ([`walk_case_node`]).
     first_preproc_arm: HashMap<i64, i64>,
+    /// Inside an `asserterror`: whatever ends a frame there, a run may go on after the
+    /// `asserterror`. (Between two operations inside it, that says too much: ENG-969.)
+    trapped: bool,
 }
 
 fn children_of(node: &PCFNNode) -> &[PCFNNode] {
@@ -162,15 +222,18 @@ fn branch_info(t: Termination) -> BranchInfo {
     }
 }
 
-/// Push a new ScopeFrame onto the stack and return its frameId.
+/// Push a new ScopeFrame onto the stack and return its frameId. `body` is the code walked in it
+/// next (empty: a run always goes on after the frame).
 fn push_frame(
     result: &mut OrderWalkResult,
     parent_frame_id: i64,
     kind: &str,
     branch_info: Option<BranchInfo>,
+    body: &[PCFNNode],
 ) -> i64 {
     let frame_id = result.next_frame_id;
     result.next_frame_id += 1;
+    let body: &[PCFNNode] = if result.trapped { &[] } else { body };
 
     let arm_of = branch_info.as_ref().and_then(|info| info.arm_of);
     let (branch_always_terminates, branch_terminates_by, branch_may_fall_through) =
@@ -198,8 +261,24 @@ fn push_frame(
         branch_terminates_by,
         branch_may_fall_through,
         arm_of,
+        flow: Some(frame_flow(body, result.next_order_id)),
     });
     frame_id
+}
+
+/// [`push_frame`] for the arm with body `body`.
+fn push_arm(
+    result: &mut OrderWalkResult,
+    parent_frame_id: i64,
+    kind: &str,
+    arm_of: Option<i64>,
+    body: &PCFNNode,
+) -> i64 {
+    let info = BranchInfo {
+        arm_of,
+        ..branch_info(arm_termination(body))
+    };
+    push_frame(result, parent_frame_id, kind, Some(info), own_code(body))
 }
 
 /// Convert an always-terminating `Termination` to the `branchTerminatesBy` value.
@@ -364,12 +443,7 @@ fn walk_if_node(
     // error-path (onSuccessPath=false), continuation unchanged.
     if !has_explicit_else(node) && then_leaves == Termination::Error {
         if let Some(then_body) = then_body {
-            let then_frame_id = push_frame(
-                result,
-                frame_id,
-                "if-then",
-                Some(branch_info(arm_termination(&then_body))),
-            );
+            let then_frame_id = push_arm(result, frame_id, "if-then", None, &then_body);
             collect_node(&then_body, then_frame_id, false, false, result);
         }
         return;
@@ -378,12 +452,7 @@ fn walk_if_node(
     // then-arm.
     let mut first_arm = None;
     if let Some(then_body) = then_body {
-        let then_frame_id = push_frame(
-            result,
-            frame_id,
-            "if-then",
-            Some(branch_info(arm_termination(&then_body))),
-        );
+        let then_frame_id = push_arm(result, frame_id, "if-then", None, &then_body);
         first_arm = Some(then_frame_id);
         let then_on_success = if then_leaves != Termination::Error {
             on_success_path
@@ -401,15 +470,7 @@ fn walk_if_node(
 
     // else-arm (explicit only).
     if let Some(else_body) = else_body {
-        let else_frame_id = push_frame(
-            result,
-            frame_id,
-            "if-else",
-            Some(BranchInfo {
-                arm_of: first_arm,
-                ..branch_info(arm_termination(&else_body))
-            }),
-        );
+        let else_frame_id = push_arm(result, frame_id, "if-else", first_arm, &else_body);
         let else_on_success = if else_leaves != Termination::Error {
             on_success_path
         } else {
@@ -447,15 +508,16 @@ fn walk_case_node(
         let body = children_of(branch).first();
         // ENG-831: whether every run into the arm leaves the routine.
         let term = body.map(leaves_routine).unwrap_or(Termination::Fallthrough);
-        let own = body
-            .map(arm_termination)
-            .unwrap_or(Termination::Fallthrough);
-
-        let info = BranchInfo {
-            arm_of: first_arm,
-            ..branch_info(own)
+        let branch_frame_id = match body {
+            Some(body) => push_arm(result, frame_id, "case-branch", first_arm, body),
+            None => {
+                let info = BranchInfo {
+                    arm_of: first_arm,
+                    ..branch_info(Termination::Fallthrough)
+                };
+                push_frame(result, frame_id, "case-branch", Some(info), &[])
+            }
         };
-        let branch_frame_id = push_frame(result, frame_id, "case-branch", Some(info));
         first_arm.get_or_insert(branch_frame_id);
         if node.is_preproc() {
             let first = result.first_preproc_arm.entry(frame_id);
@@ -496,7 +558,13 @@ fn walk_loop_node(
         walk_condition_leaves(node, frame_id, on_success_path, result);
     }
 
-    let loop_frame_id = push_frame(result, frame_id, "loop", None);
+    let body = children_of(node);
+    let body = match node.kind.as_str() {
+        "repeat" => body,
+        _ => &body[..body.len().min(1)],
+    };
+    let loop_frame_id = push_frame(result, frame_id, "loop", None, body);
+    let loop_frame = result.scope_frames.len() - 1;
 
     if node.kind == "repeat" {
         // repeat body = flat children. Walk via a synthetic block that carries the
@@ -516,15 +584,18 @@ fn walk_loop_node(
             flow: None,
         };
         walk_block(&synthetic, loop_frame_id, on_success_path, false, result);
-        // The `until` runs after the body; in the parent frame, so that
-        // `ordered_before(body site, until site)` holds (a shared loop frame
-        // would make it false).
+        // The `until` runs after the body. Its leaves sit in the parent frame; `until` says that
+        // they belong to this loop.
+        let first = result.next_order_id;
         walk_condition_leaves(node, frame_id, on_success_path, result);
+        if let Some(flow) = &mut result.scope_frames[loop_frame].flow {
+            flow.until = (first, result.next_order_id);
+        }
         return;
     }
 
     // while/for/foreach: single block child wraps the body.
-    if let Some(body) = children_of(node).first() {
+    if let Some(body) = body.first() {
         collect_node(body, loop_frame_id, on_success_path, false, result);
     }
 }
@@ -550,7 +621,8 @@ fn collect_arm(
         Some(s) => {
             collect_node(&s.pre, frame_id, on_success_path, false, result);
             let rest_frame_id = if s.own_frame {
-                push_frame(result, frame_id, kind, Some(branch_info(s.ends)))
+                let info = branch_info(s.ends);
+                push_frame(result, frame_id, kind, Some(info), own_code(&s.rest))
             } else {
                 frame_id
             };
@@ -593,7 +665,7 @@ fn collect_node(
             walk_loop_node(node, frame_id, on_success_path, result);
         }
         "try" => {
-            let try_frame_id = push_frame(result, frame_id, "try", None);
+            let try_frame_id = push_frame(result, frame_id, "try", None, &[]);
             for child in children_of(node) {
                 collect_node(child, try_frame_id, on_success_path, false, result);
             }
@@ -631,6 +703,8 @@ fn collect_node(
             // "other" — apply condition leaves, recurse into children, PROPAGATING
             // dominates_success_return (do NOT reset it for "other").
             walk_condition_leaves(node, frame_id, on_success_path, result);
+            let outside = result.trapped;
+            result.trapped |= node.path_hint() == Some(PathHint::AssertError);
             for child in children_of(node) {
                 collect_node(
                     child,
@@ -640,6 +714,7 @@ fn collect_node(
                     result,
                 );
             }
+            result.trapped = outside;
         }
     }
 }
@@ -655,7 +730,7 @@ fn collect_node(
 /// PURE over the CFN skeleton + the lowercased `attributes_parsed_names_lc`.
 ///
 /// Root frame: TryFunction → empty (no frames). `statement_tree` None → no root
-/// frame. A present-but-empty tree → the root frame STILL exists. Never panics.
+/// frame. A present-but-empty tree → the root frame STILL exists.
 pub fn compute_operation_order(
     statement_tree: Option<&PCFNNode>,
     attributes_parsed_names_lc: &[String],
@@ -667,6 +742,7 @@ pub fn compute_operation_order(
         next_order_id: 0,
         next_frame_id: 0,
         first_preproc_arm: HashMap::new(),
+        trapped: false,
     };
 
     // TryFunction routines: empty maps + NO frames.
@@ -690,10 +766,12 @@ pub fn compute_operation_order(
     };
 
     // Push the root frame (parentFrameId = -1, kind "block").
-    let root_frame_id = push_frame(&mut result, -1, "block", None);
+    let code = std::slice::from_ref(tree);
+    let root_frame_id = push_frame(&mut result, -1, "block", None, code);
 
     // Root is always a "block" node; isRootBlock = true enables dominance tracking.
     walk_block(tree, root_frame_id, true, true, &mut result);
+    debug_assert_eq!(result.next_order_id, leaf_count(tree), "FrameFlow's ranges");
 
     OperationOrderResult {
         by_callsite: result.by_callsite,
