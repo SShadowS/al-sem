@@ -39,6 +39,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again. An `// al-sem-ignore` comment names the detector and works as before. Whoever pins d43
   fingerprints or counts must pin them again.
 
+### Changed (ENG-756 part A: d35 shows the route to the Commit it found)
+
+- **What changes for users.** A d35 finding that reaches a `Commit()` through its callees used to
+  say only that the subscriber "transitively commits". Its evidence now shows how: one step per
+  hop of a shortest route from the subscriber to the `Commit()`, at each call site (or at the
+  operation that fires a trigger), then the `Commit()` itself. Each step says how it goes
+  on: "calls", "runs" (an object run, `Page.RunModal` on a page variable included), "fires
+  trigger" or "raises an event handled by". A direct `Commit()` and
+  the "may be reachable" answer are unchanged.
+- **The route is the one the verdict counts.** It runs over the same graph the may-commit fold
+  uses (dead code and unresolved object runs left out), starts only at the `Commit()` facts the
+  fold counts (a checked `Codeunit.Run`'s own commit left out), and
+  carries constant-argument guards across each call as the fold does, so a call such as
+  `MaybeCommit(false)` is never shown as the way to a `Commit()` it rules out. Where the fold
+  drops a guard (inside a recursion, and for the condition around the subscriber's own call),
+  and only there, the route may drop it too.
+- **A route can go through a workflow step that only runs when a user has configured it, and does
+  not say so.** The verdict counts such a step as an ordinary call too. ENG-762 will tell them
+  apart.
+- **Fingerprints do not move.** A finding's fingerprint is its anchor and root cause key, so
+  baselines and suppressions keep matching (a test pins it). A finding's evidence quality can
+  change: a route through a routine with an undecided binding now says so (`cappedBy`), and the
+  PR summary then calls its coverage partial. The PR summary also adds its `cross-app` line
+  when the route enters another app.
+- New module `engine::l5::commit_paths` (one backward breadth-first search from every
+  `Commit()` at once; ties go by call-site order, the same under any thread count).
+
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 
 - `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with

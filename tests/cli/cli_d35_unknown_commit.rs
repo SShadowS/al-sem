@@ -271,12 +271,20 @@ fn assert_unknown_finding(findings: &[Value], label: &str) {
     );
 }
 
-fn assert_yes_finding(findings: &[Value], label: &str) {
-    assert_yes_finding_for(findings, "OnBeforeDeleteOrder", label);
+fn assert_yes_finding(findings: &[Value], route: &[&str], commit_object: &str, label: &str) {
+    assert_yes_finding_for(findings, "OnBeforeDeleteOrder", route, commit_object, label);
 }
 
-/// One d35 YES finding (a Commit found through a callee) on `subscriber`.
-fn assert_yes_finding_for(findings: &[Value], subscriber: &str, label: &str) {
+/// One d35 YES finding (a Commit found through a callee) on `subscriber`. ENG-756: its
+/// evidence is the header, then exactly the steps `route` (their notes, the last one
+/// `Commit`), the Commit at an operation of a routine of `commit_object` (`Codeunit:50100`).
+fn assert_yes_finding_for(
+    findings: &[Value],
+    subscriber: &str,
+    route: &[&str],
+    commit_object: &str,
+    label: &str,
+) {
     assert_eq!(
         findings.len(),
         1,
@@ -298,11 +306,30 @@ fn assert_yes_finding_for(findings: &[Value], subscriber: &str, label: &str) {
     assert_eq!(f["severity"], "high", "{label}: severity");
     assert_transitive_id(f);
     let path = f["evidencePath"].as_array().expect("evidencePath");
-    assert_eq!(path.len(), 1, "{label}: evidencePath {path:#?}");
     let note = format!(
         "[EventSubscriber] {subscriber} transitively commits (mayCommit(summary) == \"yes\")"
     );
     assert_eq!(path[0]["note"], note, "{label}: evidence note");
+    // ENG-756: then the route, ending at the Commit.
+    let notes: Vec<&str> = path[1..]
+        .iter()
+        .map(|s| s["note"].as_str().unwrap())
+        .collect();
+    assert_eq!(notes, route, "{label}: the route {path:#?}");
+    assert_eq!(
+        route.last(),
+        Some(&"Commit"),
+        "{label}: a route ends at the Commit"
+    );
+    let last = path.last().unwrap();
+    let routine = last["routineId"].as_str().unwrap();
+    assert!(
+        routine.contains(&format!(":{commit_object}#"))
+            && last["operationId"]
+                .as_str()
+                .is_some_and(|op| op.starts_with(&format!("{routine}/op"))),
+        "{label}: the Commit is an operation of {commit_object}: {last:#?}"
+    );
     assert_eq!(f["fixHint"]["description"], YES_FIX, "{label}: fixHint");
 }
 
@@ -706,7 +733,12 @@ fn own_site_spanning_lines_prints_the_structured_callee() {
 
 #[test]
 fn v2_real_commit_keeps_the_yes_wording() {
-    assert_yes_finding(&run_variant("v2", COMMIT, PAGE_NO_TRIGGER, None), "V2");
+    assert_yes_finding(
+        &run_variant("v2", COMMIT, PAGE_NO_TRIGGER, None),
+        &["calls PromptForReason", "Commit"],
+        "Codeunit:50100",
+        "V2",
+    );
 }
 
 #[test]
@@ -742,7 +774,12 @@ fn v6_commit_in_onqueryclosepage_is_found() {
     end;
 }
 "#;
-    assert_yes_finding(&run_variant("v6", RUNMODAL, page, None), "V6");
+    assert_yes_finding(
+        &run_variant("v6", RUNMODAL, page, None),
+        &["calls PromptForReason", "runs OnQueryClosePage", "Commit"],
+        "Page:50100",
+        "V6",
+    );
 }
 
 /// V7: a run whose target is computed (`Page.RunModal(Random(50100))`) is
@@ -765,7 +802,12 @@ fn v7_dynamic_page_run_reports_unknown_honestly() {
 #[test]
 fn v5_yes_beats_unknown() {
     let body = format!("{COMMIT}\n{RUNMODAL}");
-    assert_yes_finding(&run_variant("v5", &body, PAGE_NO_TRIGGER, None), "V5");
+    assert_yes_finding(
+        &run_variant("v5", &body, PAGE_NO_TRIGGER, None),
+        &["calls PromptForReason", "Commit"],
+        "Codeunit:50100",
+        "V5",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1644,6 +1686,8 @@ fn i264_t13_committing_candidate_still_reports_yes() {
     assert_yes_finding_for(
         &d35_findings(&analyze(&ws, None)),
         "ReleaseOnRegistered",
+        &["calls IsDue", "calls NextKm", "Commit"],
+        "Codeunit:50101",
         "T13",
     );
 }
@@ -1663,6 +1707,8 @@ fn i264_t14_unmapped_committing_implementer_reports_yes() {
     assert_yes_finding_for(
         &d35_findings(&analyze(&ws, None)),
         "ReleaseOnRegistered",
+        &["calls IsDue", "calls NextKm", "Commit"],
+        "Codeunit:50106",
         "T14",
     );
 }

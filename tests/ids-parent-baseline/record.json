@@ -1,5 +1,5 @@
 {
-  "mintedAt": "75633f7d8+ENG-746",
+  "mintedAt": "92d111d60+ENG-756",
   "fixtures": {
     "fixtures/analyze-json": {
       "findings": [
@@ -1140,8 +1140,10 @@
         "11111111-0000-0000-0000-00000000d350:Codeunit:51100#70651530caee0c1d7a5bff0fa6da803446a7a10092730ec1ad3d142da9620c7f",
         "11111111-0000-0000-0000-00000000d350:Codeunit:51100#70651530caee0c1d7a5bff0fa6da803446a7a10092730ec1ad3d142da9620c7f/op0",
         "11111111-0000-0000-0000-00000000d350:Codeunit:51100#a48ec94ff9566709129af3e35f12ad569c376df0c9883faaebb98023a0e9da4a",
+        "11111111-0000-0000-0000-00000000d350:Codeunit:51100#a48ec94ff9566709129af3e35f12ad569c376df0c9883faaebb98023a0e9da4a/op0",
         "11111111-0000-0000-0000-00000000d350:Codeunit:51100#c937f452b226f2394cc4c00d2efb29e7f15730196e2230b656bab5c00ec98d1a",
-        "11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050"
+        "11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050",
+        "11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050/cs0"
       ],
       "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-0000-0000-0000-00000000d350\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"aa8df1015850eade\",\n    \"b3ca233d9570d451\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"aa8df1015850eade\",\n      \"detector\": \"d35-commit-in-event-subscriber\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"b3ca233d9570d451\",\n      \"detector\": \"d35-commit-in-event-subscriber\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },

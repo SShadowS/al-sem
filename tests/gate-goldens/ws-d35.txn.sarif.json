@@ -487,6 +487,38 @@
                           "text": "[EventSubscriber] OnAfterValidateTransitive transitively commits (mayCommit(summary) == \"yes\")"
                         }
                       }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "ws:src/Codeunit.al"
+                          },
+                          "region": {
+                            "startLine": 14,
+                            "startColumn": 9
+                          }
+                        },
+                        "message": {
+                          "text": "calls PersistAudit"
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "ws:src/Codeunit.al"
+                          },
+                          "region": {
+                            "startLine": 32,
+                            "startColumn": 9
+                          }
+                        },
+                        "message": {
+                          "text": "Commit"
+                        }
+                      }
                     }
                   ]
                 }

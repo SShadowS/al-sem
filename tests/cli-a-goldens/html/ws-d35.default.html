@@ -109,12 +109,28 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
     </header>
     <p class="root-cause">OnAfterValidateTransitive is an event subscriber that transitively reaches Commit through its callees — the publisher cannot roll back the committed state if its work later fails.</p>
     <ol class="flow">
+      <li class="flow-step">
+        <span class="flow-rail"><span class="flow-dot"></span></span>
+        <span class="flow-body">
+          <span class="flow-head">D35 Demo :: OnAfterValidateTransitive </span>
+          <span class="flow-note">[EventSubscriber] OnAfterValidateTransitive transitively commits (mayCommit(summary) == &quot;yes&quot;)</span>
+          <span class="flow-loc">src/Codeunit.al:12</span>
+        </span>
+      </li>
+      <li class="flow-step">
+        <span class="flow-rail"><span class="flow-dot"></span></span>
+        <span class="flow-body">
+          <span class="flow-head">D35 Demo :: OnAfterValidateTransitive <span class="badge badge-call">calls</span></span>
+          <span class="flow-note">calls PersistAudit</span>
+          <span class="flow-loc">src/Codeunit.al:14</span>
+        </span>
+      </li>
       <li class="flow-step is-terminal">
         <span class="flow-rail"><span class="flow-dot"></span></span>
         <span class="flow-body">
-          <span class="flow-head">D35 Demo :: OnAfterValidateTransitive <span class="badge badge-op">db op</span></span>
-          <span class="flow-note">[EventSubscriber] OnAfterValidateTransitive transitively commits (mayCommit(summary) == &quot;yes&quot;)</span>
-          <span class="flow-loc">src/Codeunit.al:12</span>
+          <span class="flow-head">D35 Demo :: PersistAudit <span class="badge badge-op">db op</span></span>
+          <span class="flow-note">Commit</span>
+          <span class="flow-loc">src/Codeunit.al:32</span>
         </span>
       </li></ol>
     

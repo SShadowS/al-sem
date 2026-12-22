@@ -128,6 +128,8 @@ pub mod table_rights;
 // B4/L16 — `[CommitBehavior]` scope: the one rule for the callers' question
 // and the forward commit/error answers the digest gives.
 pub mod commit_scope;
+// ENG-756 — the route from a routine to a Commit its code cone proves (d35's evidence).
+pub(crate) mod commit_paths;
 pub mod digest;
 
 // R4-F Stage-4 — the ORDERING ENGINE: per-effect scopedGuarantee derivation for
