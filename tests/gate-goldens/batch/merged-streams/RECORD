@@ -10,3 +10,6 @@ alone), and a missing implicit dependency is worded "implied by ...'s `platform`
 `policy-diagnostics-out.merged.golden` moved: its two dependency warnings became the one System line, set to
 the bytes the test's own command printed from `alsem` built from the ENG-241 working tree on master 575bde136
 (dev profile, same merge; the tree's source is the ENG-241 commit's).
+
+Edited by hand 2026-12-22 (ENG-746): d43 is opt-in, so its statistics row left `degraded-analyze.merged.golden`
+and its warning line left `policy-diagnostics-out.merged.golden`. Nothing else moved.

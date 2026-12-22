@@ -1195,7 +1195,7 @@ mod tests {
     /// - the #247 fallback (no subject) keeps hashing the tables: with the routine and its
     ///   site stripped, the operation's own table keeps two findings of one object apart
     ///   (`cli_loose_fingerprint` T2);
-    /// - a subject with `own_table` hashes its one table (d4, d18, d22, d43, d45, d60);
+    /// - a subject with `own_table` hashes its one table (d4, d18, d22, d45, d60);
     /// - a subject without it (d9's constant, a derived set) never does.
     ///
     /// Red proofs: `hash_loose`'s `with_tables` ignored (always empty) -> the fallback and
@@ -1487,11 +1487,13 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// The derived-set detectors: their tables are a span's or a cone's, so their loose key
-    /// is a stated subject without tables (design r3).
-    const DERIVED_SET: [&str; 4] = [
+    /// is a stated subject without tables (design r3; d43 since ENG-746: the near tables a
+    /// subscriber skips).
+    const DERIVED_SET: [&str; 5] = [
         "d2-event-fanout-in-loop",
         "d8-commit-in-transaction",
         "d9-transaction-span-summary",
+        "d43-event-ishandled-skip",
         "d50-checked-run-implicit-commit",
     ];
 
@@ -1502,14 +1504,15 @@ mod tests {
     /// - `own_table`: a subject that hashes its finding's tables lists at most one;
     /// - 2b: a derived-set detector states a subject without tables, and a stated subject
     ///   that leaves out a finding's tables belongs to a derived-set detector. So a flag
-    ///   flipped on d4/d18/d22/d43/d45/d60 (their single table no longer hashed) fails.
+    ///   flipped on d4/d18/d22/d45/d60 (their single table no longer hashed) fails.
     ///
-    /// Preconditions (so the rules are not met vacuously): own-table findings of d18, d22,
-    /// d43 and d45 with a table, and derived-set findings, were seen.
+    /// Preconditions (so the rules are not met vacuously): own-table findings of d18, d22
+    /// and d45 with a table, and derived-set findings, were seen.
     ///
     /// Red proofs (ENG-154 notes, Fable code r1 P2-3/P2-4): d45's `own_table` made false
     /// -> "a stated subject leaves out its tables" (red); d9's subject made `None` ->
-    /// "a derived-set detector without a stated subject" (red).
+    /// "a derived-set detector without a stated subject" (red). ENG-746: d43's `own_table` made
+    /// true -> "own_table with 1 tables (derived: true)" (red).
     #[test]
     fn eng154_every_fixture_keeps_the_table_rules() {
         use rayon::prelude::*;
@@ -1563,9 +1566,9 @@ mod tests {
                             }
                             match &f.loose_subject {
                                 Some(s) if s.own_table => {
-                                    if tables.len() > 1 {
+                                    if derived || tables.len() > 1 {
                                         bad.push(format!(
-                                            "{name}: {} own_table with {} tables",
+                                            "{name}: {} own_table with {} tables (derived: {derived})",
                                             f.id,
                                             tables.len()
                                         ));
@@ -1621,7 +1624,6 @@ mod tests {
             "one:d18-constant-filter-in-loop",
             "one:d22-flowfield-without-calcfields",
             "one:d60-upgrade-loop-should-be-datatransfer",
-            "one:d43-event-ishandled-skip",
             "one:d45-event-transitive-table-exposure",
             "derived",
         ] {

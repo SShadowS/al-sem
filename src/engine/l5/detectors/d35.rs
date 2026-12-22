@@ -11,7 +11,10 @@
 //! rootCauseKey = `d35/{routineId}` (no suffix).
 //! Three arms: direct (a Commit in the body), yes (a Commit proven in the cone,
 //! title suffix " (via callee)") and unknown (below, its own title).
-//! evidence: 2 steps if direct (subscriber header + commit), 1 step otherwise.
+//! evidence: 2 steps if direct (subscriber header + commit); yes: the header, one step per
+//! hop of a shortest route to the Commit, then the Commit (ENG-756,
+//! [`crate::engine::l5::commit_paths`]); unknown: the header alone. A route can go through a
+//! step that only a user-configured workflow takes, without saying so, until ENG-762.
 //! severity: high(direct, yes) / medium(unknown). confidence: likely(direct) /
 //! possible(yes, unknown).
 //!
@@ -55,6 +58,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::engine::l4::capability_cone::{DeadSites, site_of};
 use crate::engine::l5::capability_query::{EffectPresence, may_commit_derived};
+use crate::engine::l5::commit_paths::CommitRoutes;
 use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
@@ -87,15 +91,34 @@ pub fn detect_d35(
     // The sites the coverage fold leaves out (#288).
     let dead = DeadSites::of(&ws.routines);
 
+    // ENG-756: the "yes" subscribers' routes to their Commit, in one search, built only when
+    // there is one (the yes arm's condition: no direct Commit, the cone's bit set).
+    let yes_targets: BTreeSet<&str> = ws
+        .routines
+        .iter()
+        .filter(|r| {
+            is_candidate(r)
+                && !r.operation_sites.iter().any(|s| s.kind == "commit")
+                && ctx.summaries.contains_key(&r.id)
+                && ctx.cone_derived.may_commit_flag(&r.id)
+        })
+        .map(|r| r.id.as_str())
+        .collect();
+    let unions = if yes_targets.is_empty() {
+        Vec::new()
+    } else {
+        crate::program::model::projection::merged_site_rows(&ws.routines)
+    };
+    let commit_routes =
+        (!yes_targets.is_empty()).then(|| CommitRoutes::build(resolved, ctx, &unions));
+    let routes = commit_routes
+        .as_ref()
+        .map(|c| c.routes(&yes_targets))
+        .unwrap_or_default();
+
     for routine in &ws.routines {
         // Subscribers of any role: cross-app `ws.routines` holds the dependency rows.
-        if routine.kind != "event-subscriber" {
-            continue;
-        }
-        if !routine.body_available {
-            continue;
-        }
-        if routine.parse_incomplete {
+        if !is_candidate(routine) {
             continue;
         }
         candidates_considered += 1;
@@ -179,10 +202,27 @@ pub fn detect_d35(
                      work later fails.",
                     routine.name
                 ),
-                vec![header_step(format!(
-                    "[EventSubscriber] {} transitively commits (mayCommit(summary) == \"yes\")",
-                    routine.name
-                ))],
+                {
+                    let mut path = vec![header_step(format!(
+                        "[EventSubscriber] {} transitively commits (mayCommit(summary) == \"yes\")",
+                        routine.name
+                    ))];
+                    // ENG-756: the route to the Commit, one step per hop.
+                    let steps = commit_routes
+                        .as_ref()
+                        .and_then(|c| routes.get(routine.id.as_str()).and_then(|r| c.steps(r)));
+                    match steps {
+                        Some(steps) => path.extend(steps),
+                        None => {
+                            // The bit and the search read the same graph: a miss is a bug.
+                            debug_assert!(false, "d35: no route to a Commit for {}", routine.id);
+                            path.push(header_step(
+                                "no route to the Commit found in the followed calls".to_string(),
+                            ));
+                        }
+                    }
+                    path
+                },
                 REMOVE_FIX.to_string(),
                 to_confidence(&[], "possible"),
                 "high",
@@ -272,6 +312,11 @@ pub fn detect_d35(
     let mut stats = DetectorStats::new(DETECTOR, candidates_considered, emitted);
     stats.add_skip("commitFreeSubscriber", skipped_commit_free_subscriber);
     Ok(DetectorOutput::no_diag(findings, stats))
+}
+
+/// The routines d35 judges: event subscribers with a body, not parse-incomplete.
+fn is_candidate(r: &ModelRoutine) -> bool {
+    r.kind == "event-subscriber" && r.body_available && !r.parse_incomplete
 }
 
 /// How many own unresolved sites, and how many partly analysed targets, the

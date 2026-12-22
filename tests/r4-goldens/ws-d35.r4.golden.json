@@ -42,6 +42,38 @@
             "syntaxKind": "procedure"
           },
           "note": "[EventSubscriber] OnAfterValidateTransitive transitively commits (mayCommit(summary) == \"yes\")"
+        },
+        {
+          "routineId": "11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Codeunit.al",
+            "range": {
+              "startLine": 13,
+              "startColumn": 8,
+              "endLine": 13,
+              "endColumn": 22
+            },
+            "enclosingRoutineId": "11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050",
+            "syntaxKind": "call_expression"
+          },
+          "note": "calls PersistAudit",
+          "callsiteId": "11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050/cs0"
+        },
+        {
+          "routineId": "11111111-0000-0000-0000-00000000d350:Codeunit:51100#a48ec94ff9566709129af3e35f12ad569c376df0c9883faaebb98023a0e9da4a",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/Codeunit.al",
+            "range": {
+              "startLine": 31,
+              "startColumn": 8,
+              "endLine": 31,
+              "endColumn": 16
+            },
+            "enclosingRoutineId": "11111111-0000-0000-0000-00000000d350:Codeunit:51100#a48ec94ff9566709129af3e35f12ad569c376df0c9883faaebb98023a0e9da4a",
+            "syntaxKind": "call_expression"
+          },
+          "note": "Commit",
+          "operationId": "11111111-0000-0000-0000-00000000d350:Codeunit:51100#a48ec94ff9566709129af3e35f12ad569c376df0c9883faaebb98023a0e9da4a/op0"
         }
       ],
       "affectedObjects": [

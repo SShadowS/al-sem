@@ -191,12 +191,6 @@
   },
   {
     "candidatesConsidered": 0,
-    "detector": "d43-event-ishandled-skip",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
     "detector": "d44-event-multi-subscriber-overlap",
     "findingsEmitted": 0,
     "skipped": {}
@@ -380,6 +374,12 @@
   {
     "candidatesConsidered": 4,
     "detector": "d10-writes-unseen",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d43-event-ishandled-skip",
     "findingsEmitted": 0,
     "skipped": {}
   }

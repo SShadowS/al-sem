@@ -648,8 +648,9 @@ fn single_app_flag_reaches_fingerprint_routine() {
         let base = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
         // Since the base: schema 1.3.0, then 2.0.0 (MCP output plan 1a), whose
         // payload states `lineBase: 1` (the fixture's block has no line to move).
-        // The base file was hand-edited once since: round-2 W4 (G41) quotes the
-        // owner's `objectDisplay` as AL needs it.
+        // The base file was hand-edited twice since: round-2 W4 (G41) quotes the
+        // owner's `objectDisplay` as AL needs it, and ENG-746 made d43 opt-in, so
+        // its warning left `diagnostics`.
         let (old, new) = (
             "\"schemaVersion\": \"1.2.0\"",
             "\"schemaVersion\": \"2.0.0\"",

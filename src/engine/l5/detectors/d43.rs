@@ -5,6 +5,11 @@
 //! default write: the caller guards table writes on an `IsHandled` actual, a
 //! subscriber of that event sets `IsHandled := true`, but the subscriber does NOT
 //! write the guarded table — so the default write is skipped and nothing replaces it.
+//! ENG-746: one finding per (call site, subscriber). It names the tables written in the guarded
+//! region and by the routines run from there (one call deep; a trigger or a table event's
+//! subscriber that a guarded write runs is one too), and counts the tables their deeper calls may
+//! write; a subscriber that skips only deeper ones gets a `possible` finding that names no table.
+//! That happens when the guarded call only passes the work on (ENG-965).
 //!
 //! ## Substrate
 //! - `enumerate_dispatch_sites` (ported below from al-sem `engine/dispatch-sites.ts`)
@@ -37,6 +42,7 @@
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use crate::engine::l4::capability_cone::CapabilityFact;
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::cone_derived::{fact_is_known_temp, write_op_bit};
 use crate::engine::l5::detector_context::DetectorContext;
@@ -78,6 +84,10 @@ struct DispatchSite {
     /// and the transitive writes of the calls made there). Not the caller's whole cone: that
     /// named, per site, mostly tables the guard does not cover.
     guarded_tables_written: Vec<String>,
+    /// ENG-746: the `near` part of `guarded_tables_written`: the caller's own writes in
+    /// `region` and the OWN direct writes of each callee called there (one call deep). The
+    /// rest are deeper may-writes of the callees' cones.
+    guarded_near: BTreeSet<String>,
 }
 
 /// ENG-743: the operation and call-site ids inside the code a TRUE IsHandled skips.
@@ -217,6 +227,11 @@ fn ends_in_exit(node: &PCFNNode) -> bool {
             .is_some_and(ends_in_exit),
         _ => false,
     }
+}
+
+/// A physical (not known-temp) table write fact.
+fn is_physical_write(f: &CapabilityFact) -> bool {
+    f.resource_kind == "table" && write_op_bit(f.op).is_some() && !fact_is_known_temp(f)
 }
 
 /// `/^boolean$/i` — case-insensitive exact "boolean".
@@ -399,6 +414,7 @@ fn enumerate_dispatch_sites(
             post_call_guards,
             region,
             guarded_tables_written: Vec::new(),
+            guarded_near: BTreeSet::new(),
         });
     }
 
@@ -427,15 +443,15 @@ fn enumerate_dispatch_sites(
                 || cs.as_ref().is_some_and(|c| region.callsites.contains(c))
         };
         let mut tables: BTreeSet<String> = BTreeSet::new();
+        let mut near: BTreeSet<String> = BTreeSet::new();
         if let Some(summary) = ctx.summaries.get(&site.caller_routine) {
             for f in summary.capability_facts_direct.iter() {
-                if f.resource_kind == "table"
-                    && write_op_bit(f.op).is_some()
-                    && !fact_is_known_temp(f)
+                if is_physical_write(f)
                     && let Some(t) = &f.resource_id
                     && inside(&f.witness_operation_id, &f.witness_callsite_id)
                 {
                     tables.insert(t.clone());
+                    near.insert(t.clone());
                 }
             }
         }
@@ -447,9 +463,19 @@ fn enumerate_dispatch_sites(
             if inside(&e.operation_id, &e.callsite_id)
                 && let Some(to) = &e.to
             {
+                // ENG-746: the callee's own writes are near.
+                if let Some(s) = ctx.summaries.get(to) {
+                    near.extend(
+                        s.capability_facts_direct
+                            .iter()
+                            .filter(|f| is_physical_write(f))
+                            .filter_map(|f| f.resource_id.clone()),
+                    );
+                }
                 tables.extend(ctx.cone_derived.writes_physical_tables_of(to));
             }
         }
+        site.guarded_near = near;
         site.guarded_tables_written = tables.into_iter().collect();
     }
 
@@ -745,12 +771,13 @@ pub fn detect_d43(
                 .writes_physical_tables_of(&summary.routine_id)
                 .into_iter()
                 .collect();
-            let missing: Vec<&String> = site
+            // ENG-746: the near tables it does not write are named, the deep ones counted.
+            let (missing_near, missing_deep): (Vec<&String>, Vec<&String>) = site
                 .guarded_tables_written
                 .iter()
                 .filter(|t| !setter_writes.contains(*t))
-                .collect();
-            if missing.is_empty() {
+                .partition(|t| site.guarded_near.contains(*t));
+            if missing_near.is_empty() && missing_deep.is_empty() {
                 continue;
             }
             let coverage_status = if coverage_candidates_count > 0 {
@@ -763,7 +790,12 @@ pub fn detect_d43(
             } else {
                 "high"
             };
-            let confidence_level = classify_confidence(site, *classification);
+            // Only deep may-writes skipped: possible.
+            let confidence_level = if missing_near.is_empty() {
+                "possible"
+            } else {
+                classify_confidence(site, *classification)
+            };
             let severity = if confidence_level == "possible" {
                 match severity_base {
                     "high" => "medium",
@@ -776,61 +808,77 @@ pub fn detect_d43(
 
             let caller = ctx.routine_by_id.get(site.caller_routine.as_str()).copied();
 
-            for table in &missing {
-                let root_cause_key = format!(
-                    "d43/{}|{}|{}|{}|{}",
-                    site.event_id, site.caller_routine, site.callsite_id, setter, table
-                );
+            let deep = match missing_deep.len() {
+                0 => String::new(),
+                n => format!(
+                    "{n} table{} that deeper calls may write",
+                    if n == 1 { "" } else { "s" }
+                ),
+            };
+            let near = missing_near
+                .iter()
+                .map(|t| t.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let not_written = match (near.is_empty(), deep.is_empty()) {
+                (true, _) => deep,
+                (false, true) => near,
+                (false, false) => format!("{near} (and {deep})"),
+            };
+            let root_cause_key = format!(
+                "d43/{}|{}|{}|{}",
+                site.event_id, site.caller_routine, site.callsite_id, setter
+            );
 
-                // Evidence step 1: dispatch site (caller anchor, fallback to subscriber anchor).
-                let guard_via = site
-                    .handled_actual
-                    .as_ref()
-                    .map(|h| h.variable_name.clone())
-                    .unwrap_or_else(|| "IsHandled".to_string());
-                let step1_anchor: SourceAnchor = match caller {
-                    Some(c) => anchor_of(&c.source_anchor, c),
-                    None => anchor_of(&r.source_anchor, r),
-                };
-                let step1 = EvidenceStep {
-                    routine_id: site.caller_routine.clone(),
-                    operation_id: None,
-                    callsite_id: Some(site.callsite_id.clone()),
-                    loop_id: None,
-                    source_anchor: step1_anchor,
-                    note: format!(
-                        "dispatch site for {}; guard via {}",
-                        site.event_id, guard_via
-                    ),
-                };
-                // Evidence step 2: subscriber.
-                let setter_note = if *classification == SetterClassification::MustSetTrue {
-                    "always"
-                } else {
-                    "may"
-                };
-                let step2 = EvidenceStep {
-                    routine_id: setter.clone(),
-                    operation_id: None,
-                    callsite_id: None,
-                    loop_id: None,
-                    source_anchor: anchor_of(&r.source_anchor, r),
-                    note: format!("subscriber {setter_note} set IsHandled := true"),
-                };
+            // Evidence step 1: dispatch site (caller anchor, fallback to subscriber anchor).
+            let guard_via = site
+                .handled_actual
+                .as_ref()
+                .map(|h| h.variable_name.clone())
+                .unwrap_or_else(|| "IsHandled".to_string());
+            let step1_anchor: SourceAnchor = match caller {
+                Some(c) => anchor_of(&c.source_anchor, c),
+                None => anchor_of(&r.source_anchor, r),
+            };
+            let step1 = EvidenceStep {
+                routine_id: site.caller_routine.clone(),
+                operation_id: None,
+                callsite_id: Some(site.callsite_id.clone()),
+                loop_id: None,
+                source_anchor: step1_anchor,
+                note: format!(
+                    "dispatch site for {}; guard via {}",
+                    site.event_id, guard_via
+                ),
+            };
+            // Evidence step 2: subscriber.
+            let setter_note = if *classification == SetterClassification::MustSetTrue {
+                "always"
+            } else {
+                "may"
+            };
+            let step2 = EvidenceStep {
+                routine_id: setter.clone(),
+                operation_id: None,
+                callsite_id: None,
+                loop_id: None,
+                source_anchor: anchor_of(&r.source_anchor, r),
+                note: format!("subscriber {setter_note} set IsHandled := true"),
+            };
 
-                let cross_ext = cross_ext_by_event
-                    .get(&site.event_id)
-                    .filter(|v| !v.is_empty())
-                    .cloned();
+            let cross_ext = cross_ext_by_event
+                .get(&site.event_id)
+                .filter(|v| !v.is_empty())
+                .cloned();
 
-                let mut finding = Finding {
+            let mut finding = Finding {
                     id: root_cause_key.clone(),
                     root_cause_key: root_cause_key.clone(),
                     detector: DETECTOR.to_string(),
                     title: "Event subscriber sets IsHandled but does not perform the publisher's default write".into(),
                     root_cause: format!(
                         "Caller {} guards table writes on IsHandled; subscriber {} sets it true but doesn't write {}. coverage={}",
-                        site.caller_routine, setter, table, coverage_status
+                        site.caller_routine, setter, not_written, coverage_status
                     ),
                     severity: severity.to_string(),
                     confidence: FindingConfidence {
@@ -842,7 +890,7 @@ pub fn detect_d43(
                     evidence_path: vec![step1, step2],
                     additional_paths: None,
                     affected_objects: Vec::new(),
-                    affected_tables: vec![(*table).as_str().into()],
+                    affected_tables: missing_near.iter().map(|t| t.as_str().into()).collect(),
                     fix_options: vec![FixOption {
                         description: "Either perform the missing write in the subscriber, or stop setting IsHandled := true.".into(),
                         safety: "high".into(),
@@ -856,10 +904,9 @@ pub fn detect_d43(
                     event_kind: event_kind_by_id.get(site.event_id.as_str()).map(|s| s.to_string()),
                     cross_extension_subscribers: cross_ext,
                     cohort_contexts: None,
-                    // #252: the event and the dispatching caller's OBJECT (the table:
-                    // `own_table`, one finding per missing table); the caller routine, its
-                    // call site and the setter drop, so a move inside the caller's object
-                    // keeps it (FR3).
+                    // #252: the event and the dispatching caller's OBJECT; the caller routine,
+                    // its call site and the setter drop, so a move inside the caller's object
+                    // keeps it (FR3). ENG-746: the tables are a derived set, not `own_table`.
                     loose_subject: Some(LooseSubject {
                         object_id: None,
                         key: format!(
@@ -867,12 +914,11 @@ pub fn detect_d43(
                             site.event_id,
                             caller.map_or("?", |c| c.object_id.as_str())
                         ),
-                        own_table: true,
+                        own_table: false,
                     }),
                 };
-                finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
-                findings.push(finding);
-            }
+            finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
+            findings.push(finding);
         }
     }
 
@@ -1287,7 +1333,7 @@ codeunit 50101 Mock
         (m, findings, unknown)
     }
 
-    /// The table numbers `caller`'s findings name (the root-cause key's last part).
+    /// The table numbers `caller`'s findings name (`affected_tables`).
     fn tables_for(m: &Model, findings: &[Finding], caller: &str) -> BTreeSet<String> {
         tables_for_event(m, findings, caller, "")
     }
@@ -1310,7 +1356,8 @@ codeunit 50101 Mock
             .iter()
             .filter(|f| f.root_cause_key.contains(&format!("|{id}|")))
             .filter(|f| f.root_cause_key.contains(&format!("/event/{event}")))
-            .map(|f| f.root_cause_key.rsplit('/').next().unwrap().to_string())
+            .flat_map(|f| f.affected_tables.iter())
+            .map(|t| t.rsplit('/').next().unwrap().to_string())
             .collect()
     }
 
@@ -1408,5 +1455,183 @@ codeunit 50101 Mock
     fn a_nested_exit_is_an_unknown_shape() {
         let (m, f, _) = run();
         assert_eq!(tables_for(&m, &f, "Post10"), BTreeSet::new());
+    }
+}
+
+/// ENG-746: one finding per (call site, subscriber). The guard skips `A.Insert(); Mid();`;
+/// `Mid` writes "N B" itself and calls `Deep`, which writes "N B", "N C" and "N D". So "N A" (the
+/// region's own) and "N B" (the callee's own) are near, "N C" and "N D" are deep. S1 writes
+/// nothing, S2 writes the near tables only, S3 all four; each sets `IsHandled := true`.
+///
+/// Breaks (2026-12-21), each red on its row, green when reverted: 1, one finding per missed
+/// table; 2, the deep tables in `affected_tables`; 3, `continue` when no near table is missed;
+/// 4, the callee's own writes left out of `near`.
+#[cfg(test)]
+mod eng746_tests {
+    use super::*;
+    use crate::engine::l5::registry::substrate;
+
+    const SRC: &str = r#"
+table 50110 "N A" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+table 50111 "N B" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+table 50112 "N C" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+table 50113 "N D" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+
+codeunit 50110 Pub
+{
+    procedure Post()
+    var
+        IsHandled: Boolean;
+        A: Record "N A";
+    begin
+        OnBeforePost(IsHandled);
+        if not IsHandled then begin
+            A.Insert();
+            Mid();
+        end;
+    end;
+
+    local procedure Mid()
+    var
+        B: Record "N B";
+        C: Record "N C";
+        TempD: Record "N D" temporary;
+    begin
+        B.Insert();
+        if C.FindFirst() then;
+        TempD.Insert();
+        Deep();
+    end;
+
+    local procedure Deep()
+    var
+        B: Record "N B";
+        C: Record "N C";
+        D: Record "N D";
+    begin
+        B.Insert();
+        C.Insert();
+        D.Insert();
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBeforePost(var IsHandled: Boolean)
+    begin
+    end;
+}
+
+codeunit 50111 Subs
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBeforePost', '', false, false)]
+    local procedure S1(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBeforePost', '', false, false)]
+    local procedure S2(var IsHandled: Boolean)
+    var
+        A: Record "N A";
+        B: Record "N B";
+    begin
+        A.Insert();
+        B.Insert();
+        IsHandled := true;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBeforePost', '', false, false)]
+    local procedure S3(var IsHandled: Boolean)
+    var
+        A: Record "N A";
+        B: Record "N B";
+        C: Record "N C";
+        D: Record "N D";
+    begin
+        A.Insert();
+        B.Insert();
+        C.Insert();
+        D.Insert();
+        IsHandled := true;
+    end;
+}
+"#;
+
+    /// d43's findings on [`SRC`], by the setter's routine name.
+    fn by_setter() -> HashMap<String, Vec<Finding>> {
+        let m = crate::engine::l5::test_support::inline_model(&[("src/T.al", SRC)]);
+        let owned = crate::engine::l5::detector_context::build_detector_context(&m, substrate::ALL);
+        let out = detect_d43(&m, &owned.ctx()).expect("d43 runs");
+        let mut by: HashMap<String, Vec<Finding>> = HashMap::new();
+        for f in out.findings {
+            let name = m
+                .workspace
+                .routines
+                .iter()
+                .find(|r| r.id == f.evidence_path[1].routine_id)
+                .expect("setter")
+                .name
+                .clone();
+            by.entry(name).or_default().push(f);
+        }
+        by
+    }
+
+    /// Table numbers a finding names.
+    fn named(f: &Finding) -> Vec<String> {
+        f.affected_tables
+            .iter()
+            .map(|t| t.rsplit('/').next().unwrap().to_string())
+            .collect()
+    }
+
+    /// Row 1: S1 misses four tables and gets one finding; S3 misses none and gets none.
+    #[test]
+    fn one_finding_per_site_and_subscriber() {
+        let by = by_setter();
+        assert_eq!(by.get("S1").map(Vec::len), Some(1), "{by:?}");
+        assert_eq!(by.get("S2").map(Vec::len), Some(1), "{by:?}");
+        assert!(!by.contains_key("S3"), "{by:?}");
+    }
+
+    /// Row 2: the near tables are named, the deep ones counted in the root cause. "N B" is both
+    /// and counts as near; `Mid` only reads "N C" and writes "N D" only in a temporary record, so
+    /// both stay deep (break: the callee's `is_physical_write` filter dropped -> they are named).
+    #[test]
+    fn near_tables_are_named_and_deep_ones_counted() {
+        let by = by_setter();
+        let f = &by["S1"][0];
+        assert_eq!(named(f), ["50110", "50111"]);
+        assert!(
+            f.root_cause
+                .contains("(and 2 tables that deeper calls may write)"),
+            "{}",
+            f.root_cause
+        );
+        assert_eq!(f.confidence.level, "confirmed");
+        assert_eq!(f.severity, "medium");
+    }
+
+    /// Row 3: S2 writes every near table but not the deep ones: it still fires, `possible` and
+    /// one severity step lower than S1, naming no table (break: the step dropped -> `medium`).
+    #[test]
+    fn a_deep_only_skip_fires_as_possible_naming_no_table() {
+        let by = by_setter();
+        let f = &by.get("S2").expect("S2 fires")[0];
+        assert!(named(f).is_empty(), "{:?}", named(f));
+        assert_eq!(f.confidence.level, "possible");
+        assert_eq!(f.severity, "low");
+        assert!(
+            f.root_cause
+                .contains("doesn't write 2 tables that deeper calls may write"),
+            "{}",
+            f.root_cause
+        );
+    }
+
+    /// Row 4: `Mid`'s own write of "N B" is near (one call deep), so it is named.
+    #[test]
+    fn a_callees_own_write_is_near() {
+        let by = by_setter();
+        assert!(named(&by["S1"][0]).contains(&"50111".to_string()));
     }
 }

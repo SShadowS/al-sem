@@ -7,6 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-746: d43 runs only when asked for)
+
+- **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it
+  with `--detector d43-event-ishandled-skip`. Many subscribers skip the publisher's write on
+  purpose, and the engine can't tell those apart yet. The commands that run the default set
+  (`digest`, `prove`, `fingerprint`, `impact`, `diff --strict`, `events fanout`, `events chains`,
+  `policy check`, `explain --callers-context`) no longer run it either.
+- **For readers of `diagnostics`:** the warning "d43-event-ishandled-skip: conditionReferences
+  substrate empty; dispatch-site detection limited" is gone from those runs, both in the JSON
+  field `diagnostics` and on stderr. d43 was the only detector that wrote a warning of its own.
+  `detectorStats` has no d43 row unless d43 ran, and a run of every detector lists it last.
+- An ordinary run ignores d43 entries in a baseline, and `--update-baseline` without d43 keeps
+  them.
+
+### Changed (ENG-746: d43 reports once per call site and subscriber)
+
+- **`d43-event-ishandled-skip` now gives one finding per call site and subscriber**, not one per
+  table (ENG-745 is part of this). The finding names the tables written in the guarded region
+  itself and those that each routine run from there writes directly (one call deep; a trigger or a
+  table event's subscriber that a guarded write runs is one too). Tables that only deeper calls may
+  write are counted, not named: "... doesn't write T1, T2 (and N tables that deeper calls may
+  write)". When a subscriber skips only such deeper tables, the finding names none: `affectedTables`
+  is empty, the confidence is `possible` and the severity one step lower. That happens
+  when the guarded call only passes the work on and writes nothing itself.
+- An accepted finding in a baseline now covers its call site and subscriber, so a table the
+  publisher guards there later is no new finding.
+- **For readers of the output: every d43 fingerprint changes**, the loose one too, because the
+  table is no longer part of the finding's identity. An old d43 entry in a baseline matches nothing
+  any more and does no harm; the findings come back under their new fingerprints, so accept them
+  again. An `// al-sem-ignore` comment names the detector and works as before. Whoever pins d43
+  fingerprints or counts must pin them again.
+
+### Changed (ENG-756 part A: d35 shows the route to the Commit it found)
+
+- **What changes for users.** A d35 finding that reaches a `Commit()` through its callees used to
+  say only that the subscriber "transitively commits". Its evidence now shows how: one step per
+  hop of a shortest route from the subscriber to the `Commit()`, at each call site (or at the
+  operation that fires a trigger), then the `Commit()` itself. Each step says how it goes
+  on: "calls", "runs" (an object run, `Page.RunModal` on a page variable included), "fires
+  trigger" or "raises an event handled by". A direct `Commit()` and
+  the "may be reachable" answer are unchanged.
+- **The route is the one the verdict counts.** It runs over the same graph the may-commit fold
+  uses (dead code and unresolved object runs left out), starts only at the `Commit()` facts the
+  fold counts (a checked `Codeunit.Run`'s own commit left out), and
+  carries constant-argument guards across each call as the fold does, so a call such as
+  `MaybeCommit(false)` is never shown as the way to a `Commit()` it rules out. Where the fold
+  drops a guard (inside a recursion, and for the condition around the subscriber's own call),
+  and only there, the route may drop it too.
+- **A route can go through a workflow step that only runs when a user has configured it, and does
+  not say so.** The verdict counts such a step as an ordinary call too. ENG-762 will tell them
+  apart.
+- **Fingerprints do not move.** A finding's fingerprint is its anchor and root cause key, so
+  baselines and suppressions keep matching (a test pins it). A finding's evidence quality can
+  change: a route through a routine with an undecided binding now says so (`cappedBy`), and the
+  PR summary then calls its coverage partial. The PR summary also adds its `cross-app` line
+  when the route enters another app.
+- New module `engine::l5::commit_paths` (one backward breadth-first search from every
+  `Commit()` at once; ties go by call-site order, the same under any thread count).
+
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 
 - `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with
