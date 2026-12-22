@@ -1394,6 +1394,16 @@ fn seed_copies_only_trusted_profiles() {
         Some(BOOT),
         &[],
     );
+    // ⟨TLS-478⟩ With no Cargo.lock nothing says which packages are the repo's own.
+    assert_eq!(r.code, Some(4), "{}", r.text);
+    assert!(r.text.contains("Cargo.lock"), "{}", r.text);
+    assert_eq!(std::fs::read_dir(&wt).unwrap().count(), 0, "{}", r.text);
+    write(&wt.join("Cargo.lock"), b"package = []\n");
+    let r = th(
+        &["seed", src.to_str().unwrap(), dst.to_str().unwrap()],
+        Some(BOOT),
+        &[],
+    );
     if r.code == Some(4) && r.text.contains("reflink") {
         return; // no reflinks here: nothing is published, as the script says
     }
@@ -1409,11 +1419,16 @@ fn seed_copies_only_trusted_profiles() {
     for l in LOCKS {
         assert!(!dst.join("debug").join(l).exists(), "{l} copied");
     }
-    let staged: Vec<_> = std::fs::read_dir(&wt)
+    let mut staged: Vec<_> = std::fs::read_dir(&wt)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(staged, ["target"], "a staging folder was left");
+    staged.sort();
+    assert_eq!(
+        staged,
+        ["Cargo.lock", "target"],
+        "a staging folder was left"
+    );
     let r = th(
         &["seed", src.to_str().unwrap(), dst.to_str().unwrap()],
         Some(BOOT),
@@ -1421,6 +1436,105 @@ fn seed_copies_only_trusted_profiles() {
     );
     assert_eq!(r.code, Some(4), "{}", r.text);
     assert!(r.text.contains("exists"), "{}", r.text);
+}
+
+/// ⟨TLS-478⟩ Real cargo: a worktree seeded from another checkout's newer build compiles its
+/// own packages, though its sources are older than that build. Nothing of them is copied
+/// (records, outputs, the finished binary); a dependency's unit is.
+///
+/// Proof (2026-12-22): without the `drop_own_packages` call cargo built nothing and
+/// "1" ran; with the profile's top-level files kept, `app` was listed as copied.
+#[test]
+fn a_seeded_worktree_compiles_its_own_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let checkout = |name: &str, says: u32| {
+        let c = dir.path().join(name);
+        for (file, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 [dependencies]\nown-part = { path = \"part\" }\n[workspace]\n"
+                    .to_string(),
+            ),
+            (
+                "src/main.rs",
+                "fn main() { println!(\"{}\", own_part::says()); }\n".to_string(),
+            ),
+            (
+                "part/Cargo.toml",
+                "[package]\nname = \"own-part\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                    .to_string(),
+            ),
+            (
+                "part/src/lib.rs",
+                format!("pub fn says() -> u32 {{ {says} }}\n"),
+            ),
+            // The repo's toolchain, whichever machine runs this test.
+            (
+                "rust-toolchain.toml",
+                read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml")),
+            ),
+        ] {
+            let p = c.join(file);
+            write(&p, text.as_bytes());
+            let f = std::fs::File::options().write(true).open(&p).unwrap();
+            f.set_modified(hour_ago).unwrap();
+        }
+        c
+    };
+    let cargo = |c: &Path, args: &[&str]| {
+        let out = crate::clean_env::command("cargo")
+            .args(args)
+            .arg("--offline")
+            .current_dir(c)
+            .env("CARGO_TARGET_DIR", c.join("target"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(out.status.success(), "{err}");
+        (String::from_utf8_lossy(&out.stdout).trim().to_string(), err)
+    };
+    let (one, two) = (checkout("one", 1), checkout("two", 2));
+    assert_eq!(cargo(&one, &["run"]).0, "1");
+    cargo(&two, &["generate-lockfile"]);
+    let built = one.join("target/debug");
+    marker(&built, BOOT);
+    write(&built.join(".fingerprint/a-1/lib-a"), b"0123456789abcdef");
+    write(&built.join("deps/liba-1.rlib"), b"rlib");
+
+    // A `cp` without `--reflink=always`, so the test says something on every filesystem.
+    let bin = dir.path().join("bin");
+    exec(
+        &bin.join("cp"),
+        b"#!/bin/sh\nexec /bin/cp -a \"$3\" \"$4\"\n",
+    );
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let r = th(
+        &[
+            "seed",
+            one.join("target").to_str().unwrap(),
+            two.join("target").to_str().unwrap(),
+        ],
+        Some(BOOT),
+        &[("PATH", &path)],
+    );
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    let seeded = two.join("target/debug");
+    assert!(seeded.join("deps/liba-1.rlib").exists(), "{}", r.text);
+    assert!(seeded.join(".fingerprint/a-1/lib-a").exists());
+    let mut left = Vec::new();
+    for sub in ["", ".fingerprint", "deps"] {
+        for e in std::fs::read_dir(seeded.join(sub)).unwrap() {
+            let n = e.unwrap().file_name().into_string().unwrap();
+            if n.contains("app") || n.contains("own") {
+                left.push(n);
+            }
+        }
+    }
+    let (says, err) = cargo(&two, &["run"]);
+    assert_eq!(says, "2", "another checkout's own-part ran: {err}");
+    assert!(left.is_empty(), "copied: {left:?}");
 }
 
 /// ⟨r1, Fable I5⟩ No profile of the source is a clean one of this boot (right
@@ -1434,6 +1548,7 @@ fn seed_with_no_trusted_source_seeds_nothing() {
     marker(&src.join("debug"), NEXT_BOOT);
     let wt = dir.path().join("wt");
     std::fs::create_dir_all(wt.join(".target-seeding-999999999-1/debug")).unwrap();
+    write(&wt.join("Cargo.lock"), b"package = []\n");
     let dst = wt.join("target");
     let r = th(
         &["seed", src.to_str().unwrap(), dst.to_str().unwrap()],
@@ -1447,8 +1562,11 @@ fn seed_with_no_trusted_source_seeds_nothing() {
         "{}",
         r.text
     );
-    let left: Vec<_> = std::fs::read_dir(&wt).unwrap().collect();
-    assert!(left.is_empty(), "{left:?}: {}", r.text);
+    let left: Vec<_> = std::fs::read_dir(&wt)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["Cargo.lock"], "{}", r.text);
 }
 
 /// prune-worktrees' reclaim: each profile reset under the locks (cargo's lock

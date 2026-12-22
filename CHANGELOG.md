@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-478: a seeded build folder no longer brings another branch's code)
+
+- `scripts/seed-target` copied the build records of the repo's own packages too. Cargo decides by
+  file time, so a new worktree whose sources were older than the copied build kept the other
+  branch's `al-syntax`: its tests could pass on code it does not have. Now only the outside
+  dependencies are copied. `al-sem`, `al-syntax` and the other own packages (those that `Cargo.lock`
+  gives no source) are always compiled, and without a readable `Cargo.lock` nothing is seeded.
+
 ### Changed (ENG-746: d43 runs only when asked for)
 
 - **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it

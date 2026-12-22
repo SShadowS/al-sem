@@ -8711,6 +8711,8 @@ fn warm_target(src: &tempfile::TempDir) {
 }
 
 fn seed_target(wt: &std::path::Path, src: &std::path::Path) -> std::process::Output {
+    // ⟨TLS-478⟩ It says which packages are the repo's own: none here.
+    std::fs::write(wt.join("Cargo.lock"), "package = []\n").unwrap();
     crate::clean_env::command("bash")
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/seed-target"))
         .arg(wt)
