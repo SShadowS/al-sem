@@ -241,7 +241,7 @@ fn a_request_is_paired_with_the_commits_a_run_can_reach_after_it() {
         ("ErrorBetween", true),
         ("OneIfElse", false),
         ("OneCase", false),
-        // Two rounds can do both; nothing in one loop is paired yet (ENG-938).
+        // No round does both; two rounds can (ENG-968).
         ("OneIfElseInALoop", false),
     ] {
         let found = labels(ws, &format!("Leaving Arm::{routine}"));
@@ -291,6 +291,16 @@ fn a_commit_that_may_lie_in_between_withholds_the_open_transaction_advisory() {
         ("if A then Commit() else C.Post('u', H, R);", true),
         ("if A then Commit(); if B then C.Post('u', H, R);", false),
         ("if A then Commit(); C.Post('u', H, R);", false),
+        // ENG-938: in a loop only a commit of every pass withholds it.
+        ("while A do begin Commit(); C.Post('u', H, R); end;", false),
+        (
+            "while A do begin Commit(); if B then C.Post('u', H, R); end;",
+            false,
+        ),
+        (
+            "while A do begin if B then Commit(); C.Post('u', H, R); end;",
+            true,
+        ),
     ] {
         let t = workspace(body);
         let found = labels(t.path().to_str().unwrap(), "Leaving Arm::WriteThenPublish");

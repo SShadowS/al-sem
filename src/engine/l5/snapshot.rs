@@ -1768,9 +1768,9 @@ impl<'a> CollidedRows<'a> {
                 (a.source_unit_id.clone(), a.start_line, a.start_column, *ri)
             });
             let (mut table, mut next) = (Vec::new(), 0);
-            // Rows with EQUAL frame tables share one block (a frame table is pure
-            // structure), so equal rows keep equal `order`s and their evidence
-            // copies still collapse (class K).
+            // Rows with EQUAL frame tables share one block, so equal rows keep
+            // equal `order`s and their evidence copies still collapse (class K).
+            // Equal includes `ScopeFrame::flow`, which no output holds.
             let mut blocks: Vec<(Vec<ScopeFrame>, i64)> = Vec::new();
             for (ri, fs) in per_row {
                 if let Some((_, off)) = blocks.iter().find(|(b, _)| *b == fs) {
@@ -4796,6 +4796,7 @@ mod routine_order_frames_tests {
             branch_may_fall_through: None,
             branch_terminates_by: None,
             arm_of: None,
+            flow: None,
         };
         let ids = ["R0", "R1", "R2", "R3", "R4"];
         let frames = RoutineOrderFrames::from_entries(
