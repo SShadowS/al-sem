@@ -274,10 +274,10 @@ fn run_sends_the_working_tree_and_returns_the_commands_exit() {
     let rerouted = crate::git::run(&elsewhere, &["for-each-ref"]).stdout;
     assert!(rerouted.is_empty(), "a push went elsewhere");
 
-    // status: one line, naming the lane.
+    // status: one line naming the lane, one naming the waiters.
     let (code, text) = h.run(&["status"], &[]);
     assert_eq!(code, Some(0), "{text}");
-    assert_eq!(text.lines().count(), 1, "{text}");
+    assert_eq!(text.lines().count(), 2, "{text}");
     assert!(
         text.starts_with("build-host: up, ") && text.contains("lanes: repo"),
         "{text}"
@@ -828,8 +828,8 @@ fn a_run_waiting_for_the_cdo_slot_holds_no_place() {
 
 /// ⟨TLS-436⟩ A `--cdo` run that has the CDO slot gets the next free place before plain runs
 /// that came after it. Both places are held by plain runs; `b` takes the CDO slot and waits;
-/// `d` and `e` come later; one place frees: `b` runs first. (Without the rule the three race;
-/// plain runs ask five times as often, so a break of it fails about 10 times in 11.)
+/// `d` and `e` come later; one place frees: `b` runs first. (Without the rule `b` and `d`
+/// race; `d` asks five times as often, so a break of it fails most times, not always.)
 #[test]
 fn a_cdo_slot_holder_gets_the_next_place() {
     let h = Host::new();
@@ -844,6 +844,10 @@ fn a_cdo_slot_holder_gets_the_next_place() {
     });
     let _b = job(&h, "b", &["--cdo"], seen);
     until("b has the CDO slot", &|| !h.free("cdo.lock"));
+    until("status names it first", &|| {
+        let (_, text) = h.run(&["status"], &[]);
+        text.contains("for a run place: the cdo slot holder")
+    });
     let _d = job(&h, "d", &[], seen);
     let _e = job(&h, "e", &[], seen);
     until("d and e wait", &|| {
@@ -861,6 +865,100 @@ fn a_cdo_slot_holder_gets_the_next_place() {
     until("d and e ran after it", &|| {
         h.path("t/d").exists() && h.path("t/e").exists()
     });
+}
+
+/// ⟨TLS-474⟩ The CDO slot goes to its waiters in arrival order, and `status` names holder and
+/// waiters. `x` holds it; `g`, `a`, `k`, `b` and `c` come in that order. `g` and `a` give up after
+/// 10 s: `g` never comes back and holds up nobody, `a` asks again at once and keeps its place
+/// before `b`. `k` is killed and holds up nobody. `c` gave up long ago: that place is gone.
+#[test]
+fn the_cdo_slot_serves_in_arrival_order() {
+    let h = Host::new();
+    std::fs::create_dir_all(h.path("t")).unwrap();
+    let locks = h.path("home/work/locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    // `c` gave up at the start of time, first of all.
+    std::fs::write(locks.join("left-cdo-c"), "1 1\n").unwrap();
+    let queued = |lane: &str| {
+        let dir = locks.join("queue-cdo");
+        let names = std::fs::read_dir(dir).into_iter().flatten();
+        names
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .any(|n| n.split('.').nth(1) == Some(lane))
+    };
+    let wait = |lane: &str| until(&format!("{lane} waits"), &|| queued(lane));
+    let note = "echo \"$2\" >> \"$1/order\"";
+    let x = job(&h, "x", &["--cdo"], "touch \"$1/x\"; sleep 300");
+    until("x runs", &|| h.path("t/x").exists());
+
+    let gives_up = |lane: &str| {
+        let args = ["run", "--cdo", "--lane", lane, "--", "true"];
+        let mut cmd = h.cmd(&args, &[("ALSEM_BUILD_HOST_WAIT_S", "10")]);
+        let client = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+        wait(lane);
+        client
+    };
+    let mut gone = gives_up("g");
+    let mut first = gives_up("a");
+    let k = job(&h, "k", &["--cdo"], note);
+    wait("k");
+    let _b = job(&h, "b", &["--cdo"], note);
+    wait("b");
+    let _c = job(&h, "c", &["--cdo"], note);
+    wait("c");
+    assert_eq!(gone.0.wait().unwrap().code(), Some(75), "g gave up");
+    assert_eq!(first.0.wait().unwrap().code(), Some(75), "a gave up");
+    let _a = job(&h, "a", &["--cdo"], note);
+    wait("a");
+    kill(format!("-{}", k.0.id()), "-KILL");
+    until("k is no waiter", &|| {
+        !h.run(&["status"], &[]).1.contains("k since")
+    });
+
+    let (_, text) = h.run(&["status"], &[]);
+    assert!(text.contains("cdo slot held by x since "), "{text}");
+    assert!(text.contains("for a run place: nobody"), "{text}");
+    let waiting = text.split_once("for the cdo slot: ").expect("the queue").1;
+    let names = waiting.split(';').next().unwrap().split(", ");
+    let names: Vec<_> = names.map(|n| n.split(' ').next().unwrap()).collect();
+    assert_eq!(names, ["a", "b", "c"], "{text}");
+
+    kill(format!("-{}", x.0.id()), "-KILL");
+    let order = || std::fs::read_to_string(h.path("t/order")).unwrap_or_default();
+    until("all three ran", &|| order().lines().count() == 3);
+    assert_eq!(order(), "a\nb\nc\n");
+}
+
+/// ⟨TLS-474⟩ Plain runs get the run places in arrival order. Both are held, one by an old copy of
+/// the script, which takes the lock with no ticket and no note: `status` cannot name it, and the
+/// queue goes on. `d`, `e` and `f` wait in that order; one place frees and serves them in turn.
+#[test]
+fn plain_runs_get_the_places_in_arrival_order() {
+    let h = Host::new();
+    std::fs::create_dir_all(h.path("t")).unwrap();
+    let up = "touch \"$1/$2\"; sleep 300";
+    let x = job(&h, "x", &[], up);
+    until("x runs", &|| h.path("t/x").exists());
+    let mut old = Command::new("flock");
+    old.arg(h.path("home/work/locks/build1.lock"))
+        .args(["sleep", "300"]);
+    let _old = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut old).spawn().unwrap());
+    until("the old copy holds a place", &|| !h.free("build1.lock"));
+    let (_, text) = h.run(&["status"], &[]);
+    assert!(text.contains("runs held by x since "), "{text}");
+    assert!(text.contains("/held by ?;"), "{text}");
+    let mut waiting = Vec::new();
+    for (i, lane) in ["d", "e", "f"].into_iter().enumerate() {
+        waiting.push(job(&h, lane, &[], "echo \"$2\" >> \"$1/order\""));
+        until("it waits", &|| {
+            std::fs::read_dir(h.path("home/work/locks/queue-run"))
+                .is_ok_and(|names| names.count() == i + 1)
+        });
+    }
+    kill(format!("-{}", x.0.id()), "-KILL");
+    let order = || std::fs::read_to_string(h.path("t/order")).unwrap_or_default();
+    until("all three ran", &|| order().lines().count() == 3);
+    assert_eq!(order(), "d\ne\nf\n");
 }
 
 /// The objects in each push this test's ssh saw, oldest first (0 for no pack).
