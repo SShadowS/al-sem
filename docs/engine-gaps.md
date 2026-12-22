@@ -465,8 +465,9 @@ missed detectors. Ordered by volume x ease.
 
 ## G-13 — d10 (self-modifying-loop) and d39 never temp-gated (HIGH volume, easy)
 **Symptom:** `d10-self-modifying-loop` fires on `Delete`/`Modify` of the iterating record even when
-it is a `temporary` record — an in-memory cursor self-modify is safe (cursor corruption only
-applies to physical SQL cursors). The temp-state epoch gated d1/d3/d33/d36/d37/d40 on `Known(true)`
+it is a `temporary` record. (Corrected 2026-12-22: BC skips or repeats rows of a temporary record
+just as of a real one, measured on BC 28.4; the gate stays because judging them has so far given
+almost only false findings, ENG-929.) The temp-state epoch gated d1/d3/d33/d36/d37/d40 on `Known(true)`
 but d10 (and `d39-record-left-dirty-across-chain`) were never added to that set.
 **Evidence:** batches 1, 4, 13, 14, 17 (TempDOFileEDoc, temp worksheet line,
 OpenDocFiles, DOFileExportedXml...). d39 on temp: batch 19 (DOFile).
