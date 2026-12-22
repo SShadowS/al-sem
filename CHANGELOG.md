@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-400: eight tooling tests no longer leave a lock holder's child running)
+
+- Eight tooling tests started a lock holder (`flock … sleep`, or `flock -o … -c <script>`)
+  and ended it by killing `flock` alone. The `sleep` or shell it started kept running, holding
+  the test's output (and, without `-o`, the lock itself) for up to 60 s or more; nextest
+  flagged each as LEAK on every gate. Each holder now runs in a process group of its own
+  (`cdo_slot::owned`) inside `cdo_slot::Reap`, whose drop kills the whole group: target_heal's
+  `hold_lock` (four tests), gate_scripts' `speed_refuses_without_its_build_lock`, land_script's
+  `land_waits_for_the_land_lock` (its local drop killed only the group's leader) and
+  remote_gate's `hold_build_lock` (a `Reap` with no group of its own; two tests). Tests only.
+
 ### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
 
 - land listed each branch's changed files through a process substitution and then ran

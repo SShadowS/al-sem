@@ -4987,13 +4987,19 @@ fn speed_refuses_without_its_build_lock() {
             ],
         )
     };
+    // ⟨TLS-400⟩ In a process group of its own, which `Reap`'s drop kills whole: killing
+    // `flock` alone left its `sh -c sleep 60` holding the test's output (nextest's LEAK).
     let hold = || {
-        let child = crate::clean_env::command("flock")
-            .arg("-o")
-            .arg(&lock)
-            .args(["-c", "sleep 60"])
+        let child = crate::cdo_slot::Reap(
+            crate::cdo_slot::owned(
+                crate::clean_env::command("flock")
+                    .arg("-o")
+                    .arg(&lock)
+                    .args(["-c", "sleep 60"]),
+            )
             .spawn()
-            .expect("spawn flock");
+            .expect("spawn flock"),
+        );
         let held = (0..400).any(|_| {
             std::thread::sleep(std::time::Duration::from_millis(25));
             !crate::clean_env::command("flock")
@@ -5007,10 +5013,7 @@ fn speed_refuses_without_its_build_lock() {
         assert!(held, "the holder never took the lock");
         child
     };
-    let end = |mut c: std::process::Child| {
-        let _ = c.kill();
-        let _ = c.wait();
-    };
+    let end = |c: crate::cdo_slot::Reap| drop(c);
 
     // cached_tree_binary's own line.
     const HIT: &str = "head: the working tree's binary from the cache";
