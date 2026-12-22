@@ -192,6 +192,9 @@ struct Run {
     /// otherwise, so an unfocused run is byte-identical.
     #[serde(skip_serializing_if = "Option::is_none")]
     properties: Option<serde_json::Value>,
+    /// ENG-871: the run's notes, as one invocation's `toolExecutionNotifications`; absent without any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invocations: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -339,12 +342,13 @@ const SCHEMA: &str = "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/mas
 /// `JSON.stringify(_, null, 2)`. The caller appends the trailing newline.
 ///
 /// `hidden` is `--focus`'s statement (`runs[0].properties.hidden`); `None` writes
-/// no property bag.
+/// no property bag. `notes` are the run's lines on what it left out (ENG-871); none writes nothing.
 pub fn format_sarif(
     summaries: &[FindingSummary],
     raws: &[&Finding],
     version: &str,
     hidden: Option<serde_json::Value>,
+    notes: &[String],
 ) -> String {
     debug_assert_eq!(summaries.len(), raws.len());
     let results: Vec<SarifResult> = summaries
@@ -367,6 +371,15 @@ pub fn format_sarif(
             },
             results,
             properties: hidden.map(|h| serde_json::json!({ "hidden": h })),
+            invocations: (!notes.is_empty()).then(|| {
+                let notes: Vec<_> = notes
+                    .iter()
+                    .map(|n| serde_json::json!({ "level": "note", "message": { "text": n } }))
+                    .collect();
+                serde_json::json!([
+                    { "executionSuccessful": true, "toolExecutionNotifications": notes }
+                ])
+            }),
         }],
     };
 
@@ -577,7 +590,7 @@ mod tests {
 
     #[test]
     fn empty_findings_emits_empty_results_array() {
-        let s = format_sarif(&[], &[], "gate-sarif-v1", None);
+        let s = format_sarif(&[], &[], "gate-sarif-v1", None, &[]);
         assert!(s.contains("\"results\": []"));
         assert!(s.contains("\"version\": \"gate-sarif-v1\""));
     }

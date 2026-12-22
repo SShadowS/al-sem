@@ -2645,8 +2645,8 @@ where
 /// DEFAULT order (40): d1, d2, d3, d4, d5, d7, d9, d10, d11, d12, d13, d14,
 ///   d16, d18, d19, d20, d21, d22, d29, d32, d33, d34, d35, d36, d37, d38,
 ///   d39, d41, d42, d43, d44, d52, d53, d54, d55, d56, d57, d58, d59, d60.
-/// OPT_IN order (20):  d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
-///   d65, d68, d69, d70, d66, d10-key-unknown.
+/// OPT_IN order (21):  d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
+///   d65, d68, d69, d70, d66, d10-key-unknown, d10-writes-unseen.
 pub fn registered_detectors() -> Vec<Detector> {
     let mut all = default_detectors();
     all.extend(opt_in_detectors());
@@ -3226,6 +3226,16 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             concern: Concern::Behaviour,
             requires: substrate::CLOSED_WORLD_TEMP,
         },
+        // d10-writes-unseen: OPT-IN (ENG-871) until the engine reads other apps' triggers and
+        // subscribers (ENG-793).
+        Detector {
+            name: d10::WRITES_UNSEEN.to_string(),
+            run: d10::detect_d10_writes_unseen,
+            rule_name: "SelfModifyingLoopWritesUnseen",
+            short_description: "Loop changes its own record; not all code that runs on it is seen",
+            concern: Concern::Behaviour,
+            requires: substrate::CLOSED_WORLD_TEMP,
+        },
     ]
 }
 
@@ -3261,7 +3271,7 @@ mod tests {
 
         // (3) the opt-in set is exactly the owner-decided 15, plus d68/d69 (ENG-719), d70
         // (ENG-718) and d66 (ENG-741), opt-in until their CDO/DO triage, and d10-key-unknown
-        // (ENG-833), opt-in until ENG-834.
+        // (ENG-833) and d10-writes-unseen (ENG-871), opt-in until ENG-834 and ENG-793.
         let expected_opt_in = [
             "d40-transitive-load-missing",
             "d46-commit-in-lifecycle",
@@ -3283,12 +3293,13 @@ mod tests {
             "d70-hard-coded-object-id",
             "d66-hard-coded-related-value",
             "d10-key-unknown",
+            "d10-writes-unseen",
         ];
         assert_eq!(opt_in, expected_opt_in, "opt-in set changed");
 
         // (4) counts: a default deleted outright passes (1)-(3).
         assert_eq!(default.len(), 40, "default_detectors() count");
-        assert_eq!(all.len(), 60, "registered_detectors() count");
+        assert_eq!(all.len(), 61, "registered_detectors() count");
     }
 
     fn rec_var(id: &str, name: &str, table_id: Option<&str>) -> ModelRecordVariable {

@@ -391,5 +391,11 @@
     "detector": "d10-key-unknown",
     "findingsEmitted": 0,
     "skipped": {}
+  },
+  {
+    "candidatesConsidered": 3,
+    "detector": "d10-writes-unseen",
+    "findingsEmitted": 0,
+    "skipped": {}
   }
 ]
