@@ -136,6 +136,8 @@ jobs:
           - Gated on: [$RUN_NAME]($RUN_URL), master's GitHub CI (ci.yml) run for the push of this exact commit, green. That and the release build's own checks (tests, signing, version and binary checks) are all a nightly guarantees: it is NOT a CDO gate (\`scripts/cdo-gate\`) pass, which runs off GitHub and leaves nothing this workflow can check.
           - Built, signed (Windows) and checked by: $THIS_RUN
           - \`alsem --version\` prints \`al-sem <version>+$VERSION_BUILD\`.
+          - What changed: the Unreleased section of [CHANGELOG.md](https://github.com/$GH_REPO/blob/$SHA/CHANGELOG.md).
+          - Findings: some \`d10-self-modifying-loop\` findings are now \`d10-key-unknown\`, which is opt-in (\`--detector d10-key-unknown\`), so their fingerprints change.
 
           Stable download URLs: \`https://github.com/$GH_REPO/releases/download/nightly/<asset>\`, for example \`alsem-linux-x64\` or \`alsem-windows-x64.exe\`. Each publishing run with a newer green master commit replaces these assets one at a time, so for a few seconds per asset a download can fail or get the previous build, and a run that fails part way can leave mixed or missing assets until the next run.
           EOF
