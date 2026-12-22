@@ -11,15 +11,16 @@
 # Usage:
 #   scripts/cdo-gate [--no-speed] <path-to-cdo-workspace>
 #   CDO_WS=/path/to/workspace scripts/cdo-gate
-#   scripts/cdo-gate --only harness,l4[,lsp,lib,output] [--dry-run] [<workspace>]
+#   scripts/cdo-gate --only harness,l4[,lsp,lib,output,impact] [--dry-run] [<workspace>]
 #
 # ⟨TLS-58⟩ `--only <phases>`: a PRE-SUBMIT subset, not a landing gate. It runs
 # only the named test phases (harness = program_resolve_harness, lsp, l4 =
-# l4_summary_differential, lib = lib_cdo, output = output_cdo), one after
-# another, with the same ENFORCE_CDO_WS=1, the same `cdo` build (of those
-# targets only), the same memory sampler and the same summary; it never runs
-# the speed check or the impact ratchets (`output_cdo_impact`), and its verdict
-# line says SUBSET. Four landing gates in three days failed on a CDO test the
+# l4_summary_differential, lib = lib_cdo, output = output_cdo, impact =
+# output_cdo_impact), one after another, with the same ENFORCE_CDO_WS=1, the
+# same `cdo` build (of those targets only), the same memory sampler and the same
+# summary; it never runs the speed check, and its verdict line says SUBSET.
+# ⟨TLS-446⟩ A change to `alsem impact`'s text or budget wants `impact` too (the
+# explain, query and digest goldens are `output`'s). Four landing gates in three days failed on a CDO test the
 # lane never ran (ENG-09, 12, 15, 19); `--only harness,l4` is the usual check
 # before `coord submit`. `--dry-run` prints what it would build and run, then
 # exits (no workspace needed). An unknown phase name stops it (exit 2).
@@ -278,7 +279,7 @@ usage() {
     echo "       --skip-proven: skip a test phase a recorded passing run proves (identical binaries and inputs; only land passes it)" >&2
     echo "       scripts/cdo-gate --summary=<run folder>   (a past run's summary, from its logs)" >&2
     echo "       scripts/cdo-gate --layout   (the test phases' layout this host would take now)" >&2
-    echo "       scripts/cdo-gate --only harness,l4[,lsp,lib,output] [--dry-run] [<workspace>]   (a pre-submit SUBSET: those phases only; no speed, no impact)" >&2
+    echo "       scripts/cdo-gate --only harness,l4[,lsp,lib,output,impact] [--dry-run] [<workspace>]   (a pre-submit SUBSET: those phases only; no speed)" >&2
 }
 
 # ⟨TLS-58⟩ `--only`'s phase names: the short name, the phase (its status and
@@ -290,6 +291,7 @@ only_phase_of() {
         l4) echo l4_summary_differential ;;
         lib) echo lib_cdo ;;
         output) echo output_cdo ;;
+        impact) echo output_cdo_impact ;;
         *) return 1 ;;
     esac
 }
@@ -299,7 +301,7 @@ only_build_of() {
         lsp) echo "--test lsp" ;;
         l4_summary_differential) echo "--test l4_summary_differential" ;;
         lib_cdo) echo "-p al-sem --lib" ;;
-        output_cdo) echo "--test cli" ;;
+        output_cdo | output_cdo_impact) echo "--test cli" ;;
     esac
 }
 
@@ -2016,7 +2018,7 @@ summarize() {
         echo "cdo-gate: VOID"
         return "$SUSPEND_VOID_EXIT"
     elif [[ -n "$subset" ]]; then
-        echo "cdo-gate: PASS (SUBSET --only $subset: not a landing gate; speed, the impact ratchets and the other phases did not run)"
+        echo "cdo-gate: PASS (SUBSET --only $subset: not a landing gate; speed and the phases not named did not run)"
     elif [[ -n "$speed_skipped" ]]; then
         echo "cdo-gate: PASS (behaviour only: speed skipped, $speed_skipped${proven_note:+; $proven_note})"
     elif [[ "$speed" -eq 0 ]]; then
@@ -2145,7 +2147,7 @@ while ((i < ${#args[@]})); do
             if [[ "$arg" == --only=* ]]; then
                 only="${arg#--only=}"
             elif ((i >= ${#args[@]})); then
-                echo "cdo-gate: error: --only needs a phase list (harness,l4,lsp,lib,output)" >&2
+                echo "cdo-gate: error: --only needs a phase list (harness,l4,lsp,lib,output,impact)" >&2
                 usage
                 exit 2
             else
@@ -2179,19 +2181,19 @@ done
 if [[ "$only_given" == 1 ]]; then
     # An empty list (`--only=`, `--only "$UNSET"`) must not run the full gate.
     if [[ -z "$only" ]]; then
-        echo "cdo-gate: error: --only: no phase named (phases: harness, lsp, l4, lib, output)" >&2
+        echo "cdo-gate: error: --only: no phase named (phases: harness, lsp, l4, lib, output, impact)" >&2
         exit 2
     fi
     # `read` below would drop a trailing empty field and every line after the
     # first (`harness,`, `harness<newline>speed`): only plain names and commas.
     if ! [[ "$only" =~ ^[a-z0-9]+(,[a-z0-9]+)*$ ]]; then
-        echo "cdo-gate: error: --only: '$only' is not a comma list of phase names (phases: harness, lsp, l4, lib, output)" >&2
+        echo "cdo-gate: error: --only: '$only' is not a comma list of phase names (phases: harness, lsp, l4, lib, output, impact)" >&2
         exit 2
     fi
     IFS=',' read -r -a only_names <<< "$only"
     for name in "${only_names[@]}"; do
         if ! phase=$(only_phase_of "$name"); then
-            echo "cdo-gate: error: --only: unknown phase '$name' (phases: harness, lsp, l4, lib, output; the speed check and the impact ratchets run only in the full gate)" >&2
+            echo "cdo-gate: error: --only: unknown phase '$name' (phases: harness, lsp, l4, lib, output, impact; the speed check runs only in the full gate)" >&2
             exit 2
         fi
         for seen in "${only_phases[@]}"; do
@@ -2216,15 +2218,16 @@ fi
 only_build=()
 for phase in "${only_phases[@]}"; do
     read -r -a targets <<< "$(only_build_of "$phase")"
-    only_build+=("${targets[@]}")
+    # `output` and `impact` are one target.
+    [[ " ${only_build[*]} " == *" ${targets[*]} "* ]] || only_build+=("${targets[@]}")
 done
 if [[ "$dry_run" == 1 ]]; then
     echo "cdo-gate: SUBSET --only $only (dry run: nothing built or run)"
     echo "cdo-gate:   build: cargo test --profile cdo --no-run ${only_build[*]}"
     echo "cdo-gate:   phases, one after another: ${only_phases[*]}"
-    echo "cdo-gate:   not run: speed, output_cdo_impact and every phase not named"
-    [[ " ${only_phases[*]} " == *" output_cdo "* ]] &&
-        echo "cdo-gate:   IR cache (ENG-110): ALSEM_IR_CACHE=on and a report file for output_cdo (rule output); every other phase keeps cargo's [env] default, off"
+    echo "cdo-gate:   not run: speed and every phase not named"
+    [[ " ${only_phases[*]}" == *" output_cdo"* ]] &&
+        echo "cdo-gate:   IR cache (ENG-110): ALSEM_IR_CACHE=on and a report file for each output phase named (output_cdo, output_cdo_impact); every other phase keeps cargo's [env] default, off"
     exit 0
 fi
 
@@ -2910,7 +2913,7 @@ fi
 heal_target cdo-gate cdo || exit 1
 speed_token=$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')
 if [[ -n "$only" ]]; then
-    echo "cdo-gate: SUBSET --only $only: ${only_phases[*]} only (no speed, no impact ratchets): a pre-submit check, not a landing gate"
+    echo "cdo-gate: SUBSET --only $only: ${only_phases[*]} only (no speed): a pre-submit check, not a landing gate"
 elif [[ "$speed" -eq 0 ]]; then
     loud_no_speed
 else
@@ -3025,14 +3028,15 @@ ir_cache_phase() {
     shift 2
     rm -f "$rep"
     # ⟨TLS-232, owner Q3⟩ The run's own folder, empty at its start. When
-    # output_cdo was skipped as proven nothing filled it: one `alsem` model
+    # output_cdo was skipped as proven, or (⟨TLS-446⟩ `--only impact`) has not
+    # run, nothing filled it: one `alsem` model
     # build does first, so the impact rule's verified hits have entries to hit.
     # Judged by its exit status only, on purpose: the `warm-build` rule wants a
     # disk hit, which a first build into an empty folder cannot have; the
     # impact rule's verified hits then prove the fill (Fable code review r1).
-    if [[ "$rule" == impact && -f "$logs/output_cdo.skipped" ]]; then
+    if [[ "$rule" == impact && (-f "$logs/output_cdo.skipped" || ! -f "$logs/output_cdo.status") ]]; then
         alsem=${pass_alsem:-${CARGO_TARGET_DIR:-$repo/target}/cdo/alsem}
-        echo "cdo-gate: IR cache: output_cdo was skipped: one $alsem build fills $logs/ir first"
+        echo "cdo-gate: IR cache: output_cdo did not run: one $alsem build fills $logs/ir first"
         ALSEM_IR_CACHE=on ALSEM_IR_CACHE_DIR="$logs/ir" ALSEM_IR_CACHE_REPORT="$logs/ir-warm.ir-cache.jsonl" \
             "$alsem" analyze "$CDO_WS" --format json >/dev/null || rc=$?
         if ((rc)); then
@@ -3258,6 +3262,7 @@ if [[ -n "$only" ]]; then
             l4_summary_differential) phase_l4 ;;
             lib_cdo) phase_lib ;;
             output_cdo) phase_output_cdo ;;
+            output_cdo_impact) phase_output_cdo_impact ;;
         esac
     done
 elif [[ "${CDO_GATE_SERIAL:-}" == "1" ]]; then
@@ -3307,7 +3312,7 @@ if [[ "$rc" == 0 ]]; then
         pass_record "${only_phases[@]}"
     else
         # A full gate's pass covers every subset phase (review r1, Fable).
-        record_presubmit program_resolve_harness lsp l4_summary_differential lib_cdo output_cdo
+        record_presubmit "${pass_phases[@]}"
         record_speed_passed
         pass_record "${pass_phases[@]}"
     fi

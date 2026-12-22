@@ -280,8 +280,8 @@ fn cdo_gate_fails_a_phase_that_ran_no_test() {
 
 /// TLS-58: `cdo-gate --only <phases>`, the pre-submit subset.
 /// - `--dry-run` names exactly the subset's build targets and phases, and
-///   never the speed check or the impact ratchets;
-/// - an unknown phase (`impact`, `speed`, a typo) and a repeated one stop it
+///   never the speed check;
+/// - an unknown phase (`speed`, a typo) and a repeated one stop it
 ///   with exit 2 (a typo must not run a smaller check than asked for);
 /// - the summary of a subset run judges only its phases (the run folder's
 ///   `only` file): with statuses for those two alone it PASSes, and its
@@ -324,6 +324,19 @@ fn cdo_gate_only_runs_and_judges_just_its_subset() {
     );
     // Every phase name builds the target its phase runs (sol r1): `lib` the
     // lib (`-p al-sem --lib`, as `lib_tests`' cargo calls), `output` the cli.
+    // `output` and `impact` share a target, built once (TLS-446).
+    for (only, phases) in [
+        ("impact", "output_cdo_impact"),
+        ("output,impact", "output_cdo output_cdo_impact"),
+    ] {
+        let (code, text) = run(&["--only", only, "--dry-run"]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(
+            text.contains("build: cargo test --profile cdo --no-run --test cli\n")
+                && text.contains(&format!("phases, one after another: {phases}\n")),
+            "{text}"
+        );
+    }
     let (code, text) = run(&["--only", "output,lib,lsp,l4,harness", "--dry-run"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(
@@ -337,7 +350,8 @@ fn cdo_gate_only_runs_and_judges_just_its_subset() {
         // `read` would drop a trailing empty field or a second line (sol r1).
         &["--only", "harness,"][..],
         &["--only", "harness\nspeed"],
-        &["--only", "harness,impact"],
+        &["--only", "harness,impacts"],
+        &["--only", "impact,impact"],
         &["--only", "speed"],
         &["--only", "l4,l4"],
         &["--only"],
