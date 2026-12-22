@@ -267,7 +267,11 @@ fn rows(v: &serde_json::Value) -> Vec<(String, String, &'static str)> {
                 ("the record is reset or copied in the loop", "reset"),
                 ("a trigger or subscriber it runs makes calls", "calls"),
                 (
-                    "fields change (the engine cannot see this table's",
+                    "but other code may (a trigger or subscriber it runs changes the record beyond",
+                    "beyond",
+                ),
+                (
+                    "but other code may (the engine cannot see this table's",
                     "unseen",
                 ),
             ]
@@ -321,10 +325,16 @@ fn a_write_that_was_read_decides_before_code_that_was_not() {
     assert_eq!(rows(&analyze(None, ALL_IDS)), want());
 }
 
-/// On another app's table only a write that was read keeps the default id.
+/// On another app's table only a write that was read keeps the default id. The text names the
+/// workspace's own subscriber.
 #[test]
 fn a_subscriber_that_makes_calls_does_not_keep_the_default() {
-    assert_eq!(rows(&analyze(Some(SUBSCRIBER), ALL_IDS)), want());
+    let mut want = want();
+    for (_, _, says) in want.iter_mut().filter(|w| w.2 == "unseen") {
+        *says = "calls";
+    }
+    want.sort();
+    assert_eq!(rows(&analyze(Some(SUBSCRIBER), ALL_IDS)), want);
 }
 
 /// A subscriber's `Validate` is a write that was read: of the field, whatever else it runs.
@@ -332,6 +342,9 @@ fn a_subscriber_that_makes_calls_does_not_keep_the_default() {
 fn a_subscriber_that_validates_the_walked_field_keeps_the_default() {
     let mut want = want();
     want.retain(|(r, _, _)| r != "StatusPlain");
+    for (_, _, says) in want.iter_mut().filter(|w| w.2 == "unseen") {
+        *says = "beyond";
+    }
     for r in ["StatusPlain", "StatusDelete"] {
         want.push((r.to_string(), DEFAULT.to_string(), "Status"));
     }

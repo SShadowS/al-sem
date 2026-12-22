@@ -56,6 +56,12 @@
 //! loop that re-positions its record; `ModifyAll` of a filter field; a key or direction that is not
 //! known (ENG-833); a loop body that resets or copies the record; a write read that moves the row;
 //! code that is not seen. Reading that code is ENG-793.
+//!
+//! ENG-939: the key the loop walks is the one the last `SetCurrentKey` or `Reset` that ran selects,
+//! also one after the find: the table's first declared key that starts with its fields, an
+//! extension's only when no own key does ([`walked_keys`]). Only the routine's own statements are
+//! read: a trigger or subscriber that sets the record's key re-keys the caller's record too, and is
+//! not seen (ENG-947).
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -152,7 +158,7 @@ impl Risk {
         )
     }
 
-    /// `one_key`: [`watches_one_key`]; without it the text says no more than that the loop may walk
+    /// `one_key`: [`walked_keys`] holds one key; without it the text says no more than that the loop may walk
     /// a key with the changed field.
     fn root_cause(&self, routine: &str, op: &str, var: &str, one_key: bool) -> String {
         let safe = "a field that only leaves the loop's filter is safe";
@@ -208,7 +214,14 @@ impl Risk {
                  engine cannot see which key the loop walks ({why}): a change to a field of \
                  that key makes Next() skip rows or visit them again ({safe})."
             ),
-            Risk::WritesUnknown(why) | Risk::CodeUnseen(why) => format!(
+            // ENG-939: every change that was read is outside the key.
+            Risk::CodeUnseen(why) => format!(
+                "{routine} runs {op} on the iterating record {var} inside its own loop. No field \
+                 change the engine could read moves the record in the loop's order, but other code \
+                 may ({why}): a change to a field of the key the loop walks makes Next() skip rows \
+                 or visit them again ({safe})."
+            ),
+            Risk::WritesUnknown(why) => format!(
                 "{routine} runs {op} on the iterating record {var} inside its own loop, and the \
                  engine cannot see which fields change ({why}): a change to a field of the key \
                  the loop walks makes Next() skip rows or visit them again ({safe})."
@@ -584,10 +597,8 @@ fn receiver_may_write(r: &ModelRoutine, receiver: &str) -> bool {
         })
 }
 
-/// The fields of the key `var`'s loop walks, plus the primary key, as field ids: every member of
-/// each table key its `SetCurrentKey` arguments start (the union over the routine: sequential calls
-/// and `Reset` need no path, the primary key being in it anyway), and the arguments themselves.
-/// `Err` when the engine cannot know it.
+/// The fields of the keys `var`'s loop at `at` may walk ([`walked_keys`]), plus the primary key, as
+/// field ids. `Err` when the engine cannot know it.
 fn watched_set(
     cx: &Cx<'_>,
     r: &ModelRoutine,
@@ -623,103 +634,151 @@ fn watched_set(
     }) {
         return Err("the record is passed to a call");
     }
-    let key_ids =
-        |k: &crate::program::model::workspace::ModelKey| -> Result<Vec<String>, &'static str> {
-            if k.conditional {
-                return Err("a key differs between builds");
+    // Every sort order ends with the primary key.
+    let mut out: BTreeSet<String> = own_primary_key_ids(table)?.into_iter().collect();
+    out.extend(walked_keys(r, var, table, at)?.into_iter().flatten());
+    Ok(out)
+}
+
+/// The members of `k` as field ids.
+fn key_ids(k: &crate::program::model::workspace::ModelKey) -> Result<Vec<String>, &'static str> {
+    if k.conditional {
+        return Err("a key differs between builds");
+    }
+    k.resolved()
+        .map(|v| v.into_iter().map(str::to_string).collect())
+        .ok_or("a key member does not resolve")
+}
+
+/// Review r1 (Opus P2-1): the primary key is the table's own first key. A table extension's key
+/// merged into a table is no primary key (a symbol table's own keys come first, ENG-750).
+fn own_primary_key_ids(table: &ModelTable) -> Result<Vec<String>, &'static str> {
+    key_ids(own_primary_key(table).ok_or("the table's keys are not known")?)
+}
+
+/// ENG-939: the keys the loop at `at` over `var` may walk, by the routine's own statements. The last
+/// `SetCurrentKey` or `Reset` that ran decides, also one after the find (eng939/probe W1 to W4): the
+/// last one that runs before the loop on every path, and each one after it that can run before the
+/// loop's last pass, an outer loop's next pass included (W5). None on every path: the primary key too.
+fn walked_keys(
+    r: &ModelRoutine,
+    var: &str,
+    table: &ModelTable,
+    at: &PAnchor,
+) -> Result<BTreeSet<Vec<String>>, &'static str> {
+    let start = |a: &PAnchor| (a.start_line, a.start_column);
+    let set = r
+        .statement_tree
+        .as_deref()
+        .and_then(|tree| last_order_set(tree, r, var, at));
+    let to = passes_end(r, at, set);
+    let mut out = BTreeSet::new();
+    if set.is_none() {
+        out.insert(own_primary_key_ids(table)?);
+    }
+    for o in r.record_operations.iter().filter(|o| {
+        let s = start(&o.source_anchor);
+        field_key(&o.record_variable_name) == var && set.is_none_or(|p| s >= p) && s <= to
+    }) {
+        match o.op.as_str() {
+            "Reset" => {
+                out.insert(own_primary_key_ids(table)?);
             }
-            k.resolved()
-                .map(|v| v.into_iter().map(str::to_string).collect())
-                .ok_or("a key member does not resolve")
-        };
-    // Review r1 (Opus P2-1): the primary key is the table's own first key. A table extension's
-    // key merged into a table is no primary key (a symbol table's own keys come first, ENG-750).
-    let pk = own_primary_key(table).ok_or("the table's keys are not known")?;
-    let mut out: BTreeSet<String> = key_ids(pk)?.into_iter().collect();
-    for o in r
-        .record_operations
-        .iter()
-        .filter(|o| o.op == "SetCurrentKey" && field_key(&o.record_variable_name) == var)
-    {
-        let args = o
-            .field_arguments
-            .as_ref()
-            .ok_or("a SetCurrentKey field is not a literal")?;
-        let mut ids = Vec::with_capacity(args.len());
-        for a in args {
-            ids.push(field_id(table, a).ok_or("a SetCurrentKey field does not resolve")?);
-        }
-        for k in &table.keys {
-            let members = key_ids(k);
-            let starts = match &members {
-                Ok(m) => m.len() >= ids.len() && m[..ids.len()] == ids[..],
-                // A key that does not resolve may be the one selected.
-                Err(_) => k.members.len() >= ids.len(),
-            };
-            if starts {
-                out.extend(members?);
+            "SetCurrentKey" => {
+                let ids = o
+                    .field_arguments
+                    .as_ref()
+                    .ok_or("a SetCurrentKey field is not a literal")?
+                    .iter()
+                    .map(|a| field_id(table, a).ok_or("a SetCurrentKey field does not resolve"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                out.extend(selected_keys(table, ids)?);
             }
+            _ => {}
         }
-        out.extend(ids);
     }
     Ok(out)
 }
 
-/// Whether [`watched_set`] holds one key only, so that a finding may say "the key the loop walks"
-/// (ENG-871): no `SetCurrentKey` on `var` in the routine (the primary key), or every one of them
-/// starts the same single key of the table, one runs before the loop at `at` on every path, and no
-/// `Reset` comes after it. Only the text depends on it.
-fn watches_one_key(r: &ModelRoutine, var: &str, table: &ModelTable, at: &PAnchor) -> bool {
-    let ops = |name: &'static str| {
-        r.record_operations
-            .iter()
-            .filter(move |o| o.op == name && field_key(&o.record_variable_name) == var)
-    };
-    let mut keys: BTreeSet<Vec<String>> = BTreeSet::new();
-    for o in ops("SetCurrentKey") {
-        let args: Option<Vec<String>> = o
-            .field_arguments
-            .iter()
-            .flatten()
-            .map(|a| field_id(table, a))
-            .collect();
-        let Some(args) = args else { return false };
-        let started: Vec<Vec<String>> = table
-            .keys
-            .iter()
-            .filter_map(|k| k.resolved())
-            .map(|m| m.into_iter().map(str::to_string).collect::<Vec<_>>())
-            .filter(|m| m.starts_with(&args))
-            .collect();
-        if started.is_empty() {
-            keys.insert(args);
+/// ENG-939: the key `SetCurrentKey(ids)` selects: the table's first own key that starts with them
+/// (eng736/probe P1, P2, E1). With none, an extension's key (E2): which of several comes first is not
+/// known, nor whether an app that is not loaded adds one, so each of them and the fields alone.
+fn selected_keys(table: &ModelTable, ids: Vec<String>) -> Result<Vec<Vec<String>>, &'static str> {
+    let mut out = Vec::new();
+    for own in [true, false] {
+        for k in table.keys.iter().filter(|k| k.declared_by.is_none() == own) {
+            match key_ids(k) {
+                Ok(m) if m.starts_with(&ids) => {
+                    if own {
+                        return Ok(vec![m]);
+                    }
+                    out.push(m);
+                }
+                // A key that is not known may be the one selected.
+                Err(why) if k.members.len() >= ids.len() => return Err(why),
+                _ => {}
+            }
         }
-        keys.extend(started);
     }
-    if keys.is_empty() {
-        return true;
-    }
-    let Some(tree) = r.statement_tree.as_deref() else {
-        return false;
-    };
+    out.push(ids);
+    Ok(out)
+}
+
+/// Where the last `Reset` or `SetCurrentKey` on `var` that runs before the loop at `at` on every path
+/// stands.
+fn last_order_set(
+    tree: &PCFNNode,
+    r: &ModelRoutine,
+    var: &str,
+    at: &PAnchor,
+) -> Option<(u32, u32)> {
     let start = |a: &PAnchor| (a.start_line, a.start_column);
-    let set = ops("SetCurrentKey")
+    r.record_operations
+        .iter()
         .filter(|o| {
-            start(&o.source_anchor) < start(at)
+            field_key(&o.record_variable_name) == var
+                && matches!(o.op.as_str(), "Reset" | "SetCurrentKey")
+                && start(&o.source_anchor) < start(at)
                 && !in_an_arm(tree, &o.id)
+                && !in_loop_header(tree, start(&o.source_anchor))
                 && !may_be_skipped(tree, start(&o.source_anchor), start(at))
         })
         .map(|o| start(&o.source_anchor))
-        .max();
-    keys.len() == 1 && set.is_some_and(|set| ops("Reset").all(|o| start(&o.source_anchor) < set))
+        .max()
+}
+
+/// Whether `p` stands in an `until` or in the bounds of a `for`. Review (sol): a `break` skips an
+/// `until`, and the bounds run once, not on each pass. A `while` condition does run before each pass.
+fn in_loop_header(n: &PCFNNode, p: (u32, u32)) -> bool {
+    match [&n.children, &n.else_children]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .find(|k| holds(k, p))
+    {
+        Some(k) => in_loop_header(k, p),
+        None => holds(n, p) && matches!(n.kind.as_str(), "for" | "foreach" | "repeat"),
+    }
+}
+
+/// Where the code ends that can run after the statement at `p` and before the last pass of the loop
+/// at `at`: an outer loop that holds the loop but not `p` runs the code after the loop before its
+/// next pass. `p` `None`: any outer loop.
+fn passes_end(r: &ModelRoutine, at: &PAnchor, p: Option<(u32, u32)>) -> (u32, u32) {
+    let end = |a: &PAnchor| (a.end_line, a.end_column);
+    r.loops
+        .iter()
+        .map(|l| &l.source_anchor)
+        .filter(|l| within(at, l) && p.is_none_or(|p| (l.start_line, l.start_column) > p))
+        .map(end)
+        .fold(end(at), std::cmp::max)
 }
 
 /// ENG-804: `Ok` when the routine itself sets the order of `var`, a record that is not its own local
 /// (a parameter, a global, the implicit `Rec`), before the loop at `at`: one `Reset` or
 /// `SetCurrentKey` on it comes before the loop on every path (no branch, case arm, loop body or
-/// `asserterror` part the loop is outside of holds it alone). [`watched_set`] then takes the same
-/// union as for a local, the primary key and every key a `SetCurrentKey` in the routine starts, so
-/// a later `SetCurrentKey` in a branch stays covered. Not on every path (an order set in two
+/// `asserterror` part the loop is outside of holds it alone). [`walked_keys`] then reads the key as
+/// for a local. Not on every path (an order set in two
 /// branches, or only in the loop): the caller's order may stand, so `Err`.
 /// Voids, from that statement to the loop's end: a call that may reach the instance holding the
 /// record: a procedure of the same object (it re-keys a global or the implicit `Rec` with no
@@ -744,21 +803,7 @@ fn sets_own_order(
         return Err(CALLER);
     }
     let tree = r.statement_tree.as_deref().ok_or(CALLER)?;
-    let start = |a: &PAnchor| (a.start_line, a.start_column);
-    let from = start(at);
-    let p = r
-        .record_operations
-        .iter()
-        .filter(|o| {
-            field_key(&o.record_variable_name) == var
-                && matches!(o.op.as_str(), "Reset" | "SetCurrentKey")
-                && start(&o.source_anchor) < from
-                && !in_an_arm(tree, &o.id)
-                && !may_be_skipped(tree, start(&o.source_anchor), from)
-        })
-        .map(|o| start(&o.source_anchor))
-        .max()
-        .ok_or(CALLER)?;
+    let p = last_order_set(tree, r, var, at).ok_or(CALLER)?;
     if reached_since(cx, r, var, p, at, true) {
         return Err("code the routine runs may set the key or move a row");
     }
@@ -784,14 +829,7 @@ fn reached_since(
         .iter()
         .find(|rv| field_key(&rv.name) == var)
         .and_then(|rv| rv.table_id.as_deref());
-    let end = |a: &PAnchor| (a.end_line, a.end_column);
-    let to = r
-        .loops
-        .iter()
-        .map(|l| &l.source_anchor)
-        .filter(|l| within(at, l) && (l.start_line, l.start_column) > p)
-        .map(end)
-        .fold(end(at), std::cmp::max);
+    let to = passes_end(r, at, Some(p));
     let runs = |a: &PAnchor| {
         let s = (a.start_line, a.start_column);
         s > p && s <= to
@@ -1090,7 +1128,8 @@ fn effect_writes(
     let own = cx.model.role_of_app(&table.app_guid) == crate::program::model::role::Role::Primary;
     match unread {
         Some(why) if own => Err(why),
-        _ => Ok((writes, unseen)),
+        // The code it does see says more than that another app's is not seen.
+        _ => Ok((writes, unread.or(unseen))),
     }
 }
 
@@ -1205,14 +1244,16 @@ fn holds(n: &PCFNNode, at: (u32, u32)) -> bool {
 /// P1-2).
 fn in_an_arm(tree: &PCFNNode, id: &str) -> bool {
     let mut out = Vec::new();
-    arm_leaves(tree, &HashSet::from([id]), &mut out);
+    arm_leaves(tree, &HashSet::from([id]), false, &mut out);
     !out.is_empty()
 }
 
 /// The ids in `ops` of the leaves of `n` that sit in an arm of a ternary (a loop's `until` holds
-/// its leaves in `condition_leaves`).
-fn arm_leaves<'a>(n: &'a PCFNNode, ops: &HashSet<&str>, out: &mut Vec<&'a str>) {
-    if n.ternary_arm().is_some() {
+/// its leaves in `condition_leaves`), or in an argument of a call there (`in_arm`: `n` does; only the
+/// arm's own leaf is marked).
+fn arm_leaves<'a>(n: &'a PCFNNode, ops: &HashSet<&str>, in_arm: bool, out: &mut Vec<&'a str>) {
+    let in_arm = in_arm || n.ternary_arm().is_some();
+    if in_arm {
         out.extend(
             [n.operation_id.as_deref(), n.callsite_id.as_deref()]
                 .into_iter()
@@ -1225,7 +1266,7 @@ fn arm_leaves<'a>(n: &'a PCFNNode, ops: &HashSet<&str>, out: &mut Vec<&'a str>) 
         .flatten()
         .flatten()
     {
-        arm_leaves(k, ops, out);
+        arm_leaves(k, ops, in_arm, out);
     }
 }
 
@@ -1584,7 +1625,7 @@ fn risk_of(
     // one step), so all of them count as one: two in separate ternaries are missed, never false.
     let mut in_arm = Vec::new();
     if let Some(tree) = r.statement_tree.as_deref() {
-        arm_leaves(tree, &steps, &mut in_arm);
+        arm_leaves(tree, &steps, false, &mut in_arm);
     }
     let in_arm: HashSet<&str> = in_arm.into_iter().collect();
     let counted = steps.len() - in_arm.len() + usize::from(!in_arm.is_empty());
@@ -2382,7 +2423,8 @@ fn detect(
 
             let table = op.table_id.as_deref().and_then(|t| cx.tables.get(t));
             let one_key = table.zip(loop_node).is_some_and(|(t, l)| {
-                watches_one_key(routine, &field_key(driver), t, &l.source_anchor)
+                walked_keys(routine, &field_key(driver), t, &l.source_anchor)
+                    .is_ok_and(|keys| keys.len() == 1)
             });
             let mut root_cause =
                 risk.root_cause(&routine.name, &op.op, &op.record_variable_name, one_key);

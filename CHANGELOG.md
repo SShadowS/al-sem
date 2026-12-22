@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-939: d10 watches the key the loop walks, not every key the routine may select)
+
+- **`d10-self-modifying-loop` no longer takes a field of another key for one of the key the loop
+  walks.** It watched every key that starts with the fields of any `SetCurrentKey` in the routine.
+  It now follows what Business Central does (measured on BC 28.4): the last `SetCurrentKey` or
+  `Reset` that ran decides, also one after the find, and of several keys that start with its fields
+  the first declared is taken, the table's own before an extension's. A key set after the loop
+  counts only when an outer loop runs the loop again.
+- The text is firm ("the key the loop walks") wherever exactly one key is possible.
+- `d10-writes-unseen` now says that no field change the engine could read moves the record, but other
+  code may, and why (another app's table, or a trigger or subscriber that makes calls, say). Before,
+  it said that the engine cannot see which fields change, also where it had read them and ruled them
+  out.
+- Not covered: a trigger or subscriber that sets the record's key (ENG-947).
+- On the two private workspaces measured nothing moves at the default scope. At `--scope all`, a
+  few findings in Microsoft's Base Application go from the default id to `d10-writes-unseen`: the
+  field they named is not in the key walked, and the table's subscribers are not visible.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**
