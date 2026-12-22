@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-746: d43 reports once per call site and subscriber)
+
+- **`d43-event-ishandled-skip` now gives one finding per call site and subscriber**, not one per
+  table (ENG-745 is part of this). The finding names the tables written in the guarded region
+  itself and those that each routine run from there writes directly (one call deep; a trigger or a
+  table event's subscriber that a guarded write runs is one too). Tables that only deeper calls may
+  write are counted, not named: "... doesn't write T1, T2 (and N tables that deeper calls may
+  write)". When a subscriber skips only such deeper tables, the finding names none: `affectedTables`
+  is empty, the confidence is `possible` and the severity one step lower. That happens
+  when the guarded call only passes the work on and writes nothing itself.
+- An accepted finding in a baseline now covers its call site and subscriber, so a table the
+  publisher guards there later is no new finding.
+- **For readers of the output: every d43 fingerprint changes**, the loose one too, because the
+  table is no longer part of the finding's identity. An old d43 entry in a baseline matches nothing
+  any more and does no harm; the findings come back under their new fingerprints, so accept them
+  again. An `// al-sem-ignore` comment names the detector and works as before. Whoever pins d43
+  fingerprints or counts must pin them again.
+
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 
 - `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with
