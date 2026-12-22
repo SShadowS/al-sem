@@ -227,8 +227,9 @@ pub struct NotReported {
 
 /// ENG-762: the skip counter of the detectors that judge by the code-only cone: the sites where
 /// one dropped a finding because a fact it needs to HAPPEN happens only through a configured
-/// dispatch (`ConeDerivedStore::code_only`'s rule). At most once per site. Not counted in d8, d9
-/// and d50 (ENG-778: their pending set needs its whole calculation again with the arms).
+/// dispatch (`ConeDerivedStore::code_only`'s rule). At most once per site (d44: per event and
+/// table). Not counted in d8, d9 and d50 (ENG-778: their pending set needs its whole calculation
+/// again with the arms).
 /// Not a count of lost findings: d48 may count a site whose finding a later filter drops anyway
 /// (it lies in dependency source).
 pub(crate) const CONFIGURED_ONLY: &str = "configuredOnly";
@@ -237,7 +238,8 @@ pub(crate) const CONFIGURED_ONLY: &str = "configuredOnly";
 /// stayed quiet because something it needs NOT to happen may happen through a configured
 /// dispatch (d34: the loop itself may commit, which suppresses its calls; d43: the setter may
 /// write the guarded table; d44: the reader may write it too).
-/// At most once per site, so it can exceed the findings held back: d43 reports per table.
+/// At most once per site (d44: per event and table), so it can differ from the number of
+/// findings held back.
 pub(crate) const CONFIGURED_COVER: &str = "configuredCover";
 
 impl DetectorStats {
@@ -561,8 +563,8 @@ pub enum Incomplete {
 pub fn incompleteness_signals(detector: &str) -> Option<&'static [Incomplete]> {
     use crate::engine::l5::detectors::*;
     match detector {
-        // Caps on findings per event.
-        d44::DETECTOR => Some(&[Incomplete::Skip("outputCapped")]),
+        // Uncapped since ENG-757 (one finding per event, kind and subscriber).
+        d44::DETECTOR => Some(&[]),
         // Uncapped since ENG-101 (its `cappedPerTryRoutine` is gone).
         d54::DETECTOR => Some(&[]),
         // The per-publisher cap, and the relay walk's node cap.

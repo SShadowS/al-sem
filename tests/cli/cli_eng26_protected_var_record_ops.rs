@@ -47,6 +47,14 @@ table 52921 "E26 A temporary B"
     }
     keys { key(PK; K) { } }
 }
+table 52923 Temporary
+{
+    fields
+    {
+        field(1; K; Integer) { }
+    }
+    keys { key(PK; K) { } }
+}
 table 52922 "E26 Buffer"
 {
     TableType = Temporary;
@@ -70,6 +78,7 @@ table 52901 "E26 Base"
         FlowOther: Record "E26 Flow";
         Odd: Record "E26 A temporary B";
         Buf: Record "E26 Buffer";
+        Word: Record Temporary;
 }
 tableextension 52902 "E26 Ext" extends "E26 Base"
 {
@@ -101,6 +110,11 @@ tableextension 52902 "E26 Ext" extends "E26 Base"
     procedure WriteOdd()
     begin
         Odd.Modify();
+    end;
+    // ENG-970: a table named `Temporary`.
+    procedure WriteWord()
+    begin
+        Word.Modify();
     end;
     procedure WriteBuf()
     begin
@@ -252,6 +266,8 @@ fn touches(ws: &str, table: &str, from: &str) -> String {
 /// (`extract.rs`'s `entered_with`) -> `WithRead` answers `unknown`; drop `inside_inherited_with`
 /// from `with_inherited` -> `WithRead` answers `no` (the rule still carries it). Each fails;
 /// restored, it passes.
+/// ENG-970, break (2026-12-22): in `full.rs`, read `temporary` as the last word of the inherited
+/// type's text -> `WriteWord` reads temporary. Fails; restored, it passes.
 #[test]
 fn a_base_objects_protected_record_is_a_record_operation() {
     let t = workspace(SOURCE, "");
@@ -293,6 +309,8 @@ fn a_base_objects_protected_record_is_a_record_operation() {
     assert!(a.starts_with("answer: down: yes"), "FilterFlow: {a}");
     let a = touches(ws, "E26 A temporary B", "\"E26 Ext\".WriteOdd");
     assert!(a.contains("1 on a persistent record"), "WriteOdd: {a}");
+    let a = touches(ws, "Temporary", "\"E26 Ext\".WriteWord");
+    assert!(a.contains("1 on a persistent record"), "WriteWord: {a}");
     let a = touches(ws, "E26 Buffer", "\"E26 Ext\".WriteBuf");
     assert!(a.contains("1 on temporary records"), "WriteBuf: {a}");
     // ENG-639: the `with`'s receiver, the base's protected `Other`, reaches the resolver now, so

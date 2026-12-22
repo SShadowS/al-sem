@@ -111,9 +111,11 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// raises, code no run reaches is unreachable, not error-path, so its effects go.
 /// 27 (ENG-865; 26 was never on master): code after a statement no run falls out of (a `case`
 /// with an `else` whose every branch leaves) is unreachable, so its effects go.
-/// 28 (ENG-762): an effect only a configured workflow runs has a cone key of its own
+/// 29 (ENG-970; 28 was never on master): a parameter or named return value is temporary by its
+/// keyword only, not by a table name that holds the word, so a routine's physical effects may grow.
+/// 30 (ENG-762): an effect only a configured workflow runs has a cone key of its own
 /// (`<TYPE>|<resource>|configured`), no longer the code's.
-pub const SUMMARY_SCHEMA: u32 = 28;
+pub const SUMMARY_SCHEMA: u32 = 30;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

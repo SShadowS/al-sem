@@ -137,6 +137,11 @@ struct Run {
 }
 
 fn run_ws(ws: &Path) -> Run {
+    run_ws_at(ws, true)
+}
+
+/// [`run_ws`] at `--scope primary`, or at `--scope all`.
+fn run_ws_at(ws: &Path, primary: bool) -> Run {
     let inputs = Arc::new(WorkspaceInputs::read(ws, &Default::default()));
     let detectors = crate::engine::l5::detectors::registered_detectors();
     let base = build_cross_app_base_from(
@@ -146,7 +151,7 @@ fn run_ws(ws: &Path) -> Run {
         assembly_needs(&detectors),
     )
     .unwrap_or_else(|_| panic!("cross-app base"));
-    let out = run_detectors_cross_app(&base, &detectors, true);
+    let out = run_detectors_cross_app(&base, &detectors, primary);
     let names = base
         .resolved
         .workspace
@@ -658,8 +663,8 @@ fn twin(al: &str) -> String {
 }
 
 /// `OnTrio`: A, B and C write "WF Deep Log" (write/write). `OnTrioRead`: A and B write it, C
-/// reads it (read/write). The finding's location is its first writer by routine id, a hash:
-/// the tests put the arm at each subscriber in turn, so one of the turns is that writer.
+/// reads it (read/write). d44 has a finding at each of them; the test puts the arm at each in
+/// turn.
 const TRIO: &str = r#"codeunit 52930 "WF Trio"
 {
     procedure Raise()
@@ -710,12 +715,6 @@ fn trio(by_arm: Option<&str>) -> Vec<(String, String)> {
     files
 }
 
-/// d44's findings on [`trio`] with the arm at `by_arm`: the write/write of `OnTrio` and the
-/// read/write of `OnTrioRead`; A and B also collide on `OnTrioRead` when both write by code.
-fn trio_findings(by_arm: &str) -> usize {
-    if by_arm == "C" { 3 } else { 2 }
-}
-
 fn trio_workspace(files: &[(String, String)]) -> tempfile::TempDir {
     let files: Vec<(&str, &str)> = files
         .iter()
@@ -724,71 +723,49 @@ fn trio_workspace(files: &[(String, String)]) -> tempfile::TempDir {
     workspace(&[], false, &files)
 }
 
-/// d44, both halves: the location and the fingerprint stay those of the first writer with its
-/// arms; the evidence names the code writers only, and the root cause says so when the location
-/// is none of them.
+/// d44, both kinds: the subscriber that writes only through the arm has no finding and is named in
+/// none; the others keep theirs, with the same location and fingerprint, which is what a baseline
+/// and an ignore match on. The tables that lost a subscriber are counted, also when their
+/// collision stays (break: `held_back` leaves the subscriber out of a place -> 0 for "C").
 #[test]
-fn d44_keeps_its_anchor_when_the_first_writer_writes_only_through_an_arm() {
+fn d44_drops_the_finding_of_an_arm_only_writer_and_keeps_the_others() {
     let code = run_ws(&trio_workspace(&trio(None)).path().join("ws"));
-    let mut anchored_at_the_arm: Vec<&str> = Vec::new();
-    for by_arm in SUBSCRIBERS {
+    let before = findings(&code, D44);
+    // `OnTrio`: A, B, C. `OnTrioRead`: write/write at A and B, read/write at all three.
+    assert_eq!(before.len(), 8, "{before:?}");
+    assert_eq!(counts(&code, D44), (0, 0));
+    for (by_arm, kept, only) in [("A", 4, 2), ("B", 4, 2), ("C", 7, 1)] {
         let arm = run_ws(&trio_workspace(&trio(Some(by_arm))).path().join("ws"));
         let got = findings(&arm, D44);
-        assert_eq!(got.len(), trio_findings(by_arm), "{by_arm}: {got:?}");
+        assert_eq!(got.len(), kept, "{by_arm}: {got:?}");
+        assert_eq!(counts(&arm, D44), (only, 0), "{by_arm}");
         for f in got {
-            let before = findings(&code, D44)
-                .into_iter()
+            let before = before
+                .iter()
                 .find(|b| b.id == f.id)
                 .unwrap_or_else(|| panic!("{} is the twin's too", f.id));
             assert_eq!(f.fingerprint, before.fingerprint, "{}", f.id);
             assert_eq!(f.primary_location, before.primary_location, "{}", f.id);
-
-            let event = if f.id.contains("/ontrioread|") {
-                "Read"
-            } else {
-                "Trio"
-            };
-            let reads = f.id.starts_with("d44-rw/");
-            let mut named: Vec<&str> = f
-                .evidence_path
-                .iter()
-                .map(|s| arm.names[&s.routine_id].as_str())
-                .collect();
-            named.sort_unstable();
-            // The writers by code, and `ReadC` where it is the reader.
-            let want: Vec<String> = SUBSCRIBERS
-                .iter()
-                .filter(|s| {
-                    if event == "Read" && **s == "C" {
-                        reads
-                    } else {
-                        **s != by_arm
-                    }
-                })
-                .map(|s| format!("{event}{s}"))
-                .collect();
-            assert_eq!(named, want, "{by_arm}: {}", f.id);
-
-            let at_the_arm =
-                arm.names[&f.primary_location.enclosing_routine_id] == format!("{event}{by_arm}");
-            let says = "writes this table only through a configured workflow";
-            assert_eq!(f.root_cause.contains(says), at_the_arm, "{}", f.root_cause);
-            assert!(!before.root_cause.contains(says), "{}", before.root_cause);
-            if at_the_arm {
-                anchored_at_the_arm.push(event);
+            // `ReadC` reads by code, whatever the arm is.
+            if by_arm == "C" && f.id.contains("/ontrioread|") {
+                continue;
+            }
+            let codeunit = format!("\"WF Trio {by_arm}\"");
+            assert!(
+                before.root_cause.contains(&codeunit),
+                "{}",
+                before.root_cause
+            );
+            assert!(!f.root_cause.contains(&codeunit), "{}", f.root_cause);
+            for s in &f.evidence_path {
+                assert!(!s.note.contains(&codeunit), "{}", s.note);
             }
         }
     }
-    anchored_at_the_arm.sort_unstable();
-    assert_eq!(anchored_at_the_arm, ["Read", "Trio"]);
 }
 
-/// `alsem analyze --detector d44` on `ws`: its findings, and the baseline it would write.
-fn analyze_d44(
-    ws: &Path,
-    baseline: Option<&Path>,
-    update: bool,
-) -> (Vec<serde_json::Value>, Option<Vec<u8>>) {
+/// `alsem analyze --detector d44` on `ws`, from the command's arguments to its JSON findings.
+fn analyze_d44(ws: &Path, baseline: Option<&Path>) -> Vec<serde_json::Value> {
     use crate::engine::gate::run::{AnalyzeArgs, OutputFormat, run_analyze_with_exit};
     let args = AnalyzeArgs {
         workspace: ws.to_str().unwrap().to_string(),
@@ -802,7 +779,7 @@ fn analyze_d44(
         fail_on: None,
         require_dependencies: false,
         baseline: baseline.map(|p| p.to_str().unwrap().to_string()),
-        update_baseline: update,
+        update_baseline: false,
         disable_inline_suppression: false,
         group_by: None,
         deterministic: true,
@@ -810,81 +787,172 @@ fn analyze_d44(
         single_app: false,
         focus: None,
     };
-    let (out, _, _, written) =
+    let (out, _, _, _) =
         run_analyze_with_exit(&args.read_inputs(), &args.read_request(), &args, "0.0.0")
             .unwrap_or_else(|e| panic!("analyze: {e}"));
     let doc: serde_json::Value = serde_json::from_str(&out).expect("json");
     let found = doc["payload"]["findings"].as_array().expect("findings");
-    (found.clone(), written.map(|w| w.bytes))
+    found.clone()
 }
 
-/// What a user wrote against the old output still holds: an `al-sem-ignore` beside the writer
-/// that now writes only through the arm, and a baseline made when its write counted.
+/// What a user wrote before ENG-762 still silences the findings d44 keeps: a baseline, and an
+/// `al-sem-ignore`. The fingerprints and the lines are those the alsem of ENG-757 (e81439a11,
+/// without ENG-762) gave for these very files, the arm's write counted as code.
 #[test]
-fn d44_an_ignore_beside_the_arm_only_writer_and_an_old_baseline_still_match() {
-    let code = trio_workspace(&trio(None));
-    let code_ws = code.path().join("ws");
-    let baseline = code.path().join("baseline.json");
-    let (before, written) = analyze_d44(&code_ws, Some(&baseline), true);
-    assert!(before.is_empty(), "all in the baseline: {before:?}");
-    std::fs::write(&baseline, written.expect("a baseline")).unwrap();
-    // Where the twin's findings are shown: (file, line).
-    let shown: Vec<(String, usize)> = analyze_d44(&code_ws, None, false)
-        .0
+fn d44_an_old_baseline_and_an_old_ignore_still_silence_what_stays() {
+    // `TrioB` and `TrioC`: `OnTrio` at line 4, `OnTrioRead` at line 14.
+    const STAYS: [&str; 4] = [
+        "68849aa3b77b5902",
+        "7db5a27d6ecc2bc1",
+        "ee7998feb95f8a10",
+        "fba8cf53e96abbea",
+    ];
+    // At `TrioA`, the arm-only writer, and the write/write of `OnTrioRead` it made at `TrioB`.
+    const GOES: [&str; 4] = [
+        "113aca8cf646fadd",
+        "1b9a369f9bba4a86",
+        "6f46fb528f542d7a",
+        "9304029e672c0286",
+    ];
+    let mut files = trio(Some("A"));
+    let t = trio_workspace(&files);
+    let ws = t.path().join("ws");
+
+    let mut shown: Vec<String> = analyze_d44(&ws, None)
         .iter()
-        .map(|f| &f["primaryLocation"])
-        .map(|l| {
-            let file = l["file"].as_str().unwrap().to_string();
-            (file, l["line"].as_u64().unwrap() as usize)
-        })
+        .map(|f| f["fingerprint"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(shown.len(), 3, "{shown:?}");
+    shown.sort_unstable();
+    assert_eq!(shown, STAYS, "without a baseline or a comment");
 
-    let mut beside_the_arm = 0;
-    for by_arm in SUBSCRIBERS {
-        let mut files = trio(Some(by_arm));
-        let arm = trio_workspace(&files);
-        let arm_ws = arm.path().join("ws");
-        // The control: the findings are there before any baseline or comment.
-        let control = analyze_d44(&arm_ws, None, false).0;
-        assert_eq!(control.len(), trio_findings(by_arm), "{by_arm}");
-        let arm_file = format!("Trio{by_arm}.al");
-        for f in &control {
-            let l = &f["primaryLocation"];
-            let file = l["file"].as_str().unwrap();
-            if file.ends_with(&arm_file) {
-                beside_the_arm += 1;
-            }
-        }
-        let left = analyze_d44(&arm_ws, Some(&baseline), false).0;
-        assert!(left.is_empty(), "{by_arm}: {left:?}");
+    let old: std::collections::BTreeSet<&str> = STAYS.into_iter().chain(GOES).collect();
+    let entries: Vec<_> = old
+        .iter()
+        .map(|f| serde_json::json!({ "fingerprint": f, "detector": D44, "scope": "primary" }))
+        .collect();
+    let lib = "dc0dc0dc-0000-4000-8000-0000000000dd";
+    let baseline = t.path().join("baseline.json");
+    let text = serde_json::json!({
+        "schemaVersion": "3",
+        "fingerprintScheme": "al-sem/v2",
+        "generatedAt": "1970-01-01T00:00:00.000Z",
+        "universe": "cross-app",
+        "primaryApp": "437dbf0e-84ff-417a-965d-ed2bb9650972",
+        "bodiedApps": [lib],
+        "loadedApps": [lib],
+        "fingerprints": old,
+        "entries": entries,
+    });
+    std::fs::write(&baseline, text.to_string()).unwrap();
+    let left = analyze_d44(&ws, Some(&baseline));
+    assert!(left.is_empty(), "the old baseline: {left:?}");
 
-        // A directive above each of those lines.
-        for (path, text) in &mut files {
-            let name = path.rsplit('/').next().unwrap();
-            let mut lines: Vec<usize> = shown
-                .iter()
-                .filter(|(f, _)| f.ends_with(name))
-                .map(|(_, l)| *l)
-                .collect();
-            lines.sort_unstable();
-            lines.dedup();
+    for (path, text) in &mut files {
+        if path.ends_with("TrioB.al") || path.ends_with("TrioC.al") {
             let mut al: Vec<String> = text.lines().map(str::to_string).collect();
-            for l in lines.iter().rev() {
-                al.insert(l - 1, format!("    // al-sem-ignore {D44}: wanted"));
+            for line in [14, 4] {
+                al.insert(line - 1, format!("    // al-sem-ignore {D44}: wanted"));
             }
             *text = al.join("\n");
         }
-        let ignored = trio_workspace(&files);
-        let left = analyze_d44(&ignored.path().join("ws"), None, false).0;
-        assert!(left.is_empty(), "{by_arm}: {left:?}");
     }
-    assert_eq!(beside_the_arm, 2, "one finding of each event");
+    let left = analyze_d44(&trio_workspace(&files).path().join("ws"), None);
+    assert!(left.is_empty(), "the old comments: {left:?}");
+}
+
+/// d44 on an event and a table of the library: two of its own subscribers collide by code, an own
+/// one joins only through the arm. The finding at the publisher stays and does not name it, and
+/// the table is counted (break: `held_back` leaves the subscriber out of a place -> (0, 0) for
+/// the reader).
+#[test]
+fn d44_counts_an_arm_only_subscriber_of_a_dependency_only_finding() {
+    let lib = |two: &str| {
+        format!(
+            "codeunit 52710 \"WF Lib Pub\"\n{{\n    procedure Raise()\n    begin\n        OnLib();\n    end;\n\n    procedure Peek()\n    var\n        LibLog: Record \"WF Lib Log\";\n    begin\n        if LibLog.FindFirst() then;\n    end;\n\n    [IntegrationEvent(false, false)]\n    procedure OnLib()\n    begin\n    end;\n}}\n\ncodeunit 52711 \"WF Lib Subs\"\n{{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"WF Lib Pub\", 'OnLib', '', false, false)]\n    local procedure LibOne()\n    var\n        Lib: Codeunit \"WF Lib\";\n    begin\n        Lib.Store();\n    end;\n\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"WF Lib Pub\", 'OnLib', '', false, false)]\n    local procedure LibTwo()\n    var\n        Lib: Codeunit \"WF Lib\";\n        Pub: Codeunit \"WF Lib Pub\";\n    begin\n        {two}\n    end;\n}}\n"
+        )
+    };
+    let own = "codeunit 52938 \"WF Own\"\n{\n    procedure Raise()\n    var\n        Pub: Codeunit \"WF Lib Pub\";\n    begin\n        Pub.Raise();\n    end;\n\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"WF Lib Pub\", 'OnLib', '', false, false)]\n    local procedure OwnArm()\n    var\n        Roots: Codeunit \"WF Roots\";\n    begin\n        Roots.ArmRoot();\n    end;\n}\n";
+    // The arm's read of "WF Side Log" becomes one of the library's table.
+    let peek = (
+        WORKFLOW,
+        "        SideLog: Record \"WF Side Log\";\n    begin\n        if SideLog.FindFirst() then;\n",
+        "        Pub: Codeunit \"WF Lib Pub\";\n    begin\n        Pub.Peek();\n",
+    );
+    for (what, edit, two, prefix) in [
+        ("an arm's read", peek, "Pub.Peek();", "d44-rw/"),
+        ("an arm's write", IN_LIB[1], "Lib.Store();", "d44/"),
+    ] {
+        let t = workspace(
+            &[edit],
+            false,
+            &[("lib/src/Pub.al", &lib(two)), ("ws/src/Own.al", own)],
+        );
+        // The publisher is the library's, so only `--scope all` shows the finding.
+        let out = run_ws_at(&t.path().join("ws"), false);
+        let found = findings(&out, D44);
+        assert_eq!(found.len(), 1, "{what}: {found:?}");
+        let f = found[0];
+        assert!(
+            f.id.starts_with(prefix) && f.id.ends_with('|'),
+            "{what}: {}",
+            f.id
+        );
+        assert!(f.root_cause.contains("LibTwo"), "{what}: {}", f.root_cause);
+        assert!(!f.root_cause.contains("OwnArm"), "{what}: {}", f.root_cause);
+        assert_eq!(counts(&out, D44), (1, 0), "{what}");
+    }
+}
+
+/// The calls d44 shows are the code's. The dispatcher writes the table by code four calls down,
+/// and in its arm two calls down or itself: both are shorter, and neither is shown (breaks: the
+/// uncut graph in `table_paths` -> `PostIt`; its operations in an arm kept -> the way ends at
+/// `ExecuteResponse`).
+#[test]
+fn d44_shows_the_way_by_code_through_a_dispatcher() {
+    let chain = "codeunit 52937 \"WF Chain\"\n{\n    procedure L1()\n    begin\n        L2();\n    end;\n\n    local procedure L2()\n    begin\n        L3();\n    end;\n\n    local procedure L3()\n    var\n        Deep: Codeunit \"WF Deep\";\n    begin\n        Deep.Work();\n    end;\n}\n";
+    let vars = "        WorkflowResponse: Record \"Workflow Response\";\n    begin\n";
+    let more_vars = "        WorkflowResponse: Record \"Workflow Response\";\n        DeepLog: Record \"WF Deep Log\";\n        Chain: Codeunit \"WF Chain\";\n    begin\n";
+    let end = "                PostIt(Variant);\n        end;\n";
+    for arm in ["PostIt(Variant);", "DeepLog.Insert();"] {
+        let body = format!("                {arm}\n        end;\n        Chain.L1();\n");
+        // `PairArm` calls the dispatcher, `PairCode` writes the table.
+        let out = run_files(
+            &[(WORKFLOW, vars, more_vars), (WORKFLOW, end, &body)],
+            true,
+            &[("ws/src/Chain.al", chain)],
+        );
+        let at = |f: &&crate::engine::l5::finding::Finding| {
+            f.id.starts_with("d44/")
+                && out.names[&f.primary_location.enclosing_routine_id] == "PairArm"
+        };
+        let found: Vec<_> = findings(&out, D44).into_iter().filter(at).collect();
+        assert_eq!(found.len(), 1, "{arm}: {found:?}");
+        let way: Vec<&str> = found[0]
+            .evidence_path
+            .iter()
+            .filter(|s| s.note.starts_with("PairArm in "))
+            .map(|s| out.names[&s.routine_id].as_str())
+            .collect();
+        assert_eq!(
+            way,
+            [
+                "PairArm",
+                "PairArm",
+                "ArmRoot",
+                "ExecuteResponse",
+                "L1",
+                "L2",
+                "L3",
+                "Work"
+            ],
+            "{arm}"
+        );
+    }
 }
 
 /// One event whose subscriber `ManyA` writes "WF Deep Log" only through the arm and `n` tables,
-/// numbered from `first`, by code; with `pair` a subscriber `ManyB` writes them all by code.
-fn many(first: u32, n: u32, pair: bool) -> String {
+/// numbered from `first`, by code.
+fn many(first: u32, n: u32) -> String {
     let mut al = String::new();
     let (mut vars, mut writes) = (String::new(), String::new());
     for t in first..first + n {
@@ -895,15 +963,9 @@ fn many(first: u32, n: u32, pair: bool) -> String {
         writes += &format!("        T{t}.Insert();\n");
     }
     al += "codeunit 52934 \"WF Many\"\n{\n    procedure Raise()\n    begin\n        OnMany();\n    end;\n\n    [IntegrationEvent(false, false)]\n    procedure OnMany()\n    begin\n    end;\n}\n";
-    let mut sub = |number: u32, name: &str, deep_log: &str| {
-        al += &format!(
-            "\ncodeunit {number} \"WF {name}\"\n{{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"WF Many\", 'OnMany', '', false, false)]\n    local procedure {name}()\n    var\n        Deep: Codeunit \"WF Deep\";\n        Roots: Codeunit \"WF Roots\";\n{vars}    begin\n{deep_log}{writes}    end;\n}}\n"
-        );
-    };
-    sub(52935, "ManyA", BY_ARM);
-    if pair {
-        sub(52936, "ManyB", BY_CODE);
-    }
+    al += &format!(
+        "\ncodeunit 52935 \"WF ManyA\"\n{{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"WF Many\", 'OnMany', '', false, false)]\n    local procedure ManyA()\n    var\n        Deep: Codeunit \"WF Deep\";\n        Roots: Codeunit \"WF Roots\";\n{vars}    begin\n{BY_ARM}{writes}    end;\n}}\n"
+    );
     al
 }
 
@@ -919,9 +981,11 @@ fn output_capped(run: &Run, detector: &str) -> u64 {
 /// One table more than the cap. "WF Deep Log" (52908) first in id order: its finding goes away,
 /// and the last table, which the cap hid, stays hidden and is counted. Last in id order: the cap
 /// hid only a finding that code does not back, so nothing is counted.
-fn assert_the_cap_lets_nothing_new_in(detector: &str, cap: u32, pair: bool) {
+#[test]
+fn d45_a_dropped_finding_makes_no_room_under_the_cap() {
+    let (detector, cap) = (D45, 16);
     for (first, want, capped) in [(52940, cap - 1, 1), (52860, cap, 0)] {
-        let al = many(first, cap, pair);
+        let al = many(first, cap);
         let code = run_files(&[], false, &[("ws/src/Many.al", &twin(&al))]);
         let arm = run_files(&[], false, &[("ws/src/Many.al", &al)]);
         let prints = |r: &Run| -> std::collections::BTreeSet<String> {
@@ -938,16 +1002,6 @@ fn assert_the_cap_lets_nothing_new_in(detector: &str, cap: u32, pair: bool) {
         assert_eq!(after.len(), want as usize, "{first}");
         assert_eq!(output_capped(&arm, detector), capped, "{first}");
     }
-}
-
-#[test]
-fn d44_a_dropped_finding_makes_no_room_under_the_cap() {
-    assert_the_cap_lets_nothing_new_in(D44, 32, true);
-}
-
-#[test]
-fn d45_a_dropped_finding_makes_no_room_under_the_cap() {
-    assert_the_cap_lets_nothing_new_in(D45, 16, false);
 }
 
 /// d2 lists the tables its subscribers write by code; the root cause ends with how many more

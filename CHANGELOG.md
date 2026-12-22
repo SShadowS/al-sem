@@ -65,6 +65,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New module `engine::l5::commit_paths` (one backward breadth-first search from every
   `Commit()` at once; ties go by call-site order, the same under any thread count).
 
+### Fixed (ENG-970: a physical table with "temporary" in its name)
+
+- **A parameter or a named return value of such a table counted as a temporary record**, for
+  example `var Line: Record "Temporary Import Line"`. The engine looked for the word in the type's
+  text, the table's name included. A write through that parameter then read as in-memory: detectors
+  left it out or lowered it, and `prove`, `explain`, `digest` and `query effects` did not count it as
+  a write to a physical table. Now only the `temporary` keyword counts, as the parser delivers it.
+- The same for a table named `Temporary`, without quotes: an array of its records, a base object's
+  `protected var` used in an extension, and a record passed to a table event whose subscriber leaves
+  when the record is temporary. And a call from a compiled package now finds a routine whose
+  parameter's table is named `Temporary` or has the word on its own inside a quoted name, for
+  example `"My temporary table"`. No id changes.
+- Impact bases and dependency IR caches from before this version are built again (summary schema
+  29, IR cache format 13).
+
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 
 - `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with
@@ -413,6 +428,42 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   that reason instead of "the caller sets it".
 - Follow-up cards: findings whose key stays unknown move to an opt-in id (ENG-833), and that id's
   root causes, the callers of a local procedure among them, are ENG-834.
+
+### Changed (ENG-757: d44 runs only when asked for)
+
+- **`d44-event-multi-subscriber-overlap` is no longer in the default set of `alsem analyze`.** Ask
+  for it with `--detector d44-event-multi-subscriber-overlap`. Too many of its findings name a
+  subscriber that can't touch the table in that run: the engine does not read every guard on the
+  way yet. The commands that run the default set (`digest`,
+  `prove`, `fingerprint`, `impact`, `diff --strict`, `events fanout`, `events chains`,
+  `policy check`, `explain --callers-context`) no longer run it either.
+- `detectorStats` has no d44 row unless d44 ran, and a run of every detector lists it last.
+- An ordinary run ignores d44 entries in a baseline, and `--update-baseline` without d44 keeps
+  them.
+
+### Changed (ENG-757: d44 reports each of your subscribers once, and shows how it reaches the table)
+
+- **d44 (`d44-event-multi-subscriber-overlap`) now gives one finding per event, kind (write/write or
+  read/write) and subscriber in your own code**, located at that subscriber. It names the other
+  subscribers and all the tables they share. Before, it gave one finding per event and table at one
+  of the subscribers, and at most 32 per event.
+- **A subscriber you add later is now a new finding, also against a baseline.** The old key held the
+  event and the table, so an accepted finding could hide a subscriber that came after it. When both
+  subscribers of a pair are yours, each has a finding that names the other one. A subscriber
+  that only reads the table is reported too when another subscriber of yours writes it.
+- **Update your baselines and look at your `al-sem-ignore` comments**: all d44 fingerprints change,
+  strict and loose, and a comment at one subscriber does not cover the finding now shown at another.
+- **The evidence shows the calls** from each subscriber to the first shared table it writes or
+  reads, down to the operation. It leaves out a way that the engine can tell does not run: through a
+  temporary record, a refused guard argument or a dead call. When no way is found, the evidence
+  says so.
+- What d44 does not tell you:
+  - A baseline or an `al-sem-ignore` also hides a table, or a subscriber in a dependency, that joins
+    an accepted finding later.
+  - Tables that only dependencies write make one finding per event and kind, located at the event's
+    publisher, so it shows only with `--scope all`. When your subscriber reads such a table, that
+    finding names it, and the default scope does not report it (ENG-872).
+  - What a subscriber does only when a workflow is configured is counted, not named (ENG-762).
 
 ### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
 
@@ -949,11 +1000,14 @@ any other app is ordinary code, and nothing about it changes.
   configured workflow (Workflow Response Handling)]". Ids and fingerprints do not change.
 - **Detectors.** d1, d2, d34, d35, d43, d44, d45 and d48 judge code facts; a finding that only an
   arm makes is dropped and counted in the detector's `configuredOnly` skip counter (once per
-  dispatch site), never silently. Cause and effect in the same arm stay as before. What a kept
-  finding's fingerprint and location are built from does not change. At `--scope all` d43 and d44
-  report clearly fewer findings, because a route that only a configured workflow runs no longer
-  counts as certain. An arm's own Commit still covers a code call that commits in the same loop for d34
-  (counted under `configuredCover`). A d35 finding whose only Commit is behind a configured
+  dispatch site; d44: per event and table), never silently. Cause and effect in the same arm stay
+  as before. What a kept finding's fingerprint and location are built from does not change. At
+  `--scope all` d43 reports fewer findings, because a route that only a configured workflow runs
+  no longer counts as certain. A d44 finding no longer names a table or a subscriber that only
+  such a route brings in, and the calls it shows never go through one; it goes away when nothing
+  else is left. When the only subscriber of yours that writes a table does so through such a route,
+  what is left is a finding at the publisher (`--scope all`). An arm's own Commit still covers a
+  code call that commits in the same loop for d34 (counted under `configuredCover`). A d35 finding whose only Commit is behind a configured
   workflow falls from high ("Commit reachable") to medium ("Commit may be reachable"), with
   `configuredDispatch` among its reasons. d9 lists only the tables and events of code (ENG-952).
   d2 and d50 end their root cause with one more sentence when
@@ -963,7 +1017,7 @@ any other app is ordinary code, and nothing about it changes.
   as before. An app without the codeunit gets no limit.
 - **`alsem impact`** names a change to an effect that only a configured workflow runs on its own
   ("… only through a configured workflow", key `<TYPE>|<resource>|configured`), so an effect that
-  moves from code to a workflow shows as a change. Summary schema 28: a cached base is built again.
+  moves from code to a workflow shows as a change. Summary schema 30: a cached base is built again.
 - **Versions, all additive, and why.** `query` 5.0.0 to 5.1.0 (`--schema 4`: 4.1.0, `--schema 3`:
   3.14.0) and `digest` 5.0.0 to 5.1.0 (`--schema 4`: 4.1.0, `--schema 3`: 3.4.0, `--schema 2`:
   2.4.0): the `conditional` lists and totals, the absence reason and field scope, the inventory

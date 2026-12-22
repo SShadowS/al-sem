@@ -93,6 +93,8 @@ Limits:
   - d43: the event and the object of the code that raises it. Its tables are the ones a
     subscriber skips, which a more precise analysis can change (ENG-746), so the d43
     findings of one event and raising object share a loose key.
+  - d44: the event and the kind (write/write or read/write), not the tables: two
+    subscribers of one event in one object share it.
   - d12, d45, d59: the event (the event is the routine, so renaming it is a new key;
     d45 also the exposed table);
     d59 also the parameter name; two overloads of one event whose guard parameter has

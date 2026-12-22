@@ -521,8 +521,8 @@ pub fn counting_cone_gaps(mut plan: Plan) -> Plan {
     plan
 }
 
-/// One run at primary scope, with nothing read after it: fingerprint and
-/// `diff --strict`.
+/// One run at primary scope, with nothing read after it: `diff --strict` and
+/// the fingerprint tree reads.
 fn run_only_plan(detectors: Vec<Detector>) -> Plan {
     Plan {
         runs: vec![(detectors, true)],
@@ -556,9 +556,12 @@ fn run_and_tree_plan(detectors: Vec<Detector>, subjects: WitnessRequest, read: T
     }
 }
 
-/// `alsem fingerprint`.
+/// `alsem fingerprint`: the run, then (ENG-762) the conditional rows off `det.cone_derived`.
 pub fn fingerprint_plan(detectors: Vec<Detector>) -> Plan {
-    run_only_plan(detectors)
+    Plan {
+        after_run: substrate::SUMMARIES,
+        ..run_only_plan(detectors)
+    }
 }
 
 /// `alsem fingerprint --routine` (#160 step 9 D3): fingerprint's run, the raw
@@ -2054,8 +2057,8 @@ mod tests {
     }
 
     /// Pins the factories, not their use (spec §8.4). DISCRIMINATION:
-    /// `after_run: 0` in `digest_plan`, separately in `events_plan` and in
-    /// `policy_plan`, fails that case.
+    /// `after_run: 0` in `digest_plan`, separately in `events_plan`, in
+    /// `policy_plan` and in `fingerprint_plan`, fails that case.
     #[test]
     fn command_plans_declare_after_run() {
         for (name, plan, bit) in [
@@ -2068,6 +2071,11 @@ mod tests {
             (
                 "policy",
                 policy_plan(vec![probe(0, noop)], true, false),
+                "SUMMARIES",
+            ),
+            (
+                "fingerprint",
+                fingerprint_plan(vec![probe(0, noop)]),
                 "SUMMARIES",
             ),
         ] {

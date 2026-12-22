@@ -41,7 +41,8 @@ sizings marked pre-arc).
   where the check belongs is ENG-966. d35 (a few FPs): a Commit on an
   inactive-app activation branch reached through `Page.Run` from a UI "start wizard"
   hook with no transaction. d44 (a few FPs): table 1518 reached through Base App
-  `InstructionMgt`, which writes only for one Microsoft notification id. The
+  `InstructionMgt`, which writes only for one Microsoft notification id. **d44 is OPT-IN since
+  2026-12-22** (ENG-757) for that guard (ENG-972). The
   per-finding triage is summarised in the S7.4 CHANGELOG entry.
 - [ ] **Cone propagation inside a dependency stops at the admitted edges** (S7.4).
   A dependency's own edges reach the cone only as R3a-4 intra-app edges (direct,

@@ -634,10 +634,11 @@ impl Job for FingerprintJob<'_> {
         };
         Ok(PlanPart {
             plan,
-            reads: if form == FingerprintForm::Cut {
-                vec![]
-            } else {
-                vec![Cell::TreeRead]
+            reads: match form {
+                FingerprintForm::Cut if go_b0(opts) => vec![],
+                // ENG-762: the conditional rows, off `det.cone_derived`.
+                FingerprintForm::Cut => vec![Cell::Det],
+                _ => vec![Cell::TreeRead],
             },
             carry,
         })

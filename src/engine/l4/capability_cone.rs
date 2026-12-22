@@ -3561,15 +3561,15 @@ pub(crate) fn site_reqs<'f>(
 /// Every routine's guard frame ([`super::param_guard`]), for the routines that
 /// have a usable guard parameter, over the typed graph's call edges; a site with none is a
 /// platform method only when `platform` holds it (ENG-137).
-pub(crate) fn guard_frames(
+pub(crate) fn guard_frames<'r>(
     g: &TypedEdgeGraph,
-    routines: &[ModelRoutine],
+    routines: impl IntoIterator<Item = &'r ModelRoutine> + Clone,
     routines_by_id: &HashMap<&str, &ModelRoutine>,
     platform: &PlatformSites,
 ) -> HashMap<String, super::param_guard::FrameGuards> {
     let mut out = HashMap::new();
     let mut rows: HashMap<&str, usize> = HashMap::new();
-    for r in routines {
+    for r in routines.clone() {
         *rows.entry(r.id.as_str()).or_default() += 1;
     }
     for r in routines {
@@ -5699,7 +5699,7 @@ pub(crate) fn compose_cone_over_graph_retained(
     // ENG-762: over G', so a dispatcher's configured site has no callee here (its frame reads
     // it as `Unknown`: sound, less precise), and the producer solve links no producer across
     // the cut; both are code-only, as the fold.
-    let frames = guard_frames(&g, routines, &routines_by_id, platform);
+    let frames = guard_frames(&g, routines.iter(), &routines_by_id, platform);
     drop(s_frames);
     let (pd_digests, seed, keep_cones) = match pd {
         PdRetain::No => (HashMap::new(), None, false),
@@ -7284,7 +7284,12 @@ pub fn project_r3a3(resolved: &Model) -> R3a3Projection {
     let unions = crate::program::model::projection::merged_site_rows(&ws.routines);
     let routines_by_id =
         crate::program::model::projection::by_id_with_site_unions(&ws.routines, &unions);
-    let frames = guard_frames(&g, &ws.routines, &routines_by_id, &calls.platform_sites);
+    let frames = guard_frames(
+        &g,
+        ws.routines.iter(),
+        &routines_by_id,
+        &calls.platform_sites,
+    );
     let ComposedCones {
         coverage: cone_coverage,
         raw: cone_raw,

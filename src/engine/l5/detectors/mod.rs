@@ -2608,11 +2608,11 @@ pub(crate) fn dedupe_alternate_declarations(
 /// [`default_detectors`] defines that default set; this list is it followed by
 /// [`opt_in_detectors`].
 ///
-/// DEFAULT order (39): d1, d2, d3, d4, d5, d7, d9, d10, d11, d12, d13, d14,
+/// DEFAULT order (38): d1, d2, d3, d4, d5, d7, d9, d10, d11, d12, d13, d14,
 ///   d16, d18, d19, d20, d21, d22, d29, d32, d33, d34, d35, d36, d37, d38,
-///   d39, d41, d42, d44, d52, d53, d54, d55, d56, d57, d58, d59, d60.
-/// OPT_IN order (22):  d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
-///   d65, d68, d69, d70, d66, d10-key-unknown, d10-writes-unseen, d43.
+///   d39, d41, d42, d52, d53, d54, d55, d56, d57, d58, d59, d60.
+/// OPT_IN order (23):  d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
+///   d65, d68, d69, d70, d66, d10-key-unknown, d10-writes-unseen, d43, d44.
 pub fn registered_detectors() -> Vec<Detector> {
     let mut all = default_detectors();
     all.extend(opt_in_detectors());
@@ -2878,14 +2878,6 @@ pub fn default_detectors() -> Vec<Detector> {
             concern: Concern::Performance,
             // parameter_roles_by_routine.
             requires: substrate::CORE_SUMMARIES,
-        },
-        Detector {
-            name: d44::DETECTOR.to_string(),
-            run: d44::detect_d44,
-            rule_name: "EventMultiSubscriberOverlap",
-            short_description: "Several subscribers of one event touch the same table",
-            concern: Concern::Behaviour,
-            requires: substrate::SUMMARIES,
         },
         // d52: BCQuality wave (bulk-write-param-no-temp-guard).
         Detector {
@@ -3204,6 +3196,16 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             concern: Concern::Behaviour,
             requires: substrate::SUMMARIES,
         },
+        // d44: OPT-IN (ENG-757, event-multi-subscriber-overlap): over 30 % false positives in its
+        // triage, until the engine reads the guards behind them (ENG-972).
+        Detector {
+            name: d44::DETECTOR.to_string(),
+            run: d44::detect_d44,
+            rule_name: "EventMultiSubscriberOverlap",
+            short_description: "Several subscribers of one event touch the same table",
+            concern: Concern::Behaviour,
+            requires: substrate::SUMMARIES,
+        },
     ]
 }
 
@@ -3239,8 +3241,8 @@ mod tests {
 
         // (3) the opt-in set is exactly the owner-decided 15, plus d68/d69 (ENG-719), d70
         // (ENG-718) and d66 (ENG-741), opt-in until their CDO/DO triage, and d10-key-unknown
-        // (ENG-833) and d10-writes-unseen (ENG-871), opt-in until ENG-834 and ENG-793, and d43
-        // (ENG-746, owner decision 2026-12-22).
+        // (ENG-833) and d10-writes-unseen (ENG-871), opt-in until ENG-834 and ENG-793, d43
+        // (ENG-746, owner decision 2026-12-22), and d44 (ENG-757), opt-in until ENG-972.
         let expected_opt_in = [
             "d40-transitive-load-missing",
             "d46-commit-in-lifecycle",
@@ -3264,11 +3266,12 @@ mod tests {
             "d10-key-unknown",
             "d10-writes-unseen",
             "d43-event-ishandled-skip",
+            "d44-event-multi-subscriber-overlap",
         ];
         assert_eq!(opt_in, expected_opt_in, "opt-in set changed");
 
         // (4) counts: a default deleted outright passes (1)-(3).
-        assert_eq!(default.len(), 39, "default_detectors() count");
+        assert_eq!(default.len(), 38, "default_detectors() count");
         assert_eq!(all.len(), 61, "registered_detectors() count");
     }
 

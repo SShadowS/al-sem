@@ -1,7 +1,7 @@
 //! The dependency target registry (engine-switch S2b.5; spec G15a).
 //!
 //! What the engine knows about a DEPENDENCY routine a workspace call or event can
-//! reach: its declaration (parameters with names, types, `var`, `temporary`) and
+//! reach: its declaration (parameters with names, types, `var`) and
 //! the state of its body. It is a view over the program graph and the dependency
 //! declaration metadata, kept SEPARATE from the detector model's routine
 //! population: describing a dependency target here does not make the detectors
@@ -49,8 +49,6 @@ pub struct TargetParam {
     pub name: String,
     pub ty: Option<String>,
     pub by_ref: bool,
-    /// `None` when the declaration does not say (a source parameter without type).
-    pub temporary: Option<bool>,
 }
 
 /// A dependency target's parameter list, or why there is none.
@@ -124,7 +122,6 @@ impl<'g> DependencyRegistry<'g> {
                             name: p.name.to_string(),
                             ty: Some(p.type_text.to_string()),
                             by_ref: p.is_var,
-                            temporary: Some(p.is_temporary),
                         })
                         .collect(),
                 ),
@@ -140,7 +137,6 @@ impl<'g> DependencyRegistry<'g> {
                             name: p.name.to_string(),
                             ty: p.ty.as_deref().map(str::to_string),
                             by_ref: p.by_ref,
-                            temporary: p.is_temporary(),
                         })
                         .collect(),
                 ),
@@ -230,8 +226,8 @@ mod tests {
     }
 
     /// Hand-stated symbol-only dependency: `Post(var Rec: Record Customer
-    /// temporary; Qty: Integer)`. The registry keeps both names, `var` and the
-    /// `temporary` marker — ingestion used to drop the names and the marker.
+    /// temporary; Qty: Integer)`. The registry keeps both names and `var`. The graph node keeps
+    /// the `temporary` marker. Ingestion used to drop the names and the marker.
     #[test]
     fn symbol_only_target_keeps_parameter_names_and_temporary() {
         use crate::engine::deps::app_package_zip::test_apps;
@@ -273,25 +269,23 @@ mod tests {
             .expect("dep routine");
         let body = post.body;
         let params = post.params.clone();
+        let AbiParams::Complete(abi) = &post.node.abi_params else {
+            panic!("abi params: {:?}", post.node.abi_params)
+        };
+        let temporary: Vec<bool> = abi.iter().map(|p| p.is_temporary).collect();
         std::fs::remove_dir_all(&root).ok();
         assert_eq!(body, BodyState::Bodyless);
         let TargetParams::Known(ps) = params else {
             panic!("params: {params:?}")
         };
-        let got: Vec<(&str, bool, Option<bool>)> = ps
-            .iter()
-            .map(|p| (p.name.as_str(), p.by_ref, p.temporary))
-            .collect();
-        assert_eq!(
-            got,
-            vec![("Rec", true, Some(true)), ("Qty", false, Some(false))]
-        );
+        let got: Vec<(&str, bool)> = ps.iter().map(|p| (p.name.as_str(), p.by_ref)).collect();
+        assert_eq!(got, [("Rec", true), ("Qty", false)]);
+        assert_eq!(temporary, [true, false]);
     }
 
-    /// Source-bearing side: `RoutineMeta` keeps each parameter's name, and the
-    /// `temporary` marker is read from the type text the lowerer keeps.
+    /// Source-bearing side: `RoutineMeta` keeps each parameter's name and whole type.
     #[test]
-    fn source_param_meta_keeps_name_and_temporary() {
+    fn source_param_meta_keeps_name_and_type() {
         let ir = al_syntax::parse(
             "codeunit 50100 X { procedure P(var Rec: Record Customer temporary; Qty: Integer) begin end; }",
         );
@@ -299,11 +293,15 @@ mod tests {
             &ir.objects[0].routines[0],
             "src/X.al",
         );
-        let got: Vec<(&str, Option<bool>)> = meta
+        let got: Vec<(&str, Option<&str>)> = meta
             .params
             .iter()
-            .map(|p| (p.name.as_str(), p.is_temporary()))
+            .map(|p| (p.name.as_str(), p.ty.as_deref()))
             .collect();
-        assert_eq!(got, vec![("Rec", Some(true)), ("Qty", Some(false))]);
+        let want = [
+            ("Rec", Some("Record Customer temporary")),
+            ("Qty", Some("Integer")),
+        ];
+        assert_eq!(got, want);
     }
 }

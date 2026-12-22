@@ -295,11 +295,16 @@ pub(crate) fn parse_type(text: &str) -> Option<TypeShape> {
     } else {
         rest
     };
-    let subtype_text = rest
-        .split_whitespace()
-        .filter(|w| !w.eq_ignore_ascii_case("temporary"))
-        .collect::<Vec<_>>()
-        .join(" ");
+    // The closing keyword only, never a word of the table's name (ENG-970).
+    let mut words: Vec<&str> = rest.split_whitespace().collect();
+    if words.len() > 1
+        && words
+            .last()
+            .is_some_and(|w| w.eq_ignore_ascii_case("temporary"))
+    {
+        words.pop();
+    }
+    let subtype_text = words.join(" ");
     Some(TypeShape {
         keyword,
         kind,
@@ -625,6 +630,17 @@ mod tests {
     fn parses_type_texts() {
         let t = parse_type("Record Customer temporary").unwrap();
         assert_eq!((t.keyword, t.subtype_text.as_str()), ("Record", "Customer"));
+        // ENG-970: a word of the table's name is no keyword.
+        for (ty, table) in [
+            ("Record \"My temporary table\"", "\"My temporary table\""),
+            (
+                "Record \"My temporary table\" temporary",
+                "\"My temporary table\"",
+            ),
+            ("Record Temporary", "Temporary"),
+        ] {
+            assert_eq!(parse_type(ty).unwrap().subtype_text, table, "{ty}");
+        }
         assert_eq!(parse_type("array[10] of Text").unwrap().kind, ARRAY);
         assert_eq!(parse_type("code[20]").unwrap().keyword, "Code");
         assert_eq!(parse_type("NoSuchType"), None);
