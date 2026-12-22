@@ -3,14 +3,118 @@
   "detectors": [
     "d44-event-multi-subscriber-overlap"
   ],
-  "findingCount": 1,
+  "findingCount": 2,
   "findings": [
     {
       "detector": "d44-event-multi-subscriber-overlap",
-      "id": "d44-rw/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/Codeunit/50000/event/onafteradjust|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/table/50100",
-      "rootCauseKey": "d44-rw/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/Codeunit/50000/event/onafteradjust|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/table/50100",
+      "id": "d44-rw/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/Codeunit/50000/event/onafteradjust|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
+      "rootCauseKey": "d44-rw/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/Codeunit/50000/event/onafteradjust|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
       "title": "Event subscriber reads a table that another subscriber writes",
-      "rootCause": "On event bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/Codeunit/50000/event/onafteradjust, subscribers {1de0d88279f76ebc/078ece006d8588c196a4f9751345a9250c4d74951d4d6b35f0c444444cdf1876} write bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/table/50100; subscribers {1de0d88279f76ebc/4de250486fbeac0a896b90086d605de1f30fd0c42b94fc4b448cf55ac02eb395} read bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/table/50100. AL subscriber order is undefined — reads may see pre- or post-mutation state.",
+      "rootCause": "On event OnAfterAdjust of Codeunit \"InvMgr\", 2 subscribers write and read the same table, and AL does not define which of them runs first: HR in Codeunit \"InvReader\", HW in Codeunit \"InvWriter\". Inventory: written by HW in Codeunit \"InvWriter\" (modify); read by HR in Codeunit \"InvReader\".",
+      "severity": "low",
+      "confidence": {
+        "level": "likely",
+        "evidence": []
+      },
+      "primaryLocation": {
+        "sourceUnitId": "ws:src/SubReader.al",
+        "range": {
+          "startLine": 3,
+          "startColumn": 4,
+          "endLine": 8,
+          "endColumn": 8
+        },
+        "enclosingRoutineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
+        "syntaxKind": "procedure"
+      },
+      "evidencePath": [
+        {
+          "routineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/SubReader.al",
+            "range": {
+              "startLine": 3,
+              "startColumn": 4,
+              "endLine": 8,
+              "endColumn": 8
+            },
+            "enclosingRoutineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
+            "syntaxKind": "procedure"
+          },
+          "note": "HR in Codeunit \"InvReader\" reads Inventory"
+        },
+        {
+          "routineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/SubReader.al",
+            "range": {
+              "startLine": 7,
+              "startColumn": 11,
+              "endLine": 7,
+              "endColumn": 31
+            },
+            "enclosingRoutineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
+            "syntaxKind": "call_expression"
+          },
+          "note": "HR in Codeunit \"InvReader\": HR in Codeunit \"InvReader\" reads Inventory",
+          "operationId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff/op0"
+        },
+        {
+          "routineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/SubWriter.al",
+            "range": {
+              "startLine": 3,
+              "startColumn": 4,
+              "endLine": 7,
+              "endColumn": 8
+            },
+            "enclosingRoutineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019",
+            "syntaxKind": "procedure"
+          },
+          "note": "HW in Codeunit \"InvWriter\" writes Inventory (modify)"
+        },
+        {
+          "routineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/SubWriter.al",
+            "range": {
+              "startLine": 6,
+              "startColumn": 8,
+              "endLine": 6,
+              "endColumn": 24
+            },
+            "enclosingRoutineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019",
+            "syntaxKind": "call_expression"
+          },
+          "note": "HW in Codeunit \"InvWriter\": HW in Codeunit \"InvWriter\" modifies Inventory",
+          "operationId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019/op0"
+        }
+      ],
+      "affectedObjects": [],
+      "affectedTables": [
+        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Table:50100"
+      ],
+      "fixOptions": [
+        {
+          "description": "Make subscriber ordering explicit, or move the read into the writing subscriber.",
+          "safety": "medium"
+        }
+      ],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "fingerprint": "f7433c50ff2d4592",
+      "eventKind": "integration"
+    },
+    {
+      "detector": "d44-event-multi-subscriber-overlap",
+      "id": "d44-rw/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/Codeunit/50000/event/onafteradjust|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019",
+      "rootCauseKey": "d44-rw/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/Codeunit/50000/event/onafteradjust|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019",
+      "title": "Event subscriber reads a table that another subscriber writes",
+      "rootCause": "On event OnAfterAdjust of Codeunit \"InvMgr\", 2 subscribers write and read the same table, and AL does not define which of them runs first: HW in Codeunit \"InvWriter\", HR in Codeunit \"InvReader\". Inventory: written by HW in Codeunit \"InvWriter\" (modify); read by HR in Codeunit \"InvReader\".",
       "severity": "low",
       "confidence": {
         "level": "likely",
@@ -41,7 +145,23 @@
             "enclosingRoutineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019",
             "syntaxKind": "procedure"
           },
-          "note": "writes bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/table/50100"
+          "note": "HW in Codeunit \"InvWriter\" writes Inventory (modify)"
+        },
+        {
+          "routineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/SubWriter.al",
+            "range": {
+              "startLine": 6,
+              "startColumn": 8,
+              "endLine": 6,
+              "endColumn": 24
+            },
+            "enclosingRoutineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019",
+            "syntaxKind": "call_expression"
+          },
+          "note": "HW in Codeunit \"InvWriter\": HW in Codeunit \"InvWriter\" modifies Inventory",
+          "operationId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50001#db2f7657277cea6b37edaf5291907f053797801512d1c7785b79275a0494c019/op0"
         },
         {
           "routineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
@@ -56,7 +176,23 @@
             "enclosingRoutineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
             "syntaxKind": "procedure"
           },
-          "note": "reads bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/table/50100"
+          "note": "HR in Codeunit \"InvReader\" reads Inventory"
+        },
+        {
+          "routineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
+          "sourceAnchor": {
+            "sourceUnitId": "ws:src/SubReader.al",
+            "range": {
+              "startLine": 7,
+              "startColumn": 11,
+              "endLine": 7,
+              "endColumn": 31
+            },
+            "enclosingRoutineId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff",
+            "syntaxKind": "call_expression"
+          },
+          "note": "HR in Codeunit \"InvReader\": HR in Codeunit \"InvReader\" reads Inventory",
+          "operationId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:Codeunit:50002#cd5423a371900a70eacf7a6fe6aa5771386fad10ef81746b9f0dd61becbd43ff/op0"
         }
       ],
       "affectedObjects": [],
@@ -74,7 +210,7 @@
           "source": "tree-sitter"
         }
       ],
-      "fingerprint": "31594a6551eb90ee",
+      "fingerprint": "7c65eea9ada8f8a1",
       "eventKind": "integration"
     }
   ]

@@ -358,12 +358,6 @@
         },
         {
           "candidatesConsidered": 0,
-          "detector": "d44-event-multi-subscriber-overlap",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
           "detector": "d52-bulk-write-param-no-temp-guard",
           "findingsEmitted": 0,
           "skipped": {}
@@ -551,6 +545,12 @@
         {
           "candidatesConsidered": 0,
           "detector": "d43-event-ishandled-skip",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d44-event-multi-subscriber-overlap",
           "findingsEmitted": 0,
           "skipped": {}
         }
