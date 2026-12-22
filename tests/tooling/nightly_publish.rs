@@ -29,7 +29,9 @@ const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/nightly-publi
 ///   `fail-upload-after` (the Nth upload of a run fails; with --clobber after the delete),
 ///   `corrupt-upload` (uploads record a wrong digest), `draft-tags` (creating a draft makes the
 ///   tag, against the docs), `outside-move` (an outside writer moves the tag to that sha just
-///   before the script's PATCH of the ref).
+///   before the script's PATCH of the ref), `swap` (an outside writer replaces alsem-linux-x64
+///   in the published release right after the `notes` or the `tag` are written, or, `release`,
+///   puts another release on the tag after the notes).
 const GH_STUB: &str = r#"#!/bin/bash
 d=${STUB_GH_DIR:?}
 echo "gh $*" >> "$d/calls"
@@ -39,6 +41,10 @@ rel=$d/release.json tags=$d/tag-refs.json
 notfound() { echo '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 settag() { jq -n --arg s "$1" '[{ref: "refs/tags/nightly", object: {sha: $s, type: "commit"}}]' > "$tags"; }
 curtag() { jq -r '.[0].object.sha // ""' "$tags"; }
+swap() {
+    [ "$(cat "$d/swap" 2> /dev/null)" = "$1" ] || return 0
+    jq '(.assets[] | select(.name == "alsem-linux-x64")).digest = "sha256:other"' "$rel" > "$rel.t" && mv "$rel.t" "$rel"
+}
 # upload-check NAME RELFILE [clobber]: fail the upload on demand (with clobber, after the delete).
 upload_check() {
     local k; k=$(( $(cat "$d/uploads" 2> /dev/null || echo 0) + 1 )); echo "$k" > "$d/uploads"
@@ -97,6 +103,10 @@ if [ "$1" = api ]; then
                 [ "$(cat "$rel")" = null ] || exit 9
                 jq '.draft = false' "$f" > "$rel" && rm "$f"
                 [ -n "$(curtag)" ] || settag "$(jq -r .target_commitish "$rel")"
+            fi
+            if [ "$(field draft)" = false ]; then
+                swap notes
+                [ "$(cat "$d/swap" 2> /dev/null)" != release ] || { jq '.id = 999' "$rel" > "$rel.t" && mv "$rel.t" "$rel"; }
             fi ;;
         "POST repos/"*"/git/refs") [ "$(field ref)" = refs/tags/nightly ] || exit 9; settag "$(field sha)" ;;
         "PATCH repos/"*"/git/refs/tags/nightly")
@@ -107,7 +117,7 @@ if [ "$1" = api ]; then
                 echo '{"message":"Update is not a fast forward","status":"422"}'
                 echo "gh: Update is not a fast forward (HTTP 422)" >&2; exit 1
             fi
-            settag "$new" ;;
+            settag "$new"; swap tag ;;
         *) echo "stub gh: unknown api call: $method $path" >&2; exit 9 ;;
     esac
     exit 0
@@ -230,6 +240,7 @@ impl Stub {
             .env("STUB_GH_DIR", self.gh())
             .output()
             .unwrap();
+        std::fs::write(self.path("stdout"), &out.stdout).unwrap();
         (
             out.status.code(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -504,6 +515,51 @@ fn the_asset_set_is_verified_before_the_tag() {
             .any(|c| c.contains(PUBLISH) || c.contains("/git/refs")),
         "{w:?}"
     );
+}
+
+/// ⟨TLS-476⟩ An outside writer replaces an asset after the first check: before the tag moves,
+/// the tag stays where it was; after it, the run fails. Both name that file and no other, and
+/// the next run redoes the publish. Another release put on the tag is not ours, whatever it
+/// holds: all six are missing.
+#[test]
+fn an_asset_swapped_during_the_publish_fails_the_run() {
+    let one: &[&str] = &["alsem-linux-x64"];
+    for (swapped_after, tag, when, names) in [
+        ("notes", 'a', "before the tag moves: the release's", one),
+        ("tag", 'b', "after the tag moved: the release's", one),
+        (
+            "release",
+            'a',
+            "before the tag moves: the release's",
+            &NAMES[..],
+        ),
+    ] {
+        let s = Stub::new();
+        s.state(Some('a'), Some('a'));
+        s.compare('a', 'b', "ahead");
+        s.fail("swap", swapped_after);
+        let (code, err) = s.publish('b', &s.assets('b', None));
+        assert_eq!(code, Some(1), "{swapped_after}: {err}");
+        assert!(err.contains(when), "{swapped_after}: {err}");
+        for n in NAMES {
+            assert_eq!(
+                err.contains(n),
+                names.contains(&n),
+                "{swapped_after}: {err}"
+            );
+        }
+        // The failed run's log still says what was built.
+        let log = std::fs::read_to_string(s.path("stdout")).unwrap();
+        for n in NAMES {
+            assert!(log.contains(&format!("{n}\tsha256:")), "{log}");
+        }
+        assert_eq!(s.tag(), sha(tag), "{swapped_after}");
+        assert_eq!(s.pick_skips('b'), "false", "{swapped_after}");
+        s.heal("swap");
+        let (code, err) = s.publish('b', &s.assets('b', None));
+        assert_eq!(code, Some(0), "{swapped_after}: {err}");
+        assert_eq!(s.pick_skips('b'), "true", "{swapped_after}");
+    }
 }
 
 /// Signed or nothing: a Windows asset with no Authenticode certificate table stops the

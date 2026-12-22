@@ -31,6 +31,13 @@
 #  6. The tag, last, after the forward check once more: PATCH refs/tags/nightly with
 #     force=false (GitHub refuses unless it is a fast-forward, so an outside move in between
 #     is never overwritten) when it exists at another commit, POST it when missing.
+#  7. TLS-476: step 4's check again right before the tag moves and once more after it. Anyone
+#     with write access can replace an asset, or put another release on the tag, at any time,
+#     and GitHub has no lock for a release that is rebuilt in place. So these two read the
+#     release the download URL serves and want it to be this one. A mismatch before the tag
+#     moves stops the move; one after it fails the run. Either way the message names the
+#     files and nightly-pick redoes the publish. The digests are printed before the first
+#     upload check: this run's log is the record of what was built.
 # Forward only: when the tag exists at another commit, GET compare/<tag>...<SHA> must say
 # `ahead` (SHA descends from it); `behind`, `diverged`, a 404 or a failed call: exit 1, before
 # any write (the early refusal; step 6's force=false is the atomic one). A re-run of an old
@@ -137,8 +144,6 @@ else
     gh release upload nightly "${files[@]}" --repo "$repo" --clobber
 fi
 
-# Every asset in place (names, sizes, sha256), read by id, before the completion line and tag.
-get "releases/$id" "$tmp/release.json"
 marker="<!-- nightly-published: $sha" want=''
 for n in "${names[@]}"; do
     d=sha256:$(sha256sum < "$assets/$n" | cut -d' ' -f1)
@@ -147,10 +152,21 @@ for n in "${names[@]}"; do
 done
 marker+=" -->"
 want=$(sort <<< "${want%$'\n'}")
-have=$(jq -r 'if . == null then empty else .assets[] | "\(.name)\t\(.state)\t\(.size)\t\(.digest)" end' \
-    "$tmp/release.json" | sort)
-[ "$have" = "$want" ] || die 1 "the release's assets are not the six just uploaded:
-$have"
+echo "nightly-publish: built from $sha:"
+cut -f1,4 <<< "$want"
+# check_assets WHEN PATH: the release at PATH is ours and holds exactly the six (names, sizes, sha256).
+check_assets() {
+    local have
+    get "$2" "$tmp/release.json"
+    have=$(jq -r --argjson id "$id" 'if . == null or .id != $id then empty
+        else .assets[] | "\(.name)\t\(.state)\t\(.size)\t\(.digest)" end' "$tmp/release.json" | sort)
+    [ "$have" = "$want" ] || die 1 "$1: the release's assets are not the six just uploaded
+expected:
+$(comm -23 <(echo "$want") <(echo "$have"))
+found:
+$(comm -13 <(echo "$want") <(echo "$have"))"
+}
+check_assets "after the upload" "releases/$id"
 
 cp "$notes" "$tmp/notes.md"
 printf '\n%s\n' "$marker" >> "$tmp/notes.md"
@@ -160,9 +176,11 @@ gh api -X PATCH "repos/$repo/releases/$id" -F draft=false -F prerelease=true -f 
 # The tag, last. force=false: GitHub moves it only by a fast-forward.
 now=$(tag_sha)
 forward "$now"
+check_assets "before the tag moves" "releases/tags/nightly"
 if [ -z "$now" ]; then
     gh api -X POST "repos/$repo/git/refs" -f ref=refs/tags/nightly -f sha="$sha" > /dev/null
 elif [ "$now" != "$sha" ]; then
     gh api -X PATCH "repos/$repo/git/refs/tags/nightly" -f sha="$sha" -F force=false > /dev/null
 fi
+check_assets "after the tag moved" "releases/tags/nightly"
 echo "nightly-publish: nightly is ${sha:0:12}"
