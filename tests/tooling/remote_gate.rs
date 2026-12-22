@@ -32,7 +32,8 @@ git-receive-pack*)
     # TLS-322: PUSH_HOST limits PUSH_RC to one destination.
     if [ "${PUSH_RC:-0}" != 0 ] && [ "${PUSH_HOST:-$dest}" = "$dest" ]; then echo "ssh: connect to host stub port 22: Connection refused" >&2; exit "$PUSH_RC"; fi
     if [ -n "${PUSH_GARBAGE:-}" ]; then echo "not a pack line"; exit 0; fi
-    if [ -n "${PUSH_HANG:-}" ]; then exec sleep 30; fi
+    # TLS-394: its pid kept; it outlasts every wait of the tests.
+    if [ -n "${PUSH_HANG:-}" ]; then echo $$ >> "${QUEUE_PIDS:-/dev/null}"; exec sleep 90; fi
     exec git receive-pack "$BARE" ;;
 run-test\ *|run-task\ untimed\ *|run-task\ task\ *)
     set -- $cmd
@@ -1040,12 +1041,14 @@ fn remote_gate_time_cap_falls_back() {
 
     // ⟨r2 item 1⟩ The same deadline bounds the push: an ssh that hangs during it
     // ends within the cap plus the kill grace, then the local run.
+    let pids = f.root.join("push.pids");
     let t = std::time::Instant::now();
     let r = f.run(
         &["ci-steps", "test"],
         &[
             REMOTE,
             ("PUSH_HANG", "1"),
+            ("QUEUE_PIDS", pids.to_str().unwrap()),
             ("ALSEM_REMOTE_GATE_TIMEOUT_S", "2"),
         ],
     );
@@ -1062,6 +1065,20 @@ fn remote_gate_time_cap_falls_back() {
         "{}",
         r.text
     );
+    // ⟨TLS-394⟩ And the push's ssh is ended too (at most its 10 s kill grace later): it
+    // would hold the laptop's push lock. Break (run 2026-12-22, red as said): --ssh-rc's own
+    // `timeout` dropped -> red (the push's --foreground timeout ends git only).
+    let kept = std::fs::read_to_string(&pids).unwrap();
+    assert_eq!(kept.lines().count(), 1, "one hung ssh: {kept:?}");
+    let stat = format!("/proc/{}/stat", kept.trim());
+    let t = std::time::Instant::now();
+    while std::fs::read_to_string(&stat).is_ok_and(|s| !s.contains(") Z ")) {
+        assert!(
+            t.elapsed().as_secs() < 15,
+            "the push's ssh outlived the cap: {kept}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// ⟨r1 item 9⟩ What keeps the laptop from testing the claimed tree runs locally,
@@ -2166,6 +2183,45 @@ fn a_gate_queued_on_the_laptop_dies_with_its_process_group() {
         assert!(!text.contains("running locally"), "{step}: {text}");
         assert!(!text.contains("ci-steps: PASS"), "{step}: {text}");
     }
+    // ⟨TLS-394⟩ The same while the push hangs: git and its ssh die with the group too (they
+    // held the laptop's push lock until the cap). Break (run 2026-12-22, red as said): the push's
+    // `timeout` without --foreground -> red (git, its ssh and timeout are left).
+    let _ = std::fs::remove_file(&pids);
+    let mut child = f
+        .command(&["ci-steps", "test"], &[REMOTE, ("PUSH_HANG", "1")])
+        .env("QUEUE_PIDS", &pids)
+        .stdout(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pgid = child.id();
+    let start = Instant::now();
+    while !std::fs::read_to_string(&pids).is_ok_and(|p| !p.is_empty()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the push never hung"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let killed = crate::clean_env::command("kill")
+        .args(["-TERM", "--", &format!("-{pgid}")])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    child.wait().unwrap();
+    let start = Instant::now();
+    let mut left = leftovers(pgid);
+    while !left.is_empty() && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+        left = leftovers(pgid);
+    }
+    assert!(left.is_empty(), "the push left running: {left:#?}");
+    // A fallback would start at once; give it a moment to show.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        !f.root.join("local.log").exists(),
+        "a local run started after the kill"
+    );
 }
 
 /// ⟨TLS-374⟩ With FLOW_CARD set, remote-gate logs its gate run, and its wait in the gate
