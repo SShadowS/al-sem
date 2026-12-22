@@ -54,7 +54,7 @@ use crate::engine::l5::field_writers::field_key;
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, id_list,
 };
-use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats, NotReported};
 use crate::program::body::features::{
     FieldAccessKind, PAnchor, PCFNNode, PCallSite, PCallee, PLoop, PVarAssignment, PathHint,
 };
@@ -1985,6 +1985,17 @@ pub fn detect_d10_key_unknown(
     detect(resolved, ctx, KEY_UNKNOWN)
 }
 
+/// ENG-871: the run's line on what the default id left to the opt-in one.
+pub(crate) fn not_reported_line(left_out: &[NotReported]) -> String {
+    let n = left_out.len();
+    let s = if n == 1 { "" } else { "s" };
+    format!(
+        "{DETECTOR}: {n} write{s} to a loop's own record not reported, because the engine cannot see \
+         which key the loop walks: rows may be skipped or visited again there. --detector \
+         {KEY_UNKNOWN} lists them."
+    )
+}
+
 /// Both ids judge the same writes; each reports its own and counts the other's as a skip.
 fn detect(
     resolved: &Model,
@@ -1992,6 +2003,7 @@ fn detect(
     detector: &'static str,
 ) -> Result<DetectorOutput, DetectorError> {
     let mut skipped_other_id = 0u64;
+    let mut not_reported: Vec<NotReported> = Vec::new();
     let ws = &resolved.workspace;
     let fp_index = &ctx.fingerprint_index;
     let mut findings: Vec<Finding> = Vec::new();
@@ -2171,6 +2183,12 @@ fn detect(
             };
             if risk.order_unknown() != (detector == KEY_UNKNOWN) {
                 skipped_other_id += 1;
+                if detector == DETECTOR {
+                    not_reported.push(NotReported {
+                        routine_id: routine.id.clone(),
+                        opt_in: Some(KEY_UNKNOWN),
+                    });
+                }
                 continue;
             }
 
@@ -2264,6 +2282,7 @@ fn detect(
     stats.add_skip("tempRecord", skipped_temp_record);
     stats.add_skip("measuredSafe", skipped_measured_safe);
     stats.add_skip("deleteCodeUnread", skipped_delete_code_unread);
+    stats.not_reported = not_reported;
     Ok(DetectorOutput {
         findings,
         stats,

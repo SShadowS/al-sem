@@ -55,6 +55,21 @@ pub fn format_pr_summary(
     routines: &[crate::program::model::workspace::ModelRoutine],
     apps: &[App],
     focus_line: Option<&str>,
+    notes: &[String],
+) -> String {
+    let mut out = findings_summary(pairs, routines, apps, focus_line);
+    // ENG-871: what the run left out, under the findings or the "no findings" text.
+    for n in notes {
+        out.push_str(&format!("\n\n_{n}_"));
+    }
+    out
+}
+
+fn findings_summary(
+    pairs: &[(FindingSummary, &Finding)],
+    routines: &[crate::program::model::workspace::ModelRoutine],
+    apps: &[App],
+    focus_line: Option<&str>,
 ) -> String {
     let idx = AttributionIndex::build(routines, apps);
 
@@ -458,7 +473,7 @@ mod tests {
 
         // The format_pr_summary output must use the dep app label, NOT the primary app label
         let pairs: Vec<(FindingSummary, &Finding)> = vec![(summary, &finding)];
-        let md = format_pr_summary(&pairs, &routines, &apps, None);
+        let md = format_pr_summary(&pairs, &routines, &apps, None, &[]);
         assert!(
             md.contains("Dep/DepLib 1.0.0.0"),
             "F1: PR-summary must attribute the finding to the DEP app (raw primary_location):\n{md}"
@@ -503,7 +518,7 @@ mod tests {
             })
             .collect();
 
-        let md = format_pr_summary(&pairs, &routines, &apps, None);
+        let md = format_pr_summary(&pairs, &routines, &apps, None, &[]);
 
         // Exactly 10 "coverage:" lines (one per shown finding)
         let coverage_count = md.matches("  coverage:").count();
@@ -547,7 +562,7 @@ mod tests {
             Some(vec!["ExternalLib".to_string(), "OpaqueApp".to_string()]);
 
         let pairs: Vec<(FindingSummary, &Finding)> = vec![(summary, &finding)];
-        let md = format_pr_summary(&pairs, &routines, &apps, None);
+        let md = format_pr_summary(&pairs, &routines, &apps, None, &[]);
 
         assert!(
             md.contains("  coverage: partial — capped by: ExternalLib, OpaqueApp"),

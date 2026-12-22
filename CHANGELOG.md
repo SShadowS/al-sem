@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (ENG-871: `alsem analyze` says what d10 left to its opt-in id)
+
+- When `d10-self-modifying-loop` leaves writes to `d10-key-unknown`, which is not in the default
+  set, the run now says how many in one line, so that output without them does not look complete.
+  The count follows `--scope`. Nothing is said when none was left out or the opt-in id runs too.
+- The line is in every format: a diagnostic in JSON and in the plain terminal, a
+  `toolExecutionNotifications` note in SARIF, a line in HTML, the PR summary and `--group-by`. Exit
+  codes and findings do not change.
+
 ### Changed (TLS-454: privacy-scan reads file names and folders in text, and ratios as ratios)
 
 - `scripts/privacy-scan` judged a private path only as the path of an added file. It now refuses in

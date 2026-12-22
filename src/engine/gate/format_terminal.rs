@@ -451,12 +451,14 @@ pub fn group_findings(findings: &[FindingSummary], by: GroupBy) -> Vec<(String, 
 /// Returns the string WITHOUT trailing `\n`.
 ///
 /// `focus_line`: `--focus`'s statement after the groups, under "No findings in
-/// this view." when nothing is shown (ENG-168).
+/// this view." when nothing is shown (ENG-168). `notes`: the run's lines on what it left out
+/// (ENG-871), last, worded as [`format_terminal`] lists them.
 pub fn format_terminal_grouped(
     findings: &[FindingSummary],
     coverage: &AnalysisCoverage,
     by: GroupBy,
     focus_line: Option<&str>,
+    notes: &[String],
 ) -> String {
     let groups = group_findings(findings, by);
     let mut lines: Vec<String> = Vec::new();
@@ -489,6 +491,10 @@ pub fn format_terminal_grouped(
             lines.push("No findings in this view.".to_string());
         }
         lines.push(l.to_string());
+    }
+    if !notes.is_empty() {
+        lines.push(String::new());
+        lines.extend(notes.iter().map(|n| format!("  [info/detect] {n}")));
     }
 
     lines.join("\n")

@@ -990,7 +990,9 @@ fn analyze_view(
     run_diagnostics.extend(idx.fingerprints.unmapped().diagnostic());
     // ENG-541: counted before the filters, so `--min-severity` can't hide the findings and the line.
     let expected_temporary = crate::engine::l5::detectors::expected_temporary_note(&run.findings);
-    if let Some(message) = &expected_temporary {
+    // ENG-871: what the detectors left out. JSON and the plain terminal list it with the diagnostics,
+    // the other formats get it as notes.
+    for message in expected_temporary.iter().chain(&run.not_reported) {
         run_diagnostics.push(crate::engine::l5::registry::Diagnostic {
             severity: "info".to_string(),
             stage: "detect".to_string(),
@@ -1210,7 +1212,7 @@ fn analyze_view(
                 let summaries: Vec<_> = paired.iter().map(|(s, _)| s.clone()).collect();
                 let raws: Vec<&crate::engine::l5::finding::Finding> =
                     paired.iter().map(|(_, r)| *r).collect();
-                format_sarif(&summaries, &raws, version, focus_json)
+                format_sarif(&summaries, &raws, version, focus_json, &run.not_reported)
             }
             OutputFormat::PrSummary => {
                 let apps = read_workspace_apps(inputs);
@@ -1219,6 +1221,7 @@ fn analyze_view(
                     &resolved.workspace.routines,
                     &apps,
                     focus_line.as_deref(),
+                    &run.not_reported,
                 )
             }
             OutputFormat::Json => {
@@ -1255,7 +1258,7 @@ fn analyze_view(
                 let line = focus_line.as_deref();
                 if let Some(ref by_str) = args.group_by {
                     if let Some(by) = GroupBy::parse(by_str) {
-                        format_terminal_grouped(&summaries, &coverage, by, line)
+                        format_terminal_grouped(&summaries, &coverage, by, line, &run.not_reported)
                     } else {
                         // Invalid group_by — the CLI validates this, so treat as plain.
                         format_terminal(&summaries, &coverage, &run_diagnostics, line)
@@ -1272,6 +1275,7 @@ fn analyze_view(
                     coverage: &coverage,
                     primary_app,
                     focus_line: focus_line.as_deref(),
+                    notes: &run.not_reported,
                 })
             }
         }
@@ -1397,8 +1401,8 @@ pub(crate) fn empty_output_result(
     );
 
     let out = match args.format {
-        OutputFormat::Sarif => format_sarif(&[], &[], version, focus_json),
-        OutputFormat::PrSummary => format_pr_summary(&[], &[], &[], focus_line.as_deref()),
+        OutputFormat::Sarif => format_sarif(&[], &[], version, focus_json, &[]),
+        OutputFormat::PrSummary => format_pr_summary(&[], &[], &[], focus_line.as_deref(), &[]),
         OutputFormat::Json => {
             // Empty envelope: zero findings, zero stats, zero coverage — but the
             // real provider/index diagnostics (fail-closed reasons) are threaded.
@@ -1494,6 +1498,7 @@ pub(crate) fn empty_output_result(
                 coverage: &empty_coverage,
                 primary_app: primary_app.as_ref(),
                 focus_line: focus_line.as_deref(),
+                notes: &[],
             })
         }
     };
@@ -1808,6 +1813,7 @@ mod tests {
             scoped_out: vec![],
             diagnostics: vec![d("detect")],
             detector_stats: vec![],
+            not_reported: vec![],
             summarize_diagnostics: vec![d("summarize")],
             d1_cohort_index: None,
         };

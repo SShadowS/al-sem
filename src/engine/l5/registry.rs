@@ -208,6 +208,21 @@ pub struct DetectorStats {
     /// changes; read by [`RunOutput::ran_completely`] through
     /// [`Incomplete::Cut`]. Insert via [`DetectorStats::add_cut`].
     pub cuts: std::collections::BTreeMap<&'static str, u64>,
+    /// ENG-871: what the detector judged and left out of its findings, for the one line per run
+    /// that says so ([`not_reported_lines`], which takes them: empty in a [`RunOutput`]). Never
+    /// serialized; unlike `skipped`, the line follows `--scope`.
+    pub not_reported: Vec<NotReported>,
+}
+
+/// One thing a detector left out of its findings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotReported {
+    /// The routine it is in: `--scope primary` counts only the workspace's. What is left out must
+    /// lie in that routine's own source: the `dep:` location rule findings also have
+    /// (`in_primary_scope`) is not applied here.
+    pub routine_id: String,
+    /// The opt-in detector that reports it. When that one runs too, it is not left out.
+    pub opt_in: Option<&'static str>,
 }
 
 impl DetectorStats {
@@ -223,6 +238,7 @@ impl DetectorStats {
             findings_emitted,
             skipped: std::collections::BTreeMap::new(),
             cuts: std::collections::BTreeMap::new(),
+            not_reported: Vec::new(),
         }
     }
 
@@ -440,6 +456,9 @@ pub struct RunOutput {
     pub scoped_out: Vec<(String, String)>,
     pub diagnostics: Vec<Diagnostic>,
     pub detector_stats: Vec<DetectorStats>,
+    /// ENG-871: one line per detector that left something in the run's scope out of its findings
+    /// ([`not_reported_lines`]). `alsem analyze` shows them in every format; other commands do not.
+    pub not_reported: Vec<String>,
     /// The L4 "summarizeDiagnostics" source (TS-order slot 3 — see
     /// `gate/run.rs`'s `analyzer_diagnostics_of_run` doc) — presently just the
     /// JACOBI fixed-point cap-hit. Kept SEPARATE from `diagnostics` (the
@@ -807,8 +826,15 @@ pub(crate) fn finish_run(
 ) -> RunOutput {
     let summarize_diagnostics: Vec<Diagnostic> =
         summarize.iter().map(from_summarize_diagnostic).collect();
-    let (mut findings, mut diagnostics, detector_stats, d1_cohort_index) =
+    let (mut findings, mut diagnostics, mut detector_stats, d1_cohort_index) =
         run_each(resolved, ctx, detectors);
+    // A single-app model holds only the workspace's routines.
+    let not_reported = not_reported_lines(
+        resolved,
+        detectors,
+        &mut detector_stats,
+        cross.is_some() && scope_primary,
+    );
     let mut binding_note = note_binding_undecided(
         &resolved.workspace.routines,
         uncertainty_of(ctx.art),
@@ -850,9 +876,52 @@ pub(crate) fn finish_run(
         scoped_out,
         diagnostics,
         detector_stats,
+        not_reported,
         summarize_diagnostics,
         d1_cohort_index,
     }
+}
+
+/// ENG-871: takes every detector's [`NotReported`] records and makes one line per detector of those
+/// that count: not reported by an opt-in detector of this run, and, with `primary_only`, in a
+/// workspace routine (the role rule findings are scoped by). No line when none is left.
+fn not_reported_lines(
+    model: &Model,
+    detectors: &[Detector],
+    stats: &mut [DetectorStats],
+    primary_only: bool,
+) -> Vec<String> {
+    let mut taken: Vec<(&str, Vec<NotReported>)> = stats
+        .iter_mut()
+        .map(|s| (s.detector.as_str(), std::mem::take(&mut s.not_reported)))
+        .collect();
+    for (_, records) in &mut taken {
+        records.retain(|n| {
+            n.opt_in
+                .is_none_or(|id| detectors.iter().all(|d| d.name != id))
+        });
+    }
+    if primary_only && taken.iter().any(|(_, records)| !records.is_empty()) {
+        let primary: std::collections::HashSet<&str> = model
+            .workspace
+            .routines
+            .iter()
+            .filter(|r| model.routine_role(r) == crate::program::model::role::Role::Primary)
+            .map(|r| r.id.as_str())
+            .collect();
+        for (_, records) in &mut taken {
+            records.retain(|n| primary.contains(n.routine_id.as_str()));
+        }
+    }
+    taken
+        .iter()
+        .filter(|(_, records)| !records.is_empty())
+        // Each detector words its own line; one that has none yet is still counted.
+        .map(|(detector, records)| match *detector {
+            super::detectors::d10::DETECTOR => super::detectors::d10::not_reported_line(records),
+            _ => format!("{detector}: {} not reported", records.len()),
+        })
+        .collect()
 }
 
 /// CROSS-APP variant of `run_detectors`: build the cross-app context from the
@@ -1519,6 +1588,7 @@ mod tests {
             scoped_out: vec![],
             diagnostics,
             detector_stats: stats,
+            not_reported: vec![],
             summarize_diagnostics: vec![],
             d1_cohort_index: None,
         }
