@@ -166,7 +166,7 @@ impl Server {
         self.raw(text.as_bytes());
     }
 
-    fn raw(&mut self, bytes: &[u8]) {
+    pub(crate) fn raw(&mut self, bytes: &[u8]) {
         self.input.write_all(bytes).unwrap();
         self.input.flush().unwrap();
     }
@@ -180,7 +180,7 @@ impl Server {
     }
 
     /// The next message with an id (a response), keeping notifications.
-    fn response(&mut self) -> Value {
+    pub(crate) fn response(&mut self) -> Value {
         self.response_within(RESPONSE_DEADLINE, "next response")
     }
 

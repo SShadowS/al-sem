@@ -388,27 +388,28 @@ pub fn serve(
                     // A composite request (agent-tasks §4.7): its parts are
                     // queued one after the other from a coordinator thread;
                     // the reader loop reads on.
-                    ToolCall::Tests(call) => {
+                    // Impact (agent-tasks §8.4) is one too.
+                    call @ (ToolCall::Tests(_) | ToolCall::Impact(_)) => {
                         checkers.retain(|h| !h.is_finished());
-                        let pool2 = Arc::clone(&pool);
+                        let cancel = pool.register(&id);
+                        let (pool2, id2) = (Arc::clone(&pool), id.clone());
                         let spawned = std::thread::Builder::new()
-                            .name("alsem-tests".into())
-                            .spawn(move || pool2.run_tests(&id, &call));
+                            .name("alsem-composite".into())
+                            .spawn(move || match call {
+                                ToolCall::Tests(c) => pool2.run_tests(&id2, &c, &cancel),
+                                ToolCall::Impact(c) => pool2.run_impact(&id2, &c, &cancel),
+                                _ => unreachable!("a composite call"),
+                            });
                         match spawned {
                             Ok(h) => checkers.push(h),
-                            Err(e) => log(&format!("a tests call could not start: {e}")),
-                        }
-                    }
-                    // Impact (agent-tasks §8.4): a composite request too.
-                    ToolCall::Impact(call) => {
-                        checkers.retain(|h| !h.is_finished());
-                        let pool2 = Arc::clone(&pool);
-                        let spawned = std::thread::Builder::new()
-                            .name("alsem-impact".into())
-                            .spawn(move || pool2.run_impact(&id, &call));
-                        match spawned {
-                            Ok(h) => checkers.push(h),
-                            Err(e) => log(&format!("an impact call could not start: {e}")),
+                            Err(e) => {
+                                pool.unregister(&id);
+                                out.send(&error(
+                                    &id,
+                                    codes::INTERNAL_ERROR,
+                                    &format!("the call could not start: {e}"),
+                                ));
+                            }
                         }
                     }
                 }
