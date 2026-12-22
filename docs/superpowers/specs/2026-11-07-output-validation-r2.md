@@ -167,7 +167,7 @@ A check on real output: in every walk the population totals add up to the old an
   changed routines (or over a hub) whose up part exceeds 5% of the call. A multi-root
   performance check is part of that item. The state budget and partial-result guards stay.
 
-**Departure 5, reworded reason:** the RunTrigger guard is real (`CDODataDeleteHandler.Codeunit.al:137`),
+**Departure 5, reworded reason:** the RunTrigger guard is real (in the data delete codeunit),
 but it is not why there are no delete sites. Fable scanned the Base Application (8,073 files)
 and Business Foundation: no typed `Customer` `Delete`/`DeleteAll` site and no `Rec.Delete` in a
 Customer-sourced object. In the analyzed production program the only Customer deletes are page
@@ -630,8 +630,8 @@ again). One proof; W3 adds one for a table trigger reached by a record operation
 **Both.** Reopens r1 F56, F75. **Current:** `effects: may write <n> table (<n> owned by this app, 0 by
 dependencies)`. **New** (explain's formatter, r1 §9.1, reused; conditionality kept):
 ```
-effects: may write <setup table> (Modify at CDOSubscribers.Codeunit.al:<l>; the routine assigns "Azure Blob Folder", "Azure Blob Container Name", "Azure Blob Private Endpoint URL"); errors <n>
-  target company: not established by this analysis (ChangeCompany at CDOSubscribers.Codeunit.al:55)
+effects: may write <setup table> (Modify at <file>:<line>; the routine assigns "Azure Blob Folder", "Azure Blob Container Name", "Azure Blob Private Endpoint URL"); errors <n>
+  target company: not established by this analysis (ChangeCompany at <file>:<line>)
 ```
 n09 names its tables the same way. **Files:** `impact/render.rs` reads explain's
 tables-when-few, assignments and `change_company_sites` (`l5/explain.rs`), moved to one shared
@@ -662,7 +662,7 @@ record writes and the Validate is not counted there (break: sort key-relevant fi
 **Both.** Reopens r1 F77. Digest's engine does not load the sibling test app (c24 shows two
 engines), so `testStatus: "not loaded"` is true but leaves the agent stuck. **New:** the
 summary's `testScope` and the result index carry `next: {"tool": "alsem_tests", "arguments":
-{"files": ["src/Features/Email/Sending/CDOSendMailManagement.Codeunit.al"]}}`; human digest
+{"files": ["src/MyFolder/MyMailManagement.Codeunit.al"]}}`; human digest
 prints `tests: not analyzed here (test app "Continia Document Output 365 - Test" is not loaded in
 this engine) — alsem_tests {"files": […]} selects them`. The selection stays the tests tool's
 (r1 §9.5); astra accepts the handoff. **Files:** `l5/digest_cli.rs`, `result_index.rs`.
@@ -711,7 +711,7 @@ surface contract test (c21's shape carries `summary`).
 
 **Both.** Reopens r1 F42 (c15 part). **Current** c15: `"firstBlocker": {"detail": "coverage
 status: partial", "kind": "coverage-incomplete"}` while `blockedBy[1]` is the real site
-(`Provider.GetCache().GetSubscription … LicenseManagement.Codeunit.al:456`). c19: `blocked by:
+(a call chain in a dependency's license codeunit). c19: `blocked by:
 interface dispatch (open world) <n>, coverage incomplete 1`.
 **New:**
 - `coverage incomplete` is dropped from the blocker list and count **only when each of its
@@ -746,14 +746,14 @@ Management"::SalesInvHeaderOpenEMail (:51)` from explain's `calls_line`. Lands i
 
 | id | Call | Current | New |
 |---|---|---|---|
-| G16 | n01 | `answer: yes`; the one pathed witness is a dependency activation-wizard commit | `answer: yes — COMMIT at CDOLegacyeDocDispatcher.Codeunit.al:229 (condition not resolved), and <n> more`; workspace sites listed before dependency ones; a conditional first witness prints its condition (both) |
+| G16 | n01 | `answer: yes`; the one pathed witness is a dependency activation-wizard commit | `answer: yes — COMMIT at <file>:<line> (condition not resolved), and <n> more`; workspace sites listed before dependency ones; a conditional first witness prints its condition (both) |
 | G17 | n04 | `[ERROR_IMPLICIT] at …:50` | `Get (implicit error) at …:50 (in a loop)`, c27's form; the routine's own declaration, when it is one: `declared TryFunction; interception depends on how the caller invokes it` (an error still propagates when the caller ignores the Boolean result; nothing is printed when it is not a TryFunction); `whether a caller traps it: alsem_prove {"routine": …, "question": "callers-intercept-errors"}` (both). The rollback claim is declined (G57) |
 | G18 | c07 | `then the whole suite` | `then the whole suite: app "<test app>", <n> tests`; `tier: "dependency" gives the <n> tests' codeunit filter` (both) |
 | G19 | c04, c23 | c04 (`showSource: true`) ends after the header; c23 lacks the trigger's location and route | c04: `defined at …` and the excerpt of the root's first statements; c23: `defined at …:<l>` and `route: OnValidate → SetMergePDF → Modify (:467)` (astra; reopens r1 F48) |
-| G20 | c02 | blockers by count; the unrecognized guard is mid-text | the blockers that carry an action print first (r1 §7.5): `to narrow it: the guard at CDOEMailTemplateManagement.Codeunit.al:1433 is not recognized; a roots.config.json would name the background targets` (both) |
+| G20 | c02 | blockers by count; the unrecognized guard is mid-text | the blockers that carry an action print first (r1 §7.5): `to narrow it: the guard at <file>:<line> is not recognized; a roots.config.json would name the background targets` (both) |
 | G21 | c18 | `table: not resolved (RecordRef)` | `table: not resolved (RecordRef RecRef: opened from a variable)`, r1 §8.1's target-resolution words (astra) |
 | G22 | c30 | key-relevant uses without the key | `keys: PK "Code"; …` before the key-relevant line; `not searched: key and ordering uses in declarations (page SourceTableView, report DataItemTableView)` (astra) |
-| G23 | c10 | the field answer, then a whole OnValidate card; `at …:97: no rule`; `(kinds: RecordRef.Field by number, TransferFields copies): <n>`; `alsem_query_touches with table and field` | the field card only, with `field 60 declared at CDOSetup.Table.al:<l>`; the trigger as a follow-up call; per-kind counts (`RecordRef.Field by number <n>, TransferFields copies 0`); `no rule` replaced by what was checked, or dropped (the implementer finds what it reports); complete calls for both follow-ups (both) |
+| G23 | c10 | the field answer, then a whole OnValidate card; `at …:97: no rule`; `(kinds: RecordRef.Field by number, TransferFields copies): <n>`; `alsem_query_touches with table and field` | the field card only, with `field 60 declared at <file>:<line>`; the trigger as a follow-up call; per-kind counts (`RecordRef.Field by number <n>, TransferFields copies 0`); `no rule` replaced by what was checked, or dropped (the implementer finds what it reports); complete calls for both follow-ups (both) |
 | G60 | n07 | `tests: … not analyzed in this call — alsem_tests selects them` | the complete call: `alsem_tests {"routines": ["Table \"CDO Template Line Report\".\"Background FP PDF File Name\"::OnValidate"]}` (astra) |
 | G62 | n05 | the zero-operation answer does not say its scope | the scope clause says `record operations only; not page-context restrictions or non-record effects` (astra) |
 

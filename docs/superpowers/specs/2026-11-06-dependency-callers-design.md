@@ -142,9 +142,9 @@ where a reader judges each path.
 The report's hand-check row 10 blamed statement order (the call after the Commit). The d9 fix on
 master showed the growth (x3.6 routines) comes from new **callers** of `RunESealServiceSetup`:
 `EnableeDocsFeature` -> `CSC Feature Management.EnableFeature` (dependency) -> `OnAfterEnableFeature`
--> `CDO Core Event Handler::OnAfterEnableFeature` -> `OnAfterEnableCDOFeature`'s `case FeatureCode
-of … ESealFeatureCodeLbl: RunESealServiceSetup`. The feature code passed is
-`GetCDNeDocsFeatureCode()` (`exit(CDNEDocsFeatureCodeLbl)`), so the eSeal arm cannot run from there.
+-> `CDO Core Event Handler::OnAfterEnableFeature` -> a `case` on
+the feature code, whose eSeal arm runs `RunESealServiceSetup`. The feature code passed is another
+one (a procedure that returns another label), so the eSeal arm cannot run from there.
 This is the literal gap of §5, and it is why transaction spans must not read the relation before
 the event-binding milestone (§5.3).
 
@@ -693,7 +693,7 @@ The shapes are the proposal; the implementation's goldens hold the exact text. T
       "crossedEvent": true,
       "entersAt": "Codeunit CDO eDocs Sending Profile Subs::OnBeforeSendCustomer",
       "witness": [
-        {"kind": "call", "to": "Table Sales Invoice Header::SendRecords", "at": {"unit": "…/CDOUnhandledPostedSalesInv.Page.al", "line": 0}},
+        {"kind": "call", "to": "Table Sales Invoice Header::SendRecords", "at": {"unit": "…/MyInvoices.Page.al", "line": 0}},
         {"kind": "call", "to": "Table Document Sending Profile::SendCustomerRecords", "at": {"unit": "Base Application::…/DocumentSendingProfile.Table.al", "line": 0}},
         {"kind": "call", "to": "Table Document Sending Profile::Send", "at": {"…": ""}},
         {"kind": "call", "to": "Table Document Sending Profile::OnBeforeSend", "at": {"…": ""}},

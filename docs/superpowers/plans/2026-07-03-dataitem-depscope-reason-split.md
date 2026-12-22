@@ -88,7 +88,7 @@ reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured n
   `AccessNarrowedAmbiguous` (decide in review — it IS a candidate-set ambiguity where access can't legally pick); (3)
   `routine_is_collapse_marked` (`:375-377`) → NEW reason `AbiCollapsedOverload` (an ingestion-fidelity admission, not a
   candidate set); (4) the genuine `>1 visible same-arity distinct RoutineNodeIds` (`:380`) → stays `OverloadAmbiguous`
-  (the textbook case — verified live: `HttpMgt.DownloadFile(ReadStream, Url)` vs two real 2-arg source overloads).
+  (the textbook case — verified live: a call `Mgt.Fetch(InStr, Url)` vs two real 2-arg source overloads).
 - MemberNotFound conflates 2 shapes: (A) **object-not-found** (`resolve_object_run` `:1191-1202`; `resolve_member` Object
   arm `:1582-1586` — the receiver OBJECT is absent from the graph) → NEW reason(s): `ObjectNotInGraph`, and where the
   target names an app/page provably outside the declared snapshot (the CTS-CDN case — charter A1 open-world) →

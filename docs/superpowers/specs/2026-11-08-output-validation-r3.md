@@ -42,10 +42,9 @@ spec's E1/E2, astra's round-3 deferred engine items are called **D1–D3** here.
 
 **Problem.** The literal reach (`src/engine/l5/literal_reach.rs`) binds Boolean parameters and
 RecordRef tables, not Integer, Enum or Option values. n10: `DocSave` passes
-`OutputAction::SaveAsPDF` into `RunReportID`'s **Integer** parameter `OutputActionInt`; the
-labels are members of a **global Option variable** (`OutputAction: Option Print,EMailOpen,…,,,SaveAsPDF`,
-`CDOEMailHandler.Codeunit.al:26`), used as `case OutputActionInt of OutputAction::Print …`
-(:426) and `if OutputActionInt = OutputAction::SaveAsPDF` (:461). So n10 counts tables and
+an option label (`Act::Save`) into `RunReportID`'s **Integer** parameter (here `ActInt`); the
+labels are members of a **global Option variable** (as `Act: Option Print,Open,,,Save`),
+used as `case ActInt of Act::Print …` and `if ActInt = Act::Save`. So n10 counts tables and
 commit sites that only other branches reach, while its own detail says "no listed workspace
 route runs with these literal arguments".
 
@@ -90,10 +89,10 @@ extension member. One discrimination proof per rule.
 
 ### E2 — Within-routine values and publisher `var` parameters (fixes n01)
 
-**Problem.** After E1, n01's commit at `CDOMailManagement.Codeunit.al:123` still looks
-reachable: `UseSMTP` is reassigned (`if UseHandleDoc then UseSMTP := true`), passed `var` to
-the publisher `OnBeforeCreateAndSendMailV2`, and `IsEmailPreview := not UseSMTP` is derived.
-The witness condition "guarded-by-IsHandled" leaves out the real guards (`if IsEmailPreview`,
+**Problem.** After E1, n01's commit in Codeunit "CDO Mail Management" still looks
+reachable: a Boolean (`A`) is reassigned (`if B then A := true`), passed `var` to
+a publisher, and a second one is derived from it (`P := not A`).
+The witness condition "guarded-by-IsHandled" leaves out the real guards (`if P`,
 `if Modal`).
 
 **Flow rules.**

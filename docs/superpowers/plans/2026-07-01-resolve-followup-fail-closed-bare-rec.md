@@ -274,7 +274,7 @@ surfaced); Test `tests/r0-corpus/ws-bare-implicit-rec/` + no-CDO harness + CDO g
 - [ ] **Step 5: Run — pass** (ALL incl. negatives). CDO gate (WITH `CDO_WS`, single tests): `cdo_full_program_coverage_and_self_reported_metric`
   (record the ACTUAL rate drop from 2.81%) + `cdo_l3_semantic_audit_no_fresh_wrong` (`fresh_missing` — record the ACTUAL
   drop from 102; `genuine_wrong` MUST stay 0). Hand-adjudicate a SAMPLE across object kinds (incl. the report's `Page
-  6175272` bare `GetReportSelection()`→table 6175283). Report the measured delta — do NOT expect 82. Deterministic.
+  6175272` bare procedure call→table 6175283). Report the measured delta — do NOT expect 82. Deterministic.
 - [ ] **Step 6: rustfmt + clippy + (no-CDO) test + commit** — `feat(resolve): resolve bare implicit-Rec calls
   (resolve_bare Step 3, with-guarded + builtin-collision-fail-closed, visibility-scoped) (bare-implicit-rec)`.
 

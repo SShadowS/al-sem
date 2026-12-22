@@ -56,9 +56,8 @@
 > `genuine_wrong=0`). Two grounding reports (this session) — the first FALSIFIED the plan's original premise, the SECOND
 > time this class of lesson has struck (plan 9's "workspace absences" were a catalog gap; now):
 > **The "verified-real eCandidates absences" are NOT absences.** CDO's own workspace ships
-> `Al/Extensions/eCandidates/CDOConnecteCandidates.PageExt.al` (`pageextension 6175296 ... extends "CTS-CDN Connect
-> eCandidates"`) declaring ALL THREE missing members (`GetOutputProfile` :74, `OnlyCustomersAreHandled` :299,
-> `OnlyVendorsAreHandled` :310 — `internal`, same app as the caller = visible). The plan-8-era "verified absent" check
+> a page extension of the dependency's page "CTS-CDN Connect eCandidates"
+> declaring ALL the missing members (`internal`, same app as the caller = visible). The plan-8-era "verified absent" check
 > inspected only the BASE page inside the dependency `.app`. THE ENGINE GAP: `resolve_member`'s `ReceiverType::Object`
 > arm (`resolver.rs:1986-2091`) calls `resolve_in_object` directly — NO base∪extension merge. The Table analog exists
 > (`resolve_in_table_scope` `resolver.rs:954`, `table_extensions_of` `index.rs:515`); a PageExtension's routines are
@@ -91,9 +90,9 @@ applies to every CDO movement.
 - **T2 (the Page field + the collision):** (a) widen Step 3a's implicit-self gate (`receiver.rs:892-919`, currently
   Table|TableExtension) to Page|PageExtension via the EXISTING `implicit_rec_table_id` (`resolver.rs:1072-1087` — has
   the Page→source_table + PageExtension arms; used by resolve_bare Step 3 today); same with_state +
-  `table_scope_has_routine` guards; the known site: `"View (Blob)".CreateInStream(...)` on Page 6175411
-  (SourceTable field(28) Blob — verified). (b) the BuiltinPrecedenceCollision: bare `Run()` in a page action trigger
-  (`CDOEMailJobs.Page.al:125`) vs the SourceTable's own `procedure Run()` (`CDOEMailJob.Table.al:192`) — the
+  `table_scope_has_routine` guards; the known site: `"My Blob".CreateInStream(...)` on Page 6175411
+  (a Blob field of its SourceTable — verified). (b) the BuiltinPrecedenceCollision: bare `Run()` in a page action trigger
+  (the e-mail jobs page) vs the SourceTable's own `procedure Run()` — the
   PROBE-THEN-DECIDE guard fires because `run` is in PAGE_INSTANCE and in the 785-name GLOBAL_BUILTIN_METHODS union;
   but `Run`/`RunModal`-class names are INSTANCE methods (Codeunit/Page/Report), never bare-callable globals (the
   catalog's flat-union inheritance, not per-name verification — its own doc admits it). THE FIX IS GLOBAL (per the
@@ -108,7 +107,7 @@ applies to every CDO movement.
   contract = the inner-uniqueness rule; no recursion into pick_candidate) but BYPASS only the Primitive-decline
   (`receiver_from_routine_node`'s `receiver.rs:1838-1840` — args WANT primitives; keep the
   `abi_overload_collapsed`/`return_type_id` guards verbatim); WithState-gated; `var_passable:false`. Verified-real
-  yield: the `PrintPDFFile` sites (`Page 6175389:239/:252` — `DOTempBlob.ToBase64String()` → workspace
+  yield: the `PrintPDFFile` sites (`Page 6175389` — a member call on a table variable → workspace
   `Table 6175296` single-overload arity-0 returns Text → exact-eliminates the 2 Record-typed siblings). (b)
   Binary/Parenthesized bool typing: comparison/logical ops (`Eq,Ne,Lt,Le,Gt,Ge,And,Or,Xor,In`) are UNCONDITIONALLY
   Boolean in AL — type without operand inspection; arithmetic + `Other` decline; `Parenthesized` unwraps recursively.

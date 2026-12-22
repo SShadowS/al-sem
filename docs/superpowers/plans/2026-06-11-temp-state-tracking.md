@@ -311,7 +311,7 @@ The substitution table (RV-7), applied per-callsite to each inherited callee eff
 - Modify: `src/engine/l5/detectors/d1.rs` (gate the temp downgrade for CalcFields/SetAutoCalcFields)
 - Test: `tests/temp_state_calcfields.rs` (Create)
 
-- [ ] **Step 1: Write failing tests.** (a) **CalcFields-Blob-on-temp**: temp record, `CalcFields("File Blob")` where `"File Blob"` is a Blob field (`field_class == "Normal"`, `is_blob_like`) → MUST downgrade to info (in-memory). (b) **CalcFields-FlowField-on-temp**: temp record, `CalcFields("Amount")` where `"Amount"` is a `FlowField` → MUST keep firing at normal severity with the note "temporary record, but FlowField calculation queries the flow targets". (c) Unresolvable field arg on a temp CalcFields → keep firing (conservative).
+- [ ] **Step 1: Write failing tests.** (a) **CalcFields-Blob-on-temp**: temp record, `CalcFields("My Blob")` where `"My Blob"` is a Blob field (`field_class == "Normal"`, `is_blob_like`) → MUST downgrade to info (in-memory). (b) **CalcFields-FlowField-on-temp**: temp record, `CalcFields("Amount")` where `"Amount"` is a `FlowField` → MUST keep firing at normal severity with the note "temporary record, but FlowField calculation queries the flow targets". (c) Unresolvable field arg on a temp CalcFields → keep firing (conservative).
 
 - [ ] **Step 2: Run tests, verify fail.** Expected: FAIL (current d1 blanket-downgrades all temp ops including FlowField CalcFields).
 

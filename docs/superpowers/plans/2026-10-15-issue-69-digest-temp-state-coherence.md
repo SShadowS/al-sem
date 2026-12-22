@@ -739,7 +739,7 @@ No new source. This task produces evidence; it commits only `CHANGELOG.md` (meas
 
 - [ ] **Step 5: `temp-state-incoherent` count on CDO.** Run `alsem digest U:/Git/DO-cdo-baseline/Cloud --deterministic --format json --file <f> ...` over every `.al` file of the workspace in batches of 200 `--file` arguments (a driver script in the scratchpad, not committed). Count `entryDiagnostics` items with `kind == "temp-state-incoherent"` by `reason`, and the total DB_* effects checked. Target 0; explain every residual from source in the ledger.
 
-- [ ] **Step 6: Cost budget (D1.4), DO and CDO.** `release-fast` builds of `alsem` for B0 and branch. Per workspace (DO = `U:/Git/DO/Cloud` at one recorded SHA for both sides; CDO pinned), 3 runs each side of:
+- [ ] **Step 6: Cost budget (D1.4), DO and CDO.** `release-fast` builds of `alsem` for B0 and branch. Per workspace (DO = the day-to-day checkout at one recorded SHA for both sides; CDO pinned), 3 runs each side of:
   - `python scripts/peak_rss.py <alsem> analyze <ws>` → `elapsed_s`, `peak_rss_mb`;
   - the same with `ALSEM_CONES_CENSUS=1` once per side for the counters (branch: the `pd_solve` line; record `solve_bytes`);
   - the Step 5 digest batch driver under `peak_rss.py` (one batch run is the "digest probe").

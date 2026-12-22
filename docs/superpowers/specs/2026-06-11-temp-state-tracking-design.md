@@ -1,9 +1,9 @@
 # Temp-state tracking epoch — structural capture + substitution + path-time resolution — Design
 
 > **Context:** Real-world validation on a shipping AppSource app (Continia Document Output v29)
-> surfaced a false-positive class: a codeunit MEMBER variable `Files: Record "CDO File" temporary;`
+> surfaced a false-positive class: a codeunit MEMBER variable declared as a `temporary` record
 > was not recognized as temporary — d33 (unfiltered-bulk-write) fired **critical** on
-> `Files.DeleteAll()` (an in-memory buffer clear), and d1 stamped member-var ops
+> its `DeleteAll()` (an in-memory buffer clear), and d1 stamped member-var ops
 > "(temp state uncertain)". Root cause is a half-finished temp-state substrate: al-sem's
 > `TempState = Known(bool) | ParameterDependent(i) | Unknown` works for procedure locals and
 > parameters but leaks everywhere else. This epoch completes it. Scope chosen by the user:

@@ -94,18 +94,18 @@ reuse `classify_type_text`/`parsed_type_to_receiver`/the existing catalogs — z
   `classify_type_text(&field.type_text)` → `parsed_type_to_receiver` — zero new classification code (`"blob"→Framework(Blob)`,
   `"enum ..."→EnumType`, `"text"/"code"→Framework(Text)` all exist).
 - Enum chain base: `ReceiverType::EnumType` already dispatches `Ordinals/Names/AsInteger/FromInteger` via the Enum catalog
-  (`resolver.rs:1672-1682`); the multi-level `Rec."eSeal Service".Ordinals().Count()` needs ONE new mapping — EnumType as a
+  (`resolver.rs:1672-1682`); the multi-level `Rec."My Enum".Ordinals().Count()` needs ONE new mapping — EnumType as a
   chain BASE: `Ordinals()`/`Names()` → `Framework(List)` (LIST already has `count`, `member_catalog.rs:180-184`).
 - **T4 (the bare form):** bare `"Field".X()` inside a Table/TableExtension routine (no dot in `receiver_text` → lands
   `UntrackedReceiver` today). Recognize a QUOTED identifier receiver in Table/TableExt scope as an implicit-Rec field
   (mirror the bare-call Step-3 implicit-Rec precedent) → the same field-index typing. Measured population: nearly all
-  Blob, one kind Text[250] `.Trim()`, after excluding the report-dataitem-named Record vars (`"Sales Header Filter".GetView()`
+  Blob, one kind Text[250] `.Trim()`, after excluding the report-dataitem-named Record vars (`"My Dataitem".GetView()`
   — a quoted DATAITEM name is a Record VAR, not a field). **PRECEDENCE (round-1 critical, one rule):** the existing
   var/param/global/dataitem lookup runs FIRST and WINS (AL scoping — vars shadow fields); the field lookup fires ONLY on a
   var-lookup miss; on any collision/uncertainty → the non-field binding or `Unknown`, NEVER prefer the field. Quoted-only
   is deliberate fail-closed UNDERCOVERAGE (unquoted field receivers `MyBlob.CreateInStream()` are legal AL — deferred,
   documented; T3's explicit `Rec.Field` arm handles both quoted and unquoted since `Rec.` disambiguates).
-- Fixtures ground truth: `Rec."Error Message".X()` Blob, `Rec."File Blob"`, `Rec."eSeal Service".Ordinals().Count()`
+- Fixtures ground truth: `Rec."Error Message".X()` Blob, `Rec."File Blob"`, `Rec."My Enum".Ordinals().Count()`
   (Enum, multi-level), `"File Blob".CreateInStream(...)` bare (the most common), etc.
 
 **Gates:** `cdo_full_program_coverage_and_self_reported_metric` (ceilings 0.01751 / 317);
@@ -260,7 +260,7 @@ Test unit + probe `.app` + CDO gates.
 - [ ] **Step 1: Write failing + negative fixtures.** POSITIVES: (a) inside a Table's procedure, `"File Blob".CreateInStream(S)`
   → the implicit-Rec field types Framework(Blob) → resolves; (b) same inside a TableExtension procedure (the base+own field
   surface). NEGATIVES (→ `Unknown` or the correct non-field binding): (c) a quoted RECORD VAR / report-dataitem name used as
-  a receiver (`"Sales Header Filter".GetView()`) — the VAR binding wins (AL scoping: locals/params/globals/dataitems shadow
+  a receiver (`"My Dataitem".GetView()`) — the VAR binding wins (AL scoping: locals/params/globals/dataitems shadow
   fields) — assert it still resolves AS A VAR, never as a field; (d) a quoted name matching BOTH a var and a field → the var
   wins (precedence pinned); (e) quoted-field receiver in a NON-Table/TableExt object (no implicit Rec) → `Unknown`; (f) an
   unknown quoted name → `Unknown`.
