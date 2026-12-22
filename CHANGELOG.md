@@ -213,12 +213,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calls. `SetCurrentKey` alone does not make it known: it keeps the direction the caller set.
 - One literal `Next(-1)` in the loop is read as walking the other way, unless code that the
   record's own writes run may turn the order round.
-- **Confirmed on Linux, Windows pending** (BC 28.4 container, server 28.0.54946): `Reset` gives
+- **Confirmed on Linux and Windows** (server 28.0.54946): `Reset` gives
   the primary key in ascending order, also after `SetCurrentKey` and `Ascending(false)`;
   `SetCurrentKey` keeps an earlier `Ascending(false)`; a procedure given the record by `var`, a
   procedure of the same codeunit with no argument, and a single-instance codeunit's subscriber to
-  another table's `Modify` each change the order the loop then walks. ENG-870 compares them with
-  a Windows run.
+  another table's `Modify` each change the order the loop then walks.
 - On its own this mostly gives more exact reasons. Measured on a private workspace (two workspaces),
   both scopes: no finding is added or removed, and every other detector is identical. The loops
   there that set their own order also run code the engine does not see (calls made by dependency
