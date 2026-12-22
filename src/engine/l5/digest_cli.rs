@@ -7765,6 +7765,7 @@ mod tests {
     fn tx_context_reads_the_writes_pending_at_the_commit() {
         let span = |op: &str, pending: &[&str], unordered: &[&str]| TransactionSpan {
             seed_kind: SeedKind::ExplicitCommit,
+            seed_commit: crate::engine::l5::commit_scope::N,
             commit_operation_id: op.to_string(),
             seed_callsite_id: None,
             commit_routine_id: "r".to_string(),

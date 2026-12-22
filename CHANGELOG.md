@@ -17,6 +17,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The pre-submit record names the phase, a full gate's record too. `scripts/land` does not
   ask for it.
 
+### Fixed (ENG-841: a write before an `exit` no longer reads as error-only because the arm ends in a raise)
+
+- In `if B then begin Modify(); if D then exit; Delete(); Error('x'); end`, every run into the
+  arm leaves the routine, but the run through the `exit` leaves it normally. The whole arm read
+  as "always raises", so `Modify()` counted as error-only, and findings on it could be hidden.
+- Now only what runs on the way to the raise is error-only: here `Delete()`. In
+  `if D then exit else Modify(); Error('x')` that is the `Modify()` too. The same after a
+  `break` or `continue` in a loop arm (ENG-831), which may still `exit` before it raises.
+- An operation before the `exit` still pairs with the raise after it, so a web request
+  followed by an error is reported as before.
+- No finding and no fingerprint moved on the live private workspace or the pinned baseline
+  workspace, at either scope.
+- `alsem impact` summaries: schema 25. Code that no run reaches in such an arm no longer
+  counts.
+
 ### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
 
 - land listed each branch's changed files through a process substitution and then ran
@@ -144,6 +159,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   red at its time cap. After a failed dispatch call it first looks for 30 s, because GitHub can
   start the run and its answer be lost. When it ends without its run it looks once more, and
   cancels the run if it is there by then.
+
+### Fixed (ENG-854: d8 and d9 no longer read a Commit that `[CommitBehavior]` stops as one that commits)
+
+- Under `CommitBehavior::Ignore` a `Commit()` does nothing, and under `CommitBehavior::Error` it
+  raises an error. The declaration may stand on the routine itself or on one that calls it. d8
+  ("Commit inside a posting transaction span", high severity) and d9 (transaction span summary)
+  did not read it.
+- **A Commit that never commits is no longer reported.** That is one whose routine surely
+  declares Ignore or Error, or one where every route into its routine passes such a declaration.
+  The second needs every caller to be known: a `local` procedure, with no caller in dependency
+  code and no call that al-sem could not resolve.
+- **A Commit that may be stopped is still reported, in doubt.** al-sem reads an `#if` attribute,
+  the object's `InherentCommitBehavior`, and a resolved route from a declaring routine beside
+  others as "may" (a call it could not resolve adds no doubt: the route d8 names is a resolved
+  one). d8 then
+  says `possible` instead of `likely`, d9 starts with "Where this Commit commits, ...", and both
+  say that al-sem cannot rule out that the Commit runs under that behavior. Severity and
+  fingerprints do not change.
+- **The writes named are those the Commit can commit.** A caller whose every route is under
+  Ignore or Error is left out of the Commit's span: d8 does not name it as the posting routine,
+  and d9 and digest's transaction context do not count its writes. A caller above an object run
+  stays, because the behavior only may follow into the started object.
+- **d50 (ENG-850) is stricter in one case.** It took a `local` procedure's callers as all known
+  even when a call al-sem could not resolve might be another one. Such a call now counts.
 
 ### Fixed (TLS-457: every `scripts/land --gh-ci` landing failed on a skipped CI job)
 
@@ -37911,9 +37950,8 @@ PROCEED with postcard** — worst round **110.2 ms** in a logged 36-round sample
 artifact; range 66.2–110.2 ms, median 85.0, mean 83.8) against a ~200 ms proceed line and
 ~600 ms switch line, to save a **measured 1,204–1,336 ms on the same corpus**. The shared
 string-table alternative stays in reserve. Ledger:
-`docs/2026-08-07-dep-pack-gate-measurement.md`; raw stdout of all six runs:
-`docs/measurements/2026-08-07-dep-pack-gate-runs.log`, from which every timing in the
-ledger is transcribed.
+`docs/2026-08-07-dep-pack-gate-measurement.md`; its timings are transcribed from the raw
+stdout of all six runs, kept outside the repository.
 
 **110.2 ms is a sample maximum on a shared machine, not a bound — treat it as ±20 %.** An
 independent reviewer re-running the prior commit's binary on the same workspace got a
