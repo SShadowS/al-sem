@@ -29,10 +29,10 @@
 //! ## No caps
 //!
 //! The unscoped up-query (`--table T` with no `--from`) is workspace-global and
-//! its DO median answer is 377 routines. This surface makes that VISIBLE by
+//! its DO median answer is 10% of the routines. This surface makes that VISIBLE by
 //! reporting `routineCount` before the list — it does **not** truncate the
 //! list. Capping/sampling was explicitly rejected for this engine in a prior
-//! arc; a count that says "377" and a complete list is honest, a silently
+//! arc; the full count and a complete list is honest, a silently
 //! elided list is not.
 
 use al_syntax::IdentifierFoldExt;

@@ -1138,10 +1138,7 @@ mod tests {
              equal the fresh parse, no round-trip failure",
             units.len()
         );
-        assert!(
-            files > 10_000,
-            "precondition: CDO's ~10,900 dependency files"
-        );
+        assert!(files > 10_000, "precondition: the dependency files");
     }
 
     /// The CDO set encoded in two thread orders (forward and reversed `par_iter`) gives the

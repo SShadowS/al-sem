@@ -1327,7 +1327,7 @@ fn collect_enum_values(node: RawNode, source: &str, out: &mut Vec<crate::ir::Enu
 /// non-ASCII char onto ASCII and every char to one char, so that name's own text is
 /// `runobject` in some ASCII case, and it lies inside the property and every node above
 /// it. Every other subtree holds no such property. Most objects hold none at all (on
-/// CDO's dependencies 895 of 10,881 files say `runobject`). The full walk was ~1.7 % of
+/// CDO's dependencies 8.2 % of the files say `runobject`). The full walk was ~1.7 % of
 /// a cache-off one-shot `analyze` on CDO.
 fn collect_run_objects(node: RawNode, source: &str, out: &mut Vec<String>) {
     const NAME: &str = "runobject";
@@ -5693,7 +5693,7 @@ fn preproc_ranges(root: RawNode, source: &str) -> Vec<(usize, usize)> {
 /// condition expressions inside them, the wrappers and split constructs around them,
 /// and the scanner's split `begin`/`end` tokens, which it emits only before such a
 /// directive. So a source without one has no build-varying node (ENG-119: on CDO's
-/// dependencies 2,587 of 10,881 files hold a `#`, 860 of them such a directive). A file
+/// dependencies 23.8 % of the files hold a `#`, 7.9 % such a directive). A file
 /// with parse errors never reads the ranges (`PREPROC_WALK`).
 fn has_conditional_directive(source: &str) -> bool {
     let bytes = source.as_bytes();
@@ -8832,7 +8832,7 @@ codeunit 50104 T
         assert_eq!(at(4, "InY"), s(&[("Y", true)]));
         assert_eq!(at(4, "InNotY"), s(&[("Y", false)]));
         // A `case` split across `#if` arms: an arm's own branch carries the arm's
-        // symbols, the shared branch none (CDO `CDOEMail.Codeunit.al:241`).
+        // symbols, the shared branch none (as in `Codeunit "CDO E-Mail"`).
         let case_branches = |r: usize, name: &str| -> Vec<(String, bool)> {
             let StmtKind::Case { branches, .. } = &af
                 .ir

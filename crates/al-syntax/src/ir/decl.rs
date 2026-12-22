@@ -815,9 +815,9 @@ pub struct RoutineDecl {
     /// non-Report/ReportExtension object (they never contain a `dataset` section).
     /// Always `false` when `enclosing_member` is not itself a `modify_modification`.
     pub in_dataset_modify_context: bool,
-    /// The fields few routines set, in one box (ENG-102: on CDO 3,705 of 121,107
-    /// routines have a return name, 3,002 a dataitem table, 1,335 build conditions and
-    /// 14,599 a doc; inline they cost 96 B on every routine). `None` when none is
+    /// The fields few routines set, in one box (ENG-102: on the pinned baseline 3.1 % of the
+    /// routines have a return name, 2.5 % a dataitem table, 1.1 % build conditions and
+    /// 12.1 % a doc; inline they cost 96 B on every routine). `None` when none is
     /// set. Read through [`Self::return_name`], [`Self::dataitem_source_table`],
     /// [`Self::preproc_context`] and [`Self::doc`].
     pub rare: Option<Box<RoutineRare>>,

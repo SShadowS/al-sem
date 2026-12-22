@@ -244,7 +244,7 @@ fn a_rejected_hunk_header_unmaps_the_file() {
 
 /// A commit that adds a byte-order mark: the diff's new line 1 carries it,
 /// the analyzed text has it stripped. That is no mismatch, and the line is
-/// the object header (found on CDO: 54 files read as mismatched before).
+/// the object header (found on CDO, where such files read as mismatched before).
 ///
 /// DISCRIMINATION (2026-11-05): comparing without stripping the mark
 /// reports `Mismatch { line: 1, .. }`: fails; restored, passes.

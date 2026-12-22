@@ -2339,7 +2339,7 @@ fn writes_arguments(cs: &PCallSite) -> bool {
 /// methods, which cannot rebind a RecordRef or Variant passed to them (the
 /// object's triggers get their own record); [`RecRefFlow::new`] reads them as
 /// builtins. Losing that cost Continia DO's `IssueReminder` most of its
-/// literal pruning (`explain`: 418 tables written instead of 198).
+/// literal pruning (`explain`: x2.1 as many tables written).
 /// (`Report.Run(Id)` and `Xmlport.Import(…)`, object runs from the start,
 /// keep their own reading.)
 fn is_platform_run_site(cs: &PCallSite) -> bool {

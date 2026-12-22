@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-469: package tests that run everywhere)
+
+- Eight unit tests of the package reader and the dependency resolver needed files that exist on one
+  machine only, and passed without checking anything elsewhere. Two tests on crafted packages replace
+  them: object names, event kinds and a signature from a whole package, and the choice of the highest
+  compatible package for a declared dependency. Comments in `src/` and `crates/` were reworded.
+
 ### Fixed (ENG-865: code after a `case` whose every branch leaves is unreachable)
 
 - After `case N of 0: exit; else exit; end;` nothing runs, but the code there read as

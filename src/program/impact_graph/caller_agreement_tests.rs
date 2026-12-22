@@ -7,8 +7,8 @@
 //! code-call sites ([`super::CodeCalls`]); the second adds the routines that
 //! open a page whose user-started triggers (an action) reach the root; a part
 //! runs with its page, in both (ENG-828).
-//! Measured on CDO 2026-11-05 (`WaitForMailLimit`): solve 964 local callers,
-//! R0 1,030, R0 over code-call sites 964, the same set.
+//! Measured on CDO 2026-11-05 (`WaitForMailLimit`): R0 finds x1.07 the local
+//! callers solve does, R0 over code-call sites the same set as solve.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;

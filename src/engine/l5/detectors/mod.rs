@@ -3092,8 +3092,8 @@ pub fn opt_in_detectors() -> Vec<Detector> {
         },
         // d17: OPT-IN since engine-switch S8.5 (min-version-drift). It knows the
         // resolved version, not the MinVersion symbols, so it cannot tell whether
-        // a called API is missing at MinVersion: 10 of 10 cross-app findings on
-        // CDO/DO were false (8 build drift, now ignored; 2 calls that exist at
+        // a called API is missing at MinVersion: all cross-app findings on
+        // CDO/DO were false (80 % build drift, now ignored; the rest calls that exist at
         // MinVersion). Wake: a MinVersion symbol package to compare against.
         Detector {
             name: d17::DETECTOR.to_string(),

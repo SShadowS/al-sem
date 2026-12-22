@@ -27,7 +27,7 @@ dedupe/duplicate cardinality for `ResolveIndex::field_in_table`) and `src/progra
 
 ## Real CDO source grounding (exhaustive grep, not a sample)
 
-Grepped `CDO_WS` (`U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`) on 2026-07-02:
+Grepped `CDO_WS` (then a second private workspace) on 2026-07-02:
 
 | Fixture | Real CDO site |
 |---|---|
@@ -38,9 +38,9 @@ Grepped `CDO_WS` (`U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`) on 2026-
 | (d) ABI-tier field | `Table 6175273`/`Table 6175301`/`Table 6175329` above are all EmbeddedSource-tier in CDO's own deps (per the CDO harness's own ABI-coverage note in `tests/program_resolve_harness.rs`), so CDO itself does not exercise the ABI-tier field path — covered by the dedicated unit test instead (see item 1 above) |
 
 Both real Blob sites (`Table 6175273`, `Table 6175301`) and the one real multi-level Enum chain
-(`Page 6175455`) are exactly the 3 real CDO `CompoundReceiver` sites this task's `unknown` ceiling
-delta accounts for (a fourth `HasValue()` call on the SAME `"Error Message"` field at
-`Table 6175273` line 1072 is a second edge off the SAME chain-typed receiver, not a new distinct site).
+(`Page 6175455`) are exactly the real CDO `CompoundReceiver` sites this task's `unknown` ceiling
+delta accounts for (one more `HasValue()` call on the SAME `"Error Message"` field in
+`Table 6175273` is a second edge off the SAME chain-typed receiver, not a new distinct site).
 
 ## Negative fixtures — not CDO-grounded, engine-invariant proofs
 

@@ -2295,8 +2295,8 @@ pub(crate) static NO_BARE_GLOBAL_FORM: phf::Set<&'static str> = phf_set! {
 /// "global or page-intrinsic" reading AT ALL, so there is no collision to
 /// detect: the table-scope candidate simply wins (Step 3's caller returns
 /// its routes directly, never reaching this guard's `Unknown` branch). This
-/// is the fix for the real CDO site (`CDOEMailJobs.Page.al:125`'s bare
-/// `Run()` vs `CDOEMailJob.Table.al:192`'s `procedure Run()`): `run` ∈
+/// is the fix for the real CDO site (`Page "CDO E-Mail Jobs"`'s bare
+/// `Run()` vs `Table "CDO E-Mail Job"`'s `procedure Run()`): `run` ∈
 /// `PAGE_INSTANCE` ∧ ∈ `GLOBAL_BUILTIN_METHODS`, but is compiler-grounded to
 /// have NO bare form anywhere — the table's own procedure was always the
 /// only real candidate.
@@ -4994,7 +4994,7 @@ fn object_instance_framework_kind(kind: ObjectKind) -> Option<FrameworkKind> {
         ObjectKind::Report => Some(FrameworkKind::ReportInstance),
         // A `V: Query "Name"` variable's members (`Open`/`Read`/`Close`/...)
         // unconditionally exist on every Query object. Added 2026-09-13 after
-        // 3 CDO sites resolved their RECEIVER to a workspace Query object and
+        // a few CDO sites resolved their RECEIVER to a workspace Query object and
         // then found no catalog to look the member up in — see
         // `member_catalog::ENTRY_DISPATCH_BUILTIN_IDS`'s doc for why the
         // ENTRY-DISPATCH exclusion was never a reason to withhold the catalog.
@@ -5019,8 +5019,8 @@ fn object_instance_framework_kind(kind: ObjectKind) -> Option<FrameworkKind> {
 /// argument types (`RunModal()`, `SaveAsPdf()`, etc. are accepted with zero
 /// arity/type checking too), so the exclusion was withholding a `Catalog` edge
 /// for a member that unconditionally EXISTS on every Page/Report object,
-/// regardless of its source table. All 18 real-world CDO sites hitting this
-/// exclusion (13 workspace-tier + 5 embedded-tier, all `SetTableView`/
+/// regardless of its source table. All real-world CDO sites hitting this
+/// exclusion (workspace-tier and embedded-tier, all `SetTableView`/
 /// `SetRecord`/`GetRecord` calls on ordinary declared Page/Report variables)
 /// confirm this: L3's own `PAGE_INSTANCE`/`REPORT_INSTANCE` catalogs
 /// (`engine::l3::member_builtins.rs:731-786`) already list every one of these
@@ -6489,7 +6489,7 @@ codeunit 50101 "CallerCU"
     // of compiler-grounded instance-only names (`INSTANCE_ONLY_NEVER_BARE`)
     // from the bare-call builtin candidate set — both the Step 3 collision
     // guard and the Step 4 plain catalog fallback. Real site:
-    // `CDOEMailJobs.Page.al:125`'s bare `Run()` vs `CDOEMailJob.Table.al:192`'s
+    // `Page "CDO E-Mail Jobs"`'s bare `Run()` vs `Table "CDO E-Mail Job"`'s
     // `procedure Run()`.
     // -----------------------------------------------------------------------
 
@@ -14291,13 +14291,13 @@ pageextension 53921 "ProtXBaseExt" extends ProtXBase
     // merge into base-Page member resolution. `ReceiverType::Object{kind:
     // Page}` must reach a method declared ONLY in a closure-visible
     // PageExtension, not just the base page's own procedures — the CDO
-    // grounding's 7 `eCandidates` sites (`GetOutputProfile`/
+    // grounding's `eCandidates` sites (`GetOutputProfile`/
     // `OnlyVendorsAreHandled`/`OnlyCustomersAreHandled`, all `internal`,
     // same-app). See `resolve_in_page_scope`'s doc for the full design.
     // -----------------------------------------------------------------------
 
     // (T1-pos-1) base-Page receiver, PageExtension-declared `internal`
-    // procedure, same app — must resolve to Source (the 7 sites' exact shape).
+    // procedure, same app — must resolve to Source (those sites' exact shape).
     #[test]
     fn resolve_member_object_page_merge_same_app_internal_extension_resolves_to_source() {
         use crate::program::resolve::receiver::ReceiverType;

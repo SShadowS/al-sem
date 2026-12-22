@@ -8,7 +8,7 @@ compile/diagnostic run, cross-checked against this project's own SymbolReference
 `tools/gen-al-builtins/out/member_builtins.json` (AL extension `ms-dynamics-smb.al-18.0.2293710`).
 The `cdo_l3_semantic_audit_no_fresh_wrong` gate (`genuine_wrong == 0`) is the regression backstop;
 this document is the intended CORRECTNESS proof artifact, reinforced by an EXHAUSTIVE grep against
-the real CDO workspace (`U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`) for every fixture.
+a real CDO workspace (a second private workspace) for every fixture.
 
 ## What this fixture covers
 

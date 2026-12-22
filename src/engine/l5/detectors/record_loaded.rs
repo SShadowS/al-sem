@@ -2,7 +2,7 @@
 //! record operation's record need a load of its own in this routine?". The two detectors had their
 //! own copies of the skips and drifted: d21 never got d11's caller-owned `Rec` skip (#299), so on
 //! CDO its default-scope findings were mostly the implicit `Rec` of a table procedure (the caller's
-//! record) -- 16 of 22 sampled `CalcFields` findings.
+//! record) -- 73 % of the sampled `CalcFields` findings.
 //!
 //! The answer, checked in this order (the last two only for operations that would otherwise be
 //! reported, so their counters mean what they say):

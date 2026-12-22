@@ -171,8 +171,8 @@ pub struct TreeDemand {
     /// roots ([`EffectsStream`]): the view keeps the tree and the job reads
     /// each batch's effects in turn, so no more than one batch's witnesses
     /// is alive at once. A read over hundreds of roots held every root's
-    /// witnesses (5.6-7.9 MiB each on CDO: an impact over a 94-file range,
-    /// 699 roots, peaked at 4.1 GB). `None`: the read runs in `prepare` and
+    /// witnesses (5.6-7.9 MiB each on CDO: an impact over a large commit
+    /// range peaked at 4.1 GB). `None`: the read runs in `prepare` and
     /// the job takes its effects whole.
     pub stream: Option<usize>,
 }
