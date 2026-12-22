@@ -16,9 +16,8 @@ PACK_BENCH_WS=<bc-workspace-root> \
 The bench exits non-zero when `PACK_BENCH_WS` is unset rather than silently passing, so
 a missing workspace cannot read as a green run.
 
-**Every timing in this document is transcribed from a committed artifact:**
-`docs/measurements/2026-08-07-dep-pack-gate-runs.log`, the raw stdout of six consecutive
-runs of the committed bench. Nothing below is quoted from an unretained run.
+**Every timing in this document is transcribed from one log**, the raw stdout of six
+consecutive runs of the committed bench. The log is kept outside the repository. Nothing below is quoted from an unretained run.
 
 ## Verdict: **PROCEED with postcard**
 
@@ -185,10 +184,9 @@ Three rounds per shape per run, six runs. Each round is the hit-path shape end t
 parallel read + `decode` (schema check, blake3 verify, postcard parse) + `AppRef`
 re-intern, across per-app pack files, on `parse_snapshot`'s own pool.
 
-**Every round of every run in the committed log, in order.** Nothing is a median, nothing
-is rounded in the favourable direction, and no run is omitted — the log
-(`docs/measurements/2026-08-07-dep-pack-gate-runs.log`) contains exactly these six runs and
-no others.
+**Every round of every run in the log, in order.** Nothing is a median, nothing is rounded
+in the favourable direction, and no run is omitted — the log contains exactly these six runs
+and no others.
 
 | run | A r0 | A r1 | A r2 | B r0 | B r1 | B r2 | seam map | saving (parse + dep_layer) |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|
