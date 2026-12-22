@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-920: a cancel sent right after an `alsem_tests` or `alsem_impact` call)
+
+- The context server lost such a cancel: the call ran to its end and was answered. It now stops the
+  call. A second call with the same id sent right after the first is now refused.
+- A call that cannot be started is answered with an error. It got no answer before.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**
