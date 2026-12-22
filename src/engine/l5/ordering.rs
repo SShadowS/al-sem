@@ -81,6 +81,12 @@ pub fn may_co_execute(a: &OrderedOp, b: &OrderedOp) -> bool {
 
     let prefix_len = common_prefix_length(a_chain, b_chain);
 
+    // Two roots: two bodies under one routine id (a procedure in both arms of an `#if`). No build
+    // has both, and their order ids say nothing about each other.
+    if prefix_len == 0 && !a_chain.is_empty() && !b_chain.is_empty() {
+        return false;
+    }
+
     // (i) Mutual exclusion: divergent siblings both selector kinds.
     if prefix_len < a_chain.len() && prefix_len < b_chain.len() {
         let a_frame = &a_chain[prefix_len];
@@ -90,27 +96,19 @@ pub fn may_co_execute(a: &OrderedOp, b: &OrderedOp) -> bool {
         }
     }
 
-    // (ii) Non-fallthrough exclusion.
-    let b_ids: std::collections::HashSet<i64> = b_chain.iter().map(|f| f.frame_id).collect();
-    for f in a_chain {
-        if is_selector_kind(&f.kind)
+    // (ii) The earlier op sits in an arm that always leaves and the later one does not: the run
+    // never gets there. The other way round it does: the earlier op ran before the arm was entered.
+    let (first, later) = if a.order_id <= b.order_id {
+        (a_chain, b_chain)
+    } else {
+        (b_chain, a_chain)
+    };
+    let later_ids: std::collections::HashSet<i64> = later.iter().map(|f| f.frame_id).collect();
+    !first.iter().any(|f| {
+        is_selector_kind(&f.kind)
             && f.branch_may_fall_through == Some(false)
-            && !b_ids.contains(&f.frame_id)
-        {
-            return false;
-        }
-    }
-    let a_ids: std::collections::HashSet<i64> = a_chain.iter().map(|f| f.frame_id).collect();
-    for f in b_chain {
-        if is_selector_kind(&f.kind)
-            && f.branch_may_fall_through == Some(false)
-            && !a_ids.contains(&f.frame_id)
-        {
-            return false;
-        }
-    }
-
-    true
+            && !later_ids.contains(&f.frame_id)
+    })
 }
 
 /// `orderedBefore(a, b)` — a sequentially ordered before b (not loop-carried).
@@ -334,6 +332,23 @@ mod tests {
         assert!(!may_co_execute(&a, &b));
     }
 
+    /// ENG-909: hand-stated, the shifted frame tables of two bodies under one id.
+    #[test]
+    fn ops_of_two_bodies_under_one_id_never_pair() {
+        let a = op("a", 0, vec![root_frame()]);
+        let other = |frames| op("b", 1, frames);
+        let root = || frame(2, -1, "root", None);
+        assert!(!may_co_execute(&a, &other(vec![root()])));
+        let arm = frame(3, 2, "if-then", Some(false));
+        assert!(!may_co_execute(&a, &other(vec![root(), arm.clone()])));
+        assert!(!may_co_execute(&other(vec![root(), arm]), &a));
+        assert!(may_co_execute(&a, &other(vec![root_frame()])), "one body");
+        assert!(
+            may_co_execute(&a, &other(Vec::new())),
+            "a call site without frames"
+        );
+    }
+
     #[test]
     fn may_co_execute_false_non_fallthrough() {
         // a inside a non-fallthrough if-then (exits), b at ambient → cannot co-execute.
@@ -344,6 +359,19 @@ mod tests {
         );
         let b = op("b", 3, vec![root_frame()]);
         assert!(!may_co_execute(&a, &b));
+        assert!(!may_co_execute(&b, &a), "the argument order says nothing");
+    }
+
+    /// ENG-909: `a; if B then begin b; exit; end;`: with B true both run.
+    #[test]
+    fn what_runs_before_an_arm_that_leaves_runs_with_what_is_in_it() {
+        let leaving = vec![root_frame(), frame(1, 0, "if-then", Some(false))];
+        let a = op("a", 1, vec![root_frame()]);
+        let b = op("b", 2, leaving);
+        assert!(may_co_execute(&a, &b));
+        assert!(may_co_execute(&b, &a), "the argument order says nothing");
+        let hb = HbIndex::new(vec![vec![a, b]]);
+        assert!(hb.has_edge("a", "b"));
     }
 
     #[test]

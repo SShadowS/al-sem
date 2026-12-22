@@ -72,6 +72,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `toolExecutionNotifications` note in SARIF, a line in HTML, the PR summary and `--group-by`. Exit
   codes and findings do not change.
 
+### Fixed (ENG-909: what runs before an arm that always leaves is paired with what is in it)
+
+- `Client.Get(..); if B then begin Commit(); exit; end;` sends the request and then commits, but the
+  digest left out `EXTERNAL_IO_BEFORE_COMMIT`: the engine took any two operations for exclusive when
+  one of them sits in an arm that always leaves. Only the EARLIER one's arm decides that now. The
+  other pair labels and the ordering facts built on the same rule follow, also in d47, d49 and d51:
+  findings can be added, and one that a commit in between now answers can go.
+- Two bodies of one procedure in the two arms of an `#if` no longer pair with each other: no build
+  has both.
+
 ### Changed (TLS-454: privacy-scan reads file names and folders in text, and ratios as ratios)
 
 - `scripts/privacy-scan` judged a private path only as the path of an added file. It now refuses in
