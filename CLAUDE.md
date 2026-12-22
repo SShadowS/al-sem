@@ -1145,15 +1145,27 @@ metric-definition change is never stat-juked.
   per detector). Every verdict file starts with `scripts/do-ws --stamp <the alsem binary>`
   (live DO moves). Measure in `alsem analyze`'s default (cross-app) mode: `--single-app` hides
   findings that need dependency code (d43/d44/d45 report none there). Measure event detectors
-  at both `--scope primary` and `--scope all`. Quote ratios from that run (an FP rate), never
+  at both `--scope primary` and `--scope all`. Quote ratios from that run (the useful share), never
   older ones; public text gives no counts of the workspace's objects, findings or files and no
   names or paths from it. The pinned CDO baseline is for speed, regression diffs, goldens and
   ratchets, never a verdict.
-  A detector with **> 30% false positives on its sample ships OPT-IN, not default, and gets
-  a card to fix the root cause** of its false positives: opt-in is not a resting place.
-  When a detector is systematically wrong, **fix the root cause — do not
-  demote-and-ship-broken** (the BCQuality wave found d56/d60/d63 broken on real code and
-  fixed all three). Measure the population before building taxonomy for it.
+  The rules below decide what is on by default.
+- **Default or opt-in: count USEFUL findings, not only false ones** (owner decision 2026-12-22;
+  it replaces the 30% false-positive limit and "do not demote-and-ship-broken").
+  - **No new detectors** until the owner says so.
+  - Each judged finding is USEFUL (someone who reads it has something worth changing), NOISE
+    (true, not worth acting on), FALSE or UNSURE. In doubt between USEFUL and NOISE it is NOISE,
+    and NOISE is not a pass. A detector goes on by default only when at least half of its judged
+    findings are USEFUL. The owner's default set of 2026-12-22 stands until a new sample says
+    otherwise: it keeps d1 (under half, its fix is ENG-1024) and detectors nobody has judged.
+  - Weigh by volume: the more findings a detector gives, the more of them are judged. A detector
+    with most of the output must not rest on 30 judged findings.
+  - The judge is not the lane or agent that built the detector.
+  - **Switching off comes before fixing.** A detector that fails goes opt-in at once. Its fix gets
+    a card only when the fix is worth one, and it comes back when a new sample passes.
+  - No detector reports above `medium` severity until half of its judged findings are USEFUL.
+  - A card needs a failing case on real code. Cards marked low value go last; they are not deleted.
+  - Settle a claim about Business Central with a measurement before a detector rests on it.
 - **Detector substrate gotcha — "is there a branch in this loop?" uses
   `statement_tree`, NOT `condition_references`.** `ModelRoutine.condition_references`
   (built by `ir_walk::collect_cond_idents`) records unquoted IDENTIFIER names only: a
