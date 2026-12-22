@@ -188,6 +188,7 @@ mod tests {
         Param {
             name: "x".into(),
             by_ref,
+            temporary: false,
             ty: Some(ty.into()),
             origin: test_origin(),
         }

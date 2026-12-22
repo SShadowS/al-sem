@@ -52,7 +52,7 @@ use al_syntax::IdentifierFoldExt;
 
 pub(crate) const DETECTOR: &str = "d64-api-page-write-surface";
 
-fn object_anchor(o: &crate::program::model::workspace::ModelObject) -> SourceAnchor {
+pub(super) fn object_anchor(o: &crate::program::model::workspace::ModelObject) -> SourceAnchor {
     match &o.source_anchor {
         Some(a) => SourceAnchor {
             source_unit_id: a.source_unit_id.to_string(),

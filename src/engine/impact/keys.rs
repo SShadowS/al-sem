@@ -110,7 +110,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// raises, code no run reaches is unreachable, not error-path, so its effects go.
 /// 27 (ENG-865; 26 is ENG-762's): code after a statement no run falls out of (a `case` with
 /// an `else` whose every branch leaves) is unreachable, so its effects go.
-pub const SUMMARY_SCHEMA: u32 = 27;
+/// 29 (ENG-970; 28 is ENG-762's): a parameter or named return value is temporary by its keyword
+/// only, not by a table name that holds the word, so a routine's physical effects may grow.
+pub const SUMMARY_SCHEMA: u32 = 29;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

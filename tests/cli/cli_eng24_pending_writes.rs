@@ -2627,7 +2627,7 @@ codeunit 50973 "E464 Subs"
 /// holds an ordinary Tenant Media insert beside a nearer import (`Mixed` via `Hub`: the
 /// merged fact is fresh only when every merged witness is). Two subscribers that insert and
 /// modify the same ordinary table stay a finding. Breaks: d44 ignores
-/// `has_ordinary_writer` -> `OnTwoImports` has a write/write finding; the cone merge
+/// `TableUse::ordinary` -> `OnTwoImports` has a write/write finding; the cone merge
 /// (`reduce_candidates`) stops preferring a non-fresh witness -> `OnImportAndMixed` loses its.
 #[test]
 fn d44_leaves_out_a_media_imports_fresh_key_insert() {
@@ -2663,16 +2663,20 @@ fn d44_leaves_out_a_media_imports_fresh_key_insert() {
         .iter()
         .map(|f| f["id"].as_str().unwrap_or_default())
         .collect();
-    // `d44/` = write/write, `d44-rw/` = read-after-write; the event id ends `/event/<name>|`.
+    // `d44/` = write/write, `d44-rw/` = read-after-write; the key holds `/event/<name>|`. Each
+    // overlap has a finding at both of its subscribers (ENG-757).
     let on = |family: &str, event: &str| {
-        ids.iter()
+        let n = ids
+            .iter()
             .filter(|id| {
                 id.starts_with(family)
                     && id
                         .to_ascii_lowercase()
                         .contains(&format!("/event/{event}|"))
             })
-            .count()
+            .count();
+        assert_eq!(n % 2, 0, "{family}{event}: {ids:?}");
+        n / 2
     };
     for event in [
         "ontwoimports",

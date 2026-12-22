@@ -66,6 +66,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New module `engine::l5::commit_paths` (one backward breadth-first search from every
   `Commit()` at once; ties go by call-site order, the same under any thread count).
 
+### Fixed (ENG-970: a physical table with "temporary" in its name)
+
+- **A parameter or a named return value of such a table counted as a temporary record**, for
+  example `var Line: Record "Temporary Import Line"`. The engine looked for the word in the type's
+  text, the table's name included. A write through that parameter then read as in-memory: detectors
+  left it out or lowered it, and `prove`, `explain`, `digest` and `query effects` did not count it as
+  a write to a physical table. Now only the `temporary` keyword counts, as the parser delivers it.
+- The same for a table named `Temporary`, without quotes: an array of its records, a base object's
+  `protected var` used in an extension, and a record passed to a table event whose subscriber leaves
+  when the record is temporary. And a call from a compiled package now finds a routine whose
+  parameter's table is named `Temporary` or has the word on its own inside a quoted name, for
+  example `"My temporary table"`. No id changes.
+- Impact bases and dependency IR caches from before this version are built again (summary schema
+  29, IR cache format 13).
+
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 
 - `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with
@@ -414,6 +429,44 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   that reason instead of "the caller sets it".
 - Follow-up cards: findings whose key stays unknown move to an opt-in id (ENG-833), and that id's
   root causes, the callers of a local procedure among them, are ENG-834.
+
+### Changed (ENG-757: d44 runs only when asked for)
+
+- **`d44-event-multi-subscriber-overlap` is no longer in the default set of `alsem analyze`.** Ask
+  for it with `--detector d44-event-multi-subscriber-overlap`. Too many of its findings name a
+  subscriber that can't touch the table in that run: the engine does not read every guard on the
+  way yet, nor tell configured workflows apart. The commands that run the default set (`digest`,
+  `prove`, `fingerprint`, `impact`, `diff --strict`, `events fanout`, `events chains`,
+  `policy check`, `explain --callers-context`) no longer run it either.
+- `detectorStats` has no d44 row unless d44 ran, and a run of every detector lists it last.
+- An ordinary run ignores d44 entries in a baseline, and `--update-baseline` without d44 keeps
+  them.
+
+### Changed (ENG-757: d44 reports each of your subscribers once, and shows how it reaches the table)
+
+- **d44 (`d44-event-multi-subscriber-overlap`) now gives one finding per event, kind (write/write or
+  read/write) and subscriber in your own code**, located at that subscriber. It names the other
+  subscribers and all the tables they share. Before, it gave one finding per event and table at one
+  of the subscribers, and at most 32 per event.
+- **A subscriber you add later is now a new finding, also against a baseline.** The old key held the
+  event and the table, so an accepted finding could hide a subscriber that came after it. When both
+  subscribers of a pair are yours, each has a finding that names the other one. A subscriber
+  that only reads the table is reported too when another subscriber of yours writes it.
+- **Update your baselines and look at your `al-sem-ignore` comments**: all d44 fingerprints change,
+  strict and loose, and a comment at one subscriber does not cover the finding now shown at another.
+- **The evidence shows the calls** from each subscriber to the first shared table it writes or
+  reads, down to the operation. It leaves out a way that the engine can tell does not run: through a
+  temporary record, a refused guard argument or a dead call. When no way is found, the evidence
+  says so.
+- What d44 does not tell you:
+  - A baseline or an `al-sem-ignore` also hides a table, or a subscriber in a dependency, that joins
+    an accepted finding later.
+  - Tables that only dependencies write make one finding per event and kind, located at the event's
+    publisher, so it shows only with `--scope all`. When your subscriber reads such a table, that
+    finding names it, and the default scope does not report it (ENG-872).
+  - A finding can name tables a subscriber touches only when a workflow is configured, and a few
+    findings rest on such tables alone. A later version will tell those apart, and then drops
+    some d44 findings.
 
 ### Fixed (TLS-445: land could refuse a good branch with "cannot list the files")
 

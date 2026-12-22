@@ -3684,6 +3684,7 @@ mod tests {
         al_syntax::ir::Param {
             name: name.to_string(),
             by_ref: false,
+            temporary: false,
             ty: Some(ty.into()),
             origin: test_origin(),
         }

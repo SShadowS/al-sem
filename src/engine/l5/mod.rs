@@ -47,6 +47,7 @@ pub mod actionable_anchor;
 pub mod op_classification;
 pub mod path_merge;
 pub mod table_display;
+pub(crate) mod table_paths;
 
 // R4-0 Task 2b — the L5 HARNESS (Finding model + stable projection, fingerprint,
 // confidence, detector registry, detector context, path walker) and the ported

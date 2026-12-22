@@ -1704,7 +1704,7 @@ fn truncate_declared_temporary(
         let p = routine
             .params
             .get(usize::try_from(rv.parameter_index?).ok()?)?;
-        return if declares_temporary(p.ty.as_deref()?) {
+        return if p.temporary {
             Some(true)
         } else if p.by_ref {
             None
@@ -1712,10 +1712,10 @@ fn truncate_declared_temporary(
             Some(false)
         };
     }
-    if let Some((name, ty)) = crate::program::body::ir_walk::named_return_var(routine)
+    if let Some((name, _)) = crate::program::body::ir_walk::named_return_var(routine)
         && rv.name.eq_fold_identifier(name)
     {
-        return Some(declares_temporary(ty));
+        return Some(routine.return_temporary());
     }
     declared_in_every_arm(&routine.locals, &rv.name)
 }
@@ -1732,15 +1732,17 @@ fn declared_in_every_arm(decls: &[al_syntax::ir::VarDecl], name: &str) -> Option
     Some(first && flags.all(|t| t))
 }
 
-/// A `temporary` modifier closing a record type text (`Record "T" temporary`): the
-/// last word, after the table, never a word of the table's name (`Record "Temporary
-/// Orders"`, `Record Temporary`).
-fn declares_temporary(ty: &str) -> bool {
-    ty.trim_end()
-        .rsplit_once(char::is_whitespace)
-        .is_some_and(|(head, w)| {
-            w.eq_fold_identifier("temporary") && !head.trim().eq_fold_identifier("record")
-        })
+/// Whether a declared type's text has the `temporary` keyword, for a reader that has only the
+/// text (an array variable's elements, an inherited `protected var`). The parser decides, since a table's
+/// name may hold the word (`Record "Temporary Orders"`, `Record Temporary`); it runs only for
+/// a text with the word in it.
+pub(crate) fn declares_temporary(ty: &str) -> bool {
+    ty.to_ascii_lowercase().contains("temporary")
+        && al_syntax::parse(&format!("codeunit 1 X {{ var V: {ty}; }}"))
+            .objects
+            .first()
+            .and_then(|o| o.globals.first())
+            .is_some_and(|v| v.temporary)
 }
 
 /// The second half of the rules (intent-evidence spec §4.2): turn every row's
