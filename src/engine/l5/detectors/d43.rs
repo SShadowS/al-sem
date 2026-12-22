@@ -42,7 +42,7 @@
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::engine::l4::capability_cone::CapabilityFact;
+use crate::engine::l4::capability_cone::{CapabilityFact, configured_fact_test};
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::cone_derived::{fact_is_known_temp, write_op_bit};
 use crate::engine::l5::detector_context::DetectorContext;
@@ -53,7 +53,9 @@ use crate::engine::l5::finding::{
 use crate::program::body::features::{
     JunctionGuards, PAnchor, PCFNNode, PConditionGuard, PConditionReference,
 };
+use crate::program::model::calls::ConfiguredSites;
 use crate::program::model::workspace::{Model, ModelRoutine};
+use crate::program::resolve::edge::SourcePos;
 
 use super::anchor_of;
 
@@ -74,6 +76,7 @@ struct DispatchSite {
     event_id: String,
     caller_routine: String,
     callsite_id: String,
+    raised_at: SourcePos,
     handled_actual: Option<DispatchSiteHandledActual>,
     /// Caller conditionReferences referencing the IsHandled actual AFTER the callsite.
     post_call_guards: Vec<PConditionReference>,
@@ -84,6 +87,9 @@ struct DispatchSite {
     /// and the transitive writes of the calls made there). Not the caller's whole cone: that
     /// named, per site, mostly tables the guard does not cover.
     guarded_tables_written: Vec<String>,
+    /// ENG-762: the same with what a configured dispatch in `region` may write
+    /// (`ConeDerivedStore::code_only`'s rule).
+    guarded_with_arms: BTreeSet<String>,
     /// ENG-746: the `near` part of `guarded_tables_written`: the caller's own writes in
     /// `region` and the OWN direct writes of each callee called there (one call deep). The
     /// rest are deeper may-writes of the callees' cones.
@@ -229,6 +235,20 @@ fn ends_in_exit(node: &PCFNNode) -> bool {
     }
 }
 
+/// Where `row`'s call site or operation `id` starts.
+fn site_start(row: &ModelRoutine, id: &str) -> Option<SourcePos> {
+    let ops = row.effect_operations().map(|o| (&o.id, &o.source_anchor));
+    let calls = row.call_sites.iter().map(|c| (&c.id, &c.source_anchor));
+    let sites = row
+        .operation_sites
+        .iter()
+        .map(|s| (&s.id, &s.source_anchor));
+    ops.chain(calls)
+        .chain(sites)
+        .find(|(i, _)| *i == id)
+        .map(|(_, a)| a.start())
+}
+
 /// A physical (not known-temp) table write fact.
 fn is_physical_write(f: &CapabilityFact) -> bool {
     f.resource_kind == "table" && write_op_bit(f.op).is_some() && !fact_is_known_temp(f)
@@ -246,6 +266,7 @@ fn is_boolean_type(type_text: &str) -> bool {
 fn enumerate_dispatch_sites(
     ctx: &DetectorContext,
     routine_by_id: &HashMap<&str, &ModelRoutine>,
+    configured: &ConfiguredSites,
 ) -> Vec<DispatchSite> {
     let mut out: Vec<DispatchSite> = Vec::new();
 
@@ -410,10 +431,12 @@ fn enumerate_dispatch_sites(
             event_id: event_id.to_string(),
             caller_routine: caller.id.clone(),
             callsite_id: callsite_id.clone(),
+            raised_at: call_site.source_anchor.start(),
             handled_actual,
             post_call_guards,
             region,
             guarded_tables_written: Vec::new(),
+            guarded_with_arms: BTreeSet::new(),
             guarded_near: BTreeSet::new(),
         });
     }
@@ -442,7 +465,23 @@ fn enumerate_dispatch_sites(
             op.as_ref().is_some_and(|o| region.ops.contains(o))
                 || cs.as_ref().is_some_and(|c| region.callsites.contains(c))
         };
+        // ENG-762: only a configured dispatch joins this raise and the write or call with one
+        // of these ids: no code write of the region.
+        let caller = site.caller_routine.as_str();
+        let only_an_arm = |op: &Option<String>, cs: &Option<String>| {
+            configured.regions.contains_key(caller)
+                && [op, cs].into_iter().flatten().any(|id| {
+                    routine_by_id
+                        .get(caller)
+                        .copied()
+                        .into_iter()
+                        .flat_map(|r| ctx.arm_rows.rows_or(caller, r))
+                        .find_map(|r| site_start(r, id))
+                        .is_some_and(|at| configured.only_an_arm_joins(caller, at, site.raised_at))
+                })
+        };
         let mut tables: BTreeSet<String> = BTreeSet::new();
+        let mut arms: BTreeSet<String> = BTreeSet::new();
         let mut near: BTreeSet<String> = BTreeSet::new();
         if let Some(summary) = ctx.summaries.get(&site.caller_routine) {
             for f in summary.capability_facts_direct.iter() {
@@ -450,8 +489,12 @@ fn enumerate_dispatch_sites(
                     && let Some(t) = &f.resource_id
                     && inside(&f.witness_operation_id, &f.witness_callsite_id)
                 {
-                    tables.insert(t.clone());
-                    near.insert(t.clone());
+                    if only_an_arm(&f.witness_operation_id, &f.witness_callsite_id) {
+                        arms.insert(t.clone());
+                    } else {
+                        tables.insert(t.clone());
+                        near.insert(t.clone());
+                    }
                 }
             }
         }
@@ -463,18 +506,25 @@ fn enumerate_dispatch_sites(
             if inside(&e.operation_id, &e.callsite_id)
                 && let Some(to) = &e.to
             {
-                // ENG-746: the callee's own writes are near.
-                if let Some(s) = ctx.summaries.get(to) {
-                    near.extend(
-                        s.capability_facts_direct
-                            .iter()
-                            .filter(|f| is_physical_write(f))
-                            .filter_map(|f| f.resource_id.clone()),
-                    );
+                let cone = ctx.cone_derived.code_and_arms();
+                if !only_an_arm(&e.operation_id, &e.callsite_id) {
+                    // ENG-746: the callee's own writes are near, but for one in an arm (ENG-762).
+                    if let Some(s) = ctx.summaries.get(to) {
+                        let in_arm = configured_fact_test(to, configured);
+                        near.extend(
+                            s.capability_facts_direct
+                                .iter()
+                                .filter(|f| is_physical_write(f) && !in_arm(f))
+                                .filter_map(|f| f.resource_id.clone()),
+                        );
+                    }
+                    tables.extend(cone.code.writes_physical_tables_of(to));
                 }
-                tables.extend(ctx.cone_derived.writes_physical_tables_of(to));
+                arms.extend(cone.union_of(to).physical_writes.into_keys());
             }
         }
+        arms.extend(tables.iter().cloned());
+        site.guarded_with_arms = arms;
         site.guarded_near = near;
         site.guarded_tables_written = tables.into_iter().collect();
     }
@@ -651,7 +701,9 @@ pub fn detect_d43(
     ctx: &DetectorContext,
 ) -> Result<crate::engine::l5::registry::DetectorOutput, crate::engine::l5::registry::DetectorError>
 {
-    use crate::engine::l5::registry::{DetectorOutput, DetectorStats};
+    use crate::engine::l5::registry::{
+        CONFIGURED_COVER, CONFIGURED_ONLY, DetectorOutput, DetectorStats,
+    };
 
     let ws = &resolved.workspace;
     let fp_index = &ctx.fingerprint_index;
@@ -661,6 +713,8 @@ pub fn detect_d43(
     let mut skipped_no_guard = 0u64;
     let mut skipped_unknown_guard_shape = 0u64;
     let mut skipped_no_setter = 0u64;
+    let mut skipped_configured_only = 0u64;
+    let mut skipped_configured_cover = 0u64;
 
     // Substrate guard: no conditionReference anywhere AND ≥1 event subscriber → bail.
     let saw_any_condition_ref = ws
@@ -699,7 +753,7 @@ pub fn detect_d43(
     // Cross-extension subscriber lookup per event — shared, built once in ctx.
     let cross_ext_by_event = &ctx.cross_extension_subscribers;
 
-    let sites = enumerate_dispatch_sites(ctx, &ctx.routine_by_id);
+    let sites = enumerate_dispatch_sites(ctx, &ctx.routine_by_id, &resolved.calls.configured);
     for site in &sites {
         if site.post_call_guards.is_empty() {
             skipped_no_guard += 1;
@@ -709,7 +763,7 @@ pub fn detect_d43(
             skipped_unknown_guard_shape += 1;
             continue;
         }
-        if site.guarded_tables_written.is_empty() {
+        if site.guarded_with_arms.is_empty() {
             skipped_no_guard += 1;
             continue;
         }
@@ -733,13 +787,12 @@ pub fn detect_d43(
             continue;
         }
 
-        let guarded_set: HashSet<&str> = site
-            .guarded_tables_written
-            .iter()
-            .map(|s| s.as_str())
-            .collect();
+        // ENG-762: findings of this site dropped because the guarded write, or the setter's
+        // own write, runs only through a configured dispatch.
+        let (mut arm_only, mut arm_cover) = (false, false);
 
-        // Coverage candidates: subs writing ≥1 guarded table.
+        // Coverage candidates: subs writing ≥1 guarded table. ENG-762: "no other writers" needs
+        // a write NOT to happen, so both sides count the arms (else its severity would rise).
         let mut coverage_candidates_count = 0usize;
         for sub in &subs {
             let Some(r) = ctx.routine_by_id.get(sub.as_str()).copied() else {
@@ -750,9 +803,11 @@ pub fn detect_d43(
             };
             if ctx
                 .cone_derived
-                .writes_physical_tables_of(&summary.routine_id)
-                .iter()
-                .any(|t| guarded_set.contains(t.as_str()))
+                .code_and_arms()
+                .union_of(&summary.routine_id)
+                .physical_writes
+                .keys()
+                .any(|t| site.guarded_with_arms.contains(t))
             {
                 coverage_candidates_count += 1;
             }
@@ -766,17 +821,23 @@ pub fn detect_d43(
             let Some(summary) = ctx.summaries.get(&r.id) else {
                 continue;
             };
-            let setter_writes: HashSet<String> = ctx
-                .cone_derived
-                .writes_physical_tables_of(&summary.routine_id)
-                .into_iter()
-                .collect();
+            // ENG-762: "the setter does not write it" counts the setter's arms.
+            let cone = ctx.cone_derived.code_and_arms();
+            let setter_code = cone.code.writes_physical_tables_of(&summary.routine_id);
+            let setter_writes = cone.union_of(&summary.routine_id).physical_writes;
             // ENG-746: the near tables it does not write are named, the deep ones counted.
             let (missing_near, missing_deep): (Vec<&String>, Vec<&String>) = site
                 .guarded_tables_written
                 .iter()
-                .filter(|t| !setter_writes.contains(*t))
+                .filter(|t| !setter_writes.contains_key(*t))
                 .partition(|t| site.guarded_near.contains(*t));
+            arm_cover |= site
+                .guarded_tables_written
+                .iter()
+                .any(|t| setter_writes.contains_key(t) && !setter_code.contains(t));
+            arm_only |= site.guarded_with_arms.iter().any(|t| {
+                !site.guarded_tables_written.contains(t) && !setter_writes.contains_key(t)
+            });
             if missing_near.is_empty() && missing_deep.is_empty() {
                 continue;
             }
@@ -920,6 +981,8 @@ pub fn detect_d43(
             finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
             findings.push(finding);
         }
+        skipped_configured_only += u64::from(arm_only);
+        skipped_configured_cover += u64::from(arm_cover);
     }
 
     findings.sort_by(|a, b| a.id.cmp(&b.id));
@@ -927,6 +990,8 @@ pub fn detect_d43(
     let mut stats = DetectorStats::new(DETECTOR, candidates, emitted);
     stats.add_skip("other", skipped_no_guard + skipped_no_setter);
     stats.add_skip("unknownGuardShape", skipped_unknown_guard_shape);
+    stats.add_skip(CONFIGURED_ONLY, skipped_configured_only);
+    stats.add_skip(CONFIGURED_COVER, skipped_configured_cover);
     Ok(DetectorOutput::no_diag(findings, stats))
 }
 
@@ -1558,9 +1623,14 @@ codeunit 50111 Subs
 
     /// d43's findings on [`SRC`], by the setter's routine name.
     fn by_setter() -> HashMap<String, Vec<Finding>> {
-        let m = crate::engine::l5::test_support::inline_model(&[("src/T.al", SRC)]);
-        let owned = crate::engine::l5::detector_context::build_detector_context(&m, substrate::ALL);
-        let out = detect_d43(&m, &owned.ctx()).expect("d43 runs");
+        by_setter_of(&crate::engine::l5::test_support::inline_model(&[(
+            "src/T.al", SRC,
+        )]))
+    }
+
+    fn by_setter_of(m: &Model) -> HashMap<String, Vec<Finding>> {
+        let owned = crate::engine::l5::detector_context::build_detector_context(m, substrate::ALL);
+        let out = detect_d43(m, &owned.ctx()).expect("d43 runs");
         let mut by: HashMap<String, Vec<Finding>> = HashMap::new();
         for f in out.findings {
             let name = m
@@ -1633,5 +1703,87 @@ codeunit 50111 Subs
     fn a_callees_own_write_is_near() {
         let by = by_setter();
         assert!(named(&by["S1"][0]).contains(&"50111".to_string()));
+    }
+
+    /// ENG-762: the guarded code calls the workflow dispatcher, which writes "N A" itself only in
+    /// an arm, and by code only through `Deep`: a deep table, so `possible` and not named
+    /// (break: `!in_arm(f)` dropped from `near` -> it is named).
+    #[test]
+    fn a_callees_write_in_a_configured_arm_is_not_near() {
+        let src = r#"
+table 50110 "N A" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+table 50127 "Workflow Step Instance" { fields { field(1; ID; Guid) { } } }
+table 50128 "Workflow Response" { fields { field(1; "Function Name"; Code[128]) { } } }
+
+codeunit 50129 "Workflow Response Handling"
+{
+    procedure ExecuteResponse(var Variant: Variant; ResponseWorkflowStepInstance: Record "Workflow Step Instance"; xVariant: Variant)
+    var
+        WorkflowResponse: Record "Workflow Response";
+        A: Record "N A";
+    begin
+        case WorkflowResponse."Function Name" of
+            PostCode():
+                A.Insert();
+        end;
+        Deep();
+    end;
+
+    procedure PostCode(): Code[128]
+    begin
+        exit('POST');
+    end;
+
+    local procedure Deep()
+    var
+        A: Record "N A";
+    begin
+        A.Insert();
+    end;
+}
+
+codeunit 50110 Pub
+{
+    procedure Post()
+    var
+        IsHandled: Boolean;
+        Handling: Codeunit "Workflow Response Handling";
+        StepInstance: Record "Workflow Step Instance";
+        V: Variant;
+    begin
+        OnBeforePost(IsHandled);
+        if not IsHandled then
+            Handling.ExecuteResponse(V, StepInstance, V);
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnBeforePost(var IsHandled: Boolean)
+    begin
+    end;
+}
+
+codeunit 50111 Subs
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::Pub, 'OnBeforePost', '', false, false)]
+    local procedure S1(var IsHandled: Boolean)
+    begin
+        IsHandled := true;
+    end;
+}
+"#;
+        // The dispatcher is Base App's: its app id is part of the catalog entry.
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/T.al".to_string(), src.to_string())],
+            "437dbf0e-84ff-417a-965d-ed2bb9650972",
+        );
+        assert_eq!(
+            m.calls.configured.sites.len(),
+            1,
+            "precondition: one dispatcher"
+        );
+        let by = by_setter_of(&m);
+        let f = &by.get("S1").expect("S1 fires")[0];
+        assert!(named(f).is_empty(), "{:?}", named(f));
+        assert_eq!(f.confidence.level, "possible");
     }
 }

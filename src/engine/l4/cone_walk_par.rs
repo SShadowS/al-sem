@@ -38,7 +38,7 @@ pub(super) struct Inputs<'a, 'g> {
     pub(super) scc: &'a SccResult,
     pub(super) succ: &'a [BTreeSet<usize>],
     pub(super) direct: &'a RoutineDirectFacts,
-    pub(super) direct_raw: &'a HashMap<String, Vec<CapabilityFact>>,
+    pub(super) direct_raw: &'a super::CodeDirect<'a>,
     pub(super) cov: &'a RoutineDirectCoverage,
     pub(super) routine_ids: &'a BTreeSet<String>,
     pub(super) routines_by_id: &'a HashMap<&'a str, &'a ModelRoutine>,
@@ -246,7 +246,8 @@ fn pre_intern(direct_raw: &HashMap<String, Vec<CapabilityFact>>) -> ResInterner 
 /// Run the walk (see the module doc).
 pub(super) fn walk(x: &Inputs<'_, '_>, sched: Sched) -> Walked {
     let n = x.scc.sccs.len();
-    let interner = pre_intern(x.direct_raw);
+    // ENG-762: every fact, a dispatcher's configured ones included (a superset is harmless).
+    let interner = pre_intern(x.direct_raw.all);
     let mut readers: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, s) in x.succ.iter().enumerate() {
         for &y in s {

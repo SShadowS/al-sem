@@ -355,10 +355,123 @@ pub struct ResolvedCalls {
     /// the resolution (both halves: a cross-app model's `edges` keep the workspace callers'
     /// only, this set keeps the dependency code's too). Shared, never recomputed per reader.
     pub platform_sites: std::sync::Arc<PlatformSites>,
+    /// ENG-762: the sites in a catalogued configured-dispatch arm, over every row (both halves
+    /// of a cross-app split), with the catalog's report. Shared, never recomputed per reader.
+    pub configured: std::sync::Arc<ConfiguredSites>,
     /// ENG-312: the routines (internal ids) an expression outside a routine may call (a
     /// page field's source, a property value). It makes no edge, so "no edge reaches it"
     /// is no "nobody calls it" for them. Set at attach; empty without a program build.
     pub expression_called: std::sync::Arc<std::collections::HashSet<String>>,
+}
+
+/// ENG-762: the sites of the model's rows that lie in an arm of a catalogued configured
+/// dispatch (`impact_graph::configured_dispatch::configured_arm`, the decider the impact graph
+/// labels its sites with), keyed `(routine id, site)` and uncollapsed (no dead-site or
+/// collided-id reduction has run). A call site and every kind of operation is keyed by its id
+/// (`SiteKey`). Built once, in `attach_program_calls`.
+#[derive(Debug, Default)]
+pub struct ConfiguredSites {
+    /// Routine id -> its configured sites -> (catalog entry, arm label as written).
+    pub sites: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<
+            crate::program::impact_graph::configured_dispatch::SiteKey,
+            (u16, Box<str>),
+        >,
+    >,
+    /// Every catalog entry's outcome in this build (a mismatch configures nothing).
+    pub catalog: crate::program::impact_graph::configured_dispatch::CatalogReport,
+    /// Routine id -> its arms, for a reader of places that are no site (a field use).
+    pub regions: std::collections::BTreeMap<
+        String,
+        crate::program::impact_graph::configured_dispatch::Region,
+    >,
+}
+
+impl ConfiguredSites {
+    /// What an answer says when a catalogued dispatcher is loaded but not shaped as the
+    /// catalog has it: nothing of it is labelled, so its arms count as code. `None` when every
+    /// entry matched or its object is not there (the app not loaded, or loaded without it). A
+    /// statement about the program, not about one answer.
+    #[must_use]
+    pub fn mismatch_words(&self) -> Option<String> {
+        use crate::program::impact_graph::configured_dispatch::{CATALOG, Status};
+        let names: Vec<&str> = CATALOG
+            .iter()
+            .zip(&self.catalog.entries)
+            .filter(|(_, s)| matches!(s, Status::Mismatch { .. }))
+            .map(|(d, _)| d.name)
+            .collect();
+        (!names.is_empty()).then(|| {
+            format!(
+                "in this program the arms of {} could not be told apart (its source is not the \
+                 shape alsem knows) and count as code",
+                names.join(", ")
+            )
+        })
+    }
+
+    /// Whether `at`, a place in routine `routine` that has no site id, lies in a configured
+    /// arm's body.
+    pub fn in_arm(&self, routine: &str, at: crate::program::resolve::edge::SourcePos) -> bool {
+        self.regions
+            .get(routine)
+            .is_some_and(|r| r.arms.iter().any(|a| a.holds(at)))
+    }
+
+    /// The rule for a finding with two ends in one routine: does only a configured dispatch
+    /// bring `effect` (a call, a `Commit`, a table operation) together with its `cause` (the
+    /// loop round it, the raise before it)? Yes unless both are in the same arm of the one
+    /// dispatch, or both outside its arms: another arm and the `else` are not the same arm.
+    /// Both in one arm is that arm's own code, there whenever it runs. With the cause in a
+    /// routine further up (a walk's step, [`Self::at_arm_site`]) an arm's site is always yes.
+    pub fn only_an_arm_joins(
+        &self,
+        routine: &str,
+        effect: crate::program::resolve::edge::SourcePos,
+        cause: crate::program::resolve::edge::SourcePos,
+    ) -> bool {
+        self.regions.get(routine).is_some_and(|r| {
+            let arm = |at| r.arms.iter().position(|a| a.holds(at));
+            arm(effect) != arm(cause)
+        })
+    }
+
+    /// Whether one of `ids` (call site or operation ids of routine `routine`: an edge's, a
+    /// direct fact's witness) is in an arm. An event dispatch edge has no id: never.
+    pub fn at_arm_site<'a>(
+        &self,
+        routine: &str,
+        ids: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> bool {
+        self.sites.contains_key(routine)
+            && ids
+                .into_iter()
+                .flatten()
+                .any(|id| self.arm(routine, id).is_some())
+    }
+
+    /// Whether routine `routine`'s site `site` is configured; `site` is built only for a
+    /// routine that has configured sites (most have none).
+    pub fn contains(
+        &self,
+        routine: &str,
+        site: impl FnOnce() -> crate::program::impact_graph::configured_dispatch::SiteKey,
+    ) -> bool {
+        self.sites
+            .get(routine)
+            .is_some_and(|s| s.contains_key(&site()))
+    }
+
+    /// The arm that holds routine `routine`'s call site or operation `id`: its catalog entry
+    /// and its label.
+    pub fn arm(&self, routine: &str, id: &str) -> Option<&(u16, Box<str>)> {
+        use crate::program::impact_graph::configured_dispatch::SiteKey;
+        let sites = self.sites.get(routine)?;
+        sites
+            .get(&SiteKey::Call(id.to_string()))
+            .or_else(|| sites.get(&SiteKey::Operation(id.to_string())))
+    }
 }
 
 /// Every field of a [`ResolvedCalls`], borrowed: the model compare and
@@ -373,6 +486,7 @@ pub(crate) struct CallsParts<'a> {
     pub background_starts: &'a HashMap<String, BackgroundStart>,
     pub loaded_only_tables: &'a std::collections::HashSet<String>,
     pub platform_sites: &'a PlatformSites,
+    pub configured: &'a ConfiguredSites,
     pub expression_called: &'a std::collections::HashSet<String>,
 }
 
@@ -390,6 +504,7 @@ impl ResolvedCalls {
             background_starts: Default::default(),
             loaded_only_tables: Default::default(),
             platform_sites: Default::default(),
+            configured: Default::default(),
             expression_called: Default::default(),
         }
     }
@@ -464,6 +579,7 @@ impl ResolvedCalls {
             background_starts,
             loaded_only_tables,
             platform_sites,
+            configured,
             expression_called,
         } = self;
         // Mutable: its fields are filled after the split, which asks it `keeps`.
@@ -483,6 +599,7 @@ impl ResolvedCalls {
         cut.background_starts = background_starts;
         cut.loaded_only_tables = loaded_only_tables;
         cut.platform_sites = platform_sites;
+        cut.configured = configured;
         cut.expression_called = expression_called;
         (cut, dependency)
     }
@@ -498,6 +615,7 @@ impl ResolvedCalls {
             background_starts,
             loaded_only_tables,
             platform_sites,
+            configured,
             expression_called,
         } = self;
         CallsParts {
@@ -509,6 +627,7 @@ impl ResolvedCalls {
             background_starts,
             loaded_only_tables,
             platform_sites,
+            configured,
             expression_called,
         }
     }
@@ -861,6 +980,31 @@ mod coverage_tests {
         assert_eq!(tos(&dep), vec!["DEPT".to_string()]);
         assert_eq!(answer(&s, &r, 0, "S/cs0"), "PRIM");
         assert_eq!(answer(&s, &r, 1, "S/cs1"), "not kept");
+    }
+
+    /// ENG-762: the configured sites stay whole across the cut. The dependency caller's edges
+    /// move out, but its arm site (stated here by assignment) stays configured: the relation
+    /// is built over the dependency half with the cut store's set, and Base App's dispatcher
+    /// is dependency code.
+    #[test]
+    fn a_cut_store_keeps_a_dependency_callers_configured_site() {
+        use crate::program::impact_graph::configured_dispatch::SiteKey;
+        let mut sites = ConfiguredSites::default();
+        for (routine, site) in [("P", "P/cs0"), ("D", "D/cs0")] {
+            sites
+                .sites
+                .entry(routine.into())
+                .or_default()
+                .insert(SiteKey::Call(site.into()), (0, "PostCode()".into()));
+        }
+        let mut whole = ResolvedCalls::new(edges(), Coverage::Complete);
+        whole.configured = Arc::new(sites);
+        let r = rows();
+        let (s, dep) = whole.cut(PRIMARY, &r);
+        assert!(!s.keeps(&r[1]), "precondition: D is not kept");
+        assert_eq!(dep[0].callsite_id, "D/cs0", "precondition: its edge is out");
+        assert!(s.configured.arm("D", "D/cs0").is_some());
+        assert!(s.configured.arm("P", "P/cs0").is_some());
     }
 
     /// A store's coverage takes part in its equality-relevant parts (the session compare and

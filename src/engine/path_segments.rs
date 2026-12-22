@@ -20,6 +20,8 @@
 
 use std::collections::HashMap;
 
+use crate::fxhash::FxHashMap;
+
 /// The separator between two hops of a printed path.
 pub const SEP: &str = " → ";
 
@@ -77,7 +79,8 @@ pub fn segment(lines: Vec<String>) -> Vec<String> {
     loop {
         // Distinct paths that hold each candidate run (a path's last hop is
         // never in a run), in reading order of first appearance.
-        let mut users: HashMap<Vec<&str>, (usize, usize)> = HashMap::new();
+        // Read by key only: `order` gives the order.
+        let mut users: FxHashMap<Vec<&str>, (usize, usize)> = FxHashMap::default();
         let mut order: Vec<Vec<&str>> = Vec::new();
         for (p, (_, hops)) in paths.iter().enumerate() {
             let hops: Vec<&str> = hops.iter().map(String::as_str).collect();

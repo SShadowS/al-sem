@@ -706,3 +706,104 @@ fn an_event_and_a_field_ref_hop_sit_at_their_line() {
     assert_eq!(field.note, "fires trigger OnValidate");
     assert_eq!(field.source_anchor.start_line, line_of("FR.Validate(1);"));
 }
+
+/// ENG-762: the subscriber calls the workflow dispatcher, whose arms commit (one directly, one
+/// through a call), and later commits by code, further away. Only the code route is shown.
+/// Breaks, each in `CommitRoutes::build`: the uncut graph -> `calls ArmCommit`; no
+/// `configured_fact_test` -> the route ends in `ExecuteResponse`.
+#[test]
+fn a_configured_arm_is_no_part_of_a_route() {
+    let src = r#"table 50761 "Workflow Step Instance"
+{
+    fields { field(1; ID; Guid) { } }
+}
+table 50762 "Workflow Response"
+{
+    fields { field(1; "Function Name"; Code[128]) { } }
+}
+codeunit 50763 "Workflow Response Handling"
+{
+    procedure ExecuteResponse(var Variant: Variant; ResponseWorkflowStepInstance: Record "Workflow Step Instance"; xVariant: Variant)
+    var
+        WorkflowResponse: Record "Workflow Response";
+    begin
+        case WorkflowResponse."Function Name" of
+            PostCode():
+                Commit();
+            OtherCode():
+                ArmCommit();
+        end;
+    end;
+
+    procedure PostCode(): Code[128]
+    begin
+        exit('POST');
+    end;
+
+    procedure OtherCode(): Code[128]
+    begin
+        exit('OTHER');
+    end;
+
+    local procedure ArmCommit()
+    begin
+        Commit();
+    end;
+}
+codeunit 50756 "C756 Pub"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnStep()
+    begin
+    end;
+}
+codeunit 50764 "C764 Subs"
+{
+    SUB
+    local procedure SubArm()
+    var
+        Handling: Codeunit "Workflow Response Handling";
+        StepInstance: Record "Workflow Step Instance";
+        V: Variant;
+    begin
+        Handling.ExecuteResponse(V, StepInstance, V);
+        Code1();
+    end;
+
+    local procedure Code1()
+    begin
+        Code2();
+    end;
+
+    local procedure Code2()
+    begin
+        Code3();
+    end;
+
+    local procedure Code3()
+    begin
+        Commit();
+    end;
+}
+"#
+    .replace("SUB", SUB);
+    // The dispatcher is Base App's: its app id is part of the catalog entry.
+    let m = assemble_and_resolve_inline_program_default(
+        &[("src/C764.al".to_string(), src)],
+        "437dbf0e-84ff-417a-965d-ed2bb9650972",
+    );
+    let sites = &m.calls.configured.sites;
+    assert!(
+        sites.contains_key(&row(&m, "ExecuteResponse").id),
+        "precondition: the dispatcher has configured sites"
+    );
+    assert_eq!(
+        route(&m, &d35(&m), "SubArm"),
+        steps(&[
+            ("SubArm", "calls Code1"),
+            ("Code1", "calls Code2"),
+            ("Code2", "calls Code3"),
+            ("Code3", "Commit"),
+        ])
+    );
+}

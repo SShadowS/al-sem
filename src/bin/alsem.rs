@@ -826,8 +826,8 @@ struct QueryTouchesCli {
     show_source: bool,
 
     /// `3`: the 3.x JSON document (each row with its routine and witness
-    /// inline), kept for one release after 4.0.0. `4`: the 4.0.0 document,
-    /// kept for one release after 5.0.0. The default is 5.0.0.
+    /// inline), kept for one release after 4.0.0. `4`: the 4.1.0 document,
+    /// kept for one release after 5.0.0. The default is 5.1.0.
     #[arg(long = "schema", value_parser = parse_query_schema)]
     schema: Option<u32>,
 }
@@ -894,8 +894,8 @@ struct QueryEffectsCli {
     show_source: bool,
 
     /// `3`: the 3.x JSON document (each row with its routine inline), kept
-    /// for one release after 4.0.0. `4`: the 4.0.0 document, kept for one
-    /// release after 5.0.0. The default is 5.0.0.
+    /// for one release after 4.0.0. `4`: the 4.1.0 document, kept for one
+    /// release after 5.0.0. The default is 5.1.0.
     #[arg(long = "schema", value_parser = parse_query_schema)]
     schema: Option<u32>,
 }
@@ -1660,7 +1660,7 @@ struct DigestCli {
     #[arg(long = "detail", default_value_t = false)]
     detail: bool,
 
-    /// JSON without indentation. Round-2 G35: the default of the 5.0.0
+    /// JSON without indentation. Round-2 G35: the default of the 5.x
     /// document; `--compact=false` writes it indented. Older schemas
     /// (`--schema 4|3|2`) stay indented unless `--compact` is given.
     #[arg(long = "compact", num_args = 0..=1, default_missing_value = "true")]
@@ -1679,8 +1679,8 @@ struct DigestCli {
     /// goes into the CHANGELOG at release preparation). Not with --detail,
     /// --max-paths or --compact. `3`: the 3.x document (every root's effects,
     /// crossings and paths in full), kept for one release after 4.0.0. `4`:
-    /// the 4.0.0 document, kept for one release after 5.0.0. The default is
-    /// 5.0.0 (`5`).
+    /// the 4.1.0 document, kept for one release after 5.0.0. The default is
+    /// 5.1.0 (`5`).
     #[arg(long = "schema")]
     schema: Option<u32>,
 

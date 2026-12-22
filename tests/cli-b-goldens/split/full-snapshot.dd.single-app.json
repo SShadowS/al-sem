@@ -429,7 +429,7 @@
       "stableId": "aaaa7070-0000-0000-0000-000000000070:Table:50170#1"
     }
   ],
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "typedEdges": [],
   "workspaceFingerprint": "162a7d5395b58272461f30b35010ca6ae6e8d1a83ef04af730ed9cf6d49befcc"
 }

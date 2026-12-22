@@ -298,6 +298,8 @@ pub struct Finding {
     pub affected_objects: Vec<Arc<str>>,
     /// Internal TableIds — same reasoning as [`Finding::affected_objects`]
     /// (21,758 entries over 1,141 distinct values).
+    /// By code: a table only a configured dispatch writes is not here (ENG-762; d2 and d50 say
+    /// in the root cause how many they leave out).
     pub affected_tables: Vec<Arc<str>>,
     pub fix_options: Vec<FixOption>,
     pub provenance: Vec<Evidence>,

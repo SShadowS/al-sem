@@ -44,7 +44,7 @@
 //! nothing after it.
 
 use super::Bindings;
-use crate::engine::l4::param_guard::is_exit_only;
+use crate::engine::l4::param_guard::{is_exit_only, loop_vars};
 use crate::program::body::features::{PCFNNode, ValueFact, ValueLabel};
 use crate::program::model::workspace::{ModelRoutine, ModelTable};
 use al_syntax::IdentifierFoldExt;
@@ -516,22 +516,6 @@ pub(super) fn contradicts(reqs: &[ValueReq], b: &Bindings) -> bool {
             .iter()
             .any(|(j, held)| j == i && violates(held, *must_be_in, set))
     })
-}
-
-/// The loop variables of `for` / `foreach` statements in `node`'s subtree.
-pub(super) fn loop_vars(node: &PCFNNode, out: &mut Vec<String>) {
-    if let Some(ValueFact::LoopVar(v)) = node.value_fact() {
-        out.push(v.clone());
-    }
-    for c in node
-        .condition_leaves
-        .iter()
-        .chain(&node.children)
-        .chain(&node.else_children)
-        .flatten()
-    {
-        loop_vars(c, out);
-    }
 }
 
 /// `r`'s value frame (module doc). `passes_by_value(callsite_id, argument

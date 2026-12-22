@@ -1523,7 +1523,7 @@ pub(super) mod tests {
             let base = derive_tree_base(model, rel.cone(), &[], &caps, pd, &apps);
             // A subject whose inherited row names a site and an operation.
             let found = primary.subjects(model).into_iter().find_map(|id| {
-                let slice = raw.get(&id)?;
+                let slice = raw.code_only().get(&id)?;
                 let f = slice.iter().find(|f| {
                     f.witness_callsite_id().is_some() && f.witness_operation_id().is_some()
                 })?;

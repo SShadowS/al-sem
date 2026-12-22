@@ -18,6 +18,7 @@ Codeunit "PT Writer"::ByParam  [public-procedure]
 
 Codeunit "PT Writer"::TempOnly  [public-procedure]
   coverage:   complete
+  writes:     TableData "11111111-0000-0000-0000-00000000e130/table/50300"
   reads:      TableData "11111111-0000-0000-0000-00000000e130/table/50300"
 
   witnesses:

@@ -281,7 +281,7 @@
       "stableId": "11111111-0000-0000-0000-0000000d4901:Table:50100#K0"
     }
   ],
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "typedEdges": [],
   "workspaceFingerprint": "e098e48fbdfcefab8d69f8ae58dcd79175c85fe80556a3eaa5f3fd8cbac40957"
 }

@@ -426,7 +426,7 @@ fn a_clean_checked_run_raises_nothing_and_says_what_it_assumes() {
             "human",
         ]);
         assert!(
-            h.contains("assumes the routine's callers have no write pending when they call it"),
+            h.contains("assumes callers have no write pending"),
             "{routine}: {h}"
         );
     }

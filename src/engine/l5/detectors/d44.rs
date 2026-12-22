@@ -22,18 +22,22 @@
 //! The evidence holds, for each subscriber named, what it does to the shared tables and the calls
 //! by which it comes to the first of them ([`crate::engine::l5::table_paths`]).
 //!
-//! A finding can name tables a subscriber reaches only when a workflow is configured (Base App's
-//! `Workflow Response Handling`): its evidence then goes through that dispatcher. ENG-762 tells
-//! those apart.
+//! ENG-762: an overlap must HAPPEN, so who writes and reads is judged on code, and so are the
+//! calls shown. What a subscriber does only when a workflow is configured (an arm of Base App's
+//! `Workflow Response Handling`) names no table and no subscriber. "Only reads it" is judged with
+//! the arms. The stats count both: [`Event::held_back`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::engine::l4::cone_derived::WithArms;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::event_flow::event_kind_of;
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, LooseSubject, SourceAnchor,
 };
-use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::registry::{
+    CONFIGURED_COVER, CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats,
+};
 use crate::engine::l5::table_paths::{TablePath, TablePaths, Touch};
 use crate::program::model::events::EventSymbol;
 use crate::program::model::workspace::{Model, ModelRoutine};
@@ -51,6 +55,8 @@ struct Subscriber<'a> {
     own: bool,
     /// Physical table -> what it does to it.
     writes: BTreeMap<String, Vec<&'static str>>,
+    /// What it does by code or through an arm, when it reaches a configured dispatch (ENG-762).
+    with_arms: Option<WithArms>,
 }
 
 /// Who touches one table on one event, as positions in the event's subscribers.
@@ -63,7 +69,31 @@ struct TableUse {
     readers: BTreeSet<usize>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+/// Physical table -> who touches it.
+type Tables = BTreeMap<String, TableUse>;
+
+/// Adds what subscriber `n` does to `tables`: the tables it writes, each with whether only by
+/// fresh-key inserts, and those it reads.
+fn add_use(
+    tables: &mut Tables,
+    n: usize,
+    writes: impl IntoIterator<Item = (String, bool)>,
+    reads: impl IntoIterator<Item = String>,
+) {
+    for (table, fresh_only) in writes {
+        let t = tables.entry(table).or_default();
+        t.writers.insert(n);
+        t.ordinary |= !fresh_only;
+    }
+    for table in reads {
+        let t = tables.entry(table).or_default();
+        if !t.writers.contains(&n) {
+            t.readers.insert(n);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     WriteWrite,
     ReadWrite,
@@ -98,9 +128,10 @@ pub fn detect_d44(
         .collect();
 
     let mut found: Vec<Event> = Vec::new();
+    let (mut configured_only, mut configured_cover) = (0, 0);
     for (event_id, subs) in &ix.subscribers_by_event {
         let mut subscribers: Vec<Subscriber> = Vec::new();
-        let mut tables: BTreeMap<String, TableUse> = BTreeMap::new();
+        let mut tables = Tables::new();
         for sub in subs {
             let Some(routine) = ctx.routine_by_id.get(sub.as_str()).copied() else {
                 continue;
@@ -110,37 +141,43 @@ pub fn detect_d44(
             };
             let id = summary.routine_id.as_str();
             let n = subscribers.len();
-            let cone = &ctx.cone_derived;
+            let cone = ctx.cone_derived.code_and_arms();
+            let with_arms = cone
+                .arms
+                .reaches_configured_dispatch(id)
+                .then(|| cone.union_of(id));
             // ENG-464: a table the cone writes only by fresh-key inserts (a Media import's Tenant
             // Media row) cannot collide with another such insert: each makes its own new row. It
             // still meets any other write, and it stays a writer for a reader: a scan sees the new
             // row, and the folded reads carry no op kind that would tell a scan from a keyed `Get`.
-            let fresh_only = cone.fresh_key_insert_only_tables_of(id);
-            let writes = cone.physical_table_write_ops_of(id);
-            for table in writes.keys() {
-                let t = tables.entry(table.clone()).or_default();
-                t.writers.insert(n);
-                t.ordinary |= !fresh_only.contains(table);
+            let fresh_only = cone.code.fresh_key_insert_only_tables_of(id);
+            let writes = cone.code.physical_table_write_ops_of(id);
+            let mut reads = cone.code.physical_table_reads_of(id);
+            // ENG-762: one that may write the table through an arm does not "only read" it.
+            if let Some(w) = &with_arms {
+                reads.retain(|t| !w.physical_writes.contains_key(t));
             }
-            for table in cone.physical_table_reads_of(id) {
-                if !writes.contains_key(&table) {
-                    tables.entry(table).or_default().readers.insert(n);
-                }
-            }
+            let by_code = writes.keys().map(|t| (t.clone(), fresh_only.contains(t)));
+            add_use(&mut tables, n, by_code, reads);
             subscribers.push(Subscriber {
                 routine,
                 own: !ctx.dep_routine_ids.contains(&routine.id),
                 writes,
+                with_arms,
             });
         }
 
-        found.push(Event {
+        let event = Event {
             id: event_id,
             symbol: events.get(event_id.as_str()).copied(),
             subscribers,
             tables,
             ctx,
-        });
+        };
+        let (only, cover) = event.held_back();
+        configured_only += only;
+        configured_cover += cover;
+        found.push(event);
     }
 
     // The paths each finding shows, looked up per table for every routine that needs one.
@@ -168,7 +205,9 @@ pub fn detect_d44(
         .collect();
 
     findings.sort_by(|a, b| a.id.cmp(&b.id));
-    let stats = DetectorStats::new(DETECTOR, findings.len(), findings.len());
+    let mut stats = DetectorStats::new(DETECTOR, findings.len(), findings.len());
+    stats.add_skip(CONFIGURED_ONLY, configured_only);
+    stats.add_skip(CONFIGURED_COVER, configured_cover);
     Ok(DetectorOutput {
         findings,
         stats,
@@ -185,7 +224,7 @@ struct Event<'a> {
     id: &'a str,
     symbol: Option<&'a EventSymbol>,
     subscribers: Vec<Subscriber<'a>>,
-    tables: BTreeMap<String, TableUse>,
+    tables: Tables,
     ctx: &'a DetectorContext<'a>,
 }
 
@@ -198,6 +237,54 @@ struct Overlap<'a> {
 }
 
 impl Event<'_> {
+    /// ENG-762: how many of the event's tables lost a subscriber because an arm is not code
+    /// ([`CONFIGURED_ONLY`]), and because a reader may write the table through one
+    /// ([`CONFIGURED_COVER`]). Also when the table's findings stay and only name one less.
+    fn held_back(&self) -> (u64, u64) {
+        if self.subscribers.iter().all(|s| s.with_arms.is_none()) {
+            return (0, 0);
+        }
+        let cone = self.ctx.cone_derived.code_only();
+        let (mut by_code, mut with_arms) = (Tables::new(), Tables::new());
+        for (n, s) in self.subscribers.iter().enumerate() {
+            let id = &s.routine.id;
+            let fresh_only = cone.fresh_key_insert_only_tables_of(id);
+            let writes = s.writes.keys().map(|t| (t.clone(), fresh_only.contains(t)));
+            let reads = cone.physical_table_reads_of(id);
+            add_use(&mut by_code, n, writes.clone(), reads.clone());
+            match &s.with_arms {
+                Some(w) => add_use(
+                    &mut with_arms,
+                    n,
+                    w.physical_writes.clone(),
+                    w.physical_reads.clone(),
+                ),
+                None => add_use(&mut with_arms, n, writes, reads),
+            }
+        }
+        /// Who takes part in which overlap: (kind, subscriber, table).
+        fn places(tables: &Tables) -> BTreeSet<(Kind, usize, &str)> {
+            let mut out = BTreeSet::new();
+            for kind in [Kind::WriteWrite, Kind::ReadWrite] {
+                for (table, t) in tables.iter().filter(|(_, t)| kind.holds(t)) {
+                    let readers = t.readers.iter().filter(|_| kind == Kind::ReadWrite);
+                    let who = t.writers.iter().chain(readers);
+                    out.extend(who.map(|&n| (kind, n, table.as_str())));
+                }
+            }
+            out
+        }
+        let reported = places(&self.tables);
+        let by_code = places(&by_code);
+        let cover: BTreeSet<&str> = by_code.difference(&reported).map(|p| p.2).collect();
+        let only: BTreeSet<&str> = places(&with_arms)
+            .into_iter()
+            .filter(|p| !reported.contains(p) && !by_code.contains(p))
+            .map(|p| p.2)
+            .collect();
+        (only.len() as u64, cover.len() as u64)
+    }
+
     fn overlaps(&self) -> Vec<Overlap<'_>> {
         let mut out = Vec::new();
         for kind in [Kind::WriteWrite, Kind::ReadWrite] {

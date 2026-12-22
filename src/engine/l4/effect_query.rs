@@ -75,8 +75,9 @@
 //! [`ReverseEffectIndex::class_members`] is never exposed past this facade —
 //! see that module's doc for why rendering it would be a lie.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::engine::l4::combined_graph::PrimaryGraph;
 use crate::engine::l4::effect_lattice::TempStateKind;
@@ -270,6 +271,46 @@ pub struct DbEffectQuery<'a> {
     /// builds the full caller-witness product in its default trivial case
     /// shows up here.
     ancestor_witnesses: AtomicUsize,
+    /// ENG-762 stage (e): the operations at a configured-dispatch site
+    /// ([`Self::with_configured`]) and the tables they touch. A touch through one runs only
+    /// when a configuration row picks its arm: it is CONDITIONAL, never a code touch, so
+    /// every answer below leaves it out ([`Self::conditional_touches`] lists it). Empty: no
+    /// configured site.
+    configured_ops: std::collections::HashSet<String>,
+    configured_tables: std::collections::HashSet<&'a str>,
+    /// ENG-762 stage (e): set only when the solve graph itself has configured edges.
+    cut: Option<ConfiguredCut>,
+}
+
+/// ENG-762 stage (e): what a query needs to classify a touch when the solve graph holds
+/// configured edges, which is only when the dispatcher is in the workspace itself (Base
+/// Application analysed as the workspace; cross-app the dispatcher is a leaf). The shared solve
+/// follows such an edge, so its rows mix code touches with touches through an arm; the query
+/// separates them on read.
+struct ConfiguredCut {
+    /// Every routine that reaches a dispatcher by code (dispatchers included): only these
+    /// may touch anything through an arm.
+    reaches: HashSet<SolveIx>,
+    /// Operation id -> the routine whose body holds it.
+    owner: HashMap<String, SolveIx>,
+    /// The code reach of the routine asked about last.
+    /// shortcut: one entry, so a caller list walks the graph once per caller; keep more when
+    /// that shows in a profile.
+    last: Mutex<Option<(SolveIx, Arc<HashSet<SolveIx>>)>>,
+}
+
+/// Everything `next` reaches from `from`, `from` included.
+fn closure<'n>(
+    mut stack: Vec<SolveIx>,
+    next: impl Fn(SolveIx) -> &'n [SolveIx],
+) -> HashSet<SolveIx> {
+    let mut seen = HashSet::new();
+    while let Some(r) = stack.pop() {
+        if seen.insert(r) {
+            stack.extend(next(r));
+        }
+    }
+    seen
 }
 
 impl<'a> DbEffectQuery<'a> {
@@ -327,10 +368,191 @@ impl<'a> DbEffectQuery<'a> {
             rev_condensation,
             callees,
             ancestor_witnesses: AtomicUsize::new(0),
+            configured_ops: Default::default(),
+            configured_tables: Default::default(),
+            cut: None,
         }
     }
 
-    /// `r`'s direct callees with a summary, sorted by internal routine id.
+    /// ENG-762 stage (e): this query over a model with configured-dispatch sites: every code
+    /// answer leaves out a touch at one (`capability_cone::configured_operations`), and, where
+    /// `graph` (the solve's, as [`Self::build`]'s) follows a configured edge, a touch that is
+    /// reached only through one ([`Self::is_code`]). Cross-app a dispatcher is a leaf of
+    /// `graph`, so its own operations are the only way an arm reaches this index.
+    #[must_use]
+    pub(crate) fn with_configured(
+        mut self,
+        configured: &crate::program::model::calls::ConfiguredSites,
+        routines: &[crate::program::model::workspace::ModelRoutine],
+        graph: &PrimaryGraph,
+    ) -> Self {
+        let ops = crate::engine::l4::capability_cone::configured_operations(configured, routines);
+        self.cut_configured(configured, routines, graph);
+        self.configured_ops = ops.iter().map(|(_, o)| o.to_string()).collect();
+        for (routine, _) in &ops {
+            let Some(r) = self.bundle.routine_ix(routine) else {
+                continue;
+            };
+            for e in self.bundle.db_effects(r) {
+                if self.configured_ops.contains(e.operation_id) {
+                    self.configured_tables.insert(e.table_id);
+                }
+            }
+        }
+        self
+    }
+
+    /// [`Self::with_configured`]'s cut: drops the configured edges from [`Self::callees`] and
+    /// sets [`Self::cut`], when `graph` has one.
+    fn cut_configured(
+        &mut self,
+        configured: &crate::program::model::calls::ConfiguredSites,
+        routines: &[crate::program::model::workspace::ModelRoutine],
+        graph: &PrimaryGraph,
+    ) {
+        let mut dispatchers: Vec<SolveIx> = Vec::new();
+        for from in configured.sites.keys() {
+            let (Some(d), Some(edges)) =
+                (self.bundle.routine_ix(from), graph.edges_by_from.get(from))
+            else {
+                continue;
+            };
+            // `combined_graph::build_typed_edges`' rule (`TypedEdge::configured`): an edge is
+            // at its call site or at its record operation; a dispatch edge has neither.
+            let at = |e: &crate::engine::l4::combined_graph::CombinedEdge| {
+                configured.at_arm_site(from, [e.callsite_id.as_deref(), e.operation_id.as_deref()])
+            };
+            let (arms, code): (Vec<_>, Vec<_>) = edges.iter().partition(|e| at(e));
+            if arms.is_empty() {
+                continue;
+            }
+            dispatchers.push(d);
+            let code: HashSet<SolveIx> = code
+                .iter()
+                .filter_map(|e| self.bundle.routine_ix(&e.to))
+                .collect();
+            if let Some(list) = self.callees.get_mut(&d) {
+                list.retain(|t| code.contains(t));
+            }
+        }
+        if dispatchers.is_empty() {
+            return;
+        }
+        let mut callers: HashMap<SolveIx, Vec<SolveIx>> = HashMap::new();
+        for (&f, list) in &self.callees {
+            for &t in list {
+                callers.entry(t).or_default().push(f);
+            }
+        }
+        let owner = routines
+            .iter()
+            .filter_map(|r| Some((self.bundle.routine_ix(&r.id)?, r)))
+            .flat_map(|(ix, r)| r.effect_operations().map(move |o| (o.id.clone(), ix)))
+            .collect();
+        self.cut = Some(ConfiguredCut {
+            reaches: closure(dispatchers, |r| callers.get(&r).map_or(&[], Vec::as_slice)),
+            owner,
+            last: Mutex::new(None),
+        });
+    }
+
+    /// THE rule of every answer here (ENG-762 stage e): whether `r`'s touch through
+    /// `operation_id` is a code touch. It is conditional when the operation is at a configured
+    /// site, or when code edges alone do not take `r` to the routine that holds it.
+    ///
+    /// Too strong in one case (ENG-773): a routine that code reaches, whose record parameter
+    /// only an arm binds to the table, reads as a code touch of it. Never a false absence.
+    fn is_code(&self, r: SolveIx, operation_id: &str) -> bool {
+        if self.configured_ops.contains(operation_id) {
+            return false;
+        }
+        let Some(cut) = self.cut.as_ref().filter(|c| c.reaches.contains(&r)) else {
+            return true;
+        };
+        // An operation no routine's rows hold cannot be placed: it stays code.
+        let Some(owner) = cut.owner.get(operation_id) else {
+            return true;
+        };
+        let reach = {
+            let mut last = cut.last.lock().unwrap_or_else(|e| e.into_inner());
+            match &*last {
+                Some((of, reach)) if *of == r => Arc::clone(reach),
+                _ => {
+                    let reach = Arc::new(closure(vec![r], |x| self.direct_callees(x)));
+                    *last = Some((r, Arc::clone(&reach)));
+                    reach
+                }
+            }
+        };
+        reach.contains(owner)
+    }
+
+    /// Whether a touch of `table_id` by `r` may be conditional: a cheap test before
+    /// [`Self::is_code`] reads `r`'s row.
+    fn may_be_conditional(&self, r: SolveIx, table_id: &str) -> bool {
+        self.configured_tables.contains(table_id)
+            || self.cut.as_ref().is_some_and(|c| c.reaches.contains(&r))
+    }
+
+    /// ENG-762 stage (e): `r`'s touches of `table_id` through a configured dispatch
+    /// (conditional: neither a code touch nor an absence).
+    pub fn conditional_touches(&self, r: SolveIx, table_id: &str) -> Vec<TableTouch<'a>> {
+        if !self.may_be_conditional(r, table_id) {
+            return Vec::new();
+        }
+        self.bundle
+            .db_effects(r)
+            .filter(|e| e.table_id == table_id && !self.is_code(r, e.operation_id))
+            .map(|e| TableTouch {
+                routine: r,
+                op: e.op,
+                table_id: e.table_id,
+                operation_id: e.operation_id,
+                temp_state: e.temp_state,
+                via: e.via,
+            })
+            .collect()
+    }
+
+    /// ENG-762: whether `r` touches through `operation_id` only conditionally
+    /// ([`Self::is_code`]): the code counts (`tableNotResolved`, dependency operations) leave
+    /// it out.
+    pub fn is_conditional_op(&self, r: SolveIx, operation_id: &str) -> bool {
+        !self.is_code(r, operation_id)
+    }
+
+    /// ENG-762: how many of `r`'s conditional touches may be `table_id`: the table's own,
+    /// and for a resolved table also those on a table not resolved ("may be this table").
+    pub fn conditional_may_touch(&self, r: SolveIx, table_id: &str) -> usize {
+        let unknown = if is_unknown_table(table_id) {
+            0
+        } else {
+            self.conditional_touches(r, UNKNOWN_TABLE_ID).len()
+        };
+        self.conditional_touches(r, table_id).len() + unknown
+    }
+
+    /// ENG-762 stage (e): `r`'s touches through a configured dispatch, every table.
+    pub fn conditional_effects(&self, r: SolveIx) -> Vec<TableTouch<'a>> {
+        if self.configured_tables.is_empty() && self.cut.is_none() {
+            return Vec::new();
+        }
+        self.bundle
+            .db_effects(r)
+            .filter(|e| !self.is_code(r, e.operation_id))
+            .map(|e| TableTouch {
+                routine: r,
+                op: e.op,
+                table_id: e.table_id,
+                operation_id: e.operation_id,
+                temp_state: e.temp_state,
+                via: e.via,
+            })
+            .collect()
+    }
+
+    /// `r`'s direct callees with a summary, sorted by internal routine id. Code callees: one
+    /// that only a configured dispatch's arm calls is left out (ENG-762).
     pub fn direct_callees(&self, r: SolveIx) -> &[SolveIx] {
         self.callees.get(&r).map_or(&[], Vec::as_slice)
     }
@@ -364,6 +586,12 @@ impl<'a> DbEffectQuery<'a> {
     /// posting-list probe — never decompresses `r`'s effect set.
     pub fn touches_table(&self, r: SolveIx, table_id: &str) -> bool {
         self.index.touches_table(self.bundle, r, table_id)
+            // ENG-762: where the touch may be conditional, a code one is needed (a witness read).
+            && (!self.may_be_conditional(r, table_id)
+                || self
+                    .bundle
+                    .db_effects(r)
+                    .any(|e| e.table_id == table_id && self.is_code(r, e.operation_id)))
     }
 
     /// **D, witnessed.** Every touch of `table_id` in `r`'s transitive cone, in
@@ -376,7 +604,7 @@ impl<'a> DbEffectQuery<'a> {
     pub fn touches(&self, r: SolveIx, table_id: &str) -> Vec<TableTouch<'a>> {
         self.bundle
             .db_effects(r)
-            .filter(|e| e.table_id == table_id)
+            .filter(|e| e.table_id == table_id && self.is_code(r, e.operation_id))
             .map(|e| TableTouch {
                 routine: r,
                 op: e.op,
@@ -394,6 +622,7 @@ impl<'a> DbEffectQuery<'a> {
     pub fn all_effects(&self, r: SolveIx) -> Vec<TableTouch<'a>> {
         self.bundle
             .db_effects(r)
+            .filter(|e| self.is_code(r, e.operation_id))
             .map(|e| TableTouch {
                 routine: r,
                 op: e.op,
@@ -414,7 +643,9 @@ impl<'a> DbEffectQuery<'a> {
     /// Report the count and scope it (see [`Self::ancestors_touching`]) rather
     /// than rendering the list raw.
     pub fn routines_touching(&self, table_id: &str) -> Vec<SolveIx> {
-        self.index.up_table(table_id)
+        let mut out = self.index.up_table(table_id);
+        out.retain(|&r| !self.may_be_conditional(r, table_id) || self.touches_table(r, table_id));
+        out
     }
 
     // -- U-scoped: the ancestor walk ----------------------------------------
@@ -557,7 +788,11 @@ impl<'a> DbEffectQuery<'a> {
     /// [`Self::touches_table`] being true rules out).
     fn aggregate(&self, r: SolveIx, table_id: &str) -> Option<CallerWitnesses<'a>> {
         let mut out: Option<CallerWitnesses<'a>> = None;
-        for e in self.bundle.db_effects(r).filter(|e| e.table_id == table_id) {
+        for e in self
+            .bundle
+            .db_effects(r)
+            .filter(|e| e.table_id == table_id && self.is_code(r, e.operation_id))
+        {
             match &mut out {
                 Some(w) => {
                     w.count += 1;

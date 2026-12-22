@@ -208,6 +208,9 @@ impl std::fmt::Debug for TreeRead {
 pub struct WitnessRequest {
     ids: BTreeSet<String>,
     primary: bool,
+    /// ENG-762: also the facts only a configured dispatch reaches, apart and marked
+    /// (`InheritedFacts::code_and_arms`). Not in [`Self::is_empty`]: it adds no subject.
+    arms: bool,
 }
 
 impl WitnessRequest {
@@ -216,16 +219,24 @@ impl WitnessRequest {
     pub fn roots(ids: BTreeSet<String>) -> Self {
         WitnessRequest {
             ids,
-            primary: false,
+            ..WitnessRequest::default()
         }
     }
 
     /// Every `Role::Primary` routine (policy check).
     pub fn primary() -> Self {
         WitnessRequest {
-            ids: BTreeSet::new(),
             primary: true,
+            ..WitnessRequest::default()
         }
+    }
+
+    /// The same subjects, with their arm facts (ENG-762). A declared need: it costs a second
+    /// raw composition over what the subjects that reach a configured dispatch reach
+    /// (`capability_cone::compose_arm_facts`), and nothing when the program has none.
+    #[must_use]
+    pub fn with_arms(self) -> Self {
+        WitnessRequest { arms: true, ..self }
     }
 
     pub fn empty() -> Self {
@@ -236,6 +247,7 @@ impl WitnessRequest {
         WitnessRequest {
             ids: self.ids.union(&other.ids).cloned().collect(),
             primary: self.primary || other.primary,
+            arms: self.arms || other.arms,
         }
     }
 
@@ -249,9 +261,12 @@ impl WitnessRequest {
         &self.ids
     }
 
-    /// Whether every subject `other` names is named here too.
+    /// Whether every subject `other` names is named here too, with its arms when `other`
+    /// asks them.
     fn covers(&self, other: &Self) -> bool {
-        other.ids.is_subset(&self.ids) && (self.primary || !other.primary)
+        other.ids.is_subset(&self.ids)
+            && (self.primary || !other.primary)
+            && (self.arms || !other.arms)
     }
 
     /// The composition's raw scope over `model`. `pub(crate)` so the
@@ -506,8 +521,8 @@ pub fn counting_cone_gaps(mut plan: Plan) -> Plan {
     plan
 }
 
-/// One run at primary scope, with nothing read after it: fingerprint and
-/// `diff --strict`.
+/// One run at primary scope, with nothing read after it: `diff --strict` and
+/// the fingerprint tree reads.
 fn run_only_plan(detectors: Vec<Detector>) -> Plan {
     Plan {
         runs: vec![(detectors, true)],
@@ -541,9 +556,12 @@ fn run_and_tree_plan(detectors: Vec<Detector>, subjects: WitnessRequest, read: T
     }
 }
 
-/// `alsem fingerprint`.
+/// `alsem fingerprint`: the run, then (ENG-762) the conditional rows off `det.cone_derived`.
 pub fn fingerprint_plan(detectors: Vec<Detector>) -> Plan {
-    run_only_plan(detectors)
+    Plan {
+        after_run: substrate::SUMMARIES,
+        ..run_only_plan(detectors)
+    }
 }
 
 /// `alsem fingerprint --routine` (#160 step 9 D3): fingerprint's run, the raw
@@ -609,8 +627,9 @@ pub fn policy_plan(detectors: Vec<Detector>, rules: bool, pins: bool) -> Plan {
         need_l4: false,
         after_run: substrate::SUMMARIES,
         own: if pins { substrate::RULES } else { 0 },
+        // ENG-762: a rule forbids an effect, so it is judged on code plus arms.
         witness: if rules {
-            WitnessRequest::primary()
+            WitnessRequest::primary().with_arms()
         } else {
             WitnessRequest::empty()
         },
@@ -814,6 +833,13 @@ impl Plan {
     /// summaries); the raw half is the witness request's.
     pub(crate) fn needs_derived(&self) -> bool {
         self.union() & (substrate::SUMMARIES | substrate::TRANSACTION_SPANS) != 0
+    }
+
+    /// Whether the composition makes the derived rows: for the runs, or (ENG-762) because a
+    /// tree reads its roots' conditional rows off them (explain and query have no run that asks
+    /// for them). A program with no configured site (`configured_sites` false) pays nothing.
+    fn composes_derived(&self, configured_sites: bool) -> bool {
+        self.needs_derived() || (configured_sites && !self.trees.is_empty())
     }
 
     /// The key of each run, in plan order.
@@ -1329,7 +1355,8 @@ impl View {
         );
         let need_ordering = (union | plan.own) & substrate::ORDERING_FACTS != 0;
         let need_rules = (union | plan.own) & substrate::RULES != 0;
-        let need_derived = plan.needs_derived();
+        let configured = &self.target.get().resolved().calls.configured;
+        let need_derived = plan.composes_derived(!configured.sites.is_empty());
         let need_caps = plan.composes(self.det.is_some());
         // D3: the subjects are fixed once, before the one composition: a
         // second request, or a request after the view composed without one.
@@ -1448,7 +1475,18 @@ impl View {
                     WitnessScope::None
                 },
             };
-            let (c, w) = compose_cone(model, r, scope);
+            let (c, mut w) = compose_cone(model, r, scope);
+            // ENG-762: a declared need (policy's rules); no other plan pays for it.
+            if need_raw && plan.witness.arms {
+                w.set_arms(crate::engine::l4::capability_cone::compose_arm_facts(
+                    r.cone(),
+                    &r.unknown_facts().platform,
+                    &model.calls.configured,
+                    &c.direct_full,
+                    &model.workspace.routines,
+                    &w,
+                ));
+            }
             *caps = Some(c);
             if need_raw {
                 *raw = Some(w);
@@ -1490,6 +1528,7 @@ impl View {
                     .cloned()
                     .collect(),
                 primary: plan.witness.primary,
+                arms: plan.witness.arms,
             };
             let rest_scope = rest.subjects(model);
             for (i, (group, scope)) in groups.iter().zip(&scopes).enumerate() {
@@ -2018,8 +2057,8 @@ mod tests {
     }
 
     /// Pins the factories, not their use (spec §8.4). DISCRIMINATION:
-    /// `after_run: 0` in `digest_plan`, separately in `events_plan` and in
-    /// `policy_plan`, fails that case.
+    /// `after_run: 0` in `digest_plan`, separately in `events_plan`, in
+    /// `policy_plan` and in `fingerprint_plan`, fails that case.
     #[test]
     fn command_plans_declare_after_run() {
         for (name, plan, bit) in [
@@ -2032,6 +2071,11 @@ mod tests {
             (
                 "policy",
                 policy_plan(vec![probe(0, noop)], true, false),
+                "SUMMARIES",
+            ),
+            (
+                "fingerprint",
+                fingerprint_plan(vec![probe(0, noop)]),
                 "SUMMARIES",
             ),
         ] {
@@ -2701,10 +2745,45 @@ mod tests {
         );
         assert_eq!(
             u.witness,
-            WitnessRequest::roots(roots(&["a", "b"])).union(&WitnessRequest::primary())
+            WitnessRequest::roots(roots(&["a", "b"])).union(&WitnessRequest::primary().with_arms()),
+            "a merged plan keeps policy's need for the arms"
         );
         let jobs: Vec<JobId> = u.trees.iter().map(|(j, _)| *j).collect();
         assert_eq!(jobs, [JobId(1), JobId(3)]);
+    }
+
+    /// ENG-762: the arm rows are a declared need. The same plan without it composes none, and
+    /// reading them then panics: an absent part never reads as "no arms".
+    #[test]
+    fn a_plan_without_the_need_composes_no_arm_rows() {
+        let mut plan = policy_plan(vec![probe(substrate::SUMMARIES, noop)], true, false);
+        let mut asked = view();
+        asked.prepare(&plan);
+        assert!(asked.raw().composed_arms().is_some());
+
+        plan.witness = WitnessRequest::primary();
+        let mut not_asked = view();
+        not_asked.prepare(&plan);
+        assert!(not_asked.raw().composed_arms().is_none());
+        let read = std::panic::AssertUnwindSafe(|| {
+            not_asked.raw().code_and_arms();
+        });
+        let msg = panic_text("arms", std::panic::catch_unwind(read));
+        assert!(msg.contains("the arm part was not composed"), "{msg}");
+    }
+
+    /// ENG-762: explain's and query's plans have a tree and no run: they compose the derived
+    /// rows only in a program with a configured dispatch (the CLI's
+    /// `cli_eng762_configured_renderers` reads those rows through both commands).
+    #[test]
+    fn a_tree_composes_derived_rows_only_for_a_configured_dispatch() {
+        let explain = explain_plan(BTreeSet::from(["r".to_string()]));
+        let query = query_cone_plan(Some("r".to_string()));
+        for plan in [&explain, &query] {
+            assert!(plan.composes_derived(true));
+            assert!(!plan.composes_derived(false));
+        }
+        assert!(!query_plan().composes_derived(true), "no tree");
     }
 
     /// `take_run` removes the stored output: a second take, or a `run` of the

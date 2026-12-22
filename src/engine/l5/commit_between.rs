@@ -1662,8 +1662,12 @@ fn record_table_unresolved_in_region(w: &mut Walk<'_, '_>, model: &Model) {
     ));
 }
 
-/// The answer of `commit-between` for `root` (module doc).
+/// The answer of `commit-between` for `root` (module doc), over `reach`'s walk. ENG-762 (F3):
+/// its commits and routes are code when that walk is `code_only`
+/// (`prove_slice::compute_slice`).
 pub(crate) fn compute<'a>(
+    reach: &LiteralReach<'a>,
+    code_only: bool,
     tree: &'a CapabilitySnapshot,
     model: &'a Model,
     root: &'a str,
@@ -1682,7 +1686,6 @@ pub(crate) fn compute<'a>(
             return out;
         }
     };
-    let reach = LiteralReach::new(tree, model);
     let names: HashMap<&str, &str> = model
         .workspace
         .objects
@@ -1704,7 +1707,7 @@ pub(crate) fn compute<'a>(
     }
     let live = reach.live_tree(root);
     let mut w = Walk {
-        reach: &reach,
+        reach,
         tree,
         root,
         live,
@@ -1727,7 +1730,7 @@ pub(crate) fn compute<'a>(
             .map(|r| r.stable_routine_id.as_str())
             .collect(),
         knobs: sites.knobs.clone(),
-        commit_scopes: crate::engine::l5::commit_scope::CbGraph::of_tree(tree),
+        commit_scopes: crate::engine::l5::commit_scope::CbGraph::of_walk(tree, code_only),
         group_paths: GroupPaths::new(&tree.typed_edges, model),
         out,
         names,
@@ -1866,8 +1869,8 @@ pub(crate) fn compute<'a>(
     for (route, s, slot) in [(&ra_all[0], &a, 0), (&rb_all[0], &b, 1)] {
         let op = s.ids[0];
         let row = reach.row_at(s.owner, op);
-        let path = w.group_paths.path_of(&reach, route, op);
-        let sites = route_sites(&reach, root, &path, (row, Some(s.anchor)));
+        let path = w.group_paths.path_of(reach, route, op);
+        let sites = route_sites(reach, root, &path, (row, Some(s.anchor)));
         let r = Some(SliceRoute { path, sites });
         if slot == 0 {
             w.out.route_a = r;

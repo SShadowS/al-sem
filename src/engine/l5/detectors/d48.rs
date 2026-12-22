@@ -28,7 +28,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::engine::l4::capability_cone::CapabilityExtra;
 use crate::engine::l4::combined_graph::CombinedEdge;
-use crate::engine::l4::cone_derived::{ConeDerivedStore, io_kind_bit};
+use crate::engine::l4::cone_derived::{ConeDerivedStore, TOUCHES_FILE, TOUCHES_HTTP, io_kind_bit};
 use crate::engine::l5::confidence::{UncertaintyLite, coverage_lites, to_confidence, with_walked};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
@@ -37,9 +37,11 @@ use crate::engine::l5::finding::{
 };
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::path_walker::{
-    PathCtx, Terminal, WalkBounds, WalkOpts, WalkPolicy, WalkStop, walk_evidence,
+    PathCtx, Terminal, WalkBounds, WalkOpts, WalkPolicy, WalkResult, WalkStop, walk_evidence,
 };
-use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::registry::{CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats};
+use crate::program::body::features::{PCallSite, PLoop};
+use crate::program::model::calls::ConfiguredSites;
 use crate::program::model::workspace::{Model, ModelRoutine};
 
 pub(crate) const DETECTOR: &str = "d48-io-in-loop";
@@ -154,12 +156,18 @@ fn direct_io_terminals_for(
 /// http/file kind. Prunes the walk.
 ///
 /// ⟨C1 Task 2⟩ Reads the folded cone presence flag instead of scanning the raw
-/// `direct ∪ inherited` chain. [`ConeDerivedStore::touches_io`] is `{http, file}`
+/// `direct ∪ inherited` chain. `CodeCone::touches_io` is `{http, file}`
 /// — the COMPLETE IO vocabulary [`is_io_resource_kind`] tests — and an unfolded
 /// routine reads as the empty row, reproducing the old `None ⇒ false` arm for a
 /// callee with no summary at all.
 fn routine_touches_external_io(store: &ConeDerivedStore, routine_id: &str) -> bool {
-    store.touches_io(routine_id)
+    store.code_only().touches_io(routine_id)
+}
+
+/// ENG-762: an IO kind `routine_id` reaches only through a configured dispatch.
+fn arm_touches_external_io(store: &ConeDerivedStore, routine_id: &str) -> bool {
+    let arms = store.code_and_arms().arms;
+    arms.conditional_flags_of(routine_id) & (TOUCHES_HTTP | TOUCHES_FILE) != 0
 }
 
 /// The terminal-step note: `"<KIND> <method>"` or just `"<KIND>"`. al-sem
@@ -175,7 +183,15 @@ fn io_method_note(io_kind: &str, method_name: Option<&str>) -> String {
 /// The D48 WalkPolicy. `io_terminals_by_routine` is the LOCAL/DIRECT terminal table
 /// (NOT inherited). `terminals_at` returns one PW-0 `Terminal` per IO fact, with the
 /// witness callsite id stashed in `op_id`.
+#[derive(Clone, Copy)]
 struct D48Policy<'a> {
+    /// ENG-762: also follow what only a configured dispatch runs: an arm's own calls and IO,
+    /// and a routine that does IO only through one (the walk that counts `CONFIGURED_ONLY` and
+    /// tells what the node budget hid before; it reports nothing).
+    with_arms: bool,
+    /// Set when a walk met one of those: only then do the two walks differ.
+    met_arm: &'a std::cell::Cell<bool>,
+    configured: &'a ConfiguredSites,
     routine_by_id: &'a HashMap<&'a str, &'a ModelRoutine>,
     /// Engine limits B2: the row (`#if` arm) that holds a site.
     arms: &'a crate::program::model::projection::ArmRows<'a>,
@@ -186,6 +202,14 @@ struct D48Policy<'a> {
     call_site_by_id: &'a HashMap<&'a str, &'a crate::program::body::features::PCallSite>,
 }
 
+impl D48Policy<'_> {
+    /// The walk met something only a configured dispatch runs: whether this walk follows it.
+    fn through_arm(&self) -> bool {
+        self.met_arm.set(true);
+        self.with_arms
+    }
+}
+
 impl<'a> WalkPolicy for D48Policy<'a> {
     fn terminals_at(&self, node: &str, _ctx: &PathCtx) -> Vec<Terminal> {
         let Some(terms) = self.io_terminals_by_routine.get(node) else {
@@ -193,6 +217,12 @@ impl<'a> WalkPolicy for D48Policy<'a> {
         };
         terms
             .iter()
+            .filter(|t| {
+                !self
+                    .configured
+                    .at_arm_site(node, [Some(t.witness_callsite_id.as_str())])
+                    || self.through_arm()
+            })
             .map(|t| Terminal {
                 routine_id: node.to_string(),
                 local_loop_depth: t.local_loop_depth,
@@ -211,7 +241,12 @@ impl<'a> WalkPolicy for D48Policy<'a> {
                 if crate::engine::l4::combined_graph::is_subscriber_edge(&e.kind) {
                     return false;
                 }
-                routine_touches_external_io(self.cone_derived, &e.to)
+                let by_code = routine_touches_external_io(self.cone_derived, &e.to);
+                let ids = [e.callsite_id.as_deref(), e.operation_id.as_deref()];
+                if by_code && !self.configured.at_arm_site(node, ids) {
+                    return true;
+                }
+                (by_code || arm_touches_external_io(self.cone_derived, &e.to)) && self.through_arm()
             })
             .cloned()
             .collect()
@@ -343,7 +378,11 @@ pub fn detect_d48(
         }
     }
 
+    let met_arm = std::cell::Cell::new(false);
     let policy = D48Policy {
+        with_arms: false,
+        met_arm: &met_arm,
+        configured: &resolved.calls.configured,
         routine_by_id: &ctx.routine_by_id,
         arms: &ctx.arm_rows,
         cone_derived: &ctx.cone_derived,
@@ -351,6 +390,38 @@ pub fn detect_d48(
         io_terminals_by_routine: &io_terminals_by_routine,
         call_site_by_id: &ctx.call_site_by_id,
     };
+    let policy_with_arms = D48Policy {
+        with_arms: true,
+        ..policy
+    };
+    // ENG-762: the finding ids a walk from `routine` gives.
+    let ids_of = |routine: &str, results: &[WalkResult]| -> Vec<String> {
+        results
+            .iter()
+            .filter(|r| r.stop == WalkStop::Complete)
+            .filter_map(|r| r.path.last())
+            .filter_map(|s| {
+                let io = s.callsite_id.as_ref()?;
+                Some(format!("d48/{routine}/{}/{io}", s.routine_id))
+            })
+            .collect()
+    };
+    let walk_with_arms = |entry: &str, depth: usize| {
+        walk_evidence(
+            entry,
+            &policy_with_arms,
+            BOUNDS,
+            WalkOpts {
+                initial_loop_depth: depth as i64,
+                initial_steps: Vec::new(),
+            },
+            ctx.uncertainty_view(),
+            None,
+        )
+    };
+    // The ids found with the arms followed too. Leaving the arms out lets a walk get further
+    // within its node budget; a finding that was hidden there must not come in as new.
+    let mut ids_with_arms: HashSet<String> = HashSet::new();
 
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates_considered = 0usize;
@@ -359,6 +430,8 @@ pub fn detect_d48(
     let mut skipped_parse_incomplete = 0u64;
     let mut skipped_opaque_callee = 0u64;
     let mut skipped_dynamic_dispatch = 0u64;
+    // A set: two `#if` rows of one routine share a site.
+    let mut configured_only_sites: HashSet<&str> = HashSet::new();
 
     for routine in &ws.routines {
         // roleOf(routine) === "primary": source-only ⇒ always true.
@@ -373,6 +446,14 @@ pub fn detect_d48(
 
         let loop_by_id: HashMap<&str, &crate::program::body::features::PLoop> =
             routine.loops.iter().map(|l| (l.id.as_str(), l)).collect();
+        // ENG-762: only a configured dispatch runs call `cs` in loop `l`.
+        let only_an_arm = |cs: &PCallSite, l: &PLoop| {
+            resolved.calls.configured.only_an_arm_joins(
+                &routine.id,
+                cs.source_anchor.start(),
+                l.source_anchor.start(),
+            )
+        };
 
         // (a) Direct in-loop IO ops within this routine.
         if let Some(direct_terminals) = io_terminals_by_routine.get(&routine.id) {
@@ -394,6 +475,10 @@ pub fn detect_d48(
                 let Some(loop_info) = loop_by_id.get(rep.as_str()).copied() else {
                     continue;
                 };
+                if only_an_arm(cs, loop_info) {
+                    configured_only_sites.insert(cs.id.as_str());
+                    continue;
+                }
 
                 let loop_step = EvidenceStep {
                     routine_id: routine.id.clone(),
@@ -457,6 +542,7 @@ pub fn detect_d48(
                     cohort_contexts: None,
                     loose_subject: Some(loose_subject(&routine.object_id, terminal)),
                 };
+                ids_with_arms.insert(finding.id.clone());
                 finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
                 findings.push(finding);
             }
@@ -487,7 +573,16 @@ pub fn detect_d48(
                 skipped_dynamic_dispatch += 1;
                 continue;
             }
-            if !routine_touches_external_io(&ctx.cone_derived, &edge.to) {
+            let by_code = routine_touches_external_io(&ctx.cone_derived, &edge.to);
+            if !by_code || only_an_arm(cs, loop_info) {
+                // ENG-762: counted when this detector's own walk, arms included, finds an IO.
+                if by_code || arm_touches_external_io(&ctx.cone_derived, &edge.to) {
+                    let found = walk_with_arms(&edge.to, cs.loop_stack.len());
+                    if found.iter().any(|r| r.stop == WalkStop::Complete) {
+                        configured_only_sites.insert(cs.id.as_str());
+                    }
+                    ids_with_arms.extend(ids_of(&routine.id, &found));
+                }
                 continue;
             }
 
@@ -513,6 +608,7 @@ pub fn detect_d48(
                 note: format!("calls {to_name}"),
             };
 
+            met_arm.set(false);
             let results = walk_evidence(
                 &edge.to,
                 &policy,
@@ -529,6 +625,17 @@ pub fn detect_d48(
                 .iter()
                 .filter(|r| r.stop == WalkStop::NodeBudgetCut)
                 .count() as u64;
+            let code_ids = ids_of(&routine.id, &results);
+            if met_arm.get() {
+                let found = ids_of(&routine.id, &walk_with_arms(&edge.to, cs.loop_stack.len()));
+                // An IO only an arm adds is a finding left out beside the ones reported.
+                if found.iter().any(|id| !code_ids.contains(id)) {
+                    configured_only_sites.insert(cs.id.as_str());
+                }
+                ids_with_arms.extend(found);
+            } else {
+                ids_with_arms.extend(code_ids);
+            }
 
             for result in &results {
                 if result.stop != WalkStop::Complete {
@@ -633,8 +740,13 @@ pub fn detect_d48(
     let mut seen: HashSet<String> = HashSet::new();
     let mut emitted: Vec<Finding> = Vec::new();
     for f in findings {
-        if seen.insert(f.id.clone()) {
+        if !seen.insert(f.id.clone()) {
+            continue;
+        }
+        if ids_with_arms.contains(&f.id) {
             emitted.push(f);
+        } else {
+            budget_cuts += 1;
         }
     }
 
@@ -643,6 +755,7 @@ pub fn detect_d48(
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("opaqueCallee", skipped_opaque_callee);
     stats.add_skip("dynamicDispatch", skipped_dynamic_dispatch);
+    stats.add_skip(CONFIGURED_ONLY, configured_only_sites.len() as u64);
     stats.add_cut("nodeBudgetCut", budget_cuts);
     Ok(DetectorOutput {
         findings: emitted,

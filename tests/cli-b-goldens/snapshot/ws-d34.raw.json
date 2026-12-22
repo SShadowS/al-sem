@@ -498,7 +498,7 @@
     ]
   },
   "schemaFacts": [],
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "typedEdges": [
     {
       "callsiteId": "a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/cs0",

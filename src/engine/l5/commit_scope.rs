@@ -739,16 +739,33 @@ impl RootStates {
 
 impl<'a> CbGraph<'a> {
     /// The graph of a tree: its typed edges and the routines with a direct
-    /// commit fact. `None` when no routine declares a behavior.
+    /// commit fact. `None` when no routine declares a behavior. ENG-762: the routes a COMMIT
+    /// row is judged on are code routes; a configured edge is none
+    /// (`TreeConfigured::edges`).
     pub(crate) fn of_tree(
         tree: &'a crate::engine::l5::snapshot::CapabilitySnapshot,
     ) -> Option<CbGraph<'a>> {
+        Self::of_walk(tree, true)
+    }
+
+    /// [`Self::of_tree`], over code only or over every edge: the walk it is read beside
+    /// (`LiteralReach::code_only` or `new`).
+    pub(crate) fn of_walk(
+        tree: &'a crate::engine::l5::snapshot::CapabilitySnapshot,
+        code_only: bool,
+    ) -> Option<CbGraph<'a>> {
         CbGraph::build(
             &tree.commit_scopes,
-            tree.typed_edges.iter(),
+            tree.typed_edges
+                .iter()
+                .enumerate()
+                .filter(move |(i, _)| !code_only || !tree.configured.edges.contains(i))
+                .map(|(_, e)| e),
             tree.capability_facts
                 .iter()
                 .filter(|f| f.op() == "commit" && f.provenance() == "direct" && !is_run_commit(f))
+                // ENG-762: a dispatcher's commit in an arm body is no code commit either.
+                .filter(move |f| !code_only || !tree.configured.holds_fact(f))
                 .map(|f| (f.subject(), f.witness_operation_id())),
         )
     }

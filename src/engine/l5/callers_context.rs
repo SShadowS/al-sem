@@ -347,7 +347,7 @@ struct Index<'a> {
     /// first use.
     table_events_from: std::cell::OnceCell<HashMap<&'a str, Vec<RaisedEvent<'a>>>>,
     /// Per routine id, its cone's physical write ops by table
-    /// ([`ConeDerivedStore::physical_table_write_ops_of`]), built on first read for this
+    /// (`CodeCone::physical_table_write_ops_of`), built on first read for this
     /// answer: every witness asks it again for the same callees.
     write_ops: std::cell::RefCell<HashMap<String, std::rc::Rc<WriteOps>>>,
 }
@@ -394,7 +394,7 @@ impl<'a> Index<'a> {
         if let Some(m) = self.write_ops.borrow().get(id) {
             return m.clone();
         }
-        let m = std::rc::Rc::new(cone_derived.physical_table_write_ops_of(id));
+        let m = std::rc::Rc::new(cone_derived.code_only().physical_table_write_ops_of(id));
         self.write_ops
             .borrow_mut()
             .insert(id.to_string(), m.clone());
@@ -1364,29 +1364,36 @@ impl<'a, 'c> Visitor<'a, 'c> {
         }
     }
 
+    /// ENG-762: `id` writes nothing by code ([`Self::cone_write`]), and something through a
+    /// configured dispatch.
+    fn writes_only_through_arms(&self, id: &str) -> bool {
+        self.cx.cone_derived.code_and_arms().arms.may_write(id) && self.cone_write(id).is_none()
+    }
+
     /// What `id`'s cone may write by code, as shown, and whether it surely is a write
-    /// ([`ConeDerivedStore::unnamed_write_of`]): its first physical table, else one with no name.
+    /// (`CodeCone::unnamed_write_of`): its first physical table, else one with no name.
     fn cone_write(&self, id: &str) -> Option<(String, bool)> {
         let cd = self.cx.cone_derived;
         let table = cd
+            .code_only()
             .physical_write_ids_of(id)
             .map(|i| cd.resolve_res(i))
             .min();
         table
             .map(|t| (self.ix.table(t).to_string(), true))
             .or_else(|| {
-                let (what, sure) = cd.unnamed_write_of(id)?;
+                let (what, sure) = cd.code_only().unnamed_write_of(id)?;
                 Some((what.to_string(), sure))
             })
     }
 
-    /// ENG-949: a write of `r` at one of `sites` that has no table to name (IsolatedStorage, a
+    /// ENG-949: a write of `r` at a site `at` takes that has no table to name (IsolatedStorage, a
     /// RecordRef on a table not known): what it is, where, and whether it surely is a write. A
     /// sure one first.
     fn unnamed_write(
         &self,
         r: &'a ModelRoutine,
-        sites: &BTreeSet<String>,
+        at: impl Fn(&str) -> bool,
         fwd: &[(Option<String>, String)],
     ) -> Option<(String, &'a crate::program::body::features::PAnchor, bool)> {
         let mut found = Vec::new();
@@ -1395,7 +1402,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             if o.table_id.is_none()
                 && crate::engine::l5::op_classification::is_db_write(&o.op)
                 && !crate::program::body::features::temp_state_suppresses(temp)
-                && (sites.contains(&o.id) || sites.contains(statement_site(&o.id)))
+                && (at(&o.id) || at(statement_site(&o.id)))
             {
                 let what = format!(
                     "{} on {}, on a table that is not known, before the call",
@@ -1408,7 +1415,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 ));
             }
         }
-        for c in r.call_sites.iter().filter(|c| sites.contains(&c.id)) {
+        for c in r.call_sites.iter().filter(|c| at(&c.id)) {
             if store_write_site(c) {
                 found.push((
                     format!("{} before the call", c.callee_text),
@@ -1421,27 +1428,28 @@ impl<'a, 'c> Visitor<'a, 'c> {
             let Some(site) = site.as_deref().map(statement_site) else {
                 continue;
             };
-            let Some((what, sure)) = self.cx.cone_derived.unnamed_write_of(to) else {
+            let code = self.cx.cone_derived.code_only();
+            let Some((what, sure)) = code.unnamed_write_of(to) else {
                 continue;
             };
             let row = self.ix.by_id.get(to.as_str()).copied();
             let call = r.call_sites.iter().find(|c| c.id == site);
-            if !sites.contains(site) || call.is_some_and(|c| is_checked_run(c, row)) {
+            if !at(site) || call.is_some_and(|c| is_checked_run(c, row)) {
                 continue;
             }
-            let at = call.map(|c| &c.source_anchor).or_else(|| {
+            let anchor = call.map(|c| &c.source_anchor).or_else(|| {
                 r.record_operations
                     .iter()
                     .find(|o| statement_site(&o.id) == site)
                     .map(|o| &o.source_anchor)
             });
-            if let Some(at) = at {
+            if let Some(anchor) = anchor {
                 let name = row.map_or("a call", |x| x.name.as_str());
                 found.push((
                     format!("a write on {what} in {name}, which runs before the call"),
-                    at,
+                    anchor,
                     // One that may commit may have ended its own write.
-                    sure && !self.cx.cone_derived.may_commit_any(to),
+                    sure && !code.may_commit_any(to),
                 ));
             }
         }
@@ -1480,7 +1488,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let pass_commits =
             repeats && crate::engine::l5::pending_writes::commits_later_in_pass(r, call);
         let u_in = from.ext & UNCERTAIN != 0;
-        let cd = self.cx.cone_derived;
+        let cone = self.cx.cone_derived.code_and_arms();
         let mut bits = 0;
         for e in ix.table_events_of(&r.id) {
             if statement_site(e.site) != call {
@@ -1511,7 +1519,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             }
             if !before && !bulk && pass_commits {
                 // What it wrote for the record before is committed.
-                if table.is_some() || unknown {
+                if table.is_some() || unknown || cone.arms.may_write(e.to) {
                     self.commit_skips.push((
                         key,
                         format!("{who}, may write, and the loop commits, under a CommitBehavior"),
@@ -1525,7 +1533,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 Some(_) if unknown => "writes and may run unknown code, which may commit",
                 Some(_) if !(before || bulk || repeats) => "writes and may have run already",
                 Some((_, false)) => "may write, unless its record is temporary",
-                Some((t, _)) if !cd.may_commit_any(e.to) => {
+                Some((t, _)) if !cone.code.may_commit_any(e.to) => {
                     let detail = format!("a write on {t} by {who}");
                     self.witness(
                         "pending-write",
@@ -1550,6 +1558,15 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 }
                 Some(_) => "writes and may commit",
                 None if unknown => "may run unknown code",
+                None if cone.arms.may_write(e.to) => {
+                    self.block(
+                        crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                        key,
+                        format!("{who}, writes only through a configured dispatch"),
+                        at.clone(),
+                    );
+                    continue;
+                }
                 None => continue,
             };
             self.block(
@@ -1590,9 +1607,9 @@ impl<'a, 'c> Visitor<'a, 'c> {
             .iter()
             .filter(|e| {
                 e.from == id
-                    && e.to
-                        .as_deref()
-                        .is_some_and(|to| self.cone_write(to).is_some())
+                    && e.to.as_deref().is_some_and(|to| {
+                        self.cone_write(to).is_some() || self.writes_only_through_arms(to)
+                    })
             })
             // A checked run commits what it wrote, or rolls it back (measured, ENG-949).
             .filter(|e| {
@@ -1680,6 +1697,16 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     // The target may run first, so the publisher's frames stay firm on some
                     // path unless unknown code is below (sol r2 P2, Fable r2fix).
                     bits |= if u_in { UNCERTAIN } else { CANDIDATE };
+                } else if self.writes_only_through_arms(&sub.id) {
+                    self.block(
+                        crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                        format!("{display}~{sd}"),
+                        format!(
+                            "sibling subscriber {sd} of the same event writes only through a \
+                             configured dispatch (subscribers run in an unknown order)"
+                        ),
+                        place,
+                    );
                 } else if wrote.is_some() {
                     self.block(
                         "effects-incomplete",
@@ -1956,8 +1983,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
             Some(&firm_rep)
         };
         let target_ref = [target.as_str()];
+        let site_arm = pcx.arm(&r.id, &target);
+        let certain = |id: &str| pcx.arm(&r.id, id).is_none_or(|a| Some(a) == site_arm);
         let pending_at = |b: &Before| pending_of(r, b, &target_ref, &pcx);
-        let unnamed_at = |b: &Before| self.unnamed_write(r, &b.sites, fwd_own);
+        let unnamed_at =
+            |b: &Before| self.unnamed_write(r, |s| b.sites.contains(s) && certain(s), fwd_own);
         let sure = |w: &Option<(String, _, bool)>| w.as_ref().is_some_and(|w| w.2);
         let firm_pending = firm_part.map(pending_at);
         let (wrep, pending, uncertain) = match firm_pending {
@@ -1969,7 +1999,15 @@ impl<'a, 'c> Visitor<'a, 'c> {
             _ => (&rep, pending_at(&rep), true),
         };
         let unnamed = unnamed_at(wrep);
-        let src = (!pending.tables.is_empty() || sure(&unnamed)).then_some((wrep, pending));
+        let wrote = !pending.tables.is_empty() || sure(&unnamed);
+        // ENG-762: a write in a configured arm of this routine, other than the site's own arm,
+        // is no witness (`arm_tables`, not `tables`; `certain` for one with no table to name).
+        let arm_writes = !wrote
+            && (!pending.arm_tables.is_empty()
+                || self
+                    .unnamed_write(r, |s| wrep.sites.contains(s) && !certain(s), fwd_own)
+                    .is_some());
+        let src = wrote.then_some((wrep, pending));
         if let Some((wrep, pending)) = &src {
             let t = pending.tables.iter().next().map_or("", String::as_str);
             // The decisive write: the caller's own first write there, else
@@ -1982,6 +2020,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 .filter(|o| {
                     wrep.sites.contains(&o.id) || wrep.sites.contains(statement_site(&o.id))
                 })
+                .filter(|o| certain(&o.id))
                 .filter(|o| {
                     crate::engine::l5::op_classification::is_db_write(&o.op)
                         && !crate::program::body::features::temp_state_suppresses(
@@ -1992,7 +2031,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
             self.next_write = own.map(|o| o.source_anchor.clone());
             // Another call or operation there may write another table only.
             let cd = self.cx.cone_derived;
-            let writes_t = |id: &str| cd.physical_write_ids_of(id).any(|i| cd.resolve_res(i) == t);
+            let writes_t = |id: &str| {
+                cd.code_only()
+                    .physical_write_ids_of(id)
+                    .any(|i| cd.resolve_res(i) == t)
+            };
             let (detail, place) = match own {
                 _ if t.is_empty() => {
                     let (what, a, _) = unnamed.clone().expect("a sure write");
@@ -2017,7 +2060,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     let via = r
                         .call_sites
                         .iter()
-                        .filter(|cs| wrep.sites.contains(&cs.id))
+                        .filter(|cs| wrep.sites.contains(&cs.id) && certain(&cs.id))
                         .find_map(|cs| {
                             fwd_own.iter().find_map(|(s, callee)| {
                                 (s.as_deref() == Some(cs.id.as_str()) && writes_t(callee))
@@ -2041,6 +2084,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         // ENG-873: a table event's subscriber writes, at the record operation.
                         None => match r.record_operations.iter().find(|o| {
                             wrep.sites.contains(&o.id)
+                                && certain(&o.id)
                                 && self
                                     .ix
                                     .table_events_of(&r.id)
@@ -2093,6 +2137,39 @@ impl<'a, 'c> Visitor<'a, 'c> {
             };
         } else if bits & PENDING != 0 && u_in {
             bits |= UNCERTAIN;
+        }
+        // ENG-762 (rule A): a write before the site only through a configured dispatch, in an arm
+        // of this routine or behind a call, is no witness, but it rules out `no`.
+        if arm_writes {
+            self.block(
+                crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                format!("{display}#{target}"),
+                format!(
+                    "{display}: a write before the site runs only through a configured dispatch"
+                ),
+                at.clone(),
+            );
+        } else if src.is_none()
+            && let Some((id, to)) = fwd_own.iter().find_map(|(s, to)| {
+                let id = rep.sites.get(statement_site(s.as_deref()?))?.as_str();
+                let row = self.ix.by_id.get(to.as_str()).copied();
+                let run = r
+                    .call_sites
+                    .iter()
+                    .any(|cs| cs.id == id && is_checked_run(cs, row));
+                (!run && self.writes_only_through_arms(to)).then_some((id, row))
+            })
+        {
+            self.block(
+                crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                format!("{display}#{id}"),
+                format!(
+                    "{display}: {} runs before the site and writes only through a configured \
+                     dispatch",
+                    to.map_or("a call", |t| t.name.as_str())
+                ),
+                at.clone(),
+            );
         }
         if src.is_none()
             && let Some((what, a, _)) = &unnamed

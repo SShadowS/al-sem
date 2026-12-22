@@ -570,8 +570,9 @@ fn oracle_preflight_schema_version_mismatch_is_fatal() {
         );
     }
     // ...but make OLD differ by mutating its schemaVersion to a sentinel. The
-    // deserializer gate rejects any other version, but the engine itself must still
-    // short-circuit on a mismatch, so we feed the engine directly.
+    // deserializer gate rejects a version it does not read (5 and 6 may be mixed,
+    // ENG-762), but the engine itself must still short-circuit on such a mismatch,
+    // so we feed the engine directly.
     let mut old_mut = old;
     if let CborValue::Map(m) = &mut old_mut {
         m.insert("schemaVersion".into(), CborValue::Int(99));

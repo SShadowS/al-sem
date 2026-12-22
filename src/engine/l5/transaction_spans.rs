@@ -139,6 +139,16 @@ pub struct TransactionSpan {
     /// run, as labels (`pending_writes::PENDING_*`): a `LockTable`, a write
     /// whose table does not resolve. SORTED.
     pub pending_other: Vec<String>,
+    /// ENG-762: more physical tables may have been written before the Commit or checked run,
+    /// only through a configured dispatch. The lists above hold only those of
+    /// `pending_arm_tables`.
+    pub pending_by_arm: bool,
+    /// ENG-762: how many of those tables no list above holds (d50's text says it).
+    pub pending_arm_unlisted: usize,
+    /// ENG-762: the part of `pending_physical_tables` no code before the Commit writes, only a
+    /// site in a configured dispatch's arm (the dispatcher's own transaction). SORTED.
+    /// `transactionContext` leaves them out; d8, d9 and d50 still read them (ENG-778).
+    pub pending_arm_tables: Vec<String>,
     /// The events published before the Commit. SORTED.
     /// Shared texts, as `publishes_events` (ENG-114: 221,464 names on CDO).
     pub pending_events: Vec<SharedStr>,
@@ -848,15 +858,17 @@ fn aggregate_span(
     writes_bs.clear();
     events_bs.clear();
     phys_bs.clear();
+    // By code only: d8, d9 and d50 do not count an arm's writes (ENG-778).
+    let code = cone_derived.code_only();
     for rid in visited {
         let Some(summary) = summaries.get(rid) else {
             continue;
         };
-        writes_bs.insert_all(cone_derived.writes_table_ids_of(&summary.routine_id));
-        for id in cone_derived.physical_write_ids_of(&summary.routine_id) {
+        writes_bs.insert_all(code.writes_table_ids_of(&summary.routine_id));
+        for id in code.physical_write_ids_of(&summary.routine_id) {
             phys_bs.insert(id);
         }
-        events_bs.insert_all(cone_derived.event_ids_of(&summary.routine_id));
+        events_bs.insert_all(code.event_ids_of(&summary.routine_id));
     }
     let writes = resolve_sorted_ids(writes_bs, cone_derived, census);
     let events = resolve_sorted_ids(events_bs, cone_derived, census);
@@ -1004,6 +1016,21 @@ fn span_roots_of(
     roots
 }
 
+/// What is pending at one Commit or checked run: the [`TransactionSpan`] fields of the same
+/// names.
+struct PendingAt {
+    pending_physical_tables: Vec<String>,
+    pending_order_unknown_tables: Vec<String>,
+    pending_events: Vec<String>,
+    pending_other: Vec<String>,
+    pending_by_arm: bool,
+    pending_arm_unlisted: usize,
+    pending_arm_tables: Vec<String>,
+    coverage_complete: bool,
+    /// ENG-830: each span member's pending table count, the wide read's where it reads wide.
+    pending_physical_by_routine: BTreeMap<String, usize>,
+}
+
 /// Everything about a span that depends only on the seed ROUTINE.
 struct SpanTemplate {
     /// Pending writes of every member except the seed routine (whose part
@@ -1108,17 +1135,6 @@ impl TxSpanCensus {
 /// seed routine id and cache it.
 /// The read-only inputs every span template derives from — grouped so
 /// `span_template` takes four parameters instead of nine.
-/// One span's pending part: physical tables, order-unknown tables, events, other, coverage
-/// complete, and each member's pending physical table count.
-type SpanPending = (
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-    bool,
-    BTreeMap<String, usize>,
-);
-
 struct SpanInputs<'a> {
     commits_by_routine: &'a BTreeMap<String, Vec<String>>,
     reverse: &'a ReverseCallGraph,
@@ -1287,6 +1303,7 @@ fn add_dispatch_siblings<'a>(
                 continue;
             };
             let (p, may) = sibling_pending(e.to.as_str(), inputs.pending);
+            member.by_arm.extend(p.by_arm);
             if !may {
                 continue;
             }
@@ -1485,6 +1502,8 @@ fn span_template<'c>(
                 member.tables.extend(p.tables);
                 member.events.extend(p.events);
                 member.other.extend(p.other);
+                member.arm_tables.extend(p.arm_tables);
+                member.by_arm.extend(p.by_arm);
             }
             add_dispatch_siblings(
                 rid,
@@ -1495,10 +1514,12 @@ fn span_template<'c>(
                 &mut member,
                 &mut sibling_tables,
             );
-            pending_by_routine.insert(rid.clone(), member.tables.len());
+            pending_by_routine.insert(rid.clone(), member.tables.union(&member.arm_tables).count());
             pending_others.tables.extend(member.tables);
+            pending_others.arm_tables.extend(member.arm_tables);
             pending_others.events.extend(member.events);
             pending_others.other.extend(member.other);
+            pending_others.by_arm.extend(member.by_arm);
         }
         let once = once::template(seed, &visited, &span_roots, scratch.truncated, inputs);
         cache.insert(
@@ -1720,7 +1741,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
     // joined with the template's, and the span's coverage (`before` read with the template's
     // `seed_commits_end`).
     let pending_at =
-        |t: &SpanTemplate, seed: &ModelRoutine, at: &str, before: &Before| -> SpanPending {
+        |t: &SpanTemplate, seed: &ModelRoutine, at: &str, before: &Before| -> PendingAt {
             let commits_end = t.seed_commits_end;
             let own =
                 pending_of_written(seed, before, &[at], &BTreeSet::new(), commits_end, &pending);
@@ -1799,27 +1820,56 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                     (coverage_complete, tables.len()),
                 ));
             }
+            // ENG-762: a table written only at a configured dispatch's arm is listed apart (code
+            // writing it too makes it code), over the narrow read and, when the span reads wide,
+            // the wide one (`j.wide` is empty when every target fires once).
+            let by_code = |t2: &String| {
+                t.pending_others.tables.contains(t2)
+                    || own.tables.contains(t2)
+                    || j.wide.tables.contains(t2)
+            };
+            let arm_tables: BTreeSet<String> = t
+                .pending_others
+                .arm_tables
+                .iter()
+                .chain(&own.arm_tables)
+                .chain(&j.wide.arm_tables)
+                .filter(|t2| !by_code(t2))
+                .cloned()
+                .collect();
+            let through_arm: BTreeSet<&String> = t
+                .pending_others
+                .by_arm
+                .iter()
+                .chain(&own.by_arm)
+                .chain(&j.wide.by_arm)
+                .collect();
+            let by_arm = !through_arm.is_empty() || !arm_tables.is_empty();
             // A wide read's dispatch siblings are order-unknown as the narrow ones are, unless a
-            // member or the seed writes the table itself.
+            // member or the seed writes the table itself (ENG-762: or an arm does).
             let order_unknown: Vec<String> = order_unknown
                 .into_iter()
                 .chain(j.wide_siblings.iter().cloned())
-                .filter(|s| {
-                    !j.wide.tables.contains(s)
-                        && !t.pending_others.tables.contains(s)
-                        && !own.tables.contains(s)
-                })
+                .filter(|s| !by_code(s) && !arm_tables.contains(s))
                 .collect::<BTreeSet<String>>()
                 .into_iter()
                 .collect();
-            (
-                tables.into_iter().collect(),
-                order_unknown,
-                events.into_iter().collect(),
-                other.into_iter().collect(),
+            tables.extend(arm_tables.iter().cloned());
+            let arm_unlisted = through_arm
+                .iter()
+                .filter(|t2| !tables.contains(**t2))
+                .count();
+            PendingAt {
+                pending_physical_tables: tables.into_iter().collect(),
+                pending_order_unknown_tables: order_unknown,
+                pending_events: events.into_iter().collect(),
+                pending_other: other.into_iter().collect(),
+                pending_by_arm: by_arm,
+                pending_arm_unlisted: arm_unlisted,
+                pending_arm_tables: arm_tables.into_iter().collect(),
                 coverage_complete,
-                by_routine,
-            )
+                pending_physical_by_routine: by_routine,
+            }
         };
     // ENG-114: the event names the spans keep, one shared text per name for the whole run
     // (every span lists its whole cone's events, so the same few thousand names repeat).
@@ -1877,14 +1927,17 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                 &mut template_cache,
                 &mut scratch,
             );
-            let (
+            let PendingAt {
                 pending_physical_tables,
                 pending_order_unknown_tables,
                 pending_events,
                 pending_other,
+                pending_by_arm,
+                pending_arm_unlisted,
+                pending_arm_tables,
                 coverage_complete,
                 pending_physical_by_routine,
-            ) = pending_at(t, seed, commit_operation_id, &before);
+            } = pending_at(t, seed, commit_operation_id, &before);
             scratch.census.spans_emitted += 1;
             scratch.census.payload_strings += t.routines_in_span.len()
                 + t.writes_tables.len()
@@ -1909,6 +1962,9 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                 pending_physical_tables,
                 pending_order_unknown_tables,
                 pending_other,
+                pending_by_arm,
+                pending_arm_unlisted,
+                pending_arm_tables,
                 pending_events: share(&pending_events),
                 pending_physical_by_routine,
             });
@@ -1945,14 +2001,17 @@ pub(crate) fn compute_transaction_spans_with_gaps(
             // writes before it open at the run (probed on BC 28: the run then raises).
             scratch.census.cb_seed_commits_ignored += usize::from(!t.seed_commits_end);
             let before = sites_before_where(r, &[cs.id.as_str()], false, t.seed_commits_end);
-            let (
+            let PendingAt {
                 pending_physical_tables,
                 pending_order_unknown_tables,
                 pending_events,
                 pending_other,
+                pending_by_arm,
+                pending_arm_unlisted,
+                pending_arm_tables,
                 coverage_complete,
                 pending_physical_by_routine,
-            ) = pending_at(t, r, &cs.id, &before);
+            } = pending_at(t, r, &cs.id, &before);
             scratch.census.spans_emitted += 1;
             scratch.census.payload_strings += t.routines_in_span.len()
                 + t.writes_tables.len()
@@ -1975,6 +2034,9 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                 pending_physical_tables,
                 pending_order_unknown_tables,
                 pending_other,
+                pending_by_arm,
+                pending_arm_unlisted,
+                pending_arm_tables,
                 pending_events: share(&pending_events),
                 pending_physical_by_routine,
             });
