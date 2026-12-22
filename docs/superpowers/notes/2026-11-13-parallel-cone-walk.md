@@ -7,7 +7,7 @@ code review READY after two). Branch `tools/tls-29-cone-walk-r2`.
 
 `ALSEM_CONES_CENSUS=1` on CDO (`analyze --scope all`, release-fast, two runs agree):
 33,227 SCCs in 81 levels, the widest 16,007; the SCCs' times sum to 4,951-5,292 ms, the critical
-path is 381-406 ms, the slowest SCC (704 members) 122-129 ms. `fact_cone_for_scc` is 55% of it,
+path is 381-406 ms, the slowest SCC (the largest) 122-129 ms. `fact_cone_for_scc` is 55% of it,
 the closed-set memo rows 22%. The raw half's scan is 0 in analyze, so the backlog item "The cone
 singleton walk" (`docs/OUTSTANDING.md`) does not apply to it and was not folded in.
 

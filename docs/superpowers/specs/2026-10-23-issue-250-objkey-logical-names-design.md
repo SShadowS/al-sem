@@ -49,8 +49,8 @@ dependency object equals its projected model id (P3 == P8), which closes the #83
   The same calls resolve source to source (S2), and against a dependency that ships its
   source (S3), because there both sides are raw. This is out of scope; see D-A.
 - **P3.** No object name holds `"` anywhere real:
-  - the CDO baseline's 741 `.al` files;
-  - the `Name` values of its 11 `.app` symbol files: the 498 of 1,250,923 that hold `"`
+  - the pinned baseline workspace's `.al` files;
+  - the `Name` values of its 11 `.app` symbol files: the 0.04 % that hold `"`
     are control `Name`s that are source expressions;
   - `tests/**/*.al`;
   - every golden directory.

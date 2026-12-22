@@ -108,42 +108,40 @@ Symbols lack nothing this spec needs; reading them needs a text parser (section 
 ## 3. Census on the pinned CDO baseline
 
 A text scan (comments removed; property values read to the closing `;`) over
-`/work/src/cdo-baseline/Cloud` (582 `.al` files: 197 pages, 93 page extensions, 67 tables, 31
-table extensions, 14 reports, 1 query) and over the source the 11 dependency `.app`s embed (10,881
-`.al` files, Base Application included). Counts only. The scan is a heuristic; the engine census
-(section 9) gives the authoritative numbers and every difference is explained there. DO
-(`/work/src/DO`, `b3b4459`) gives nearly the same workspace counts (1,697 page columns, 101
-CalcFormulas, 181 table-field TableRelations).
+`/work/src/cdo-baseline/Cloud` and over the source the 11 dependency `.app`s embed (Base
+Application included). Shares only: each `…` row is a share of the kind above it. The scan is a
+heuristic; the engine census (section 9) gives the authoritative numbers and every difference is
+explained there. DO (`/work/src/DO`, `b3b4459`) gives nearly the same workspace shares.
 
 ### 3.1 First-landing kinds
 
 | Kind | CDO workspace | CDO dependency source |
 |---|---:|---:|
-| Page + page-extension columns | 1,669 | 40,497 |
-| … `Rec.F` | 306 | 31,417 |
-| … bare name | 1,237 | 3,551 |
-| … `V.F` on another variable | 19 | 1,158 |
-| … a call | 97 (6 with a `Rec.` member in it) | 590 (316) |
-| … other expression | 10 (2 with a `Rec.` member) | 3,781 (43) |
-| Request-page columns | 86 | 1,963 |
-| `CalcFormula` | 101 (lookup 66, count 31, exist 4) | 2,285 (lookup 924, sum 692, count 359, exist 249, max 33, min 23, average 5) |
-| … target segments 1 / 2 / ≥3 | 35 / 66 / 0 | 606 / 1,675 / 4 |
-| … `where` `field(Y)` / `field(filter(Y))` / `field(upperlimit(Y))` | 124 / 0 / 0 | 4,798 / 78 / 27 |
-| … `where` `const` / literal `filter` | 64 / 0 | 1,363 / 314 |
-| `TableRelation` on table fields | 181 | 8,430 |
-| … conditional / if-branches | 21 / 41 | 763 / 1,949 |
-| … target segments 1 / 2 / ≥3 | 125 / 93 / 0 | 6,413 / 4,206 / 66 |
-| … `where` `field(Y)` / `const` / literal `filter` | 40 / 114 / 19 | 1,715 / 4,826 / 371 |
-| `TableRelation` on page / request-page controls | 16 | 1,021 |
-| Table-extension `modify(F)` with `TableRelation` / `CalcFormula` | 0 | 46 |
-| `SubPageLink` props / `field(Y)` refs | 155 / 198 | 685 / 1,267 (+1 `field(filter(Y))`) |
-| `RunPageLink` props / `field(Y)` refs | 74 / 98 | 1,858 / 2,938 (+20 `field(filter(Y))`) |
+| Page + page-extension columns | yes | yes |
+| … `Rec.F` | 18 % | 78 % |
+| … bare name | 74 % | 9 % |
+| … `V.F` on another variable | 1 % | 3 % |
+| … a call | 6 % (few with a `Rec.` member in it) | 1 % (half) |
+| … other expression | under 1 % (few with a `Rec.` member) | 9 % (1 % of them) |
+| Request-page columns | yes | yes |
+| `CalcFormula` | lookup 65 %, count 31 %, exist 4 % | lookup 40 %, sum 30 %, count 16 %, exist 11 %, max 1 %, min 1 %, average under 1 % |
+| … target segments 1 / 2 / ≥3 | 35 % / 65 % / none | 27 % / 73 % / under 1 % |
+| … `where` `field(Y)` / `field(filter(Y))` / `field(upperlimit(Y))` | all / none / none | 98 % / 2 % / under 1 % |
+| … `where` `const` / literal `filter` | all / none | 81 % / 19 % |
+| `TableRelation` on table fields | yes | yes |
+| … conditional / if-branches each | 12 % / 2.0 | 9 % / 2.6 |
+| … target segments 1 / 2 / ≥3 | 57 % / 43 % / none | 60 % / 39 % / under 1 % |
+| … `where` `field(Y)` / `const` / literal `filter` | 23 % / 66 % / 11 % | 25 % / 70 % / 5 % |
+| `TableRelation` on page / request-page controls | few | yes |
+| Table-extension `modify(F)` with `TableRelation` / `CalcFormula` | none | few |
+| `SubPageLink`: `field(Y)` refs per property | 1.3 | 1.8 (`field(filter(Y))` once) |
+| `RunPageLink`: `field(Y)` refs per property | 1.3 | 1.6 (`field(filter(Y))` under 1 %) |
 
 A one-segment target is a table (`count`/`exist`, or a relation to a table's primary key). A
 two-segment target is `T.F` or `Ns.T` by text alone: the resolver decides (rule 4.2.2). Kinds that
 name a field (`sum`, `lookup`, …) always end in the field, so only `count`/`exist` and
-`TableRelation` targets are open. r1's split into "T.F 65 / T only 112" made the same error and is
-replaced by the segment counts. CDO's workspace uses no namespace-qualified target and no
+`TableRelation` targets are open. r1's split into "T.F / T only" made the same error and is
+replaced by the segment rows. The baseline workspace uses no namespace-qualified target and no
 `field(filter(…))` / `field(upperlimit(…))` form; the dependency source has the namespace-qualified
 targets and those two forms. `field(upperlimit(filter(Y)))` occurs 0 times in both (it compiles,
 probe P5, so it is still handled and tested).
@@ -152,15 +150,15 @@ probe P5, so it is still handled and tested).
 
 | Kind | CDO workspace | Dependency source | Decision |
 |---|---:|---:|---|
-| Report / report-extension columns | 0 (all 14 reports `ProcessingOnly`) | 22,542 | F1 |
-| Query columns / filters / `DataItemLink` | 2 / 0 / 1 | 1,339 / 267 / 171 | F1 |
-| XMLport field elements / attributes | 0 / 0 | 1,535 / 293 | F1 |
-| Report `DataItemLink` / `DataItemTableView` / `RequestFilterFields` | 0 / 3 / 17 | 407 / 1,940 / 652 | F1 |
-| `SourceTableView` / `SubPageView` / `RunPageView` | 22 / 1 / 8 | 584 | F1 |
-| Field groups / `DataCaptionFields` / `SumIndexFields` | 7 / 18 / 0 | 370 / — / 177 | F1 |
-| Table keys | 104 | 4,043 | already answered (`declaredKeys`); unchanged |
-| Page-extension `modify(Control)` | 116 | — | **out**: names a control, not a field; the control's base-page row is the reference |
-| `CaptionClass` | 23 | — | **out**: a run-time expression; named in `notSearched` |
+| Report / report-extension columns | none (every report is `ProcessingOnly`) | many | F1 |
+| Query columns / filters / `DataItemLink` | few / none / few | many / some / some | F1 |
+| XMLport field elements / attributes | none / none | many / some | F1 |
+| Report `DataItemLink` / `DataItemTableView` / `RequestFilterFields` | none / few / some | some / many / some | F1 |
+| `SourceTableView` / `SubPageView` / `RunPageView` | some / few / few | some | F1 |
+| Field groups / `DataCaptionFields` / `SumIndexFields` | few / some / none | some / — / some | F1 |
+| Table keys | some | many | already answered (`declaredKeys`); unchanged |
+| Page-extension `modify(Control)` | some | — | **out**: names a control, not a field; the control's base-page row is the reference |
+| `CaptionClass` | some | — | **out**: a run-time expression; named in `notSearched` |
 | Report layouts (RDLC, Word, Excel) | — | — | **out**: they name report columns, not fields |
 
 ## 4. Resolution rules
@@ -616,7 +614,7 @@ Round 15 (Fable r15, `adv-r15/i1.al`; the CDO census sample):
   header's state; bare calls read it too now), and a report's rows, all in its request page,
   read the request page's own state (`ObjectDecl::request_page_implicit_with_off`) joined with
   the report's: on when either is on.
-- **Moved tables** (the census: 604 of the 612 dependency `namespace-not-decided` rows, none
+- **Moved tables** (the census: 99 % of the dependency `namespace-not-decided` rows, none
   from a missing package). Base Application keeps a `ObsoleteState = Moved` copy of each table
   it moved to Business Foundation, its file inside `#if not CLEANSCHEMA27`, so the copy's
   namespace is not known and every relation to the name was uncertain. The lookups now apply
@@ -691,7 +689,7 @@ A new block after the code consumers, folded to 10 rows per object and 30 in all
     Page "Y List": column "Amount Text" ws:src/YList.al:31 [in a call argument]
     Table "Y Ledger": FlowField "Balance" CalcFormula sum source ws:src/YLedger.al:40
     Table "Y Line": field "No." TableRelation target, branch 2 of 3 (if Type = const(Item)) ws:src/YLine.al:18
-  declared references searched: 290 workspace pages and page extensions, 98 tables and table extensions, 14 report request pages, dependency source of 10 apps; not searched: 1 symbol-only dependency (its symbols carry these properties as text; not parsed yet), report/query/XMLport columns and links, table views, field groups, SumIndexFields, CaptionClass
+  declared references searched: <n> workspace pages and page extensions, <n> tables and table extensions, <n> report request pages, dependency source of 10 apps; not searched: 1 symbol-only dependency (its symbols carry these properties as text; not parsed yet), report/query/XMLport columns and links, table views, field groups, SumIndexFields, CaptionClass
 ```
 
 The bracket says how a column names the field: `[Rec]` (`Rec.F`), `[bare name]`, `[variable
@@ -733,14 +731,13 @@ No change; none answers a per-field question.
 
 Estimates here are for planning only; the numbers that decide are measured (principle 4).
 
-- **Rows.** CDO workspace, first-landing kinds: about 2,600 rows (1,755 columns, about 400
-  CalcFormula, about 450 TableRelation, about 300 link rows). Dependency source: about 85,000
-  rows (40,500 + 2,000 columns, 2,300 formulas with 6,600 where rows, 8,400 relations with about
-  7,000 where rows and 2,000 conditions, about 4,200 link value pairs).
+- **Rows.** First-landing kinds: the dependency source has about 33 times the rows of the CDO
+  workspace. In the workspace about two thirds are columns; in the dependency source about half
+  are, and the rest are mostly relations and `where` rows.
 - **Stage A pays most of the dependency cost (finding r1-1).** The lowerer runs on every
   dependency file, and `FULL` keeps every dependency tree, so under `FULL` the dependency rows sit
-  in the kept trees **and** in the model copy; they also enlarge the ENG-110 IR cache on disk. At
-  an estimated 120–180 bytes per row that is about 20–30 MB in a cross-app resident model of about
+  in the kept trees **and** in the model copy; they also enlarge the ENG-110 IR cache on disk. The
+  estimate is about 20–30 MB in a cross-app resident model of about
   6.0 GB. This is measured before the task is submitted (section 9): `aldump --snapshot-memory`
   before and after, the cdo-speed memory ratio, the IR cache's size on disk, and model build
   instructions.

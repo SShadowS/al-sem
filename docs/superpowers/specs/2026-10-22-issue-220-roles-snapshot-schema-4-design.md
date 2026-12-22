@@ -38,7 +38,7 @@ Words:
 ## 0. What the probes changed in the pre-draft
 
 1. **F9 fires (P6).** The snapshot is still built on the cut (step 6 has not merged). On CDO,
-   22,937 dependency rows are reachable over the cone but only 361 over the cut. Reach must be
+   only 1.6 % of the dependency rows reachable over the cone are reachable over the cut. Reach must be
    computed from `rel.cone()`, which the caller passes in (D2). The pre-draft took it from step
    6's snapshot graph.
 2. **8A-5 is withdrawn (P5).** Body-less dependency rows are exactly the ABI rows of symbol-only
@@ -64,8 +64,8 @@ Words:
    have no CDO witness. `tests/r2-5b-fixtures/cross-app-resolution` is the witness (2
    symbol-only apps, 8 body-less rows, only app `dddd…0001` reachable).
 7. **The other assumptions hold:** the stable-id prefix, the object-id guid, `dep_routine_ids`
-   and the registry map all agree with the app-guid rule on CDO (P1b: 31,658 rows and 11,133
-   objects, 0 disagreements; P8: 42,625 keys, 0). 11b's role-homogeneity assertion holds on CDO
+   and the registry map all agree with the app-guid rule on the pinned baseline workspace (P1b: every row and
+   object, no disagreement; P8: every key, none). 11b's role-homogeneity assertion holds there too
    (P7). The allow-list's decoder reads all 86 cli-b CBOR files equal to their raw JSON (P4b).
 8. **New discovery (P9):** a FATAL diff preflight exits 0, even under `--fail-on`
    (`gate/diff/mod.rs:145-153`, `diff/cli.rs:299-307`). Taken in scope (D5.5).
@@ -367,7 +367,7 @@ pub const NON_REFERENCE_FIELDS: &[&str] = &[ /* list below */ ];
 vectors leaves every other in-memory snapshot unfiltered (I8). The three model-derived keys
 (`derive_contracts`, `derive_schema`, `derive_permissions`, `:92-95`) skip dependency rows by
 `object_role`/`routine_role` while deriving. Why this and not a filter over the finished
-`CborValue` map: on CDO cross-app 26,179 of 31,658 routines are dependency rows (P6), and the
+`CborValue` map: on the pinned baseline workspace cross-app 83 % of the routines are dependency rows (P6), and the
 single-app fingerprint is already 129 MB at the base (P3); building their CBOR only to drop it
 would load step 9's cross-app peak bound for nothing. Step 6 (scoped composition) must produce
 exactly what this filter produces; T9 and T10 are its oracle.
@@ -599,8 +599,8 @@ Untouched: I1 (no build counter moves; the BFS is not one), I3, I5, I6, I7, I11.
 - **A collided string id with two roles:** 11b's assertion (`projection.rs:48`), green on CDO (P7).
 - **Demand churn as a false gap or false behaviour row:** T3's negative arm; T9a/b.
 - **A gap hidden by over-filtering (later a false PROVEN):** T3's positive arm, T4c, T5.
-- **Reach computed over the cut instead of the cone:** T4c (on CDO the cut reaches 361 of
-  22,937 rows, P6).
+- **Reach computed over the cut instead of the cone:** T4c (on CDO the cut reaches 1.6 % of
+  the rows, P6).
 - **A false opaque boundary for an app with source:** the D2 assertion (F21).
 - **Reach from the job's subjects:** D2's roots take no job input (the composition has no
   subject parameter at step 8), so this shape cannot arise yet; step 12's batch contract test

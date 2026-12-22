@@ -23,7 +23,7 @@ Setup:
 | `context.capability_cones` (with `pd.solve`) | 8,913 ms | 7,552 ms |
 | SCC times summed | 7,218 ms | 6,088 ms |
 | critical path (the bound for any scheduler) | 1,488 ms | 1,410 ms |
-| slowest SCC (704 members) | 1,209 ms | 1,168 ms |
+| slowest SCC (the big recursive one) | 1,209 ms | 1,168 ms |
 | raw BFS member walks | 30, 821 ms | 30, 812 ms |
 | singleton raw scan + emission | 158 + 147 ms | 136 + 122 ms |
 
@@ -32,7 +32,7 @@ Each command composes cones once. The raw half itself is small: about 1.1 s in i
 
 ## The finding: the raw walks sit in one SCC
 
-All 30 raw BFS member walks fall in the 704-member recursive SCC, the roots' cycle in CDO's
+All 30 raw BFS member walks fall in the big recursive SCC, the roots' cycle in CDO's
 call graph. That one SCC therefore takes 1.2 s in these commands, against 122 ms in `analyze`.
 It sets the critical path at 1.41-1.49 s, against 0.38 s for analyze.
 

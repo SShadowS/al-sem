@@ -8,27 +8,25 @@ code; its walks visit what master's do), and in §5 against master 7fb70573.
 
 ## 1. What is measured
 
-**Redundancy.** The gate's 699-root `impact --diff` reports `coverage.states` in its JSON:
-- `perRoot` 81,509,939 walk states in total;
-- `union` 191,824 states;
-- a factor of **424.9**.
+**Redundancy.** The gate's multi-root `impact --diff` reports `coverage.states` in its
+JSON: `perRoot` is 81.5 M walk states in total, **424.9** times `union`.
 
-The median root walks 122,660 states, and at least 10 % of the roots walk 1. No root hits the
-state budget (`limited` is null for all 699). CDO has no multi-node root and no universal hub,
-so fixtures must cover those paths.
+The median root walks well over half of the union, and at least a tenth of the roots walk a single state. No
+root hits the state budget (`limited` is null for all of them). The pinned baseline workspace has no
+multi-node root and no universal hub, so fixtures must cover those paths.
 
 **The graph** (`census-probe sited-scc`, new in this task; the sited graph as the session builds
-it: 134,344 nodes, 304,305 sites). These are NODE-level SCCs of what the 699 roots reach
+it: 134,344 nodes, 304,305 sites). These are NODE-level SCCs of what the roots reach
 backwards, under each tier's site rule (`reverse::tier_over` from a Local state). The design
 below works on walk STATES, so the table is suggestive, not a bound.
 
-| sites a path may cross | nodes reached | SCCs | largest SCC | others > 1 |
-|---|---:|---:|---:|---:|
-| all (the walk with `follow_open`) | 23,066 | 1,823 | 21,244 (92 %) | 0 |
-| no open site (tier at most ThroughDependency) | 18,263 | 5,211 | 12,934 (71 %) | 32, at most 26 nodes each |
-| local only (tier Local) | 2,524 | 2,517 | 5 | 1 (4 nodes) |
+| sites a path may cross | largest SCC, share of the nodes reached | other SCCs with more than one node |
+|---|---:|---|
+| all (the walk with `follow_open`) | 92 % | none |
+| no open site (tier at most ThroughDependency) | 71 % | some, all small |
+| local only (tier Local) | under 1 % | next to none |
 
-So the 699 cones are almost one set: a giant strongly connected component (dependency code,
+So the roots' cones are almost one set: a giant strongly connected component (dependency code,
 closed further by the open hubs), plus each root's local prefix. Each root walks that component
 again.
 
@@ -102,7 +100,7 @@ state-SCCs. So no count adds across SCCs; see §3.
 **Option 2: a multi-source, bit-parallel BFS** (Then et al., "The More the Merrier: Efficient
 Multi-Source Graph Traversal", VLDB 2014).
 - **How:** one traversal of the union state graph per BFS level, carrying each state's set of
-  roots as 699 bits (11 words): `seen` and `frontier` bitsets. A root's new states at a level
+  roots as one bit per root: `seen` and `frontier` bitsets. A root's new states at a level
   are `frontier(parent) & !seen(target)`, per transition.
 - **This is the only option that removes the x425.** Each transition is crossed once per level
   for all roots, not once per root.
@@ -116,7 +114,7 @@ Multi-Source Graph Traversal", VLDB 2014).
 - **Remaining cost:** the visitor would still receive one event per (root, state) pair (81.5 M).
   The win needs the visitor to aggregate per (state, root bitset) instead: node-major class
   folds as in Option 1, and witness picks by scanning bitsets.
-- **Memory:** about 16 MiB per bitset family over the union states (191,824 x 88 B), so 2-3
+- **Memory:** about 16 MiB per bitset family over the union states, so 2-3
   families plus the state index and edges, about 50-70 MiB. Small against impact's 3.5 GB peak.
   It grows with the root count, and a cap is possible by running roots in batches of 64 x k.
 - **The state budget:** a root that exceeds it today stops with `limited`. Its bit must stop
@@ -164,7 +162,7 @@ mean 63.8 s, 15.6 % of impact's CPU. The visitor alone (default − noop) was no
   unchanged `Up` visitor (`Demux`). Rows are exact by construction, and every impact golden
   is byte-identical. `dde7d51b` made the state index dense per node.
 
-**Measured** (one-shot `impact --diff`, the gate's 699 roots; outputs sha-identical to master's
+**Measured** (one-shot `impact --diff`, all the gate's roots; outputs sha-identical to master's
 in every run). Raw: `/work/.al-sem/profiles/2026-11-17-eng125/chunks/`.
 
 | layout | CPU s | wall s |
@@ -172,7 +170,7 @@ in every run). Raw: `/work/.al-sem/profiles/2026-11-17-eng125/chunks/`.
 | master 7fb70573 (two clean rounds) | 369.5, 361.6 | 103.0, 98.7 |
 | chunks of 16, 8 workers | 365.1, 374.5 | 100.7, 103.0 |
 | chunks of 64, 8 workers | 362.0, 358.1 | 101.8, 103.3 |
-| all 699 in one walk, 1 worker (census run) | 352.8 | 202.7 |
+| all roots in one walk, 1 worker (census run) | 352.8 | 202.7 |
 
 **The records census** (`chunks/census.log`). A level record is (lane, state, from, via,
 roots). Exactness keeps provenance, so roots that reach a state at the same level from
@@ -180,8 +178,8 @@ different parents keep separate records.
 
 | layout | records | records ÷ the 81.5 M root-states |
 |---|---:|---:|
-| all 699 in one walk | 3.63 M (≈ 19 per distinct state) | 0.045 |
-| 44 chunks of 16 | 40.2 M (≈ 5 per distinct state per chunk) | 0.494 |
+| all roots in one walk | 3.63 M (≈ 19 per distinct state) | 0.045 |
+| chunks of 16 | 40.2 M (≈ 5 per distinct state per chunk) | 0.494 |
 
 **What it means:**
 - Small chunks share little: their roots reach the giant component at different distances. Big
@@ -198,7 +196,7 @@ different parents keep separate records.
 
 ## 6. The two-pass design (landed with ENG-125)
 
-- **The walk alone is cheap.** `multi_walk` over all 699 roots, with a sink that only answers
+- **The walk alone is cheap.** `multi_walk` over all the roots, with a sink that only answers
   `step`: 1.8 s CPU and wall in one chunk (3.6 M records), 1.5 s wall in two. The per-root
   pass it replaces was 82-98 s CPU. So nearly all of the per-root pass was the 81.5 M per-root
   visitor calls, and the plan's folds were the way to the gain.
@@ -208,7 +206,7 @@ different parents keep separate records.
   closing: per root and list, two small partitions keyed by (hops, arrival), filled per bit.
 - **A profile found one cost** that hid the gain at first: `SitedGraph::stable_id` builds a
   string, and pass 1 asked it on every reach event (9.4 of 97 s CPU).
-- **Measured** (`impact --part up`, the 699 roots, CHANGELOG ENG-125): 3 chunks is the
+- **Measured** (`impact --part up`, the same roots, CHANGELOG ENG-125): 3 chunks is the
   smallest count whose per-root pass is not slower than master's (6.3-6.8 s against
   7.0-7.3 s), at -41..-44 % of the up part's CPU. A chunk of at most 2 roots walks each root
   with the old visitor: two passes cost about two traversals whatever the root count, more

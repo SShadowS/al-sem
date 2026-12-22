@@ -62,12 +62,12 @@ The two rows' acceptance items, checked against the measured data before the des
 | Item | Row | Verdict | Numbers (ledger row) |
 |---|---|---|---|
 | `losses() == []`, single-app, r0 | 10 | **feasible**, holds today | 0 losses on every r0-corpus and `tests/fixtures` dir with an `app.json`, 220 runs (P2) |
-| `losses() == []`, single-app, CDO | 10 | **feasible**, holds today | `losses=[]`; 15,539 call sites, 20,721 program sites (P1) |
+| `losses() == []`, single-app, the pinned baseline workspace | 10 | **feasible**, holds today | `losses=[]` over every call site (P1) |
 | `losses() == []`, cross-app, r0 | 10 | **feasible**, holds today | 0 losses, 220 cross-app runs (P2; most fixtures have no dependency, §5.2 adds a dependency fixture) |
-| `losses() == []`, cross-app, CDO | 10 | **not feasible as written; needs 10A-2 and 10A-3** | Today: `program_only_site` 231,408, `implicit_trigger_unmatched` 18,532, `duplicate_program_span` 74, `duplicate_l3_span` 23, `shape_mismatch` 18, `caller_mismatch` 5, `adapter_l3_fallback_sites` 23 (P1). Counting only program sites of callers the model holds (10A-2): `shape_mismatch` 18, `caller_mismatch` 5, `duplicate_program_span` 24, `duplicate_l3_span` 23. Every span duplicate is two expressions at one span (74 of 74, P6) and the model has 0 duplicate keys in every site category (P15), so the key join has no duplicate counter. Left: **23 named sites, two root causes, neither a join defect** (§3.4, listed exactly in §3.5) |
-| Span↔key parity (open question 7: every op the body walk numbers has an `ExprId` the extractor sees) | 10 | **yes** | Row-indexed, both joins' accepted pairs and their complete conversion compared (P15). Single-app CDO and every r0 dir: identical. Cross-app CDO: 81,699 accepted call pairs identical, **23 differ** (listed in §3.5), 6,271 accepted op pairs identical, 0 differ; **the converted calls are identical**: 165,361 `(from, site)` groups of edges, external targets and bindings, 84,717 edges on each side, 0 differing groups |
+| `losses() == []`, cross-app, the baseline | 10 | **not feasible as written; needs 10A-2 and 10A-3** | Today: nearly all losses are `program_only_site` (93 %) or `implicit_trigger_unmatched` (7 %); the rest are `duplicate_program_span` 74, `duplicate_l3_span` 23, `shape_mismatch` 18, `caller_mismatch` 5, `adapter_l3_fallback_sites` 23 (P1). Counting only program sites of callers the model holds (10A-2): `shape_mismatch` 18, `caller_mismatch` 5, `duplicate_program_span` 24, `duplicate_l3_span` 23. Every span duplicate is two expressions at one span (74 of 74, P6) and the model has 0 duplicate keys in every site category (P15), so the key join has no duplicate counter. Left: **23 named sites, two root causes, neither a join defect** (§3.4, listed exactly in §3.5) |
+| Span↔key parity (open question 7: every op the body walk numbers has an `ExprId` the extractor sees) | 10 | **yes** | Row-indexed, both joins' accepted pairs and their complete conversion compared (P15). The single-app baseline and every r0 dir: identical. The cross-app baseline: **a few accepted call pairs differ** (listed in §3.5), every other one is identical, and no accepted op pair differs; **the converted calls are identical**: compared per `(from, site)` group of edges, external targets and bindings, 84,717 edges on each side, 0 differing groups |
 | Byte identity of the model's calls under the key join | 10 | **yes on CDO, both universes** | the 23 differing pairs convert to identical edges: 21 select an edge of equal kind, shape and routes; 2 (`GetAccessToken` cs4, cs6) select edges whose target nodes differ (`acquiretokenfromcache`/5, `sig_fp` 9686704692977790200 by span, 8102086367325882817 by key), and J2 maps both nodes to the same row (the first row at their shared anchor, §4.7). Hence 11a must keep that J2 answer (§4.7) |
-| J4 replaceable without source text | 10 | **yes** | the extractor's own op name gives the same `can_fire_trigger` answer as `op_name(span_text)` on all 135,013 `ImplicitTrigger` sites of cross-app CDO and all 5,124 of single-app CDO, 0 disagreements; same on r0 (P7) |
+| J4 replaceable without source text | 10 | **yes** | the extractor's own op name gives the same `can_fire_trigger` answer as `op_name(span_text)` on every `ImplicitTrigger` site of the baseline, cross-app and single-app, 0 disagreements; same on r0 (P7) |
 | `edge_order_is_call_sites_then_triggers` green | 10 | **feasible by construction** (order comes from model routine order, §4.3) | — |
 | Attach saving ≥ parent `b3.adapter.join` − band(join), if join median ≥ 2 × band | 10 | **feasible; a speed step, its bounds can fail** (§8) | base, 5 interleaved rounds, census off (P4): cross-app `b3.adapter.join` 8,108.9 ms, band 571.8 (14.2 × band); `b3.adapter` 8,334.6, band 591.9; margin `8,108.9 − 571.8 − 591.9 = 6,945.2 ≥ 2 × 591.9`; `analyze.total` 26,140.4 band 1,792.9, net margin `8,108.9 − 571.8 − 1,792.9 = 5,744.2 ≥ 2 × 1,792.9`. Single-app `b3.adapter.join` 80.7 ms, band 2.4; `b3.adapter` 151.8, band 8.6. Where the cross-app join's time goes (probe sub-spans, P3): J4's loop 9,806.5 ms of 10,319.5 (95 %), the program map 317.5, the model loop 146.6, `texts` 9.2; the caller check 24 ms |
 | Both peaks ≤ parent + band | 10 | **feasible for the process peak; the post-attach peak cannot be read on Linux** (10A-4) | trace `peak.*` read 0 on Linux (#204); kernel peak RSS (`VmHWM` via `getrusage`), base, 3 runs (P5): cross-app 3,222.6 MB (band 31.0; the bound's 3 % band is 96.7 MB), single-app 704.8 MB (band 15.6; 3 % = 21.1 MB). Expected growth ≈ 12 MB at attach (§4.13), so B2 cannot see it; the census (§8 part 1) reports it |
@@ -86,7 +86,7 @@ deleted. The span becomes a debug assertion on every accepted pair.
 
 Why: the span join is the largest single phase of model assembly on cross-app CDO, and most
 of it is J4. On this base, cross-app `analyze` walks **25,289,392,125 bytes** of source text
-inside `span_text` (P3): for each program site that no call site took (367,587 of them,
+inside `span_text` (P3): for each program site that no call site took (many,
 almost all dependency-body sites of routines the model does not hold), it scans its file from
 byte 0 to the site's line, twice. The join is 8,108.9 ms (band 571.8) of a 26.1 s cross-app
 `analyze` (P4), and 95 % of it is that loop (P3).
@@ -171,7 +171,7 @@ cross-app census is discarded (`:664` keeps `.0`).
 - The body walk keys its numbering by the call's `ExprId` (`ir_walk.rs:75-80`); `eid` is in
   hand where it pushes a record op (`:997`), an operation site (`:1045`) and a call site
   (`:1086`). Every record op also pushes an operation site with the same `eid` (`:997-1053`;
-  measured: 33,290 of 33,290 record-op keys are also operation-site keys, P15).
+  measured: every record-op key is also an operation-site key, P15).
 - Both walk the SAME `ParsedFile` (an `Arc<AlFile>`): the model projects `pf.file` from
   `ctx.parsed()` (`workspace.rs:1666-1735`) and from `ctx.dep_bodies()` (`:1549-1578`), and
   both already look a per-file resolver output up by `(AppRef, virtual_path)`
@@ -360,8 +360,8 @@ its expected counts: a census-semantics change in a byte-neutral step.
 
 Dependency bodies are resolved whole (`full.rs:1630-1647`); the cross-app model holds only
 demanded routines. So today every edge of a non-demanded dependency routine is a
-`program_only_site` or `implicit_trigger_unmatched` loss by construction (231,408 + 18,532
-on CDO, P1), not a lost site. The program side therefore keeps an edge when its caller app
+`program_only_site` or `implicit_trigger_unmatched` loss by construction
+(P1), not a lost site. The program side therefore keeps an edge when its caller app
 is a model app (unchanged, `model_apps`) AND its caller is a primary routine, or is in the
 demand set the model was built from, or the model was built without demand.
 `attach_program_calls_with` gains `demand: Option<&HashSet<RoutineNodeId>>`;
@@ -369,7 +369,7 @@ demand set the model was built from, or the model was built without demand.
 predicate is the one `demanded_population` applies to the same node ids
 (`workspace.rs:1583-1585`, `:1611`), so a demanded routine's missing site is still a loss.
 
-On CDO the filter drops 334,145 of 449,383 cross-app program sites before any hashing (P1).
+On the pinned baseline workspace the filter drops 74 % of the cross-app program sites before any hashing (P1).
 Single-app is unchanged (no demand, primary only).
 
 ### 4.6 `RoutineIx` and `RowNodes` (step 11a)
@@ -477,9 +477,9 @@ r1, FP-01): J5 answers for no other row (§4.9), so counting every row would cou
 non-subscriber's `None` against its node, a non-answer and not a gap. A non-subscriber
 `#if` duplicate (e.g. `PageManagement.GetPurchaseHeaderPageID`'s rows) is J2's shape and
 is counted by `j2_alias_nodes` and the `caller_mismatch` residual, not here.
-`j5_compat_rows_counts_the_subscriber_gaps_only` (r4) pins the count on a fixture with both. Measured by the probe (P8, P9): CDO cross-app 31,658 rows, 31,656 ids, 2
-groups (both one node, dependency source, `PageManagement` codeunit 700); single-app 5,479
-rows, 0 groups; r0 `ws-cross-object-chain` cross-app, one group of two symbol-only `OnRun`
+`j5_compat_rows_counts_the_subscriber_gaps_only` (r4) pins the count on a fixture with both. Measured by the probe (P8, P9): the pinned baseline workspace cross-app, a few
+groups (all one node, dependency source, `PageManagement` codeunit 700); single-app
+none; r0 `ws-cross-object-chain` cross-app, one group of two symbol-only `OnRun`
 rows of codeunit 60105.
 
 ### 4.11 What is deleted
@@ -527,9 +527,9 @@ lines. Task 2 / Task 3 is committed only after that record exists and is green.
 | Item | Lives | Size on CDO cross-app (P11, P15) | Charged in |
 |---|---|---|---|
 | `ClassifiedEdge.site` (`Option<ProgramSite>`, 16 B) | the program body, released at attach (Decision 35) | 16 B × ≈ 477,700 edges (46,328 workspace + 431,248 dependency body + publisher) ≈ 7.6 MB | `census.program` (`ResolvedProgram::census`), new bucket `program.edge_site` |
-| `ModelRoutine.{file, site_exprs}` | the rows, assembly → attach: only the join and the census read them, so the attach clears them (the key vectors are freed; the inline 80 B per row stays in the rows' buffer, charged by `model`) (final panel r1, FP-12) | 4 B × (81,745 + 33,290 + 33,493) sites + 3 × 24 B vector headers + 8 B per row × 31,658 rows ≈ 3.1 MB | new bucket `model.site_exprs`, emitted at the attach (`census.program`) before they are cleared |
+| `ModelRoutine.{file, site_exprs}` | the rows, assembly → attach: only the join and the census read them, so the attach clears them (the key vectors are freed; the inline 80 B per row stays in the rows' buffer, charged by `model`) (final panel r1, FP-12) | 4 B per site + 3 vector headers + 8 B per row: a few MB | new bucket `model.site_exprs`, emitted at the attach (`census.program`) before they are cleared |
 | `FileTable` | the `ProgramContext` | one entry per parsed file (`AppRef` + `String` path + map slot, ≈ 100-150 B); the file count was not read at spec time | `census.program`, new bucket `program.file_table` |
-| `RowNodes` | build-local (assembly → attach) | `node_of` and `j5_node` 72 B × 31,658 ≈ 2.3 MB each; `decl_anchor` (callers of read edges only) and `j2_row` (matched nodes only, ≈ one per row; the extra entries are the cross-node aliases) ≈ 31,700 entries × (72 + 12 or 4 + slot) / 0.875 load ≈ 3.2 MB and 2.9 MB; ≈ 11 MB | `census.program`, bucket `program.row_nodes`, marked at attach |
+| `RowNodes` | build-local (assembly → attach) | `node_of` and `j5_node`, one entry per row; `decl_anchor` (callers of read edges only) and `j2_row` (matched nodes only, ≈ one per row; the extra entries are the cross-node aliases); ≈ 11 MB in all | `census.program`, bucket `program.row_nodes`, marked at attach |
 | deleted: the join's `String`-keyed maps (`SiteLinks`, `program`, `consumed`, `l3_*`) | transient inside the join | not measured (P3 has no byte census) | — |
 
 Expected net growth at the process peak (set in attach, epic §5.12): ≈ 12-20 MB up, minus the
@@ -886,8 +886,8 @@ Numbers go to `docs/measurements/2026-10-22-issue-160-steps10-11a.md`.
   a minting pass both walks agree on and has no reader before step 6 (whose arena keys on
   `EdgeIx` / `DirectFactIx`, G-4). The key is 8 bytes, `Copy`, deterministic per build.
 - **10A-2: the cross-app census counts program sites of callers the model holds** (§4.5).
-  Without it, "`losses() == []` cross-app" is false by construction (249,940 non-demanded
-  losses on CDO, P1).
+  Without it, "`losses() == []` cross-app" is false by construction (every
+  non-demanded edge counts as a loss, P1).
 - **10A-3: the cross-app CDO loss gate asserts R-RESIDUAL (§3.5), not `[]`.** 18
   `shape_mismatch` (XmlPort table-element record ops the body walk misses) and 5
   `caller_mismatch` (the collision group's first `#if` arm), with their 23

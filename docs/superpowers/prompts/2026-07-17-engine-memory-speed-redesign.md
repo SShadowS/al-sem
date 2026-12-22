@@ -32,7 +32,7 @@ ONE app, zero dependencies, only 3 cheap detectors selected):
 - one run was later found alive at **7.1 GB RSS**;
 - 2,674-file slices of the SAME corpus finish in ~3 min each → time superlinear,
   memory strongly superlinear in corpus size;
-- for scale: DO (Continia DocumentOutput, 551 units) analyzes in ~7-11 s.
+- for scale: DO (Continia DocumentOutput, a much smaller workspace) analyzes in ~7-11 s.
 
 The user's driving question: **how does so little source code consume so much
 memory?** 8k files of AL is maybe 40-80 MB of text; the engine turns it into 7+ GB.

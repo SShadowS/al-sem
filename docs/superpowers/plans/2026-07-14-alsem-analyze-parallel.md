@@ -6,7 +6,7 @@
 
 **Architecture:** Two independent fixes ordered algorithmic-first, per the investigation
 (`.superpowers/sdd/alsem-parallel/investigation.md`): (1) `compute_ordering_facts` — 43.6 s
-for 120/635 roots, never completing for all 635 — runs EAGERLY in `build_detector_context`
+for about a fifth of the roots, never completing for all of them — runs EAGERLY in `build_detector_context`
 but its ONLY consumers (d47/d49/d51) are opt-in detectors absent from the default set; make
 it lazy (`OnceLock`), restoring al-sem's own documented lazy semantics (`ctx.getOrderingFacts()`,
 memoized — see the field doc in `detector_context.rs:146-153`). (2) `digest_query`'s per-root
@@ -361,7 +361,7 @@ Content (fill real numbers):
 ## 11. alsem `analyze` hang fix + digest parallelization (2026-07-14)
 
 Investigation: `.superpowers/sdd/alsem-parallel/investigation.md`. Root cause of the
-"never completes" hang: `compute_ordering_facts` (43.6 s for 120/635 roots on CDO;
+"never completes" hang: `compute_ordering_facts` (43.6 s for about a fifth of the roots on CDO;
 witness reconstruction is ~O(cone²) on top-of-graph Page roots) ran EAGERLY in
 `build_detector_context` although only opt-in d47/d49/d51 read it — pure dead work for
 the default detector set.

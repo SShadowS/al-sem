@@ -167,13 +167,13 @@ the charter (§5 taxonomy, §6 no-false-certainty, §8 metric).
 ### Task 1.5: Model `internalsVisibleTo` (friend apps) — cross-app `internal` visible to declared friends
 
 **Inserted after Task 1** (Task-1 review finding). Task 1 correctly fails closed on cross-app `internal`, but the CDO
-measurement proved that 100% of the resulting `InternalNotVisible` bucket (all 60 sites — the +51 Task 1 added AND the 9
+measurement proved that 100% of the resulting `InternalNotVisible` bucket (every site — those Task 1 added AND the few
 pre-existing from the prior merged plan) are calls from CDO to `internal` members of the CTS-CDN dependency, whose manifest
 `<InternalsVisibleTo>` **explicitly declares CDO a friend** → these calls are AL-LEGAL. Declining them is an OVER-DECLINE, not
 a soundness win. AL: an `internal` member is visible within its declaring app AND to any app that app's manifest lists in
 `<InternalsVisibleTo>`. The friend list is ALREADY fully parsed in each dependency's `.app` manifest before tier selection —
 it is simply an unread field. Model it: cross-app `internal` → visible IFF the declaring app declares the caller a friend.
-This RESTORES the 60 friend calls to correct `Source` (`genuine_wrong` stays 0 — resolving to the right target) and drops
+This RESTORES the friend calls to correct `Source` (`genuine_wrong` stays 0 — resolving to the right target) and drops
 CDO real-`unknown` below 1.97% with SOUND semantics (declines only TRUE-stranger cross-app internal). Also correct Task 1's
 narrative (report/CHANGELOG/ratchet comments claiming "soundness correction").
 
@@ -204,7 +204,7 @@ narrative (report/CHANGELOG/ratchet comments claiming "soundness correction").
   + `cdo_full_program_coverage_and_self_reported_metric` (the `InternalNotVisible` bucket should DROP toward 0; real-`unknown`
   drops below 1.97%). ADJUDICATE a sample of restored `Source` edges (correct target?). Re-TIGHTEN the Task-1 ratchets (rate
   0.023→ the new lower floor; count 415→ new) with a dated justification. **Correct the Task-1 narrative** in `CHANGELOG.md`
-  (the +51 was a transient over-decline now resolved by friend modeling — the combined Task-1+1.5 story is: decline
+  (Task 1's added declines were a transient over-decline now resolved by friend modeling — the combined Task-1+1.5 story is: decline
   true-stranger cross-app internal, resolve friend-authorized cross-app internal).
 - [ ] **Step 5: rustfmt + clippy + (no-CDO) test + commit** — `feat(resolve): model internalsVisibleTo friend apps — cross-app
   internal visible to declared friends (restores CDO→CTS-CDN legal calls; Task 1.5)`.

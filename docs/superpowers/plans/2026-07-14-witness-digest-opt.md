@@ -8,7 +8,7 @@
 re-profile in `.superpowers/sdd/alsem-parallel/witness-investigation.md`: the digest
 par-loop is ~76 s of the 88 s and splits ~50% witness BFS / ~48% per-fact merge+projection;
 both halves pay a measured 2.32× duplicate-effect-fact factor, and the merge is O(F²) with
-repeated `query_hops_json` serialization concentrated in the 9 tail Page roots (1000–1552
+repeated `query_hops_json` serialization concentrated in the few tail Page roots (the most
 facts each) that bound the parallel wall. Fix order: (1) O(F) effect-map index + memoized
 path JSON (mechanical), (2) merge-identity effect-fact dedup (the 2.3× lever, with an
 invariance proof), (3) `compose_snapshot` cached-key sort + parallel fact emission.
@@ -65,7 +65,7 @@ In `digest_one_root`:
 ```rust
         // O(1) key → position index over effect_map (same keys, same positions —
         // the Vec keeps insertion order for output; this only replaces the O(F)
-        // `iter().position()` scan that made the loop O(F²) on 1500-fact roots).
+        // `iter().position()` scan that made the loop O(F²) on fact-heavy roots).
         let mut effect_index: HashMap<String, usize> = HashMap::new();
 ```
 
@@ -181,7 +181,7 @@ cause; do not proceed.
 `rustfmt src/engine/l5/digest.rs`. CHANGELOG under `Changed`:
 ```markdown
 - digest per-root merge loop de-quadratized: O(1) HashMap index over the insertion-ordered
-  effect map (was an O(F) scan per fact → O(F²) on 1500-fact Page roots) + `query_hops_json`
+  effect map (was an O(F) scan per fact → O(F²) on fact-heavy Page roots) + `query_hops_json`
   memoized per path instead of re-serialized on every merge sort/dedupe. Byte-identical
   (fc-verified on CDO). transaction-integrity preset: 88.4 s → <measured> s.
 ```
@@ -215,8 +215,8 @@ idempotently for equal inputs, so the duplicate's entire merge is a NO-OP; the
 first-insert-only fields (`evidence*`, `provenance`, `fact_subject`) are set by the
 representative. Duplicate BFS outcomes' `diagnostics`/`incomplete` are NOT consumed in
 `digest_one_root` (only `reconstruct_witness_paths_pub` forwards them — different caller),
-so skipping emits nothing different. Measured dedup factor on CDO: ≤2.32× (13,025 distinct
-identities vs 30,204 case-C calls).
+so skipping emits nothing different. Measured dedup factor on CDO: ≤2.32× (case-C calls per
+distinct identity).
 
 - [ ] **Step 1: Add the identity key fn**
 
@@ -430,7 +430,7 @@ cost); cross-root cone/suffix sharing (first hop carries the root id — not por
 and shared BFS budgets break byte-identity).
 
 Remaining lever if <30 s is still wanted: Candidate F — inner-root parallelism over the
-distinct-fact loop of the ~9 giant Page roots (deterministic re-assembly required);
+distinct-fact loop of the few giant Page roots (deterministic re-assembly required);
 see witness-investigation.md §5.
 ```
 (fill measured numbers; state whether the <30 s target was met and the go/no-go on F).

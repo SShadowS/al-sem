@@ -169,18 +169,18 @@ Notation:
 
 ### Memory bound
 
-The masks are sparse by reached node and reached entry: 11 words (88 B) per family. Per node:
+The masks are sparse by reached node and reached entry: one bit per root, in whole words, per family. Per node:
 - `reached`;
 - `tier[3]`;
 - `class[18]`;
 - page-action any/non-open (2);
 - publishers any/non-open and direct (4).
 
-That is 28 families × 23,066 reached nodes ≈ 57 MiB. The 18 class families × ~15,000 reached
-entries ≈ 24 MiB.
+That is 28 families over the reached nodes, plus the 18 class families over the reached
+entries: about 80 MiB together.
 
 Per chunk's traversal (bitset widths rounded to whole words):
-- `seen`: ≤ 191,824 states × 88 B ≈ 16 MiB;
+- `seen`: one mask per state, at most about 16 MiB;
 - `action_entries`: the same order;
 - the state index;
 - the pass 2 slots;
@@ -286,7 +286,7 @@ the one-shot's 3.5 GB, which leaves about 350 MiB.
   - external dropping root nodes;
   - hub `at` taken as a numeric minimum.
 - [ ] **Step 6: Go/no-go, in the production chunk layout.**
-  - On CDO, in the slot, time `multi_walk` plus pass 1 for the 699 roots and the union, at 1, 2 and
+  - On CDO, in the slot, time `multi_walk` plus pass 1 for all the diff's roots and the union, at 1, 2 and
     8 chunks. Report CPU summed over chunks, wall time, and the up pass's added peak RSS.
   - Choose the fewest chunks whose wall time is within cdo-speed's limit.
   - **Stop and report** if, at that chunk count:
@@ -338,7 +338,7 @@ the one-shot's 3.5 GB, which leaves about 350 MiB.
 
 - [ ] **Step 1: Tests**
   - `multi_rows_equal_oracle_rows` and `multi_union_equals_oracle_union` on every fixture.
-  - The lib CDO test: the pinned baseline's 699 rows and the union, byte-equal (cost fields
+  - The lib CDO test: every row of the pinned baseline's diff and the union, byte-equal (cost fields
     blanked) between the oracle and production.
 - [ ] **Step 2: Replace the per-root pass and the union walk**
   - Split the roots into the chunk count Task 2 chose, on the reach pool (serial in a resident

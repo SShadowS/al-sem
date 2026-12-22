@@ -29,7 +29,7 @@ Sum: 507 s. The two `cdo_gate_coverage_tests` build nothing.
 What the phase's ~30 GB is: `retained_emission` plus three ~4.5 GB tests beside it, at 4
 threads.
 - `retained_emission` alone holds at once: a resident revision with its fold and cone store, the
-  warm raw emission for over 1,200 subjects, a cold composition built while the store is alive,
+  warm raw emission for many subjects, a cold composition built while the store is alive,
   and both emissions rendered to text. Cutting it is TLS-35.
 - Sharing the models (the original TLS-32 idea) would not help the wall or the peak much:
   - the duplicate builds are many (the cross-app base 7×, the single-app model 3×, the snapshot

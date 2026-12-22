@@ -60,7 +60,7 @@ noise about ±8 % (probe P5).
 | Command | Wall s (run 1 / 2) | Peak WS MB | Output |
 |---|---:|---:|---:|
 | analyze (sarif) | 43.6 / 37.5 | 2846 / 2831 | 9.7 MB |
-| digest (`--diff`, 48 roots) | 66.8 / 63.7 | 2838 / 2843 | 227 KB |
+| digest (`--diff`) | 66.8 / 63.7 | 2838 / 2843 | 227 KB |
 | fingerprint (json) | 7.5 / 7.0 | 1385 / 1384 | 129 MB |
 
 Analyze's 36.1 s (traced): snapshot + parse ~2.0 s; resolve ~3.0 s; model assembly ~8.7 s
@@ -78,11 +78,11 @@ Every diagnostics run parses the workspace a second time
 every routine though it answers one root (`prove.rs:961`).
 
 Inside the 22.6–22.9 s cone (`scratchpad/cone-timing/census1.sarif.err`): recursive BFS
-10.0–10.5 s over 714 calls (**the timer also covers `emit_picks`'s per-pick fold**,
-`capability_cone.rs:2551-2580`, finding G-3); singleton walk 5.7 s over 30,942 calls
+10.0–10.5 s, one call per recursive member (**the timer also covers `emit_picks`'s per-pick fold**,
+`capability_cone.rs:2551-2580`, finding G-3); singleton walk 5.7 s, one call per other routine
 (scan 3.1 s, fold 1.8 s); compose remainder 4.0–4.8 s untimed, containing
-`pd_solve::solve` (`:2447`); SCC fact-cone composition 1.6–1.7 s over 28,191 SCCs; graph,
-Tarjan, dedup, coverage, emit < 0.25 s. Populations: 31,658 routines; largest SCC 479;
+`pd_solve::solve` (`:2447`); SCC fact-cone composition 1.6–1.7 s; graph,
+Tarjan, dedup, coverage, emit < 0.25 s. Populations: one large recursive SCC;
 `cone_entries` 15.07 M (**includes own producer entries**, `:1856-1857`); producer solve
 3.53 M states, 4.94 M links, 3.53 M entries, 525 MiB. After the span 98 MB stays
 (`ConeDerivedStore` 62 MB). The process peak (2,847 MB) is reached in
@@ -128,7 +128,7 @@ the `NestedApps::Walk` list with `rel_posix`, `abs_path`, `nested_app` and
 on it as today, the diagnostics warn from the slot with the same text); `driver_version`;
 `model_instance_id: Option<String>`. Every disk read after the semantic build takes
 `&InputSet`. The second workspace parse becomes a per-file `has_object` bit from the first
-parse. **Size: the `.al` text is 5.09 MB on CDO (582 files) and grows with the workspace;
+parse. **Size: the `.al` text is 5.09 MB on CDO and grows with the workspace;
 it lives for the process (step 1b census, finding G-6).**
 
 ### 5.2 Retained resolved program (`src/program/resolved.rs`, step 1b)

@@ -30,13 +30,13 @@ share the host's cores.** It is CPU-bound, not build-bound.
 - **Only the builds would be shared, not the per-root work.** A resident `impact` keeps the
   model and the sited graph (`SERVED_COMMANDS` in `src/engine/resident/revision.rs`: "main
   34-50 s, up 13-43 s" per part when not served). But `WITNESS_MEMO_MAX_ROOTS` is 64, and the
-  diff and base calls have 699 roots. An effects read over that many roots computes its
+  diff and base calls have far more roots. An effects read over that many roots computes its
   entries itself and publishes none. The second ask of a JSON/human pair would redo nearly all
   of the first one's work. Most of an `impact` is that per-root work (digest's batches, ~70 s
   of the 161 s in `2026-11-13-raw-half-census.md`).
 - **The resident pass is serial** (the TLS-22 owner rule), while the one-shot CLI uses 8
   workers. Each ask would get slower too.
-- **Memory:** a 699-root impact once had its trees' reservation refused at 7.6 GB of the 8 GiB
+- **Memory:** such an impact once had its trees' reservation refused at 7.6 GB of the 8 GiB
   cross-app budget (the comment on `WITNESS_MEMO_MAX_ROOTS`).
 
 Estimate: saving four of the five builds (~25 s each alone) buys ~100 s of wall time.

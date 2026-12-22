@@ -25,7 +25,7 @@ in the tree.
 | line (title) | verdict | what changed |
 |---|---|---|
 | 73 False-positive causes exposed by S8.6 | keep | the blank-field rule is owned by ENG-13 |
-| 131 d8 after S8 gap 3 | keep | `pending_writes` lives in `src/engine/l5/pending_writes.rs`; still may-commit only; the 9 findings are undecided |
+| 131 d8 after S8 gap 3 | keep | `pending_writes` lives in `src/engine/l5/pending_writes.rs`; still may-commit only; the item's findings are undecided |
 | 151 Constant-argument guards | keep, text out of date | conjuncts are DONE (`junction_guards`, `param_guard.rs:209`); Integer, Option and Enum literal pruning exists (`literal_values.rs`, 5d41cd82); recursive SCCs get per-root literal reach; open: `case P of` on a Boolean, data state |
 | 183 Detector policy for dependency routes | keep, text out of date | `first_resolved_edge_per_callsite` is in `engine::l5::detector_context` (:2500); "decide with S8" is a stale wake |
 | 205 B3 harness L3 comparisons | **close (obsolete)** | `b3_diff` and `implicit_trigger_edge_for_op` are gone with L3; a leftover `duplicate_l3_span` counter stays in `SiteCensus` (`program_calls.rs`) |
@@ -58,11 +58,11 @@ in the tree.
    `LocalRepoProvider`, never built in production, would put a `source_root` hash there),
    and `engine/impact/jobs.rs:376` prints `source_deps`' own hash, a different scheme.
 2. **d55: several publish sites in one loop share one fingerprint** (`d55.rs:75`, the finding
-   id at :72 carries the call site): baselining one silences the others (DO: 2 groups / 3
-   excess, measured 2026-07-25). Not covered by ENG-28 (a different fingerprint cause).
+   id at :72 carries the call site): baselining one silences the others (seen on the live private
+   workspace, measured 2026-07-25). Not covered by ENG-28 (a different fingerprint cause).
 3. **d38 cannot see Obsolete on dependency event publishers**: `EventSymbol`
    (`program/model/events.rs:46-65`) has no Obsolete field, so d38 skips them as
-   `noPublisherRoutine` (93 on CDO when recorded; undecided now).
+   `noPublisherRoutine` (seen on the pinned baseline workspace when recorded; undecided now).
 4. **Doc links to the deleted `d1_cohort::UncertaintyTable`**: `engine/l5/confidence.rs:35`,
    `engine/l4/summary.rs:84` and `:122` (doc-only).
 5. Lower priority, owner's call: `aldump` does not print `abi_ingest_errors` (done by

@@ -160,8 +160,8 @@ pass found.
      no callers.
    - A run reaches only the entry trigger, not the rest of the run object's triggers.
 10. **Q6, size.** DO, release-fast `aldump --graphify-export` (workspace edges + event
-    flow, no dependency bodies): 5.7 s, 127,277 routine nodes (about 121k in
-    dependencies), 126 MB of graphify JSON. Dependency-body edges were not measured.
+    flow, no dependency bodies): 5.7 s, about 95 % of the routine nodes in
+    dependencies, 126 MB of graphify JSON. Dependency-body edges were not measured.
 11. **Q5, fixtures.** No test walks `tests/fixtures/` as a whole, so a new fixture
     there is safe. Avoid `tests/r0-corpus/` (it moves three golden families).
 12. **Existing pieces to reuse:** `is_framework_invocation_attribute` (the test and
@@ -945,7 +945,7 @@ input state in the consumer, not a less precise export.
   it says a site is open but not what it may reach, so the consumer could only treat
   every open site as reaching everything. Bounded hubs are as simple for the consumer
   and far more precise.
-- **Emitting every dependency routine**: about 121k nodes on DO, nearly all off any
+- **Emitting every dependency routine**: about 95 % of all routine nodes on the live private workspace, nearly all off any
   workspace path.
 - **Test-selection rules in the consumer** (lifecycle, handlers, test pages): would
   re-derive engine facts in TypeScript.
@@ -1011,10 +1011,10 @@ Answers to section 15 and the decisions the build took:
 - **`methodId`** is not emitted until Stage C.
 - **Measured on DO** (`U:/Git/DO/Cloud`, release-fast `alsem`, 2026-10-13, dev
   machine; 10 apps with embedded source plus the symbol-only `Application`): 10.4 s
-  cold / 9.2 s warm wall, 2.13 GB peak working set, 24.0 MB of JSONL; 31,827 nodes
-  (14,730 methods, 14,216 triggers, 2,871 objects, 10 hubs) and 79,860 edges after
-  pruning; no universal-hub caller; coverage contract holds. Dependency bodies: 431,321
-  call sites, 0 `unknown`, 1,059 `honestDynamic`. The unpruned counts were not
+  cold / 9.2 s warm wall, 2.13 GB peak working set, 24.0 MB of JSONL; nodes
+  46 % methods, 45 % triggers, 9 % objects, plus 10 hubs, and 79,860 edges after
+  pruning; no universal-hub caller; coverage contract holds. Dependency bodies:
+  no `unknown`, 0.2 % `honestDynamic`. The unpruned counts were not
   measured.
 
 ### 16.1 F3: static background starts (as built, 2026-11-05)
@@ -1046,4 +1046,4 @@ Answers to section 15 and the decisions the build took:
   cover `CurrPage.EnqueueBackgroundTask`, and its line does not name the started codeunit.
 - **Measured on CDO** (`DO-cdo-baseline/Cloud`, 2026-11-05): no background start in the workspace
   (workspace histogram unchanged); dependency bodies +58 edges, all `resolvedSource`; `alsem graph`
-  callers of `h:run:codeunit` 125 → 82, 21 `backgroundStart` edges after pruning.
+  callers of `h:run:codeunit` fell by a third, 21 `backgroundStart` edges after pruning.

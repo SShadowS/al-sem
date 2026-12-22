@@ -15,13 +15,13 @@
 > must not leak dead-code semantics to BC-Brain — for `Condition::AmbiguousDispatch` routes emit an explicit may-fire
 > signal (e.g. `condition:"ambiguous_dispatch"` documented as may-fire + a `may_fire:true` field or equivalent additive
 > key); define the DTO mapping in T3 and pin it with an export fixture. (4) COLLISION-GUARD OBSERVABILITY: count
-> guard-aborted Unknown degradations separately in the T5 report; if the guard fires beyond the 8 known CDO pairs'
+> guard-aborted Unknown degradations separately in the T5 report; if the guard fires beyond the known CDO pairs'
 > signatures, treat as a threshold alert (investigate, don't mask). Eighth resolution arc (master `9b798fb`, CDO primary real-`unknown` 0.83% /
 > `unknown=151`: CompoundReceiver 51, OverloadAmbiguous 56, UntrackedReceiver 18, MemberNotFound 25 (tier split 12/13),
 > BuiltinPrecedenceCollision 1; `genuine_wrong=0`). Two grounding reports (this session, file:line + CDO-measured) fixed
 > the design AND the sequencing:
 > 1. **Source `sig_fp=0` aliasing** (opus-elevated; the untreated twin of the fixed ABI collapse): two same-name/same-arity
->    param-type-differing SOURCE overloads alias ONE `RoutineNodeId` (**8 measured CDO pairs** — a real AL idiom). Dispatch
+>    param-type-differing SOURCE overloads alias ONE `RoutineNodeId` (**measured on a few CDO pairs** — a real AL idiom). Dispatch
 >    already fails closed (aliased pairs correctly count as 2 candidates → decline). The REAL gaps: (d) publisher
 >    witness/span corruption (`emit_event_flow_edges` + `BodyMap` last-write-wins — a marked publisher's EventFlow edge can
 >    carry its SIBLING's span, inviting (from,site) dedup to drop a fan-out) and (e) merged caller identity (two overloads'
@@ -33,7 +33,7 @@
 >    aliased `RoutineNodeId`s would collapse a genuine 2-overload ambiguity into a false-appears-resolved (the exact
 >    footgun `index.rs:157-168`'s own comment warns about). So: T1 marker (fast net) → T2 real identity → T3 taxonomy
 >    mechanics → T4 candidate-carrying + the metric-definition change → T5 audit + close.
-> 4. **The 13 workspace-tier MemberNotFound stay DEFERRED** (honest: needs genuinely new proven-absent machinery; the
+> 4. **The workspace-tier MemberNotFound stay DEFERRED** (honest: needs genuinely new proven-absent machinery; the
 >    preprocessor union-read actually favors absence proofs but needs its own confirming fixture — recorded for the next
 >    plan). The `.dependencies` special-casing audit (user-requested) rides as T5's first step.
 
@@ -173,7 +173,7 @@ grep). T5 closes/documents it.
   verified against source for a sample incl. EVERY distinct emission pattern); per-site bijection for the taxonomy-only
   task (T3 = zero behavior change).
 - Determinism; additive-only export changes; ratchets with dated notes.
-- **Out of scope:** the 13 workspace-tier MemberNotFound (deferred, with the preprocessor-fixture prerequisite recorded);
+- **Out of scope:** the workspace-tier MemberNotFound (deferred, with the preprocessor-fixture prerequisite recorded);
   arg-type dispatch (picking among candidates); XmlPort/Query; unquoted bare fields; protected Variables[].
 
 ## Tasks
@@ -187,7 +187,7 @@ fixtures + gates.
   a true re-parse duplicate (same param_sig_key) still collapses unmarked; (d) single-publisher-sibling case unchanged
   (the existing `compound_obj_dup_and_overload_subscription...` fixture stays green).
 - [ ] Step 2: run — fail. Step 3: implement (marker set in `dedup_routines_preserving_genuine_overloads` where both
-  survive; the event guard). Step 4: CDO gates — expect byte-identical 151/0.83% (the 8 aliased pairs: verify whether any
+  survive; the event guard). Step 4: CDO gates — expect byte-identical 151/0.83% (the aliased pairs: verify whether any
   is a dual-publisher — record; `genuine_wrong=0`). Step 5: gates + commit
   `fix(resolve): mark aliased source overloads + guard event-publisher span attribution (Task 1)`.
 
@@ -203,7 +203,7 @@ fixtures + gates.
   `abi_ingest::param_type_fp` primitive). Audit the `#[cfg(test)]` `sig_fp:0` literals that run REAL parsed AL. Step 4:
   CDO gates — dispatch outcomes should be UNCHANGED (aliased pairs were already 2 candidates; now 2 distinct ids —
   confirm byte-identical 151/0.83% breakdown OR adjudicate any diagnostic-label shifts); semantic goldens must NOT move
-  (site keys don't encode sig_fp — verify); frozen trigger/event digests — the 8 pairs' publisher spans may CORRECT
+  (site keys don't encode sig_fp — verify); frozen trigger/event digests — the aliased pairs' publisher spans may CORRECT
   (adjudicate as fidelity fixes, document). Step 5: gates + commit
   `feat(resolve): real source sig_fp via shared RoutineNodeId constructor — distinct overload identity (Task 2)`.
 
@@ -243,11 +243,11 @@ harness invariants.
   test fixtures, aldump path filters. Record findings (expected: none — a prior quick grep found only field accessors);
   fix anything found (they are NORMAL AL source — the user correction + memory note).
 - [ ] Step 2: full re-measure (all gates); adjudication sign-off; ratchets at the floor; CHANGELOG (the arc + the
-  metric-definition change restated + DEFERRED: the 13 w/ the preprocessor fixture prerequisite, arg-type dispatch,
+  metric-definition change restated + DEFERRED: the workspace-tier MemberNotFound w/ the preprocessor fixture prerequisite, arg-type dispatch,
   the remaining Unknown-partition populations); charter memory + MEMORY.md. Commit
   `docs(resolve): sig_fp identity + AmbiguousResolved complete — real-unknown 0.83%→X% (Task 5)`.
 
 ## Roadmap — beyond this plan
-The 13 workspace-tier proven-absent design (starts with the `#if UNDEFINED ... procedure ... #endif` fixture); arg-type
+The workspace-tier proven-absent design (starts with the `#if UNDEFINED ... procedure ... #endif` fixture); arg-type
 dispatch (picking among carried candidates); the cross-object table-scope + interface-arm ambiguity populations (per the
 T4 partition); unquoted bare implicit-Rec fields; protected Variables[]; Sender param-TYPE.

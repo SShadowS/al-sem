@@ -21,7 +21,7 @@ One process at a time, in slots the orchestrator gave. Scripts and raw rows are 
 
 ## 1. Step 0: where the up part's time went (master)
 
-One traced `impact --diff` (the TLS-16 input, `bc3ccb18~5..bc3ccb18`, 699 roots), 13:43-13:46 UTC,
+One traced `impact --diff` (the TLS-16 input, `bc3ccb18~5..bc3ccb18`, many roots), 13:43-13:46 UTC,
 on a busy host (load 305 at the start), so the split is the point, not the times:
 
 | Part of `job.0.impact-up` | Time | Share |
@@ -29,7 +29,7 @@ on a busy host (load 305 at the start), so the split is the point, not the times
 | per-root walks | 42.7 s | 93 % |
 | per-root summaries | 3.0 s | 6 % |
 | union walk + union summary | 0.09 s | 0.2 % |
-| caption parses (39 files, inside the summaries) | 0.08 s | 0.2 % |
+| caption parses (inside the summaries) | 0.08 s | 0.2 % |
 | the whole up part | 46.0 s | |
 
 So the per-root walks were worth spreading. The union walk stays serial.
@@ -84,7 +84,7 @@ load 6.7 at the start:
 
 ## 4. `--part up` at each count, and the byte comparison with master (chunk c)
 
-`alsem impact --part up` over the same 699 roots, given as `--root-id`s and taken from the
+`alsem impact --part up` over the same roots, given as `--root-id`s and taken from the
 1-worker composite run. The head ran at 1, 2, 4, 8 and 16 workers, traced and untraced. Master
 ran once. 16:47-17:14 UTC.
 
