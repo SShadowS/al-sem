@@ -108,7 +108,7 @@ reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured n
 **Metric gates:** metric gate (ceilings 0.00995/180 — will be RE-DERIVED after T1's denominator change + T2's drops, each
 dated); audit gate (`genuine_wrong==0`, `FRESH_MISSING_CEILING=3`, `FRESH_WRONG_CEILING=149` — T1 may shift these,
 adjudicate); both applicability gates + the preflight; `sum==unknown`.
-`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`, SINGLE tests, FOREGROUND cargo ALWAYS (no background
+`CDO_WS="<a second private workspace>"`, SINGLE tests, FOREGROUND cargo ALWAYS (no background
 runs/monitors — they idle agents).
 
 ## Round-1 review addenda (BINDING — supersedes conflicting text elsewhere in this plan)

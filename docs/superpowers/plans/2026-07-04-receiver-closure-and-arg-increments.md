@@ -102,7 +102,7 @@
 collision) and shrink `ambiguousResolved` 13 → ~7 — all fail-closed, `genuine_wrong=0`, zero false `Source`/`Catalog`.
 
 **Tech Stack:** Rust. Cross-crate (al-syntax lowerer) in T3. No `engine::l3`/`l2` imports in `src/program/resolve`
-(grep-guarded). FOREGROUND cargo. Full CDO harness per task (`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`
+(grep-guarded). FOREGROUND cargo. Full CDO harness per task (`CDO_WS="<a second private workspace>"`
 + `ENFORCE_CDO_WS=1`, `--test-threads=1`) — never a subset. Clippy bar: `--all-targets` clean.
 
 ## Key facts (verified on `e430fe7`; the grounding reports are authoritative)

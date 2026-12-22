@@ -738,7 +738,7 @@ Expected: all green.
 
 ```bash
 cargo build --profile release-fast --bin alsem
-target/release-fast/alsem.exe analyze "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" --format json 1>NUL_out.json 2>do-stderr.txt; echo exit=$?
+target/release-fast/alsem.exe analyze "<a second private workspace>" --format json 1>NUL_out.json 2>do-stderr.txt; echo exit=$?
 cat do-stderr.txt
 ```
 
@@ -750,7 +750,7 @@ do not ship.
 
 - [ ] **Step 3: North-star guard**
 
-Run: `target/release-fast/aldump.exe --program-call-graph-stats "U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" | sha256sum`
+Run: `target/release-fast/aldump.exe --program-call-graph-stats "<a second private workspace>" | sha256sum`
 Expected: `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`
 (build aldump with the same profile first: `cargo build --profile release-fast --bin aldump`).
 This change is read-only over resolution — any hash drift = STOP.

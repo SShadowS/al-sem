@@ -111,7 +111,7 @@ reuse `classify_type_text`/`parsed_type_to_receiver`/the existing catalogs — z
 **Gates:** `cdo_full_program_coverage_and_self_reported_metric` (ceilings 0.01751 / 317);
 `cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong==0`, `FRESH_MISSING_CEILING=10`, `FRESH_WRONG_CEILING=149`);
 `sum(unknownByReason)==unknown`; post-T1 also `fan_out_applicability_zero_violations` + `route_applicability_zero_violations`
-(newly green — then GATED for every later task). `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`, SINGLE tests.
+(newly green — then GATED for every later task). `CDO_WS="<a second private workspace>"`, SINGLE tests.
 
 ## Round-2 addenda (binding on the tasks; the reviewers' remaining guardrails)
 

@@ -1423,7 +1423,7 @@ git commit -m "feat(agentflow): protected paths and forbidden-addition diff chec
 ```python
 from agentflow.sanitize import norm_path, scan, scan_file
 
-CDO = r"U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud"
+CDO = r"U:\Git\Private.Ws\App\Cloud"
 
 
 def test_norm_path_folds_slashes_and_case():
@@ -1431,7 +1431,7 @@ def test_norm_path_folds_slashes_and_case():
 
 
 def test_cdo_paths_in_either_slash_style_are_caught():
-    text = "ok line\nsee u:/git/do.support-slowdosetup/documentoutput/cloud/App/x.al\nand U:\\Git\\DO.Support-SlowDOSetup\\DocumentOutput\\Cloud\\y.al"
+    text = "ok line\nsee u:/git/private.ws/app/cloud/App/x.al\nand U:\\Git\\Private.Ws\\App\\Cloud\\y.al"
     v = scan(text, CDO)
     assert [x.kind for x in v] == ["cdo-path", "cdo-path"] and [x.line_no for x in v] == [2, 3]
 

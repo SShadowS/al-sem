@@ -17,7 +17,7 @@
 - CI gates every commit: `cargo clippy --release --all-features -- -D warnings`, `cargo fmt --check`, `cargo test --workspace`. All three must pass.
 - **The existing `src/engine/l3` resolver and its goldens are the ORACLE — do not modify them.** This phase only reads L3 output.
 - Determinism: all emitted collections sorted by a stable key; two runs byte-identical. Reuse 1B.1's filesystem-independent `AppRef` ordering (`load_all_apps` sorts deps by `AppId`).
-- CDO fixture is env-gated: tests that need it read `CDO_WS` (value `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`) and **return early when unset** — so they MUST be run with the env var set to genuinely assert; a skipped run is not a pass.
+- CDO fixture is env-gated: tests that need it read `CDO_WS` (value `<a second private workspace>`) and **return early when unset** — so they MUST be run with the env var set to genuinely assert; a skipped run is not a pass.
 - Update `CHANGELOG.md` under `## [Unreleased]` → `### Added` once per task that adds a user-visible capability (the new module, the new aldump flag).
 - New `src/program/resolve/*` modules consistently use `to_ascii_lowercase` for name folding (matches 1B.1 `src/program/`), and reference 1B.1 types from `crate::program::node` / `crate::program::node_extract`.
 
@@ -572,7 +572,7 @@ Implement `project_l3`. Parse the L3 id-string format (confirm it against `src/e
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" cargo test -p al-call-hierarchy program::resolve::differential::tests::project_l3_yields_spanned_canonical_edges_on_cdo -- --nocapture 2>&1 | tail -8`
+Run: `CDO_WS="<a second private workspace>" cargo test -p al-call-hierarchy program::resolve::differential::tests::project_l3_yields_spanned_canonical_edges_on_cdo -- --nocapture 2>&1 | tail -8`
 Expected: PASS, with a printed edge count > 1000. Confirm the body RAN (not skipped).
 
 - [ ] **Step 5: Format, lint, commit**
@@ -691,7 +691,7 @@ Implement `run_harness`: build the snapshot + ProgramGraph, run `resolve_program
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud" cargo test -p al-call-hierarchy --test program_resolve_harness harness_runs_end_to_end_on_cdo_and_measures_the_gap -- --nocapture 2>&1 | tail -12`
+Run: `CDO_WS="<a second private workspace>" cargo test -p al-call-hierarchy --test program_resolve_harness harness_runs_end_to_end_on_cdo_and_measures_the_gap -- --nocapture 2>&1 | tail -12`
 Expected: PASS; printed report shows L3 edges, fresh sites, the REGRESSION gap (= the work Phases 2–4 close), and UNALIGNED well under 5%. Confirm the body RAN.
 
 - [ ] **Step 5: Format, lint, full gate, commit**

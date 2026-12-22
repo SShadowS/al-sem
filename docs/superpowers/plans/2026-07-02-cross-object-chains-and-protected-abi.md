@@ -116,7 +116,7 @@ the honest-taxonomy reclassification (OverloadAmbiguous 56 / MemberNotFound 25);
 **Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary ceiling `0.019`, measured 1.82% /
 `unknown=329`, count ceiling 337); `cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING=10`,
 `FRESH_WRONG_CEILING=149`); `sum(unknownByReason) == unknown`.
-`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`. Run CDO tests SINGLY (parallel L3 assemblies crash).
+`CDO_WS="<a second private workspace>"`. Run CDO tests SINGLY (parallel L3 assemblies crash).
 
 ## Global Constraints
 

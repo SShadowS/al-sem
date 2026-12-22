@@ -3881,15 +3881,15 @@ Expected: everything green, including all 13 new golden byte-matches. Any pre-ex
 
 - [ ] **Step 2: CDO gate (requires the real workspace)**
 
-Run: `scripts/cdo-gate U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`
+Run: `scripts/cdo-gate <a second private workspace>`
 Expected: PASS; north-star metrics untouched (detectors are downstream of resolution — `aldump --program-call-graph-stats` output must stay SHA-identical to `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`).
 
 - [ ] **Step 3: Measure the new detectors on DO**
 
 ```bash
 cargo build --release
-target/release/alsem analyze "U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud" --format json > demo-out/do-default-post-bcq.json
-target/release/alsem analyze "U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud" --preset bcquality --format json > demo-out/do-bcquality.json
+target/release/alsem analyze "<a second private workspace>" --format json > demo-out/do-default-post-bcq.json
+target/release/alsem analyze "<a second private workspace>" --preset bcquality --format json > demo-out/do-bcquality.json
 ```
 
 Record per-detector counts (d52–d64) from `detectorStats`. Compare the default run's PRE-wave baseline (doc §2) — the delta must be exactly the new default detectors' findings (d52–d60); d61–d64 appear only in the preset run.

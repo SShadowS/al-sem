@@ -42,7 +42,7 @@ reclassify the 56 genuine compile-time ambiguities out of real-`unknown` as cand
 an EXPLICIT, documented metric-definition change — with zero false `Source`/`Catalog` (`genuine_wrong` stays 0).
 
 **Tech Stack:** Rust (edition 2024). No new dependency. No `engine::l3`/`engine::l2` import in `src/program/resolve`
-(grep-guarded). FOREGROUND cargo ALWAYS (no background runs/monitors). `CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`,
+(grep-guarded). FOREGROUND cargo ALWAYS (no background runs/monitors). `CDO_WS="<a second private workspace>"`,
 SINGLE tests.
 
 ## Key facts (verified on `9b798fb` — the two grounding reports are the authority; key anchors below)

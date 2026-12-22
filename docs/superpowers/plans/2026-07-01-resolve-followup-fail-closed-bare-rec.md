@@ -94,7 +94,7 @@ a signal, not a target.
 
 **Metric surface:** `cdo_full_program_coverage_and_self_reported_metric` (primary `<= 0.030`, measured 2.81%);
 `cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0` hard gate, `FRESH_MISSING_CEILING = 110`, measured 102).
-`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"`.
+`CDO_WS="<a second private workspace>"`.
 
 ## Global Constraints
 

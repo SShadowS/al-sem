@@ -181,7 +181,7 @@ conservative firing. No new diagnostic categories; coverage reporting untouched.
   adding `temporary` to any record declaration may only ever **remove or downgrade** findings,
   never add one — a mechanical guard for the suppression direction across the whole epoch.
 - **Real-world acceptance:** rerun on the CDO workspace
-  (`U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`) — the `ClearFiles` d33 critical is gone;
+  (a second private workspace) — the `ClearFiles` d33 critical is gone;
   member-var d1 findings drop to info with the temp note.
 - Per-layer unit tests (capture, promotion, shadowing, substitution table, path resolution);
   e2e snapshots rebaselined.
@@ -225,7 +225,7 @@ The TS oracle is retired; this epoch lands ONLY in `src/engine/`. The Rust imple
    and the metamorphic soundness oracle (RV-2's carved property) are Rust integration tests under
    `tests/`.
 8. **Acceptance:** rerun `alsem analyze` on the CDO workspace
-   (`U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`) — the `ClearFiles` d33 critical is gone;
+   (a second private workspace) — the `ClearFiles` d33 critical is gone;
    `LoadFiles`' CalcFields-on-Blob drops to info; a synthetic CalcFields-on-FlowField-on-temp case
    keeps firing.
 9. Known interaction: the frozen `--with-evidence` / inventory schemas (al-perf P3.2/P4 consumers)

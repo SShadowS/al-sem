@@ -376,9 +376,9 @@ The substitution table (RV-7), applied per-callsite to each inherited callee eff
 ## Task 15: CDO real-world acceptance
 
 **Files:**
-- Create: an acceptance test or documented manual procedure. (The CDO workspace is external: `U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud`.)
+- Create: an acceptance test or documented manual procedure. (The CDO workspace is external: `<a second private workspace>`.)
 
-- [ ] **Step 1: Build release + run.** `cargo build --release`. Run: `target/release/alsem.exe analyze U:\Git\DO.Support-SlowDOSetup\DocumentOutput\Cloud --format terminal`.
+- [ ] **Step 1: Build release + run.** `cargo build --release`. Run: `target/release/alsem.exe analyze <a second private workspace> --format terminal`.
 
 - [ ] **Step 2: Assert acceptance criteria (manual/scripted):**
   - `CDOCDNEDocEmbedReqSubs.ClearFiles` d33 **critical is GONE** (member temp var `Files` now Known(true) via Task 3 capture — d33's existing suppression fires).

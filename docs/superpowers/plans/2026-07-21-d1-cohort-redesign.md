@@ -44,7 +44,7 @@ witness per `(loop, terminal)` (3.2M), each walking ~28k-hop predecessor chains.
   Stages, gating off Hot counters; perf_trace.rs:58-61); span/counter names are
   BARE not cat-prefixed; `serde_json` sorts object keys so grep individual keys.
   8020 corpus at `…/scratchpad/corpus-8020`; DO at
-  `U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud`; substrate ~19 min.
+  a second private workspace; substrate ~19 min.
 - CHANGELOG.md updated. Stage explicitly; never `git add -A`. Branch:
   `feat/d1-reachability` (continue). Commit trailer:
   `Claude-Session: https://claude.ai/code/session_016wtDZDfc9Gcyjz1GjZpPhQ`

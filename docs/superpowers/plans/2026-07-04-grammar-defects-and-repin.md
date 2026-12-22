@@ -118,7 +118,7 @@ TOGETHER per the grammar repo's own rule); Rust engine. FOREGROUND everything.
   `expected_recovered` ratchet retightened to EMPTY with a dated note; `rustfmt <file>`; stage only named files;
   clippy `--all-targets`; `cargo fmt --check`; `cargo test --workspace` (the al-sem differential goldens MUST show
   zero divergence — any divergence = STOP and investigate, the fix should be additive-only); the FULL CDO harness
-  (`CDO_WS="U:/Git/DO.Support-SlowDOSetup/DocumentOutput/Cloud"` + `ENFORCE_CDO_WS=1`, `--test-threads=1`) — the
+  (`CDO_WS="<a second private workspace>"` + `ENFORCE_CDO_WS=1`, `--test-threads=1`) — the
   zero-metrics byte-identical-or-adjudicated; `genuine_wrong=0`. CHANGELOG both repos.
 - **Soundness:** the grammar fixes must be ADDITIVE-ONLY (previously-ERROR input becomes valid; already-valid trees
   keep their exact shapes — the tree-harness/differential goldens prove it). Any shape change to an already-valid
