@@ -20,7 +20,7 @@
 //! state (`revision: null`): every request answers it through its job's own
 //! `view_failed`, as the standalone CLI does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -136,6 +136,9 @@ impl Built {
 struct Published {
     built: Built,
     manifest: Manifest,
+    /// The number of the last notification `manifest` was checked against the
+    /// disk after (ENG-379): only a later one makes a path dirty for it.
+    seen: u64,
     /// The assembly needs its model's rows were built with (M0-4).
     needs: crate::program::model::workspace::AssemblyNeeds,
 }
@@ -153,6 +156,25 @@ pub struct Pinned {
     /// The rebuild this request caused for an artifact the published
     /// revision lacked (`"sited"`, [`ResidentSession::pin_sited`]).
     pub rebuilt_for: Option<&'static str>,
+}
+
+impl Pinned {
+    /// The pin answered from `built`, read under the builder lock after this
+    /// pin. `stale` and `changed_paths` describe `self.built`; a revision
+    /// published since (built under that lock from the disk just read) is
+    /// reported as current (ENG-163 review r23, ENG-380).
+    /// `since`: when the wait for the lock began, after this pin's own.
+    fn answered_by(self, built: Built, since: Instant) -> Pinned {
+        // One build, one inputs `Arc`.
+        let same = Arc::ptr_eq(built.inputs(), self.built.inputs());
+        Pinned {
+            built,
+            waited_for_build_ms: self.waited_for_build_ms + since.elapsed().as_millis() as u64,
+            rebuilt_for: if same { self.rebuilt_for } else { None },
+            stale: same && self.stale,
+            changed_paths: if same { self.changed_paths } else { Vec::new() },
+        }
+    }
 }
 
 /// Why no state was pinned.
@@ -218,10 +240,35 @@ pub enum BuildPoint {
     /// fill the published revision's declared references in place (ENG-163);
     /// the attempt number is 0.
     BeforeDeclaredFill,
+    /// [`ResidentSession::pin`] has compared the disk with the published
+    /// inputs and not acted on it yet (ENG-379); the attempt number is 0.
+    AfterCheck,
+    /// [`ResidentSession::pin_sited`] pinned a revision without the graph and
+    /// is about to wait for the builder (ENG-380); the attempt number is 0.
+    BeforeSitedLock,
 }
 
 /// A test's hook: called at each [`BuildPoint`] with the attempt number.
 pub type BuildHook = Box<dyn Fn(BuildPoint, usize) + Send + Sync>;
+
+/// The notified paths, each with the number of its last notification. What is
+/// dirty is a question about one published state ([`Published::seen`]): a
+/// check that finds a state fresh settles its own notifications for that state
+/// alone, for a build beside it may have read the disk before them (ENG-379).
+/// Only a build that publishes drops paths, up to the number it had seen.
+#[derive(Default)]
+struct Dirty {
+    paths: BTreeMap<PathBuf, u64>,
+    /// The last number given.
+    last: u64,
+}
+
+/// The notified paths as a check or a build read them, and the last number
+/// given by then.
+struct DirtySeen {
+    paths: BTreeSet<PathBuf>,
+    upto: u64,
+}
 
 /// The session's builder: the stage-4 incremental model and its counters.
 struct Builder {
@@ -236,9 +283,11 @@ pub struct ResidentSession {
     builder: Mutex<Builder>,
     current: Mutex<Option<Arc<Published>>>,
     /// Paths a change notification named since the last build.
-    dirty: Mutex<BTreeSet<PathBuf>>,
+    dirty: Mutex<Dirty>,
     generation: AtomicU64,
     stats: Mutex<SessionStats>,
+    /// The published build's report, copied out of the builder.
+    last_refresh: Mutex<Option<crate::program::session::RefreshReport>>,
     hook: Option<BuildHook>,
     /// The child's memory budget (stage 3); `None` admits everything.
     budget: Option<Arc<Budget>>,
@@ -276,9 +325,10 @@ impl ResidentSession {
                 workspace: WorkspaceSession::new(),
             }),
             current: Mutex::new(None),
-            dirty: Mutex::new(BTreeSet::new()),
+            dirty: Mutex::default(),
             generation: AtomicU64::new(0),
             stats: Mutex::new(SessionStats::default()),
+            last_refresh: Mutex::new(None),
             hook: None,
             budget: None,
             low_mem: false,
@@ -292,8 +342,8 @@ impl ResidentSession {
     }
 
     /// TLS-56: the session's freshness check keys files on length and mtime
-    /// alone ([`Manifest::forget_ctime`] on every manifest it publishes), as
-    /// on a platform with no ctime: a test can then make a rewrite `fresh`
+    /// alone ([`Manifest::forget_ctime`] on every manifest it publishes, and
+    /// on a build's first observation), as on a platform with no ctime: a test can then make a rewrite `fresh`
     /// misses, to pin what `verify` and a change notification do. The engine
     /// child sets it only from the test hook `stat-without-ctime` (debug and
     /// `engine-test-hooks` builds).
@@ -352,27 +402,9 @@ impl ResidentSession {
             n.table_events |= needs.table_events;
             n.declared_refs |= needs.declared_refs;
         }
-        // `stale` and `changed_paths` describe `pinned.built`; a revision
-        // published since (built under this lock from the disk just read) is
-        // reported as current (ENG-163 review r23).
-        let answered = |built: Built, pinned: Pinned, waited: u64| {
-            // One build, one inputs `Arc`.
-            let same = Arc::ptr_eq(built.inputs(), pinned.built.inputs());
-            Pinned {
-                built,
-                waited_for_build_ms: waited,
-                rebuilt_for: if same { pinned.rebuilt_for } else { None },
-                stale: same && pinned.stale,
-                changed_paths: if same {
-                    pinned.changed_paths
-                } else {
-                    Vec::new()
-                },
-            }
-        };
         if covered(self) {
             let built = self.published().expect("published");
-            return Ok(answered(built, pinned, start.elapsed().as_millis() as u64));
+            return Ok(pinned.answered_by(built, start));
         }
         // ENG-163: declared references are the only gap: fill them into the
         // published revision's model in place, from what the session retains,
@@ -397,9 +429,7 @@ impl ResidentSession {
                             let mut s = lock(&self.stats);
                             s.declared_fills += 1;
                         }
-                        let waited =
-                            pinned.waited_for_build_ms + start.elapsed().as_millis() as u64;
-                        return Ok(answered(Built::Revision(rev), pinned, waited));
+                        return Ok(pinned.answered_by(Built::Revision(rev), start));
                     }
                     Err(e) => {
                         lock(&self.stats).last_declared_fill_error = Some(e);
@@ -725,16 +755,59 @@ impl ResidentSession {
         lock(&self.current).as_ref().map(|p| p.manifest.stamp())
     }
 
-    /// The last build's change report (cross-app).
+    /// The last published build's change report (cross-app). Never waits for a
+    /// build (ENG-383): `session/status` reads it on the engine child's
+    /// dispatcher, ahead of the cancel and shutdown frames.
     #[must_use]
     pub fn last_refresh(&self) -> Option<crate::program::session::RefreshReport> {
-        lock(&self.builder).workspace.last_report().cloned()
+        lock(&self.last_refresh).clone()
     }
 
     /// Paths a change notification named (`session/notifyChanged`): each is
     /// hashed again on the next check, whatever its stat says.
     pub fn notify_changed(&self, paths: impl IntoIterator<Item = PathBuf>) {
-        lock(&self.dirty).extend(paths);
+        let mut d = lock(&self.dirty);
+        d.last += 1;
+        let n = d.last;
+        d.paths.extend(paths.into_iter().map(|p| (p, n)));
+    }
+
+    /// The published state and the paths dirty for it. Read in one hold of
+    /// `dirty`: a build publishes first and drops the paths it saw after, so
+    /// an older state never comes without its notifications.
+    fn current_and_dirty(&self) -> (Option<Arc<Published>>, DirtySeen) {
+        let d = lock(&self.dirty);
+        let current = lock(&self.current).clone();
+        let seen = current.as_ref().map_or(0, |p| p.seen);
+        let later = d.paths.iter().filter(|(_, n)| **n > seen);
+        let dirty = DirtySeen {
+            paths: later.map(|(p, _)| p.clone()).collect(),
+            upto: d.last,
+        };
+        (current, dirty)
+    }
+
+    /// A refresh's pin, and whether it is a build published since it was
+    /// admitted (its own, or one it waited for). It is
+    /// admitted ahead of the asks that wait (ENG-384: a refresh has no stop of
+    /// its own), as one holder (ENG-375: it builds, and the build's reclaim
+    /// counts its caller), and only for the pin.
+    pub fn pin_refresh(
+        self: &Arc<Self>,
+        stop: &dyn Fn() -> Option<Stop>,
+    ) -> Result<(Pinned, bool), PinError> {
+        let _admitted = match &self.budget {
+            Some(b) => match b.admit_first(&|| stop().is_some()) {
+                Some(a) => Some(a),
+                None => return Err(PinError::Stopped(stop().unwrap_or(Stop::Cancelled))),
+            },
+            None => None,
+        };
+        let before = self.published();
+        let pinned = self.pin(Freshness::Fresh, stop)?;
+        // One build, one inputs `Arc`.
+        let built = !before.is_some_and(|b| Arc::ptr_eq(b.inputs(), pinned.built.inputs()));
+        Ok((pinned, built))
     }
 
     /// The state a request is answered from, by its freshness mode (see the
@@ -745,19 +818,19 @@ impl ResidentSession {
         mode: Freshness,
         stop: &dyn Fn() -> Option<Stop>,
     ) -> Result<Pinned, PinError> {
-        let current = lock(&self.current).clone();
-        let dirty = lock(&self.dirty).clone();
+        let (current, dirty) = self.current_and_dirty();
         if let Some(p) = &current {
             let start = Instant::now();
             let hashing = match mode {
                 Freshness::Verify => Hashing::All,
                 _ => Hashing::Cached {
                     prev: &p.manifest,
-                    dirty: &dirty,
+                    dirty: &dirty.paths,
                 },
             };
             let observed =
                 Manifest::observe_scoped(&self.workspace, &self.injected, self.single_app, hashing);
+            self.hook(BuildPoint::AfterCheck, 0);
             {
                 let mut st = lock(&self.stats);
                 st.last_check_us = Some(start.elapsed().as_micros() as u64);
@@ -765,12 +838,12 @@ impl ResidentSession {
             }
             if observed == p.manifest {
                 lock(&self.stats).fresh_hits += 1;
-                self.clear_dirty(&dirty);
                 // TLS-56: a check that hashed a file again (its stat moved,
                 // its content did not: a chmod moves ctime) keeps the new
-                // stats, so the next check reuses the hash. Only if no build
-                // published since this pin read `current`.
-                if !observed.hashed().is_empty() {
+                // stats, so the next check reuses the hash; and the
+                // notifications it saw are settled for this state (ENG-379).
+                // Only if no build published since this pin read `current`.
+                if !observed.hashed().is_empty() || !dirty.paths.is_empty() {
                     let mut cur = lock(&self.current);
                     if let Some(c) = cur.as_ref()
                         && Arc::ptr_eq(c, p)
@@ -783,6 +856,7 @@ impl ResidentSession {
                         *cur = Some(Arc::new(Published {
                             built: c.built.clone(),
                             manifest,
+                            seen: dirty.upto,
                             needs: c.needs,
                         }));
                     }
@@ -817,15 +891,6 @@ impl ResidentSession {
             return self.build(Some(observed), stop);
         }
         self.build(None, stop)
-    }
-
-    fn clear_dirty(&self, seen: &BTreeSet<PathBuf>) {
-        if !seen.is_empty() {
-            let mut d = lock(&self.dirty);
-            for p in seen {
-                d.remove(p);
-            }
-        }
     }
 
     /// A build (or the one another request just published), waited for.
@@ -896,16 +961,13 @@ impl ResidentSession {
             return Err(PinError::Stopped(s));
         }
         let start = Instant::now();
+        self.hook(BuildPoint::BeforeSitedLock, 0);
         let mut b = self.lock_builder_for_pin();
         // Another request may have published a revision with it meanwhile.
         if let Some(Built::Revision(r)) = self.published()
             && r.sited().is_some()
         {
-            return Ok(Pinned {
-                built: Built::Revision(r),
-                waited_for_build_ms: start.elapsed().as_millis() as u64,
-                ..pinned
-            });
+            return Ok(pinned.answered_by(Built::Revision(r), start));
         }
         if let (Some(Built::Revision(current)), Built::Revision(mine)) =
             (self.published(), &pinned.built)
@@ -1013,9 +1075,8 @@ impl ResidentSession {
             .map_or(0, |d| d.as_millis() as u64);
         let mut unstable = String::new();
         for attempt in 0..BUILD_ATTEMPTS {
-            let dirty = lock(&self.dirty).clone();
-            let prev = lock(&self.current).clone();
-            let m_before = match before.take() {
+            let (prev, dirty) = self.current_and_dirty();
+            let mut m_before = match before.take() {
                 Some(m) => m,
                 None => match &prev {
                     Some(p) => Manifest::observe_scoped(
@@ -1024,7 +1085,7 @@ impl ResidentSession {
                         self.single_app,
                         Hashing::Cached {
                             prev: &p.manifest,
-                            dirty: &dirty,
+                            dirty: &dirty.paths,
                         },
                     ),
                     None => Manifest::observe_scoped(
@@ -1035,6 +1096,9 @@ impl ResidentSession {
                     ),
                 },
             };
+            if self.stat_without_ctime {
+                m_before.forget_ctime();
+            }
             // Reserve before anything is read (§4.5): the pre-model estimate
             // from the observed input sizes for a first build, the table's
             // scaled estimate beside a published revision.
@@ -1186,6 +1250,7 @@ impl ResidentSession {
                 s.last_build_ms = Some(start.elapsed().as_millis() as u64);
                 s.last_build_started_unix_ms = Some(started_unix_ms);
             }
+            *lock(&self.last_refresh) = b.workspace.last_report().cloned();
             let mut m_after = m_after;
             if self.stat_without_ctime {
                 m_after.forget_ctime();
@@ -1193,9 +1258,10 @@ impl ResidentSession {
             *lock(&self.current) = Some(Arc::new(Published {
                 built: built.clone(),
                 manifest: m_after,
+                seen: dirty.upto,
                 needs: needs.assembly(),
             }));
-            self.clear_dirty(&dirty);
+            lock(&self.dirty).paths.retain(|_, n| *n > dirty.upto);
             if let Some(r) = reservation {
                 r.finish();
             }

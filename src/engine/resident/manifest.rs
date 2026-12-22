@@ -673,16 +673,11 @@ impl Manifest {
     /// manifest, as its input descriptor carries it; agent-tasks design
     /// §2.2): an observation, stat-cached against it unless `verify`, with
     /// no change notification (the checker does not hold the session's
-    /// dirty set). The `meta:` entries are the revision's own: the engine
-    /// and grammar that built it are not disk inputs, and the checking
-    /// process may be another binary.
+    /// dirty set). The `meta:` entries are the revision's own: its universe,
+    /// and the engine and grammar that built it, are not disk inputs, and the
+    /// checking process may be another binary.
     #[must_use]
-    pub fn check_against(
-        published: &Manifest,
-        workspace: &Path,
-        single_app: bool,
-        verify: bool,
-    ) -> Manifest {
+    pub fn check_against(published: &Manifest, workspace: &Path, verify: bool) -> Manifest {
         let no_dirty = BTreeSet::new();
         let hashing = if verify {
             Hashing::All
@@ -694,7 +689,8 @@ impl Manifest {
         };
         // A test universe's injected inputs are named in its own manifest
         // (`inj:` entries), so the check observes them too (F-7).
-        let mut m = Manifest::observe_scoped(workspace, &published.injected(), single_app, hashing);
+        // `false`: the universe goes only into a `meta:` entry, replaced below.
+        let mut m = Manifest::observe_scoped(workspace, &published.injected(), false, hashing);
         m.entries.retain(|k, _| !k.starts_with("meta:"));
         for (k, v) in &published.entries {
             if k.starts_with("meta:") {

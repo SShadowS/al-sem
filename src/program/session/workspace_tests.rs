@@ -2272,6 +2272,54 @@ fn package_change_rebuilds_and_roots_config_is_b(mode: MemoryMode) {
     assert_eq!((r.parsed, r.resolved), (0, 0));
 }
 
+/// ENG-566: a dependency extension's routine sees its base's `protected var`
+/// (what a label's ordinal is read from) through the session's own hand-off,
+/// and the package that reorders its members, the extension's text unchanged,
+/// moves it. The answer this feeds is pinned cold by `cli_eng493_*`.
+///
+/// DISCRIMINATION: `inherited_protected` left empty in `dep_record`'s
+/// bindings fails "the session's type".
+fn inherited_protected_vars_of_a_dependency_follow_the_package(mode: MemoryMode) {
+    let ext = "tableextension 70011 \"Pv Ext\" extends \"Pv Base\"\n{\n    procedure Other(): Integer\n    begin\n        exit(Status::Open);\n    end;\n}\n";
+    let base = |members: &str| {
+        format!(
+            "table 70010 \"Pv Base\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n    protected var\n        Status: Option {members};\n}}\n"
+        )
+    };
+    let caller = "codeunit 50150 \"Pv Use\"\n{\n    procedure Go()\n    var\n        B: Record \"Pv Base\";\n    begin\n        B.Other();\n    end;\n}\n";
+    let ws = Ws::new(&[("PvUse.Codeunit.al", caller)]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    for members in ["A,B,Open", "Open,A,B,Closed"] {
+        ws.write_dep(&[
+            ("src/DepLib.Codeunit.al", DEP_LIB),
+            ("src/PvBase.Table.al", &base(members)),
+            ("src/PvExt.TableExt.al", ext),
+        ]);
+        let r = refresh_and_compare(&mut s, &ws, members);
+        assert_eq!(r.class, ChangeClass::Package);
+        let inputs = ws.inputs();
+        let model = s
+            .refresh(&inputs, false, COMPARED)
+            .expect("the session's model");
+        let other = model
+            .resolved
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "Other")
+            .expect("precondition: the dependency routine is in the model");
+        let status = other
+            .variables
+            .find(|v| v.name == "status")
+            .map(|v| al_syntax::fold_identifier(&v.declared_type.replace(' ', "")));
+        assert_eq!(
+            status,
+            Some(format!("option{}", al_syntax::fold_identifier(members))),
+            "the session's type"
+        );
+    }
+}
+
 /// The coverage config (`al-sem.coverage.yaml`) appearing, and a nested
 /// `app.json` added under the root (the manifest's `app.json-paths`), are
 /// each B alone: no file is parsed or resolved again (agent-tasks design
@@ -2294,6 +2342,44 @@ fn coverage_config_and_nested_app_json_are_b(mode: MemoryMode) {
     let r = refresh_and_compare(&mut s, &ws, "nested app.json");
     assert_eq!(r.class, ChangeClass::BodyOnly);
     assert_eq!((r.parsed, r.resolved), (0, 0));
+}
+
+/// ENG-381: an `app.json` newline is P, but no AL file changed: the trees are
+/// kept and none is reported. A file edited, and one removed, together with
+/// `app.json` are.
+///
+/// DISCRIMINATION: `trees_before` left empty fails "no file changed" (every
+/// file parsed and reported); the removed-files loop under P dropped fails
+/// "only what moved".
+fn app_json_change_keeps_the_workspace_trees(mode: MemoryMode) {
+    let ws = base_ws();
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let newline = |ws: &Ws| {
+        let app = std::fs::read_to_string(ws.root.join("app.json")).unwrap();
+        std::fs::write(ws.root.join("app.json"), app + "\n").unwrap();
+    };
+    newline(&ws);
+    let r = refresh_and_compare(&mut s, &ws, "app.json newline");
+    assert_eq!(r.class, ChangeClass::Package);
+    assert_eq!((r.parsed, r.changed), (0, Vec::new()), "no file changed");
+    assert_eq!(r.resolved, 4, "every file is resolved again");
+    newline(&ws);
+    ws.edit("Callee.Codeunit.al", "exit(X);", "exit(X + 1);");
+    ws.remove("Sub.Codeunit.al");
+    let r = refresh_and_compare(&mut s, &ws, "app.json and two files");
+    assert_eq!(r.class, ChangeClass::Package);
+    assert_eq!(
+        (r.parsed, r.changed),
+        (
+            1,
+            vec![
+                "src/Callee.Codeunit.al".to_string(),
+                "src/Sub.Codeunit.al".to_string()
+            ]
+        ),
+        "only what moved"
+    );
 }
 
 /// The root `app.json` is a P input: any change rebuilds (A-S is taken
@@ -3520,8 +3606,10 @@ in_both_modes!(
     a_source_folder_routine_counts_for_a_dependency_expression,
     an_app_above_the_workspace_is_read_on_every_build,
     the_kept_expression_answer_follows_the_required_apps,
+    inherited_protected_vars_of_a_dependency_follow_the_package,
     coverage_config_and_nested_app_json_are_b,
     app_json_change_is_p,
+    app_json_change_keeps_the_workspace_trees,
     app_json_friend_reopens_an_internal_interface,
     abi_block_is_reused_while_its_inputs_hold,
     symbol_only_package_change_rebuilds_the_abi_block,

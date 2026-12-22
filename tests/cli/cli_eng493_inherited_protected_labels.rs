@@ -482,8 +482,13 @@ fn expect(cases: &[(&str, &str, &str)]) {
     )
     .unwrap();
     std::fs::write(ws.join("src/Ext.al"), SOURCE).unwrap();
+    expect_in(dir.path(), cases);
+}
+
+/// [`expect`] over the workspace `<dir>/ws`.
+fn expect_in(dir: &Path, cases: &[(&str, &str, &str)]) {
     let inv = alsem(
-        dir.path(),
+        dir,
         &["fingerprint", "ws", "--inventory-only", "--format", "json"],
     );
     let ids: Vec<(String, String)> = inv["payload"]["routineInventory"]
@@ -506,7 +511,7 @@ fn expect(cases: &[(&str, &str, &str)]) {
                 .unwrap_or_else(|| panic!("precondition: routine {routine} is in the inventory"))
                 .1;
             let got = alsem(
-                dir.path(),
+                dir,
                 &[
                     "prove",
                     "ws",
@@ -594,6 +599,81 @@ fn one_type_spelled_two_ways_still_binds() {
         ("ModeArg", "P493 Arg Hi", "yes"),
     ]);
 }
+
+/// ENG-566: base and extension in a dependency package that ships its source. The dependency
+/// bodies' own hand-off (`resolve_dependency_bodies`) gives the label scope the base's list:
+/// `Open` is 2, and 0 once the package's base declares it first. The session's hand-off is
+/// pinned by `program::session` (`inherited_protected_vars_of_a_dependency_follow_the_package`).
+///
+/// DISCRIMINATION: `inherited_protected` left empty in `resolve_dependency_bodies`: both tables
+/// answer `yes` in both rows.
+#[test]
+fn a_dependency_extension_binds_its_base_protected_option() {
+    let dep = "e4930000-0000-4000-8000-0000000005d6";
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"15.0","Tables":[{{"Id":70950,"Name":"P566 Base","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}},{{"Id":70951,"Name":"P566 Lo","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}},{{"Id":70952,"Name":"P566 Hi","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}],"TableExtensions":[{{"Id":70953,"Name":"P566 Ext","TargetObject":"P566 Base","Methods":[{{"Name":"Other","Parameters":[]}}]}}],"AppId":"{dep}","Name":"P566 Dep","Publisher":"t","Version":"1.0.0.0"}}"#
+    );
+    for (members, lo, hi) in [("A,B,Open", "no", "yes"), ("Open,A,B", "yes", "no")] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(ws.join("src")).unwrap();
+        std::fs::write(
+            ws.join("app.json"),
+            format!(
+                r#"{{"id":"e4930000-0000-4000-8000-000000000566","name":"P566","publisher":"t","version":"1.0.0.0","dependencies":[{{"id":"{dep}","name":"P566 Dep","publisher":"t","version":"1.0.0.0"}}]}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join("src/Use.al"),
+            "codeunit 50566 \"P566 Use\"\n{\n    procedure CallsOther()\n    var\n        B: Record \"P566 Base\";\n    begin\n        B.Other();\n    end;\n}\n",
+        )
+        .unwrap();
+        let base = format!(
+            "table 70950 \"P566 Base\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n    keys {{ key(PK; K) {{ }} }}\n    protected var\n        Status: Option {members};\n}}\n"
+        );
+        crate::symbol_app::write_source_app(
+            &ws.join(".alpackages/t_P566 Dep_1.0.0.0.app"),
+            dep,
+            "P566 Dep",
+            "1.0.0.0",
+            &symbols,
+            &[
+                ("src/Base.Table.al", &base),
+                ("src/Ext.TableExt.al", P566_EXT),
+            ],
+            "",
+        );
+        expect_in(
+            dir.path(),
+            &[("CallsOther", "P566 Lo", lo), ("CallsOther", "P566 Hi", hi)],
+        );
+    }
+}
+
+const P566_EXT: &str = r#"table 70951 "P566 Lo" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 70952 "P566 Hi" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+tableextension 70953 "P566 Ext" extends "P566 Base"
+{
+    procedure Other()
+    begin
+        OnInt(Status::Open);
+    end;
+
+    local procedure OnInt(P: Integer)
+    var
+        A: Record "P566 Lo";
+        B: Record "P566 Hi";
+    begin
+        case P of
+            0:
+                A.Insert();
+            2:
+                B.Insert();
+        end;
+    end;
+}
+"#;
 
 /// A named return value of the base var's name shadows it: the label is never the base var's
 /// `Open` (2). The model has no named returns yet (ENG-529), so both arms stay live, as on
