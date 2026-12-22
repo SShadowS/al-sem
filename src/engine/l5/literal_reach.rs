@@ -1803,10 +1803,50 @@ fn shared_by_the_pass_workers(r: &LiteralReach<'_>, c: &SuffixCache<'_>, t: &Liv
 
 /// The search context over one snapshot and model, shared by every root.
 pub(crate) struct LiteralReach<'a> {
+    /// What does not depend on the edges the walk crosses, shared by the walk over every edge
+    /// and the walk over code (ENG-762: it is most of a build's cost).
+    base: Arc<ReachBase<'a>>,
     out: HashMap<&'a str, Vec<OutEdge<'a>>>,
     /// ENG-837: (caller, subscriber, call site) -> the ids of the page events a page run there
     /// raises that the subscriber takes.
     page_events: PageEvents<'a>,
+    /// The cone's DIRECT facts, one lossless record each (MCP output wave 2,
+    /// W2-0a: [`TerminalFacts`]); [`Self::kind_dead`] reads them by kind,
+    /// (effect type, resource id).
+    terminals: TerminalFacts<'a>,
+    /// B7/L23: per routine (stable id), its out-edges that are traps (the
+    /// edge's position in `out`, and the trap's kind), by the one rule
+    /// [`crate::engine::l5::traps`] states. An error search
+    /// ([`Self::untrapped_tree`]) does not cross them.
+    traps: HashMap<&'a str, Vec<(u32, TrapKind)>>,
+    /// B7 review: the write facts a checked run's "is a write pending"
+    /// question reads ([`PendingWrites`]); `None` when the snapshot has no
+    /// checked run. (Built with the reach, not on first need: a cell would
+    /// make `LiteralReach` invariant in `'a`.)
+    pending: Option<PendingWrites<'a>>,
+    /// B7 review round 2 (B4 x B7): the tree's `[CommitBehavior]` graph,
+    /// which says whether a `Commit()` before a checked run surely ends the
+    /// write ([`CbGraph::commit_surely_runs`]). `None` when no routine
+    /// declares a behavior (every commit runs normally).
+    commit_graph: Option<CbGraph<'a>>,
+    /// ENG-10: what a try call may run that the server refuses
+    /// ([`TryRefusal`]); `None` when no call site is a try call.
+    refusal: Option<TryRefusal<'a>>,
+}
+
+impl<'a> std::ops::Deref for LiteralReach<'a> {
+    type Target = ReachBase<'a>;
+
+    fn deref(&self) -> &ReachBase<'a> {
+        &self.base
+    }
+}
+
+/// [`LiteralReach::base`]: a function of the model and of the tree's whole edge list.
+pub(crate) struct ReachBase<'a> {
+    /// B7/L23: the sites under `asserterror`, and the isolated events.
+    under_asserterror: HashSet<&'a str>,
+    isolated_events: HashSet<&'a str>,
     /// [`crate::program::model::events::extended_pages`].
     extended_pages: HashMap<&'a str, &'a str>,
     by_stable: HashMap<&'a str, &'a ModelRoutine>,
@@ -1815,7 +1855,7 @@ pub(crate) struct LiteralReach<'a> {
     unread: HashSet<&'a str>,
     /// ENG-464: the tree's unknown-code call sites
     /// ([`CapabilitySnapshot::unknown_code`]: the one classification d50 reads too). Read as a
-    /// UNION with this search's own typed-edge test ([`Self::unknown_site`]).
+    /// UNION with this search's own typed-edge test ([`LiteralReach::unknown_site`]).
     unknown_sites: HashSet<&'a str>,
     /// ENG-464: the call sites the tree marks as open-world interface dispatch
     /// (`callsite_resolutions`' `open_world`, the flag prove's `open-world-dispatch` blocker
@@ -1825,7 +1865,7 @@ pub(crate) struct LiteralReach<'a> {
     /// `#if` arms of one routine), each of its sites (call site, its
     /// operation id, operation, record operation) -> the row that holds it
     /// (the LAST holding row, class P). `by_stable` keeps the FIRST row for
-    /// row-level reads; a site-level read goes through [`Self::row_at`].
+    /// row-level reads; a site-level read goes through [`LiteralReach::row_at`].
     // ENG-117: the FxHash maps of this struct are only looked up, or iterated
     // order-free (`collectors` in an `any`); an order audit per map. The
     // maps iterated whole stay std.
@@ -1861,38 +1901,15 @@ pub(crate) struct LiteralReach<'a> {
     /// globals, whose tables a search state carries.
     rel_params: RelevantParams,
     rel_globals: RelevantGlobals<'a>,
-    /// The cone's DIRECT facts, one lossless record each (MCP output wave 2,
-    /// W2-0a: [`TerminalFacts`]); [`Self::kind_dead`] reads them by kind,
-    /// (effect type, resource id).
-    terminals: TerminalFacts<'a>,
     /// Round-4 literal routes: the implementations interface calls on a
     /// known enum value may reach ([`EnumImpls`]).
     enum_impls: EnumImpls<'a>,
-    /// B7/L23: per routine (stable id), its out-edges that are traps (the
-    /// edge's position in `out`, and the trap's kind), by the one rule
-    /// [`crate::engine::l5::traps`] states. An error search
-    /// ([`Self::untrapped_tree`]) does not cross them.
-    traps: HashMap<&'a str, Vec<(u32, TrapKind)>>,
     /// L30: the routines (stable ids) that collect errors
     /// ([`crate::engine::l5::traps::collects_errors`]).
     collectors: FxHashSet<&'a str>,
     /// B7 review: the call sites the resolver classified as platform methods
     /// (no AL code runs behind them, so they leave no write pending).
     builtin_sites: HashSet<&'a str>,
-    /// B7 review: the write facts a checked run's "is a write pending"
-    /// question reads ([`PendingWrites`]); `None` when the snapshot has no
-    /// checked run. (Built with the reach, not on first need: a cell would
-    /// make `LiteralReach` invariant in `'a`.)
-    pending: Option<PendingWrites<'a>>,
-    /// B7 review round 2 (B4 x B7): the tree's `[CommitBehavior]` graph,
-    /// which says whether a `Commit()` before a checked run surely ends the
-    /// write ([`CbGraph::commit_surely_runs`]). `None` when no routine
-    /// declares a behavior (every commit runs normally) or no checked run
-    /// exists.
-    commit_graph: Option<CbGraph<'a>>,
-    /// ENG-10: what a try call may run that the server refuses
-    /// ([`TryRefusal`]); `None` when no call site is a try call.
-    refusal: Option<TryRefusal<'a>>,
 }
 
 /// B7 review (a checked run inside an open write transaction): the write
@@ -2314,7 +2331,11 @@ impl<'a> LiteralReach<'a> {
         model: &'a Model,
         kept_elsewhere: KeptElsewhere,
     ) -> Self {
-        Self::build(tree, model, kept_elsewhere, false)
+        Self::over(
+            Arc::new(ReachBase::build(tree, model, kept_elsewhere)),
+            tree,
+            false,
+        )
     }
 
     /// ENG-762 stage (e): [`Self::new`] over CODE only: its walks never cross a configured
@@ -2323,27 +2344,119 @@ impl<'a> LiteralReach<'a> {
     /// read it, so a site they find is a code site; what runs only through a configured
     /// dispatch weakens their answer instead (prove's conditional blockers, plan F3).
     pub(crate) fn code_only(tree: &'a CapabilitySnapshot, model: &'a Model) -> Self {
-        Self::build(tree, model, KeptElsewhere::AnyExternal, true)
+        let base = ReachBase::build(tree, model, KeptElsewhere::AnyExternal);
+        Self::over(Arc::new(base), tree, true)
     }
 
-    fn build(
-        tree: &'a CapabilitySnapshot,
-        model: &'a Model,
-        kept_elsewhere: KeptElsewhere,
-        code_only: bool,
-    ) -> Self {
-        let _s = crate::engine::perf_trace::span("literal", "literal.build");
-        let edges: &'a [SnapshotGraphEdge] = &tree.typed_edges;
+    /// The other walk over the same `tree` ([`Self::code_only`], or every edge), sharing
+    /// `self`'s edge-independent part.
+    pub(crate) fn beside(&self, tree: &'a CapabilitySnapshot, code_only: bool) -> Self {
+        Self::over(Arc::clone(&self.base), tree, code_only)
+    }
+
+    /// The commit scopes over this walk's edges; `None` when no routine declares a behavior.
+    pub(crate) fn commit_graph(&self) -> Option<&CbGraph<'a>> {
+        self.commit_graph.as_ref()
+    }
+
+    /// The walk over `tree`'s edges, or over its code edges only, on `base` (built from `tree`).
+    fn over(base: Arc<ReachBase<'a>>, tree: &'a CapabilitySnapshot, code_only: bool) -> Self {
+        let _s = crate::engine::perf_trace::span("literal", "literal.walk");
         let facts: &'a [crate::engine::l5::snapshot::SnapshotCapabilityFact] =
             &tree.capability_facts;
         // The strings are borrowed from the rows' tables, which the rows of
         // `facts` keep alive for `'a`.
-        let configured_facts = &tree.configured.facts;
-        let terminals = TerminalFacts::new_except(facts, |f| {
-            code_only
-                && !configured_facts.is_empty()
-                && configured_facts.contains(&crate::engine::l5::snapshot::configured_fact_key(f))
-        });
+        let terminals =
+            TerminalFacts::new_except(facts, |f| code_only && tree.configured.holds_fact(f));
+        let mut out: HashMap<&str, Vec<OutEdge>> = HashMap::new();
+        let mut traps: HashMap<&str, Vec<(u32, TrapKind)>> = HashMap::new();
+        let mut page_events: PageEvents<'_> = FxHashMap::default();
+        for (i, e) in tree.typed_edges.iter().enumerate() {
+            if code_only && tree.configured.edges.contains(&i) {
+                continue;
+            }
+            if let SnapshotGraphEdge::PlatformEvent {
+                from,
+                to,
+                callsite_id,
+                event_id,
+                ..
+            } = e
+                && crate::program::model::events::page_event_name(event_id).is_some()
+            {
+                page_events
+                    .entry((from, to, callsite_id))
+                    .or_default()
+                    .push(event_id);
+            }
+            if let Some((from, to, site, binds)) = edge_parts(e) {
+                let list = out.entry(from).or_default();
+                if let Some(k) = edge_trap(
+                    e,
+                    &base.by_stable,
+                    &base.site_rows,
+                    &base.under_asserterror,
+                    &base.isolated_events,
+                ) {
+                    let j = u32::try_from(list.len()).expect("an edge position fits u32");
+                    traps.entry(from).or_default().push((j, k));
+                }
+                list.push((to, site, binds, e.edge_kind()));
+            }
+        }
+        let mut reach = LiteralReach {
+            base,
+            out,
+            page_events,
+            terminals,
+            traps,
+            pending: None,
+            commit_graph: CbGraph::of_walk(tree, code_only),
+            refusal: None,
+        };
+        if reach
+            .by_stable
+            .values()
+            .chain(reach.arm_rows.values().flatten())
+            // Also with no try call: a try function root states its callers'
+            // assumption (`try_root_may_refuse`), its callers in other apps.
+            .any(|r| {
+                r.call_sites.iter().any(|c| c.try_call)
+                    || crate::program::attributes::has_attribute(
+                        &r.attributes_parsed,
+                        "TryFunction",
+                    )
+            })
+        {
+            reach.refusal = Some(reach.build_try_refusal());
+        }
+        // B7 review: the write facts, only when some checked run needs them.
+        // ENG-22: also for a checked run with no edge (its own error).
+        if reach
+            .traps
+            .values()
+            .flatten()
+            .any(|&(_, k)| k == TrapKind::CheckedRun)
+            || reach
+                .by_stable
+                .values()
+                .chain(reach.arm_rows.values().flatten())
+                .any(|r| r.call_sites.iter().any(|c| c.checked_run))
+        {
+            reach.pending = Some(reach.build_pending_writes());
+        }
+        reach
+    }
+}
+
+impl<'a> ReachBase<'a> {
+    fn build(
+        tree: &'a CapabilitySnapshot,
+        model: &'a Model,
+        kept_elsewhere: KeptElsewhere,
+    ) -> Self {
+        let _s = crate::engine::perf_trace::span("literal", "literal.build");
+        let edges: &'a [SnapshotGraphEdge] = &tree.typed_edges;
         let routines = &model.workspace.routines;
         let by_id: HashMap<&str, &ModelRoutine> =
             routines.iter().map(|r| (r.id.as_str(), r)).collect();
@@ -2529,42 +2642,6 @@ impl<'a> LiteralReach<'a> {
             .filter(|s| s.isolated == Some(true) && !some_builds.contains(&s.id))
             .map(|s| s.id.as_str())
             .collect();
-        let mut out: HashMap<&str, Vec<OutEdge>> = HashMap::new();
-        let mut traps: HashMap<&str, Vec<(u32, TrapKind)>> = HashMap::new();
-        let mut page_events: PageEvents<'_> = FxHashMap::default();
-        for (i, e) in edges.iter().enumerate() {
-            if code_only && tree.configured.edges.contains(&i) {
-                continue;
-            }
-            if let SnapshotGraphEdge::PlatformEvent {
-                from,
-                to,
-                callsite_id,
-                event_id,
-                ..
-            } = e
-                && crate::program::model::events::page_event_name(event_id).is_some()
-            {
-                page_events
-                    .entry((from, to, callsite_id))
-                    .or_default()
-                    .push(event_id);
-            }
-            if let Some((from, to, site, binds)) = edge_parts(e) {
-                let list = out.entry(from).or_default();
-                if let Some(k) = edge_trap(
-                    e,
-                    &by_stable,
-                    &site_rows,
-                    &under_asserterror,
-                    &isolated_events,
-                ) {
-                    let j = u32::try_from(list.len()).expect("an edge position fits u32");
-                    traps.entry(from).or_default().push((j, k));
-                }
-                list.push((to, site, binds, e.edge_kind()));
-            }
-        }
         // G34: the exit guards, and what a search must carry to read them
         // (and G33's table parameters).
         let flow = {
@@ -2611,9 +2688,9 @@ impl<'a> LiteralReach<'a> {
             .filter(|c| c.open_world == Some(true))
             .map(|c| c.callsite_id.as_str())
             .collect();
-        let mut reach = LiteralReach {
-            out,
-            page_events,
+        ReachBase {
+            under_asserterror,
+            isolated_events,
             extended_pages: crate::program::model::events::extended_pages(&model.workspace.objects),
             by_stable,
             unread,
@@ -2636,54 +2713,18 @@ impl<'a> LiteralReach<'a> {
             guards,
             rel_params,
             rel_globals,
-            terminals,
             enum_impls: EnumImpls::new(model),
-            traps,
             collectors: routines
                 .iter()
                 .filter(|r| crate::engine::l5::traps::collects_errors(r))
                 .map(|r| r.stable_routine_id.as_str())
                 .collect(),
             builtin_sites,
-            pending: None,
-            commit_graph: None,
-            refusal: None,
-        };
-        if reach
-            .by_stable
-            .values()
-            .chain(reach.arm_rows.values().flatten())
-            // Also with no try call: a try function root states its callers'
-            // assumption (`try_root_may_refuse`), its callers in other apps.
-            .any(|r| {
-                r.call_sites.iter().any(|c| c.try_call)
-                    || crate::program::attributes::has_attribute(
-                        &r.attributes_parsed,
-                        "TryFunction",
-                    )
-            })
-        {
-            reach.refusal = Some(reach.build_try_refusal());
         }
-        // B7 review: the write facts, only when some checked run needs them.
-        // ENG-22: also for a checked run with no edge (its own error).
-        if reach
-            .traps
-            .values()
-            .flatten()
-            .any(|&(_, k)| k == TrapKind::CheckedRun)
-            || reach
-                .by_stable
-                .values()
-                .chain(reach.arm_rows.values().flatten())
-                .any(|r| r.call_sites.iter().any(|c| c.checked_run))
-        {
-            reach.pending = Some(reach.build_pending_writes());
-            reach.commit_graph = CbGraph::of_walk(tree, code_only);
-        }
-        reach
     }
+}
 
+impl<'a> LiteralReach<'a> {
     /// Whether the out-edge of `f` to `to` (of edge kind `kind`) leaving at
     /// guarded site `site` cannot be taken under `b`: the site cannot run
     /// ([`Self::dead_at_m`]), or (round-4 literal routes) it is an interface

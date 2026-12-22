@@ -49,6 +49,7 @@ use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{
     CodeInherited, FactRef, InheritedFacts, InheritedSlice, InheritedTables, NO_HOP,
 };
+use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::program::body::features::{PAnchor, PCallSite, PCallee, POperationSite, shared_vocab};
 use crate::program::body::operation_order::{OperationOrder, ScopeFrame, apply_operation_order};
 use crate::program::model::calls::CallEdge;
@@ -1399,11 +1400,12 @@ pub struct CapabilitySnapshot {
 #[derive(Debug, Default, Clone)]
 pub struct TreeConfigured {
     /// Indices into the tree's `typed_edges` of its configured edges (`TypedEdge::configured`).
-    pub edges: std::sync::Arc<std::collections::HashSet<usize>>,
+    pub edges: std::sync::Arc<FxHashSet<usize>>,
     /// The dispatchers' direct facts at a configured site (an arm body's `Commit`, write,
-    /// event publish), by [`ConfiguredFactKey`]: the fold leaves them out of the dispatcher's
-    /// code facts (`capability_cone::configured_fact_test`), and so does the digest.
-    pub facts: std::sync::Arc<std::collections::HashSet<ConfiguredFactKey>>,
+    /// event publish), by stable subject ([`Self::holds_fact`]): the fold leaves them out of
+    /// the dispatcher's code facts (`capability_cone::configured_fact_test`), and so does the
+    /// digest.
+    pub facts: std::sync::Arc<FxHashMap<String, Vec<ConfiguredFactKey>>>,
     /// Every call site in an arm, by id: one that resolves to nothing has no edge and no fact
     /// (`unresolved_cone`).
     pub call_sites: std::sync::Arc<std::collections::HashSet<String>>,
@@ -1414,6 +1416,20 @@ pub struct TreeConfigured {
 }
 
 impl TreeConfigured {
+    /// Whether the direct row `f` is one of [`Self::facts`]. Readers ask it of every direct row
+    /// of the program, so it allocates nothing.
+    pub(crate) fn holds_fact(&self, f: &SnapshotCapabilityFact) -> bool {
+        !self.facts.is_empty()
+            && self.facts.get(f.subject()).is_some_and(|keys| {
+                keys.iter().any(|(op, resource, operation, callsite)| {
+                    op == f.op()
+                        && resource.as_deref() == f.resource_id()
+                        && operation.as_deref() == f.witness_operation_id()
+                        && callsite.as_deref() == f.witness_callsite_id()
+                })
+            })
+    }
+
     /// Whether root `stable` may reach a dispatcher by code: any root where the rows were not
     /// composed, none in a program with no configured site.
     pub(crate) fn may_cross(&self, stable: &str) -> bool {
@@ -1440,26 +1456,9 @@ impl TreeConfigured {
     }
 }
 
-/// ENG-762: a direct fact's identity in [`TreeConfigured::facts`]: subject (stable id), op,
+/// ENG-762: a direct fact's identity under its subject in [`TreeConfigured::facts`]: op,
 /// resource id, witness operation id, witness call site id.
-pub type ConfiguredFactKey = (
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
-/// The [`ConfiguredFactKey`] of a direct row of the tree.
-pub(crate) fn configured_fact_key(f: &SnapshotCapabilityFact) -> ConfiguredFactKey {
-    (
-        f.subject().to_string(),
-        f.op().to_string(),
-        f.resource_id().map(str::to_string),
-        f.witness_operation_id().map(str::to_string),
-        f.witness_callsite_id().map(str::to_string),
-    )
-}
+pub type ConfiguredFactKey = (String, Option<String>, Option<String>, Option<String>);
 
 /// ENG-762 stage (d): one subject's conditional class, as the derived store states it
 /// (`ArmsCone::conditional_*_of`): what it may do ONLY through a configured dispatch,
@@ -3237,11 +3236,7 @@ fn derive_typed_edges(inp: &Ledger<'_>) -> (Vec<SnapshotGraphEdge>, SkippedEdgeK
 /// `TypedEdge::configured` is set ([`TreeConfigured::edges`], ENG-762).
 fn derive_typed_edges_marked(
     inp: &Ledger<'_>,
-) -> (
-    Vec<SnapshotGraphEdge>,
-    SkippedEdgeKeys,
-    std::collections::HashSet<usize>,
-) {
+) -> (Vec<SnapshotGraphEdge>, SkippedEdgeKeys, FxHashSet<usize>) {
     // callsite id -> (anchor, owning-routine internal id) for call-family anchors.
     let mut callsite_anchor: HashMap<&str, (&PAnchor, &str)> = HashMap::new();
     for r in inp.ws_routines {
@@ -3516,9 +3511,9 @@ fn derive_configured_facts(
     model: &Model,
     direct: &dyn crate::engine::l4::capability_cone::DirectFacts,
     routine_to_stable: &RoutineIdMap,
-) -> std::collections::HashSet<ConfiguredFactKey> {
+) -> FxHashMap<String, Vec<ConfiguredFactKey>> {
     let configured = &model.calls.configured;
-    let mut out = std::collections::HashSet::new();
+    let mut out: FxHashMap<String, Vec<ConfiguredFactKey>> = FxHashMap::default();
     for id in configured.sites.keys() {
         let Some(facts) = direct.facts(id) else {
             continue;
@@ -3526,8 +3521,7 @@ fn derive_configured_facts(
         let test = crate::engine::l4::capability_cone::configured_fact_test(id, configured);
         let subject = stable_routine_id(id, routine_to_stable);
         for f in facts.iter().filter(|f| test(f)) {
-            out.insert((
-                subject.clone(),
+            out.entry(subject.clone()).or_default().push((
                 f.op.to_string(),
                 f.resource_id.clone(),
                 f.witness_operation_id.clone(),

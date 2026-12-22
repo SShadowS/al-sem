@@ -765,14 +765,7 @@ impl<'a> CbGraph<'a> {
                 .iter()
                 .filter(|f| f.op() == "commit" && f.provenance() == "direct" && !is_run_commit(f))
                 // ENG-762: a dispatcher's commit in an arm body is no code commit either.
-                .filter(move |f| {
-                    !code_only
-                        || tree.configured.facts.is_empty()
-                        || !tree
-                            .configured
-                            .facts
-                            .contains(&crate::engine::l5::snapshot::configured_fact_key(f))
-                })
+                .filter(move |f| !code_only || !tree.configured.holds_fact(f))
                 .map(|f| (f.subject(), f.witness_operation_id())),
         )
     }

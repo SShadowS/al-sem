@@ -33,7 +33,7 @@ fn a_conditional_effect_has_a_cone_key_of_its_own() {
         effect_type: "DB_INSERT",
         resource_id: Some("t".into()),
         resource_display: Some("Log".into()),
-        via: Vec::new(),
+        via: Default::default(),
         configured_hop: None,
         dispatcher: None,
         evidence: None,

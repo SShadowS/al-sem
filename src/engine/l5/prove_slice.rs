@@ -976,7 +976,7 @@ pub(crate) fn compute_slice(
     // Judged on every edge too, also beside a code match: what is caught by code, and the
     // sites code does not reach.
     if crate::engine::l5::digest_cli::crosses_configured(tree, root) {
-        let every = LiteralReach::new(tree, model);
+        let every = code.beside(tree, false);
         let uncut = slice_over(&every, tree, model, root, req, cancel, false);
         // A commit code runs, but not between A and B, may still be there in the open world.
         let open = || code.open_world_sites(root, req.between.is_none());

@@ -188,6 +188,29 @@ fn an_arm_only_write_is_a_conditional_row_with_a_witness_not_a_code_row() {
     }
 }
 
+/// Several facts may match one conditional row: its witness is the first, by the walk's order
+/// and then the routine's own. `Target` gets a second insert of the same table, and a call to
+/// a routine with a third: the row's evidence and path stay what one insert gives.
+#[test]
+fn of_several_matching_facts_the_first_is_the_witness() {
+    const ONE: &str = "    procedure Target()\n    var\n        Log: Record \"CF Log\";\n    \
+                       begin\n        Log.Insert();\n    end;\n";
+    const THREE: &str = "    procedure Target()\n    var\n        Log: Record \"CF Log\";\n    \
+                         begin\n        Log.Insert();\n        Log.Insert();\n        Again();\n    \
+                         end;\n\n    local procedure Again()\n    var\n        Log: Record \
+                         \"CF Log\";\n    begin\n        Log.Insert();\n    end;\n";
+    let witness = |to: &str| {
+        let t = edited(&[("ws/src/Callers.al", ONE, to)]);
+        let (base, entries) = digest(&t.path().join("ws"), &["Approve"]);
+        let rows = cond(entry(&base, &entries, "Approve"), "DB_INSERT");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let last = rows[0].via.last().and_then(|h| h.to_routine_id.clone());
+        assert_eq!(last, Some(stable(&base, "Target")));
+        format!("{:?}", rows[0].evidence.as_ref().expect("an anchor"))
+    };
+    assert_eq!(witness(THREE), witness(ONE));
+}
+
 /// ENG-762 presentation (V3-2, test d): a configured crossing never changes a code total, the
 /// commit verdict or an entry-point line. `Approve`'s rollup is built twice from the same
 /// entry, once as it is (one configured crossing) and once with every row's configured call

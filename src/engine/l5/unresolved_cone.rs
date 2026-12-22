@@ -17,6 +17,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::engine::l5::snapshot::{CapabilitySnapshot, SnapshotGraphEdge};
+use crate::fxhash::{FxHashMap, FxHashSet};
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -130,9 +131,9 @@ thread_local! {
 pub(crate) struct ConeIndexes<'s> {
     display_by_id: HashMap<&'s str, &'s str>,
     callsite_by_id: HashMap<&'s str, &'s crate::engine::l5::snapshot::SnapshotCallsiteEvidence>,
-    outgoing: HashMap<&'s str, Vec<&'s str>>,
+    outgoing: FxHashMap<&'s str, Vec<&'s str>>,
     /// ENG-762: the targets by code of each routine with a configured edge (a dispatcher).
-    code_outgoing: HashMap<&'s str, Vec<&'s str>>,
+    code_outgoing: FxHashMap<&'s str, Vec<&'s str>>,
     ledger_by_routine:
         HashMap<&'s str, Vec<&'s crate::engine::l5::snapshot::SnapshotCallsiteResolution>>,
 }
@@ -185,7 +186,7 @@ impl<'s> ConeIndexes<'s> {
 
         // --- outgoing edges (typed-edge → to) for BFS expansion ---
         // Only edges that have a `to` (i.e. all except object-run-unresolved).
-        let mut outgoing: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut outgoing: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
         for edge in snap.typed_edges.iter() {
             let from = edge_from(edge);
             let to = edge_to(edge);
@@ -197,7 +198,7 @@ impl<'s> ConeIndexes<'s> {
         for bucket in outgoing.values_mut() {
             bucket.sort_unstable();
         }
-        let mut code_outgoing: HashMap<&str, Vec<&str>> = snap
+        let mut code_outgoing: FxHashMap<&str, Vec<&str>> = snap
             .configured
             .edges
             .iter()
@@ -237,16 +238,22 @@ impl<'s> ConeIndexes<'s> {
 
     /// ENG-762: what `root` reaches by code, of `reached` (its whole cone); `None` when no
     /// configured dispatch is in it, so all of it is code.
-    fn by_code<'i>(&'i self, root: &'i str, reached: &HashSet<String>) -> Option<HashSet<&'i str>> {
+    /// (A routine outside `reached` may be in the answer; no code route goes on from one.)
+    fn by_code<'i>(
+        &'i self,
+        root: &'i str,
+        reached: &HashSet<String>,
+    ) -> Option<FxHashSet<&'i str>> {
         if !self.code_outgoing.keys().any(|d| reached.contains(*d)) {
             return None;
         }
-        let mut seen: HashSet<&str> = HashSet::from([root]);
+        let mut seen: FxHashSet<&str> = FxHashSet::default();
+        seen.insert(root);
         let mut stack = vec![root];
         while let Some(r) = stack.pop() {
             let out = self.code_outgoing.get(r).or_else(|| self.outgoing.get(r));
             for &to in out.into_iter().flatten() {
-                if reached.contains(to) && seen.insert(to) {
+                if seen.insert(to) && reached.contains(to) {
                     stack.push(to);
                 }
             }

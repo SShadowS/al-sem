@@ -247,7 +247,7 @@ pub(crate) struct FingerprintIndexes<'a> {
     /// ENG-762 stage (d): the tree's configured edges (`TreeConfigured::edges`, indices into
     /// `typed_edges`). Every walk over `outgoing_edges` / `incoming_edges` and the crossings
     /// is a CODE walk, so they leave these out; `None` when the tree has none.
-    configured_edges: Option<&'a std::collections::HashSet<usize>>,
+    configured_edges: Option<&'a FxHashSet<usize>>,
     /// ENG-762: the configured edges by `from`, read only by the conditional rows'
     /// witnesses ([`conditional_effects`]).
     configured_out: FxHashMap<&'a str, Vec<&'a SnapshotGraphEdge>>,
@@ -356,13 +356,7 @@ fn build_fingerprint_indexes_in(
     let mut configured_direct: HashMap<&str, Vec<&Fact>> = HashMap::new();
     for fact in &snap.capability_facts {
         // ENG-762: a dispatcher's fact at a configured site is no code row (F1).
-        if !snap.configured.facts.is_empty()
-            && fact.provenance() == "direct"
-            && snap
-                .configured
-                .facts
-                .contains(&crate::engine::l5::snapshot::configured_fact_key(fact))
-        {
+        if fact.provenance() == "direct" && snap.configured.holds_fact(fact) {
             configured_direct
                 .entry(fact.subject())
                 .or_default()
@@ -4659,8 +4653,8 @@ pub struct ConditionalEffect {
     /// path to a direct fact that is the effect (or, for a dispatcher's own fact in an arm
     /// body, the code path to the dispatcher alone), projected. Not cut at rule B's
     /// boundary: the configured edge, inside the dependency, is what the witness shows. Empty
-    /// when no witness was found.
-    pub via: Vec<QueryWitnessHop>,
+    /// when no witness was found. Shared: every answer copies the entry out of the store.
+    pub via: Arc<[QueryWitnessHop]>,
     /// The index in `via` of the configured edge; `None` for a dispatcher's own fact, or
     /// when no witness was found.
     pub configured_hop: Option<usize>,
@@ -5009,21 +5003,38 @@ fn conditional_effects(
         .routine_display_by_id
         .get(rid)
         .map_or(rid, String::as_str);
-    let none = Vec::new();
+    // Each row's fact: the first that matches it in `order`, a state's code facts before its
+    // arms'. One pass over the facts, not one per row: a row with a resource matches only a fact
+    // of that resource, so it is looked up by it.
+    let mut found: Vec<Option<(State<'_>, &Fact)>> = vec![None; rows.len()];
+    let mut by_resource: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    let mut no_resource: Vec<usize> = Vec::new();
+    for (i, (_, resource, _)) in rows.iter().enumerate() {
+        match resource {
+            Some(r) => by_resource.entry(r).or_default().push(i),
+            None => no_resource.push(i),
+        }
+    }
+    let mut left = rows.len();
+    'states: for &(u, crossed) in &order {
+        let code = crossed.then(|| idx.direct_facts_by_routine.get(u));
+        let own = idx.configured_direct.get(u);
+        for &f in code.flatten().into_iter().chain(own).flatten() {
+            let keyed = f.resource_id().and_then(|r| by_resource.get(r));
+            for &i in keyed.into_iter().flatten().chain(&no_resource) {
+                if found[i].is_none() && rows[i].2(f) {
+                    found[i] = Some(((u, crossed), f));
+                    left -= 1;
+                }
+            }
+            if left == 0 {
+                break 'states;
+            }
+        }
+    }
     rows.into_iter()
-        .map(|(effect_type, resource_id, matches)| {
-            let found = order.iter().find_map(|&(u, crossed)| {
-                let own = idx.configured_direct.get(u).unwrap_or(&none);
-                let code = if crossed {
-                    idx.direct_facts_by_routine.get(u).unwrap_or(&none)
-                } else {
-                    &none
-                };
-                code.iter()
-                    .chain(own)
-                    .find(|f| matches(f))
-                    .map(|f| ((u, crossed), *f))
-            });
+        .zip(found)
+        .map(|((effect_type, resource_id, _), found)| {
             let resource_display = resource_id.as_deref().and_then(|r| {
                 let kind = if effect_type == "EVENT_PUBLISH" {
                     "event"
@@ -5036,7 +5047,7 @@ fn conditional_effects(
                 effect_type,
                 resource_id,
                 resource_display,
-                via: Vec::new(),
+                via: Default::default(),
                 configured_hop: None,
                 dispatcher: None,
                 evidence: None,
@@ -5085,7 +5096,8 @@ fn conditional_effects(
                 rid,
                 root_display,
                 idx,
-            );
+            )
+            .into();
             out
         })
         .collect()

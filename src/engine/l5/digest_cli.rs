@@ -2606,9 +2606,6 @@ pub(crate) struct LiteralPass<'t> {
 struct CodeWalk<'t> {
     reach: crate::engine::l5::literal_reach::LiteralReach<'t>,
     suffixes: crate::engine::l5::literal_reach::SuffixCache<'t>,
-    /// The behaviors a commit runs under, on code and on every edge (`arm_places`).
-    commits: Option<crate::engine::l5::commit_scope::CbGraph<'t>>,
-    uncut_commits: Option<crate::engine::l5::commit_scope::CbGraph<'t>>,
 }
 
 /// Whether `root`'s uncut walk may differ from its code walk: the tree has configured
@@ -2664,12 +2661,8 @@ impl<'t> LiteralPass<'t> {
         {
             let _s = crate::engine::perf_trace::span("digest", "prove.literal_reach_code");
             self.code = Some(CodeWalk {
-                reach: crate::engine::l5::literal_reach::LiteralReach::code_only(
-                    self.tree, self.model,
-                ),
+                reach: self.reach.beside(self.tree, true),
                 suffixes: Default::default(),
-                commits: crate::engine::l5::commit_scope::CbGraph::of_walk(self.tree, true),
-                uncut_commits: crate::engine::l5::commit_scope::CbGraph::of_walk(self.tree, false),
             });
         }
         literal_reach_entries(self, entries);
@@ -3179,7 +3172,7 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         // ENG-762: every code row is ruled now, so the conditional list becomes final.
         crate::engine::l5::digest::promote_conditional(entry, &escapes, tree, promote_idx);
         // ENG-762: and the places of every effect that only an arm reaches.
-        if let Some(c) = code {
+        if code.is_some() {
             let root = entry.routine_id.clone();
             let uncut_tree = &*uncut_tree.get_or_insert_with(|| uncut.live_tree_of(&root));
             let code_tree = &*root_tree.get_or_insert_with(|| reach.live_tree_of(&root));
@@ -3192,8 +3185,8 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                     uncut_tree: uncut_tree.as_ref(),
                     code: reach,
                     code_tree: code_tree.as_ref(),
-                    uncut_commits: c.uncut_commits.as_ref(),
-                    code_commits: c.commits.as_ref(),
+                    uncut_commits: uncut.commit_graph(),
+                    code_commits: reach.commit_graph(),
                 },
                 |sites| caught_sites(uncut, &root, sites),
                 |r| {
