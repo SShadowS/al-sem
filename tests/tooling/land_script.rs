@@ -2969,19 +2969,14 @@ fn land_refuses_a_landing_tree_naming_another_grammar() {
 /// taken) -> red (the first land ran); restored -> passed.
 #[test]
 fn land_waits_for_the_land_lock() {
-    struct Owned(std::process::Child);
-    impl Drop for Owned {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
     let r = repo();
     let lock = r.main.join(".git/land.lock");
     let mut cmd = std::process::Command::new("flock");
-    // -o: sleep does not inherit the lock, so killing flock frees it.
+    // -o: sleep does not inherit the lock, so killing flock frees it. ⟨TLS-400⟩ `Reap`
+    // kills the whole group on drop: a local drop that killed only flock left `sleep
+    // 600` holding the test's output (nextest's LEAK).
     cmd.arg("-o").arg(&lock).args(["sleep", "600"]);
-    let holder = Owned(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let holder = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
     // Until the holder has the lock: a `flock -n` of our own fails.
     let held = || {
         !std::process::Command::new("flock")

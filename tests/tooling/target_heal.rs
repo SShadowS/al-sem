@@ -548,22 +548,7 @@ fn a_reset_never_runs_under_a_live_cargo() {
     let td = dir.path();
     let d = td.join("debug");
     profile(&d);
-    let mut holder = crate::clean_env::command("flock")
-        .args(["-x", d.join(".cargo-build-lock").to_str().unwrap()])
-        .args(["sleep", "30"])
-        .spawn()
-        .expect("spawn flock");
-    // The holder has its lock once a non-blocking try fails.
-    let t0 = std::time::Instant::now();
-    while crate::clean_env::command("flock")
-        .args(["-n", d.join(".cargo-build-lock").to_str().unwrap(), "true"])
-        .status()
-        .unwrap()
-        .success()
-    {
-        assert!(t0.elapsed().as_secs() < 10, "the holder never locked");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let holder = hold_lock(&d.join(".cargo-build-lock"), "-x");
     let r = th(
         &[
             "heal",
@@ -576,8 +561,7 @@ fn a_reset_never_runs_under_a_live_cargo() {
         Some(BOOT),
         &[],
     );
-    let _ = holder.kill();
-    let _ = holder.wait();
+    drop(holder);
     assert_eq!(r.code, Some(3), "{}", r.text);
     assert!(r.text.contains("cargo kept building"), "{}", r.text);
     assert!(d.join("deps/liba-1.rlib").exists(), "{}", r.text);
@@ -662,7 +646,7 @@ fn snapshot_refuses_under_cargos_artifact_lock() {
         let r = th(&["stat", bin.to_str().unwrap()], Some(BOOT), &[]);
         r.text.trim().to_string()
     };
-    let mut holder = hold_lock(&d.join(".cargo-artifact-lock"), "-x");
+    let holder = hold_lock(&d.join(".cargo-artifact-lock"), "-x");
     let dst = dir.path().join("out/alsem");
     let r = th(
         &[
@@ -675,8 +659,7 @@ fn snapshot_refuses_under_cargos_artifact_lock() {
         Some(BOOT),
         &[],
     );
-    let _ = holder.kill();
-    let _ = holder.wait();
+    drop(holder);
     assert_eq!(r.code, Some(4), "{}", r.text);
     assert!(r.text.contains("another cargo holds"), "{}", r.text);
     assert!(r.text.contains("flock"), "the holder is named: {}", r.text);
@@ -723,11 +706,20 @@ fn snapshot_elf_takes_only_elf_files() {
 }
 
 /// A `flock <how> <path> sleep 30` holder, returned once it holds the lock.
-fn hold_lock(path: &Path, how: &str) -> std::process::Child {
-    let child = crate::clean_env::command("flock")
-        .args([how, path.to_str().unwrap(), "sleep", "30"])
+/// ⟨TLS-400⟩ In a process group of its own, which its drop kills whole: `sleep`
+/// inherits the lock and the test's output, so killing `flock` alone left both
+/// held for 30 s (nextest's LEAK). Drop it to free the lock.
+fn hold_lock(path: &Path, how: &str) -> crate::cdo_slot::Reap {
+    let child = crate::cdo_slot::Reap(
+        crate::cdo_slot::owned(crate::clean_env::command("flock").args([
+            how,
+            path.to_str().unwrap(),
+            "sleep",
+            "30",
+        ]))
         .spawn()
-        .expect("spawn flock");
+        .expect("spawn flock"),
+    );
     let t0 = std::time::Instant::now();
     while crate::clean_env::command("flock")
         .args(["-n", "-x", path.to_str().unwrap(), "true"])
@@ -760,7 +752,7 @@ fn a_check_waits_only_to_reset() {
     let d = td.join("debug");
     profile(&d);
     marker(&d, BOOT);
-    let mut peer = hold_lock(&td.join(".heal-debug.lock"), "-s");
+    let peer = hold_lock(&td.join(".heal-debug.lock"), "-s");
     let td_s = td.to_str().unwrap();
     let t0 = std::time::Instant::now();
     let r = th(
@@ -780,8 +772,7 @@ fn a_check_waits_only_to_reset() {
         Some(BOOT),
         &[],
     );
-    let _ = peer.kill();
-    let _ = peer.wait();
+    drop(peer);
     assert_eq!(r.code, Some(3), "{}", r.text);
     assert!(r.text.contains("waiting up to"), "{}", r.text);
     assert!(
@@ -1509,11 +1500,10 @@ fn reclaim_skips_a_busy_profile() {
     let d = td.join("debug");
     profile(&d);
     for lock in [d.join(".cargo-build-lock"), td.join(".heal-debug.lock")] {
-        let mut holder = hold_lock(&lock, "-s");
+        let holder = hold_lock(&lock, "-s");
         let t0 = std::time::Instant::now();
         let r = th(&["reclaim", td.to_str().unwrap()], Some(BOOT), &[]);
-        let _ = holder.kill();
-        let _ = holder.wait();
+        drop(holder);
         assert_eq!(r.code, Some(0), "{}", r.text);
         assert!(t0.elapsed().as_secs() < 10, "it waited: {}", r.text);
         assert!(r.text.contains("in use"), "{}", r.text);
