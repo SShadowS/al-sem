@@ -2689,3 +2689,155 @@ fn d44_leaves_out_a_media_imports_fresh_key_insert() {
     assert_eq!(on("d44/", "onimportandmixed"), 1, "{ids:?}");
     assert_eq!(on("d44/", "ontwowrites"), 1, "{ids:?}");
 }
+
+/// ENG-949: every operation that may open a write transaction, against the two readers of the
+/// shared rule: `callers-have-pending-writes` (asks for WRITES: a lock and a consistency mark are
+/// `no` on purpose, the lock hint is ENG-41) and d50 (asks whether a checked run is refused).
+/// `BC`: what BC 28 did (`tests/bc-probes`; ENG-949 on Linux and Windows, `SetEncrypted` on Linux
+/// only), `?` where nobody measured. A row whose answer is
+/// wrong today names the card that must change it. No row for `DataTransfer`: BC raises an error
+/// outside install and upgrade code, and install code always has a transaction open.
+const OPERATIONS: &[(&str, &str, &str, bool)] = &[
+    // (statement, BC, callers' answer, d50)
+    ("", "no", "no", false),
+    ("Two.Insert();", "yes", "yes", true),
+    ("Two.Modify();", "yes", "yes", true),
+    ("Two.ModifyAll(Amount, 1);", "yes", "yes", true),
+    ("Two.Delete();", "yes", "yes", true),
+    ("Two.DeleteAll();", "yes", "yes", true),
+    ("Two.Truncate();", "yes", "yes", true),
+    ("Two.Rename('X');", "yes", "yes", true),
+    ("Two.AddLink('u');", "?", "yes", true),
+    ("Two.DeleteLinks();", "?", "yes", true),
+    ("Two.CopyLinks(Two);", "?", "yes", true),
+    ("Tmp.Insert();", "no", "no", false),
+    ("Tmp.Rename('X');", "no", "no", false),
+    ("Two.LockTable();", "yes", "no", true),
+    // ENG-61: a temporary record's lock opens none.
+    ("Tmp.LockTable();", "no", "no", true),
+    // ENG-61: the locking reads.
+    ("if Two.FindSet(true) then;", "yes", "no", false),
+    (
+        "Two.ReadIsolation := IsolationLevel::UpdLock;",
+        "yes",
+        "no",
+        false,
+    ),
+    (
+        "Two.ReadIsolation := IsolationLevel::RepeatableRead;",
+        "yes",
+        "no",
+        false,
+    ),
+    (
+        "Two.ReadIsolation := IsolationLevel::ReadCommitted;",
+        "no",
+        "no",
+        false,
+    ),
+    ("if Two.FindSet() then;", "no", "no", false),
+    ("Ref.Open(50100); Ref.Modify();", "yes", "yes", true),
+    ("Ref.Open(N); Ref.Modify();", "yes", "yes", true),
+    ("Ref.Open(N); Ref.Rename('X');", "yes", "yes", true),
+    ("Ref.Open(N, true); Ref.Modify();", "no", "no", false),
+    // Its record may be temporary.
+    ("Ref.Open(N, B); Ref.Modify();", "?", "unknown", true),
+    ("Ref.Open(N); Ref.LockTable();", "yes", "no", true),
+    ("IsolatedStorage.Set('k', 'v');", "yes", "yes", true),
+    (
+        "IsolatedStorage.SetEncrypted('k', 'v');",
+        "yes",
+        "yes",
+        true,
+    ),
+    ("IsolatedStorage.Delete('k');", "yes", "yes", true),
+    ("if IsolatedStorage.Contains('k') then;", "no", "no", false),
+    ("Two.Pic.ImportStream(InS, 'p');", "yes", "yes", true),
+    ("Xmlport.Import(Xmlport::\"Op In\", InS);", "?", "yes", true),
+    ("Two.Consistent(false);", "?", "no", true),
+    // ENG-956: the task's own row.
+    (
+        "TaskScheduler.CreateTask(Codeunit::\"T0\", 0);",
+        "yes",
+        "no",
+        false,
+    ),
+    ("NumberSequence.Insert('N');", "no", "no", false),
+    ("if NumberSequence.Next('N') = 1 then;", "no", "no", false),
+    (
+        "Session.LogMessage('1', 'm', Verbosity::Normal, DataClassification::SystemMetadata, \
+         TelemetryScope::All, 'a', 'b');",
+        "no",
+        "no",
+        false,
+    ),
+];
+
+/// Breaks (2026-12-22, ENG-949): see the CHANGELOG entry's card; each fails here.
+#[test]
+fn every_operation_that_may_open_a_write_transaction_against_both_readers() {
+    let vars = "Two: Record \"Op Two\"; Tmp: Record \"Op Two\" temporary; Ref: RecordRef; \
+                InS: InStream;";
+    let mut al = String::from(
+        "table 50100 \"Op Two\" { Access = Internal; fields { field(1; Key; Code[20]) { } \
+         field(2; Amount; Decimal) { } field(3; Pic; Media) { } } keys { key(PK; Key) { } } }\n\
+         xmlport 50101 \"Op In\" { schema { textelement(Root) { tableelement(L; \"Op Two\") { \
+         fieldelement(K; L.Key) { } } } } }\n",
+    );
+    for (i, (op, ..)) in OPERATIONS.iter().enumerate() {
+        al += &format!(
+            "codeunit {} \"T{i}\" {{ Access = Internal; procedure R() begin end; }}\n\
+             codeunit {} \"C{i}\" {{ Access = Internal;\n\
+             procedure P{i}(N: Integer; B: Boolean) var {vars} T: Codeunit \"T{i}\"; begin\n{op}\nT.R(); end;\n\
+             local procedure H(N: Integer; B: Boolean) var {vars} begin {op} end;\n\
+             procedure Q{i}(N: Integer; B: Boolean) var {vars} begin\n{op}\n\
+             if Codeunit.Run(Codeunit::\"T{i}\") then; end; }}\n\
+             codeunit {} \"U{i}\" {{ Access = Internal; procedure R() begin end; }}\n\
+             codeunit {} \"D{i}\" {{ Access = Internal;\n\
+             local procedure H(N: Integer; B: Boolean) var {vars} begin {op} end;\n\
+             procedure P(N: Integer; B: Boolean) var U: Codeunit \"U{i}\"; begin H(N, B); U.R(); end; }}\n",
+            51000 + i,
+            52000 + i,
+            53000 + i,
+            54000 + i,
+        );
+    }
+    let fs = d50(&al);
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(t.path().join("src")).unwrap();
+    std::fs::write(
+        t.path().join("app.json"),
+        r#"{"id":"e24e24e0-0000-4000-8000-0000000000ab","name":"Ops","publisher":"t","version":"1.0.0.0","dependencies":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(t.path().join("src/a.al"), &al).unwrap();
+    let ask = |routine: String| {
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .args(["prove", t.path().to_str().unwrap(), &routine])
+            .args(["callers-have-pending-writes", "--format", "json"])
+            .env("RUST_LOG", "off")
+            .output()
+            .expect("spawn alsem");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
+        v["payload"]["result"]["answer"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut wrong = Vec::new();
+    for (i, &(op, bc, callers, refused)) in OPERATIONS.iter().enumerate() {
+        // The operation in the caller itself, and one call deeper.
+        let got = (
+            ask(format!("Codeunit \"T{i}\"::R")),
+            ask(format!("Codeunit \"U{i}\"::R")),
+            cause(&fs, &format!("Q{i}")).is_some(),
+        );
+        if (got.0.as_str(), got.1.as_str(), got.2) != (callers, callers, refused) {
+            wrong.push(format!(
+                "{op} (BC {bc}): got {got:?}, want ({callers}, {callers}, {refused})"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}

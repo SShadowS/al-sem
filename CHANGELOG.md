@@ -17,6 +17,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has an `OverApprox` run of the table. Where `alsem graph` lists the damaged page, its run is now
   `OverApprox` also when it is the only lookup page.
 
+### Fixed (ENG-949, ENG-262: writes the pending-write readers missed)
+
+- **A `Rename` counts as a write of its table, as an insert or a modify does.** It was left out of
+  the tables a routine writes, so `prove callers-have-pending-writes` said `no` after one, d50 did
+  not report a checked `Codeunit.Run` after one, and d2, d8, d9, d43, d44 and d45 did not see the table as
+  written. d44 names the operation `rename`.
+- **`alsem diff` reports an added rename as a gained write.** Until now it reported only a removed
+  one, as lost.
+- **`prove callers-have-pending-writes` said `no` after a write with no table to name**: an
+  `IsolatedStorage` write, or a write through a RecordRef whose table is not known. It says `yes`
+  now, and `unknown` when the record may be temporary or a called routine may have committed the
+  write.
+- **An XmlPort import counts as a write before the call**, for `prove callers-have-pending-writes`,
+  d50 and the trap search. A routine that runs inside an import's own insert or modify was `no`: now
+  `yes`, or `unknown` when another table of the import may have a row by then. Inside a write on a
+  call's result (`GetRow().Insert(true)`) it was `no` too: now `unknown`, as is every such write on a
+  record that is not known to be physical or temporary (some of those were `yes`).
+- `TaskScheduler.CreateTask` opens a write transaction too, and no reader knows it yet (ENG-956).
+- Which operations open a write transaction was measured on BC 28 on Linux and on Windows
+  (`tests/bc-probes/eng949-write-operations`; `IsolatedStorage.SetEncrypted` on Linux only).
+
+### Fixed (ENG-942: a table-event subscriber's write, seen from the operation's own trigger)
+
+- **`prove callers-have-pending-writes` said `no` for a routine that a record operation's trigger
+  runs, when a subscriber of the same operation's "before" event writes.** BC runs the event's
+  subscribers first and then the trigger, so that write is pending there: `yes` now. This was wrong
+  for `Validate`, and for insert, modify, delete and rename on a temporary record (on a physical
+  one the operation itself already gave `yes`). For `DeleteAll` and `ModifyAll` with triggers the
+  "after" event counts too: it ran for the record before.
+- **The same operation in a loop** (`repeat Rec.Validate(F); until Rec.Next() = 0`) counts the
+  "after" event's subscribers of the pass before: `no` became `yes`, unless each pass surely commits
+  after it. An XmlPort import gives `unknown`: its order was not measured.
+- A subscriber that commits after its last write on every path does not count, nor does a write
+  inside a checked `Codeunit.Run` (`if Codeunit.Run(X) then`): the run commits it or rolls it back
+  (measured on BC 28, `tests/bc-probes/eng949-write-operations`). The answer is
+  `unknown`, naming the subscriber, when it may have committed, may not run (bound by hand) or may run
+  unknown code, or when a caller's `CommitBehavior` may stop the commit.
+- **`yes` became `unknown` where such a subscriber may run unknown code** after the caller's own
+  write: that code may have committed it, as it may in a called routine (ENG-382).
+- The order (event, trigger, "after" event; record by record in the two bulk operations) was
+  measured on BC 28.4 on Linux.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**
