@@ -390,25 +390,32 @@ fn an_in_place_bind_through_a_kept_holder_rebinds_every_kept_holder() {
         "no",
         "control (BC: Close detaches only L)"
     );
-    // Fable r3, measured: a copy shares the handle whether or not it is open.
-    assert_eq!(answer("RootOpenNeverOpened"), "yes", "BC: R opened too");
-    assert_eq!(answer("RootOpenAfterClose"), "yes", "BC: R opened too");
+    // Fable r3, measured: a copy shares the handle whether or not it is open, so BC opens R too
+    // and writes. `Same` and `Join` make the copy inside a called procedure, which the engine
+    // takes as possible, not as known: no firm `yes` rests on it (ENG-1056; ENG-1063).
+    assert_eq!(answer("RootOpenNeverOpened"), "unknown", "BC: R opened too");
+    assert_eq!(answer("RootOpenAfterClose"), "unknown", "BC: R opened too");
     // BC: L's Close detached L, so its Open reaches R not; a kept Open is still taken as reaching
-    // R (a sound over-reach, ENG-212 refines it).
-    assert_eq!(answer("RootCloseOpen"), "yes", "over-reach, sound");
+    // R (a sound over-reach, ENG-212 refines it), but no firm `yes` rests on it (ENG-1056).
+    assert_eq!(answer("RootCloseOpen"), "unknown", "over-reach, sound");
     assert_eq!(answer("RootFieldRecord"), "no", "control (BC: a copy)");
     assert_eq!(answer("RootReceiverNotKept"), "no", "control");
     assert_eq!(answer("RootRecArrayGet"), "no", "control");
+    // BC writes here. The records are joined inside a called procedure, which the engine takes as
+    // possible, not as known, so no firm `yes` rests on it (ENG-1056). ENG-1063: a called
+    // procedure that always joins its two parameters counts as a visible join.
     for root in [
         "RootSame",
         "RootJoin",
         "RootJoinVar",
         "RootExceptExclusive",
         "RootSlot",
-        "RootJoinInArgs",
-        "RootGet",
     ] {
-        assert_eq!(answer(root), "yes", "{root}");
+        assert_eq!(answer(root), "unknown", "{root}");
+    }
+    // Nothing here names PA Doc: the record ID is R's own (an Entry's), or the caller's.
+    for root in ["RootJoinInArgs", "RootGet"] {
+        assert_eq!(answer(root), "unknown", "{root}");
     }
     let entry = |name: &str| answer_for(name, "writes-table:PA Entry");
     assert_eq!(entry("FieldNoBind"), "no", "precondition");

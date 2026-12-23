@@ -1383,10 +1383,13 @@ fn a_text_parameter_something_writes_binds_nothing() {
         ("TxtWithWrite", "EH Txt WWr Else", "yes"),
         ("VarWith", "EH Var With", "yes"),
         ("VarWithThis", "EH Var With", "yes"),
-        ("TabWith", "EH Tab Else Log", "yes"),
-        ("TabWithThis", "EH Tab Else Log", "yes"),
-        ("TabWithUntrusted", "EH Tab Else Log", "yes"),
-        ("TabWithUntrustedThis", "EH Tab Else Log", "yes"),
+        // Under `with`, `T` is R's text field, so no table is known: the arm for table A decides
+        // nothing (no `no`), and no firm `yes` rests on "any table" (ENG-1056). What BC does with
+        // `Ref.Number` there is not measured on BC.
+        ("TabWith", "EH Tab Else Log", "unknown"),
+        ("TabWithThis", "EH Tab Else Log", "unknown"),
+        ("TabWithUntrusted", "EH Tab Else Log", "unknown"),
+        ("TabWithUntrustedThis", "EH Tab Else Log", "unknown"),
     ]);
 }
 

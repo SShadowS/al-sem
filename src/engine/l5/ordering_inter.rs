@@ -1232,6 +1232,7 @@ mod tests {
             commit_scopes: Default::default(),
             extra_builtin_sites: Default::default(),
             unknown_code: Default::default(),
+            flows: Default::default(),
             configured: Default::default(),
         }
     }

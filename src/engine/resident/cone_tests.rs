@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use super::incr_tests::{assert_answers_equal_cold, edit, pin};
 use super::*;
+use crate::engine::batch::output::WriteAction;
 use crate::engine::l4::capability_cone::ConeReport;
 use crate::engine::resident::revision::{ArtifactKey, ArtifactValue};
 use crate::engine::session::relation_of;
@@ -589,6 +590,95 @@ fn a_refresh_frees_the_published_revisions_trees() {
     assert!(
         !after.contains(&"tree") && !after.contains(&"tree_base") && after.contains(&"fold"),
         "the old revision's trees are freed, its fold kept: {after:?}"
+    );
+}
+
+/// ENG-1056: a revision keeps the two value flows its searches read (`FlowSlot`), and a refresh
+/// leaves neither behind: each step edits only which table the reference takes, and every answer
+/// equals a cold run's.
+#[test]
+fn a_refresh_leaves_no_old_value_flow_behind() {
+    const FLOW: &str = r#"codeunit 50110 "T Flow"
+{
+    procedure Go(N: Integer)
+    var
+        R: RecordRef;
+        Other: Record "T Other";
+        Log: Record "T Log";
+    begin
+        R.Open(N);
+        SaveLog(R);
+    end;
+
+    local procedure SaveLog(var F: RecordRef)
+    begin
+        if F.Number <> Database::"T Log" then
+            exit;
+        Commit();
+    end;
+}
+"#;
+    let (dir, s) = session(&[("src/Tables.al", TABLES), ("src/Flow.al", FLOW)]);
+    let ws = dir.path();
+    let may_commit = |rev: &Revision| {
+        let inputs = Arc::clone(&rev.inputs);
+        let job = crate::engine::l5::prove::ProveJob {
+            detectors: crate::engine::l5::detectors::default_detectors(),
+            inputs: &inputs,
+            routine_selector: "Go",
+            question_text: "may-commit",
+            alsem_ver: "test",
+            deterministic: true,
+            single_app: false,
+            closed_world: false,
+            assume_no_dependents: false,
+            human: true,
+            detail: false,
+            out: None,
+            slice: None,
+            surface: Default::default(),
+        };
+        let out = rev.answer(&job, &crate::engine::resident::store::Control::unreserved());
+        match out.expect("an answer").actions.first() {
+            Some(WriteAction::Stdout(text)) => String::from_utf8(text.clone()).unwrap(),
+            other => panic!("no text: {other:?}"),
+        }
+    };
+    let kept = |rev: &Revision| -> Vec<(bool, bool)> {
+        let snap = rev.snapshot();
+        let trees = snap.keys().filter_map(|k| match &snap.get(k)?.value {
+            ArtifactValue::Tree(t) => Some(t.flows.kept_flows()),
+            _ => None,
+        });
+        trees.collect()
+    };
+    let (lost, _, _) = step("lost", &s, ws, &["Go"]);
+    let flows = kept(&lost);
+    assert!(
+        !flows.is_empty() && flows.iter().all(|f| *f == (true, true)),
+        "the revision keeps both flows: {flows:?}"
+    );
+    let first = may_commit(&lost);
+    edit(ws, "src/Flow.al", "R.Open(N)", "R.GetTable(Other)");
+    let (other, _, _) = step("the other table", &s, ws, &["Go"]);
+    let second = may_commit(&other);
+    edit(ws, "src/Flow.al", "GetTable(Other)", "GetTable(Log)");
+    let (log, _, _) = step("the checked table", &s, ws, &["Go"]);
+    let third = may_commit(&log);
+    // Lost again, but a known table passes now: only the search over known tables tells this
+    // from the first step.
+    let either = "if N = 0 then\n            R.GetTable(Log)\n        else\n            R.Open(N)";
+    edit(ws, "src/Flow.al", "R.GetTable(Log)", either);
+    let (known, _, _) = step("one known table", &s, ws, &["Go"]);
+    let fourth = may_commit(&known);
+    assert!(
+        first != second && second != third && first != third,
+        "precondition: each table gives its own answer:\n{first}\n{second}\n{third}"
+    );
+    let lost = "record's table not known";
+    assert!(
+        first.contains(lost) && !fourth.contains(lost),
+        "{first}\n{fourth}"
     );
 }
 

@@ -827,30 +827,39 @@ fn a_field_guarded_recordref_write_writes_only_tables_with_the_field() {
         assert_eq!(answer(routine, "FG Log"), "unknown", "{routine}");
     }
     // ENG-159 Part A: a copy taken after a call that may rebind its kept source may hold
-    // anything (the insert into "FG Other" stays); one taken before holds the caller's Doc
-    // (`OnlyLog`'s guard rules the insert out).
-    for (routine, want) in [("CopyAfterRoot", "yes"), ("CopyBeforeRoot", "no")] {
+    // anything (the insert into "FG Other" is not ruled out); one taken before holds the
+    // caller's Doc (`OnlyLog`'s guard rules the insert out). Nothing here keeps R in the store,
+    // so BC does not write: a firm `yes` was wrong (ENG-1056).
+    for (routine, want) in [("CopyAfterRoot", "unknown"), ("CopyBeforeRoot", "no")] {
         assert_eq!(answer(routine, "FG Other"), want, "{routine}");
     }
     // sol on ENG-159: things happen at a call's END, after its arguments ran: a store keeps an
     // argument then (`Go(Keep(R))`: `Go`'s user code runs after it), and an argument is read then
     // (`Check(R, MoveToLog(R))`). `this.G` is the global `G`. Each control keeps its `no`.
+    let mut wrong: Vec<String> = Vec::new();
     for (routine, want) in [
-        ("NestedKeepRoot", "yes"),
+        // BC writes in the four `…KeepRoot` rows: the called `Go`/`MoveHeld` moves the record that
+        // a procedure kept. The engine takes that as possible, not as known (ENG-1056; ENG-1063).
+        ("NestedKeepRoot", "unknown"),
         ("NestedKeepControl", "no"),
         ("NestedArgRoot", "yes"),
         ("NestedArgControl", "no"),
-        ("NestedUserCodeRoot", "yes"),
+        // `Zero()` rebinds nothing, so BC does not write (read from the code, not run on BC): the
+        // firm `yes` was wrong (ENG-1056).
+        ("NestedUserCodeRoot", "unknown"),
         ("BoxRoot", "yes"),
         // Fable on ENG-159: a callee's rebinding reaches an earlier copy; a table procedure may
         // keep its argument; `(R)` is R.
         ("CopyThenMoveRoot", "yes"),
-        ("TableProcKeepRoot", "yes"),
-        ("ParenKeepRoot", "yes"),
+        ("TableProcKeepRoot", "unknown"),
+        ("ParenKeepRoot", "unknown"),
         // sol and Fable on ENG-159: a table procedure named like a built-in may keep too.
-        ("ShadowKeepRoot", "yes"),
+        ("ShadowKeepRoot", "unknown"),
     ] {
-        assert_eq!(answer(routine, "FG Other"), want, "{routine}");
+        let got = answer(routine, "FG Other");
+        if got != want {
+            wrong.push(format!("{routine}: {got}, want {want}"));
+        }
     }
     // Fable on ENG-159: a table procedure runs user code, and a firing operation nested in a
     // guarded write runs before it: each ends the field guard of a kept record (asked of
@@ -868,6 +877,7 @@ fn a_field_guarded_recordref_write_writes_only_tables_with_the_field() {
     // ENG-159: a measured write (here `Delete`) keeps its own guard.
     assert_eq!(answer("OwnDelete", "FG Other"), "no");
     assert_eq!(answer("DuplicateControl", "FG Log"), "no");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// sol r6 on ENG-30: under `with Phys do`, a bare table-method call runs on `Phys` (physical),

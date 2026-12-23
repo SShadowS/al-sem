@@ -75,6 +75,12 @@ use std::sync::Arc;
 #[path = "literal_routes.rs"]
 pub mod routes;
 
+#[path = "literal_lost.rs"]
+pub(crate) mod lost;
+
+#[path = "literal_counts.rs"]
+mod counts;
+
 #[path = "literal_values.rs"]
 pub(crate) mod values;
 
@@ -383,6 +389,12 @@ pub(crate) struct FlowNotes {
     /// under one is collected and raised when it ends, unless the code
     /// clears it ([`crate::engine::l5::traps`]). Empty off error rows.
     pub collected_by: Vec<String>,
+    /// ENG-1056: the row runs only if a RecordRef's lost table is the one a check asks for
+    /// ([`lost`]): no `yes`, and it rules out `no`.
+    /// Noted only for a reader whose question may read the row ([`lost::LostMark`]).
+    pub lost: Option<Arc<lost::LostTable>>,
+    /// ENG-1056: a group row's resources of which the same holds.
+    pub lost_resources: Vec<(String, Arc<lost::LostTable>)>,
 }
 
 /// r4 final (c05): a route's guards counted by population: (enclosing
@@ -761,7 +773,7 @@ type AtomReq = (Atoms, Arc<[String]>);
 /// r3 E2: and the entry values of the parameters the routine's flow program
 /// reads that neither list above binds ([`lflow`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-struct Bindings {
+pub(crate) struct Bindings {
     bools: Vec<(u32, bool)>,
     tables: Vec<(u32, TSet)>,
     globals: Vec<(Arc<str>, TSet)>,
@@ -1802,7 +1814,35 @@ fn shared_by_the_pass_workers(r: &LiteralReach<'_>, c: &SuffixCache<'_>, t: &Liv
 }
 
 /// The search context over one snapshot and model, shared by every root.
+#[derive(Clone)]
 pub(crate) struct LiteralReach<'a> {
+    walk: Arc<ReachWalk<'a>>,
+    /// G34: the RecordRef/Variant value flow, and per routine (stable id) the
+    /// exit-guard requirements by site. With what follows, all that differs between a search and
+    /// the one over known tables only ([`Self::known_tables`], ENG-1056).
+    flow: Arc<RecRefFlow<'a>>,
+    guards: Arc<ExitGuards<'a>>,
+    /// G34: per routine (flow index) the parameters, and per object the
+    /// globals, whose tables a search state carries.
+    rel_params: Arc<RelevantParams>,
+    rel_globals: Arc<RelevantGlobals<'a>>,
+    /// ENG-1056: whether `flow` keeps known tables only ([`RecRefFlow::known_only`]).
+    known_only: bool,
+}
+
+/// Per routine (stable id) its exit-guard requirements by site ([`exit_guards`]).
+type ExitGuards<'a> = FxHashMap<&'a str, HashMap<String, Vec<AtomReq>>>;
+
+impl<'a> std::ops::Deref for LiteralReach<'a> {
+    type Target = ReachWalk<'a>;
+
+    fn deref(&self) -> &ReachWalk<'a> {
+        &self.walk
+    }
+}
+
+/// [`LiteralReach`]'s edges, and what is read off them.
+pub(crate) struct ReachWalk<'a> {
     /// What does not depend on the edges the walk crosses, shared by the walk over every edge
     /// and the walk over code (ENG-762: it is most of a build's cost).
     base: Arc<ReachBase<'a>>,
@@ -1834,7 +1874,7 @@ pub(crate) struct LiteralReach<'a> {
     refusal: Option<TryRefusal<'a>>,
 }
 
-impl<'a> std::ops::Deref for LiteralReach<'a> {
+impl<'a> std::ops::Deref for ReachWalk<'a> {
     type Target = ReachBase<'a>;
 
     fn deref(&self) -> &ReachBase<'a> {
@@ -1842,7 +1882,7 @@ impl<'a> std::ops::Deref for LiteralReach<'a> {
     }
 }
 
-/// [`LiteralReach::base`]: a function of the model and of the tree's whole edge list.
+/// [`ReachWalk::base`]: a function of the model and of the tree's whole edge list.
 pub(crate) struct ReachBase<'a> {
     /// B7/L23: the sites under `asserterror`, and the isolated events.
     under_asserterror: HashSet<&'a str>,
@@ -1893,14 +1933,6 @@ pub(crate) struct ReachBase<'a> {
     table_names: FxHashMap<&'a str, Arc<str>>,
     /// Operation id → the stable id of the routine it sits in.
     op_owner: FxHashMap<&'a str, &'a str>,
-    /// G34: the RecordRef/Variant value flow, and per routine (stable id) the
-    /// exit-guard requirements by site.
-    flow: RecRefFlow<'a>,
-    guards: FxHashMap<&'a str, HashMap<String, Vec<AtomReq>>>,
-    /// G34: per routine (flow index) the parameters, and per object the
-    /// globals, whose tables a search state carries.
-    rel_params: RelevantParams,
-    rel_globals: RelevantGlobals<'a>,
     /// Round-4 literal routes: the implementations interface calls on a
     /// known enum value may reach ([`EnumImpls`]).
     enum_impls: EnumImpls<'a>,
@@ -2331,11 +2363,69 @@ impl<'a> LiteralReach<'a> {
         model: &'a Model,
         kept_elsewhere: KeptElsewhere,
     ) -> Self {
-        Self::over(
-            Arc::new(ReachBase::build(tree, model, kept_elsewhere)),
-            tree,
-            false,
-        )
+        Self::build(tree, model, kept_elsewhere, false)
+    }
+
+    /// ENG-1056: `self`'s search over known tables only: a check of a RecordRef's table passes on
+    /// a table something names, or on one the root's caller chooses, never because the table was
+    /// lost on the way. So a place `self` reaches and this does not runs only if a table nobody
+    /// knows is the one checked for.
+    ///
+    /// Everything but the value flow is `self`'s own. That includes the exit guards of every
+    /// routine, also of one only this search walks into: a guard is what the code declares
+    /// ([`exit_guards`]), never what a flow found.
+    pub(crate) fn known_tables(&self, tree: &'a CapabilitySnapshot, model: &'a Model) -> Self {
+        let _s = crate::engine::perf_trace::span("literal", "literal.known_tables");
+        #[cfg(test)]
+        lost::KNOWN_BUILDS.with(|n| n.set(n.get() + 1));
+        let flow = self.flow.known_only(tree);
+        // `self` holds none where its own flow did not settle.
+        let guards = if self.flow.usable() {
+            Arc::clone(&self.guards)
+        } else {
+            Arc::new(guards_of_routines(&flow, model))
+        };
+        let (rel_params, rel_globals) = relevant(&flow, &guards, &self.tables);
+        LiteralReach {
+            walk: Arc::clone(&self.walk),
+            flow: Arc::new(flow),
+            guards,
+            rel_params: Arc::new(rel_params),
+            rel_globals: Arc::new(rel_globals),
+            known_only: true,
+        }
+    }
+
+    fn build(
+        tree: &'a CapabilitySnapshot,
+        model: &'a Model,
+        kept_elsewhere: KeptElsewhere,
+        code_only: bool,
+    ) -> Self {
+        let base = Arc::new(ReachBase::build(tree, model));
+        // G34: the exit guards, and what a search must carry to read them
+        // (and G33's table parameters).
+        let flow = {
+            let _f = crate::engine::perf_trace::span("literal", "literal.recref_flow");
+            RecRefFlow::of_tree(tree, model, kept_elsewhere)
+        };
+        let _g = crate::engine::perf_trace::span("literal", "literal.exit_guards");
+        let guards = if flow.usable() {
+            guards_of_routines(&flow, model)
+        } else {
+            Default::default()
+        };
+        let (rel_params, rel_globals) = relevant(&flow, &guards, &base.tables);
+        drop(_g);
+        LiteralReach {
+            walk: Arc::new(ReachWalk::over(base, tree, code_only)),
+            flow: Arc::new(flow),
+            guards: Arc::new(guards),
+            rel_params: Arc::new(rel_params),
+            rel_globals: Arc::new(rel_globals),
+            known_only: false,
+        }
+        .finished()
     }
 
     /// ENG-762 stage (e): [`Self::new`] over CODE only: its walks never cross a configured
@@ -2344,14 +2434,17 @@ impl<'a> LiteralReach<'a> {
     /// read it, so a site they find is a code site; what runs only through a configured
     /// dispatch weakens their answer instead (prove's conditional blockers, plan F3).
     pub(crate) fn code_only(tree: &'a CapabilitySnapshot, model: &'a Model) -> Self {
-        let base = ReachBase::build(tree, model, KeptElsewhere::AnyExternal);
-        Self::over(Arc::new(base), tree, true)
+        Self::build(tree, model, KeptElsewhere::AnyExternal, true)
     }
 
     /// The other walk over the same `tree` ([`Self::code_only`], or every edge), sharing
     /// `self`'s edge-independent part.
     pub(crate) fn beside(&self, tree: &'a CapabilitySnapshot, code_only: bool) -> Self {
-        Self::over(Arc::clone(&self.base), tree, code_only)
+        LiteralReach {
+            walk: Arc::new(ReachWalk::over(Arc::clone(&self.base), tree, code_only)),
+            ..self.clone()
+        }
+        .finished()
     }
 
     /// The commit scopes over this walk's edges; `None` when no routine declares a behavior.
@@ -2359,6 +2452,46 @@ impl<'a> LiteralReach<'a> {
         self.commit_graph.as_ref()
     }
 
+    /// `self`, whose walk is new, with what the walk's own rules read off it.
+    fn finished(mut self) -> Self {
+        let refusal = self
+            .by_stable
+            .values()
+            .chain(self.arm_rows.values().flatten())
+            // Also with no try call: a try function root states its callers'
+            // assumption (`try_root_may_refuse`), its callers in other apps.
+            .any(|r| {
+                r.call_sites.iter().any(|c| c.try_call)
+                    || crate::program::attributes::has_attribute(
+                        &r.attributes_parsed,
+                        "TryFunction",
+                    )
+            })
+            .then(|| self.build_try_refusal());
+        self.new_walk().refusal = refusal;
+        // B7 review: the write facts, only when some checked run needs them.
+        // ENG-22: also for a checked run with no edge (its own error).
+        let pending = (self
+            .traps
+            .values()
+            .flatten()
+            .any(|&(_, k)| k == TrapKind::CheckedRun)
+            || self
+                .by_stable
+                .values()
+                .chain(self.arm_rows.values().flatten())
+                .any(|r| r.call_sites.iter().any(|c| c.checked_run)))
+        .then(|| self.build_pending_writes());
+        self.new_walk().pending = pending;
+        self
+    }
+
+    fn new_walk(&mut self) -> &mut ReachWalk<'a> {
+        Arc::get_mut(&mut self.walk).expect("a walk is shared only once it is finished")
+    }
+}
+
+impl<'a> ReachWalk<'a> {
     /// The walk over `tree`'s edges, or over its code edges only, on `base` (built from `tree`).
     fn over(base: Arc<ReachBase<'a>>, tree: &'a CapabilitySnapshot, code_only: bool) -> Self {
         let _s = crate::engine::perf_trace::span("literal", "literal.walk");
@@ -2404,7 +2537,7 @@ impl<'a> LiteralReach<'a> {
                 list.push((to, site, binds, e.edge_kind()));
             }
         }
-        let mut reach = LiteralReach {
+        ReachWalk {
             base,
             out,
             page_events,
@@ -2413,50 +2546,59 @@ impl<'a> LiteralReach<'a> {
             pending: None,
             commit_graph: CbGraph::of_walk(tree, code_only),
             refusal: None,
-        };
-        if reach
-            .by_stable
-            .values()
-            .chain(reach.arm_rows.values().flatten())
-            // Also with no try call: a try function root states its callers'
-            // assumption (`try_root_may_refuse`), its callers in other apps.
-            .any(|r| {
-                r.call_sites.iter().any(|c| c.try_call)
-                    || crate::program::attributes::has_attribute(
-                        &r.attributes_parsed,
-                        "TryFunction",
-                    )
-            })
-        {
-            reach.refusal = Some(reach.build_try_refusal());
         }
-        // B7 review: the write facts, only when some checked run needs them.
-        // ENG-22: also for a checked run with no edge (its own error).
-        if reach
-            .traps
-            .values()
-            .flatten()
-            .any(|&(_, k)| k == TrapKind::CheckedRun)
-            || reach
-                .by_stable
-                .values()
-                .chain(reach.arm_rows.values().flatten())
-                .any(|r| r.call_sites.iter().any(|c| c.checked_run))
-        {
-            reach.pending = Some(reach.build_pending_writes());
+    }
+}
+
+/// Every routine's [`exit_guards`].
+fn guards_of_routines<'a>(flow: &RecRefFlow<'a>, model: &'a Model) -> ExitGuards<'a> {
+    let mut guards = ExitGuards::default();
+    for (i, r) in model.workspace.routines.iter().enumerate() {
+        if flow.index_of(&r.stable_routine_id) != Some(i) {
+            continue;
         }
-        reach
+        let g = exit_guards(flow, i);
+        if !g.is_empty() {
+            guards.insert(r.stable_routine_id.as_str(), g);
+        }
+    }
+    guards
+}
+
+/// What a search must carry to read `guards` and `tables` ([`RecRefFlow::relevance`]); nothing
+/// where `flow` did not settle.
+fn relevant<'a>(
+    flow: &RecRefFlow<'a>,
+    guards: &ExitGuards<'a>,
+    tables: &HashMap<&'a str, TableFrame>,
+) -> (RelevantParams, RelevantGlobals<'a>) {
+    let mut seeds: Vec<(usize, Atom)> = Vec::new();
+    if flow.usable() {
+        for (stable, g) in guards {
+            if let Some(i) = flow.index_of(stable) {
+                let atoms = g.values().flatten().flat_map(|(atoms, _)| atoms);
+                seeds.extend(atoms.map(|a| (i, a.clone())));
+            }
+        }
+        for (stable, t) in tables {
+            if let Some(i) = flow.index_of(stable) {
+                seeds.extend(t.usable.iter().map(|&p| (i, Atom::Param(p))));
+            }
+        }
+        if flow.is_known_only() {
+            seeds.extend(flow.condition_atoms());
+        }
+    }
+    if seeds.is_empty() {
+        Default::default()
+    } else {
+        flow.relevance(seeds)
     }
 }
 
 impl<'a> ReachBase<'a> {
-    fn build(
-        tree: &'a CapabilitySnapshot,
-        model: &'a Model,
-        kept_elsewhere: KeptElsewhere,
-    ) -> Self {
+    fn build(tree: &'a CapabilitySnapshot, model: &'a Model) -> Self {
         let _s = crate::engine::perf_trace::span("literal", "literal.build");
-        let edges: &'a [SnapshotGraphEdge] = &tree.typed_edges;
         let routines = &model.workspace.routines;
         let by_id: HashMap<&str, &ModelRoutine> =
             routines.iter().map(|r| (r.id.as_str(), r)).collect();
@@ -2642,40 +2784,6 @@ impl<'a> ReachBase<'a> {
             .filter(|s| s.isolated == Some(true) && !some_builds.contains(&s.id))
             .map(|s| s.id.as_str())
             .collect();
-        // G34: the exit guards, and what a search must carry to read them
-        // (and G33's table parameters).
-        let flow = {
-            let _f = crate::engine::perf_trace::span("literal", "literal.recref_flow");
-            RecRefFlow::new(model, edges, tree.builtin_callsites(), kept_elsewhere)
-        };
-        let _g = crate::engine::perf_trace::span("literal", "literal.exit_guards");
-        let mut guards = FxHashMap::default();
-        let mut seeds: Vec<(usize, Atom)> = Vec::new();
-        if flow.usable() {
-            for (i, r) in routines.iter().enumerate() {
-                if flow.index_of(&r.stable_routine_id) != Some(i) {
-                    continue;
-                }
-                let g = exit_guards(&flow, i);
-                if g.is_empty() {
-                    continue;
-                }
-                for (atoms, _) in g.values().flatten() {
-                    seeds.extend(atoms.iter().map(|a| (i, a.clone())));
-                }
-                guards.insert(r.stable_routine_id.as_str(), g);
-            }
-            for (stable, t) in &tables {
-                if let Some(i) = flow.index_of(stable) {
-                    seeds.extend(t.usable.iter().map(|&p| (i, Atom::Param(p))));
-                }
-            }
-        }
-        let (rel_params, rel_globals) = if seeds.is_empty() {
-            Default::default()
-        } else {
-            flow.relevance(seeds)
-        };
         let unread = routines
             .iter()
             .filter(|r| crate::engine::l5::pending_writes::unread_row(r, model.routine_role(r)))
@@ -2709,10 +2817,6 @@ impl<'a> ReachBase<'a> {
             tables_by_id,
             table_names,
             op_owner,
-            flow,
-            guards,
-            rel_params,
-            rel_globals,
             enum_impls: EnumImpls::new(model),
             collectors: routines
                 .iter()
@@ -2884,6 +2988,90 @@ impl<'a> LiteralReach<'a> {
             .map_or_else(Vec::new, |ev| ev.keeps.clone())
     }
 
+    /// `callee`'s bindings where nothing says what it is given: none. Over known tables only
+    /// ([`RecRefFlow::known_only`], ENG-1056) each table it checks is then one nobody knows, not
+    /// one the root's caller chooses: bound to no table, so no check passes on it.
+    pub(crate) fn unbound(&self, callee: &str) -> Bindings {
+        let mut out = Bindings::default();
+        if !self.known_only {
+            return out;
+        }
+        if let Some(c) = self.flow.index_of(callee) {
+            let none = || TSet::from([]);
+            let params = self.rel_params.get(&c).into_iter().flatten();
+            out.tables = params.map(|&j| (j, none())).collect();
+            let object = self.flow.routine(c).object_id.as_str();
+            let globals = self.rel_globals.get(object).into_iter().flatten();
+            out.globals = globals.map(|g| (Arc::clone(g), none())).collect();
+            out.tables.sort();
+            out.globals.sort();
+        }
+        out
+    }
+
+    /// `to`'s bindings across an edge of `kind` that takes no arguments by position, from `from`
+    /// entered with `b`. Over known tables only (ENG-1056), an event's subscriber checks the
+    /// tables its publisher was given: none known is no reason to call them lost.
+    fn unbound_by(&self, from: &str, b: &Bindings, to: &str, kind: &str) -> Bindings {
+        let mut out = self.unbound(to);
+        if out.tables.is_empty() || kind != "event-dispatch" {
+            return out;
+        }
+        let (Some(p), Some(s)) = (self.by_stable.get(from), self.by_stable.get(to)) else {
+            return out;
+        };
+        out.tables.retain_mut(|(j, held)| {
+            let Some(pp) = crate::engine::l4::summary_runner::event_publisher_param(p, s, *j)
+            else {
+                return true;
+            };
+            match b.tables.iter().find(|(k, _)| *k == pp.index) {
+                Some((_, given)) => {
+                    *held = given.clone();
+                    true
+                }
+                // The search carries it, and nothing is said of it: the root caller's choice.
+                None => {
+                    let carried = self
+                        .flow
+                        .index_of(from)
+                        .and_then(|i| self.rel_params.get(&i));
+                    !carried.is_some_and(|c| c.contains(&pp.index))
+                }
+            }
+        });
+        out
+    }
+
+    /// ENG-1056: whether this is [`Self::known_tables`]' search.
+    pub(crate) fn is_known_only(&self) -> bool {
+        self.known_only
+    }
+
+    /// Whether the tables this search follows settled; if not, no check was decided.
+    pub(crate) fn settled(&self) -> bool {
+        self.flow.usable()
+    }
+
+    /// Whether operation or call `site` of `routine`, entered with `b`, can run.
+    pub(crate) fn runs_at(&self, routine: &str, site: &str, b: &Bindings) -> bool {
+        !self.dead_at(routine, site, b)
+    }
+
+    /// `step`'s callee's bindings, its caller entered with `b`; `None` when the step cannot run.
+    pub(crate) fn follow(&self, step: &Step<'_>, b: &Bindings) -> Option<Bindings> {
+        let site = step.site.and_then(EdgeSite::guarded);
+        if site.is_some_and(|s| self.edge_dead(step.from, s, step.to, step.kind, b, ALL)) {
+            return None;
+        }
+        Some(match (step.kind, site) {
+            ("direct-call" | "variable-typed-call" | "interface-dispatch", Some(cs)) => {
+                self.bind(step.from, cs, step.to, b)
+            }
+            _ => self.unbound_by(step.from, b, step.to, step.kind),
+        })
+    }
+
     /// The callee's bindings across a call at `site` of `caller` with `b`.
     fn bind(&self, caller: &str, site: &str, callee: &str, b: &Bindings) -> Bindings {
         self.bind_m(caller, site, callee, b, ALL)
@@ -2920,7 +3108,7 @@ impl<'a> LiteralReach<'a> {
             .row_at(caller, site)
             .and_then(|r| r.call_sites.iter().find(|c| c.id == site).map(|cs| (r, cs)))
         else {
-            return Bindings::default();
+            return self.unbound(callee);
         };
         // A caller opaque to names (a `with`, or a body with no tree) binds nothing: an
         // argument named there may be a field of a `with` receiver (sol on ENG-30).
@@ -2928,7 +3116,7 @@ impl<'a> LiteralReach<'a> {
             r.statement_tree.as_deref(),
             r.body_available,
         ) {
-            return Bindings::default();
+            return self.unbound(callee);
         }
         let forwarded = |j: u32| {
             cs.argument_bindings
@@ -3108,12 +3296,13 @@ impl<'a> LiteralReach<'a> {
                         .collect();
                 } else {
                     let wanted: Vec<Arc<str>> = wanted.iter().cloned().collect();
-                    for (g, atoms) in self
+                    let held = self
                         .flow
-                        .instance_globals(fi, cs, c, &wanted)
-                        .into_iter()
-                        .flatten()
-                    {
+                        .instance_globals(fi, cs, c, &wanted, &b.tables, &b.globals);
+                    if held.is_none() {
+                        out.globals = self.unbound(callee).globals;
+                    }
+                    for (g, atoms) in held.into_iter().flatten() {
                         if let Some(set) = eval(&atoms, &b.tables, &b.globals) {
                             out.globals.push((g, set));
                         }
@@ -3163,21 +3352,31 @@ impl<'a> LiteralReach<'a> {
     /// entered with `b`, following the keep verdicts `keep` follows: one per
     /// out-edge that can run, in edge order.
     fn successors(&self, f: &'a str, b: &Bindings, keep: &Keeps) -> Vec<State<'a>> {
-        let mut out = Vec::new();
-        for &(to, site, binds, kind) in self.out.get(f).into_iter().flatten() {
+        self.live_out(f, b, keep).map(|(_, s)| s).collect()
+    }
+
+    /// [`Self::successors`], each with the out-edge it takes.
+    fn live_out<'s>(
+        &'s self,
+        f: &'a str,
+        b: &'s Bindings,
+        keep: &'s Keeps,
+    ) -> impl Iterator<Item = (&'s OutEdge<'a>, State<'a>)> + 's {
+        let edges = self.out.get(f).into_iter().flatten();
+        edges.filter_map(move |edge| {
+            let &(to, site, binds, kind) = edge;
             let site = site.and_then(EdgeSite::guarded);
             if let Some(s) = site
                 && self.edge_dead(f, s, to, kind, b, keep)
             {
-                continue;
+                return None;
             }
             let nb = match (binds, site) {
                 (true, Some(s)) => self.bind_m(f, s, to, b, keep),
-                _ => Bindings::default(),
+                _ => self.unbound_by(f, b, to, kind),
             };
-            out.push((to, nb));
-        }
-        out
+            Some((edge, (to, nb)))
+        })
     }
 
     /// r3 §7 R1: the guarded search from `root` with every keep verdict
@@ -3415,7 +3614,7 @@ impl<'a> LiteralReach<'a> {
                 }
                 let nb = match (binds, site) {
                     (true, Some(s)) => self.bind_m(f, s, to, &b, keep),
-                    _ => Bindings::default(),
+                    _ => self.unbound_by(f, &b, to, kind),
                 };
                 let key = (to, nb);
                 if !parent.contains_key(&key) {
@@ -5186,7 +5385,7 @@ impl<'a> LiteralReach<'a> {
                 }
                 let nb = match (binds, site) {
                     (true, Some(s)) => self.bind(f, s, to, b),
-                    _ => Bindings::default(),
+                    _ => self.unbound(to),
                 };
                 if seen.insert((to, nb.clone())) {
                     let step = Step {
@@ -5343,7 +5542,7 @@ impl<'a> LiteralReach<'a> {
                 (Some("direct-call" | "variable-typed-call" | "interface-dispatch"), Some(cs)) => {
                     self.bind(from, cs, to, &b)
                 }
-                _ => Bindings::default(),
+                _ => self.unbound(to),
             };
         }
         true
@@ -5376,7 +5575,7 @@ impl<'a> LiteralReach<'a> {
                 (Some("direct-call" | "variable-typed-call" | "interface-dispatch"), Some(cs)) => {
                     self.bind(from, cs, to, &b)
                 }
-                _ => Bindings::default(),
+                _ => self.unbound(to),
             };
             cur = to.to_string();
         }
@@ -5409,7 +5608,7 @@ impl<'a> LiteralReach<'a> {
                 ("direct-call" | "variable-typed-call" | "interface-dispatch", Some(cs)) => {
                     self.bind(s.from, cs, s.to, &b)
                 }
-                _ => Bindings::default(),
+                _ => self.unbound(s.to),
             };
             cur = s.to;
         }

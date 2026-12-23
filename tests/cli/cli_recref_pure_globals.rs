@@ -541,7 +541,6 @@ fn a_pure_platform_function_is_no_user_code_place() {
         "RootMessage",
         "RootProcedure",
         "RootShadowed",
-        "RootLocalKept",
         "RootClearPage",
         "RootClearAll",
         "RootTableShadowed",
@@ -552,6 +551,9 @@ fn a_pure_platform_function_is_no_user_code_place() {
     ] {
         assert_eq!(answer(root), "yes", "control: {root}");
     }
+    // `Keep` may have kept R and `Nop` may move it, but nothing names PA Doc: not `no`, and no
+    // firm `yes` either (ENG-1056).
+    assert_eq!(answer("RootLocalKept"), "unknown", "control");
     for root in ["RootStrSubstNo", "RootEvaluate", "RootLocalPassed"] {
         assert_eq!(answer(root), "no", "{root}");
     }

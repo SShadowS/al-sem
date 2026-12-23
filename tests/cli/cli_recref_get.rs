@@ -1352,17 +1352,34 @@ fn a_recordref_get_moves_the_table_for_every_reader() {
     assert_eq!(answer("OwnIdRoot", "GE Log"), "no");
     assert_eq!(answer("OwnIdAliasedRoot", "GE Log"), "no");
     assert_eq!(answer("OwnIdRecordRoot", "GE Log"), "no");
-    assert_eq!(answer("OwnIdFieldRoot", "GE Log"), "yes");
-    assert_eq!(answer("OwnIdProcRoot", "GE Log"), "yes");
-    assert_eq!(answer("OwnIdExtProcRoot", "GE Log"), "yes");
-    assert_eq!(answer("OwnIdForeachRoot", "GE Log"), "yes");
-    assert_eq!(answer("OwnIdPassedRoot", "GE Log"), "yes");
-    assert_eq!(answer("OwnIdComputedRoot", "GE Log"), "yes");
-    assert_eq!(answer("OwnIdGlobalRoot", "GE Log"), "yes");
+    // ENG-1056: the ID is an ordinary field's content: nothing names a Doc, so no firm `yes`.
+    assert_eq!(answer("OwnIdFieldRoot", "GE Log"), "unknown");
+    // BC writes in these, but the Doc's ID goes through a procedure, a list, a parameter or a
+    // global, which the engine does not follow: ENG-1064.
+    for routine in [
+        "OwnIdProcRoot",
+        "OwnIdExtProcRoot",
+        "OwnIdForeachRoot",
+        "OwnIdPassedRoot",
+        "OwnIdComputedRoot",
+        "OwnIdGlobalRoot",
+    ] {
+        assert_eq!(answer(routine, "GE Log"), "unknown", "{routine}");
+    }
     assert_eq!(answer("OwnIdAliasRoot", "GE Log"), "yes");
     assert_eq!(answer("AliasGetRoot", "GE Log"), "yes");
-    assert_eq!(answer("SlotGetRoot", "GE Log"), "yes");
-    assert_eq!(answer("SlotGetTableRoot", "GE Log"), "yes");
+    // BC writes in these too: the bind goes through an array element or a ternary receiver or
+    // argument, which the engine takes as possible, not as known: ENG-1065.
+    for routine in [
+        "SlotGetRoot",
+        "SlotGetTableRoot",
+        "ThisSlotFlow",
+        "SpacedSlotAlias",
+        "TernaryReceiver",
+        "TernaryArg",
+    ] {
+        assert_eq!(answer(routine, "GE Log"), "unknown", "{routine}");
+    }
     // A Get before the guard: in a callee (the write-back reaches the caller's argument), and on a
     // local, directly, through an alias or through an array slot (exit_guards).
     assert_eq!(answer("GuardOnlyRoot", "GE Log"), "no", "precondition");
@@ -1393,7 +1410,6 @@ fn a_recordref_get_moves_the_table_for_every_reader() {
         "ParenAliasFlow",
         "ThisAliasFrameRoot",
         "ParenAliasFrameRoot",
-        "ThisSlotFlow",
     ] {
         assert_eq!(answer(routine, "GE Log"), "yes", "{routine}");
     }
@@ -1402,10 +1418,12 @@ fn a_recordref_get_moves_the_table_for_every_reader() {
     }
     // sol on ENG-162: with a local `G` hiding the global, `this.G` is the global only: the
     // local's move leaves R alone (`no`), R kept in the global may be moved by a later call, and
-    // a copy of the hidden global may hold anything.
+    // a copy of the hidden global may hold anything (nothing fills it: `unknown`, ENG-1056).
     assert_eq!(answer("ShadowAliasFlow", "GE Log"), "no");
-    assert_eq!(answer("ShadowKeepRoot", "GE Log"), "yes");
-    assert_eq!(answer("ShadowFromRoot", "GE Log"), "yes");
+    // BC writes in ShadowKeepRoot: the called `MoveGlobal` moves the record R shares with the
+    // global. The engine takes that as possible, not as known (ENG-1056; ENG-1063).
+    assert_eq!(answer("ShadowKeepRoot", "GE Log"), "unknown");
+    assert_eq!(answer("ShadowFromRoot", "GE Log"), "unknown");
     // sol, round 2: a local named "this.G" is no hidden global, and `this.G := R` does not end a
     // guard on the parameter G.
     assert_eq!(answer("ParamShadowRoot", "GE Log"), "no");
@@ -1417,8 +1435,8 @@ fn a_recordref_get_moves_the_table_for_every_reader() {
     assert_eq!(answer("ThisGetShadow", "GE Log"), "no");
     assert_eq!(answer("ThisArgShadow", "GE Log"), "no");
     // Fable on ENG-176: `this. G`, `this./*c*/G` and `Slot [1]` are the variable (each was a
-    // wrong `no` at the first ENG-176 head; master answered yes).
-    for routine in ["SpacedThisAlias", "CommentThisAlias", "SpacedSlotAlias"] {
+    // wrong `no` at the first ENG-176 head; master answered yes). `SpacedSlotAlias` is above.
+    for routine in ["SpacedThisAlias", "CommentThisAlias"] {
         assert_eq!(answer(routine, "GE Log"), "yes", "{routine}");
     }
     // ENG-175: a ternary is the chosen branch's handle, as an assignment's value (the flow, the
@@ -1432,8 +1450,6 @@ fn a_recordref_get_moves_the_table_for_every_reader() {
         "TernaryAlias",
         "NestedTernaryAlias",
         "TernaryFrameRoot",
-        "TernaryArg",
-        "TernaryReceiver",
         "TernaryArgFrameRoot",
         "TernaryArgOwnGuard",
         "TernaryLocalGuard",

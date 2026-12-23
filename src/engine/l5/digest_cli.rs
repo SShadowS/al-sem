@@ -37,7 +37,9 @@ pub use crate::engine::l5::digest::BoundaryMode;
 use crate::engine::l5::digest::{
     DigestEntryResult, compute_digest_effects_cli_in, is_known_temp_state,
 };
-use crate::engine::l5::literal_reach::ResourceStatus;
+use crate::engine::l5::literal_reach::lost::LostMark;
+use crate::engine::l5::literal_reach::{LiteralReach, ResourceStatus};
+use crate::engine::l5::prove::ProveQuestion;
 use crate::engine::l5::snapshot::{
     CapabilitySnapshot, SnapshotCoverageRecord, SnapshotIdentityTable,
 };
@@ -1412,6 +1414,9 @@ pub struct DigestEntryFull {
     pub conditional: Vec<crate::engine::l5::digest::ConditionalEffect>,
     /// ENG-762 ([`crate::engine::l5::digest::DigestEntryResult::arm_places`]).
     pub arm_places: crate::engine::l5::arm_places::ArmPlaces,
+    /// ENG-1056: a row may rest on a RecordRef's lost table without its notes saying so
+    /// ([`LostMark::unsaid`]): prove reads no `yes` off one. Its reason, in words.
+    pub(crate) lost_unsaid: Option<Arc<crate::engine::l5::literal_reach::lost::LostTable>>,
 }
 
 /// ENG-09: how a human output names a checked run's own commit, whose anchor
@@ -1858,6 +1863,7 @@ pub(crate) fn digest_effects(
         include_reads,
         BoundaryMode::On,
         ReachWorkers::SERIAL,
+        &[],
     );
     out.pop().expect("one reader, one result")
 }
@@ -2076,7 +2082,7 @@ impl PassProbe {
 /// (`On`; a root inside a dependency is still read with it off, G31) or off
 /// for every root. `gaps_in_cone`: prove's plan, which counts each cone's
 /// analysis gaps. `include_reads`: digest's `--include-reads` (#246).
-/// `workers`: the literal pass's (TLS-22).
+/// `workers`: the literal pass's (TLS-22). `asks`: every reader's questions ([`LiteralPass`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn digest_effects_each(
     tree: &CapabilitySnapshot,
@@ -2087,6 +2093,7 @@ pub(crate) fn digest_effects_each(
     include_reads: bool,
     boundary: BoundaryMode,
     workers: ReachWorkers,
+    asks: &[ProveQuestion],
 ) -> Vec<DigestEffects> {
     // One query over every reader's roots: the per-root work is independent
     // (one worker per root), and the per-call work (the tree's indexes, the
@@ -2099,7 +2106,7 @@ pub(crate) fn digest_effects_each(
         .collect::<BTreeSet<String>>()
         .into_iter()
         .collect();
-    let entries = passed_root_entries(tree, model, &all, include_reads, boundary, workers)
+    let entries = passed_root_entries(tree, model, &all, include_reads, boundary, workers, asks)
         .into_iter()
         .flatten()
         .collect();
@@ -2119,13 +2126,14 @@ pub(crate) fn passed_root_entries(
     include_reads: bool,
     boundary: BoundaryMode,
     workers: ReachWorkers,
+    asks: &[ProveQuestion],
 ) -> Vec<Option<DigestEntryResult>> {
     let mut entries = root_entries(tree, model, roots, include_reads, boundary);
     let present: Vec<usize> = (0..entries.len())
         .filter(|&i| entries[i].is_some())
         .collect();
     let mut passed: Vec<DigestEntryResult> = entries.iter_mut().filter_map(Option::take).collect();
-    literal_reach_pass(tree, model, &mut passed, workers);
+    literal_reach_pass(tree, model, &mut passed, workers, asks);
     for (i, e) in present.into_iter().zip(passed) {
         entries[i] = Some(e);
     }
@@ -2494,6 +2502,7 @@ pub(crate) fn digest_effects_chunks(
     gaps_in_cone: bool,
     include_reads: bool,
     workers: ReachWorkers,
+    asks: &[ProveQuestion],
     mut f: impl FnMut(&[String], DigestEffects),
 ) {
     use crate::engine::l5::digest::{QueryCx, root_set, with_query_cx};
@@ -2515,7 +2524,7 @@ pub(crate) fn digest_effects_chunks(
     };
     let any_dependency = roots.iter().any(is_dependency_root);
     let finish = FinishCx::new(tree, model, tests, gaps_in_cone);
-    let mut pass = LiteralPass::new(tree, model, workers);
+    let mut pass = LiteralPass::new(tree, model, workers, asks);
     let mut batches = |on: &QueryCx<'_, '_>, off: Option<&QueryCx<'_, '_>>| {
         for batch in roots.chunks(chunk) {
             let _s = crate::engine::perf_trace::span("digest", "digest.stream_batch");
@@ -2546,7 +2555,9 @@ pub(crate) fn digest_effects_chunks(
             drop(by_root);
             pass.pass(&mut entries);
             let mut out = finish.finish(&[batch], entries);
-            f(batch, out.pop().expect("one reader, one result"));
+            let mut out = out.pop().expect("one reader, one result");
+            note_lost_tables(tree, model, &mut out.entries, asks);
+            f(batch, out);
         }
     };
     with_query_cx(tree, BoundaryMode::On, |on| {
@@ -2570,8 +2581,45 @@ pub(crate) fn literal_reach_pass(
     model: &Model,
     entries: &mut [DigestEntryResult],
     workers: ReachWorkers,
+    asks: &[ProveQuestion],
 ) {
-    LiteralPass::new(tree, model, workers).pass(entries);
+    LiteralPass::new(tree, model, workers, asks).pass(entries);
+}
+
+/// ENG-1056: notes on `entries`, a reader's own copies, the rows that run only on a record's lost
+/// table and that one of `asks` reads. The literal pass judged them when it was given the same
+/// questions; an entry a revision kept from another command's ask is judged here, for every later
+/// one too ([`LostMark`]).
+pub(crate) fn note_lost_tables(
+    tree: &CapabilitySnapshot,
+    model: &Model,
+    entries: &mut [DigestEntryResult],
+    asks: &[ProveQuestion],
+) {
+    let mut reach: [Option<LiteralReach<'_>>; 2] = [None, None];
+    let known: [std::sync::OnceLock<LiteralReach<'_>>; 2] = Default::default();
+    for entry in entries {
+        if !crate::engine::l5::prove::reads_a_row(asks, &entry.effects) {
+            continue;
+        }
+        if entry.lost.open() {
+            let _s = crate::engine::perf_trace::span("digest", "prove.lost_tables");
+            let code_only = crosses_configured(tree, &entry.routine_id);
+            let k = usize::from(code_only);
+            if reach[k].is_none() {
+                reach[k] = Some(match &reach[1 - k] {
+                    Some(other) => other.beside(tree, code_only),
+                    None if code_only => LiteralReach::code_only(tree, model),
+                    None => LiteralReach::new(tree, model),
+                });
+            }
+            let reach = reach[k].as_ref().expect("just built");
+            LostMark::judge(entry, reach, || {
+                known[k].get_or_init(|| reach.known_tables(tree, model))
+            });
+        }
+        LostMark::note(entry);
+    }
 }
 
 /// [`literal_reach_pass`]'s per-tree half: the literal reach, the group
@@ -2594,6 +2642,12 @@ pub(crate) struct LiteralPass<'t> {
     code: Option<CodeWalk<'t>>,
     /// ENG-762: the witness indexes of promoted conditional rows, built for the first one.
     promote_idx: std::sync::OnceLock<crate::engine::l5::digest::FingerprintIndexes<'t>>,
+    /// ENG-1056: the walk over known tables only, over every edge and over code only, each
+    /// built for the first root that needs its judgment ([`LostMark::judge`]).
+    known: [std::sync::OnceLock<LiteralReach<'t>>; 2],
+    /// ENG-1056: the questions prove answers from the entries; a root with a row one of them
+    /// reads is judged in the pass, off the pass's own walk. Empty for any other reader.
+    asks: &'t [ProveQuestion],
 }
 
 /// ENG-762 stage (e): the literal walk over code only
@@ -2619,6 +2673,7 @@ impl<'t> LiteralPass<'t> {
         tree: &'t CapabilitySnapshot,
         model: &'t Model,
         workers: ReachWorkers,
+        asks: &'t [ProveQuestion],
     ) -> LiteralPass<'t> {
         let reach = {
             let _s = crate::engine::perf_trace::span("digest", "prove.literal_reach");
@@ -2649,6 +2704,8 @@ impl<'t> LiteralPass<'t> {
             model,
             code: None,
             promote_idx: std::sync::OnceLock::new(),
+            known: Default::default(),
+            asks,
         }
     }
 
@@ -2908,6 +2965,7 @@ fn caught_sites(
         try_root_refusal: false,
         conditional: Vec::new(),
         arm_places: Default::default(),
+        lost: Default::default(),
     };
     judge_traps(reach, &mut None, &mut entry);
     entry
@@ -2927,6 +2985,8 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         tree,
         code,
         promote_idx,
+        known,
+        asks,
         model,
     } = pass;
     // On the calling thread around the whole pass, whatever runs the roots.
@@ -3073,11 +3133,7 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         }
         // A site-enumerated type's rows are judged one site at a time, unless
         // its search stopped at the depth bound (a site may be missing).
-        let per_site: Vec<&str> = crate::engine::l5::digest::SITE_ENUMERATED
-            .iter()
-            .copied()
-            .filter(|t| !entry.partial_site_types.iter().any(|p| p == t))
-            .collect();
+        let per_site = entry.per_site_types();
         let (dead, dead_resources, assumed, mut dead_sites, mut narrowed) = reach
             .unreachable_effects_noted(
                 &entry.routine_id,
@@ -3168,6 +3224,14 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                     e.dead_group_resources.push(r.clone());
                 }
             }
+        }
+        // ENG-1056: whether a row may run only on a table that was lost on the way, and for a
+        // question that reads one, which do.
+        entry.lost = LostMark::of(reach, &entry.routine_id);
+        if entry.lost.open() && crate::engine::l5::prove::reads_a_row(asks, &entry.effects) {
+            LostMark::judge(entry, reach, || {
+                known[usize::from(code.is_some())].get_or_init(|| reach.known_tables(tree, model))
+            });
         }
         // ENG-762: every code row is ruled now, so the conditional list becomes final.
         crate::engine::l5::digest::promote_conditional(entry, &escapes, tree, promote_idx);
@@ -3466,6 +3530,7 @@ pub fn run_digest_query_full_from_entries(
                 try_root_refusal: false,
                 conditional: Vec::new(),
                 arm_places: Default::default(),
+                lost_unsaid: None,
             });
             continue;
         }
@@ -3512,8 +3577,13 @@ pub fn run_digest_query_full_from_entries(
         let mut try_root_refusal = false;
         let mut conditional = Vec::new();
         let mut arm_places = Default::default();
+        let mut lost_unsaid = None;
 
         if let Some(entry) = base_entry {
+            lost_unsaid = entry
+                .lost
+                .unsaid()
+                .then(crate::engine::l5::literal_reach::lost::unexplained);
             arm_places = std::mem::take(&mut entry.arm_places);
             suppressed_commits = std::mem::take(&mut entry.suppressed_commits);
             try_root_refusal = entry.try_root_refusal;
@@ -3750,6 +3820,7 @@ pub fn run_digest_query_full_from_entries(
             try_root_refusal,
             conditional,
             arm_places,
+            lost_unsaid,
         });
     }
 
@@ -5710,7 +5781,10 @@ impl Job for DigestJob<'_> {
         let plan = if self.writes_tables.is_empty() {
             plan
         } else {
-            crate::engine::session::counting_cone_gaps(plan)
+            crate::engine::session::counting_cone_gaps(
+                plan,
+                &ProveQuestion::of_tables(&self.writes_tables),
+            )
         };
         Ok(PlanPart {
             plan,
@@ -6819,6 +6893,7 @@ pub(crate) mod tests {
             try_root_refusal: false,
             conditional: Vec::new(),
             arm_places: Default::default(),
+            lost_unsaid: None,
         }
     }
 

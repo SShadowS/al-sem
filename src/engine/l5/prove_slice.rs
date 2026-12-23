@@ -1210,9 +1210,18 @@ fn slice_over<'a>(
     };
     if let Some(b) = &req.between {
         out.complete = true;
-        out.between = Some(Box::new(crate::engine::l5::commit_between::compute(
-            reach, code_only, tree, model, root, b, cancel,
-        )));
+        use crate::engine::l5::commit_between::{compute, rest_on_lost};
+        let mut found = compute(reach, code_only, tree, model, root, b, cancel);
+        // ENG-1056: a commit between A and B that only a lost table lets run decides nothing.
+        if !found.between.is_empty()
+            && let Some(known) = reach.known_if_doubtful(tree, model, root)
+        {
+            let sure = known
+                .settled()
+                .then(|| compute(&known, code_only, tree, model, root, b, cancel));
+            rest_on_lost(&mut found, sure.as_ref());
+        }
+        out.between = Some(Box::new(found));
         return out;
     }
     // E2: above one route, the state-transition graph, whose tree is the
@@ -1546,6 +1555,20 @@ fn slice_over<'a>(
             sites.push((site, Some(vec![op.to_string()])));
         }
     }
+    // ENG-1056: a match that runs only if a record's lost table is the one checked for is not
+    // decided.
+    let matched = |s: &SliceSite| matches!(s.outcome, Outcome::Match { .. });
+    let rows: Vec<(&str, &str)> = sites
+        .iter()
+        .filter(|(s, _)| matched(s))
+        .map(|(s, _)| (s.op_id.as_str(), s.effect_type))
+        .collect();
+    let lost = reach.lost_ops(|| reach.known_tables(tree, model), root, &rows);
+    for (s, _) in &mut sites {
+        if matched(s) && lost.contains(&(s.op_id.clone(), s.effect_type.to_string())) {
+            s.outcome = Outcome::Undecided(crate::engine::l5::prove::LOST_TABLE);
+        }
+    }
     // Routes for the first matching sites, shortest first.
     let group_paths = GroupPaths::new(&tree.typed_edges, model);
     let mut matching: Vec<usize> = (0..sites.len())
@@ -1749,6 +1772,9 @@ pub fn undecided_detail(reason: &str, count: usize) -> String {
             format!("{sites} whose record is temporary or not depending on the caller")
         }
         "unknown-table-write" => format!("{sites} writing a table that is not known"),
+        "record-table-lost" => format!(
+            "{sites} that run only behind a check of a record's table, where which table the record holds is not known"
+        ),
         "no-site" => {
             format!("{sites} with no site of their own (a platform routine that may raise one)")
         }
