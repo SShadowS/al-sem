@@ -9831,6 +9831,24 @@ fn speed_with_stub(
     speed_with_stub_of(dir, script.as_ref(), "x86_64", load, extra, env)
 }
 
+/// ⟨TLS-483⟩ cdo-speed itself refuses a timing inside a build-host run, however it was started.
+#[cfg(target_os = "linux")]
+#[test]
+fn speed_times_nothing_in_a_build_host_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = [("ALSEM_BUILD_HOST_RUN", "20261223T000000Z-l1-1")];
+    let (code, text) = speed_with_stub(dir.path(), "1.0", &[], &env);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("a scripts/build-host run times nothing"),
+        "{text}"
+    );
+    // A build goes on to its own checks (this one names no commit).
+    let (_, text) = speed_with_stub(dir.path(), "1.0", &["--warm", "no-such-rev"], &env);
+    assert!(text.contains("no-such-rev"), "{text}");
+    assert!(!text.contains("times nothing"), "{text}");
+}
+
 /// ⟨TLS-323⟩ [`speed_with_stub`] with the cdo-speed at `script`, on a host whose `uname -m`
 /// says `machine`.
 #[cfg(target_os = "linux")]
