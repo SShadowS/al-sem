@@ -277,6 +277,7 @@ mod cli_eng07_request_page;
 mod cli_eng08_xmlport_import_error;
 mod cli_eng09_checked_run_commit;
 mod cli_eng1023_severity;
+mod cli_eng1068_missing_apps_in_header;
 mod cli_eng10_write_in_try;
 mod cli_eng12_record_ops;
 mod cli_eng131_event_fold;

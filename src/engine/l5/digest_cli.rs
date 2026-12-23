@@ -4570,13 +4570,14 @@ pub fn project_digest_document(
     // `refutableGuarantees` (the labels valid for refutation, written only
     // when one is; a label not listed is descriptive only), and the summary
     // row's `guaranteeLabels`.
+    // 3.5.0 / 2.5.0 (ENG-1068, additive): a `dependencies.apps[]` row's `reason`.
     // 3.4.0 / 2.4.0 (ENG-762, additive): an entry's `conditional` (what runs only through a
     // configured dispatch), its totals' `conditional`, and `transactionContextReason`.
     let compact = v3.as_ref().is_some_and(|v| v.compact);
     let table_answers = v3.as_ref().map(|v| v.table_answers);
     env.insert(
         "schemaVersion".into(),
-        if v3.is_some() { "3.4.0" } else { "2.4.0" }.into(),
+        if v3.is_some() { "3.5.0" } else { "2.5.0" }.into(),
     );
 
     // The block goes in after the null drop, so its `ratio: null` survives; the
@@ -4752,7 +4753,7 @@ fn digest_header(
     diff: bool,
     render: crate::engine::l5::digest_v3::DigestRender,
     single_app: bool,
-    deps: usize,
+    deps: &[serde_json::Value],
     changed: &[ChangedRootsDiagnostic],
 ) -> crate::engine::result_header::Header {
     use crate::engine::follow_up::Input;
@@ -4780,7 +4781,7 @@ fn digest_header(
     } else {
         format!("{} → {roots}", modes.join(" + "))
     };
-    let mut h = Header::new("digest", inputs, single_app);
+    let mut h = Header::new("digest", inputs, single_app, deps);
     let facts: Vec<rr::HeaderFacts> = entries
         .iter()
         .zip(rollups)
@@ -5923,7 +5924,7 @@ fn digest_view(
         diff_text.is_some(),
         render,
         req.single_app,
-        dependencies.apps.len(),
+        &dependencies.apps,
         &changed_roots.diagnostics,
     );
 

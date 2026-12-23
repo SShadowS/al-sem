@@ -826,7 +826,7 @@ struct QueryTouchesCli {
     show_source: bool,
 
     /// `3`: the 3.x JSON document (each row with its routine and witness
-    /// inline), kept for one release after 4.0.0. `4`: the 4.1.0 document,
+    /// inline), kept for one release after 4.0.0. `4`: the 4.2.0 document,
     /// kept for one release after 5.0.0. The default is 5.1.0.
     #[arg(long = "schema", value_parser = parse_query_schema)]
     schema: Option<u32>,
@@ -894,7 +894,7 @@ struct QueryEffectsCli {
     show_source: bool,
 
     /// `3`: the 3.x JSON document (each row with its routine inline), kept
-    /// for one release after 4.0.0. `4`: the 4.1.0 document, kept for one
+    /// for one release after 4.0.0. `4`: the 4.2.0 document, kept for one
     /// release after 5.0.0. The default is 5.1.0.
     #[arg(long = "schema", value_parser = parse_query_schema)]
     schema: Option<u32>,
@@ -1681,7 +1681,7 @@ struct DigestCli {
     /// goes into the CHANGELOG at release preparation). Not with --detail,
     /// --max-paths or --compact. `3`: the 3.x document (every root's effects,
     /// crossings and paths in full), kept for one release after 4.0.0. `4`:
-    /// the 4.1.0 document, kept for one release after 5.0.0. The default is
+    /// the 4.2.0 document, kept for one release after 5.0.0. The default is
     /// 5.1.0 (`5`).
     #[arg(long = "schema")]
     schema: Option<u32>,

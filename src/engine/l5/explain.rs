@@ -2663,15 +2663,7 @@ fn render(
             )
         });
     let lookup_miss = no_answer.is_some();
-    let mut header = explain_header(
-        mode,
-        &cards,
-        resolved,
-        apps.len(),
-        opts,
-        single_app,
-        no_answer,
-    );
+    let mut header = explain_header(mode, &cards, resolved, apps, opts, single_app, no_answer);
     // r3 §5.2 (c06): above a callers' context block, whose answers carry
     // their own `unknown`s, the analysis words name what they qualify.
     if !callers.is_empty() && !lookup_miss {
@@ -2801,7 +2793,7 @@ fn explain_header(
     mode: &ExplainMode,
     cards: &[RenderedCard],
     resolved: &Resolved,
-    deps: usize,
+    deps: &[Value],
     opts: RenderOpts,
     single_app: bool,
     no_answer: Option<String>,
@@ -2830,7 +2822,7 @@ fn explain_header(
         },
         (ExplainMode::Field { table, field }, None) => format!("field {table}.\"{field}\""),
     };
-    let mut h = Header::new("explain", inputs, single_app);
+    let mut h = Header::new("explain", inputs, single_app, deps);
     h.answer = match (&no_answer, &resolved.field, cards) {
         (Some(why), _, _) => format!("no answer — {why}"),
         (None, Some(f), _) => {
@@ -2880,7 +2872,7 @@ fn explain_header(
         analysis = Analysis::NotAnalyzed("no routine resolved".to_string());
     }
     h.analysis = analysis;
-    h.limits = limits;
+    h.limits.extend(limits);
     let depth = match cards {
         [one] => one.4.1.depth.clone(),
         [] => String::new(),

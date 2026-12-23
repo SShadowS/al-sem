@@ -101,6 +101,27 @@ fn mismatched_production_stamps_are_retried_once_then_refused() {
     assert_eq!(v["productionSourceStamp"], "C");
 }
 
+/// ENG-1068: the header's `limits` name the apps the production program or a test universe lacks,
+/// each once, beside a stopped walk.
+#[test]
+fn the_header_names_missing_apps() {
+    let row = |id: &str, name: &str| json!({"appId": id, "name": name, "source": "missing"});
+    let mut production = roots("A");
+    production["appsNotLoaded"] = json!([row("s", "System")]);
+    let mut part = select("A", reached(), vec![test("local")]);
+    part["appsNotLoaded"] = json!([row("m", "Library \"Assert\""), row("s", "System")]);
+    part["limits"] = json!(["stateBudget"]);
+    let (v, _) = run_with(vec![production, part]);
+    assert_eq!(
+        v["result"]["scope"]["limits"],
+        json!([
+            r#"2 apps not loaded: "System" (not found), "Library \"Assert\"" (not found)"#,
+            "a walk stopped at its state budget"
+        ]),
+        "{v:#}"
+    );
+}
+
 /// C-11: a root the test universe does not load is `not-loaded` (never
 /// `no-known-path`) and sets the fallback.
 ///

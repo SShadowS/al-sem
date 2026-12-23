@@ -548,15 +548,44 @@ pub(crate) fn without_dependency_count(text: &str) -> String {
     out
 }
 
+/// Whether a header limit names the apps not loaded: `<n> app(s) not loaded: …` (ENG-1068).
+fn names_missing_apps(limit: &str) -> bool {
+    let rest = limit.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest.len() < limit.len()
+        && (rest.starts_with(" app not loaded: ") || rest.starts_with(" apps not loaded: "))
+}
+
+/// A cross-app `text` without that limit. A single-app one stays whole: it loads no dependency by
+/// choice, so it must not have it.
+fn without_missing_apps(text: &str) -> String {
+    if !text.contains("   [cross-app]\n") {
+        return text.to_string();
+    }
+    let Some((before, rest)) = text.split_once(" · limits: ") else {
+        return text.to_string();
+    };
+    let Some((limits, after)) = rest.split_once(" · scope: ") else {
+        return text.to_string();
+    };
+    let limits = match limits.split_once("; ") {
+        Some((first, others)) if names_missing_apps(first) => others,
+        None if names_missing_apps(limits) => "none",
+        _ => limits,
+    };
+    format!("{before} · limits: {limits} · scope: {after}")
+}
+
 /// A prove document without the universe it states: `universe` values
 /// read `cross-app`, no follow-up carries `singleApp`, and the scope clause's
-/// dependency count is left out.
+/// dependency count and the limit naming the apps not loaded are left out.
 fn universe_free_json(text: &str) -> serde_json::Value {
     fn walk(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::Object(m) => {
                 if m.get("universe").and_then(|u| u.as_str()) == Some("single-app") {
                     m.insert("universe".into(), "cross-app".into());
+                } else if let Some(l) = m.get_mut("limits").and_then(|l| l.as_array_mut()) {
+                    l.retain(|x| !x.as_str().is_some_and(names_missing_apps));
                 }
                 if let Some(s) = m.get("scope").and_then(|s| s.as_str()) {
                     let s = without_dependency_count(s);
@@ -592,7 +621,7 @@ fn prove_answer(
         String::new()
     } else if human {
         without_dependency_count(
-            &text
+            &without_missing_apps(&text)
                 .replace("   [single-app]\n", "   [cross-app]\n")
                 .replace(" --single-app", ""),
         )
