@@ -70,6 +70,7 @@
 //! (suppression-direction safe).
 
 use crate::engine::l4::effect_lattice::EffectPresence;
+use crate::engine::l4::field_touches::field_key;
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::d39_persist::Proofs;
@@ -257,7 +258,7 @@ pub fn detect_d39(
                 // Did caller persist the source variable after the callsite?
                 let persisted_after = caller.record_operations.iter().any(|op| {
                     crate::engine::record_state::l4_role(&op.op) == "persistsCurrent"
-                        && al_syntax::fold_identifier(&op.record_variable_name) == source_name_lc
+                        && field_key(&op.record_variable_name) == source_name_lc
                         && before_anchor(&cs.source_anchor, &op.source_anchor)
                 });
                 if persisted_after {

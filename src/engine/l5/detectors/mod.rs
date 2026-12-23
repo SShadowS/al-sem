@@ -80,6 +80,7 @@ use std::collections::{HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
 
+use crate::engine::l4::field_touches::field_key;
 use crate::engine::l5::detector_context::{DetectorContext, SiteEdge};
 use crate::engine::l5::finding::{LooseSubject, SourceAnchor};
 use crate::engine::l5::registry::{Concern, Detector, substrate};
@@ -90,7 +91,7 @@ use crate::program::body::features::{
 use crate::program::model::symbol_table::SymbolTable;
 use crate::program::model::workspace::{
     Model, ModelEntities, ModelObject, ModelRecordOperation, ModelRecordVariable, ModelRoutine,
-    ModelTable,
+    ModelTable, VarScope,
 };
 
 /// `beforeAnchor(a, b)` — true iff `a` is strictly before `b` by source position.
@@ -171,6 +172,10 @@ pub(crate) struct LoadPoint<'a> {
     pub record_variable_id: Option<&'a str>,
     /// The op id or call-site id: its leaf in the routine's `statement_tree`.
     pub node_id: &'a str,
+    /// `false` (ENG-906): a call that may take the variable `var` and load it, the engine cannot tell.
+    /// Such a point may take a claim away, never carry one: [`load_point_after`], which
+    /// keeps findings, skips it.
+    pub proven: bool,
 }
 
 impl LoadPoint<'_> {
@@ -184,6 +189,24 @@ impl LoadPoint<'_> {
     }
 }
 
+/// Whether the resolver classified the call as a platform method. Its answer also holds for
+/// dependency code whose edges the model does not keep.
+pub(crate) fn is_platform_call(ctx: &DetectorContext, cs: &PCallSite) -> bool {
+    ctx.site_edges.calls().platform_sites.contains(&cs.id)
+}
+
+/// The variable an argument's text spells, as [`field_key`] gives it: `g` for `this.G`, `"G"`,
+/// `(G)` and `G[1]`. Any other text gives a key that is no variable's.
+fn argument_variable(text: &str) -> String {
+    let text = crate::record_ops::receiver_key_text(text);
+    let mut quoted = false;
+    let index = text.find(|c: char| {
+        quoted ^= c == '"';
+        c == '[' && !quoted
+    });
+    field_key(&text[..index.unwrap_or(text.len())])
+}
+
 /// Every point in `routine` where a record variable becomes loaded, keyed by the
 /// lowercased variable name: its own load / init / copy-into ops (their L4 roles,
 /// `record_state::l4_role`), and every call that hands the variable `var` to a
@@ -191,6 +214,16 @@ impl LoadPoint<'_> {
 /// through var-to-var forwarding by L4, so a helper two levels down counts too.
 /// One definition of "loaded", shared by d39 (dirt reset after a call) and d40
 /// (loaded before a call).
+///
+/// ENG-906: a call that may take the variable `var` gives a point that is not
+/// [`LoadPoint::proven`] when the engine cannot tell whether it loads it: the model does not
+/// keep the caller's edges ([`SiteEdge::NotKept`]), the call has no target and is no platform
+/// method (every call into a dependency under `--single-app`), it may run one of several
+/// procedures (an interface), the callee has no body, was read only in part or assigns the
+/// parameter as a whole (`R := Cached`), or its role is itself `Unknown` (it hands the record on
+/// to a callee without a body). So does an argument that spells the variable another way
+/// ([`argument_variable`]): its binding names none. A callee that hands the record on to a call
+/// with no target has the role `No`, which is wrong: L4 skips such a call (ENG-967).
 ///
 /// [`puts_in_loaded_state`]: crate::engine::l4::summary::RecordRoleSummary::puts_in_loaded_state
 pub(crate) fn record_load_points<'a>(
@@ -205,44 +238,85 @@ pub(crate) fn record_load_points<'a>(
         ) {
             continue;
         }
-        out.entry(al_syntax::fold_identifier(&op.record_variable_name))
+        // The op's name keeps its quotes, a binding's has none.
+        out.entry(field_key(&op.record_variable_name))
             .or_default()
             .push(LoadPoint {
                 anchor: &op.source_anchor,
                 node_id: &op.id,
                 record_variable_id: op.record_variable_id.as_deref(),
+                proven: true,
             });
     }
     for cs in &routine.call_sites {
-        let Some(roles) = ctx
-            .site_edges
-            .get(routine, cs)
-            .edge()
-            .and_then(|e| e.to.as_deref())
-            .and_then(|to| ctx.parameter_roles_by_routine.get(to))
-        else {
+        if is_platform_call(ctx, cs) {
             continue;
-        };
+        }
+        let to = ctx.site_edges.get(routine, cs).edge();
+        let to = to.and_then(|e| e.to.as_deref());
+        let roles = to.and_then(|to| ctx.parameter_roles_by_routine.get(to));
+        let callee = to.and_then(|to| ctx.routine_by_id.get(to));
         let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
         for (i, b) in cs.argument_bindings.iter().enumerate() {
-            let by_var = upgraded
-                .and_then(|u| u.get(i))
-                .is_some_and(|u| u.binding_resolution == "resolved" && u.callee_parameter_is_var);
-            let Some(name) = &b.source_variable_name else {
+            // In a routine with a `with` no name is known: its readers ask `names_opaque`.
+            let spelled = || {
+                let text = cs.argument_texts.get(b.parameter_index as usize)?;
+                let name = argument_variable(text);
+                // `this.G` is the object's `G`, not a parameter or local of that name.
+                let of_object = text
+                    .trim_start_matches(['(', ' '])
+                    .get(..5)
+                    .is_some_and(|t| t.eq_fold_identifier("this."));
+                let hidden = of_object
+                    && routine.record_variables.iter().any(|v| {
+                        v.scope != Some(VarScope::Global)
+                            && !v.is_implicit_rec
+                            && v.name.eq_fold_identifier(&name)
+                    });
+                (!routine.names_opaque && !hidden).then_some(name)
+            };
+            let Some(name) = b.source_variable_name.clone().or_else(spelled) else {
                 continue;
             };
-            let loads = roles
-                .iter()
-                .find(|r| r.parameter_index == b.parameter_index)
-                .is_some_and(|r| r.puts_in_loaded_state());
-            if by_var && loads {
-                out.entry(al_syntax::fold_identifier(name))
-                    .or_default()
-                    .push(LoadPoint {
-                        anchor: &cs.source_anchor,
-                        node_id: &cs.id,
-                        record_variable_id: b.source_record_variable_id.as_deref(),
-                    });
+            let resolved = upgraded
+                .and_then(|u| u.get(i))
+                .filter(|u| u.binding_resolution == "resolved")
+                .map(|u| u.callee_parameter_is_var);
+            // An interface call has no resolved binding, but its implementers share the
+            // signature. `None`: how the callee takes the argument is not known.
+            let parameter =
+                callee.and_then(|c| c.parameters.iter().find(|p| p.index == b.parameter_index));
+            if resolved.or(parameter.map(|p| p.is_var)) == Some(false) {
+                continue;
+            }
+            // Without a body the role says `No` for "not seen": no answer.
+            let role = roles
+                .filter(|_| resolved.is_some() && callee.is_some_and(|c| c.body_available))
+                .and_then(|r| r.iter().find(|r| r.parameter_index == b.parameter_index));
+            let proven =
+                b.source_variable_name.is_some() && role.is_some_and(|r| r.puts_in_loaded_state());
+            // The role knows record operations only: not `R := Cached`, nor what the engine
+            // could not read of the callee.
+            let not_in_role = || {
+                callee.is_some_and(|c| {
+                    c.parse_incomplete
+                        || c.names_opaque
+                        || c.var_assignments.iter().any(|a| {
+                            !a.lhs_is_member
+                                && parameter.is_some_and(|p| a.lhs_name.eq_fold_identifier(&p.name))
+                        })
+                })
+            };
+            if proven
+                || role.is_none_or(|r| r.load_not_known() || r.puts_in_loaded_state())
+                || not_in_role()
+            {
+                out.entry(name).or_default().push(LoadPoint {
+                    anchor: &cs.source_anchor,
+                    node_id: &cs.id,
+                    record_variable_id: b.source_record_variable_id.as_deref(),
+                    proven,
+                });
             }
         }
     }
@@ -273,6 +347,7 @@ impl<'a> LoadPointCache<'a> {
 /// in source order? A point in the other arm of a branch holding the node
 /// ([`branch_exclusive`]) does not count. The one "reset after" check of d39
 /// (dirt reset after a call) and d37 (#299, receiver reset after a `Validate`).
+/// Only a proven point counts: here a load keeps a finding (ENG-906).
 /// Limit: source order, so a reload earlier in a loop body that runs again
 /// after the node is not seen.
 pub(crate) fn load_point_after(
@@ -285,7 +360,8 @@ pub(crate) fn load_point_after(
 ) -> bool {
     points.get(var_lc).is_some_and(|pts| {
         pts.iter().any(|p| {
-            before_anchor(anchor, p.anchor)
+            p.proven
+                && before_anchor(anchor, p.anchor)
                 && p.is_variable(var_id)
                 && !branch_exclusive(tree, node_id, p.node_id)
         })
@@ -938,7 +1014,7 @@ pub(crate) fn receiver_reset_after(
     load_point_after(
         points,
         routine.statement_tree.as_deref(),
-        &receiver.fold_identifier(),
+        &field_key(receiver),
         None,
         anchor,
         op_id,

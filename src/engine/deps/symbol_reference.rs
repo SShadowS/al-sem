@@ -331,6 +331,8 @@ pub struct AbiObject {
     pub inherent_entitlements: Option<String>,
     /// A page's write-surface booleans (#302). Default (all `None`) elsewhere.
     pub page_props: AbiPageProps,
+    /// A codeunit's `SingleInstance` (ENG-414), read by [`abi_bool`]. `None` elsewhere.
+    pub single_instance: Option<bool>,
     /// ENG-194 (Fable r1): the object declares `ObsoleteState = Moved` or
     /// `Removed` (the symbols list Base Application's moved `No. Series` with
     /// it), so a live object of its name or number takes its place, as for a
@@ -1607,10 +1609,10 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
                 namespace: Some(ns),
                 ..Default::default()
             };
-            if object_type == "Codeunit"
-                && let Some(subtype) = raw_object_property(&o.properties, "Subtype")
-            {
-                abi_object.object_subtype = Some(subtype);
+            if object_type == "Codeunit" {
+                abi_object.object_subtype = raw_object_property(&o.properties, "Subtype");
+                abi_object.single_instance =
+                    raw_object_property(&o.properties, "SingleInstance").and_then(|v| abi_bool(&v));
             }
             if object_type == "Page" {
                 if let Some(pt) = raw_object_property(&o.properties, "PageType") {
