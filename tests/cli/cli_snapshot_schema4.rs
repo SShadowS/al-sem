@@ -695,7 +695,7 @@ fn vendored(name: &str) -> PathBuf {
     repo().join("tests/cli-b-goldens/diff/snapshots").join(name)
 }
 
-/// A temp copy of a vendored diff input at the current schema (v4's three
+/// A temp copy of a vendored diff input, at schema 5, the oldest this build reads (v4's three
 /// edits, then v5's: 1-based lines and `lineBase: 1`), then `edit` applied.
 fn v4_copy(dir: &Path, name: &str, out: &str, edit: impl Fn(&mut Value)) -> PathBuf {
     let mut v: Value = serde_json::from_slice(&std::fs::read(vendored(name)).unwrap()).unwrap();
@@ -739,7 +739,8 @@ fn diff(old: &Path, new: &Path) -> DiffRunOutcome {
 }
 
 /// T7: a temp copy of a vendored input edited back to `schemaVersion: 3`,
-/// diffed against a current (v5) file. stderr names 3, v5 and the remedy; exit 1.
+/// diffed against a readable (v5) file. stderr names 3, the versions this build
+/// reads (v5 to v6) and the remedy; exit 1.
 ///
 /// Break: accept 3 -> loads, fails.
 #[test]
@@ -755,7 +756,7 @@ fn diff_refuses_schema_3() {
     assert_eq!(outcome.exit_code, 1);
     let msg = outcome.error_message.expect("a load error");
     assert!(msg.contains("schemaVersion 3"), "{msg}");
-    assert!(msg.contains("(v5)"), "{msg}");
+    assert!(msg.contains("v5 to v6"), "{msg}");
     assert!(
         msg.contains("re-create it with 'alsem fingerprint'"),
         "{msg}"

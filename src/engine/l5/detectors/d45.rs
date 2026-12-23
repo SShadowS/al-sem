@@ -12,10 +12,10 @@
 //! ChainNode dump — d45 uses `collect_relay_subscribers`'s depth map, not
 //! `walk_event_chain`'s tree). Sets `event_kind` (publisher's first event) and
 //! `cross_extension_subscribers` (same first event). Output capped per-publisher
-//! (`D45_MAX_PER_PUBLISHER = 16`), then sorted by `compareStrings(id)`. Fingerprint
-//! computed PER-FINDING (BEFORE the cap).
+//! (`D45_MAX_PER_PUBLISHER = 16`, counted with the arms, ENG-762), then sorted by
+//! `compareStrings(id)`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::engine::l5::capability_query::reachable_coverage;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -23,7 +23,7 @@ use crate::engine::l5::event_flow::{RelayWalkOptions, collect_relay_subscribers,
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, LooseSubject,
 };
-use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::registry::{CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats};
 use crate::program::model::workspace::Model;
 
 use super::anchor_of;
@@ -33,6 +33,18 @@ const D45_MAX_DEPTH: usize = 4;
 const D45_MAX_NODES: usize = 256;
 const D45_MAX_PER_PUBLISHER: usize = 16;
 
+/// `publisherAlsoWrites`. "no" says that a write does NOT happen, so an arm's write rules it out
+/// (ENG-762): the answer is then "unknown", as it is for incomplete coverage.
+fn also_writes(by_code: bool, with_arms: bool, coverage: &str) -> &'static str {
+    if by_code {
+        "yes"
+    } else if coverage == "complete" && !with_arms {
+        "no"
+    } else {
+        "unknown"
+    }
+}
+
 pub fn detect_d45(
     _resolved: &Model,
     ctx: &DetectorContext,
@@ -41,13 +53,13 @@ pub fn detect_d45(
     let ix = &ctx.event_flow_indexes;
 
     let mut findings: Vec<Finding> = Vec::new();
-    // Sol r4 #4: findings whose table only ENG-494's relays reach. The per-publisher cap ranks
-    // them after the rest, so they never push out a finding master reported.
-    let mut relay_only: HashSet<String> = HashSet::new();
     let mut candidates = 0usize;
+    // Findings code backs that the per-publisher cap hides.
+    let mut truncated = 0u64;
     // Relay walks that may have stopped at `D45_MAX_NODES` (TLS-106: an
     // internal incompleteness signal; a walk that fills the cap exactly counts).
     let mut relay_caps = 0u64;
+    let mut skipped_configured_only = 0u64;
 
     // eventKind per internal eventId.
     let mut event_kind_by_id: HashMap<&str, &'static str> = HashMap::new();
@@ -70,11 +82,14 @@ pub fn detect_d45(
             continue;
         };
         let publisher_is_primary = ix.primary_routines.contains(publisher);
-        let pub_writes: BTreeSet<String> = ctx
-            .cone_derived
+        let pub_cone = ctx.cone_derived.code_and_arms();
+        let pub_writes: BTreeSet<String> = pub_cone
+            .code
             .writes_physical_tables_of(&pub_summary.routine_id)
             .into_iter()
             .collect();
+        // ENG-762: "the publisher does not write it" counts its arms.
+        let pub_with_arms = pub_cone.union_of(&pub_summary.routine_id).physical_writes;
         let pub_cov = reachable_coverage(pub_summary, None).to_string();
 
         // Walk the full subscriber chain (N hops via event + call graph).
@@ -134,6 +149,9 @@ pub fn detect_d45(
 
         // Aggregate subscriber-induced writes; track worst coverage + writer sets.
         let mut writer_subs_by_table: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        // ENG-762: the tables a counted subscriber writes, arms included, each with whether
+        // master's walk reaches one of those writers (`writes_on_master`).
+        let mut written_with_arms: BTreeMap<String, bool> = BTreeMap::new();
         let mut sub_cov_worst: &str = "complete";
 
         for sub in subscribers_by_depth.keys() {
@@ -151,16 +169,44 @@ pub fn detect_d45(
             } else if status == "partial" && sub_cov_worst != "unknown" {
                 sub_cov_worst = "partial";
             }
-            for t in ctx
-                .cone_derived
-                .writes_physical_tables_of(&summary.routine_id)
-            {
+            let cone = ctx.cone_derived.code_and_arms();
+            for t in cone.code.writes_physical_tables_of(&summary.routine_id) {
                 writer_subs_by_table
                     .entry(t)
                     .or_default()
                     .insert(sub.clone());
             }
+            if primary_anchor.is_none() || ix.primary_routines.contains(sub) {
+                let on_master = writes_on_master(sub);
+                for t in cone
+                    .union_of(&summary.routine_id)
+                    .physical_writes
+                    .into_keys()
+                {
+                    *written_with_arms.entry(t).or_default() |= on_master;
+                }
+            }
         }
+        // The per-publisher cap: the first `D45_MAX_PER_PUBLISHER` tables, those only ENG-494's
+        // relays reach last (sol r4 #4: they never push out a finding master reported). ENG-762:
+        // of the tables written by code OR through an arm, so that a finding that went away
+        // never makes room for one the cap hid before.
+        let shown: BTreeSet<&str> = written_with_arms
+            .iter()
+            .map(|(t, on_master)| (!on_master, t.as_str()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .take(D45_MAX_PER_PUBLISHER)
+            .map(|(_, t)| t)
+            .collect();
+        skipped_configured_only += written_with_arms
+            .keys()
+            .filter(|t| {
+                !writer_subs_by_table.get(*t).is_some_and(|w| {
+                    primary_anchor.is_none() || w.iter().any(|w| ix.primary_routines.contains(w))
+                })
+            })
+            .count() as u64;
 
         // publisher's first event (sorted) → eventKind + crossExt.
         let publisher_events: Vec<&String> = ix
@@ -207,16 +253,15 @@ pub fn detect_d45(
                 continue;
             }
             candidates += 1;
-            let reached_by_relay_only = !writer_set.iter().any(|w| {
-                writes_on_master(w) && (primary_anchor.is_none() || ix.primary_routines.contains(w))
-            });
-            let publisher_also_writes = if pub_writes.contains(table) {
-                "yes"
-            } else if pub_cov == "complete" {
-                "no"
-            } else {
-                "unknown"
-            };
+            if !shown.contains(table.as_str()) {
+                truncated += 1;
+                continue;
+            }
+            let publisher_also_writes = also_writes(
+                pub_writes.contains(table),
+                pub_with_arms.contains_key(table),
+                &pub_cov,
+            );
             let writer_subs: Vec<&str> = writer_set.iter().map(|s| s.as_str()).collect();
             // direct = at least one writer is at chain depth <= 1.
             let mut coverage_reach = "transitive";
@@ -293,51 +338,39 @@ pub fn detect_d45(
                 loose_subject: Some(loose_subject.clone()),
             };
             finding.fingerprint = Some(fp_index.fingerprint_of(&finding));
-            if reached_by_relay_only {
-                relay_only.insert(finding.id.clone());
-            }
             findings.push(finding);
         }
     }
 
-    // Apply the per-publisher cap: per `^d45/([^|]+)` key, the first `D45_MAX_PER_PUBLISHER` by
-    // id, except that a relay-only finding ranks last (sol r4 #4).
-    let mut groups: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
-    for f in findings {
-        let key = match f.root_cause_key.strip_prefix("d45/") {
-            Some(r) => r.split('|').next().unwrap_or(&f.root_cause_key).to_string(),
-            None => f.root_cause_key.clone(),
-        };
-        groups.entry(key).or_default().push(f);
-    }
-    let mut kept: Vec<Finding> = Vec::new();
-    let mut truncated = 0usize;
-    for (_, mut bag) in groups {
-        bag.sort_by(|a, b| {
-            relay_only
-                .contains(&a.id)
-                .cmp(&relay_only.contains(&b.id))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        if bag.len() > D45_MAX_PER_PUBLISHER {
-            truncated += bag.len() - D45_MAX_PER_PUBLISHER;
-            bag.truncate(D45_MAX_PER_PUBLISHER);
-        }
-        kept.extend(bag);
-    }
-    kept.sort_by(|a, b| a.id.cmp(&b.id));
-    let emitted = kept.len();
+    findings.sort_by(|a, b| a.id.cmp(&b.id));
+    let emitted = findings.len();
     let mut stats = DetectorStats::new(DETECTOR, candidates, emitted);
     // Was computed and silently discarded — surface it so a capped publisher's
     // dropped-finding count is visible instead of vanishing. `add_skip` only
     // inserts when > 0, so this is additive: byte-identical output whenever no
     // publisher exceeds `D45_MAX_PER_PUBLISHER`.
-    stats.add_skip("outputCapped", truncated as u64);
+    stats.add_skip("outputCapped", truncated);
+    stats.add_skip(CONFIGURED_ONLY, skipped_configured_only);
     stats.add_cut("relayNodeCap", relay_caps);
     Ok(DetectorOutput {
-        findings: kept,
+        findings,
         stats,
         diagnostics: vec![],
         d1_cohort_index: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::also_writes;
+
+    /// By hand, because no workspace gives a "no" here: the publisher's cone follows the same
+    /// subscribers whose writes are reported.
+    #[test]
+    fn an_arms_write_makes_publisher_also_writes_unknown() {
+        assert_eq!(also_writes(false, false, "complete"), "no");
+        assert_eq!(also_writes(false, true, "complete"), "unknown");
+        assert_eq!(also_writes(false, false, "partial"), "unknown");
+        assert_eq!(also_writes(true, true, "partial"), "yes");
+    }
 }

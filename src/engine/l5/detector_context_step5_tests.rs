@@ -757,11 +757,11 @@ fn step6_t8_a_primary_witness_request_materializes_no_dependency_member() {
         all.contains_key(&inner),
         "precondition: the All composition gives Inner raw"
     );
-    let go_raw = raw.get(&go).expect("Go is a subject").materialize();
+    let go_raw = raw.code_only().materialized(&go);
     assert!(!go_raw.is_empty(), "Go inherits Inner's write");
     assert_eq!(
         Some(go_raw),
-        all.get(&go).map(|s| s.materialize()),
+        all.code_only().get(&go).map(|s| s.materialize()),
         "Go's raw equals the All run's"
     );
 }
@@ -873,12 +873,12 @@ fn t9_run(n: usize) -> T9Out {
     // edges in the order Wide, Db, and Wide calls every Ai.
     for id in callees.iter().chain([&wide]) {
         assert!(
-            !ctx.cone_derived.touches_physical_table(id),
+            !ctx.cone_derived.code_only().touches_physical_table(id),
             "precondition: {id} has no physical-table fact"
         );
     }
     assert!(
-        ctx.cone_derived.touches_physical_table(&db),
+        ctx.cone_derived.code_only().touches_physical_table(&db),
         "precondition: Db touches a physical table"
     );
     let s_out: Vec<&str> = ctx.graph.edges_by_from[&s]

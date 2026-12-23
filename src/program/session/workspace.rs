@@ -983,6 +983,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         background_starts,
         loaded_only_tables,
         platform_sites,
+        configured,
         expression_called,
     } = calls.parts();
     let platform_sites = platform_sites.sorted();
@@ -1028,6 +1029,8 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Seq("calls.background_starts", Box::new(starts)),
         Part::Text(Box::new(move |w| writeln!(w, "{loaded_only:?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{platform_sites:?}"))),
+        // ENG-762: BTreeMaps, ordered.
+        Part::Text(Box::new(move |w| writeln!(w, "{configured:?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{expression_called:?}"))),
         Part::Seq("events.graph.events", Box::new(&event_symbols[..])),
         Part::Seq("events.graph.edges", Box::new(&event_edges[..])),

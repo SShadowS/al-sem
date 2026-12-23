@@ -15,7 +15,7 @@
 //! functions no longer have a correct input: left in place they would keep
 //! compiling and silently return a DIRECT-ONLY view. They are **deleted**, not
 //! demoted. Their production consumers had already moved to the pooled
-//! [`ConeDerivedStore`] equivalents (`store.writes_tables_of(id)` and friends) in
+//! [`ConeDerivedStore`] equivalents (now `store.code_only().writes_tables_of(id)` and friends) in
 //! Task 2, and their semantics — sorted, deduped, unresolved-id and foreign-kind
 //! facts dropped, known-temp writes excluded from the physical set — are pinned by
 //! `l4::cone_derived`'s own fold tests.
@@ -131,26 +131,30 @@ pub fn reachable_coverage<'a>(s: &'a FullRoutineSummary, _kind: Option<&str>) ->
 /// `touches_db_of` over the derived substrate. (`touches_db_of` is
 /// `#[cfg(test)]`-only, so this cannot be an intra-doc link under a non-test
 /// build — see M-2 in the C1 Task 3 review.)
+///
+/// ENG-762: by CODE only, as its two siblings below. A caller for which `No` must hold for a
+/// configured dispatch too asks `code_and_arms().arms.conditional_flags_of` beside it (d1, d2,
+/// d34 and d35 do, for their `configuredOnly` counter).
 pub fn touches_db_derived(store: &ConeDerivedStore, s: &FullRoutineSummary) -> EffectPresence {
-    presence(store.touches_table(&s.routine_id), s)
+    presence(store.code_only().touches_table(&s.routine_id), s)
 }
 
 /// ⟨issue 100⟩ d2's pruning tri-state: like [`touches_db_derived`], but a
 /// known-temporary non-read fact does not count as present
-/// (`ConeDerivedStore::touches_physical_table`). An incomplete cone is still
+/// (`CodeCone::touches_physical_table`). An incomplete cone is still
 /// `Unknown`, so d2 still walks it. d1 keeps [`touches_db_derived`].
 pub fn touches_physical_table_derived(
     store: &ConeDerivedStore,
     s: &FullRoutineSummary,
 ) -> EffectPresence {
-    presence(store.touches_physical_table(&s.routine_id), s)
+    presence(store.code_only().touches_physical_table(&s.routine_id), s)
 }
 
 /// `may_commit` over the derived substrate. (`may_commit` is `#[cfg(test)]`-only,
 /// so this cannot be an intra-doc link under a non-test build — see M-2 in the
 /// C1 Task 3 review.)
 pub fn may_commit_derived(store: &ConeDerivedStore, s: &FullRoutineSummary) -> EffectPresence {
-    presence(store.may_commit_flag(&s.routine_id), s)
+    presence(store.code_only().may_commit_flag(&s.routine_id), s)
 }
 
 /// The shared tri-state arm: present ⇒ `Yes`; absent ⇒ `No` only when the
@@ -341,7 +345,7 @@ mod issue100_physical_table_bit_tests {
             "r".to_string(),
             summary("r", vec![f], vec![], Some(coverage("complete"))),
         );
-        cone_store_of(&m).flags_of("r")
+        cone_store_of(&m).code_only().flags_of("r")
     }
 
     #[test]
@@ -458,7 +462,7 @@ mod issue100_physical_table_bit_tests {
                 "{id}: derived vs raw"
             );
             assert_eq!(
-                store.touches_physical_table(id),
+                store.code_only().touches_physical_table(id),
                 raw == EffectPresence::Yes,
                 "{id}: store accessor vs raw"
             );

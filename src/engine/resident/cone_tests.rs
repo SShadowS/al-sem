@@ -28,8 +28,8 @@ fn fold_text(
     let mut out = String::new();
     let cov: BTreeMap<&String, _> = caps.coverage.iter().collect();
     writeln!(out, "coverage {cov:?}").unwrap();
-    let d = &caps.derived;
-    for id in d.row_ids() {
+    let d = caps.derived.code_only();
+    for id in caps.derived.row_ids() {
         writeln!(
             out,
             "derived {id} flags={} writes={:?} phys={:?} ops={:?} reads={:?} events={:?}",
@@ -45,7 +45,7 @@ fn fold_text(
     let mut keys: Vec<&str> = raw.keys().collect();
     keys.sort_unstable();
     for k in keys {
-        let facts = raw.get(k).expect("a listed subject").materialize();
+        let facts = raw.code_only().materialized(k);
         writeln!(out, "raw {k} {facts:?}").unwrap();
     }
     out
@@ -94,7 +94,7 @@ fn fold_and_cold(rev: &Revision) -> (String, String, ConeReport) {
         + &raws_text(&|scope| {
             let mut out = String::new();
             for k in scope {
-                if let Some(facts) = raw.get(k) {
+                if let Some(facts) = raw.code_only().get(k) {
                     writeln!(out, "raw {k} {:?}", facts.materialize()).unwrap();
                 }
             }
@@ -109,7 +109,7 @@ fn fold_text_raw(raw: &crate::engine::l4::inherited_facts::InheritedFacts) -> St
     let mut keys: Vec<&str> = raw.keys().collect();
     keys.sort_unstable();
     for k in keys {
-        let facts = raw.get(k).expect("a listed subject").materialize();
+        let facts = raw.code_only().materialized(k);
         writeln!(out, "raw {k} {facts:?}").unwrap();
     }
     out

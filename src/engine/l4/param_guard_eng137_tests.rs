@@ -310,7 +310,8 @@ fn cone_reads_a_targetless_non_builtin_site_as_unknown() {
     assert_preconditions(&m);
     let owned = build_detector_context(&m, substrate::SUMMARIES);
     let ctx = owned.ctx();
-    let writes = |root: &str| ctx.cone_derived.writes_tables_of(&routine_id(&m, root));
+    let code = ctx.cone_derived.code_only();
+    let writes = |root: &str| code.writes_tables_of(&routine_id(&m, root));
     assert!(
         writes("RootI").contains(&table_id(&m, "SC Log I")),
         "interface shape: RootI's cone writes SC Log I"
@@ -764,12 +765,14 @@ fn cross_app_dependency_frame_keeps_its_builtin_guard() {
     let customer = table_id(m, "Customer");
     assert!(
         ctx.cone_derived
+            .code_only()
             .writes_tables_of(&check.id)
             .contains(&customer),
         "precondition: Check itself writes Customer"
     );
     assert!(
         !ctx.cone_derived
+            .code_only()
             .writes_tables_of(&routine_id(m, "Go"))
             .contains(&customer),
         "cone: Go's false prunes Check's Customer insert"

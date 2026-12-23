@@ -18,7 +18,7 @@
 //!
 //! A parameter is USABLE as a guard only when its value is the caller's
 //! argument for the whole body: a by-value `Boolean`, never an assignment
-//! target, and never passed to a `var` parameter (or to a callee whose
+//! target, never a loop variable, and never passed to a `var` parameter (or to a callee whose
 //! parameters are not known). Guards come from `if` nodes whose
 //! `condition_guard` names a usable parameter (`P`, `not P`, `P = false`), from
 //! the simple guards among the operands of an `and` chain (they guard the THEN
@@ -29,7 +29,9 @@
 use al_syntax::IdentifierFoldExt;
 use std::collections::HashMap;
 
-use crate::program::body::features::{JunctionGuards, PCFNNode, PCallSite, PConditionGuard};
+use crate::program::body::features::{
+    JunctionGuards, PCFNNode, PCallSite, PConditionGuard, ValueFact,
+};
 use crate::program::model::workspace::ModelRoutine;
 
 /// `(parameter index, required value)` in one routine's frame.
@@ -90,6 +92,23 @@ pub(crate) fn passes_param_unsafely(
     })
 }
 
+/// The loop variables of `for` / `foreach` statements in `node`'s subtree: written by the
+/// statement, with no assignment row.
+pub(crate) fn loop_vars(node: &PCFNNode, out: &mut Vec<String>) {
+    if let Some(ValueFact::LoopVar(v)) = node.value_fact() {
+        out.push(v.clone());
+    }
+    for c in node
+        .condition_leaves
+        .iter()
+        .chain(&node.children)
+        .chain(&node.else_children)
+        .flatten()
+    {
+        loop_vars(c, out);
+    }
+}
+
 /// The guard frame of `r`. `passes_by_value(callsite_id, argument_index)` says
 /// whether the call passes that argument to a by-value parameter of a known
 /// callee. `None` when the routine has no usable guard parameter.
@@ -107,6 +126,10 @@ pub(crate) fn frame_guards(
     if crate::program::body::features::names_opaque(r.statement_tree.as_deref(), r.body_available) {
         return None;
     }
+    let mut loops = Vec::new();
+    if let Some(tree) = &r.statement_tree {
+        loop_vars(tree, &mut loops);
+    }
     let mut usable: Vec<(String, u32)> = Vec::new();
     for p in &r.parameters {
         if p.is_var || !p.type_text.trim().eq_fold_identifier("boolean") {
@@ -115,7 +138,9 @@ pub(crate) fn frame_guards(
         let name = p.name.trim().trim_matches('"');
         if r.var_assignments
             .iter()
-            .any(|a| a.lhs_name.trim().trim_matches('"').eq_fold_identifier(name))
+            .map(|a| a.lhs_name.trim().trim_matches('"'))
+            .chain(loops.iter().map(String::as_str))
+            .any(|written| written.eq_fold_identifier(name))
         {
             continue;
         }

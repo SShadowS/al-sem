@@ -3,6 +3,9 @@
 //! check is #220's).
 
 use crate::engine::gate::cbor::CborValue;
+use crate::engine::l5::snapshot_full::{
+    SNAPSHOT_SCHEMA_OLDEST, SNAPSHOT_SCHEMA_VERSION, snapshot_tells_configured,
+};
 use crate::program::model::role::Role;
 
 use super::{CoveragePolicy, DiffDiagnostic, get_array, get_str};
@@ -24,6 +27,12 @@ fn schema_version(snap: &CborValue) -> Option<i64> {
     }
 }
 
+/// Whether `snap` marks what only a configured dispatch reaches (ENG-762). False for a
+/// version 5 file, whose rows do not tell: never "none of them".
+pub(super) fn tells_configured(snap: &CborValue) -> bool {
+    schema_version(snap).is_some_and(snapshot_tells_configured)
+}
+
 /// The primary app guid: the `apps[]` row whose `role` is `primary`, never
 /// `apps[0]` (#220 D5.4), if any.
 fn primary_app_id(snap: &CborValue) -> Option<String> {
@@ -42,10 +51,14 @@ pub fn run_preflight(
     let mut diagnostics: Vec<DiffDiagnostic> = Vec::new();
     let mut fatal = false;
 
-    // Schema version mismatch — always fatal.
+    // Schema version mismatch — fatal, unless this build reads both versions (ENG-762: 5 and
+    // 6 hold the same rows, 6 marks what only a configured dispatch reaches).
     let old_sv = schema_version(old_snap);
     let new_sv = schema_version(new_snap);
-    if old_sv != new_sv {
+    let readable = |v: Option<i64>| {
+        v.is_some_and(|v| (SNAPSHOT_SCHEMA_OLDEST..=SNAPSHOT_SCHEMA_VERSION).contains(&v))
+    };
+    if old_sv != new_sv && !(readable(old_sv) && readable(new_sv)) {
         diagnostics.push(DiffDiagnostic {
             kind: "schema-version-mismatch".into(),
             fields: vec![

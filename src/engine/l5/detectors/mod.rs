@@ -3197,8 +3197,7 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             requires: substrate::SUMMARIES,
         },
         // d44: OPT-IN (ENG-757, event-multi-subscriber-overlap): over 30 % false positives in its
-        // triage, until the engine reads the guards behind them (ENG-972) and tells configured
-        // workflows apart (ENG-762).
+        // triage, until the engine reads the guards behind them (ENG-972).
         Detector {
             name: d44::DETECTOR.to_string(),
             run: d44::detect_d44,
@@ -3243,7 +3242,7 @@ mod tests {
         // (3) the opt-in set is exactly the owner-decided 15, plus d68/d69 (ENG-719), d70
         // (ENG-718) and d66 (ENG-741), opt-in until their CDO/DO triage, and d10-key-unknown
         // (ENG-833) and d10-writes-unseen (ENG-871), opt-in until ENG-834 and ENG-793, d43
-        // (ENG-746, owner decision 2026-12-22), and d44 (ENG-757), opt-in until ENG-972 and ENG-762.
+        // (ENG-746, owner decision 2026-12-22), and d44 (ENG-757), opt-in until ENG-972.
         let expected_opt_in = [
             "d40-transitive-load-missing",
             "d46-commit-in-lifecycle",

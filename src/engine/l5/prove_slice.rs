@@ -54,7 +54,7 @@ use crate::program::body::rules::{MessageSource, RuleKind};
 use crate::program::body::site_guards::{GuardArm, GuardKind};
 use crate::program::model::workspace::{Model, ModelRoutine};
 use al_syntax::IdentifierFoldExt;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The most enclosing conditions shown per site on a route (design §9.4).
 pub const GUARDS_PER_SITE: usize = 2;
@@ -520,6 +520,11 @@ pub struct CaughtSite {
     pub file: Option<String>,
     pub line: Option<u32>,
     pub(crate) at: TrapAt,
+    /// The site's id.
+    site: String,
+    /// ENG-762: caught on every code route, but not on the slice over every edge
+    /// ([`SliceOut::uncut`]).
+    pub escapes_by_arm: bool,
 }
 
 /// One site's enumerated routes (agent-tasks E2, design §11): shortest
@@ -547,8 +552,9 @@ pub struct SliceOut {
     /// then by place.
     pub sites: Vec<SliceSite>,
     /// Sites whose routine the root reaches, but in no state where the site
-    /// can run under literal arguments: not listed.
-    pub literal_dead: usize,
+    /// can run under literal arguments: `(effect type, operation id, owner)`, not listed.
+    /// Beside [`Self::uncut`]'s walk, only those it never runs either.
+    pub literal_dead: BTreeSet<(&'static str, String, String)>,
     /// `writes-table`: writes the root reaches on a temporary record (not
     /// table writes).
     pub temporary: usize,
@@ -569,6 +575,34 @@ pub struct SliceOut {
     /// ENG-165: the `commit-between` answer, when the request asked it
     /// (`sites` is then empty).
     pub between: Option<Box<crate::engine::l5::commit_between::BetweenOut>>,
+    /// ENG-762 (F3): the same slice over every edge, configured ones included, when this
+    /// one's sites are code and found no match: prove's `no` stands only if that slice's
+    /// answer is `no` too (`prove::over_arms`). Not serialized.
+    pub uncut: Option<Box<SliceOut>>,
+    /// ENG-762: the sites of the slice over every edge that this one does not reach, whatever
+    /// this one found; for `commit-between`, the commits between A and B.
+    pub arm_sites: Vec<ArmSite>,
+    /// ENG-762: a search over every edge hit its cap: which more sites an arm reaches is not
+    /// known.
+    pub arms_cut_short: bool,
+    /// ENG-762: those of [`Self::literal_dead`] an arm runs if a subscriber that is not loaded
+    /// changes a value.
+    pub dead_unless_subscribed: usize,
+}
+
+/// One of [`SliceOut::arm_sites`].
+#[derive(Debug, Clone)]
+pub struct ArmSite {
+    pub file: Option<String>,
+    /// 0-based.
+    pub line: Option<u32>,
+    /// It matches the filter; else whether it does is not decided.
+    pub matches: bool,
+    /// In workspace code: named; a dependency's is counted.
+    pub workspace: bool,
+    /// Code does not reach it; `false`: that is not decided (it holds only if no subscriber that
+    /// is not loaded changes a value).
+    pub only: bool,
 }
 
 impl SliceOut {
@@ -923,12 +957,224 @@ pub(crate) fn route_sites<'a>(
 /// The slice of `root` over `tree` for `req` (module doc). `cancel` stops a
 /// route enumeration (`--routes` above 1) and the state graph it reads; E1's
 /// one route is read off the search tree, which is not cancelled.
+///
+/// ENG-762 (F3): its sites and routes are code. Where that leaves room for a `no` and `root`
+/// may cross a configured dispatch, [`SliceOut::uncut`] is the same slice over every edge.
 pub(crate) fn compute_slice(
     tree: &CapabilitySnapshot,
     model: &Model,
     root: &str,
     req: &SliceRequest,
     cancel: &dyn Fn() -> bool,
+) -> SliceOut {
+    let code = LiteralReach::code_only(tree, model);
+    let mut out = slice_over(&code, tree, model, root, req, cancel, true);
+    let found = match &out.between {
+        Some(b) => b.refused.is_some() || !b.between.is_empty(),
+        None => out.matching().next().is_some(),
+    };
+    // Judged on every edge too, also beside a code match: what is caught by code, and the
+    // sites code does not reach.
+    if crate::engine::l5::digest_cli::crosses_configured(tree, root) {
+        let every = code.beside(tree, false);
+        let uncut = slice_over(&every, tree, model, root, req, cancel, false);
+        // A commit code runs, but not between A and B, may still be there in the open world.
+        let open = || code.open_world_sites(root, req.between.is_none());
+        add_arms(&mut out, &uncut, open, || {
+            every.open_world_sites(root, true)
+        });
+        if !found {
+            out.uncut = Some(Box::new(uncut));
+        }
+    }
+    out
+}
+
+/// Sites `(owner, site)` ([`LiteralReach::open_world_sites`]); `None`: a search hit its cap.
+type OpenSites<'a> = Option<HashSet<(&'a str, &'a str)>>;
+
+/// What the same slice over every edge, `uncut`, adds to `code`'s. `open`: the sites code may
+/// run after all, `open_uncut`: those the walk over every edge may, each if a subscriber that is
+/// not loaded changes a value.
+fn add_arms<'a>(
+    code: &mut SliceOut,
+    uncut: &SliceOut,
+    open: impl FnOnce() -> OpenSites<'a>,
+    open_uncut: impl FnOnce() -> OpenSites<'a>,
+) {
+    let open = std::cell::LazyCell::new(open);
+    // A stopped search lists no caught site: that is no escape.
+    for c in &mut code.caught {
+        c.escapes_by_arm = uncut.complete && !uncut.caught.iter().any(|u| u.site == c.site);
+    }
+    // `commit-between` is always `complete`: its searches name their stops as blockers.
+    let stops = ["route-graph-stopped", "cone-walk-capped", "route-cap"];
+    let between = uncut.between.as_deref();
+    code.arms_cut_short =
+        !uncut.complete || between.is_some_and(|b| b.blockers.iter().any(|b| stops.contains(&b.0)));
+    code.literal_dead
+        .retain(|site| uncut.complete && uncut.literal_dead.contains(site));
+    if !code.literal_dead.is_empty() {
+        if let Some(by_arm) = open_uncut() {
+            let has = |sites: &HashSet<(&str, &str)>, (_, id, owner): &(_, String, String)| {
+                sites.contains(&(owner.as_str(), id.as_str()))
+            };
+            let by_code = |site: &_| (*open).as_ref().is_some_and(|open| has(open, site));
+            code.dead_unless_subscribed = (code.literal_dead.iter())
+                .filter(|site| has(&by_arm, site) && !by_code(site))
+                .count();
+        } else {
+            code.arms_cut_short = true;
+            code.literal_dead.clear();
+        }
+    }
+    code.arm_sites = arm_sites(code, uncut, || (*open).as_ref());
+}
+
+/// [`SliceOut::arm_sites`] of `code` ([`add_arms`]).
+fn arm_sites<'o, 'a: 'o>(
+    code: &SliceOut,
+    uncut: &SliceOut,
+    open: impl Fn() -> Option<&'o HashSet<(&'a str, &'a str)>>,
+) -> Vec<ArmSite> {
+    let only = |at: &dyn Fn(&(&str, &str)) -> bool| open().is_some_and(|open| !open.iter().any(at));
+    let place = |file: &Option<String>, line: Option<u32>, matches: bool, only: bool| ArmSite {
+        workspace: file.as_deref().is_some_and(|f| f.starts_with("ws:")),
+        file: file.clone(),
+        line,
+        matches,
+        only,
+    };
+    if let (Some(c), Some(u)) = (&code.between, &uncut.between) {
+        let known: HashSet<&str> = c.between.iter().map(|r| r.op_id.as_str()).collect();
+        return u
+            .between
+            .iter()
+            .filter(|r| !known.contains(r.op_id.as_str()))
+            .map(|r| place(&r.file, r.line, true, only(&|(_, site)| *site == r.op_id)))
+            .collect();
+    }
+    // A capped code search reached no site it could name: nothing is known to be the arms' own.
+    if !code.complete {
+        return Vec::new();
+    }
+    let known: HashSet<(&str, &str, &str)> = code
+        .sites
+        .iter()
+        .map(|s| (s.effect_type, s.op_id.as_str(), s.owner.as_str()))
+        .collect();
+    let caught: HashSet<&str> = code.caught.iter().map(|c| c.site.as_str()).collect();
+    uncut
+        .sites
+        .iter()
+        .filter(|s| {
+            !known.contains(&(s.effect_type, s.op_id.as_str(), s.owner.as_str()))
+                && !caught.contains(s.op_id.as_str())
+        })
+        .filter_map(|s| {
+            let matches = match s.outcome {
+                Outcome::Match { .. } => true,
+                Outcome::Undecided(_) => false,
+                _ => return None,
+            };
+            let only = only(&|at| *at == (s.owner.as_str(), s.op_id.as_str()));
+            Some(place(&s.file, s.line, matches, only))
+        })
+        .collect()
+}
+
+/// The lines that name [`SliceOut::arm_sites`]: those code does not reach, and those where that
+/// is not decided. None without one.
+fn arm_sites_lines(slice: &SliceOut) -> Vec<String> {
+    use crate::engine::l5::routine_rollup::ONLY_CONFIGURED;
+    let maybe = "through a configured workflow, maybe in code too (not decided)";
+    let mut lines: Vec<String> = [(true, ONLY_CONFIGURED), (false, maybe)]
+        .into_iter()
+        .filter_map(|(only, how)| {
+            let sites: Vec<&ArmSite> = (slice.arm_sites.iter())
+                .filter(|s| s.only == only)
+                .collect();
+            (!sites.is_empty()).then(|| format!("  also {how}: {}", places_text(&sites)))
+        })
+        .collect();
+    if slice.arms_cut_short {
+        let more = if lines.is_empty() { "" } else { "more " };
+        lines.push(format!(
+            "  {more}{ONLY_CONFIGURED}: not known (the search stopped at its limit)"
+        ));
+    }
+    lines
+}
+
+/// The workspace's places by name, the rest by count.
+fn places_text(sites: &[&ArmSite]) -> String {
+    use crate::engine::l5::routine_rollup::plural;
+    let (named, rest): (Vec<&ArmSite>, Vec<&ArmSite>) =
+        sites.iter().partition(|s| s.matches && s.workspace);
+    let may = rest.iter().filter(|s| !s.matches).count();
+    let mut parts = Vec::new();
+    if !named.is_empty() {
+        let at: Vec<String> = named
+            .iter()
+            .map(|s| location(s.file.as_deref(), s.line))
+            .collect();
+        parts.push(at.join(", "));
+    }
+    if rest.len() > may {
+        parts.push(format!(
+            "{} in other apps, not listed",
+            plural(rest.len() - may, "place", "places")
+        ));
+    }
+    if may > 0 {
+        parts.push(format!(
+            "{} that may match (not decided)",
+            plural(may, "site", "sites")
+        ));
+    }
+    parts.join("; ")
+}
+
+/// `armSites`: the lines' facts; `None` without one.
+fn arm_sites_value(slice: &SliceOut) -> Option<serde_json::Value> {
+    if slice.arm_sites.is_empty() && !slice.arms_cut_short {
+        return None;
+    }
+    let facts = |only: bool| {
+        let sites = || slice.arm_sites.iter().filter(move |s| s.only == only);
+        let count = |workspace| sites().filter(move |s| s.matches && s.workspace == workspace);
+        serde_json::json!({
+            "places": count(true)
+                .map(|s| serde_json::json!({
+                    "file": s.file,
+                    "line": s.line.map(crate::engine::line_base::shown),
+                }))
+                .collect::<Vec<_>>(),
+            "placesInOtherAppsNotListed": count(false).count(),
+            "mayMatch": sites().filter(|s| !s.matches).count(),
+        })
+    };
+    let mut v = facts(true);
+    // Sites an arm reaches, where whether code does too is not decided.
+    if slice.arm_sites.iter().any(|s| !s.only) {
+        v["codeNotDecided"] = facts(false);
+    }
+    if slice.arms_cut_short {
+        v["known"] = false.into();
+        v["reason"] = "search-limit".into();
+    }
+    Some(v)
+}
+
+/// [`compute_slice`] over one walk, `reach`: code only (`code_only`), or every edge.
+fn slice_over<'a>(
+    reach: &LiteralReach<'a>,
+    tree: &'a CapabilitySnapshot,
+    model: &'a Model,
+    root: &str,
+    req: &SliceRequest,
+    cancel: &dyn Fn() -> bool,
+    code_only: bool,
 ) -> SliceOut {
     let _s = crate::engine::perf_trace::span("prove", "prove.slice");
     // The guard arms' cost (agent-tasks E1's measurement): every row's arms,
@@ -946,23 +1192,26 @@ pub(crate) fn compute_slice(
         crate::engine::perf_trace::counter_delta("prove.site_guard_arms", arms);
         crate::engine::perf_trace::counter_delta("prove.site_guard_bytes", bytes);
     }
-    let reach = LiteralReach::new(tree, model);
     let mut out = SliceOut {
         request: req.clone(),
         complete: false,
         sites: Vec::new(),
-        literal_dead: 0,
+        literal_dead: BTreeSet::new(),
         temporary: 0,
         caught: Vec::new(),
         caught_assumes_clean_entry: false,
         caught_assumes_normal_commit: false,
         not_raised: 0,
         between: None,
+        uncut: None,
+        arm_sites: Vec::new(),
+        arms_cut_short: false,
+        dead_unless_subscribed: 0,
     };
     if let Some(b) = &req.between {
         out.complete = true;
         out.between = Some(Box::new(crate::engine::l5::commit_between::compute(
-            tree, model, root, b, cancel,
+            reach, code_only, tree, model, root, b, cancel,
         )));
         return out;
     }
@@ -1019,7 +1268,7 @@ pub(crate) fn compute_slice(
     // B4/L16: a commit no route from the root runs normally is no commit
     // site, and one some route runs under `CommitBehavior::Error` is an
     // error site (the digest's rule, `commit_scope`).
-    let commit_scopes = crate::engine::l5::commit_scope::CbGraph::of_tree(tree);
+    let commit_scopes = crate::engine::l5::commit_scope::CbGraph::of_walk(tree, code_only);
     let commit_states = |owner: &str| -> u8 {
         commit_scopes
             .as_ref()
@@ -1118,7 +1367,9 @@ pub(crate) fn compute_slice(
         }
         let ops = vec![rec.terminal.id().to_string()];
         if reach.tree_witness(live, &ops).is_none() {
-            out.literal_dead += 1;
+            let id = rec.terminal.id().to_string();
+            out.literal_dead
+                .insert((rec.effect_type, id, rec.owner.to_string()));
             continue;
         }
         if matches!(rec.temp, TerminalTemp::Known(true)) {
@@ -1198,6 +1449,8 @@ pub(crate) fn compute_slice(
                 file: anchor.map(|a| a.source_unit_id.to_string()),
                 line: anchor.map(|a| a.start_line),
                 at: at.clone(),
+                site: rec.terminal.id().to_string(),
+                escapes_by_arm: false,
             });
             continue;
         }
@@ -1327,13 +1580,13 @@ pub(crate) fn compute_slice(
             (Some(TrapVerdict::SomeRoutes(_)), Some(sc)) => open_tree
                 .get_or_insert_with(|| reach.untrapped_tree(root, sc))
                 .as_ref()
-                .and_then(|u| group_paths.own_path(&reach, Some(u), &ops).ok()),
+                .and_then(|u| group_paths.own_path(reach, Some(u), &ops).ok()),
             _ => None,
         };
         sites[i].0.route_trap_free = open.is_some();
-        let route = match open.map_or_else(|| group_paths.own_path(&reach, Some(live), &ops), Ok) {
+        let route = match open.map_or_else(|| group_paths.own_path(reach, Some(live), &ops), Ok) {
             Ok(path) => {
-                let rs = route_sites(&reach, root, &path, (owner_row, anchor));
+                let rs = route_sites(reach, root, &path, (owner_row, anchor));
                 Ok(SliceRoute { path, sites: rs })
             }
             Err(n) => Err(n.reason),
@@ -1351,8 +1604,8 @@ pub(crate) fn compute_slice(
                 .routes
                 .iter()
                 .map(|steps| {
-                    let path = group_paths.path_of(&reach, steps, &ops[0]);
-                    let rs = route_sites(&reach, root, &path, (owner_row, anchor));
+                    let path = group_paths.path_of(reach, steps, &ops[0]);
+                    let rs = route_sites(reach, root, &path, (owner_row, anchor));
                     SliceRoute { path, sites: rs }
                 })
                 .collect();
@@ -1623,7 +1876,9 @@ pub fn human_lines(
 ) -> Vec<String> {
     use crate::engine::l5::routine_rollup::plural;
     if let Some(b) = &slice.between {
-        return b.human_lines(detail);
+        let mut lines = b.human_lines(detail);
+        lines.extend(arm_sites_lines(slice));
+        return lines;
     }
     let mut lines = Vec::new();
     if !slice.complete {
@@ -1632,6 +1887,7 @@ pub fn human_lines(
              state cap"
                 .to_string(),
         );
+        lines.extend(arm_sites_lines(slice));
         return lines;
     }
     let matching: Vec<&SliceSite> = slice.matching().collect();
@@ -1768,10 +2024,17 @@ pub fn human_lines(
             }
         ));
     }
-    if slice.literal_dead > 0 {
+    if !slice.literal_dead.is_empty() {
+        let unless = match slice.dead_unless_subscribed {
+            0 => String::new(),
+            n => format!(
+                " (a configured workflow may run {n} of them if a subscriber that is not loaded \
+                 changes a value)"
+            ),
+        };
         lines.push(format!(
-            "  ruled out: {} the literal arguments never run",
-            plural(slice.literal_dead, "site", "sites")
+            "  ruled out: {} the literal arguments never run{unless}",
+            plural(slice.literal_dead.len(), "site", "sites")
         ));
     }
     if slice.temporary > 0 {
@@ -1780,11 +2043,24 @@ pub fn human_lines(
             plural(slice.temporary, "write", "writes")
         ));
     }
-    if let Some(first) = slice.caught.first() {
+    lines.extend(arm_sites_lines(slice));
+    // ENG-762: what holds on code routes only is no "every route": a line of its own.
+    let (by_arm, caught): (Vec<&CaughtSite>, Vec<&CaughtSite>) =
+        slice.caught.iter().partition(|c| c.escapes_by_arm);
+    if let Some(first) = by_arm.first() {
+        lines.push(format!(
+            "  may escape {}: {} (first: {}, on every code route held by the {})",
+            crate::engine::l5::routine_rollup::ONLY_CONFIGURED,
+            plural(by_arm.len(), "error site", "error sites"),
+            location(first.file.as_deref(), first.line),
+            first.at.words()
+        ));
+    }
+    if let Some(first) = caught.first() {
         lines.push(format!(
             "  caught on every route by a trap: {} (first: {}, by the {}); not reachable as an \
              error of this routine",
-            plural(slice.caught.len(), "error site", "error sites"),
+            plural(caught.len(), "error site", "error sites"),
             location(first.file.as_deref(), first.line),
             first.at.words()
         ));
@@ -1969,7 +2245,11 @@ pub const UNDECIDED_LISTED: usize = 10;
 #[must_use]
 pub fn slice_value(slice: &SliceOut) -> serde_json::Value {
     if let Some(b) = &slice.between {
-        return b.to_value();
+        let mut v = b.to_value();
+        if let Some(sites) = arm_sites_value(slice) {
+            v["armSites"] = sites;
+        }
+        return v;
     }
     let undecided: Vec<serde_json::Value> = slice
         .undecided()
@@ -1986,18 +2266,22 @@ pub fn slice_value(slice: &SliceOut) -> serde_json::Value {
         .caught
         .iter()
         .map(|c| {
-            serde_json::json!({
+            let mut v = serde_json::json!({
                 "file": c.file,
                 "line": c.line.map(crate::engine::line_base::shown),
                 "trap": trap_at_value(&c.at),
-            })
+            });
+            if c.escapes_by_arm {
+                v["escapesThroughConfiguredDispatch"] = true.into();
+            }
+            v
         })
         .collect();
     let mut v = serde_json::json!({
         "complete": slice.complete,
         "reachableSites": slice.sites.len(),
         "matchingSites": slice.matching().count(),
-        "literalDead": slice.literal_dead,
+        "literalDead": slice.literal_dead.len(),
         "temporaryWrites": slice.temporary,
         "undecided": undecided,
         "label": STATIC_LABEL,
@@ -2009,6 +2293,13 @@ pub fn slice_value(slice: &SliceOut) -> serde_json::Value {
     // ENG-10 (additive): try calls' write-refusal errors not raised.
     if slice.not_raised > 0 {
         v["notRaised"] = slice.not_raised.into();
+    }
+    // ENG-762 (additive): present only when a configured dispatch reaches more sites.
+    if let Some(sites) = arm_sites_value(slice) {
+        v["armSites"] = sites;
+    }
+    if slice.dead_unless_subscribed > 0 {
+        v["literalDeadUnlessSubscribed"] = slice.dead_unless_subscribed.into();
     }
     v
 }

@@ -6,13 +6,14 @@
 //! category / kind / id afterward — but each pass's internal id-sort is kept for
 //! byte-faithful ordering of equal-rank findings).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::{IndexMap, IndexSet};
 
 use crate::engine::gate::cbor::CborValue;
 use crate::engine::ids::PARAMETER_EVENT_ATTRIBUTES;
 use crate::engine::l4::cone_derived::write_op_bit;
+use crate::program::impact_graph::configured_dispatch::CONDITION;
 
 use super::fingerprint::{DiffCategory, DiffKind, compute_diff_fingerprint};
 use super::indexes::DiffIndexes;
@@ -940,11 +941,13 @@ pub fn diff_events(indexes: &DiffIndexes) -> Vec<DiffFinding> {
             old_subs_by_event.get(key),
             &indexes.old_capability_facts_by_subject,
             |r| indexes.normalize_old(r),
+            indexes,
         );
         let new_writes = writes_of(
             new_subs_by_event.get(key),
             &indexes.new_capability_facts_by_subject,
             str::to_string,
+            indexes,
         );
         let mut split = key.splitn(2, "::");
         let publisher_object = split.next().unwrap_or("");
@@ -958,12 +961,24 @@ pub fn diff_events(indexes: &DiffIndexes) -> Vec<DiffFinding> {
             continue;
         };
         let subject = subject.as_str();
+        let induced = |kind: DiffKind, arm: bool| {
+            let mut d = vec![
+                ("kind".into(), CborValue::Text(kind.as_str().into())),
+                (
+                    "publisherObject".into(),
+                    CborValue::Text(publisher_object.into()),
+                ),
+                ("eventName".into(), CborValue::Text(event_name.into())),
+            ];
+            push_condition(&mut d, arm);
+            d
+        };
 
         // gained: new not in old.
         for (table, ops) in &new_writes {
             let old_ops = old_writes.get(table);
-            for op in ops {
-                if old_ops.map(|s| s.contains(op)).unwrap_or(false) {
+            for (op, &arm) in ops {
+                if old_ops.is_some_and(|s| s.contains_key(op)) {
                     continue;
                 }
                 let kind = DiffKind::EventSubscriberInducedCapabilityGained;
@@ -973,14 +988,7 @@ pub fn diff_events(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                     event_severity(kind),
                     subject,
                     &sk,
-                    vec![
-                        ("kind".into(), CborValue::Text(kind.as_str().into())),
-                        (
-                            "publisherObject".into(),
-                            CborValue::Text(publisher_object.into()),
-                        ),
-                        ("eventName".into(), CborValue::Text(event_name.into())),
-                    ],
+                    induced(kind, arm),
                     indexes,
                 ));
             }
@@ -988,8 +996,8 @@ pub fn diff_events(indexes: &DiffIndexes) -> Vec<DiffFinding> {
         // lost: old not in new.
         for (table, ops) in &old_writes {
             let new_ops = new_writes.get(table);
-            for op in ops {
-                if new_ops.map(|s| s.contains(op)).unwrap_or(false) {
+            for (op, &arm) in ops {
+                if new_ops.is_some_and(|s| s.contains_key(op)) {
                     continue;
                 }
                 let kind = DiffKind::EventSubscriberInducedCapabilityLost;
@@ -999,14 +1007,7 @@ pub fn diff_events(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                     event_severity(kind),
                     subject,
                     &sk,
-                    vec![
-                        ("kind".into(), CborValue::Text(kind.as_str().into())),
-                        (
-                            "publisherObject".into(),
-                            CborValue::Text(publisher_object.into()),
-                        ),
-                        ("eventName".into(), CborValue::Text(event_name.into())),
-                    ],
+                    induced(kind, arm),
                     indexes,
                 ));
             }
@@ -1017,14 +1018,16 @@ pub fn diff_events(indexes: &DiffIndexes) -> Vec<DiffFinding> {
     out
 }
 
-/// tableId → ordered set of write ops over a subscriber set's capability facts.
+/// tableId → ordered write ops over a subscriber set's capability facts, each with whether
+/// only a configured dispatch reaches it (ENG-762).
 /// `key_of` maps a declaration's `routine` to the key `cap_map` uses.
 fn writes_of(
     subs: Option<&Vec<&CborValue>>,
     cap_map: &IndexMap<String, Vec<&CborValue>>,
     key_of: impl Fn(&str) -> String,
-) -> IndexMap<String, BTreeSet<String>> {
-    let mut m: IndexMap<String, BTreeSet<String>> = IndexMap::new();
+    indexes: &DiffIndexes,
+) -> IndexMap<String, BTreeMap<String, bool>> {
+    let mut m: IndexMap<String, BTreeMap<String, bool>> = IndexMap::new();
     let Some(subs) = subs else {
         return m;
     };
@@ -1044,7 +1047,10 @@ fn writes_of(
             let Some(rid) = get_str(f, "resourceId") else {
                 continue;
             };
-            m.entry(rid.to_string()).or_default().insert(op.to_string());
+            *m.entry(rid.to_string())
+                .or_default()
+                .entry(op.to_string())
+                .or_insert(true) &= indexes.only_configured(f);
         }
     }
     m
@@ -1078,9 +1084,39 @@ fn capability_severity(kind: DiffKind) -> Severity {
         | DiffKind::CapabilityGainedFile
         | DiffKind::CapabilityGainedEventPublish
         | DiffKind::CapabilityLost => Severity::Medium,
-        DiffKind::CapabilityLostUnderCoverage => Severity::Low,
+        DiffKind::CapabilityLostUnderCoverage
+        | DiffKind::CapabilityMovedToConfiguredDispatch
+        | DiffKind::CapabilityMovedToCode => Severity::Low,
         _ => Severity::Medium,
     }
+}
+
+/// ENG-762: the details entry of an effect or a permission that is there only through a
+/// configured dispatch, last (`format::configured_note` words it).
+fn push_condition(details: &mut Vec<(String, CborValue)>, only_configured: bool) {
+    if only_configured {
+        details.push(("condition".into(), CborValue::Text(CONDITION.into())));
+    }
+}
+
+/// One side's facts of a subject by [`cap_fact_key`]: the last fact of each key, and whether
+/// every fact of the key is there only through a configured dispatch.
+fn caps_by_key<'a>(
+    facts: Option<&Vec<&'a CborValue>>,
+    indexes: &DiffIndexes,
+) -> IndexMap<String, (&'a CborValue, bool)> {
+    let mut by_key: IndexMap<String, (&'a CborValue, bool)> = IndexMap::new();
+    for &f in facts.into_iter().flatten() {
+        let arm = indexes.only_configured(f);
+        by_key
+            .entry(cap_fact_key(f))
+            .and_modify(|(last, all)| {
+                *last = f;
+                *all &= arm;
+            })
+            .or_insert((f, arm));
+    }
+    by_key
 }
 
 /// The "gained" kind for a new capability fact, or None when it's not a tracked
@@ -1165,38 +1201,33 @@ pub fn diff_capabilities(indexes: &DiffIndexes) -> Vec<DiffFinding> {
     }
 
     for subject in &all_subjects {
-        let empty: Vec<&CborValue> = Vec::new();
-        let old_facts = indexes
-            .old_capability_facts_by_subject
-            .get(subject)
-            .unwrap_or(&empty);
-        let new_facts = indexes
-            .new_capability_facts_by_subject
-            .get(subject)
-            .unwrap_or(&empty);
-        let mut old_by_key: IndexMap<String, &CborValue> = IndexMap::new();
-        let mut new_by_key: IndexMap<String, &CborValue> = IndexMap::new();
-        for f in old_facts {
-            old_by_key.insert(cap_fact_key(f), f);
-        }
-        for f in new_facts {
-            new_by_key.insert(cap_fact_key(f), f);
-        }
+        let old_by_key = caps_by_key(
+            indexes.old_capability_facts_by_subject.get(subject),
+            indexes,
+        );
+        let new_by_key = caps_by_key(
+            indexes.new_capability_facts_by_subject.get(subject),
+            indexes,
+        );
 
-        // Gains.
-        for (key, fact) in &new_by_key {
-            if old_by_key.contains_key(key) {
-                continue;
-            }
-            let Some(gain_kind) = gained_kind_for(fact) else {
-                continue;
+        // Gains, and the effects both sides have that changed side (ENG-762).
+        for (key, &(fact, arm)) in &new_by_key {
+            let kind = match old_by_key.get(key) {
+                Some(&(_, old_arm)) if old_arm == arm => continue,
+                Some(_) if arm => DiffKind::CapabilityMovedToConfiguredDispatch,
+                Some(_) => DiffKind::CapabilityMovedToCode,
+                None => match gained_kind_for(fact) {
+                    Some(gain) => gain,
+                    None => continue,
+                },
             };
             let mut details = cap_details(fact);
-            details[0] = ("kind".into(), CborValue::Text(gain_kind.as_str().into()));
+            details[0] = ("kind".into(), CborValue::Text(kind.as_str().into()));
+            push_condition(&mut details, arm && !old_by_key.contains_key(key));
             out.push(make_finding(
                 DiffCategory::Capabilities,
-                gain_kind,
-                capability_severity(gain_kind),
+                kind,
+                capability_severity(kind),
                 subject,
                 Some(key),
                 vec![subject.clone()],
@@ -1206,13 +1237,14 @@ pub fn diff_capabilities(indexes: &DiffIndexes) -> Vec<DiffFinding> {
         }
 
         // Losses → provisional CapabilityLost.
-        for (key, fact) in &old_by_key {
+        for (key, &(fact, arm)) in &old_by_key {
             if new_by_key.contains_key(key) {
                 continue;
             }
             let kind = DiffKind::CapabilityLost;
             let mut details = cap_details(fact);
             details[0] = ("kind".into(), CborValue::Text(kind.as_str().into()));
+            push_condition(&mut details, arm);
             out.push(make_finding(
                 DiffCategory::Capabilities,
                 kind,
@@ -1255,53 +1287,65 @@ fn rights_of(fact: &CborValue) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn is_expansion(old_rights: &[String], new_rights: &[String]) -> bool {
-    let old_set: BTreeSet<&String> = old_rights.iter().collect();
-    let new_set: BTreeSet<&String> = new_rights.iter().collect();
-    if new_set.len() <= old_set.len() {
-        return false;
-    }
-    old_set.iter().all(|r| new_set.contains(*r))
-}
+/// The rights one side needs on a target (a snapshot has one row per right), each with whether
+/// only a configured dispatch needs it (ENG-762).
+type Rights = BTreeMap<String, bool>;
 
-fn is_contraction(old_rights: &[String], new_rights: &[String]) -> bool {
-    let old_set: BTreeSet<&String> = old_rights.iter().collect();
-    let new_set: BTreeSet<&String> = new_rights.iter().collect();
-    if old_set.len() <= new_set.len() {
-        return false;
-    }
-    new_set.iter().all(|r| old_set.contains(*r))
+/// The rights of `to` that `from` does not have are there, and only a configured dispatch needs
+/// each of them.
+fn only_by_arm(to: &Rights, from: Option<&Rights>) -> bool {
+    let mut changed = to
+        .iter()
+        .filter(|(r, _)| from.is_none_or(|f| !f.contains_key(*r)))
+        .map(|(_, arm)| *arm)
+        .peekable();
+    changed.peek().is_some() && changed.all(|arm| arm)
 }
 
 fn perm_details(
     kind: DiffKind,
     target_kind: &str,
     target_id: &str,
-    old_rights: Option<&[String]>,
-    new_rights: Option<&[String]>,
+    old_rights: Option<&Rights>,
+    new_rights: Option<&Rights>,
+    only_configured: bool,
 ) -> Vec<(String, CborValue)> {
     let mut d = vec![
         ("kind".into(), CborValue::Text(kind.as_str().into())),
         ("targetKind".into(), CborValue::Text(target_kind.into())),
         ("targetId".into(), CborValue::Text(target_id.into())),
     ];
-    if let Some(o) = old_rights {
-        d.push((
-            "oldRights".into(),
-            CborValue::Array(o.iter().map(|s| CborValue::Text(s.clone())).collect()),
-        ));
+    for (key, rights) in [("oldRights", old_rights), ("newRights", new_rights)] {
+        if let Some(r) = rights {
+            d.push((
+                key.into(),
+                CborValue::Array(r.keys().map(|s| CborValue::Text(s.clone())).collect()),
+            ));
+        }
     }
-    if let Some(n) = new_rights {
-        d.push((
-            "newRights".into(),
-            CborValue::Array(n.iter().map(|s| CborValue::Text(s.clone())).collect()),
-        ));
-    }
+    push_condition(&mut d, only_configured);
     d
 }
 
-struct PermEntry {
-    rights: Vec<String>,
+/// One side's required rows of a subject, joined by `targetKind|target`.
+fn perms_by_target(
+    facts: Option<&Vec<&CborValue>>,
+    indexes: &DiffIndexes,
+) -> IndexMap<String, Rights> {
+    let mut by_target: IndexMap<String, Rights> = IndexMap::new();
+    for &f in facts.into_iter().flatten() {
+        if get_str(f, "kind") != Some("required") {
+            continue;
+        }
+        let tk = get_str(f, "targetKind").unwrap_or("");
+        let tid = get_str(f, "target").unwrap_or("");
+        let arm = indexes.only_configured(f);
+        let joined = by_target.entry(format!("{tk}|{tid}")).or_default();
+        for right in rights_of(f) {
+            *joined.entry(right).or_insert(true) &= arm;
+        }
+    }
+    by_target
 }
 
 pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
@@ -1316,52 +1360,17 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
     }
 
     for subject in &all_subjects {
-        let empty: Vec<&CborValue> = Vec::new();
-        let old_facts = indexes
-            .old_permissions_by_subject
-            .get(subject)
-            .unwrap_or(&empty);
-        let new_facts = indexes
-            .new_permissions_by_subject
-            .get(subject)
-            .unwrap_or(&empty);
-
-        let mut old_by_target: IndexMap<String, PermEntry> = IndexMap::new();
-        let mut new_by_target: IndexMap<String, PermEntry> = IndexMap::new();
-        for f in old_facts {
-            if get_str(f, "kind") != Some("required") {
-                continue;
-            }
-            let tk = get_str(f, "targetKind").unwrap_or("");
-            let tid = get_str(f, "target").unwrap_or("");
-            old_by_target.insert(
-                format!("{tk}|{tid}"),
-                PermEntry {
-                    rights: rights_of(f),
-                },
-            );
-        }
-        for f in new_facts {
-            if get_str(f, "kind") != Some("required") {
-                continue;
-            }
-            let tk = get_str(f, "targetKind").unwrap_or("");
-            let tid = get_str(f, "target").unwrap_or("");
-            new_by_target.insert(
-                format!("{tk}|{tid}"),
-                PermEntry {
-                    rights: rights_of(f),
-                },
-            );
-        }
+        let old_by_target =
+            perms_by_target(indexes.old_permissions_by_subject.get(subject), indexes);
+        let new_by_target =
+            perms_by_target(indexes.new_permissions_by_subject.get(subject), indexes);
 
         // Old targets — removals + rights changes.
-        for (key, old_entry) in &old_by_target {
+        for (key, old_rights) in &old_by_target {
             let sep = key.find('|').unwrap_or(0);
             let tk = &key[..sep];
             let tid = &key[sep + 1..];
-            let new_entry = new_by_target.get(key);
-            let Some(new_entry) = new_entry else {
+            let Some(new_rights) = new_by_target.get(key) else {
                 out.push(make_finding(
                     DiffCategory::Permissions,
                     DiffKind::PermissionTargetRemoved,
@@ -1373,8 +1382,9 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                         DiffKind::PermissionTargetRemoved,
                         tk,
                         tid,
-                        Some(&old_entry.rights),
+                        Some(old_rights),
                         None,
+                        only_by_arm(old_rights, None),
                     ),
                     indexes,
                 ));
@@ -1382,19 +1392,22 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
             };
 
             // identical sets → skip.
-            let old_set: BTreeSet<&String> = old_entry.rights.iter().collect();
-            let new_set: BTreeSet<&String> = new_entry.rights.iter().collect();
-            if old_set == new_set {
+            if old_rights.keys().eq(new_rights.keys()) {
                 continue;
             }
 
-            let kind = if is_expansion(&old_entry.rights, &new_entry.rights) {
-                DiffKind::PermissionRightsExpanded
-            } else if is_contraction(&old_entry.rights, &new_entry.rights) {
-                DiffKind::PermissionRightsContracted
+            // Any right gained is an expansion, also beside a lost one.
+            let gained = new_rights.keys().any(|r| !old_rights.contains_key(r));
+            let (kind, only_configured) = if gained {
+                (
+                    DiffKind::PermissionRightsExpanded,
+                    only_by_arm(new_rights, Some(old_rights)),
+                )
             } else {
-                // mixed → treated as expansion.
-                DiffKind::PermissionRightsExpanded
+                (
+                    DiffKind::PermissionRightsContracted,
+                    only_by_arm(old_rights, Some(new_rights)),
+                )
             };
             out.push(make_finding(
                 DiffCategory::Permissions,
@@ -1407,15 +1420,16 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                     kind,
                     tk,
                     tid,
-                    Some(&old_entry.rights),
-                    Some(&new_entry.rights),
+                    Some(old_rights),
+                    Some(new_rights),
+                    only_configured,
                 ),
                 indexes,
             ));
         }
 
         // New targets — additions.
-        for (key, new_entry) in &new_by_target {
+        for (key, new_rights) in &new_by_target {
             if old_by_target.contains_key(key) {
                 continue;
             }
@@ -1434,7 +1448,8 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                     tk,
                     tid,
                     None,
-                    Some(&new_entry.rights),
+                    Some(new_rights),
+                    only_by_arm(new_rights, None),
                 ),
                 indexes,
             ));

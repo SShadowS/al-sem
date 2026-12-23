@@ -25,6 +25,18 @@ pub fn table_op_right(op: &str) -> Option<&'static str> {
     }
 }
 
+/// [`table_op_right`] of a digest effect type (`DB_READ`, `DB_INSERT`, ...).
+#[must_use]
+pub fn effect_type_right(effect_type: &str) -> Option<&'static str> {
+    table_op_right(match effect_type {
+        "DB_READ" => "read",
+        "DB_INSERT" => "insert",
+        "DB_MODIFY" => "modify",
+        "DB_DELETE" => "delete",
+        _ => return None,
+    })
+}
+
 /// `rights` with `right` added once, kept in AL's order (`RIMD`).
 #[must_use]
 pub fn with_right(rights: &str, right: &str) -> String {

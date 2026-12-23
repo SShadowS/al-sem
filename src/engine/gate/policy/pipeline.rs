@@ -420,7 +420,8 @@ impl PolicyJob<'_> {
                     &root_classifications,
                     &det.summaries,
                     view.raw(),
-                );
+                )
+                .with_configured(&resolved.calls.configured);
                 let model = if policy.has_pins() {
                     model.with_pins(view.rules())
                 } else {

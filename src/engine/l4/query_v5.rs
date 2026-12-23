@@ -25,8 +25,8 @@
 
 use serde_json::Value;
 
-/// The schema version of the default document.
-pub const VERSION: &str = "5.0.0";
+/// The schema version of the default document. 5.1.0: 3.14.0's `conditional` (ENG-762).
+pub const VERSION: &str = "5.1.0";
 
 /// The 4.x keys that become their §8.1 names in 5.0.0 (G43).
 pub(crate) const RENAMES: &[(&str, &str)] = &[

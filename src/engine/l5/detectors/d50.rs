@@ -168,7 +168,7 @@ pub fn detect_d50(
              \"The transaction cannot be completed because it will cause inconsistencies in the \
              <table> table.\" at the run itself, and a Commit() before the run raises it too \
              (measured on BC 28.4).";
-        let root_cause = if mark_only {
+        let mut root_cause = if mark_only {
             format!(
                 "A Codeunit.Run whose Boolean result is used in {} runs while a mark may be open \
                  ({tables}) and not cleared. {MARK_CAUSE} The checked form \
@@ -192,6 +192,15 @@ pub fn detect_d50(
             }
             c
         };
+        // ENG-762: tables the list above does not hold, for that reason alone.
+        match span.pending_arm_unlisted {
+            0 => {}
+            n => root_cause.push_str(&format!(
+                " Through a configured workflow (Workflow Response Handling) up to {n} more {} \
+                 may be pending, not listed.",
+                if n == 1 { "table" } else { "tables" }
+            )),
+        }
         let mark_fix = FixOption {
             description: "Clear the mark before the checked run: Consistent(true) on the same \
                           record variable that called Consistent(false)."
@@ -300,6 +309,9 @@ mod tests {
             pending_physical_tables: pending.iter().map(|s| s.to_string()).collect(),
             pending_order_unknown_tables: vec![],
             pending_other: vec![],
+            pending_by_arm: false,
+            pending_arm_unlisted: 0,
+            pending_arm_tables: vec![],
             pending_events: vec![],
             pending_physical_by_routine: Default::default(),
         }

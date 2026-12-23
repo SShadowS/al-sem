@@ -243,7 +243,7 @@ fn e2_match_by_label_value_and_label_name() {
         human.contains(crate::engine::l5::prove_slice::STATIC_LABEL),
         "{human}"
     );
-    assert_eq!(v["schemaVersion"], "2.12.0");
+    assert_eq!(v["schemaVersion"], "2.14.0");
     assert_eq!(v["payload"]["filter"]["match"], "customer is BLOCKED");
     let (v, _) = matching(tmp.path(), "KnownOnly", "blockederr");
     assert_eq!(answer(&v), "yes", "the label's name matches");
@@ -1274,4 +1274,89 @@ fn route_guard_counts_are_the_full_enclosing_count() {
     lines.sort_unstable();
     let err = err_line as u64;
     assert_eq!(lines, [err - 1, err], "the Evaluate and the Error: {ev:?}");
+}
+
+/// ENG-762: the search over every edge hit its cap (hand stated) beside a completed code search:
+/// the answer says that the sites only an arm reaches are not known, and counts no site as one
+/// that never runs and no caught error as one that escapes. A completed one says nothing and
+/// keeps the count. `commit-between`'s searches name their stops as blockers; a site found
+/// before the stop is still named.
+///
+/// Breaks: `arms_cut_short` without `uncut.complete` -> no line; without the blockers -> no line
+/// for `commit-between`; `escapes_by_arm` without `uncut.complete` -> an escape.
+#[test]
+fn a_capped_search_over_every_edge_is_said() {
+    use super::{ArmSite, CaughtSite, SliceOut, add_arms, arm_sites_lines, slice_value};
+    use crate::engine::l5::commit_between::BetweenOut;
+    let request = SliceRequest::of("may-commit", Some("x"), None, None, None, None)
+        .or_else(|_| SliceRequest::of("throws-error", Some("x"), None, None, None, None))
+        .unwrap()
+        .unwrap();
+    let dead = ("COMMIT", "op".to_string(), "R".to_string());
+    let slice = |complete| SliceOut {
+        request: request.clone(),
+        complete,
+        sites: Vec::new(),
+        literal_dead: std::iter::once(dead.clone()).collect(),
+        temporary: 0,
+        caught: Vec::new(),
+        caught_assumes_clean_entry: false,
+        caught_assumes_normal_commit: false,
+        not_raised: 0,
+        between: None,
+        uncut: None,
+        arm_sites: Vec::new(),
+        arms_cut_short: false,
+        dead_unless_subscribed: 0,
+    };
+    let none = || Some(std::collections::HashSet::new());
+    for stop in ["route-graph-stopped", "cone-walk-capped", "route-cap", ""] {
+        let between = |stop: &'static str| {
+            let blockers = (!stop.is_empty()).then(|| (stop, String::new()));
+            let mut out = slice(true);
+            out.literal_dead.clear();
+            let mut found = BetweenOut::default();
+            found.blockers.extend(blockers);
+            out.between = Some(Box::new(found));
+            out
+        };
+        let mut code = between("");
+        add_arms(&mut code, &between(stop), none, none);
+        assert_eq!(code.arms_cut_short, !stop.is_empty(), "{stop}");
+        code.arm_sites.push(ArmSite {
+            file: Some("ws:src/A.al".to_string()),
+            line: Some(4),
+            matches: true,
+            workspace: true,
+            only: true,
+        });
+        let lines = arm_sites_lines(&code);
+        assert!(lines[0].contains("A.al:5"), "{lines:?}");
+        assert_eq!(lines.len(), 1 + usize::from(!stop.is_empty()), "{lines:?}");
+    }
+    for complete in [false, true] {
+        let mut code = slice(true);
+        code.caught.push(CaughtSite {
+            file: None,
+            line: None,
+            at: super::TrapAt {
+                kind: crate::engine::l5::traps::TrapKind::TryFunction,
+                routine: String::new(),
+                file: None,
+                line: None,
+            },
+            site: "caught".to_string(),
+            escapes_by_arm: false,
+        });
+        add_arms(&mut code, &slice(complete), none, none);
+        assert_eq!(code.caught[0].escapes_by_arm, complete);
+        let lines = arm_sites_lines(&code);
+        let v = slice_value(&code);
+        assert_eq!(lines.len(), usize::from(!complete), "{lines:?}");
+        assert_eq!(v["literalDead"], usize::from(complete), "{v}");
+        if !complete {
+            assert!(lines[0].contains("not known"), "{lines:?}");
+            assert_eq!(v["armSites"]["reason"], "search-limit", "{v}");
+        }
+    }
 }

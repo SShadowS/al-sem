@@ -266,7 +266,7 @@ fn a5_count_path_is_reached_and_counts_three_distinct_tables() {
             }
         }
 
-        let ids = ctx.cone_derived.writes_tables_of(&id);
+        let ids = ctx.cone_derived.code_only().writes_tables_of(&id);
         assert_eq!(
             ids.len(),
             *inclusive,
@@ -282,15 +282,17 @@ fn a5_count_path_is_reached_and_counts_three_distinct_tables() {
              {inclusive} DISTINCT tables, got {ids:?}"
         );
         assert_eq!(
-            ctx.cone_derived.writes_tables_count_of(&id),
+            ctx.cone_derived.code_only().writes_tables_count_of(&id),
             *inclusive,
             "{name}: writes_tables_count_of must agree with writes_tables_of"
         );
         assert_eq!(
-            ctx.cone_derived.writes_physical_tables_count_of(&id),
+            ctx.cone_derived
+                .code_only()
+                .writes_physical_tables_count_of(&id),
             *physical,
             "{name}: PHYSICAL written-table count; physical ids = {:?}",
-            ctx.cone_derived.writes_physical_tables_of(&id)
+            ctx.cone_derived.code_only().writes_physical_tables_of(&id)
         );
     }
 
@@ -298,8 +300,12 @@ fn a5_count_path_is_reached_and_counts_three_distinct_tables() {
     // the threshold on BOTH definitions, so the gate is not trivially false.
     let stage = routine_id(&resolved, "StageRows");
     assert!(
-        ctx.cone_derived.writes_tables_count_of(&stage) >= THRESHOLD
-            && ctx.cone_derived.writes_physical_tables_count_of(&stage) >= THRESHOLD,
+        ctx.cone_derived.code_only().writes_tables_count_of(&stage) >= THRESHOLD
+            && ctx
+                .cone_derived
+                .code_only()
+                .writes_physical_tables_count_of(&stage)
+                >= THRESHOLD,
         "StageRows must clear TRANSACTION_THRESHOLD_TABLES on both definitions"
     );
 }
@@ -377,12 +383,14 @@ fn a2_temp_only_writer_produces_no_finding() {
         "BufferRows' span must be exactly itself before this case means anything"
     );
     assert_eq!(
-        ctx.cone_derived.writes_tables_count_of(&id),
+        ctx.cone_derived.code_only().writes_tables_count_of(&id),
         3,
         "precondition: BufferRows writes 3 tables temp-INCLUSIVE"
     );
     assert_eq!(
-        ctx.cone_derived.writes_physical_tables_count_of(&id),
+        ctx.cone_derived
+            .code_only()
+            .writes_physical_tables_count_of(&id),
         0,
         "precondition: BufferRows writes 0 PHYSICAL tables"
     );
@@ -423,14 +431,16 @@ fn a7_mixed_writer_reports_its_physical_pending_writes() {
         "StageMixedRows' span must be exactly itself before this case means anything"
     );
     assert_eq!(
-        ctx.cone_derived.writes_tables_count_of(&id),
+        ctx.cone_derived.code_only().writes_tables_count_of(&id),
         3,
         "precondition: StageMixedRows writes 3 tables temp-INCLUSIVE — that is AT the \
          threshold (>= 3) on the OLD inclusive definition, which is why it reported \
          before this change"
     );
     assert_eq!(
-        ctx.cone_derived.writes_physical_tables_count_of(&id),
+        ctx.cone_derived
+            .code_only()
+            .writes_physical_tables_count_of(&id),
         2,
         "precondition: StageMixedRows writes exactly 2 PHYSICAL tables — BELOW the \
          threshold of {THRESHOLD}"
@@ -469,7 +479,9 @@ fn a3_physical_writer_still_reports() {
     let id = routine_id(&resolved, "StageRows");
 
     assert_eq!(
-        ctx.cone_derived.writes_physical_tables_count_of(&id),
+        ctx.cone_derived
+            .code_only()
+            .writes_physical_tables_count_of(&id),
         3,
         "precondition: StageRows writes 3 PHYSICAL tables"
     );
@@ -496,7 +508,9 @@ fn a6_posting_named_temp_only_writer_no_longer_reports() {
     let id = routine_id(&resolved, "PostBuffers");
 
     assert_eq!(
-        ctx.cone_derived.writes_physical_tables_count_of(&id),
+        ctx.cone_derived
+            .code_only()
+            .writes_physical_tables_count_of(&id),
         0,
         "precondition: PostBuffers writes 0 PHYSICAL tables, so the COUNT branch cannot \
          make it a manager — only the NAME branch can"

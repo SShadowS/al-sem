@@ -23,8 +23,10 @@ fn tree_over(ws: &Path, scope: WitnessScope) -> (R3a5CrossAppBase, CapabilitySna
         model,
         rel,
         det_cone_inputs(model, rel),
+        // ENG-762: a tree of a program with configured sites needs the derived rows (its
+        // conditional rows come from them), as `Plan::composes_derived` makes the product do.
         ConeScope {
-            derived: false,
+            derived: !model.calls.configured.sites.is_empty(),
             raw: scope,
         },
         1,

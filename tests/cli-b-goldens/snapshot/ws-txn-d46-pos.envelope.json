@@ -746,7 +746,7 @@
         "stableId": "11111111-0000-0000-0000-00000000d460:Table:50000#K0"
       }
     ],
-    "snapshotSchemaVersion": 5,
+    "snapshotSchemaVersion": 6,
     "typedEdges": [
       {
         "callsiteId": "5163e6a282c9cd15/fab9faa344f7180e7491d3606e58029233da35356177938a7150d65003093f5d/cs0",

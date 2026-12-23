@@ -27,7 +27,8 @@
 //!   key across the two sides in source order (§10.3, last bullet).
 //! - **the cone's keys**, a SET: every effect the routine's digest entry
 //!   reaches, own or beyond calls and dependency entry points
-//!   (`<TYPE>|<resource>`), literal-dead rows left out.
+//!   (`<TYPE>|<resource>`), literal-dead rows left out; what only a configured
+//!   workflow runs is `<TYPE>|<resource>|configured` (ENG-762).
 //! - **its coverage**: the digest entry's status and reasons, the gaps on its
 //!   cone, the depth-bounded site searches, the literal-dead rows, and the own
 //!   write keys whose class is uncertain. A key only the base side has is
@@ -43,7 +44,7 @@ use crate::engine::l4::capability_cone::{
     CapabilityExtra, direct_facts_for_routine, is_truncate_error,
 };
 use crate::engine::l5::digest_cli::{DigestEntryFull, SITES_PARTIAL};
-use crate::engine::l5::routine_rollup::{RollupCx, RollupTotals};
+use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, RollupCx, RollupTotals};
 use crate::program::body::features::PCallee;
 use crate::program::model::calls::CallEdge;
 use crate::program::model::taxonomy::DispatchKind;
@@ -108,11 +109,13 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// code may run says so in its callers (`dependencyNotRead`), which a base cached before lacks.
 /// 25 (ENG-831, ENG-841): in an arm that may `break`, `continue` or `exit` before it
 /// raises, code no run reaches is unreachable, not error-path, so its effects go.
-/// 27 (ENG-865; 26 is ENG-762's): code after a statement no run falls out of (a `case` with
-/// an `else` whose every branch leaves) is unreachable, so its effects go.
-/// 29 (ENG-970; 28 is ENG-762's): a parameter or named return value is temporary by its keyword
-/// only, not by a table name that holds the word, so a routine's physical effects may grow.
-pub const SUMMARY_SCHEMA: u32 = 29;
+/// 27 (ENG-865; 26 was never on master): code after a statement no run falls out of (a `case`
+/// with an `else` whose every branch leaves) is unreachable, so its effects go.
+/// 29 (ENG-970; 28 was never on master): a parameter or named return value is temporary by its
+/// keyword only, not by a table name that holds the word, so a routine's physical effects may grow.
+/// 30 (ENG-762): an effect only a configured workflow runs has a cone key of its own
+/// (`<TYPE>|<resource>|configured`), no longer the code's.
+pub const SUMMARY_SCHEMA: u32 = 30;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -734,6 +737,22 @@ fn cone_keys(
                 add(&e.effect_type, Some(rid), Some(shown));
             }
         }
+    }
+    for c in &entry.conditional {
+        let key = format!(
+            "{}|{}|configured",
+            c.effect_type,
+            c.resource_id.as_deref().unwrap_or("")
+        );
+        let shown = c.resource_display.as_deref().filter(|s| !s.is_empty());
+        let what = shown.map_or_else(
+            || c.effect_type.to_string(),
+            |s| format!("{} {s}", c.effect_type),
+        );
+        labels
+            .entry(key.clone())
+            .or_insert_with(|| format!("{what} {ONLY_CONFIGURED}"));
+        cone.insert(key);
     }
     (cone, dead)
 }

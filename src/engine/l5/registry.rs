@@ -225,6 +225,23 @@ pub struct NotReported {
     pub opt_in: Option<&'static str>,
 }
 
+/// ENG-762: the skip counter of the detectors that judge by the code-only cone: the sites where
+/// one dropped a finding because a fact it needs to HAPPEN happens only through a configured
+/// dispatch (`ConeDerivedStore::code_only`'s rule). At most once per site (d44: per event and
+/// table). Not counted in d8, d9 and d50 (ENG-778: their pending set needs its whole calculation
+/// again with the arms).
+/// Not a count of lost findings: d48 may count a site whose finding a later filter drops anyway
+/// (it lies in dependency source).
+pub(crate) const CONFIGURED_ONLY: &str = "configuredOnly";
+
+/// ENG-762: the other counter, never mixed with [`CONFIGURED_ONLY`]: the sites where a detector
+/// stayed quiet because something it needs NOT to happen may happen through a configured
+/// dispatch (d34: the loop itself may commit, which suppresses its calls; d43: the setter may
+/// write the guarded table; d44: the reader may write it too).
+/// At most once per site (d44: per event and table), so it can differ from the number of
+/// findings held back.
+pub(crate) const CONFIGURED_COVER: &str = "configuredCover";
+
 impl DetectorStats {
     /// Create a new `DetectorStats` with an empty skipped map.
     pub fn new(

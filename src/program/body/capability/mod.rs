@@ -352,6 +352,13 @@ pub fn extract_capabilities(routine: &PRoutine) -> CapabilityExtractionResult {
     run(io::extract_file_blob(&ctx, routine));
     run(ui_events_error::extract_events(&ctx, routine));
     run(ui_events_error::extract_error(&ctx, routine));
+    debug_assert_eq!(
+        crate::engine::l4::capability_cone::unlisted_fact_kind(
+            facts.iter().map(|f| (&*f.op, &*f.resource_kind))
+        ),
+        None,
+        "a fact kind FACT_KINDS does not list"
+    );
 
     // ── Status roll-up + reason dedupe/sort (matches the TS) ───────────────
     let status = if reasons.is_empty() {

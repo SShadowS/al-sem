@@ -3,7 +3,8 @@
 //!
 //! A routine's cone row ([`crate::engine::l4::cone_derived`]) says THAT it writes the table; this
 //! finds one shortest chain of calls to an operation that does. It crosses the edges the row's
-//! fold crosses: not those at a dead call site. A chain counts only when the operation still
+//! fold crosses: not those at a dead call site, nor what only a configured workflow runs
+//! (ENG-762: the cut graph, and no operation in an arm). A chain counts only when the operation still
 //! touches the PHYSICAL table for this caller, so the search runs backwards from the operations
 //! and carries the record's temporary state and the guards over each call ([`cross_edge`]), as
 //! the producer solve does.
@@ -11,8 +12,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::engine::l4::capability_cone::{
-    CapabilityFact, DeadSites, TypedEdgeGraph, build_typed_edge_graph, guard_frames, site_of,
-    site_reqs,
+    CapabilityFact, DeadSites, TypedEdgeGraph, build_cut_typed_edge_graph, configured_fact_test,
+    guard_frames, site_of, site_reqs,
 };
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::cone_derived::{fact_is_known_temp, write_op_bit};
@@ -85,7 +86,7 @@ impl<'a> TablePaths<'a> {
     }
 
     fn touches(&self, routine: &str, table: &str, touch: Touch) -> bool {
-        let cone = &self.ctx.cone_derived;
+        let cone = self.ctx.cone_derived.code_only();
         match touch {
             Touch::Write => cone.writes_physical_table(routine, table),
             Touch::Read => cone.reads_physical_table(routine, table),
@@ -122,8 +123,8 @@ impl<'a> TablePaths<'a> {
             }
         }
 
-        // Leaves out the edges at a dead site.
-        let graph = build_typed_edge_graph(&typed, &[], &self.dead);
+        // Leaves out the edges at a dead site and those in a configured arm.
+        let (graph, _) = build_cut_typed_edge_graph(&typed, &[], &self.dead);
         self.search(table, touch, from, &on_the_way, &graph)
     }
 
@@ -164,6 +165,7 @@ impl<'a> TablePaths<'a> {
             let Some(summary) = self.ctx.summaries.get(*id) else {
                 continue;
             };
+            let in_arm = configured_fact_test(id, &self.model.calls.configured);
             for fact in summary.capability_facts_direct.iter() {
                 let wanted = match touch {
                     Touch::Write => write_op_bit(fact.op).is_some(),
@@ -173,6 +175,7 @@ impl<'a> TablePaths<'a> {
                     || fact.resource_kind != "table"
                     || fact.resource_id.as_deref() != Some(table)
                     || fact_is_known_temp(fact)
+                    || in_arm(fact)
                 {
                     continue;
                 }

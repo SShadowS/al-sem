@@ -1058,6 +1058,7 @@ fn c3_dead_trigger_insert_is_no_commit() {
 /// The snapshot base's raw inherited facts of `name`, materialized.
 fn raw_of(m: &Model, base: &R3a3SourceBase, name: &str) -> Vec<CapabilityFact> {
     base.raw
+        .code_only()
         .get(&row(m, name).id)
         .map(|s| s.materialize())
         .unwrap_or_default()

@@ -194,6 +194,48 @@ fn view_of(ws: &Path, single_app: bool) -> Result<View, String> {
     Ok(view)
 }
 
+/// ENG-762: policy's plan composes the arm rows, marked and apart from the code rows (what
+/// code reaches too is no arm row). A program without a configured dispatch has an empty part.
+/// `session`'s `a_plan_without_the_need_composes_no_arm_rows` is the other half.
+#[test]
+fn policys_view_holds_the_arm_rows_marked_and_apart() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let ws = fixtures.join("configured-detectors/ws");
+    let view = view_of(&ws, false).expect("cross-app target");
+    let id = |name: &str| {
+        let routines = &view.model().workspace.routines;
+        let r = routines.iter().find(|r| r.name == name);
+        r.expect("a routine of the fixture").id.clone()
+    };
+    let both = view.raw().code_and_arms();
+    let (arm_root, both_root) = (id("ArmRoot"), id("BothRoot"));
+    let ops = |part: crate::engine::l4::inherited_facts::CodeInherited<'_>, id: &str| {
+        let rows = part.get(id);
+        let mut ops: Vec<(&str, bool)> = rows
+            .iter()
+            .flat_map(|s| s.iter())
+            .map(|f| (f.op(), f.is_arm()))
+            .filter(|(op, _)| ["commit", "insert"].contains(op))
+            .collect();
+        ops.sort_unstable();
+        ops
+    };
+    assert_eq!(
+        ops(both.arms, &arm_root),
+        [("commit", true), ("insert", true)]
+    );
+    assert!(ops(both.code, &arm_root).is_empty());
+    assert_eq!(ops(both.arms, &both_root), [("commit", true)]);
+    assert_eq!(ops(both.code, &both_root), [("insert", false)]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join("ws");
+    ts::write_fixture_dep_ambiguous(&other);
+    let view = view_of(&other, false).expect("cross-app target");
+    assert_eq!(view.raw().code_and_arms().arms.iter().count(), 0);
+    assert!(view.raw().code_only().iter().count() > 0);
+}
+
 /// What each mode selects per primary routine, off `det.summaries` and
 /// `view.raw()` as `run_policy_engine` reads them.
 fn selected(ws: &Path, single_app: bool) -> Result<Selected, String> {
@@ -208,7 +250,7 @@ fn selected(ws: &Path, single_app: bool) -> Result<Selected, String> {
         let direct = summaries
             .get(r.id.as_str())
             .map_or(&[][..], |s| &s.capability_facts_direct);
-        let inherited = raw.get(r.id.as_str());
+        let inherited = raw.code_only().get(r.id.as_str());
         let per = rules
             .iter()
             .map(|rule| {
@@ -365,7 +407,7 @@ fn policy_view_materializes_no_dependency_member() {
     );
     let raw = view.raw();
     assert!(
-        raw.get(go).is_some_and(|v| !v.is_empty()),
+        raw.code_only().get(go).is_some_and(|v| !v.is_empty()),
         "precondition: Go inherits Inner's write"
     );
     assert_eq!(
@@ -405,7 +447,12 @@ fn run_without_raw_of(drop: &str, policy: &str) -> RunOutput {
         .clone();
     let det = view.det();
     assert!(
-        det.summaries.contains_key(&id) && view.raw().get(&id).is_some_and(|v| !v.is_empty()),
+        det.summaries.contains_key(&id)
+            && view
+                .raw()
+                .code_only()
+                .get(&id)
+                .is_some_and(|v| !v.is_empty()),
         "precondition: {drop} has a summary and inherited facts"
     );
     let mut raw = view.raw().clone();
@@ -630,7 +677,10 @@ rules:
         "precondition: Writer has a summary"
     );
     assert!(
-        view.raw().get(&writer.id).is_some_and(|s| s.is_empty()),
+        view.raw()
+            .code_only()
+            .get(&writer.id)
+            .is_some_and(|s| s.is_empty()),
         "Writer's entry is composed and empty"
     );
     assert_eq!(out.rule_summaries[0].routines_evaluated, 2);

@@ -68,6 +68,7 @@ impl ExecRelation {
             &[],
             &model.events.graph,
             Arc::clone(&model.calls.platform_sites),
+            &model.calls.configured,
         );
         rel.emit_census();
         rel
@@ -84,6 +85,9 @@ impl ExecRelation {
     /// primary app guid, for the role rule of the unknown-code facts (`Model::primary_app`).
     /// `platform`: the resolution's platform-method sites, both halves
     /// (`ResolvedCalls::platform_sites`, ENG-137), shared into the unknown-code facts.
+    /// `configured`: the resolution's configured-dispatch sites, both halves
+    /// (`ResolvedCalls::configured`, ENG-762), which mark the typed edges; shared into the
+    /// unknown-code facts too.
     pub fn new(
         ws: &ModelEntities,
         primary_app: Option<&str>,
@@ -91,6 +95,7 @@ impl ExecRelation {
         dependency: &[CallEdge],
         events: &EventGraph,
         platform: Arc<crate::program::model::calls::PlatformSites>,
+        configured: &Arc<crate::program::model::calls::ConfiguredSites>,
     ) -> ExecRelation {
         pt::counter_delta("build.combined_graph", 1);
         let _s = pt::span("rel", "rel.build");
@@ -101,7 +106,8 @@ impl ExecRelation {
             dependency,
         );
         unknown_facts.platform = platform;
-        let graph = assemble(ws, primary, events);
+        unknown_facts.configured = Arc::clone(configured);
+        let graph = assemble(ws, primary, events, configured);
         let (primary, mut typed) = (graph.primary, graph.typed_edges);
         let mut dependency_uncertainty = Vec::new();
         if !dependency.is_empty() {
@@ -111,7 +117,7 @@ impl ExecRelation {
                 expression_runs: events.expression_runs.clone(),
                 ..EventGraph::default()
             };
-            let d = assemble(ws, dependency, &only_runs);
+            let d = assemble(ws, dependency, &only_runs, configured);
             typed.extend(d.typed_edges);
             dependency_uncertainty = d.primary.uncertainty_edges;
         }
@@ -137,6 +143,18 @@ impl ExecRelation {
     /// (every caller's, dependency code's included; an edge with no target is
     /// left out), through the index built on first use.
     pub fn cone_callees<'a>(&'a self, from: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.cone_callee_edges(from).filter_map(|e| e.to.as_deref())
+    }
+
+    /// ENG-762: [`Self::cone_callees`] over code edges only (a `configured` edge, an arm
+    /// of a configured dispatch, left out).
+    pub fn cone_code_callees<'a>(&'a self, from: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.cone_callee_edges(from)
+            .filter(|e| !e.configured)
+            .filter_map(|e| e.to.as_deref())
+    }
+
+    fn cone_callee_edges<'a>(&'a self, from: &'a str) -> impl Iterator<Item = &'a TypedEdge> + 'a {
         let typed = &self.typed;
         let ix = self.by_from.get_or_init(|| {
             let n = u32::try_from(typed.len()).expect("fewer than 2^32 typed edges");
@@ -149,7 +167,6 @@ impl ExecRelation {
             .iter()
             .map(move |&i| &typed[i as usize])
             .take_while(move |e| e.from == from)
-            .filter_map(|e| e.to.as_deref())
     }
 
     /// The `rel.graph` / `rel.scc` / `rel.dependency_uncertainty` census
@@ -239,9 +256,9 @@ mod tests {
         events: &EventGraph,
         dep_ids: &BTreeSet<String>,
     ) -> (CombinedGraph, SccResult, Vec<UncertaintyEdge>) {
-        // Only the edges reach `build_combined_graph`.
+        // Only the edges and the configured sites (ENG-762) reach `build_combined_graph`.
         let half = |dep: bool| {
-            ResolvedCalls::new(
+            let mut calls = ResolvedCalls::new(
                 all_calls
                     .kept_edges()
                     .iter()
@@ -249,7 +266,9 @@ mod tests {
                     .cloned()
                     .collect(),
                 crate::program::model::calls::Coverage::Complete,
-            )
+            );
+            calls.configured = all_calls.configured.clone();
+            calls
         };
         let calls = half(false);
         let mut graph = build_combined_graph(ws, &calls, events);
@@ -333,6 +352,7 @@ mod tests {
             &dependency,
             events,
             Arc::clone(&calls.platform_sites),
+            &calls.configured,
         );
         let g = &*rel.primary;
         let mut diffs: Vec<String> = Vec::new();

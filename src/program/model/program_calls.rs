@@ -649,7 +649,7 @@ pub fn attach_program_calls(
     rows: crate::program::model::workspace::ModelRows,
     program: ResolvedProgram,
 ) -> (crate::program::model::workspace::Model, ProgramMeta) {
-    let (model, meta, _census) = attach_program_calls_with(rows, program, None, None);
+    let (model, meta, _census) = attach_program_calls_with(rows, program, None, None, None);
     (model, meta)
 }
 
@@ -658,11 +658,13 @@ pub fn attach_program_calls(
 /// adapter's census (#160 §5.2: the cross-app loss gate reads it through this,
 /// the production path). `demand` (#160 §4.5, 10A-2): the demand the model was
 /// built from; the join reads only the program sites of the callers it holds.
+/// `kept` is a session's row cache ([`configured_regions`]).
 fn attach_program_calls_with(
     mut rows: crate::program::model::workspace::ModelRows,
     program: ResolvedProgram,
     abi_rows: Option<&crate::program::model::workspace::AbiRowIds>,
     demand: Option<&HashSet<RoutineNodeId>>,
+    kept: Option<&mut crate::program::model::row_cache::RowCache>,
 ) -> (
     crate::program::model::workspace::Model,
     ProgramMeta,
@@ -674,6 +676,16 @@ fn attach_program_calls_with(
         let body = program.body();
         adapter(body.edge_view(), &body.ctx, &rows, true, abi_rows, demand)
     };
+    // ENG-762: the configured-dispatch regions, and the rows that stand for a matched routine
+    // (`row_nodes` ends below).
+    let (regions, catalog) = configured_regions(&program.body().ctx, kept);
+    let configured_rows: Vec<(usize, RoutineNodeId)> = rows
+        .row_nodes
+        .node_of
+        .iter()
+        .enumerate()
+        .filter_map(|(ri, n)| Some((ri, n.as_ref().filter(|n| regions.contains_key(*n))?.clone())))
+        .collect();
     // ENG-312: while the rows still know their nodes.
     let callers = program.body().ctx.expression_callers();
     calls.expression_called = {
@@ -799,6 +811,13 @@ fn attach_program_calls_with(
     );
     let friended_apps =
         crate::program::build::apps_granting_internals(program.body().ctx.snapshot());
+    // ENG-762: after the dataset operations joined their rows, so theirs are keyed too.
+    calls.configured = std::sync::Arc::new(configured_sites_of(
+        &rows.workspace,
+        &regions,
+        configured_rows,
+        catalog,
+    ));
     let (meta, body) = program.into_parts();
     body.release();
     // #160 §4.1.4: everything retained from here on is post-attach.
@@ -858,6 +877,92 @@ fn attach_program_calls_with(
         assert!(bad.is_empty(), "opaque routines with bindings: {bad:?}");
     }
     (resolved, meta, census)
+}
+
+/// ENG-762: the configured-dispatch regions (the impact graph's catalog) of this build. The
+/// workspace's unit is read in every build, so an edit of a dispatcher there counts at once.
+/// The dependencies' regions are a function of their packages: a session's row cache, which a
+/// package change drops, keeps them from the build that parsed the trees, because a later
+/// `--low-mem` revision holds none. An `OnDemand` build with nothing kept parses them; a
+/// `Summary` build (single-app) has the workspace alone.
+fn configured_regions(
+    ctx: &ProgramContext,
+    kept: Option<&mut crate::program::model::row_cache::RowCache>,
+) -> crate::program::impact_graph::configured_dispatch::Extracted {
+    use crate::program::impact_graph::configured_dispatch::{CATALOG, Status, extract};
+    let of = |units: &[crate::snapshot::ParsedUnit]| {
+        extract(CATALOG, ctx.graph(), &units.iter().collect::<Vec<_>>())
+    };
+    let dependencies = || {
+        if ctx.profile().dependency_bodies == crate::program::profile::DependencyBodies::OnDemand {
+            ctx.ensure_dep_bodies();
+        }
+        of(ctx.dep_bodies().unwrap_or(&[]))
+    };
+    let (mut regions, mut catalog) = of(ctx.parsed());
+    let (dep_regions, dep_catalog) = match kept {
+        Some(cache) => cache.configured.get_or_insert_with(dependencies).clone(),
+        None => dependencies(),
+    };
+    regions.extend(dep_regions);
+    // An entry's app is one unit, the workspace's or a dependency's.
+    for (status, dep) in catalog.entries.iter_mut().zip(dep_catalog.entries) {
+        if *status == Status::NotLoaded {
+            *status = dep;
+        }
+    }
+    (regions, catalog)
+}
+
+/// ENG-762: the configured sites of `rows` (row index, its node, which `regions` holds), by
+/// `configured_dispatch::configured_sites`, the decider the impact graph labels with, from where
+/// each site starts. Each is keyed by its id: a call site (and the call's own operation), a
+/// record or `FieldRef` operation, any other operation (`Commit`, `Error`, ...).
+fn configured_sites_of(
+    ws: &ModelEntities,
+    regions: &HashMap<RoutineNodeId, crate::program::impact_graph::configured_dispatch::Region>,
+    rows: Vec<(usize, RoutineNodeId)>,
+    catalog: crate::program::impact_graph::configured_dispatch::CatalogReport,
+) -> super::calls::ConfiguredSites {
+    use crate::program::impact_graph::configured_dispatch::{SiteKey, configured_sites};
+    let mut out = super::calls::ConfiguredSites {
+        catalog,
+        ..Default::default()
+    };
+    for (ri, node) in rows {
+        let r = &ws.routines[ri];
+        if let Some(region) = regions.get(&node) {
+            out.regions.insert(r.id.clone(), region.clone());
+        }
+        let calls = r.call_sites.iter().flat_map(|cs| {
+            let at = cs.source_anchor.start();
+            [
+                (SiteKey::Call(cs.id.clone()), at),
+                (SiteKey::Operation(cs.operation_id.clone()), at),
+            ]
+        });
+        let ops = r
+            .effect_operations()
+            .map(|op| (SiteKey::Operation(op.id.clone()), op.source_anchor.start()));
+        let others = r
+            .operation_sites
+            .iter()
+            .map(|o| (SiteKey::Operation(o.id.clone()), o.source_anchor.start()));
+        let keyed = configured_sites(
+            regions,
+            calls
+                .chain(ops)
+                .chain(others)
+                .map(|(k, at)| (node.clone(), k, at)),
+        );
+        for ((_, k), (entry, arm)) in keyed {
+            out.sites
+                .entry(r.id.clone())
+                .or_default()
+                .insert(k, (entry, arm.label.as_str().into()));
+        }
+    }
+    out
 }
 
 /// #160 §4.1.5: the `model` bucket, shallow: the rows' buffers, the calls and
@@ -1360,7 +1465,7 @@ fn cross_app_program_census(
     inputs: &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
     skip_roots_config: bool,
     needs: AssemblyNeeds,
-    cache: Option<&mut crate::program::model::row_cache::RowCache>,
+    mut cache: Option<&mut crate::program::model::row_cache::RowCache>,
 ) -> Result<(CrossAppProgram, SiteCensus), CrossAppFailure> {
     use crate::engine::perf_trace as pt;
     let CrossAppAssembled {
@@ -1368,7 +1473,13 @@ fn cross_app_program_census(
         demand,
         rows,
         abi_rows,
-    } = cross_app_assemble_from(program, inputs, skip_roots_config, needs, cache)?;
+    } = cross_app_assemble_from(
+        program,
+        inputs,
+        skip_roots_config,
+        needs,
+        cache.as_deref_mut(),
+    )?;
     let body = program.body();
     let ctx = &body.ctx;
     let mut friends: std::collections::HashMap<String, std::collections::BTreeSet<String>> =
@@ -1445,7 +1556,7 @@ fn cross_app_program_census(
     let loaded_apps = program.loaded_apps();
     let (resolved, meta, census) = {
         let _s = pt::span("crossapp", "crossapp.attach_program_calls");
-        attach_program_calls_with(rows, program, Some(&abi_rows), Some(&demand))
+        attach_program_calls_with(rows, program, Some(&abi_rows), Some(&demand), cache)
     };
     Ok((
         CrossAppProgram {
@@ -2337,7 +2448,8 @@ fn convert<'a>(
     calls.background_starts = std::sync::Arc::new(background_starts);
     calls.loaded_only_tables = std::sync::Arc::new(loaded_only_tables);
     calls.platform_sites = platform_sites;
-    // ENG-312: `expression_called` stays empty here; it is set at attach.
+    // ENG-312, ENG-762: `expression_called` and `configured` stay empty here; they are set
+    // at attach.
     (calls, c, dataset_ops)
 }
 
@@ -5347,6 +5459,11 @@ mod tests {
 #[cfg(test)]
 #[path = "program_calls_adapter_tests.rs"]
 mod adapter_tests;
+
+// ENG-762: the configured sites against the impact graph's labels.
+#[cfg(test)]
+#[path = "configured_sites_tests.rs"]
+pub(crate) mod configured_sites_tests;
 
 #[cfg(test)]
 mod no_fallback_tests {

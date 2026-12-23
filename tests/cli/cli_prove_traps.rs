@@ -819,7 +819,7 @@ fn a_checked_run_with_a_write_pending_is_no_definite_trap() {
         );
         let h = prove_human(&ws, routine, &[]);
         assert!(
-            h.contains("assumes the routine's callers have no write pending when they call it"),
+            h.contains("assumes callers have no write pending"),
             "{routine}: {h}"
         );
         assert!(
@@ -828,7 +828,7 @@ fn a_checked_run_with_a_write_pending_is_no_definite_trap() {
         );
         let h = prove_human(&ws, routine, &["--match", "thrower"]);
         assert!(
-            h.contains("assumes the routine's callers have no write pending when they call it"),
+            h.contains("assumes callers have no write pending"),
             "{routine} --match: {h}"
         );
     }
@@ -966,7 +966,7 @@ fn explain_and_digest_state_what_a_caught_error_assumes() {
     // that; explain and digest dropped the error with a definite "they do
     // not leave the routine". Now every forward error answer states it.
     let ws = Ws::new();
-    let sentence = "assumes the routine's callers have no write pending when they call it";
+    let sentence = "assumes callers have no write pending";
     for (routine, commit) in [("HelperRuns", false), ("CommitThenRun", true)] {
         let id = ws.id(routine);
         for tool in ["explain", "digest"] {
@@ -984,13 +984,15 @@ fn explain_and_digest_state_what_a_caught_error_assumes() {
                 commit,
                 "{routine} {tool}: {header}"
             );
+            // ENG-762 (size): the caught line refers to the header's assumption, said once.
             assert!(
                 h.contains(
-                    "errors caught on every route by a trap (they do not leave the routine if \
-                     its callers have no write pending when they call it"
+                    "errors caught on every route by a trap (they do not leave the routine \
+                     under the callers assumption above):"
                 ),
                 "{routine} {tool}: {h}"
             );
+            assert_eq!(h.matches(sentence).count(), 1, "{routine} {tool}: {h}");
             let j = json(&ws.root, &[tool, "ws", "--routine", id, "--format", "json"]);
             let s = j.to_string();
             assert!(

@@ -309,7 +309,7 @@
         "stableId": "11111111-0000-0000-0000-0000000d4902:Table:50100#K0"
       }
     ],
-    "snapshotSchemaVersion": 5,
+    "snapshotSchemaVersion": 6,
     "typedEdges": [
       {
         "callsiteId": "52424ddea2af29e4/e2d0ecb6bef7ddcc73934b486afe9c4529d5b67cce7d8ae8979ec62bd77cddda/cs0",

@@ -1067,7 +1067,7 @@ fn snapshot_memory_cmd(args: &[String]) -> ExitCode {
         }
     }
 
-    let tables = base.raw.tables();
+    let (subjects, reps, hops) = base.raw.table_lens();
     let snap_tables = snap
         .capability_facts
         .first()
@@ -1080,9 +1080,9 @@ fn snapshot_memory_cmd(args: &[String]) -> ExitCode {
         "routinesWithInherited": base.raw.len(),
         "inheritedFacts": base.raw.total_facts(),
         "inheritedTables": {
-            "subjects": tables.subjects.len(),
-            "reps": tables.reps.len(),
-            "hops": tables.hops.len(),
+            "subjects": subjects,
+            "reps": reps,
+            "hops": hops,
         },
         "directFacts": base.direct_full.values().map(Vec::len).sum::<usize>(),
         "coneCoverage": base.coverage.len(),

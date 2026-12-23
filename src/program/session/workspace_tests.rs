@@ -148,6 +148,15 @@ fn first_diff(a: &str, b: &str) -> String {
 /// One refresh, compared with a cold build of the same inputs at both levels.
 /// Returns what the refresh did.
 fn refresh_and_compare(s: &mut WorkspaceSession, ws: &Ws, what: &str) -> RefreshReport {
+    refresh_compared(s, ws, what).0
+}
+
+/// [`refresh_and_compare`], with the session's model.
+fn refresh_compared(
+    s: &mut WorkspaceSession,
+    ws: &Ws,
+    what: &str,
+) -> (RefreshReport, CrossAppProgram) {
     let inputs = ws.inputs();
     let program = s.refresh_program(&inputs).expect("session program");
     let report = s.last_report().cloned().expect("a report");
@@ -158,19 +167,19 @@ fn refresh_and_compare(s: &mut WorkspaceSession, ws: &Ws, what: &str) -> Refresh
         "{what}: program differs from cold: {}",
         first_diff(&a, &b)
     );
-    compare_model(s, &inputs, Ok(program), COMPARED, what);
-    s.last_report().cloned().unwrap_or(report)
+    let model = compare_model(s, &inputs, Ok(program), COMPARED, what);
+    (s.last_report().cloned().unwrap_or(report), model)
 }
 
 /// The session's model over `program` (its row cache in use), compared with
-/// a cold model build of the same inputs.
+/// a cold model build of the same inputs, and returned.
 fn compare_model(
     s: &mut WorkspaceSession,
     inputs: &Arc<WorkspaceInputs>,
     program: Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError>,
     needs: AssemblyNeeds,
     what: &str,
-) {
+) -> CrossAppProgram {
     let model = s
         .refresh_model(program, inputs, false, needs)
         .unwrap_or_else(|e| panic!("{what}: session model: {e:?}"));
@@ -182,6 +191,7 @@ fn compare_model(
         "{what}: model differs from cold: {}",
         first_diff(&a, &b)
     );
+    model
 }
 
 /// What the last refresh's model assembly took from the row cache.
@@ -608,6 +618,7 @@ fn a_dependency_run_of_a_page_with_expressions_is_a_gap() {
             &dependency,
             &m.events.graph,
             Arc::clone(&m.calls.platform_sites),
+            &m.calls.configured,
         );
         // The routine's object and name, for the assertion (`from` is a hashed id).
         let name = |id: &str| {
@@ -3476,6 +3487,113 @@ fn a_duplicate_object_is_refused_then_built_again(mode: MemoryMode) {
     refresh_and_compare(&mut s, &ws, "the duplicate removed");
 }
 
+/// A workspace fixture's copy; the workspace is its `ws` folder.
+fn fixture_ws(name: &str) -> Ws {
+    let dir = tempfile::tempdir().expect("tempdir");
+    crate::program::model::program_calls::configured_sites_tests::copy_dir(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+        dir.path(),
+    );
+    let root = dir.path().join("ws");
+    Ws { _dir: dir, root }
+}
+
+/// The `PostCode()` arm's body in both fixtures' `Workflow.al`, and the same with one more call.
+const ARM: &str = "                PostIt(Variant);\n";
+const ARM_AND_MORE: &str = "                begin\n                    PostIt(Variant);\n                    PostIt(Variant);\n                end;\n";
+
+/// The configured sites of a model, counted; its dispatcher matched the catalog.
+fn configured_sites(x: &CrossAppProgram, what: &str) -> usize {
+    use crate::program::impact_graph::configured_dispatch::Status;
+    let c = &x.resolved.calls.configured;
+    assert!(
+        matches!(&c.catalog.entries[..], [Status::Matched { .. }]),
+        "{what}: {:?}",
+        c.catalog
+    );
+    c.sites.values().map(|sites| sites.len()).sum()
+}
+
+/// ENG-762 stage 7: the arms of a dispatcher in a dependency are kept with the revision, so a
+/// refresh that parses no dependency tree (`--low-mem`) still holds them, and a package change
+/// reads them again. The model text compared holds the whole set; the counts are the control
+/// that it is not empty on both sides.
+fn configured_arms_of_a_dependency_survive_a_refresh(mode: MemoryMode) {
+    use crate::program::model::program_calls::configured_sites_tests::package_dependency;
+    let ws = fixture_ws("dependency-callers");
+    package_dependency(ws._dir.path());
+    let mut s = WorkspaceSession::with_mode(mode);
+    let (r, model) = refresh_compared(&mut s, &ws, "cold");
+    assert_eq!(r.class, ChangeClass::Package);
+    let cold = configured_sites(&model, "cold");
+    assert!(cold > 0, "precondition: the fixture has configured sites");
+    drop(model);
+
+    ws.edit(
+        "Callers.al",
+        "        Log.Insert();\n",
+        "        Log.Insert();\n        Commit();\n",
+    );
+    let (r, model) = refresh_compared(&mut s, &ws, "body edit");
+    assert_eq!(r.class, ChangeClass::BodyOnly);
+    assert_eq!(
+        r.dependency_files_parsed, 0,
+        "precondition: nothing but the kept set could give the arms under --low-mem"
+    );
+    assert_eq!(configured_sites(&model, "body edit"), cold);
+    drop(model);
+
+    ws.edit(
+        "Callers.al",
+        "procedure CallTarget()",
+        "procedure CallTarget(X: Integer)",
+    );
+    let (r, model) = refresh_compared(&mut s, &ws, "signature edit");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert_eq!(configured_sites(&model, "signature edit"), cold);
+    drop(model);
+
+    let workflow = ws.root.join("../dep/src/Workflow.al");
+    let text = std::fs::read_to_string(&workflow).unwrap();
+    assert_eq!(text.matches(ARM).count(), 1);
+    std::fs::write(&workflow, text.replacen(ARM, ARM_AND_MORE, 1)).unwrap();
+    package_dependency(ws._dir.path());
+    let (r, model) = refresh_compared(&mut s, &ws, "package change");
+    assert_eq!(r.class, ChangeClass::Package);
+    assert!(configured_sites(&model, "package change") > cold);
+}
+
+/// ENG-762 stage 7: the dispatcher in the workspace itself. An edit of its arms (a body edit)
+/// and of its signature both move the set: every build reads the workspace's arms again.
+fn configured_arms_of_the_workspace_follow_edits(mode: MemoryMode) {
+    use crate::program::impact_graph::configured_dispatch::Status;
+    let ws = fixture_ws("configured-detectors");
+    let mut s = WorkspaceSession::with_mode(mode);
+    let (_, model) = refresh_compared(&mut s, &ws, "cold");
+    let cold = configured_sites(&model, "cold");
+    assert!(cold > 0, "precondition: the fixture has configured sites");
+    drop(model);
+
+    ws.edit("Workflow.al", ARM, ARM_AND_MORE);
+    let (r, model) = refresh_compared(&mut s, &ws, "body edit");
+    assert_eq!(r.class, ChangeClass::BodyOnly);
+    assert!(configured_sites(&model, "body edit") > cold);
+    drop(model);
+
+    ws.edit("Workflow.al", "xVariant: Variant)", "xVariant: Integer)");
+    let (r, model) = refresh_compared(&mut s, &ws, "signature edit");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    let c = &model.resolved.calls.configured;
+    assert!(
+        matches!(&c.catalog.entries[..], [Status::Mismatch { .. }]),
+        "{:?}",
+        c.catalog
+    );
+    assert!(c.sites.is_empty(), "{:?}", c.sites);
+}
+
 const PT_HOST: &str = "page 50290 \"PT Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n        }\n    }\n}\n";
 const PT_PART: &str =
     "page 50291 \"PT Part\"\n{\n    trigger OnOpenPage()\n    begin\n    end;\n}\n";
@@ -3634,5 +3752,7 @@ in_both_modes!(
     table_relation_and_option_members_follow_edits,
     declared_rows_stay_shared_across_refreshes,
     a_duplicate_object_is_refused_then_built_again,
+    configured_arms_of_a_dependency_survive_a_refresh,
+    configured_arms_of_the_workspace_follow_edits,
     a_page_part_added_and_removed_moves_an_unchanged_runner,
 );
