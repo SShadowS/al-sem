@@ -1711,7 +1711,11 @@ pub(crate) fn cdo_round2_size_ratchets() {
             "n10",
             "alsem_explain",
             json!({"routines": ["Codeunit \"CDO E-Mail Handler\"::DocSave"], "callersContext": true}),
-            5_000,
+            // 5_000 -> 5_400 on 2026-12-21 (ENG-762, orchestrator's yes): three texts in the
+            // analysis line, the callers assumption (251 B), `configuredDispatch; ` (20 B) and
+            // ENG-312's `expression-not-followed; ` (25 B). Measured 5,327 B with the longer
+            // assumption (322 B); its plainer wording takes 71 B off.
+            5_400,
         ),
     ];
     // TLS-75: the CDO server `output_cdo`'s tests share (one model, not one per test).

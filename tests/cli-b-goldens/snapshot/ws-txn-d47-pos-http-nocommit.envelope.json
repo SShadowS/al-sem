@@ -300,7 +300,7 @@
         "stableId": "11111111-0000-0000-0000-0000000d4701:Table:50100#K0"
       }
     ],
-    "snapshotSchemaVersion": 5,
+    "snapshotSchemaVersion": 6,
     "typedEdges": [],
     "workspaceFingerprint": "0d6c610dea8d73d6142bb6b9375463620d7e10a84ead5599d3040ada0008b395"
   },

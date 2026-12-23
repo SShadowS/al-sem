@@ -855,6 +855,13 @@ impl<'m> RollupCx<'m> {
         })
     }
 
+    /// Whether a stable routine id's first row is workspace code (known, and not in a
+    /// dependency).
+    #[must_use]
+    pub fn in_workspace(&self, stable_id: &str) -> bool {
+        self.names.row(stable_id).is_some() && !self.in_dependency(stable_id)
+    }
+
     /// The source unit of a stable routine id's first row.
     #[must_use]
     pub fn default_file(&self, stable_id: &str) -> Option<String> {
@@ -1473,9 +1480,175 @@ pub struct DominantEntryPoint {
     pub tables: usize,
 }
 
+/// How the texts name what only a configured dispatch's arm runs (ENG-762).
+pub const ONLY_CONFIGURED: &str = "only through a configured workflow";
+
+/// ENG-762 stage (f): what the root may do only through a configured dispatch
+/// (`DigestEntryFull::conditional`), counted apart from the code facts of the totals. Each
+/// count is "up to": a target's facts are read in the target's own frame. No text or field
+/// may say "no" or "none" of a kind held here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfiguredOnly {
+    /// The dispatchers the witnesses go through, by object name.
+    pub dispatchers: BTreeSet<String>,
+    /// Tables written, not among the code's may-persist tables.
+    pub tables: usize,
+    /// Tables the code may write too, written there by another operation.
+    pub code_tables: usize,
+    /// A write on a table not resolved.
+    pub unresolved_writes: bool,
+    /// Tables read (a digest lists reads only when asked to).
+    pub reads: usize,
+    /// A read on a table not resolved.
+    pub unresolved_reads: bool,
+    pub commits: bool,
+    pub events: usize,
+    /// The kind families ([`FAMILIES`]) with such an effect.
+    pub families: BTreeSet<&'static str>,
+}
+
+/// The writes only an arm runs: `tables` the code does not write, `code_tables` it writes too, by
+/// another operation. Two counts, not their sum: a reader adds them to the code's own. `code`: the
+/// text before it names a code write.
+#[must_use]
+pub fn writes_what(
+    tables: usize,
+    code_tables: usize,
+    unresolved: bool,
+    code: bool,
+) -> Option<String> {
+    let mut what = Vec::new();
+    if tables > 0 {
+        let more = if code { " more" } else { "" };
+        what.push(format!("up to {}{more}", plural(tables, "table", "tables")));
+    }
+    if code_tables > 0 {
+        what.push(format!(
+            "other operations on up to {} of them",
+            thousands(code_tables)
+        ));
+    }
+    if unresolved {
+        what.push("a table not resolved".to_string());
+    }
+    (!what.is_empty()).then(|| what.join(" and "))
+}
+
+impl ConfiguredOnly {
+    fn of(r: &RoutineRollup, entry: &DigestEntryFull, cx: &RollupCx<'_>) -> ConfiguredOnly {
+        let mut out = ConfiguredOnly::default();
+        let (mut tables, mut reads, mut events) =
+            (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        for c in &entry.conditional {
+            if let Some(d) = &c.dispatcher {
+                out.dispatchers.insert(match cx.hop_parts(d) {
+                    Some((object, _)) if !object.is_empty() => object,
+                    _ => d.clone(),
+                });
+            }
+            let id = c.resource_id.as_deref();
+            match (c.effect_type, id) {
+                ("DB_READ", Some(t)) => {
+                    reads.insert(t);
+                }
+                ("DB_READ", None) => out.unresolved_reads = true,
+                ("COMMIT", _) => out.commits = true,
+                ("EVENT_PUBLISH", e) => {
+                    events.insert(e);
+                }
+                (ty, Some(t)) if ty.starts_with("DB_") => {
+                    tables.insert(t);
+                }
+                (ty, None) if ty.starts_with("DB_") => out.unresolved_writes = true,
+                // A raised error dialog, as `kinds_partial` places it.
+                ("UI_ERROR", _) => {
+                    out.families.insert("errors");
+                }
+                (ty, _) => out.families.extend(family_of(ty)),
+            }
+        }
+        if !r.arm_errors.is_empty() {
+            out.families.insert("errors");
+        }
+        out.code_tables = tables
+            .iter()
+            .filter(|t| r.may_write.contains_key(**t))
+            .count();
+        out.tables = tables.len() - out.code_tables;
+        out.reads = reads.len();
+        out.events = events.len();
+        out
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == ConfiguredOnly::default()
+    }
+
+    /// `only through a configured workflow (<dispatchers>)`.
+    #[must_use]
+    pub fn via(&self) -> String {
+        if self.dispatchers.is_empty() {
+            return ONLY_CONFIGURED.to_string();
+        }
+        let names: Vec<&str> = self.dispatchers.iter().map(String::as_str).collect();
+        format!("{ONLY_CONFIGURED} ({})", names.join(", "))
+    }
+
+    /// The writes part, `None` without one. `code`: the text before it names a code write.
+    #[must_use]
+    pub fn writes_words(&self, code: bool) -> Option<String> {
+        let what = self.writes_what(code)?;
+        Some(if code {
+            format!("{what} {}", self.via())
+        } else {
+            format!("{}, {what}", self.via())
+        })
+    }
+
+    /// [`writes_what`] of these totals (the digest's short answer names no dispatcher).
+    #[must_use]
+    pub fn writes_what(&self, code: bool) -> Option<String> {
+        writes_what(self.tables, self.code_tables, self.unresolved_writes, code)
+    }
+
+    /// `"conditional"` of the totals' JSON: the kinds held, each left out when absent.
+    #[must_use]
+    pub fn json(&self) -> Value {
+        let mut v = json!({"through": "configured-dispatch", "dispatchers": self.dispatchers});
+        for (key, n) in [
+            ("writeTables", self.tables),
+            ("writeTablesAlsoByCode", self.code_tables),
+            ("readTables", self.reads),
+            ("events", self.events),
+        ] {
+            if n > 0 {
+                v[key] = json!(n);
+            }
+        }
+        if self.unresolved_writes {
+            v["unresolvedTableWrites"] = json!(true);
+        }
+        if self.unresolved_reads {
+            v["unresolvedTableReads"] = json!(true);
+        }
+        if self.commits {
+            v["commits"] = json!(true);
+        }
+        if !self.families.is_empty() {
+            v["kinds"] = json!(self.families);
+        }
+        v
+    }
+}
+
 /// The one summary (design §3.1, F15).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RollupTotals {
+    /// ENG-762: what only a configured dispatch runs; never in the counts below.
+    pub configured: ConfiguredOnly,
+    /// `ConfiguredSites::mismatch_words`: a dispatcher whose arms count as code.
+    pub configured_mismatch: Option<String>,
     /// MCP output step 2: the entry point behind more than half of the
     /// may-persist tables (of 10 or more), named by the summary.
     pub dominant_entry_point: Option<DominantEntryPoint>,
@@ -1655,6 +1828,10 @@ impl RollupTotals {
                 "withWritesRoutines": self.writing_routines,
             },
         });
+        // ENG-762 (additive): what only a configured dispatch runs.
+        if !self.configured.is_empty() {
+            v["conditional"] = self.configured.json();
+        }
         if self.commit_sites_partial {
             v["commits"]["atLeast"] = json!(true);
         }
@@ -1776,6 +1953,11 @@ impl RollupTotals {
             self.commits_not_searched.as_str()
         };
         let commits = match self.commits {
+            // ENG-762: no absence while an arm may commit.
+            "no observed" | "none" if self.configured.commits => format!(
+                "commits: {ONLY_CONFIGURED}{}",
+                dead_words("").map_or_else(String::new, |d| format!("; {d}"))
+            ),
             // r3 §7 R1: a `no` an assumption decided says so.
             "no observed" | "none" if !self.commit_dead_sentences.is_empty() => format!(
                 "commits: {}; {}",
@@ -1827,11 +2009,19 @@ impl RollupTotals {
             }
         };
         let family = |key: &str, label: &str| -> Option<String> {
-            let &n = self.kinds.get(key).filter(|n| **n > 0)?;
+            let configured = self.configured.families.contains(key);
+            let Some(&n) = self.kinds.get(key).filter(|n| **n > 0) else {
+                return configured.then(|| format!("{label} {ONLY_CONFIGURED}"));
+            };
             Some(format!(
-                "{label} at {}{}",
+                "{label} at {}{}{}",
                 at_least(self.kinds_partial.contains(key)),
-                plural(n, "place", "places")
+                plural(n, "place", "places"),
+                if configured {
+                    format!(", more {ONLY_CONFIGURED}")
+                } else {
+                    String::new()
+                }
             ))
         };
         let risky: Vec<String> = FAMILIES
@@ -1857,11 +2047,21 @@ impl RollupTotals {
                 risky.join("; ")
             }
         ));
-        let mut other = vec![format!(
-            "events: {} ({} raised in workspace code)",
-            thousands(self.events),
-            thousands(self.events_in_workspace)
-        )];
+        let more = self.configured.events;
+        let mut other = vec![if self.events == 0 && more > 0 {
+            format!("events: {ONLY_CONFIGURED}, up to {}", thousands(more))
+        } else {
+            format!(
+                "events: {} ({} raised in workspace code){}",
+                thousands(self.events),
+                thousands(self.events_in_workspace),
+                if more > 0 {
+                    format!(", up to {} more {ONLY_CONFIGURED}", thousands(more))
+                } else {
+                    String::new()
+                }
+            )
+        }];
         other.extend(
             FAMILIES
                 .iter()
@@ -2078,6 +2278,20 @@ pub fn writes_summary(r: &RoutineRollup, entry: &DigestEntryFull) -> String {
         Some(n) => format!("{w}: {n}"),
         None => w,
     });
+    // ENG-762: the writes only a configured dispatch runs, instead of any absence.
+    if let Some(only) = r
+        .totals
+        .configured
+        .writes_words(may.is_some() || !conditional.is_empty())
+    {
+        let caller = (!conditional.is_empty()).then(|| conditional.join("; "));
+        return match (may, caller) {
+            (Some(w), Some(c)) => format!("{w}; {c}; {only}"),
+            (Some(w), None) => format!("{w}; {only}"),
+            (None, Some(c)) => format!("{c}; otherwise it changes a temporary record; {only}"),
+            (None, None) => only,
+        };
+    }
     match (may, conditional.is_empty()) {
         (Some(w), true) => w,
         (Some(w), false) => format!("{w}; {}", conditional.join("; ")),
@@ -2146,6 +2360,10 @@ pub struct RoutineRollup {
     pub unresolved_own: Vec<usize>,
     pub caller_dependent: Vec<TableWrites>,
     pub crossings: Vec<CrossingView>,
+    /// ENG-762 (V3-2): the configured calls the conditional rows' witnesses cross. Never in
+    /// [`Self::crossings`]: only the JSON writers and the digest's routine table read them,
+    /// so they count in no code total, verdict or entry-point line.
+    pub configured_crossings: Vec<crate::engine::l5::conditional_view::ConfiguredCrossing>,
     pub no_path: Vec<NoPathWrite>,
     /// Tables with temporary own contributions, id → display.
     pub temporary_ws: BTreeMap<String, String>,
@@ -2182,6 +2400,9 @@ pub struct RoutineRollup {
     /// B7/L23: own error rows a definite trap catches on every route from
     /// the root (not in `kind_sites`, not counted as errors).
     pub caught_errors: Vec<usize>,
+    /// ENG-762: error rows held on every code route that may leave the root through a
+    /// configured dispatch (`prove::escapes_by_arm`): in no other list.
+    pub arm_errors: Vec<usize>,
     /// ENG-10: own try-call refusal rows ruled "not raised" (not errors, not
     /// caught).
     pub not_raised: Vec<usize>,
@@ -2381,7 +2602,11 @@ impl RoutineRollup {
                 // crosses a trap never leave the root.
                 if crate::engine::l5::prove::caught_at(e).is_some() {
                     if family_of(ty) == Some("errors") {
-                        r.caught_errors.push(i);
+                        if crate::engine::l5::prove::escapes_by_arm(e) {
+                            r.arm_errors.push(i);
+                        } else {
+                            r.caught_errors.push(i);
+                        }
                     }
                     r.note_caught_assumes(e);
                     continue;
@@ -2501,7 +2726,11 @@ impl RoutineRollup {
                 // never leaves the root: counted apart, not an error place.
                 // (Its dialog, `UI_ERROR`, is no error place either way.)
                 other if crate::engine::l5::prove::caught_at(e).is_some() => {
-                    if not_raised(e) {
+                    if crate::engine::l5::prove::escapes_by_arm(e) {
+                        if family_of(other) == Some("errors") {
+                            r.arm_errors.push(i);
+                        }
+                    } else if not_raised(e) {
                         r.not_raised.push(i);
                     } else if family_of(other) == Some("errors") {
                         r.caught_errors.push(i);
@@ -2594,6 +2823,13 @@ impl RoutineRollup {
             complete,
             crate::engine::l5::digest_cli::sites_partial(entry, "COMMIT"),
         );
+        r.totals.configured = ConfiguredOnly::of(&r, entry, cx);
+        r.configured_crossings =
+            crate::engine::l5::conditional_view::configured_crossings(&entry.conditional);
+        // ENG-762: an arm that may commit leaves no "every candidate decided".
+        if r.totals.configured.commits && r.totals.commits == "none" {
+            r.totals.commits = "no observed";
+        }
         r.totals.commits_not_searched = not_searched(entry);
         // r3 §7 R1: the one sentence and record per assumption.
         let records = crate::engine::l5::digest_cli::assumption_records(
@@ -2672,6 +2908,9 @@ impl RoutineRollup {
                 tables: n,
             });
         RollupTotals {
+            // Filled by the caller, which holds the rows.
+            configured: ConfiguredOnly::default(),
+            configured_mismatch: cx.model.calls.configured.mismatch_words(),
             dominant_entry_point: dominant,
             may_write_tables: live.len(),
             owned_by_app: owned,
@@ -3405,6 +3644,7 @@ fn header_lines(
     {
         limits.push("binding-undecided in the cone".to_string());
     }
+    limits.extend(r.totals.configured_mismatch.clone());
     limits.extend(extra_limits.iter().cloned());
     out.push(if limits.is_empty() {
         "limits: none".to_string()
@@ -3454,6 +3694,9 @@ pub fn limit_values(r: &RoutineRollup, entry: &DigestEntryFull) -> Vec<Value> {
     if capped > 0 {
         out.push(json!({"kind": "path-search-capped", "resources": capped}));
     }
+    if let Some(m) = &r.totals.configured_mismatch {
+        out.push(json!({"kind": "configured-dispatch-mismatch", "detail": m}));
+    }
     out
 }
 
@@ -3491,6 +3734,10 @@ fn commit_site_lines(
 ) -> Vec<String> {
     let bearing: Vec<&CrossingView> = r.crossings.iter().filter(|c| c.commit).collect();
     if r.commit_sites.is_empty() && bearing.is_empty() {
+        // ENG-762: the summary and `configured_lines` say it; no absence here.
+        if r.totals.configured.commits {
+            return Vec::new();
+        }
         // §5.3 (F31): `commits: no (every candidate decided)` is the
         // summary's own clause; it is not repeated.
         if complete(entry, r) && r.totals.commits == "none" {
@@ -4090,6 +4337,225 @@ pub fn routines_entered(ws: &[BeyondWrites<'_>]) -> usize {
         .len()
 }
 
+/// ENG-762 stage (f): what the root may do only through a configured dispatch, once for the
+/// whole class: how much of each kind, then one witness (the code path to the dispatcher, its
+/// configured call, the target's path and the effect). `detail` lists every effect.
+#[must_use]
+pub fn configured_lines(
+    r: &RoutineRollup,
+    entry: &DigestEntryFull,
+    cx: &RollupCx<'_>,
+    o: RenderOpts,
+) -> Vec<String> {
+    let c = &r.totals.configured;
+    // Errors only an arm lets out (`arm_errors`) have a line of their own among the errors.
+    if entry.conditional.is_empty() {
+        let mut out = arm_place_lines(entry, cx, o);
+        if !out.is_empty() {
+            out.insert(0, format!("{ONLY_CONFIGURED}: no effect the code has not"));
+        }
+        return out;
+    }
+    let mut what = Vec::new();
+    let up_to = |verb: &str, n: usize, one: &str, many: &str| {
+        (n > 0).then(|| format!("{verb} up to {}", plural(n, one, many)))
+    };
+    what.extend(up_to("writes", c.tables + c.code_tables, "table", "tables"));
+    if c.unresolved_writes {
+        what.push("writes a table not resolved".to_string());
+    }
+    what.extend(up_to("reads", c.reads, "table", "tables"));
+    if c.unresolved_reads {
+        what.push("reads a table not resolved".to_string());
+    }
+    if c.commits {
+        what.push("commits".to_string());
+    }
+    what.extend(up_to("raises", c.events, "event", "events"));
+    what.extend(
+        FAMILIES
+            .iter()
+            .filter(|(k, _)| c.families.contains(k))
+            .map(|(_, l)| (*l).to_string()),
+    );
+    let mut out = vec![format!("{}: {}", c.via(), what.join(", "))];
+    let effect = |e: &crate::engine::l5::digest::ConditionalEffect| -> String {
+        let name = e.resource_display.as_deref().or(e.resource_id.as_deref());
+        let at = e
+            .evidence
+            .as_ref()
+            .map_or_else(String::new, |a| match a.line {
+                Some(l) => format!(" at {}", cx.location(&a.file, l)),
+                None => format!(" at {}", a.file),
+            });
+        format!(
+            "{}{}{at}",
+            e.effect_type,
+            name.map_or_else(String::new, |n| format!(" {n}"))
+        )
+    };
+    let path = |e: &crate::engine::l5::digest::ConditionalEffect| -> String {
+        let hops = e.hops();
+        let path = cx.path_line(&entry.routine_id, &hops);
+        match e.configured_hop {
+            Some(i) => {
+                let before = cx.path_line(&entry.routine_id, &hops[..i.min(hops.len())]);
+                match path.strip_prefix(&format!("{before} → ")) {
+                    Some(after) => format!("{before} → [configured] {after}"),
+                    None => path,
+                }
+            }
+            None => path,
+        }
+    };
+    // The shortest path over a configured call; else a dispatcher's own fact.
+    let witness = entry
+        .conditional
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.dispatcher.is_some())
+        .min_by_key(|(_, e)| (e.configured_hop.is_none(), e.via.len()));
+    out.push(match witness {
+        Some((_, e)) => format!("  path: {}: {}", path(e), effect(e)),
+        None => "  no path kept".to_string(),
+    });
+    // ENG-762 presentation (3.2): the rows whose fact is in workspace code, named by their table
+    // or event and place, one fold per type; their paths with `--detail`, as the code side's.
+    let ws = |id: &str| cx.in_workspace(id);
+    let rows: Vec<&crate::engine::l5::digest::ConditionalEffect> = entry
+        .conditional
+        .iter()
+        .enumerate()
+        .filter(|&(i, e)| {
+            Some(i) != witness.map(|(w, _)| w)
+                && crate::engine::l5::conditional_view::in_workspace_code(e, &ws)
+        })
+        .map(|(_, e)| e)
+        .collect();
+    if o.detail {
+        out.extend(
+            rows.iter()
+                .map(|e| format!("  {}: path: {}", effect(e), path(e))),
+        );
+    } else if !rows.is_empty() {
+        let mut groups: Vec<(&str, Vec<String>, usize)> = Vec::new();
+        for e in &rows {
+            let at = match groups.iter().position(|g| g.0 == e.effect_type) {
+                Some(at) => at,
+                None => {
+                    groups.push((e.effect_type, Vec::new(), 0));
+                    groups.len() - 1
+                }
+            };
+            let place = e.evidence.as_ref().map(|a| match a.line {
+                Some(l) => cx.location(&a.file, l),
+                None => a.file.clone(),
+            });
+            let name = e.resource_display.as_deref().or(e.resource_id.as_deref());
+            let item = match (name, place) {
+                (Some(n), Some(p)) => format!("{n} ({p})"),
+                (Some(n), None) => n.to_string(),
+                (None, Some(p)) => format!("({p})"),
+                (None, None) => String::new(),
+            };
+            groups[at].2 += 1;
+            if !item.is_empty() {
+                groups[at].1.push(item);
+            }
+        }
+        let folds: Vec<String> = groups
+            .into_iter()
+            .map(|(ty, items, n)| match ty {
+                "EVENT_PUBLISH" => format!("{ty} {}", plural(n, "event", "events")),
+                _ if items.is_empty() => ty.to_string(),
+                _ => format!("{ty} {}", items.join(", ")),
+            })
+            .collect();
+        out.push(format!(
+            "  in workspace code: {} ({} prints their paths)",
+            folds.join("; "),
+            o.detail_input()
+        ));
+    }
+    if o.detail {
+        out.extend(entry.conditional.iter().map(|e| format!("  {}", effect(e))));
+    }
+    out.extend(arm_place_lines(entry, cx, o));
+    out
+}
+
+/// ENG-762: the places no code route runs and a configured one may, also of an effect the code
+/// has elsewhere (`arm_places`): the totals; with `--detail` one line per effect, the workspace
+/// places named. What is not listed is said with its count.
+fn arm_place_lines(entry: &DigestEntryFull, cx: &RollupCx<'_>, o: RenderOpts) -> Vec<String> {
+    place_lines(&entry.arm_places, cx, o.detail, o.detail_input())
+}
+
+/// [`arm_place_lines`] of `p`; `list`: name the places, else `input` says what names them.
+pub(crate) fn place_lines(
+    p: &crate::engine::l5::arm_places::ArmPlaces,
+    cx: &RollupCx<'_>,
+    list: bool,
+    input: impl std::fmt::Display,
+) -> Vec<String> {
+    use crate::engine::l5::arm_places::unlisted_words;
+    if p.cut_short {
+        return vec![
+            "  places only a configured workflow runs: not known (the search stopped at its limit)"
+                .to_string(),
+        ];
+    }
+    if p.is_empty() {
+        return Vec::new();
+    }
+    // One effect's places: a file is named once, its next lines as `:n`.
+    let row = |e: &crate::engine::l5::arm_places::ArmEffect, not_listed: &str| {
+        let name = e.resource_display.as_deref().or(e.resource_id.as_deref());
+        let mut parts = Vec::new();
+        let mut last = "";
+        for (f, l) in &e.workspace {
+            let at = cx.location(f, *l);
+            let line = at.rfind(':').filter(|_| f.as_str() == last);
+            parts.push(line.map_or(at.clone(), |i| at[i..].to_string()));
+            last = f.as_str();
+        }
+        parts.extend(unlisted_words(e.other_apps, not_listed, e.undecided));
+        format!(
+            "{}{}: {}",
+            e.effect_type,
+            match name {
+                Some(n) => format!(" {n}"),
+                None if e.effect_type.starts_with("DB_") => ", table not known".to_string(),
+                None => String::new(),
+            },
+            parts.join(", ")
+        )
+    };
+    let head = "  places only a configured workflow runs:";
+    if let ([e], true) = (p.effects.as_slice(), list) {
+        return vec![format!("{head} {}", row(e, " (not listed)"))];
+    }
+    let mut parts = Vec::new();
+    if p.workspace_sites > 0 {
+        let n = thousands(p.workspace_sites);
+        parts.push(if list {
+            format!("{n} in workspace code")
+        } else {
+            format!("{n} in workspace code ({input} lists them)")
+        });
+    }
+    parts.extend(unlisted_words(
+        p.other_app_sites,
+        " (not listed)",
+        p.undecided_sites,
+    ));
+    let mut out = vec![format!("{head} {}", parts.join(", "))];
+    if list {
+        out.extend(p.effects.iter().map(|e| format!("    {}", row(e, ""))));
+    }
+    out
+}
+
 /// `writes beyond dependency entry points` (design §4.1 section 12).
 #[must_use]
 pub fn beyond_lines(
@@ -4114,6 +4580,20 @@ pub fn beyond_lines(
     // may persist — an absence verdict, in the §8.1 words, with the calls
     // that write only temporary records (or no table) counted in its unit.
     if writing.is_empty() && !o.detail {
+        // ENG-762: an arm's writes are beyond the dispatcher's call; no absence then.
+        let c = &r.totals.configured;
+        if c.tables + c.code_tables > 0 || c.unresolved_writes {
+            return vec![format!(
+                "writes beyond dependency calls: {ONLY_CONFIGURED} (the code of {} at {} writes \
+                 only temporary records or no table, which does not directly persist them)",
+                plural(
+                    counts.other.routines,
+                    "dependency routine entered",
+                    "dependency routines entered"
+                ),
+                plural(counts.other.sites, "dependency call", "dependency calls"),
+            )];
+        }
         let verdict = if r.totals.gaps_dependency == 0 && !r.totals.entry_points_partial {
             "no (every candidate decided".to_string()
         } else {
@@ -4427,9 +4907,15 @@ pub fn literal_dead_lines(r: &RoutineRollup, o: RenderOpts) -> Vec<String> {
         return Vec::new();
     }
     let mut s = format!(
-        "literal arguments rule out: {} ({}) the cone lists but the root cannot reach",
+        "literal arguments rule out: {} ({}) the cone lists but the root cannot reach{}",
         plural(r.literal_dead.len(), "table", "tables"),
-        plural(r.literal_dead_rows.len(), "effect row", "effect rows")
+        plural(r.literal_dead_rows.len(), "effect row", "effect rows"),
+        // ENG-762: the rows are code's; an arm may still run one.
+        if r.totals.configured.is_empty() {
+            ""
+        } else {
+            " by code"
+        }
     );
     if o.detail && !r.literal_dead.is_empty() {
         let names: Vec<&str> = r.literal_dead.values().map(String::as_str).collect();
@@ -4448,7 +4934,13 @@ pub fn temporary_lines(r: &RoutineRollup, o: RenderOpts) -> Vec<String> {
     names.sort();
     let names = fold(names, caps::TEMP_NAMES, "tables", o.detail);
     let mut s = format!(
-        "temporary records (writes to them do not directly persist): {} in workspace code ({})",
+        "temporary records{} (writes to them do not directly persist): {} in workspace code ({})",
+        // ENG-762: a table only an arm writes, on temporary records, is not in the counts.
+        if r.totals.configured.is_empty() {
+            ""
+        } else {
+            " by code"
+        },
         plural(r.temporary_ws.len(), "table", "tables"),
         plural(r.temporary_rows.len(), "effect row", "effect rows")
     );
@@ -4624,12 +5116,15 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
             )
         ));
     }
-    // B7/L23: errors a definite trap catches on every route, apart.
-    if !r.caught_errors.is_empty() {
+    // B7/L23: errors a definite trap catches on every route, apart; and (ENG-762) those held on
+    // every code route only.
+    for (rows, by_arm) in [(&r.caught_errors, false), (&r.arm_errors, true)] {
+        if rows.is_empty() {
+            continue;
+        }
         // Engine limits wave 2 (compact card): a trap in the error's own
         // file is named by its line, and places in one file share it.
-        let places: Vec<Place> = r
-            .caught_errors
+        let places: Vec<Place> = rows
             .iter()
             .filter_map(|&i| {
                 let e = &entry.effects[i];
@@ -4646,21 +5141,20 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
             String::new()
         };
         // B7 review round 2: a ruling that rests on the root's callers says
-        // so here too, not only on the header's assumptions line.
-        let leave = match r.caught_assumes {
-            (false, _) => "they do not leave the routine",
-            (true, false) => {
-                "they do not leave the routine if its callers have no write pending when they \
-                 call it"
-            }
-            (true, true) => {
-                "they do not leave the routine if its callers have no write pending when they \
-                 call it and do not call it under [CommitBehavior(Ignore)] or \
-                 [CommitBehavior(Error)]"
-            }
+        // so here too; ENG-762 (size): by reference, the header's assumptions
+        // line states the assumption once.
+        let leave = if r.caught_assumes.0 {
+            "they do not leave the routine under the callers assumption above"
+        } else {
+            "they do not leave the routine"
+        };
+        let what = if by_arm {
+            format!("errors that may leave {ONLY_CONFIGURED} (code holds them)")
+        } else {
+            format!("errors caught on every route by a trap ({leave})")
         };
         out.push(format!(
-            "errors caught on every route by a trap ({leave}): {}: {}{more}",
+            "{what}: {}: {}{more}",
             plural(n, "place", "places"),
             places_words(&f.shown)
         ));

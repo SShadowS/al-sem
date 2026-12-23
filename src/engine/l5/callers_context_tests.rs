@@ -690,9 +690,90 @@ fn as_base_app(ws: &std::path::Path) {
     std::fs::write(&app, base).unwrap();
 }
 
-/// ENG-942: a table event's subscriber writes only through a branch of the workflow dispatcher.
-/// That is a write like any other, on a variable, on a call's result and in the operation's own
-/// trigger alike. ENG-762 makes it a class of its own (`unknown`).
+/// ENG-762 with ENG-873: `ExecuteResponse` is the catalogued dispatcher. In an arm it inserts a
+/// record whose table-event subscriber writes, and then calls R. That write need not have run:
+/// `unknown`, never `yes`. With a code operation whose subscriber writes the same table, `yes`,
+/// and the evidence names the code operation, not the arm's earlier one.
+///
+/// Discrimination (2026-12-22): without `certain` on the table event's operation the evidence
+/// names `Insert`; without `by_arm_only` on `effects`' forward sites the first row says `yes`.
+/// Each restored, it passes.
+#[test]
+fn a_table_events_write_in_a_configured_arm_is_no_witness() {
+    let ask = |code: &str| {
+        let handling = format!(
+            r#"table 50127 "Workflow Step Instance"
+{{
+    fields {{ field(1; ID; Guid) {{ }} }}
+}}
+table 50128 "Workflow Response"
+{{
+    fields {{ field(1; "Function Name"; Code[128]) {{ }} }}
+}}
+codeunit 50129 "Workflow Response Handling"
+{{
+    procedure ExecuteResponse(var Variant: Variant; ResponseWorkflowStepInstance: Record "Workflow Step Instance"; xVariant: Variant)
+    var
+        WorkflowResponse: Record "Workflow Response";
+        Two: Record "Pw Two" temporary;
+        Target: Codeunit "Pw Target";
+    begin
+        case WorkflowResponse."Function Name" of
+            PostCode():
+                Two.Insert();
+        end;
+{code}        Target.R();
+    end;
+
+    procedure PostCode(): Code[128]
+    begin
+        exit('POST');
+    end;
+}}
+"#
+        );
+        let sub = |event: &str, name: &str| {
+            format!(
+                "    [EventSubscriber(ObjectType::Table, Database::\"Pw Two\", '{event}', '', false, false)]\n    \
+                 local procedure {name}()\n    var\n        Other: Record \"Pw Rec\";\n    begin\n        \
+                 Other.Modify();\n    end;\n\n"
+            )
+        };
+        let subs = sub("OnAfterInsertEvent", "I") + &sub("OnAfterModifyEvent", "M");
+        let w = ws(&[
+            ("Rec.al", TABLE),
+            ("Target.al", TARGET),
+            (
+                "Two.al",
+                "table 50126 \"Pw Two\"\n{\n    fields\n    {\n        field(1; A; Code[20]) { }\n    }\n}\n",
+            ),
+            ("S.al", &cu(50125, "Pw Subs", &subs)),
+            ("H.al", &handling),
+        ]);
+        as_base_app(w.path());
+        prove_json(
+            w.path(),
+            "Pw Target::R",
+            "callers-have-pending-writes",
+            true,
+        )
+    };
+    let v = ask("");
+    assert_eq!(answer(&v), "unknown", "{v:#}");
+    assert!(
+        blocked(&v).iter().any(|k| k == "configured-dispatch"),
+        "{v:#}"
+    );
+    let v = ask("        Two.Modify();\n");
+    assert_eq!(answer(&v), "yes", "{v:#}");
+    let text = v.to_string();
+    assert!(text.contains("table event that Modify raises"), "{v:#}");
+    assert!(!text.contains("table event that Insert raises"), "{v:#}");
+}
+
+/// ENG-942, ENG-762: a table event's subscriber writes only through a branch of the workflow
+/// dispatcher. That rules out `no`, on a variable, on a call's result (whose operation id is not
+/// its statement site's) and in the operation's own trigger alike, and it is no witness.
 #[test]
 fn a_table_events_subscriber_that_writes_through_the_workflow_dispatcher() {
     let handling = r#"table 50127 "Workflow Step Instance"
@@ -742,11 +823,21 @@ codeunit 50129 "Workflow Response Handling"
     assert_ne!(stored, handling);
     for handling in [handling, stored.as_str()] {
         for (event, op, body, want) in [
-            (after, "Two.Validate(A, 'X'); Target.R()", arm, "yes"),
-            (after, "GetTwo().Validate(A, 'X'); Target.R()", arm, "yes"),
+            (after, "Two.Validate(A, 'X'); Target.R()", arm, "unknown"),
+            (
+                after,
+                "GetTwo().Validate(A, 'X'); Target.R()",
+                arm,
+                "unknown",
+            ),
             (after, "GetTwo().Validate(A, 'X'); Target.R()", "", "no"),
             // ENG-942: R in the operation's own trigger.
-            ("OnBeforeValidateEvent", "Two.Validate(A, 'X')", arm, "yes"),
+            (
+                "OnBeforeValidateEvent",
+                "Two.Validate(A, 'X')",
+                arm,
+                "unknown",
+            ),
             (after, "Two.Validate(A, 'X')", arm, "no"),
         ] {
             let c = cu(
@@ -784,6 +875,8 @@ codeunit 50129 "Workflow Response Handling"
                 true,
             );
             assert_eq!(answer(&v), want, "{event} {op} {body}: {v:#}");
+            let by_arm = blocked(&v).iter().any(|k| k == "configured-dispatch");
+            assert_eq!(by_arm, want == "unknown", "{event} {op} {body}: {v:#}");
         }
     }
 }

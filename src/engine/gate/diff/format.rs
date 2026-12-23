@@ -6,12 +6,15 @@ use indexmap::IndexMap;
 
 use crate::engine::gate::cbor::CborValue;
 use crate::engine::l5::snapshot_full::to_sorted_json;
+use crate::program::impact_graph::configured_dispatch::ONLY_CONFIGURED;
 
 use super::fingerprint::DiffCategory;
 use super::{DiffDiagnostic, DiffEngineResult, DiffFinding, DiffSummary, Severity};
 
-/// The diff-report contract version (al-sem `DIFF_CONTRACT_VERSION`).
-const DIFF_CONTRACT_VERSION: &str = "1.0.0";
+/// The diff-report contract version (al-sem `DIFF_CONTRACT_VERSION`). 1.1.0 (ENG-762, additive):
+/// the kinds `capability-moved-to-configured-dispatch` and `capability-moved-to-code`, and the
+/// detail `condition`.
+const DIFF_CONTRACT_VERSION: &str = "1.1.0";
 
 /// Render the diff result in the requested format. `driver_version` /
 /// `deterministic` / `analyzer_diagnostics` are only consulted for the json
@@ -114,13 +117,24 @@ fn format_finding(f: &DiffFinding) -> String {
         _ => String::new(),
     };
     format!(
-        "  [{}] {}: {}{}{}",
+        "  [{}] {}: {}{}{}{}",
         f.severity.as_str(),
         f.kind.as_str(),
         f.subject.display_name,
         rename_note,
-        coverage_note
+        coverage_note,
+        configured_note(f)
     )
+}
+
+/// ENG-762: the words for an effect or permission that is there only through a configured
+/// dispatch (the details' `condition`); empty for any other finding.
+fn configured_note(f: &DiffFinding) -> String {
+    if f.details.iter().any(|(k, _)| k == "condition") {
+        format!(" [{ONLY_CONFIGURED}]")
+    } else {
+        String::new()
+    }
 }
 
 /// `JSON.stringify(d)` of a diagnostic — insertion-order, compact (no spaces).
@@ -359,7 +373,12 @@ fn render_sarif(result: &DiffEngineResult) -> String {
         let mut msg: IndexMap<String, CborValue> = IndexMap::new();
         msg.insert(
             "text".into(),
-            CborValue::Text(format!("{}: {}", f.kind.as_str(), f.subject.display_name)),
+            CborValue::Text(format!(
+                "{}: {}{}",
+                f.kind.as_str(),
+                f.subject.display_name,
+                configured_note(f)
+            )),
         );
         res.insert("message".into(), CborValue::Map(msg));
         let mut fp: IndexMap<String, CborValue> = IndexMap::new();

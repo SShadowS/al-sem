@@ -20,13 +20,15 @@ use crate::engine::gate::policy::predicate_evaluator::{
 use crate::engine::gate::policy::predicate_fields::{
     FieldEvalContext, FieldIndexes, RuleFact, WriteFact,
 };
-use crate::engine::l4::capability_cone::CapabilityFact;
+use crate::engine::l4::capability_cone::{CapabilityFact, configured_fact_test};
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
 use crate::engine::l5::detectors::d65::{RuleKey, applied, table_key};
 use crate::engine::l5::finding::{Evidence, Finding, FindingConfidence, SourceAnchor};
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::rules_index::{RulesIndex, WriteSite};
+use crate::program::impact_graph::configured_dispatch::ONLY_CONFIGURED;
+use crate::program::model::calls::ConfiguredSites;
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::events::EventSymbol;
 use crate::program::model::workspace::{ModelEntities, ModelRoutine, ModelTable};
@@ -110,7 +112,8 @@ fn sort_facts(facts: &mut [FactRef<'_>]) {
 ///
 /// The ONE consumer of RAW inherited facts (it matches their
 /// `op`/`resource_kind`/`resource_id`/`confidence`/… fields against the rule
-/// predicate). `direct` is the routine's direct facts, `raw` its inherited ones:
+/// predicate). `direct` is the routine's direct facts, `raw` its inherited ones, by code and
+/// (ENG-762) through a configured dispatch:
 /// the policy view's witness pass (#160 step 6 Task 3, `View::raw`). Both are
 /// borrowed: an inherited fact is read through its accessors and never
 /// materialized (the loop is rule-outer, so a per-rule materialization would
@@ -118,7 +121,7 @@ fn sort_facts(facts: &mut [FactRef<'_>]) {
 fn select_facts<'a>(
     rule: &Rule,
     direct: &'a [CapabilityFact],
-    raw: Option<InheritedSlice<'a>>,
+    raw: impl IntoIterator<Item = InheritedSlice<'a>>,
 ) -> Vec<FactRef<'a>> {
     let direct = || direct.iter().map(FactRef::Direct);
     let raw = || {
@@ -142,8 +145,11 @@ pub struct PolicyModel<'a> {
     pub field_indexes: FieldIndexes<'a>,
     pub summaries: &'a HashMap<String, FullRoutineSummary>,
     /// Every evaluated routine's raw inherited facts, by id (the view's
-    /// `Cell::Raw` under `WitnessRequest::primary()`).
+    /// `Cell::Raw` under `WitnessRequest::primary().with_arms()`).
     pub raw: &'a InheritedFacts,
+    /// ENG-762: the program's configured-dispatch sites, which say which of a dispatcher's own
+    /// facts sit in an arm.
+    configured: Option<&'a ConfiguredSites>,
     pub fingerprint_index: FingerprintIndex<'a>,
     /// The pins' read of the writer index: `Some` only for a policy with a
     /// pin ([`PolicyDoc::has_pins`]), whose view filled `substrate::RULES`.
@@ -249,8 +255,26 @@ impl<'a> PolicyModel<'a> {
             field_indexes,
             summaries,
             raw,
+            configured: None,
             fingerprint_index,
             pins: None,
+        }
+    }
+
+    /// The model with the program's configured-dispatch sites (`model.calls.configured`).
+    #[must_use]
+    pub fn with_configured(self, configured: &'a ConfiguredSites) -> Self {
+        PolicyModel {
+            configured: Some(configured),
+            ..self
+        }
+    }
+
+    /// Whether only a configured dispatch reaches `fact` of routine `id`.
+    fn only_configured(&self, id: &str, fact: &FactRef<'_>) -> bool {
+        match (fact, self.configured) {
+            (FactRef::Direct(f), Some(c)) => configured_fact_test(id, c)(f),
+            _ => fact.is_arm(),
         }
     }
 
@@ -375,7 +399,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             // when it inherits nothing). A missing entry is a scope that missed
             // an evaluated routine; reading it as "no inherited facts" would
             // let `facts: inherited|any` pass unseen. `direct` never reads it.
-            let raw = match model.raw.get(routine.id.as_str()) {
+            let raw = match model.raw.code_only().get(routine.id.as_str()) {
                 Some(v) => Some(v),
                 None if summary_for_routine.is_none()
                     || rule.facts.as_deref() == Some("direct") =>
@@ -388,7 +412,11 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
                     routine.id
                 ),
             };
-            let mut facts = select_facts(rule, direct, raw);
+            // ENG-762: a rule forbids an effect, so what only a configured dispatch reaches
+            // counts too (the plan asked for it: `code_and_arms` panics when it did not).
+            // `select_facts` gives a `facts: direct` rule neither of the two.
+            let arms = raw.and_then(|_| model.raw.code_and_arms().arms.get(routine.id.as_str()));
+            let mut facts = select_facts(rule, direct, raw.into_iter().chain(arms));
             sort_facts(&mut facts);
             if facts.is_empty() {
                 summary.routines_passed += 1;
@@ -704,15 +732,20 @@ fn emit_match_finding(
             loop_id: None,
             source_anchor: primary_location.clone(),
             note: format!(
-                "matched on capability.op={}, resourceKind={}{}",
+                "matched on capability.op={}, resourceKind={}{}{}",
                 fact.op(),
                 fact.resource_kind(),
-                suffix
+                suffix,
+                if model.only_configured(&routine.id, fact) {
+                    format!(", reached {ONLY_CONFIGURED}")
+                } else {
+                    String::new()
+                }
             ),
         });
     }
 
-    let root_cause = rule
+    let mut root_cause = rule
         .message
         .clone()
         .or_else(|| rule.description.clone())
@@ -724,6 +757,13 @@ fn emit_match_finding(
                 routine.id
             )
         });
+    // ENG-762: no code path breaks the rule. One matched code fact, and the text is as before.
+    if matched
+        .iter()
+        .all(|f| model.only_configured(&routine.id, f))
+    {
+        root_cause.push_str(&format!(" [reached {ONLY_CONFIGURED}]"));
+    }
 
     let mut finding = Finding {
         id: root_cause_key.clone(),

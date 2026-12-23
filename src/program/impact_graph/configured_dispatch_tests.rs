@@ -232,6 +232,52 @@ fn an_empty_arm_holds_nothing() {
     assert_eq!((c.arms, c.call_arms), (3, 2), "{c:?}");
 }
 
+/// [`configured_sites`] (the cone's keyed set) over the graph's own sites of
+/// `ExecuteResponse`, each fed as a `Call` key, is exactly the set the graph
+/// labels: one decider, two keyings. `Operation` keys are not fed here:
+/// `configured_sites_tests::a_direct_fact_in_an_arm_is_a_cone_only_key` pins those.
+#[test]
+fn configured_sites_keys_exactly_the_sites_the_graph_labels() {
+    let p = program(&fixture().join("ws"));
+    let g = sited_from_program(&p, &|| false).expect("not cancelled");
+    let regions = regions(&p);
+    assert_eq!(regions.len(), 1, "one region: {regions:?}");
+    let er_id = regions.keys().next().expect("one region");
+    let er = g
+        .routine_node(er_id)
+        .expect("ExecuteResponse is a graph node");
+    let er_sites: Vec<u32> = (0..g.site_count() as u32)
+        .filter(|&s| g.sites()[s as usize].from == er)
+        .collect();
+    let keyed = configured_sites(
+        &regions,
+        er_sites.iter().filter_map(|&s| {
+            let a = g.sites()[s as usize].anchor?;
+            Some((er_id.clone(), SiteKey::Call(s.to_string()), a.start()))
+        }),
+    );
+    let from_cone: BTreeSet<String> = keyed
+        .keys()
+        .map(|(r, k)| {
+            assert_eq!(r, er_id);
+            match k {
+                SiteKey::Call(s) => s.clone(),
+                other => panic!("{other:?}"),
+            }
+        })
+        .collect();
+    let from_graph: BTreeSet<String> = er_sites
+        .iter()
+        .filter(|&&s| g.has_condition(s, CONDITION))
+        .map(|s| s.to_string())
+        .collect();
+    assert!(
+        !from_graph.is_empty(),
+        "precondition: the graph labels sites"
+    );
+    assert_eq!(from_cone, from_graph);
+}
+
 #[test]
 fn a_missing_routine_object_or_app_is_reported() {
     let t = fixture_with(|s| s.replacen("ExecuteResponse(", "ExecuteResponse2(", 1));
@@ -250,9 +296,14 @@ fn a_missing_routine_object_or_app_is_reported() {
     });
     let g = sited(&t.path().join("ws"));
     assert!(
-        matches!(&g.catalog().entries[..], [Status::Mismatch { reason }] if reason.contains("no Codeunit")),
+        matches!(&g.catalog().entries[..], [Status::Absent { reason }] if reason.contains("no Codeunit")),
         "{:?}",
         g.catalog()
+    );
+    assert_eq!(
+        g.catalog().json()["entries"][0]["status"],
+        "mismatch",
+        "the report's word for it"
     );
     // A workspace with no such app: not loaded, not a mismatch.
     let g =

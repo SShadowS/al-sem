@@ -71,6 +71,10 @@ pub enum DiffKind {
     CapabilityGainedEventPublish,
     CapabilityLost,
     CapabilityLostUnderCoverage,
+    /// ENG-762: an effect both sides have that changed side: code reached it, and now only a
+    /// configured dispatch does, or the other way round. Never a loss or a gain.
+    CapabilityMovedToConfiguredDispatch,
+    CapabilityMovedToCode,
     // Permissions
     PermissionRightsExpanded,
     PermissionRightsContracted,
@@ -129,6 +133,10 @@ impl DiffKind {
             DiffKind::CapabilityGainedEventPublish => "capability-gained-event-publish",
             DiffKind::CapabilityLost => "capability-lost",
             DiffKind::CapabilityLostUnderCoverage => "capability-lost-under-coverage",
+            DiffKind::CapabilityMovedToConfiguredDispatch => {
+                "capability-moved-to-configured-dispatch"
+            }
+            DiffKind::CapabilityMovedToCode => "capability-moved-to-code",
             DiffKind::PermissionRightsExpanded => "permission-rights-expanded",
             DiffKind::PermissionRightsContracted => "permission-rights-contracted",
             DiffKind::PermissionTargetAdded => "permission-target-added",

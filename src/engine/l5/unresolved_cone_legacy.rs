@@ -140,6 +140,8 @@ pub(crate) fn unresolved_cone_legacy(
                             .is_some_and(|c| !c.is_empty() && c.len() == row.resolved_edges.len())
                             && row.unresolved_candidates.as_ref().is_none_or(Vec::is_empty),
                         publisher_scoped: row.publisher_scoped,
+                        // ENG-762: no tree it is compared on has a configured dispatch.
+                        arm_only: false,
                         owning_routine: routine.clone(),
                         owning_routine_display: display_by_id
                             .get(routine.as_str())

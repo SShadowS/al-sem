@@ -193,7 +193,7 @@ impl<'a> LiteralReach<'a> {
                 |row: &ModelRoutine, p: &crate::program::model::workspace::ModelParameter| {
                     let mut loops = Vec::new();
                     if let Some(tree) = &row.statement_tree {
-                        values::loop_vars(tree, &mut loops);
+                        crate::engine::l4::param_guard::loop_vars(tree, &mut loops);
                     }
                     value_eligible(row, p, &loops)
                 };

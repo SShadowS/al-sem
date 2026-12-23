@@ -31,7 +31,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::engine::l4::combined_graph::CombinedEdge;
-use crate::engine::l4::cone_derived::ConeDerivedStore;
+use crate::engine::l4::cone_derived::{ConeDerivedStore, TOUCHES_PHYSICAL_TABLE};
 use crate::engine::l4::summary::{Uncertainty, dedupe_uncertainties};
 use crate::engine::l5::capability_query::{EffectPresence, touches_physical_table_derived};
 use crate::engine::l5::confidence::{UncertaintyLite, coverage_lites, to_confidence, with_walked};
@@ -47,8 +47,9 @@ use crate::engine::l5::path_merge::merge_by_terminal;
 use crate::engine::l5::path_walker::{
     PathCtx, Terminal, WalkBounds, WalkOpts, WalkPolicy, WalkStop, walk_evidence,
 };
-use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::registry::{CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats};
 use crate::engine::l5::table_display::{DescribeOp, describe_table};
+use crate::program::model::calls::ConfiguredSites;
 use crate::program::model::workspace::{Model, ModelRoutine, ModelTable};
 
 pub(crate) const DETECTOR: &str = "d2-event-fanout-in-loop";
@@ -78,6 +79,7 @@ fn table_note(
 /// The D2 WalkPolicy — identical in shape to D1's (terminals = db-touching record
 /// ops; expand over non-event-dispatch db-reaching edges). It is the SUPPLEMENTARY
 /// walk that locates the exact DB op inside a witness subscriber.
+#[derive(Clone, Copy)]
 struct D2Policy<'a> {
     routine_by_id: &'a HashMap<&'a str, &'a ModelRoutine>,
     /// Engine limits B2: the row (`#if` arm) that holds a site.
@@ -88,6 +90,27 @@ struct D2Policy<'a> {
     call_site_by_id: &'a HashMap<&'a str, &'a crate::program::body::features::PCallSite>,
     /// ⟨C1 Task 2⟩ The derived cone substrate `expand`'s `touchesDb` gate reads.
     cone_derived: &'a ConeDerivedStore,
+    /// ENG-762: also follow what only a configured dispatch runs: an arm's own calls and
+    /// operations, and a routine that touches a table only through one (the walk that counts
+    /// `CONFIGURED_ONLY` and tells what the node budget hid before; it reports nothing).
+    with_arms: bool,
+    /// Set when a walk met one of those: only then do the two walks differ.
+    met_arm: &'a std::cell::Cell<bool>,
+    configured: &'a ConfiguredSites,
+}
+
+impl D2Policy<'_> {
+    /// The walk met something only a configured dispatch runs: whether this walk follows it.
+    fn through_arm(&self) -> bool {
+        self.met_arm.set(true);
+        self.with_arms
+    }
+}
+
+/// ENG-762: `routine_id` touches a physical table only through a configured dispatch.
+fn arm_touches_physical_table(store: &ConeDerivedStore, routine_id: &str) -> bool {
+    let arms = store.code_and_arms().arms;
+    arms.conditional_flags_of(routine_id) & TOUCHES_PHYSICAL_TABLE != 0
 }
 
 impl<'a> WalkPolicy for D2Policy<'a> {
@@ -112,6 +135,9 @@ impl<'a> WalkPolicy for D2Policy<'a> {
             // Class A: an op provably on a Known(true) temporary record does no
             // physical-db work — mirrors d33's temp gate.
             .filter(|(r, op)| !is_known_temp(op, r))
+            .filter(|(_, op)| {
+                !self.configured.at_arm_site(node, [Some(op.id.as_str())]) || self.through_arm()
+            })
             .map(|(_, op)| Terminal {
                 routine_id: node.to_string(),
                 local_loop_depth: op.loop_stack.len() as i64,
@@ -130,12 +156,17 @@ impl<'a> WalkPolicy for D2Policy<'a> {
                 if crate::engine::l4::combined_graph::is_subscriber_edge(&e.kind) {
                     return false;
                 }
-                match self.summaries.get(&e.to) {
-                    Some(s) => {
-                        touches_physical_table_derived(self.cone_derived, s) != EffectPresence::No
-                    }
-                    None => false,
+                let Some(s) = self.summaries.get(&e.to) else {
+                    return false;
+                };
+                let by_code =
+                    touches_physical_table_derived(self.cone_derived, s) != EffectPresence::No;
+                let ids = [e.callsite_id.as_deref(), e.operation_id.as_deref()];
+                if by_code && !self.configured.at_arm_site(node, ids) {
+                    return true;
                 }
+                (by_code || arm_touches_physical_table(self.cone_derived, &s.routine_id))
+                    && self.through_arm()
             })
             .cloned()
             .collect()
@@ -299,6 +330,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             .map(|s| s.to_string())
     };
 
+    let met_arm = std::cell::Cell::new(false);
     let policy = D2Policy {
         routine_by_id: &ctx.routine_by_id,
         arms: &ctx.arm_rows,
@@ -307,9 +339,36 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
         edges_by_from: &ctx.graph.edges_by_from,
         call_site_by_id: &ctx.call_site_by_id,
         cone_derived: &ctx.cone_derived,
+        with_arms: false,
+        met_arm: &met_arm,
+        configured: &resolved.calls.configured,
+    };
+    let policy_with_arms = D2Policy {
+        with_arms: true,
+        ..policy
+    };
+    // ENG-762: whether the walk that also follows arms finds a database operation from `sub`.
+    let finds_with_arms = |sub: &str| {
+        let opts = WalkOpts {
+            initial_loop_depth: 0,
+            initial_steps: Vec::new(),
+        };
+        walk_evidence(
+            sub,
+            &policy_with_arms,
+            BOUNDS,
+            opts,
+            ctx.uncertainty_view(),
+            None,
+        )
+        .iter()
+        .any(|r| r.stop == WalkStop::Complete)
     };
 
     let mut findings: Vec<Finding> = Vec::new();
+    // ENG-762 rule E: per finding id, the first raise of it, an arm's included: master's
+    // first-wins shown location, which a kept finding keeps when the cut drops that raise.
+    let mut first_raise: HashMap<String, SourceAnchor> = HashMap::new();
     let mut candidates_considered = 0usize;
     // Walks the node budget cut short (TLS-106: an internal incompleteness signal).
     let mut budget_cuts = 0u64;
@@ -317,6 +376,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     let mut skipped_opaque_callee = 0u64;
     let mut skipped_dynamic_dispatch = 0u64;
     let mut unresolved_subscriber = 0u64;
+    let mut skipped_configured_only = 0u64;
 
     for routine in &ws.routines {
         // roleOf(routine) === "primary": source-only ⇒ always true.
@@ -408,6 +468,22 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 .unwrap_or_else(|| event_id.clone());
 
             let loop_id = cs.loop_stack.last().expect("non-empty loop_stack").clone();
+            // ENG-762: only a configured dispatch runs the raise in this loop, so every
+            // subscriber's work here happens only through it.
+            let arm_raise = routine.loops.iter().any(|l| {
+                l.id == loop_id
+                    && resolved.calls.configured.only_an_arm_joins(
+                        &routine.id,
+                        cs.source_anchor.start(),
+                        l.source_anchor.start(),
+                    )
+            });
+            let id = format!("d2/{loop_id}/{event_id}");
+            if arm_raise {
+                first_raise
+                    .entry(id.clone())
+                    .or_insert_with(|| anchor_of(&cs.source_anchor, routine));
+            }
             let loop_step = EvidenceStep {
                 routine_id: routine.id.clone(),
                 operation_id: None,
@@ -421,11 +497,16 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             let mut affected_objects: BTreeSet<String> = BTreeSet::new();
             affected_objects.insert(routine.object_id.clone());
             let mut affected_tables: BTreeSet<String> = BTreeSet::new();
+            // ENG-762: what the counted subscribers may write only through a configured
+            // dispatch: not affected tables, but the text says how many are left out.
+            let mut arm_tables: BTreeSet<String> = BTreeSet::new();
             // The counted subscribers' solver sets and walks, then (ENG-287)
             // their cones, cap the confidence.
             let mut uncertainties: Vec<Uncertainty> = Vec::new();
             let mut counted: Vec<&str> = Vec::new();
             let mut any_db_subscriber = false;
+            let mut arm_only = false;
+            let mut found_with_arms = false;
             let mut all_resolved = true;
 
             for sub_edge in &sub_edges {
@@ -443,9 +524,16 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 let Some(sub_summary) = ctx.summaries.get(&sub_routine.id) else {
                     continue;
                 };
-                if touches_physical_table_derived(&ctx.cone_derived, sub_summary)
-                    == EffectPresence::No
-                {
+                let by_code = touches_physical_table_derived(&ctx.cone_derived, sub_summary)
+                    != EffectPresence::No;
+                if !by_code || arm_raise {
+                    arm_only = arm_only
+                        || ((by_code
+                            || arm_touches_physical_table(
+                                &ctx.cone_derived,
+                                &sub_summary.routine_id,
+                            ))
+                            && finds_with_arms(&sub_routine.id));
                     continue;
                 }
 
@@ -465,6 +553,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 // this subscriber as a real db subscriber when it yields a Complete
                 // path to a SURVIVING (non-suppressed) db op — so a subscriber whose
                 // ops are ALL terminator/virtual/temp does not make d2 fire.
+                met_arm.set(false);
                 let results = walk_evidence(
                     &sub_routine.id,
                     &policy,
@@ -481,7 +570,14 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                     .iter()
                     .filter(|r| r.stop == WalkStop::NodeBudgetCut)
                     .count() as u64;
-                let Some(complete) = results.iter().find(|r| r.stop == WalkStop::Complete) else {
+                let complete = results.iter().find(|r| r.stop == WalkStop::Complete);
+                found_with_arms = found_with_arms
+                    || if met_arm.get() {
+                        finds_with_arms(&sub_routine.id)
+                    } else {
+                        complete.is_some()
+                    };
+                let Some(complete) = complete else {
                     continue;
                 };
 
@@ -491,9 +587,15 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
                 // The subscriber's own per-node set (core summary ∪ its to-less
                 // call-site edges), as before ENG-287.
                 uncertainties.extend(ctx.uncertainty_view().values_of(&sub_routine.id).cloned());
-                for t in ctx.cone_derived.writes_tables_of(&sub_summary.routine_id) {
+                let code = ctx.cone_derived.code_only();
+                for t in code.writes_tables_of(&sub_summary.routine_id) {
                     affected_tables.insert(t);
                 }
+                let arms = ctx.cone_derived.code_and_arms().arms;
+                arm_tables.extend(
+                    arms.conditional_physical_writes_of(&sub_summary.routine_id)
+                        .into_keys(),
+                );
                 let sub_object_name = ctx
                     .declaring
                     .of(sub_routine)
@@ -550,6 +652,13 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             }
 
             if !any_db_subscriber {
+                skipped_configured_only += u64::from(arm_only || found_with_arms);
+                continue;
+            }
+            // ENG-762: with the arms the node budget ran out before any operation, so this
+            // finding was hidden; leaving the arms out must not bring it in as new.
+            if !found_with_arms && !arm_only {
+                budget_cuts += 1;
                 continue;
             }
 
@@ -569,19 +678,32 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             evidence_path.push(loop_step);
             evidence_path.extend(subscriber_steps);
 
+            let mut root_cause = format!(
+                "{} raises {event_name} inside a loop; subscribers touch the database \
+                 every iteration.",
+                routine.name
+            );
+            let unlisted = arm_tables.difference(&affected_tables).count();
+            if unlisted > 0 {
+                root_cause.push_str(&format!(
+                    " Through a configured workflow (Workflow Response Handling) the \
+                     subscribers may write up to {unlisted} more {}, not listed.",
+                    if unlisted == 1 { "table" } else { "tables" }
+                ));
+            }
+
             let finding = Finding {
-                id: format!("d2/{loop_id}/{event_id}"),
+                id: id.clone(),
                 root_cause_key: format!("d2/{event_id}"),
                 detector: DETECTOR.to_string(),
                 title: "Event raised inside a loop fans out to database work".into(),
-                root_cause: format!(
-                    "{} raises {event_name} inside a loop; subscribers touch the database \
-                     every iteration.",
-                    routine.name
-                ),
+                root_cause,
                 severity: "high".to_string(),
                 confidence,
-                primary_location: anchor_of(&cs.source_anchor, routine),
+                primary_location: first_raise
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| anchor_of(&cs.source_anchor, routine)),
                 evidence_path,
                 additional_paths: None,
                 affected_objects: id_list(affected_objects),
@@ -636,6 +758,7 @@ pub fn detect_d2(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     stats.add_skip("dynamicDispatch", skipped_dynamic_dispatch);
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("unresolvedSubscriber", unresolved_subscriber);
+    stats.add_skip(CONFIGURED_ONLY, skipped_configured_only);
     stats.add_cut("nodeBudgetCut", budget_cuts);
     Ok(DetectorOutput {
         findings: merged,

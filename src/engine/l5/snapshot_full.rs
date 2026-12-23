@@ -31,12 +31,13 @@ use crate::engine::ids::{
     locale_compare, object_id_app_guid, object_signature_fingerprint, sha256_hex,
 };
 use crate::engine::l4::capability_cone::{
-    R3a5CrossAppBase, build_r3a3_source_only_base, routine_to_stable_of,
+    R3a5CrossAppBase, build_r3a3_source_base_with_arms, configured_fact_test, routine_to_stable_of,
 };
 use crate::engine::l4::inherited_facts::FactRef;
 use crate::engine::l5::snapshot::{
     SnapshotAnalysisGap, compose_snapshot_from_base, stable_routine_id,
 };
+use crate::program::impact_graph::configured_dispatch::CONDITION;
 use crate::program::model::role::{Role, role_of_stable_id};
 use crate::program::model::workspace::Model;
 use crate::program::resolve::semantic_golden::ClosureErrorKind;
@@ -57,7 +58,19 @@ pub(crate) use key_classes::{close_shard, filter_by_class};
 /// header `lineBase: 1` says so (columns stay 0-based). ENG-935 added a scope
 /// frame's optional `armOf` without a new version: no reader of a snapshot
 /// uses the frames.
-pub const SNAPSHOT_SCHEMA_VERSION: i64 = 5;
+/// 6 (ENG-762): `capabilityFacts` and `permissionFacts` rows that only a configured dispatch
+/// reaches carry `condition: "configuredDispatch"`. In a version 5 file such rows are there
+/// too, not told apart.
+pub const SNAPSHOT_SCHEMA_VERSION: i64 = 6;
+
+/// The oldest schema version the loader (`gate::snapshot_deserialize`) reads.
+pub const SNAPSHOT_SCHEMA_OLDEST: i64 = 5;
+
+/// Whether a snapshot of schema `version` marks what only a configured dispatch reaches. A
+/// file that does not says nothing about it: that is not "no such row".
+pub const fn snapshot_tells_configured(version: i64) -> bool {
+    version >= 6
+}
 
 /// Options for composing the full cli-b snapshot.
 pub struct FullSnapshotOptions<'a> {
@@ -208,8 +221,9 @@ pub fn contract_snapshot(resolved: &Model, universe: &str) -> CborValue {
 pub fn compose_full_snapshot(resolved: &Model, opts: &FullSnapshotOptions) -> CborValue {
     // The consumed-core (identities, capabilityFacts, typedEdges, …, eventDeclarations,
     // rootClassifications, [routineOrderFrames]).
-    // One base (cone + producer solve) for the core and the permission facts.
-    let base = build_r3a3_source_only_base(resolved);
+    // One base (cone + producer solve) for the core and the permission facts, with what only
+    // a configured dispatch reaches, marked (ENG-762).
+    let base = build_r3a3_source_base_with_arms(resolved);
     // The composer's own copy: filtering it leaves every other in-memory
     // snapshot unfiltered (I8).
     // D9 (#160 step 9): a cross-app universe names its source-less apps.
@@ -478,6 +492,10 @@ fn one_capability_fact_to_cbor(
             "witnessFirstHopEventId".into(),
             CborValue::Text(ev.to_string()),
         );
+    }
+    // Last, present only on a row only a configured dispatch reaches (ENG-762).
+    if f.is_configured() {
+        m.insert("condition".into(), CborValue::Text(CONDITION.into()));
     }
     CborValue::Map(m)
 }
@@ -1051,14 +1069,25 @@ fn internal_field_to_stable(internal: &str, app_guid: &str) -> String {
 //   execute on codeunit|page|report O    → X on O
 // Sorted by permKey = "R|subject|target|targetKind|rights".
 // Field order (RequiredPermissionFact): kind, subject, target, targetKind, rights,
-// derivedFromCapability, coverage.
+// derivedFromCapability, coverage, [condition].
 // ===========================================================================
 
+/// ENG-762: over a base with its arm part, a permission is required if any path needs it, and
+/// a row only a configured dispatch needs says so (`condition`). Code facts come first, so a
+/// right the code needs too keeps its code witness and no mark.
 fn derive_permissions(
     resolved: &Model,
     base: &crate::engine::l4::capability_cone::R3a3SourceBase,
 ) -> CborValue {
     let mut rows: Vec<(String, CborValue)> = Vec::new();
+    let arms = base.raw.composed_arms();
+    // The row, marked when only a configured dispatch needs it.
+    let marked = |(key, mut row): (String, CborValue), configured: bool| {
+        if let (true, CborValue::Map(m)) = (configured, &mut row) {
+            m.insert("condition".into(), CborValue::Text(CONDITION.into()));
+        }
+        (key, row)
+    };
 
     // #220 Inventory: primary subjects only.
     for r in resolved
@@ -1090,17 +1119,24 @@ fn derive_permissions(
 
         // facts = direct ∪ inherited, borrowed (an inherited fact through its
         // accessors: no materialization).
-        let mut facts: Vec<FactRef<'_>> = Vec::new();
+        // Each with whether only a configured dispatch reaches it, those last.
+        let mut facts: Vec<(FactRef<'_>, bool)> = Vec::new();
+        let in_arm = configured_fact_test(&r.id, &base.calls.configured);
         if let Some(d) = base.direct_full.get(&r.id) {
-            facts.extend(d.iter().map(FactRef::Direct));
+            facts.extend(
+                d.iter()
+                    .map(|f| (FactRef::Direct(f), arms.is_some() && in_arm(f))),
+            );
         }
-        if let Some(inh) = base.raw.get(&r.id) {
-            facts.extend(inh.iter().map(FactRef::Inherited));
+        let inherited = [Some(base.raw.code_only()), arms.map(|a| a.arms)];
+        for inh in inherited.iter().flatten().filter_map(|p| p.get(&r.id)) {
+            facts.extend(inh.iter().map(|f| (FactRef::Inherited(f), f.is_arm())));
         }
+        facts.sort_by_key(|(_, configured)| *configured);
 
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-        for f in facts {
+        for (f, configured) in facts {
             if f.resource_kind() == "table" && f.resource_id().is_some() {
                 let Some(right) = crate::engine::l5::table_rights::table_op_right(f.op()) else {
                     continue;
@@ -1119,14 +1155,15 @@ fn derive_permissions(
                 if !seen.insert(key) {
                     continue;
                 }
-                rows.push(make_required_perm(
+                let row = make_required_perm(
                     &stable_subject,
                     &stable_table,
                     "TableData",
                     right,
                     f,
                     &coverage,
-                ));
+                );
+                rows.push(marked(row, configured));
             } else if f.op() == "execute"
                 && f.resource_id().is_some()
                 && matches!(f.resource_kind(), "codeunit" | "page" | "report")
@@ -1141,14 +1178,15 @@ fn derive_permissions(
                     "page" => "Page",
                     _ => "Report",
                 };
-                rows.push(make_required_perm(
+                let row = make_required_perm(
                     &stable_subject,
                     &stable_obj,
                     target_kind,
                     "X",
                     f,
                     &coverage,
-                ));
+                );
+                rows.push(marked(row, configured));
             }
         }
     }
@@ -2463,6 +2501,7 @@ page 50818 "T5 I-3 Wizard Alpha"
                 extra: None,
                 witness_first_hop_operation_id: Some(op.clone()),
                 witness_first_hop_event_id: None,
+                configured: false,
             }
             .into();
         let CborValue::Map(m) = one_capability_fact_to_cbor(&snap) else {
@@ -2540,6 +2579,7 @@ page 50818 "T5 I-3 Wizard Alpha"
                 extra: None,
                 witness_first_hop_operation_id: None,
                 witness_first_hop_event_id: first_hop_event,
+                configured: false,
             }
             .into()
         };
@@ -2698,6 +2738,7 @@ page 50818 "T5 I-3 Wizard Alpha"
             extra: None,
             witness_first_hop_operation_id: None,
             witness_first_hop_event_id: None,
+            configured: false,
         }
     }
 
@@ -2723,6 +2764,7 @@ page 50818 "T5 I-3 Wizard Alpha"
             commit_scopes: Default::default(),
             extra_builtin_sites: Default::default(),
             unknown_code: Default::default(),
+            configured: Default::default(),
         }
     }
 
@@ -3705,7 +3747,7 @@ mod cone_memory_t4_tests {
     #[test]
     fn t4_inherited_witnesses_reach_rows_and_permissions() {
         let m = inline_model(&T4_FILES);
-        let base = build_r3a3_source_only_base(&m);
+        let base = build_r3a3_source_base_with_arms(&m);
         let snap = compose_snapshot_from_base(&m, &base, None);
         let perms = derive_permissions(&m, &base);
         let rows = |r: &crate::program::model::workspace::ModelRoutine, op: &str| {

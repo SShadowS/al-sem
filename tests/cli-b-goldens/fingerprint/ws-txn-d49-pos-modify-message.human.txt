@@ -2,6 +2,7 @@ Rendering 1 root classification.
 
 Codeunit "D49 Sender"::ModifyThenMessage  [public-procedure]
   coverage:   complete
+  writes:     TableData "11111111-0000-0000-0000-0000000d4901/table/50100"
   reads:      TableData "11111111-0000-0000-0000-0000000d4901/table/50100"
   ui:         "<unknown>"
   permissions:

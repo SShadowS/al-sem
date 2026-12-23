@@ -251,10 +251,13 @@ fn physical_writes(resolved: &Model, object_name: &str, routine_name: &str) -> V
     // Non-vacuity: the temp-INCLUSIVE set must see the write, so an empty
     // physical set below is the temp gate's decision, not a missing edge.
     assert!(
-        !ctx.cone_derived.writes_tables_of(&id).is_empty(),
+        !ctx.cone_derived
+            .code_only()
+            .writes_tables_of(&id)
+            .is_empty(),
         "{object_name}.{routine_name}: no table write reached the cone at all"
     );
-    names(ctx.cone_derived.writes_physical_tables_of(&id))
+    names(ctx.cone_derived.code_only().writes_physical_tables_of(&id))
 }
 
 #[test]

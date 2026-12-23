@@ -37,8 +37,8 @@
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
-/// The schema version of the default document.
-pub const VERSION: &str = "4.0.0";
+/// The schema version of the `--schema 4` document. 4.1.0: 3.4.0's `conditional` (ENG-762).
+pub const VERSION: &str = "4.1.0";
 
 /// An effect row's fields that can differ by root (module doc).
 const ANNOTATIONS: &[&str] = &[
@@ -307,21 +307,24 @@ fn share_crossings(entries: &mut [Value]) -> Map<String, Value> {
 // Path tails
 // ---------------------------------------------------------------------------
 
-/// Every `hops` array of the entries' effect paths and crossing prefixes.
+/// Every `hops` array of the entries' effect paths and crossing prefixes, and (ENG-762) of
+/// the conditional rows' paths and the `--detail` witnesses' tails and paths.
 fn hops_arrays(e: &mut Value) -> Vec<&mut Vec<Value>> {
     let mut out = Vec::new();
-    let (effects, crossings) = match e {
+    let (effects, crossings, conditional) = match e {
         Value::Object(m) => {
             let mut effects = None;
             let mut crossings = None;
+            let mut conditional = Vec::new();
             for (k, v) in m.iter_mut() {
                 match k.as_str() {
                     "effects" => effects = Some(v),
                     "crossings" => crossings = Some(v),
+                    "conditional" | "conditionalWitnesses" => conditional.push(v),
                     _ => {}
                 }
             }
-            (effects, crossings)
+            (effects, crossings, conditional)
         }
         _ => return out,
     };
@@ -340,6 +343,20 @@ fn hops_arrays(e: &mut Value) -> Vec<&mut Vec<Value>> {
         for c in cs.values_mut() {
             if let Some(Value::Array(h)) = c.get_mut("prefix").and_then(|p| p.get_mut("hops")) {
                 out.push(h);
+            }
+        }
+    }
+    // After the code paths: a document with no conditional row keeps its tail ids.
+    for list in conditional {
+        let Value::Array(rows) = list else { continue };
+        for r in rows {
+            let Value::Object(r) = r else { continue };
+            for (k, v) in r.iter_mut() {
+                if matches!(k.as_str(), "path" | "tail" | "via")
+                    && let Some(Value::Array(h)) = v.get_mut("hops")
+                {
+                    out.push(h);
+                }
             }
         }
     }
@@ -579,6 +596,43 @@ mod tests {
         assert_eq!(v4["crossings"]["c:1"]["boundary"], "B");
         assert_eq!(v4["entries"][1]["unresolved"][0], "u:1");
         assert_eq!(v4["defaults"]["effect"]["provenance"], "transitive");
+        assert_eq!(to_v3(v4), v3);
+    }
+
+    /// ENG-762 (V3-1b): a conditional row's `path`, and a `--detail` witness's `tail` and
+    /// `via`, share `pathTails` with the code paths, and come back whole. Hand-stated: two
+    /// witnesses and a row end with the same three hops as a code path.
+    #[test]
+    fn conditional_paths_and_witness_tails_share_path_tails_and_come_back() {
+        let tail = vec![hop(10, "r:b"), hop(20, "r:c"), hop(30, "r:d")];
+        let with = |first: Value| {
+            let mut h = vec![first];
+            h.extend(tail.clone());
+            h
+        };
+        let v3 = json!({"entries": [
+            {"routine": {"stableId": "A"}, "effects": [effect("f1", "live", "known(false)", with(hop(1, "r:a")))],
+             "crossings": {"c:9": {"through": "configured-dispatch", "boundary": "W", "sites": ["s"],
+                                   "prefix": {"hops": [hop(5, "r:q")]}}},
+             "conditional": [{"type": "COMMIT", "crossing": "c:9", "path": {"hops": with(hop(2, "r:e"))}}],
+             "conditionalWitnesses": [
+                 {"type": "COMMIT", "occurrence": 0, "crossing": "c:9", "hop": hop(6, "r:w"),
+                  "tail": {"hops": with(hop(3, "r:f"))}},
+                 {"type": "DB_INSERT", "occurrence": 0, "dispatcher": "r:q",
+                  "via": {"hops": with(hop(4, "r:g"))}},
+             ]},
+        ]});
+        let v4 = from_v3(v3.clone());
+        let e = &v4["entries"][0];
+        for at in [
+            "/conditional/0/path/hops",
+            "/conditionalWitnesses/0/tail/hops",
+            "/conditionalWitnesses/1/via/hops",
+        ] {
+            let hops = e.pointer(at).and_then(Value::as_array).unwrap();
+            assert_eq!(hops.len(), 2, "{at}: {e:#}");
+            assert!(hops[1].get(TAIL).is_some(), "{at}: a shared tail: {e:#}");
+        }
         assert_eq!(to_v3(v4), v3);
     }
 }

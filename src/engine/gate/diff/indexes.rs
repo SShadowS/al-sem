@@ -41,6 +41,10 @@ pub struct DiffIndexes<'a> {
 
     pub rename_diagnostics: Vec<DiffDiagnostic>,
 
+    /// ENG-762: both snapshots mark what only a configured dispatch reaches. When one does
+    /// not (a version 5 file), no finding says on which side of it an effect is.
+    tells_configured: bool,
+
     /// The rename table the OLD side was normalized with (user overlay + #156
     /// signature pairs), for old ids read out of fact bodies.
     rename_table: RenameTable,
@@ -296,6 +300,8 @@ pub fn build_diff_indexes<'a>(
     );
 
     DiffIndexes {
+        tells_configured: super::preflight::tells_configured(old_snap)
+            && super::preflight::tells_configured(new_snap),
         old_display_by_stable_id,
         new_display_by_stable_id,
         origin_by_normalized,
@@ -328,6 +334,14 @@ pub(super) fn identities_field<'a>(snap: &'a CborValue, field: &str) -> &'a [Cbo
 }
 
 impl<'a> DiffIndexes<'a> {
+    /// ENG-762: whether `fact` (a capability or permission row of either side) is there only
+    /// through a configured dispatch. False when a side does not tell.
+    pub(super) fn only_configured(&self, fact: &CborValue) -> bool {
+        self.tells_configured
+            && get_str(fact, "condition")
+                == Some(crate::program::impact_graph::configured_dispatch::CONDITION)
+    }
+
     /// The display name for a normalized subject id (new ?? old ?? id), mirroring
     /// the `makeFinding` display lookup shared by all passes.
     pub fn display_for(&self, subject_id: &str) -> String {

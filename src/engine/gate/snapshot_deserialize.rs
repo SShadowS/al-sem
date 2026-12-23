@@ -24,7 +24,9 @@
 use indexmap::IndexMap;
 
 use crate::engine::gate::cbor::CborValue;
-use crate::engine::l5::snapshot_full::{ANALYSIS_UNIVERSES, SNAPSHOT_SCHEMA_VERSION};
+use crate::engine::l5::snapshot_full::{
+    ANALYSIS_UNIVERSES, SNAPSHOT_SCHEMA_OLDEST, SNAPSHOT_SCHEMA_VERSION,
+};
 use crate::program::model::role::Role;
 
 /// On-disk snapshot format. Mirrors al-sem `SnapshotFormat` (the diff-relevant
@@ -39,8 +41,11 @@ pub enum SnapshotFormat {
 /// Deserialize a snapshot from bytes into an insertion-ordered [`CborValue`] map.
 ///
 /// Auto-detects the format unless `format_hint` is given. Asserts the snapshot
-/// `schemaVersion == SNAPSHOT_SCHEMA_VERSION` (pre-release policy: old versions
-/// are rejected with a clear error and the remedy, never a panic).
+/// `schemaVersion` is one this build reads (`SNAPSHOT_SCHEMA_OLDEST` to
+/// `SNAPSHOT_SCHEMA_VERSION`; any other is rejected with a clear error and the
+/// remedy, never a panic). The tree keeps the file's own version: a reader asks
+/// `snapshot_tells_configured` of it before it says which rows only a
+/// configured dispatch reaches (ENG-762).
 pub fn deserialize_snapshot(
     bytes: &[u8],
     format_hint: Option<SnapshotFormat>,
@@ -80,10 +85,15 @@ pub fn deserialize_snapshot(
         _ => None,
     };
     match schema_version {
-        Some(SNAPSHOT_SCHEMA_VERSION) => {}
+        Some(SNAPSHOT_SCHEMA_OLDEST..=SNAPSHOT_SCHEMA_VERSION) => {}
         Some(other) => {
+            let remedy = if other > SNAPSHOT_SCHEMA_VERSION {
+                "a newer alsem wrote it: update alsem"
+            } else {
+                "re-create it with 'alsem fingerprint'"
+            };
             return Err(format!(
-                "deserializeSnapshot: snapshot schemaVersion {other} is not supported by this build (v{SNAPSHOT_SCHEMA_VERSION}); re-create it with 'alsem fingerprint'"
+                "deserializeSnapshot: snapshot schemaVersion {other} is not supported by this build (it reads v{SNAPSHOT_SCHEMA_OLDEST} to v{SNAPSHOT_SCHEMA_VERSION}); {remedy}"
             ));
         }
         None => {
@@ -622,18 +632,31 @@ mod tests {
         assert!(matches!(m.get("alsemVersion"), Some(CborValue::Text(s)) if s == "cli-b-v1"));
     }
 
-    /// #220 (D5.1): schema 3 is refused too, with the remedy.
+    /// Versions 5 and 6 load, each keeping its own number; any other is refused, naming the
+    /// file's version, the supported ones and what to do: an older file is made again, a newer
+    /// one needs a newer alsem (ENG-762).
     #[test]
     fn wrong_schema_version_errors() {
-        for v in [2, 3] {
-            let json = format!(r#"{{"schemaVersion":{v}}}"#);
-            let err = deserialize_snapshot(json.as_bytes(), None)
-                .expect_err(&format!("schemaVersion {v} is refused"));
-            if v == 3 {
-                assert!(
-                    err.contains("re-create it with 'alsem fingerprint'"),
-                    "{err}"
-                );
+        let load = |v: i64| {
+            let json = format!(
+                r#"{{"schemaVersion":{v},"alsemVersion":"cli-b-v1","analysisUniverse":"single-app","apps":[]}}"#
+            );
+            deserialize_snapshot(json.as_bytes(), None)
+        };
+        for v in [5, 6] {
+            let CborValue::Map(m) = load(v).unwrap_or_else(|e| panic!("v{v}: {e}")) else {
+                panic!("not a map")
+            };
+            assert!(matches!(m.get("schemaVersion"), Some(CborValue::Int(n)) if *n == v));
+        }
+        for (v, remedy) in [
+            (2, "re-create it with 'alsem fingerprint'"),
+            (4, "re-create it with 'alsem fingerprint'"),
+            (7, "update alsem"),
+        ] {
+            let err = load(v).expect_err(&format!("schemaVersion {v} is refused"));
+            for want in [&format!("schemaVersion {v} "), "v5 to v6", remedy] {
+                assert!(err.contains(want), "{want:?} in {err}");
             }
         }
     }

@@ -680,6 +680,27 @@ fn batch_job_lines_by_count() {
     assert!(!String::from_utf8_lossy(&b.out.stderr).contains(warning));
 }
 
+/// ENG-762: the human fingerprint reads the run's rows after the run, so an earlier job on the
+/// same view must not release them; no later job names them here (break: no `Cell::Det` in the
+/// job's `reads` -> "det cell not filled").
+#[test]
+fn a_human_fingerprint_reads_its_rows_after_another_job_of_the_view() {
+    let a = ws_a();
+    let cwd = tempfile::tempdir().unwrap();
+    let jobs = vec![
+        argv(&["fingerprint", &a, "--format", "json", "--deterministic"]),
+        argv(&["fingerprint", &a, "--format", "human", "--deterministic"]),
+    ];
+    let b = run_batch(&jobs, cwd.path(), &[], b"");
+    for (i, job) in jobs.iter().enumerate() {
+        let alone = alsem(job, cwd.path(), &[], b"");
+        let (line, stdout, _) = job_of(&b, i);
+        assert_eq!(line["exit"], 0, "{job:?}");
+        assert!(!alone.stdout.is_empty(), "{job:?}");
+        assert!(stdout == alone.stdout, "{job:?}: other output than alone");
+    }
+}
+
 /// R8-5 (12A-17, F11): a library job line printed outside any driver step
 /// (here `aldump`, which solves `l4` with no driver) reaches the process
 /// stderr, once.

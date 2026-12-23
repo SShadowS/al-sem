@@ -3,16 +3,15 @@
 //! A d35 subscriber is "yes" when its code cone's [`MAY_COMMIT`] bit is set. That bit is
 //! folded over the cone's graph `G'`, so a route shown for it must use the edges the fold
 //! uses and the guards the fold applies. Both come from the cone itself, not re-derived:
-//! - the graph is [`build_typed_edge_graph`] over the Cone payload: dead sites and
-//!   unresolved object runs left out, as the fold leaves them;
+//! - the graph is [`build_cut_typed_edge_graph`] over the Cone payload: dead sites,
+//!   unresolved object runs and what only a configured workflow runs (ENG-762) left out, as
+//!   the fold leaves them;
 //! - the starts are the direct facts the fold sets [`MAY_COMMIT`] for: `commit` on
-//!   `transaction`, a checked run's own commit ([`RUN_COMMIT`]) left out;
+//!   `transaction`, a checked run's own commit ([`RUN_COMMIT`]) and one in a configured arm
+//!   ([`configured_fact_test`]) left out;
 //! - a constant-argument guard ([`crate::engine::l4::param_guard`]) is carried across each
 //!   edge by [`carry_reqs`], the cone's own step: a call whose literal argument rules the
 //!   Commit out is no route.
-//!
-//! A step that only a user-configured workflow takes is an ordinary call here, as in the fold,
-//! and the route does not say so. ENG-762 leaves such steps out of both.
 //!
 //! The search runs backward, breadth first, from every Commit at once, over states
 //! `(routine, requirements in its frame)`, so each subscriber gets a shortest route (fewest
@@ -31,8 +30,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::engine::l4::capability_cone::capability_via_for_edge_kind;
 use crate::engine::l4::capability_cone::{
-    CapabilityFact, DeadSites, RUN_COMMIT, TypedOutEdge, build_typed_edge_graph, guard_frames,
-    site_reqs,
+    CapabilityFact, DeadSites, RUN_COMMIT, TypedOutEdge, build_cut_typed_edge_graph,
+    configured_fact_test, guard_frames, site_reqs,
 };
 use crate::engine::l4::param_guard::{FrameGuards, Req};
 use crate::engine::l4::pd_solve::carry_reqs;
@@ -92,14 +91,15 @@ impl<'a> CommitRoutes<'a> {
     ) -> Self {
         let routines = &resolved.workspace.routines;
         let dead = DeadSites::of(routines);
-        let graph = build_typed_edge_graph(&ctx.cone, &[], &dead);
+        let (graph, _) = build_cut_typed_edge_graph(&ctx.cone, &[], &dead);
         // As the cone builds them: a collided id's row holds every arm's sites.
         let by_id = crate::program::model::projection::by_id_with_site_unions(routines, unions);
         let frames = guard_frames(&graph, routines, &by_id, &resolved.calls.platform_sites);
         let mut starts: Vec<(&str, &CapabilityFact)> = Vec::new();
         for (id, s) in &ctx.summaries {
+            let in_arm = configured_fact_test(id, &resolved.calls.configured);
             for f in s.capability_facts_direct.iter() {
-                if is_may_commit_fact(f) {
+                if is_may_commit_fact(f) && !in_arm(f) {
                     starts.push((id.as_str(), f));
                 }
             }

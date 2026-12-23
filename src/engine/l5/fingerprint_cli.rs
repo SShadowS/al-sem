@@ -634,10 +634,11 @@ impl Job for FingerprintJob<'_> {
         };
         Ok(PlanPart {
             plan,
-            reads: if form == FingerprintForm::Cut {
-                vec![]
-            } else {
-                vec![Cell::TreeRead]
+            reads: match form {
+                FingerprintForm::Cut if go_b0(opts) => vec![],
+                // ENG-762: the conditional rows, off `det.cone_derived`.
+                FingerprintForm::Cut => vec![Cell::Det],
+                _ => vec![Cell::TreeRead],
             },
             carry,
         })
@@ -719,6 +720,13 @@ fn fingerprint_view(
     let key = cx.keys()[0].clone();
     let analyzer_diags = analyzer_diags_for(cx.view(), &key);
     drop(cx.take_run(&key));
+    // ENG-762: the query's snapshot composes no derived rows; the run's has them.
+    let conditional = (!go_b0(opts)).then(|| {
+        crate::engine::l5::snapshot::conditional_rows(
+            cx.view().model(),
+            &cx.view().det().cone_derived,
+        )
+    });
     cx.release_all_but(&[]);
     let resolved = cx.view().model();
 
@@ -789,7 +797,10 @@ fn fingerprint_view(
     // Query path with no `--routine`: json-with-query or human, on the cut.
     // Compose the consumed-core snapshot (not the full CBOR tree). With no
     // selector, no selector can fail.
-    let snap = compose_snapshot(resolved);
+    let mut snap = compose_snapshot(resolved);
+    if let Some(rows) = conditional {
+        snap.set_conditional(rows);
+    }
     let filters = query_filters(opts);
     let owners = OwnerIndex::build(resolved);
     let primary = primary_stable_ids(resolved);

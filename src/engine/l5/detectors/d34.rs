@@ -14,8 +14,9 @@
 //!
 //! Within-detector sort by `a.id.cmp(&b.id)` (byte order).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::engine::l4::cone_derived::MAY_COMMIT;
 use crate::engine::l5::capability_query::{EffectPresence, may_commit_derived};
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -23,8 +24,10 @@ use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, SourceAnchor,
 };
-use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::program::body::features::PLoop;
+use crate::engine::l5::registry::{
+    CONFIGURED_COVER, CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats,
+};
+use crate::program::body::features::{PAnchor, PLoop};
 use crate::program::model::workspace::Model;
 
 pub(crate) const DETECTOR: &str = "d34-commit-in-loop";
@@ -39,6 +42,9 @@ pub fn detect_d34(
     let mut candidates_considered = 0usize;
     let mut skipped_parse_incomplete = 0u64;
     let mut skipped_suppressed_by_direct = 0u64;
+    // A set: two `#if` rows of one routine share a site.
+    let mut configured_only_sites: HashSet<&str> = HashSet::new();
+    let mut configured_cover_sites: HashSet<&str> = HashSet::new();
 
     for routine in &ws.routines {
         // roleOf(routine) === "primary": source-only ⇒ every routine is primary.
@@ -54,6 +60,14 @@ pub fn detect_d34(
         // Build loop_by_id from routine.loops.
         let loop_by_id: HashMap<&str, &PLoop> =
             routine.loops.iter().map(|l| (l.id.as_str(), l)).collect();
+        // ENG-762: only a configured dispatch runs the commit or call at `at` in loop `l`.
+        let only_an_arm = |at: &PAnchor, l: &PLoop| {
+            resolved.calls.configured.only_an_arm_joins(
+                &routine.id,
+                at.start(),
+                l.source_anchor.start(),
+            )
+        };
 
         // (a) Direct: operation_sites kind=="commit" with non-empty loop_stack.
         for site in &routine.operation_sites {
@@ -70,6 +84,10 @@ pub fn detect_d34(
             let Some(loop_info) = loop_by_id.get(rep_id) else {
                 continue;
             };
+            if only_an_arm(&site.source_anchor, loop_info) {
+                configured_only_sites.insert(site.id.as_str());
+                continue;
+            }
             emit_direct(
                 routine.id.as_str(),
                 routine.name.as_str(),
@@ -112,17 +130,38 @@ pub fn detect_d34(
             let Some(callee_summary) = ctx.summaries.get(callee_id) else {
                 continue;
             };
-            if may_commit_derived(&ctx.cone_derived, callee_summary) != EffectPresence::Yes {
+            // Suppress if this routine ALSO has a direct in-loop commit on the SAME loop.
+            let mut direct_on_same_loop = routine
+                .operation_sites
+                .iter()
+                .filter(|s| s.kind == "commit" && s.loop_stack.iter().any(|l| l == &loop_info.id))
+                .peekable();
+            let commits =
+                may_commit_derived(&ctx.cone_derived, callee_summary) == EffectPresence::Yes;
+            let arms = ctx.cone_derived.code_and_arms().arms;
+            if !commits && arms.conditional_flags_of(&callee_summary.routine_id) & MAY_COMMIT == 0 {
                 continue;
             }
 
-            // Suppress if this routine ALSO has a direct in-loop commit on the SAME loop.
-            let has_direct_on_same_loop = routine
-                .operation_sites
-                .iter()
-                .any(|s| s.kind == "commit" && s.loop_stack.iter().any(|l| l == &loop_info.id));
-            if has_direct_on_same_loop {
-                skipped_suppressed_by_direct += 1;
+            let call_is_an_arms = only_an_arm(&cs.source_anchor, loop_info);
+            if direct_on_same_loop.peek().is_some() {
+                // ENG-762: an arm's commit, which (a) left out, still suppresses a code call, as
+                // it always did: its finding would be a new fingerprint. ENG-757 may lift this.
+                let only_by_arms = direct_on_same_loop.all(|s| {
+                    s.loop_stack
+                        .last()
+                        .and_then(|l| loop_by_id.get(l.as_str()))
+                        .is_some_and(|l| only_an_arm(&s.source_anchor, l))
+                });
+                if commits && only_by_arms && !call_is_an_arms {
+                    configured_cover_sites.insert(cs.id.as_str());
+                } else {
+                    skipped_suppressed_by_direct += u64::from(commits);
+                }
+                continue;
+            }
+            if !commits || call_is_an_arms {
+                configured_only_sites.insert(cs.id.as_str());
                 continue;
             }
 
@@ -154,6 +193,8 @@ pub fn detect_d34(
     let mut stats = DetectorStats::new(DETECTOR, candidates_considered, emitted);
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("suppressedByDirect", skipped_suppressed_by_direct);
+    stats.add_skip(CONFIGURED_ONLY, configured_only_sites.len() as u64);
+    stats.add_skip(CONFIGURED_COVER, configured_cover_sites.len() as u64);
     Ok(DetectorOutput::no_diag(findings, stats))
 }
 
