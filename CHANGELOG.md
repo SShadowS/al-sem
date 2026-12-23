@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-470: exact counts of the baseline workspace are pinned outside the repo)
+
+- The tests that compare exact counts of the pinned baseline workspace read them from the private
+  golden store (`tests/common/cdo_goldens.rs`, `check_counts`); the repo keeps one hash. A failure
+  names the count that differs and prints no number.
+
 ### Security (TLS-425: the privacy scan sees escaped quotes and wrapped text)
 
 - `scripts/privacy-scan` now finds a copied private line whose quotes are escaped, as in a string

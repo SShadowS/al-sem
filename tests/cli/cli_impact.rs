@@ -99,34 +99,21 @@ pub(crate) fn keep_answer(dir: &Path, name: &str, text: &str) -> PathBuf {
 }
 
 /// The diff's human answer (B1's CDO acceptance): exit 0, under the MCP tool's
-/// 40 KiB inline cap, its routine list folded.
-pub(crate) fn assert_cdo_diff_human(human: &str, err: &str, code: i32) {
+/// 40 KiB inline cap, its routine list folded. Returns how many routines are
+/// folded away, which the ratchet pins: a longer block per routine folds more.
+pub(crate) fn assert_cdo_diff_human(human: &str, err: &str, code: i32) -> usize {
     assert_eq!(code, 0, "{err}");
     assert!(human.len() <= 40 * 1024, "{} bytes", human.len());
-    // +681 since 2026-11-06 (was +679): each `reached from` list now names
-    // its open-only count and non-local witnesses' tiers (round-1 c20), so
-    // two fewer routines fit the 40 KiB budget. +682 on the integration with
-    // F1 and field-writers (`integrate/outval-r1-fixes`, each alone kept
-    // +679): the text before the cut grew, so one more routine falls past
-    // the budget. +683 since output validation V3 (the one routine display:
-    // AL quotes, overloads' parameter types): the text before the cut grew.
-    // +688 since output validation V2 (the reach split by tier, kind and
-    // context, the code-callers line, the run line first): each routine's
-    // block grew, so five fewer fit the budget. +682 since round-2 W1
-    // (the first entry per kind behind `detail`, no `external:` line, the
-    // hubs line once per answer): each block is shorter, so six more fit.
-    // +686 since round-2 W2 (the reach split into populations, each
-    // established one with its nearest witness, entries by kind and share,
-    // and `external:` for the code population): each block is longer, so
-    // four fewer fit; the ranking is unchanged. +685 with the review's
-    // landing changes (§R2.4: the ancestor-publishers line leaves the human
-    // text, the entry and test-code qualifiers join): one more fits. +681
-    // since round-2 W5 (G37: in a change of several routines a routine's
-    // block prints each population's line and nearest entry, no entries by
-    // kind): each block is shorter, so four more fit. +683 since ENG-312
-    // (a routine's callers gain the `may also run with no call site shown`
-    // line): each block is longer, so two fewer fit.
-    assert!(human.contains("  … +683 routines"), "{human}");
+    human
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("  … +")?
+                .split_once(" routines")?
+                .0
+                .parse()
+                .ok()
+        })
+        .expect("a folded routine list")
 }
 
 /// TLS-249's contract: a request's JSON answer, rendered by `--from-json`, is
@@ -341,6 +328,8 @@ fn cdo_impact_human_from_kept_answers() {
     };
     let dir = Path::new(&dir);
     let (human, err, code) = from_json(&dir.join("diff.json"));
+    // No CDO workspace here, so no pinned count: a break that moves only the folded count
+    // shows in `cdo_impact_ratchets` alone.
     assert_cdo_diff_human(&human, &err, code);
     let base: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("base.json")).unwrap()).unwrap();
@@ -1102,7 +1091,7 @@ pub(crate) fn cdo_impact_ratchets() {
             "--no-ext-diff",
             "--src-prefix=a/",
             "--dst-prefix=b/",
-            // The numbers below were minted with histogram. The machine's own
+            // The pinned counts were minted with histogram. The machine's own
             // `diff.algorithm` would otherwise pick the hunks: with git's
             // default (myers) the same range gives other root and line counts.
             "--diff-algorithm=histogram",
@@ -1138,15 +1127,17 @@ pub(crate) fn cdo_impact_ratchets() {
     let dir = tempfile::tempdir().unwrap();
     let saved = keep_answer(dir.path(), "diff.json", &text);
     let i = &v["input"];
-    assert_eq!(i["rootsResolved"], 699);
-    assert_eq!(i["accounting"]["changedLines"], 12395);
-    assert_eq!(i["accounting"]["totals"]["total"], 12395);
+    // ⟨TLS-470⟩ No failure below prints a number of the workspace: test logs get copied.
+    let count = |v: &Value| v.as_u64().expect("a count") as usize;
+    assert!(
+        i["accounting"]["totals"]["total"] == i["accounting"]["changedLines"],
+        "the buckets do not sum to the changed lines"
+    );
     for f in i["accounting"]["files"].as_array().unwrap() {
-        assert_eq!(
-            f["buckets"]["total"].as_u64().unwrap(),
-            f["added"].as_u64().unwrap() + f["removed"].as_u64().unwrap(),
-            "{}",
-            f["path"]
+        assert!(
+            f["buckets"]["total"].as_u64().unwrap()
+                == f["added"].as_u64().unwrap() + f["removed"].as_u64().unwrap(),
+            "a file's buckets do not sum to its lines"
         );
     }
     let named: std::collections::BTreeSet<(String, i64, i64)> = i["hunksOutsideRoutines"]
@@ -1167,39 +1158,52 @@ pub(crate) fn cdo_impact_ratchets() {
         .iter()
         .filter(|d| d["kind"] == "hunk-outside-routines")
         .collect();
-    assert_eq!(digest.len(), 93);
-    for d in digest {
+    for d in &digest {
         let k = (
             d["file"].as_str().unwrap().to_string(),
             d["startLine"].as_i64().unwrap(),
             d["endLine"].as_i64().unwrap(),
         );
-        assert!(named.contains(&k), "{k:?} not named");
+        assert!(named.contains(&k), "a hunk digest reports is not named");
     }
     assert!(
         i["mismatches"].as_array().unwrap().is_empty(),
-        "{}",
-        i["mismatches"]
+        "diff and working tree differ"
     );
     let (human, err, code) = from_json(&saved);
-    assert_cdo_diff_human(&human, &err, code);
+    let folded = assert_cdo_diff_human(&human, &err, code);
 
-    let v = routine;
-    let r = &v["roots"][0];
+    let r = &routine["roots"][0];
+    crate::cdo_goldens::check_counts(
+        &ws,
+        &[
+            ("impact diff: routines", count(&i["rootsResolved"])),
+            (
+                "impact diff: changed lines",
+                count(&i["accounting"]["changedLines"]),
+            ),
+            ("impact diff: hunks outside routines", digest.len()),
+            ("impact diff: folded routines", folded),
+            ("impact routine: local tests", count(&r["tests"]["local"])),
+        ],
+    );
     assert_eq!(
-        r["up"]["callers"]["first"][0]["display"], "Codeunit \"CDO Telemetry\"::QueueUpload",
-        "{r:#}"
+        r["up"]["callers"]["first"][0]["display"],
+        "Codeunit \"CDO Telemetry\"::QueueUpload"
     );
     assert_eq!(r["tests"]["status"], "reached");
-    assert_eq!(r["tests"]["local"], 3);
     assert_eq!(r["tests"]["nearest"]["hops"], 1);
-    let names: Vec<&str> = v["tests"]["runFirst"]
+    let names: Vec<&str> = routine["tests"]["runFirst"]
         .as_array()
         .unwrap()
         .iter()
         .map(|t| t["codeunit"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec!["CDO Telemetry Tests"; 3]);
+    // The pinned count of local tests, all of one codeunit.
+    assert!(
+        names == vec!["CDO Telemetry Tests"; count(&r["tests"]["local"])],
+        "the tests to run first are not the local ones"
+    );
 }
 
 /// Round 2 G7 (spec §3.1, goldens only): impact's effects line names the

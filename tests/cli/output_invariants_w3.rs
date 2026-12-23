@@ -1612,23 +1612,29 @@ fn query_analysis_counts_the_families_blockers() {
     assert!(head.contains("beyondDependencyCalls"), "{head}");
 }
 
-/// Round-2 c20's diff: the bundle's file, hunk and line kinds (3 context, 23 added, 3 context).
-/// `impact` compares each line with the analyzed file, so the text is read from the workspace;
-/// the repo keeps no copy of it.
+/// Round-2 c20's diff: the bundle's one hunk, made by git from the two versions of the file its
+/// `index` line names. The repo keeps no copy of its text or its line numbers.
 fn c20_diff(ws: &std::path::Path) -> String {
     let path = crate::output_cdo::cdo_file(ws, "codeunit \"CDO Subscribers\"");
-    let text = std::fs::read_to_string(ws.join(&path)).unwrap();
-    let hunk: Vec<&str> = text.lines().skip(35).take(29).collect();
-    assert_eq!(hunk.len(), 29, "c20: the hunk's lines");
-    let mut diff = format!(
-        "diff --git a/Cloud/{path} b/Cloud/{path}\nindex fa85c71..de30f55 100644\n--- a/Cloud/{path}\n+++ b/Cloud/{path}\n@@ -36,6 +36,29 @@\n"
-    );
-    for (i, line) in hunk.iter().enumerate() {
-        diff.push(if (3..26).contains(&i) { '+' } else { ' ' });
-        diff.push_str(line);
-        diff.push('\n');
-    }
-    diff
+    let out = crate::git::reader(ws)
+        // It outranks -U3.
+        .env_remove("GIT_DIFF_OPTS")
+        .args(["-c", "diff.suppressBlankEmpty=false", "diff", "--no-color"])
+        .args(["--no-ext-diff", "--no-textconv", "--no-relative"])
+        .args(["-U3", "--diff-algorithm=histogram", "--indent-heuristic"])
+        .args(["fa85c71^{blob}", "de30f55^{blob}"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "c20: the two versions are in git");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let hunk = &text[text.find("@@ ").expect("c20: a hunk")..];
+    assert!(!hunk.contains("\n@@ "), "c20: one hunk");
+    // The bundle's header ends at its second `@@`; git adds the enclosing line after it.
+    let (head, body) = hunk.split_once('\n').unwrap();
+    let head = &head[..head.rfind("@@").unwrap() + 2];
+    format!(
+        "diff --git a/Cloud/{path} b/Cloud/{path}\nindex fa85c71..de30f55 100644\n--- a/Cloud/{path}\n+++ b/Cloud/{path}\n{head}\n{body}"
+    )
 }
 
 /// Round-2 W5 (spec §5, §7's W5 row): the size ratchets of the round-2
