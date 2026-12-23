@@ -9,6 +9,7 @@
 # and agreed or said something else (100 rows). The first verdict stands.
 # removed_by ENG-1046 (one row) is the likely card, by the judge's note and that change; no run before and
 # after it was made.
+# last run: al-sem c2c4b3f51, 2026-12-23: every row came out as it should.
 detector	fingerprint	app	file	line	others	verdict	cause	judge	earlier	removed_by
 d1-db-op-in-loop	d1/a0c3d591715be6e3/946599c6758ef2784486cb3330ffb5b92e456dc9db7ee4abcc43fd5b1a19836b/a0c3d591715be6e3/946599c6758ef2784486cb3330ffb5b92e456dc9db7ee4abcc43fd5b1a19836b/op0	SystemApp	Email/src/Email/EmailAttachmens/EmailScenarioAttachImpl.Codeunit.al	131		NOISE	few-rounds	kraken		
 d1-db-op-in-loop	d1/4aba94bbc7e4c923/f775602230393d03691f9f533b37ac776fe8bba64c2e0c615fb7cbeac93b7306/4aba94bbc7e4c923/f775602230393d03691f9f533b37ac776fe8bba64c2e0c615fb7cbeac93b7306/op2	Sustainability	src/Certificate/SustResourceCalculateCO2e.Report.al	107		NOISE	per-row-needed	kraken, 2nd agreed		

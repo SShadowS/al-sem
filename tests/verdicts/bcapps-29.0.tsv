@@ -13,6 +13,7 @@
 # d1 since ENG-1024: one finding stands for a whole loop, and its report lists the loop's operations. The
 # verdicts were given to single operations, so a d1 row's fingerprint is its operation's id, and file and line
 # are the operation's.
+# last run: al-sem c2c4b3f51, 2026-12-23: every row came out as it should.
 detector	fingerprint	app	file	line	others	verdict	cause	judge	earlier	removed_by
 d1-db-op-in-loop	d1/7e4174f0bd0627e1/7fe47b21dbb1a1e7bad3f47b51e6abf7af621c0047b0074861bebdc577266bae/7e4174f0bd0627e1/7fe47b21dbb1a1e7bad3f47b51e6abf7af621c0047b0074861bebdc577266bae/op0	BaseApp	System/DataExchange/PremapIncomingPurchDoc.Codeunit.al	904		NOISE	needed-read-per-row	fable	TRUE opus	
 d1-db-op-in-loop	d1/7e4174f0bd0627e1/1e50603b7c13c0a15bb9852abc558c1b658d755e8f326164612948913df2adbf/7e4174f0bd0627e1/1e50603b7c13c0a15bb9852abc558c1b658d755e8f326164612948913df2adbf/op3	BaseApp	Inventory/Journal/ItemJournalLine.Table.al	3325		FALSE	branch-ruled-out	opus		

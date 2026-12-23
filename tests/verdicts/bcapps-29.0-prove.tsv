@@ -10,6 +10,7 @@
 # judge: kraken is an AI judge. 2nd: another one judged the row without seeing the first verdict (30 rows).
 # answer and verdict are those of the last judged answer. fixed_by: the card that made the answer better. Its
 # own change writes the new answer and verdict into the row; a card that is only planned is not named here.
+# last run: al-sem c2c4b3f51, 2026-12-23: no answer had changed.
 question	routine	answer	truth	verdict	cause	judge	fixed_by
 callers-have-pending-writes	Available - Purchase Lines::CreateReservation	unknown	no	SOLVABLE	hub-call	kraken, 2nd agreed	
 callers-have-pending-writes	Cash Flow Setup::GetMLCredentials	yes	yes	WEAK	temp-record	kraken	

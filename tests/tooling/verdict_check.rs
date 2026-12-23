@@ -155,7 +155,7 @@ fn an_operation_is_looked_up_inside_its_loop() {
     let tsv = t.path().join("t.tsv");
     let ids = r#"{"asked": ["d1"], "removed": []}"#;
     std::fs::write(t.path().join("detectors.json"), ids).unwrap();
-    // One loop at line 5, its text naming line 6 only; per operation (id, own line, line in the loop).
+    // One loop at line 5, its text naming line 66 only; per operation (id, own line, line in the loop).
     let judge = |rows: &[Row], operations: &[(&str, u32, u32)]| {
         table(&tsv, COMMIT, rows);
         let operations: Vec<_> = operations
@@ -169,7 +169,7 @@ fn an_operation_is_looked_up_inside_its_loop() {
             "summary": {"detectorStats": [{"detector": "d1"}]},
             "findings": [{"detector": "d1", "fingerprint": "ff",
                 "primaryLocation": {"file": "ws:x.al", "line": 5},
-                "rootCause": "A loop in X reaches Get on T.\nline 6, calls Y: T (Get 1) [medium]\n\
+                "rootCause": "A loop in X reaches Get on T.\nline 66, calls Y: T (Get 1) [medium]\n\
                     2 more lines in the loop with database operations",
                 "operations": operations}],
         }});
@@ -177,7 +177,7 @@ fn an_operation_is_looked_up_inside_its_loop() {
         let reports = t.path().to_str().unwrap();
         run(&["--reports", reports, "--table", tsv.to_str().unwrap()])
     };
-    let here = ("d1/a/op1", 7, 6);
+    let here = ("d1/a/op1", 7, 66);
     let other = ("d1/a/op2", 9, 6);
     // (verdict, card, others, the loop's operations, exit, what it says)
     for (verdict, card, others, operations, exit, says) in [
@@ -201,12 +201,12 @@ fn an_operation_is_looked_up_inside_its_loop() {
             0,
             "PASS (1 rows, 0 gone",
         ),
-        // Reported, but only in the JSON: the text names line 6, not 8 (nor 60).
+        // Reported, but only in the JSON: the text names line 66, not 6.
         (
             "TRUE",
             "",
             "",
-            vec![("d1/a/op1", 7, 8)],
+            vec![("d1/a/op1", 7, 6)],
             1,
             "not in the finding's text",
         ),
