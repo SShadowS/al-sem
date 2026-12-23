@@ -687,8 +687,9 @@ presubmit_missing=() presubmit_notes=()
 # agents' and CI's folders, top-level Markdown, and tests/ apart from what the
 # subset itself runs or reads (its test files, goldens and the shared CDO
 # helpers: a re-minted golden is exactly what it checks). Every other path
-# (all of src/, crates/, Cargo.*, build.rs) needs harness,l4 and output; a
-# subset test path needs its own phases.
+# (all of src/, crates/, Cargo.*, build.rs) needs harness,l4 and output, but
+# .config/nextest.toml none (TLS-162, below); a subset test path needs its own
+# phases.
 presubmit_exempt='^(docs/|scripts/|\.claude/|\.kraken/|\.github/|\.agent/|[^/]+\.md$)'
 presubmit_hl_tests='^tests/(program_resolve_harness\.rs|goldens/semantic-edges/|l4_summary_differential\.rs|l4-summary-baseline/|common/)'
 presubmit_out_tests='^tests/(cli-output-goldens/|common/|cli/main\.rs$)'
@@ -722,8 +723,10 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
         || die "git diff failed for '$b'"
     paths=$(grep -vE "$presubmit_exempt" <<<"$paths" || true)
     # Test data the subset reads (tests/fixtures/events is the harness's) counts
-    # as product code (review r2, sol).
-    product=$(grep -vE '^tests/' <<<"$paths" || true)
+    # as product code (review r2, sol). ⟨TLS-162⟩ .config/nextest.toml only sets up the test
+    # runner, and cdo-gate runs `cargo test`: no CDO phase reads it (cdo-gate's
+    # publishes_product leaves it out too). That one file, not all of .config/.
+    product=$(grep -vE '^(tests/|\.config/nextest\.toml$)' <<<"$paths" || true)
     product+=$(grep -E '^tests/(fixtures|r0-corpus)/' <<<"$paths" || true)
     # output_cdo's helpers as the branch has them AND as master has them: a
     # helper master started importing after the branch left counts too (r2).

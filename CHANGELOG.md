@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worktree: `build-host` runs from the lane's own checkout, and an older copy still keeps the slot
   while it waits, or lets a plain run go ahead of a waiting `--cdo` run.
 
+### Fixed (TLS-162: a test-runner change needs no CDO record)
+
+- `scripts/land` no longer asks for a pre-submit CDO record when a branch's only change outside the
+  tests, docs and scripts is `.config/nextest.toml`. That file only sets up the test runner, and no
+  CDO phase reads it. Any other file under `.config/` still counts as product code. A change to it
+  still gets a review: a filter, retries or a skip there can hide a failing test.
+
 ### Security (TLS-425: the privacy scan sees escaped quotes and wrapped text)
 
 - `scripts/privacy-scan` now finds a copied private line whose quotes are escaped, as in a string
