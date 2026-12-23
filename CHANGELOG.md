@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-482: a green GitHub gate is not lost to one failed lookup)
+
+- After a green run `scripts/gh-gate` repeats a call to GitHub that failed, for up to 20 minutes
+  (about what a new gate costs), and says so. One failed lookup used to cost the receipt, and the
+  whole gate ran again. What the answers must say has not changed, and a wrong answer is not asked
+  for again.
+
 ### Security (TLS-476: the nightly's files are checked again around the tag move)
 
 - `scripts/nightly-publish` checked the uploaded files once, so a file replaced after that check
