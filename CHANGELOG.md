@@ -115,6 +115,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **For readers of the output:** d53's row leaves `detectorStats`, and its rule leaves the SARIF rule
   list.
 
+### Fixed (ENG-591: `prove` by name on a subscriber declared twice under `#if`)
+
+- **`prove` could say a wrong `no`** for an event subscriber declared in two `#if` arms that
+  subscribe differently (another event, or other skip flags). It answered for one declaration
+  only. Now a question about its effects says the name is ambiguous (exit 2) and lists each
+  declaration's id to ask with. The callers' questions still take the name, and now read the
+  callers of every declaration; the text says how many it read.
+- **When several routines share a name, the list of candidates now shows the id of each**, for
+  example for two codeunits of one name in two `#if` arms. Before, `prove`, `explain` and `query`
+  showed the same name twice, and asking with it was ambiguous again.
+- **For readers of the JSON:** an ambiguous name gives `payload.result.candidateSelectors`: what to
+  ask with, for every candidate. The text already pointed there, but `prove` did not write it. A
+  callers' answer for several declarations gives their number in `payload.routine.declarations`; its
+  `selector` is the name you asked with, and its `stableId` stands for all of them. The document's
+  `schemaVersion` goes from 2.13.0 to 2.15.0 (2.14.0 already means a filtered `prove`, which does
+  not change).
+
+### Fixed (ENG-666: a dataitem that is temporary in one `#if` arm only)
+
+- **`prove writes-table` could say a wrong `no`** for a report whose dataitem (or an XMLport whose
+  table element) is declared in two `#if` arms, with `UseTemporary = true` in one of them. A write
+  through its name was read as a write to a temporary record in every build. Now the record is
+  known to be temporary only when every declaration says so. When they disagree, or when
+  `UseTemporary` itself stands in an `#if`, the engine says it can't tell, and the write counts.
+- **`alsem impact`:** summary schema 31, so a cached base is built again.
+
 ### Changed (ENG-746: d43 runs only when asked for)
 
 - **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it

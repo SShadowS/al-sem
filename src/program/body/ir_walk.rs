@@ -4347,6 +4347,22 @@ pub(crate) fn is_record_type_str(ty: &str) -> bool {
     }
 }
 
+/// Whether the record of `o`'s own dataitem or table element `name` is temporary: known only
+/// when every declaration of the name says the same, in every build. Else unknown (ENG-666): the
+/// record is a real one in some `#if` arm. The rule of `receiver::report_dataitem_temporary`,
+/// over this one object.
+fn dataset_item_temp_state(o: &al_syntax::ir::ObjectDecl, name: &str) -> PTempState {
+    let mut states = o
+        .dataset_items
+        .iter()
+        .filter(|d| d.name.eq_fold_identifier(name))
+        .map(|d| d.use_temporary);
+    match states.next() {
+        Some(Some(first)) if states.all(|s| s == Some(first)) => super::scope::ts_known(first),
+        _ => ts_unknown(),
+    }
+}
+
 /// Per-routine `record_variables` (`PRecordVariable`) from the owned IR: record
 /// parameters, local record vars, and the implicit `Rec` of a table/page/pageext/
 /// codeunit-TableNo method. Mirrors `scope::extract_record_variables` + the
@@ -4500,11 +4516,10 @@ pub fn ir_record_variables(
         } else if let Some(d) = dataitem_rec {
             d.temporary.map_or_else(ts_unknown, ts_known)
         } else if routine.dataitem_source_table().is_some() && !bindings.resolved {
-            ts_known(routine.enclosing_member.as_ref().is_some_and(|(m, _)| {
-                o.temporary_dataitems
-                    .iter()
-                    .any(|t| t.eq_fold_identifier(m))
-            }))
+            routine
+                .enclosing_member
+                .as_ref()
+                .map_or_else(ts_unknown, |(m, _)| dataset_item_temp_state(o, m))
         } else if routine.in_report_dataitem() {
             // The resolver could not tell, or (unresolved) a `modify` trigger, whose dataitem is
             // the base report's.
@@ -4546,13 +4561,8 @@ pub fn ir_record_variables(
                 name: di_name.clone(),
                 // The IR keeps a `""`; the model stores the LOGICAL name (#240).
                 table_name: Some(super::scope::unescape_al_identifier(di_table)),
-                // Physical unless the dataitem or table element declares
-                // `UseTemporary = true`.
-                temp_state: ts_known(
-                    o.temporary_dataitems
-                        .iter()
-                        .any(|t| t.eq_fold_identifier(di_name)),
-                ),
+                // The row stands for every declaration of the name (`#if` arms).
+                temp_state: dataset_item_temp_state(o, di_name),
                 is_parameter: false,
                 parameter_index: None,
                 scope: None,
@@ -6293,6 +6303,73 @@ page 50007 Pg
         .map(|(n, (k, i))| (n.to_string(), k, i))
         .collect();
         assert_eq!(got, want);
+    }
+
+    /// ENG-666, with no resolution: a dataitem declared in two `#if` arms, `UseTemporary` in one
+    /// of them only, is not known temporary, by its name in any routine and as its own trigger's
+    /// `Rec`. Either arm first. Declared temporary in both, it is.
+    ///
+    /// Break: any declaration's `UseTemporary` deciding (`dataset_item_temp_state` reading
+    /// `any`) reads `First` and `Second` as known temporary.
+    #[test]
+    fn a_dataitem_temporary_in_one_arm_only_is_not_known_temporary() {
+        let report = |id: u32, name: &str, first: bool, second: bool| {
+            let item = |temporary: bool| {
+                let property = if temporary {
+                    "            UseTemporary = true;\n"
+                } else {
+                    ""
+                };
+                format!(
+                    "        dataitem(D; T)\n        {{\n{property}            trigger OnAfterGetRecord()\n            begin\n            end;\n        }}\n"
+                )
+            };
+            format!(
+                "report {id} {name}\n{{\n    dataset\n    {{\n#if X\n{}#else\n{}#endif\n    }}\n}}\n",
+                item(first),
+                item(second)
+            )
+        };
+        // One declaration, the property itself in an arm.
+        let inner = "report 50033 Inner\n{\n    dataset\n    {\n        dataitem(D; T)\n        {\n#if X\n            UseTemporary = true;\n#endif\n            trigger OnAfterGetRecord()\n            begin\n            end;\n        }\n    }\n}\n";
+        let src = report(50030, "First", true, false)
+            + &report(50031, "Second", false, true)
+            + &report(50032, "Both", true, true)
+            + inner;
+        let file = al_syntax::parse(&src);
+        let mut got: Vec<(String, String, Option<bool>)> = Vec::new();
+        for (oi, o) in file.objects.iter().enumerate() {
+            // One arm's trigger is enough: both read every declaration.
+            for v in super::ir_record_variables(
+                &file,
+                oi,
+                &o.routines[0],
+                "rid",
+                None,
+                &crate::program::resolve::full::FileBindings::default(),
+            ) {
+                got.push((
+                    format!("{}.{}", o.name, v.name),
+                    v.temp_state.kind.to_string(),
+                    v.temp_state.value,
+                ));
+            }
+        }
+        let row =
+            |n: &str, kind: &str, value: Option<bool>| (n.to_string(), kind.to_string(), value);
+        assert_eq!(
+            got,
+            vec![
+                row("First.Rec", "unknown", None),
+                row("First.D", "unknown", None),
+                row("Second.Rec", "unknown", None),
+                row("Second.D", "unknown", None),
+                row("Both.Rec", "known", Some(true)),
+                row("Both.D", "known", Some(true)),
+                row("Inner.Rec", "unknown", None),
+                row("Inner.D", "unknown", None),
+            ]
+        );
     }
 
     /// A named return value is a record variable only when no other declaration

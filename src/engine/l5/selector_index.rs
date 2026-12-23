@@ -967,7 +967,13 @@ pub(crate) fn ambiguity_lines(
         } else {
             format!(" at {}", c.at)
         };
-        out.push(format!("  {}. {}{at}{extra}", i + 1, c.display));
+        // A name that several candidates share: only the id asks for this one.
+        let id = if c.selector == c.stable_id {
+            format!(", selector {}", c.stable_id)
+        } else {
+            String::new()
+        };
+        out.push(format!("  {}. {}{at}{extra}{id}", i + 1, c.display));
     }
     if cands.len() > shown.len() {
         out.push(format!(

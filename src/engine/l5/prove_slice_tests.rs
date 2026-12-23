@@ -243,7 +243,10 @@ fn e2_match_by_label_value_and_label_name() {
         human.contains(crate::engine::l5::prove_slice::STATIC_LABEL),
         "{human}"
     );
+    // ENG-591's fields are not in a filtered answer: they would need a version of its own.
     assert_eq!(v["schemaVersion"], "2.14.0");
+    assert!(v["payload"]["result"].get("candidateSelectors").is_none());
+    assert!(v["payload"]["routine"].get("declarations").is_none());
     assert_eq!(v["payload"]["filter"]["match"], "customer is BLOCKED");
     let (v, _) = matching(tmp.path(), "KnownOnly", "blockederr");
     assert_eq!(answer(&v), "yes", "the label's name matches");

@@ -2658,8 +2658,10 @@ fn resolved_target(
 /// additive): `payload.result.scope` (F76) and `payload.result.followUps`
 /// (§6.1). 2.11.0 (round-2 output validation W4, additive): `volatile`
 /// (G44). 2.13.0 (ENG-762, additive): the blocker kind `configured-dispatch` and
-/// `transactionContextReason`; 2.12.0 was taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.13.0";
+/// `transactionContextReason`; 2.12.0 was taken by the filtered document. 2.15.0 (ENG-591,
+/// additive): `payload.result.candidateSelectors` and `payload.routine.declarations`; 2.14.0
+/// was taken by the filtered document, which has neither.
+pub const PROVE_SCHEMA_VERSION: &str = "2.15.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -4540,14 +4542,37 @@ impl Job for ProveJob<'_> {
             // No file inputs here; any would need the workspace files (#339).
             workspace_files: &[],
         };
-        let changed_roots = resolve_changed_roots(
+        let mut changed_roots = resolve_changed_roots(
             cx.ids(),
             model,
             &changed_input,
             primary_guid_of(model),
             &OwnerIndex::build(model),
         );
-        // Digest's plan over the one root prove reads (the first resolved);
+        // ENG-591: a routine split per declaration (`#if` arms that subscribe differently)
+        // resolves to several roots with bodies of their own. An effect question reads one root,
+        // so one declaration's answer would pass for the other's: ambiguous, each asked by its
+        // id. A callers' question reads them all (`callers_answer`).
+        if self.callers_question().is_none() && changed_roots.roots.len() > 1 {
+            let mut candidates = std::mem::take(&mut changed_roots.roots);
+            let names = crate::engine::l5::routine_rollup::RoutineNames::new(model, &[]);
+            // By place, as an ambiguous overload's: the ids are hashes.
+            candidates.sort_by_key(|id| root_header(model, &names, id).anchor);
+            let listed = candidates
+                .iter()
+                .map(|id| crate::engine::l5::selector_index::AmbiguousCandidate::of(&names, id))
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
+            changed_roots.diagnostics.push(
+                crate::engine::l5::digest_cli::ChangedRootsDiagnostic::SelectorAmbiguous {
+                    selector: self.routine_selector.to_string(),
+                    candidates,
+                    routines: Vec::new(),
+                    listed,
+                },
+            );
+        }
+        // Digest's plan over the one root prove reads;
         // none resolved: no tree, the run's diagnostics only. A callers'
         // context question reads no tree (its walk goes up, over the sited
         // graph): the run's detector artifacts only.
@@ -4625,8 +4650,10 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         crate::engine::l5::snapshot_full::workspace_fingerprint_of(cx.inputs(), alsem_ver);
     // A callers' context question walks the reverse cone while the detector
     // artifacts (summaries, cone writes) are alive (agent-tasks §6).
-    let callers = match (job.callers_question(), changed_roots.roots.first()) {
-        (Some(q), Some(root)) => Some(callers_answer(cx, job, q, root)?),
+    let callers = match job.callers_question() {
+        Some(q) if !changed_roots.roots.is_empty() => {
+            Some(callers_answer(cx, job, q, &changed_roots.roots)?)
+        }
         _ => None,
     };
     let (diagnostics_json, tx_ctx_map) = finish_default_run(cx, &key);
@@ -4729,6 +4756,11 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
                 }
             }
         };
+        let listed = changed_roots.diagnostics.iter().find_map(|d| match d {
+            ChangedRootsDiagnostic::SelectorAmbiguous { listed, .. } => Some(listed.as_slice()),
+            _ => None,
+        });
+        let listed = listed.unwrap_or_default();
         let dummy_result = ProveResult {
             answer: ProveAnswer::Unknown,
             evidence: None,
@@ -4757,7 +4789,13 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             pointers: None,
             slice: None,
             routine_identity: serde_json::Map::new(),
-            resolved_target: serde_json::Map::new(),
+            // As in `explain` and `query`: what to ask with, for every candidate.
+            resolved_target: if listed.is_empty() {
+                serde_json::Map::new()
+            } else {
+                let sels: Vec<&str> = listed.iter().map(|c| c.selector.as_str()).collect();
+                serde_json::Map::from_iter([("candidateSelectors".into(), sels.into())])
+            },
         });
 
         // Round-2 G40: a lookup miss prints its failure sentence once (the
@@ -4783,12 +4821,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             // Candidate lines keep their numbering under the answer.
             human_text.push_str(&format!("  {l}\n"));
         }
-        if let Some(listed) = changed_roots.diagnostics.iter().find_map(|d| match d {
-            ChangedRootsDiagnostic::SelectorAmbiguous { listed, .. } if !listed.is_empty() => {
-                Some(listed)
-            }
-            _ => None,
-        }) {
+        if !listed.is_empty() {
             let sels: Vec<String> = listed.iter().map(|c| c.selector.clone()).collect();
             for l in crate::engine::l5::selector_index::complete_call_lines(
                 crate::engine::follow_up::Tool::Prove,
@@ -4832,7 +4865,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         });
     }
 
-    // Use first root (prove always passes a single routine selector)
+    // The one root (`ProveJob::resolve` refuses several).
     let root_id = &changed_roots.roots[0];
 
     // (5) The root's S4 entry, unresolved cone and gap count, read off the
@@ -5575,6 +5608,8 @@ pub(crate) struct RootHeader {
     qualified: String,
     /// The JSON identity fields (`signature`, `member`, `selector`).
     identity: serde_json::Map<String, serde_json::Value>,
+    /// How many declarations the answer reads (ENG-591: a split routine's, asked by name).
+    declarations: usize,
 }
 
 /// The root's header off the model (the routine row with that stable id).
@@ -5600,6 +5635,7 @@ pub(crate) fn root_header(
             .display_with(stable_id, true)
             .unwrap_or_else(|| owner_qualified(&object_display, &routine_display)),
         identity,
+        declarations: 1,
         routine_display,
         object_display,
         anchor: row.map(|r| {
@@ -5611,13 +5647,14 @@ pub(crate) fn root_header(
     }
 }
 
-/// A callers' context question's answer for `root` (agent-tasks §6), off the
-/// view's model, detector artifacts and sited graph.
+/// A callers' context question's answer for the routine `roots` (one id, or each declaration's
+/// of a split routine, ENG-591: a caller of any counts, and the header names them all, at the
+/// first one's place; agent-tasks §6), off the view's model, detector artifacts and sited graph.
 pub(crate) fn callers_answer(
     cx: &ViewCx<'_>,
     job: &ProveJob<'_>,
     q: crate::engine::l5::callers_context::CallersQuestion,
-    root: &str,
+    roots: &[String],
 ) -> Result<
     (
         crate::engine::l5::callers_context::CallersAnswer,
@@ -5629,12 +5666,16 @@ pub(crate) fn callers_answer(
     let g = cx
         .sited()
         .ok_or_else(|| "prove: the sited graph's build did not finish (cancelled)".to_string())?;
-    let nodes = g.nodes_with_stable_id(root);
-    if nodes.is_empty() {
-        return Err(format!(
-            "prove: the routine '{root}' is not in the call graph (a symbol-only routine has no \
-             callers the analysis can see)"
-        ));
+    let mut nodes = Vec::new();
+    for root in roots {
+        let found = g.nodes_with_stable_id(root);
+        if found.is_empty() {
+            return Err(format!(
+                "prove: the routine '{root}' is not in the call graph (a symbol-only routine has \
+                 no callers the analysis can see)"
+            ));
+        }
+        nodes.extend(found);
     }
     let model = cx.view().model();
     let det = cx.view().det();
@@ -5659,7 +5700,23 @@ pub(crate) fn callers_answer(
         unknown: unknown.as_ref(),
         names: &names,
     };
-    Ok((answer(q, &nodes, &ccx), root_header(model, &names, root)))
+    // The first by place: the ids are hashes.
+    let mut header = roots
+        .iter()
+        .map(|root| root_header(model, &names, root))
+        .min_by_key(|h| h.anchor.clone())
+        .ok_or("prove: no routine to answer for")?;
+    if roots.len() > 1 {
+        // The answer is about every declaration, so its names must ask for them all too.
+        header.declarations = roots.len();
+        if let Some(origin) = crate::program::model::workspace::split_origin(&roots[0]) {
+            header.stable_id = origin.to_string();
+        }
+        let id = &mut header.identity;
+        id.insert("selector".into(), job.routine_selector.into());
+        id.insert("declarations".into(), roots.len().into());
+    }
+    Ok((answer(q, &nodes, &ccx), header))
 }
 
 /// prove's document, human text and summary for a callers' context answer.
@@ -5692,8 +5749,11 @@ fn callers_document(
         question: job.question_text.to_string(),
         no_answer: None,
     };
-    let (human_text, h) =
-        header_and_body(&format_human(&header.qualified, a, job.detail, &hcx), &hc);
+    let shown = match header.declarations {
+        1 => header.qualified.clone(),
+        n => format!("{} (all {n} declarations)", header.qualified),
+    };
+    let (human_text, h) = header_and_body(&format_human(&shown, a, job.detail, &hcx), &hc);
     let mut result = result_value(a);
     if let Some(h) = &h {
         result["scope"] = h.scope_json(serde_json::Map::new());

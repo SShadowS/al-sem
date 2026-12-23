@@ -115,7 +115,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// keyword only, not by a table name that holds the word, so a routine's physical effects may grow.
 /// 30 (ENG-762): an effect only a configured workflow runs has a cone key of its own
 /// (`<TYPE>|<resource>|configured`), no longer the code's.
-pub const SUMMARY_SCHEMA: u32 = 30;
+/// 31 (ENG-666): a dataitem (or table element) declared in several `#if` arms is temporary only
+/// when every declaration says so, so a write's class may move from temporary to unknown.
+pub const SUMMARY_SCHEMA: u32 = 31;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
