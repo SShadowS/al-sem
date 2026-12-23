@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-480: a second build host for the lanes)
+
+- `scripts/build-host run --any` may send a run to a second host, the NUC, when server1 has no free
+  place. `--any` is the caller's promise that the command needs only the working tree. The NUC gets
+  one commit on the lane's last public commit, after origin/master's `scripts/privacy-scan` has read
+  the tree and the command. `--cdo`, the tooling tests and a command that hides what it runs stay on
+  server1. Each lane has one run over both hosts, and a run lost on the NUC is never started again.
+  `status` shows both hosts.
+
 ### Fixed (TLS-478: a seeded build folder no longer brings another branch's code)
 
 - `scripts/seed-target` copied the build records of the repo's own packages too. Cargo decides by
