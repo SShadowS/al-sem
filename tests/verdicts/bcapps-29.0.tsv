@@ -1,0 +1,895 @@
+# Findings of `alsem analyze` on Microsoft's open Business Central source, judged by reading the code.
+# source: microsoft/BCApps e16d6c302714c558b21ec994bea98d4b064a72e8
+# reports: 31 apps with findings, alsem built from al-sem 8429d552f, fingerprint scheme al-sem/v2, 2026-12-23.
+# No random sample: per detector the first 30 by fingerprint, at most 10 from BaseApp and 3 per other app
+# before filling up, by the ids of 2026-12-22 (d10 and d34 have moved rows to a newer id since). d43 and
+# d44 were left out. So no share of it is al-sem's precision.
+# verdict: TRUE (worth acting on), NOISE (right, not worth acting on), FALSE (wrong), UNSURE.
+# others: fingerprints of other findings at the same place that have no row here, by the same detector or
+# one with the same number (d34-...).
+# judge: who gave the verdict (an AI model). earlier: the verdict it replaced, and whose that was.
+# removed_by: the card that removed the finding. Not for a detector that is only off by default now:
+# scripts/verdict-check, which reads this file, asks for every detector by name.
+detector	fingerprint	app	file	line	others	verdict	cause	judge	earlier	removed_by
+d1-db-op-in-loop	00017df42e3394a4	BaseApp	System/DataExchange/PremapIncomingPurchDoc.Codeunit.al	904		NOISE	needed-read-per-row	fable	TRUE opus	
+d1-db-op-in-loop	0001a03841e08a4e	BaseApp	Inventory/Journal/ItemJournalLine.Table.al	3325		FALSE	branch-ruled-out	opus		
+d1-db-op-in-loop	0009771f6eaea00e	EDocument	src/Format/EDocImportPEPPOLBIS30.Codeunit.al	267		NOISE	temporary-info	opus		
+d1-db-op-in-loop	000dd5d700e560e8	HybridGP	src/Migration/Support/HelperFunctions.codeunit.al	1167		TRUE		opus		
+d1-db-op-in-loop	000eb246c9f49225	BaseApp	Sales/Document/SalesHeader.Table.al	7131		NOISE	once-per-document-or-web-call	opus		ENG-762
+d1-db-op-in-loop	001643896413da2e	BaseApp	Finance/GeneralLedger/Journal/GenJnlCheckLine.Codeunit.al	1325		UNSURE	unmarked-gap-in-path	opus		
+d1-db-op-in-loop	0018c7c51f9b43db	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	2797		UNSURE	unmarked-gap-in-path	opus		
+d1-db-op-in-loop	001cb83f8437e675	BaseApp	Inventory/Availability/CalcItemAvailability.Codeunit.al	608		TRUE		opus		
+d1-db-op-in-loop	001d8dddbb6c4b02	BaseApp	Finance/Dimension/DefaultDimension.Table.al	1421		FALSE	branch-ruled-out	opus		
+d1-db-op-in-loop	001e33232e51bb56	BaseApp	OtherCapabilities/Email/EmailAddressLookupSubs.Codeunit.al	299		NOISE	temporary-info	opus		
+d1-db-op-in-loop	002727b3e9759d7b	BaseApp	eServices/EDocument/DocExchServiceSetup.Table.al	574		FALSE	branch-ruled-out	opus		
+d1-db-op-in-loop	00290eadebd26ba7	BaseApp	Sales/Pricing/SalesPriceandLineDiscBuff.Table.al	945		FALSE	branch-ruled-out	opus		
+d1-db-op-in-loop	003055761052a87c	AMCBanking365Fundamentals	Codeunits/AMCBankExpCTFeedback.Codeunit.al	59		NOISE	needed-write-per-row	opus		
+d1-db-op-in-loop	003b075cbc04b3d1	HybridBC14	src/Migration/Master/BC14VendBankAcctMigrator.Codeunit.al	61		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	0041b1a6c5331bf6	Quality_Management	src/Dispositions/Move/QltyDispMoveAutoChoose.Codeunit.al	65		NOISE	few-rows	opus		
+d1-db-op-in-loop	00474d6136c7d32f	Shopify	src/Base/Pages/ShpfyConnectorGuide.Page.al	954		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	004e37864f077766	Shopify	src/Webhooks/Codeunits/ShpfyWebhooksMgt.Codeunit.al	181		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	00562f61f9b679d3	Quality_Management	src/Reports/QltyReportMgmt.Codeunit.al	445		NOISE	few-rows	opus		
+d1-db-op-in-loop	006044f1aa3aa5e2	SAF_T	src/ExportEngineSAFT/GenerateFileSAFT.Codeunit.al	1529		TRUE		opus		
+d1-db-op-in-loop	0064fa67e6596219	SystemApp	Privacy Notice/src/PrivacyNoticeApproval.Codeunit.al	27		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	00713c834cec90ca	HybridGP	src/Migration/Items/GPItemMigrator.codeunit.al	405		NOISE	temporary-info	opus		
+d1-db-op-in-loop	007d3fb666d383bf	Sustainability	src/ExciseTax/SustainabilityExcisePostMgt.Codeunit.al	102		NOISE	needed-write-per-row	opus		
+d1-db-op-in-loop	0085d1c7af30c1da	HybridGP	src/Migration/Customers/GPCustomerAddress.Table.al	85		TRUE		opus		
+d1-db-op-in-loop	008cca1740b8f824	ExcelReports	src/Customer/EXRCustomerTopList.Report.al	241		NOISE	few-rows	opus		
+d1-db-op-in-loop	0094ede9294cf741	SystemApp	Guided Experience/src/Guided Experience/GuidedExperienceImpl.Codeunit.al	668		TRUE		opus		
+d1-db-op-in-loop	009695d8bf56d4c2	HybridBC14	src/Migration/Historical/BC14OldCustLedgerMigr.Codeunit.al	211		TRUE		opus		
+d1-db-op-in-loop	00ab519c2e19579c	SystemApp	Azure AD Plan/src/AzureADPlanImpl.Codeunit.al	121		NOISE	once-per-document-or-web-call	opus		
+d1-db-op-in-loop	00c2c476bbfdfce4	ExpenseAgent	src/Setup/Codeunits/CreateExpenseCategories.Codeunit.al	1440		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	00cfbb0c24bd7384	EDocument	src/Processing/Import/Sales/EDocSalesDocHelper.Codeunit.al	97		NOISE	once-per-document-or-web-call	opus		
+d1-db-op-in-loop	00d10a881d9e8604	AgentDesignExperience	Interaction/Template/AgentTaskTemplate.Codeunit.al	153		FALSE	loop-left-after-call	opus		
+d10-self-modifying-loop	0af4095ff51c5606	BaseApp	Inventory/Analysis/InsertAnalysisLine.Codeunit.al	171		FALSE	key-unknown	opus		
+d10-self-modifying-loop	0ecb699b2f05bbcc	BaseApp	Service/Utilities/ServIntegrationMgt.Codeunit.al	218		UNSURE	own-row-leaves-one-value-filter	opus		
+d10-self-modifying-loop	1760e59ba976af3e	BaseApp	Manufacturing/WorkCenter/WorkCenter.Table.al	356		FALSE	key-unknown	opus		
+d10-self-modifying-loop	19993c76f217647e	BaseApp	Finance/Dimension/DimensionValue.Table.al	441		FALSE	filter-and-write-same-case-arm	opus		
+d10-self-modifying-loop	1ab04bce400232b0	BaseApp	Manufacturing/Inventory/Item/MfgExportItemData.XmlPort.al	2629		FALSE	key-unknown	opus		
+d10-self-modifying-loop	1b22176e19aa532f	BaseApp	Finance/Dimension/DimensionValue.Table.al	586		FALSE	filter-and-write-same-case-arm	opus		
+d10-self-modifying-loop	1cc62bc9cdfd9b19	BaseApp	Inventory/Tracking/InventoryProfileOffsetting.Codeunit.al	1232		FALSE	own-next-in-body	opus		
+d10-self-modifying-loop	eeffa058d6450eff	SystemApp	Email/src/Message/EmailMessageImpl.Codeunit.al	824		FALSE	own-next-in-body	opus		
+d10-writes-unknown	0607bb054059427d	BaseApp	Projects/Project/Job/Job.Table.al	2200		FALSE	writes-unknown	opus		
+d10-writes-unknown	0cb36bb17152fd51	BaseApp	Finance/GeneralLedger/Account/GLAccountCategory.Table.al	436		FALSE	writes-unknown	opus		
+d10-writes-unknown	32b019900ffe6e0d	BaseApp	Bank/Statement/ProcessGenJournalLines.Codeunit.al	152		FALSE	writes-unknown	opus		
+d10-writes-unknown	35d1d4849c940b2c	Sustainability	src/Account/SustainabilityAccount.Table.al	88		FALSE	writes-unknown	opus		
+d10-writes-unknown	3c47f9be2ecd282b	Subscription_Billing	Service Commitments/Tables/SubscriptionLine.Table.al	909		FALSE	writes-unknown	opus		
+d10-writes-unknown	3c8bd26ead272e37	ExpenseAgent	src/ExpenseReport/Pages/ExpenseReportLineVATSpec.Page.al	200		FALSE	writes-unknown	opus		
+d10-writes-unknown	4ba12daffb429922	BaseApp	Inventory/Tracking/MatchedOrderLineMgmt.Codeunit.al	77		FALSE	writes-unknown	opus		
+d10-writes-unknown	4ce18a271d83e79d	BaseApp	Sales/History/CorrectPostedSalesInvoice.Codeunit.al	302		FALSE	writes-unknown	opus		
+d10-writes-unknown	4fe0366d6c8ed41f	Subscription_Billing	Service Objects/Tables/SubscriptionHeader.Table.al	2289		FALSE	writes-unknown	opus		
+d10-writes-unknown	53843c4eeeb317b9	BaseApp	Finance/VAT/Setup/VATSetupWizard.Page.al	744		FALSE	writes-unknown	opus		
+d10-writes-unknown	64013beb37c42aae	BaseApp	System/Workflow/WorkflowManagement.Codeunit.al	702		FALSE	writes-unknown	opus		
+d10-writes-unknown	64d0c404b2fd5326	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	3523		FALSE	writes-unknown	opus		
+d10-writes-unknown	722d280b7359ffb0	Subscription_Billing	Service Commitments/Tables/SubscriptionLine.Table.al	908		FALSE	writes-unknown	opus		
+d10-writes-unknown	7b9be5eb6866f8f7	BaseApp	CRM/Contact/Contact.Table.al	2471		FALSE	writes-unknown	opus		
+d10-writes-unknown	7f81ae861ef02ff2	Sustainability	src/Account/SustainabilityAccount.Table.al	63		FALSE	writes-unknown	opus		
+d10-writes-unknown	95f5cdb02ee537e9	BaseApp	Finance/VAT/Setup/VATSetupWizard.Page.al	762		FALSE	writes-unknown	opus		
+d10-writes-unknown	a163c8b4b416f5a6	Sustainability	src/Account/SustainabilityAccount.Table.al	62		FALSE	writes-unknown	opus		
+d10-writes-unknown	ba0ada000787632e	BaseApp	System/DataMigration/DataMigrationDelGLAccount.Codeunit.al	70		FALSE	key-put-back	opus		
+d10-writes-unknown	c2190381d84c8657	ExpenseAgent	src/ExpenseReport/Pages/ExpenseReportLineVATSpec.Page.al	201		FALSE	writes-unknown	opus		
+d10-writes-unknown	cc37536a34eea7d2	BaseApp	Bank/Reconciliation/BankAccReconciliationPost.Codeunit.al	899		FALSE	writes-unknown	opus		
+d10-writes-unknown	d392ebfedc4a1f04	BaseApp	OtherCapabilities/Upgrade/UpgradeProfilesV2.Codeunit.al	144		TRUE		opus		
+d10-writes-unknown	d82d6f8641243c32	BaseApp	System/Workflow/WorkflowManagement.Codeunit.al	710		FALSE	writes-unknown	opus		
+d11-modify-without-get	00b2a9ec236198ac	EDocument	src/Processing/EDocumentBackgroundJobs.Codeunit.al	103		FALSE	load-in-dependency-code	opus		
+d11-modify-without-get	011721bd2f970a9b	BaseApp	Inventory/Costing/CostAdjustmentOverview.Page.al	494	ae077ad4dc620e7e,a4918a6f2b1001e7,d947a4694faa59c9,f9395f5865792cc6,efe133a953dd34a6,c549ff113bbaef70,e74f2bab94ef7aff,94f17497b28e1fcf,428a499dfa620e46,e9e15bf1d0e4fffe,68016987d5597f5e,d2b8e57c0a14d84d,da82abf287da9cc9,453c832c2b5c9700,e945bebb7da19c0c,e8ea14207db3b323,e0afd34650838931,8512ea878cc72980,fcfe28f65476410b,252de24cca4c4fb5,7be77b001f0c1d1b	FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	055abbd9bb63d1fd	BaseApp	Manufacturing/Inventory/Costing/MfgCostAdjustmentOverview.PageExt.al	42	64eba4ed3eca2e34,c23891e9082e66cf,abf771aef1c30e61,ad27e88e3b631224,b5d6766096b1bdf4,c799b4352e13b54e,d14c3dea5c2a7322,f58d8ba41ac52526,9f4a35426f4d1f14,4e2f61e49766b4e9,d301d7fc6de3b54b,2dc6894d3776bf4c,5bc449069d4aaeba,47dd34453adc0bb3,f2bb920c7430eb09,bad948c7fbd8fb3c,c2a199210cf46930,c83325b608ba8227,e6e65098d3e04c96,e85bb47321b83c88,4bee5f45ed6f2f44,44c933dd0563e167,81bd7e470d310476,b1acd05a6ec23b96	FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	06733e13794a1c8f	EDocument	src/Processing/EDocumentBackgroundJobs.Codeunit.al	55		FALSE	load-in-dependency-code	opus		
+d11-modify-without-get	0a864172668d1130	BaseApp	Manufacturing/Inventory/Costing/MfgCostAdjustmentOverview.PageExt.al	42	64eba4ed3eca2e34,c23891e9082e66cf,abf771aef1c30e61,ad27e88e3b631224,b5d6766096b1bdf4,c799b4352e13b54e,d14c3dea5c2a7322,f58d8ba41ac52526,9f4a35426f4d1f14,4e2f61e49766b4e9,d301d7fc6de3b54b,2dc6894d3776bf4c,5bc449069d4aaeba,47dd34453adc0bb3,f2bb920c7430eb09,bad948c7fbd8fb3c,c2a199210cf46930,c83325b608ba8227,e6e65098d3e04c96,e85bb47321b83c88,4bee5f45ed6f2f44,44c933dd0563e167,81bd7e470d310476,b1acd05a6ec23b96	FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	0f521483f1cb1a12	BaseApp	Manufacturing/Inventory/Costing/MfgCostAdjustmentOverview.PageExt.al	42	64eba4ed3eca2e34,c23891e9082e66cf,abf771aef1c30e61,ad27e88e3b631224,b5d6766096b1bdf4,c799b4352e13b54e,d14c3dea5c2a7322,f58d8ba41ac52526,9f4a35426f4d1f14,4e2f61e49766b4e9,d301d7fc6de3b54b,2dc6894d3776bf4c,5bc449069d4aaeba,47dd34453adc0bb3,f2bb920c7430eb09,bad948c7fbd8fb3c,c2a199210cf46930,c83325b608ba8227,e6e65098d3e04c96,e85bb47321b83c88,4bee5f45ed6f2f44,44c933dd0563e167,81bd7e470d310476,b1acd05a6ec23b96	FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	0fd267e66c85e4ac	ExpenseAgent	src/Setup/Codeunits/CreateExpenseNoSeries.Codeunit.al	177		FALSE	branch-never-runs	opus		
+d11-modify-without-get	145429818146f2ea	Subscription_Billing	Import/Reports/CrServCommAndContrL.Report.al	40		FALSE	dataitem-row-by-name	opus		
+d11-modify-without-get	14f8b9a83d4b481d	BaseApp	Inventory/Costing/CostAdjustmentOverview.Page.al	494	ae077ad4dc620e7e,a4918a6f2b1001e7,d947a4694faa59c9,f9395f5865792cc6,efe133a953dd34a6,c549ff113bbaef70,e74f2bab94ef7aff,94f17497b28e1fcf,428a499dfa620e46,e9e15bf1d0e4fffe,68016987d5597f5e,d2b8e57c0a14d84d,da82abf287da9cc9,453c832c2b5c9700,e945bebb7da19c0c,e8ea14207db3b323,e0afd34650838931,8512ea878cc72980,fcfe28f65476410b,252de24cca4c4fb5,7be77b001f0c1d1b	FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	15cb5ce70c3b5a2f	BaseApp	Inventory/Costing/CostAdjustmentOverview.Page.al	494	ae077ad4dc620e7e,a4918a6f2b1001e7,d947a4694faa59c9,f9395f5865792cc6,efe133a953dd34a6,c549ff113bbaef70,e74f2bab94ef7aff,94f17497b28e1fcf,428a499dfa620e46,e9e15bf1d0e4fffe,68016987d5597f5e,d2b8e57c0a14d84d,da82abf287da9cc9,453c832c2b5c9700,e945bebb7da19c0c,e8ea14207db3b323,e0afd34650838931,8512ea878cc72980,fcfe28f65476410b,252de24cca4c4fb5,7be77b001f0c1d1b	FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	1636bf3e685bffd9	BaseApp	Inventory/Costing/CostAdjustmentOverview.Page.al	494	ae077ad4dc620e7e,a4918a6f2b1001e7,d947a4694faa59c9,f9395f5865792cc6,efe133a953dd34a6,c549ff113bbaef70,e74f2bab94ef7aff,94f17497b28e1fcf,428a499dfa620e46,e9e15bf1d0e4fffe,68016987d5597f5e,d2b8e57c0a14d84d,da82abf287da9cc9,453c832c2b5c9700,e945bebb7da19c0c,e8ea14207db3b323,e0afd34650838931,8512ea878cc72980,fcfe28f65476410b,252de24cca4c4fb5,7be77b001f0c1d1b	FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	17f9ef64e22a777f	BaseApp	Manufacturing/Inventory/Costing/MfgCostAdjustmentOverview.PageExt.al	42	64eba4ed3eca2e34,c23891e9082e66cf,abf771aef1c30e61,ad27e88e3b631224,b5d6766096b1bdf4,c799b4352e13b54e,d14c3dea5c2a7322,f58d8ba41ac52526,9f4a35426f4d1f14,4e2f61e49766b4e9,d301d7fc6de3b54b,2dc6894d3776bf4c,5bc449069d4aaeba,47dd34453adc0bb3,f2bb920c7430eb09,bad948c7fbd8fb3c,c2a199210cf46930,c83325b608ba8227,e6e65098d3e04c96,e85bb47321b83c88,4bee5f45ed6f2f44,44c933dd0563e167,81bd7e470d310476,b1acd05a6ec23b96	FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	192c063f1983249e	BaseApp	Projects/Project/Job/UpdateJobItemCost.Report.al	58		FALSE	dataitem-row-by-name	opus		
+d11-modify-without-get	1abdb6d91162fdb7	AMCBanking365Fundamentals	Codeunits/AMCBankRESTRequestMgt.Codeunit.al	250		FALSE	load-in-dependency-code	opus		
+d11-modify-without-get	1acb6d8cd04a5e4b	Shopify	src/Order handling/Reports/ShpfySyncOrdersfromShopify.Report.al	66		FALSE	dataitem-row-by-name	opus		
+d11-modify-without-get	1e80035b09cb1b93	BaseApp	Manufacturing/StandardCost/ImplementStandardCostChange.Report.al	488		TRUE	true	opus		
+d11-modify-without-get	20d4a70245857091	Intrastat	src/Processing/IntrastatReportManagement.Codeunit.al	980		FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	24ae5fe4ac335554	ContosoCoffeeDemoDataset	DemoTool/Contoso Helpers/ContosoDataExchange.Codeunit.al	21		FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	25ebdd7709829b69	AMCBanking365Fundamentals	Codeunits/AMCBankRESTRequestMgt.Codeunit.al	241		FALSE	load-in-dependency-code	opus		
+d11-modify-without-get	2a776431936678c9	EDocument	src/Processing/EDocumentBackgroundJobs.Codeunit.al	138		FALSE	load-in-dependency-code	opus		
+d11-modify-without-get	342a32dd48da4b52	MasterDataManagement	src/pages/MasterDataManagementSetup.Page.al	251	f77038d325048d37	FALSE	xmlport-own-modify	opus		
+d11-modify-without-get	3f61a8ba84ae4ec6	Shopify	src/Metafields/Codeunits/ShpfyMetafieldAPI.Codeunit.al	311		NOISE	full-upsert	opus		
+d11-modify-without-get	46088075ec0656b6	HybridSL	src/Migration/History/SLPopulateHistTables.Codeunit.al	54		FALSE	method-in-unloaded-app	opus		
+d11-modify-without-get	5088686b79f3b768	SalesOrderAgent	src/Validation/SOAFiltersImpl.Codeunit.al	351		FALSE	page-getrecord	opus		
+d11-modify-without-get	511aa860fe292382	Subscription_Billing	Import/Reports/CreateServiceObjects.Report.al	33		FALSE	dataitem-row-by-name	opus		
+d11-modify-without-get	6dafe87074a303a9	Subscription_Billing	Import/Reports/CreateCustomerContracts.Report.al	33		FALSE	dataitem-row-by-name	opus		
+d11-modify-without-get	8221c3d6ed339a5e	ExpenseAgent	src/Setup/Pages/ExpenseAgentSetup.Page.al	318		FALSE	page-getrecord	opus		
+d11-modify-without-get	9fb5bc787e3c43b7	MasterDataManagement	src/codeunits/MasterDataMgtSetupDefault.Codeunit.al	1309		FALSE	load-in-dependency-code	opus		
+d11-modify-without-get	b5283baafc46efb0	HybridGP	src/Migration/History/GPPopulateHistTables.Codeunit.al	45		UNSURE	method-in-unloaded-app	opus		
+d11-modify-without-get	ba78b4c8c2d4fbff	AMCBanking365Fundamentals	Codeunits/AMCBankServiceRequestMgt.Codeunit.al	358		FALSE	load-in-dependency-code	opus		
+d12-dead-integration-event	000089252a75ce51	BaseApp	Finance/GeneralLedger/Posting/GenJnlPostLine.Codeunit.al	11111		NOISE	public-extension-point	opus		
+d12-dead-integration-event	000407c66ae17b2e	BaseApp	Sales/Posting/SalesPost.Codeunit.al	10218		FALSE	subscribed-in-dependent-app	opus		
+d12-dead-integration-event	0005f4972311f776	BaseApp	Bank/Ledger/BankAccountLedgerEntry.Table.al	783		NOISE	public-extension-point	opus		
+d12-dead-integration-event	00074060b691ce72	BaseApp	Foundation/Attachment/DocumentAttachment.Table.al	693		NOISE	public-extension-point	opus		
+d12-dead-integration-event	000feba6f89564e7	BaseApp	Finance/GeneralLedger/Posting/GenJnlPostLine.Codeunit.al	11116		NOISE	public-extension-point	opus		
+d12-dead-integration-event	00134ffcf97ab916	BaseApp	Sales/Peppol/PEPPOLManagement.Codeunit.al	2590		NOISE	public-extension-point	opus		
+d12-dead-integration-event	001631cc0ceed042	BaseApp	Inventory/Transfer/TransferLine.Table.al	2307		NOISE	public-extension-point	opus		
+d12-dead-integration-event	001a1710f71ae4a9	BaseApp	CRM/Task/Todo.Table.al	3356		NOISE	public-extension-point	opus		
+d12-dead-integration-event	001b32ed48746783	BaseApp	Inventory/Tracking/ReservationManagement.Codeunit.al	2450		FALSE	subscribed-in-dependent-app	opus		
+d12-dead-integration-event	001dba2bf0ac3e86	BaseApp	Inventory/Tracking/ReservationManagement.Codeunit.al	2652		NOISE	public-extension-point	opus		
+d12-dead-integration-event	0028907f9963bc57	HybridBC14	src/Migration/Historical/BC14PostedSalesInvMigr.Codeunit.al	256		NOISE	public-extension-point	opus		
+d12-dead-integration-event	0036ad3f9edf4131	HybridBaseDeployment	src/codeunits/HybridCloudManagement.Codeunit.al	1507		NOISE	public-extension-point	opus		
+d12-dead-integration-event	00432892a15f5c78	ServiceDeclaration	src/Processing/ServiceDeclarationMgt.Codeunit.al	667		NOISE	public-extension-point	opus		
+d12-dead-integration-event	00534d4d5016a117	EDocument	src/Processing/EDocExport.Codeunit.al	626		NOISE	public-extension-point	opus		
+d12-dead-integration-event	00bdb733c8b2f110	Subscription_Billing	Service Commitments/Tables/SubscriptionLine.Table.al	2148		NOISE	public-extension-point	opus		
+d12-dead-integration-event	00d9ea1c06fdc2b5	Subscription_Billing	Billing/Codeunits/CreateBillingDocuments.Codeunit.al	1377		NOISE	public-extension-point	opus		
+d12-dead-integration-event	01020ee0ce8e71fb	HybridBaseDeployment	src/pages/CloudMigrationManagement.Page.al	989		NOISE	public-extension-point	opus		
+d12-dead-integration-event	014c2268a721ff77	SystemApp	Document Sharing/src/DocumentSharing.Codeunit.al	133		FALSE	subscribed-in-dependent-app	opus		
+d12-dead-integration-event	014cf553497b64a0	Intrastat	src/IntrastatReport/IntrastatReportHeader.Table.al	312		NOISE	public-extension-point	opus		
+d12-dead-integration-event	02294de41c42ab33	Subcontracting	src/Purchase/SubcCalculateSubcontracts.Report.al	368		NOISE	public-extension-point	opus		
+d12-dead-integration-event	026d72a50220240d	Subcontracting	src/Transfer/SubcCreateTransfOrder.Report.al	679		NOISE	public-extension-point	opus		
+d12-dead-integration-event	02c838f65258797d	Subscription_Billing	Service Commitments/Codeunits/SalesReportPrintoutMgmt.Codeunit.al	19		NOISE	public-extension-point	opus		
+d12-dead-integration-event	02ca678a3e80f12c	Intrastat	src/BaseAppExtensions/Sales/IntrastatReportSalesHead.TableExt.al	141		NOISE	public-extension-point	opus		
+d12-dead-integration-event	02cc96cecf0af88a	Intrastat	src/Processing/IntrastatReportGetLines.Report.al	1177		NOISE	public-extension-point	opus		
+d12-dead-integration-event	02d292d313310783	HybridBC14	src/Migration/Setup/BC14LanguageMigrator.Codeunit.al	104		NOISE	public-extension-point	opus		
+d12-dead-integration-event	03386c6b6c1e91c2	Shopify	src/Products/Codeunits/ShpfyProductEvents.Codeunit.al	425		NOISE	public-extension-point	opus		
+d12-dead-integration-event	0343361bf1a84930	Shopify	src/Products/Codeunits/ShpfyProductEvents.Codeunit.al	90		NOISE	public-extension-point	opus		
+d12-dead-integration-event	03959b680de846a1	MasterDataManagement	src/codeunits/MasterDataManagement.Codeunit.al	2479		NOISE	public-extension-point	opus		
+d12-dead-integration-event	03b339444f2c90ed	HybridBC14	src/Migration/Setup/BC14TerritoryMigrator.Codeunit.al	105		NOISE	public-extension-point	opus		
+d12-dead-integration-event	0466f62276c78b3d	EDocument	src/Processing/EDocumentProcessing.Codeunit.al	805		NOISE	public-extension-point	opus		
+d14-dead-routine	013025ef9cbbe184	BaseApp	Purchases/History/UndoPurchaseReceiptLine.Codeunit.al	811		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	0190bfbb6dffb46a	SAF_T	src/CheckAuditDataSAFT/DataCheckMgtSAFT.Codeunit.al	176		FALSE	tableno-table-not-loaded	opus		
+d14-dead-routine	02a9d578d894dba3	BaseApp	Sales/Customer/CustCheckCrLimit.Codeunit.al	383		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	034bc852e29eb05a	BaseApp	Service/Document/ServiceLine.Table.al	7349		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	03842575c6763b76	BaseApp	Projects/Project/Planning/JobPlanningLineGetDemand.Codeunit.al	228		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	04f55b2f2adc2c49	SAF_T	src/CheckAuditDataSAFT/DataCheckMgtSAFT.Codeunit.al	382		FALSE	tableno-table-not-loaded	opus		
+d14-dead-routine	05bf2c28484a3746	BaseApp	Sales/Posting/SalesPost.Codeunit.al	13639		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	0f2afb3fe171760e	SystemApp	User Permissions/src/UserPermissionsImpl.Codeunit.al	150		FALSE	overload-call-unresolved	opus		
+d14-dead-routine	11f1fc4939b019a5	SAF_T	src/CheckAuditDataSAFT/DataCheckMgtSAFT.Codeunit.al	134		FALSE	tableno-table-not-loaded	opus		
+d14-dead-routine	123c3db9c1c74a42	Quality_Management	src/Setup/SetupGuide/QltyGuidedExperience.Codeunit.al	223		FALSE	overload-call-unresolved	opus		
+d14-dead-routine	181f21371b91c8fd	BaseApp	Projects/Project/Journal/JobJnlLineReserve.Codeunit.al	274		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	1ee29135c20f829e	HybridGP	src/codeunits/GPCloudMigration.codeunit.al	365		FALSE	tableno-table-not-loaded	opus		
+d14-dead-routine	210d5ffb158de9ff	BaseApp	Assembly/Document/AssemblyLineReserve.Codeunit.al	747		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	23e8126c622b4216	BaseApp	Sales/Customer/CustCheckCrLimit.Codeunit.al	389		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	29442413b1a8c30e	BaseApp	Manufacturing/Document/ProdOrderLineReserve.Codeunit.al	843		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	2ace9faca08e70cd	Shopify	src/Base/Codeunits/ShpfyGuidedExperience.Codeunit.al	178		FALSE	overload-call-unresolved	opus		
+d14-dead-routine	3383be9706556bdf	BaseApp	Sales/Inventory/Tracking/SalesGetDemandToReserve.Codeunit.al	224		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	3f649f01871051ba	Intrastat	src/Processing/IntrastatReportManagement.Codeunit.al	1029		FALSE	notification-addaction	opus		
+d14-dead-routine	4814d0d79db780d0	BankDeposits	src/codeunits/BankDepositPost.Codeunit.al	548		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	6bd551cb0bccc54d	AMCBanking365Fundamentals	Codeunits/AMCBankExpCTPreMap.Codeunit.al	332		FALSE	call-inside-with	opus		
+d14-dead-routine	6fabc122d6cfb2a4	Shopify	src/Base/Codeunits/ShpfyGuidedExperience.Codeunit.al	186		FALSE	overload-call-unresolved	opus		
+d14-dead-routine	784f272999c7df74	EDocument	src/Processing/EDocImport.Codeunit.al	950		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	87c994af753c89b0	INTaxEngine	TaxEngine-TaxTypeHandler/src/TaxType/rate/codeunit/TaxSetupMatrixMgmt.Codeunit.al	459		FALSE	overload-call-unresolved	opus		
+d14-dead-routine	8c0e9adf82f6b39f	SystemApp	Agent/Setup/AgentImpl.Codeunit.al	175		FALSE	overload-call-unresolved	opus		
+d14-dead-routine	9c78aee33f5ca1f1	Shopify	src/Base/Codeunits/ShpfyGuidedExperience.Codeunit.al	194		FALSE	overload-call-unresolved	opus		
+d14-dead-routine	a130db49e52c3558	SystemApp	Agent/Setup/AgentImpl.Codeunit.al	452		FALSE	overload-call-unresolved	opus		
+d14-dead-routine	a6c633d313c24bc4	EDocument	src/Processing/EDocImport.Codeunit.al	944		NOISE	obsolete-never-raised-event	opus		
+d14-dead-routine	ad79fb57afc4f548	AMCBanking365Fundamentals	Codeunits/AMCBankExpCTPreMap.Codeunit.al	372		FALSE	call-inside-with	opus		
+d14-dead-routine	cd32b2055cf6ff63	Quality_Management	src/Setup/SetupGuide/QltyGuidedExperience.Codeunit.al	236		FALSE	overload-call-unresolved	opus		
+d14-dead-routine	d59f182da239c420	INTaxEngine	TaxEngine-TaxTypeHandler/src/TaxType/rate/codeunit/TaxSetupMatrixMgmt.Codeunit.al	320		FALSE	overload-call-unresolved	opus		
+d16-obsolete-routine-call	00fba5b1e59f931f	Subcontracting	src/Manufacturing/SubcProdOrderCompExt.Codeunit.al	76		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	0119d86f20002f05	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	7313		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	01268378dcbac9b1	BaseApp	CRM/Interaction/InteractTmplLanguages.Page.al	78		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	0158ce000db52418	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	6218		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	01941b1e02dddf48	BaseApp	Purchases/Document/PurchaseLine.Table.al	9432		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	019b59a08a93cc83	Subcontracting	src/Manufacturing/SubcProdOrderRtngExt.Codeunit.al	192		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	01d58e3d746e7436	BaseApp	CRM/Interaction/AttachmentManagement.Codeunit.al	378		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	020da989c6dc60c9	BaseApp	Warehouse/Activity/CreateInventoryPutaway.Codeunit.al	1573		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	029f8a8d9d3d7546	BaseApp	Inventory/Requisition/CarryOutAction.Codeunit.al	869		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	03b9e9a4927d3716	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	7339		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	0477ff4b9cbc542a	Subcontracting	src/Purchase/SubcCreateSubCReturnOrder.Report.al	71		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	04931c66376fc3bb	BaseApp	Warehouse/Activity/WhseActivityPost.Codeunit.al	1805		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	051b58b6faed2e54	Subcontracting	src/Purchase/SubcPurchPostExt.Codeunit.al	75		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	05aa96f7c821cc37	BaseApp	Inventory/Requisition/GetUnplannedDemand.Codeunit.al	603		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	06fd3525302068f1	Subcontracting	src/Manufacturing/SubcCalcSubcontractsExt.Codeunit.al	25		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	07158495ae15852e	BaseApp	Warehouse/Activity/WhseActivityPost.Codeunit.al	1959		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	12380de9e2109eb0	SystemApp	Email/src/Email/EmailImpl.Codeunit.al	422		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	151d719655027186	EDocument	src/Processing/EDocImport.Codeunit.al	901		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	17bc5f6782d791c9	EDocument	src/Processing/EDocumentProcessing.Codeunit.al	89		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	316f2cad4a2b200b	Quality_Management	src/Configuration/Template/QltyInspectionTemplateHdr.Table.al	112		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	3ff727dd9b886ae2	SystemApp	Email/src/Email/SendEmail.Codeunit.al	44		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	42bb67f7cb5eb4ec	EDocument	src/Integration/EDocIntegrationManagement.Codeunit.al	378		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	505a2bef45e9732e	SystemApp	Email/src/Email/SendEmail.Codeunit.al	38		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	616adf40f20639bb	Subscription_Billing	Deferrals/Codeunits/CustomerDeferralsMngmt.Codeunit.al	236		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	6b805e08e23e5c95	Subscription_Billing	Deferrals/Codeunits/CustomerDeferralsMngmt.Codeunit.al	238		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	6c9811606a5920d2	ContosoCoffeeDemoDataset	DemoData/Finance/1.Setup data/CreateDeferralTemplate.Codeunit.al	23		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	95e0dde0fb71a2f4	Quality_Management	src/Reports/QltyGeneralPurposeInspect.Report.al	264		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	bd8e52509f8f9024	Quality_Management	src/Reports/QltyNonConformance.Report.al	240		NOISE	own-app-guarded-call	opus		
+d16-obsolete-routine-call	cacd8b04e66a9488	ExcelReports	src/Financials/TrialBalance.Codeunit.al	57		NOISE	owner-raises-own-obsolete-event	opus		
+d16-obsolete-routine-call	daa98c3cd4554d5b	ExcelReports	src/Financials/TrialBalance.Codeunit.al	104		NOISE	owner-raises-own-obsolete-event	opus		
+d18-constant-filter-in-loop	0021a2bca2c3844e	WithholdingTax	src/Purchase/Transaction/WithholdingTaxMgmt.Codeunit.al	4813		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	01e339bc63fec1ab	BaseApp	Manufacturing/Inventory/Tracking/MfgInvtProfileOffsetting.Codeunit.al	67		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	01f60bd894ce9b8a	BaseApp	Service/Document/ServiceHeader.Table.al	4585		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	02201fcf70dad3ed	BaseApp	Finance/SalesTax/SalesTaxCalculate.Codeunit.al	103		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	0228cb32bfeb6733	BaseApp	Inventory/Requisition/ReqJnlManagement.Codeunit.al	138		FALSE	filter-toggled-in-loop	opus		
+d18-constant-filter-in-loop	0324e4cc3feae79a	BaseApp	Projects/Project/Posting/JobJnlPostLine.Codeunit.al	464		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	0383a44b57658ddf	Subcontracting	src/General/SubcSynchronizeManagement.Codeunit.al	157		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	03fdaf688fe4ab2d	Quality_Management	src/Configuration/SourceConfiguration/QltyTraversal.Codeunit.al	1368		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	046d12ca87c75ca4	HybridGP	src/Migration/Support/HelperFunctions.codeunit.al	1499		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	04f186f5b8e3727e	BaseApp	Finance/GeneralLedger/Journal/GenJnlAllocation.Table.al	515		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	04f261a4daef8d08	BaseApp	Integration/Dataverse/CRMFullSynchReviewLine.Table.al	248		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	056727ef20e1059a	MasterDataManagement	src/codeunits/MasterDataMgtSetupDefault.Codeunit.al	1606		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	0644901370a31579	HybridBC14	src/Errors/BC14MigrationErrorOverview.page.al	290		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	06a3f337fa314715	WithholdingTax	src/Purchase/Transaction/WithholdingTaxMgmt.Codeunit.al	1474		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	0705d76e29620f51	BaseApp	Finance/Dimension/DimensionValue.Table.al	614		FALSE	quoted-identifier	opus		
+d18-constant-filter-in-loop	074569fc66eee729	BaseApp	Warehouse/Document/WhseShipmentRelease.Codeunit.al	65		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	07cbdaf768b111ef	BaseApp	OtherCapabilities/Upgrade/UpgradeBaseApp.Codeunit.al	1009		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	07fd7c8baa45f95d	WithholdingTax	src/Purchase/Transaction/WithholdingTaxMgmt.Codeunit.al	2687		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	08b4f393980e342b	EDocument	src/Processing/EDocumentCreatePurchDoc.Codeunit.al	134		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	08b88bcd3daf0131	ContosoCoffeeDemoDataset	DemoData/Sales/4.Historical/PostLatePaymentEntry.Codeunit.al	35		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	09be46ddff65266c	MasterDataManagement	src/codeunits/MasterDataManagement.Codeunit.al	1611		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	0bbe1d3c9d77f9b7	Subcontracting	src/Manufacturing/SubcProdOrderRtngLineExt.TableExt.al	376		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	0d02c4adcb74286e	SystemApp	Web Service Management/src/WebServiceManagementImpl.Codeunit.al	371		FALSE	filter-wiped-in-loop	opus		
+d18-constant-filter-in-loop	100c24e01dd92581	SAF_T	src/ExportEngineSAFT/GenerateFileSAFT.Codeunit.al	796		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	148bc5501d3ab2ef	HybridGP	src/Migration/Support/PurchaseOrders/GPPOMigrator.codeunit.al	191		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	16fd78ff74412476	Subscription_Billing	Billing/Codeunits/SubContractBillingPrintout.Codeunit.al	66		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	1b57a78566c2e617	Shopify	src/Base/Tables/ShpfyShop.Table.al	1061		FALSE	quoted-identifier	opus		
+d18-constant-filter-in-loop	1bd8d419d1c4f4f1	HybridGP	src/Migration/Vendors/GPVendorMigrator.codeunit.al	869		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	1bdfd5e92a8cab3f	SAF_T	src/ExportEngineSAFT/GenerateFileSAFT.Codeunit.al	797		NOISE	hoist-saves-nothing	opus		
+d18-constant-filter-in-loop	1c76a6b2fe412405	Subcontracting	src/Manufacturing/SubcProdOrderRtngLineExt.TableExt.al	430		NOISE	hoist-saves-nothing	opus		
+d19-unused-parameter	00003a6bad5ac782	HybridGP	src/Migration/Items/GPItemMigrator.codeunit.al	805	8c88de5bb467f435	NOISE	obsolete-empty-stub	opus		
+d19-unused-parameter	001da8c019503540	ContosoCoffeeDemoDataset	DemoData/Foundation/1.Setup data/CreatePostCode.Codeunit.al	399	7084e4158a2ba68c,f68d0f3b444cdeb8	FALSE	quoted-name	opus		
+d19-unused-parameter	003f7a3c54c5d643	Quality_Management	src/Workflow/QltyStartWorkflow.Codeunit.al	182	2de004b154739a24,9219ff4ca9950b4a,3216680bb5df464a,1a16cc653e55fc93,7354aa3d2f22e39d,ca0414c3cccfa883,7b062153b0c214dc,8879974c4fb797ba	FALSE	external-business-event	opus		
+d19-unused-parameter	0050552f080721f3	BankDeposits	src/codeunits/SetupBankDepositReports.Codeunit.al	133	364b0761f670f745,a34800e40c0b52d9,b48482f01f9b8a7b,18794d9c04ff76ac,188175c4f6b1c5ae	FALSE	quoted-name	opus		
+d19-unused-parameter	00608466ea642c16	BaseApp	Inventory/Tracking/MatchedOrderLineMgmt.Codeunit.al	237		TRUE		opus		
+d19-unused-parameter	006bf899a04f5e7f	SAF_T	src/ExportEngineSAFT/GenerateFileSAFT.Codeunit.al	2832		FALSE	field-read-undecided	opus		
+d19-unused-parameter	007e92002d63d705	Subcontracting	src/Purchase/SubcCreateSubCReturnOrder.Report.al	357	a4751c920e70ffc5	FALSE	field-read-undecided	opus		
+d19-unused-parameter	00c1b9aa62af0cf8	Subcontracting	src/Purchase/SubcPurchFactboxMgmt.Codeunit.al	565		FALSE	field-read-undecided	opus		
+d19-unused-parameter	00c754e5e52041f3	SystemApp	URI/src/UriBuilder.Codeunit.al	113		FALSE	keyword-name	opus		
+d19-unused-parameter	01184503e5432d58	Subcontracting	src/Transfer/SubcCreateTransfOrder.Report.al	594	7f88c6e779442f1a	FALSE	field-read-undecided	opus		
+d19-unused-parameter	014da74c32b846ea	BaseApp	System/DataMigration/DataMigrationNotifier.Codeunit.al	146		NOISE	action-callback	opus		
+d19-unused-parameter	01685c89b0beb3dd	Quality_Management	src/Integration/Inventory/QltyItemTrackingMgmt.Codeunit.al	129		FALSE	field-read-undecided	opus		
+d19-unused-parameter	01d2c8f16d6d4103	EDocument	src/Helpers/EDocumentImportHelper.Codeunit.al	754		FALSE	field-read-undecided	opus		
+d19-unused-parameter	01dd91a97e8f9074	Subscription_Billing	Customer Contracts/Tables/CustomerSubscriptionContract.Table.al	1973		FALSE	field-read-undecided	opus		
+d19-unused-parameter	01fab2f62b435853	SystemApp	Regex/src/Regex.Codeunit.al	356		FALSE	quoted-name	opus		
+d19-unused-parameter	021cb42712b65779	EDocument	src/Format/FinResultsPEPPOLBIS30.XmlPort.al	1317	f801d41fd2377e14	FALSE	field-read-undecided	opus		
+d19-unused-parameter	02e7cc9d9c0b98e9	BaseApp	Utilities/DocumentNotifications.Codeunit.al	247		NOISE	action-callback	opus		
+d19-unused-parameter	03ff10cc1799aeaf	HybridBaseDeployment	src/codeunits/HybridCompanyInitialize.Codeunit.al	46		NOISE	action-callback	opus		
+d19-unused-parameter	0479395b13a192b7	EDocument	src/DataExchange/EDocDataExchangeImpl.Codeunit.al	405		FALSE	field-read-undecided	opus		
+d19-unused-parameter	04f3d9a39f39d25e	HybridGP	src/Migration/Accounts/GPAccountMigrator.codeunit.al	658		FALSE	field-read-undecided	opus		
+d19-unused-parameter	058555f42479d443	SystemApp	Azure File Services API/src/AFSOptionalParametersImpl.Codeunit.al	116		FALSE	quoted-name	opus		
+d19-unused-parameter	05be80feb2614251	ContosoCoffeeDemoDataset	DemoTool/Contoso Helpers/ContosoCustomerVendor.Codeunit.al	97	1188ab81e41e3c61,50f1766b298b596b	NOISE	public-overload	fable	TRUE opus	
+d19-unused-parameter	061b2f670537ef6b	SAF_T	src/SAFTDataMgt.Codeunit.al	515		FALSE	field-read-undecided	opus		
+d19-unused-parameter	066076e5fd531c95	Quality_Management	src/Dispositions/Move/QltyDispMoveItemReclass.Codeunit.al	172		NOISE	action-callback	opus		
+d19-unused-parameter	068610ec381a7d02	INTaxEngine	TaxEngine-UseCaseBuilder/src/UseCase/codeunit/UseCaseExecution.Codeunit.al	87		FALSE	keyword-name	opus		
+d19-unused-parameter	06b4febc36c0c900	Subscription_Billing	Sales Service Commitments/Codeunits/SalesSubscriptionLineMgmt.Codeunit.al	505		NOISE	action-callback	opus		
+d19-unused-parameter	06e808ea5bfae367	AMCBanking365Fundamentals	Codeunits/AMCBankAssistedMgt.Codeunit.al	73	aec4baf7a137648b,9b41b544f554fb31,31e12487f1b0026d,b1f42e44d2da5d6b,4ee8fefab10b7430,ed6c337765f6497f	TRUE		opus		
+d19-unused-parameter	0710131c45aaa0b3	BaseApp	Inventory/Counting/Document/PhysInvtOrderFinish.Codeunit.al	270		TRUE		opus		
+d19-unused-parameter	08011218121ce960	HybridBaseDeployment	src/codeunits/HybridCloudManagement.Codeunit.al	2006		NOISE	action-callback	opus		
+d19-unused-parameter	0827d5b0f84130fb	BaseApp	System/DataMigration/DataMigrationMgt.Codeunit.al	600		NOISE	action-callback	opus		
+d2-event-fanout-in-loop	00cd24ae3497e1f6	BaseApp	Integration/Dataverse/CDSIntTableCouple.Codeunit.al	167		FALSE	subscriber-guard	opus		
+d2-event-fanout-in-loop	04b846748914630f	BaseApp	Inventory/Costing/CostAdjustmentSubscribers.Codeunit.al	126		TRUE		opus		
+d2-event-fanout-in-loop	06debc10cb56a556	BaseApp	Sales/Document/BlanketSalesOrdertoOrder.Codeunit.al	219		TRUE		opus		
+d2-event-fanout-in-loop	0784ed004e57639d	BaseApp	Service/Contract/SignServContractDoc.Codeunit.al	160		TRUE		opus		
+d2-event-fanout-in-loop	118597b5663e12da	BaseApp	Inventory/Planning/PlanningLineManagement.Codeunit.al	147		TRUE		opus		
+d2-event-fanout-in-loop	128343ea299ff752	BaseApp	Inventory/Tracking/ItemTrackingNavigateMgt.Codeunit.al	580		FALSE	subscriber-guard	opus		
+d2-event-fanout-in-loop	15890d0bffe239be	SystemApp	Azure AD User Management/src/User sync/AzureADUserSyncImpl.Codeunit.al	497		NOISE	few-iterations-or-web-call	opus		
+d2-event-fanout-in-loop	19665b54a76df3c3	BaseApp	Inventory/Tracking/ItemTrackingNavigateMgt.Codeunit.al	604		NOISE	needed-read-per-row	opus		
+d2-event-fanout-in-loop	2317318ec31eb250	SystemApp	User Details/src/UserDetailsImpl.Codeunit.al	30		TRUE		opus		
+d2-event-fanout-in-loop	29bcaf92beaaa21e	BaseApp	Inventory/Tracking/ItemTrackingNavigateMgt.Codeunit.al	739		NOISE	needed-read-per-row	opus		
+d2-event-fanout-in-loop	3a03423bc5adaa04	BaseApp	Inventory/Posting/ItemJnlPostBatch.Codeunit.al	345		TRUE		opus		
+d2-event-fanout-in-loop	44a15964d13a37f7	BaseApp	Warehouse/Activity/WhseActivityRegister.Codeunit.al	1068		FALSE	subscriber-guard	opus		
+d2-event-fanout-in-loop	4f4d99cc7da96356	BaseApp	Warehouse/Request/WhseSourceCreateDocument.Report.al	702		TRUE		opus		
+d2-event-fanout-in-loop	541be7ee3fd5bdd2	BaseApp	Purchases/Document/BlanketPurchOrdertoOrder.Codeunit.al	106		TRUE		opus		
+d2-event-fanout-in-loop	585ab8c85fa95661	BaseApp	Sales/History/UndoSalesShipmentLine.Codeunit.al	187		NOISE	needed-read-per-row	opus		
+d2-event-fanout-in-loop	58b559aeb0afb351	BaseApp	Sales/Document/SalesQuotetoOrder.Codeunit.al	359		TRUE		opus		
+d2-event-fanout-in-loop	642b7ee255c29653	BaseApp	Warehouse/Activity/WhseActivityRegister.Codeunit.al	979		NOISE	needed-read-per-row	opus		
+d2-event-fanout-in-loop	65eb548845828c2a	BaseApp	Sales/Document/SalesQuotetoInvoice.Codeunit.al	167		TRUE		opus		
+d2-event-fanout-in-loop	67c8b18087cdbb20	BaseApp	Inventory/Posting/ItemJnlPostBatch.Codeunit.al	872		FALSE	subscriber-guard	opus		
+d2-event-fanout-in-loop	6bfca708ff99ea53	BaseApp	Inventory/Planning/PlanningLineManagement.Codeunit.al	429		TRUE		opus		
+d2-event-fanout-in-loop	7279a986a31f6842	BaseApp	Inventory/Planning/PlanningLineManagement.Codeunit.al	122		TRUE		opus		
+d2-event-fanout-in-loop	7de646cc0c49c3a5	BaseApp	Inventory/Tracking/ItemTrackingDocManagement.Codeunit.al	738		FALSE	subscriber-guard	opus		
+d2-event-fanout-in-loop	878e2df03b673ef3	BaseApp	eServices/EDocument/DocExchServiceMgt.Codeunit.al	1124		NOISE	few-iterations-or-web-call	opus		
+d2-event-fanout-in-loop	87b89759e75d4084	BaseApp	Manufacturing/Document/ProdOrderStatusManagement.Codeunit.al	640		TRUE		opus		
+d2-event-fanout-in-loop	8b02ea246b707ca1	BaseApp	Inventory/Requisition/RequisitionLine.Table.al	2094		TRUE		opus		
+d2-event-fanout-in-loop	9aa71d53f15f1871	BaseApp	Finance/VAT/Setup/VATSetupWizard.Page.al	710		NOISE	few-iterations-or-web-call	opus		
+d2-event-fanout-in-loop	a6269fb1ae7c9d3e	BaseApp	Modules/System/User/User.Codeunit.al	71		NOISE	few-iterations-or-web-call	opus		
+d2-event-fanout-in-loop	af19254229fc32db	SalesOrderAgent	src/Integration/SOARetrieveEmails.Codeunit.al	105		NOISE	few-iterations-or-web-call	opus		
+d2-event-fanout-in-loop	b0a1dcf665172ed5	AgentDesignExperience	CustomAgent/Samples/Internal/CustomAgentsWizardSetup.Codeunit.al	40		NOISE	few-iterations-or-web-call	opus		
+d2-event-fanout-in-loop	c571637b03e06127	INTaxEngine	TaxEngine-PostingHandler/src/PostingManagement/codeunit/TaxDocumentGLPosting.Codeunit.al	396		TRUE		opus		
+d20-unreachable-after-exit	30e05a2a56b2eda0	Subscription_Billing	Power BI/PBISubBillingApp.Codeunit.al	46		FALSE	pragma-only-if-group	opus		
+d20-unreachable-after-exit	42774062f76ebb6b	Subscription_Billing	Power BI/PBISubBillingApp.Codeunit.al	59		FALSE	pragma-only-if-group	opus		
+d20-unreachable-after-exit	5b1c21b3728cc709	Sustainability	src/PowerBI/PBISustainFilterHelper.Codeunit.al	36		FALSE	pragma-only-if-group	opus		
+d20-unreachable-after-exit	960b97345dde0f87	Sustainability	src/PowerBI/PBISustainabilityApp.Codeunit.al	59		FALSE	pragma-only-if-group	opus		
+d20-unreachable-after-exit	ca046af4ea715eca	Sustainability	src/PowerBI/PBISustainabilityApp.Codeunit.al	46		FALSE	pragma-only-if-group	opus		
+d21-read-without-load	0391acfec961af4d	BaseApp	Finance/GeneralLedger/Posting/GenJnlPostLine.Codeunit.al	3897		FALSE	copy-of-filled-record	opus		
+d21-read-without-load	065b7a96941b5122	BaseApp	CRM/BusinessRelation/VendorLink.Page.al	49		FALSE	onqueryclosepage-rec	opus		
+d21-read-without-load	07eb7b33d5801d65	BaseApp	Finance/GeneralLedger/Posting/GenJnlPostLine.Codeunit.al	3988		FALSE	copy-of-filled-record	opus		
+d21-read-without-load	09f886684066bf5d	BaseApp	Sales/Receivables/DateCompressCustomerLedger.Report.al	67		FALSE	dataitem-row	opus		
+d21-read-without-load	0a8e30ec61e5f10a	BaseApp	Finance/GeneralLedger/Posting/GenJnlPostBatch.Codeunit.al	669		FALSE	pk-assigned-calcfields	opus		
+d21-read-without-load	0c3e1e9be68b3bf7	BaseApp	Warehouse/Structure/CreateWarehouseLocation.Report.al	48		FALSE	lookup-runmodal	opus		
+d21-read-without-load	0ebce85841002378	BaseApp	System/Workflow/WorkflowResponseHandling.Codeunit.al	1287		FALSE	variant-assign	opus		
+d21-read-without-load	0ee9f4a48d715aac	BaseApp	Finance/GeneralLedger/Posting/GenJnlPostLine.Codeunit.al	4587		FALSE	copy-of-filled-record	opus		
+d21-read-without-load	11b4fa1f68ca26f6	BaseApp	Finance/Consolidation/ConsolidatedTrialBalance.Report.al	185		FALSE	dataitem-row	opus		
+d21-read-without-load	13a8eb776cb66015	BaseApp	Sales/Setup/SalesReceivablesSetup.Table.al	944		FALSE	lookup-runmodal	opus		
+d21-read-without-load	15fb199de63be452	BaseApp	Finance/Consolidation/ConsolidatedTrialBalance.Report.al	131		FALSE	dataitem-row	opus		
+d21-read-without-load	1811eb0b8d868c7d	Sustainability	src/FinancialReporting/AccScheduleLineSubscribers.Codeunit.al	32		TRUE	calcfields-blank-record	opus		
+d21-read-without-load	1972e45ed17f3aa9	BaseApp	System/Workflow/WorkflowResponseHandling.Codeunit.al	900		FALSE	variant-assign	opus		
+d21-read-without-load	1dc87e4836e41b3c	EDocument	src/Processing/OrderMatching/EDocCreatePurchOrderLine.Page.al	137		FALSE	onqueryclosepage-rec	opus		
+d21-read-without-load	1e301b6832d620ef	HybridBaseDeployment	src/pages/CloudMigrationSanitizeTable.Page.al	77		FALSE	page-bound-global	opus		
+d21-read-without-load	247a3b263cca5077	Subcontracting	src/Purchase/SubcCreateSubCReturnOrder.Report.al	39		FALSE	dataitem-row	opus		
+d21-read-without-load	3ef9f6838ee17826	ServiceDeclaration	src/ServiceDocuments/ServDeclServLine.TableExt.al	40		FALSE	function-result	opus		
+d21-read-without-load	5a0e86f3531e96a5	HybridBaseDeployment	src/pages/MigrationValidationResults.Page.al	119		TRUE	calcfields-blank-record	opus		
+d21-read-without-load	5af7267176f3dda9	Subcontracting	src/Purchase/SubcRequisitionLine.TableExt.al	119		FALSE	receiver-method-loads	opus		
+d21-read-without-load	5e96c8025e60b637	Subscription_Billing	Billing/Codeunits/BillingProposal.Codeunit.al	509		FALSE	receiver-method-loads	opus		
+d21-read-without-load	62378448c43f1122	MasterDataManagement	src/xmlports/ExportMDMSetup.XmlPort.al	175		FALSE	dataitem-row	opus		
+d21-read-without-load	8873cea284b7def7	PowerBIReports	Core/Pages/PowerBIReportsSetup.Page.al	636		FALSE	onqueryclosepage-rec	opus		
+d21-read-without-load	8c1c661de7968e18	ServiceDeclaration	src/SalesDocuments/ServDeclSalesLine.TableExt.al	40		FALSE	function-result	opus		
+d21-read-without-load	ad4726e8645f033b	WithholdingTax	src/Purchase/Report/WHTCalcandPostSettlement.Report.al	279		FALSE	dataitem-row	opus		
+d21-read-without-load	bad0ea197e79e0d9	Subscription_Billing	Service Commitments/Tables/SubscriptionLine.Table.al	477		FALSE	receiver-method-loads	opus		
+d21-read-without-load	c8e6ad4d76c08639	WithholdingTax	src/Purchase/Report/WHTCalcandPostSettlement.Report.al	210		FALSE	dataitem-row	opus		
+d21-read-without-load	cb449b43178ef781	ServiceDeclaration	src/PurchaseDocuments/ServDeclPurchLine.TableExt.al	40		FALSE	function-result	opus		
+d21-read-without-load	dae6b1648b442826	HybridBaseDeployment	src/pages/CloudMigrationSanitizeTable.Page.al	76		FALSE	page-bound-global	opus		
+d21-read-without-load	e2a271ffe4d86ca6	Subscription_Billing	Contract Renewal/Tables/PlannedSubscriptionLine.Table.al	352		FALSE	receiver-method-loads	opus		
+d21-read-without-load	f6c2d8f2a5019940	Subcontracting	src/Transfer/SubcCreateTransfOrder.Report.al	39		FALSE	dataitem-row	opus		
+d22-flowfield-without-calcfields	015d49bddb149f40	BaseApp	Invoicing/O365Activities.Page.al	590	66e372f8d529249e	UNSURE	page-control-bound	opus		
+d22-flowfield-without-calcfields	023aca704eabbed1	SystemApp	Security Groups/src/SecurityGroupImpl.Codeunit.al	306		FALSE	setautocalcfields	opus		
+d22-flowfield-without-calcfields	025b34c496952081	SystemApp	Security Groups/src/SecurityGroupImpl.Codeunit.al	364		FALSE	setautocalcfields	opus		
+d22-flowfield-without-calcfields	02e2cae978d00cea	Sustainability	src/RoleCenters/SustainabilityActivities.Page.al	430		UNSURE	page-control-bound	opus		
+d22-flowfield-without-calcfields	02f0adb5f93cac50	BaseApp	Service/Sales/Receivables/ServApplyCustomerEntries.Page.al	1231		FALSE	calculated-in-callee	opus		
+d22-flowfield-without-calcfields	0480e776fbcc0114	SalesOrderAgent	src/Setup/SOASetup.Page.al	570		FALSE	write-not-read	opus		
+d22-flowfield-without-calcfields	052a40190105dd50	BaseApp	Foundation/Reporting/CustomReportLayouts.Page.al	180		UNSURE	page-control-bound	opus		
+d22-flowfield-without-calcfields	05fdcfbba82b4184	BankDeposits	src/pages/BankDeposit.Page.al	315		UNSURE	page-evaluation-order	opus		
+d22-flowfield-without-calcfields	069b7b59841b7847	Subscription_Billing	Contract Renewal/Pages/ContractRenewalLines.Page.al	37		TRUE	true	opus		
+d22-flowfield-without-calcfields	075388ce5e00abeb	BaseApp	Finance/ReceivablesPayables/PaymentToleranceManagement.Codeunit.al	295		FALSE	write-not-read	opus		
+d22-flowfield-without-calcfields	0784d1b1852bb154	BaseApp	Inventory/Counting/Journal/PhysInvtCountManagement.Codeunit.al	58		NOISE	value-not-used	opus		
+d22-flowfield-without-calcfields	0817ef7d488ba841	BaseApp	Sales/Analysis/SalesAnalysisbyDimMatrix.Page.al	888		FALSE	write-not-read	opus		
+d22-flowfield-without-calcfields	0841b3494d257b23	Quality_Management	src/Document/QltyInspection.Page.al	936		UNSURE	page-control-bound	opus		
+d22-flowfield-without-calcfields	088445e137e389f6	BaseApp	Integration/Entity/PurchInvAggregator.Codeunit.al	718		FALSE	calculated-in-callee	opus		
+d22-flowfield-without-calcfields	093fbe089c5191cb	BaseApp	Service/Item/ServiceItemCard.Page.al	811		TRUE	true	opus		
+d22-flowfield-without-calcfields	09754a4f72851f9b	Shopify	src/Order Return Refund Processing/Codeunits/ShpfyCreateSalesDocRefund.Codeunit.al	298		FALSE	setautocalcfields	opus		
+d22-flowfield-without-calcfields	0a3fc2f76f769843	BaseApp	Sales/Document/SalesOrderSubform.Page.al	2323		UNSURE	page-control-bound	opus		
+d22-flowfield-without-calcfields	0ab757a312ae58d6	HybridBaseDeployment	src/pages/MigrationTableMapping.Page.al	94		FALSE	calculated-in-other-page-trigger	opus		
+d22-flowfield-without-calcfields	0b5519a479775c9b	BaseApp	Manufacturing/WorkCenter/WorkCtrGrpCalendarMatrix.Page.al	488		FALSE	write-not-read	opus		
+d22-flowfield-without-calcfields	0e81292463e526db	Sustainability	src/RoleCenters/SustainabilityActivities.Page.al	431		UNSURE	page-control-bound	opus		
+d22-flowfield-without-calcfields	11daf8908a738928	Quality_Management	src/Document/QltyInspection.Page.al	938		UNSURE	page-control-bound	opus		
+d22-flowfield-without-calcfields	137eb5a781649c83	EDocument	src/Mapping/EDocMappingPart.Page.al	32		FALSE	write-not-read	opus		
+d22-flowfield-without-calcfields	18387191fc51cd11	HybridBaseDeployment	src/pages/HybridMigrationLog.Page.al	126		FALSE	qualified-calcfields-argument	opus		
+d22-flowfield-without-calcfields	18b31ece5d3dea41	Subscription_Billing	Contract Renewal/Pages/ContractRenewalLines.Page.al	26		TRUE	true	opus		
+d22-flowfield-without-calcfields	18c582e5f2b62130	Sustainability	src/RoleCenters/SustainabilityActivities.Page.al	421		UNSURE	page-control-bound	opus		
+d22-flowfield-without-calcfields	1c3350c8ac3a65ab	Subscription_Billing	Service Objects/Pages/ServiceObject.Page.al	151		UNSURE	page-control-bound	opus		
+d22-flowfield-without-calcfields	1ec9a0c47b3557f3	SystemApp	Security Groups/src/SecurityGroupImpl.Codeunit.al	271		FALSE	setautocalcfields	opus		
+d22-flowfield-without-calcfields	2a5772863bcaf506	AgentDesignExperience	CustomAgent/Import/AgentImportWizard.Page.al	349		FALSE	qualified-calcfields-argument	opus		
+d22-flowfield-without-calcfields	2bf2af21c1cfe05a	HybridBaseDeployment	src/pages/AddMigrationTableMappings.Page.al	246		FALSE	write-not-read	opus		
+d22-flowfield-without-calcfields	39a1f4dce500994d	AgentDesignExperience	CustomAgent/Setup/Instructions/CustAgentInstructionsLog.Page.al	99		FALSE	setautocalcfields	opus		
+d3-missing-setloadfields	0006d9ba373ea4e4	ContosoCoffeeDemoDataset	DemoData/Jobs/1.Setup Data/CreateJobSetup.Codeunit.al	27		NOISE	setup-singleton	opus		
+d3-missing-setloadfields	000e8a849532cb3b	BaseApp	CRM/Task/Todo.Table.al	2284		NOISE	small-table	opus		
+d3-missing-setloadfields	00134c5aa1fdb3a5	BaseApp	Finance/AllocationAccount/Sales/SalesAllocAccMgt.Codeunit.al	178		NOISE	small-table	opus		
+d3-missing-setloadfields	001389d054c9fce4	Sustainability	src/Account/SustainabilityAccountMgt.Codeunit.al	37		NOISE	small-table	opus		
+d3-missing-setloadfields	0021c9713733f436	BaseApp	Integration/Dataverse/CRMIntegrationManagement.Codeunit.al	2766		NOISE	setup-singleton	opus		
+d3-missing-setloadfields	002c6be10cf8898c	BaseApp	Sales/Peppol/PEPPOLManagement.Codeunit.al	1329		NOISE	small-table	opus		
+d3-missing-setloadfields	004453bb68b4cd9c	BaseApp	System/RapidStart/ConfigXMLExchange.Codeunit.al	518		FALSE	callee-write-as-read	opus		
+d3-missing-setloadfields	00527b889e8730c2	HybridGP	src/Migration/Items/GPItemMigrator.codeunit.al	84		FALSE	receiver-reads-missed	opus		
+d3-missing-setloadfields	00580ce79ffa948c	BaseApp	Inventory/Costing/ItemLedgerEntryEdit.Codeunit.al	30		NOISE	manual-few-rows	opus		
+d3-missing-setloadfields	005a2d5ea0e9834e	BaseApp	Integration/Graph/GraphMgtSalesInvLines.Codeunit.al	117		TRUE	wide-table	opus		
+d3-missing-setloadfields	00623510fd704131	BaseApp	CRM/Campaign/CampaignTargetGroupMgt.Codeunit.al	164		NOISE	small-table	opus		
+d3-missing-setloadfields	0067ae30a377ec5e	Sustainability	src/Manufacturing/SustProdOrderRoutingLine.TableExt.al	193		FALSE	receiver-reads-missed	opus		
+d3-missing-setloadfields	006e800c57adcad8	BaseApp	Finance/GeneralLedger/Journal/GenJournalLine.Table.al	6388		TRUE	wide-table	opus		
+d3-missing-setloadfields	0070c1486798dea8	BaseApp	System/DataMigration/DataMigrationFacadeHelper.Codeunit.al	217		NOISE	setup-singleton	opus		
+d3-missing-setloadfields	009ff609e0b09657	EDocument	src/DataExchange/EDocDataExchangeImpl.Codeunit.al	85		NOISE	small-table	opus		
+d3-missing-setloadfields	00dabb09acd41c4e	Subscription_Billing	Import/Tables/ImportedCustSubContract.Table.al	145		NOISE	small-table	opus		
+d3-missing-setloadfields	0107019d7c7adb07	MasterDataManagement	src/codeunits/MasterDataMgtSetupDefault.Codeunit.al	493		NOISE	setup-singleton	opus		
+d3-missing-setloadfields	01097c70e8f37992	Shopify	src/Base/Codeunits/ShpfyInitialImport.Codeunit.al	190		NOISE	small-table	opus		
+d3-missing-setloadfields	010b3441c6690bc0	Shopify	src/Order handling/Pages/ShpfyOrderTaxLines.Page.al	84		NOISE	small-table	opus		
+d3-missing-setloadfields	0122b78b308fa330	INTaxEngine	TaxEngine-TaxTypeHandler/src/GenericAttribute/table/RecordAttributeMapping.Table.al	94		NOISE	small-table	opus		
+d3-missing-setloadfields	01288c0f1e078068	Subscription_Billing	Service Objects/Tables/SubscriptionHeader.Table.al	2208		TRUE	wide-table	opus		
+d3-missing-setloadfields	015ea2542f0ec6bc	SystemApp	Guided Experience/src/Checklist Banner/ChecklistBannerImpl.Codeunit.al	733		NOISE	small-table	opus		
+d3-missing-setloadfields	016fe02b6055dfef	INTaxEngine	TaxEngine-UseCaseBuilder/src/UseCase/codeunit/UseCaseSymbolsHandler.Codeunit.al	450		NOISE	small-table	opus		
+d3-missing-setloadfields	017d369d0ba12af2	MasterDataManagement	src/tables/MasterDataManagementSetup.Table.al	175		NOISE	setup-singleton	opus		
+d3-missing-setloadfields	017da7d40aba7e90	INTaxEngine	TaxEngine-UseCaseBuilder/src/UseCase/codeunit/UseCaseSymbolsHandler.Codeunit.al	309		NOISE	small-table	opus		
+d3-missing-setloadfields	01acaec6aa4c6eb6	Sustainability	src/EPR/SustItemMatCompHeader.Table.al	102		NOISE	setup-singleton	opus		
+d3-missing-setloadfields	01afce42c285de7b	Subscription_Billing	Base/Codeunits/UpgradeSubscriptionBilling.Codeunit.al	301		TRUE	wide-table	opus		
+d3-missing-setloadfields	01e8bbb7a999f52d	Shopify	src/Shipping/Codeunits/ShpfyShippingCharges.Codeunit.al	106		NOISE	small-table	opus		
+d3-missing-setloadfields	02523e1553f22c4e	WithholdingTax	src/Purchase/Transaction/WithholdingTaxMgmt.Codeunit.al	2206		NOISE	small-table	opus		
+d3-missing-setloadfields	0254ff456475fb4b	HybridBaseDeployment	src/codeunits/HybridCloudManagement.Codeunit.al	346		NOISE	setup-singleton	opus		
+d32-constant-boolean-parameter	1332866711d1fffd	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	5546		NOISE	event-argument	opus		
+d32-constant-boolean-parameter	19227f9b169b8c15	Quality_Management	src/Document/QltyInspection.Page.al	868		TRUE		opus		
+d32-constant-boolean-parameter	19a69b8e2fab9689	BaseApp	Inventory/Document/CopyInvtDocumentMgt.Codeunit.al	513		TRUE		opus		
+d32-constant-boolean-parameter	1a5adb49a617b75d	BaseApp	Utilities/CopyDocumentMgt.Codeunit.al	8388		TRUE		opus		
+d32-constant-boolean-parameter	20a447e49f2c2cca	BaseApp	System/Workflow/WorkflowSetup.Codeunit.al	931		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	2dbf6f02e9e1950f	SalesOrderAgent	src/ItemSearch/SOAItemSearch.Codeunit.al	185		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	355ab2390c47ed9e	BaseApp	Inventory/Analysis/ExportItemBudgettoExcel.Report.al	307		FALSE	unresolved-caller-ignored	opus		
+d32-constant-boolean-parameter	3ff0938b23c3bda4	BaseApp	OtherCapabilities/Upgrade/UpgradeBaseApp.Codeunit.al	1083	883cd0b9585fcd7d	NOISE	upgrade-code	opus		
+d32-constant-boolean-parameter	430bcf4fb63f7125	BaseApp	Purchases/Document/CheckPurchDocBackgr.Codeunit.al	104		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	48fde8d5d37da656	BaseApp	Inventory/Tracking/InventoryProfileOffsetting.Codeunit.al	2103		FALSE	var-event-argument	opus		
+d32-constant-boolean-parameter	4b7afafe17f5e770	BaseApp	Inventory/Analysis/ExportAnalysisReptoExcel.Report.al	251	91714f2a8f50eb6f,ff73f88e0fdab853	FALSE	unresolved-caller-ignored	opus		
+d32-constant-boolean-parameter	4f8654aae47c22e0	BaseApp	Inventory/Analysis/ExportItemBudgettoExcel.Report.al	307		FALSE	unresolved-caller-ignored	opus		
+d32-constant-boolean-parameter	50ac9708a1c71260	BaseApp	Inventory/Analysis/ExportItemBudgettoExcel.Report.al	307		FALSE	unresolved-caller-ignored	opus		
+d32-constant-boolean-parameter	5913c0244c04ca55	BaseApp	Integration/Dataverse/CDSSetupDefaults.Codeunit.al	929		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	5a85111449fed25c	BaseApp	Purchases/Document/PurchaseHeader.Table.al	6032		TRUE		opus		
+d32-constant-boolean-parameter	5afd352ae6e2dbee	BaseApp	Finance/Dimension/DimensionsTotal.Report.al	1088		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	657577beb45beab4	BaseApp	Sales/Customer/CustomerMgt.Codeunit.al	523		TRUE		opus		
+d32-constant-boolean-parameter	6705822ff6ee54fd	FieldServiceIntegration	src/Codeunits/FSSetupDefaults.Codeunit.al	1057		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	6f28a222ba820c2a	BaseApp	Integration/Dataverse/CDSSetupDefaults.Codeunit.al	1027		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	6fdd3c67f3d6eb2c	BaseApp	Inventory/Reports/ItemDimensionsTotal.Report.al	824		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	70039eb72eb96c1c	Sustainability	src/CRM/SustSetupDefaults.Codeunit.al	694		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	7415092d5de4bad7	BaseApp	Assembly/Document/AssembletoOrderLink.Table.al	980		TRUE		opus		
+d32-constant-boolean-parameter	74be4e234c71cc52	BaseApp	Modules/System/ApplicationArea/ApplicationAreaMgmt.Codeunit.al	790		TRUE		opus		
+d32-constant-boolean-parameter	7e6f509a0a5ccdf3	BaseApp	Inventory/Item/InventoryPostingSetup.Table.al	293	eae70f45467508f2	NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	9dcb69a16a7f8b92	Subscription_Billing	Vendor Contracts/Tables/VendorSubscriptionContract.Table.al	1271		TRUE		opus		
+d32-constant-boolean-parameter	c167a478c451bdb0	Sustainability	src/CRM/SustSetupDefaults.Codeunit.al	677		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	cd6ed74a3cb88295	FieldServiceIntegration	src/Codeunits/FSSetupDefaults.Codeunit.al	1057		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	d1e09f8e8be77fa3	Shopify	src/Products/Codeunits/ShpfyCreateItem.Codeunit.al	232		TRUE		opus		
+d32-constant-boolean-parameter	dd41d7b9bdc4390f	Sustainability	src/CRM/SustSetupDefaults.Codeunit.al	694		NOISE	forwarded-only	opus		
+d32-constant-boolean-parameter	eb77d6c4d759d6a3	ExpenseAgent	src/Setup/Codeunits/CreateExpenseRuleHeaders.Codeunit.al	283		NOISE	forwarded-only	opus		
+d33-unfiltered-bulk-write	0002816e0ce2f144	MasterDataManagement	src/codeunits/MasterDataMgtSubscribers.Codeunit.al	395		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	0052d5debf0bc295	BaseApp	Finance/VAT/RateChange/VATRateChangeConversion.Codeunit.al	120		NOISE	delete-then-refill	opus		
+d33-unfiltered-bulk-write	0069d97e6ef6c33d	BaseApp	Inventory/Analysis/ImportItemBudgetfromExcel.Report.al	187		TRUE		opus		
+d33-unfiltered-bulk-write	017b0c7eb2370d0c	BaseApp	Warehouse/Structure/BinContentCreate.Codeunit.al	47		FALSE	filter-from-outside	opus		
+d33-unfiltered-bulk-write	024ae5e9102a6001	HybridBaseDeployment	src/CustomMigration/TableMappings/CustomMigrationTableBuffer.Table.al	252		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	02ed84c4783ef439	BaseApp	Modules/System/ErrorMessage/ErrorMessage.Table.al	574		FALSE	self-filter-helper	opus		
+d33-unfiltered-bulk-write	049aa8a075de28cc	HybridGP	src/Migration/Support/HelperFunctions.codeunit.al	2302		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	05108c80f390095d	BaseApp	Integration/Dataverse/CDSConnectionSetupWizard.Page.al	719		NOISE	delete-then-refill	opus		
+d33-unfiltered-bulk-write	05dba97c09b59056	HybridBC14	src/Setup/BC14Wizard.codeunit.al	102		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	083b3225a06e80e5	SalesOrderAgent	src/Setup/SOAEvents.Codeunit.al	37		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	088caf6cedd5a1d0	BaseApp	CRM/Opportunity/OpportunityEntry.Table.al	533		FALSE	self-temp-by-callers	opus		
+d33-unfiltered-bulk-write	09661cf1fb856102	ExpenseAgent	src/Setup/Codeunits/CreateExpenseCategories.Codeunit.al	42		NOISE	user-chosen-reset	opus		
+d33-unfiltered-bulk-write	0ad3e49e657f1095	ContosoCoffeeDemoDataset	DemoData/Foundation/TenantData/CreateMediaRepository.Codeunit.al	80		NOISE	delete-then-refill	opus		
+d33-unfiltered-bulk-write	0c0fbc4573914660	HybridBaseDeployment	src/pages/IntelligentCloudManagement.Page.al	334		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	0c6e7123534228c1	Intrastat	src/Setup/IntrastatReportSetupWizard.Page.al	244		NOISE	user-chosen-reset	opus		
+d33-unfiltered-bulk-write	0e5c6e7f6f1c6d77	BaseApp	Finance/Intercompany/GLAccount/ICChartofAccounts.Page.al	297		NOISE	user-chosen-reset	opus		
+d33-unfiltered-bulk-write	0f889f95f02ba5e1	HybridGP	src/Migration/Vendors/GPVendorMigrator.codeunit.al	798		NOISE	delete-then-refill	opus		
+d33-unfiltered-bulk-write	0fde1445fe3fed9b	BaseApp	System/DataExchange/ExcelBuffer.Table.al	724		NOISE	delete-then-refill	opus		
+d33-unfiltered-bulk-write	104f047ef0587082	HybridSL	src/Migration/SLTables/SLPopulateAccountHistory.Codeunit.al	33		NOISE	delete-then-refill	opus		
+d33-unfiltered-bulk-write	106c21b3eaec08a9	BaseApp	CRM/Segment/SegmentLine.Table.al	1048		FALSE	self-temp-by-callers	opus		
+d33-unfiltered-bulk-write	12a25d3b74eba6ed	BaseApp	eServices/EDocument/OCRServiceSetup.Table.al	199		NOISE	tiny-or-single-parent	opus		
+d33-unfiltered-bulk-write	156fc9edc59eaeca	SalesOrderAgent	src/Integration/SOAUpgrade.Codeunit.al	318		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	16d1274e49c6ef3c	EDocument	src/Processing/Import/AdditionalFields/EDocumentLineField.Table.al	210		FALSE	self-filter-helper	opus		
+d33-unfiltered-bulk-write	173112bf345e94b9	HybridBaseDeployment	src/pages/PostMigrationChecklist.Page.al	113		NOISE	tiny-or-single-parent	opus		
+d33-unfiltered-bulk-write	17951ebb206317f4	Subscription_Billing	Contract Price Update/Codeunits/PriceUpdateManagement.Codeunit.al	269		NOISE	user-chosen-reset	opus		
+d33-unfiltered-bulk-write	18704ac3b92afa0e	ExpenseAgent	src/Setup/Codeunits/InstallExpenseAgentSetup.Codeunit.al	126		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	1c98850b2cc86c8f	Intrastat	src/Processing/IntrastatReportManagement.Codeunit.al	920		NOISE	user-chosen-reset	opus		
+d33-unfiltered-bulk-write	21709187ca809cc3	ExpenseAgent	src/Setup/Codeunits/InstallExpenseAgentSetup.Codeunit.al	120		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	21cc01d8401d8de2	DynamicsSLHistoricalData	src/Codeunits/SLHistMigrationStatusMgmt.Codeunit.al	185		NOISE	deliberate-reset	opus		
+d33-unfiltered-bulk-write	23e914e3f913660d	Sustainability	src/Posting/SustainabilityJnlPost.Codeunit.al	33		FALSE	filter-from-outside	opus		
+d34-commit-in-callee	032956d03a4ada05	Subscription_Billing	Billing/Codeunits/CreateBillingDocuments.Codeunit.al	104		FALSE	infeasible-path	opus		
+d34-commit-in-callee	07126138caa95794	BaseApp	Integration/D365Sales/CRMOrderStatusUpdateJob.Codeunit.al	179		FALSE	once-only-guard	opus		
+d34-commit-in-callee	29fb5620687d8094	Shopify	src/Shipping/Codeunits/ShpfyShippingMethods.Codeunit.al	139		NOISE	per-item-checkpoint	opus		
+d34-commit-in-callee	2abff37a32ff973f	BaseApp	System/DataMigration/DataMigrationMgt.Codeunit.al	277		NOISE	per-item-checkpoint	opus		
+d34-commit-in-callee	2d9c1a96aa7b2edc	EDocument	src/Processing/EDocImport.Codeunit.al	52		NOISE	per-item-checkpoint	opus		
+d34-commit-in-callee	4b9ad4cd34713430	Subscription_Billing	Billing/Codeunits/CreateBillingDocuments.Codeunit.al	232		FALSE	infeasible-path	opus		
+d34-commit-in-callee	4cd64200914abbb3	HybridSL	src/Migration/History/SLPopulateHistTables.Codeunit.al	432		NOISE	batched-migration	opus		
+d34-commit-in-callee	4f4c66cd4dc5f048	HybridSL	src/Migration/Support/SLHelperFunctions.Codeunit.al	411		NOISE	batched-migration	opus		
+d34-commit-in-callee	53377688a770c66a	EDocument	src/Integration/Send/EDocumentGetResponse.Codeunit.al	45		NOISE	per-item-checkpoint	opus		
+d34-commit-in-callee	5eaf7440980b98d6	Quality_Management	src/Dispositions/Move/QltyDispMoveAutoChoose.Codeunit.al	79		TRUE	real	opus		
+d34-commit-in-callee	6c1a76d3cb1224c7	BaseApp	Projects/Project/Planning/JobCreateInvoice.Codeunit.al	373		FALSE	infeasible-path	opus		
+d34-commit-in-callee	7cabaeed17feb518	SalesOrderAgent	src/Integration/SOASendReplies.Codeunit.al	63		NOISE	per-item-checkpoint	opus		
+d34-commit-in-callee	7e489d2063cc5de1	Subcontracting	src/Purchase/SubcPurchaseOrderCreator.Codeunit.al	396		TRUE	real	opus		
+d34-commit-in-callee	7efbd33de0b146e6	Quality_Management	src/Dispositions/Purchase/QltyDispPurchaseReturn.Codeunit.al	88		FALSE	once-only-guard	opus		
+d34-commit-in-callee	83abcc5d1fd51286	HybridGP	src/Migration/History/GPPopulateHistTables.Codeunit.al	1335		NOISE	batched-migration	opus		
+d34-commit-in-callee	858af03d5243a73b	HybridGP	src/Migration/History/GPPopulateHistTables.Codeunit.al	1174		NOISE	batched-migration	opus		
+d34-commit-in-callee	a9c1e2b1ff667d81	INTaxEngine	TaxEngine-PostingHandler/src/PostingManagement/codeunit/TaxDocumentGLPosting.Codeunit.al	389		FALSE	infeasible-path	opus		
+d34-commit-in-callee	c66c60d984d4975a	WithholdingTax	src/Purchase/Transaction/WithholdingTaxJnlSubscriber.Codeunit.al	1653		FALSE	configured-workflow	opus		
+d34-commit-in-callee	cc0df922a5fb9dcf	BaseApp	Sales/Posting/SalesPostBatchViaJobQueue.Codeunit.al	56		NOISE	per-item-checkpoint	opus		
+d34-commit-in-callee	ccde577aff5ef11e	BaseApp	Sales/Archive/SalesHeaderArchive.Table.al	1557		FALSE	configured-workflow	opus		
+d34-commit-in-callee	ce863696c8b41c9a	BaseApp	Warehouse/Activity/WarehouseActivityLine.Table.al	1195		FALSE	suppressed-commit	opus		
+d34-commit-in-callee	e3cdda60f3cfed2c	MasterDataManagement	src/codeunits/MasterDataManagement.Codeunit.al	996		TRUE	real	opus		
+d34-commit-in-callee	f1f0db24e446e4a5	BaseApp	Manufacturing/MfgCreateInventoryPutaway.Codeunit.al	166		FALSE	once-only-guard	opus		
+d34-commit-in-callee	f91ab0d14b0b78d7	Shopify	src/Products/Codeunits/ShpfyProductExport.Codeunit.al	54		FALSE	infeasible-path	opus		
+d34-commit-in-callee	ffa5bc5c5bdab818	BaseApp	Finance/Currency/ExchRateAdjmtProcess.Codeunit.al	347		FALSE	infeasible-path	opus		
+d34-commit-in-loop	021e2811af58ea27	BaseApp	Inventory/Requisition/OrderPlanningMgt.Codeunit.al	174		FALSE	infeasible-path	opus		ENG-762
+d34-commit-in-loop	0285eed01504df89	BaseApp	Finance/Dimension/Correction/DimensionCorrectionUndo.Codeunit.al	89		TRUE	real	opus		
+d34-commit-in-loop	03164eee59d2d111	Shopify	src/Webhooks/Codeunits/ShpfyWebhookNotification.Codeunit.al	51		NOISE	per-item-checkpoint	opus		
+d34-commit-in-loop	0805cb557ba2aa8e	EDocument	src/Integration/Send/EDocumentGetResponse.Codeunit.al	47		NOISE	per-item-checkpoint	opus		ENG-762
+d34-commit-in-loop	0b8a6e22811efce5	HybridBC14	src/Migration/Historical/BC14PostedSalesInvMigr.Codeunit.al	225		NOISE	batched-migration	opus		
+d35-commit-in-event-subscriber	001f69f58e48e8fe	Sustainability	src/Manufacturing/SustManufacturingSubscriber.Codeunit.al	263		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	003687667c718230	Subscription_Billing	Billing/Codeunits/SalesDocuments.Codeunit.al	829		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	0047cb913bba41ee	Sustainability	src/Purchase/SustPurchaseSubscriber.Codeunit.al	62		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	004921b772153825	Quality_Management	src/Workflow/QltyWorkflowApprovals.Codeunit.al	41		FALSE	configured-workflow	opus		
+d35-commit-in-event-subscriber	005616d653a08dc9	INTaxEngine	TaxEngine-PostingHandler/src/StandardPostingSubscribers/SalesPostingSubscribers.Codeunit.al	27		UNSURE	dynamic-record	opus		
+d35-commit-in-event-subscriber	006b78abb13ed2aa	BaseApp	Service/EServices/EDocument/ServDocExchangeMgt.Codeunit.al	248		FALSE	configured-workflow	opus		
+d35-commit-in-event-subscriber	007387dcb77328ed	Sustainability	src/CRM/SustLookupCRMTables.Codeunit.al	13		NOISE	commit-before-modal	opus		
+d35-commit-in-event-subscriber	00958a458bc5dc49	WithholdingTax	src/Employee/Transaction/WthldgTaxEmplSubscribers.Codeunit.al	135		FALSE	infeasible-path	opus		
+d35-commit-in-event-subscriber	00a8595b40581ed3	FieldServiceIntegration	src/Codeunits/FSIntTableSubscriber.Codeunit.al	2210		NOISE	once-only-flag	opus		
+d35-commit-in-event-subscriber	00aeffa4f70da250	BaseApp	Integration/Dataverse/CDSSetupDefaults.Codeunit.al	1363		NOISE	once-only-flag	opus		
+d35-commit-in-event-subscriber	00c8ba4e1acc1c3f	Subcontracting	src/WIPItem/SubcTransferWIPPosting.Codeunit.al	240		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	00d1c627c84c9c59	BaseApp	Utilities/DocumentErrorsMgt.Codeunit.al	346		NOISE	interface-open-world	opus		
+d35-commit-in-event-subscriber	00d3c8cd92f44e73	BaseApp	Manufacturing/Inventory/Tracking/MfgGetDemandToReserve.Codeunit.al	125		NOISE	page-run	opus		
+d35-commit-in-event-subscriber	0117afe1ffcdd269	HybridSL	src/Migration/Vendors/SLVendorMigrator.Codeunit.al	40		FALSE	configured-workflow	opus		
+d35-commit-in-event-subscriber	0199b6ea6234f444	BaseApp	Manufacturing/Inventory/Tracking/MfgInvtProfileOffsetting.Codeunit.al	252		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	01b2976da34d3894	BaseApp	OtherCapabilities/Email/EmailAddressLookupSubs.Codeunit.al	148		NOISE	once-only-flag	opus		
+d35-commit-in-event-subscriber	0217f371185c987c	Subcontracting	src/Transfer/SubcTransferLineExt.Codeunit.al	48		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	021930a65d93053d	EDocument	src/Processing/EDocumentSubscribers.Codeunit.al	623		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	0220f18954f56134	BaseApp	Integration/D365Sales/CRMSalesOrdertoSalesOrder.Codeunit.al	408		NOISE	once-only-flag	opus		
+d35-commit-in-event-subscriber	027d4fe78458f968	BaseApp	OtherCapabilities/Telemetry/TelemetrySubscribers.Codeunit.al	338		NOISE	interface-open-world	opus		
+d35-commit-in-event-subscriber	027fa0cc743f0aff	BaseApp	Utilities/StandardCodesMgt.Codeunit.al	420		FALSE	infeasible-path	opus		
+d35-commit-in-event-subscriber	028beb235a912252	INTaxEngine	TaxEngine-PostingHandler/src/StandardPostingSubscribers/GenJnlPostHandler.Codeunit.al	14		UNSURE	dynamic-record	opus		
+d35-commit-in-event-subscriber	02a105b062514268	Subcontracting	src/Transfer/SubcTransOrderPostTransExt.Codeunit.al	59		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	02ee29aea4a0157f	SystemApp	Advanced Settings/src/AdvancedSettingsImpl.Codeunit.al	15		NOISE	page-run	opus		
+d35-commit-in-event-subscriber	02f2edd9b0d27266	BaseApp	Manufacturing/Setup/ManufDataClassification.Codeunit.al	27		FALSE	record-table-unresolved	opus		
+d35-commit-in-event-subscriber	032add69bf5af2ae	Intrastat	src/Processing/IntrastatReportDocCompl.Codeunit.al	189		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	032f88a103479025	Subscription_Billing	Billing/Codeunits/DocumentChangeManagement.Codeunit.al	877		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	035520ad4a2c47fc	INTaxEngine	TaxEngine-PostingHandler/src/StandardPostingSubscribers/ServicePostingSubscribers.Codeunit.al	28		UNSURE	dynamic-record	opus		
+d35-commit-in-event-subscriber	0376a81be5459d65	Subscription_Billing	Deferrals/Codeunits/VendorDeferralsMngmt.Codeunit.al	27		FALSE	binding-undecided	opus		
+d35-commit-in-event-subscriber	03c1f14788494f0b	MasterDataManagement	src/codeunits/IntegrationMasterDataSynch.Codeunit.al	551		TRUE	real	opus		
+d36-late-setloadfields	21bf4eb13dc8ebf9	SystemApp	Guided Experience/src/Guided Experience/GuidedExperienceItemCleanup.Codeunit.al	124		TRUE	useless-setloadfields	opus		
+d36-late-setloadfields	4b1f7d736e49f6cd	BaseApp	Inventory/Item/Item.Table.al	3828		FALSE	empty-setloadfields	opus		ENG-1000
+d36-late-setloadfields	967117990eff4459	BaseApp	Utilities/FindRecordManagement.Codeunit.al	281		FALSE	loaded-by-callee	opus		
+d37-validate-without-persist	0012d20842543eeb	Sustainability	src/Journal/SustGenJournalSubscriber.Codeunit.al	109		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	009bba7b92c394fe	BaseApp	Integration/D365Sales/CRMSalesOrdertoSalesOrder.Codeunit.al	545		NOISE	validate-for-side-effect	opus		
+d37-validate-without-persist	009ed3966868f000	BaseApp	Finance/GeneralLedger/Journal/GenJournalLine.Table.al	8280		NOISE	validate-for-side-effect	opus		
+d37-validate-without-persist	00babd1fde38706b	BaseApp	Assembly/Document/AssembletoOrderLink.Table.al	691		NOISE	info-global-handed-out	opus		
+d37-validate-without-persist	00d3585d04580835	Sustainability	src/EUDR/EUDRLotNoInformationCard.PageExt.al	101		FALSE	page-procedure-rec	opus		
+d37-validate-without-persist	013fc08a513c121c	BaseApp	Manufacturing/Warehouse/Activity/MfgWhseActivityPost.Codeunit.al	81		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	017a70b61a45ae8d	BaseApp	System/DataMigration/GLAccDataMigrationFacade.Codeunit.al	184		NOISE	info-global-handed-out	opus		
+d37-validate-without-persist	01c24733e50d8c1a	BaseApp	Bank/Reconciliation/BankAccReconciliationPost.Codeunit.al	605		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	01f1f7edc32be1be	Subscription_Billing	Deferrals/Reports/ContractDeferralsRelease.Report.al	404		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	01f5bac11c09405d	BaseApp	Manufacturing/Document/CalcConsumption.Report.al	279		NOISE	info-global-handed-out	opus		
+d37-validate-without-persist	0246a43b744d8808	Sustainability	src/Posting/SustFAPostSubscriber.Codeunit.al	55		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	029574a852520cb7	Subscription_Billing	Deferrals/Reports/ContractDeferralsRelease.Report.al	391		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	02e587c8e6a2ac0e	BaseApp	FixedAssets/FixedAsset/FixedAssetCard.Page.al	343		FALSE	helper-persists-global	opus		
+d37-validate-without-persist	0369ea1967210964	BaseApp	Projects/Project/Planning/JobPlanningLinePrice.Codeunit.al	281		NOISE	info-global-handed-out	opus		
+d37-validate-without-persist	0394ea33fc7428a6	BaseApp	System/DataMigration/CustomerDataMigrationFacade.Codeunit.al	410		NOISE	info-global-handed-out	opus		
+d37-validate-without-persist	05d9647126671273	ExpenseAgent	src/ExpenseReport/Codeunits/ExpenseReportPost.Codeunit.al	777		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	06cd787f6348860a	HybridGP	src/pages/GPMigrationConfiguration.Page.al	878		FALSE	currpage-update-saves	opus		
+d37-validate-without-persist	06d8d6f1efefca9f	HybridSL	src/pages/SLMigrationConfiguration.Page.al	844		FALSE	currpage-update-saves	opus		
+d37-validate-without-persist	06fd8a97d62a6177	Shopify	src/Helpers/Codeunits/ShpfyJsonHelper.Codeunit.al	1030		FALSE	fieldref-of-var-recordref	opus		
+d37-validate-without-persist	074e642b6224d29b	HybridGP	src/pages/GPMigrationConfiguration.Page.al	871		FALSE	currpage-update-saves	opus		
+d37-validate-without-persist	07ebb88c248fb00d	WithholdingTax	src/Purchase/Transaction/WithholdingTaxJnlSubscriber.Codeunit.al	1187		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	095cd36af9501502	HybridSL	src/pages/SLMigrationConfiguration.Page.al	845		FALSE	currpage-update-saves	opus		
+d37-validate-without-persist	0969b93677b5de65	SystemApp	Agent/Setup/AgentCreationControls/AgentCreationControlPart.Page.al	144		FALSE	page-procedure-rec	opus		
+d37-validate-without-persist	09de873279f1164d	HybridSL	src/pages/SLMigrationConfiguration.Page.al	841		FALSE	currpage-update-saves	opus		
+d37-validate-without-persist	0acb8f98ffbf54eb	APIV1	src/pages/APIV1Items.Page.al	400		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	0d6fd75d90531db2	WithholdingTax	src/Purchase/Transaction/WithholdingTaxJnlSubscriber.Codeunit.al	1096		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	1178babd741386bf	EDocument	src/Logging/EDocumentLog.Codeunit.al	54		NOISE	info-global-handed-out	opus		
+d37-validate-without-persist	12247c59f07736a6	Shopify	src/Transactions/Reports/ShpfySuggestPayments.Report.al	452		FALSE	helper-persists-global	opus		
+d37-validate-without-persist	12c955f686c50c45	APIV2	src/pages/APIV2Items.Page.al	455		FALSE	in-memory-line-consumed	opus		
+d37-validate-without-persist	132ee203fb364499	ExpenseAgent	src/ExpenseReport/Codeunits/CancelPostedExpenseReport.Codeunit.al	184		FALSE	in-memory-line-consumed	opus		
+d38-subscriber-to-obsolete-event	2a4be8f1f93c6e34	Sustainability	src/Manufacturing/SustManufacturingSubscriber.Codeunit.al	263		NOISE	already-migrated-under-if	opus		
+d38-subscriber-to-obsolete-event	2ff967c68dcb55b6	Sustainability	src/Manufacturing/SustManufacturingSubscriber.Codeunit.al	252		NOISE	already-migrated-under-if	opus		
+d38-subscriber-to-obsolete-event	5000a477f5808b13	Subcontracting	src/Manufacturing/SubcCalcBOMTreeExt.Codeunit.al	20		NOISE	already-migrated-under-if	opus		
+d38-subscriber-to-obsolete-event	6c90a9ba8b1a707d	Sustainability	src/Manufacturing/SustManufacturingSubscriber.Codeunit.al	191		NOISE	already-migrated-under-if	opus		
+d38-subscriber-to-obsolete-event	7ce3c19df7037dd3	Subcontracting	src/Manufacturing/SubcCarryOutActionExt.Codeunit.al	20		NOISE	already-migrated-under-if	opus		
+d38-subscriber-to-obsolete-event	9fe0c2ece942076e	BaseApp	Service/Foundation/Reporting/ServElectrDocFormat.Codeunit.al	123		NOISE	subscriber-removed-with-publisher	opus		
+d38-subscriber-to-obsolete-event	a3f03cea3d8810f9	Subcontracting	src/General/SubcItemJnlPostLineExt.Codeunit.al	56		NOISE	already-migrated-under-if	opus		
+d38-subscriber-to-obsolete-event	b0b38c56b958e7ff	Sustainability	src/Manufacturing/SustManufacturingSubscriber.Codeunit.al	241		NOISE	already-migrated-under-if	opus		
+d38-subscriber-to-obsolete-event	fb7e5ac8183734e9	Subcontracting	src/Manufacturing/SubcPlanningLineMgmtExt.Codeunit.al	30		NOISE	already-migrated-under-if	opus		
+d39-record-left-dirty-across-chain	00f7927f0b7ba8ee	BaseApp	Purchases/Document/PurchaseHeader.Table.al	2938	a6e79e246c9618a2,ed5cbfec19923eca	FALSE	callee-persists-when-dirty	opus		
+d39-record-left-dirty-across-chain	013151f6d3f83103	BaseApp	Service/Posting/ServAmountsMgt.Codeunit.al	575		FALSE	in-memory-line-consumed	opus		
+d39-record-left-dirty-across-chain	0179249807d593a5	BaseApp	Modules/System/ErrorMessage/ErrorMessageHandler.Codeunit.al	91		FALSE	callee-never-validates	opus		
+d39-record-left-dirty-across-chain	018430bb0516b84c	Shopify	src/Products/Codeunits/ShpfyUpdateItem.Codeunit.al	42		FALSE	callee-persists-when-dirty	opus		
+d39-record-left-dirty-across-chain	01b74c134e570912	BaseApp	Inventory/Item/Catalog/ItemReferenceManagement.Codeunit.al	938		FALSE	in-memory-line-consumed	opus		
+d39-record-left-dirty-across-chain	041b0531eec07de9	BaseApp	CRM/Contact/ContactList.Page.al	591		FALSE	table-type-temporary	opus		
+d39-record-left-dirty-across-chain	075d75cbd5110401	BaseApp	Inventory/Transfer/TransferWarehouseMgt.Codeunit.al	236		FALSE	next-call-persists	opus		
+d39-record-left-dirty-across-chain	077bb59643ef4762	ExpenseAgent	src/ExpenseReport/Codeunits/ExpenseReportPost.Codeunit.al	671		FALSE	in-memory-line-consumed	opus		
+d39-record-left-dirty-across-chain	07d38afa4c23cad1	BaseApp	Integration/D365Sales/CRMSynchHelper.Codeunit.al	341		FALSE	callee-never-validates	opus		
+d39-record-left-dirty-across-chain	08145a5500ad3253	BaseApp	Sales/Document/SalesGetReturnReceipts.Codeunit.al	99		FALSE	callee-persists-when-dirty	opus		
+d39-record-left-dirty-across-chain	0b4e000f268bf03e	BaseApp	Sales/Document/SalesHeader.Table.al	3721	5c2fdb2517077440,a0ee02a5649e69ab,63ea1d374d55d3ac	FALSE	callee-persists-when-dirty	opus		
+d39-record-left-dirty-across-chain	0b716e3c37fb32bd	BaseApp	Modules/System/ErrorMessage/ErrorMessage.Table.al	767		FALSE	callee-never-validates	opus		
+d39-record-left-dirty-across-chain	0e9a90470759c051	ExpenseAgent	src/ExpenseReport/Codeunits/ExpenseReportPost.Codeunit.al	700		FALSE	in-memory-line-consumed	opus		
+d39-record-left-dirty-across-chain	0fe4501f2262a564	SystemApp	Azure AD User Management/src/User sync/AzureADUserSyncImpl.Codeunit.al	69		FALSE	table-type-temporary	opus		
+d39-record-left-dirty-across-chain	13e149bb024542a6	ExpenseAgent	src/ExpenseReport/Codeunits/ExpenseReportPost.Codeunit.al	647		FALSE	in-memory-line-consumed	opus		
+d39-record-left-dirty-across-chain	1d9434ea0b71cdcb	ServiceDeclaration	src/Setup/ServDeclSetupWizard.Page.al	240		FALSE	in-memory-line-consumed	opus		
+d39-record-left-dirty-across-chain	21139c0688b20e42	FieldServiceIntegration	src/Codeunits/FSIntTableSubscriber.Codeunit.al	307		FALSE	recordref-hand-back	opus		
+d39-record-left-dirty-across-chain	2a56082030338a06	Quality_Management	src/Document/QltyInspectionHeader.Table.al	1038		FALSE	callee-persists-when-dirty	opus		
+d39-record-left-dirty-across-chain	30d598f94f015478	Quality_Management	src/Configuration/Result/QltyResultEvaluation.Codeunit.al	38	56209df7499aa968	FALSE	callee-persists-when-dirty	opus		
+d39-record-left-dirty-across-chain	3a991eaaad7a2aa2	Sustainability	src/Posting/SustainabilityRecurJnlPost.Codeunit.al	41		FALSE	in-memory-line-consumed	opus		
+d39-record-left-dirty-across-chain	3e01277ea5392a4b	Sustainability	src/ExciseTax/SustExciseJnlPost.Codeunit.al	85		FALSE	in-memory-line-consumed	opus		
+d39-record-left-dirty-across-chain	4245bd2ad1c477b0	SystemApp	Azure AD User Management/src/User sync/AzureADUserSyncImpl.Codeunit.al	73		FALSE	table-type-temporary	opus		
+d39-record-left-dirty-across-chain	4afc5158fd7b9a73	Quality_Management	src/Configuration/Result/QltyResultEvaluation.Codeunit.al	156		FALSE	callee-persists-when-dirty	opus		
+d39-record-left-dirty-across-chain	51bbf2dffe2511e6	FieldServiceIntegration	src/Codeunits/FSIntTableSubscriber.Codeunit.al	1758		FALSE	recordref-hand-back	opus		
+d39-record-left-dirty-across-chain	5564cfd53824d78b	Sustainability	src/Assembly/SustAssemblyLine.TableExt.al	142		FALSE	callee-persists-when-dirty	opus		
+d39-record-left-dirty-across-chain	5cd3a825778ebd43	FieldServiceIntegration	src/Codeunits/FSIntTableSubscriber.Codeunit.al	330		FALSE	recordref-hand-back	opus		
+d39-record-left-dirty-across-chain	5cd3cf7899fdff56	EDocument	src/Integration/EDocIntegrationManagement.Codeunit.al	156		FALSE	callee-persists-when-dirty	opus		
+d39-record-left-dirty-across-chain	6001b1112ad3346e	WithholdingTax	src/Purchase/Transaction/WithholdingTaxJnlSubscriber.Codeunit.al	1104		FALSE	in-memory-line-consumed	opus		
+d39-record-left-dirty-across-chain	654884e62e8bd000	SystemApp	Email/src/Email/EmailDispatcher.Codeunit.al	49		NOISE	discard-on-purpose	opus		
+d39-record-left-dirty-across-chain	665e05fb6209dd8d	EDocument	src/Workflow/EDocumentWorkFlowProcessing.Codeunit.al	294		FALSE	callee-persists-when-dirty	opus		
+d41-transitive-filter-loss	19d132a6241461c0	BaseApp	Purchases/Posting/PurchPost.Codeunit.al	5267		NOISE	wanted-clear-on-temp	opus		
+d41-transitive-filter-loss	1bd30040d9ee6a47	BaseApp	Inventory/Location/StockkeepingUnit.Table.al	1093		FALSE	caller-restores-copy	opus		
+d41-transitive-filter-loss	1e438bc67b5775fd	BaseApp	Sales/Posting/SalesPost.Codeunit.al	5337		NOISE	wanted-clear-on-temp	opus		
+d41-transitive-filter-loss	4744aaebb7081b71	BaseApp	Sales/Customer/Customer.Table.al	3449		FALSE	callee-renarrows	opus		
+d41-transitive-filter-loss	49cc544df11506ba	BaseApp	Inventory/Tracking/ItemTrackingManagement.Codeunit.al	2937		FALSE	conditional-reset	opus		
+d41-transitive-filter-loss	66178b952de5247d	Quality_Management	src/Configuration/GenerationRule/QltyInspecGenRuleMgmt.Codeunit.al	259		TRUE		opus		
+d41-transitive-filter-loss	6be71cf16f75f127	BaseApp	Inventory/Counting/Journal/PhysInvtCountManagement.Codeunit.al	289		FALSE	callee-renarrows	opus		
+d41-transitive-filter-loss	8364157d4ffe91a3	BaseApp	CRM/Contact/Contact.Table.al	3296		FALSE	callee-renarrows	opus		
+d41-transitive-filter-loss	8655f8d1d15d9385	BaseApp	Inventory/BOM/Tree/CalculateBOMTree.Codeunit.al	412		FALSE	callee-restores	opus		
+d41-transitive-filter-loss	8c76183c68342418	BaseApp	Inventory/Counting/Journal/PhysInvtCountManagement.Codeunit.al	300		FALSE	callee-renarrows	opus		
+d41-transitive-filter-loss	8cec430004d04796	BaseApp	CRM/Outlook/O365BidirectionalSync.Codeunit.al	199		NOISE	telemetry-only	opus		
+d41-transitive-filter-loss	920d9c38b0cb2713	BaseApp	Inventory/Tracking/InventoryProfileOffsetting.Codeunit.al	1075		FALSE	callee-restores	opus		
+d41-transitive-filter-loss	afbdea34c8cc54c8	SystemApp	Guided Experience/src/Guided Experience/GuidedExperienceImpl.Codeunit.al	182		NOISE	wanted-clear-on-temp	opus		
+d41-transitive-filter-loss	b26e9ec6a70373a1	Quality_Management	src/Configuration/SourceConfiguration/QltyTraversal.Codeunit.al	315		TRUE		opus		
+d41-transitive-filter-loss	cd6d5fde4505393c	BaseApp	Inventory/Tracking/InventoryProfileOffsetting.Codeunit.al	1056		FALSE	callee-restores	opus		
+d41-transitive-filter-loss	e1e04f1a4b346220	BaseApp	Purchases/Vendor/Vendor.Table.al	2313		FALSE	callee-renarrows	opus		
+d41-transitive-filter-loss	e62d62a44bc0b03a	BaseApp	Inventory/Tracking/InventoryProfileOffsetting.Codeunit.al	1058		FALSE	callee-restores	opus		
+d42-cross-call-wrong-setloadfields	1b96c17879f62e11	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	488		NOISE	trace-only-subscriber	opus		
+d42-cross-call-wrong-setloadfields	1bb19cd7620bda22	BaseApp	System/API/Upgrade/APIDataUpgrade.Codeunit.al	209		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	1c764ac083fcb114	BaseApp	FixedAssets/Depreciation/CalculateDepreciation.Report.al	497		FALSE	recordid	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	3211e8283a9f049f	BaseApp	Service/Item/ServItemManagement.Codeunit.al	702		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	36ac07e8e853a6f6	Subcontracting	src/Purchase/SubcPurchaseLineExt.Codeunit.al	529		FALSE	recordid	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	38ea4b28b2f3027f	BaseApp	CRM/Outlook/O365BidirectionalSync.Codeunit.al	557		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	3a6d45f08fc3a152	HybridGP	src/Migration/History/GPPopulateHistTables.Codeunit.al	1335		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	46c9bf0b6e4a52c4	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	1397		FALSE	empty-setloadfields	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	49638e5c40076123	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	2931		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	58e61a493a6e522a	Subscription_Billing	Billing/Codeunits/CreateBillingDocuments.Codeunit.al	971		NOISE	error-path-only	opus		
+d42-cross-call-wrong-setloadfields	5dc5ae1100304908	BaseApp	Sales/Document/SalesLine.Table.al	7608		FALSE	empty-setloadfields	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	6548bdc8e7a9b2ef	HybridGP	src/Migration/History/GPPopulateHistTables.Codeunit.al	375		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	664e824e28ca85ec	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	1354		UNSURE	filtered-field	opus		
+d42-cross-call-wrong-setloadfields	7071f25cc2af18b7	BaseApp	Manufacturing/Warehouse/Activity/MfgWhseActivityRegister.Codeunit.al	49		FALSE	exclusive-branch	opus		
+d42-cross-call-wrong-setloadfields	7b3d1cf441a4d786	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	1463		NOISE	trace-only-subscriber	opus		
+d42-cross-call-wrong-setloadfields	7c5f50afe35cc526	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	5148		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	7ee3ffc624da24a6	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	1357		UNSURE	filtered-field	opus		
+d42-cross-call-wrong-setloadfields	89a2bbf55b7f76d3	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	996		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	8a2819e31632e959	BaseApp	FixedAssets/Depreciation/CalculateDepreciation.Report.al	569		FALSE	recordid	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	8aa5fcb69d38bcdb	BaseApp	Purchases/Document/PurchaseLine.Table.al	7433		FALSE	empty-setloadfields	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	8b3720dc2fbbecb2	BaseApp	Modules/System/JobQueue/JobQueueEntry.Table.al	1532		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	8e0d373dfe0dc624	BaseApp	Purchases/History/CorrectPostedPurchInvoice.Codeunit.al	910		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	9705e21d46a14803	BaseApp	Inventory/Tracking/MatchedOrderLineMgmt.Codeunit.al	1153		FALSE	systemid	opus		
+d42-cross-call-wrong-setloadfields	9de2bc45daf779ac	BaseApp	FixedAssets/Depreciation/CalculateDepreciation.Report.al	590		FALSE	recordid	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	9f0f7c520bb433d5	BaseApp	Projects/TimeSheet/TimeSheetManagement.Codeunit.al	486		FALSE	empty-setloadfields	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	ab09afc16ad17ebc	BaseApp	Inventory/Tracking/ReservationManagement.Codeunit.al	1543		TRUE	unloaded-field-read	opus		
+d42-cross-call-wrong-setloadfields	cccec545e194c103	SalesOrderAgent	src/Integration/SOATaskMessage.Codeunit.al	114		FALSE	readisolation	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	e6c0a53b0359451e	Subcontracting	src/Purchase/SubcPurchaseLineExt.Codeunit.al	511		FALSE	recordid	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	ea53503f19b33a2e	SalesOrderAgent	src/Integration/SOASendReply.Codeunit.al	104		FALSE	readisolation	opus		ENG-1000
+d42-cross-call-wrong-setloadfields	ebd4496b645948aa	Subscription_Billing	Billing/Codeunits/CreateBillingDocuments.Codeunit.al	958		NOISE	error-path-only	opus		
+d5-set-based-opportunity	0884ba5d6cc96883	BaseApp	OtherCapabilities/Upgrade/UpgradeBaseApp.Codeunit.al	2715		NOISE	setup-table	opus		
+d5-set-based-opportunity	0ff0e462d829dc6d	BaseApp	Finance/Analysis/AnalysisView.Table.al	844		NOISE	setup-table	opus		
+d5-set-based-opportunity	121cbdc34a74ba15	Shopify	src/Base/Codeunits/ShpfyUpgradeMgt.Codeunit.al	353		NOISE	setup-table	opus		
+d5-set-based-opportunity	1598bcc8c25be4c1	BaseApp	Bank/Reports/BankAccReconTest.Report.al	371		TRUE		opus		
+d5-set-based-opportunity	1ffcc3dab51240bd	BaseApp	Warehouse/InternalDocument/WhseIntPutawayRelease.Codeunit.al	103		NOISE	one-row-filter	opus		
+d5-set-based-opportunity	20496589c80d5a11	BaseApp	Pricing/PriceList/PriceHelperV16.Codeunit.al	216		TRUE		opus		
+d5-set-based-opportunity	2d54bd1423f1aff6	Shopify	src/Base/Codeunits/ShpfyUpgradeMgt.Codeunit.al	308		NOISE	setup-table	opus		
+d5-set-based-opportunity	2da20ddee9378d5f	BaseApp	Finance/VAT/RateChange/VATRateChangeConversion.Codeunit.al	137		NOISE	setup-table	opus		
+d5-set-based-opportunity	301d33c1ff10c4ef	BaseApp	Manufacturing/ProductionBOM/ProductionBOMHeader.Table.al	136		TRUE		opus		
+d5-set-based-opportunity	372525059c8e82de	BaseApp	Pricing/PriceList/PriceHelperV16.Codeunit.al	306		TRUE		opus		
+d5-set-based-opportunity	47d94b3452ab0133	Shopify	src/Base/Codeunits/ShpfyUpgradeMgt.Codeunit.al	325		NOISE	setup-table	opus		
+d5-set-based-opportunity	4caaa3254e57448d	BaseApp	Manufacturing/Document/ProdOrderRouteManagement.Codeunit.al	284		NOISE	many-fields-few-rows	opus		
+d5-set-based-opportunity	5096d1ad4808e394	BaseApp	Manufacturing/Routing/CheckRoutingLines.Codeunit.al	285		NOISE	many-fields-few-rows	opus		
+d5-set-based-opportunity	61442d1fe2b23158	BaseApp	System/DataMigration/DataMigrationDelGLAccount.Codeunit.al	136		NOISE	setup-table	opus		
+d5-set-based-opportunity	641f0eb85f3d4c50	BaseApp	Pricing/PriceList/PriceHelperV16.Codeunit.al	268		TRUE		opus		
+d5-set-based-opportunity	6686276dde85eb75	BaseApp	Finance/Intercompany/Inbox/ICInboxTransactions.Page.al	284		TRUE		opus		
+d5-set-based-opportunity	6fed41e028c3d846	SystemApp	Guided Experience/src/Guided Experience/GuidedExperienceImpl.Codeunit.al	958		NOISE	one-row-filter	opus		
+d5-set-based-opportunity	736358fe086d52b8	BaseApp	Manufacturing/Inventory/Requisition/MfgCarryOutAction.Codeunit.al	672		TRUE		opus		
+d5-set-based-opportunity	757474a3ba99f0f1	BaseApp	Service/Contract/SignServContractDoc.Codeunit.al	200		TRUE		opus		
+d5-set-based-opportunity	83ab4531d1bb2bdb	BaseApp	System/DataMigration/DataMigrationDelGLAccount.Codeunit.al	103		NOISE	setup-table	opus		
+d5-set-based-opportunity	89a433130748fc70	BaseApp	Manufacturing/Upgrade/MfgUpgradeBaseApp.Codeunit.al	209		NOISE	setup-table	opus		
+d5-set-based-opportunity	8c4038c2f4c000ee	BaseApp	System/DataMigration/DataMigrationMgt.Codeunit.al	707		TRUE		opus		
+d5-set-based-opportunity	96cbee87e9fe5f4e	BaseApp	Pricing/PriceList/PriceHelperV16.Codeunit.al	380		TRUE		opus		
+d5-set-based-opportunity	a49d509a0fc8c970	BaseApp	Finance/Intercompany/Outbox/ICOutboxTransactions.Page.al	276		TRUE		opus		
+d5-set-based-opportunity	aa33072ca1fb79b6	BaseApp	Manufacturing/Document/CreateProdOrderLines.Codeunit.al	581		TRUE		opus		
+d5-set-based-opportunity	b2a8754a1578853c	BaseApp	Finance/Dimension/DefaultDimensionsMultiple.Page.al	492		FALSE	temp-param	opus		
+d5-set-based-opportunity	ba039d7adca8db7e	BaseApp	Finance/Intercompany/Inbox/ICInboxTransactions.Page.al	352		TRUE		opus		
+d5-set-based-opportunity	bfa7822a20a42ae0	BaseApp	Inventory/Item/Catalog/CatalogItemManagement.Codeunit.al	425		NOISE	one-row-filter	opus		
+d5-set-based-opportunity	d48f015233c3b9ac	Subscription_Billing	Service Commitments/Tables/SubscriptionLine.Table.al	1681		TRUE		opus		
+d5-set-based-opportunity	e5e14c02ab7f872f	SalesOrderAgent	src/Integration/SOAUpgrade.Codeunit.al	169		NOISE	setup-table	opus		
+d52-bulk-write-param-no-temp-guard	02a00467a78e87f6	BaseApp	Service/Posting/ServItemTrackingRsrvMgt.Codeunit.al	196		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	04d8c5a35ae24bba	BaseApp	Pricing/PriceList/CopyFromToPriceListLine.Codeunit.al	872		NOISE	guard-on-other-record	opus		
+d52-bulk-write-param-no-temp-guard	0771f45929090e85	BaseApp	System/RapidStart/ConfigPackageManagement.Codeunit.al	560		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	0f27fe8088b7e28c	BaseApp	Inventory/Availability/AvailabletoPromise.Codeunit.al	341		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	0fd575e8f3802ac4	BaseApp	CRM/Task/Todo.Table.al	1749		FALSE	temp-flag-or-guard	opus		
+d52-bulk-write-param-no-temp-guard	10840cf5fdb55336	BaseApp	Assembly/Document/AssemblyLineManagement.Codeunit.al	608		TRUE		opus		
+d52-bulk-write-param-no-temp-guard	130c8126309cda57	BaseApp	HumanResources/Payables/SuggestEmployeePayments.Report.al	793		TRUE		opus		
+d52-bulk-write-param-no-temp-guard	1580c64b27ae639d	BaseApp	Finance/Consolidation/ConsolidationImportExport.XmlPort.al	435		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	15e6f2854d66c559	BaseApp	Projects/Project/Job/UpdateJobItemCost.Report.al	204		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	171cb3dd018453b4	BaseApp	Inventory/Analysis/AnalysisReportManagement.Codeunit.al	274		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	191876f8b1507cc3	BaseApp	Pricing/PriceList/CopyFromToPriceListLine.Codeunit.al	60		NOISE	guard-on-other-record	opus		
+d52-bulk-write-param-no-temp-guard	1beaf03ee784038c	BaseApp	Projects/Project/Job/UpdateJobItemCost.Report.al	206		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	1d31bb5ce019b507	BaseApp	Assembly/Reports/AssembletoOrderSales.Report.al	286		FALSE	closed-world-missed	opus		
+d52-bulk-write-param-no-temp-guard	1d3b579151e9b795	BaseApp	Finance/Dimension/DimensionSelectionMultiple.Page.al	64		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	1e7e12f85cb2f812	BaseApp	Projects/Project/Journal/JobCalculateBatches.Codeunit.al	376		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	233f7f3efd680dd0	BaseApp	Finance/VAT/Reporting/CalcandPostVATSettlement.Report.al	957		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	23d6cab61590cf55	BaseApp	Service/Pricing/ServPriceCalcMgt.Codeunit.al	474		TRUE		opus		
+d52-bulk-write-param-no-temp-guard	24842ebd92e0e64b	BaseApp	Finance/Dimension/DimensionSelectionChange.Page.al	72		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	2a43a6f9e703fe4f	BaseApp	Inventory/Costing/InventoryPostingToGL.Codeunit.al	1299		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	2c2d7a3fe59eddf4	BaseApp	Finance/Dimension/DimensionManagement.Codeunit.al	3103		TRUE		opus		
+d52-bulk-write-param-no-temp-guard	2d5fc378af685668	BaseApp	System/XML/XSDParser.Codeunit.al	849		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	35d7f788f6e923ea	SystemApp	Guided Experience/src/Guided Experience/GuidedExperienceImpl.Codeunit.al	950		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	4264c2501e9cccd0	Subscription_Billing	Billing/Codeunits/SubContractBillingPrintout.Codeunit.al	21		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	4621e753eeb191df	Subscription_Billing	Contract Price Update/Codeunits/PriceUpdateManagement.Codeunit.al	281		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	46e75bc22a8bcb0c	SystemApp	Guided Experience/src/Early Access Preview/EarlyAccessPreviewMgt.Codeunit.al	24		NOISE	temp-by-contract	opus		
+d52-bulk-write-param-no-temp-guard	5bbed79b5e0ff7d5	SystemApp	User Selection/src/UserLookup.Page.al	92		FALSE	temp-flag-or-guard	opus		
+d52-bulk-write-param-no-temp-guard	6040e44b538f177d	Sustainability	src/Purchase/SustPurchaseSubscriber.Codeunit.al	225		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	6cae4efaf354a811	Subscription_Billing	Service Commitments/Pages/AssignedItems.Page.al	132		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	89d5428fd305a3fe	Sustainability	src/Purchase/SustPurchaseSubscriber.Codeunit.al	224		FALSE	caller-filters	opus		
+d52-bulk-write-param-no-temp-guard	db7e4fbc7d1eec31	AMCBanking365Fundamentals	Pages/AMCBankAssistBankAccount.Page.al	86		NOISE	temp-by-contract	opus		
+d53-ignored-tryfunction-result	0010e5d1e6cab383	BaseApp	Finance/Intercompany/DataExchange/CrossIntercompanyConnector.Codeunit.al	182		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	00581f93ee69bd75	BaseApp	System/Workflow/RecordRestrictionMgt.Codeunit.al	420		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	0179e6c3eeb56be0	Quality_Management	src/Integration/Receiving/QltyRecGenRuleSGuide.Page.al	331		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	01f402a2f1b23f34	SystemApp	OAuth2/OAuth2.Codeunit.al	70		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	02ecd339e68c76cf	SystemApp	OAuth2/OAuth2Impl.Codeunit.al	391		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	03317219f497f6a5	SystemApp	SharePoint Authorization/src/SharePointClientCredentials.Codeunit.al	62		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	05debe88ea056c95	BaseApp	Integration/Dataverse/CDSEnvironment.Codeunit.al	111		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	07040bb6a05e4557	BaseApp	System/SOAPWebServiceRequestMgt.Codeunit.al	70		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	086e9536f59886e6	BaseApp	System/AI/ImageAnalysis/ImageAnalysisManagement.Codeunit.al	86		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	09718d94f4a5fbb3	BaseApp	System/Workflow/RecordRestrictionMgt.Codeunit.al	186		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	09c280c329e9c335	BaseApp	Purchases/Vendor/VendorBankAccount.Table.al	199		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	0a7baf08ca61b803	BaseApp	System/SOAPWebServiceRequestMgt.Codeunit.al	175		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	0b0a38a166ec8228	BaseApp	eServices/EDocument/OCRServiceMgt.Codeunit.al	669		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	0b131bb7963b4b10	BaseApp	eServices/EDocument/DocExchServiceSetup.Table.al	169		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	0df72d1bb0b63856	ContosoCoffeeDemoDataset	DemoData/Foundation/TenantData/CreateWebServices.Codeunit.al	118		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	1223ee86a026e39f	FieldServiceIntegration	src/Tables/FSConnectionSetup.Table.al	626		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	138abefa6bb2aa42	Quality_Management	src/Integration/Assembly/QltyAsmGenRuleSGuide.Page.al	121		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	19dea4a02e6cd0fc	PEPPOL	src/Purchases/ExportPurchaseOrderPEPPOL30.Codeunit.al	319		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	1f6b215c5ae7bf10	Quality_Management	src/Integration/Manufacturing/QltyProdGenRuleSGuide.Page.al	220		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	334d37935cb6af1b	ContosoCoffeeDemoDataset	DemoData/Foundation/TenantData/CreateWebServices.Codeunit.al	117		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	39b7391f3d539c8f	PEPPOL	src/Purchases/ExportPurchaseOrderPEPPOL30.Codeunit.al	133		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	3aeb0572f44d9e6f	PEPPOL	src/Purchases/ExportPurchaseOrderPEPPOL30.Codeunit.al	368		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	3da7e75d4c007fd9	EDocument	src/Format/EDocTransferShptToXML.Codeunit.al	134		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	4fc04fb73b7cdc8b	ExpenseAgent	src/Integration/EAAgentDispatcher.Codeunit.al	352		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	58c19864d271284a	EDocument	src/Format/EDocShipmentExportToXml.Codeunit.al	155		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	6ee969ca450ae172	AMCBanking365Fundamentals	Tables/AMCBankingSetup.Table.al	59		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	737a2ba66d3bf39d	AMCBanking365Fundamentals	Pages/AMCBankAssistedSetup.Page.al	281		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	7a6a9314842ceee7	ContosoCoffeeDemoDataset	DemoData/Foundation/TenantData/CreateWebServices.Codeunit.al	871		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	896abf14fd656595	AMCBanking365Fundamentals	Pages/AMCBankAssistedSetup.Page.al	321		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d53-ignored-tryfunction-result	92e682b5b1ab2b3a	FieldServiceIntegration	src/Pages/FSConnectionSetupWizard.Page.al	645		FALSE	unused-try-is-ordinary-call	opus		ENG-993
+d54-publish-in-tryfunction-cone	00602ce7993f1540	BaseApp	eServices/EDocument/DocExchServiceMgt.Codeunit.al	572	44dd41c4b0c07cf6,85e398e34c672273,caf92c5c6baf7c89,68321e4deb2ce6e9,5ad98eb19d37c541,d97c0a8fbfdea118,8a2491c5f0f34863,27efb4b2bc9d4b20,37c79d6c49228a72,21c15b07e6ebdc6f,cc5e8d70517eaca3	FALSE	infeasible-path	opus		
+d54-publish-in-tryfunction-cone	0089f6e5c79caaf0	BaseApp	Integration/Dataverse/CDSIntegrationImpl.Codeunit.al	4730	97641175b0fe9781,4b20fbd4593a0f2e,a791572d927ea328,186a18282114e1b3,18738c8453b8bd11,ff09a73120961761,6a91c3de4a410ce0,8eadf407a6500477,a3c9ed4529d75998,62de37eaf5e24946,713d7426f364a0b4,9feda7ede947a44b,d00074cc471515b3,f39240cc26aef57e,660003b6484c312a,84c9636776bdca25,5007e851753a4f36,86886647981e88de,8f7acef5d417793f,75dee021e0e739a6,4755bd5a78918f9d,e249945eb79ee6a2,3e1e795f47de21fe,84f4aff10da516a0,a60738ecc4001fb4,2b84ac96c27aac85,9897ad0fa25fa1d5,a4a6d9423c390e6b,19cfeb41b8306a9f,bb1fc06cdeed7581,5dd1e181f89c22ca,c1ec171385ba3bdb,8789dbc81cf89e7e,77a8ec62355c3e59,2a984b3eecb9ee33,2a34763279ab6156,a5ee614e8786ea8e,d256f1003c15707a,36386d50d74ab64e,47a71e65132a6a62,834d1110cfbe3919,49701606137ca3e1,af8d1728633288c9,9e04701e53a02090,3a2376ef77c8e5e4,2dd87858cd132b62,364d4a12b673262c,c3e04dbfc2b13a9b,ff09e0ec53c44b0c,bcfe778c2473b42e,a3ed178b9081692d,e3d91b43030b10e9,ae059d5927340c03,b3d189e7ff6af717,703ba2d2c7913abb,c43bad3f355921b2,64758f1708a0cc0a,e83ca564e469b6c5,e2990ace223b7215,4600279bfc318904,3dda0e4db1dda564,f9753b35eb5f9cab,bd7454dea35324d6,4e7e1a42e850f516	FALSE	infeasible-path	opus		
+d54-publish-in-tryfunction-cone	00a2da4b73f4de65	BaseApp	Foundation/Reporting/CustomLayoutReporting.Codeunit.al	1287	e57e75fd587e48a0,acfac642088d459b,fde3a208342bea21,b1d17874971a2157,efb3d69fa1e27096,804c59b700c73810,f36d7880edbfbb65,fbef22642e8f94ac,4b00d36c8c8a24c7,a8a0d3b062b919e3,df6b8545e4580584,6936bdcf5194f8bb,5dceb5e62e3575a1,d0ee796f1f19c401,ed242bef2bbd4f4b,65dc79ff8f14e47d,413597f3afc57b3f,069b073ec225d7ff,647965529c8da135,edf2566408261331,534528e588bc2f20,4156b1b15fb7bfcc,669c7ea07631e791,24b7ac8b33ff0aee,c34fef2a470b1ae9,f684b96476883eac,3e7353020568d0c4,955c2de06cd1c248,0bd868d31166a63e,1f25efe28a03ae77,e9b81303680446ef,126d8064c6adb514,fe5e085132c8bfd0,097afa6bbd40f1c4,61832e100d52a1ad,a665892de74bfdc1,da6e8b75f45d31df,2f51fbc56045abcc,8187c0d3d7bc0571	FALSE	try-result-unused	opus		
+d54-publish-in-tryfunction-cone	022de65942042905	BaseApp	eServices/EDocument/DocumentServiceManagement.Codeunit.al	645	b662e36f7fa08279,463ad12c9ee9a358,39bf7d433521bcf7,252697b3569bad8f,a0d101a46429baa1,255251a5b2c19278,82b8f60e522bf620	FALSE	infeasible-path	opus		
+d54-publish-in-tryfunction-cone	0251415f149f8d85	BaseApp	Integration/D365Sales/CRMConnectionSetup.Page.al	688	8f5a32a19957c042,23f04144d1567ba3,49830d768e7fd700,a14c0d75493b02b4,bc47b4e0fcebc42b,4f9de8a082b12d1b,b19bc7180d4f5fc6,c2a20e50f117e684,4570dafa61d3adad,d3005d62e26c6c1c,f6c5bf54e3aad072,6ab9bbe63ddd446d,89274ccd615cd117,b1a0bdd09cf3494a,e2840fbbebe38665,91752f6eec4ec448,e7133ca6e03e863b,282e7e9e9b0e6ea0,b9b23d31dd4334bb,9f29faa0fcceef32,f34ebcf2d65e0590,8827cefa9eebdd55,e65b2276760016c6,ee6bb7a399dbe53e,cbdc573ced111bf0,6c3d5b23cd48f542,ed91bdbae0b2c002,c612258101a11c0e,e0f06a7a7acf707d,dff9b7a83ecac3c9,8e1853237f6edcb6,a57f4ec254530dc6,b3abd3b599438a8e,91ede2120c04f404,8dfc1282bb5a26d2,9ac32dfc2df74998,43671af1b5cc1285,3883fcbd963048cb,eeda334355afd078,6b50ddc71a394b0f,0b2c1ee310134a54,19df3b552276ecdc,fcf49666135e0e5c,fa52c5b5188dd8fe,142b0758ade3a5cc,a5d99fa69c252828,ee10ca04c81ec3f6,ddca39660033cf6d,5b21a48d2d88b4b0,7ce4a00320002fa1,b62c5459c9c8c499,9736d257f27c1653,460dac2bd0edee4f,5b99c3acaa3ef838,db6f21e2cd324764,3c01a6106d4fe03b,1c40d9b82c7db24a,4a22822d84eca98b,8be316289b3506d7,6e669de2bfea7c81,819ee3d1c73c63a1,487a916ad42686cd,39a424ea30479984,452fc0e5b00525a9	FALSE	inner-try-catches	opus		
+d54-publish-in-tryfunction-cone	02a08d744ddde854	BaseApp	Integration/D365Sales/CRMConnectionSetup.Page.al	688	8f5a32a19957c042,23f04144d1567ba3,49830d768e7fd700,a14c0d75493b02b4,bc47b4e0fcebc42b,4f9de8a082b12d1b,b19bc7180d4f5fc6,c2a20e50f117e684,4570dafa61d3adad,d3005d62e26c6c1c,f6c5bf54e3aad072,6ab9bbe63ddd446d,89274ccd615cd117,b1a0bdd09cf3494a,e2840fbbebe38665,91752f6eec4ec448,e7133ca6e03e863b,282e7e9e9b0e6ea0,b9b23d31dd4334bb,9f29faa0fcceef32,f34ebcf2d65e0590,8827cefa9eebdd55,e65b2276760016c6,ee6bb7a399dbe53e,cbdc573ced111bf0,6c3d5b23cd48f542,ed91bdbae0b2c002,c612258101a11c0e,e0f06a7a7acf707d,dff9b7a83ecac3c9,8e1853237f6edcb6,a57f4ec254530dc6,b3abd3b599438a8e,91ede2120c04f404,8dfc1282bb5a26d2,9ac32dfc2df74998,43671af1b5cc1285,3883fcbd963048cb,eeda334355afd078,6b50ddc71a394b0f,0b2c1ee310134a54,19df3b552276ecdc,fcf49666135e0e5c,fa52c5b5188dd8fe,142b0758ade3a5cc,a5d99fa69c252828,ee10ca04c81ec3f6,ddca39660033cf6d,5b21a48d2d88b4b0,7ce4a00320002fa1,b62c5459c9c8c499,9736d257f27c1653,460dac2bd0edee4f,5b99c3acaa3ef838,db6f21e2cd324764,3c01a6106d4fe03b,1c40d9b82c7db24a,4a22822d84eca98b,8be316289b3506d7,6e669de2bfea7c81,819ee3d1c73c63a1,487a916ad42686cd,39a424ea30479984,452fc0e5b00525a9	FALSE	inner-try-catches	opus		
+d54-publish-in-tryfunction-cone	02be76e4022e4e19	BaseApp	O365SyncManagement.Codeunit.al	47	b804ddb0e16adb2c,85cb02cfea41c050,330a356295752766,cf80ea5f06cc4359,3de31c40957cf7a6,1c7cfe2f2c0a2731,08d3c2cb17c269d8	FALSE	try-result-unused	opus		
+d54-publish-in-tryfunction-cone	02e2b2d5792f0565	BaseApp	Finance/Currency/CurrExchRateUpdateSetup.Table.al	281	99b24ea32696b4db,3e46b380704a742f,c96ef423eca929bc,3e8214555779a5ff,6ec96f3f546bf9d5,b1c831cf9ec1d1bd	FALSE	caller-surfaces-error	opus		
+d54-publish-in-tryfunction-cone	02f6a69f300a442a	BaseApp	eServices/EDocument/DocExchServiceMgt.Codeunit.al	572	44dd41c4b0c07cf6,85e398e34c672273,caf92c5c6baf7c89,68321e4deb2ce6e9,5ad98eb19d37c541,d97c0a8fbfdea118,8a2491c5f0f34863,27efb4b2bc9d4b20,37c79d6c49228a72,21c15b07e6ebdc6f,cc5e8d70517eaca3	FALSE	caller-surfaces-error	opus		
+d54-publish-in-tryfunction-cone	03cda635ae84b618	BaseApp	CRM/Contact/CustomWordTemplateFields.Codeunit.al	46	8dfd662a791bb85e,d5ad6819163f22b2	NOISE	failure-ignored-by-design	fable	TRUE opus	
+d54-publish-in-tryfunction-cone	03ec1840595d4b84	BaseApp	Integration/Dataverse/CDSIntegrationImpl.Codeunit.al	4730	97641175b0fe9781,4b20fbd4593a0f2e,a791572d927ea328,186a18282114e1b3,18738c8453b8bd11,ff09a73120961761,6a91c3de4a410ce0,8eadf407a6500477,a3c9ed4529d75998,62de37eaf5e24946,713d7426f364a0b4,9feda7ede947a44b,d00074cc471515b3,f39240cc26aef57e,660003b6484c312a,84c9636776bdca25,5007e851753a4f36,86886647981e88de,8f7acef5d417793f,75dee021e0e739a6,4755bd5a78918f9d,e249945eb79ee6a2,3e1e795f47de21fe,84f4aff10da516a0,a60738ecc4001fb4,2b84ac96c27aac85,9897ad0fa25fa1d5,a4a6d9423c390e6b,19cfeb41b8306a9f,bb1fc06cdeed7581,5dd1e181f89c22ca,c1ec171385ba3bdb,8789dbc81cf89e7e,77a8ec62355c3e59,2a984b3eecb9ee33,2a34763279ab6156,a5ee614e8786ea8e,d256f1003c15707a,36386d50d74ab64e,47a71e65132a6a62,834d1110cfbe3919,49701606137ca3e1,af8d1728633288c9,9e04701e53a02090,3a2376ef77c8e5e4,2dd87858cd132b62,364d4a12b673262c,c3e04dbfc2b13a9b,ff09e0ec53c44b0c,bcfe778c2473b42e,a3ed178b9081692d,e3d91b43030b10e9,ae059d5927340c03,b3d189e7ff6af717,703ba2d2c7913abb,c43bad3f355921b2,64758f1708a0cc0a,e83ca564e469b6c5,e2990ace223b7215,4600279bfc318904,3dda0e4db1dda564,f9753b35eb5f9cab,bd7454dea35324d6,4e7e1a42e850f516	FALSE	infeasible-path	opus		
+d54-publish-in-tryfunction-cone	0519c951d1bb71d6	BaseApp	Finance/Currency/CurrExchRateServiceCard.Page.al	259	92eb57b9cc84f33d,b765b2013d8b5be4,5334a766b14437b2,1e02c4bd2c1ef855,e9c7ac256aa0a47a,30c9fa65f6c0fb10,4579973e6f14a4a4,e05cadffb8612bd4	TRUE		opus		
+d54-publish-in-tryfunction-cone	0555fefb1aa0a667	BaseApp	eServices/EDocument/DocExchServiceMgt.Codeunit.al	572	44dd41c4b0c07cf6,85e398e34c672273,caf92c5c6baf7c89,68321e4deb2ce6e9,5ad98eb19d37c541,d97c0a8fbfdea118,8a2491c5f0f34863,27efb4b2bc9d4b20,37c79d6c49228a72,21c15b07e6ebdc6f,cc5e8d70517eaca3	FALSE	caller-surfaces-error	opus		
+d54-publish-in-tryfunction-cone	057e393bbb96b2b1	BaseApp	Foundation/Reporting/CustomLayoutReporting.Codeunit.al	1287	e57e75fd587e48a0,acfac642088d459b,fde3a208342bea21,b1d17874971a2157,efb3d69fa1e27096,804c59b700c73810,f36d7880edbfbb65,fbef22642e8f94ac,4b00d36c8c8a24c7,a8a0d3b062b919e3,df6b8545e4580584,6936bdcf5194f8bb,5dceb5e62e3575a1,d0ee796f1f19c401,ed242bef2bbd4f4b,65dc79ff8f14e47d,413597f3afc57b3f,069b073ec225d7ff,647965529c8da135,edf2566408261331,534528e588bc2f20,4156b1b15fb7bfcc,669c7ea07631e791,24b7ac8b33ff0aee,c34fef2a470b1ae9,f684b96476883eac,3e7353020568d0c4,955c2de06cd1c248,0bd868d31166a63e,1f25efe28a03ae77,e9b81303680446ef,126d8064c6adb514,fe5e085132c8bfd0,097afa6bbd40f1c4,61832e100d52a1ad,a665892de74bfdc1,da6e8b75f45d31df,2f51fbc56045abcc,8187c0d3d7bc0571	FALSE	try-result-unused	opus		
+d54-publish-in-tryfunction-cone	09c3bebbb22d6383	SystemApp	Security Groups/src/SecurityGroupImpl.Codeunit.al	327	3ec8c83d0baeda5b	FALSE	internal-event	opus		
+d54-publish-in-tryfunction-cone	1064dee41435921f	SystemApp	Extension Management/src/ExtensionMarketplace.Codeunit.al	220	23dce2778bbb3978,6835b4a0da1283f1,387f42b2324723a1,2d01d5afdd3185ee,9327060e7281aa78	UNSURE	unsure-runmodal	opus		
+d54-publish-in-tryfunction-cone	14099dce7c695e0d	SystemApp	Security Groups/src/SecurityGroupImpl.Codeunit.al	420	af0501233c9b3d9b	FALSE	internal-event	opus		
+d54-publish-in-tryfunction-cone	21d6dcc68811713c	Sustainability	src/ExciseTax/SustExciseJnlCheck.Codeunit.al	89	733f764e993a25b9	FALSE	caller-surfaces-error	opus		
+d54-publish-in-tryfunction-cone	3db89dbbd59e7624	Sustainability	src/ExciseTax/SustExciseJnlCheck.Codeunit.al	89	733f764e993a25b9	FALSE	caller-surfaces-error	opus		
+d54-publish-in-tryfunction-cone	428eabd1ba18af0b	Sustainability	src/Posting/SustainabilityJnlCheck.Codeunit.al	74	441fd96cf2b3d473	FALSE	caller-surfaces-error	opus		
+d54-publish-in-tryfunction-cone	4ef3e863c022bad3	Quality_Management	src/Configuration/Result/QltyResultEvaluation.Codeunit.al	166	9896eda90dcc65e3,f4996328ae0549ec,c9e0bdb42289767b,a49b3884a251caa5,dff02667233c6ffc,ae9c52e338077bf5,9678be7940e7adef,e847752f12765d79,d4d68792070109f7	TRUE		opus		
+d54-publish-in-tryfunction-cone	4f6ab6a06893a974	Quality_Management	src/Configuration/Result/QltyResultEvaluation.Codeunit.al	166	9896eda90dcc65e3,f4996328ae0549ec,c9e0bdb42289767b,a49b3884a251caa5,dff02667233c6ffc,ae9c52e338077bf5,9678be7940e7adef,e847752f12765d79,d4d68792070109f7	TRUE		opus		
+d54-publish-in-tryfunction-cone	5d6d357de3661081	Quality_Management	src/Configuration/Result/QltyResultEvaluation.Codeunit.al	166	9896eda90dcc65e3,f4996328ae0549ec,c9e0bdb42289767b,a49b3884a251caa5,dff02667233c6ffc,ae9c52e338077bf5,9678be7940e7adef,e847752f12765d79,d4d68792070109f7	TRUE		opus		
+d54-publish-in-tryfunction-cone	7c7f3aeaad8a51a0	MasterDataManagement	src/pages/MasterDataManagementSetup.Page.al	246		FALSE	caller-surfaces-error	opus		
+d54-publish-in-tryfunction-cone	baf5eed0cce33836	EDocument	src/Processing/Import/Purchase/History/EDocHistLineDataLoader.Codeunit.al	63		NOISE	documented-best-effort	opus		
+d54-publish-in-tryfunction-cone	df2786c65668cbb9	HybridBaseDeployment	src/codeunits/NotificationHandler.Codeunit.al	351		TRUE		opus		
+d54-publish-in-tryfunction-cone	e877014fafb26a68	MasterDataManagement	src/pages/MasterDataManagementSetup.Page.al	246		FALSE	caller-surfaces-error	opus		
+d54-publish-in-tryfunction-cone	ebcaf286e4cf63a5	Subscription_Billing	Contract Renewal/Pages/ContractRenewalSelection.Page.al	370		FALSE	caller-surfaces-error	opus		
+d54-publish-in-tryfunction-cone	ed5247f88256c98d	EDocument	src/Processing/AI/Tools/EDocGLAccountMatching.Codeunit.al	90		TRUE		opus		
+d54-publish-in-tryfunction-cone	f7681c17aba9be70	FieldServiceIntegration	src/Pages/FSConnectionSetup.Page.al	447		NOISE	documented-best-effort	opus		
+d55-event-publish-in-loop	001d36c208ba2161	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	1520		FALSE	one-shot-guard	opus		
+d55-event-publish-in-loop	002aedc05e3b9ae1	BaseApp	Sales/Document/SalesLine.Table.al	7360		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	002fd36f5cd5ccac	BaseApp	Purchases/Posting/PurchPost.Codeunit.al	4848		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	0032eb99ffe05177	BaseApp	Finance/GeneralLedger/Journal/GenJournalLine.Table.al	8408		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	003713442e699f8d	BaseApp	Service/Archive/ServiceDocumentArchiveMgmt.Codeunit.al	442		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	0049656b6917cd92	BaseApp	Assembly/Document/AssemblyLineManagement.Codeunit.al	822		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	005129906971cfa0	BaseApp	Finance/ReceivablesPayables/GenJnlApply.Codeunit.al	623		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	005a827c143ff5b8	BaseApp	Purchases/Payables/SuggestVendorPayments.Report.al	825		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	0061fe0ee03f8e3e	BaseApp	Sales/History/SalesShipmentLine.Table.al	1252		TRUE		opus		
+d55-event-publish-in-loop	00780ef00813a87a	BaseApp	Inventory/Tracking/InventoryProfileOffsetting.Codeunit.al	276		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	0380f8c19018cf33	Quality_Management	src/Integration/Inventory/Tracking/QltyTrackingIntegration.Codeunit.al	300		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	07d30c7ec9a695ba	MasterDataManagement	src/codeunits/MasterDataManagement.Codeunit.al	2347		NOISE	small-loop	opus		
+d55-event-publish-in-loop	08b42c9e5bcc46dd	Subscription_Billing	Billing/Codeunits/SalesDocuments.Codeunit.al	636		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	0df5b9ee081fa5e8	SystemApp	Email/src/Scenario/EmailScenarioImpl.Codeunit.al	249		NOISE	small-loop	opus		
+d55-event-publish-in-loop	0e8290bf5d32e061	EDocument	src/Processing/AI/Tools/EDocHistoricalMatching.Codeunit.al	70		FALSE	internal-publisher	opus		
+d55-event-publish-in-loop	0fd32147fdf1f477	Subscription_Billing	Contract Renewal/Pages/ContractRenewalSelection.Page.al	454		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	119a06848b29ca6c	INTaxEngine	TaxEngine-PostingHandler/src/PostingManagement/codeunit/TaxDocumentGLPosting.Codeunit.al	417		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	134b1ed7b295cfcf	EDocument	src/Processing/AI/Tools/EDocGLAccountMatching.Codeunit.al	78		FALSE	internal-publisher	opus		
+d55-event-publish-in-loop	14d4077fc0da4bdf	EDocument	src/Processing/EDocumentCreatePurchDoc.Codeunit.al	137		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	1646180cfe7b0b2d	SystemApp	Word Templates/src/WordTemplateImpl.Codeunit.al	1237		NOISE	small-loop	opus		
+d55-event-publish-in-loop	1671cdea095cbca7	INTaxEngine	TaxEngine-PostingHandler/src/PostingManagement/codeunit/TaxDocumentGLPosting.Codeunit.al	387		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	1891f2599131b20d	Intrastat	src/Processing/IntrastatReportManagement.Codeunit.al	476		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	1bb813d5773aae8e	MasterDataManagement	src/codeunits/IntegrationMasterDataSynch.Codeunit.al	450		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	1d27848b10ea1434	Shopify	src/Order handling/Codeunits/ShpfyProcessOrder.Codeunit.al	350		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	22d680978b22574e	MasterDataManagement	src/codeunits/MasterDataManagement.Codeunit.al	1029		NOISE	small-loop	opus		
+d55-event-publish-in-loop	24e666f2c0209193	Subcontracting	src/Purchase/SubcCalculateSubcontracts.Report.al	307		NOISE	per-row-hook	opus		
+d55-event-publish-in-loop	25bd5211c9074749	ContosoCoffeeDemoDataset	DemoTool/ContosoDemoTool.Codeunit.al	205		NOISE	small-loop	opus		
+d55-event-publish-in-loop	33a07ef17404d634	Subscription_Billing	Usage Based Billing/Tables/UsageDataImport.Table.al	272		NOISE	small-loop	opus		
+d55-event-publish-in-loop	33e5e2633d71eb4f	HybridBC14	src/Orchestration/BC14MigrationRunner.codeunit.al	457		NOISE	small-loop	opus		
+d55-event-publish-in-loop	3ab2fd469f60f186	Quality_Management	src/Utilities/QltyExpressionMgmt.Codeunit.al	571		NOISE	small-loop	opus		
+d56-clone-before-write-in-loop	0331a2ae02432a55	BaseApp	System/API/Webhooks/APIWebhookNotificationMgt.Codeunit.al	727		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	06c59710035c26f3	BaseApp	OtherCapabilities/Upgrade/UpgradeBaseApp.Codeunit.al	1622		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	093ec24dca61e159	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	1891		FALSE	temp-cursor-param	opus		
+d56-clone-before-write-in-loop	0a3042aaed66b913	BaseApp	Finance/GeneralLedger/Setup/GenProductPostingGroup.Table.al	75		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	0e6286e4c3501eb9	BaseApp	Finance/Dimension/DimensionValue.Table.al	441		UNSURE	cost-unmeasured-walked-key	opus		
+d56-clone-before-write-in-loop	0f0e91c2e8dfc10b	BaseApp	Service/Resources/ResourceSkillMgt.Codeunit.al	675		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	0f59369b678a5d1a	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	6045		UNSURE	cost-unmeasured-copy-has-a-job	opus		
+d56-clone-before-write-in-loop	1308d9f3a8fe68d6	BaseApp	Bank/Check/Check.Report.al	612		UNSURE	cost-unmeasured-walked-key	opus		
+d56-clone-before-write-in-loop	160166dca9fca7b6	BaseApp	Inventory/Tracking/ReservationManagement.Codeunit.al	2192		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	183fd63903170eb4	BaseApp	Inventory/Tracking/MatchedOrderLineMgmt.Codeunit.al	513		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	1c7f6fba204ccf2a	BaseApp	System/API/Upgrade/APIDataUpgrade.Codeunit.al	647		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	1d46ca05c1cf6166	BaseApp	Inventory/Tracking/MatchedOrderLineMgmt.Codeunit.al	674		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	1dfef1d019031c32	WithholdingTax	src/Purchase/Transaction/WithholdingTaxMgmt.Codeunit.al	3716		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	21188439f0df9e43	BaseApp	Inventory/Tracking/ReservationManagement.Codeunit.al	1704		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	282b54b7cc7017bf	BaseApp	Service/Document/ServAllocationManagement.Codeunit.al	313		UNSURE	cost-unmeasured-walked-key	opus		
+d56-clone-before-write-in-loop	2a016d2988c0a0d3	BaseApp	Inventory/Planning/PlngComponentReserve.Codeunit.al	235		UNSURE	cost-unmeasured-walked-key	opus		
+d56-clone-before-write-in-loop	36b7b26b55bd7106	BaseApp	OtherCapabilities/Approvals/ApprovalsMgmt.Codeunit.al	707		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	38ae7e9aba5796bd	WithholdingTax	src/Purchase/Transaction/WithholdingTaxMgmt.Codeunit.al	4237		UNSURE	cost-unmeasured-copy-has-a-job	opus		
+d56-clone-before-write-in-loop	38c1dc8e1e9e556f	BaseApp	Finance/GeneralLedger/Ledger/DateCompressGeneralLedger.Report.al	512		UNSURE	cost-unmeasured-copy-has-a-job	opus		
+d56-clone-before-write-in-loop	3ae45cd361e555eb	BaseApp	Pricing/PriceList/PriceHelperV15.Codeunit.al	228		FALSE	copy-re-keyed	opus		
+d56-clone-before-write-in-loop	46b79f2ffa29e4c5	BaseApp	Finance/Dimension/DimensionValue.Table.al	586		UNSURE	cost-unmeasured-walked-key	opus		
+d56-clone-before-write-in-loop	4bbdda91c7566483	BaseApp	Inventory/Setup/CloseInventoryPeriod.Codeunit.al	135		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	4bd43f815ca1c3a6	BaseApp	Service/Resources/ResourceSkillMgt.Codeunit.al	497		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	538a0bd8e9be3b66	BaseApp	System/API/Upgrade/APIDataUpgrade.Codeunit.al	690		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	5a06b210f63e098c	BaseApp	Finance/GeneralLedger/Setup/GenBusinessPostingGroup.Table.al	68		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	6412b3a184e390f4	Subscription_Billing	Usage Based Billing/Tables/UsageDataImport.Table.al	268		UNSURE	cost-unmeasured-copy-has-a-job	opus		
+d56-clone-before-write-in-loop	69f0a2d61f11c903	BaseApp	OtherCapabilities/Approvals/ApprovalsMgmt.Codeunit.al	654		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	8d3876da185fba1d	WithholdingTax	src/Purchase/Transaction/WithholdingTaxMgmt.Codeunit.al	4528		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	93d6973daee443d4	Subscription_Billing	Usage Based Billing/Codeunits/UsageBasedBillingMgmt.Codeunit.al	55		UNSURE	cost-unmeasured	opus		
+d56-clone-before-write-in-loop	b9039baaab3def10	Subscription_Billing	Customer Contracts/Codeunits/ExtendSubContractMgt.Codeunit.al	60		UNSURE	cost-unmeasured	opus		
+d58-query-filter-after-open	0d89640a4c43bfcc	SystemApp	Azure AD Plan/src/User Details/PlanUserDetails.Codeunit.al	42		FALSE	reopened-before-read	opus		
+d58-query-filter-after-open	405b73b9b6145fb8	BaseApp	Sales/Document/SalesOrder.Page.al	2944		FALSE	reopened-before-read	opus		
+d58-query-filter-after-open	44cbcb5ebfda74ea	BaseApp	Purchases/Document/PurchaseOrder.Page.al	2688		FALSE	reopened-before-read	opus		
+d58-query-filter-after-open	52d61dedbff1f1ca	BaseApp	Inventory/Availability/ItemAvailbyLotNoLines.Page.al	295		FALSE	reopened-in-callee	opus		
+d58-query-filter-after-open	5d60d2741a8be269	BaseApp	Inventory/Availability/ItemAvailbyLotNoLines.Page.al	298		FALSE	reopened-in-callee	opus		
+d58-query-filter-after-open	870e6621d16e9cb6	BaseApp	Inventory/Availability/ItemAvailbyLotNoLines.Page.al	294		FALSE	reopened-in-callee	opus		
+d58-query-filter-after-open	8a822fedea52431a	SAF_T	src/ExportEngineSAFT/GenerateFileSAFT.Codeunit.al	885		FALSE	cleared-before-filter	opus		
+d58-query-filter-after-open	b21951a6db1b626e	BaseApp	Sales/Document/SalesOrder.Page.al	2945		FALSE	reopened-before-read	opus		
+d58-query-filter-after-open	b4019e39f183b016	BaseApp	Purchases/Document/PurchaseOrder.Page.al	2686		FALSE	reopened-before-read	opus		
+d58-query-filter-after-open	c53730375695056a	BaseApp	Purchases/Document/PurchaseOrder.Page.al	2687		FALSE	reopened-before-read	opus		
+d58-query-filter-after-open	c87b49dd4c04fbbf	SystemApp	Azure AD Plan/src/User Details/PlanUserDetails.Codeunit.al	39		FALSE	reopened-before-read	opus		
+d58-query-filter-after-open	d912a2d5f5df8f27	BaseApp	Inventory/Availability/ItemAvailbyLotNoLines.Page.al	293		FALSE	reopened-in-callee	opus		
+d58-query-filter-after-open	e56374d364e2cd11	BaseApp	Inventory/Availability/ItemAvailbyLotNoLines.Page.al	297		FALSE	reopened-in-callee	opus		
+d58-query-filter-after-open	fa4ebcf24cb31fda	BaseApp	Inventory/Availability/ItemAvailbyLotNoLines.Page.al	296		FALSE	reopened-in-callee	opus		
+d59-integrationevent-var-boolean-guard	0043cd64622626a0	BaseApp	Assembly/Document/AssemblyLineManagement.Codeunit.al	1130		FALSE	ui-only	opus		
+d59-integrationevent-var-boolean-guard	008bae7795cc0206	BaseApp	Manufacturing/Document/ProdOrderLine.Table.al	2128		FALSE	data-check	opus		
+d59-integrationevent-var-boolean-guard	0111de6cea6e91aa	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	6661		FALSE	ui-only	opus		
+d59-integrationevent-var-boolean-guard	01a2c745bec1f0a6	BaseApp	Purchases/Document/PurchaseHeader.Table.al	8637		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	01bc7a28fd2d557e	BaseApp	Sales/FinanceCharge/FinanceChargeMemoLine.Table.al	1159		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	0429e12f942b6406	BaseApp	Warehouse/Document/WhsePostReceipt.Codeunit.al	2095		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	04604855406c5447	BaseApp	CRM/Contact/Contact.Table.al	3989	f96d243e0a01025e,7cdf244008ad3bbc,79f39bbc94a6e957,761faf56c6e4c3eb	FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	0463d561b9d77871	BaseApp	Bank/Reconciliation/MatchBankPayments.Codeunit.al	2819		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	05fb16ec124aa8b1	BaseApp	Warehouse/Request/GetSourceDocuments.Report.al	956		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	0620f263ac02a340	BaseApp	FixedAssets/Depreciation/CalculateNormalDepreciation.Codeunit.al	1052		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	070908f2ec5c1e5f	BaseApp	Inventory/Posting/ItemJnlPostLine.Codeunit.al	6598		FALSE	data-check	opus		
+d59-integrationevent-var-boolean-guard	0a535dcfcbc6d919	BaseApp	Utilities/GLNCalculator.Codeunit.al	51		FALSE	handled-result	opus		
+d59-integrationevent-var-boolean-guard	0c23790b3fe971d1	BaseApp	Inventory/Counting/Document/PhysInvtOrderLine.Table.al	1231		FALSE	data-check	opus		
+d59-integrationevent-var-boolean-guard	1013716d389a8102	HybridGP	src/Migration/Support/HelperFunctions.codeunit.al	2458		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	1318ac146899af7f	HybridSL	src/Migration/Support/SLHelperFunctions.Codeunit.al	1349		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	1404ea9743b02f0f	HybridSL	src/Migration/Support/SLHelperFunctions.Codeunit.al	1344		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	2def9465aafc71d1	SystemApp	Upgrade Tags/src/UpgradeTag.Codeunit.al	204		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	2e5bd108933264f5	HybridBC14	src/Setup/BC14MigrationSetup.Codeunit.al	118		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	45e42ca62c41487a	SystemApp	Permission Sets/src/xmlports/ImportPermissionSets.xmlport.al	445		TRUE		opus		
+d59-integrationevent-var-boolean-guard	4a75ba6b0d11afe1	HybridSL	src/Migration/Support/SLHelperFunctions.Codeunit.al	1339		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	52ca85cda6a39631	HybridGP	src/Migration/Support/HelperFunctions.codeunit.al	2448		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	551a515f5a1c88fc	HybridGP	src/Migration/Support/HelperFunctions.codeunit.al	2468		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	57a233586cb9b7b1	HybridBC14	src/Orchestration/BC14MigrationRunner.codeunit.al	906		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	682a675c06dc51d9	SystemApp	Guided Experience/src/Checklist Banner/ChecklistBanner.Codeunit.al	41		FALSE	ui-only	opus		
+d59-integrationevent-var-boolean-guard	79e3ba2c3dbc9d39	Subscription_Billing	Billing/Codeunits/BillingProposal.Codeunit.al	1157		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	7fa31270468fc6f6	HybridBC14	src/Orchestration/BC14MigrationRunner.codeunit.al	882		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	d7194ac0b0741828	HybridBaseDeployment	src/pages/HybridCloudSetupWizard.Page.al	992		FALSE	ui-only	opus		
+d59-integrationevent-var-boolean-guard	d965d1f38df9c835	HybridBaseDeployment	src/pages/MigrationUserMapping.Page.al	269		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	dcf365147b2e798e	Subscription_Billing	Import/Reports/CrServCommAndContrL.Report.al	84		FALSE	process-step	opus		
+d59-integrationevent-var-boolean-guard	f49c9b3eaa28b6b2	Shopify	src/Order Return Refund Processing/Codeunits/ShpfyRefundProcessEvents.Codeunit.al	77		FALSE	process-step	opus		
+d60-upgrade-loop-should-be-datatransfer	0747895502e06b29	Subscription_Billing	Base/Codeunits/UpgradeSubscriptionBilling.Codeunit.al	125		TRUE		opus		
+d60-upgrade-loop-should-be-datatransfer	3ddcae9035782bd5	Shopify	src/Base/Codeunits/ShpfyUpgradeMgt.Codeunit.al	353		NOISE	setup-table	opus		
+d60-upgrade-loop-should-be-datatransfer	3e88f850408b4ea7	BaseApp	OtherCapabilities/Upgrade/UpgradeBaseApp.Codeunit.al	685		FALSE	expression-value	opus		
+d60-upgrade-loop-should-be-datatransfer	41cfcc975c80e420	ServiceDeclaration	src/Setup/ServiceDeclarationUpgrade.Codeunit.al	36		TRUE		opus		
+d60-upgrade-loop-should-be-datatransfer	9fc83cab1d287ee5	BaseApp	OtherCapabilities/Upgrade/UpgradeBaseApp.Codeunit.al	2715		NOISE	setup-table	opus		
+d60-upgrade-loop-should-be-datatransfer	c3a41c5e6180045e	Shopify	src/Base/Codeunits/ShpfyUpgradeMgt.Codeunit.al	308		NOISE	setup-table	opus		
+d60-upgrade-loop-should-be-datatransfer	c807af7cfa1024d5	BaseApp	Manufacturing/Upgrade/MfgUpgradeBaseApp.Codeunit.al	209		NOISE	setup-table	opus		
+d60-upgrade-loop-should-be-datatransfer	cc9faa67a2aa8ab4	BaseApp	OtherCapabilities/Upgrade/UpgradeBaseApp.Codeunit.al	2880		TRUE		opus		
+d60-upgrade-loop-should-be-datatransfer	d849e38d3e388685	Subscription_Billing	Base/Codeunits/UpgradeSubscriptionBilling.Codeunit.al	148		TRUE		opus		
+d60-upgrade-loop-should-be-datatransfer	dd390395928b0c44	Shopify	src/Base/Codeunits/ShpfyUpgradeMgt.Codeunit.al	325		NOISE	setup-table	opus		
+d60-upgrade-loop-should-be-datatransfer	f6098ecd52b724c5	BaseApp	OtherCapabilities/Upgrade/UpgradeBaseApp.Codeunit.al	2872		TRUE		opus		
+d60-upgrade-loop-should-be-datatransfer	fafad54fdf9a5ad7	SalesOrderAgent	src/Integration/SOAUpgrade.Codeunit.al	169		NOISE	setup-table	opus		
+d7-recursive-event-expansion	0d2fccc90f5ef12d	BaseApp	Integration/SynchEngine/IntRecUncoupleInvoke.Codeunit.al	13		FALSE	recursion-is-bounded	opus		
+d7-recursive-event-expansion	0e12baae9f85f5db	BaseApp	Purchases/Posting/PurchPostInvoice.Codeunit.al	623		UNSURE	giant-scc	opus		
+d7-recursive-event-expansion	322afb226fd0b1bb	BaseApp	Inventory/BOM/Tree/CalculateBOMTree.Codeunit.al	253		FALSE	recursion-is-bounded	opus		
+d7-recursive-event-expansion	3e45cf0d99d7da9d	BaseApp	Inventory/Journal/ItemJournalLine.Table.al	588		FALSE	recursion-is-bounded	opus		
+d7-recursive-event-expansion	6781063596092066	BaseApp	Warehouse/Activity/CreateInventoryPickMovement.Codeunit.al	2748		FALSE	recursion-is-bounded	opus		
+d7-recursive-event-expansion	7442b9d8b59bdab8	INTaxEngine	TaxEngine-UseCaseBuilder/src/UseCase/codeunit/UseCaseSerialization.Codeunit.al	118		NOISE	recursion-over-data-tree	opus		
+d7-recursive-event-expansion	8887b3e3acb3272b	BaseApp	Inventory/Requisition/RequisitionLine.Table.al	1671		FALSE	recursion-is-bounded	opus		
+d7-recursive-event-expansion	965cd38c8ccc223d	INTaxEngine	TaxEngine-Core/src/Core/Codeunit/ScriptSymbolStore.Codeunit.al	334		NOISE	recursion-over-data-tree	opus		
+d7-recursive-event-expansion	a2390fcffcf2a2ad	BaseApp	Manufacturing/Routing/PlanningRoutingManagement.Codeunit.al	474		FALSE	recursion-is-bounded	opus		
+d7-recursive-event-expansion	cd5db2db1500277d	BaseApp	Integration/D365Sales/CRMSetupDefaults.Codeunit.al	52		UNSURE	giant-scc	opus		
+d7-recursive-event-expansion	cdf70cfcf189868b	INTaxEngine	TaxEngine-Core/src/Core/Codeunit/ScriptSymbolStore.Codeunit.al	549		NOISE	recursion-over-data-tree	opus		
+d7-recursive-event-expansion	f3e12d453a34d09f	BaseApp	Integration/D365Sales/CRMSynchHelper.Codeunit.al	672		UNSURE	giant-scc	opus		
+d9-transaction-span-summary	000a79714fcadf8a	BaseApp	Purchases/Document/PurchaseHeader.Table.al	7914		FALSE	count-inflated	opus		
+d9-transaction-span-summary	002e6bd34fad97a0	BaseApp	LogInManagement.Codeunit.al	229		NOISE	incomplete-coverage-gate	opus		
+d9-transaction-span-summary	0039c56ca58280f1	BaseApp	Warehouse/Request/WhseSourceCreateDocument.Report.al	657	621f0d473af4bcf8	FALSE	count-inflated	opus		
+d9-transaction-span-summary	00d09fad284f31b3	Subscription_Billing	Service Objects/Codeunits/UpdateSubLinesTermDates.Codeunit.al	15		NOISE	short-intended-span	opus		
+d9-transaction-span-summary	010edcc48d0553f0	EDocument	src/Processing/Import/PrepareDraft/EDocPreparePurchDraft.Codeunit.al	252	f7b57b2b8215559c,c405de2a441b858b	FALSE	count-inflated	opus		
+d9-transaction-span-summary	014534ffd556cb7d	BaseApp	Integration/D365Sales/CRMConnectionSetup.Table.al	1165		FALSE	count-inflated	opus		
+d9-transaction-span-summary	01475941ae28b5cb	BaseApp	Warehouse/Ledger/DeleteEmptyWhseRegisters.Report.al	23		FALSE	count-inflated	opus		
+d9-transaction-span-summary	014e8500b575d322	BaseApp	Inventory/Item/Picture/ItemFromPicture.Codeunit.al	141		FALSE	count-inflated	opus		
+d9-transaction-span-summary	014ee28bd576344b	SalesOrderAgent	src/Integration/SOAImpl.Codeunit.al	32		NOISE	short-intended-span	opus		
+d9-transaction-span-summary	0174febd7a6ac490	BaseApp	Integration/D365Sales/CRMStatisticsJob.Codeunit.al	152		FALSE	count-inflated	opus		
+d9-transaction-span-summary	01ed7cc091fdcff3	Sustainability	src/CRM/SustSetupDefaults.Codeunit.al	707		NOISE	short-intended-span	opus		
+d9-transaction-span-summary	01f388eda959e9f8	BaseApp	Sales/Reminder/Automation/Actions/IssueReminders/IssueReminderActionJob.Codeunit.al	54	396d32202fbb7d7a	FALSE	count-inflated	opus		
+d9-transaction-span-summary	01ffbd73eaee96f4	HybridBaseDeployment	src/pages/MigrationUserMapping.Page.al	163		FALSE	count-inflated	opus		
+d9-transaction-span-summary	0200fb901cfcba6e	BaseApp	Sales/Posting/SalesPost.Codeunit.al	2400		FALSE	count-inflated	opus		
+d9-transaction-span-summary	02916e97a8ce9205	BaseApp	Warehouse/Request/CreateInvtPutawayPickMvmt.Report.al	28		FALSE	count-inflated	opus		
+d9-transaction-span-summary	037d7f390e6115ab	HybridGP	src/codeunits/GPCloudMigration.codeunit.al	113		FALSE	count-inflated	opus		
+d9-transaction-span-summary	04b8d2e891015910	EDocument	src/Processing/Message/EDocMessageMgt.Codeunit.al	185	e479091b8fa8ca7a,e794a1efbc877268,4c77a4440e521f3f	NOISE	short-intended-span	opus		
+d9-transaction-span-summary	04ef8a3284dcd44f	ExpenseAgent	src/ExpenseReport/Tables/ExpenseReportHeader.Table.al	960		NOISE	short-intended-span	opus		
+d9-transaction-span-summary	055d2d0e82ff48c2	EDocument	src/Integration/EDocIntegrationManagement.Codeunit.al	486		FALSE	count-inflated	opus		
+d9-transaction-span-summary	06368227011a2b2b	AMCBanking365Fundamentals	Codeunits/AMCBankServiceRequestMgt.Codeunit.al	327		FALSE	count-inflated	opus		
+d9-transaction-span-summary	065d3f3e8476315b	SystemApp	Satisfaction Survey/src/SatisfactionSurveyImpl.Codeunit.al	576		NOISE	short-intended-span	opus		
+d9-transaction-span-summary	073197d39d4d17f2	AMCBanking365Fundamentals	Codeunits/AMCBankingMgt.Codeunit.al	173		FALSE	count-inflated	opus		
+d9-transaction-span-summary	07a262144b63159a	HybridBaseDeployment	src/codeunits/HybridCloudManagement.Codeunit.al	321		NOISE	short-intended-span	opus		
+d9-transaction-span-summary	086f47ca8bcb60e6	HybridBaseDeployment	src/pages/PostMigrationChecklist.Page.al	259	2e41ea8924942a7a,1f5910c8d3b5672e,9a0cf59290b7324a,d5c5cd93d87eb155	NOISE	short-intended-span	opus		
+d9-transaction-span-summary	092ebc9be9599458	SystemApp	Azure AD Plan/src/AzureADPlanImpl.Codeunit.al	427		NOISE	short-intended-span	opus		
+d9-transaction-span-summary	0aabac18875d1d42	SystemApp	Guided Experience/src/App Setup/AppSetupList.Page.al	126		NOISE	incomplete-coverage-gate	opus		
+d9-transaction-span-summary	0ac70ebde44a8033	HybridSL	src/Migration/History/SLPopulateHistTables.Codeunit.al	61		NOISE	short-intended-span	opus		
+d9-transaction-span-summary	0afa01d07dc88bdb	ExpenseAgent	src/Integration/EAAgentDispatcher.Codeunit.al	514		FALSE	count-inflated	opus		
+d9-transaction-span-summary	0cca331ac8c5e60b	HybridBC14	src/Orchestration/BC14HistoricalTaskWorker.codeunit.al	20	6be593823e2d06ad	FALSE	count-inflated	opus		
+d9-transaction-span-summary	0cd91f95e6ba76b4	HybridBC14	src/Orchestration/BC14CompanyUpgradeTask.codeunit.al	30	1b0c6804830b0cb1,755b3e4e51f4fd80	FALSE	count-inflated	opus		

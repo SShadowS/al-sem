@@ -176,3 +176,5 @@ mod suspend_log;
 mod target_heal;
 #[cfg(target_os = "linux")]
 mod timed_host;
+#[cfg(unix)]
+mod verdict_check;
