@@ -21,6 +21,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole gate ran again. What the answers must say has not changed, and a wrong answer is not asked
   for again.
 
+### Changed (ENG-1023: no check reports above `medium` until half of its findings are useful)
+
+- **If your build runs `alsem analyze --fail-on high` or `--fail-on critical`, read this first.** Only
+  `d2-event-fanout-in-loop` still reports `high`, and nothing reports `critical`. Such a build now
+  passes on every other finding: use `--fail-on medium`. The run says so itself, on stderr and in
+  every report but the terminal's, and names the checks in it that can reach the level.
+  `--min-severity` says the same.
+- Every other check of `alsem analyze` reports at most `medium`, by the owner's decision after an
+  independent judging of findings on Microsoft's open code: a `high` finding was hardly more often
+  useful than any other. In SARIF these findings go from `error` to `warning`, so a code-scanning rule
+  that blocks on `error` no longer stops on them. The PR summary lists ten findings per level, so more
+  of these now fall under "more" there.
+- The operations that a `d1-db-op-in-loop` finding lists in JSON (ENG-398) stop at `medium` as well. The
+  worst is still first.
+- `alsem policy check` and `alsem diff` keep their severities, and no fingerprint changes.
+- The terminal and HTML reports no longer print a finding's confidence (`confirmed`, `likely`, `possible`):
+  the same judging showed that it does not tell useful findings from useless ones. What the analysis could
+  not see is still printed when it has a reason with a name, now as `coverage: partial — capped by: …`,
+  the PR summary's words. A few findings have none, such as one behind a search that stopped at its limit
+  (ENG-1062). JSON keeps `confidence` unchanged, so a program that reads it needs no change; SARIF never
+  had it.
+
 ### Security (TLS-476: the nightly's files are checked again around the tag move)
 
 - `scripts/nightly-publish` checked the uploaded files once, so a file replaced after that check

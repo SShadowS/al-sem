@@ -11,7 +11,7 @@
       "rootCauseKey": "d35/11111111-0000-0000-0000-00000000d350:Codeunit:51100#efdfd5305f3740f85650f1d429eb33b8150f1c17402c8d89f568453390c1e050",
       "title": "Commit reachable from event subscriber (via callee)",
       "rootCause": "OnAfterValidateTransitive is an event subscriber that transitively reaches Commit through its callees — the publisher cannot roll back the committed state if its work later fails.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "possible",
         "evidence": []
@@ -99,7 +99,7 @@
       "rootCauseKey": "d35/11111111-0000-0000-0000-00000000d350:Codeunit:51100#70651530caee0c1d7a5bff0fa6da803446a7a10092730ec1ad3d142da9620c7f",
       "title": "Commit reachable from event subscriber",
       "rootCause": "OnAfterPostDirect is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

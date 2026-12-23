@@ -367,8 +367,8 @@ page 50802 "G18 Worklist"
         f.root_cause
     );
     assert_eq!(
-        f.severity, "high",
-        "write at loop depth 1 stays high. rootCause: {}",
+        f.severity, "medium",
+        "write at loop depth 1 stays at the most d1 reports (ENG-1023). rootCause: {}",
         f.root_cause
     );
     assert!(
@@ -383,7 +383,7 @@ page 50802 "G18 Worklist"
 // --- (c) CONTROL: vanilla transitive in-loop finding unaffected -------------
 
 /// The plain G-1/G-4 shape — a codeunit loop calling a leaf that inserts. Must
-/// keep firing at `high` (the guard must never suppress a genuine transitive
+/// keep firing at `medium` (the guard must never suppress a genuine transitive
 /// finding outside the colliding-trigger shape).
 #[test]
 fn vanilla_transitive_inloop_finding_still_fires() {
@@ -421,7 +421,7 @@ codeunit 50801 "G18 Vanilla"
         "rootCause: {}",
         findings[0].root_cause
     );
-    assert_eq!(findings[0].severity, "high");
+    assert_eq!(findings[0].severity, "medium");
 }
 
 // --- (d) STATED COLLISION: the guard's reject direction ---------------------

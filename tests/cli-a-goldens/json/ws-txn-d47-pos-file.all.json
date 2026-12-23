@@ -34,7 +34,7 @@
           "routineName": "ExportAfterModify"
         },
         "rootCause": "ExportAfterModify performs FILE while a database write is still pending (uncommitted). The external call happens inside an open write transaction — if it blocks or fails the transaction is held open across the network round-trip, and BC's runtime forbids FILE during a write transaction.",
-        "severity": "critical",
+        "severity": "medium",
         "title": "External IO inside an open write transaction"
       }
     ],
@@ -43,7 +43,7 @@
         "d47-io-unsafe-txn": 1
       },
       "bySeverity": {
-        "critical": 1
+        "medium": 1
       },
       "detectorStats": [
         {

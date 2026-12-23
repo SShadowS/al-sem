@@ -449,7 +449,7 @@
       "results": [
         {
           "ruleId": "d8-commit-in-transaction",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "Commit inside a posting transaction span — HandlePosted calls Commit while reachable from PostSalesDoc, which writes 2 tables before it. A mid-transaction Commit breaks rollback semantics — if the surrounding operation later fails, the data is left half-written."
           },
@@ -519,7 +519,7 @@
         },
         {
           "ruleId": "d35-commit-in-event-subscriber",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "Commit reachable from event subscriber — HandlePosted is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails."
           },

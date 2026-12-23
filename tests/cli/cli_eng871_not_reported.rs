@@ -139,7 +139,7 @@ codeunit 50871 "E871 Loops"
 /// Stdout of a clean `alsem analyze`: no finding, so exit 0 also with `--fail-on`.
 fn analyze(ws: &tempfile::TempDir, detectors: &str, extra: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
-        .args(["analyze", "--detector", detectors, "--fail-on", "high"])
+        .args(["analyze", "--detector", detectors, "--fail-on", "medium"])
         .args(extra)
         .arg(ws.path())
         .env("RUST_LOG", "off")

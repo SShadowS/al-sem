@@ -92,8 +92,8 @@ codeunit 50701 "G4 Transitive"
     );
     let f = &findings[0];
     assert_eq!(
-        f.severity, "high",
-        "severity must be unchanged by the wording fix (write at loop depth 1 = high). rootCause: {}",
+        f.severity, "medium",
+        "severity must be unchanged by the wording fix (the most d1 reports, ENG-1023). rootCause: {}",
         f.root_cause
     );
     assert!(
@@ -152,7 +152,7 @@ codeunit 50702 "G4 Direct"
         findings[0].root_cause, "A loop in DirectLoop reaches Insert on G4 Log.",
         "a direct in-loop op must keep the ORIGINAL wording unchanged"
     );
-    assert_eq!(findings[0].severity, "high");
+    assert_eq!(findings[0].severity, "medium");
 }
 
 // --- (c) CONTROL: callee that loops ITSELF keeps the original wording ------

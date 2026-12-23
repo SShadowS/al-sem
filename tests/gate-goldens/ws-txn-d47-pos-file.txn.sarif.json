@@ -449,7 +449,7 @@
       "results": [
         {
           "ruleId": "d47-io-unsafe-txn",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "External IO inside an open write transaction — ExportAfterModify performs FILE while a database write is still pending (uncommitted). The external call happens inside an open write transaction — if it blocks or fails the transaction is held open across the network round-trip, and BC's runtime forbids FILE during a write transaction."
           },
