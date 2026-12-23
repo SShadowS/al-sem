@@ -1390,6 +1390,57 @@ fn nothing_else_vouches_for_a_lost_row() {
     assert_eq!(evidence(&v), 1, "the lost error is no evidence: {v:#}");
 }
 
+/// An `Error` straight after the check: its fact names another id than its call does.
+const REFUSE: &str = r#"codeunit 50140 "LT Refuse"
+{
+    procedure EntryRefused()
+    var
+        Entry: Record "LT Entry";
+        R: RecordRef;
+    begin
+        R.GetTable(Entry);
+        RefuseDoc(R);
+    end;
+
+    procedure DocRefused()
+    var
+        Doc: Record "LT Doc";
+        R: RecordRef;
+    begin
+        R.GetTable(Doc);
+        RefuseDoc(R);
+    end;
+
+    procedure AnyRefused(N: Integer)
+    var
+        R: RecordRef;
+    begin
+        R.Open(N);
+        RefuseDoc(R);
+    end;
+
+    local procedure RefuseDoc(var F: RecordRef)
+    begin
+        if F.Number <> Database::"LT Doc" then
+            exit;
+        Error('No');
+    end;
+}
+"#;
+
+#[test]
+fn an_error_behind_a_check_runs_only_for_its_table() {
+    let ws = workspace(REFUSE);
+    for (routine, want) in [
+        ("EntryRefused", "no"),
+        ("DocRefused", "yes"),
+        ("AnyRefused", "unknown"),
+    ] {
+        let v = prove(ws.path(), routine, "throws-error");
+        assert_eq!(answer(&v), want, "{routine}: {v:#}");
+    }
+}
+
 /// A dependency that loses the table, checks it and writes; `Batch` is written for sure.
 const GROUP_LIB: &str = r#"table 21 "Dep Batch" { fields { field(1; Code; Code[20]) { } } }
 table 22 "Dep Log" { fields { field(1; Code; Code[20]) { } field(50; Handled; Boolean) { } } }

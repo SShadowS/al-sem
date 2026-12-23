@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by-value parameter of a plain type (a number, a text) is a copy. Both used to make the engine lose
   the caller's table.
 
+### Fixed (ENG-1056: an `Error` behind a check of a record's table)
+
+- `if R.Number <> Database::"X" then exit; Error('…');`: the check did not count for the `Error`, so
+  `prove throws-error` said a firm `yes` even when the record surely holds another table. It is `no`
+  there now, and `unknown` when the table is not known.
+
 ### Changed (ENG-1056: the table flow is kept per model revision)
 
 - `prove`, `digest` and `explain` build the flow of tables through RecordRefs once per revision and

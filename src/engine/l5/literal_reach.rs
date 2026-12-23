@@ -908,6 +908,7 @@ fn exit_guards(flow: &RecRefFlow, i: usize) -> HashMap<String, Vec<AtomReq>> {
             out.entry(id).or_default().push(req.clone());
         }
     }
+    crate::engine::l4::param_guard::alias_error_ops(flow.routine(i), &mut out);
     out
 }
 
