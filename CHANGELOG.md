@@ -22,6 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serves. The message names the file. The publish job's log lists each file's SHA-256, and the README
   says how to check a download's digest and signer.
 
+### Fixed (ENG-1038: a size test no longer depends on the folder it runs in)
+
+- The test of `alsem mcp`'s compact status counted the workspace's path, so it failed under a long
+  folder name. It now measures the text without the path.
+
+### Changed (TLS-472: comments and two unit tests reworded)
+
+- Comments in the engine give measurements as shares or in words, and name objects instead of files.
+  The inputs of two `digest` unit tests are invented names of the same length. No behaviour changed.
+
 ### Added (TLS-480: a second build host for the lanes)
 
 - `scripts/build-host run --any` may send a run to a second host, the NUC, when server1 has no free
@@ -114,6 +124,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run with `--fail-on` that failed only because of d53 (`high`) now passes.
 - **For readers of the output:** d53's row leaves `detectorStats`, and its rule leaves the SARIF rule
   list.
+
+### Fixed (ENG-591: `prove` by name on a subscriber declared twice under `#if`)
+
+- **`prove` could say a wrong `no`** for an event subscriber declared in two `#if` arms that
+  subscribe differently (another event, or other skip flags). It answered for one declaration
+  only. Now a question about its effects says the name is ambiguous (exit 2) and lists each
+  declaration's id to ask with. The callers' questions still take the name, and now read the
+  callers of every declaration; the text says how many it read.
+- **When several routines share a name, the list of candidates now shows the id of each**, for
+  example for two codeunits of one name in two `#if` arms. Before, `prove`, `explain` and `query`
+  showed the same name twice, and asking with it was ambiguous again.
+- **For readers of the JSON:** an ambiguous name gives `payload.result.candidateSelectors`: what to
+  ask with, for every candidate. The text already pointed there, but `prove` did not write it. A
+  callers' answer for several declarations gives their number in `payload.routine.declarations`; its
+  `selector` is the name you asked with, and its `stableId` stands for all of them. The document's
+  `schemaVersion` goes from 2.13.0 to 2.15.0 (2.14.0 already means a filtered `prove`, which does
+  not change).
+
+### Fixed (ENG-666: a dataitem that is temporary in one `#if` arm only)
+
+- **`prove writes-table` could say a wrong `no`** for a report whose dataitem (or an XMLport whose
+  table element) is declared in two `#if` arms, with `UseTemporary = true` in one of them. A write
+  through its name was read as a write to a temporary record in every build. Now the record is
+  known to be temporary only when every declaration says so. When they disagree, or when
+  `UseTemporary` itself stands in an `#if`, the engine says it can't tell, and the write counts.
+- **`alsem impact`:** summary schema 31, so a cached base is built again.
 
 ### Changed (ENG-746: d43 runs only when asked for)
 
@@ -211,6 +247,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Killing the process group of a gate run now also ends the `git push` to the gate container and its
   ssh. They used to live on until the time limit (up to an hour) and hold the container's push lock,
   so others had to wait. The time limit still ends a push that hangs, its ssh included.
+
+### Fixed (ENG-631: a field read without parentheses taken for a procedure call)
+
+- `if MyFlag then` in a report's dataitem trigger reads the field `MyFlag` of the dataitem's table.
+  The engine went past the field to a procedure of the same name in the request page's table, or in
+  the object itself, and `prove` could answer a wrong `yes`. The field now takes the name, as in the
+  AL compiler. The answer is `unknown` when only some builds or versions of the table hold the field,
+  or when an earlier table holds a procedure of the name in some builds only.
+- As in the compiler, a procedure of the same table still comes before the field, and a field the
+  reading code cannot see (`Access = Local` or `Protected`, or another app's `Internal`) does not
+  take the name. The answer is `unknown` when only some builds limit the access, when the field's app
+  names the reading app in `internalsVisibleTo`, and for both cases inside `with X do`.
+- The same holds on a page, on a page extension and in the `OnRun` of a codeunit with `TableNo`
+  (ENG-197, its call half): a field of the source table takes the name before the object's own
+  procedure, also a field named `GuiAllowed`. `query touches --field` still misses such a read.
+- In the editor, the call hierarchy may keep the old call after an edit that only changes a field's
+  `Access`, until the next rebuild (ENG-1044). `alsem` is not affected.
+- When the record's table is not loaded and the object itself, the page it extends or another
+  extension of that page declares a procedure of the name, the read is now `unknown`. It was
+  dropped, which could give a wrong `no`.
+
+### Fixed (ENG-603: a call without parentheses to code that is not loaded)
+
+- `X := I.Name;` on an interface that no loaded object implements was dropped as a value read, so
+  `prove` answered `no` where `X := I.Name();` answered `unknown`. Both now answer `unknown`.
+- The same for a codeunit, page, report or XMLport variable whose object is not loaded, or is loaded
+  in a form that has no such member to call: an older version may lack it, or hold it only with other
+  parameters or as `local`.
+
+### Fixed (ENG-682: an object run read as a value without parentheses)
+
+- `if Q.Open then`, `if Xp.Import then` and `if P.RunModal = Action::OK then` were dropped as value
+  reads when the object declares no trigger. The query's table reads were missing, and `prove` could
+  answer a wrong `no` for the tables an import writes and for `reaches-ui`. They now count as runs,
+  as with parentheses. On a query with a column named `Open`, `Q.Open` reads the column and runs
+  nothing; it is `unknown` when the column has a `Method`, when only some builds or versions have it,
+  and when the loaded query has no such column but has a syntax error, or belongs to a dependency
+  while one of the app's dependencies is missing or older than required.
+- A query declared as two whole copies (one in each arm of an `#if`, or in two files) now keeps the
+  columns of both; it kept the first copy's. A column that only one copy has may be absent, and a
+  column with two different source fields has no known type. An object
+  with a syntax error in any of its copies counts as damaged, not only when the first copy has it.
 
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 

@@ -4264,6 +4264,7 @@ mod tests {
                 type_text: field_type_text.into(),
                 number: None,
                 conditional: false,
+                access: Some(crate::program::node_extract::Access::Public),
             }],
             dataitems: vec![],
             query_columns: Vec::new(),

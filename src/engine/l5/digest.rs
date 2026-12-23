@@ -1275,7 +1275,7 @@ fn is_bfs_carrier(d: &Fact, f: &Fact) -> bool {
         // carrier), so a carrier names a resource exactly when the fact does.
         // `fact_equivalent`'s one-sided leniency made a resource-less fact the
         // witness of every same-op fact: Continia DO's temporary
-        // `RecRef.Insert` was shown writing 156 tables that a dependency
+        // `RecRef.Insert` was shown writing many tables that a dependency
         // boundary below it writes. #369, the other way round: a typed insert
         // was shown as the witness of an unresolved insert in dependency code
         // below it, and the two rows shared one path, terminal and `factId`.
@@ -3021,9 +3021,9 @@ fn walk_marking<'i>(
 /// nearest carriers. That answers "does the root commit?", but a COMMIT's
 /// rows are read as the root's commit SITES (`explain`'s `commits:` list and
 /// its counts, `prove may-commit`'s evidence, `commits-on-success-path`, the
-/// ordering engine): from `RunReportID` on CDO the nearer COMMIT at
-/// `CDOEMailTemplateManagement.Codeunit.al:1241` hid both
-/// `CDOFile.Table.al:128` and the COMMIT beyond `Sales-Calc. Discount::OnRun`
+/// ordering engine): from `RunReportID` on CDO the nearer COMMIT in
+/// Codeunit "CDO E-Mail Template Management" hid both the one in
+/// Table "CDO File" and the COMMIT beyond `Sales-Calc. Discount::OnRun`
 /// that the same root's writes witness through. For these types the rows come
 /// from [`reconstruct_site_witnesses`] instead.
 ///

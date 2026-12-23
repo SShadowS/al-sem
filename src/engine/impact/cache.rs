@@ -36,10 +36,11 @@ pub const ENTRY_SCHEMA: &str = "al-sem.impact-base";
 /// not served. 4 since ENG-584: a bare call that a missing dependency may take
 /// is undecided, so an entry that read it as the platform's is not served. 5 since
 /// ENG-828: a page run reaches its parts' triggers, so an entry without them is not
-/// served. 6 since ENG-837: a page run reaches its page events' subscribers. The
-/// folder stays `v2`: the version is in the key, and the bounds prune the old
-/// entries.
-pub const ENTRY_VERSION: u32 = 6;
+/// served. 6 since ENG-837: a page run reaches its page events' subscribers. 7 since
+/// ENG-631 (with ENG-197, ENG-603 and ENG-682): a name without parentheses is a field read
+/// or a call by other rules, so an entry with the old calls is not served. The folder
+/// stays `v2`: the version is in the key, and the bounds prune the old entries.
+pub const ENTRY_VERSION: u32 = 7;
 /// The namespace under `~/.al-sem/`.
 pub const NAMESPACE: &str = "cache/impact-base/v2";
 /// Overrides the folder (tests, probes).

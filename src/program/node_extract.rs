@@ -33,6 +33,15 @@ impl Access {
             _ => Access::Public,
         }
     }
+
+    /// ENG-631: a field's access from `workspace::access_of`'s text; `None` when it names
+    /// several (builds differ).
+    pub(crate) fn of_field(text: Option<&str>) -> Option<Access> {
+        match text {
+            Some(several) if several.contains(',') => None,
+            one => Some(Access::from_modifier(one)),
+        }
+    }
 }
 
 /// A losslessly-typed reference to another AL object as written in an object
@@ -284,14 +293,16 @@ fn dataset_of(obj: &al_syntax::ir::ObjectDecl) -> DatasetNode {
     }
 }
 
-/// One plain query column (Query only, S9.0e): `column(Name; "Field")` with no
-/// `Method`, which has its source field's type. `source_table` is its enclosing
-/// dataitem's table; `field_lc` the lowercased, unquoted source field name.
+/// One query column (Query only, S9.0e): `column(Name; "Field")`, which has its source
+/// field's type. `source_table` is its enclosing dataitem's table; `field_lc` the
+/// lowercased, unquoted source field name, empty for a column with a `Method`, whose type
+/// is not modelled. `conditional` (ENG-682): only some builds have the column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueryColumnNode {
     pub name_lc: SharedStr,
     pub source_table: ObjectRef,
     pub field_lc: SharedStr,
+    pub conditional: bool,
 }
 
 /// One table field surface entry (Table / TableExtension only) — Task 3
@@ -322,6 +333,9 @@ pub struct FieldNode {
     /// name it would take may then be something else in that build. Always `false` from
     /// symbols (one build).
     pub conditional: bool,
+    /// ENG-631: the field's `Access` (`Public` when it declares none), `None` when builds
+    /// differ. A bare name goes past a field its caller cannot see.
+    pub access: Option<Access>,
 }
 
 /// An interface reference (`implements` entry, `extends` base; ENG-152): the
@@ -448,8 +462,9 @@ pub struct ObjectNode {
     /// `receiver::resolve_dataitem_source_table` (Step 2b's dataitem-NAME
     /// receiver lookup, and the report implicit-Rec fallback).
     pub dataitems: Vec<DataitemNode>,
-    /// A Query's plain columns, document order; empty for every other kind.
-    /// Consumed by `receiver::infer_compound_member_receiver` (`Q.Column.X()`).
+    /// A Query's columns, document order; empty for every other kind. Consumed by
+    /// `receiver::infer_compound_member_receiver` (`Q.Column.X()`) and, for a column named
+    /// `Open`, by `full::query_column_takes_name` (ENG-682).
     pub query_columns: Vec<QueryColumnNode>,
     /// What the platform reads and writes by itself when the object runs (B6).
     pub dataset: DatasetNode,
@@ -1321,6 +1336,9 @@ pub fn extract_nodes(
                     type_text: f.data_type.as_str().into(),
                     number: Some(f.number),
                     conditional: f.conditional,
+                    access: Access::of_field(
+                        crate::program::model::workspace::access_of(&f.access).as_deref(),
+                    ),
                 })
                 .collect()
         } else {
@@ -1377,10 +1395,11 @@ pub fn extract_nodes(
             query_columns: obj
                 .query_columns
                 .iter()
-                .map(|(name, table, field)| QueryColumnNode {
+                .map(|(name, table, field, conditional)| QueryColumnNode {
                     name_lc: name.fold_identifier().into(),
                     source_table: parse_object_ref_value(table).0,
                     field_lc: field.fold_identifier().into(),
+                    conditional: *conditional,
                 })
                 .collect(),
             dataset: dataset_of(obj),
@@ -1615,6 +1634,7 @@ pub(crate) mod test_fixtures {
                 type_text: "Code[20]".into(),
                 number: Some(1),
                 conditional: false,
+                access: Some(Access::Public),
             }],
             dataitems: vec![DataitemNode {
                 name_lc: "customer".into(),

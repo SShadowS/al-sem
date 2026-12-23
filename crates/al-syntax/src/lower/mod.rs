@@ -608,6 +608,7 @@ fn collect_objects(
         if in_arm {
             o.fields.iter_mut().for_each(|f| f.conditional = true);
             o.keys_conditional.iter_mut().for_each(|k| *k = true);
+            o.query_columns.iter_mut().for_each(|c| c.3 = true);
             // ENG-256: only some builds declare the object itself.
             o.conditional = true;
         }
@@ -830,7 +831,7 @@ fn lower_object(
     }
     let mut query_columns = Vec::new();
     if kind == ObjectKind::Query {
-        collect_query_columns(node, "", source, &mut query_columns);
+        collect_query_columns(node, "", source, false, &mut query_columns);
     }
     let mut dataset_items = Vec::new();
     if matches!(
@@ -2026,15 +2027,18 @@ fn collect_xmlport_text_nodes(node: RawNode, source: &str, out: &mut Vec<VarDecl
     }
 }
 
-/// A query's plain columns (see [`crate::ir::ObjectDecl::query_columns`]): each
-/// `query_column` with a `field_name` and no `Method` property, paired with the
-/// source table of its innermost enclosing `query_dataitem` (`table`).
+/// A query's columns (see [`crate::ir::ObjectDecl::query_columns`]): each `query_column`,
+/// paired with the source table of its innermost enclosing `query_dataitem` (`table`) and
+/// its `field_name`, which is empty when the column has a `Method` property. `in_arm`: `node`
+/// sits in an `#if` arm.
 fn collect_query_columns(
     node: RawNode,
     table: &str,
     source: &str,
-    out: &mut Vec<(String, String, String)>,
+    in_arm: bool,
+    out: &mut Vec<(String, String, String, bool)>,
 ) {
+    let in_arm = in_arm || is_preproc_wrapper(node);
     for child in node.named_children() {
         match child.kind() {
             RawKind::QueryDataitem => {
@@ -2042,27 +2046,25 @@ fn collect_query_columns(
                     .field(FieldName::TableName)
                     .map(|n| ident_text(n, source))
                     .unwrap_or_default();
-                collect_query_columns(child, &inner, source, out);
+                collect_query_columns(child, &inner, source, in_arm, out);
             }
             RawKind::QueryColumn => {
-                let name = child.field(FieldName::Name).map(|n| ident_text(n, source));
-                let field = child
-                    .field(FieldName::FieldName)
-                    .map(|n| ident_text(n, source));
                 let mut props = Vec::new();
                 if let Some(body) = child.field(FieldName::Body) {
                     for p in body.named_children() {
                         collect_properties(p, source, false, &mut props);
                     }
                 }
-                if let (Some(name), Some(field)) = (name, field)
-                    && !table.is_empty()
-                    && !props.iter().any(|p| p.name == "method")
-                {
-                    out.push((name, table.to_string(), field));
+                let field = child
+                    .field(FieldName::FieldName)
+                    .filter(|_| !props.iter().any(|p| p.name == "method"))
+                    .map(|n| ident_text(n, source))
+                    .unwrap_or_default();
+                if let Some(name) = child.field(FieldName::Name) {
+                    out.push((ident_text(name, source), table.to_string(), field, in_arm));
                 }
             }
-            _ => collect_query_columns(child, table, source, out),
+            _ => collect_query_columns(child, table, source, in_arm, out),
         }
     }
 }
@@ -8625,10 +8627,11 @@ codeunit 50102 T
         );
     }
 
-    /// A query's plain columns carry their innermost dataitem's table and their
-    /// source field; a `Method` column and a filter are no plain column.
+    /// A query's columns carry their innermost dataitem's table, their source field and
+    /// whether they sit in an `#if` arm; a `Method` column has no source field, and a
+    /// filter is no column.
     #[test]
-    fn query_plain_columns_are_lowered_with_their_dataitem_table() {
+    fn query_columns_are_lowered_with_their_dataitem_table() {
         let src = r#"
 query 50000 Q
 {
@@ -8643,22 +8646,29 @@ query 50000 Q
             dataitem(Customer; Customer)
             {
                 column(CustNo; "No.") { }
+#if CLEAN
+                column(CustName; Name) { }
+#endif
             }
         }
     }
 }
 "#;
         let af = parse(src);
-        let cols: Vec<(&str, &str, &str)> = af.objects[0]
+        let cols: Vec<(&str, &str, &str, bool)> = af.objects[0]
             .query_columns
             .iter()
-            .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))
+            .map(|(a, b, c, d)| (a.as_str(), b.as_str(), c.as_str(), *d))
             .collect();
+        let entry = "Detailed Cust. Ledg. Entry";
         assert_eq!(
             cols,
             vec![
-                ("EntryType", "Detailed Cust. Ledg. Entry", "Entry Type"),
-                ("CustNo", "Customer", "No."),
+                ("EntryType", entry, "Entry Type", false),
+                ("SumAmt", entry, "", false),
+                ("Cnt", entry, "", false),
+                ("CustNo", "Customer", "No.", false),
+                ("CustName", "Customer", "Name", true),
             ]
         );
     }

@@ -84,7 +84,7 @@ pub(crate) use copy_dir_file::copy_dir;
 /// A scratch folder that lives for the whole test process, for data a `static` keeps
 /// (a `OnceLock` cache). Never use a `tempfile::TempDir` there: a `static` is never
 /// dropped, so the folder is never deleted. On 2026-11-06 such leaks (`output_cdo`'s
-/// CDO dependency dump, ~12,000 files per `cdo-gate` run, and this crate's
+/// CDO dependency dump, thousands of files per `cdo-gate` run, and this crate's
 /// `cli_implicit_trigger_cone` fixture) filled /tmp's inodes and broke every gate.
 /// The folder is `<CARGO_TARGET_TMPDIR>/process-scratch/<name>/pid-<pid>`, created
 /// empty; earlier processes' folders under `<name>` older than six hours are removed
@@ -321,6 +321,7 @@ mod cli_eng602_record_table_between;
 mod cli_eng624_value_places;
 mod cli_eng625_conditional_fields;
 mod cli_eng628_old_version_hits;
+mod cli_eng631_names_without_parens;
 mod cli_eng639_with_frames;
 mod cli_eng651_conditional_table_procedure;
 mod cli_eng652_whole_object_copies;

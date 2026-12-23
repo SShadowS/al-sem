@@ -410,6 +410,84 @@ reportextension 50112 "W BadRep Ext" extends "B BadRep"
 }
 "#;
 
+/// ENG-666: a dataitem or table element `D` declared in two `#if` arms, read by its name from
+/// another trigger of its object. `UseTemporary` in the first arm only (50120, 50123), in the
+/// second only (50121), in both (50122).
+const ARMS_SRC: &str = r#"report 50120 "W First Arm"
+{
+    ProcessingOnly = true;
+    dataset
+    {
+#if X
+        dataitem(D; "B Tab") { UseTemporary = true; }
+#else
+        dataitem(D; "B Tab") { }
+#endif
+    }
+
+    trigger OnPreReport()
+    begin
+        D.Delete();
+    end;
+}
+
+report 50121 "W Second Arm"
+{
+    ProcessingOnly = true;
+    dataset
+    {
+#if X
+        dataitem(D; "B Tab") { }
+#else
+        dataitem(D; "B Tab") { UseTemporary = true; }
+#endif
+    }
+
+    trigger OnPreReport()
+    begin
+        D.Delete();
+    end;
+}
+
+report 50122 "W Both Arms"
+{
+    ProcessingOnly = true;
+    dataset
+    {
+#if X
+        dataitem(D; "B Tab") { UseTemporary = true; }
+#else
+        dataitem(D; "B Tab") { UseTemporary = true; }
+#endif
+    }
+
+    trigger OnPreReport()
+    begin
+        D.Delete();
+    end;
+}
+
+xmlport 50123 "W Port Arm"
+{
+    schema
+    {
+        textelement(Root)
+        {
+#if X
+            tableelement(D; "B Tab") { UseTemporary = true; }
+#else
+            tableelement(D; "B Tab") { }
+#endif
+        }
+    }
+
+    trigger OnPreXmlPort()
+    begin
+        D.Delete();
+    end;
+}
+"#;
+
 fn write(p: &Path, text: &str) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, text).unwrap();
@@ -447,6 +525,7 @@ fn workspace(root: &Path) -> std::path::PathBuf {
         r#"{"sources":["../b"]}"#,
     );
     write(&ws.join("src/W.al"), W_SRC);
+    write(&ws.join("src/Arms.al"), ARMS_SRC);
     ws
 }
 
@@ -616,6 +695,39 @@ fn a_record_operation_on_a_temporary_dataitem_writes_no_table() {
         [(
             "50101 OnAfterPreDataItem".to_string(),
             vec!["temporary".to_string()]
+        )]
+    );
+}
+
+/// ENG-666: a dataitem temporary in one `#if` arm only is a real record in the other build, so a
+/// delete through its name writes the table there: never `no` (a false `no` before, whichever arm
+/// held `UseTemporary`). An XmlPort table element is the same. Temporary in both arms: `no`.
+///
+/// Break: the named rows of `ir_record_variables` taking any declaration's `UseTemporary` gives
+/// `no` for 50120, 50121 and 50123.
+#[test]
+fn a_dataitem_temporary_in_one_arm_only_may_write_its_table() {
+    assert_eq!(
+        answers(&[
+            (50120, "OnPreReport", "B Tab"),
+            (50121, "OnPreReport", "B Tab"),
+            (50122, "OnPreReport", "B Tab"),
+            (50123, "OnPreXmlPort", "B Tab"),
+        ]),
+        [
+            row("50120 OnPreReport B Tab", "yes"),
+            row("50121 OnPreReport B Tab", "yes"),
+            row("50122 OnPreReport B Tab", "no"),
+            row("50123 OnPreXmlPort B Tab", "yes"),
+        ]
+    );
+    // The `yes` is an unknown temp state's, as 50105's below: not a claim that `D` is real in
+    // every build.
+    assert_eq!(
+        temp_states(&[(50120, "OnPreReport")]),
+        [(
+            "50120 OnPreReport".to_string(),
+            vec!["not resolved".to_string()]
         )]
     );
 }

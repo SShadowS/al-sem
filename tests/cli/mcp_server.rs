@@ -635,10 +635,11 @@ fn a_transcript_answers_what_the_cli_answers() {
     // compact status (headline, check, refresh), the full document is
     // structuredContent.
     let text = status["content"][0]["text"].as_str().unwrap();
+    // Without the workspace's path: a longer checkout folder is not a longer answer (ENG-1038).
+    let bytes = text.replace(w, "").len();
     assert!(
-        text.starts_with(st["headline"].as_str().unwrap()) && text.len() < 600,
-        "{} bytes: {text}",
-        text.len()
+        text.starts_with(st["headline"].as_str().unwrap()) && text.contains(w) && bytes < 550,
+        "{bytes} bytes without the path: {text}"
     );
     assert!(
         text.contains("\n  check: ") && text.contains("\n  refresh: "),
