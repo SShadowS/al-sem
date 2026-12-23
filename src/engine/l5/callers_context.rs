@@ -319,6 +319,17 @@ const UNCERTAIN: u8 = 2;
 /// on some path (no may-clear on every path, no Commit): the walk keeps looking above for a
 /// firm write. Its entries count as candidates ([`pending_any`]).
 const CANDIDATE: u8 = 4;
+/// The ext bit (pending writes, ENG-953): a routine below may leave with a write open that ran
+/// after the call toward R, or in another branch. Nothing for the first run; where a loop above
+/// runs the call again, that write may still be open.
+const LATER: u8 = 16;
+/// As [`LATER`], for a write that a `Commit` after it ends unless a caller's `[CommitBehavior]`
+/// stops that commit ([`Visitor::commit_skips`]).
+const LATER_IF_KEPT: u8 = 8;
+const LATER_BITS: u8 = LATER | LATER_IF_KEPT;
+/// In [`SiteEval::bits`] only: the frame answered for [`LATER_BITS`] itself, so the walk drops
+/// what it carried. A site with no body to read (a hub, an object, an event's dispatch) lets it through.
+const LATER_READ: u8 = 32;
 /// Whether a write, firm or candidate, is pending on a path with `ext`.
 fn pending_any(ext: u8) -> bool {
     ext & (PENDING | CANDIDATE) != 0
@@ -1049,6 +1060,8 @@ struct CallerFacts {
     fwd: Vec<(Option<String>, String)>,
     /// `(site, body site id, place)` of each unresolved site.
     open: Vec<(SiteIx, String, (String, u32))>,
+    /// ENG-953: the statement sites that may write and leave it open, by code.
+    writes: BTreeSet<String>,
 }
 
 /// A source unit and a 1-based line.
@@ -1064,7 +1077,7 @@ struct Visitor<'a, 'c> {
     parent: HashMap<WalkState, (WalkState, SiteIx)>,
     /// Per site and whether the path to it carries [`UNCERTAIN`] (ENG-382: one site met on a
     /// firm and on an uncertain path is two evaluations).
-    evals: HashMap<(SiteIx, bool), SiteEval>,
+    evals: HashMap<(SiteIx, u8), SiteEval>,
     witnesses: Vec<Witness>,
     /// Witnesses whose path uses an open site (a hub), or after unknown code: listed, but
     /// they make no `yes` alone.
@@ -1094,8 +1107,9 @@ struct Visitor<'a, 'c> {
     unrecognized: BTreeSet<String>,
     nodes: HashSet<NodeIx>,
     behavior_done: HashSet<NodeIx>,
-    /// ENG-942: `(key, detail, at)` of each subscriber left out because it commits its writes: a
-    /// blocker when a routine of the walk declares a commit behavior, which may stop that commit.
+    /// ENG-942: `(key, detail, at)` of each subscriber left out because it commits its writes, and
+    /// (ENG-953) of each repeated call whose earlier pass committed them: a blocker when a routine
+    /// of the walk declares a commit behavior, which may stop that commit.
     commit_skips: Vec<(String, String, Place)>,
     facts: HashMap<(NodeIx, usize), std::rc::Rc<CallerFacts>>,
     guards: crate::engine::resident::guards::GuardCache,
@@ -1368,6 +1382,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
     /// configured dispatch.
     fn writes_only_through_arms(&self, id: &str) -> bool {
         self.cx.cone_derived.code_and_arms().arms.may_write(id) && self.cone_write(id).is_none()
+    }
+
+    /// Whether `id`'s cone may write at all, by code or through a configured dispatch (ENG-762).
+    fn may_write(&self, id: &str) -> bool {
+        self.cone_write(id).is_some() || self.cx.cone_derived.code_and_arms().arms.may_write(id)
     }
 
     /// What `id`'s cone may write by code, as shown, and whether it surely is a write
@@ -2186,6 +2205,85 @@ impl<'a, 'c> Visitor<'a, 'c> {
         if bits & PENDING == 0 && rep.may_cleared {
             bits |= UNCERTAIN;
         }
+        // ENG-953: what an earlier pass of a loop left open. Only ever `unknown`: whether that
+        // write surely ran, was not rolled back and was not committed is not read.
+        bits |= LATER_READ;
+        if !pending_any(bits) {
+            use crate::engine::l5::pending_writes::{commits_last, commits_later_in_pass};
+            // The routine on the path is no other one. `Codeunit.Run(Codeunit::X)` runs X's
+            // OnRun, one step below the site's target.
+            let run = g
+                .object_node(st.to)
+                .is_some_and(|o| o.kind == al_syntax::ir::ObjectKind::Codeunit);
+            let on_path = match self.parent.get(&from) {
+                Some((child, _)) if run => self.ix.rows_of(g, child.node),
+                _ => triggers.clone(),
+            };
+            // ENG-958: another routine that the same statement runs.
+            let beside = facts
+                .open
+                .iter()
+                .any(|(_, id, _)| statement_site(id) == target_site)
+                || fwd_own.iter().any(|(s, to)| {
+                    s.as_deref().map(statement_site) == Some(target_site)
+                        && !on_path.iter().any(|t| t.id == *to)
+                        && (self.may_write(to)
+                            || self
+                                .cx
+                                .unknown
+                                .is_some_and(|u| u.reach.contains(to.as_str())))
+                });
+            let left = from.ext & LATER != 0 || beside;
+            // `DeleteAll`, `ModifyAll` and an import run the trigger once per record.
+            let per_record = matches!(st.boundary, Boundary::TriggerOf { .. })
+                && ops.iter().any(|o| {
+                    ["deleteall", "modifyall"].contains(&o.op.fold_identifier().as_str())
+                        || crate::program::model::program_calls::dataset_op_callsite(&o.id)
+                            .is_some()
+                });
+            let kept = from.ext & LATER_IF_KEPT != 0;
+            if (left || kept) && (rep.repeats || per_record) {
+                if !left || !per_record && commits_later_in_pass(r, target_site) {
+                    self.commit_skips.push((
+                        format!("{display}#{target}~pass"),
+                        format!(
+                            "{display}: a write from an earlier pass may still be open, if a \
+                             CommitBehavior stops the Commit after it"
+                        ),
+                        at.clone(),
+                    ));
+                } else {
+                    self.block(
+                        "effects-incomplete",
+                        format!("{display}#{target}~again"),
+                        format!(
+                            "{display}: a write from an earlier pass may still be open when this \
+                             call runs again"
+                        ),
+                        at.clone(),
+                    );
+                }
+            }
+            let mut writes: BTreeSet<&str> = facts.writes.iter().map(String::as_str).collect();
+            // An unknown codeunit's checked run ends its own transaction too.
+            writes.extend(may_ids.iter().filter(|id| {
+                !r.call_sites
+                    .iter()
+                    .any(|c| c.id == **id && is_checked_run(c, None))
+            }));
+            if left {
+                writes.insert(target_site);
+            } else {
+                writes.remove(target_site);
+            }
+            // A Commit on the way to the site ends the walk below, whatever is left here; one
+            // before the loop ends nothing for its next pass (above).
+            if !writes.is_empty() && !commits_last(r, &writes) {
+                bits |= LATER;
+            } else if kept || !writes.is_empty() {
+                bits |= LATER_IF_KEPT;
+            }
+        }
         // A Commit before the site: callers above have nothing pending at R
         // through this path (a write after the Commit, before the site, is
         // the witness above and keeps the path).
@@ -2516,6 +2614,26 @@ impl<'a, 'c> Visitor<'a, 'c> {
         for e in self.ix.table_events_of(&r.id) {
             out.fwd.push((Some(e.site.to_string()), e.to.to_string()));
         }
+        let calls: HashMap<&str, &PCallSite> =
+            r.call_sites.iter().map(|c| (c.id.as_str(), c)).collect();
+        let own = r.record_operations.iter().filter(|o| {
+            crate::engine::l5::op_classification::is_db_write(&o.op)
+                && !crate::program::body::features::temp_state_suppresses(o.temp_state.get(r))
+        });
+        let stored = r.call_sites.iter().filter(|c| store_write_site(c));
+        let called = out.fwd.iter().filter_map(|(site, to)| {
+            let site = statement_site(site.as_deref()?);
+            let row = self.ix.by_id.get(to.as_str()).copied();
+            // A checked run commits what it wrote, or rolls it back (measured, ENG-949).
+            let checked = calls.get(site).is_some_and(|c| is_checked_run(c, row));
+            (!checked && self.may_write(to)).then_some(site)
+        });
+        out.writes = own
+            .map(|o| statement_site(&o.id))
+            .chain(stored.map(|c| c.id.as_str()))
+            .chain(called)
+            .map(str::to_string)
+            .collect();
         let f = std::rc::Rc::new(out);
         self.facts.insert(key, f.clone());
         f
@@ -2710,13 +2828,13 @@ impl ConeVisitor for Visitor<'_, '_> {
         if self.q == CallersQuestion::PendingWrites && from.ext & PENDING != 0 {
             // A write is pending on this path already: follow it only to
             // count the entries it reaches.
-            return Some(from.ext);
+            return Some(from.ext & !LATER_BITS);
         }
         // sol rebase review P2: with only a candidate pending ([`CANDIDATE`]) the sites above
         // are evaluated for a firm write; past a stop none can be, and the candidate stays
         // pending there, so the path goes on as a settled candidate (its entries only).
         let candidate = self.q == CallersQuestion::PendingWrites && from.ext & CANDIDATE != 0;
-        let key = (site, from.ext & UNCERTAIN != 0);
+        let key = (site, from.ext & (UNCERTAIN | LATER_BITS));
         let e = match self.evals.get(&key) {
             Some(e) => e.clone(),
             None => {
@@ -2729,9 +2847,15 @@ impl ConeVisitor for Visitor<'_, '_> {
             }
         };
         if e.stop.is_some() {
-            return candidate.then_some(from.ext | PENDING | UNCERTAIN);
+            return candidate.then_some(from.ext & !LATER_BITS | PENDING | UNCERTAIN);
         }
-        Some(from.ext | e.bits)
+        let read = e.bits & LATER_READ != 0;
+        let ext = if read {
+            from.ext & !LATER_BITS
+        } else {
+            from.ext
+        };
+        Some(ext | e.bits & !LATER_READ)
     }
 }
 
