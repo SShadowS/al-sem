@@ -39,6 +39,7 @@
 //! [`LiteralReach`](crate::engine::l5::literal_reach::LiteralReach) evaluates
 //! the atoms under the parameter tables and globals one search state knows.
 
+use crate::engine::l4::summary_runner::event_publisher_param;
 use crate::engine::l5::snapshot::SnapshotGraphEdge;
 use crate::program::body::features::{PCFNNode, PCallSite, PCallee, PlatformBinding, TableCase};
 use crate::program::model::recref_alias::{BindSite, RecRefBind, bind_sites};
@@ -177,6 +178,8 @@ struct Facts {
     /// G35: the conditions each fact runs under (parallel to `fixed`/`passed`).
     fixed_conds: Vec<Vec<Cond>>,
     passed_conds: Vec<Vec<Cond>>,
+    /// ENG-1056: the calls (their indices) that run only under such a condition, and theirs.
+    checked_calls: HashMap<usize, Vec<Cond>>,
     /// Variables an alias rebinding reaches (a by-value Variant parameter in
     /// it may hand a changed RecordRef back).
     alias_shared: HashSet<String>,
@@ -276,44 +279,115 @@ type Timeline = Vec<Bound<Val>>;
 /// settle.
 type EvalAnswer = Option<(HashMap<String, Val>, Timeline)>;
 
+/// The value flow over one model, read by one request's searches. What the solve found is shared
+/// ([`FlowCore`]); the evaluations a read asks for are its own.
 pub(crate) struct RecRefFlow<'a> {
     routines: &'a [ModelRoutine],
-    by_stable: HashMap<&'a str, usize>,
-    /// Call site id -> the routines it resolves to.
-    targets: HashMap<&'a str, Vec<usize>>,
-    /// Call sites that may run code no summary describes (interface dispatch,
-    /// a dynamic or unresolved target), and platform builtins.
-    open_sites: HashSet<&'a str>,
-    builtin_sites: HashSet<&'a str>,
-    /// Publisher -> its loaded subscribers.
-    subscribers: HashMap<usize, Vec<usize>>,
-    table_names: HashMap<&'a str, Arc<str>>,
-    /// Object id -> `SingleInstance`.
-    single_instance: HashMap<&'a str, bool>,
-    facts: Vec<Facts>,
-    summaries: Vec<Summary>,
-    /// Per object: the globals' writes over each routine's self-call closure,
-    /// in that routine's terms (`closure_writes`).
-    closure: HashMap<&'a str, HashMap<usize, HashMap<String, Atoms>>>,
-    /// Objects whose instance escapes (`this`/`CurrCodeunit` passed on).
-    self_escapes: HashSet<&'a str>,
-    converged: bool,
-    /// G35: per routine, whether it is evaluated under its inputs.
-    sensitive: Vec<bool>,
+    core: Arc<FlowCore>,
     /// ENG-18: each top-level evaluation's answer, by its key. An answer is
     /// computed from a fresh [`EvalState`] (its own budget, depth and memo), so
     /// it is the key's alone: what else the read asked before cannot change it.
     /// TLS-22: shared by the literal pass's workers, never locked while
     /// evaluating; two workers may evaluate one key, and get the same answer.
     results: Mutex<HashMap<EvalKey, EvalAnswer>>,
-    /// ENG-159: which holders may be kept elsewhere (the constructor's input).
-    kept: KeptElsewhere,
-    /// ENG-159 (sol): the record built-ins some table declares as a procedure.
-    shadowed: crate::program::model::recref_alias::ShadowedBuiltins,
     /// Tests: runs after a `results` miss, the lock released, before the
     /// evaluation (TLS-22 forces two workers to miss one key).
     #[cfg(test)]
     evaluate_hook: Mutex<Option<EvaluateHook>>,
+}
+
+impl std::ops::Deref for RecRefFlow<'_> {
+    type Target = FlowCore;
+    fn deref(&self) -> &FlowCore {
+        &self.core
+    }
+}
+
+/// What a flow reads of the model's calls and objects, the same for both flows of a model.
+pub(crate) struct FlowSites {
+    by_stable: HashMap<Box<str>, usize>,
+    /// Call site id -> the routines it resolves to.
+    targets: HashMap<Box<str>, Vec<usize>>,
+    /// Call sites that may run code no summary describes (interface dispatch,
+    /// a dynamic or unresolved target), and platform builtins.
+    open_sites: HashSet<Box<str>>,
+    builtin_sites: HashSet<Box<str>>,
+    /// Publisher -> its loaded subscribers.
+    subscribers: HashMap<usize, Vec<usize>>,
+    table_names: HashMap<Box<str>, Arc<str>>,
+    /// Object id -> `SingleInstance`.
+    single_instance: HashMap<Box<str>, bool>,
+    /// Objects whose instance escapes (`this`/`CurrCodeunit` passed on).
+    self_escapes: HashSet<Box<str>>,
+    /// Per object: the tracked globals some routine rebinds in place.
+    in_place: HashMap<Box<str>, HashSet<String>>,
+    /// ENG-160: the tables whose `RecordId` is the record's own ID.
+    own_id_tables: HashSet<Box<str>>,
+    /// ENG-159 (sol): the record built-ins some table declares as a procedure.
+    shadowed: crate::program::model::recref_alias::ShadowedBuiltins,
+}
+
+/// One solved flow: a function of the model and of the tree's whole edge list, never of the root
+/// asked for. It owns all it holds, so a revision keeps it ([`FlowSlot`]).
+pub(crate) struct FlowCore {
+    sites: Arc<FlowSites>,
+    facts: Vec<Facts>,
+    summaries: Vec<Summary>,
+    /// Per object: the globals' writes over each routine's self-call closure,
+    /// in that routine's terms (`closure_writes`).
+    closure: HashMap<Box<str>, HashMap<usize, HashMap<String, Atoms>>>,
+    /// ENG-1056: the routines whose `closure` holds a fill behind a check of a held table.
+    checked_fills: HashSet<usize>,
+    converged: bool,
+    /// G35: per routine, whether it is evaluated under its inputs.
+    sensitive: Vec<bool>,
+    /// ENG-159: which holders may be kept elsewhere (the constructor's input).
+    kept: KeptElsewhere,
+    /// ENG-1056: a holder keeps only the tables something names; a place that may leave anything
+    /// in it adds none. "Anything" (`None`) is then only what the root itself is given. Read by
+    /// the search for a route that rests on no lost table ([`RecRefFlow::known_only`]).
+    known_only: bool,
+}
+
+impl std::ops::Deref for FlowCore {
+    type Target = FlowSites;
+    fn deref(&self) -> &FlowSites {
+        &self.sites
+    }
+}
+
+/// ENG-1056: the solved flows of one tree base, each built by the first read that needs it and
+/// shared by every tree over that base. A refresh derives a new base, so it drops them. Building
+/// one runs no parallel code, so a worker that waits for another's build cannot block it.
+#[derive(Default)]
+pub struct FlowSlot {
+    /// The rows the flows index into (address and count): a tree read with another model's rows
+    /// takes nothing from here.
+    of: std::sync::OnceLock<(usize, usize)>,
+    all: std::sync::OnceLock<Arc<FlowCore>>,
+    known: std::sync::OnceLock<Arc<FlowCore>>,
+}
+
+impl std::fmt::Debug for FlowSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FlowSlot")
+            .field("all", &self.all.get().is_some())
+            .field("known", &self.known.get().is_some())
+            .finish()
+    }
+}
+
+impl FlowSlot {
+    fn holds(&self, routines: &[ModelRoutine]) -> bool {
+        let this = (routines.as_ptr() as usize, routines.len());
+        *self.of.get_or_init(|| this) == this
+    }
+
+    /// Tests: which flows are kept: over every table, and over known tables only.
+    #[cfg(test)]
+    pub(crate) fn kept_flows(&self) -> (bool, bool) {
+        (self.all.get().is_some(), self.known.get().is_some())
+    }
 }
 
 /// Tests: a hook [`RecRefFlow::evaluate`] runs after a `results` miss, given
@@ -421,6 +495,125 @@ impl<'a> RecRefFlow<'a> {
         builtin: impl IntoIterator<Item = &'a str>,
         kept: KeptElsewhere,
     ) -> Self {
+        let sites = Arc::new(FlowSites::of(model, edges, builtin));
+        Self::solved(&model.workspace.routines, sites, kept, false)
+    }
+
+    /// [`Self::new`] over `tree`, kept in its [`FlowSlot`] when it is production's.
+    pub(crate) fn of_tree(
+        tree: &'a crate::engine::l5::snapshot::CapabilitySnapshot,
+        model: &'a Model,
+        kept: KeptElsewhere,
+    ) -> Self {
+        let build = || Self::new(model, &tree.typed_edges, tree.builtin_callsites(), kept);
+        let routines = model.workspace.routines.as_slice();
+        if kept != KeptElsewhere::AnyExternal || !tree.flows.holds(routines) {
+            return build();
+        }
+        let core = tree.flows.all.get_or_init(|| build().core);
+        Self::over(routines, Arc::clone(core))
+    }
+
+    /// ENG-1056: `self`, a flow of `tree`, over known tables only (`known_only`).
+    pub(crate) fn known_only(
+        &self,
+        tree: &'a crate::engine::l5::snapshot::CapabilitySnapshot,
+    ) -> Self {
+        let build = || Self::solved(self.routines, Arc::clone(&self.sites), self.kept, true);
+        if self.kept != KeptElsewhere::AnyExternal || !tree.flows.holds(self.routines) {
+            return build();
+        }
+        let core = tree.flows.known.get_or_init(|| build().core);
+        Self::over(self.routines, Arc::clone(core))
+    }
+
+    fn over(routines: &'a [ModelRoutine], core: Arc<FlowCore>) -> Self {
+        RecRefFlow {
+            routines,
+            core,
+            results: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            evaluate_hook: Mutex::new(None),
+        }
+    }
+
+    /// The solved part, while [`Self::solved`] still builds it (nobody shares it yet).
+    fn building(&mut self) -> &mut FlowCore {
+        Arc::get_mut(&mut self.core).expect("a flow is shared only once it is solved")
+    }
+
+    fn solved(
+        routines: &'a [ModelRoutine],
+        sites: Arc<FlowSites>,
+        kept: KeptElsewhere,
+        known_only: bool,
+    ) -> Self {
+        let none = HashSet::new();
+        let mut facts: Vec<Facts> = routines
+            .iter()
+            .map(|r| {
+                facts_of(
+                    r,
+                    sites.in_place.get(r.object_id.as_str()).unwrap_or(&none),
+                    &sites.own_id_tables,
+                    kept,
+                    known_only,
+                    &sites.shadowed,
+                )
+            })
+            .collect();
+        if known_only {
+            for f in &mut facts {
+                let fixed = f.fixed.iter_mut().map(|(_, p, _)| p);
+                for part in fixed.chain(f.hidden_global_writes.iter_mut().map(|(_, p)| p)) {
+                    if let Part::Atoms(a) = part {
+                        a.remove(&Atom::Top);
+                    }
+                }
+            }
+        }
+        let core = FlowCore {
+            sites,
+            summaries: facts.iter().map(initial_summary).collect(),
+            facts,
+            closure: HashMap::new(),
+            checked_fills: HashSet::new(),
+            converged: false,
+            sensitive: Vec::new(),
+            kept,
+            known_only,
+        };
+        let mut flow = Self::over(routines, Arc::new(core));
+        flow.solve_alias_reach();
+        flow.solve();
+        if flow.converged {
+            flow.solve_closures();
+            flow.solve_sensitive();
+            if known_only {
+                flow.solve_checked_fills();
+            }
+        }
+        flow
+    }
+
+    /// What a holder takes on where anything may be left in it: `Top`, or nothing more when only
+    /// known tables count ([`Self::known_only`]).
+    fn anything(&self) -> Atoms {
+        if self.known_only { Atoms::new() } else { top() }
+    }
+
+    /// [`Self::anything`] as a value.
+    fn anything_val(&self) -> Val {
+        self.known_only.then(|| Arc::from([]))
+    }
+}
+
+impl FlowSites {
+    fn of<'a>(
+        model: &'a Model,
+        edges: &'a [SnapshotGraphEdge],
+        builtin: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
         let routines = model.workspace.routines.as_slice();
         // A call targets EVERY row of its routine (a routine declared in two `#if` arms is two
         // rows with one id): one row's summary would miss what only the other arm does to a
@@ -434,7 +627,8 @@ impl<'a> RecRefFlow<'a> {
                 .entry(r.stable_routine_id.as_str())
                 .or_default()
                 .push(i);
-            by_stable.entry(r.stable_routine_id.as_str()).or_insert(i);
+            let first = by_stable.entry(Box::from(r.stable_routine_id.as_str()));
+            first.or_insert(i);
         }
         // A call's targets: the model's resolved calls (workspace callers) and
         // the snapshot graph's call edges (dependency callers too).
@@ -545,16 +739,15 @@ impl<'a> RecRefFlow<'a> {
             .workspace
             .tables
             .iter()
-            .map(|t| (t.id.as_str(), Arc::from(t.name.fold_identifier())))
+            .map(|t| (t.id.as_str().into(), Arc::from(t.name.fold_identifier())))
             .collect();
         let single_instance = model
             .workspace
             .objects
             .iter()
-            .map(|o| (o.id.as_str(), o.single_instance == Some(true)))
+            .map(|o| (o.id.as_str().into(), o.single_instance == Some(true)))
             .collect();
-        // Per object: the tracked globals some routine rebinds in place.
-        let mut in_place: HashMap<&str, HashSet<String>> = HashMap::new();
+        let mut in_place: HashMap<Box<str>, HashSet<String>> = HashMap::new();
         for r in routines {
             // ENG-176: the receiver by the routine's scope: `this.G.GetTable(…)` rebinds the global
             // `G` even when a local hides it, and the bare `G` then names the local.
@@ -567,14 +760,13 @@ impl<'a> RecRefFlow<'a> {
                     let v = scope.variable(h.key);
                     if is_tracked_type(&v.declared_type) {
                         in_place
-                            .entry(r.object_id.as_str())
+                            .entry(r.object_id.as_str().into())
                             .or_default()
                             .insert(v.name.clone());
                     }
                 }
             }
         }
-        let none = HashSet::new();
         let shadowed = crate::program::model::recref_alias::ShadowedBuiltins::of(routines);
         // ENG-160 (Fable): the resolved tables (their loaded extensions' fields merged in) with no
         // field named `RecordId`, and no procedure of that name in the table or a loaded
@@ -603,7 +795,7 @@ impl<'a> RecRefFlow<'a> {
                 _ => {}
             }
         }
-        let own_id_tables: HashSet<&str> = model
+        let own_id_tables = model
             .workspace
             .tables
             .iter()
@@ -616,58 +808,31 @@ impl<'a> RecRefFlow<'a> {
                         .iter()
                         .any(|f| f.name.eq_fold_identifier("recordid"))
             })
-            .map(|t| t.id.as_str())
+            .map(|t| t.id.as_str().into())
             .collect();
-        let mut self_escapes = HashSet::new();
-        let facts: Vec<Facts> = routines
-            .iter()
-            .map(|r| {
-                if r.call_sites.iter().any(|cs| {
-                    cs.argument_texts
-                        .iter()
-                        .any(|a| matches!(lc(a).as_str(), "this" | "currcodeunit"))
-                }) {
-                    self_escapes.insert(r.object_id.as_str());
-                }
-                facts_of(
-                    r,
-                    in_place.get(r.object_id.as_str()).unwrap_or(&none),
-                    &own_id_tables,
-                    kept,
-                    &shadowed,
-                )
-            })
-            .collect();
-        let mut flow = RecRefFlow {
-            routines,
+        let passes_itself = |r: &&ModelRoutine| {
+            let mut arguments = r.call_sites.iter().flat_map(|cs| &cs.argument_texts);
+            arguments.any(|a| matches!(lc(a).as_str(), "this" | "currcodeunit"))
+        };
+        let escaping = routines.iter().filter(passes_itself);
+        let owned = |ids: HashSet<&str>| ids.into_iter().map(Box::from).collect();
+        FlowSites {
             by_stable,
-            targets,
-            open_sites,
-            builtin_sites,
+            targets: targets.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            open_sites: owned(open_sites),
+            builtin_sites: owned(builtin_sites),
             subscribers,
             table_names,
             single_instance,
-            summaries: facts.iter().map(initial_summary).collect(),
-            facts,
-            closure: HashMap::new(),
-            self_escapes,
-            kept,
+            self_escapes: escaping.map(|r| r.object_id.as_str().into()).collect(),
+            in_place,
+            own_id_tables,
             shadowed,
-            converged: false,
-            sensitive: Vec::new(),
-            results: Mutex::new(HashMap::new()),
-            #[cfg(test)]
-            evaluate_hook: Mutex::new(None),
-        };
-        flow.solve_alias_reach();
-        flow.solve();
-        if flow.converged {
-            flow.solve_closures();
-            flow.solve_sensitive();
         }
-        flow
     }
+}
 
+impl<'a> RecRefFlow<'a> {
     /// G35: a variable reaches an alias rebinding when its routine rebinds an
     /// alias of it, or passes it on to a call that may (an open or unresolved
     /// call, or a parameter that reaches one). Only such a by-value Variant
@@ -734,7 +899,7 @@ impl<'a> RecRefFlow<'a> {
                 return;
             }
             for (i, v) in grown {
-                self.facts[i].alias_shared.insert(v);
+                self.building().facts[i].alias_shared.insert(v);
             }
         }
     }
@@ -783,7 +948,46 @@ impl<'a> RecRefFlow<'a> {
                 break;
             }
         }
-        self.sensitive = s;
+        self.building().sensitive = s;
+    }
+
+    /// The routines whose closure ignores a check a fill of a global sits behind: their own, one
+    /// around a self-call, or one in a routine they call on the same instance.
+    fn solve_checked_fills(&mut self) {
+        let own = |&i: &usize| self.sensitive[i] || self.fills_behind_a_check(i);
+        let members = || self.closure.values().flat_map(HashMap::keys).copied();
+        let mut out: HashSet<usize> = members().filter(own).collect();
+        loop {
+            let before = out.len();
+            for i in members() {
+                let calls = &self.routines[i].call_sites;
+                let targets = calls.iter().filter(|cs| on_self(cs));
+                let mut targets = targets
+                    .filter_map(|cs| self.targets.get(cs.id.as_str()))
+                    .flatten();
+                if targets.any(|t| out.contains(t)) {
+                    out.insert(i);
+                }
+            }
+            if out.len() == before {
+                break;
+            }
+        }
+        self.building().checked_fills = out;
+    }
+
+    /// Whether `i` calls, behind a check of a held table, a routine that fills a global.
+    fn fills_behind_a_check(&self, i: usize) -> bool {
+        let fills = |&t: &usize| {
+            let object = self.closure.get(self.routines[t].object_id.as_str());
+            let written = object.and_then(|c| c.get(&t)).into_iter();
+            let mut atoms = written.flat_map(HashMap::values).flatten();
+            atoms.any(|a| !matches!(a, Atom::Top | Atom::Unset))
+        };
+        self.facts[i].checked_calls.keys().any(|&ci| {
+            let cs = self.routines[i].call_sites[ci].id.as_str();
+            self.targets.get(cs).into_iter().flatten().any(fills)
+        })
     }
 
     /// The tables the argument at position `k` of call site `cs` of `i` may
@@ -798,28 +1002,93 @@ impl<'a> RecRefFlow<'a> {
         params: &[(u32, TSet)],
         globals: &[(Arc<str>, TSet)],
     ) -> Val {
-        let summary = eval(&self.arg_atoms(i, cs, k), params, globals);
-        // The evaluation adds what the summary cannot know (it may also give
-        // up); both over-approximate, so either answer is sound.
-        if summary.is_some() || !self.sensitive.get(i).copied().unwrap_or(false) {
-            return summary;
+        // ENG-176: the argument's text resolved by the routine's scope to a tracked name.
+        match cs.argument_texts.get(k as usize) {
+            Some(a) => self.tables_at(i, cs, &text_key(&self.facts[i], a), params, globals),
+            None => self.anything_val(),
         }
-        self.evaluate_arg(i, cs, k, params, globals)
     }
 
-    /// `arg_tables` by evaluating `i` under its inputs.
-    fn evaluate_arg(
+    /// The tables `name` may hold in `i` at call site `cs`, as [`Self::arg_tables`].
+    fn tables_at(
+        &self,
+        i: usize,
+        cs: &PCallSite,
+        name: &str,
+        params: &[(u32, TSet)],
+        globals: &[(Arc<str>, TSet)],
+    ) -> Val {
+        let summary = eval(&self.atoms_at(i, cs, name), params, globals);
+        // The evaluation adds what the summary cannot know (it may also give
+        // up); both over-approximate, so either answer is sound.
+        // ENG-1056: over known tables only, a summary is no answer for a sensitive routine: it
+        // counts a table bound behind a check that nothing known passes (`if R.Number <> T then
+        // exit; ..; R.GetTable(X)` in a loop), and that table would then pass the check itself.
+        // The evaluation adds a bind only when its check passes on what is known so far.
+        let settled = summary.is_some() && !self.known_only;
+        if settled || !self.sensitive.get(i).copied().unwrap_or(false) {
+            return summary;
+        }
+        self.evaluate_at(i, cs, name, params, globals)
+    }
+
+    /// Whether call site `ci` of `i` may run: each check of a held table around it passes on a
+    /// table held there.
+    fn call_may_run(
+        &self,
+        i: usize,
+        ci: usize,
+        params: &[(u32, TSet)],
+        globals: &[(Arc<str>, TSet)],
+    ) -> bool {
+        let conds = self.facts[i].checked_calls.get(&ci).into_iter().flatten();
+        let cs = &self.routines[i].call_sites[ci];
+        conds.into_iter().all(|c| {
+            let held = self.tables_at(i, cs, &lc(&c.0), params, globals);
+            cond_holds(&held, c)
+        })
+    }
+
+    /// ENG-1056, for a reason's words: where in `i` the argument at position `k` of `cs` first
+    /// becomes anything, under these inputs; the call itself when `i` is not read by position
+    /// (a loop). `None` when `i` loses nothing of it.
+    pub(crate) fn first_lost(
         &self,
         i: usize,
         cs: &PCallSite,
         k: u32,
         params: &[(u32, TSet)],
         globals: &[(Arc<str>, TSet)],
-    ) -> Val {
-        if self.facts[i].opaque {
+    ) -> Option<(u32, u32)> {
+        if self.arg_tables(i, cs, k, params, globals).is_some()
+            || !self.arg_atoms(i, cs, k).contains(&Atom::Top)
+        {
             return None;
         }
-        let arg = cs.argument_texts.get(k as usize)?;
+        let call = (cs.source_anchor.start_line, cs.source_anchor.start_column);
+        let arg = text_key(&self.facts[i], cs.argument_texts.get(k as usize)?);
+        let seen = arg_reach(&self.facts[i], cs);
+        let first = self.summaries[i]
+            .timeline
+            .iter()
+            .filter(|(u, q, atoms)| *u == arg && seen(*q) && atoms.contains(&Atom::Top))
+            .filter_map(|(_, q, _)| *q)
+            .min();
+        Some(first.unwrap_or(call))
+    }
+
+    /// `tables_at` by evaluating `i` under its inputs.
+    fn evaluate_at(
+        &self,
+        i: usize,
+        cs: &PCallSite,
+        arg: &str,
+        params: &[(u32, TSet)],
+        globals: &[(Arc<str>, TSet)],
+    ) -> Val {
+        if self.facts[i].opaque {
+            return self.anything_val();
+        }
         let mut inputs: Vec<(u32, Val)> = self.facts[i]
             .tracked
             .values()
@@ -840,13 +1109,13 @@ impl<'a> RecRefFlow<'a> {
             .map(|(g, s)| (Arc::clone(g), Some(Arc::clone(s))))
             .collect();
         let entry = self.initial_vals(i, &inputs);
-        let (vals, timeline) = self.evaluate(i, inputs, globals.clone())?;
+        let Some((vals, timeline)) = self.evaluate(i, inputs, globals.clone()) else {
+            return self.anything_val();
+        };
         // ENG-159 Part A: an argument naming a local or parameter is what it holds AT the call,
         // before the call's own write-back ([`arg_reach`]).
-        // ENG-176: the argument's text resolved by the routine's scope to a tracked name.
-        let arg = &text_key(&self.facts[i], arg);
         if self.positional(i) && self.is_reachable_local(i, arg) && !timeline.is_empty() {
-            let w = arg.clone();
+            let w = arg.to_string();
             let seen = arg_reach(&self.facts[i], cs);
             let mut out = entry.get(&w).cloned().unwrap_or_else(empty_val);
             // A timeline's order varies between runs (one key, two processes): read it
@@ -994,7 +1263,7 @@ impl<'a> RecRefFlow<'a> {
             self.facts[i]
                 .tracked
                 .keys()
-                .map(|k| (k.clone(), None))
+                .map(|k| (k.clone(), self.anything_val()))
                 .collect()
         };
         // ENG-683 C (review r1): a reuse run that has cut is thrown away ([`Self::evaluate`]), so
@@ -1308,7 +1577,7 @@ impl<'a> RecRefFlow<'a> {
     ) -> Val {
         // As `atoms_of`: a name read in an opaque routine is unknown (sol r5).
         if self.facts[i].opaque {
-            return None;
+            return self.anything_val();
         }
         let name = lc(text);
         match self.facts[i].tracked.get(&name) {
@@ -1323,7 +1592,7 @@ impl<'a> RecRefFlow<'a> {
         }
         match self.atoms_of(i, &HashMap::new(), &name).into_iter().next() {
             Some(Atom::Table(t)) => Some(Arc::from([t])),
-            _ => None,
+            _ => self.anything_val(),
         }
     }
 
@@ -1334,14 +1603,9 @@ impl<'a> RecRefFlow<'a> {
         vals: &HashMap<String, Val>,
         globals: &[(Arc<str>, Val)],
     ) -> bool {
-        conds.iter().all(
-            |(rv, must_in, tables)| match self.val_of_text(i, vals, globals, rv) {
-                None => true,
-                Some(held) => held
-                    .iter()
-                    .any(|t| tables.iter().any(|x| x.as_str() == &**t) == *must_in),
-            },
-        )
+        conds
+            .iter()
+            .all(|c| cond_holds(&self.val_of_text(i, vals, globals, &c.0), c))
     }
 
     /// What the variable passed at position `k` of call site `ci` of `i` may
@@ -1360,12 +1624,12 @@ impl<'a> RecRefFlow<'a> {
         let r = &self.routines[i];
         let cs = &r.call_sites[ci];
         if self.open_sites.contains(cs.id.as_str()) {
-            return Some(None);
+            return Some(self.anything_val());
         }
         let Some(ts) = self.targets.get(cs.id.as_str()) else {
             let keeps = !writes_arguments(cs)
                 && (self.builtin_sites.contains(cs.id.as_str()) || keeps_unresolved(r, cs));
-            return (!keeps).then_some(None);
+            return (!keeps).then(|| self.anything_val());
         };
         let mut out = empty_val();
         for &t in ts {
@@ -1377,7 +1641,8 @@ impl<'a> RecRefFlow<'a> {
                     .find(|p| p.index == k)
                     .map(|p| lc(&p.name))
                 else {
-                    return Some(None);
+                    out = union_val(&out, &self.anything_val());
+                    continue;
                 };
                 for &s in self.subscribers.get(&t).into_iter().flatten() {
                     if let Some(sp) = self.routines[s]
@@ -1393,7 +1658,8 @@ impl<'a> RecRefFlow<'a> {
                 continue;
             }
             let Some(p) = callee.parameters.iter().find(|p| p.index == k) else {
-                return Some(None);
+                out = union_val(&out, &self.anything_val());
+                continue;
             };
             if let Some(o) = self.callee_out(st, i, vals, globals, cs, t, p, None, depth) {
                 out = union_val(&out, &o);
@@ -1420,13 +1686,22 @@ impl<'a> RecRefFlow<'a> {
     ) -> Option<Val> {
         let callee = &self.routines[t];
         if !callee.body_available || callee.parse_incomplete {
-            return Some(None);
+            return Some(self.anything_val());
         }
         let pname = lc(&p.name);
         if !self.facts[t].tracked.contains_key(&pname) {
-            return (!p.is_record).then_some(None);
+            return (!p.is_record && !is_plain_copy(p)).then(|| self.anything_val());
         }
         if keeps_by_value(callee, &self.facts[t], p) {
+            return None;
+        }
+        // ENG-1056: a callee that leaves `p` alone hands nothing back, as in [`Self::out_mapped`].
+        // Its input handed back read as a rebinding, which every alias of the argument follows:
+        // a helper that only reads `M` and `F` gave `F` whatever `M` held.
+        if self.summaries[t].vars.get(&pname).is_some_and(|a| {
+            a.iter()
+                .all(|x| matches!(x, Atom::Param(j) if *j == p.index))
+        }) {
             return None;
         }
         let mut inputs: Vec<(u32, Val)> = Vec::new();
@@ -1442,7 +1717,10 @@ impl<'a> RecRefFlow<'a> {
             };
             let v = pos
                 .and_then(|pos| cs.argument_texts.get(pos as usize))
-                .and_then(|a| self.val_of_text(i, vals, globals, &text_key(&self.facts[i], a)));
+                .map_or_else(
+                    || self.anything_val(),
+                    |a| self.val_of_text(i, vals, globals, &text_key(&self.facts[i], a)),
+                );
             inputs.push((*j, v));
         }
         inputs.sort();
@@ -1450,11 +1728,24 @@ impl<'a> RecRefFlow<'a> {
             if publisher.is_none() && on_self(cs) && callee.object_id == self.routines[i].object_id
             {
                 globals.to_vec()
+            } else if self.known_only {
+                // Another instance's globals: not known, and not the root's to choose.
+                let mut names = self.facts[t].tracked.iter().collect::<Vec<_>>();
+                names.retain(|(_, k)| **k == VarKind::Global);
+                names.sort_by_key(|(n, _)| *n);
+                names
+                    .into_iter()
+                    .map(|(n, _)| (Arc::from(n.as_str()), empty_val()))
+                    .collect()
             } else {
                 Vec::new()
             };
         let res = self.eval_routine(st, t, &inputs, &g, depth + 1);
-        Some(res.get(&pname).cloned().unwrap_or(None))
+        Some(
+            res.get(&pname)
+                .cloned()
+                .unwrap_or_else(|| self.anything_val()),
+        )
     }
 
     /// Whether the summaries reached a fixpoint (else nothing is tracked).
@@ -1477,6 +1768,39 @@ impl<'a> RecRefFlow<'a> {
         let i = off / size;
         (off % size == 0 && i < self.routines.len() && std::ptr::eq(&self.routines[i], r))
             .then_some(i)
+    }
+
+    /// ENG-1056: whether routine `i` gives a variable a table behind a check of one (G35),
+    /// itself or by a call there: its summary counts that table whether the check passes or not.
+    pub(crate) fn binds_behind_a_check(&self, i: usize) -> bool {
+        let f = &self.facts[i];
+        let itself = f.fixed.iter().zip(&f.fixed_conds).any(|((_, part, _), c)| {
+            let binds = match part {
+                Part::Copy(_) => true,
+                Part::Atoms(a) => a.iter().any(|a| !matches!(a, Atom::Top | Atom::Unset)),
+            };
+            !c.is_empty() && binds
+        });
+        let hands_back = |t: &usize| {
+            self.summaries[*t].vars.iter().any(|(v, atoms)| {
+                let Some(VarKind::Param(p)) = self.facts[*t].tracked.get(v) else {
+                    return false;
+                };
+                let own = |a: &Atom| matches!(a, Atom::Top | Atom::Unset) || *a == Atom::Param(*p);
+                !atoms.iter().all(own)
+            })
+        };
+        itself
+            || self.fills_behind_a_check(i)
+            || f.passed.iter().zip(&f.passed_conds).any(|((cs, _, _), c)| {
+                let cs = self.routines[i].call_sites[*cs].id.as_str();
+                !c.is_empty() && self.targets.get(cs).into_iter().flatten().any(hands_back)
+            })
+    }
+
+    /// ENG-1056: whether this is [`Self::known_only`]'s flow.
+    pub(crate) fn is_known_only(&self) -> bool {
+        self.known_only
     }
 
     /// ENG-159: the "may be kept elsewhere" input the flow was built with.
@@ -1502,12 +1826,12 @@ impl<'a> RecRefFlow<'a> {
                 }
                 let s = self.summarize(i);
                 if s != self.summaries[i] {
-                    self.summaries[i] = s;
+                    self.building().summaries[i] = s;
                     changed = true;
                 }
             }
             if !changed {
-                self.converged = true;
+                self.building().converged = true;
                 return;
             }
         }
@@ -1518,13 +1842,13 @@ impl<'a> RecRefFlow<'a> {
         // Every name read in an opaque routine (its arguments mapped into a callee, a callee's
         // effects mapped back, self-call summaries) may be a `with` field: anything (sol r5).
         if self.facts[i].opaque {
-            return top();
+            return self.anything();
         }
         let r = &self.routines[i];
         let name = lc(text);
         match self.facts[i].tracked.get(&name) {
             Some(VarKind::Global) => return Atoms::from([Atom::Global(Arc::from(name))]),
-            Some(_) => return vars.get(&name).cloned().unwrap_or_else(top),
+            Some(_) => return vars.get(&name).cloned().unwrap_or_else(|| self.anything()),
             None => {}
         }
         r.record_variables
@@ -1536,7 +1860,7 @@ impl<'a> RecRefFlow<'a> {
                     .and_then(|id| self.table_names.get(id).cloned())
                     .or_else(|| v.table_name.as_deref().map(|n| Arc::from(lc(n))))
             })
-            .map_or_else(top, |t| Atoms::from([Atom::Table(t)]))
+            .map_or_else(|| self.anything(), |t| Atoms::from([Atom::Table(t)]))
     }
 
     /// What callee `t` may leave in its parameter `k`, in the caller `i`'s
@@ -1558,7 +1882,7 @@ impl<'a> RecRefFlow<'a> {
                 .find(|p| p.index == k)
                 .map(|p| lc(&p.name))
             else {
-                return top();
+                return self.anything();
             };
             let mut out = Atoms::new();
             for &s in self.subscribers.get(&t).into_iter().flatten() {
@@ -1588,15 +1912,19 @@ impl<'a> RecRefFlow<'a> {
     ) -> Atoms {
         let callee = &self.routines[t];
         if !callee.body_available || callee.parse_incomplete {
-            return top();
+            return self.anything();
         }
         let Some(p) = callee.parameters.iter().find(|p| p.index == k) else {
-            return top();
+            return self.anything();
         };
         let Some(atoms) = self.summaries[t].vars.get(&lc(&p.name)) else {
             // A record parameter has a fixed table: the record passed in
-            // keeps it. Any other type may hand anything back.
-            return if p.is_record { Atoms::new() } else { top() };
+            // keeps it. A plain value is a copy. Any other type may hand anything back.
+            return if p.is_record || is_plain_copy(p) {
+                Atoms::new()
+            } else {
+                self.anything()
+            };
         };
         if keeps_by_value(callee, &self.facts[t], p) {
             return Atoms::new();
@@ -1624,12 +1952,14 @@ impl<'a> RecRefFlow<'a> {
                             let arg = text_key(&self.facts[i], arg);
                             add(&mut out, self.atoms_of(i, vars, &arg));
                         }
+                        None if self.known_only => {}
                         None => return top(),
                     }
                 }
                 Atom::Global(g) if self_call => {
                     out.insert(Atom::Global(Arc::clone(g)));
                 }
+                Atom::Global(_) | Atom::Top if self.known_only => {}
                 Atom::Global(_) | Atom::Top => return top(),
                 Atom::Table(_) | Atom::Unset => {
                     out.insert(a.clone());
@@ -1649,7 +1979,7 @@ impl<'a> RecRefFlow<'a> {
         k: u32,
     ) -> Option<Atoms> {
         if self.open_sites.contains(cs.id.as_str()) {
-            return Some(top());
+            return Some(self.anything());
         }
         match self.targets.get(cs.id.as_str()) {
             Some(ts) => {
@@ -1665,7 +1995,7 @@ impl<'a> RecRefFlow<'a> {
             {
                 None
             }
-            None => Some(top()),
+            None => Some(self.anything()),
         }
     }
 
@@ -1813,7 +2143,7 @@ impl<'a> RecRefFlow<'a> {
                 }
             }
             if converged {
-                self.closure.insert(obj, w);
+                self.building().closure.insert(obj.into(), w);
             }
         }
     }
@@ -1829,6 +2159,7 @@ impl<'a> RecRefFlow<'a> {
                         let arg = text_key(&self.facts[i], arg);
                         add(&mut out, self.atoms_of(i, &self.summaries[i].vars, &arg));
                     }
+                    None if self.known_only => {}
                     None => return top(),
                 },
                 _ => {
@@ -1841,35 +2172,34 @@ impl<'a> RecRefFlow<'a> {
 
     /// The atoms of the argument at position `k` of call site `cs` of `i`.
     pub(crate) fn arg_atoms(&self, i: usize, cs: &PCallSite, k: u32) -> Atoms {
-        if self.facts[i].opaque {
-            return top();
-        }
         // ENG-176: the argument's text resolved by the routine's scope to a tracked name.
-        match cs
-            .argument_texts
-            .get(k as usize)
-            .map(|a| text_key(&self.facts[i], a))
-            .as_deref()
-        {
-            // ENG-159 Part A: a local or parameter is what it holds AT the call, before the
-            // call's own write-back ([`arg_reach`]).
-            Some(a) if self.positional(i) && self.is_reachable_local(i, a) => {
-                let w = a.to_string();
-                let seen = arg_reach(&self.facts[i], cs);
-                let mut out = initial_summary(&self.facts[i])
-                    .vars
-                    .remove(&w)
-                    .unwrap_or_default();
-                for (u, q, atoms) in &self.summaries[i].timeline {
-                    if *u == w && seen(*q) {
-                        add(&mut out, atoms.iter().cloned());
-                    }
-                }
-                out
-            }
-            Some(a) => self.atoms_of(i, &self.summaries[i].vars, a),
-            None => top(),
+        match cs.argument_texts.get(k as usize) {
+            Some(a) => self.atoms_at(i, cs, &text_key(&self.facts[i], a)),
+            None => self.anything(),
         }
+    }
+
+    /// The atoms `name` stands for in `i` at call site `cs`.
+    fn atoms_at(&self, i: usize, cs: &PCallSite, name: &str) -> Atoms {
+        if self.facts[i].opaque {
+            return self.anything();
+        }
+        // ENG-159 Part A: a local or parameter is what it holds AT the call, before the call's
+        // own write-back ([`arg_reach`]).
+        if !(self.positional(i) && self.is_reachable_local(i, name)) {
+            return self.atoms_of(i, &self.summaries[i].vars, name);
+        }
+        let seen = arg_reach(&self.facts[i], cs);
+        let mut out = initial_summary(&self.facts[i])
+            .vars
+            .remove(name)
+            .unwrap_or_default();
+        for (u, q, atoms) in &self.summaries[i].timeline {
+            if u == name && seen(*q) {
+                add(&mut out, atoms.iter().cloned());
+            }
+        }
+        out
     }
 
     /// Whether `name` is a tracked variable of `i`, and how.
@@ -1919,12 +2249,19 @@ impl<'a> RecRefFlow<'a> {
     /// of the callee's object: `Unset`, and whatever every call `i` makes on
     /// that instance may assign them. `None` when the instance is not one `i`
     /// owns, or a call on it is not followed.
+    ///
+    /// ENG-1056: over known tables only, what `i` hands over is worked out under `i`'s own
+    /// `params` and `globals` ([`Self::arg_tables`]), and no table counts that a called routine
+    /// binds behind a check of a held table: its closure ignores the check.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn instance_globals(
         &self,
         i: usize,
         cs: &PCallSite,
         callee: usize,
         wanted: &[Arc<str>],
+        params: &[(u32, TSet)],
+        globals: &[(Arc<str>, TSet)],
     ) -> Option<Vec<(Arc<str>, Atoms)>> {
         if wanted.is_empty() {
             return Some(Vec::new());
@@ -1941,11 +2278,14 @@ impl<'a> RecRefFlow<'a> {
             .iter()
             .map(|g| (Arc::clone(g), Atoms::from([Atom::Unset])))
             .collect();
-        for c in &r.call_sites {
+        for (ci, c) in r.call_sites.iter().enumerate() {
             let PCallee::Member { receiver, .. } = &c.callee else {
                 continue;
             };
-            if text_key(&self.facts[i], receiver) != x {
+            // One behind a check no known table passes fills nothing either.
+            if text_key(&self.facts[i], receiver) != x
+                || self.known_only && !self.call_may_run(i, ci, params, globals)
+            {
                 continue;
             }
             let ts = self.targets.get(c.id.as_str())?;
@@ -1961,19 +2301,35 @@ impl<'a> RecRefFlow<'a> {
                     let Some(written) = w.get(&**g) else { continue };
                     for a in written {
                         match a {
+                            Atom::Param(j) if self.known_only => {
+                                match self.arg_tables(i, c, *j, params, globals) {
+                                    Some(set) => atoms.extend(set.iter().map(|t| {
+                                        if t.is_empty() {
+                                            Atom::Unset
+                                        } else {
+                                            Atom::Table(Arc::clone(t))
+                                        }
+                                    })),
+                                    // What `i`'s own caller chooses.
+                                    None => {
+                                        add(atoms, top());
+                                    }
+                                }
+                            }
+                            Atom::Table(_) if self.checked_fills.contains(&t) => {}
                             Atom::Param(j) => match c.argument_texts.get(*j as usize) {
                                 Some(arg) => {
                                     let arg = text_key(&self.facts[i], arg);
                                     add(atoms, self.atoms_of(i, &self.summaries[i].vars, &arg));
                                 }
                                 None => {
-                                    add(atoms, top());
+                                    add(atoms, self.anything());
                                 }
                             },
                             // The same global keeps a value it already holds.
                             Atom::Global(h) if h == g => {}
                             Atom::Global(_) | Atom::Top => {
-                                add(atoms, top());
+                                add(atoms, self.anything());
                             }
                             Atom::Table(_) | Atom::Unset => {
                                 atoms.insert(a.clone());
@@ -1989,6 +2345,24 @@ impl<'a> RecRefFlow<'a> {
     /// Whether call site `cs` of `i` is a self-call (it keeps the instance).
     pub(crate) fn is_self_call(&self, i: usize, cs: &PCallSite, callee: usize) -> bool {
         on_self(cs) && self.routines[callee].object_id == self.routines[i].object_id
+    }
+
+    /// ENG-1056: what the variables stand for whose tables decide whether some binding runs
+    /// (`case G.Number of "T": F.GetTable(…)`), per routine. Over known tables only, a search
+    /// must carry them: one it does not carry reads as the root caller's choice, and passes.
+    pub(crate) fn condition_atoms(&self) -> impl Iterator<Item = (usize, Atom)> + '_ {
+        self.facts.iter().enumerate().flat_map(move |(i, f)| {
+            let conds = f.fixed_conds.iter().chain(&f.passed_conds);
+            let conds = conds.chain(f.checked_calls.values()).flatten();
+            conds.flat_map(move |(rv, _, _)| {
+                let own = match f.tracked.get(&lc(rv)) {
+                    Some(VarKind::Param(p)) => Some(Atom::Param(*p)),
+                    _ => None,
+                };
+                let held = self.atoms_of(i, &self.summaries[i].vars, rv);
+                held.into_iter().chain(own).map(move |a| (i, a))
+            })
+        })
     }
 
     /// The parameters and globals whose values matter, given `seeds` (atoms
@@ -2016,11 +2390,26 @@ impl<'a> RecRefFlow<'a> {
         for (i, r) in self.routines.iter().enumerate() {
             members.entry(r.object_id.as_str()).or_default().push(i);
         }
+        // ENG-1056: over known tables only, a subscriber takes what its publisher was given.
+        let mut publishers: HashMap<usize, Vec<usize>> = HashMap::new();
+        if self.known_only {
+            for (&p, subs) in &self.subscribers {
+                for &s in subs {
+                    publishers.entry(s).or_default().push(p);
+                }
+            }
+        }
         while let Some((i, a)) = q.pop_front() {
             match a {
                 Atom::Param(p) => {
                     if !params.entry(i).or_default().insert(p) {
                         continue;
+                    }
+                    for &f in publishers.get(&i).into_iter().flatten() {
+                        let (from, to) = (&self.routines[f], &self.routines[i]);
+                        if let Some(pp) = event_publisher_param(from, to, p) {
+                            q.push_back((f, Atom::Param(pp.index)));
+                        }
                     }
                     for &(f, ci) in callers.get(&i).into_iter().flatten() {
                         let cs = &self.routines[f].call_sites[ci];
@@ -2125,6 +2514,12 @@ fn reaches(q: Option<(u32, u32)>, p: (u32, u32)) -> bool {
     q.is_none_or(|q| q < p)
 }
 
+/// Whether a condition passes on some table of `held`.
+fn cond_holds(held: &Val, (_, must_in, tables): &Cond) -> bool {
+    let passes = |t: &Arc<str>| tables.iter().any(|x| x.as_str() == &**t) == *must_in;
+    held.as_ref().is_none_or(|h| h.iter().any(passes))
+}
+
 /// ENG-159: which bindings (by position) an argument of call `cs` may see. The call reads its
 /// arguments once they have all run, nested calls among them (`Check(R, MoveToVendor(R))`, sol),
 /// so every binding before its end, except its own effects (its write-back and its user code,
@@ -2209,6 +2604,37 @@ fn in_place_part(site: &BindSite<'_>, f: &Facts) -> Part {
     }
 }
 
+/// What bind site `site` leaves in its receiver: [`in_place_part`], and over known tables only
+/// (ENG-1056) the table it names, where "anything" would count for nothing.
+fn bind_part(site: &BindSite<'_>, f: &Facts, known_only: bool) -> Part {
+    known_only
+        .then(|| named_part(site, f))
+        .flatten()
+        .unwrap_or_else(|| in_place_part(site, f))
+}
+
+/// ENG-1056: the table bind site `site` names: `Open(Database::T)`, `GetTable(X)`,
+/// `Get(X.RecordId)`. `None` when it names none.
+fn named_part(site: &BindSite<'_>, f: &Facts) -> Option<Part> {
+    let arg = site.args.first()?;
+    match site.how {
+        RecRefBind::GetTable => Some(Part::Copy(text_key(f, arg))),
+        RecRefBind::Open => {
+            let (kw, name) = arg.split_once("::")?;
+            let table = lc(name.trim()).replace("\"\"", "\"");
+            kw.trim()
+                .eq_fold_identifier("database")
+                .then(|| Part::Atoms(Atoms::from([Atom::Table(Arc::from(table))])))
+        }
+        RecRefBind::Get => {
+            let (x, id) = arg.trim().trim_end_matches("()").rsplit_once('.')?;
+            id.eq_fold_identifier("recordid")
+                .then(|| Part::Copy(text_key(f, x)))
+        }
+        RecRefBind::Close => None,
+    }
+}
+
 /// ENG-160: the variables (folded) whose table `R.Get(Id)` at `site` moves `R` to: the `X` of
 /// every `Id := X.RecordId`, when `Id` is a local that only such assignments write. Measured on
 /// BC 28.4, `Get(Id)` moves R to the RecordId's table (or leaves it, when it finds nothing), and a
@@ -2220,7 +2646,7 @@ fn in_place_part(site: &BindSite<'_>, f: &Facts) -> Part {
 fn get_id_sources(
     r: &ModelRoutine,
     site: &BindSite<'_>,
-    own_id_tables: &HashSet<&str>,
+    own_id_tables: &HashSet<Box<str>>,
 ) -> Option<Vec<String>> {
     let [id] = site.args else {
         return None;
@@ -2633,8 +3059,9 @@ fn sorted_tracked(f: &Facts) -> Vec<String> {
 fn facts_of(
     r: &ModelRoutine,
     obj_in_place: &HashSet<String>,
-    own_id_tables: &HashSet<&str>,
+    own_id_tables: &HashSet<Box<str>>,
     kept: KeptElsewhere,
+    known_only: bool,
     shadowed: &crate::program::model::recref_alias::ShadowedBuiltins,
 ) -> Facts {
     let mut f = Facts {
@@ -2697,7 +3124,7 @@ fn facts_of(
                     .map(|xs| xs.into_iter().map(Part::Copy).collect::<Vec<_>>()),
                 _ => None,
             }
-            .unwrap_or_else(|| vec![in_place_part(site, &f)]);
+            .unwrap_or_else(|| vec![bind_part(site, &f, known_only)]);
             let entry = in_place.entry(x).or_default();
             for part in parts {
                 entry.push((at, part));
@@ -2719,8 +3146,16 @@ fn facts_of(
         .iter()
         .filter_map(|n| Some((scope.logical(n)?, !matches!(f.tracked[n], VarKind::Local))))
         .collect();
-    let classes =
-        crate::program::model::recref_alias::AliasClasses::build(r, &holders, false, shadowed);
+    // ENG-1056: over known tables only, a bind counts for the holders the routine itself joins
+    // (`A := R`), not for each one some caller or callee MAY have joined: a table bound through
+    // an unrelated holder would pass the check.
+    let classes = if known_only {
+        crate::program::model::recref_alias::AliasClasses::of(scope, &r.var_assignments, |k| {
+            holders.iter().any(|(h, _)| *h == k)
+        })
+    } else {
+        crate::program::model::recref_alias::AliasClasses::build(r, &holders, false, shadowed)
+    };
     // A whole variable's tracked name from source text (`None`: an element, a member, a global a
     // local hides, an untracked name).
     let tracked_of = |text: &str| -> Option<String> {
@@ -2826,7 +3261,7 @@ fn facts_of(
                     }
                 }
                 None => {
-                    let part = in_place_part(site, &f);
+                    let part = bind_part(site, &f, known_only);
                     f.fixed.push((v, part, at));
                 }
             }
@@ -2919,7 +3354,7 @@ fn facts_of(
             let v = text_key(&f, receiver);
             if f.tracked.contains_key(&v) {
                 if let Some(site) = sites.iter().find(|s| s.id == cs.id) {
-                    let part = in_place_part(site, &f);
+                    let part = bind_part(site, &f, known_only);
                     if !rebinds_to_guarded(r, &guards, &cs.id, &v, &part) {
                         f.fixed.push((v, part, at));
                     }
@@ -2996,6 +3431,13 @@ fn facts_of(
             conds_at(Some((a.start_line, a.start_column)))
         })
         .collect();
+    if !regions.is_empty() {
+        let checked = r.call_sites.iter().enumerate().map(|(ci, cs)| {
+            let a = &cs.source_anchor;
+            (ci, conds_at(Some((a.start_line, a.start_column))))
+        });
+        f.checked_calls = checked.filter(|(_, c)| !c.is_empty()).collect();
+    }
     f
 }
 
@@ -3064,6 +3506,32 @@ fn cond_regions(r: &ModelRoutine, tracked: &HashMap<String, VarKind>) -> Vec<Con
         }
     }
     out
+}
+
+/// ENG-1056: a by-value parameter of a plain type takes a converted copy of the argument
+/// (`Log.SetEMail(V)` with a `Text` parameter), so the callee has no handle to rebind.
+fn is_plain_copy(p: &ModelParameter) -> bool {
+    let ty = p.type_text.fold_identifier();
+    let base = ty.split(['[', ' ']).find(|s| !s.is_empty()).unwrap_or("");
+    !p.is_var
+        && matches!(
+            base,
+            "text"
+                | "code"
+                | "integer"
+                | "biginteger"
+                | "decimal"
+                | "boolean"
+                | "date"
+                | "time"
+                | "datetime"
+                | "duration"
+                | "guid"
+                | "char"
+                | "byte"
+                | "option"
+                | "enum"
+        )
 }
 
 /// G35: a by-value Variant parameter is the callee's own copy: rebinding it
@@ -3478,14 +3946,15 @@ codeunit 50698 "SR Flow"
             .expect("SOURCE ends its codeunit")
             .to_string();
         for k in 1..=n {
-            // The last frame's condition makes every frame sensitive (each reaches it).
+            // The last frame's condition makes every frame sensitive (each reaches it), and it may
+            // rebind `V`: a call that leaves its parameter alone is not evaluated (ENG-1056).
             let tail = if k < n {
                 format!("        C{}(V);\n", k + 1)
             } else {
-                "        case V.Number of\n            Database::\"SR G\":\n                X.GetTable(TG);\n        end;\n".to_string()
+                "        case V.Number of\n            Database::\"SR G\":\n                V.GetTable(TT);\n        end;\n".to_string()
             };
             src.push_str(&format!(
-                "\n    procedure C{k}(var V: RecordRef)\n    var\n        X: RecordRef;\n        Y: RecordRef;\n        TG: Record \"SR G\";\n    begin\n        Outer(X, Inner(X, V), Y);\n{tail}    end;\n"
+                "\n    procedure C{k}(var V: RecordRef)\n    var\n        X: RecordRef;\n        Y: RecordRef;\n        TT: Record \"SR T\";\n    begin\n        Outer(X, Inner(X, V), Y);\n{tail}    end;\n"
             ));
         }
         src.push_str("}\n");
@@ -3715,19 +4184,20 @@ mod eng683_reuse_tests {
 
     /// `D1` .. `D{n}`: each frame calls the next `calls` times with the same `V`, so the next
     /// frame's key is the same at every call; the last frame's condition on `V` makes every frame
-    /// sensitive. With two calls a frame, today that is 2^n evaluations; with reuse about n.
+    /// sensitive, and it may rebind `V` (a call that leaves its parameter alone is not evaluated,
+    /// ENG-1056). With two calls a frame, today that is 2^n evaluations; with reuse about n.
     fn ladder(n: usize, calls: usize) -> String {
         let mut src = String::from(
-            "table 50683 \"LR G\"\n{\n    fields { field(1; K; Integer) { } }\n}\n\ncodeunit 50684 \"LR Flow\"\n{\n",
+            "table 50683 \"LR G\"\n{\n    fields { field(1; K; Integer) { } }\n}\n\ntable 50685 \"LR H\"\n{\n    fields { field(1; K; Integer) { } }\n}\n\ncodeunit 50684 \"LR Flow\"\n{\n",
         );
         for k in 1..=n {
             let body = if k < n {
                 format!("        D{}(V);\n", k + 1).repeat(calls)
             } else {
-                "        case V.Number of\n            Database::\"LR G\":\n                X.GetTable(TG);\n        end;\n".to_string()
+                "        case V.Number of\n            Database::\"LR G\":\n                V.GetTable(TH);\n        end;\n".to_string()
             };
             src.push_str(&format!(
-                "    procedure D{k}(var V: RecordRef)\n    var\n        X: RecordRef;\n        TG: Record \"LR G\";\n    begin\n{body}    end;\n\n"
+                "    procedure D{k}(var V: RecordRef)\n    var\n        TH: Record \"LR H\";\n    begin\n{body}    end;\n\n"
             ));
         }
         src.push_str("}\n");
@@ -3981,15 +4451,16 @@ codeunit 50685 "LR Cycle"
     /// depth 49; `E2(W)` .. `E52(W)`, a chain past the depth limit; then `F2(W)` .. `F31(W)`, 30
     /// frames the early stop skips. `V` is a local so no parameter alias carries `W`'s Top to it
     /// (sol r2: parameters share a class from entry), and `W` starts at Top so nothing grows
-    /// after the cut and no second pass reads `L(V)` after the early stop (Opus r2).
+    /// after the cut and no second pass reads `L(V)` after the early stop (Opus r2). Each leaf may
+    /// rebind its parameter: a call that leaves it alone is not evaluated (ENG-1056).
     fn past_depth() -> String {
         let leaf = |f: &str, v: &str| {
             format!(
-                "    procedure {f}(var {v}: RecordRef)\n    var\n        X: RecordRef;\n        TG: Record \"LR G\";\n    begin\n        case {v}.Number of\n            Database::\"LR G\":\n                X.GetTable(TG);\n        end;\n    end;\n\n"
+                "    procedure {f}(var {v}: RecordRef)\n    var\n        TH: Record \"LR H\";\n    begin\n        case {v}.Number of\n            Database::\"LR G\":\n                {v}.GetTable(TH);\n        end;\n    end;\n\n"
             )
         };
         let mut src = String::from(
-            "table 50683 \"LR G\"\n{\n    fields { field(1; K; Integer) { } }\n}\n\ncodeunit 50686 \"LR Depth\"\n{\n",
+            "table 50683 \"LR G\"\n{\n    fields { field(1; K; Integer) { } }\n}\n\ntable 50685 \"LR H\"\n{\n    fields { field(1; K; Integer) { } }\n}\n\ncodeunit 50686 \"LR Depth\"\n{\n",
         );
         src.push_str(
             "    procedure D1(var W: RecordRef)\n    var\n        V: RecordRef;\n    begin\n        L(V);\n        C2(V);\n        E2(W);\n        F2(W);\n    end;\n\n",
@@ -4160,5 +4631,135 @@ codeunit 50693 "PE Calls"
                 flow.targets.get(site)
             );
         }
+    }
+}
+
+/// ENG-1056: a call that cannot rebind what it is given leaves the table known, and only that.
+#[cfg(test)]
+mod eng1056_tests {
+    use super::*;
+
+    /// The callees every case shares.
+    const CALLEES: &str = r#"
+    local procedure Middle(var F: RecordRef)
+    var
+        M: RecordRef;
+    begin
+        M.Open(2);
+        Link(M, F);
+        case F.Number of
+            Database::"LT Doc":
+                F.Open(1);
+        end;
+    end;
+
+    local procedure Link(var M: RecordRef; var F: RecordRef)
+    begin
+        case F.Number of
+            Database::"LT Entry":
+                Look(M);
+        end;
+    end;
+
+    local procedure Look(var M: RecordRef) begin end;
+    local procedure Take(var F: RecordRef) begin end;
+    local procedure AsText(B: Text) begin end;
+    local procedure AsCode(B: Code[20]) begin end;
+    local procedure FillText(var B: Text) begin B := 'x'; end;
+    local procedure AsList(B: List of [Text]) begin end;
+    local procedure AsDictionary(B: Dictionary of [Text, Text]) begin end;
+    local procedure AsCodeunit(B: Codeunit "LT Flow") begin end;
+    local procedure AsInterface(B: Interface "LT Face") begin end;
+    local procedure Reopen(var F: RecordRef) begin F.Open(1); end;
+    local procedure ReopenByValue(F: RecordRef) begin F.Open(1); end;
+    local procedure ReopenVariant(B: Variant) var F: RecordRef; begin F := B; F.Open(1); end;
+    local procedure TextAndRecord(B: Text; var F: RecordRef) begin F.Open(1); end;
+}
+"#;
+
+    /// A codeunit of its own: where a procedure rebinds a global, every `var` RecordRef of the
+    /// codeunit may be that global.
+    const HELD: &str = r#"
+    local procedure Take(var F: RecordRef) begin end;
+    local procedure TextAndHeld(B: Text) begin Held.Open(1); end;
+}
+"#;
+
+    /// What `R`, bound to the entry, holds after a call. Kept: a callee
+    /// that hands its parameters on unchanged, and a by-value plain type, which is a copy.
+    /// Anything: a real rebinding, the record reached another way beside the plain copy (a second
+    /// argument, a global stored earlier), and every type that may share the handle.
+    #[test]
+    fn a_call_that_cannot_rebind_keeps_the_table() {
+        // `""`: what the local `R` holds before its first bind.
+        let entry = Some(vec!["", "lt entry"]);
+        let cases = [
+            ("V := R; Held := R; TextAndHeld(V)", None),
+            ("M.Open(2); Link(M, R)", entry.clone()),
+            ("Middle(R)", entry.clone()),
+            ("FillText(T)", entry.clone()),
+            ("V := R; AsText(V)", entry.clone()),
+            ("V := R; AsCode(V)", entry),
+            ("Reopen(R)", None),
+            ("ReopenByValue(R)", None),
+            ("V := R; ReopenVariant(V)", None),
+            ("V := R; TextAndRecord(V, R)", None),
+            ("V := R; AsList(V)", None),
+            ("V := R; AsDictionary(V)", None),
+            ("V := R; AsCodeunit(V)", None),
+            ("V := R; AsInterface(V)", None),
+        ];
+        let mut src = String::from(
+            "table 50101 \"LT Entry\" { fields { field(1; K; Integer) { } } }\ntable 50102 \"LT Doc\" { fields { field(1; K; Integer) { } } }\ninterface \"LT Face\" { }\ncodeunit 50112 \"LT Held\"\n{\n    var\n        Held: RecordRef;\n",
+        );
+        for (k, (call, _)) in cases.iter().enumerate() {
+            src.push_str(&format!(
+                "\n    procedure Case{k}()\n    var\n        Entry: Record \"LT Entry\";\n        R: RecordRef;\n        M: RecordRef;\n        V: Variant;\n        T: Text;\n    begin\n        R.GetTable(Entry);\n        {call};\n        Take(R);\n    end;\n"
+            ));
+            if k == 0 {
+                src.push_str(HELD);
+                src.push_str("codeunit 50111 \"LT Flow\"\n{\n");
+            }
+        }
+        src.push_str(CALLEES);
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(
+            tmp.path().join("app.json"),
+            r#"{"id":"10561056-0000-4000-8000-000000001056","name":"ENG1056","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("src/Flow.al"), src).unwrap();
+        let (base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+            tmp.path(),
+            crate::engine::l4::cone_derived::WitnessScope::All,
+        );
+        let routines = &base.resolved.workspace.routines;
+        let flow = RecRefFlow::new(
+            &base.resolved,
+            &tree.typed_edges,
+            tree.builtin_callsites(),
+            KeptElsewhere::Nothing,
+        );
+        let mut wrong = Vec::new();
+        for (k, (call, want)) in cases.iter().enumerate() {
+            let i = routines
+                .iter()
+                .position(|r| r.name == format!("Case{k}"))
+                .unwrap_or_else(|| panic!("precondition: Case{k} is a model routine"));
+            let cs = routines[i]
+                .call_sites
+                .iter()
+                .find(|c| matches!(&c.callee, PCallee::Bare { name } if name == "Take"))
+                .unwrap_or_else(|| panic!("precondition: Case{k} calls Take"));
+            let got = flow.arg_tables(i, cs, 0, &[], &[]);
+            let got = got
+                .as_ref()
+                .map(|s| s.iter().map(|t| &**t).collect::<Vec<_>>());
+            if got != *want {
+                wrong.push(format!("{call}: {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

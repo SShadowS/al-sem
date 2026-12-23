@@ -5140,6 +5140,22 @@ pub struct DigestEntryResult {
     /// ENG-762: the places only a configured dispatch reaches, of every effect. Set by the
     /// literal pass; empty before it. Not serialized.
     pub arm_places: crate::engine::l5::arm_places::ArmPlaces,
+    /// ENG-1056: whether a row may rest on a RecordRef's lost table, and once a question asked,
+    /// which do. Set by the literal pass; before it, a row may. Not serialized.
+    pub(crate) lost: crate::engine::l5::literal_reach::lost::LostMark,
+}
+
+impl DigestEntryResult {
+    /// The site-enumerated types whose every row is one site of the root's, and all of them: the
+    /// literal pass judges such a row by its site. Not one whose search stopped at the depth
+    /// bound (a site may be missing).
+    pub(crate) fn per_site_types(&self) -> Vec<&'static str> {
+        SITE_ENUMERATED
+            .iter()
+            .copied()
+            .filter(|t| !self.partial_site_types.iter().any(|p| p == t))
+            .collect()
+    }
 }
 
 /// A commit that runs on no route as a commit (B4/L16): what happens to it
@@ -7118,6 +7134,7 @@ fn digest_one_root<'i>(
             try_root_refusal: false,
             conditional,
             arm_places: Default::default(),
+            lost: Default::default(),
         })
     }
 }
@@ -8477,6 +8494,7 @@ mod tests {
             commit_scopes: Default::default(),
             extra_builtin_sites: Default::default(),
             unknown_code: Default::default(),
+            flows: Default::default(),
             configured: Default::default(),
         }
     }

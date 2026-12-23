@@ -859,19 +859,22 @@ fn an_arm_that_writes_the_parameter_unbinds_it() {
         ("ArmBoolRoot", "PW Arm Bool", "yes"),
         ("ArmRecRoot", "PW Arm Rec", "yes"),
         ("ArmTabRoot", "PW Tab Log", "yes"),
-        ("ArmTabOpaqueRoot", "PW Tab Log", "yes"),
-        ("TabFwdRoot", "PW Tab Log", "yes"),
+        // In these two, ChgVarRoot, QVarRoot and AliasRoot BC writes: `TabOther` hands back a Batch. The
+        // engine does not follow a function's result, so the table is lost, and no firm `yes`
+        // rests on it (ENG-1056; ENG-1063). The entry table still rules nothing out: no `no`.
+        ("ArmTabOpaqueRoot", "PW Tab Log", "unknown"),
+        ("TabFwdRoot", "PW Tab Log", "unknown"),
         ("RefRoot", "PW Ref Log", "yes"),
         ("ChgFlowRoot", "PW Chg Flow", "yes"),
-        ("ChgVarRoot", "PW Tab Log", "yes"),
+        ("ChgVarRoot", "PW Tab Log", "unknown"),
         ("QIntRoot", "PW Q Int Else", "yes"),
         ("QBoolRoot", "PW Q Bool", "yes"),
         ("QFlowRoot", "PW Chg Flow", "yes"),
-        ("QVarRoot", "PW Tab Log", "yes"),
+        ("QVarRoot", "PW Tab Log", "unknown"),
         ("SubRoot", "PW Sub", "yes"),
         ("SubArmRoot", "PW Sub Arm", "yes"),
         ("SubNameRoot", "PW Sub Name", "yes"),
-        ("AliasRoot", "PW Tab Log", "yes"),
+        ("AliasRoot", "PW Tab Log", "unknown"),
     ]);
 }
 

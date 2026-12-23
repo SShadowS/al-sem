@@ -56,7 +56,7 @@ use std::rc::Rc;
 
 use crate::engine::l5::group_path::GroupPaths;
 use crate::engine::l5::literal_reach::routes::ROUTE_CAP;
-use crate::engine::l5::literal_reach::{EdgeSite, LiteralReach, LiveTree, Step};
+use crate::engine::l5::literal_reach::{Bindings, EdgeSite, LiteralReach, LiveTree, Step};
 use crate::engine::l5::prove_slice::{
     ROUTE_EDGE_BUDGET, SliceRoute, anchor_in, route_sites, route_value, site_facts,
 };
@@ -794,8 +794,13 @@ struct Walk<'a, 'w> {
 }
 
 /// A cone walk's memo key: (sorted statement ids, then the routine), the
-/// behavior set it starts under, own records only.
-type ConeKey<'a> = (Vec<&'a str>, u8, bool);
+/// start it runs from, own records only.
+type ConeKey<'a> = (Vec<&'a str>, Start, bool);
+
+/// How the route above a statement enters its routine: the `[CommitBehavior]` set (raw bits),
+/// and, in the search over known tables only (ENG-1056), what the routine is given. There a
+/// commit counts on the route it runs on, not because it runs on another one.
+type Start = (u8, Option<Bindings>);
 
 /// What one cone walk found.
 #[derive(Default)]
@@ -915,7 +920,7 @@ impl<'a, 'w> Walk<'a, 'w> {
     /// against the root's unresolved cone) and blocks on a reached routine
     /// whose body is not available (review B2, S3).
     ///
-    /// `b0` is the `[CommitBehavior]` set the statement runs under on the
+    /// `start` holds the `[CommitBehavior]` set the statement runs under on the
     /// route above it (`commit_scope` raw bits); the walk carries the set
     /// down every edge, so a commit reached both under `Ignore` and normally
     /// keeps both (review r2, item 1). `own_only`: the statement's own
@@ -926,17 +931,17 @@ impl<'a, 'w> Walk<'a, 'w> {
         routine: &'a str,
         ids: &[&'a str],
         region: bool,
-        b0: u8,
+        start: Start,
         own_only: bool,
     ) -> Rc<Cone<'a>> {
         let mut key: Vec<&'a str> = ids.to_vec();
         key.sort_unstable();
         key.push(routine);
-        let key = (key, b0, own_only);
+        let key = (key, start, own_only);
         let cone = match self.cones.get(&key) {
             Some(c) => c.clone(),
             None => {
-                let c = Rc::new(self.walk_cone(routine, ids, b0, own_only));
+                let c = Rc::new(self.walk_cone(routine, ids, &key.1, own_only));
                 self.cones.insert(key.clone(), c.clone());
                 c
             }
@@ -987,20 +992,41 @@ impl<'a, 'w> Walk<'a, 'w> {
         }
     }
 
-    fn walk_cone(&mut self, routine: &'a str, ids: &[&'a str], b0: u8, own_only: bool) -> Cone<'a> {
+    /// Whether `rec`'s site runs in a routine entered with `held` (`None`: not followed).
+    fn runs(&self, rec: &TerminalRecord<'a>, held: Option<&Bindings>) -> bool {
+        held.is_none_or(|h| self.reach.runs_at(rec.owner, rec.terminal.id(), h))
+    }
+
+    /// What `step` gives its callee, its caller given `held`; `None` when it cannot run then.
+    #[allow(clippy::option_option)]
+    fn given(&self, step: &Step<'a>, held: Option<&Bindings>) -> Option<Option<Bindings>> {
+        match held {
+            None => Some(None),
+            Some(h) => self.reach.follow(step, h).map(Some),
+        }
+    }
+
+    fn walk_cone(
+        &mut self,
+        routine: &'a str,
+        ids: &[&'a str],
+        (b0, held): &Start,
+        own_only: bool,
+    ) -> Cone<'a> {
+        let (b0, held) = (*b0, held.as_ref());
         let mut cone = Cone::default();
         let idset: HashSet<&str> = ids.iter().copied().collect();
         // The statement's own records.
         for (i, rec) in self.records_of(routine) {
-            if idset.contains(rec.terminal.id()) {
+            if idset.contains(rec.terminal.id()) && self.runs(rec, held) {
                 cone_record(self, &mut cone, i, rec, false, None, None, b0);
             }
         }
         if own_only {
             return cone;
         }
-        // (routine, crossed a checked run, the first trap crossed, behaviors)
-        type St<'s> = (&'s str, bool, Option<TrapKind>, u8);
+        // (routine, crossed a checked run, the first trap crossed, its start)
+        type St<'s> = (&'s str, bool, Option<TrapKind>, Start);
         let mut seen: HashSet<St<'a>> = HashSet::new();
         let mut q: VecDeque<(St<'a>, usize)> = VecDeque::new();
         for (to, site, kind, trap) in self.reach.out_edges(routine) {
@@ -1011,25 +1037,28 @@ impl<'a, 'w> Walk<'a, 'w> {
             if !idset.contains(at) {
                 continue;
             }
+            let step = Step {
+                from: routine,
+                to,
+                site,
+                kind,
+            };
+            let Some(given) = self.given(&step, held) else {
+                continue;
+            };
             let st = (
                 to,
                 trap == Some(TrapKind::CheckedRun),
                 trap,
-                self.enter(b0, site, to),
+                (self.enter(b0, site, to), given),
             );
-            if seen.insert(st) {
-                let step = Step {
-                    from: routine,
-                    to,
-                    site,
-                    kind,
-                };
+            if seen.insert(st.clone()) {
                 cone.nodes.push((None, step, trap));
                 q.push_back((st, cone.nodes.len() - 1));
             }
         }
         let mut visited: HashSet<&'a str> = HashSet::new();
-        while let Some(((r, run, trap, b), n)) = q.pop_front() {
+        while let Some(((r, run, trap, (b, held)), n)) = q.pop_front() {
             if seen.len() > self.knobs.cone_cap.unwrap_or(CONE_STATE_CAP) {
                 cone.capped = true;
                 break;
@@ -1038,22 +1067,27 @@ impl<'a, 'w> Walk<'a, 'w> {
                 cone.visited.push(r);
             }
             for (i, rec) in self.records_of(r) {
-                cone_record(self, &mut cone, i, rec, run, trap, Some(n), b);
+                if self.runs(rec, held.as_ref()) {
+                    cone_record(self, &mut cone, i, rec, run, trap, Some(n), b);
+                }
             }
             for (to, site, kind, t) in self.reach.out_edges(r) {
+                let step = Step {
+                    from: r,
+                    to,
+                    site,
+                    kind,
+                };
+                let Some(given) = self.given(&step, held.as_ref()) else {
+                    continue;
+                };
                 let st = (
                     to,
                     run || t == Some(TrapKind::CheckedRun),
                     trap.or(t),
-                    self.enter(b, site, to),
+                    (self.enter(b, site, to), given),
                 );
-                if seen.insert(st) {
-                    let step = Step {
-                        from: r,
-                        to,
-                        site,
-                        kind,
-                    };
+                if seen.insert(st.clone()) {
                     cone.nodes.push((Some(n), step, t));
                     q.push_back((st, cone.nodes.len() - 1));
                 }
@@ -1062,9 +1096,21 @@ impl<'a, 'w> Walk<'a, 'w> {
         cone
     }
 
+    /// How the routine at the end of `prefix` is entered on that route.
+    fn route_start(&self, prefix: &[Step<'a>]) -> Start {
+        let held = self.reach.is_known_only().then(|| {
+            prefix.iter().fold(Bindings::default(), |held, s| {
+                // A step of a found route runs; one that did not would say nothing is known.
+                let given = self.reach.follow(s, &held);
+                given.unwrap_or_else(|| self.reach.unbound(s.to))
+            })
+        });
+        (self.route_behaviors(prefix), held)
+    }
+
     /// The behavior set the routine at the end of `prefix` runs under on that
     /// route (raw bits; `N` when no `[CommitBehavior]` applies to the root).
-    fn route_start(&self, prefix: &[Step<'a>]) -> u8 {
+    fn route_behaviors(&self, prefix: &[Step<'a>]) -> u8 {
         use crate::engine::l5::commit_scope::N;
         let Some(cb) = self
             .commit_scopes
@@ -2567,8 +2613,8 @@ fn judge<'a>(
                 }
                 w.out.region_routines.insert(p.routine.to_string());
             }
-            let b0 = w.route_start(&p.prefix);
-            let cone = w.cone(p.routine, &ids, !without, b0, without);
+            let start = w.route_start(&p.prefix);
+            let cone = w.cone(p.routine, &ids, !without, start, without);
             if cone
                 .commits
                 .iter()
@@ -2819,8 +2865,8 @@ fn judge<'a>(
         let owner = s.owner;
         let ids = s.ids.clone();
         // Review r3 item 7: each site's cone starts under its own route.
-        let b0 = w.route_start(if inside { ra } else { rb });
-        let cone = w.cone(owner, &ids, false, b0, false);
+        let start = w.route_start(if inside { ra } else { rb });
+        let cone = w.cone(owner, &ids, false, start, false);
         let Some(row_s) = w.reach.row_at(owner, ids.first().copied().unwrap_or("")) else {
             continue;
         };
@@ -2943,6 +2989,29 @@ fn push_commit(out: &mut BetweenOut, list: u8, c: CommitRow) {
             out.commit_index.insert(key, i);
         }
     }
+}
+
+/// ENG-1056: leave between A and B only the commits `sure`, the same question over known tables,
+/// finds there too (`None`: its tables did not settle, so it vouches for none). Each other one
+/// runs only behind a check of a record whose table was lost: a blocker, no `yes`.
+pub(crate) fn rest_on_lost(out: &mut BetweenOut, sure: Option<&BetweenOut>) {
+    let key = |c: &CommitRow| (c.op_id.clone(), c.kind, c.class);
+    let sure: HashSet<_> = sure.iter().flat_map(|s| &s.between).map(key).collect();
+    let (kept, lost) = std::mem::take(&mut out.between)
+        .into_iter()
+        .partition(|c| sure.contains(&key(c)));
+    out.between = kept;
+    let lost: Vec<CommitRow> = lost;
+    out.blockers.extend(lost.iter().map(|c| {
+        let at = place(&c.file, c.line);
+        let detail = format!(
+            "the commit at {at} runs between A and B only behind a check of a record's table, and \
+             which table the record holds there is not known"
+        );
+        (crate::engine::l5::prove::LOST_TABLE, detail)
+    }));
+    out.blockers.sort();
+    out.blockers.dedup();
 }
 
 /// Sort every list nearest first (review output guidance), deterministically.

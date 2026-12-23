@@ -726,10 +726,10 @@ fn use_ui_an_undecided_file_dialog_is_unknown_code() {
 /// recref_flow: R holds "V T", so `Guarded` exits before writing "V W" (`no`) when the call
 /// between keeps R: a platform `Format` (`keeps_unresolved`), a report's static save
 /// (`is_platform_run_site`) or a `Clear` that unsets it. Undecided, each may be a user
-/// procedure that rebinds R: the write is a candidate (`yes`, the exit printed not
-/// evaluated).
+/// procedure that rebinds R: the write is a candidate, but no known table passes the check
+/// (`unknown`, ENG-1056).
 /// DISCRIMINATION: none of recref_flow's binding guards: the undecided form's `with L do`
-/// makes the routine's names opaque (`features::names_opaque`), so it answers `yes` whatever
+/// makes the routine's names opaque (`features::names_opaque`), so it answers alike whatever
 /// recref_flow reads (ENG-382 step 6, B2 and B3: every recref break stayed green). The
 /// guards are pinned by `use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind`.
 #[test]
@@ -739,7 +739,7 @@ fn use_recref_an_undecided_call_may_rebind() {
     let mut bad = Vec::new();
     for r in ["V Ref::RFmt", "V Ref::RSave", "V Ref::RClr"] {
         let (t, p) = (prove(&v.twin, r, q, &[]), prove(&v.und, r, q, &[]));
-        if (t.answer(), p.answer()) != ("no", "yes") {
+        if (t.answer(), p.answer()) != ("no", "unknown") {
             bad.push(format!(
                 "{r}: twin {}, undecided {}",
                 t.answer(),
@@ -844,11 +844,11 @@ page 50935 "VU Base"
 /// recref_flow with no `with` (so no opaque names): R holds "V T", so `Guarded` exits before
 /// writing "V W" when the call between keeps R: the platform's static `Report.SaveAs`
 /// (`is_platform_run_site`) or `Clear(R)` (`facts_of`'s `Clear` arm). In the extension of an
-/// unloaded page each is undecided, a user procedure of the base may rebind R: `yes`; with
-/// the base page loaded: `no`.
+/// unloaded page each is undecided, a user procedure of the base may rebind R: `unknown`
+/// (ENG-1056: no known table passes the check); with the base page loaded: `no`.
 /// DISCRIMINATION: `is_platform_run_site`'s `!cs.platform_firm()` early return dropped →
-/// RSave answers `unknown`; the `Clear` arm's `cs.platform_firm()` → `true` → RClr answers
-/// `unknown`; each fails this.
+/// RSaveThis keeps R's table; the `Clear` arm's `cs.platform_firm()` → `true` → RClrThis does;
+/// each fails the check of the reason.
 #[test]
 fn use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -862,8 +862,8 @@ fn use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind() {
     for (r, call, want) in [
         ("VU PExt::RSave", "Report.SaveAs", "unknown"),
         ("VU PExt::RClr", "Clear", "unknown"),
-        ("VU PExt::RSaveThis", "Report.SaveAs", "yes"),
-        ("VU PExt::RClrThis", "Clear", "yes"),
+        ("VU PExt::RSaveThis", "Report.SaveAs", "unknown"),
+        ("VU PExt::RClrThis", "Clear", "unknown"),
     ] {
         let (c, u) = (prove(&control, r, q, &[]), prove(&und, r, q, &[]));
         // Precondition: the call is an unresolved (undecided) site only without the base page.
@@ -878,6 +878,16 @@ fn use_recref_an_undecided_save_or_clear_in_an_extension_may_rebind() {
             "{r}: undecided {}\ncontrol {}",
             u.raw,
             c.raw
+        );
+        // ENG-1056: `unknown` alone would also be the answer with either guard broken (the
+        // undecided call blocks `no`); only a call that may rebind R loses its table.
+        let lost = u.v["payload"]["result"]["blockedBy"]
+            .as_array()
+            .is_some_and(|b| b.iter().any(|b| b["kind"] == "record-table-lost"));
+        assert!(
+            lost || !r.ends_with("This"),
+            "{r}: R's table is not lost\n{}",
+            u.raw
         );
         if (c.answer(), u.answer()) != ("no", want) {
             bad.push(format!(

@@ -2764,6 +2764,7 @@ page 50818 "T5 I-3 Wizard Alpha"
             commit_scopes: Default::default(),
             extra_builtin_sites: Default::default(),
             unknown_code: Default::default(),
+            flows: Default::default(),
             configured: Default::default(),
         }
     }

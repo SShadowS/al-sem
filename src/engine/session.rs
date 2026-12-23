@@ -21,6 +21,7 @@ use crate::engine::l5::detector_context::{
     self as dc, CapabilityAnalysis, DetectorArtifacts, DetectorContext, OrderingFactsMap,
 };
 use crate::engine::l5::digest_cli::DigestEffects;
+use crate::engine::l5::prove::ProveQuestion;
 use crate::engine::l5::registry::{self, Detector, RunOutput, substrate};
 use crate::engine::l5::rules_index::RulesIndex;
 use crate::engine::l5::snapshot::CapabilitySnapshot;
@@ -167,6 +168,11 @@ pub struct TreeDemand {
     /// Per job, set only by [`prove_slice_plan`]; a reader's slice depends on
     /// its own request alone, so it does not split a tree group.
     pub slice: Option<crate::engine::l5::prove_slice::SliceRequest>,
+    /// ENG-1056: the questions this job answers from its entries as prove does (prove's own;
+    /// explain's and digest's `--writes-table`). Only the rows they read are judged for resting on
+    /// a record's lost table ([`crate::engine::l5::literal_reach::lost`]), a search of its own.
+    /// Per job; the judgment holds for any reader, so it does not split a tree group.
+    pub asks: Vec<ProveQuestion>,
     pub read: TreeRead,
     /// An `Effects` read left to its job to STREAM, in batches of this many
     /// roots ([`EffectsStream`]): the view keeps the tree and the job reads
@@ -444,6 +450,7 @@ pub fn digest_plan(detectors: Vec<Detector>, roots: BTreeSet<String>, tests: boo
                 gaps_in_cone: false,
                 include_reads: false,
                 slice: None,
+                asks: Vec::new(),
                 read: TreeRead::Effects,
                 stream: None,
             },
@@ -478,9 +485,10 @@ pub fn digest_reads_plan(
 }
 
 /// `alsem prove` (#160 step 9 D2): digest's plan over its one root, or none,
-/// whose unresolved cone also counts the analysis gaps it visits (C1).
-pub fn prove_plan(detectors: Vec<Detector>, root: Option<String>) -> Plan {
-    counting_cone_gaps(digest_plan(detectors, root.into_iter().collect(), false))
+/// whose unresolved cone also counts the analysis gaps it visits (C1). `asks`: its question.
+pub fn prove_plan(detectors: Vec<Detector>, root: Option<String>, asks: &[ProveQuestion]) -> Plan {
+    let plan = digest_plan(detectors, root.into_iter().collect(), false);
+    counting_cone_gaps(plan, asks)
 }
 
 /// `alsem prove` with a filter (agent-tasks E1): [`prove_plan`] whose tree
@@ -490,9 +498,10 @@ pub fn prove_plan(detectors: Vec<Detector>, root: Option<String>) -> Plan {
 pub fn prove_slice_plan(
     detectors: Vec<Detector>,
     root: Option<String>,
+    asks: &[ProveQuestion],
     slice: crate::engine::l5::prove_slice::SliceRequest,
 ) -> Plan {
-    let mut plan = prove_plan(detectors, root);
+    let mut plan = prove_plan(detectors, root, asks);
     for (_, tree) in &mut plan.trees {
         tree.slice = Some(slice.clone());
     }
@@ -513,11 +522,12 @@ pub fn streaming(mut plan: Plan, batch: Option<usize>) -> Plan {
 
 /// `plan` with every tree counting its cones' analysis gaps and table
 /// events: what a table answer reads (prove; explain's and digest's
-/// `--writes-table`, W2-2 gap (a)).
+/// `--writes-table`, W2-2 gap (a)). `asks`: the questions so answered ([`TreeDemand::asks`]).
 #[must_use]
-pub fn counting_cone_gaps(mut plan: Plan) -> Plan {
+pub fn counting_cone_gaps(mut plan: Plan, asks: &[ProveQuestion]) -> Plan {
     for (_, tree) in &mut plan.trees {
         tree.gaps_in_cone = true;
+        tree.asks = asks.to_vec();
     }
     plan
 }
@@ -549,6 +559,7 @@ fn run_and_tree_plan(detectors: Vec<Detector>, subjects: WitnessRequest, read: T
                 gaps_in_cone: false,
                 include_reads: false,
                 slice: None,
+                asks: Vec::new(),
                 read,
                 stream: None,
             },
@@ -681,6 +692,7 @@ pub fn explain_plan(roots: BTreeSet<String>) -> Plan {
                 gaps_in_cone: false,
                 include_reads: false,
                 slice: None,
+                asks: Vec::new(),
                 read: TreeRead::Effects,
                 stream: None,
             },
@@ -710,6 +722,7 @@ pub fn query_cone_plan(root: Option<String>) -> Plan {
                 gaps_in_cone: false,
                 include_reads: false,
                 slice: None,
+                asks: Vec::new(),
                 read: TreeRead::Effects,
                 stream: None,
             },
@@ -1077,6 +1090,17 @@ pub(crate) fn tree_groups(trees: &[(JobId, TreeDemand)]) -> Vec<Vec<usize>> {
     groups
 }
 
+/// The questions of every reader of `group` ([`TreeDemand::asks`]).
+pub(crate) fn asked_by(trees: &[(JobId, TreeDemand)], group: &[usize]) -> Vec<ProveQuestion> {
+    let mut out: Vec<ProveQuestion> = Vec::new();
+    for q in group.iter().flat_map(|&m| &trees[m].1.asks) {
+        if !out.contains(q) {
+            out.push(q.clone());
+        }
+    }
+    out
+}
+
 /// A streamed effects read ([`TreeDemand::stream`]): the tree, kept for the
 /// job, and what it reads off it. [`EffectsStream::for_each`] hands the job
 /// each batch's [`DigestEffects`] in root order.
@@ -1087,6 +1111,7 @@ pub struct EffectsStream {
     tests: bool,
     gaps_in_cone: bool,
     include_reads: bool,
+    asks: Vec<ProveQuestion>,
     /// TLS-22: the literal pass's worker count (1 under `--low-mem`).
     reach_workers: crate::engine::l5::digest_cli::ReachWorkers,
 }
@@ -1105,6 +1130,7 @@ impl EffectsStream {
             tests: demand.tests,
             gaps_in_cone: demand.gaps_in_cone,
             include_reads: demand.include_reads,
+            asks: demand.asks.clone(),
             reach_workers,
         }
     }
@@ -1133,6 +1159,7 @@ impl EffectsStream {
             self.gaps_in_cone,
             self.include_reads,
             self.reach_workers.clone(),
+            &self.asks,
             f,
         );
     }
@@ -1207,7 +1234,7 @@ pub(crate) fn read_tree_shared(
                 .collect();
             let readers: Vec<&[String]> = roots.iter().map(Vec::as_slice).collect();
             use crate::engine::l5::digest_cli::{
-                BoundaryMode, digest_effects_each, finish_effects,
+                BoundaryMode, digest_effects_each, finish_effects, note_lost_tables,
             };
             let outs = match entries {
                 Some(entries) => finish_effects(
@@ -1227,9 +1254,11 @@ pub(crate) fn read_tree_shared(
                     demand.include_reads,
                     BoundaryMode::On,
                     reach_workers,
+                    &asked_by(trees, group),
                 ),
             };
             for ((&m, mut out), own) in group.iter().zip(outs).zip(&roots) {
+                note_lost_tables(t, model, &mut out.entries, &trees[m].1.asks);
                 // Agent-tasks E1: a filtered prove's slice, off the tree it
                 // read (its first root: prove asks one).
                 if let (Some(req), Some(root)) = (&trees[m].1.slice, own.first()) {
@@ -2310,7 +2339,7 @@ mod tests {
                 digest_plan(run(), [root.clone()].into(), false),
                 None,
             ),
-            ("prove", prove_plan(run(), Some(root.clone())), Some(0)),
+            ("prove", prove_plan(run(), Some(root.clone()), &[]), Some(0)),
         ] {
             let mut v = view();
             v.prepare(&plan);
@@ -2336,6 +2365,7 @@ mod tests {
                 gaps_in_cone: false,
                 include_reads: false,
                 slice: None,
+                asks: Vec::new(),
                 read: TreeRead::Effects,
                 stream: None,
             },
@@ -2363,6 +2393,7 @@ mod tests {
             gaps_in_cone: false,
             include_reads: false,
             slice: None,
+            asks: Vec::new(),
             read: TreeRead::Effects,
             stream: None,
         }
@@ -2580,7 +2611,7 @@ mod tests {
             ),
             (
                 "prove",
-                prove_plan(default_detectors(), Some("a:Codeunit:1#x".to_string())),
+                prove_plan(default_detectors(), Some("a:Codeunit:1#x".to_string()), &[]),
             ),
             ("explain", explain_plan(roots)),
             ("query", query_plan()),
@@ -3041,6 +3072,7 @@ mod tests {
                 gaps_in_cone: false,
                 include_reads: false,
                 slice: None,
+                asks: Vec::new(),
                 read,
                 stream: None,
             },
