@@ -353,8 +353,7 @@ fn rollup_fixture_has_several_detectors_agree() {
     let out = run_terminal("ws-rollup-multi-detector", &default_csv, None);
     // TODO: Audit that the environment access only happens in single-threaded code.
     unsafe { std::env::remove_var("ALCH_DRIVER_VERSION_OVERRIDE") };
-    // ENG-720: d10 left this site (the loop sets `Status`, no key field: measured safe), so d1
-    // and d5 agree; the rollup still has several detectors on one site.
+    // d5 and d10 (d1 stands at the loop: ENG-1024).
     let agree = out
         .lines()
         .find_map(|l| {

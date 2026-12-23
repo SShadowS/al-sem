@@ -7,10 +7,10 @@
   "findings": [
     {
       "detector": "d1-db-op-in-loop",
-      "id": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#f352f9c43b674ac3339fe9fece62fac2c9069c26169b00ad5f690915ddefb0bb/11111111-d100-0000-0000-000000000001:Codeunit:63101#f352f9c43b674ac3339fe9fece62fac2c9069c26169b00ad5f690915ddefb0bb/op0",
-      "rootCauseKey": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#f352f9c43b674ac3339fe9fece62fac2c9069c26169b00ad5f690915ddefb0bb/11111111-d100-0000-0000-000000000001:Codeunit:63101#f352f9c43b674ac3339fe9fece62fac2c9069c26169b00ad5f690915ddefb0bb/op0",
+      "id": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/loop:for#0",
+      "rootCauseKey": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/loop:for#0",
       "title": "Database operation inside a loop",
-      "rootCause": "A loop in ProcessAll reaches FindSet on Customer in ProcessOne, which has no loop of its own — the operation runs once per iteration of that loop. (Also reached from 1 other in-loop ancestor.)",
+      "rootCause": "A loop in DirectLoop reaches Get on Customer.\nline 24: Customer (Get 1) [medium]",
       "severity": "medium",
       "confidence": {
         "level": "likely",
@@ -19,13 +19,201 @@
       "primaryLocation": {
         "sourceUnitId": "ws:src/jobs.al",
         "range": {
-          "startLine": 14,
+          "startLine": 22,
           "startColumn": 8,
-          "endLine": 14,
-          "endColumn": 26
+          "endLine": 23,
+          "endColumn": 33
         },
-        "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#f352f9c43b674ac3339fe9fece62fac2c9069c26169b00ad5f690915ddefb0bb",
-        "syntaxKind": "call_expression"
+        "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
+        "syntaxKind": "for_statement"
+      },
+      "evidencePath": [],
+      "affectedObjects": [
+        "11111111-d100-0000-0000-000000000001:Codeunit:63101"
+      ],
+      "affectedTables": [
+        "11111111-d100-0000-0000-000000000001:Table:63100"
+      ],
+      "fixOptions": [
+        {
+          "description": "Move the database operation outside the loop, or batch it into a set-based operation.",
+          "safety": "medium"
+        }
+      ],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "cohortContexts": [
+        {
+          "severity": "medium",
+          "verdict": "physical",
+          "depthBucket": 1,
+          "uncertain": false,
+          "reachableVerdicts": [
+            "physical"
+          ],
+          "loopSet": 1,
+          "loopCount": 1,
+          "witness": {
+            "totalHops": 0,
+            "firstSteps": [
+              {
+                "routineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
+                "sourceAnchor": {
+                  "sourceUnitId": "ws:src/jobs.al",
+                  "range": {
+                    "startLine": 22,
+                    "startColumn": 8,
+                    "endLine": 23,
+                    "endColumn": 33
+                  },
+                  "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
+                  "syntaxKind": "for_statement"
+                },
+                "note": "for loop",
+                "loopId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/loop0"
+              }
+            ],
+            "omittedHops": 0,
+            "lastSteps": [],
+            "terminalStep": {
+              "routineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
+              "sourceAnchor": {
+                "sourceUnitId": "ws:src/jobs.al",
+                "range": {
+                  "startLine": 23,
+                  "startColumn": 12,
+                  "endLine": 23,
+                  "endColumn": 33
+                },
+                "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
+                "syntaxKind": "call_expression"
+              },
+              "note": "Get on Customer",
+              "operationId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/op0"
+            }
+          }
+        }
+      ],
+      "fingerprint": "45909fb0136b3085"
+    },
+    {
+      "detector": "d1-db-op-in-loop",
+      "id": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/loop:for#1",
+      "rootCauseKey": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/loop:for#1",
+      "title": "Database operation inside a loop",
+      "rootCause": "A loop in NestedLoop reaches FindSet on Customer.\nline 54: Customer (FindSet 1) [medium]",
+      "severity": "medium",
+      "confidence": {
+        "level": "likely",
+        "evidence": []
+      },
+      "primaryLocation": {
+        "sourceUnitId": "ws:src/jobs.al",
+        "range": {
+          "startLine": 52,
+          "startColumn": 12,
+          "endLine": 53,
+          "endColumn": 34
+        },
+        "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
+        "syntaxKind": "for_statement"
+      },
+      "evidencePath": [],
+      "affectedObjects": [
+        "11111111-d100-0000-0000-000000000001:Codeunit:63101"
+      ],
+      "affectedTables": [
+        "11111111-d100-0000-0000-000000000001:Table:63100"
+      ],
+      "fixOptions": [
+        {
+          "description": "Move the database operation outside the loop, or batch it into a set-based operation.",
+          "safety": "medium"
+        }
+      ],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "cohortContexts": [
+        {
+          "severity": "medium",
+          "verdict": "physical",
+          "depthBucket": 2,
+          "uncertain": false,
+          "reachableVerdicts": [
+            "physical"
+          ],
+          "loopSet": 2,
+          "loopCount": 1,
+          "witness": {
+            "totalHops": 0,
+            "firstSteps": [
+              {
+                "routineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
+                "sourceAnchor": {
+                  "sourceUnitId": "ws:src/jobs.al",
+                  "range": {
+                    "startLine": 52,
+                    "startColumn": 12,
+                    "endLine": 53,
+                    "endColumn": 34
+                  },
+                  "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
+                  "syntaxKind": "for_statement"
+                },
+                "note": "for loop",
+                "loopId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/loop1"
+              }
+            ],
+            "omittedHops": 0,
+            "lastSteps": [],
+            "terminalStep": {
+              "routineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
+              "sourceAnchor": {
+                "sourceUnitId": "ws:src/jobs.al",
+                "range": {
+                  "startLine": 53,
+                  "startColumn": 16,
+                  "endLine": 53,
+                  "endColumn": 34
+                },
+                "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
+                "syntaxKind": "call_expression"
+              },
+              "note": "FindSet on Customer",
+              "operationId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/op0"
+            }
+          }
+        }
+      ],
+      "fingerprint": "8cf07832636f4ab0"
+    },
+    {
+      "detector": "d1-db-op-in-loop",
+      "id": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#341ea40393c719987aa24f563f883e09ab6132174f4ef8275f8d997ecbf8650e/loop:for#0",
+      "rootCauseKey": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#341ea40393c719987aa24f563f883e09ab6132174f4ef8275f8d997ecbf8650e/loop:for#0",
+      "title": "Database operation inside a loop",
+      "rootCause": "A loop in ProcessAll reaches FindSet on Customer in ProcessOne, which has no loop of its own — the operation runs once per iteration of that loop.\nline 8, calls ProcessOne: Customer (FindSet 1) [medium]\nAlso reached from loops without a finding of their own: ws:src/jobs.al:40",
+      "severity": "medium",
+      "confidence": {
+        "level": "likely",
+        "evidence": []
+      },
+      "primaryLocation": {
+        "sourceUnitId": "ws:src/jobs.al",
+        "range": {
+          "startLine": 6,
+          "startColumn": 8,
+          "endLine": 7,
+          "endColumn": 24
+        },
+        "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#341ea40393c719987aa24f563f883e09ab6132174f4ef8275f8d997ecbf8650e",
+        "syntaxKind": "for_statement"
       },
       "evidencePath": [],
       "affectedObjects": [
@@ -113,195 +301,7 @@
           }
         }
       ],
-      "fingerprint": "37c3acdfdfe0b70f"
-    },
-    {
-      "detector": "d1-db-op-in-loop",
-      "id": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/op0",
-      "rootCauseKey": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/op0",
-      "title": "Database operation inside a loop",
-      "rootCause": "A loop in DirectLoop reaches Get on Customer.",
-      "severity": "medium",
-      "confidence": {
-        "level": "likely",
-        "evidence": []
-      },
-      "primaryLocation": {
-        "sourceUnitId": "ws:src/jobs.al",
-        "range": {
-          "startLine": 23,
-          "startColumn": 12,
-          "endLine": 23,
-          "endColumn": 33
-        },
-        "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
-        "syntaxKind": "call_expression"
-      },
-      "evidencePath": [],
-      "affectedObjects": [
-        "11111111-d100-0000-0000-000000000001:Codeunit:63101"
-      ],
-      "affectedTables": [
-        "11111111-d100-0000-0000-000000000001:Table:63100"
-      ],
-      "fixOptions": [
-        {
-          "description": "Move the database operation outside the loop, or batch it into a set-based operation.",
-          "safety": "medium"
-        }
-      ],
-      "provenance": [
-        {
-          "source": "tree-sitter"
-        }
-      ],
-      "cohortContexts": [
-        {
-          "severity": "medium",
-          "verdict": "physical",
-          "depthBucket": 1,
-          "uncertain": false,
-          "reachableVerdicts": [
-            "physical"
-          ],
-          "loopSet": 1,
-          "loopCount": 1,
-          "witness": {
-            "totalHops": 0,
-            "firstSteps": [
-              {
-                "routineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
-                "sourceAnchor": {
-                  "sourceUnitId": "ws:src/jobs.al",
-                  "range": {
-                    "startLine": 22,
-                    "startColumn": 8,
-                    "endLine": 23,
-                    "endColumn": 33
-                  },
-                  "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
-                  "syntaxKind": "for_statement"
-                },
-                "note": "for loop",
-                "loopId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/loop0"
-              }
-            ],
-            "omittedHops": 0,
-            "lastSteps": [],
-            "terminalStep": {
-              "routineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
-              "sourceAnchor": {
-                "sourceUnitId": "ws:src/jobs.al",
-                "range": {
-                  "startLine": 23,
-                  "startColumn": 12,
-                  "endLine": 23,
-                  "endColumn": 33
-                },
-                "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b",
-                "syntaxKind": "call_expression"
-              },
-              "note": "Get on Customer",
-              "operationId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#0925e4305d6e04ce6a5b25791a73a3bfd36d77d2e3782f1833712cdcc4b05f0b/op0"
-            }
-          }
-        }
-      ],
-      "fingerprint": "29c9f3602d6e2572"
-    },
-    {
-      "detector": "d1-db-op-in-loop",
-      "id": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/op0",
-      "rootCauseKey": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/op0",
-      "title": "Database operation inside a loop",
-      "rootCause": "A loop in NestedLoop reaches FindSet on Customer.",
-      "severity": "medium",
-      "confidence": {
-        "level": "likely",
-        "evidence": []
-      },
-      "primaryLocation": {
-        "sourceUnitId": "ws:src/jobs.al",
-        "range": {
-          "startLine": 53,
-          "startColumn": 16,
-          "endLine": 53,
-          "endColumn": 34
-        },
-        "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
-        "syntaxKind": "call_expression"
-      },
-      "evidencePath": [],
-      "affectedObjects": [
-        "11111111-d100-0000-0000-000000000001:Codeunit:63101"
-      ],
-      "affectedTables": [
-        "11111111-d100-0000-0000-000000000001:Table:63100"
-      ],
-      "fixOptions": [
-        {
-          "description": "Move the database operation outside the loop, or batch it into a set-based operation.",
-          "safety": "medium"
-        }
-      ],
-      "provenance": [
-        {
-          "source": "tree-sitter"
-        }
-      ],
-      "cohortContexts": [
-        {
-          "severity": "medium",
-          "verdict": "physical",
-          "depthBucket": 2,
-          "uncertain": false,
-          "reachableVerdicts": [
-            "physical"
-          ],
-          "loopSet": 2,
-          "loopCount": 1,
-          "witness": {
-            "totalHops": 0,
-            "firstSteps": [
-              {
-                "routineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
-                "sourceAnchor": {
-                  "sourceUnitId": "ws:src/jobs.al",
-                  "range": {
-                    "startLine": 52,
-                    "startColumn": 12,
-                    "endLine": 53,
-                    "endColumn": 34
-                  },
-                  "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
-                  "syntaxKind": "for_statement"
-                },
-                "note": "for loop",
-                "loopId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/loop1"
-              }
-            ],
-            "omittedHops": 0,
-            "lastSteps": [],
-            "terminalStep": {
-              "routineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
-              "sourceAnchor": {
-                "sourceUnitId": "ws:src/jobs.al",
-                "range": {
-                  "startLine": 53,
-                  "startColumn": 16,
-                  "endLine": 53,
-                  "endColumn": 34
-                },
-                "enclosingRoutineId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a",
-                "syntaxKind": "call_expression"
-              },
-              "note": "FindSet on Customer",
-              "operationId": "11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/op0"
-            }
-          }
-        }
-      ],
-      "fingerprint": "59b34136a08563d1"
+      "fingerprint": "05544861480f2479"
     }
   ],
   "loopCatalog": [

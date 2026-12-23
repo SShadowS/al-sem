@@ -1,5 +1,6 @@
-//! ENG-398: a workspace loop that reaches database operations in dependency code is one d1 finding
-//! per call inside the loop, placed on that call, at both scopes. It lists the operations behind it.
+//! ENG-398: a workspace loop that reaches database operations in dependency code has its d1 finding in
+//! the workspace, at both scopes, and lists the operations behind each call. Since ENG-1024 it is one
+//! finding per loop, not per call.
 
 use serde_json::Value;
 use std::process::Command;
@@ -91,24 +92,42 @@ codeunit 70399 "E398 Dep"
 }
 "#;
 
-const DEP_SYMBOLS: &str = r#"{"AppId":"e8040398-0000-4000-8000-0000000000cb","Name":"E398 Dep App","Publisher":"t","Version":"1.0.0.0",
+const DEP_SYMBOLS: &str = r#"{"AppId":"a8040398-0000-4000-8000-0000000000cb","Name":"E398 Dep App","Publisher":"t","Version":"1.0.0.0",
 "Tables":[{"Id":70398,"Name":"E398 Log","Fields":[{"Id":1,"Name":"No.","TypeDefinition":{"Name":"Integer"}}],"Keys":[{"Name":"PK","FieldNames":["No."]}]},{"Id":70397,"Name":"E398 More","Fields":[{"Id":1,"Name":"No.","TypeDefinition":{"Name":"Integer"}}],"Keys":[{"Name":"PK","FieldNames":["No."]}]}],
 "Codeunits":[{"Id":70398,"Name":"E398 Other","Methods":[{"Id":1,"Name":"ReadOther"}]},{"Id":70399,"Name":"E398 Dep","Methods":[{"Id":7,"Name":"WriteTwo","Parameters":[{"Name":"L","IsVar":true,"TypeDefinition":{"Name":"Record","Subtype":{"Id":70398,"Name":"E398 Log"}}}]},{"Id":1,"Name":"ReadOne"},{"Id":2,"Name":"ReadAndWrite"},{"Id":3,"Name":"WriteIt","Parameters":[{"Name":"L","IsVar":true,"TypeDefinition":{"Name":"Record","Subtype":{"Id":70398,"Name":"E398 Log"}}}]},{"Id":4,"Name":"DepLoops"},{"Id":5,"Name":"ReadShared"},{"Id":6,"Name":"OwnLoopOnly"}]}]}"#;
 
-/// d1's findings over a workspace codeunit with the given procedures.
+/// d1's findings of [`report`].
 fn d1(dep: &str, scope: &str, procedures: &str) -> Vec<Value> {
+    let v = report(dep, scope, procedures);
+    let found = v["payload"]["findings"].as_array().unwrap().clone();
+    let rank = |s: &str| {
+        let levels = ["info", "low", "medium", "high", "critical"];
+        levels.iter().position(|l| *l == s).unwrap()
+    };
+    for f in &found {
+        let own = rank(f["severity"].as_str().unwrap());
+        for (operation, severity, _) in operations(f) {
+            assert!(rank(severity) <= own, "{operation} is above {f:#}");
+        }
+    }
+    found
+}
+
+/// d1's run over a workspace codeunit with the given procedures. The dependency's app id, so its
+/// routine ids, sort before the workspace's.
+fn report(dep: &str, scope: &str, procedures: &str) -> Value {
     let ws = format!("codeunit 50398 \"E398 Loops\"\n{{\n{procedures}\n}}\n");
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("app.json"),
         r#"{"id":"e8040398-0000-4000-8000-0000000000ca","name":"E398","publisher":"t","version":"1.0.0.0",
-            "dependencies":[{"id":"e8040398-0000-4000-8000-0000000000cb","name":"E398 Dep App","publisher":"t","version":"1.0.0.0"}]}"#,
+            "dependencies":[{"id":"a8040398-0000-4000-8000-0000000000cb","name":"E398 Dep App","publisher":"t","version":"1.0.0.0"}]}"#,
     )
     .unwrap();
     std::fs::write(dir.path().join("E398.al"), ws).unwrap();
     crate::symbol_app::write_source_app(
         &dir.path().join(".alpackages/t_E398 Dep App_1.0.0.0.app"),
-        "e8040398-0000-4000-8000-0000000000cb",
+        "a8040398-0000-4000-8000-0000000000cb",
         "E398 Dep App",
         "1.0.0.0",
         DEP_SYMBOLS,
@@ -122,20 +141,8 @@ fn d1(dep: &str, scope: &str, procedures: &str) -> Vec<Value> {
         .env("RUST_LOG", "off")
         .output()
         .expect("spawn alsem");
-    let v: Value = serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-    let found = v["payload"]["findings"].as_array().unwrap().clone();
-    let rank = |s: &str| {
-        let levels = ["info", "low", "medium", "high", "critical"];
-        levels.iter().position(|l| *l == s).unwrap()
-    };
-    for f in &found {
-        let own = rank(f["severity"].as_str().unwrap());
-        for (operation, severity, _) in operations(f) {
-            assert!(rank(severity) <= own, "{operation} is above {f:#}");
-        }
-    }
-    found
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)))
 }
 
 /// A procedure with one loop over `body`.
@@ -161,12 +168,13 @@ fn operations(f: &Value) -> Vec<(&str, &str, &str)> {
 }
 
 #[test]
-fn two_operations_behind_one_call_are_one_finding_on_the_call() {
+fn two_operations_behind_one_call_are_one_finding() {
     let found = d1(DEP, "primary", &looping("Both", "", "D.ReadAndWrite();"));
     assert_eq!(found.len(), 1, "{found:#?}");
     let f = &found[0];
     assert_eq!(f["primaryLocation"]["routineName"], "Both");
-    assert_eq!(f["primaryLocation"]["line"], 10, "the call, not the loop");
+    assert_eq!(f["primaryLocation"]["line"], 9, "the loop");
+    assert_eq!(f["operations"][0]["inLoop"]["location"]["line"], 10);
     assert_eq!(f["severity"], "medium");
     assert_eq!(
         operations(f),
@@ -182,21 +190,41 @@ fn two_operations_behind_one_call_are_one_finding_on_the_call() {
     let text = f["rootCause"].as_str().unwrap();
     assert!(text.contains("reaches Insert on E398 Log"), "{text}");
     assert!(
-        text.ends_with(" 1 more operation behind the same call."),
+        text.ends_with("\nline 10, calls ReadAndWrite: E398 Log (Insert 1, FindFirst 1) [medium]"),
         "{text}"
     );
 }
 
 #[test]
-fn two_calls_in_one_loop_are_two_findings() {
+fn two_calls_in_one_loop_are_two_entries_of_one_finding() {
     let body = "begin\n D.ReadOne();\n D.ReadAndWrite();\n end;";
     let found = d1(DEP, "primary", &looping("Two", "", body));
-    let mut lines: Vec<_> = found
-        .iter()
-        .map(|f| f["primaryLocation"]["line"].as_u64().unwrap())
-        .collect();
-    lines.sort_unstable();
-    assert_eq!(lines, [11, 12]);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let text = found[0]["rootCause"].as_str().unwrap();
+    assert!(
+        text.ends_with(
+            "\nline 12, calls ReadAndWrite: E398 Log (Insert 1, FindFirst 1) [medium]\
+             \nline 11, calls ReadOne: E398 Log (FindFirst 1) [medium]"
+        ),
+        "{text}"
+    );
+}
+
+/// ENG-1024: a comment at a call into a dependency still silences what is behind it, and nothing else.
+#[test]
+fn a_comment_at_the_call_takes_its_operations_out() {
+    let body =
+        "begin\n D.ReadOne();\n // al-sem-ignore d1-db-op-in-loop\n D.ReadAndWrite();\n end;";
+    let found = d1(DEP, "primary", &looping("Two", "", body));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        operations(&found[0]),
+        [("FindFirst on E398 Log", "medium", "physical")]
+    );
+    assert_eq!(found[0]["severity"], "medium");
+    let only = "begin\n // al-sem-ignore d1-db-op-in-loop\n D.ReadAndWrite();\n end;";
+    let found = d1(DEP, "primary", &looping("One", "", only));
+    assert_eq!(found, Vec::<Value>::new());
 }
 
 #[test]
@@ -207,9 +235,9 @@ fn both_scopes_give_the_same_finding() {
     assert_eq!(found, d1(DEP, "all", &ws));
 }
 
-/// An operation of the workspace, and a loop of the dependency, are as before.
+/// A loop of the dependency has its finding at scope all only.
 #[test]
-fn other_findings_are_not_folded() {
+fn each_loop_has_its_finding_where_it_is() {
     let ws = looping("OwnLoop", "", "OwnRead();")
         + "    local procedure OwnRead()\n    var\n        L: Record \"E398 Log\";\n    begin\n        if L.FindFirst() then;\n    end;\n"
         + "    procedure NoLoop()\n    var\n        D: Codeunit \"E398 Dep\";\n    begin\n        D.DepLoops();\n        D.OwnLoopOnly();\n    end;\n";
@@ -217,7 +245,7 @@ fn other_findings_are_not_folded() {
         let mut p: Vec<String> = d1(DEP, scope, &ws)
             .iter()
             .map(|f| {
-                assert!(f.get("operations").is_none(), "{f:#}");
+                assert_eq!(operations(f).len(), 1, "{f:#}");
                 f["primaryLocation"]["routineName"]
                     .as_str()
                     .unwrap()
@@ -227,8 +255,71 @@ fn other_findings_are_not_folded() {
         p.sort_unstable();
         p
     };
-    assert_eq!(places("primary"), ["OwnRead"]);
-    assert_eq!(places("all"), ["OwnLoopOnly", "OwnRead"]);
+    assert_eq!(places("primary"), ["OwnLoop"]);
+    assert_eq!(places("all"), ["OwnLoop", "OwnLoopOnly"]);
+}
+
+/// ENG-1024: where a loop of the workspace and one of the dependency reach an operation, the workspace's
+/// has it, or scope primary would show it nowhere.
+#[test]
+fn a_loop_of_the_dependency_takes_no_operation_from_the_workspace() {
+    let one = "for i := 1 to 2 do\n            if";
+    assert_eq!(DEP.matches(one).count(), 1);
+    // Two loops: as severe as with the workspace's loop around them.
+    let two = DEP.replace(one, "for i := 1 to 2 do for i := 1 to 2 do\n            if");
+    let ws = looping("Mine", "", "D.OwnLoopOnly();");
+    let obsolete = format!("    [Obsolete('Old.', '1.0')]\n{ws}");
+    for (dep, ws) in [(DEP, &ws), (DEP, &obsolete), (&two, &ws), (&two, &obsolete)] {
+        for scope in ["primary", "all"] {
+            let found = d1(dep, scope, ws);
+            assert_eq!(found.len(), 1, "{scope} {ws}\n{found:#?}");
+            assert_eq!(found[0]["primaryLocation"]["routineName"], "Mine");
+            assert_eq!(operations(&found[0]).len(), 1);
+        }
+    }
+}
+
+/// ENG-1024: a comment in the workspace also hides the read from the dependency's own loop. The run says
+/// so where it would report that loop.
+#[test]
+fn a_dependencys_loop_is_named_as_hidden_at_scope_all_only() {
+    let ws = looping("Mine", "", "D.OwnLoopOnly();").replace(
+        "        for i",
+        "        // al-sem-ignore d1-db-op-in-loop\n        for i",
+    );
+    for (scope, notes) in [("primary", 0), ("all", 1)] {
+        let v = report(DEP, scope, &ws);
+        assert_eq!(v["payload"]["findings"], serde_json::json!([]), "{scope}");
+        let said = v["diagnostics"].to_string();
+        let said = said.matches("comments in loops silence 1 d1").count();
+        assert_eq!(said, notes, "{scope}");
+    }
+}
+
+/// ENG-1024: another loop does not pass the comment at this loop's call into the dependency.
+#[test]
+fn a_comment_at_a_call_hides_the_operation_from_the_other_loops_call() {
+    let silenced = "// al-sem-ignore d1-db-op-in-loop\n            D.ReadOne();";
+    // Findings and notes.
+    let run = |ws: &str| {
+        let v = report(DEP, "primary", ws);
+        let said = v["diagnostics"].to_string();
+        let notes = said.matches("comments in loops silence 1 d1").count();
+        (v["payload"]["findings"].as_array().unwrap().len(), notes)
+    };
+    assert_eq!(run(&looping("One", "", silenced)), (0, 0));
+    let two = |one, two| run(&(looping("One", "", one) + &looping("Two", "", two)));
+    let mut either = [two(silenced, "D.ReadOne();"), two("D.ReadOne();", silenced)];
+    either.sort_unstable();
+    assert_eq!(
+        either,
+        [(0, 1), (1, 0)],
+        "one of the two loops has the finding"
+    );
+    assert_eq!(two(silenced, silenced), (0, 0));
+    // A loop around the same call passes it.
+    let nested = looping("One", "", &format!("for j := 1 to 9 do\n{silenced}"));
+    assert_eq!(run(&nested), (0, 0));
 }
 
 #[test]

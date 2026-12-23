@@ -451,10 +451,10 @@
           "ruleId": "d1-db-op-in-loop",
           "level": "warning",
           "message": {
-            "text": "Database operation inside a loop — A loop in CallerA reaches Modify on MC Customer in ModifyHelper, which has no loop of its own — the operation runs once per iteration of that loop. (Also reached from 2 other in-loop ancestors.)"
+            "text": "Database operation inside a loop — A loop in CallerA reaches Modify on MC Customer in ModifyHelper, which has no loop of its own — the operation runs once per iteration of that loop.\nline 27, calls ModifyHelper: MC Customer (Modify 1) [medium]\nAlso reached from loops without a finding of their own: ws:src/D1MultiCaller.al:34, ws:src/D1MultiCaller.al:42"
           },
           "fingerprints": {
-            "al-sem/v2": "4cb07c00b750d2f7"
+            "al-sem/v2": "a23d328ad3aea615"
           },
           "locations": [
             {
@@ -463,13 +463,13 @@
                   "uri": "ws:src/D1MultiCaller.al"
                 },
                 "region": {
-                  "startLine": 19,
+                  "startLine": 26,
                   "startColumn": 9
                 }
               },
               "logicalLocations": [
                 {
-                  "name": "D1 Multi Caller :: ModifyHelper"
+                  "name": "D1 Multi Caller :: CallerA"
                 }
               ]
             }
@@ -477,7 +477,7 @@
           "codeFlows": [
             {
               "message": {
-                "text": "Reached by 3 loops — physical verdict, 0 total hops"
+                "text": "The worst operation is reached by 3 loops — physical verdict, 0 total hops"
               },
               "threadFlows": [
                 {

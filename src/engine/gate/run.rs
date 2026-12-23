@@ -31,23 +31,29 @@ use crate::engine::batch::job::{
 use crate::engine::batch::output::{JobOutput, WriteAction};
 use crate::engine::gate::app_attribution::App;
 use crate::engine::gate::baseline::{
-    BaselineUpdate, Entry, EntryScope, Refusal, UpdateRun, apply_baseline, load_baseline_bytes,
-    update_baseline,
+    BaselineUpdate, Entry, EntryScope, Extent, Refusal, UpdateRun, load_baseline_bytes,
+    operations_of, update_baseline,
 };
 use crate::engine::gate::exit_code::{compute_finding_exit, exit};
-use crate::engine::gate::filter::{FilterOptions, Scope, filter_findings, scope_filter};
+use crate::engine::gate::filter::{FilterOptions, Scope, filter_findings, scope_filter, sev_rank};
 use crate::engine::gate::format_html::{HtmlFormatInputs, format_html};
 use crate::engine::gate::format_json::{
-    FindingEvidence, JsonFormatInputs, build_analyze_json, operations_to_value,
+    FindingEvidence, JsonFormatInputs, build_analyze_json, loop_to_value,
 };
 use crate::engine::gate::format_pr_summary::format_pr_summary;
 use crate::engine::gate::format_sarif::format_sarif;
 use crate::engine::gate::format_terminal::{GroupBy, format_terminal, format_terminal_grouped};
-use crate::engine::gate::inline_suppression::{apply_inline_suppressions, build_suppression_map};
+use crate::engine::gate::inline_suppression::{
+    apply_inline_suppressions, build_suppression_map, covers,
+};
 use crate::engine::gate::preflight::{evaluate_preflight, inputs_whole};
 use crate::engine::gate::presets::resolve_analyze_detectors;
 use crate::engine::gate::projection::{ProjectionIndex, project_finding};
 use crate::engine::gate::workspace_diagnostics::workspace_layout_error;
+use crate::engine::l5::d1_loop_finding::{
+    Changed, operation_sites, silence, silenced_elsewhere_note,
+};
+use crate::engine::l5::finding::{D1LoopFinding, D1Operation};
 use crate::engine::l5::registry::run_detectors;
 use crate::engine::perf_trace as pt;
 use crate::engine::session::{RunKey, View, analyze_plan};
@@ -979,12 +985,27 @@ fn analyze_view(
     // rather than by the enclosing scope.
     let _project_filter_span = pt::span("gate", "gate.project_filter_scope_baseline_suppress");
     let idx = ProjectionIndex::build(&resolved.workspace.objects, &resolved.workspace.routines);
+    // ENG-1024: what a comment at an operation of a loop leaves of the loop's finding. Before the
+    // filters, which read the severity; a finding with nothing left goes where the others do, below.
+    let silenced = match &run.d1_cohort_index {
+        Some(d1) if !args.disable_inline_suppression => {
+            let files: std::collections::HashSet<&str> =
+                operation_sites(d1).into_iter().map(|(f, _)| f).collect();
+            let map = build_suppression_map(inputs, files);
+            silence(d1, &run.findings, |site| {
+                let (file, line) = (&site.source_unit_id, site.start_line + 1);
+                covers(&map, crate::engine::l5::detectors::d1::DETECTOR, file, line)
+            })
+        }
+        _ => Default::default(),
+    };
     let mut paired: Vec<(
         crate::engine::gate::projection::FindingSummary,
         &crate::engine::l5::finding::Finding,
     )> = run
         .findings
         .iter()
+        .map(|f| silenced.some.get(&f.id).map_or(f, |(again, _)| again))
         .map(|f| (project_finding(f, &idx), f))
         .collect();
     // ENG-28: the site ids the projection (loose fingerprints) hashed as written; the detector run reported its own
@@ -1021,6 +1042,26 @@ fn analyze_view(
     // those the primary-scope tail dropped (always `dependency`), all before
     // the gate's filters.
     let updating = args.baseline.is_some() && args.update_baseline;
+    // ENG-1024, ENG-963: what a finding is worth and what it stands for, to a baseline: the severity
+    // before `cap_severity`, so that lifting a detector's cap shows nothing again. An update accepts a
+    // finding as it is without comments, which come after the baseline.
+    let whole = |id: &str| run.d1_cohort_index.as_ref()?.loops.get(id);
+    let own_severity = |f: &crate::engine::l5::finding::Finding, l: Option<&D1LoopFinding>| match l
+    {
+        Some(l) => l.own_severity().to_string(),
+        None => run.uncapped.get(&f.id).unwrap_or(&f.severity).clone(),
+    };
+    let operation_key = |o: &D1Operation| idx.fingerprints.fingerprint_of(&o.finding);
+    // With the severity each has, before `cap_severity` too.
+    let operation_keys = |l: &D1LoopFinding| -> Vec<(String, String)> {
+        let of = |o: &D1Operation| (operation_key(o), o.severity.clone());
+        l.operations.iter().map(of).collect()
+    };
+    // What the comments on operations leave of a loop's finding.
+    let left = |id: &str| match silenced.some.get(id) {
+        Some((_, left)) => Some(left),
+        None => whole(id),
+    };
     assert_eq!(
         run.finding_is_primary.len(),
         run.findings.len(),
@@ -1034,11 +1075,13 @@ fn analyze_view(
                 fingerprint: s.fingerprint.clone(),
                 detector: s.detector.clone(),
                 scope: EntryScope::of(*primary),
+                extent: Default::default(),
             })
             .chain(run.scoped_out.iter().map(|(detector, fingerprint)| Entry {
                 fingerprint: fingerprint.clone(),
                 detector: detector.clone(),
                 scope: EntryScope::Dependency,
+                extent: Default::default(),
             }))
             .collect()
     } else {
@@ -1099,22 +1142,22 @@ fn analyze_view(
     }
 
     // --- baseline suppression (al-sem index.ts:296-302) ---
-    // Load the baseline fingerprint set (empty when no --baseline). Drop any finding
-    // whose fingerprint is in it. --update-baseline adds the CURRENT (post-limit) set
-    // to the old file BEFORE the drop, keeping what the run did not prove gone
-    // (TLS-106). The bytes are returned, never written here (#277 D2.4): the caller
+    // Drop any finding whose fingerprint is in the baseline, unless it is more than what was
+    // accepted. --update-baseline adds the CURRENT (post-limit) set to the old file, keeping
+    // what the run did not prove gone (TLS-106), and drops every finding. The bytes are returned, never written here (#277 D2.4): the caller
     // writes them.
     let mut baseline_update = None;
+    // ENG-1024, ENG-963: the known findings that are more than what was accepted, by id.
+    let mut changed: std::collections::HashMap<String, Changed> = Default::default();
+    let mut accepted_before = None;
     if args.baseline.is_some() {
-        let summaries: Vec<_> = paired.iter().map(|(s, _)| s.clone()).collect();
         let file = request.baseline.as_ref().expect(
             "--baseline set but the RequestInputs was read without it (AnalyzeArgs::read_request)",
         );
-        let baseline = if args.update_baseline {
+        if args.update_baseline {
             // TLS-106: merge into the old file, dropping only what this run proves
             // gone. A malformed, inconsistent or foreign file is refused before
-            // anything is written. The set applied is every current finding: the
-            // entries kept besides them are findings this run did not make.
+            // anything is written.
             let update = update_baseline(
                 file,
                 &UpdateRun {
@@ -1138,6 +1181,10 @@ fn analyze_view(
                             fingerprint: s.fingerprint.clone(),
                             detector: s.detector.clone(),
                             scope: scope_by_id[f.id.as_str()],
+                            extent: Extent {
+                                severity: Some(own_severity(f, whole(&f.id))),
+                                operations: whole(&f.id).map(|l| operations_of(operation_keys(l))),
+                            },
                         })
                         .collect(),
                     selected: detectors.iter().map(|d| d.name.clone()).collect(),
@@ -1157,7 +1204,8 @@ fn analyze_view(
                 Refusal::OtherRun(m) => m,
             })?;
             baseline_update = Some(update);
-            summaries.iter().map(|s| s.fingerprint.clone()).collect()
+            // It holds every current finding, so none is new.
+            paired.clear();
         } else {
             // A malformed baseline (exists but not valid JSON / non-array
             // fingerprints) is an analysis-failure, not a config error: al-sem's
@@ -1166,20 +1214,80 @@ fn analyze_view(
             // failure — " prefix so the bin can distinguish it from config errors
             // (exit 3) and use exit 2 instead. The bytes are the ones the command's
             // `RequestInputs` read (#160, #277).
-            load_baseline_bytes(file).map_err(|e| format!("analysis failure — {e}"))?
-        };
-        let kept_ids: std::collections::HashSet<String> = apply_baseline(&summaries, &baseline)
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        paired.retain(|(s, _)| kept_ids.contains(&s.id));
+            let accepted =
+                load_baseline_bytes(file).map_err(|e| format!("analysis failure — {e}"))?;
+            let mut moved_here = 0;
+            let mut new_d1 = 0;
+            // The operations of every loop of the run, whatever the filters and comments leave.
+            let everywhere = std::cell::LazyCell::new(|| {
+                let loops = run.d1_cohort_index.iter().flat_map(|d1| d1.loops.values());
+                loops
+                    .flat_map(|l| &l.operations)
+                    .map(operation_key)
+                    .collect::<std::collections::HashSet<_>>()
+            });
+            paired.retain(|(s, f)| {
+                if silenced.all.contains(&f.id) {
+                    return true; // Goes with the comments, below.
+                }
+                let l = left(&f.id);
+                let keys = l.map(operation_keys).unwrap_or_default();
+                let severity = own_severity(f, l);
+                let present = |o: &str| everywhere.contains(o);
+                let Some(since) = accepted.check(&s.fingerprint, &severity, &keys, present) else {
+                    new_d1 += usize::from(l.is_some());
+                    return true;
+                };
+                moved_here += since.moved_here;
+                if since.is_accepted() {
+                    return false;
+                }
+                let operations = l.map_or(&[][..], |l| &l.operations);
+                changed.insert(f.id.clone(), Changed::of(f, operations, &since));
+                true
+            });
+            let mut say = Vec::new();
+            if moved_here > 0 {
+                say.push(format!(
+                    "the baseline: d1 now lists {moved_here} accepted operation{} at another accepted loop",
+                    if moved_here == 1 { "" } else { "s" }
+                ));
+            }
+            if accepted.d1_per_operation && new_d1 > 0 {
+                say.push(
+                    "the baseline is from before d1 reported a loop once, so every d1 finding counts as \
+                     new; write it again with --update-baseline"
+                        .to_string(),
+                );
+            }
+            for note in say {
+                run_diagnostics.push(crate::engine::l5::registry::Diagnostic {
+                    severity: "info".to_string(),
+                    stage: "detect".to_string(),
+                    message: note.clone(),
+                });
+                notes.push(note);
+            }
+            accepted_before = Some(accepted);
+        }
     }
+    let mut paired: Vec<_> = paired
+        .into_iter()
+        .map(|(mut s, f)| match changed.get(&s.id) {
+            Some(c) => {
+                s.root_cause.clone_from(&c.finding.root_cause);
+                (s, &c.finding)
+            }
+            None => (s, f),
+        })
+        .collect();
 
     // --- inline al-sem-ignore suppression (default-ON, al-sem index.ts:304-319) ---
     // Parsed from the workspace source texts the `WorkspaceInputs` read; only ws: units are
     // scanned. The kept set after this is `newFindings` — the set the exit gate and
     // all formats use.
     if !args.disable_inline_suppression {
+        paired.retain(|(s, _)| !silenced.all.contains(&s.id));
         // A finding that merges several sites (d22's reads, a deduped `#if`
         // routine's declarations) is suppressed only when every site is, each in
         // its own file (ENG-101 sol r2), so those files are scanned too.
@@ -1198,17 +1306,65 @@ fn analyze_view(
                     .map(|(file, _)| file.clone()),
             )
             .collect();
-        let suppression_map = build_suppression_map(inputs, unit_ids.iter().map(|s| s.as_str()));
+        // ENG-1024: a comment that covers an operation of d1 speaks for it, not for a loop there too.
+        let d1 = run.d1_cohort_index.as_ref();
+        let operations = d1.map(operation_sites).unwrap_or_default();
+        let comments_of = |files: std::collections::HashSet<&str>| {
+            let mut map = build_suppression_map(inputs, files);
+            for (file, directives) in &mut map {
+                directives.retain(|s| {
+                    s.detector_id != crate::engine::l5::detectors::d1::DETECTOR
+                        || !operations.contains(&(file.as_str(), s.directive_line))
+                            && !operations.contains(&(file.as_str(), s.directive_line + 1))
+                });
+            }
+            map
+        };
+        let suppression_map = comments_of(unit_ids.iter().map(|s| s.as_str()).collect());
         let summaries: Vec<_> = paired.iter().map(|(s, _)| s.clone()).collect();
         let outcome = apply_inline_suppressions(&summaries, &sites, &suppression_map);
         // outcome.kept holds indices into `summaries` (= into `paired`); retain them.
         let keep: std::collections::HashSet<usize> = outcome.kept.into_iter().collect();
         let mut i = 0usize;
-        paired.retain(|_| {
+        // d1's operations that a comment at their loop or at its call silences. One at the operation
+        // itself speaks for every loop.
+        let mut gone: Vec<&D1Operation> = silenced.at_call.clone();
+        paired.retain(|(s, _)| {
             let k = keep.contains(&i);
             i += 1;
+            if !k {
+                gone.extend(left(&s.id).iter().flat_map(|l| &l.operations));
+            }
             k
         });
+        // What the run would not have shown without the comments either is not hidden by them.
+        let least = args.min_severity.as_deref().map_or(0, sev_rank);
+        gone.retain(|o| {
+            let accepted = accepted_before.as_ref();
+            sev_rank(o.shown_severity()) >= least
+                && !accepted.is_some_and(|a| a.has_operation(&operation_key(o), &o.severity))
+        });
+        let note = d1.filter(|_| !gone.is_empty()).and_then(|d1| {
+            let files = d1.catalog.iter().map(|l| l.anchor.source_unit_id.as_str());
+            let comments = comments_of(files.collect());
+            silenced_elsewhere_note(d1, &gone, |at| {
+                let file = &at.source_unit_id;
+                let d1 = crate::engine::l5::detectors::d1::DETECTOR;
+                // A comment in the loop that covers no reported operation can only speak for the loop
+                // or for its own call to one that stands at another loop.
+                let mut lines = at.start_line + 1..=at.end_line + 1;
+                (args.scope == Scope::All || file.starts_with("ws:"))
+                    && !lines.any(|line| covers(&comments, d1, file, line))
+            })
+        });
+        if let Some(note) = note {
+            run_diagnostics.push(crate::engine::l5::registry::Diagnostic {
+                severity: "info".to_string(),
+                stage: "detect".to_string(),
+                message: note.clone(),
+            });
+            notes.push(note);
+        }
     }
     drop(_project_filter_span);
 
@@ -1254,6 +1410,11 @@ fn analyze_view(
                 } else {
                     None
                 };
+                let path_ids = args.with_evidence.then(|| {
+                    crate::engine::l4::summary::build_routine_stable_map(
+                        &resolved.workspace.routines,
+                    )
+                });
                 build_analyze_json(&JsonFormatInputs {
                     findings: &summaries,
                     diagnostics: &run_diagnostics,
@@ -1267,11 +1428,19 @@ fn analyze_view(
                     evidence: evidence.as_deref(),
                     hidden: focus_json,
                     baseline_update: baseline_update.as_ref().map(BaselineUpdate::to_json),
-                    operations: run
-                        .d1_cohort_index
+                    loops: paired
                         .iter()
-                        .flat_map(|d1| &d1.operations)
-                        .map(|(id, ops)| (id.as_str(), operations_to_value(ops, &idx)))
+                        .filter_map(|(s, _)| {
+                            let l = match silenced.some.get(&s.id) {
+                                Some((_, left)) => left,
+                                None => run.d1_cohort_index.as_ref()?.loops.get(&s.id)?,
+                            };
+                            Some((s.id.as_str(), loop_to_value(l, &idx, path_ids.as_ref())))
+                        })
+                        .collect(),
+                    changed: changed
+                        .iter()
+                        .map(|(id, c)| (id.as_str(), c.to_value()))
                         .collect(),
                 })
             }
@@ -1461,7 +1630,8 @@ pub(crate) fn empty_output_result(
                 },
                 hidden: focus_json,
                 baseline_update: None,
-                operations: Default::default(),
+                loops: Default::default(),
+                changed: Default::default(),
             })
         }
         OutputFormat::Terminal => {
@@ -1834,6 +2004,7 @@ mod tests {
         };
         let run = RunOutput {
             findings: vec![],
+            uncapped: Default::default(),
             finding_is_primary: vec![],
             scoped_out: vec![],
             diagnostics: vec![d("detect")],

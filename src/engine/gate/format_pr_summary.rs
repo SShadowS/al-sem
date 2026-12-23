@@ -180,6 +180,10 @@ fn findings_summary(
                 let file_line = format!("{}:{}", anchor.source_unit_id, anchor.start_line + 1);
                 lines.push(format!("  {file_line}  {}", step.note));
             }
+            // The path is the worst operation's: d1's text lists the loop's others (ENG-1024).
+            for listed in summary.root_cause.split('\n').skip(1) {
+                lines.push(format!("  {listed}"));
+            }
 
             // --- coverage / confidence note ---
             match &finding.confidence.capped_by {

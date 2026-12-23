@@ -1017,7 +1017,7 @@ ws-report-trigger/src/report.al::0::ReportHelper	f82bd1b72c2b8610
 ws-resolve/src/processor.al::0::OnRun	83e1e739335b25b0
 ws-resolve/src/processor.al::0::Process	9e4df05b2fea0789
 ws-resolve/src/processor.al::0::Helper	52f4ba191c498574
-ws-rollup-multi-detector/src/RollupDemo.al::1::BulkMarkActive	5b9939670e99bddc
+ws-rollup-multi-detector/src/RollupDemo.al::1::BulkMarkActive	794dcb4ef3bc8ba6
 ws-roots-config/src/sample.al::0::DoWork	3a343126cb74640a
 ws-roots-config/src/sample.al::1::OnInstallAppPerCompany	287d03ff8889d21c
 ws-roots-config/src/sample.al::1::DoInstallWork	f82bd1b72c2b8610

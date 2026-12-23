@@ -227,6 +227,46 @@ fn number(mut sites: Vec<(u32, &str, String)>, out: &mut HashMap<String, String>
     }
 }
 
+/// ENG-1024: d1's keys for the loops of routine id `id`, by the loop id's part after the routine: as in
+/// [`site_keys`], but a `repeat` that visits every row of a record names it (`loop:repeat:item#0`), so
+/// only another loop over that record above it moves the key. With each its loose form: the record's
+/// table, when known, in place of its name, and no number.
+#[must_use]
+pub(crate) fn loop_keys_by_record(
+    id: &str,
+    rows: &[&ModelRoutine],
+) -> HashMap<String, (String, String)> {
+    let mut loops: Vec<(u32, &str, String)> = Vec::new();
+    let mut loose: HashMap<&str, String> = HashMap::new();
+    for (row, l) in rows
+        .iter()
+        .flat_map(|row| row.loops.iter().map(move |l| (row, l)))
+    {
+        if let Some((n, s)) = ordinal(&l.id, id, "loop") {
+            let mut class = format!("loop:{}", esc(&l.loop_type.fold_identifier()));
+            let mut by_table = class.clone();
+            if let Some((record, _)) = &l.exhausting_advance {
+                let name = record.fold_identifier();
+                let mut variables = row.record_variables.iter();
+                let variable = variables.find(|v| v.name.fold_identifier() == name);
+                let table = variable.and_then(|v| v.table_id.as_deref());
+                by_table = format!("{class}:{}", table.unwrap_or(&name));
+                class = format!("{class}:{}", esc(&name));
+            }
+            loops.push((n, s, class));
+            loose.entry(s).or_insert(by_table);
+        }
+    }
+    let mut keys = HashMap::new();
+    number(loops, &mut keys);
+    keys.into_iter()
+        .map(|(s, key)| {
+            let loose = loose[s.as_str()].clone();
+            (s, (key, loose))
+        })
+        .collect()
+}
+
 /// The stable keys of every site of routine id `id`, over all of its model rows `rows`.
 #[must_use]
 pub fn site_keys(id: &str, rows: &[&ModelRoutine]) -> SiteKeys {

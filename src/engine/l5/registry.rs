@@ -460,6 +460,8 @@ impl Concern {
 /// The combined output of `run_detectors`.
 pub struct RunOutput {
     pub findings: Vec<Finding>,
+    /// Finding id → its detector's own severity, for those `cap_severity` lowered.
+    pub uncapped: std::collections::HashMap<String, String>,
     /// Aligned with `findings`: whether each is in the primary scope, by the
     /// predicate `--scope primary` drops by (`in_primary_scope` cross-app,
     /// the role rule single-app). All `true` for a `--scope primary` run,
@@ -662,10 +664,10 @@ fn from_summarize_diagnostic(
 /// the `from` of a `binding-undecided` uncertainty in `uncertainty` (`(from, uncertainty)`
 /// pairs; [`uncertainty_of`] gives both halves of a cross-app split, whose dependency
 /// half `Model::calls` does not hold).
-pub(crate) fn note_binding_undecided<'u>(
+pub(crate) fn note_binding_undecided<'u, 'f>(
     routines: &[crate::program::model::workspace::ModelRoutine],
     uncertainty: impl IntoIterator<Item = (&'u str, &'u crate::engine::l4::combined_graph::Uncertainty)>,
-    findings: &mut [Finding],
+    findings: impl IntoIterator<Item = &'f mut Finding>,
 ) -> Option<Diagnostic> {
     use crate::engine::l4::capability_cone::BINDING_UNDECIDED;
     let undecided: std::collections::HashSet<&str> = uncertainty
@@ -683,12 +685,12 @@ pub(crate) fn note_binding_undecided<'u>(
     }
     let map = crate::engine::l4::summary::build_routine_stable_map(routines);
     let stable = |r: &str| crate::engine::l4::summary::stable_routine_id(r, &map);
-    for f in findings.iter_mut() {
-        // d1 stores no evidence path. The routine of its worst operation is where the finding is,
-        // or behind the call the finding is on (ENG-398).
+    for f in findings {
+        // d1 stores no evidence path: the routines of the loop and of its worst operation.
         let worst = f.cohort_contexts.iter().flatten().next();
         let mut hit: Vec<&str> = std::iter::once(f.primary_location.enclosing_routine_id.as_str())
             .chain(worst.map(|c| c.witness.terminal_step.routine_id.as_str()))
+            .chain(worst.and_then(|c| Some(c.witness.first_steps.first()?.routine_id.as_str())))
             .chain(f.evidence_path.iter().map(|s| s.routine_id.as_str()))
             .filter(|r| marked.contains(r))
             .collect();
@@ -852,7 +854,7 @@ pub(crate) fn finish_run(
     let (mut findings, mut diagnostics, mut detector_stats, mut d1_cohort_index) =
         run_each(resolved, ctx, detectors);
     // After the detectors: d1 picks the route it shows by its own severity.
-    super::detectors::cap_severity(&mut findings, d1_cohort_index.as_mut());
+    let uncapped = super::detectors::cap_severity(&mut findings);
     // A single-app model holds only the workspace's routines.
     let not_reported = not_reported_lines(
         resolved,
@@ -860,10 +862,16 @@ pub(crate) fn finish_run(
         &mut detector_stats,
         cross.is_some() && scope_primary,
     );
+    // Also the operations d1's findings stand for: a finding can be made again from them (ENG-1024).
+    let operations = d1_cohort_index
+        .iter_mut()
+        .flat_map(|index| index.loops.values_mut())
+        .flat_map(|l| &mut l.operations)
+        .map(|o| &mut o.finding);
     let mut binding_note = note_binding_undecided(
         &resolved.workspace.routines,
         uncertainty_of(ctx.art),
-        &mut findings,
+        findings.iter_mut().chain(operations),
     );
     if let Some(note) = &mut binding_note {
         note.message
@@ -897,6 +905,7 @@ pub(crate) fn finish_run(
     };
     RunOutput {
         findings,
+        uncapped,
         finding_is_primary,
         scoped_out,
         diagnostics,
@@ -1612,6 +1621,7 @@ mod tests {
     fn run_of(stats: Vec<DetectorStats>, diagnostics: Vec<Diagnostic>) -> RunOutput {
         RunOutput {
             findings: vec![],
+            uncapped: Default::default(),
             finding_is_primary: vec![],
             scoped_out: vec![],
             diagnostics,
@@ -1899,10 +1909,12 @@ mod tests {
             .find(|d| d.name == "d1-db-op-in-loop")
             .unwrap();
         let owned = build_detector_context(&model, d1.requires);
-        let (findings, ..) = run_each(&model, &owned.ctx(), &[d1]);
+        let (.., index) = run_each(&model, &owned.ctx(), &[d1]);
+        let loops = index.expect("d1 ran").loops;
         let grade = |op: &str| -> Vec<&str> {
-            let of_op = findings.iter().filter(|f| f.root_cause.contains(op));
-            of_op.map(|f| f.severity.as_str()).collect()
+            let all = loops.values().flat_map(|l| &l.operations);
+            let of_op = all.filter(|o| o.note().starts_with(op));
+            of_op.map(|o| o.severity.as_str()).collect()
         };
         assert_eq!(grade("AddLink"), ["high"]);
         assert_eq!(grade("FindFirst"), ["medium"]);

@@ -269,7 +269,7 @@ fn build_result(summary: &FindingSummary, raw: &Finding) -> SarifResult {
                 CodeFlow {
                     message: Some(MessageText {
                         text: format!(
-                            "Reached by {} {loops} — {} verdict, {} total hops",
+                            "The worst operation is reached by {} {loops} — {} verdict, {} total hops",
                             c.loop_count, c.verdict, c.witness.total_hops
                         ),
                     }),

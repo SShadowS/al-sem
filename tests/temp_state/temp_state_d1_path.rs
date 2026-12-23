@@ -18,7 +18,8 @@ use al_sem::program::model::program_calls::assemble_and_resolve_inline_program_d
 
 const APP_GUID: &str = "11111111-0000-0000-0000-0000000d1abc";
 
-/// Run d1 in isolation over an inline workspace and return its emitted findings.
+/// Run d1 in isolation over an inline workspace and return its finding of each operation, which the
+/// loops' findings stand for (ENG-1024), with d1's own severity (a report shows at most `medium`).
 fn run_d1(files: &[(String, String)]) -> Vec<Finding> {
     let resolved = assemble_and_resolve_inline_program_default(files, APP_GUID);
     let d1: Vec<_> = registered_detectors()
@@ -26,7 +27,10 @@ fn run_d1(files: &[(String, String)]) -> Vec<Finding> {
         .filter(|d| d.name == "d1-db-op-in-loop")
         .collect();
     assert_eq!(d1.len(), 1, "d1 detector must be registered exactly once");
-    run_detectors(&resolved, &d1).findings
+    let run = run_detectors(&resolved, &d1);
+    let index = run.d1_cohort_index.as_ref().expect("d1's index");
+    let operations = index.loops.values().flat_map(|l| &l.operations);
+    operations.map(|o| o.finding.clone()).collect()
 }
 
 fn al(name: &str, body: &str) -> (String, String) {
@@ -89,11 +93,11 @@ codeunit 50111 "MT D1 Mixed"
     );
     let f = &findings[0];
 
-    // Worst severity wins: the physical path fires at "high" (Modify-in-loop), reported as
-    // "medium" (ENG-1023), the temp path would be "info". The winner (physical) drives it.
+    // Worst severity wins: the physical path fires at "high" (Modify-in-loop), the
+    // temp path would be "info". The winner (physical) drives the finding severity.
     assert_eq!(
-        f.severity, "medium",
-        "worst severity must win (physical over temp 'info'). rootCause: {}",
+        f.severity, "high",
+        "worst severity must win (physical 'high' over temp 'info'). rootCause: {}",
         f.root_cause
     );
 
@@ -232,7 +236,7 @@ codeunit 50114 "UT D1 Mixed"
 "#;
     let findings = run_d1(&[al("UTD1Mixed", src)]);
     assert_eq!(findings.len(), 1, "{findings:#?}");
-    assert_eq!(findings[0].severity, "medium");
+    assert_eq!(findings[0].severity, "high");
     let verdicts: Vec<&str> = findings[0]
         .cohort_contexts
         .iter()
@@ -287,7 +291,7 @@ codeunit 50116 "TT D1 Trigger"
         .map(|f| (f.severity.as_str(), f.root_cause.contains("TT Log")))
         .collect();
     got.sort_unstable();
-    assert_eq!(got, [("info", false), ("medium", true)], "{findings:#?}");
+    assert_eq!(got, [("high", true), ("info", false)], "{findings:#?}");
 }
 
 /// Why each finding on a temporary record is kept: its note. They are all `info`.

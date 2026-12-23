@@ -498,7 +498,7 @@ fn reported(ws: &str, base: &str, extra: &[&str]) -> serde_json::Value {
 /// ENG-994: when a baseline accepts every finding, the detectors found some, so the pull request
 /// summary says there are none "to report".
 ///
-/// Break: `apply_baseline` keeps every finding.
+/// Break: `Accepted::check` answers `None` for every finding.
 #[test]
 fn the_pr_summary_of_an_accepted_finding_says_nothing_to_report() {
     let dir = tempfile::tempdir().unwrap();
