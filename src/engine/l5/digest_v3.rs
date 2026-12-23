@@ -53,7 +53,7 @@ pub struct DigestRender {
     /// `--schema 3`: the 3.x document, kept for one release after 4.0.0
     /// (output validation V5, §7.3).
     pub schema3: bool,
-    /// `--schema 4`: the 4.1.0 document (`digest_v4`), kept for one release after 5.0.0
+    /// `--schema 4`: the 4.2.0 document (`digest_v4`), kept for one release after 5.0.0
     /// (round-2 output validation §4.6). The default is 5.1.0 (`digest_v5`).
     pub schema4: bool,
     /// `--detail`: unfolded 3.x.

@@ -3027,8 +3027,8 @@ fn quoted_boundary(b: &str) -> String {
 /// (output validation §5.2).
 pub(crate) struct ProveHeaderCx {
     pub fcx: crate::engine::follow_up::Cx,
-    /// The loaded dependencies (`dependencies: N apps`).
-    pub deps: usize,
+    /// The dependencies' rows (`dependencies: N apps`, and those not loaded).
+    pub deps: Vec<serde_json::Value>,
     pub detail: bool,
     /// The root's selector, for the follow-ups (`None`: no root resolved).
     pub selector: Option<String>,
@@ -3146,7 +3146,12 @@ pub(crate) fn header_and_body(
             body.push(t);
         }
     }
-    let mut h = Header::new("prove", format!("{routine} {question}"), hc.fcx.single_app);
+    let mut h = Header::new(
+        "prove",
+        format!("{routine} {question}"),
+        hc.fcx.single_app,
+        &hc.deps,
+    );
     h.answer = answer;
     h.analysis = analysis;
     if let Some(why) = &hc.no_answer {
@@ -3154,12 +3159,12 @@ pub(crate) fn header_and_body(
         h.analysis = Analysis::NotAnalyzed("no routine resolved".to_string());
     }
     h.assumptions = assumptions;
-    h.limits = limits;
+    h.limits.extend(limits);
     let mut scope = Vec::new();
     if !scope_words.is_empty() {
         scope.push(scope_words);
     }
-    scope.push(dependencies_clause(hc.deps));
+    scope.push(dependencies_clause(&hc.deps));
     h.scope = scope.join("; ");
     let s = hc.fcx.surface;
     if folded && !hc.detail {
@@ -4660,7 +4665,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     if let Some((answer, header)) = callers {
         cx.release(Cell::L4);
         cx.release(Cell::Effects);
-        let deps = cx.view().target().dependencies().apps.len();
+        let deps = cx.view().target().dependencies().apps;
         let mut doc =
             callers_document(job, &answer, &header, &workspace_fp, diagnostics_json, deps);
         // F5 (2g): readable dependency locations, as the effects path prints
@@ -4814,6 +4819,8 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             "prove",
             format!("{routine_selector} {question_text}"),
             job.fcx().single_app,
+            // A miss prints no limits (`miss_human`).
+            &[],
         );
         h.answer = format!("no answer — {first}");
         let mut human_text = h.miss_human();
@@ -5090,7 +5097,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     // and `result.followUps` (§6.1), additive (2.10.0 / 2.11.0).
     let hc = ProveHeaderCx {
         fcx: job.fcx(),
-        deps: dependencies.apps.len(),
+        deps: dependencies.apps.clone(),
         detail: job.detail,
         selector: Some(rollup_cx.names.selector(root_id)),
         question: question_text.to_string(),
@@ -5726,7 +5733,7 @@ fn callers_document(
     header: &RootHeader,
     workspace_fp: &str,
     diagnostics_json: serde_json::Value,
-    deps: usize,
+    deps: Vec<serde_json::Value>,
 ) -> ProveRunResult {
     use crate::engine::l5::callers_context::{
         HumanCx, format_human, reanalysis_follow_up, result_value,

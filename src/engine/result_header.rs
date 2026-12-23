@@ -5,7 +5,7 @@
 //! ```text
 //! <tool> <resolved inputs, canonical names>   [universe]
 //! answer: <the one-line result>
-//! analysis complete · assumptions: <full labels> · limits: <none | kinds with counts> · scope: <one clause>
+//! analysis complete · assumptions: <full labels> · limits: <none | apps not loaded; kinds with counts> · scope: <one clause>
 //! more: <inputs that show more, in the surface's words>
 //! ```
 //!
@@ -178,7 +178,7 @@ pub struct Header {
     pub analysis_subject: Option<&'static str>,
     /// The full assumption labels.
     pub assumptions: Vec<String>,
-    /// The caps that cut this answer, each with its count; empty: `none`.
+    /// The apps not loaded, then the caps that cut this answer, each with its count; empty: `none`.
     pub limits: Vec<String>,
     /// One clause: what the answer covers that limits **this** answer
     /// (dependency depth, a family not reported, the dependencies count).
@@ -189,9 +189,10 @@ pub struct Header {
 
 impl Header {
     /// A header with the defaults: complete analysis, the loaded-program
-    /// assumption, no limit.
+    /// assumption, no limit but the apps of `apps` that are not loaded
+    /// ([`missing_apps`]). Add to `limits`, never replace it.
     #[must_use]
-    pub fn new(tool: &'static str, inputs: String, single_app: bool) -> Header {
+    pub fn new(tool: &'static str, inputs: String, single_app: bool, apps: &[Value]) -> Header {
         Header {
             tool,
             inputs,
@@ -200,7 +201,7 @@ impl Header {
             analysis: Analysis::Complete,
             analysis_subject: None,
             assumptions: vec![LOADED_PROGRAM.to_string()],
-            limits: Vec::new(),
+            limits: missing_apps(apps).into_iter().collect(),
             scope: String::new(),
             more: Vec::new(),
         }
@@ -450,9 +451,48 @@ pub fn volatile(deterministic: bool) -> Value {
 
 /// `dependencies: N apps` (§5.3, F32): the one form of the dependencies line;
 /// the full list only with `all`/`detail`, and in the envelope's `universe`.
+/// An app that is not loaded does not count (ENG-1068).
 #[must_use]
-pub fn dependencies_clause(n: usize) -> String {
+pub fn dependencies_clause(apps: &[Value]) -> String {
+    let n = apps.len() - not_loaded(apps).len();
     format!("dependencies: {n} {}", if n == 1 { "app" } else { "apps" })
+}
+
+/// ENG-1068: the rows of `resolve::full::loaded_apps` whose app is not loaded: missing, or there
+/// with symbols that could not be read (it then looks empty).
+#[must_use]
+pub fn not_loaded(apps: &[Value]) -> Vec<Value> {
+    let row = |a: &&Value| a["source"] == "missing" || a["reason"].is_string();
+    apps.iter().filter(row).cloned().collect()
+}
+
+/// [`not_loaded`] as one limit, `N apps not loaded: <the first three> and M more`; `None` when
+/// every app is loaded.
+#[must_use]
+pub fn missing_apps(apps: &[Value]) -> Option<String> {
+    let rows = not_loaded(apps);
+    let n = rows.len();
+    let shown = rows.iter().take(3).map(|a| {
+        let named = a["name"].as_str().is_some_and(|n| !n.is_empty());
+        // Printed as JSON: a quote in the name is escaped.
+        format!(
+            "{} ({})",
+            a[if named { "name" } else { "appId" }],
+            a["reason"].as_str().unwrap_or("not found")
+        )
+    });
+    let more = if n > 3 {
+        format!(" and {} more", n - 3)
+    } else {
+        String::new()
+    };
+    (n > 0).then(|| {
+        format!(
+            "{n} {} not loaded: {}{more}",
+            if n == 1 { "app" } else { "apps" },
+            shown.collect::<Vec<_>>().join(", ")
+        )
+    })
 }
 
 #[cfg(test)]
@@ -523,9 +563,9 @@ mod tests {
 
     #[test]
     fn four_lines_with_the_completeness_subject() {
-        let mut h = Header::new("prove", "A may-commit".into(), false);
+        let mut h = Header::new("prove", "A may-commit".into(), false, &[]);
         h.answer = "no (every candidate decided)".into();
-        h.scope = dependencies_clause(11);
+        h.scope = dependencies_clause(&vec![Value::Null; 11]);
         h.more = vec!["detail: true lists every blocker".into()];
         let text = h.human();
         assert_eq!(text.lines().count(), 4, "{text}");

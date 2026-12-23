@@ -48,6 +48,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CDO phase reads it. Any other file under `.config/` still counts as product code. A change to it
   still gets a review: a filter, retries or a skip there can hide a failing test.
 
+### Fixed (ENG-1068: the header names the apps that are not loaded)
+
+- `prove`, `explain`, `digest`, `query`, `impact` and `tests` said `limits: none` in their text while
+  declared apps were missing; only the JSON's dependency rows named them. The line now says, for
+  example, `limits: 1 app not loaded: "System" (not found)`. The brackets say what is known: `could not
+  be read`, `its symbols could not be read` (the app looks empty), or `not found, but 1 package could not
+  be read` when a package in the folder can't be opened and may be any app. From four apps on it names
+  three and says how many more. `tests` names what the production app and the test apps lack. The
+  answers themselves do not change. `--single-app` loads no dependency by choice and says nothing more.
+- `tests` called a loaded app without code, such as Microsoft's "Application", a missing test library
+  (`missing test-library symbols`, `missingDependencies`).
+- In the JSON, `result.scope.limits` has the same entry, so a reader that expects only caps there now
+  also sees missing apps; `impact` has it in its own `limits` too. A dependency row (`digest`
+  schemas 2.5.0, 3.5.0 and 4.2.0, `query` schemas 3.15.0 and 4.2.0, `events`, `policy check`) may have a
+  new key `reason` with the text of the brackets when it is more than "not found"; the `alsem graph`
+  export does not change.
+
+### Changed (ENG-1068: the dependency count leaves out apps that are not loaded)
+
+- `dependencies: N apps` in the header, and `dependencyCount` in the default JSON of `query` and
+  `digest`, count loaded apps only; they counted missing ones too. The missing apps are named in
+  `limits`. `dependencyFingerprint` does not change, and the schema stays 5.1.0: no key is new there.
+
 ### Security (TLS-425: the privacy scan sees escaped quotes and wrapped text)
 
 - `scripts/privacy-scan` now finds a copied private line whose quotes are escaped, as in a string

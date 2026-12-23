@@ -123,7 +123,10 @@ impl Job for RootsJob<'_> {
     }
 
     fn compute(&self, _: SideIx, cx: &mut ViewCx<'_>) -> Result<SideDoc, JobFailure> {
-        let Carry(doc) = cx.take_carry();
+        let Carry(mut doc) = cx.take_carry();
+        doc["appsNotLoaded"] = json!(crate::engine::result_header::not_loaded(
+            &cx.view().target().dependencies().apps
+        ));
         Ok(SideDoc::new(Ok::<Value, String>(doc)))
     }
 

@@ -506,6 +506,7 @@ impl Job for MainJob<'_> {
             }
         }
         doc["queryDiagnostics"] = json!(query_diagnostics);
+        doc["appsNotLoaded"] = json!(crate::engine::result_header::not_loaded(&dependencies.apps));
         Ok(SideDoc::new(Ok::<Value, String>(doc)))
     }
 
