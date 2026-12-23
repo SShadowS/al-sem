@@ -352,6 +352,19 @@ fn d40_takes_a_possible_load_before_the_call_as_loaded() {
     }
 }
 
+/// `ValidateBeforeLoad`'s only hand-out may load G first: `medium`. `ValidateKept` has a clean
+/// one: `info`. `ValidateThenLoad` hands G to `Load` itself, which may save it: no finding (what
+/// `reset_after_validate` relies on).
+#[test]
+fn d37_reads_a_callee_without_a_body_in_workspace_code() {
+    let ws = workspace();
+    let v = analyze(ws.path(), "d37-validate-without-persist", &[]);
+    assert_eq!(
+        blamed(&v),
+        [("ValidateBeforeLoad", "medium"), ("ValidateKept", "info")]
+    );
+}
+
 /// `DirtyThenGet` drops the dirt itself (a certain reload), so d39 reports it. DISCRIMINATION:
 /// `load_point_after` counting a possible load adds `DirtyThenUnknown`; its `Modify` compared with
 /// the quotes adds `QuotedSavedAndReloaded`.

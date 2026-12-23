@@ -36,10 +36,12 @@
 //!
 //! And last, an object-GLOBAL record whose state outlives the routine still fires,
 //! DOWNGRADED to `info`, when the validating routine neither resets nor reloads it
-//! after the Validate ([`After::Nothing`] and no [`load_point_after`] or `G := ...`
+//! after the Validate ([`After::Nothing`], and no call that may load it or `G := ...`
 //! after it) and ANOTHER routine of its object that the object exposes (a trigger
 //! or a non-`local` procedure), with no load or reset of the same global before
-//! that point, hands it out (stats key `downgradedHandedOut`: `exit(G)`, or `R := G`
+//! that point, nor a call that may load it (ENG-906: one that takes it `var` and may load it
+//! ([`LoadPoint::proven`]), a procedure called on it, or one of the object's own, whatever it
+//! does), hands it out (stats key `downgradedHandedOut`: `exit(G)`, or `R := G`
 //! / `R.TransferFields(G)` with `R` a `var` parameter) or persists it
 //! (`downgradedPersistedElsewhere`: `G.Modify` / `G.Insert`). The two routines run
 //! in an order the caller decides, so the finding says so and names the witness
@@ -47,20 +49,22 @@
 //! and as a second evidence step; id, rootCauseKey and fingerprint stay those of
 //! the plain finding. Same global = the same object-level variable id
 //! (`{object_id}/grv/{name}`), so another variable of the same table never counts.
-//! A routine opaque to names (a `with`) gives no `exit(G)` / `R := G` witness, and
+//! A routine opaque to names (a `with`) gives no witness and gets no downgrade, and
 //! `R := G` into a named return value is not seen (ENG-529): both keep `medium`.
 //!
 //! Reads the CORE `RoutineSummary.parameterRoles` via
 //! `ctx.parameter_roles_by_routine`, and the post-upgrade per-callsite bindings via
 //! `ctx.upgraded_bindings_by_callsite` joined positionally with
 //! `call_site.argument_bindings`.
+//!
+//! [`LoadPoint::proven`]: crate::engine::l5::detectors::LoadPoint::proven
 
 use crate::engine::l4::field_touches::field_key;
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{
-    LoadPointCache, anchor_of, before_anchor, implicit_rec_persisted_by_owner,
-    is_platform_loaded_trigger_rec, is_table_receiver_rec, load_point_after, names_implicit_rec,
+    LoadPointCache, anchor_of, before_anchor, branch_exclusive, implicit_rec_persisted_by_owner,
+    is_platform_call, is_platform_loaded_trigger_rec, is_table_receiver_rec, names_implicit_rec,
     receiver_reset_after, record_load_points, table_rec_persisted_by_owner,
 };
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
@@ -68,7 +72,6 @@ use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::{FlowExpr, FlowFact, PAnchor, PCFNNode, PCallee};
 use crate::program::model::calls::UpgradedBinding;
-use crate::program::model::role::Role;
 use crate::program::model::symbol_table::SymbolTable;
 use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine, VarScope};
 use al_syntax::IdentifierFoldExt;
@@ -122,7 +125,6 @@ pub fn detect_d37(
         &ws.routines,
     );
     for (ri, routine) in ws.routines.iter().enumerate() {
-        // roleOf(routine) !== "primary" → skip. Source-only ⇒ all primary.
         if !routine.body_available {
             continue;
         }
@@ -239,13 +241,12 @@ pub fn detect_d37(
             // resets or reloads it after the Validate (Opus r1 B1); another exposed
             // routine of its object that hands the same global out or persists it
             // (with no load of it before) DOWNGRADES the finding and is named in it.
+            // A call before the witness point that may load G, or that the engine cannot
+            // judge, rules the witness out (ENG-906: Base App's
+            // `SalesLine.AsmToOrderExists(AsmHeader)` before `TempAsmHeader := AsmHeader`).
             let mut witness = None;
-            // Only in the workspace's own code: a dependency routine's call-site facts
-            // (the var helpers that may reload G: Base App's `SalesLine.AsmToOrderExists(
-            // AsmHeader)` before `TempAsmHeader := AsmHeader`) are not all there, so a
-            // dependency finding keeps its full weight (ENG-751 BA, live workspace).
             if after == After::Nothing
-                && resolved.routine_role(routine) == Role::Primary
+                && !routine.names_opaque
                 && let Some(global) = op.record_variable_id.as_deref().filter(|id| {
                     routine
                         .record_variables
@@ -332,7 +333,10 @@ impl<'m> GlobalExits<'m> {
     fn build(routines: &'m [ModelRoutine], ctx: &DetectorContext) -> Self {
         let mut exits = Self::default();
         for s in routines {
+            // `names_opaque` (ENG-906): in a `with`, `G` may be a field and a call's arguments
+            // are not read, so neither what it hands out nor what loads G before is known.
             if !s.body_available
+                || s.names_opaque
                 || s.parse_incomplete
                 || (s.kind != "trigger" && s.access_modifier.as_deref() == Some("local"))
             {
@@ -389,11 +393,8 @@ impl<'m> GlobalExits<'m> {
                     );
                 }
             }
-            // `exit(G)`, `R := G` into a `var` parameter `R`. A routine opaque to
-            // names (a `with`) may mean a field by `G`: nothing read from it.
-            if !s.names_opaque
-                && let Some(tree) = s.statement_tree.as_deref()
-            {
+            // `exit(G)`, `R := G` into a `var` parameter `R`.
+            if let Some(tree) = s.statement_tree.as_deref() {
                 tree_hands_out(tree, &by_name, &var_param, &mut out);
             }
             if persists.is_empty() && out.is_empty() {
@@ -401,8 +402,9 @@ impl<'m> GlobalExits<'m> {
             }
             // Opus r1 I1: a load or reset of the global (name, id) before `at` in `s`
             // (its own Get / Find* / Next / Init / Reset / Copy / TransferFields, a
-            // `var` helper that loads it, or an assignment to it) means what `s`
-            // hands out or persists is not the record another routine Validated.
+            // `var` helper that may load it, an assignment to it, or a call that reaches
+            // it without taking it) means what `s` hands out or persists may not be the
+            // record another routine Validated.
             // Source order, any arm.
             let points = record_load_points(s, ctx);
             let loaded_before = |(name, id): (&str, &str), at: Pos| {
@@ -414,6 +416,7 @@ impl<'m> GlobalExits<'m> {
                     ps.iter()
                         .any(|p| p.is_variable(Some(id)) && pos(p.anchor) < at)
                 }) || assignments_to(s, name).any(|a| pos(a) < at)
+                    || calls_reaching(s, name, ctx).any(|a| pos(a) < at)
             };
             for (map, list) in [
                 (&mut exits.persisted, persists),
@@ -510,24 +513,52 @@ fn assignments_to<'r>(routine: &'r ModelRoutine, name: &str) -> impl Iterator<It
     assigned.chain(cleared)
 }
 
+/// ENG-906: the anchors of `routine`'s calls that may load its object's global `name` without
+/// taking it as an argument: a procedure called ON it (`G.Reload()`), or one of the object's own
+/// (`LoadG()`, `this.LoadG()`, a table's `Rec.LoadG()`). What the procedure does is not asked.
+/// No platform method.
+fn calls_reaching<'r>(
+    routine: &'r ModelRoutine,
+    name: &str,
+    ctx: &DetectorContext,
+) -> impl Iterator<Item = &'r PAnchor> {
+    routine
+        .call_sites
+        .iter()
+        .filter(move |cs| {
+            let reaches = match &cs.callee {
+                PCallee::Bare { .. } | PCallee::Unknown => true,
+                PCallee::Member { receiver, .. } => {
+                    let receiver = receiver.fold_identifier();
+                    let on = receiver.strip_prefix("this.").unwrap_or(&receiver);
+                    let table = matches!(routine.object_type.as_str(), "Table" | "TableExtension");
+                    on == "this" || (table && on == "rec") || field_key(on).eq_fold_identifier(name)
+                }
+                PCallee::ObjectRun { .. } => false,
+            };
+            reaches && !is_platform_call(ctx, cs)
+        })
+        .map(|cs| &cs.source_anchor)
+}
+
 /// Opus r1 B1: does the validating routine put the record in a new state after the
-/// Validate, beyond the ops [`later_persisted`] reads? A `var` helper that loads it
-/// ([`load_point_after`], the shared "loaded" definition; a point in the other arm
-/// of a branch holding the Validate does not count), or an assignment to it.
+/// Validate, beyond the ops [`later_persisted`] reads? A `var` helper that loads it, or may
+/// load it (ENG-906: a "yes" here only keeps the severity), or an assignment to it. A point in
+/// the other arm of a branch holding the Validate does not count.
 fn reset_after_validate(
     routine: &ModelRoutine,
     points: &HashMap<String, Vec<crate::engine::l5::detectors::LoadPoint<'_>>>,
     op: &ModelRecordOperation,
 ) -> bool {
-    load_point_after(
-        points,
-        routine.statement_tree.as_deref(),
-        &op.record_variable_name.fold_identifier(),
-        op.record_variable_id.as_deref(),
-        &op.source_anchor,
-        &op.id,
-    ) || assignments_to(routine, &op.record_variable_name)
-        .any(|a| before_anchor(&op.source_anchor, a))
+    let name = field_key(&op.record_variable_name);
+    let tree = routine.statement_tree.as_deref();
+    points.get(&name).is_some_and(|ps| {
+        ps.iter().any(|p| {
+            p.is_variable(op.record_variable_id.as_deref())
+                && before_anchor(&op.source_anchor, p.anchor)
+                && !branch_exclusive(tree, &op.id, p.node_id)
+        })
+    }) || assignments_to(routine, &name).any(|a| before_anchor(&op.source_anchor, a))
 }
 
 /// The witness for `global` in a routine other than `routine` (other by id): the

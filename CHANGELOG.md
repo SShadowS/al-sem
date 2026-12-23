@@ -166,6 +166,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that only hands the record on to a call without a known target, which is every call into a
   dependency with `--single-app`. The change in d39 is covered by tests only: it moved no finding on
   the real code we compared.
+- **`d37-validate-without-persist` lowers a dependency's finding to `info` too** when another
+  procedure of the same object hands the global record out or saves it (ENG-769). Until now only the
+  workspace's own code had that.
+- **d37 no longer lowers a finding when that other procedure may have loaded another record first.**
+  These calls before the hand-out or save now keep it at `medium`: one that takes the record as `var`
+  and may load it, a procedure called on the record (`Item.Reload()`), and one of the object's own
+  (`LoadItem()`). So does a `with` in either procedure. Some findings go from `info` back to
+  `medium`. A few ways to load a record are still not seen, such as an event that passes it on
+  (ENG-967). d37's two changes are covered by tests only too.
 - A symbol-only codeunit now carries its `SingleInstance` property (ENG-414).
 
 ### Changed (ENG-746: d43 runs only when asked for)
