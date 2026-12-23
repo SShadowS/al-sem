@@ -1,0 +1,134 @@
+# Answers of `alsem prove` on Microsoft's Base App, judged by reading the code.
+# source: microsoft/BCApps e16d6c302714c558b21ec994bea98d4b064a72e8
+# answers: alsem built from al-sem 8429d552f, 2026-12-23; System App and Business Foundation as source beside it.
+# 120 of the 253 answers to 258 questions. The shares hold for these questions only.
+# truth: what the source says: yes, no, or open (it depends on data, or on apps that are not loaded, so
+# unknown is right). For commits-on-success-path, open is also a commit on some paths only: yes means on
+# every one, no on none. The judge wrote it down before seeing the answer; five were changed to open later.
+# verdict: RIGHT; WEAK (right answer or a defensible one, shown on a weak path); WRONG; FAIR (unknown is
+# right); SOLVABLE (unknown, though the source gives an answer).
+# judge: kraken is an AI judge. 2nd: another one judged the row without seeing the first verdict (30 rows).
+# answer and verdict are those of the last judged answer. fixed_by: the card that made the answer better. Its
+# own change writes the new answer and verdict into the row; a card that is only planned is not named here.
+# last run: al-sem c2c4b3f51, 2026-12-23: no answer had changed.
+question	routine	answer	truth	verdict	cause	judge	fixed_by
+callers-have-pending-writes	Available - Purchase Lines::CreateReservation	unknown	no	SOLVABLE	hub-call	kraken, 2nd agreed	
+callers-have-pending-writes	Cash Flow Setup::GetMLCredentials	yes	yes	WEAK	temp-record	kraken	
+callers-have-pending-writes	Change Log Entry::GetLocalValue	unknown	yes	SOLVABLE	loop-carried-write	kraken	
+callers-have-pending-writes	Config. Package Filter::ValidateFieldFilter	yes	yes	RIGHT		kraken	
+callers-have-pending-writes	Financial Report::GetEffectiveNegativeAmountFormat	yes	yes	RIGHT		kraken, 2nd agreed	
+callers-have-pending-writes	IC Feedback::ExistsInICHandledOutbox	yes	yes	RIGHT		kraken	
+callers-have-pending-writes	Inventory - G/L Recon Matrix::ShowWarningText	unknown	no	SOLVABLE	hub-call	kraken	
+callers-have-pending-writes	Opportunity Entry::TestQuote	yes	open	WRONG	temp-record+contradictory-guards	kraken	
+callers-have-pending-writes	Payment-to-Entry Match::FetchData	unknown	no	SOLVABLE	hub-call	kraken	
+callers-have-pending-writes	Permission Set by User::SetColumnPermission	unknown	no	SOLVABLE	hub-call	kraken	
+callers-intercept-errors	Assemble-to-Order Link::ReserveAsmToSale	yes	yes	RIGHT		kraken	
+callers-intercept-errors	Blanket Assembly Order Subform::SetDimensionsVisibility	unknown	open	FAIR	public-callers	kraken	
+callers-intercept-errors	Chart Management::UpdateLastUsedChart	yes	yes	RIGHT		kraken	
+callers-intercept-errors	Config. Package Field::GetRelationTablesID	unknown	open	FAIR	public-callers	kraken	
+callers-intercept-errors	Prod. Order Component::CheckBin	yes	yes	RIGHT		kraken, 2nd agreed	
+callers-intercept-errors	Res. Jnl.-Post::Code	unknown	open	FAIR	public-callers	kraken, 2nd agreed	
+callers-intercept-errors	XML Schema Element::SelectMandatoryNodes	unknown	open	FAIR	public-callers	kraken	
+callers-may-run-noninteractive	Blanket Purch. Order Arch.Sub.::SetDimensionsVisibility	unknown	open	FAIR	publication-data	kraken	
+callers-may-run-noninteractive	Item Charge Assignment (Sales)::UpdateQtyAssgnt	unknown	open	FAIR	publication-unknown	kraken	
+callers-may-run-noninteractive	Planning Component::GetUpdateFromSKU	unknown	open	FAIR	job-queue-data	kraken	
+callers-may-run-noninteractive	Reminder Automation Card::RefreshGlobals	unknown	open	FAIR	publication-unknown	kraken	
+callers-may-run-noninteractive	Sales Cr. Memo Entity Buffer::UpdateSellToCustomerId	yes	yes	RIGHT		kraken	
+commits-on-success-path	Aged Accounts Receivable::LogReportTelemetry	no	no	RIGHT		kraken	
+commits-on-success-path	Approval Workflow Setup Wizard::SetDefaultValues	no	no	RIGHT		kraken	
+commits-on-success-path	Bank Acc. Reconciliation Lines::GetSelectedRecords	no	no	RIGHT		kraken	
+commits-on-success-path	CDS Int. Option Couple::SynchronizeCoupledRecords	unknown	open	FAIR	conditional-commit	kraken said SOLVABLE	
+commits-on-success-path	CRM Connection Setup::VerifyTestConnection	no	no	RIGHT		kraken	
+commits-on-success-path	Config Templates::SaveSelection	no	no	RIGHT		kraken	
+commits-on-success-path	Contact Information Buffer::LoadDataFromFilters	no	no	RIGHT		kraken	
+commits-on-success-path	Custom Word Template Fields::OnGetCustomRecordValues	no	no	RIGHT		kraken	
+commits-on-success-path	Direct Debit Collection Entry::SetTodayAsTransferDateForOverdueEnries	no	no	RIGHT		kraken, 2nd agreed	
+commits-on-success-path	Export Consolidation::UpdateExportedInfo	no	no	RIGHT		kraken	
+commits-on-success-path	Item Picture Buffer::ImportPictures	unknown	open	FAIR	configured-dispatch	kraken	
+commits-on-success-path	Item Tracking Navigate::TransferDocEntries	no	no	RIGHT		kraken	
+commits-on-success-path	Overdue Approval Entries::DisplayEntry	unknown	no	SOLVABLE	page-field-expression	kraken	
+commits-on-success-path	Posted Payment Recon. Hdr::GetCurrencyCode	no	no	RIGHT		kraken, 2nd agreed	
+commits-on-success-path	RC Headlines Executor::TaskSchedulerAvailable	no	no	RIGHT		kraken, 2nd agreed	
+commits-on-success-path	Res.Gr Availability Lines (SM)::CalcLine	no	no	RIGHT		kraken, 2nd agreed	
+commits-on-success-path	Service Connections Part::CallSetup	unknown	open	FAIR	conditional-commit	kraken, 2nd agreed	
+commits-on-success-path	Transfer Receipt Statistics::CalculateTotals	no	no	RIGHT		kraken	
+commits-on-success-path	VAT Registration Log Mgt.::LogVerification	no	no	RIGHT		kraken	
+may-commit	Accounting Period::MakeRecurringTexts	no	no	RIGHT		kraken, 2nd agreed	
+may-commit	Archived Sales Quote::InitTempLines	no	no	RIGHT		kraken	
+may-commit	CRM Shipping Method::Load	no	no	RIGHT		kraken	
+may-commit	G/L Budget Entry::ShowDimensions	no	no	RIGHT		kraken	
+may-commit	Import Cost Budget from Excel::AnalyzeData	no	no	RIGHT		kraken	
+may-commit	Int. Rec. Couple Invoke::AddIntegrationRecordCoupling	no	no	RIGHT		kraken	
+may-commit	Inventory Posting - Test::CheckRecurringLine	no	no	RIGHT		kraken, 2nd agreed	
+may-commit	Item Ledger Entry-Reserve::GetSourceValue	no	no	RIGHT		kraken, 2nd agreed	
+may-commit	Job Journal - Test::CheckRecurringLine	no	no	RIGHT		kraken	
+may-commit	Job Planning Lines::InsertExtendedText	yes	yes	RIGHT		kraken	
+may-commit	Job Queue Entry::FinalizeRun	yes	yes	RIGHT		kraken	
+may-commit	Map Data Exch. To RapidStart::InsertDataValues	no	no	RIGHT		kraken	
+may-commit	Posted Sales Cr. Memo Subform::SetDimensionsVisibility	no	no	RIGHT		kraken	
+may-commit	Posted Transfer Shpt. Subform::SetDimensionsVisibility	no	no	RIGHT		kraken	
+may-commit	Price Source::InitSource	no	no	RIGHT		kraken	
+may-commit	Process Data Exch.::NegateAmounts	unknown	open	FAIR	fieldref-validate-unknown-table	kraken	
+may-commit	Production BOM Comment Line::Caption	no	no	RIGHT		kraken	
+may-commit	Purch. Cr.Memo PDF Doc.Handler::GeneratePdfBlobWithDocumentType	yes	yes	RIGHT		kraken	
+may-commit	Serv. Electr. Doc. Format::OnGetDocumentNoCaseElse	no	no	RIGHT		kraken	
+may-commit	Service Contract Header::UpdContractChangeLog	no	no	RIGHT		kraken	
+may-commit	Service Contract Quote::CheckRequiredFields	no	no	RIGHT		kraken	
+may-commit	VATStmtManagement::OpenStmtBatch	yes	yes	RIGHT		kraken	
+may-commit	Whse.-Post Receipt (Yes/No)::Code	yes	yes	RIGHT		kraken	
+reaches-ui	Analysis Dim. Selection-Level::InsertDimSelBuf	no	no	RIGHT		kraken, 2nd agreed	
+reaches-ui	Asm. Carry Out Action::CarryOutActionsFromAssemblyOrder	yes	yes	RIGHT		kraken	
+reaches-ui	Calc. Item Availability::TryGetSalesOrdersDemandEntries	no	no	RIGHT		kraken, 2nd agreed	
+reaches-ui	Calculate Depreciation::CheckDeprDaysInFiscalYear	no	no	RIGHT		kraken, 2nd agreed	
+reaches-ui	Certificate::HandleExpiredCert	no	no	RIGHT		kraken	
+reaches-ui	Close Opportunity::Caption	no	no	RIGHT		kraken	
+reaches-ui	Cost Adjustment Overview::CheckActionMessages	no	no	RIGHT		kraken	
+reaches-ui	Dimension Correction::UpdateUserDisplayName	no	no	RIGHT		kraken	
+reaches-ui	Direct Debit Collection::CloseCollection	yes	yes	RIGHT		kraken, 2nd agreed	
+reaches-ui	Event Recorder::DisplaySnippet	no	no	RIGHT		kraken, 2nd agreed	
+reaches-ui	Get Outbound Source Documents::IsPickToBeMadeForAsmLine	no	no	RIGHT		kraken	
+reaches-ui	Image Analysis Scenario::EnableAllKnownForCompany	no	no	RIGHT		kraken	
+reaches-ui	Job Archive Management::RenameJobPlanningLineArchive	no	no	RIGHT		kraken	
+reaches-ui	Logged Segment::SetCanceledCheckmark	no	no	RIGHT		kraken	
+reaches-ui	Mfg. Upgrade BaseApp::UpdateFromManualToPickPlusManualFlushingMethod_ManufacturingSetup	no	no	RIGHT		kraken	
+reaches-ui	Monitor Sensitive Field Data::OnAfterDeleteMonitoredField	no	no	RIGHT		kraken, 2nd agreed	
+reaches-ui	Name/Value Lookup::AddItem	no	no	RIGHT		kraken	
+reaches-ui	Online Map Parameter Setup::InsertDefaults	yes	yes	RIGHT		kraken	
+reaches-ui	Release Incoming Document::Fail	unknown	open	FAIR	configured-dispatch	kraken, 2nd said SOLVABLE	
+reaches-ui	Reminder-Issue::ProcessReminderLines	yes	no	WRONG	dead-branch	kraken, 2nd agreed	
+reaches-ui	Responsibility Center::ValidateShortcutDimCode	unknown	no	SOLVABLE	coverage-incomplete	kraken	
+reaches-ui	Sales Order Planning::CalculateDisposalPlan	no	no	RIGHT		kraken, 2nd agreed	
+reaches-ui	Warehouse Activity Line::GetSKU	no	no	RIGHT		kraken, 2nd agreed	
+throws-error	Assisted Company Setup::CreateAccountingPeriod	yes	yes	RIGHT		kraken	
+throws-error	Bank Rec. Line Match Details::PopulateLedgerEntrySubpage	no	no	RIGHT		kraken	
+throws-error	Calc. Running Acc. Balance::CalcBankAccBalance	no	no	RIGHT		kraken, 2nd agreed	
+throws-error	Document Line Tracking::FindPurchReturnOrderLinesArchive	yes	no	WEAK	temp-insert-implicit-error	kraken	
+throws-error	GenJnlManagement::OpenJnlBatch	yes	yes	RIGHT		kraken	
+throws-error	Inter. Log Entry Comment Line::SetUpNewLine	no	no	RIGHT		kraken	
+throws-error	O365 Sales Cancel Invoice::GetEmailAddress	no	no	RIGHT		kraken, 2nd agreed	
+throws-error	Trailing Sales Orders Setup::GetBusinessChartType	no	no	RIGHT		kraken	
+throws-error	Users - Create Super User::CreateUser	yes	yes	RIGHT		kraken, 2nd agreed	
+throws-error	Vendor Pre-Payment Journal::CalcCustRemainingAmount	no	no	RIGHT		kraken	
+writes-table:Bank Acc. Reconciliation	Suggest Bank Acc. Recon. Lines::InsertBankAccReconciliationLine	no	no	RIGHT		kraken	
+writes-table:CRM Uom	CRM Archived Sales Orders Job::CreateCRMSalesorderdetail	no	no	RIGHT		kraken	
+writes-table:Cancelled Document	Cancel PstdSalesInv (Yes/No)::CancelInvoice	yes	yes	RIGHT		kraken	
+writes-table:Cost Type	CA Jnl.-Check Line::RunCheck	unknown	no	SOLVABLE	field-read-as-call	kraken, 2nd agreed	
+writes-table:Currency	General Ledger Setup::IsShortcutDimensionModified	no	no	RIGHT		kraken	
+writes-table:Dimension Value	Cash Flow Dimensions - Detail::Iteration	no	no	RIGHT		kraken, 2nd agreed	
+writes-table:Email Account	Email Feature::AddEmailAccountsToServiceConnections	unknown	no	SOLVABLE	temp-table-type	kraken	
+writes-table:Financial Report	Copy Financial Report::LogUsageTelemetry	no	no	RIGHT		kraken	
+writes-table:Gen. Journal Batch	Graph Mgt - Journal Lines::SetJournalLineValues	unknown	open	FAIR	open-world-interface	kraken	
+writes-table:Integration Field Mapping	CRM Coupling Fields::SetSourceRecord	no	no	RIGHT		kraken	
+writes-table:Item	Asm. Requisition Line::TransferFromAsmHeader	no	no	RIGHT		kraken	
+writes-table:Item Ledger Entry	ItemCostManagement::CalculatePreciseCostAmounts	no	no	RIGHT		kraken	
+writes-table:Item Ledger Entry	View Applied Entries::UnapplyRec	yes	yes	RIGHT		kraken	
+writes-table:Item Tracing Buffer	Item Tracing::UpdateTraceText	no	no	RIGHT		kraken, 2nd agreed	
+writes-table:Marketing Setup	Create Conts. from Customers::InsertNewContactIfNeeded	unknown	no	SOLVABLE	configured-dispatch	kraken	
+writes-table:Production BOM Header	Prod. BOM Matrix per Version::GenerateMatrixColumns	no	no	RIGHT		kraken, 2nd agreed	
+writes-table:Requisition Wksh. Name	ReqJnlManagement::LookupName	yes	no	WRONG	filter-group-guard	kraken	
+writes-table:Sales Line	Office Add-In Sample Emails::LoadHtmlResource	no	no	RIGHT		kraken	
+writes-table:Serv. Price Adjustment Detail	Service Price Management::AdjustFixed	no	no	RIGHT		kraken, 2nd agreed	
+writes-table:Service Header	Res. All. per Service  Matrix::MatrixOnAfterGetRecord	no	no	RIGHT		kraken	
+writes-table:Service Invoice Header	Serv. Doc. Exchange Mgt.::OnBeforeCheckAndUpdateDocExchStatus	yes	yes	RIGHT		kraken	
+writes-table:Time Sheet Chart Setup	Time Sheet Chart::UpdateChart	no	no	RIGHT		kraken	
+writes-table:Vendor Bank Account	Payment Export Data::SetBankAsRecipient	no	no	RIGHT		kraken	
